@@ -41,7 +41,7 @@ export const CopyHome = Command.make(
     }).pipe(Effect.catch((failure) => Effect.succeed(failure))),
 );
 
-export const signFreeCta = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+export const signFreeCta = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section)).children(
     h.div.attr("class", cx(landing.devCta)).attr("data-reveal", "").children(
       h.div.attr("class", cx(landing.devCopy)).children(
@@ -61,8 +61,8 @@ export const signFreeCta = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
 
 export const autoSignSection = <Msg>(
   h: Html.H<Msg>,
-  demo: View.Input<Msg, unknown>,
-): View.Input<Msg, unknown> =>
+  demo: View.Input<Msg>,
+): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section)).attr("id", "auto-sign").children(
     h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
       h.h2
@@ -78,7 +78,7 @@ export const autoSignSection = <Msg>(
     demo,
   );
 
-export const brandMark = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+export const brandMark = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
   h
     .el("svg")
     .attr("viewBox", "0 0 34 22")
@@ -92,7 +92,7 @@ export const brandMark = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
       h.el("circle").attr("cx", "31.5").attr("cy", "13").attr("r", "2").attr("class", cx(landing.brandDot)),
     );
 
-const githubIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+const githubIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
   h
     .el("svg")
     .attr("viewBox", "0 0 16 16")
@@ -108,14 +108,14 @@ const githubIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
         .attr("class", cx(landing.iconFill)),
     );
 
-export const githubLink = <Msg>(h: Html.H<Msg>, tone: "light" | "dark"): View.Input<Msg, unknown> =>
+export const githubLink = <Msg>(h: Html.H<Msg>, tone: "light" | "dark"): View.Input<Msg> =>
   h.a
     .attr("class", cx(shell.iconLink, tone === "light" && shell.iconLinkLight))
     .attr("href", "https://github.com/Licitei/signature-kit")
     .attr("aria-label", "GitHub")
     .children(githubIcon(h));
 
-const uploadIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+const uploadIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
   h
     .el("svg")
     .attr("viewBox", "0 0 24 24")
@@ -125,7 +125,7 @@ const uploadIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
       h.el("path").attr("d", "M12 16V5M7 10l5-5 5 5M5 19h14").attr("class", cx(landing.iconStroke)),
     );
 
-const copyIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+const copyIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
   h
     .el("svg")
     .attr("viewBox", "0 0 16 16")
@@ -184,7 +184,7 @@ const homeFacts: ReadonlyArray<{ term: string; body: string }> = [
 export const homeView = <Msg>(
   h: Html.H<Msg>,
   messages: HomeMessages<Msg>,
-): ReadonlyArray<View.Input<Msg, unknown>> => [
+): ReadonlyArray<View.Input<Msg>> => [
   h.section.attr("class", cx(landing.hero)).children(
     h.div.attr("class", cx(landing.heroCopy)).attr("data-enter", "").children(
       h.p.attr("class", cx(landing.backed)).children(
@@ -310,7 +310,7 @@ export const homeView = <Msg>(
 export const installPill = <Msg>(
   h: Html.H<Msg>,
   input: { copied: boolean; onCopy: Msg },
-): View.Input<Msg, unknown> =>
+): View.Input<Msg> =>
   h.div.attr("class", cx(landing.install)).children(
     h.span.attr("class", cx(landing.installMark)).attr("aria-hidden", "true").children("$"),
     h.code.attr("class", cx(landing.installText)).attr("tabindex", "0").children(installCommand),
@@ -332,7 +332,7 @@ export const installPill = <Msg>(
 export const copyToastView = <Msg>(
   h: Html.H<Msg>,
   input: { visible: boolean; text: string },
-): View.Input<Msg, unknown> =>
+): View.Input<Msg> =>
   input.visible
     ? h.div
         .attr("class", cx("home-toast"))

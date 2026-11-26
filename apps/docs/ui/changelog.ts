@@ -415,7 +415,7 @@ const stage = <Msg>(
   h: Html.H<Msg>,
   cover: ReleaseCover | undefined,
   release: Release,
-): View.Input<Msg, unknown> => {
+): View.Input<Msg> => {
   if (cover === undefined)
     return [
       h.div.attr("class", cx(styles.rows)).children(
@@ -595,7 +595,7 @@ export const releaseView = <Msg>(
     formatDate: (value: string) => string;
     linkTitles: boolean;
   },
-): View.Input<Msg, unknown> =>
+): View.Input<Msg> =>
   h.article
     .key(input.release.id)
     .attr("class", cx(prose.release))

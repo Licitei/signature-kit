@@ -290,8 +290,8 @@ const styles = stylex.create({
 
 const row = <Msg>(
   h: Html.H<Msg>,
-  input: { href: string; title: string; hint: string; glyph: View.Input<Msg, unknown> },
-): View.Input<Msg, unknown> =>
+  input: { href: string; title: string; hint: string; glyph: View.Input<Msg> },
+): View.Input<Msg> =>
   h.a.attr("class", cx(styles.link)).attr("href", input.href).children(
     h.span.attr("class", cx(styles.glyph)).children(input.glyph),
     h.span.attr("class", cx(styles.text)).children(
@@ -300,7 +300,7 @@ const row = <Msg>(
     ),
   );
 
-const content = <Msg>(h: Html.H<Msg>, kind: NavMenuKind): View.Input<Msg, unknown> => {
+const content = <Msg>(h: Html.H<Msg>, kind: NavMenuKind): View.Input<Msg> => {
   if (kind === "docs")
     return h.div.attr("class", cx(styles.docsPanel)).children(
       h.a.attr("class", cx(styles.feature)).attr("href", signFreePath).children(
@@ -355,7 +355,7 @@ const content = <Msg>(h: Html.H<Msg>, kind: NavMenuKind): View.Input<Msg, unknow
 export const mobileMenuView = <Msg>(
   h: Html.H<Msg>,
   input: { docs: boolean; currentRoute: string; search: Msg; close: Msg },
-): View.Input<Msg, unknown> =>
+): View.Input<Msg> =>
   h.div.attr("class", cx(styles.sheet)).children(
     h.a
       .attr("class", cx(styles.sheetSearch))
@@ -463,7 +463,7 @@ export const navMenuView = <Msg>(
     toggle: Msg;
     close: Msg;
   },
-): View.Input<Msg, unknown> =>
+): View.Input<Msg> =>
   h.div.children(
     h.button
       .attr("type", "button")

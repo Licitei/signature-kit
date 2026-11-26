@@ -163,7 +163,7 @@ type Mode = "rapida" | "completa";
 export const signingView = <Msg>(
   h: Html.H<Msg>,
   preset?: SigningPreset,
-): View.Input<Msg, unknown> => {
+): View.Input<Msg> => {
   const mode: Mode = preset === "rubrica" ? "completa" : "rapida";
   const appearance = preset === "rubrica";
   const identity = true;
@@ -237,7 +237,7 @@ export const signingView = <Msg>(
     id: string,
     legend: string,
     area: "certificate" | "document" | "place" | "sign",
-    children: ReadonlyArray<View.Input<Msg, unknown>>,
+    children: ReadonlyArray<View.Input<Msg>>,
   ) =>
     h.fieldset
       .attr("id", id)

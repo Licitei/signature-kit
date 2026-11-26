@@ -602,7 +602,7 @@ const iconStyles = stylex.create({
   },
 });
 
-export const icon = <Msg>(h: Html.H<Msg>, name: IconName): View.Input<Msg, unknown> =>
+export const icon = <Msg>(h: Html.H<Msg>, name: IconName): View.Input<Msg> =>
   h.el("svg")
     .attr("viewBox", "0 0 24 24")
     .attr("aria-hidden", "true")
@@ -1470,7 +1470,7 @@ export type Faq<Msg> = {
   toggle: (index: number, open: boolean) => Msg;
 };
 
-const factList = <Msg>(h: Html.H<Msg>, page: ToolPage, light: boolean): View.Input<Msg, unknown> =>
+const factList = <Msg>(h: Html.H<Msg>, page: ToolPage, light: boolean): View.Input<Msg> =>
   h.ul
     .attr("class", cx(landing.signFacts, light && pages.factsLight))
     .children(
@@ -1516,7 +1516,7 @@ const outcomeRail = <Msg>(h: Html.H<Msg>, page: ToolPage) => [
     ),
 ];
 
-const stepsRail = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg, unknown> =>
+const stepsRail = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section)).children(
     h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
       h.h2.attr("class", cx(landing.sectionTitle)).children(page.stepsTitle),
@@ -1530,7 +1530,7 @@ const stepsRail = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg, unknown
     ...outcomeRail(h, page),
   );
 
-const stepsPath = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg, unknown> =>
+const stepsPath = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, landing.split)).children(
     h.div.attr("class", cx(landing.head, pages.sticky)).attr("data-reveal", "").children(
       h.h2.attr("class", cx(landing.sectionTitle)).children(page.stepsTitle),
@@ -1556,7 +1556,7 @@ const stepsPath = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg, unknown
       ),
   );
 
-const outcomeGrid = <Msg>(h: Html.H<Msg>, page: ToolPage, mono: boolean): View.Input<Msg, unknown> =>
+const outcomeGrid = <Msg>(h: Html.H<Msg>, page: ToolPage, mono: boolean): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, pages.tight)).children(
     h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
       h.h2.attr("class", cx(landing.sectionTitle)).children(page.outcomesTitle),
@@ -1575,7 +1575,7 @@ const outcomeGrid = <Msg>(h: Html.H<Msg>, page: ToolPage, mono: boolean): View.I
       ),
   );
 
-const asideLevels = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg, unknown> =>
+const asideLevels = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, landing.split)).children(
     h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
       h.h2.attr("class", cx(landing.sectionTitle)).children(page.aside.title),
@@ -1601,7 +1601,7 @@ const asideLevels = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg, unkno
       ),
   );
 
-const asideLedger = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg, unknown> =>
+const asideLedger = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section)).children(
     h.div.attr("class", cx(pages.ledger)).attr("data-reveal", "").children(
       h.div.attr("class", cx(pages.ledgerHead)).children(
@@ -1672,7 +1672,7 @@ const faqItems = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>) =>
     );
   });
 
-const faqSplit = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>): View.Input<Msg, unknown> =>
+const faqSplit = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, landing.split)).children(
     h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
       h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
@@ -1682,7 +1682,7 @@ const faqSplit = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>): View.Inpu
     h.div.children(...faqItems(h, page, faq)),
   );
 
-const faqColumn = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>): View.Input<Msg, unknown> =>
+const faqColumn = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, pages.narrow)).children(
     h.div.attr("class", cx(landing.head, pages.centered)).attr("data-reveal", "").children(
       h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
@@ -1698,7 +1698,7 @@ const relatedKind = (href: string) =>
 export const relatedSection = <Msg>(
   h: Html.H<Msg>,
   links: ReadonlyArray<ToolPageLink>,
-): View.Input<Msg, unknown> =>
+): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section)).children(
     h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
       h.h2.attr("class", cx(landing.sectionTitle)).children("Continue por aqui"),
@@ -1726,7 +1726,7 @@ export const relatedSection = <Msg>(
       ),
   );
 
-const pageStrip = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+const pageStrip = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
   h.el("svg")
     .attr("viewBox", "0 0 520 150")
     .attr("aria-hidden", "true")
@@ -1766,9 +1766,9 @@ const pageStrip = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
 export const toolLanding = <Msg>(
   h: Html.H<Msg>,
   page: ToolPage,
-  widget: View.Input<Msg, unknown>,
+  widget: View.Input<Msg>,
   faq: Faq<Msg>,
-): ReadonlyArray<View.Input<Msg, unknown>> => {
+): ReadonlyArray<View.Input<Msg>> => {
   const copy = (light: boolean, ...extra: ReadonlyArray<StyleArg | string>) =>
     h.div
       .attr("class", cx(landing.signCopy, ...extra))

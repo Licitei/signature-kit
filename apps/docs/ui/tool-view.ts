@@ -241,8 +241,8 @@ export const toolView = <Msg>(
   h: Html.H<Msg>,
   state: ToolWidgetState,
   tool: ToolWidgetId,
-  mount: View.Input<Msg, unknown>,
-): View.Input<Msg, unknown> => {
+  mount: View.Input<Msg>,
+): View.Input<Msg> => {
   const fileInput = (id: string, accept: string) =>
     h.input
       .attr("id", id)
@@ -277,7 +277,7 @@ export const toolView = <Msg>(
               .children(value),
           ],
     );
-  const root = (children: ReadonlyArray<View.Input<Msg, unknown>>, ...styles: ReadonlyArray<StyleArg | string>) =>
+  const root = (children: ReadonlyArray<View.Input<Msg>>, ...styles: ReadonlyArray<StyleArg | string>) =>
     h.section
       .attr("class", cx("ph-no-capture", ...styles))
       .attr("data-analytics-sensitive", "true")

@@ -58,7 +58,7 @@ export const renderContent = <Msg>(
     }
   };
   validate(nodes, "root", false);
-  const render = (nodes: ContentNode[]): View.Input<Msg, unknown>[] =>
+  const render = (nodes: ContentNode[]): View.Input<Msg>[] =>
     nodes.flatMap((node) => {
       if (node.type === "paragraph") {
         const split = (
@@ -89,7 +89,7 @@ export const renderContent = <Msg>(
           }
           return parts;
         };
-        return split(node.children ?? []).flatMap((part): View.Input<Msg, unknown>[] =>
+        return split(node.children ?? []).flatMap((part): View.Input<Msg>[] =>
           part.flow
             ? render(part.nodes)
             : part.nodes.length > 0
@@ -99,7 +99,7 @@ export const renderContent = <Msg>(
       }
       return [renderNode(node)];
     });
-  const renderNode = (node: ContentNode): View.Input<Msg, unknown> => {
+  const renderNode = (node: ContentNode): View.Input<Msg> => {
     const children =
       node.type === "table" ||
       node.type === "heading" ||
@@ -237,7 +237,7 @@ export const renderContent = <Msg>(
             const title = h.strong.children(attr("title") ?? "");
             const description = attr("description");
             const inline = node.type === "mdxJsxTextElement" && !isFlow(node);
-            const body: View.Input<Msg, unknown>[] = inline
+            const body: View.Input<Msg>[] = inline
               ? [
                   title,
                   ...(description !== undefined && description.length > 0

@@ -212,8 +212,8 @@ const largest = Math.max(...engines.map((engine) => engine.perPage));
 
 export const pdfCoreView = <Msg>(
   h: Html.H<Msg>,
-  demo: View.Input<Msg, unknown>,
-): View.Input<Msg, unknown> => [
+  demo: View.Input<Msg>,
+): View.Input<Msg> => [
   h.section.attr("class", cx(landing.signHero, pages.engineHero)).children(
     h.div.attr("class", cx(pages.engineInner)).children(
       h.div.attr("class", cx(landing.signCopy, pages.engineCopy)).attr("data-enter", "").children(

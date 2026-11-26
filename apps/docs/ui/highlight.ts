@@ -122,7 +122,7 @@ export const highlightCode = <Msg>(
   h: Html.H<Msg>,
   source: string,
   language: string,
-): ReadonlyArray<View.Input<Msg, unknown> | string> =>
+): ReadonlyArray<View.Input<Msg> | string> =>
   tokenizeCode(source, language).map((token) =>
     token.kind === "plain"
       ? token.text
@@ -132,7 +132,7 @@ export const highlightCode = <Msg>(
 export const codeBlock = <Msg>(
   h: Html.H<Msg>,
   input: { label: string; source: string; language: string },
-): View.Input<Msg, unknown> =>
+): View.Input<Msg> =>
   h.div.attr("class", cx(prose.codeBlock)).children(
     h.div.attr("class", cx(prose.codeHead)).children(
       h.span.children(input.label),
