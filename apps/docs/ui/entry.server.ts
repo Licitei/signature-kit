@@ -11,8 +11,8 @@ import { contentPaths, resolveContent } from "./content";
 import { feedbackResponse } from "./feedback-server";
 import { feedResponse } from "./feeds-server";
 import { siteOrigin } from "./site-origin";
-import { toolPageAt, toolPages, toolPageStructuredData } from "../foldkit/tool-pages";
-import { pdfCoreDescription, pdfCorePath, pdfCoreStructuredData } from "../foldkit/pdf-core-page";
+import { toolPageAt, toolPages, toolPageStructuredData } from "./tool-pages";
+import { pdfCoreDescription, pdfCorePath, pdfCoreStructuredData } from "./pdf-core-page";
 import geistFont from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
 import geistMonoFont from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url";
 
@@ -214,3 +214,6 @@ export const handleServerRequest = (
   });
 
 export const notFoundHtml = notFoundPage(geistFont);
+
+export { prerenderPaths } from "./prerender";
+export { feedArtifacts } from "./feeds-server";

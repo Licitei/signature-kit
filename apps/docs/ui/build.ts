@@ -51,16 +51,24 @@ const run = async () => {
   };
 
   const serverEntry: typeof ServerEntry = await import(path.join(serverOut, "entry.server.js"));
-  const { prerenderPaths } = await import("./prerender");
   const { Effect } = await import("effect");
   const written: string[] = [];
-  for (const routePath of prerenderPaths()) {
+  for (const routePath of serverEntry.prerenderPaths()) {
+    // [allow-run: build script boundary — vite-built SSR bundle driven from node]
     const html = await Effect.runPromise(serverEntry.renderPage(routePath, assets));
     const file = path.join(clientOut, ...routePath.split("/").filter(Boolean), "index.html");
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, html);
     written.push(routePath);
   }
+  // [allow-run: build script boundary — feed artifacts written as static files]
+  const artifacts = await Effect.runPromise(serverEntry.feedArtifacts());
+  for (const artifactEntry of artifacts) {
+    const file = path.join(clientOut, ...artifactEntry.path.split("/").filter(Boolean));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, artifactEntry.body);
+  }
+  await writeFile(path.join(clientOut, "404.html"), serverEntry.notFoundHtml);
   await writeFile(
     path.join(serverOut, "ui.build.json"),
     JSON.stringify({
