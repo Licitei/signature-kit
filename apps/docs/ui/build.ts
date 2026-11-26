@@ -1,0 +1,75 @@
+import { build, type InlineConfig } from "vite";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const docsRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const outRoot = path.join(docsRoot, "dist-ui");
+const clientOut = path.join(outRoot, "client");
+const serverOut = path.join(outRoot, "server");
+
+const base: InlineConfig = {
+  root: docsRoot,
+  configFile: false,
+  logLevel: "warn",
+  worker: { format: "es" },
+  envPrefix: ["VITE_", "WAKU_PUBLIC_"],
+};
+
+const run = async () => {
+  const { uiVitePlugins } = await import("./vite.config");
+  await build({
+    ...base,
+    plugins: uiVitePlugins(),
+    build: {
+      outDir: clientOut,
+      manifest: true,
+      rollupOptions: { input: path.join(docsRoot, "ui/entry.client.ts") },
+    },
+  });
+  await build({
+    ...base,
+    plugins: uiVitePlugins(),
+    build: {
+      outDir: serverOut,
+      ssr: path.join(docsRoot, "ui/entry.server.ts"),
+      copyPublicDir: false,
+    },
+  });
+
+  const viteManifest = JSON.parse(
+    await readFile(path.join(clientOut, ".vite", "manifest.json"), "utf8"),
+  ) as Record<string, { file: string; css?: string[] }>;
+  const clientEntry = Object.entries(viteManifest).find(([key]) => key.includes("entry.client"));
+  if (clientEntry === undefined) throw new Error("Missing client entry in manifest");
+  const assets = {
+    scripts: [`/${clientEntry[1].file}`],
+    styles: (clientEntry[1].css ?? []).map((file) => `/${file}`),
+    modulePreloads: [] as string[],
+  };
+
+  const serverEntry = await import(path.join(serverOut, "entry.server.js"));
+  const { prerenderPaths } = await import("./prerender");
+  const { Effect } = await import("effect");
+  const written: string[] = [];
+  for (const routePath of prerenderPaths()) {
+    const html = await Effect.runPromise(serverEntry.renderPage(routePath, assets));
+    const file = path.join(clientOut, ...routePath.split("/").filter(Boolean), "index.html");
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, html);
+    written.push(routePath);
+  }
+  await writeFile(
+    path.join(serverOut, "ui.build.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      client: "client",
+      server: "server",
+      serverEntry: "entry.server.js",
+      prerendered: written,
+    }),
+  );
+  console.log(`Prerendered ${written.length} pages`);
+};
+
+await run();

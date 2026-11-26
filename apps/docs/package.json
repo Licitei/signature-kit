@@ -37,7 +37,9 @@
     "remark-parse": "11.0.0",
     "tailwind-merge": "^3.7.0",
     "unified": "11.0.5",
-    "yaml": "2.9.0"
+    "yaml": "2.9.0",
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@fb618d45fb6d",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@fb618d45fb6d"
   },
   "devDependencies": {
     "@foldkit/vite-plugin": "0.29.0",
