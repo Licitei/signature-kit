@@ -89,7 +89,7 @@ export const renderContent = <Msg>(
           }
           return parts;
         };
-        return split(node.children ?? []).flatMap((part) =>
+        return split(node.children ?? []).flatMap((part): View.Input<Msg, unknown>[] =>
           part.flow
             ? render(part.nodes)
             : part.nodes.length > 0
@@ -237,7 +237,7 @@ export const renderContent = <Msg>(
             const title = h.strong.children(attr("title") ?? "");
             const description = attr("description");
             const inline = node.type === "mdxJsxTextElement" && !isFlow(node);
-            const body = inline
+            const body: View.Input<Msg, unknown>[] = inline
               ? [
                   title,
                   ...(description !== undefined && description.length > 0
@@ -254,10 +254,10 @@ export const renderContent = <Msg>(
                 ];
             const href = attr("href");
             return href !== undefined && href.length > 0
-              ? h.a.attr("href", safeUrl(href)).attr("class", cx("card",prose.card)).children(body)
+              ? h.a.attr("href", safeUrl(href)).attr("class", cx("card",prose.card)).children(...body)
               : inline
-                ? h.span.attr("class", cx("card",prose.card)).children(body)
-                : h.div.attr("class", cx("card",prose.card)).children(body);
+                ? h.span.attr("class", cx("card",prose.card)).children(...body)
+                : h.div.attr("class", cx("card",prose.card)).children(...body);
           }
           case "Callout":
             return h.aside.attr("class", cx(`callout ${attr("type") ?? "info"}`,prose.callout)).children(
@@ -299,7 +299,7 @@ export const renderContent = <Msg>(
       case "yaml":
         throw new Error(`Unsupported content node: ${node.type}`);
     }
-    throw new Error(`Unhandled content node: ${node.type}`);
+    throw new Error("Unhandled content node");
   };
   return render(nodes);
 };

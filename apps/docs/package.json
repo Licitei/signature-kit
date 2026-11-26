@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@alchemy.run/domain": "2.0.0-beta.85",
-    "@effect/platform-browser": "4.1.0",
+    "@effect/platform-browser": "4.1.6",
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@fb618d45fb6d",
     "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@fb618d45fb6d",
     "@foldkit/ui": "0.170.0",
@@ -31,7 +31,7 @@
     "@xmldom/xmldom": "^0.9.12",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "effect": "4.1.0",
+    "effect": "4.1.6",
     "foldkit": "0.170.0",
     "github-slugger": "2.0.0",
     "lucide-react": "^1.61.0",

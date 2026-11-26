@@ -2,6 +2,8 @@ import { build, type InlineConfig } from "vite";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type * as ServerEntry from "./entry.server";
+import type { PageAssets } from "./entry.server";
 
 const docsRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const outRoot = path.join(docsRoot, "dist-ui");
@@ -37,18 +39,18 @@ const run = async () => {
     },
   });
 
-  const viteManifest = JSON.parse(
+  const viteManifest: Record<string, { file: string; css?: string[] }> = JSON.parse(
     await readFile(path.join(clientOut, ".vite", "manifest.json"), "utf8"),
-  ) as Record<string, { file: string; css?: string[] }>;
+  );
   const clientEntry = Object.entries(viteManifest).find(([key]) => key.includes("entry.client"));
   if (clientEntry === undefined) throw new Error("Missing client entry in manifest");
-  const assets = {
+  const assets: PageAssets = {
     scripts: [`/${clientEntry[1].file}`],
     styles: (clientEntry[1].css ?? []).map((file) => `/${file}`),
-    modulePreloads: [] as string[],
+    modulePreloads: [],
   };
 
-  const serverEntry = await import(path.join(serverOut, "entry.server.js"));
+  const serverEntry: typeof ServerEntry = await import(path.join(serverOut, "entry.server.js"));
   const { prerenderPaths } = await import("./prerender");
   const { Effect } = await import("effect");
   const written: string[] = [];

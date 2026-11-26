@@ -1,46 +1,53 @@
 import { Route } from "@effect/ui";
 import { Schema } from "effect";
 
-export const Locale = Schema.Literals(["en-US", "pt-BR"]);
-export type Locale = typeof Locale.Type;
-
-export const SearchQuery = Schema.String.check(Schema.isMaxLength(200));
-export type SearchQuery = typeof SearchQuery.Type;
-
 export const AppRoute = Route.union({
-  Home: Route.make("/:locale", {
-    params: { locale: Locale },
+  Home: Route.make("/"),
+  Docs: Route.make("/docs"),
+  DocsPage: Route.make("/docs/*"),
+  Blog: Route.make("/blog"),
+  BlogTags: Route.make("/blog/tags"),
+  BlogTag: Route.make("/blog/tags/:slug", {
+    params: { slug: Schema.String },
   }),
-  Search: Route.make("/:locale/search", {
-    params: { locale: Locale },
+  BlogArticle: Route.make("/blog/:slug", {
+    params: { slug: Schema.String },
+  }),
+  Changelog: Route.make("/changelog"),
+  ChangelogEntry: Route.make("/changelog/:slug", {
+    params: { slug: Schema.String },
+  }),
+  Search: Route.make("/search", {
     search: { q: Schema.optional(Schema.String) },
   }),
-  Docs: Route.make("/:locale/docs/*", {
-    params: { locale: Locale, "*": Schema.String },
-  }),
-  Blog: Route.make("/:locale/blog", {
-    params: { locale: Locale },
-  }),
-  BlogTags: Route.make("/:locale/blog/tags", {
-    params: { locale: Locale },
-  }),
-  BlogTag: Route.make("/:locale/blog/tags/:slug", {
-    params: { locale: Locale, slug: Schema.String },
-  }),
-  BlogArticle: Route.make("/:locale/blog/:slug", {
-    params: { locale: Locale, slug: Schema.String },
-  }),
-  Changelog: Route.make("/:locale/changelog", {
-    params: { locale: Locale },
-  }),
-  ChangelogEntry: Route.make("/:locale/changelog/:slug", {
-    params: { locale: Locale, slug: Schema.String },
-  }),
+  PdfCore: Route.make("/pdf-core"),
+  SignFree: Route.make("/assine-documentos-gratis"),
+  BatchTool: Route.make("/assinar-pdf-em-lote"),
+  RubricTool: Route.make("/rubricar-pdf"),
+  VerifyTool: Route.make("/verificar-assinatura-pdf"),
+  CertificateTool: Route.make("/ler-certificado-pfx"),
+  XmlTool: Route.make("/assinar-xml-com-certificado-a1"),
   NotFound: Route.make("/*"),
 });
 
 export type AppRoute = typeof AppRoute.Type;
 
-export const homePath = (locale: Locale) => AppRoute.print(AppRoute.Home({ params: { locale } }));
+export const homePath = () => AppRoute.printPath(AppRoute.Home());
 
-export const pagePath = (locale: Locale, path: string) => `/${locale}/${path}`;
+export const pagePath = (path: string) => `/${path}`;
+
+export const toolPaths: ReadonlyArray<string> = [
+  AppRoute.SignFree(),
+  AppRoute.BatchTool(),
+  AppRoute.RubricTool(),
+  AppRoute.VerifyTool(),
+  AppRoute.CertificateTool(),
+  AppRoute.XmlTool(),
+].map((route) => AppRoute.printPath(route));
+
+export const legacyLocaleRedirect = (pathname: string) => {
+  const match = /^\/(?:en-US|pt-BR)(\/.*)?$/.exec(pathname);
+  if (match === null) return undefined;
+  const rest = match[1] ?? "/";
+  return rest === "/sign-free" ? "/assine-documentos-gratis" : rest;
+};

@@ -1,5 +1,4 @@
-import { pagePath, type Locale } from "./routes";
-export type { Locale } from "./routes";
+import { pagePath } from "./routes";
 import { Effect, Schema } from "effect";
 import GithubSlugger from "github-slugger";
 import { toString } from "mdast-util-to-string";
@@ -48,17 +47,36 @@ export const parseContent = (source: string) => {
   return { ...value, nodes: tree.children };
 };
 
-export const contentPaths = () =>
-  Object.keys(sources).map((path) => path.slice("../content/".length, -4));
-export const resolveContent = (locale: Locale, section: string, slug: string) => {
-  const path = `../content/${section}/${slug || "index"}${locale === "pt-BR" ? ".pt-BR" : ""}.mdx`;
-  const source = sources[path];
-  return source === undefined ? undefined : parseContent(source);
+export const contentPaths = () => [
+  ...new Set(
+    Object.keys(sources).map((path) =>
+      path.slice("../content/".length, -4).replace(/\.pt-BR$/, ""),
+    ),
+  ),
+];
+
+const sourcePath = (section: string, slug: string) => {
+  const base = `../content/${section}/${slug || "index"}`;
+  return sources[`${base}.pt-BR.mdx`] !== undefined ? `${base}.pt-BR.mdx` : `${base}.mdx`;
 };
-export const docsNavigation = (locale: Locale) => {
-  const suffix = locale === "pt-BR" ? ".pt-BR" : "";
+
+const parsedContent = new Map<string, ReturnType<typeof parseContent>>();
+export const resolveContent = (section: string, slug: string) => {
+  const path = sourcePath(section, slug);
+  const cached = parsedContent.get(path);
+  if (cached !== undefined) return cached;
+  const source = sources[path];
+  if (source === undefined) return undefined;
+  const parsed = parseContent(source);
+  parsedContent.set(path, parsed);
+  return parsed;
+};
+
+const buildDocsNavigation = () => {
   const read = (dir: string) => {
-    const raw = metadata[`../content/docs/${dir}meta${suffix}.json`];
+    const raw =
+      metadata[`../content/docs/${dir}meta.pt-BR.json`] ??
+      metadata[`../content/docs/${dir}meta.json`];
     if (raw === undefined) return undefined;
     const parsed = Schema.decodeUnknownOption(Navigation)(JSON.parse(raw));
     return parsed._tag === "Some" ? parsed.value : undefined;
@@ -72,19 +90,19 @@ export const docsNavigation = (locale: Locale) => {
         {
           title: group.title,
           links: group.pages.flatMap((page) => {
-            const content = resolveContent(locale, "docs", `${part}/${page}`);
+            const content = resolveContent("docs", `${part}/${page}`);
             return content !== undefined
               ? [
                   {
                     title: content.title,
-                    href: pagePath(locale, `docs/${part}/${page}`),
+                    href: pagePath(`docs/${part}/${page}`),
                   },
                 ]
               : [];
           }),
         },
       ];
-    const content = resolveContent(locale, "docs", part);
+    const content = resolveContent("docs", part);
     return content !== undefined
       ? [
           {
@@ -92,7 +110,7 @@ export const docsNavigation = (locale: Locale) => {
             links: [
               {
                 title: content.title,
-                href: pagePath(locale, `docs${part === "index" ? "" : `/${part}`}`),
+                href: pagePath(`docs${part === "index" ? "" : `/${part}`}`),
               },
             ],
           },
@@ -100,6 +118,8 @@ export const docsNavigation = (locale: Locale) => {
       : [];
   });
 };
+const docsNavigationTree = buildDocsNavigation();
+export const docsNavigation = () => docsNavigationTree;
 
 export const expressionText = (
   node: Extract<ContentNode, { type: "mdxTextExpression" | "mdxFlowExpression" }>,
@@ -121,3 +141,45 @@ export const expressionText = (
   throw new Error(`Unsupported MDX expression: ${node.value}`);
 };
 
+const headingAnchor = (slugger: GithubSlugger, node: Extract<ContentNode, { type: "heading" }>) => {
+  const children = [...(node.children ?? [])];
+  const last = children.at(-1);
+  const marker = last?.type === "text" ? last.value?.match(/\s*\[#([^\]\s]+)\]\s*$/) : undefined;
+  if (marker !== null && marker !== undefined && last?.type === "text")
+    children[children.length - 1] = { ...last, value: last.value?.slice(0, marker.index) };
+  let id = marker?.[1];
+  if (id !== undefined) {
+    const base = id;
+    let suffix = 0;
+    while (Object.hasOwn(slugger.occurrences, id)) id = `${base}-${++suffix}`;
+    slugger.occurrences[id] = 0;
+  } else id = slugger.slug(toString({ type: "root", children }));
+  return { id, children };
+};
+
+export const readingMinutes = (nodes: ReadonlyArray<ContentNode>) =>
+  Math.max(
+    1,
+    Math.round(
+      nodes
+        .map((node) => toString(node))
+        .join(" ")
+        .split(/\s+/)
+        .filter((word) => word.length > 0).length / 200,
+    ),
+  );
+
+export const tableOfContents = (nodes: ContentNode[]) => {
+  const slugger = new GithubSlugger();
+  const entries: { id: string; title: string }[] = [];
+  const visit = (list: ContentNode[]) => {
+    for (const node of list) {
+      if (node.type === "heading") {
+        const { id, children } = headingAnchor(slugger, node);
+        if (node.depth === 2) entries.push({ id, title: toString({ type: "root", children }) });
+      } else if ("children" in node) visit(node.children);
+    }
+  };
+  visit(nodes);
+  return entries;
+};

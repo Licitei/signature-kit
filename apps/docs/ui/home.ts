@@ -1,54 +1,346 @@
+import { Command } from "@effect/ui";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
+import { Effect, Schema } from "effect";
+import { captureDocsEvent } from "./analytics";
+import { codeBlock } from "./highlight";
+import { icon } from "./icons";
+import { pagePath } from "./routes";
 import { landing } from "../foldkit/styles/landing";
 import { shell } from "../foldkit/styles/shell";
 import { cx } from "./styles";
-import en from "../messages/en-US.json";
-import pt from "../messages/pt-BR.json";
-import type { Locale } from "./content";
-import { pagePath } from "./routes";
 
-export const brandMark = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
-  h.el("svg").attr("viewBox", "0 0 24 24").attr("aria-hidden", "true").attr("class", cx(landing.brandMark)).children(
-    h.el("circle").attr("cx", "12").attr("cy", "12").attr("r", "11").attr("class", cx(landing.markDisc)),
-    h.el("path").attr("d", "M7 12.5l3.2 3.2L17 9").attr("class", cx(landing.markCheck)),
-  );
+export const installCommand = "bun add @signature-kit/signatures @signature-kit/a1 effect";
+export const HomeCopyRequest = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+export const HomeCopyFinished = Schema.TaggedStruct("HomeCopyFinished", {
+  request: HomeCopyRequest,
+  ok: Schema.Boolean,
+});
+export const HomeCopyExpired = Schema.TaggedStruct("HomeCopyExpired", {
+  request: HomeCopyRequest,
+});
+export const ExpireHomeCopy = Command.make(
+  "ExpireHomeCopy",
+  { args: { request: HomeCopyRequest } },
+  ({ request }) => Effect.sleep("1800 millis").pipe(Effect.as(HomeCopyExpired.make({ request }))),
+);
+export const CopyHome = Command.make(
+  "CopyHome",
+  { args: { request: HomeCopyRequest } },
+  ({ request }) =>
+    Effect.tryPromise({
+      try: async () => {
+        await navigator.clipboard.writeText(installCommand);
+        captureDocsEvent("install_command_copied", { analytics_location: "footer" });
+        return HomeCopyFinished.make({ request, ok: true });
+      },
+      catch: () => {
+        captureDocsEvent("install_command_copy_failed", { analytics_location: "footer" });
+        return HomeCopyFinished.make({ request, ok: false });
+      },
+    }).pipe(Effect.catch((failure) => Effect.succeed(failure))),
+);
 
-const seal = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
-  h.el("svg").attr("viewBox", "0 0 240 240").attr("aria-hidden", "true").attr("class", cx(landing.seal)).children(
-    h
-      .el("defs")
-      .children(
-        h
-          .el("path")
-          .attr("id", "seal-orbit")
-          .attr("d", "M120 120m-88 0a88 88 0 1 1 176 0a88 88 0 1 1 -176 0"),
+export const signFreeCta = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+  h.section.attr("class", cx(landing.section)).children(
+    h.div.attr("class", cx(landing.devCta)).attr("data-reveal", "").children(
+      h.div.attr("class", cx(landing.devCopy)).children(
+        h.h2.attr("class", cx(landing.devTitle)).children("Precisa assinar no seu sistema?"),
+        h.p
+          .attr("class", cx(landing.devLead))
+          .children(
+            "Esta página usa o SignatureKit, biblioteca open source em TypeScript. Assine PDF e XML no servidor ou no navegador com o mesmo código.",
+          ),
       ),
-    h.el("circle").attr("cx", "120").attr("cy", "120").attr("r", "112").attr("class", cx(landing.sealRing)),
-    h.el("circle").attr("cx", "120").attr("cy", "120").attr("r", "100").attr("class", cx(landing.sealDash)),
-    h.el("text").attr("class", cx(landing.sealText)).children(
-      h
-        .el("textPath")
-        .attr("href", "#seal-orbit")
-        .attr("textLength", "548")
-        .children("SIGNATUREKIT · EFFECT · WEBCRYPTO · OFFLINE · "),
+      h.a
+        .attr("class", cx(shell.primary))
+        .attr("href", pagePath("docs/get-started/quickstart"))
+        .children("Ver a documentação"),
     ),
-    h.el("circle").attr("cx", "120").attr("cy", "120").attr("r", "64").attr("class", cx(landing.sealCore)),
-    h.el("path").attr("d", "M96 122l16 16 32-34").attr("class", cx(landing.sealCheck)),
   );
 
-export const homeView = <Msg>(h: Html.H<Msg>, locale: Locale): View.Input<Msg> => {
-  const copy = locale === "pt-BR" ? pt : en;
-  return h.section.attr("class", cx(landing.hero)).children(
-    h.div.attr("class", cx(landing.heroGrid)).children(
-      h.div.attr("class", cx(landing.heroCopy)).children(
-        h.h1.attr("class", cx(landing.title)).children(copy.hero_title),
-        h.p.children(copy.hero_subhead),
-        h.div.attr("class", cx(landing.actions)).children(
-          h.a.attr("href", pagePath(locale, "docs")).attr("class", cx(shell.primary,landing.wide,)).children(copy.hero_cta_docs),
+export const autoSignSection = <Msg>(
+  h: Html.H<Msg>,
+  demo: View.Input<Msg, unknown>,
+): View.Input<Msg, unknown> =>
+  h.section.attr("class", cx(landing.section)).attr("id", "auto-sign").children(
+    h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
+      h.h2
+        .attr("class", cx(landing.sectionTitle))
+        .attr("id", "auto-sign-heading")
+        .children("Posicionamento automático"),
+      h.p
+        .attr("class", cx(landing.lead))
+        .children(
+          "Veja onde o posicionamento automático coloca a assinatura em contratos comuns. São só exemplos visuais: para assinar, use o formulário acima.",
+        ),
+    ),
+    demo,
+  );
+
+export const brandMark = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+  h
+    .el("svg")
+    .attr("viewBox", "0 0 34 22")
+    .attr("aria-hidden", "true")
+    .attr("class", cx(landing.brandMark))
+    .children(
+      h
+        .el("path")
+        .attr("d", "M2 15c3 0 4-10 7-10s-2 12 2 12 3-8 6-8-1 6 2 6 3-4 6-4 2 2 4 2")
+        .attr("class", cx(landing.brandStroke)),
+      h.el("circle").attr("cx", "31.5").attr("cy", "13").attr("r", "2").attr("class", cx(landing.brandDot)),
+    );
+
+const githubIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+  h
+    .el("svg")
+    .attr("viewBox", "0 0 16 16")
+    .attr("aria-hidden", "true")
+    .attr("class", cx(landing.icon))
+    .children(
+      h
+        .el("path")
+        .attr(
+          "d",
+          "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z",
+        )
+        .attr("class", cx(landing.iconFill)),
+    );
+
+export const githubLink = <Msg>(h: Html.H<Msg>, tone: "light" | "dark"): View.Input<Msg, unknown> =>
+  h.a
+    .attr("class", cx(shell.iconLink, tone === "light" && shell.iconLinkLight))
+    .attr("href", "https://github.com/Licitei/signature-kit")
+    .attr("aria-label", "GitHub")
+    .children(githubIcon(h));
+
+const uploadIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+  h
+    .el("svg")
+    .attr("viewBox", "0 0 24 24")
+    .attr("aria-hidden", "true")
+    .attr("class", cx(landing.uploadIcon))
+    .children(
+      h.el("path").attr("d", "M12 16V5M7 10l5-5 5 5M5 19h14").attr("class", cx(landing.iconStroke)),
+    );
+
+const copyIcon = <Msg>(h: Html.H<Msg>): View.Input<Msg, unknown> =>
+  h
+    .el("svg")
+    .attr("viewBox", "0 0 16 16")
+    .attr("aria-hidden", "true")
+    .attr("class", cx(landing.icon))
+    .children(
+      h
+        .el("path")
+        .attr("d", "M5.5 5.5V3a1 1 0 0 1 1-1H13a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-2.5")
+        .attr("class", cx(landing.iconStroke)),
+      h
+        .el("path")
+        .attr("d", "M3 5.5h6.5a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1z")
+        .attr("class", cx(landing.iconStroke)),
+    );
+
+export const signFreePath = pagePath("assine-documentos-gratis");
+
+export interface HomeMessages<Msg> {
+  readonly openSigner: Msg;
+  readonly dragOver: boolean;
+  readonly drag: (over: boolean) => Msg;
+  readonly drop: (files: ReadonlyArray<File>) => Msg;
+}
+
+export const homeSnippet = `import { a1SignaturesLayer } from "@signature-kit/a1/signer"
+import { signPdf } from "@signature-kit/pdf/sign"
+import { pdfCoreFileLayer } from "@signature-kit/pdf-core/file"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { Effect, Layer, Redacted } from "effect"
+
+// pdf e pfx: os bytes do documento e do certificado A1
+const a1 = a1SignaturesLayer({ pfx, password: Redacted.make(password) })
+const pdfCore = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))
+
+export const signed = signPdf({ pdf, policy: "pades-icp-brasil" }).pipe(
+  Effect.provide(a1),
+  Effect.provide(pdfCore),
+)`;
+
+const homeFacts: ReadonlyArray<{ term: string; body: string }> = [
+  {
+    term: "PAdES",
+    body: "PDF assinado no padrão da ICP-Brasil, com carimbo visível e rubricas opcionais.",
+  },
+  {
+    term: "XML-DSig",
+    body: "Documentos XML assinados com o mesmo certificado e a mesma API.",
+  },
+  {
+    term: "Navegador e servidor",
+    body: "O mesmo código roda no Node, no Bun e no navegador. A chave privada fica onde você a carregou.",
+  },
+];
+
+export const homeView = <Msg>(
+  h: Html.H<Msg>,
+  messages: HomeMessages<Msg>,
+): ReadonlyArray<View.Input<Msg, unknown>> => [
+  h.section.attr("class", cx(landing.hero)).children(
+    h.div.attr("class", cx(landing.heroCopy)).attr("data-enter", "").children(
+      h.p.attr("class", cx(landing.backed)).children(
+        "Apoiado pela",
+        h.a
+          .attr("class", cx(landing.backedLink))
+          .attr("href", "https://licitei.com.br")
+          .attr("aria-label", "Licitei")
+          .children(
+            h.img
+              .attr("src", "/landing/licitei.webp")
+              .attr("alt", "Licitei")
+              .attr("height", "15")
+              .attr("width", "68")
+              .attr("class", cx(landing.backedLogo)),
+          ),
+      ),
+      h.h1.attr("class", cx(landing.title)).children("Assinatura digital com certificado A1."),
+      h.p
+        .attr("class", cx(landing.subtitle))
+        .children(
+          "Assine PDF (PAdES) e XML (XML-DSig) com certificado ICP-Brasil, no servidor ou no navegador. Biblioteca open source em TypeScript.",
+        ),
+      h.div.attr("class", cx(landing.heroActions)).children(
+        h.a
+          .attr("class", cx(shell.primary))
+          .attr("href", pagePath("docs/get-started/quickstart"))
+          .children("Começar agora"),
+        h.a.attr("class", cx(shell.outlineLight)).attr("href", "#assinar").children("Assinar um PDF"),
+      ),
+    ),
+  ),
+  h.section.attr("class", cx(landing.block, landing.api)).children(
+    h.div.attr("class", cx(landing.apiCode)).attr("data-reveal", "").children(
+      codeBlock(h, { label: "assinar.ts", source: homeSnippet, language: "ts" }),
+    ),
+    h.div.attr("class", cx(landing.apiCopy)).attr("data-reveal", "").children(
+      h.h2.attr("class", cx(landing.blockTitle)).children("Um PDF assinado em uma chamada."),
+      h.p
+        .attr("class", cx(landing.blockLead))
+        .children(
+          "Passe os bytes do PDF e do certificado A1 e receba o documento assinado. Cada falha volta como um erro tipado.",
+        ),
+      h.dl.attr("class", cx(landing.apiFacts)).children(
+        ...homeFacts.map((fact) =>
+          h.div.key(fact.term).attr("class", cx(landing.apiFact)).children(
+            h.dt.attr("class", cx(landing.apiTerm)).children(fact.term),
+            h.dd.attr("class", cx(landing.apiBody)).children(fact.body),
+          ),
         ),
       ),
-      h.div.attr("class", cx(landing.visual)).children(seal(h)),
+      h.a
+        .attr("class", cx(landing.textLink))
+        .attr("href", pagePath("docs/get-started/quickstart"))
+        .children("Ler o guia de primeiro uso →"),
     ),
+  ),
+  h.section.attr("class", cx(landing.block, landing.blockTight)).children(
+    h.a
+      .attr("class", cx(landing.engine))
+      .attr("href", pagePath("pdf-core"))
+      .attr("data-reveal", "")
+      .children(
+        h.span.attr("class", cx(landing.engineCopy)).children(
+          h.span.attr("class", cx(landing.engineKicker)).children("@signature-kit/pdf-core"),
+          h.strong
+            .attr("class", cx(landing.engineTitle))
+            .children("Por baixo, um motor de PDF próprio em Rust e WebAssembly."),
+          h.span
+            .attr("class", cx(landing.engineBody))
+            .children(
+              "Texto em ordem de leitura, renderização e escrita incremental sem biblioteca de PDF de terceiros. Veja os benchmarks e teste com um arquivo seu.",
+            ),
+        ),
+        h.span.attr("class", cx(landing.engineFigure)).children(
+          h.span.attr("class", cx(landing.engineNumber)).children("2,42 ms"),
+          h.span
+            .attr("class", cx(landing.engineUnit))
+            .children("por página para converter editais inteiros em Markdown"),
+          h.span.attr("class", cx(landing.engineLink)).children("Conhecer o pdf-core →"),
+        ),
+      ),
+  ),
+  h.section.attr("class", cx(landing.block, landing.blockTight)).attr("id", "assinar").children(
+    h.div.attr("class", cx(landing.blockHead)).attr("data-reveal", "").children(
+      h.h2.attr("class", cx(landing.blockTitle)).children("Assine um PDF agora, com o seu A1."),
+      h.p
+        .attr("class", cx(landing.blockLead))
+        .children("Grátis, sem cadastro. PDF, certificado e senha não saem do seu navegador."),
+    ),
+    h.a
+      .attr("class", cx(landing.drop, messages.dragOver && landing.dropOver))
+      .attr("data-reveal", "")
+      .attr("href", signFreePath)
+      .attr("data-overlay", "signer")
+      .on("click", messages.openSigner, { preventDefault: "always" })
+      .dropTarget({ accepts: ["Files"] })
+      .on("dragenter", messages.drag(true))
+      .on("dragleave", messages.drag(false))
+      .on("drop", ({ files }) => messages.drop(files))
+      .children(
+        h.span
+          .attr("class", cx(landing.dropInner, messages.dragOver && landing.dropInnerOver))
+          .children(
+            h.span
+              .attr("class", cx(landing.dropIcon, messages.dragOver && landing.dropIconOver))
+              .children(uploadIcon(h)),
+            h.strong
+              .attr("class", cx(landing.dropTitle))
+              .children(messages.dragOver ? "Solte para abrir o assinador" : "Solte seus PDFs aqui"),
+            h.span
+              .attr("class", cx(landing.dropHint))
+              .children(
+                messages.dragOver
+                  ? "Os arquivos ficam no seu navegador"
+                  : "ou escolha no computador (até 100 PDFs)",
+              ),
+          ),
+      ),
+  ),
+];
+
+export const installPill = <Msg>(
+  h: Html.H<Msg>,
+  input: { copied: boolean; onCopy: Msg },
+): View.Input<Msg, unknown> =>
+  h.div.attr("class", cx(landing.install)).children(
+    h.span.attr("class", cx(landing.installMark)).attr("aria-hidden", "true").children("$"),
+    h.code.attr("class", cx(landing.installText)).attr("tabindex", "0").children(installCommand),
+    h.button
+      .attr("type", "button")
+      .attr("class", cx("home-install", landing.installCopy))
+      .attr("aria-label", input.copied ? "Copiado" : `Copiar ${installCommand}`)
+      .on("click", input.onCopy)
+      .children(
+        h.span
+          .attr("class", cx(landing.installGlyph, input.copied && landing.installGlyphOff))
+          .children(copyIcon(h)),
+        h.span
+          .attr("class", cx(landing.installGlyph, !input.copied && landing.installGlyphOff))
+          .children(icon(h, "check")),
+      ),
   );
-};
+
+export const copyToastView = <Msg>(
+  h: Html.H<Msg>,
+  input: { visible: boolean; text: string },
+): View.Input<Msg, unknown> =>
+  input.visible
+    ? h.div
+        .attr("class", cx("home-toast"))
+        .attr(
+          "style",
+          "position: fixed; bottom: 24px; right: 24px; z-index: 60;",
+        )
+        .children(
+          h.p.attr("role", "status").attr("class", cx("home-status", landing.toast)).children(input.text),
+        )
+    : null;

@@ -1,7 +1,6 @@
 import { pagePath } from "./routes";
 import { Effect, Schema } from "effect";
 import { contentPaths, resolveContent } from "./content";
-import type { Locale } from "./content";
 
 export type ArticleSection = "blog" | "changelog";
 
@@ -22,6 +21,17 @@ export const ArticleDate = Schema.Struct({
     }),
   ).pipe(Schema.decodeTo(Schema.DateFromString)),
 });
+
+export const articleCrops = [
+  "center bottom",
+  "left center",
+  "right top",
+  "center top",
+  "right center",
+] satisfies ReadonlyArray<string>;
+export const articleCrop = (slug: string) =>
+  Array.from(slug).reduce((sum, character) => sum + (character.codePointAt(0) ?? 0), 0) %
+  articleCrops.length;
 
 export const tagSlug = (tag: string) => tag.toLowerCase().replace(/\s+/g, "-");
 export const indexTags = (
@@ -46,7 +56,6 @@ export const indexTags = (
 };
 
 export const indexArticles = (
-  locale: Locale,
   section: ArticleSection,
   entries: Iterable<{
     slug: string;
@@ -56,58 +65,48 @@ export const indexArticles = (
   Array.from(entries, ({ slug, content }) => ({
     ...content,
     slug,
-    href: pagePath(locale, `${section}/${encodeURIComponent(slug)}`),
+    href: pagePath(`${section}/${encodeURIComponent(slug)}`),
   })).sort((a, b) => b.timestamp - a.timestamp || a.slug.localeCompare(b.slug));
 
 export const createArticleCatalog = (source: {
   paths: typeof contentPaths;
   resolve: typeof resolveContent;
 }) => {
-  const resolveArticle = (locale: Locale, section: ArticleSection, slug: string) => {
-    if (slug.endsWith(".pt-BR")) return undefined;
-    const content =
-      source.resolve(locale, section, slug) ??
-      (locale === "pt-BR" ? source.resolve("en-US", section, slug) : undefined);
+  const resolveArticle = (section: ArticleSection, slug: string) => {
+    const content = source.resolve(section, slug);
     if (content === undefined) return undefined;
     // [allow-run: article dates are validated at the static content boundary]
     const { date } = Effect.runSync(Schema.decodeUnknownEffect(ArticleDate)(content));
     return { ...content, date: date.toISOString(), timestamp: date.getTime() };
   };
 
-  const articles = (locale: Locale, section: ArticleSection) => {
+  const articles = (section: ArticleSection) => {
     const slugs = new Set(
       source
         .paths()
         .filter((path) => path.startsWith(`${section}/`))
-        .map((path) => path.slice(section.length + 1).replace(/\.pt-BR$/, "")),
+        .map((path) => path.slice(section.length + 1)),
     );
     return indexArticles(
-      locale,
       section,
       [...slugs].flatMap((slug) => {
-        const content = resolveArticle(locale, section, slug);
+        const content = resolveArticle(section, slug);
         return content !== undefined ? [{ slug, content }] : [];
       }),
     );
   };
 
   const articlePaths = () =>
-    (["en-US", "pt-BR"] satisfies Locale[]).flatMap((locale) =>
-      (["blog", "changelog"] satisfies ArticleSection[]).flatMap((section) => [
-        pagePath(locale, section),
-        ...articles(locale, section).map((article) => article.href),
-      ]),
-    );
-
-  const blogTags = (locale: Locale) =>
-    indexTags(articles(locale, "blog"), (slug) => source.resolve(locale, "blog", slug));
-  const tagPaths = () =>
-    (["en-US", "pt-BR"] satisfies Locale[]).flatMap((locale) => [
-      pagePath(locale, "blog/tags"),
-      ...blogTags(locale).map(({ slug }) =>
-        pagePath(locale, `blog/tags/${encodeURIComponent(slug)}`),
-      ),
+    (["blog", "changelog"] satisfies ArticleSection[]).flatMap((section) => [
+      pagePath(section),
+      ...articles(section).map((article) => article.href),
     ]);
+
+  const blogTags = () => indexTags(articles("blog"), (slug) => source.resolve("blog", slug));
+  const tagPaths = () => [
+    pagePath("blog/tags"),
+    ...blogTags().map(({ slug }) => pagePath(`blog/tags/${encodeURIComponent(slug)}`)),
+  ];
 
   return { resolveArticle, articles, articlePaths, blogTags, tagPaths };
 };

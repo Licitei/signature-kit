@@ -24,7 +24,7 @@ export type BatchDemoState = typeof BatchDemoState.Type;
 export const initialBatchDemo: BatchDemoState = Loading.make({});
 
 const submit = (element: Element, phase: string) =>
-  Stream.fromEventListener(element, "submit").pipe(
+  Stream.fromEventListener<Event>(element, "submit").pipe(
     Stream.filter((event) => event.target === element.querySelector(`form[data-phase="${phase}"]`)),
     Stream.mapEffect((event) =>
       Effect.sync(() => {
@@ -166,7 +166,7 @@ export const batchDemoView = <Msg>(
           h.label.attr("for", "batch-password").children(pt ? "Senha do certificado" : "Certificate password"),
         ),
         h.p.children(h.input.attr("id", "batch-password").attr("type", "password").attr("required", "")),
-        h.button.attr("type", "submit").attr("class", cx(shell.pill)).children(pt ? "Preparar três contratos" : "Prepare three contracts"),
+        h.button.attr("type", "submit").attr("class", cx(shell.primarySmall)).children(pt ? "Preparar três contratos" : "Prepare three contracts"),
       ),
     batch._tag === "review" || batch._tag === "finished"
       ? h.form.attr("data-phase", "confirm").children(
@@ -198,7 +198,7 @@ export const batchDemoView = <Msg>(
             ),
           ),
           batch._tag === "review" && batch.items.some((item) => item.url !== undefined)
-            ? h.button.attr("type", "submit").attr("class", cx(shell.pill)).children(pt ? "Assinar selecionados" : "Sign selected")
+            ? h.button.attr("type", "submit").attr("class", cx(shell.primarySmall)).children(pt ? "Assinar selecionados" : "Sign selected")
             : null,
         )
       : null,
