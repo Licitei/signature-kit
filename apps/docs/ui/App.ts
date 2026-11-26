@@ -29,10 +29,10 @@ import type { IconName } from "./icons";
 import { mobileMenuView, navMenuView, NavMenuKind } from "./navbar";
 import { pdfCorePath, pdfCoreTitle, pdfCoreView } from "./pdf-core-page";
 import { AppRoute, homePath, pagePath } from "./routes";
-import { SigningMount } from "./signing-mount";
 import { siteOrigin } from "./site-origin";
 import { cx } from "./styles";
 import { LoadTheme, SaveTheme, Theme } from "./theme";
+import { signingView } from "./signing-view";
 import { FaqIndex, toolLanding, toolPageAt, toolPages } from "./tool-pages";
 import { initialToolWidget, ToolsMount, toolView, ToolWidgetState } from "./tool-view";
 import type { ToolWidgetId } from "./tool-view";
@@ -77,7 +77,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   ChangedHomeDrag: { over: Schema.Boolean },
   DroppedHomeFiles: { files: Schema.Array(Schema.instanceOf(File)) },
   DeliveredDroppedPdfs: { ok: Schema.Boolean },
-  MountedSigning: {},
   MovedToc: { id: Schema.String },
   RequestedPageMarkdown: { mode: PageCopyMode },
   CopiedPageMarkdown: { ok: Schema.Boolean, mode: PageCopyMode },
@@ -107,9 +106,7 @@ const Model = Schema.Struct({
   toastRequest: Schema.Int,
   openFaq: Schema.NullOr(FaqIndex),
   signerRequested: Schema.Boolean,
-  signerMounted: Schema.Boolean,
   homeDragOver: Schema.Boolean,
-  pendingPdfs: Schema.Array(Schema.instanceOf(File)),
   tocActive: Schema.String,
   tools: ToolWidgetState,
   pageMenuOpen: Schema.Boolean,
@@ -179,6 +176,10 @@ const DeliverDroppedPdfs = Command.make(
   { args: { files: Schema.Array(Schema.instanceOf(File)) } },
   ({ files }) =>
     Effect.gen(function* () {
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (document.querySelector("[data-signing-ready]") !== null) break;
+        yield* Effect.sleep("100 millis");
+      }
       const input = document.querySelector<HTMLInputElement>(
         "[data-overlay-panel] input[name=pdf]",
       );
@@ -473,7 +474,7 @@ const footerView = (
       ),
       ...footerColumns.map((column) =>
         h.nav
-          .key(column.title)
+          .key(`footer-${column.title}`)
           .attr("class", cx(shell.footerNav))
           .attr("aria-label", column.title)
           .children(
@@ -497,7 +498,7 @@ const docsNavView = (
 ): View.Input<AppMessage> =>
   h.div.attr("class", cx("docs-navigation", prose.navigation)).children(
     ...docsNavigation().map((group, index) =>
-      h.nav.key(group.title).attr("aria-label", group.title).children(
+      h.nav.key(`docs-${index}`).attr("aria-label", group.title).children(
         h.h2
           .attr("class", cx(prose.navTitle, index === 0 && prose.navTitleFirst))
           .children(icon(h, groupIcon(group.title)), group.title),
@@ -669,9 +670,7 @@ export const App = AppDef.make({
     toastRequest: 0,
     openFaq: null,
     signerRequested: false,
-    signerMounted: false,
     homeDragOver: false,
-    pendingPdfs: [],
     tocActive: "",
     tools: initialToolWidget,
     pageMenuOpen: false,
@@ -774,21 +773,10 @@ export const App = AppDef.make({
         overlayKind: "signer",
         signerRequested: true,
       });
-      return $.model.signerMounted
-        ? opened.run(DeliverDroppedPdfs.make({ files }))
-        : opened.evolve({ pendingPdfs: files });
+      return opened.run(DeliverDroppedPdfs.make({ files }));
     },
 
     DeliveredDroppedPdfs: ($) => $,
-
-    MountedSigning: ($) => {
-      const next = $.evolve({ signerMounted: true });
-      return $.model.pendingPdfs.length === 0
-        ? next
-        : next
-            .evolve({ pendingPdfs: [] })
-            .run(DeliverDroppedPdfs.make({ files: $.model.pendingPdfs }));
-    },
 
     MovedToc: ($, { id }) => $.evolve({ tocActive: id }),
 
@@ -887,14 +875,8 @@ export const App = AppDef.make({
     const toc = docsContent !== undefined ? tableOfContents(docsContent.nodes) : [];
     const results = searchResultsOf(model.query);
 
-    const signerPanel = h.div
-      .attr("data-signing", "")
-      .onMount(SigningMount({}).pipe(Mount.map(() => AppMessage.MountedSigning())))
-      .children(
-        h.p
-          .attr("class", cx(overlayStyles.hint))
-          .children("O formulário de assinatura está sendo migrado para a nova runtime."),
-      );
+    const signerPanel = (preset?: "lote" | "rubrica") =>
+      signingView(h, preset);
 
     const toolWidget = (tool: ToolWidgetId) =>
       toolView(
@@ -1225,7 +1207,7 @@ export const App = AppDef.make({
                     ...toolLanding(
                       h,
                       toolPage,
-                      toolPage.kind === "signer" ? signerPanel : toolWidget(toolPage.kind),
+                      toolPage.kind === "signer" ? signerPanel(toolPage.preset) : toolWidget(toolPage.kind),
                       {
                         open:
                           model.openFaq === null ? Option.none() : Option.some(model.openFaq),
@@ -1459,7 +1441,7 @@ export const App = AppDef.make({
                 h.div.attr("class", cx(overlayStyles.body)).children(
                   h.div
                     .attr("hidden", model.overlayKind === "signer" ? undefined : "")
-                    .children(signerPanel),
+                    .children(signerPanel()),
                   h.div
                     .attr("hidden", model.overlayKind === "menu" ? undefined : "")
                     .children(
