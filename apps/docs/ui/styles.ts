@@ -16,15 +16,9 @@ type StyleArg = StyleXArray<
   | Readonly<[CompiledStyles, InlineStyles]>
 >;
 
-interface StyleableBuilder<out B> {
-  readonly class: (...tokens: ReadonlyArray<string | false | null | undefined>) => B;
-  readonly style: (style: Record<string, string>) => B;
-}
+const kebab = (key: string) => key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 
-export const sx = <B extends StyleableBuilder<B>, const C extends ReadonlyArray<StyleArg | string>>(
-  builder: B,
-  ...styles: C
-): B => {
+const resolve = (styles: ReadonlyArray<StyleArg | string>) => {
   const names: Array<string> = [];
   const compiled: Array<StyleArg> = [];
   for (const style of styles) {
@@ -33,11 +27,30 @@ export const sx = <B extends StyleableBuilder<B>, const C extends ReadonlyArray<
   }
   const result = stylex.props(...compiled);
   if (result.className !== undefined && result.className.length > 0) names.push(result.className);
-  const styled = names.length > 0 ? builder.class(...names) : builder;
-  if (result.style === undefined) return styled;
-  const inline: Record<string, string> = {};
-  for (const [key, value] of Object.entries(result.style)) {
-    if (value !== undefined) inline[key] = String(value);
-  }
-  return Object.keys(inline).length > 0 ? styled.style(inline) : styled;
+  const inline =
+    result.style === undefined
+      ? ""
+      : Object.entries(result.style)
+          .flatMap(([key, value]) => (value === undefined ? [] : [`${kebab(key)}: ${String(value)}`]))
+          .join("; ");
+  return { className: names.join(" "), inline };
+};
+
+export const cx = <const C extends ReadonlyArray<StyleArg | string>>(...styles: C): string =>
+  resolve(styles).className;
+
+interface AttrBuilder<R> {
+  attr(name: string, value: string | undefined): R;
+}
+
+export const sx = <
+  R,
+  B extends AttrBuilder<R>,
+  const C extends ReadonlyArray<StyleArg | string>,
+>(
+  builder: B,
+  ...styles: C
+): R => {
+  const { className, inline } = resolve(styles);
+  return builder.attr("class", className);
 };

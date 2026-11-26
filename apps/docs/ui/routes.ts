@@ -42,3 +42,5 @@ export const AppRoute = Route.union({
 export type AppRoute = typeof AppRoute.Type;
 
 export const homePath = (locale: Locale) => AppRoute.print(AppRoute.Home({ params: { locale } }));
+
+export const pagePath = (locale: Locale, path: string) => `/${locale}/${path}`;

@@ -1,0 +1,123 @@
+import { pagePath, type Locale } from "./routes";
+export type { Locale } from "./routes";
+import { Effect, Schema } from "effect";
+import GithubSlugger from "github-slugger";
+import { toString } from "mdast-util-to-string";
+import remarkGfm from "remark-gfm";
+import remarkMdx from "remark-mdx";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { parseDocument } from "yaml";
+
+const sources = import.meta.glob<string>("../content/{docs,blog,changelog}/**/*.mdx", {
+  eager: true,
+  query: "?raw",
+  import: "default",
+});
+const metadata = import.meta.glob<string>("../content/docs/**/meta*.json", {
+  eager: true,
+  query: "?raw",
+  import: "default",
+});
+const Frontmatter = Schema.Struct({
+  title: Schema.String,
+  description: Schema.optional(Schema.String),
+  date: Schema.optional(Schema.String),
+  author: Schema.optional(Schema.String),
+  tags: Schema.optional(Schema.Array(Schema.String)),
+});
+const ParsedFrontmatter = Schema.Struct({ valid: Schema.Literal(true), value: Frontmatter });
+const Navigation = Schema.Struct({ title: Schema.String, pages: Schema.Array(Schema.String) });
+const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMdx);
+type NativeNode = ReturnType<typeof parser.parse>["children"][number];
+export type ContentNode = NativeNode;
+
+export const parseContent = (source: string) => {
+  const lines = source.split("\n");
+  const start = lines[0]?.trim() === "---";
+  const end = start ? lines.findIndex((line, index) => index > 0 && line.trim() === "---") : -1;
+  const document = parseDocument(end < 0 ? "" : lines.slice(1, end).join("\n"));
+  // [allow-run: static content is validated at the application boundary]
+  const { value } = Effect.runSync(
+    Schema.decodeUnknownEffect(ParsedFrontmatter)({
+      valid: start && end >= 0 && document.errors.length === 0,
+      value: document.errors.length === 0 ? document.toJS() : undefined,
+    }).pipe(Effect.orDie),
+  );
+  const tree = parser.parse(lines.slice(end + 1).join("\n"));
+  return { ...value, nodes: tree.children };
+};
+
+export const contentPaths = () =>
+  Object.keys(sources).map((path) => path.slice("../content/".length, -4));
+export const resolveContent = (locale: Locale, section: string, slug: string) => {
+  const path = `../content/${section}/${slug || "index"}${locale === "pt-BR" ? ".pt-BR" : ""}.mdx`;
+  const source = sources[path];
+  return source === undefined ? undefined : parseContent(source);
+};
+export const docsNavigation = (locale: Locale) => {
+  const suffix = locale === "pt-BR" ? ".pt-BR" : "";
+  const read = (dir: string) => {
+    const raw = metadata[`../content/docs/${dir}meta${suffix}.json`];
+    if (raw === undefined) return undefined;
+    const parsed = Schema.decodeUnknownOption(Navigation)(JSON.parse(raw));
+    return parsed._tag === "Some" ? parsed.value : undefined;
+  };
+  const root = read("");
+  if (root === undefined) return [];
+  return root.pages.flatMap((part) => {
+    const group = read(`${part}/`);
+    if (group !== undefined)
+      return [
+        {
+          title: group.title,
+          links: group.pages.flatMap((page) => {
+            const content = resolveContent(locale, "docs", `${part}/${page}`);
+            return content !== undefined
+              ? [
+                  {
+                    title: content.title,
+                    href: pagePath(locale, `docs/${part}/${page}`),
+                  },
+                ]
+              : [];
+          }),
+        },
+      ];
+    const content = resolveContent(locale, "docs", part);
+    return content !== undefined
+      ? [
+          {
+            title: root.title,
+            links: [
+              {
+                title: content.title,
+                href: pagePath(locale, `docs${part === "index" ? "" : `/${part}`}`),
+              },
+            ],
+          },
+        ]
+      : [];
+  });
+};
+
+export const expressionText = (
+  node: Extract<ContentNode, { type: "mdxTextExpression" | "mdxFlowExpression" }>,
+) => {
+  const body = node.data?.estree?.body;
+  if (body?.length === 0) return "";
+  const expression =
+    body?.length === 1 && body[0]?.type === "ExpressionStatement" ? body[0].expression : undefined;
+  if (
+    expression?.type === "Literal" &&
+    (typeof expression.value === "string" || typeof expression.value === "number")
+  )
+    return String(expression.value);
+  if (
+    expression?.type === "Literal" &&
+    (typeof expression.value === "boolean" || expression.value === null)
+  )
+    return "";
+  throw new Error(`Unsupported MDX expression: ${node.value}`);
+};
+
