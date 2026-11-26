@@ -1,11 +1,11 @@
 ---
-title: Repair missing PDF catalog types during edits
+title: Reparo do tipo ausente no catálogo do PDF
 date: 2026-11-18T13:26:35.317Z
 packages:
   "@signature-kit/pdf-core":
     version: 0.2.0
 ---
 
-## Repair missing PDF catalog types during edits
+## Reparo do tipo ausente no catálogo do PDF
 
-When an edit writes the document catalog, the PDF core adds a missing `/Type /Catalog` in the same revision. Signing includes the repaired catalog in the bytes covered by the signature.
+Quando uma edição grava o catálogo do documento e falta a entrada `/Type /Catalog`, o núcleo de PDF a adiciona na mesma revisão. O catálogo reparado fica dentro dos bytes cobertos pela assinatura.

@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import * as Server from "foldkit/experimental/server";
-import { parseContent, renderContent } from "./content";
-import type { Locale } from "./content";
+import { renderContent, resolveContent } from "./content";
+import { parseContent } from "./content-parse";
 import { Flags, init } from "./main";
 import type { Model } from "./main";
 import { Runtime } from "foldkit";
@@ -80,17 +80,11 @@ it("keeps source for invalid syntax without an unhandled rejection", async () =>
   window.removeEventListener("unhandledrejection", listener);
 }, 20_000);
 
-it("renders localized SSR card grids with individual direct children", async () => {
-  for (const locale of ["en-US", "pt-BR"] satisfies Locale[]) {
-    const titles = locale === "pt-BR" ? ["Arquitetura", "Conceitos"] : ["Architecture", "Concepts"];
-    const page = parseContent(`---
-title: Fixture
----
-
-<Cards>
-  <Card title="${titles[0]}" href="/architecture" />
-  <Card title="${titles[1]}" href="/concepts" />
-</Cards>`);
+it("renders SSR card grids with individual direct children", async () => {
+  {
+    const page = resolveContent("docs", "");
+    expect(page).toBeDefined();
+    if (page === undefined) return;
     const result = await Effect.runPromise(
       Server.renderToString<Model, never, typeof Flags.Type>(
         {
@@ -101,15 +95,15 @@ title: Fixture
             body: h.main([], renderContent(page.nodes, h)),
           }),
         },
-        { flags: { locale, path: "/docs" }, isHydratable: false },
+        { flags: { path: "/docs" }, isHydratable: false },
       ),
     );
     const doc = new DOMParser().parseFromString(result.html, "text/html");
     const grids = doc.querySelectorAll(".cards");
-    expect(grids).toHaveLength(1);
+    expect(grids).toHaveLength(2);
     for (const grid of grids) {
       expect(grid.parentElement?.tagName).not.toBe("P");
-      expect([...grid.children].map((child) => child.textContent)).toEqual(titles);
+      expect(grid.children).toHaveLength(4);
       expect(
         [...grid.children].every(
           (child) => child.classList.contains("card") && child.tagName === "A",
@@ -133,7 +127,7 @@ it("preserves inline content around a card grid", async () => {
           body: h.main([], renderContent(page.nodes, h)),
         }),
       },
-      { flags: { locale: "en-US", path: "/docs" }, isHydratable: false },
+      { flags: { path: "/docs" }, isHydratable: false },
     ),
   );
   const doc = new DOMParser().parseFromString(result.html, "text/html");

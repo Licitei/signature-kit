@@ -1,13 +1,12 @@
-import { homeRoute, pageRoute, parsePublicUrl } from "./routes";
+import { homeRoute, legacyLocaleRedirect, pageRoute, parsePublicUrl } from "./routes";
 export { parsePublicUrl } from "./routes";
 import { Effect, Schema } from "effect";
-import en from "../messages/en-US.json";
-import pt from "../messages/pt-BR.json";
+import { DOMImplementation, XMLSerializer } from "@xmldom/xmldom";
 import * as Server from "foldkit/experimental/server";
 import { Flags, init, createView } from "./main";
-import { createArticleCatalog } from "./articles";
+import { articleCrop, articleCrops, createArticleCatalog } from "./articles";
 import { contentPaths, resolveContent } from "./content";
-import { createFeeds, escapeXml } from "./feeds";
+import { createFeeds } from "./feeds";
 import { SearchQuery } from "./search";
 import {
   captureServerEvent,
@@ -15,7 +14,13 @@ import {
   defaultServerAnalyticsLayer,
 } from "../lib/posthog/server";
 import { feedbackResponse } from "./feedback-server";
+import { agentMeta, agentResponse } from "./agents";
+import { toolPageAt, toolPageStructuredData, toolPages } from "./tool-pages";
+import { pdfCoreDescription, pdfCorePath, pdfCoreStructuredData } from "./pdf-core-page";
 import { siteOrigin } from "./site-origin";
+import { notFoundPage } from "./not-found";
+import geistFont from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
+import geistMonoFont from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url";
 
 export const createServerComposition = (
   source: {
@@ -28,17 +33,17 @@ export const createServerComposition = (
   const { feedResponse } = createFeeds(source);
   const view = createView(source);
   const prerenderPaths = [
-    homeRoute({ locale: "en-US" }),
-    homeRoute({ locale: "pt-BR" }),
+    homeRoute({}),
+    ...toolPages.map((page) => pageRoute({ path: page.path })),
+    pdfCorePath,
     ...articlePaths(),
     ...tagPaths(),
     ...source
       .paths()
       .filter((path) => path.startsWith("docs/"))
       .map((path) => {
-        const locale = path.endsWith(".pt-BR") ? "pt-BR" : "en-US";
-        const slug = path.slice(5).replace(/\.pt-BR$/, "");
-        return pageRoute({ locale, path: slug === "index" ? "docs" : `docs/${slug}` });
+        const slug = path.slice(5);
+        return pageRoute({ path: slug === "index" ? "docs" : `docs/${slug}` });
       }),
   ];
   const MetadataSchema = Schema.Union([
@@ -48,7 +53,6 @@ export const createServerComposition = (
       value: Schema.String,
       property: Schema.Boolean,
     }),
-    Schema.Struct({ kind: Schema.Literal("link"), language: Schema.String, href: Schema.String }),
   ]);
   type Metadata = typeof MetadataSchema.Type;
 
@@ -58,75 +62,50 @@ export const createServerComposition = (
         ? new URL(application.canonical)
         : undefined;
     if (url === undefined) return undefined;
-    const locale = application.lang === "pt-BR" ? "pt-BR" : "en-US";
     const route = parsePublicUrl(url.href);
     const path = route?._tag === "Page" ? `/${route.path}` : "";
     const articleMatch = /^\/(blog|changelog)\/([^/]+)$/.exec(path);
     const section = articleMatch?.[1] === "blog" ? "blog" : "changelog";
     const slug =
       articleMatch !== null
-        ? (articles(route?.locale === "pt-BR" ? "pt-BR" : "en-US", section).find(
-            (entry) => encodeURIComponent(entry.slug) === articleMatch[2],
-          )?.slug ?? "")
+        ? (articles(section).find((entry) => encodeURIComponent(entry.slug) === articleMatch[2])
+            ?.slug ?? "")
         : "";
     const article =
-      articleMatch !== null && slug !== "tags"
-        ? source.resolve(route?.locale === "pt-BR" ? "pt-BR" : "en-US", section, slug)
-        : undefined;
+      articleMatch !== null && slug !== "tags" ? source.resolve(section, slug) : undefined;
     const docs =
       path === "/docs" || path.startsWith("/docs/")
-        ? source.resolve(locale, "docs", path.slice(6))
+        ? source.resolve("docs", path.slice(6))
         : undefined;
     const tagPath = path === "/blog/tags" || path.startsWith("/blog/tags/");
-    const descriptions =
-      locale === "pt-BR"
-        ? {
-            blog: "Artigos sobre assinaturas digitais, TypeScript e infraestrutura Effect-native.",
-            tags: "Explore os artigos por assunto.",
-            changelog: "Notas de versão dos pacotes SignatureKit.",
-          }
-        : {
-            blog: "Articles about digital signatures, TypeScript, and Effect-native infrastructure.",
-            tags: "Explore articles by topic.",
-            changelog: "Release notes for SignatureKit packages.",
-          };
     const description =
       article?.description ??
       docs?.description ??
       (tagPath
-        ? descriptions.tags
+        ? "Explore os artigos por assunto."
         : path === "/blog"
-          ? descriptions.blog
+          ? "Artigos sobre assinatura digital no Brasil, TypeScript e Effect."
           : path === "/changelog"
-            ? descriptions.changelog
-            : path === "/search"
-              ? locale === "pt-BR"
-                ? "Busque na documentação do SignatureKit."
-                : "Search the SignatureKit documentation."
-              : locale === "pt-BR"
-                ? pt.hero_subhead
-                : en.hero_subhead);
+            ? "Notas de versão dos pacotes do SignatureKit."
+            : path === pdfCorePath
+              ? pdfCoreDescription
+              : toolPageAt(path) !== undefined
+                ? (toolPageAt(path)?.description ?? "")
+                : path === "/search"
+                  ? "Busque na documentação do SignatureKit."
+                  : "Assine PDF (PAdES) e XML (XML-DSig) com certificado ICP-Brasil, no servidor ou no navegador. Biblioteca open source em TypeScript.");
     const meta = (key: string, value: string, property = false): Metadata => ({
       kind: "meta",
       key,
       value,
       property,
     });
-    const link = (language: string, href: string): Metadata => ({ kind: "link", language, href });
-    const candidates = (["en-US", "pt-BR"] satisfies ("en-US" | "pt-BR")[]).filter((candidate) => {
-      if (article !== undefined) return Boolean(source.resolve(candidate, section, slug));
-      if (tagPath && path !== "/blog/tags")
-        return blogTags(candidate).some((tag) => encodeURIComponent(tag.slug) === path.slice(11));
-      if (docs !== undefined) return Boolean(source.resolve(candidate, "docs", path.slice(6)));
-      return true;
-    });
-    const alternate = (candidate: "en-US" | "pt-BR") =>
-      `${siteOrigin}${path === "" ? homeRoute({ locale: candidate }) : pageRoute({ locale: candidate, path: path.slice(1) })}`;
     const elements = [
       meta("og:site_name", "SignatureKit", true),
       meta("og:type", article !== undefined ? "article" : "website", true),
-      meta("og:locale", locale === "pt-BR" ? "pt_BR" : "en_US", true),
+      meta("og:locale", "pt_BR", true),
       meta("og:title", application.title, true),
+      meta("og:image", `${siteOrigin}${url.pathname === "/" ? "/index" : url.pathname}.webp`, true),
       meta("twitter:card", "summary"),
       meta("twitter:title", application.title),
       ...(description !== ""
@@ -136,50 +115,128 @@ export const createServerComposition = (
             meta("twitter:description", description),
           ]
         : []),
-      ...candidates.map((candidate) => link(candidate, alternate(candidate))),
-      ...(candidates.length > 0
-        ? [
-            link(
-              "x-default",
-              alternate(candidates.includes("en-US") ? "en-US" : (candidates[0] ?? "en-US")),
-            ),
-          ]
-        : []),
-      ...(path === "/search" || route?.locale !== locale ? [meta("robots", "noindex")] : []),
+      ...(path === "/search" ? [meta("robots", "noindex")] : []),
     ];
-    return elements;
+    return { elements, description };
   };
   const renderDocument: Server.DocumentRenderer = (application, assets) => {
-    const elements = metadata(application);
-    if (elements === undefined) return Server.renderDocument(application, assets);
-    const head = elements
-      .map((item) =>
-        item.kind === "meta"
-          ? `<meta ${item.property ? "property" : "name"}="${escapeXml(item.key)}" content="${escapeXml(item.value)}" />`
-          : `<link rel="alternate" hreflang="${escapeXml(item.language)}" href="${escapeXml(item.href)}" />`,
+    const data = metadata(application);
+    if (data === undefined) return Server.renderDocument(application, assets);
+    const document = new DOMImplementation().createDocument(null, "metadata", null);
+    const serializer = new XMLSerializer();
+    const head = data.elements
+      .map((metadata) => {
+        const element = document.createElement(metadata.kind);
+        element.setAttribute(metadata.property ? "property" : "name", metadata.key);
+        element.setAttribute("content", metadata.value);
+        return serializer.serializeToString(element);
+      })
+      .join("");
+    const toolPage = toolPages.find(
+      (page) => application.canonical === `${siteOrigin}/${page.path}`,
+    );
+    const structuredData =
+      application.canonical === `${siteOrigin}${pdfCorePath}`
+        ? pdfCoreStructuredData(siteOrigin)
+        : toolPage === undefined
+          ? undefined
+          : toolPageStructuredData(toolPage, siteOrigin);
+    const jsonLd =
+      structuredData === undefined
+        ? ""
+        : `<script type="application/ld+json">${JSON.stringify(structuredData).replaceAll("<", "\\u003c")}</script>`;
+    const pathname = new URL(application.canonical ?? siteOrigin).pathname;
+    const markdownLink =
+      pathname === "/docs" || pathname.startsWith("/docs/")
+        ? `<link rel="alternate" type="text/markdown" href="${pathname}.md">`
+        : "";
+    const agentTags = Object.entries(agentMeta)
+      .map(
+        ([key, value]) =>
+          `<meta name="agent:${key}" content="${value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}">`,
       )
       .join("");
-    return Server.renderDocument(application, assets, { head });
+    const lightPage = toolPages.find((page) => `/${page.path}` === pathname)?.tone === "light";
+    const heroPreload = lightPage
+      ? ""
+      : '<link rel="preload" as="image" href="/landing/hero-chapada.webp" fetchpriority="high">';
+    const agentHead = `<link rel="icon" type="image/svg+xml" href="/favicon.svg">${heroPreload}<link rel="preload" as="font" type="font/woff2" href="${geistFont}" crossorigin><link rel="preload" as="font" type="font/woff2" href="${geistMonoFont}" crossorigin>${agentTags}${markdownLink}<link rel="help" type="text/plain" href="/llms.txt"><script type="module" src="/webmcp.js"></script>`;
+    return Server.renderDocument(application, assets, { head: head + jsonLd + agentHead });
   };
+  const notFound = () =>
+    new Response(notFoundPage(geistFont), {
+      status: 404,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
   const renderPage = async (request: Request, buildId?: string): Promise<Server.EntryResult> => {
+    const agent = await Effect.runPromise(agentResponse(request));
+    if (agent !== undefined) return Server.Responded(agent);
     const feedback = await Effect.runPromise(feedbackResponse(request));
     if (feedback !== undefined) return Server.Responded(feedback);
     const feed = await Effect.runPromise(feedResponse(request));
     if (feed !== undefined) {
       const parsed = parsePublicUrl(request.url);
       if (parsed?._tag === "Page" && parsed.path === "blog/rss.xml" && feed.status === 200)
-        await captureServerEvent("blog_rss_requested", request, { locale: parsed.locale });
+        await captureServerEvent("blog_rss_requested", request, {});
       return Server.Responded(feed);
     }
     const path = new URL(request.url).pathname;
-    if (path === "/")
-      return Server.Responded(
-        Response.redirect(new URL(homeRoute({ locale: "en-US" }), request.url), 302),
+    const parsedImage = parsePublicUrl(request.url);
+    if (
+      parsedImage?._tag === "Page" &&
+      parsedImage.path.endsWith(".webp") &&
+      !path.startsWith("/landing/")
+    ) {
+      const imagePath = parsedImage.path.slice(0, -5);
+      if (imagePath === "") return Server.Responded(new Response("Not found", { status: 404 }));
+      const pagePath = imagePath === "index" ? homeRoute({}) : pageRoute({ path: imagePath });
+      const page = await renderPage(new Request(`${siteOrigin}${pagePath}`), buildId);
+      if (page._tag !== "Rendered")
+        return Server.Responded(new Response("Not found", { status: 404 }));
+      if (request.method !== "GET" && request.method !== "HEAD")
+        return Server.Responded(
+          new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } }),
+        );
+      const data = metadata(page.application);
+      if (data === undefined) return Server.Responded(new Response("Not found", { status: 404 }));
+      const { SocialImage, socialImageLayer } = await import("./social-image");
+      const bytes = await Effect.runPromise(
+        Effect.gen(function* () {
+          const social = yield* SocialImage;
+          return yield* social.render({
+            title: page.application.title.replace(/ (\||—) SignatureKit$/, ""),
+            description: data.description,
+            eyebrow: imagePath.startsWith("docs")
+              ? "Documentação"
+              : imagePath.startsWith("blog")
+                ? "Blog"
+                : imagePath.startsWith("changelog")
+                  ? "Notas de versão"
+                  : (toolPageAt(`/${imagePath}`)?.social ??
+                    (`/${imagePath}` === pdfCorePath ? "Motor de PDF em Rust e Wasm" : undefined) ??
+                    "Open source · TypeScript · ICP-Brasil"),
+            site: new URL(siteOrigin).host,
+            ...(imagePath.startsWith("blog/")
+              ? { crop: articleCrops[articleCrop(imagePath.slice(5))] ?? "center bottom" }
+              : {}),
+          });
+        }).pipe(Effect.provide(socialImageLayer)),
+        { signal: request.signal },
       );
+      return Server.Responded(
+        new Response(request.method === "HEAD" ? null : new Uint8Array(bytes), {
+          headers: { "Content-Type": "image/webp" },
+        }),
+      );
+    }
+    const legacy = legacyLocaleRedirect(path);
+    if (legacy !== undefined) {
+      const target = new URL(legacy, request.url);
+      target.search = new URL(request.url).search;
+      return Server.Responded(Response.redirect(target, 301));
+    }
     const parsedRoute = parsePublicUrl(request.url);
-    if (parsedRoute === undefined)
-      return Server.Responded(new Response("Not found", { status: 404 }));
-    const locale = parsedRoute.locale;
+    if (parsedRoute === undefined) return Server.Responded(notFound());
     const route = parsedRoute._tag === "Page" ? `/${parsedRoute.path}` : "";
     const docs = route === "/docs" || route.startsWith("/docs/");
     const section =
@@ -188,26 +245,25 @@ export const createServerComposition = (
         : route === "/changelog" || route.startsWith("/changelog/")
           ? "changelog"
           : undefined;
-    if (route !== "" && route !== "/search" && !docs && section === undefined)
-      return Server.Responded(new Response("Not found", { status: 404 }));
-    if (docs && source.resolve(locale, "docs", route.slice(6)) === undefined)
-      return Server.Responded(new Response("Not found", { status: 404 }));
+    const signing = toolPageAt(route) !== undefined || route === pdfCorePath;
+    if (route !== "" && route !== "/search" && !docs && section === undefined && !signing)
+      return Server.Responded(notFound());
+    if (docs && source.resolve("docs", route.slice(6)) === undefined)
+      return Server.Responded(notFound());
     const tagRoute = route === "/blog/tags" || route.startsWith("/blog/tags/");
     if (
       tagRoute &&
       route !== "/blog/tags" &&
-      !blogTags(locale).some((tag) => encodeURIComponent(tag.slug) === route.slice(11))
+      !blogTags().some((tag) => encodeURIComponent(tag.slug) === route.slice(11))
     )
-      return Server.Responded(new Response("Not found", { status: 404 }));
+      return Server.Responded(notFound());
     if (
       section !== undefined &&
       !tagRoute &&
       route !== `/${section}` &&
-      !articles(locale, section).some(
-        (entry) => entry.href === pageRoute({ locale, path: route.slice(1) }),
-      )
+      !articles(section).some((entry) => entry.href === pageRoute({ path: route.slice(1) }))
     )
-      return Server.Responded(new Response("Not found", { status: 404 }));
+      return Server.Responded(notFound());
     const rawQuery = route === "/search" ? (new URL(request.url).searchParams.get("q") ?? "") : "";
     if (route === "/search" && request.method === "GET" && analytics !== undefined)
       await Effect.runPromise(
@@ -219,10 +275,7 @@ export const createServerComposition = (
     const decodedQuery = Schema.decodeUnknownOption(SearchQuery)(rawQuery);
     const query = decodedQuery._tag === "Some" ? decodedQuery.value : "";
     const application = await Effect.runPromise(
-      Server.renderToString(
-        { Flags, init, view },
-        { flags: { locale, path: route, query }, buildId },
-      ),
+      Server.renderToString({ Flags, init, view }, { flags: { path: route, query }, buildId }),
     );
     return Server.Rendered(application);
   };
