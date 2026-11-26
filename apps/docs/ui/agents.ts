@@ -1,20 +1,9 @@
 import { toolPages } from "./tool-pages";
 import { Effect } from "effect";
 import { pagePath } from "./routes";
-import { contentPaths, docsNavigation, resolveContent } from "./content";
+import { contentPaths, contentSource, docsNavigation, resolveContent } from "./content";
 import { searchDocs } from "./search";
 import { siteOrigin } from "./site-origin";
-
-const sources = import.meta.glob<string>("../content/{docs,blog,changelog}/**/*.mdx", {
-  eager: true,
-  query: "?raw",
-  import: "default",
-});
-
-const contentSource = (section: string, slug: string) => {
-  const base = `../content/${section}/${slug || "index"}`;
-  return sources[`${base}.pt-BR.mdx`] ?? sources[`${base}.mdx`];
-};
 
 const attribute = (source: string, name: string) =>
   new RegExp(`${name}="([^"]*)"`).exec(source)?.[1] ?? "";

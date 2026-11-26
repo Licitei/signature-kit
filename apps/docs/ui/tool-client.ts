@@ -4,9 +4,6 @@ import type { PdfSignatureVerification } from "@signature-kit/engine/rpc";
 import { Effect, Redacted, Schema } from "effect";
 import { captureDocsEvent } from "../foldkit/analytics";
 
-export const ToolId = Schema.Literals(["verify", "certificate"]);
-export type ToolId = typeof ToolId.Type;
-
 export const toolErrorMessages: Record<LocalErrorCode, string> = {
   staleHandle: "O documento não está mais disponível. Recarregue a página.",
   unknownHandle: "O documento não está mais disponível. Recarregue a página.",

@@ -2,7 +2,7 @@ import * as stylex from "@stylexjs/stylex";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import type { ContentNode } from "./content";
-import type { ReleaseCover } from "../foldkit/content-parse";
+import type { ReleaseCover } from "./content";
 import { renderContent } from "./render-content";
 import { brandMark } from "./home";
 import { prose } from "../foldkit/styles/prose";

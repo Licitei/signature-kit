@@ -18,12 +18,64 @@ const metadata = import.meta.glob<string>("../content/docs/**/meta*.json", {
   query: "?raw",
   import: "default",
 });
+export const ReleaseCover = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("spans"),
+    caption: Schema.String,
+    package: Schema.optional(Schema.String),
+    spans: Schema.Array(
+      Schema.Struct({ name: Schema.String, start: Schema.Finite, width: Schema.Finite }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("pages"),
+    caption: Schema.String,
+    package: Schema.optional(Schema.String),
+    total: Schema.Finite,
+    selected: Schema.Array(Schema.Finite),
+    code: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("metric"),
+    caption: Schema.String,
+    package: Schema.optional(Schema.String),
+    before: Schema.String,
+    after: Schema.String,
+    delta: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("anchor"),
+    caption: Schema.String,
+    package: Schema.optional(Schema.String),
+    code: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("states"),
+    caption: Schema.String,
+    package: Schema.optional(Schema.String),
+    states: Schema.Array(Schema.String),
+    code: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("bytes"),
+    caption: Schema.String,
+    package: Schema.optional(Schema.String),
+    bytes: Schema.String,
+    highlight: Schema.Tuple([Schema.Finite, Schema.Finite]),
+    code: Schema.String,
+  }),
+]);
+export type ReleaseCover = typeof ReleaseCover.Type;
 const Frontmatter = Schema.Struct({
   title: Schema.String,
   description: Schema.optional(Schema.String),
   date: Schema.optional(Schema.String),
   author: Schema.optional(Schema.String),
   tags: Schema.optional(Schema.Array(Schema.String)),
+  cover: Schema.optional(ReleaseCover),
+  packages: Schema.optional(
+    Schema.Record(Schema.String, Schema.Struct({ version: Schema.String })),
+  ),
 });
 const ParsedFrontmatter = Schema.Struct({ valid: Schema.Literal(true), value: Frontmatter });
 const Navigation = Schema.Struct({ title: Schema.String, pages: Schema.Array(Schema.String) });
@@ -59,6 +111,8 @@ const sourcePath = (section: string, slug: string) => {
   const base = `../content/${section}/${slug || "index"}`;
   return sources[`${base}.pt-BR.mdx`] !== undefined ? `${base}.pt-BR.mdx` : `${base}.mdx`;
 };
+
+export const contentSource = (section: string, slug: string) => sources[sourcePath(section, slug)];
 
 const parsedContent = new Map<string, ReturnType<typeof parseContent>>();
 export const resolveContent = (section: string, slug: string) => {

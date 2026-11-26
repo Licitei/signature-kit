@@ -1,14 +1,29 @@
 import { Mount } from "@effect/ui";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
-import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import { localClientLayer } from "@signature-kit/browser/client";
 import { LocalError } from "@signature-kit/engine/rpc";
-import { Effect, Option, Schema, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { shell } from "../foldkit/styles/shell";
-import { signing } from "../foldkit/styles/signing";
 import { tools } from "../foldkit/styles/tools";
+import type {
+  CompiledStyles,
+  InlineStyles,
+  StyleXArray,
+  Theme,
+  VarGroup,
+} from "@stylexjs/stylex/lib/types/StyleXTypes";
 import { cx } from "./styles";
-import { icon } from "./tool-pages";
+
+type StyleArg = StyleXArray<
+  | null
+  | undefined
+  | boolean
+  | CompiledStyles
+  | Theme<VarGroup<{}>>
+  | Readonly<[CompiledStyles, InlineStyles]>
+>;
+import { icon, signing } from "./tool-pages";
 import type { IconName } from "./tool-pages";
 import {
   CertificateReport,
@@ -92,8 +107,6 @@ const bridgeDrop = (input: HTMLInputElement) => {
   };
 };
 
-const selectedFile = (input: HTMLInputElement) => Option.fromNullable(input.files?.[0]);
-
 export const ToolsMount = Mount.makeStream(
   "ToolsMount",
   { args: { tool: ToolWidgetId } },
@@ -108,8 +121,9 @@ export const ToolsMount = Mount.makeStream(
             Effect.sync(() => bridgeDrop(input)),
             (unbridge) => Effect.sync(unbridge),
           );
-          return Stream.fromEventListener(input, "change").pipe(
-            Stream.filterMap(() => selectedFile(input)),
+          return Stream.fromEventListener<Event>(input, "change").pipe(
+            Stream.map(() => input.files?.[0]),
+            Stream.filter((file): file is File => file !== undefined),
             Stream.switchMap((file) =>
               Stream.concat(
                 Stream.succeed<ToolWidgetState>({ fileName: file.name, phase: working }),
@@ -145,7 +159,7 @@ export const ToolsMount = Mount.makeStream(
           (unbridge) => Effect.sync(unbridge),
         );
         let current: File | undefined;
-        const readStream = Stream.fromEventListener(form, "submit").pipe(
+        const readStream = Stream.fromEventListener<Event>(form, "submit").pipe(
           Stream.mapEffect((event) =>
             Effect.sync(() => {
               event.preventDefault();
@@ -188,8 +202,9 @@ export const ToolsMount = Mount.makeStream(
             ),
           ),
         );
-        const selectionStream = Stream.fromEventListener(input, "change").pipe(
-          Stream.filterMap(() => selectedFile(input)),
+        const selectionStream = Stream.fromEventListener<Event>(input, "change").pipe(
+          Stream.map(() => input.files?.[0]),
+          Stream.filter((file): file is File => file !== undefined),
           Stream.mapEffect((file) =>
             Effect.sync(() => {
               current = file;
@@ -205,6 +220,9 @@ export const ToolsMount = Mount.makeStream(
         localClientLayer(
           () => new Worker(new URL("./compose-worker.ts", import.meta.url), { type: "module" }),
         ),
+      ),
+      Stream.catch((error: LocalError) =>
+        Stream.succeed(failedState(null, describeError(error))),
       ),
     ),
 );
@@ -259,7 +277,7 @@ export const toolView = <Msg>(
               .children(value),
           ],
     );
-  const root = (children: ReadonlyArray<View.Input<Msg, unknown>>, ...styles: ReadonlyArray<Parameters<typeof cx>[number]>) =>
+  const root = (children: ReadonlyArray<View.Input<Msg, unknown>>, ...styles: ReadonlyArray<StyleArg | string>) =>
     h.section
       .attr("class", cx("ph-no-capture", ...styles))
       .attr("data-analytics-sensitive", "true")
