@@ -6,7 +6,7 @@
   "buildCommand": "cd ../.. && NX_CACHE_DIRECTORY=$PWD/node_modules/.cache/nx PDF_CORE_WASM_CACHE=$PWD/node_modules/.cache/pdf-core-wasm bun run site:build",
   "functions": {
     "server.mjs": {
-      "includeFiles": "apps/docs/dist-foldkit/**"
+      "includeFiles": "apps/docs/dist-ui/**"
     }
   }
 }
