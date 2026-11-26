@@ -1,8 +1,14 @@
 {
   "compilerOptions": {
     "target": "ESNext",
-    "lib": ["dom", "dom.iterable", "esnext"],
-    "types": ["vite/client"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
+    "types": [
+      "vite/client"
+    ],
     "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
@@ -18,41 +24,28 @@
     "incremental": true,
     "tsBuildInfoFile": ".cache/typecheck.tsbuildinfo",
     "paths": {
-      "@/*": ["./*"]
+      "@/*": [
+        "./*"
+      ]
     }
   },
-  "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "vitest.browser.config.ts"],
+  "include": [
+    "**/*.ts",
+    "**/*.tsx"
+  ],
+  "exclude": [
+    "node_modules",
+    "vitest.browser.config.ts",
+    "foldkit",
+    "foldkit.vite.config.ts",
+    "react-components"
+  ],
   "references": [
     {
-      "path": "../../formats/xml"
+      "path": "../../packages/engine"
     },
     {
-      "path": "../signing-domain"
-    },
-    {
-      "path": "../../core/signatures"
-    },
-    {
-      "path": "../../formats/react"
-    },
-    {
-      "path": "../../shared/pdf-core"
-    },
-    {
-      "path": "../../formats/pdf"
-    },
-    {
-      "path": "../../core/i18n"
-    },
-    {
-      "path": "../../shared/cms"
-    },
-    {
-      "path": "../../core/certificates"
-    },
-    {
-      "path": "../../signers/a1"
+      "path": "../../packages/browser"
     }
   ]
 }
