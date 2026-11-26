@@ -24,16 +24,15 @@ export type BatchDemoState = typeof BatchDemoState.Type;
 export const initialBatchDemo: BatchDemoState = Loading.make({});
 
 const submit = (element: Element, phase: string) =>
-  Stream.callback<void>((emit) => {
-    const listener = (event: Event) => {
-      if (event.target === element.querySelector(`form[data-phase="${phase}"]`)) {
+  Stream.fromEventListener(element, "submit").pipe(
+    Stream.filter((event) => event.target === element.querySelector(`form[data-phase="${phase}"]`)),
+    Stream.mapEffect((event) =>
+      Effect.sync(() => {
         event.preventDefault();
-        emit(Effect.succeed(undefined));
-      }
-    };
-    element.addEventListener("submit", listener);
-    return Effect.sync(() => element.removeEventListener("submit", listener));
-  }).pipe(Stream.take(1));
+      }),
+    ),
+    Stream.take(1),
+  );
 
 export const BatchDemoMount = Mount.makeStream("BatchDemoMount", { args: {} }, (element: HTMLElement) =>
   Stream.unwrap(
