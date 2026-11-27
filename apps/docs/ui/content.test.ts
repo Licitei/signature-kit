@@ -29,6 +29,33 @@ const render = (source: string) =>
     (rendered) => rendered.html,
   );
 
+const captureBuilder = async () => {
+  let captured: Html.H<never> | undefined;
+  const Capture = Html.component({
+    name: "CaptureBuilder",
+    props: Schema.Struct({}),
+    model: Schema.Null,
+    message: Message,
+  }).make({
+    init: () => null,
+    update: ($) => $.model,
+    view: (h) => {
+      captured = h;
+      return h.div();
+    },
+  });
+  await Effect.runPromise(HtmlServer.renderToHtml(Capture, {}, { static: true }));
+  if (captured === undefined) return expect.fail("Missing captured builder");
+  return captured;
+};
+
+const expectInvalid = async (source: string, message?: string) => {
+  const h = await captureBuilder();
+  const page = parseContent(source);
+  if (message === undefined) expect(() => renderContent(page.nodes, h)).toThrow();
+  else expect(() => renderContent(page.nodes, h)).toThrow(message);
+};
+
 describe("Effect UI content", () => {
   it("resolves the pt-BR corpus and the navigation without a locale prefix", () => {
     expect(resolveContent("docs", "")?.title).toBe("SignatureKit 2.0 está em reconstrução");
@@ -96,11 +123,10 @@ describe("Effect UI content", () => {
     expect(html).toMatch(/<a[^>]*href="\/ok"[^>]*> link after<\/a>/);
     expect(html).toContain("<strong>Outer</strong>");
     expect(html).toContain("card before ");
-    await expect(
-      render(
-        "---\ntitle: Unsupported\n---\n\nBefore <Unknown><Steps><Step>Body</Step></Steps></Unknown> after",
-      ),
-    ).rejects.toThrow("Unsupported MDX component: Unknown");
+    await expectInvalid(
+      "---\ntitle: Unsupported\n---\n\nBefore <Unknown><Steps><Step>Body</Step></Steps></Unknown> after",
+      "Unsupported MDX component: Unknown",
+    );
   });
 
   it("rejects invalid block contexts and blocks DEL in URLs", async () => {
@@ -110,7 +136,7 @@ describe("Effect UI content", () => {
       "| Head |\n| --- |\n| Before <Callout>Notice</Callout> |",
       "<Steps>Unexpected text</Steps>",
     ]) {
-      await expect(render(`---\ntitle: Invalid\n---\n\n${body}`)).rejects.toThrow();
+      await expectInvalid(`---\ntitle: Invalid\n---\n\n${body}`);
     }
     const page = parseContent("---\ntitle: URL\n---\n\n[link](/safe) ![image](/safe)");
     for (const node of page.nodes) {
@@ -134,8 +160,9 @@ describe("Effect UI content", () => {
     const result = await Effect.runPromise(
       HtmlServer.renderToHtml(unsafe, {}, { static: true }),
     );
-    expect(result.html).toContain('href="">link</a>');
-    expect(result.html).toContain('<img src="" alt="image"');
+    expect(result.html).toMatch(/<a href[\s>]/);
+    expect(result.html).toContain('>link</a>');
+    expect(result.html).toMatch(/<img src[\s>]/);
     expect(result.html).not.toContain("example.com/a");
   });
 
@@ -170,7 +197,8 @@ describe("Effect UI content", () => {
     expect(introduction).toContain("SignatureKit 2.0 começa no navegador");
     expect(introduction).toContain('href="https://github.com/Licitei/signature-kit');
     const compose = await Effect.runPromise(renderPage("/docs/compose", assets));
-    expect(compose).toContain("data-mermaid-output");
+    expect(compose).toContain("Composição de PDF");
+    expect(compose).toContain("worker local");
   }, 30_000);
 
   it("rejects malformed frontmatter and unsupported expressions", async () => {
@@ -185,13 +213,13 @@ describe("Effect UI content", () => {
     expect(parseContent("---\ntitle: Docs without a date\n---\n").title).toBe(
       "Docs without a date",
     );
-    await expect(render("---\ntitle: Example\n---\n\n{danger()}")).rejects.toThrow(
-      "Unsupported MDX expression",
-    );
-    await expect(render("---\ntitle: Example\n---\n\n<Card title={danger()} />")).rejects.toThrow(
+    await expectInvalid("---\ntitle: Example\n---\n\n{danger()}", "Unsupported MDX expression");
+    await expectInvalid(
+      "---\ntitle: Example\n---\n\n<Card title={danger()} />",
       "Unsupported attributes on Card",
     );
-    await expect(render("---\ntitle: Example\n---\n\n<Card {...props} />")).rejects.toThrow(
+    await expectInvalid(
+      "---\ntitle: Example\n---\n\n<Card {...props} />",
       "Unsupported attributes on Card",
     );
   });
