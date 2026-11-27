@@ -75,9 +75,7 @@ describe("feeds", () => {
         .map((entry) => entry.getElementsByTagName("loc")[0]?.textContent ?? "")
         .sort((a, b) => a.localeCompare(b)),
     ).toEqual(
-      expected
-        .map((path) => `https://signaturekit.dev${path}`)
-        .sort((a, b) => a.localeCompare(b)),
+      expected.map((path) => `https://signaturekit.dev${path}`).sort((a, b) => a.localeCompare(b)),
     );
     for (const entry of entries) expect(entry.getElementsByTagName("xhtml:link").length).toBe(0);
     const find = (path: string) =>
@@ -101,11 +99,12 @@ describe("feeds", () => {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
+          const context = yield* Effect.context<never>();
           const server = yield* Effect.acquireRelease(
             Effect.sync(() =>
               createServer((request, reply) => {
                 const handle = async () => {
-                  const result = await Effect.runPromise(
+                  const result = await Effect.runPromiseWith(context)(
                     feedResponse(
                       new Request(
                         `http://${request.headers.host ?? "localhost"}${request.url ?? "/"}`,

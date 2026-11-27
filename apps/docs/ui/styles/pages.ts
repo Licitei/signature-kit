@@ -75,30 +75,6 @@ export const pages = stylex.create({
     display: "grid",
     justifyContent: { default: "start", [desktop]: "center" },
   },
-  codeHero: {
-    backgroundColor: "#061a24",
-    backgroundImage:
-      "linear-gradient(180deg, #061a24 0%, rgba(6, 26, 36, 0.96) 58%, rgba(6, 26, 36, 0.6) 100%), url(/landing/hero-chapada.webp)",
-    backgroundPosition: "center bottom",
-  },
-  codeInner: {
-    display: "grid",
-    gap: { default: "28px", [desktop]: "44px" },
-    maxWidth: "1280px",
-    marginInline: "auto",
-    paddingTop: { default: "36px", [desktop]: "64px" },
-    paddingBottom: { default: "40px", [desktop]: "88px" },
-    paddingInline: "24px",
-  },
-  codeHead: {
-    display: "grid",
-    gridTemplateColumns: { default: "minmax(0, 1fr)", [desktop]: "minmax(0, 7fr) minmax(0, 5fr)" },
-    alignItems: "end",
-    gap: { default: "20px", [desktop]: "64px" },
-  },
-  codeCopy: {
-    gap: "14px",
-  },
   batchHero: {
     backgroundImage:
       "linear-gradient(200deg, rgba(6, 30, 43, 0.5) 0%, rgba(6, 30, 43, 0.9) 46%, rgba(6, 30, 43, 0.96) 100%), url(/landing/hero-chapada.webp)",
@@ -280,10 +256,25 @@ export const pages = stylex.create({
     lineHeight: 1.5,
   },
   engineHero: {
+    position: "relative",
+    isolation: "isolate",
+    overflow: "hidden",
     backgroundColor: "#051720",
     backgroundImage:
       "linear-gradient(180deg, #051720 0%, rgba(5, 23, 32, 0.97) 60%, rgba(5, 23, 32, 0.7) 100%), url(/landing/hero-chapada.webp)",
     backgroundPosition: "center bottom",
+  },
+  engineCanvas: {
+    position: "absolute",
+    inset: 0,
+    width: "100%",
+    height: "100%",
+    pointerEvents: "none",
+    zIndex: -1,
+    maskImage: {
+      default: "linear-gradient(180deg, transparent 2%, #0006 34%, #0004 55%, transparent 89%)",
+      [desktop]: "linear-gradient(105deg, transparent 35%, #000a 61%, black 92%)",
+    },
   },
   engineInner: {
     display: "grid",

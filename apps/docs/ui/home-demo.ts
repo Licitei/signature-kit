@@ -60,20 +60,42 @@ export const DemoMount = Mount.make("DemoMount", { args: {} }, (element: HTMLEle
         ]),
       ).pipe(
         Effect.flatMap(([{ LocalClient, localClientLayer }, composeDsl, { LocalError }]) => {
-          const { Badge, Document, Heading, Page, Paragraph, Row, Rule, SignatureField, Stack, Text } =
-            composeDsl;
+          const {
+            Badge,
+            Document,
+            Heading,
+            Page,
+            Paragraph,
+            Row,
+            Rule,
+            SignatureField,
+            Stack,
+            Text,
+          } = composeDsl;
           const label = (text: string) =>
-            Text(text, { color: "accent", fontSize: "caption", fontWeight: 700, letterSpacing: 1.1 });
+            Text(text, {
+              color: "accent",
+              fontSize: "caption",
+              fontWeight: 700,
+              letterSpacing: 1.1,
+            });
           const small = (text: string) => Text(text, { fontSize: "small", color: "muted" });
           const signatureLine = (caption: string, name: string) =>
-            Stack([Rule({ background: "accent" }), label(caption), small(name)], { gap: 5, grow: 1 });
+            Stack([Rule({ background: "accent" }), label(caption), small(name)], {
+              gap: 5,
+              grow: 1,
+            });
           const signatureArea = (variant: (typeof variants)[number]) => {
             const nodes =
               variant === "line"
                 ? [signatureLine("Assinatura do contratante", "Nome completo")]
                 : variant === "field"
                   ? [
-                      SignatureField("assinatura-contratante", { height: 52, background: "paper", borderRadius: 4 }),
+                      SignatureField("assinatura-contratante", {
+                        height: 52,
+                        background: "paper",
+                        borderRadius: 4,
+                      }),
                       label("Assinatura do contratante"),
                       small("Nome completo"),
                     ]
@@ -97,13 +119,10 @@ export const DemoMount = Mount.make("DemoMount", { args: {} }, (element: HTMLEle
                           { gap: 24 },
                         ),
                       ];
-            return Stack(
-              [
-                ...(marked ? [Badge("MARCA ILUSTRATIVA")] : []),
-                ...nodes,
-              ],
-              { gap: 8, margin: [32, 0, 0, 0] },
-            );
+            return Stack([...(marked ? [Badge("MARCA ILUSTRATIVA")] : []), ...nodes], {
+              gap: 8,
+              margin: [32, 0, 0, 0],
+            });
           };
           const demonstrativeDocument = (variant: (typeof variants)[number], title: string) =>
             Document(
@@ -152,7 +171,9 @@ export const DemoMount = Mount.make("DemoMount", { args: {} }, (element: HTMLEle
             const client = yield* LocalClient;
             return yield* Effect.forEach(variants, (variant, index) =>
               Effect.acquireUseRelease(
-                client.composePdf({ document: demonstrativeDocument(variant, names[index] ?? "Example") }),
+                client.composePdf({
+                  document: demonstrativeDocument(variant, names[index] ?? "Example"),
+                }),
                 (revision) =>
                   Effect.gen(function* () {
                     const bytes = yield* client.exportDocument(revision.handle);
@@ -170,7 +191,8 @@ export const DemoMount = Mount.make("DemoMount", { args: {} }, (element: HTMLEle
           }).pipe(
             Effect.provide(
               localClientLayer(
-                () => new Worker(new URL("./compose-worker.ts", import.meta.url), { type: "module" }),
+                () =>
+                  new Worker(new URL("./compose-worker.ts", import.meta.url), { type: "module" }),
               ),
             ),
           );
@@ -227,9 +249,7 @@ export const DemoMount = Mount.make("DemoMount", { args: {} }, (element: HTMLEle
       observer.disconnect();
       revoke([...urls, ...images]);
     };
-  }).pipe(
-    Effect.flatMap((dispose) => Effect.never.pipe(Effect.ensuring(Effect.sync(dispose)))),
-  ),
+  }).pipe(Effect.flatMap((dispose) => Effect.never.pipe(Effect.ensuring(Effect.sync(dispose))))),
 );
 
 export const HomeDemoMessage = UiSchema.TaggedEnum({

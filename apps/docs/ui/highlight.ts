@@ -143,12 +143,17 @@ export const codeBlock = <Msg>(
         .attr("aria-label", "Copiar código")
         .children(
           h.span.attr("class", cx(prose.codeCopyIcon)).children(icon(h, "copy")),
-          h.span.attr("class", cx(prose.codeCopyIcon, prose.codeCopyDone)).children(icon(h, "check")),
+          h.span
+            .attr("class", cx(prose.codeCopyIcon, prose.codeCopyDone))
+            .children(icon(h, "check")),
         ),
     ),
-    h.pre.attr("class", cx(prose.pre)).attr("tabindex", "0").children(
-      h.code
-        .attr("class", cx(`language-${input.language}`, prose.blockCode))
-        .children(...highlightCode(h, input.source, input.language)),
-    ),
+    h.pre
+      .attr("class", cx(prose.pre))
+      .attr("tabindex", "0")
+      .children(
+        h.code
+          .attr("class", cx(`language-${input.language}`, prose.blockCode))
+          .children(...highlightCode(h, input.source, input.language)),
+      ),
   );

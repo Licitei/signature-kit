@@ -43,7 +43,9 @@ export const searchDocs = (
     score: number;
   }[] = [];
   for (const { slug, page } of pages) {
-    const base = pagePath(`docs${slug === "index" ? "" : `/${slug.split("/").map(encodeURIComponent).join("/")}`}`);
+    const base = pagePath(
+      `docs${slug === "index" ? "" : `/${slug.split("/").map(encodeURIComponent).join("/")}`}`,
+    );
     const slugger = new GithubSlugger();
     const sections: { heading: string; href: string; text: string }[] = [
       { heading: "", href: base, text: page.description ?? "" },

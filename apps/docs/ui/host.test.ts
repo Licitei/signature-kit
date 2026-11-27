@@ -129,10 +129,7 @@ test("serves the Effect UI build over HTTP", async () => {
               join(fixture, "dist-ui/client/escape.json"),
             );
             const generated = await readFile(new URL("dist-ui/client/index.html", root), "utf8");
-            await writeFile(
-              join(fixture, "dist-ui/client/index.html"),
-              `${generated}${marker}`,
-            );
+            await writeFile(join(fixture, "dist-ui/client/index.html"), `${generated}${marker}`);
             const assets = [...generated.matchAll(/(?:src|href)="(\/assets\/[^"]+\.js)"/g)];
             expect(assets.length).toBeGreaterThan(0);
             for (const [, asset = ""] of assets)
@@ -239,11 +236,8 @@ test("serves the Effect UI build over HTTP", async () => {
           expect(fallbackHtml).toContain("Assinatura digital com certificado A1");
           expect(fallbackHtml).toContain("data-eui-app");
           expect(fallbackHtml).not.toContain(marker);
-          const redirect = await request(new URL("/en-US/docs?q=a", origin), {
-            redirect: "manual",
-          });
-          expect(redirect.status).toBe(301);
-          expect(redirect.headers.get("location")).toBe(new URL("/docs?q=a", origin).href);
+          const retiredRoute = await request(new URL("/en-US/docs?q=a", origin));
+          expect(retiredRoute.status).toBe(404);
         }).pipe(Effect.timeout(20000));
       }),
     ),

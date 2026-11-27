@@ -4,6 +4,7 @@ import { BrowserHost } from "@effect/ui/html";
 import { expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
+import imageOnlyPdfUrl from "../../../crates/pdf/tests/fixtures/pdf/render/images.pdf?inline";
 import pdfUrl from "../../../crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf?inline";
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
 import { App } from "./App";
@@ -241,3 +242,67 @@ it("generates illustrative PDFs without credentials", async () => {
     ).pipe(Effect.timeout("60 seconds")),
   );
 }, 65000);
+
+it("paints the PDF core hero and extracts the first page in a browser worker", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const host = yield* mount("/pdf-core");
+        yield* Effect.promise(() =>
+          expect
+            .poll(() => {
+              const canvas = host.querySelector<HTMLCanvasElement>("[data-pdf-core-hero]");
+              if (canvas === null || canvas.width === 0 || canvas.height === 0) return false;
+              const context = canvas.getContext("2d");
+              if (context === null) return false;
+              return context
+                .getImageData(0, 0, canvas.width, canvas.height)
+                .data.some((byte, index) => index % 4 === 3 && byte !== 0);
+            })
+            .toBe(true),
+        );
+        const input = host.querySelector<HTMLInputElement>("#tool-pdfcore-pdf");
+        if (input === null) return expect.fail("Missing PDF core file input");
+
+        const selectFile = (file: File) => {
+          const selection = new DataTransfer();
+          selection.items.add(file);
+          input.files = selection.files;
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+
+        selectFile(new File(["Invalid file"], "invalid.pdf", { type: "application/pdf" }));
+        yield* Effect.promise(() =>
+          expect
+            .poll(
+              () => host.querySelector('[data-tool="pdfcore"] [data-tool-problem]')?.textContent,
+              {
+                timeout: 10000,
+              },
+            )
+            .toContain("Não foi possível extrair texto deste PDF."),
+        );
+
+        const imageOnly = yield* Effect.promise(() => load(imageOnlyPdfUrl));
+        selectFile(new File([new Uint8Array(imageOnly)], "image.pdf", { type: "application/pdf" }));
+        yield* Effect.promise(() =>
+          expect
+            .poll(() => host.querySelector("[data-pdf-core-markdown]")?.textContent, {
+              timeout: 10000,
+            })
+            .toBe("A primeira página não contém texto selecionável."),
+        );
+
+        const bytes = yield* Effect.promise(() => load(pdfUrl));
+        selectFile(new File([new Uint8Array(bytes)], "fixture.pdf", { type: "application/pdf" }));
+        yield* Effect.promise(() =>
+          expect
+            .poll(() => host.querySelector("[data-pdf-core-markdown]")?.textContent, {
+              timeout: 10000,
+            })
+            .toContain("Ação, coração, situação e à margem do edital."),
+        );
+      }),
+    ).pipe(Effect.timeout("25 seconds")),
+  );
+}, 30000);

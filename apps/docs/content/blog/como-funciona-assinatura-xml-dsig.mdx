@@ -82,23 +82,6 @@ A assinatura é calculada em duas etapas. Primeiro, o resumo do conteúdo vai pa
 
 Vários layouts brasileiros de documento eletrônico usam XML-DSig, e a NF-e é o mais conhecido: a assinatura referencia o elemento `infNFe` pelo atributo `Id`. Cada layout define as próprias regras, como o elemento assinado, a posição da assinatura e os algoritmos aceitos, em manuais e schemas próprios.
 
-O SignatureKit implementa o XML-DSig genérico. Ele não valida schemas fiscais nem conhece as regras de um layout específico. Se você precisa emitir um documento fiscal, confira as exigências do manual correspondente antes de assinar.
+A conformidade fiscal depende das regras de cada layout. Antes de emitir ou assinar um documento fiscal, confira as exigências do manual correspondente.
 
-## Assinando com o SignatureKit
-
-```ts
-import { a1SignaturesLayer } from "@signature-kit/a1/signer"
-import { signXml } from "@signature-kit/xml/sign"
-import { xmlRuntimeLayer } from "@signature-kit/xml/runtime"
-import { Effect, Redacted } from "effect"
-
-// xml: o documento como string; pfx: os bytes do certificado A1
-export const signed = signXml({ xml, referenceId: "p1" }).pipe(
-  Effect.provide(a1SignaturesLayer({ pfx, password: Redacted.make(password) })),
-  Effect.provide(xmlRuntimeLayer),
-)
-```
-
-Sem `referenceId`, a assinatura cobre o documento inteiro. A [referência de XML-DSig](/docs/signing/xml) descreve as opções de algoritmo e canonicalização e a função `verifyXml`.
-
-Para testar sem escrever código, use a página [Assinar XML com certificado A1](/assinar-xml-com-certificado-a1): ela assina o arquivo no navegador e mostra as linhas que foram inseridas.
+O SignatureKit 2.0 começa pela assinatura local de PDFs. Consulte a [documentação da v2](/docs) para ver os recursos disponíveis.

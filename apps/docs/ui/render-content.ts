@@ -21,10 +21,7 @@ const safeUrl = (url: string | undefined) => {
     : "";
 };
 
-export const renderContent = <Msg>(
-  nodes: ContentNode[],
-  h: Html.H<Msg>,
-) => {
+export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
   const slugger = new GithubSlugger();
   const isFlow = (node: ContentNode): boolean =>
     (node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement") &&
@@ -134,8 +131,13 @@ export const renderContent = <Msg>(
           slugger.occurrences[id] = 0;
         } else id = slugger.slug(toString({ type: "root", children: headingChildren }));
         const heading = render(headingChildren);
-        const style = node.depth === 1 ? cx(prose.h1) : node.depth === 2 ? cx(prose.h2) : cx(prose.h3);
-        return h.el(`h${node.depth}`).attr("id", id).attr("class", style).children(...heading);
+        const style =
+          node.depth === 1 ? cx(prose.h1) : node.depth === 2 ? cx(prose.h2) : cx(prose.h3);
+        return h
+          .el(`h${node.depth}`)
+          .attr("id", id)
+          .attr("class", style)
+          .children(...heading);
       }
       case "strong":
         return h.strong.children(...children);
@@ -150,25 +152,29 @@ export const renderContent = <Msg>(
           ? mermaidView(h, node.value ?? "", node.meta)
           : h.div.children(
               node.meta != null && node.meta.length > 0 ? h.p.children(node.meta) : null,
-              h.pre.attr("class", cx(prose.pre)).children(
-                h.code.attr("class", cx(`language-${node.lang ?? "text"}`,prose.blockCode)).children(
-                  node.value ?? "",
+              h.pre
+                .attr("class", cx(prose.pre))
+                .children(
+                  h.code
+                    .attr("class", cx(`language-${node.lang ?? "text"}`, prose.blockCode))
+                    .children(node.value ?? ""),
                 ),
-              ),
             );
       case "link":
-        return h.a.attr("href", safeUrl(node.url)).attr("class", cx(prose.link))
-          .attr(
-            "title",
-            node.title != null && node.title.length > 0 ? node.title : undefined,
-          )
+        return h.a
+          .attr("href", safeUrl(node.url))
+          .attr("class", cx(prose.link))
+          .attr("title", node.title != null && node.title.length > 0 ? node.title : undefined)
           .children(...children);
       case "image":
         return h.img.attr("src", safeUrl(node.url)).attr("alt", node.alt ?? "");
       case "list":
         return node.ordered === true
           ? h.ol
-              .attr("start", node.start != null && node.start !== 0 ? String(node.start) : undefined)
+              .attr(
+                "start",
+                node.start != null && node.start !== 0 ? String(node.start) : undefined,
+              )
               .children(...children)
           : h.ul.children(...children);
       case "listItem":
@@ -185,7 +191,10 @@ export const renderContent = <Msg>(
           h.thead.children(
             h.tr.children(
               (header?.children ?? []).map((cell) =>
-                h.th.attr("scope", "col").attr("class", cx(prose.cell)).children(...render(cell.children ?? [])),
+                h.th
+                  .attr("scope", "col")
+                  .attr("class", cx(prose.cell))
+                  .children(...render(cell.children ?? [])),
               ),
             ),
           ),
@@ -224,15 +233,17 @@ export const renderContent = <Msg>(
           throw new Error(`Unsupported attributes on ${node.name ?? "fragment"}`);
         switch (node.name) {
           case "Cards":
-            return h.div.attr("class", cx("cards",prose.cards)).children(
-              ...render(
-                (node.children ?? [])
-                  .flatMap((child) =>
-                    child.type === "paragraph" ? (child.children ?? []) : [child],
-                  )
-                  .filter((child) => child.type !== "text" || child.value.trim().length > 0),
-              ),
-            );
+            return h.div
+              .attr("class", cx("cards", prose.cards))
+              .children(
+                ...render(
+                  (node.children ?? [])
+                    .flatMap((child) =>
+                      child.type === "paragraph" ? (child.children ?? []) : [child],
+                    )
+                    .filter((child) => child.type !== "text" || child.value.trim().length > 0),
+                ),
+              );
           case "Card": {
             const title = h.strong.children(attr("title") ?? "");
             const description = attr("description");
@@ -254,36 +265,44 @@ export const renderContent = <Msg>(
                 ];
             const href = attr("href");
             return href !== undefined && href.length > 0
-              ? h.a.attr("href", safeUrl(href)).attr("class", cx("card",prose.card)).children(...body)
+              ? h.a
+                  .attr("href", safeUrl(href))
+                  .attr("class", cx("card", prose.card))
+                  .children(...body)
               : inline
-                ? h.span.attr("class", cx("card",prose.card)).children(...body)
-                : h.div.attr("class", cx("card",prose.card)).children(...body);
+                ? h.span.attr("class", cx("card", prose.card)).children(...body)
+                : h.div.attr("class", cx("card", prose.card)).children(...body);
           }
           case "Callout":
-            return h.aside.attr("class", cx(`callout ${attr("type") ?? "info"}`,prose.callout)).children(
-              (attr("title")?.length ?? 0) > 0 ? h.strong.children(attr("title") ?? "") : null,
-              ...children,
-            );
+            return h.aside
+              .attr("class", cx(`callout ${attr("type") ?? "info"}`, prose.callout))
+              .children(
+                (attr("title")?.length ?? 0) > 0 ? h.strong.children(attr("title") ?? "") : null,
+                ...children,
+              );
           case "Steps":
-            return h.ol.attr("class", cx("steps",prose.steps)).children(
-              ...render(
-                (node.children ?? [])
-                  .flatMap((child) =>
-                    child.type === "paragraph" ? (child.children ?? []) : [child],
-                  )
-                  .filter((child) => child.type !== "text" || child.value.trim().length > 0),
-              ),
-            );
+            return h.ol
+              .attr("class", cx("steps", prose.steps))
+              .children(
+                ...render(
+                  (node.children ?? [])
+                    .flatMap((child) =>
+                      child.type === "paragraph" ? (child.children ?? []) : [child],
+                    )
+                    .filter((child) => child.type !== "text" || child.value.trim().length > 0),
+                ),
+              );
           case "Step":
-            return h.li.attr("class", cx(prose.step)).children(
-              (attr("title")?.length ?? 0) > 0 ? h.h3.children(attr("title") ?? "") : null,
-              ...children,
-            );
+            return h.li
+              .attr("class", cx(prose.step))
+              .children(
+                (attr("title")?.length ?? 0) > 0 ? h.h3.children(attr("title") ?? "") : null,
+                ...children,
+              );
           case null:
           default:
             throw new Error(`Unsupported MDX component: ${node.name ?? "fragment"}`);
         }
-        break;
       }
       case "mdxTextExpression":
       case "mdxFlowExpression": {

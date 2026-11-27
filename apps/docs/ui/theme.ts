@@ -9,17 +9,12 @@ export const LoadTheme = Mount.make("LoadTheme", { args: {} }, (node: HTMLElemen
     const theme: Theme = localStorage.getItem("signaturekit-theme") === "dark" ? "dark" : "light";
     node.setAttribute("data-theme", theme);
     return theme;
-  }).pipe(
-    Effect.orElseSucceed((): Theme => "light"),
-  ),
+  }).pipe(Effect.orElseSucceed((): Theme => "light")),
 );
 
-export const SaveTheme = Command.make(
-  "SaveTheme",
-  { args: { theme: Theme } },
-  ({ theme }) =>
-    Effect.try({
-      try: () => localStorage.setItem("signaturekit-theme", theme),
-      catch: () => undefined,
-    }).pipe(Effect.ignore, Effect.as(Component.noop)),
+export const SaveTheme = Command.make("SaveTheme", { args: { theme: Theme } }, ({ theme }) =>
+  Effect.try({
+    try: () => localStorage.setItem("signaturekit-theme", theme),
+    catch: () => undefined,
+  }).pipe(Effect.ignore, Effect.as(Component.noop)),
 );

@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import { Effect, Schema } from "effect";
 import { UiSchema } from "@effect/ui";
 import { Html, HtmlServer } from "@effect/ui/html";
-import { contentPaths, docsNavigation, parseContent, resolveContent, tableOfContents } from "./content";
+import {
+  contentPaths,
+  docsNavigation,
+  parseContent,
+  resolveContent,
+  tableOfContents,
+} from "./content";
 import { renderContent } from "./render-content";
 import { handleServerRequest, renderPage } from "./entry.server";
 
@@ -20,7 +26,7 @@ const fixture = (source: string) => {
   }).make({
     init: () => null,
     update: ($) => $.model,
-    view: (h) => h.main(renderContent(page.nodes, h)),
+    view: (h) => h.main.children(...renderContent(page.nodes, h)),
   });
 };
 
@@ -30,7 +36,7 @@ const render = (source: string) =>
   );
 
 const captureBuilder = async () => {
-  let captured: Html.H<never> | undefined;
+  let captured: Html.H<typeof Message.Type> | undefined;
   const Capture = Html.component({
     name: "CaptureBuilder",
     props: Schema.Struct({}),
@@ -105,7 +111,7 @@ describe("Effect UI content", () => {
     );
     expect(html).toContain(' class="callout info');
     expect(html).toContain("<strong>bold</strong>");
-    expect(html).toContain("List before </p><div class=\"cards");
+    expect(html).toContain('List before </p><div class="cards');
     expect(html).toContain(" list after");
     expect(html).toMatch(
       /Outer before <\/p><ol class="steps[^"]*"><li[^>]*>(?:<h3[^>]*>Nested<\/h3>)?Nested body<\/li><\/ol><p[^>]*> outer after/,
@@ -155,13 +161,11 @@ describe("Effect UI content", () => {
     }).make({
       init: () => null,
       update: ($) => $.model,
-      view: (h) => h.main(renderContent(page.nodes, h)),
+      view: (h) => h.main.children(...renderContent(page.nodes, h)),
     });
-    const result = await Effect.runPromise(
-      HtmlServer.renderToHtml(unsafe, {}, { static: true }),
-    );
+    const result = await Effect.runPromise(HtmlServer.renderToHtml(unsafe, {}, { static: true }));
     expect(result.html).toMatch(/<a href[\s>]/);
-    expect(result.html).toContain('>link</a>');
+    expect(result.html).toContain(">link</a>");
     expect(result.html).toMatch(/<img src[\s>]/);
     expect(result.html).not.toContain("example.com/a");
   });

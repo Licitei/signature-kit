@@ -838,6 +838,10 @@ export const tools = stylex.create({
     lineHeight: 1.65,
     overflowWrap: "anywhere",
   },
+  extractionText: {
+    padding: "14px 18px",
+    whiteSpace: "pre-wrap",
+  },
   benchProblem: {
     margin: 0,
     padding: "14px 18px",

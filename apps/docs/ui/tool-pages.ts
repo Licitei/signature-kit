@@ -524,7 +524,6 @@ export const signing = stylex.create({
   },
 });
 
-
 const iconPaths = {
   copy: ["M8 8h11v11H8z", "M16 8V5H5v11h3"],
   file: ["M14 3H6v18h12V7z", "M14 3v4h4", "M9 12h6", "M9 16h6"],
@@ -603,13 +602,12 @@ const iconStyles = stylex.create({
 });
 
 export const icon = <Msg>(h: Html.H<Msg>, name: IconName): View.Input<Msg> =>
-  h.el("svg")
+  h
+    .el("svg")
     .attr("viewBox", "0 0 24 24")
     .attr("aria-hidden", "true")
     .attr("class", cx(iconStyles.glyph))
-    .children(
-      iconPaths[name].map((d) => h.el("path").attr("d", d)),
-    );
+    .children(iconPaths[name].map((d) => h.el("path").attr("d", d)));
 
 export type ToolPageLink = {
   readonly label: string;
@@ -618,7 +616,7 @@ export type ToolPageLink = {
   readonly kind?: string;
 };
 
-export type ToolId = "verify" | "certificate" | "xml" | "pdfcore";
+export type ToolId = "verify" | "certificate" | "pdfcore";
 
 export type ToolPage = {
   readonly path: string;
@@ -672,33 +670,18 @@ const blog = {
     hint: "Passo a passo no verificador oficial e como ler o relatório.",
     href: "/blog/como-validar-assinatura-digital-no-validar-iti",
   },
-  xml: {
-    label: "Como funciona a assinatura de XML",
-    hint: "Referência, canonicalização e resumo no XML-DSig.",
-    href: "/blog/como-funciona-assinatura-xml-dsig",
-  },
 } satisfies Record<string, ToolPageLink>;
 
 const docs = {
-  browser: {
-    label: "Assinatura A1 no navegador",
-    hint: "Como o fluxo desta página funciona por dentro.",
-    href: "/docs/a1-signing/browser-pdf-flow",
+  overview: {
+    label: "Documentação do SignatureKit 2.0",
+    hint: "Como o runtime processa PDFs e certificados A1 no navegador.",
+    href: "/docs",
   },
-  pdf: {
-    label: "Referência de PDF e PAdES",
-    hint: "Assinar, carimbar e verificar PDFs pela biblioteca.",
-    href: "/docs/signing/pdf",
-  },
-  xml: {
-    label: "Referência de XML-DSig",
-    hint: "signXml e verifyXml no seu sistema.",
-    href: "/docs/signing/xml",
-  },
-  certificates: {
-    label: "Referência de certificados",
-    hint: "Leia PKCS#12 e X.509 pela biblioteca.",
-    href: "/docs/signing/certificates",
+  batch: {
+    label: "Assinatura em lote",
+    hint: "Preparação e confirmação de vários PDFs no runtime local.",
+    href: "/docs/batch",
   },
 } satisfies Record<string, ToolPageLink>;
 
@@ -727,11 +710,6 @@ const tool = {
     label: "Ler certificado A1",
     hint: "Titular, CPF ou CNPJ, emissor e validade.",
     href: "/ler-certificado-pfx",
-  },
-  xml: {
-    label: "Assinar XML",
-    hint: "XML-DSig enveloped com certificado A1.",
-    href: "/assinar-xml-com-certificado-a1",
   },
 } satisfies Record<string, ToolPageLink>;
 
@@ -839,7 +817,7 @@ export const signFreePage: ToolPage = {
   aside: legalAside,
   faqLead:
     "Não encontrou sua dúvida? A documentação explica como a assinatura funciona no navegador.",
-  faqLink: { label: "Ver a documentação →", href: docs.browser.href },
+  faqLink: { label: "Ver a documentação →", href: docs.overview.href },
   faqs: [
     signerFaqs.legal,
     signerFaqs.signup,
@@ -925,7 +903,7 @@ const batchPage: ToolPage = {
   ],
   aside: legalAside,
   faqLead: "Quer assinar em lote dentro do seu sistema? A biblioteca faz o mesmo no servidor.",
-  faqLink: { label: "Ver a documentação →", href: docs.pdf.href },
+  faqLink: { label: "Ver a documentação →", href: docs.batch.href },
   faqs: [
     {
       question: "Quantos PDFs posso assinar de uma vez?",
@@ -1031,7 +1009,7 @@ const rubricPage: ToolPage = {
     ],
   },
   faqLead: "Quer rubricar e assinar dentro do seu sistema? A biblioteca expõe as mesmas opções.",
-  faqLink: { label: "Ver a documentação →", href: docs.browser.href },
+  faqLink: { label: "Ver a documentação →", href: docs.overview.href },
   faqs: [
     {
       question: "A rubrica é uma assinatura digital?",
@@ -1140,7 +1118,7 @@ const verifyPage: ToolPage = {
     ],
   },
   faqLead: "Quer verificar assinaturas dentro do seu sistema? A biblioteca faz a mesma checagem.",
-  faqLink: { label: "Ver a referência de PDF →", href: docs.pdf.href },
+  faqLink: { label: "Ver a documentação →", href: docs.overview.href },
   faqs: [
     {
       question: "A verificação desta página tem valor jurídico?",
@@ -1176,7 +1154,7 @@ const verifyPage: ToolPage = {
       answer: "Sim. Cada assinatura aparece em um cartão, na ordem em que foi aplicada.",
     },
   ],
-  related: [blog.validar, tool.sign, tool.certificate, docs.pdf],
+  related: [blog.validar, tool.sign, tool.certificate, docs.overview],
   app: {
     name: "Verificador de assinatura de PDF do SignatureKit",
     howTo: "Como verificar a assinatura digital de um PDF",
@@ -1249,7 +1227,7 @@ const certificatePage: ToolPage = {
     ],
   },
   faqLead: "Precisa ler certificados no seu sistema? A biblioteca expõe os mesmos dados.",
-  faqLink: { label: "Ver a referência de certificados →", href: docs.certificates.href },
+  faqLink: { label: "Ver a documentação →", href: docs.overview.href },
   faqs: [
     {
       question: "É seguro digitar a senha do certificado aqui?",
@@ -1282,134 +1260,11 @@ const certificatePage: ToolPage = {
         "Sim. A página mostra os dados e avisa que ele expirou. Um certificado expirado não serve para novas assinaturas.",
     },
   ],
-  related: [blog.a1a3, tool.sign, tool.xml, docs.certificates],
+  related: [blog.a1a3, tool.sign, docs.overview],
   app: {
     name: "Leitor de certificado A1 do SignatureKit",
     howTo: "Como ler um certificado digital .pfx ou .p12",
     totalTime: "PT1M",
-  },
-};
-
-const xmlPage: ToolPage = {
-  path: "assinar-xml-com-certificado-a1",
-  tone: "dark",
-  kind: "xml",
-  anchor: "assinar",
-  title: "Assinar XML com certificado A1 online (XML-DSig)",
-  description:
-    "Assine um arquivo XML com certificado A1 no padrão XML-DSig, direto no navegador. O XML, o certificado e a senha não saem do seu dispositivo.",
-  social: "Assinar XML com A1",
-  nav: { label: tool.xml.label, hint: tool.xml.hint, glyph: "terminal" },
-  eyebrow: "Assinador de XML",
-  heading: "Assine XML com certificado A1.",
-  lead: "Gere uma assinatura XML-DSig enveloped com o seu certificado ICP-Brasil e baixe o arquivo assinado. O XML, o certificado e a senha ficam no seu navegador.",
-  facts: [
-    { glyph: "lock", text: "Nada é enviado a servidores" },
-    { glyph: "signature", text: "XML-DSig enveloped com RSA-SHA256" },
-    { glyph: "check", text: "A assinatura é conferida logo depois de gerada" },
-  ],
-  stepsTitle: "Como assinar um XML com certificado A1",
-  stepsLead: "São quatro passos, todos no seu navegador.",
-  steps: [
-    { title: "Escolha o XML", body: "O arquivo precisa estar em UTF-8. Ele é lido no navegador." },
-    {
-      title: "Carregue o certificado A1",
-      body: "Selecione o arquivo .pfx ou .p12 e digite a senha.",
-    },
-    {
-      title: "Defina o que assinar",
-      body: "Deixe em branco para assinar o documento inteiro ou informe o Id de um elemento.",
-    },
-    {
-      title: "Assine e baixe",
-      body: "A página gera a assinatura, confere o resultado e libera o download.",
-    },
-  ],
-  outcomesTitle: "O que a página gera",
-  outcomes: [
-    {
-      title: "Assinatura enveloped",
-      body: "O elemento Signature é inserido dentro do próprio XML, como define o XML-DSig.",
-    },
-    {
-      title: "RSA-SHA256",
-      body: "Resumo SHA-256 do conteúdo e assinatura RSA com a chave do seu certificado.",
-    },
-    {
-      title: "Canonicalização exclusiva",
-      body: "O conteúdo é normalizado com Exclusive C14N antes do cálculo do resumo.",
-    },
-    {
-      title: "Certificado incluído",
-      body: "O certificado X.509 do signatário vai em KeyInfo, para quem for validar.",
-    },
-  ],
-  aside: {
-    title: "Layouts fiscais têm regras próprias",
-    lead: "Documentos como a NF-e usam XML-DSig, mas definem qual elemento assinar, onde a assinatura fica e quais algoritmos usar. Esta página gera uma assinatura XML-DSig genérica e não valida o XML contra esses layouts.",
-    link: { label: "Como funciona a assinatura de XML →", href: blog.xml.href },
-    items: [
-      {
-        title: "O que esta página faz",
-        body: "Assina o documento inteiro ou um elemento identificado por Id, com Exclusive C14N e RSA-SHA256.",
-        current: true,
-      },
-      {
-        title: "O que ela não faz",
-        body: "Não valida schemas, não transmite documentos e não aplica regras de layouts como NF-e, NFS-e ou eSocial.",
-        current: false,
-      },
-      {
-        title: "Para integrar ao seu sistema",
-        body: "Use a biblioteca: a função signXml aceita algoritmo, canonicalização e referência.",
-        current: false,
-      },
-    ],
-  },
-  faqLead: "Precisa assinar XML no seu sistema? A mesma função roda no servidor e no navegador.",
-  faqLink: { label: "Ver a referência de XML →", href: docs.xml.href },
-  faqs: [
-    {
-      question: "O que é XML-DSig?",
-      answer:
-        "É o padrão do W3C para assinar documentos XML. A assinatura fica em um elemento Signature, com o resumo do conteúdo, o valor da assinatura e o certificado do signatário.",
-    },
-    {
-      question: "Serve para NF-e, NFS-e ou eSocial?",
-      answer:
-        "Esses documentos usam XML-DSig, mas cada layout define o elemento assinado, a posição da assinatura e os algoritmos. Esta página gera uma assinatura genérica e não garante conformidade com esses layouts. Para emissão fiscal, use o seu sistema emissor.",
-    },
-    {
-      question: "O XML é enviado para algum servidor?",
-      answer:
-        "Não. O XML, o certificado e a senha ficam na memória do seu navegador durante a assinatura.",
-    },
-    {
-      question: "O que é o Id do elemento?",
-      answer:
-        "É o valor do atributo Id do elemento que será assinado. Com ele, a referência da assinatura aponta para esse elemento. Em branco, a assinatura cobre o documento inteiro.",
-    },
-    {
-      question: "Funciona com certificado A3?",
-      answer:
-        "Não. Esta página assina apenas com certificado A1, o arquivo .pfx ou .p12. O A3 fica em token, cartão ou nuvem, e o navegador não tem acesso direto a ele.",
-    },
-    {
-      question: "Como confiro a assinatura depois?",
-      answer:
-        "A página confere a assinatura com o seu certificado logo depois de gerar. No seu sistema, use a função verifyXml do SignatureKit ou outro validador de XML-DSig.",
-    },
-    {
-      question: "Meu XML não está em UTF-8. E agora?",
-      answer:
-        "Converta o arquivo para UTF-8 antes de assinar. A página recusa outras codificações para não corromper os acentos.",
-    },
-  ],
-  related: [blog.xml, tool.certificate, tool.sign, docs.xml],
-  app: {
-    name: "Assinador de XML do SignatureKit",
-    howTo: "Como assinar um XML com certificado digital A1",
-    totalTime: "PT2M",
   },
 };
 
@@ -1419,7 +1274,6 @@ export const toolPages: ReadonlyArray<ToolPage> = [
   rubricPage,
   verifyPage,
   certificatePage,
-  xmlPage,
 ];
 
 export const toolPageAt = (route: string) => toolPages.find((page) => `/${page.path}` === route);
@@ -1471,31 +1325,35 @@ export type Faq<Msg> = {
 };
 
 const factList = <Msg>(h: Html.H<Msg>, page: ToolPage, light: boolean): View.Input<Msg> =>
-  h.ul
-    .attr("class", cx(landing.signFacts, light && pages.factsLight))
-    .children(
-      page.facts.map((fact) =>
-        h.li.key(fact.text).attr("class", cx(landing.signFact)).children(
-          h.span.attr("class", cx(landing.signFactIcon, light && pages.factIconLight)).children(
-            icon(h, fact.glyph),
-          ),
+  h.ul.attr("class", cx(landing.signFacts, light && pages.factsLight)).children(
+    page.facts.map((fact) =>
+      h.li
+        .key(fact.text)
+        .attr("class", cx(landing.signFact))
+        .children(
+          h.span
+            .attr("class", cx(landing.signFactIcon, light && pages.factIconLight))
+            .children(icon(h, fact.glyph)),
           fact.text,
         ),
-      ),
-    );
+    ),
+  );
 
 const stepItems = <Msg>(h: Html.H<Msg>, page: ToolPage) =>
   page.steps.map((step, index) =>
-    h.li.key(step.title).attr("class", cx(landing.railItem)).children(
-      h.span
-        .attr("class", cx(landing.railNumber))
-        .attr("aria-hidden", "true")
-        .children(String(index + 1).padStart(2, "0")),
-      h.div.children(
-        h.h3.attr("class", cx(landing.cellTitle)).children(step.title),
-        h.p.attr("class", cx(landing.cellBody)).children(step.body),
+    h.li
+      .key(step.title)
+      .attr("class", cx(landing.railItem))
+      .children(
+        h.span
+          .attr("class", cx(landing.railNumber))
+          .attr("aria-hidden", "true")
+          .children(String(index + 1).padStart(2, "0")),
+        h.div.children(
+          h.h3.attr("class", cx(landing.cellTitle)).children(step.title),
+          h.p.attr("class", cx(landing.cellBody)).children(step.body),
+        ),
       ),
-    ),
   );
 
 const outcomeRail = <Msg>(h: Html.H<Msg>, page: ToolPage) => [
@@ -1506,22 +1364,28 @@ const outcomeRail = <Msg>(h: Html.H<Msg>, page: ToolPage) => [
     .attr("data-reveal-stagger", "")
     .children(
       page.outcomes.map((item) =>
-        h.li.key(item.title).attr("class", cx(landing.railItem, landing.railItemPlain)).children(
-          h.div.children(
-            h.h4.attr("class", cx(landing.cellTitle)).children(item.title),
-            h.p.attr("class", cx(landing.cellBody)).children(item.body),
+        h.li
+          .key(item.title)
+          .attr("class", cx(landing.railItem, landing.railItemPlain))
+          .children(
+            h.div.children(
+              h.h4.attr("class", cx(landing.cellTitle)).children(item.title),
+              h.p.attr("class", cx(landing.cellBody)).children(item.body),
+            ),
           ),
-        ),
       ),
     ),
 ];
 
 const stepsRail = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section)).children(
-    h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
-      h.h2.attr("class", cx(landing.sectionTitle)).children(page.stepsTitle),
-      h.p.attr("class", cx(landing.lead)).children(page.stepsLead),
-    ),
+    h.div
+      .attr("class", cx(landing.head))
+      .attr("data-reveal", "")
+      .children(
+        h.h2.attr("class", cx(landing.sectionTitle)).children(page.stepsTitle),
+        h.p.attr("class", cx(landing.lead)).children(page.stepsLead),
+      ),
     h.ol
       .attr("class", cx(landing.rail, page.steps.length === 3 && landing.railThree))
       .attr("data-reveal", "")
@@ -1532,102 +1396,126 @@ const stepsRail = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
 
 const stepsPath = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, landing.split)).children(
-    h.div.attr("class", cx(landing.head, pages.sticky)).attr("data-reveal", "").children(
-      h.h2.attr("class", cx(landing.sectionTitle)).children(page.stepsTitle),
-      h.p.attr("class", cx(landing.lead)).children(page.stepsLead),
-    ),
+    h.div
+      .attr("class", cx(landing.head, pages.sticky))
+      .attr("data-reveal", "")
+      .children(
+        h.h2.attr("class", cx(landing.sectionTitle)).children(page.stepsTitle),
+        h.p.attr("class", cx(landing.lead)).children(page.stepsLead),
+      ),
     h.ol
       .attr("class", cx(pages.path))
       .attr("data-reveal", "")
       .attr("data-reveal-stagger", "")
       .children(
         page.steps.map((step, index) =>
-          h.li.key(step.title).attr("class", cx(pages.pathItem)).children(
-            h.span
-              .attr("class", cx(pages.pathNumber))
-              .attr("aria-hidden", "true")
-              .children(String(index + 1)),
-            h.div.children(
-              h.h3.attr("class", cx(landing.cellTitle)).children(step.title),
-              h.p.attr("class", cx(landing.cellBody)).children(step.body),
+          h.li
+            .key(step.title)
+            .attr("class", cx(pages.pathItem))
+            .children(
+              h.span
+                .attr("class", cx(pages.pathNumber))
+                .attr("aria-hidden", "true")
+                .children(String(index + 1)),
+              h.div.children(
+                h.h3.attr("class", cx(landing.cellTitle)).children(step.title),
+                h.p.attr("class", cx(landing.cellBody)).children(step.body),
+              ),
             ),
-          ),
         ),
       ),
   );
 
 const outcomeGrid = <Msg>(h: Html.H<Msg>, page: ToolPage, mono: boolean): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, pages.tight)).children(
-    h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
-      h.h2.attr("class", cx(landing.sectionTitle)).children(page.outcomesTitle),
-    ),
+    h.div
+      .attr("class", cx(landing.head))
+      .attr("data-reveal", "")
+      .children(h.h2.attr("class", cx(landing.sectionTitle)).children(page.outcomesTitle)),
     h.ul
       .attr("class", cx(pages.tiles))
       .attr("data-reveal", "")
       .attr("data-reveal-stagger", "")
       .children(
         page.outcomes.map((item) =>
-          h.li.key(item.title).attr("class", cx(pages.tile)).children(
-            h.h3.attr("class", cx(landing.cellTitle, mono && pages.tileMono)).children(item.title),
-            h.p.attr("class", cx(landing.cellBody)).children(item.body),
-          ),
+          h.li
+            .key(item.title)
+            .attr("class", cx(pages.tile))
+            .children(
+              h.h3
+                .attr("class", cx(landing.cellTitle, mono && pages.tileMono))
+                .children(item.title),
+              h.p.attr("class", cx(landing.cellBody)).children(item.body),
+            ),
         ),
       ),
   );
 
 const asideLevels = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, landing.split)).children(
-    h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
-      h.h2.attr("class", cx(landing.sectionTitle)).children(page.aside.title),
-      h.p.attr("class", cx(landing.lead)).children(page.aside.lead),
-      h.a
-        .attr("class", cx(landing.textLink))
-        .attr("href", page.aside.link.href)
-        .attr("target", external(page.aside.link.href) ? "_blank" : undefined)
-        .attr("rel", external(page.aside.link.href) ? "noopener" : undefined)
-        .children(page.aside.link.label),
-    ),
+    h.div
+      .attr("class", cx(landing.head))
+      .attr("data-reveal", "")
+      .children(
+        h.h2.attr("class", cx(landing.sectionTitle)).children(page.aside.title),
+        h.p.attr("class", cx(landing.lead)).children(page.aside.lead),
+        h.a
+          .attr("class", cx(landing.textLink))
+          .attr("href", page.aside.link.href)
+          .attr("target", external(page.aside.link.href) ? "_blank" : undefined)
+          .attr("rel", external(page.aside.link.href) ? "noopener" : undefined)
+          .children(page.aside.link.label),
+      ),
     h.ol
       .attr("class", cx(landing.levels))
       .attr("data-reveal", "")
       .attr("data-reveal-stagger", "")
       .children(
         page.aside.items.map((item) =>
-          h.li.key(item.title).attr("class", cx(landing.level, item.current && landing.levelCurrent)).children(
-            h.strong.attr("class", cx(landing.levelHead)).children(item.title),
-            h.p.attr("class", cx(landing.cellBody)).children(item.body),
-          ),
+          h.li
+            .key(item.title)
+            .attr("class", cx(landing.level, item.current && landing.levelCurrent))
+            .children(
+              h.strong.attr("class", cx(landing.levelHead)).children(item.title),
+              h.p.attr("class", cx(landing.cellBody)).children(item.body),
+            ),
         ),
       ),
   );
 
 const asideLedger = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section)).children(
-    h.div.attr("class", cx(pages.ledger)).attr("data-reveal", "").children(
-      h.div.attr("class", cx(pages.ledgerHead)).children(
-        h.h2.attr("class", cx(pages.ledgerTitle)).children(page.aside.title),
-        h.p.attr("class", cx(pages.ledgerLead)).children(page.aside.lead),
-        h.a
-          .attr("class", cx(pages.ledgerLink))
-          .attr("href", page.aside.link.href)
-          .attr("target", external(page.aside.link.href) ? "_blank" : undefined)
-          .attr("rel", external(page.aside.link.href) ? "noopener" : undefined)
-          .children(page.aside.link.label),
-      ),
-      h.ul.attr("class", cx(pages.ledgerRows)).children(
-        page.aside.items.map((item) =>
-          h.li.key(item.title).attr("class", cx(pages.ledgerRow)).children(
-            h.span
-              .attr("class", cx(pages.ledgerMark, item.current && pages.ledgerMarkOn))
-              .children(icon(h, item.current ? "check" : "info")),
-            h.div.children(
-              h.strong.attr("class", cx(pages.ledgerItem)).children(item.title),
-              h.p.attr("class", cx(pages.ledgerBody)).children(item.body),
-            ),
+    h.div
+      .attr("class", cx(pages.ledger))
+      .attr("data-reveal", "")
+      .children(
+        h.div.attr("class", cx(pages.ledgerHead)).children(
+          h.h2.attr("class", cx(pages.ledgerTitle)).children(page.aside.title),
+          h.p.attr("class", cx(pages.ledgerLead)).children(page.aside.lead),
+          h.a
+            .attr("class", cx(pages.ledgerLink))
+            .attr("href", page.aside.link.href)
+            .attr("target", external(page.aside.link.href) ? "_blank" : undefined)
+            .attr("rel", external(page.aside.link.href) ? "noopener" : undefined)
+            .children(page.aside.link.label),
+        ),
+        h.ul.attr("class", cx(pages.ledgerRows)).children(
+          page.aside.items.map((item) =>
+            h.li
+              .key(item.title)
+              .attr("class", cx(pages.ledgerRow))
+              .children(
+                h.span
+                  .attr("class", cx(pages.ledgerMark, item.current && pages.ledgerMarkOn))
+                  .children(icon(h, item.current ? "check" : "info")),
+                h.div.children(
+                  h.strong.attr("class", cx(pages.ledgerItem)).children(item.title),
+                  h.p.attr("class", cx(pages.ledgerBody)).children(item.body),
+                ),
+              ),
           ),
         ),
       ),
-    ),
   );
 
 const faqItems = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>) =>
@@ -1656,13 +1544,15 @@ const faqItems = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>) =>
                 .children(icon(h, "chevron")),
             ),
         ),
-        h.el("div")
+        h
+          .el("div")
           .attr(
             "style",
             `display: grid; grid-template-rows: ${isOpen ? "1fr" : "0fr"}; transition: grid-template-rows 200ms ease-out; overflow: hidden`,
           )
           .children(
-            h.el("div")
+            h
+              .el("div")
               .attr("style", "min-height: 0px; overflow: hidden")
               .attr("inert", isOpen ? undefined : "")
               .attr("aria-hidden", isOpen ? undefined : "true")
@@ -1674,21 +1564,33 @@ const faqItems = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>) =>
 
 const faqSplit = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, landing.split)).children(
-    h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
-      h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
-      h.p.attr("class", cx(landing.lead)).children(page.faqLead),
-      h.a.attr("class", cx(landing.textLink)).attr("href", page.faqLink.href).children(page.faqLink.label),
-    ),
+    h.div
+      .attr("class", cx(landing.head))
+      .attr("data-reveal", "")
+      .children(
+        h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
+        h.p.attr("class", cx(landing.lead)).children(page.faqLead),
+        h.a
+          .attr("class", cx(landing.textLink))
+          .attr("href", page.faqLink.href)
+          .children(page.faqLink.label),
+      ),
     h.div.children(...faqItems(h, page, faq)),
   );
 
 const faqColumn = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, pages.narrow)).children(
-    h.div.attr("class", cx(landing.head, pages.centered)).attr("data-reveal", "").children(
-      h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
-      h.p.attr("class", cx(landing.lead)).children(page.faqLead),
-      h.a.attr("class", cx(landing.textLink)).attr("href", page.faqLink.href).children(page.faqLink.label),
-    ),
+    h.div
+      .attr("class", cx(landing.head, pages.centered))
+      .attr("data-reveal", "")
+      .children(
+        h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
+        h.p.attr("class", cx(landing.lead)).children(page.faqLead),
+        h.a
+          .attr("class", cx(landing.textLink))
+          .attr("href", page.faqLink.href)
+          .children(page.faqLink.label),
+      ),
     h.div.children(...faqItems(h, page, faq)),
   );
 
@@ -1700,9 +1602,10 @@ export const relatedSection = <Msg>(
   links: ReadonlyArray<ToolPageLink>,
 ): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section)).children(
-    h.div.attr("class", cx(landing.head)).attr("data-reveal", "").children(
-      h.h2.attr("class", cx(landing.sectionTitle)).children("Continue por aqui"),
-    ),
+    h.div
+      .attr("class", cx(landing.head))
+      .attr("data-reveal", "")
+      .children(h.h2.attr("class", cx(landing.sectionTitle)).children("Continue por aqui")),
     h.ul
       .attr("class", cx(landing.related))
       .attr("data-reveal", "")
@@ -1716,10 +1619,15 @@ export const relatedSection = <Msg>(
               .attr("target", external(link.href) ? "_blank" : undefined)
               .attr("rel", external(link.href) ? "noopener" : undefined)
               .children(
-                h.span.attr("class", cx(landing.relatedKind)).children(link.kind ?? relatedKind(link.href)),
+                h.span
+                  .attr("class", cx(landing.relatedKind))
+                  .children(link.kind ?? relatedKind(link.href)),
                 h.strong.attr("class", cx(landing.relatedTitle)).children(link.label),
                 h.span.attr("class", cx(landing.cellBody)).children(link.hint),
-                h.span.attr("class", cx(landing.relatedArrow)).attr("aria-hidden", "true").children("→"),
+                h.span
+                  .attr("class", cx(landing.relatedArrow))
+                  .attr("aria-hidden", "true")
+                  .children("→"),
               ),
           ),
         ),
@@ -1727,7 +1635,8 @@ export const relatedSection = <Msg>(
   );
 
 const pageStrip = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
-  h.el("svg")
+  h
+    .el("svg")
     .attr("viewBox", "0 0 520 150")
     .attr("aria-hidden", "true")
     .attr("class", cx(pages.strip))
@@ -1736,7 +1645,9 @@ const pageStrip = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
         const x = 6 + index * 104;
         const last = index === 4;
         return [
-          h.el("rect").key(`sheet-${index}`)
+          h
+            .el("rect")
+            .key(`sheet-${index}`)
             .attr("x", String(x))
             .attr("y", "6")
             .attr("width", "92")
@@ -1744,21 +1655,27 @@ const pageStrip = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
             .attr("rx", "6")
             .attr("class", cx(pages.stripSheet)),
           ...[0, 1, 2, 3].map((line) =>
-            h.el("path").key(`text-${index}-${line}`)
+            h
+              .el("path")
+              .key(`text-${index}-${line}`)
               .attr("d", `M${x + 12} ${28 + line * 14}h${line === 3 ? 40 : 68}`)
               .attr("class", cx(pages.stripText)),
           ),
           last
-            ? h.el("rect").key("stamp")
-              .attr("x", String(x + 12))
-              .attr("y", "92")
-              .attr("width", "68")
-              .attr("height", "30")
-              .attr("rx", "4")
-              .attr("class", cx(pages.stripStamp))
-            : h.el("path").key(`rubric-${index}`)
-              .attr("d", `M${x + 54} 118c5 0 6-12 10-12s-2 14 3 14 4-9 8-9-1 6 3 6`)
-              .attr("class", cx(pages.stripRubric)),
+            ? h
+                .el("rect")
+                .key("stamp")
+                .attr("x", String(x + 12))
+                .attr("y", "92")
+                .attr("width", "68")
+                .attr("height", "30")
+                .attr("rx", "4")
+                .attr("class", cx(pages.stripStamp))
+            : h
+                .el("path")
+                .key(`rubric-${index}`)
+                .attr("d", `M${x + 54} 118c5 0 6-12 10-12s-2 14 3 14 4-9 8-9-1 6 3 6`)
+                .attr("class", cx(pages.stripRubric)),
         ];
       }),
     );
@@ -1774,19 +1691,23 @@ export const toolLanding = <Msg>(
       .attr("class", cx(landing.signCopy, ...extra))
       .attr("data-enter", "")
       .children(
-        h.p.attr("class", cx(landing.signEyebrow, light && pages.eyebrowLight)).children(page.eyebrow),
+        h.p
+          .attr("class", cx(landing.signEyebrow, light && pages.eyebrowLight))
+          .children(page.eyebrow),
         h.h1.attr("class", cx(landing.signTitle, light && pages.titleLight)).children(page.heading),
         h.p.attr("class", cx(landing.signLead, light && pages.leadLight)).children(page.lead),
       );
   if (page.kind === "verify")
     return [
-      h.section.attr("class", cx(pages.lightHero)).attr("id", page.anchor).children(
-        h.div.attr("class", cx(pages.lightHead)).children(
-          copy(true),
-          h.div.attr("data-enter", "").children(factList(h, page, true)),
+      h.section
+        .attr("class", cx(pages.lightHero))
+        .attr("id", page.anchor)
+        .children(
+          h.div
+            .attr("class", cx(pages.lightHead))
+            .children(copy(true), h.div.attr("data-enter", "").children(factList(h, page, true))),
+          h.div.attr("class", cx(pages.wide)).attr("data-enter-card", "").children(widget),
         ),
-        h.div.attr("class", cx(pages.wide)).attr("data-enter-card", "").children(widget),
-      ),
       asideLedger(h, page),
       stepsPath(h, page),
       outcomeGrid(h, page, false),
@@ -1795,50 +1716,42 @@ export const toolLanding = <Msg>(
     ];
   if (page.kind === "certificate")
     return [
-      h.section.attr("class", cx(landing.signHero, pages.centerHero)).attr("id", page.anchor).children(
-        h.div.attr("class", cx(pages.centerInner)).children(
-          copy(false, pages.centered, pages.centerCopy),
-          h.div.attr("class", cx(pages.wide)).attr("data-enter-card", "").children(widget),
-          h.div.attr("class", cx(pages.factRow)).attr("data-enter", "").children(factList(h, page, false)),
+      h.section
+        .attr("class", cx(landing.signHero, pages.centerHero))
+        .attr("id", page.anchor)
+        .children(
+          h.div.attr("class", cx(pages.centerInner)).children(
+            copy(false, pages.centered, pages.centerCopy),
+            h.div.attr("class", cx(pages.wide)).attr("data-enter-card", "").children(widget),
+            h.div
+              .attr("class", cx(pages.factRow))
+              .attr("data-enter", "")
+              .children(factList(h, page, false)),
+          ),
         ),
-      ),
       stepsRail(h, page),
       asideLevels(h, page),
       faqSplit(h, page, faq),
       relatedSection(h, page.related),
     ];
-  if (page.kind === "xml")
-    return [
-      h.section.attr("class", cx(landing.signHero, pages.codeHero)).attr("id", page.anchor).children(
-        h.div.attr("class", cx(pages.codeInner)).children(
-          h.div.attr("class", cx(pages.codeHead)).children(
-            copy(false, pages.codeCopy),
-            h.div.attr("data-enter", "").children(factList(h, page, false)),
-          ),
-          h.div.attr("data-enter-card", "").children(widget),
-        ),
-      ),
-      outcomeGrid(h, page, true),
-      stepsPath(h, page),
-      asideLedger(h, page),
-      faqColumn(h, page, faq),
-      relatedSection(h, page.related),
-    ];
   if (page.preset === "rubrica")
     return [
-      h.section.attr("class", cx(pages.lightHero)).attr("id", page.anchor).children(
-        h.div.attr("class", cx(pages.lightHead)).children(
-          copy(true),
-          h.div.attr("class", cx(pages.stripWrap)).attr("data-enter", "").children(
-            pageStrip(h),
-            factList(h, page, true),
+      h.section
+        .attr("class", cx(pages.lightHero))
+        .attr("id", page.anchor)
+        .children(
+          h.div.attr("class", cx(pages.lightHead)).children(
+            copy(true),
+            h.div
+              .attr("class", cx(pages.stripWrap))
+              .attr("data-enter", "")
+              .children(pageStrip(h), factList(h, page, true)),
           ),
+          h.div
+            .attr("class", cx(landing.signCard, pages.wide, pages.cardLight))
+            .attr("data-enter-card", "")
+            .children(widget),
         ),
-        h.div
-          .attr("class", cx(landing.signCard, pages.wide, pages.cardLight))
-          .attr("data-enter-card", "")
-          .children(widget),
-      ),
       stepsPath(h, page),
       asideLevels(h, page),
       outcomeGrid(h, page, false),
@@ -1851,12 +1764,15 @@ export const toolLanding = <Msg>(
       .attr("id", page.anchor)
       .children(
         h.div.attr("class", cx(landing.signHeroInner)).children(
-          h.div.attr("class", cx(landing.signCopy)).attr("data-enter", "").children(
-            h.p.attr("class", cx(landing.signEyebrow)).children(page.eyebrow),
-            h.h1.attr("class", cx(landing.signTitle)).children(page.heading),
-            h.p.attr("class", cx(landing.signLead)).children(page.lead),
-            factList(h, page, false),
-          ),
+          h.div
+            .attr("class", cx(landing.signCopy))
+            .attr("data-enter", "")
+            .children(
+              h.p.attr("class", cx(landing.signEyebrow)).children(page.eyebrow),
+              h.h1.attr("class", cx(landing.signTitle)).children(page.heading),
+              h.p.attr("class", cx(landing.signLead)).children(page.lead),
+              factList(h, page, false),
+            ),
           h.div
             .attr("class", cx(landing.signCard, page.preset === "lote" && pages.stacked))
             .attr("data-enter-card", "")

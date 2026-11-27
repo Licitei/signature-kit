@@ -217,7 +217,7 @@ describe("Effect UI articles", () => {
     }).make({
       init: () => null,
       update: ($) => $.model,
-      view: (h) => h.main(renderContent(page.nodes, h)),
+      view: (h) => h.main.children(...renderContent(page.nodes, h)),
     });
     const rendered = await Effect.runPromise(
       HtmlServer.renderToHtml(component, {}, { static: true }),
@@ -227,11 +227,7 @@ describe("Effect UI articles", () => {
   });
 
   it("rejects unknown articles and unsupported locale paths", async () => {
-    for (const path of [
-      "/blog/missing",
-      "/changelog/missing",
-      "/blog/a1-node-esm-release.pt-BR",
-    ]) {
+    for (const path of ["/blog/missing", "/changelog/missing", "/blog/a1-node-esm-release.pt-BR"]) {
       const result = await Effect.runPromise(
         handleServerRequest(new Request(`https://signaturekit.dev${path}`), assets),
       );
@@ -240,6 +236,6 @@ describe("Effect UI articles", () => {
     const legacy = await Effect.runPromise(
       handleServerRequest(new Request("https://signaturekit.dev/pt-br/blog"), assets),
     );
-    expect(legacy === undefined || legacy.status === 301).toBe(true);
+    expect(legacy).toBeUndefined();
   });
 });

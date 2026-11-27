@@ -77,9 +77,7 @@ const optimizePage = async (realFile) => {
   const cached = optimizedPages.get(realFile);
   if (cached !== undefined) return cached;
   const html = await Bun.file(realFile).text();
-  const links = [
-    ...html.matchAll(/<link rel="stylesheet" href="(\/assets\/[^"]+\.css)"\s*\/?>/g),
-  ];
+  const links = [...html.matchAll(/<link rel="stylesheet" href="(\/assets\/[^"]+\.css)"\s*\/?>/g)];
   const styles = await Promise.all(
     links.map(([, href]) =>
       Bun.file(resolve(client, `.${href}`))
@@ -162,12 +160,6 @@ const notFound = () =>
 
 export const fetch = async (request) => {
   const path = new URL(request.url).pathname;
-  const legacy = handler.legacyLocaleRedirect(path);
-  if (legacy !== undefined) {
-    const target = new URL(legacy, request.url);
-    target.search = new URL(request.url).search;
-    return Response.redirect(target, 301);
-  }
   const wantsMarkdown =
     path.startsWith("/docs") === true &&
     String(request.headers.get("accept") ?? "").includes("text/markdown") === true;
@@ -178,7 +170,10 @@ export const fetch = async (request) => {
     path === "/.well-known/search" ||
     path === "/api/search.json" ||
     (path.startsWith("/docs") === true && path.endsWith(".md") === true);
-  if ((agentPath === true || wantsMarkdown === true) && (request.method === "GET" || request.method === "HEAD" || request.method === "QUERY")) {
+  if (
+    (agentPath === true || wantsMarkdown === true) &&
+    (request.method === "GET" || request.method === "HEAD" || request.method === "QUERY")
+  ) {
     const handled = await Effect.runPromise(handler.handleServerRequest(request, assets));
     return handled !== undefined ? handled : notFound();
   }

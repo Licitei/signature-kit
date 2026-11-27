@@ -197,11 +197,8 @@ const DeliverDroppedPdfs = Command.make(
     ),
 );
 
-const ExpireToast = Command.make(
-  "ExpireToast",
-  { args: { request: Schema.Int } },
-  ({ request }) =>
-    Effect.sleep("1800 millis").pipe(Effect.as(AppMessage.ExpiredToast({ request }))),
+const ExpireToast = Command.make("ExpireToast", { args: { request: Schema.Int } }, ({ request }) =>
+  Effect.sleep("1800 millis").pipe(Effect.as(AppMessage.ExpiredToast({ request }))),
 );
 
 const activeTocId = () => {
@@ -215,7 +212,10 @@ const activeTocId = () => {
 };
 
 const TocSpyMount = Mount.makeStream("TocSpyMount", { args: {} }, (node: HTMLElement) =>
-  Stream.fromEventListener<Event>(node.ownerDocument, "scroll", { capture: true, passive: true }).pipe(
+  Stream.fromEventListener<Event>(node.ownerDocument, "scroll", {
+    capture: true,
+    passive: true,
+  }).pipe(
     Stream.map(() => activeTocId()),
     Stream.changes,
   ),
@@ -338,11 +338,13 @@ const markSegments = (text: string, query: string) => {
   return segments;
 };
 
-const marked = (h: Html.H<AppMessage>, text: string, query: string): ReadonlyArray<View.Input<AppMessage>> =>
+const marked = (
+  h: Html.H<AppMessage>,
+  text: string,
+  query: string,
+): ReadonlyArray<View.Input<AppMessage>> =>
   markSegments(text, query).map((segment) =>
-    segment.hit
-      ? h.mark.attr("class", cx(searchStyles.mark)).children(segment.text)
-      : segment.text,
+    segment.hit ? h.mark.attr("class", cx(searchStyles.mark)).children(segment.text) : segment.text,
   );
 
 const searchResultView = (
@@ -350,17 +352,24 @@ const searchResultView = (
   result: { title: string; heading: string; excerpt: string; href: string },
   query: string,
 ): View.Input<AppMessage> =>
-  h.a.attr("class", cx(searchStyles.row)).attr("href", result.href).children(
-    h.span
-      .attr("class", cx(searchStyles.section))
-      .children(result.heading === "" ? "Página" : result.title),
-    h.span
-      .attr("class", cx(searchStyles.title))
-      .children(...marked(h, result.heading === "" ? result.title : result.heading, query)),
-    ...(result.excerpt === ""
-      ? []
-      : [h.span.attr("class", cx(searchStyles.excerpt)).children(...marked(h, result.excerpt, query))]),
-  );
+  h.a
+    .attr("class", cx(searchStyles.row))
+    .attr("href", result.href)
+    .children(
+      h.span
+        .attr("class", cx(searchStyles.section))
+        .children(result.heading === "" ? "Página" : result.title),
+      h.span
+        .attr("class", cx(searchStyles.title))
+        .children(...marked(h, result.heading === "" ? result.title : result.heading, query)),
+      ...(result.excerpt === ""
+        ? []
+        : [
+            h.span
+              .attr("class", cx(searchStyles.excerpt))
+              .children(...marked(h, result.excerpt, query)),
+          ]),
+    );
 
 const searchResultsOf = (query: string) => searchDocs(query);
 
@@ -383,7 +392,12 @@ const themeIcon = (h: Html.H<AppMessage>, theme: Theme): View.Input<AppMessage> 
         .attr("stroke-linecap", "round")
         .children(
           h.el("circle").attr("cx", "12").attr("cy", "12").attr("r", "4"),
-          h.el("path").attr("d", "M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"),
+          h
+            .el("path")
+            .attr(
+              "d",
+              "M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+            ),
         )
     : h
         .el("svg")
@@ -396,9 +410,7 @@ const themeIcon = (h: Html.H<AppMessage>, theme: Theme): View.Input<AppMessage> 
         .attr("stroke-width", "1.8")
         .attr("stroke-linecap", "round")
         .attr("stroke-linejoin", "round")
-        .children(
-          h.el("path").attr("d", "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"),
-        );
+        .children(h.el("path").attr("d", "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"));
 
 const pagePromptUrl = (target: string, path: string) =>
   `${target}${encodeURIComponent(
@@ -438,82 +450,90 @@ const footerView = (
   currentRoute: string,
   homeCopied: boolean,
 ): View.Input<AppMessage> =>
-  h.footer.attr("class", cx("footer", shell.footer)).attr("id", "site-footer").children(
-    h.div.attr("class", cx(shell.footerGrid)).children(
-      h.div.attr("class", cx(shell.footerBrand)).children(
-        h.a.attr("class", cx(shell.brand)).attr("href", homePath()).children(
-          brandMark(h),
-          "SignatureKit",
-        ),
-        h.p
-          .attr("class", cx(shell.footerTag))
-          .children("Assinatura digital com certificado A1, em TypeScript."),
-        installPill(h, {
-          copied: homeCopied,
-          onCopy: AppMessage.RequestedHomeCopy(),
-        }),
-        h.p.attr("class", cx(shell.footerMeta)).children(
-          "© 2026 · Um projeto open source da",
-          h.a.attr("class", cx(shell.footerLicitei)).attr("href", "https://licitei.com.br").children(
-            h.img
-              .attr("src", "/landing/licitei.webp")
-              .attr("alt", "Licitei")
-              .attr("height", "13")
-              .attr("width", "59")
-              .attr("class", cx(shell.footerLiciteiLogo)),
-          ),
-        ),
-        h.p.attr("class", cx(shell.footerCredits)).children(
-          "Fotos: Maria Eduarda Trajano Mangueira de Melo e Edison Aquiles, ",
+  h.footer
+    .attr("class", cx("footer", shell.footer))
+    .attr("id", "site-footer")
+    .children(
+      h.div.attr("class", cx(shell.footerGrid)).children(
+        h.div.attr("class", cx(shell.footerBrand)).children(
           h.a
-            .attr("class", cx(shell.footerCreditsLink))
-            .attr("href", "https://creativecommons.org/licenses/by-sa/4.0/deed.pt-br")
-            .children("CC BY-SA 4.0"),
-          ", modificadas.",
+            .attr("class", cx(shell.brand))
+            .attr("href", homePath())
+            .children(brandMark(h), "SignatureKit"),
+          h.p
+            .attr("class", cx(shell.footerTag))
+            .children("No checkout do SignatureKit 2.0, instale as dependências do projeto."),
+          installPill(h, {
+            copied: homeCopied,
+            onCopy: AppMessage.RequestedHomeCopy(),
+          }),
+          h.p.attr("class", cx(shell.footerMeta)).children(
+            "© 2026 · Um projeto open source da",
+            h.a
+              .attr("class", cx(shell.footerLicitei))
+              .attr("href", "https://licitei.com.br")
+              .children(
+                h.img
+                  .attr("src", "/landing/licitei.webp")
+                  .attr("alt", "Licitei")
+                  .attr("height", "13")
+                  .attr("width", "59")
+                  .attr("class", cx(shell.footerLiciteiLogo)),
+              ),
+          ),
+          h.p
+            .attr("class", cx(shell.footerCredits))
+            .children(
+              "Fotos: Maria Eduarda Trajano Mangueira de Melo e Edison Aquiles, ",
+              h.a
+                .attr("class", cx(shell.footerCreditsLink))
+                .attr("href", "https://creativecommons.org/licenses/by-sa/4.0/deed.pt-br")
+                .children("CC BY-SA 4.0"),
+              ", modificadas.",
+            ),
+        ),
+        ...footerColumns.map((column) =>
+          h.nav
+            .key(`footer-${column.title}`)
+            .attr("class", cx(shell.footerNav))
+            .attr("aria-label", column.title)
+            .children(
+              h.h2.attr("class", cx(shell.footerTitle)).children(column.title),
+              ...column.links.map((link) =>
+                h.a
+                  .key(link.href)
+                  .attr("class", cx(shell.footerLink))
+                  .attr("href", link.href)
+                  .attr("aria-current", link.href === currentRoute ? "page" : undefined)
+                  .children(link.label),
+              ),
+            ),
         ),
       ),
-      ...footerColumns.map((column) =>
-        h.nav
-          .key(`footer-${column.title}`)
-          .attr("class", cx(shell.footerNav))
-          .attr("aria-label", column.title)
-          .children(
-            h.h2.attr("class", cx(shell.footerTitle)).children(column.title),
-            ...column.links.map((link) =>
-              h.a
-                .key(link.href)
-                .attr("class", cx(shell.footerLink))
-                .attr("href", link.href)
-                .attr("aria-current", link.href === currentRoute ? "page" : undefined)
-                .children(link.label),
-            ),
-          ),
-      ),
-    ),
-  );
+    );
 
-const docsNavView = (
-  h: Html.H<AppMessage>,
-  currentRoute: string,
-): View.Input<AppMessage> =>
+const docsNavView = (h: Html.H<AppMessage>, currentRoute: string): View.Input<AppMessage> =>
   h.div.attr("class", cx("docs-navigation", prose.navigation)).children(
     ...docsNavigation().map((group, index) =>
-      h.nav.key(`docs-${index}`).attr("aria-label", group.title).children(
-        h.h2
-          .attr("class", cx(prose.navTitle, index === 0 && prose.navTitleFirst))
-          .children(icon(h, groupIcon(group.title)), group.title),
-        h.ul.attr("class", cx(prose.navList)).children(
-          ...group.links.map((link) =>
-            h.li.key(link.href).children(
-              h.a
-                .attr("class", cx(prose.navLink, link.href === currentRoute && prose.navLinkOn))
-                .attr("href", link.href)
-                .attr("aria-current", link.href === currentRoute ? "page" : undefined)
-                .children(link.title),
+      h.nav
+        .key(`docs-${index}`)
+        .attr("aria-label", group.title)
+        .children(
+          h.h2
+            .attr("class", cx(prose.navTitle, index === 0 && prose.navTitleFirst))
+            .children(icon(h, groupIcon(group.title)), group.title),
+          h.ul.attr("class", cx(prose.navList)).children(
+            ...group.links.map((link) =>
+              h.li.key(link.href).children(
+                h.a
+                  .attr("class", cx(prose.navLink, link.href === currentRoute && prose.navLinkOn))
+                  .attr("href", link.href)
+                  .attr("aria-current", link.href === currentRoute ? "page" : undefined)
+                  .children(link.title),
+              ),
             ),
           ),
         ),
-      ),
     ),
   );
 
@@ -546,8 +566,7 @@ const derive = (route: AppRoute): Derived => {
     route._tag === "BatchTool" ||
     route._tag === "RubricTool" ||
     route._tag === "VerifyTool" ||
-    route._tag === "CertificateTool" ||
-    route._tag === "XmlTool";
+    route._tag === "CertificateTool";
   return {
     path,
     home: route._tag === "Home",
@@ -617,13 +636,15 @@ const feedbackSection = (h: Html.H<AppMessage>, model: Model): View.Input<AppMes
               ["bad", "Não", "thumbsDown"],
             ] satisfies ReadonlyArray<readonly ["good" | "bad", string, IconName]>
           ).map(([opinion, label, glyph]) =>
-            h.span.key(opinion).children(
-              h.button
-                .attr("type", "button")
-                .attr("class", cx(prose.feedbackButton))
-                .on("click", AppMessage.SubmittedFeedback({ opinion }))
-                .children(icon(h, glyph), label),
-            ),
+            h.span
+              .key(opinion)
+              .children(
+                h.button
+                  .attr("type", "button")
+                  .attr("class", cx(prose.feedbackButton))
+                  .on("click", AppMessage.SubmittedFeedback({ opinion }))
+                  .children(icon(h, glyph), label),
+              ),
           ),
         ),
       ),
@@ -636,15 +657,18 @@ const feedbackSection = (h: Html.H<AppMessage>, model: Model): View.Input<AppMes
         .attr("placeholder", "Faltou algo ou encontrou um erro? Conte para nós.")
         .attr("aria-label", "Comentário"),
       h.div.attr("class", cx(prose.feedbackFoot)).children(
-        h.p.attr("class", cx(prose.feedbackStatus)).attr("role", "status").children(
-          model.feedbackStatus === "success"
-            ? "Obrigado pelo feedback!"
-            : model.feedbackStatus === "error"
-              ? "Não foi possível enviar. Tente novamente."
-              : model.feedbackStatus === "sending"
-                ? "Enviando…"
-                : "",
-        ),
+        h.p
+          .attr("class", cx(prose.feedbackStatus))
+          .attr("role", "status")
+          .children(
+            model.feedbackStatus === "success"
+              ? "Obrigado pelo feedback!"
+              : model.feedbackStatus === "error"
+                ? "Não foi possível enviar. Tente novamente."
+                : model.feedbackStatus === "sending"
+                  ? "Enviando…"
+                  : "",
+          ),
         h.button
           .attr("type", "button")
           .attr("class", cx(prose.feedbackSend))
@@ -652,7 +676,6 @@ const feedbackSection = (h: Html.H<AppMessage>, model: Model): View.Input<AppMes
           .children("Enviar comentário"),
       ),
     );
-
 
 export const App = AppDef.make({
   init: ($) => ({
@@ -687,6 +710,7 @@ export const App = AppDef.make({
         feedbackStatus: "idle",
         openFaq: null,
         query: routeSearchQuery(route),
+        tools: initialToolWidget,
       }),
 
     ToggledTheme: ($) =>
@@ -696,8 +720,7 @@ export const App = AppDef.make({
 
     ThemeLoaded: ($, { theme }) => $.evolve({ theme }),
 
-    ToggledNavMenu: ($, { kind }) =>
-      $.evolve({ navOpen: (open) => (open === kind ? null : kind) }),
+    ToggledNavMenu: ($, { kind }) => $.evolve({ navOpen: (open) => (open === kind ? null : kind) }),
 
     ClosedNavMenu: ($) => $.evolve({ navOpen: null }),
 
@@ -727,19 +750,17 @@ export const App = AppDef.make({
     FinishedHomeCopy: ($, { ok, request }) => {
       if (request !== $.model.homeCopyRequest) return $;
       const toastRequest = $.model.toastRequest + 1;
-      return $
-        .evolve({
-          homeCopied: ok,
-          toastVisible: true,
-          toastText: ok ? "Comando copiado." : "Não foi possível copiar.",
-          toastRequest,
-        })
-        .run(
-          ExpireHomeCopy.make({ request }).pipe(
-            Command.map((expired) => AppMessage.ExpiredHomeCopy({ request: expired.request })),
-          ),
-          ExpireToast.make({ request: toastRequest }),
-        );
+      return $.evolve({
+        homeCopied: ok,
+        toastVisible: true,
+        toastText: ok ? "Comando copiado." : "Não foi possível copiar.",
+        toastRequest,
+      }).run(
+        ExpireHomeCopy.make({ request }).pipe(
+          Command.map((expired) => AppMessage.ExpiredHomeCopy({ request: expired.request })),
+        ),
+        ExpireToast.make({ request: toastRequest }),
+      );
     },
 
     ExpiredHomeCopy: ($, { request }) =>
@@ -747,8 +768,7 @@ export const App = AppDef.make({
 
     ToggledFaq: ($, { index, open }) =>
       $.evolve({
-        openFaq: (current) =>
-          open ? index : current === index ? null : current,
+        openFaq: (current) => (open ? index : current === index ? null : current),
       }),
 
     SubmittedFeedback: ($, { opinion }) =>
@@ -761,8 +781,7 @@ export const App = AppDef.make({
         SubmitTextFeedbackCommand.make({ route: routePath($.model.route) }),
       ),
 
-    FinishedFeedback: ($, { ok }) =>
-      $.evolve({ feedbackStatus: ok ? "success" : "error" }),
+    FinishedFeedback: ($, { ok }) => $.evolve({ feedbackStatus: ok ? "success" : "error" }),
 
     ChangedHomeDrag: ($, { over }) => $.evolve({ homeDragOver: over }),
 
@@ -785,17 +804,15 @@ export const App = AppDef.make({
 
     CopiedPageMarkdown: ($, { ok, mode }) => {
       const toastRequest = $.model.toastRequest + 1;
-      return $
-        .evolve({
-          toastVisible: true,
-          toastText: !ok
-            ? "Não foi possível copiar."
-            : mode === "prompt"
-              ? "Prompt copiado. Cole no seu agente."
-              : "Markdown da página copiado.",
-          toastRequest,
-        })
-        .run(ExpireToast.make({ request: toastRequest }));
+      return $.evolve({
+        toastVisible: true,
+        toastText: !ok
+          ? "Não foi possível copiar."
+          : mode === "prompt"
+            ? "Prompt copiado. Cole no seu agente."
+            : "Markdown da página copiado.",
+        toastRequest,
+      }).run(ExpireToast.make({ request: toastRequest }));
     },
 
     OpenedPageTarget: ($) => $,
@@ -807,8 +824,7 @@ export const App = AppDef.make({
     SelectedPageMenu: ($, { item }) => {
       const path = routePath($.model.route);
       const closed = $.evolve({ pageMenuOpen: false });
-      if (item === "markdown")
-        return closed.run(CopyPageMarkdown.make({ path, mode: "markdown" }));
+      if (item === "markdown") return closed.run(CopyPageMarkdown.make({ path, mode: "markdown" }));
       const targets: Record<
         Exclude<PageMenuItem, "markdown">,
         { url: string; external: boolean }
@@ -867,7 +883,11 @@ export const App = AppDef.make({
         : undefined;
     const overlayHeader =
       derived.home ||
-      (toolPage !== undefined ? toolPage.tone === "dark" : derived.docs ? docsContent !== undefined : true);
+      (toolPage !== undefined
+        ? toolPage.tone === "dark"
+        : derived.docs
+          ? docsContent !== undefined
+          : true);
     const docsGroup = derived.docs
       ? docsNavigation().find((group) => group.links.some((link) => link.href === derived.path))
           ?.title
@@ -875,8 +895,7 @@ export const App = AppDef.make({
     const toc = docsContent !== undefined ? tableOfContents(docsContent.nodes) : [];
     const results = searchResultsOf(model.query);
 
-    const signerPanel = (preset?: "lote" | "rubrica") =>
-      signingView(h, preset);
+    const signerPanel = (preset?: "lote" | "rubrica") => signingView(h, preset);
 
     const toolWidget = (tool: ToolWidgetId) =>
       toolView(
@@ -888,7 +907,10 @@ export const App = AppDef.make({
         ),
       );
 
-    const pageMenuLabel: Record<PageMenuItem, { title: string; hint: string; glyph: View.Input<AppMessage> }> = {
+    const pageMenuLabel: Record<
+      PageMenuItem,
+      { title: string; hint: string; glyph: View.Input<AppMessage> }
+    > = {
       markdown: {
         title: "Copiar Markdown",
         hint: "A página em Markdown puro",
@@ -960,19 +982,23 @@ export const App = AppDef.make({
                       .attr("role", "menuitem")
                       .on("click", AppMessage.SelectedPageMenu({ item }))
                       .children(
-                        h.span.attr("class", cx(prose.menuRow)).children(
-                          h.span
-                            .attr("class", cx(prose.menuGlyph))
-                            .children(pageMenuLabel[item].glyph),
-                          h.span.attr("class", cx(prose.menuText)).children(
+                        h.span
+                          .attr("class", cx(prose.menuRow))
+                          .children(
                             h.span
-                              .attr("class", cx(prose.menuTitle))
-                              .children(pageMenuLabel[item].title),
+                              .attr("class", cx(prose.menuGlyph))
+                              .children(pageMenuLabel[item].glyph),
                             h.span
-                              .attr("class", cx(prose.menuHint))
-                              .children(pageMenuLabel[item].hint),
+                              .attr("class", cx(prose.menuText))
+                              .children(
+                                h.span
+                                  .attr("class", cx(prose.menuTitle))
+                                  .children(pageMenuLabel[item].title),
+                                h.span
+                                  .attr("class", cx(prose.menuHint))
+                                  .children(pageMenuLabel[item].hint),
+                              ),
                           ),
-                        ),
                         ...(index === 1 || index === 4
                           ? [h.span.attr("class", cx(prose.menuSeparator))]
                           : []),
@@ -1019,27 +1045,29 @@ export const App = AppDef.make({
             .children(
               ...(input.crumbs.length > 0 || input.meta !== undefined
                 ? [
-                    h.p.attr("class", cx(prose.crumbs)).children(
-                      ...input.crumbs.flatMap((crumb, index) => [
-                        ...(index > 0
-                          ? [h.span.attr("class", cx(prose.crumbSep)).children("/")]
+                    h.p
+                      .attr("class", cx(prose.crumbs))
+                      .children(
+                        ...input.crumbs.flatMap((crumb, index) => [
+                          ...(index > 0
+                            ? [h.span.attr("class", cx(prose.crumbSep)).children("/")]
+                            : []),
+                          crumb.href !== undefined
+                            ? h.a
+                                .attr("class", cx(prose.crumbLink))
+                                .attr("href", crumb.href)
+                                .children(crumb.label)
+                            : h.span.children(crumb.label),
+                        ]),
+                        ...(input.meta !== undefined
+                          ? [
+                              ...(input.crumbs.length > 0
+                                ? [h.span.attr("class", cx(prose.crumbSep)).children("·")]
+                                : []),
+                              h.span.children(input.meta),
+                            ]
                           : []),
-                        crumb.href !== undefined
-                          ? h.a
-                              .attr("class", cx(prose.crumbLink))
-                              .attr("href", crumb.href)
-                              .children(crumb.label)
-                          : h.span.children(crumb.label),
-                      ]),
-                      ...(input.meta !== undefined
-                        ? [
-                            ...(input.crumbs.length > 0
-                              ? [h.span.attr("class", cx(prose.crumbSep)).children("·")]
-                              : []),
-                            h.span.children(input.meta),
-                          ]
-                        : []),
-                    ),
+                      ),
                   ]
                 : []),
               h.h1.attr("class", cx(prose.bannerTitle)).children(input.title),
@@ -1057,7 +1085,10 @@ export const App = AppDef.make({
                           h.li.key(name).children(
                             h.a
                               .attr("class", cx(prose.bannerTag))
-                              .attr("href", pagePath(`blog/tags/${encodeURIComponent(tagSlug(name))}`))
+                              .attr(
+                                "href",
+                                pagePath(`blog/tags/${encodeURIComponent(tagSlug(name))}`),
+                              )
                               .children(`#${name}`),
                           ),
                         ),
@@ -1120,13 +1151,16 @@ export const App = AppDef.make({
           ? h.p
               .attr("class", cx(prose.searchEmpty))
               .children(`Nenhum resultado para “${model.query.trim()}”. Tente outro termo.`)
-          : h.ul.attr("class", cx(overlayStyles.links)).attr("data-stagger", "").children(
-              ...results.map((result) =>
-                h.li.key(`${result.href} ${result.heading}`).children(
-                  searchResultView(h, result, model.query),
+          : h.ul
+              .attr("class", cx(overlayStyles.links))
+              .attr("data-stagger", "")
+              .children(
+                ...results.map((result) =>
+                  h.li
+                    .key(`${result.href} ${result.heading}`)
+                    .children(searchResultView(h, result, model.query)),
                 ),
-              ),
-            );
+              );
 
     const overlayResultsList = (limit: number) =>
       model.query.trim() === ""
@@ -1137,13 +1171,18 @@ export const App = AppDef.make({
           ? h.p
               .attr("class", cx(overlayStyles.hint))
               .children(`Nenhum resultado para “${model.query.trim()}”.`)
-          : h.ul.attr("class", cx(overlayStyles.links)).attr("data-stagger", "").children(
-              ...results.slice(0, limit).map((result) =>
-                h.li.key(`${result.href} ${result.heading}`).children(
-                  searchResultView(h, result, model.query),
-                ),
-              ),
-            );
+          : h.ul
+              .attr("class", cx(overlayStyles.links))
+              .attr("data-stagger", "")
+              .children(
+                ...results
+                  .slice(0, limit)
+                  .map((result) =>
+                    h.li
+                      .key(`${result.href} ${result.heading}`)
+                      .children(searchResultView(h, result, model.query)),
+                  ),
+              );
 
     const mainContent: ReadonlyArray<View.Input<AppMessage>> = derived.search
       ? [
@@ -1153,10 +1192,9 @@ export const App = AppDef.make({
             lead: "Encontre guias, conceitos e referências da API.",
             crumbs: [{ label: "Docs", href: pagePath("docs") }],
           }),
-          h.section.attr("class", cx("docs-content", prose.plain)).children(
-            searchPageForm,
-            searchResultsList(),
-          ),
+          h.section
+            .attr("class", cx("docs-content", prose.plain))
+            .children(searchPageForm, searchResultsList()),
         ]
       : derived.tagRoute
         ? [
@@ -1173,20 +1211,26 @@ export const App = AppDef.make({
               h.ul.attr("class", cx(prose.articleList)).children(
                 ...(tag !== undefined
                   ? tag.entries.map((entry) =>
-                      h.li.key(entry.href).attr("class", cx(prose.articleItem)).children(
-                        h.a
-                          .attr("class", cx(prose.articleLink))
-                          .attr("href", entry.href)
-                          .children(entry.title),
-                      ),
+                      h.li
+                        .key(entry.href)
+                        .attr("class", cx(prose.articleItem))
+                        .children(
+                          h.a
+                            .attr("class", cx(prose.articleLink))
+                            .attr("href", entry.href)
+                            .children(entry.title),
+                        ),
                     )
                   : blogTags().map((entry) =>
-                      h.li.key(entry.slug).attr("class", cx(prose.articleItem)).children(
-                        h.a
-                          .attr("class", cx(prose.articleLink))
-                          .attr("href", pagePath(`blog/tags/${encodeURIComponent(entry.slug)}`))
-                          .children(entry.tag),
-                      ),
+                      h.li
+                        .key(entry.slug)
+                        .attr("class", cx(prose.articleItem))
+                        .children(
+                          h.a
+                            .attr("class", cx(prose.articleLink))
+                            .attr("href", pagePath(`blog/tags/${encodeURIComponent(entry.slug)}`))
+                            .children(entry.tag),
+                        ),
                     )),
               ),
             ),
@@ -1207,10 +1251,11 @@ export const App = AppDef.make({
                     ...toolLanding(
                       h,
                       toolPage,
-                      toolPage.kind === "signer" ? signerPanel(toolPage.preset) : toolWidget(toolPage.kind),
+                      toolPage.kind === "signer"
+                        ? signerPanel(toolPage.preset)
+                        : toolWidget(toolPage.kind),
                       {
-                        open:
-                          model.openFaq === null ? Option.none() : Option.some(model.openFaq),
+                        open: model.openFaq === null ? Option.none() : Option.some(model.openFaq),
                         toggle: (index, open) => AppMessage.ToggledFaq({ index, open }),
                       },
                     ),
@@ -1235,9 +1280,7 @@ export const App = AppDef.make({
                     releases: true,
                   }),
                   h.div.attr("class", cx("docs-content", prose.releases)).children(
-                    h.span
-                      .attr("class", cx(prose.releaseRail))
-                      .attr("aria-hidden", "true"),
+                    h.span.attr("class", cx(prose.releaseRail)).attr("aria-hidden", "true"),
                     ...groupReleases(
                       article !== undefined
                         ? [{ ...article, slug: derived.articleSlug ?? "", href: derived.path }]
@@ -1269,11 +1312,13 @@ export const App = AppDef.make({
                         crop: articleCrop(derived.articleSlug ?? ""),
                         tags: article.tags ?? [],
                       }),
-                      h.article.attr("class", cx(prose.post)).children(
-                        h.div
-                          .attr("class", cx("docs-content", prose.postBody))
-                          .children(...renderContent(article.nodes, h)),
-                      ),
+                      h.article
+                        .attr("class", cx(prose.post))
+                        .children(
+                          h.div
+                            .attr("class", cx("docs-content", prose.postBody))
+                            .children(...renderContent(article.nodes, h)),
+                        ),
                     ]
                   : [
                       banner({
@@ -1305,32 +1350,37 @@ export const App = AppDef.make({
                                       .attr("loading", index === 0 ? "eager" : "lazy")
                                       .attr("decoding", "async")
                                       .attr("class", cx(prose.postThumb)),
-                                    h.div.attr("class", cx(prose.postRowText)).children(
-                                      h.p.attr("class", cx(prose.postMeta)).children(
-                                        [
-                                          entry.date !== "" ? formatDate(entry.date) : "",
-                                          `${readingMinutes(entry.nodes)} min de leitura`,
-                                        ]
-                                          .filter((part) => part !== "")
-                                          .join(" · "),
-                                      ),
-                                      h.h2
-                                        .attr(
-                                          "class",
-                                          cx(
-                                            prose.postRowTitle,
-                                            index === 0 && prose.postRowTitleFeatured,
+                                    h.div
+                                      .attr("class", cx(prose.postRowText))
+                                      .children(
+                                        h.p
+                                          .attr("class", cx(prose.postMeta))
+                                          .children(
+                                            [
+                                              entry.date !== "" ? formatDate(entry.date) : "",
+                                              `${readingMinutes(entry.nodes)} min de leitura`,
+                                            ]
+                                              .filter((part) => part !== "")
+                                              .join(" · "),
                                           ),
-                                        )
-                                        .children(entry.title),
-                                      ...(entry.description !== undefined && entry.description !== ""
-                                        ? [
-                                            h.p
-                                              .attr("class", cx(prose.postRowDescription))
-                                              .children(entry.description),
-                                          ]
-                                        : []),
-                                    ),
+                                        h.h2
+                                          .attr(
+                                            "class",
+                                            cx(
+                                              prose.postRowTitle,
+                                              index === 0 && prose.postRowTitleFeatured,
+                                            ),
+                                          )
+                                          .children(entry.title),
+                                        ...(entry.description !== undefined &&
+                                        entry.description !== ""
+                                          ? [
+                                              h.p
+                                                .attr("class", cx(prose.postRowDescription))
+                                                .children(entry.description),
+                                            ]
+                                          : []),
+                                      ),
                                   ),
                               ),
                             ),
@@ -1352,12 +1402,14 @@ export const App = AppDef.make({
                       }),
                       h.div.attr("class", cx("docs-layout", prose.layout)).children(
                         docsNavView(h, derived.path),
-                        h.article.attr("class", cx("docs-content", prose.content)).children(
-                          h.div
-                            .attr("data-feedback-content", "")
-                            .children(...renderContent(docsContent.nodes, h)),
-                          feedbackSection(h, model),
-                        ),
+                        h.article
+                          .attr("class", cx("docs-content", prose.content))
+                          .children(
+                            h.div
+                              .attr("data-feedback-content", "")
+                              .children(...renderContent(docsContent.nodes, h)),
+                            feedbackSection(h, model),
+                          ),
                         ...(toc.length > 1
                           ? [
                               h.nav
@@ -1416,9 +1468,7 @@ export const App = AppDef.make({
           .attr("data-overlay-panel", "")
           .onMount(FocusOverlayMount({}).pipe(Mount.map(() => Component.noop)))
           .children(
-            h.div
-              .attr("class", cx(overlayStyles.backdrop))
-              .on("click", AppMessage.ClosedOverlay()),
+            h.div.attr("class", cx(overlayStyles.backdrop)).on("click", AppMessage.ClosedOverlay()),
             h.div
               .attr(
                 "class",
@@ -1429,36 +1479,35 @@ export const App = AppDef.make({
                 ),
               )
               .children(
-                h.div.attr("class", cx(overlayStyles.head)).children(
-                  h.h2.attr("class", cx(overlayStyles.title)).children(overlayTitle),
-                  h.button
-                    .attr("type", "button")
-                    .attr("class", cx(overlayStyles.close))
-                    .attr("aria-label", "Fechar")
-                    .on("click", AppMessage.ClosedOverlay())
-                    .children("✕"),
-                ),
+                h.div
+                  .attr("class", cx(overlayStyles.head))
+                  .children(
+                    h.h2.attr("class", cx(overlayStyles.title)).children(overlayTitle),
+                    h.button
+                      .attr("type", "button")
+                      .attr("class", cx(overlayStyles.close))
+                      .attr("aria-label", "Fechar")
+                      .on("click", AppMessage.ClosedOverlay())
+                      .children("✕"),
+                  ),
                 h.div.attr("class", cx(overlayStyles.body)).children(
                   h.div
                     .attr("hidden", model.overlayKind === "signer" ? undefined : "")
                     .children(signerPanel()),
-                  h.div
-                    .attr("hidden", model.overlayKind === "menu" ? undefined : "")
-                    .children(
-                      mobileMenuView(h, {
-                        docs: derived.docs,
-                        currentRoute: derived.path,
-                        search: AppMessage.RequestedOverlay({ kind: "search" }),
-                        close: AppMessage.ClosedOverlay(),
-                      }),
-                    ),
+                  h.div.attr("hidden", model.overlayKind === "menu" ? undefined : "").children(
+                    mobileMenuView(h, {
+                      docs: derived.docs,
+                      currentRoute: derived.path,
+                      search: AppMessage.RequestedOverlay({ kind: "search" }),
+                      close: AppMessage.ClosedOverlay(),
+                    }),
+                  ),
                   h.div
                     .attr("hidden", model.overlayKind === "search" ? undefined : "")
                     .children(
-                      h.div.attr("class", cx(overlayStyles.stack)).children(
-                        overlaySearchForm,
-                        overlayResultsList(8),
-                      ),
+                      h.div
+                        .attr("class", cx(overlayStyles.stack))
+                        .children(overlaySearchForm, overlayResultsList(8)),
                     ),
                 ),
               ),
@@ -1470,17 +1519,20 @@ export const App = AppDef.make({
       .attr("data-theme", model.theme)
       .onMount(LoadTheme({}).pipe(Mount.map((theme) => AppMessage.ThemeLoaded({ theme }))))
       .children(
-        h.a.attr("class", cx(shell.skipLink)).attr("href", "#conteudo").children("Pular para o conteúdo"),
+        h.a
+          .attr("class", cx(shell.skipLink))
+          .attr("href", "#conteudo")
+          .children("Pular para o conteúdo"),
         h.header
           .attr(
             "class",
             cx("header", shell.header, shell.headerWide, overlayHeader && shell.headerOverlay),
           )
           .children(
-            h.a.attr("class", cx("brand", shell.brand)).attr("href", homePath()).children(
-              brandMark(h),
-              "SignatureKit",
-            ),
+            h.a
+              .attr("class", cx("brand", shell.brand))
+              .attr("href", homePath())
+              .children(brandMark(h), "SignatureKit"),
             h.nav
               .attr(
                 "class",
@@ -1535,7 +1587,7 @@ export const App = AppDef.make({
               githubLink(h, overlayHeader ? "light" : "dark"),
               h.a
                 .attr("class", cx(shell.primary, shell.primarySmall, shell.wideOnly))
-                .attr("href", pagePath("docs/get-started/quickstart"))
+                .attr("href", pagePath("docs"))
                 .children("Começar"),
               h.a
                 .attr(
@@ -1563,11 +1615,13 @@ export const App = AppDef.make({
                 .children(icon(h, "menu")),
             ),
           ),
-        h.main.attr("id", "conteudo").attr("tabindex", "-1").children(...mainContent),
+        h.main
+          .attr("id", "conteudo")
+          .attr("tabindex", "-1")
+          .children(...mainContent),
         footerView(h, derived.path, model.homeCopied),
         toast,
         overlayView,
-
       );
   },
 });

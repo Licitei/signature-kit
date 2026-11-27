@@ -16,11 +16,7 @@ export type NavMenuKind = typeof NavMenuKind.Type;
 export const signFreePath = pagePath("assine-documentos-gratis");
 
 const groupBlurb: Record<string, string> = {
-  "Comece aqui": "Instale e faça a primeira assinatura.",
-  "Assinatura A1": "Assine PDF no navegador com certificado A1.",
-  Receitas: "React, Promise, âncoras e tracing.",
-  Conceitos: "Modelo mental, signers, formatos e runtime Effect.",
-  Referência: "Certificados, PDF/PAdES, XML-DSig e erros.",
+  Conceitos: "Runtime Effect, composição de PDFs e assinatura em lote.",
 };
 
 const resources: ReadonlyArray<{ title: string; hint: string; href: string; glyph: IconName }> = [
@@ -292,24 +288,32 @@ const row = <Msg>(
   h: Html.H<Msg>,
   input: { href: string; title: string; hint: string; glyph: View.Input<Msg> },
 ): View.Input<Msg> =>
-  h.a.attr("class", cx(styles.link)).attr("href", input.href).children(
-    h.span.attr("class", cx(styles.glyph)).children(input.glyph),
-    h.span.attr("class", cx(styles.text)).children(
-      h.span.attr("class", cx(styles.title)).children(input.title),
-      h.span.attr("class", cx(styles.hint)).children(input.hint),
-    ),
-  );
+  h.a
+    .attr("class", cx(styles.link))
+    .attr("href", input.href)
+    .children(
+      h.span.attr("class", cx(styles.glyph)).children(input.glyph),
+      h.span
+        .attr("class", cx(styles.text))
+        .children(
+          h.span.attr("class", cx(styles.title)).children(input.title),
+          h.span.attr("class", cx(styles.hint)).children(input.hint),
+        ),
+    );
 
 const content = <Msg>(h: Html.H<Msg>, kind: NavMenuKind): View.Input<Msg> => {
   if (kind === "docs")
     return h.div.attr("class", cx(styles.docsPanel)).children(
-      h.a.attr("class", cx(styles.feature)).attr("href", signFreePath).children(
-        h.span.attr("class", cx(styles.featureShade)),
-        h.span.attr("class", cx(styles.featureTitle)).children("Assinar PDF grátis"),
-        h.span
-          .attr("class", cx(styles.featureHint))
-          .children("Com certificado A1, no navegador. Nada é enviado a servidores."),
-      ),
+      h.a
+        .attr("class", cx(styles.feature))
+        .attr("href", signFreePath)
+        .children(
+          h.span.attr("class", cx(styles.featureShade)),
+          h.span.attr("class", cx(styles.featureTitle)).children("Assinar PDF grátis"),
+          h.span
+            .attr("class", cx(styles.featureHint))
+            .children("Com certificado A1, no navegador. Nada é enviado a servidores."),
+        ),
       h.div.attr("class", cx(styles.grid)).children(
         ...docsNavigation()
           .filter((group) => groupBlurb[group.title] !== undefined)
@@ -377,25 +381,31 @@ export const mobileMenuView = <Msg>(
       h.p.attr("class", cx(styles.sheetLabel)).children("Documentação"),
       ...(input.docs
         ? docsNavigation().map((group) =>
-            h.div.key(group.title).attr("class", cx(styles.sheetGroup)).children(
-              h.p
-                .attr("class", cx(styles.sheetGroupTitle))
-                .children(icon(h, groupIcon(group.title)), group.title),
-              h.ul.attr("class", cx(styles.sheetList)).children(
-                ...group.links.map((link) =>
-                  h.li.key(link.href).children(
-                    h.a
-                      .attr(
-                        "class",
-                        cx(styles.sheetLink, link.href === input.currentRoute && styles.sheetLinkOn),
-                      )
-                      .attr("href", link.href)
-                      .attr("aria-current", link.href === input.currentRoute ? "page" : undefined)
-                      .children(link.title),
+            h.div
+              .key(group.title)
+              .attr("class", cx(styles.sheetGroup))
+              .children(
+                h.p
+                  .attr("class", cx(styles.sheetGroupTitle))
+                  .children(icon(h, groupIcon(group.title)), group.title),
+                h.ul.attr("class", cx(styles.sheetList)).children(
+                  ...group.links.map((link) =>
+                    h.li.key(link.href).children(
+                      h.a
+                        .attr(
+                          "class",
+                          cx(
+                            styles.sheetLink,
+                            link.href === input.currentRoute && styles.sheetLinkOn,
+                          ),
+                        )
+                        .attr("href", link.href)
+                        .attr("aria-current", link.href === input.currentRoute ? "page" : undefined)
+                        .children(link.title),
+                    ),
                   ),
                 ),
               ),
-            ),
           )
         : [
             h.div.attr("class", cx(styles.sheetRows)).children(

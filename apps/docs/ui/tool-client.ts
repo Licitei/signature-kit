@@ -1,6 +1,6 @@
 import { LocalClient } from "@signature-kit/browser/client";
-import { LocalError, LocalErrorCode } from "@signature-kit/engine/rpc";
-import type { PdfSignatureVerification } from "@signature-kit/engine/rpc";
+import { LocalError } from "@signature-kit/engine/rpc";
+import type { LocalErrorCode, PdfSignatureVerification } from "@signature-kit/engine/rpc";
 import { Effect, Redacted, Schema } from "effect";
 import { captureDocsEvent } from "./analytics";
 
@@ -18,7 +18,8 @@ export const toolErrorMessages: Record<LocalErrorCode, string> = {
   sessionClosed: "A sessão do certificado foi encerrada. Carregue o certificado de novo.",
   staleGeneration: "O certificado mudou. Carregue o certificado de novo.",
   protocolMismatch: "A versão do assinador não confere. Recarregue a página.",
-  workerUnavailable: "Não foi possível iniciar a ferramenta. Recarregue a página e tente novamente.",
+  workerUnavailable:
+    "Não foi possível iniciar a ferramenta. Recarregue a página e tente novamente.",
   operationUnavailable: "Esta operação não está disponível nesta página.",
   runtimeClosed: "A ferramenta foi encerrada. Recarregue a página.",
   digestFailed: "Não foi possível calcular o resumo do documento.",
@@ -79,10 +80,7 @@ export const PdfSignatureReport = Schema.Struct({
 });
 export type PdfSignatureReport = typeof PdfSignatureReport.Type;
 
-const signatureRow = (
-  signature: PdfSignatureVerification,
-  index: number,
-): PdfSignatureReport => ({
+const signatureRow = (signature: PdfSignatureVerification, index: number): PdfSignatureReport => ({
   index,
   intact: signature.integrity === "valid",
   coverage: signature.coverage.kind === "wholeFile",
@@ -105,9 +103,7 @@ export const verifyPdfFile = (file: File) =>
       client.openDocument(bytes),
       (revision) => client.verifyPdf(revision),
       (revision) => client.releaseDocument(revision.handle).pipe(Effect.ignore),
-    ).pipe(
-      Effect.map((report) => report.signatures.map(signatureRow)),
-    );
+    ).pipe(Effect.map((report) => report.signatures.map(signatureRow)));
     if (rows.length === 0) return yield* new LocalError({ code: "fieldNotFound" });
     captureDocsEvent("tool_finished", { tool: "verify", ok: true, signature_count: rows.length });
     return rows;

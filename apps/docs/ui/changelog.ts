@@ -1,8 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
-import type { ContentNode } from "./content";
-import type { ReleaseCover } from "./content";
+import type { ContentNode, ReleaseCover } from "./content";
 import { renderContent } from "./render-content";
 import { brandMark } from "./home";
 import { prose } from "./styles/prose";
@@ -404,12 +403,14 @@ const paperLines = [92, 100, 84, 96, 70, 0, 88, 100, 62].map((width, line) => ({
 type Release = ReturnType<typeof groupReleases<ChangelogEntry>>[number];
 
 const codeCard = <Msg>(h: Html.H<Msg>, file: string, code: string) =>
-  h.div.attr("class", cx(styles.card)).children(
-    h.div
-      .attr("class", cx(styles.cardHead))
-      .children(h.span.attr("class", cx(styles.headDot)), file),
-    h.div.attr("class", cx(styles.code)).children(code),
-  );
+  h.div
+    .attr("class", cx(styles.card))
+    .children(
+      h.div
+        .attr("class", cx(styles.cardHead))
+        .children(h.span.attr("class", cx(styles.headDot)), file),
+      h.div.attr("class", cx(styles.code)).children(code),
+    );
 
 const stage = <Msg>(
   h: Html.H<Msg>,
@@ -419,17 +420,15 @@ const stage = <Msg>(
   if (cover === undefined)
     return [
       h.div.attr("class", cx(styles.rows)).children(
-        ...release.entries
-          .slice(0, 3)
-          .map((entry, index) =>
-            h.div
-              .key(entry.slug)
-              .attr("class", cx(styles.card, styles.row, index === 0 && styles.rowOn))
-              .children(
-                h.span.attr("class", cx(styles.dot, index === 0 && styles.dotOn)),
-                entry.title,
-              ),
-          ),
+        ...release.entries.slice(0, 3).map((entry, index) =>
+          h.div
+            .key(entry.slug)
+            .attr("class", cx(styles.card, styles.row, index === 0 && styles.rowOn))
+            .children(
+              h.span.attr("class", cx(styles.dot, index === 0 && styles.dotOn)),
+              entry.title,
+            ),
+        ),
       ),
     ];
   switch (cover.kind) {
@@ -441,21 +440,26 @@ const stage = <Msg>(
             .children(h.span.attr("class", cx(styles.headDot)), "trace"),
           h.div.attr("class", cx(styles.spanRows)).children(
             ...cover.spans.map((span, index) =>
-              h.div.key(span.name).attr("class", cx(styles.spanRow)).children(
-                span.name,
-                h.span.attr("class", cx(styles.track)).children(
+              h.div
+                .key(span.name)
+                .attr("class", cx(styles.spanRow))
+                .children(
+                  span.name,
                   h.span
-                    .attr(
-                      "class",
-                      cx(
-                        styles.bar,
-                        index === 0 && styles.barRoot,
-                        span.name.endsWith(".run") && styles.barHot,
-                      ),
-                    )
-                    .style({ left: `${span.start}%`, width: `${span.width}%` }),
+                    .attr("class", cx(styles.track))
+                    .children(
+                      h.span
+                        .attr(
+                          "class",
+                          cx(
+                            styles.bar,
+                            index === 0 && styles.barRoot,
+                            span.name.endsWith(".run") && styles.barHot,
+                          ),
+                        )
+                        .style({ left: `${span.start}%`, width: `${span.width}%` }),
+                    ),
                 ),
-              ),
             ),
           ),
         ),
@@ -468,11 +472,13 @@ const stage = <Msg>(
               .key(String(index))
               .attr("class", cx(styles.page, cover.selected.includes(index) && styles.pageOn))
               .children(
-                h.span.attr("class", cx(styles.pageLines)).children(
-                  ...[0, 1, 2, 3].map((line) =>
-                    h.span.key(String(line)).attr("class", cx(styles.pageLine)),
+                h.span
+                  .attr("class", cx(styles.pageLines))
+                  .children(
+                    ...[0, 1, 2, 3].map((line) =>
+                      h.span.key(String(line)).attr("class", cx(styles.pageLine)),
+                    ),
                   ),
-                ),
                 ...(cover.selected.includes(index)
                   ? [h.span.attr("class", cx(styles.pageIndex)).children(String(index))]
                   : []),
@@ -483,11 +489,13 @@ const stage = <Msg>(
       ];
     case "metric":
       return [
-        h.div.attr("class", cx(styles.card, styles.metric)).children(
-          h.span.attr("class", cx(styles.metricBefore)).children(cover.before),
-          h.span.attr("class", cx(styles.metricAfter)).children(cover.after),
-          h.span.attr("class", cx(styles.delta)).children(cover.delta),
-        ),
+        h.div
+          .attr("class", cx(styles.card, styles.metric))
+          .children(
+            h.span.attr("class", cx(styles.metricBefore)).children(cover.before),
+            h.span.attr("class", cx(styles.metricAfter)).children(cover.after),
+            h.span.attr("class", cx(styles.delta)).children(cover.delta),
+          ),
       ];
     case "anchor":
       return [
@@ -500,26 +508,29 @@ const stage = <Msg>(
                 .style({ width: `${line.width}%`, opacity: line.width === 0 ? "0" : "1" }),
             ),
             h.span.attr("class", cx(styles.link)),
-            h.span.attr("class", cx(styles.stamp)).children(
-              h.el("svg")
-                .attr("viewBox", "0 0 34 22")
-                .attr("class", cx(styles.stampMark))
-                .children(
-                  h.el("path")
-                    .attr(
-                      "d",
-                      "M2 15c3 0 4-10 7-10s-2 12 2 12 3-8 6-8-1 6 2 6 3-4 6-4 2 2 4 2",
-                    )
-                    .attr("fill", "none")
-                    .attr("stroke", "currentColor")
-                    .attr("stroke-width", "2.2")
-                    .attr("stroke-linecap", "round"),
-                ),
-              h.span.attr("class", cx(styles.stampText)).children(
-                h.span.attr("class", cx(styles.stampLine)),
-                h.span.attr("class", cx(styles.stampLine)),
+            h.span
+              .attr("class", cx(styles.stamp))
+              .children(
+                h
+                  .el("svg")
+                  .attr("viewBox", "0 0 34 22")
+                  .attr("class", cx(styles.stampMark))
+                  .children(
+                    h
+                      .el("path")
+                      .attr("d", "M2 15c3 0 4-10 7-10s-2 12 2 12 3-8 6-8-1 6 2 6 3-4 6-4 2 2 4 2")
+                      .attr("fill", "none")
+                      .attr("stroke", "currentColor")
+                      .attr("stroke-width", "2.2")
+                      .attr("stroke-linecap", "round"),
+                  ),
+                h.span
+                  .attr("class", cx(styles.stampText))
+                  .children(
+                    h.span.attr("class", cx(styles.stampLine)),
+                    h.span.attr("class", cx(styles.stampLine)),
+                  ),
               ),
-            ),
           ),
           codeCard(h, "anchors.ts", cover.code),
         ),
@@ -531,7 +542,10 @@ const stage = <Msg>(
             ...(index > 0 ? [h.span.key(`arrow-${state}`).attr("class", cx(styles.arrow))] : []),
             h.span
               .key(state)
-              .attr("class", cx(styles.state, index === cover.states.length - 1 && styles.stateFinal))
+              .attr(
+                "class",
+                cx(styles.state, index === cover.states.length - 1 && styles.stateFinal),
+              )
               .children(state),
           ]),
         ),
@@ -578,9 +592,7 @@ const cover = <Msg>(h: Html.H<Msg>, release: Release) => {
     .children(
       h.div
         .attr("class", cx(styles.top))
-        .children(
-          h.span.attr("class", cx(styles.brand)).children(brandMark(h), "SignatureKit"),
-        ),
+        .children(h.span.attr("class", cx(styles.brand)).children(brandMark(h), "SignatureKit")),
       h.div.attr("class", cx(styles.stage)).children(stage(h, declared, release)),
       ...(declared !== undefined
         ? [h.p.attr("class", cx(styles.caption)).children(declared.caption)]
@@ -626,14 +638,15 @@ export const releaseView = <Msg>(
             input.release.packages.map(([name, version]) => `${name} ${version}`).join("\n"),
           )
           .children(
-            ...input.release.packages
-              .slice(0, 3)
-              .map(([name, version]) =>
-                h.li.key(name).attr("class", cx(prose.releasePackage)).children(
+            ...input.release.packages.slice(0, 3).map(([name, version]) =>
+              h.li
+                .key(name)
+                .attr("class", cx(prose.releasePackage))
+                .children(
                   h.span.children(name),
                   h.span.attr("class", cx(prose.releaseVersion)).children(version),
                 ),
-              ),
+            ),
             ...(input.release.packages.length > 3
               ? [
                   h.li
@@ -651,24 +664,24 @@ export const releaseView = <Msg>(
             .attr("class", cx(styles.entry, index === 0 && styles.entryFirst))
             .attr("id", entry.slug)
             .children(
-              h.h2.attr("class", cx(prose.releaseTitle)).children(
-                input.linkTitles
-                  ? h.a
-                      .attr("class", cx(prose.releaseTitleLink))
-                      .attr("href", entry.href)
-                      .children(entry.title)
-                  : entry.title,
-              ),
-              h.div
-                .attr("class", cx(prose.releaseBody))
+              h.h2
+                .attr("class", cx(prose.releaseTitle))
                 .children(
-                  ...renderContent(
-                    entry.nodes.filter(
-                      (node, nodeIndex) => !(nodeIndex === 0 && node.type === "heading"),
-                    ),
-                    h,
-                  ),
+                  input.linkTitles
+                    ? h.a
+                        .attr("class", cx(prose.releaseTitleLink))
+                        .attr("href", entry.href)
+                        .children(entry.title)
+                    : entry.title,
                 ),
+              h.div.attr("class", cx(prose.releaseBody)).children(
+                ...renderContent(
+                  entry.nodes.filter(
+                    (node, nodeIndex) => !(nodeIndex === 0 && node.type === "heading"),
+                  ),
+                  h,
+                ),
+              ),
             ),
         ),
       ),

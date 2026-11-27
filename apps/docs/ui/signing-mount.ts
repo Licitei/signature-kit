@@ -382,13 +382,7 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
                     });
                     const revision = yield* client.openDocument(bytes);
                     const painted = yield* renderPages(revision, staged);
-                    const fields = yield* client
-                      .pdfSignatureFields(revision)
-                      .pipe(
-                        Effect.catch(() =>
-                          Effect.succeed({ fields: [], docMdp: undefined, revisions: [] }),
-                        ),
-                      );
+                    const fields = yield* client.pdfSignatureFields(revision);
                     return { file, revision, fields, ...painted };
                   }),
                 );
@@ -483,7 +477,7 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
           drawPreview();
           if (pfx?.files?.item(0) != null) captureDocsEvent("pdf_signer_certificate_selected");
         };
-        const defaultField = (entry: Entry, index: number): SigningField | undefined => {
+        const defaultField = (entry: Entry): SigningField | undefined => {
           const pageIndex = entry.inspection.pageCount - 1;
           const box = entry.inspection.pages[pageIndex]?.mediaBox;
           if (box === undefined) return undefined;
@@ -507,9 +501,9 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
             document_count: current.length,
             unplaced_count: current.filter((entry) => entry.field === undefined).length,
           });
-          for (const [index, entry] of current.entries()) {
+          for (const entry of current) {
             if (entry.field !== undefined) continue;
-            const fallback = defaultField(entry, index);
+            const fallback = defaultField(entry);
             if (fallback !== undefined) entry.field = fallback;
           }
           captureDocsEvent("pdf_signer_auto_place_completed", {
@@ -693,7 +687,6 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
           event.preventDefault();
           const certificate = pfx?.files?.item(0);
           const files = pdf?.files != null ? Array.from(pdf.files) : [];
-          const secret = password?.value ?? "";
           if (certificate == null || files.length === 0 || files.length > 100) {
             captureDocsEvent("pdf_signer_sign_blocked", {
               reason: certificate == null ? "missing_certificate" : "no_signature_placement",
@@ -815,16 +808,6 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
                   if (!cancelling) setLocked(false);
                 }),
               ),
-              Effect.catch((error) =>
-                Effect.sync(() => {
-                  captureDocsEvent("pdf_signer_sign_failed", {
-                    attempted_count: files.length,
-                    phase: "sign_batch",
-                    prepared_count: 0,
-                  });
-                  say(message(error));
-                }),
-              ),
             ),
           );
         };
@@ -915,5 +898,5 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
       });
       return yield* Effect.never.pipe(Effect.ensuring(Effect.sync(cleanup)));
     }),
-  ).pipe(Effect.catch(() => Effect.succeed({ _tag: "SigningMounted" }))),
+  ).pipe(Effect.orElseSucceed(() => ({ _tag: "SigningMounted" }))),
 );

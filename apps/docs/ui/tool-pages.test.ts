@@ -22,7 +22,6 @@ describe("tool pages", () => {
       "rubricar-pdf",
       "verificar-assinatura-pdf",
       "ler-certificado-pfx",
-      "assinar-xml-com-certificado-a1",
     ]);
     const paths = prerenderPaths();
     for (const page of toolPages) {
@@ -50,7 +49,7 @@ describe("tool pages", () => {
     }
   }, 120_000);
 
-  it.fails("links related articles and tools that exist", () => {
+  it("links related articles and tools that exist", () => {
     const paths = prerenderPaths();
     const internal = new Set(
       toolPages.flatMap((page) => [
@@ -73,9 +72,6 @@ describe("tool pages", () => {
     const certificate = await render("/ler-certificado-pfx");
     expect(certificate).toContain('data-tool="certificate"');
     expect(certificate).toContain('id="tool-certificate-password"');
-    const xml = await render("/assinar-xml-com-certificado-a1");
-    expect(xml).toContain('data-tool="xml"');
-    expect(xml).toContain("não garante conformidade com esses layouts");
     const rubric = await render("/rubricar-pdf");
     expect(rubric).toContain('data-signing-mode="completa"');
     expect(rubric).toMatch(/<button[^>]*data-rubric[\s>]/);
@@ -91,7 +87,8 @@ describe("tool pages", () => {
     expect(html).toContain('data-tool="pdfcore"');
     expect(html).toContain("2,42");
     expect(html).toContain("LiteParse 2.20.0");
-    expect(html).toContain("@signature-kit/pdf-core/promise");
+    expect(html).toContain("data-pdf-core-hero");
+    expect(html).toContain("@signature-kit/engine/wasm/promise");
     expect(structuredData(html)).toMatchObject({
       "@type": "SoftwareSourceCode",
       url: "https://signaturekit.dev/pdf-core",

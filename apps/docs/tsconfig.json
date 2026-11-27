@@ -17,6 +17,12 @@
     "jsx": "react-jsx",
     "incremental": true,
     "tsBuildInfoFile": ".cache/typecheck.tsbuildinfo",
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "allowedExperimentalApis": ["@effect/ui", "@effect/ui-kit"]
+      }
+    ],
     "paths": {
       "@/*": ["./*"]
     }

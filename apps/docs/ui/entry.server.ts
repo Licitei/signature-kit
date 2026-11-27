@@ -3,7 +3,7 @@ import type { Renderer } from "@effect/ui";
 import { HtmlServer } from "@effect/ui/html";
 import { Effect } from "effect";
 import { App } from "./App";
-import { AppRoute, legacyLocaleRedirect } from "./routes";
+import { AppRoute } from "./routes";
 import { agentMeta, agentResponse } from "./agents";
 import { notFoundPage } from "./not-found";
 import { createArticleCatalog } from "./articles";
@@ -48,8 +48,6 @@ export const documentShell = (page: {
 
 const catalog = createArticleCatalog({ paths: contentPaths, resolve: resolveContent });
 
-export { legacyLocaleRedirect } from "./routes";
-
 const escapeAttribute = (value: string) =>
   value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
@@ -89,7 +87,7 @@ export const pageDescription = (path: string): string => {
               ? (toolPageAt(path)?.description ?? "")
               : path === "/search"
                 ? "Busque na documentação do SignatureKit."
-                : "Assine PDF (PAdES) e XML (XML-DSig) com certificado ICP-Brasil, no servidor ou no navegador. Biblioteca open source em TypeScript.")
+                : "Assine PDFs com certificado ICP-Brasil no navegador. O SignatureKit 2.0 é de código aberto e roda localmente.")
   );
 };
 
@@ -171,10 +169,12 @@ export const isKnownPath = (path: string): boolean => {
   if (path === "/blog" || path === "/changelog") return true;
   if (path === "/blog/tags") return true;
   if (path.startsWith("/blog/tags/"))
-    return catalog
-      .blogTags()
-      .some((tag) => encodeURIComponent(tag.slug) === path.slice(11));
-  const section = path.startsWith("/blog/") ? "blog" : path.startsWith("/changelog/") ? "changelog" : undefined;
+    return catalog.blogTags().some((tag) => encodeURIComponent(tag.slug) === path.slice(11));
+  const section = path.startsWith("/blog/")
+    ? "blog"
+    : path.startsWith("/changelog/")
+      ? "changelog"
+      : undefined;
   if (section !== undefined)
     return catalog
       .articles(section)
@@ -195,12 +195,6 @@ export const handleServerRequest = (
     if (feedback !== undefined) return feedback;
     const feed = yield* feedResponse(request);
     if (feed !== undefined) return feed;
-    const legacy = legacyLocaleRedirect(path);
-    if (legacy !== undefined) {
-      const target = new URL(legacy, request.url);
-      target.search = url.search;
-      return Response.redirect(target, 301);
-    }
     if ((request.method === "GET" || request.method === "HEAD") && isKnownPath(path)) {
       const html = yield* renderPage(path, assets);
       return new Response(request.method === "HEAD" ? null : html, {

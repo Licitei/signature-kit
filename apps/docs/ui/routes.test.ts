@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
-import { homePath, legacyLocaleRedirect, pagePath } from "./routes";
+import { homePath, pagePath } from "./routes";
 import { handleServerRequest, isKnownPath, renderPage } from "./entry.server";
 import { prerenderPaths } from "./prerender";
 
@@ -32,28 +32,12 @@ describe("public routes", () => {
     }
   }, 60_000);
 
-  it("maps legacy locale prefixes to unprefixed paths", () => {
-    expect(legacyLocaleRedirect("/pt-BR")).toBe("/");
-    expect(legacyLocaleRedirect("/en-US/")).toBe("/");
-    expect(legacyLocaleRedirect("/pt-BR/docs/get-started")).toBe("/docs/get-started");
-    expect(legacyLocaleRedirect("/en-US/sign-free")).toBe("/assine-documentos-gratis");
-    expect(legacyLocaleRedirect("/docs")).toBeUndefined();
-    expect(legacyLocaleRedirect("/fr-FR/docs")).toBeUndefined();
-  });
-
-  it("redirects legacy locale URLs permanently and preserves the query", async () => {
-    for (const [from, to] of [
-      ["/en-US", "/"],
-      ["/pt-BR/docs", "/docs"],
-      ["/en-US/search?q=a+%26+b", "/search?q=a+%26+b"],
-      ["/en-US/sign-free", "/assine-documentos-gratis"],
-    ]) {
+  it("rejects retired locale-prefixed routes", async () => {
+    for (const path of ["/en-US", "/pt-BR/docs", "/en-US/search?q=a+%26+b", "/en-US/sign-free"]) {
       const response = await Effect.runPromise(
-        handleServerRequest(new Request(`https://signaturekit.dev${from}`), assets),
+        handleServerRequest(new Request(`https://signaturekit.dev${path}`), assets),
       );
-      expect(response, from).toBeDefined();
-      expect(response?.status, from).toBe(301);
-      expect(response?.headers.get("location"), from).toBe(`https://signaturekit.dev${to}`);
+      expect(response, path).toBeUndefined();
     }
   });
 

@@ -26,7 +26,6 @@ export const AppRoute = Route.union({
   RubricTool: Route.make("/rubricar-pdf"),
   VerifyTool: Route.make("/verificar-assinatura-pdf"),
   CertificateTool: Route.make("/ler-certificado-pfx"),
-  XmlTool: Route.make("/assinar-xml-com-certificado-a1"),
   NotFound: Route.make("/*"),
 });
 
@@ -42,12 +41,4 @@ export const toolPaths: ReadonlyArray<string> = [
   AppRoute.RubricTool(),
   AppRoute.VerifyTool(),
   AppRoute.CertificateTool(),
-  AppRoute.XmlTool(),
 ].map((route) => AppRoute.printPath(route));
-
-export const legacyLocaleRedirect = (pathname: string) => {
-  const match = /^\/(?:en-US|pt-BR)(\/.*)?$/.exec(pathname);
-  if (match === null) return undefined;
-  const rest = match[1] ?? "/";
-  return rest === "/sign-free" ? "/assine-documentos-gratis" : rest;
-};

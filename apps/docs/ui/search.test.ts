@@ -21,7 +21,7 @@ const renderNodes = (source: string) => {
   }).make({
     init: () => null,
     update: ($) => $.model,
-    view: (h) => h.main(renderContent(page.nodes, h)),
+    view: (h) => h.main.children(...renderContent(page.nodes, h)),
   });
   return Effect.runPromise(HtmlServer.renderToHtml(component, {}, { static: true })).then(
     (rendered) => rendered.html,
@@ -74,13 +74,15 @@ describe("documentation search", () => {
       renderPage(`/search?q=${encodeURIComponent(malicious)}`, assets),
     );
     expect(html).not.toContain(malicious);
-    const state = /<script type="application\/json" id="eui-state">(.*?)<\/script>/s.exec(html)?.[1];
+    const state = /<script type="application\/json" id="eui-state">(.*?)<\/script>/s.exec(
+      html,
+    )?.[1];
     expect(state).toBeDefined();
     expect(state).not.toContain("</script>");
     const input = /<input[^>]*name="q"[^>]*>/.exec(html)?.[0];
     expect(input).toBeDefined();
     expect(input).not.toContain("<script>");
-    expect(input).toContain("maxlength=\"200\"");
+    expect(input).toContain('maxlength="200"');
   }, 30_000);
 
   it("renders a GET search and results on the server", async () => {

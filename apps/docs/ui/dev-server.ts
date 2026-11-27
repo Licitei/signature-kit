@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { createServer, type Plugin } from "vite";
+import type { handleServerRequest } from "./entry.server";
 import { uiVitePlugins } from "./vite.config";
 
 const docsRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -35,12 +36,11 @@ const ssrDev = (): Plugin => ({
           }
           const hasBody = request.method !== "GET" && request.method !== "HEAD";
           const loaded = await server.ssrLoadModule("/ui/entry.server.ts");
-          const handleServerRequest: typeof import("./entry.server").handleServerRequest =
-            loaded.handleServerRequest;
+          const handle: typeof handleServerRequest = loaded.handleServerRequest;
           const notFoundHtml: string = loaded.notFoundHtml;
           // [allow-run: dev server boundary — vite-loaded SSR module driven per request]
           const handled = await Effect.runPromise(
-            handleServerRequest(
+            handle(
               new Request(url, {
                 method: request.method,
                 headers,
@@ -60,10 +60,7 @@ const ssrDev = (): Plugin => ({
             return;
           }
           const body = Buffer.from(await handled.arrayBuffer());
-          response.writeHead(
-            handled.status,
-            Object.fromEntries(handled.headers.entries()),
-          );
+          response.writeHead(handled.status, Object.fromEntries(handled.headers.entries()));
           response.end(request.method === "HEAD" ? undefined : body);
         };
         run()
