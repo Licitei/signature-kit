@@ -27,7 +27,12 @@ import { signing } from "./tool-pages";
 const renderScale = 1.5;
 
 type SigningField =
-  | { readonly kind: "create"; readonly name: string; readonly page: number; readonly rect: readonly [number, number, number, number] }
+  | {
+      readonly kind: "create";
+      readonly name: string;
+      readonly page: number;
+      readonly rect: readonly [number, number, number, number];
+    }
   | { readonly kind: "existing"; readonly name: string };
 
 type Entry = {
@@ -50,20 +55,19 @@ type StyleArg = StyleXArray<
   | Readonly<[CompiledStyles, InlineStyles]>
 >;
 
-const classNameOf = (...styles: ReadonlyArray<StyleArg>) =>
-  stylex.props(...styles).className ?? "";
+const classNameOf = (...styles: ReadonlyArray<StyleArg>) => stylex.props(...styles).className ?? "";
 
 export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: HTMLElement) =>
-  Effect.gen(function* () {
-    const clientContext = yield* Layer.build(
-      localClientLayer(
-        () => new Worker(new URL("./compose-worker.ts", import.meta.url), { type: "module" }),
-      ),
-    );
-    const runtimeContext = yield* Effect.context<never>();
-    const context = Context.merge(runtimeContext, clientContext);
-    yield* Effect.acquireRelease(
-      Effect.sync(() => {
+  Effect.scoped(
+    Effect.gen(function* () {
+      const clientContext = yield* Layer.build(
+        localClientLayer(
+          () => new Worker(new URL("./compose-worker.ts", import.meta.url), { type: "module" }),
+        ),
+      );
+      const runtimeContext = yield* Effect.context<never>();
+      const context = Context.merge(runtimeContext, clientContext);
+      const cleanup = yield* Effect.sync(() => {
         const form = element.querySelector("form");
         const pfx = element.querySelector<HTMLInputElement>("[name=pfx]");
         const password = element.querySelector<HTMLInputElement>("[name=password]");
@@ -128,7 +132,8 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
           for (const url of previewUrls) URL.revokeObjectURL(url);
           previewUrls.clear();
           preview?.replaceChildren();
-          for (const entry of entries) Effect.runForkWith(context)(client.releaseDocument(entry.revision.handle)); // [allow-run: preview teardown runs inside DOM event handlers]
+          for (const entry of entries)
+            Effect.runForkWith(context)(client.releaseDocument(entry.revision.handle)); // [allow-run: preview teardown runs inside DOM event handlers]
           entries = [];
         };
         const appearanceLines = () => {
@@ -147,11 +152,15 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
         };
         const displayPlacement = (entry: Entry) => {
           if (entry.field === undefined) return undefined;
-          if (entry.field.kind === "create") return { page: entry.field.page, rect: entry.field.rect };
+          if (entry.field.kind === "create")
+            return { page: entry.field.page, rect: entry.field.rect };
           const widget = unsignedWidgets.get(entry.field.name);
           return widget;
         };
-        const unsignedWidgets = new Map<string, { page: number; rect: readonly [number, number, number, number] }>();
+        const unsignedWidgets = new Map<
+          string,
+          { page: number; rect: readonly [number, number, number, number] }
+        >();
         const drawPreview = () => {
           if (preview === null) return;
           const focused = preview.querySelector(".signing-page") === document.activeElement;
@@ -244,7 +253,10 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
           });
           canvas.addEventListener("keydown", (event) => {
             if (controlsLocked || cancelling) return;
-            const currentRect = placement !== undefined && placement.page === selectedPage ? placement.rect : undefined;
+            const currentRect =
+              placement !== undefined && placement.page === selectedPage
+                ? placement.rect
+                : undefined;
             const viewport = entry.viewports[selectedPage];
             if (viewport === undefined) return;
             const matrix = new DOMMatrixReadOnly([...viewport.transform]);
@@ -301,35 +313,37 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
         const run = <A, E>(effect: Effect.Effect<A, E, LocalClient>) => {
           const fiber = Effect.runForkWith(context)(effect); // [allow-run: DOM event handlers must launch effects outside Effect evaluation]
           fibers.add(fiber);
-          Effect.runForkWith(context)( // [allow-run: DOM event handlers must launch effects outside Effect evaluation]
+          Effect.runForkWith(context)(
+            // [allow-run: DOM event handlers must launch effects outside Effect evaluation]
             Fiber.await(fiber).pipe(Effect.map(() => fibers.delete(fiber))),
           );
           return fiber;
         };
-        const renderPages = (revision: RevisionRef, staged: { urls: Set<string>; accepted: boolean }) =>
+        const renderPages = (
+          revision: RevisionRef,
+          staged: { urls: Set<string>; accepted: boolean },
+        ) =>
           Effect.gen(function* () {
             const inspection = yield* client.inspectPdf(revision.handle);
-            const rendered = yield* Effect.forEach(
-              inspection.pages,
-              (_, pageIndex) =>
-                Effect.gen(function* () {
-                  const canvas = new OffscreenCanvas(1, 1);
-                  const viewport = yield* paintPage(canvas, {
-                    handle: revision.handle,
-                    pageIndex,
-                    scale: renderScale,
-                  });
-                  const blob = yield* Effect.tryPromise({
-                    try: () => canvas.convertToBlob({ type: "image/png" }),
-                    catch: () => new LocalError({ code: "canvasUnavailable" }),
-                  });
-                  const url = yield* Effect.sync(() => {
-                    const created = URL.createObjectURL(blob);
-                    staged.urls.add(created);
-                    return created;
-                  });
-                  return { url, viewport };
-                }),
+            const rendered = yield* Effect.forEach(inspection.pages, (_, pageIndex) =>
+              Effect.gen(function* () {
+                const canvas = new OffscreenCanvas(1, 1);
+                const viewport = yield* paintPage(canvas, {
+                  handle: revision.handle,
+                  pageIndex,
+                  scale: renderScale,
+                });
+                const blob = yield* Effect.tryPromise({
+                  try: () => canvas.convertToBlob({ type: "image/png" }),
+                  catch: () => new LocalError({ code: "canvasUnavailable" }),
+                });
+                const url = yield* Effect.sync(() => {
+                  const created = URL.createObjectURL(blob);
+                  staged.urls.add(created);
+                  return created;
+                });
+                return { url, viewport };
+              }),
             );
             return {
               inspection,
@@ -368,9 +382,13 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
                     });
                     const revision = yield* client.openDocument(bytes);
                     const painted = yield* renderPages(revision, staged);
-                    const fields = yield* client.pdfSignatureFields(revision).pipe(
-                      Effect.catch(() => Effect.succeed({ fields: [], docMdp: undefined, revisions: [] })),
-                    );
+                    const fields = yield* client
+                      .pdfSignatureFields(revision)
+                      .pipe(
+                        Effect.catch(() =>
+                          Effect.succeed({ fields: [], docMdp: undefined, revisions: [] }),
+                        ),
+                      );
                     return { file, revision, fields, ...painted };
                   }),
                 );
@@ -379,10 +397,17 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
                   entries = loaded.map((item) => {
                     const previous = previousEntries.find((entry) => entry.file === item.file);
                     const unsigned = item.fields.fields.find(
-                      (field) => !field.signed && field.widgets.some((widget) => widget.rect !== undefined),
+                      (field) =>
+                        !field.signed && field.widgets.some((widget) => widget.rect !== undefined),
                     );
-                    const widget = unsigned?.widgets.find((candidate) => candidate.rect !== undefined);
-                    if (unsigned !== undefined && widget?.page !== undefined && widget.rect !== undefined)
+                    const widget = unsigned?.widgets.find(
+                      (candidate) => candidate.rect !== undefined,
+                    );
+                    if (
+                      unsigned !== undefined &&
+                      widget?.page !== undefined &&
+                      widget.rect !== undefined
+                    )
                       unsignedWidgets.set(unsigned.name, { page: widget.page, rect: widget.rect });
                     return {
                       file: item.file,
@@ -392,7 +417,9 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
                       images: item.images,
                       field:
                         previous?.field ??
-                        (unsigned !== undefined ? { kind: "existing", name: unsigned.name } : undefined),
+                        (unsigned !== undefined
+                          ? { kind: "existing", name: unsigned.name }
+                          : undefined),
                       preparationId: undefined,
                     };
                   });
@@ -533,7 +560,10 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
                     if (entry.field === undefined)
                       return yield* new LocalError({ code: "fieldNotFound" });
                     const options: PdfPrepareOptions = {
-                      session: { sessionId: currentSession.sessionId, generation: currentSession.generation },
+                      session: {
+                        sessionId: currentSession.sessionId,
+                        generation: currentSession.generation,
+                      },
                       field: entry.field,
                       appearance: { kind: "visible", lines },
                       policy: "cades",
@@ -544,7 +574,12 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
                   }),
                 );
                 yield* Effect.sync(() => {
-                  if (closed || generation !== visualGeneration || entries !== current || session !== currentSession)
+                  if (
+                    closed ||
+                    generation !== visualGeneration ||
+                    entries !== current ||
+                    session !== currentSession
+                  )
                     return;
                   for (const item of rendered) {
                     item.entry.visualImages = item.images;
@@ -601,7 +636,9 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
                 catch: () => new LocalError({ code: "invalidPkcs12" }),
               }).pipe(
                 Effect.tapError(() =>
-                  Effect.sync(() => captureDocsEvent("pdf_signer_certificate_failed", { phase: "read_file" })),
+                  Effect.sync(() =>
+                    captureDocsEvent("pdf_signer_certificate_failed", { phase: "read_file" }),
+                  ),
                 ),
               );
               captureDocsEvent("pdf_signer_certificate_loaded");
@@ -615,7 +652,8 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
                   if (closed) return;
                   session = opened;
                   sessionFile = file;
-                  if (identityStatus !== null) identityStatus.textContent = opened.profile.subjectName;
+                  if (identityStatus !== null)
+                    identityStatus.textContent = opened.profile.subjectName;
                   captureDocsEvent("pdf_signer_certificate_profile_loaded");
                   say("Certificado carregado.");
                   refreshVisual();
@@ -671,7 +709,9 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
             entries.length === files.length &&
             entries.every(
               (entry, index) =>
-                entry.file === files[index] && entry.field !== undefined && entry.preparationId !== undefined,
+                entry.file === files[index] &&
+                entry.field !== undefined &&
+                entry.preparationId !== undefined,
             );
           if (
             !ready &&
@@ -686,7 +726,8 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
           if (!ready) {
             captureDocsEvent("pdf_signer_sign_blocked", { reason: "no_signature_placement" });
             const hasPositions =
-              entries.length === files.length && entries.every((entry) => entry.field !== undefined);
+              entries.length === files.length &&
+              entries.every((entry) => entry.field !== undefined);
             say(
               session === undefined || sessionFile !== certificate
                 ? "Clique em Carregar para ler o certificado."
@@ -707,83 +748,82 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
           const current = entries;
           say("Assinando documentos…");
           active = run(
-            Effect.scoped(
-              Effect.gen(function* () {
-                const results = yield* Effect.forEach(
-                  current,
-                  (entry, index) =>
-                    Effect.gen(function* () {
-                      if (entry.preparationId === undefined)
-                        return yield* new LocalError({ code: "preparationUnknown" });
-                      const receipt = yield* client.confirmPdf(entry.preparationId);
-                      const bytes = yield* client.exportDocument(receipt.signedRevision.handle);
-                      if (status !== null) {
-                        status.dataset.total = String(current.length);
-                        status.dataset.completed = String(index + 1);
-                      }
-                      if (progress !== null) {
-                        progress.hidden = false;
-                        progress.dataset.state = index + 1 === current.length ? "complete" : "loading";
-                        delete progress.dataset.indeterminate;
-                        progress.setAttribute("aria-valuemin", "0");
-                        progress.textContent = `${index + 1} / ${current.length}`;
-                        progress.setAttribute("aria-valuemax", String(current.length));
-                        progress.setAttribute("aria-valuenow", String(index + 1));
-                      }
-                      return bytes;
-                    }).pipe(Effect.result),
-                  { concurrency: 1 },
-                );
-                captureDocsEvent("pdf_signer_sign_completed", {
-                  attempted_count: results.length,
-                  failed_count: results.filter((item) => Result.isFailure(item)).length,
-                  signed_count: results.filter((item) => Result.isSuccess(item)).length,
-                });
-                if (!closed && downloads !== null)
-                  for (const [index, result] of results.entries()) {
-                    if (Result.isSuccess(result)) {
-                      const url = URL.createObjectURL(
-                        new Blob([new Uint8Array(result.success)], { type: "application/pdf" }),
-                      );
-                      urls.add(url);
-                      const link = document.createElement("a");
-                      link.className = classNameOf(signing.download);
-                      link.href = url;
-                      link.download = `${"assinado"}-${files[index]?.name ?? "document.pdf"}`;
-                      link.textContent = link.download;
-                      link.addEventListener("click", () =>
-                        captureDocsEvent("pdf_signer_signed_pdf_downloaded", { document_count: 1 }),
-                      );
-                      downloads.append(link, document.createElement("br"));
-                    } else {
-                      const failure = document.createElement("p");
-                      failure.textContent = `${files[index]?.name ?? String(index)}: ${message(result.failure)}`;
-                      downloads.append(failure);
-                    }
-                  }
-                say(
-                  results.some((item) => Result.isFailure(item))
-                    ? "Alguns PDFs não puderam ser assinados. Veja o motivo de cada um na lista."
-                    : "Assinatura concluída.",
-                );
-              }).pipe(
-                Effect.ensuring(
+            Effect.gen(function* () {
+              const results = yield* Effect.forEach(
+                current,
+                (entry, index) =>
                   Effect.gen(function* () {
-                    yield* client.closeA1().pipe(Effect.ignore);
-                    active = undefined;
-                    if (!cancelling) setLocked(false);
-                  }),
-                ),
-                Effect.catch((error) =>
-                  Effect.sync(() => {
-                    captureDocsEvent("pdf_signer_sign_failed", {
-                      attempted_count: files.length,
-                      phase: "sign_batch",
-                      prepared_count: 0,
-                    });
-                    say(message(error));
-                  }),
-                ),
+                    if (entry.preparationId === undefined)
+                      return yield* new LocalError({ code: "preparationUnknown" });
+                    const receipt = yield* client.confirmPdf(entry.preparationId);
+                    const bytes = yield* client.exportDocument(receipt.signedRevision.handle);
+                    if (status !== null) {
+                      status.dataset.total = String(current.length);
+                      status.dataset.completed = String(index + 1);
+                    }
+                    if (progress !== null) {
+                      progress.hidden = false;
+                      progress.dataset.state =
+                        index + 1 === current.length ? "complete" : "loading";
+                      delete progress.dataset.indeterminate;
+                      progress.setAttribute("aria-valuemin", "0");
+                      progress.textContent = `${index + 1} / ${current.length}`;
+                      progress.setAttribute("aria-valuemax", String(current.length));
+                      progress.setAttribute("aria-valuenow", String(index + 1));
+                    }
+                    return bytes;
+                  }).pipe(Effect.result),
+                { concurrency: 1 },
+              );
+              captureDocsEvent("pdf_signer_sign_completed", {
+                attempted_count: results.length,
+                failed_count: results.filter((item) => Result.isFailure(item)).length,
+                signed_count: results.filter((item) => Result.isSuccess(item)).length,
+              });
+              if (!closed && downloads !== null)
+                for (const [index, result] of results.entries()) {
+                  if (Result.isSuccess(result)) {
+                    const url = URL.createObjectURL(
+                      new Blob([new Uint8Array(result.success)], { type: "application/pdf" }),
+                    );
+                    urls.add(url);
+                    const link = document.createElement("a");
+                    link.className = classNameOf(signing.download);
+                    link.href = url;
+                    link.download = `${"assinado"}-${files[index]?.name ?? "document.pdf"}`;
+                    link.textContent = link.download;
+                    link.addEventListener("click", () =>
+                      captureDocsEvent("pdf_signer_signed_pdf_downloaded", { document_count: 1 }),
+                    );
+                    downloads.append(link, document.createElement("br"));
+                  } else {
+                    const failure = document.createElement("p");
+                    failure.textContent = `${files[index]?.name ?? String(index)}: ${message(result.failure)}`;
+                    downloads.append(failure);
+                  }
+                }
+              say(
+                results.some((item) => Result.isFailure(item))
+                  ? "Alguns PDFs não puderam ser assinados. Veja o motivo de cada um na lista."
+                  : "Assinatura concluída.",
+              );
+            }).pipe(
+              Effect.ensuring(
+                Effect.gen(function* () {
+                  yield* client.closeA1().pipe(Effect.ignore);
+                  active = undefined;
+                  if (!cancelling) setLocked(false);
+                }),
+              ),
+              Effect.catch((error) =>
+                Effect.sync(() => {
+                  captureDocsEvent("pdf_signer_sign_failed", {
+                    attempted_count: files.length,
+                    phase: "sign_batch",
+                    prepared_count: 0,
+                  });
+                  say(message(error));
+                }),
               ),
             ),
           );
@@ -824,7 +864,10 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
         const toggleObserver = new MutationObserver(optionsChanged);
         for (const control of [identity, date]) {
           if (control !== null)
-            toggleObserver.observe(control, { attributes: true, attributeFilter: ["aria-checked"] });
+            toggleObserver.observe(control, {
+              attributes: true,
+              attributeFilter: ["aria-checked"],
+            });
         }
         pfx?.addEventListener("change", certificateSelected);
         pdf?.addEventListener("change", loadPreview);
@@ -869,14 +912,8 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
           urls.clear();
         };
         return cleanup;
-      }),
-      (cleanup) => Effect.sync(cleanup),
-    );
-    return { _tag: "SigningMounted" };
-  }).pipe(
-    Effect.scoped,
-    Effect.catch(() => Effect.succeed({ _tag: "SigningMounted" })),
-  ),
+      });
+      return yield* Effect.never.pipe(Effect.ensuring(Effect.sync(cleanup)));
+    }),
+  ).pipe(Effect.catch(() => Effect.succeed({ _tag: "SigningMounted" }))),
 );
-
-

@@ -29,141 +29,137 @@ const toggleTokens = (element: Element, tokens: ReadonlyArray<string>, on: boole
 
 export const SigningDomMount = Mount.make("SigningDomMount", { args: {} }, (element: HTMLElement) =>
   Effect.gen(function* () {
-    yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        const root = element.closest<HTMLElement>("[data-signing-mode]");
-        const cleanups: Array<() => void> = [];
-        if (root === null) return () => undefined;
-        const listen = (target: EventTarget, type: string, handler: (event: Event) => void) => {
-          target.addEventListener(type, handler);
-          cleanups.push(() => target.removeEventListener(type, handler));
-        };
-        const tabButtons = Array.from(
-          element.querySelectorAll<HTMLButtonElement>("[data-signing-mode-option]"),
-        );
-        const thumb = element.querySelector<HTMLElement>(":scope > span");
-        const panel = root.querySelector<HTMLElement>("[role=tabpanel]");
-        const form = root.querySelector<HTMLElement>("form");
-        const placeWrap = root.querySelector<HTMLElement>("#signing-place")?.parentElement ?? null;
-        const setMode = (mode: string, focus = false) => {
-          root.setAttribute("data-signing-mode", mode);
-          const activeIndex = mode === "rapida" ? 0 : 1;
-          tabButtons.forEach((tab) => {
-            const active = tab.getAttribute("data-signing-mode-option") === mode;
-            tab.setAttribute("aria-selected", String(active));
-            tab.setAttribute("tabindex", active ? "0" : "-1");
-            toggleTokens(tab, modeOnTokens, active);
-            if (active && focus) tab.focus();
-          });
-          if (panel !== null) {
-            panel.id = `signing-mode-panel-${activeIndex}`;
-            panel.setAttribute("aria-labelledby", `signing-mode-tab-${activeIndex}`);
-          }
-          if (thumb !== null) toggleTokens(thumb, thumbEndTokens, mode === "completa");
-          if (form !== null) toggleTokens(form, formRapidTokens, mode === "rapida");
-          if (placeWrap !== null) {
-            placeWrap.hidden = mode === "rapida";
-            toggleTokens(placeWrap, placeWrapTokens, mode !== "rapida");
-          }
-        };
-        tabButtons.forEach((tab, index) => {
-          listen(tab, "click", () => {
-            const mode = tab.getAttribute("data-signing-mode-option");
-            if (mode !== null) setMode(mode);
-          });
-          const onKeydown = (event: KeyboardEvent) => {
-            const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-            if (offset === 0) return;
-            event.preventDefault();
-            const next = tabButtons[(index + offset + tabButtons.length) % tabButtons.length];
-            const mode = next?.getAttribute("data-signing-mode-option");
-            if (mode !== null && mode !== undefined) setMode(mode, true);
-          };
-          tab.addEventListener("keydown", onKeydown);
-          cleanups.push(() => tab.removeEventListener("keydown", onKeydown));
+    const cleanup = yield* Effect.sync(() => {
+      const root = element.closest<HTMLElement>("[data-signing-mode]");
+      const cleanups: Array<() => void> = [];
+      if (root === null) return () => undefined;
+      const listen = (target: EventTarget, type: string, handler: (event: Event) => void) => {
+        target.addEventListener(type, handler);
+        cleanups.push(() => target.removeEventListener(type, handler));
+      };
+      const tabButtons = Array.from(
+        element.querySelectorAll<HTMLButtonElement>("[data-signing-mode-option]"),
+      );
+      const thumb = element.querySelector<HTMLElement>(":scope > span");
+      const panel = root.querySelector<HTMLElement>("[role=tabpanel]");
+      const form = root.querySelector<HTMLElement>("form");
+      const placeWrap = root.querySelector<HTMLElement>("#signing-place")?.parentElement ?? null;
+      const setMode = (mode: string, focus = false) => {
+        root.setAttribute("data-signing-mode", mode);
+        const activeIndex = mode === "rapida" ? 0 : 1;
+        tabButtons.forEach((tab) => {
+          const active = tab.getAttribute("data-signing-mode-option") === mode;
+          tab.setAttribute("aria-selected", String(active));
+          tab.setAttribute("tabindex", active ? "0" : "-1");
+          toggleTokens(tab, modeOnTokens, active);
+          if (active && focus) tab.focus();
         });
-        const switches = root.querySelectorAll<HTMLElement>(".signing-toggle [role=switch]");
-        for (const control of switches) {
-          const knob = control.querySelector<HTMLElement>("span");
-          listen(control, "click", () => {
-            const checked = control.getAttribute("aria-checked") !== "true";
-            control.setAttribute("aria-checked", String(checked));
-            toggleTokens(control, switchOnTokens, checked);
-            if (knob !== null) toggleTokens(knob, knobOnTokens, checked);
-          });
+        if (panel !== null) {
+          panel.id = `signing-mode-panel-${activeIndex}`;
+          panel.setAttribute("aria-labelledby", `signing-mode-tab-${activeIndex}`);
         }
-        const trigger = root.querySelector<HTMLButtonElement>("button[aria-expanded]");
-        const panelId = trigger?.getAttribute("aria-controls");
-        const disclosurePanel =
-          panelId !== null && panelId !== undefined ? root.querySelector<HTMLElement>(`#${panelId}`) : null;
-        const chevron = trigger?.querySelector<HTMLElement>("span") ?? null;
-        if (trigger !== null && disclosurePanel !== null)
-          listen(trigger, "click", () => {
-            const open = trigger.getAttribute("aria-expanded") !== "true";
-            trigger.setAttribute("aria-expanded", String(open));
-            disclosurePanel.hidden = !open;
-            if (chevron !== null) toggleTokens(chevron, chevronOpenTokens, open);
-          });
-        const radios = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-rubric-source]"));
-        const hiddenSource = root.querySelector<HTMLInputElement>("input[name=rubricSource]");
-        for (const radio of radios)
-          listen(radio, "click", () => {
-            const value = radio.getAttribute("data-rubric-source");
-            for (const other of radios) {
-              const selected = other === radio;
-              other.setAttribute("aria-checked", String(selected));
-              toggleTokens(other, radioOnTokens, selected);
-            }
-            if (hiddenSource !== null && value !== null) hiddenSource.value = value;
-          });
-        for (const input of root.querySelectorAll<HTMLInputElement>("input[type=file]")) {
-          const zone = input.closest("label");
-          if (zone === null) continue;
-          const onDragover = (event: DragEvent) => {
-            event.preventDefault();
-            toggleTokens(zone, dropOverTokens, true);
-          };
-          const onDragleave = () => toggleTokens(zone, dropOverTokens, false);
-          const onDrop = (event: DragEvent) => {
-            event.preventDefault();
-            toggleTokens(zone, dropOverTokens, false);
-            if (input.name === "stampLogo") {
-              const dropped = event.dataTransfer?.files;
-              if (dropped !== undefined && dropped.length > 0) {
-                const transfer = new DataTransfer();
-                for (const file of Array.from(dropped)) transfer.items.add(file);
-                input.files = transfer.files;
-                input.dispatchEvent(new Event("change", { bubbles: true }));
-              }
-            }
-          };
-          zone.addEventListener("dragover", onDragover);
-          zone.addEventListener("dragleave", onDragleave);
-          zone.addEventListener("drop", onDrop);
-          cleanups.push(() => {
-            zone.removeEventListener("dragover", onDragover);
-            zone.removeEventListener("dragleave", onDragleave);
-            zone.removeEventListener("drop", onDrop);
-          });
+        if (thumb !== null) toggleTokens(thumb, thumbEndTokens, mode === "completa");
+        if (form !== null) toggleTokens(form, formRapidTokens, mode === "rapida");
+        if (placeWrap !== null) {
+          placeWrap.hidden = mode === "rapida";
+          toggleTokens(placeWrap, placeWrapTokens, mode !== "rapida");
         }
-        return () => {
-          for (const cleanup of cleanups) cleanup();
+      };
+      tabButtons.forEach((tab, index) => {
+        listen(tab, "click", () => {
+          const mode = tab.getAttribute("data-signing-mode-option");
+          if (mode !== null) setMode(mode);
+        });
+        const onKeydown = (event: KeyboardEvent) => {
+          const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+          if (offset === 0) return;
+          event.preventDefault();
+          const next = tabButtons[(index + offset + tabButtons.length) % tabButtons.length];
+          const mode = next?.getAttribute("data-signing-mode-option");
+          if (mode !== null && mode !== undefined) setMode(mode, true);
         };
-      }),
-      (cleanup) => Effect.sync(cleanup),
-    );
-    return Component.noop;
-  }).pipe(Effect.scoped, Effect.as(Component.noop)),
+        tab.addEventListener("keydown", onKeydown);
+        cleanups.push(() => tab.removeEventListener("keydown", onKeydown));
+      });
+      const switches = root.querySelectorAll<HTMLElement>(".signing-toggle [role=switch]");
+      for (const control of switches) {
+        const knob = control.querySelector<HTMLElement>("span");
+        listen(control, "click", () => {
+          const checked = control.getAttribute("aria-checked") !== "true";
+          control.setAttribute("aria-checked", String(checked));
+          toggleTokens(control, switchOnTokens, checked);
+          if (knob !== null) toggleTokens(knob, knobOnTokens, checked);
+        });
+      }
+      const trigger = root.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      const panelId = trigger?.getAttribute("aria-controls");
+      const disclosurePanel =
+        panelId !== null && panelId !== undefined
+          ? root.querySelector<HTMLElement>(`#${panelId}`)
+          : null;
+      const chevron = trigger?.querySelector<HTMLElement>("span") ?? null;
+      if (trigger !== null && disclosurePanel !== null)
+        listen(trigger, "click", () => {
+          const open = trigger.getAttribute("aria-expanded") !== "true";
+          trigger.setAttribute("aria-expanded", String(open));
+          disclosurePanel.hidden = !open;
+          if (chevron !== null) toggleTokens(chevron, chevronOpenTokens, open);
+        });
+      const radios = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-rubric-source]"));
+      const hiddenSource = root.querySelector<HTMLInputElement>("input[name=rubricSource]");
+      for (const radio of radios)
+        listen(radio, "click", () => {
+          const value = radio.getAttribute("data-rubric-source");
+          for (const other of radios) {
+            const selected = other === radio;
+            other.setAttribute("aria-checked", String(selected));
+            toggleTokens(other, radioOnTokens, selected);
+          }
+          if (hiddenSource !== null && value !== null) hiddenSource.value = value;
+        });
+      for (const input of root.querySelectorAll<HTMLInputElement>("input[type=file]")) {
+        const zone = input.closest("label");
+        if (zone === null) continue;
+        const onDragover = (event: DragEvent) => {
+          event.preventDefault();
+          toggleTokens(zone, dropOverTokens, true);
+        };
+        const onDragleave = () => toggleTokens(zone, dropOverTokens, false);
+        const onDrop = (event: DragEvent) => {
+          event.preventDefault();
+          toggleTokens(zone, dropOverTokens, false);
+          if (input.name === "stampLogo") {
+            const dropped = event.dataTransfer?.files;
+            if (dropped !== undefined && dropped.length > 0) {
+              const transfer = new DataTransfer();
+              for (const file of Array.from(dropped)) transfer.items.add(file);
+              input.files = transfer.files;
+              input.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+          }
+        };
+        zone.addEventListener("dragover", onDragover);
+        zone.addEventListener("dragleave", onDragleave);
+        zone.addEventListener("drop", onDrop);
+        cleanups.push(() => {
+          zone.removeEventListener("dragover", onDragover);
+          zone.removeEventListener("dragleave", onDragleave);
+          zone.removeEventListener("drop", onDrop);
+        });
+      }
+      return () => {
+        for (const cleanup of cleanups) cleanup();
+      };
+    });
+    return yield* Effect.never.pipe(Effect.ensuring(Effect.sync(cleanup)));
+  }).pipe(Effect.as(Component.noop)),
 );
 
 const modes: ReadonlyArray<"rapida" | "completa"> = ["rapida", "completa"];
 const rubricSources: ReadonlyArray<"certificate" | "text"> = ["certificate", "text"];
 type Mode = "rapida" | "completa";
 
-export const signingView = <Msg>(
-  h: Html.H<Msg>,
-  preset?: SigningPreset,
-): View.Input<Msg> => {
+export const signingView = <Msg>(h: Html.H<Msg>, preset?: SigningPreset): View.Input<Msg> => {
   const mode: Mode = preset === "rubrica" ? "completa" : "rapida";
   const appearance = preset === "rubrica";
   const identity = true;
@@ -220,10 +216,12 @@ export const signingView = <Msg>(
   ) =>
     h.label.attr("class", cx(signing.drop)).children(
       h.span.attr("class", cx(signing.dropGlyph)).children(icon(h, glyph)),
-      h.span.attr("class", cx(signing.dropText)).children(
-        h.strong.attr("class", cx(signing.dropTitle)).children(label),
-        h.span.attr("class", cx(signing.dropHint)).children(hint),
-      ),
+      h.span
+        .attr("class", cx(signing.dropText))
+        .children(
+          h.strong.attr("class", cx(signing.dropTitle)).children(label),
+          h.span.attr("class", cx(signing.dropHint)).children(hint),
+        ),
       h.span.attr("class", cx(signing.dropAction)).children("Escolher"),
       h.input
         .attr("id", id)
@@ -294,7 +292,10 @@ export const signingView = <Msg>(
         ),
       h.p
         .attr("class", cx(signing.privacy))
-        .children(icon(h, "lock"), "PDF, certificado e senha ficam no seu navegador. Nada é enviado."),
+        .children(
+          icon(h, "lock"),
+          "PDF, certificado e senha ficam no seu navegador. Nada é enviado.",
+        ),
       h.div
         .attr("id", `signing-mode-panel-${mode === "rapida" ? "0" : "1"}`)
         .attr("role", "tabpanel")
@@ -302,23 +303,33 @@ export const signingView = <Msg>(
         .children(
           h.form.attr("class", cx(signing.form, mode === "rapida" && signing.formRapid)).children(
             field("signing-certificate", "Certificado", "certificate", [
-              fileDrop("signing-pfx", "pfx", "Certificado A1", ".pfx ou .p12", ".pfx,.p12", false, "key"),
-              h.div.attr("class", cx(signing.group)).children(
-                h.span.attr("class", cx(signing.groupGlyph)).children(icon(h, "lock")),
-                h.input
-                  .attr("id", "signing-password")
-                  .attr("name", "password")
-                  .attr("type", "password")
-                  .attr("aria-label", "Senha do certificado")
-                  .attr("placeholder", "Senha do certificado")
-                  .attr("autocomplete", "off")
-                  .attr("class", cx(signing.groupInput)),
-                h.button
-                  .attr("type", "button")
-                  .attr("data-load-identity", "")
-                  .attr("class", cx(signing.groupButton))
-                  .children("Carregar"),
+              fileDrop(
+                "signing-pfx",
+                "pfx",
+                "Certificado A1",
+                ".pfx ou .p12",
+                ".pfx,.p12",
+                false,
+                "key",
               ),
+              h.div
+                .attr("class", cx(signing.group))
+                .children(
+                  h.span.attr("class", cx(signing.groupGlyph)).children(icon(h, "lock")),
+                  h.input
+                    .attr("id", "signing-password")
+                    .attr("name", "password")
+                    .attr("type", "password")
+                    .attr("aria-label", "Senha do certificado")
+                    .attr("placeholder", "Senha do certificado")
+                    .attr("autocomplete", "off")
+                    .attr("class", cx(signing.groupInput)),
+                  h.button
+                    .attr("type", "button")
+                    .attr("data-load-identity", "")
+                    .attr("class", cx(signing.groupButton))
+                    .children("Carregar"),
+                ),
               h.p.attr("data-identity", "").attr("class", cx(signing.hint)),
             ]),
             field("signing-document", "Documentos", "document", [
@@ -336,16 +347,21 @@ export const signingView = <Msg>(
               .attr("hidden", mode === "rapida" ? "" : undefined)
               .children(
                 field("signing-place", "Posição e carimbo", "place", [
-                  h.div.attr("data-preview", "").attr("class", cx(signing.stage)).children(
-                    h.p
-                      .attr("class", cx(signing.hint))
-                      .children("Envie um PDF e clique na página para posicionar a assinatura."),
-                  ),
-                  h.div.attr("class", cx(signing.actions)).children(
-                    button("Página anterior", "data-previous"),
-                    button("Próxima página", "data-next"),
-                    button("Posicionar automaticamente", "data-auto"),
-                  ),
+                  h.div
+                    .attr("data-preview", "")
+                    .attr("class", cx(signing.stage))
+                    .children(
+                      h.p
+                        .attr("class", cx(signing.hint))
+                        .children("Envie um PDF e clique na página para posicionar a assinatura."),
+                    ),
+                  h.div
+                    .attr("class", cx(signing.actions))
+                    .children(
+                      button("Página anterior", "data-previous"),
+                      button("Próxima página", "data-next"),
+                      button("Posicionar automaticamente", "data-auto"),
+                    ),
                   h.div.attr("class", cx(signing.appearance)).children(
                     h.button
                       .attr("type", "button")
@@ -366,25 +382,49 @@ export const signingView = <Msg>(
                       .children(
                         input("stampTitle", "Título da assinatura", "text"),
                         input("stampColor", "Cor", "color", ["value", "#3B5BDB"]),
-                        fileDrop("signing-logo", "stampLogo", "Logo PNG", "Opcional", "image/png,.png"),
+                        fileDrop(
+                          "signing-logo",
+                          "stampLogo",
+                          "Logo PNG",
+                          "Opcional",
+                          "image/png,.png",
+                        ),
                         button("Remover logo", "data-remove-logo"),
-                        toggle("signing-stamp-identity", "data-stamp-identity", "Exibir dados do signatário", identity),
+                        toggle(
+                          "signing-stamp-identity",
+                          "data-stamp-identity",
+                          "Exibir dados do signatário",
+                          identity,
+                        ),
                         toggle("signing-stamp-date", "data-stamp-date", "Exibir data", date),
-                        toggle("signing-rubric", "data-rubric", "Rubricar as demais páginas", rubric),
+                        toggle(
+                          "signing-rubric",
+                          "data-rubric",
+                          "Rubricar as demais páginas",
+                          rubric,
+                        ),
                         h.div
                           .attr("role", "radiogroup")
                           .attr("aria-label", "Origem da rubrica")
                           .attr("class", cx(signing.radios))
                           .children(
-                            h.input.attr("type", "hidden").attr("name", "rubricSource").attr("value", "certificate"),
+                            h.input
+                              .attr("type", "hidden")
+                              .attr("name", "rubricSource")
+                              .attr("value", "certificate"),
                             ...rubricSources.map((value) =>
                               h.button
                                 .attr("type", "button")
                                 .attr("role", "radio")
                                 .attr("aria-checked", String(value === "certificate"))
                                 .attr("data-rubric-source", value)
-                                .attr("class", cx(signing.radio, value === "certificate" && signing.radioOn))
-                                .children(value === "text" ? "Texto digitado" : "Nome do certificado"),
+                                .attr(
+                                  "class",
+                                  cx(signing.radio, value === "certificate" && signing.radioOn),
+                                )
+                                .children(
+                                  value === "text" ? "Texto digitado" : "Nome do certificado",
+                                ),
                             ),
                           ),
                         input("rubricText", "Texto da rubrica", "text", ["maxlength", "120"]),
@@ -393,19 +433,21 @@ export const signingView = <Msg>(
                 ]),
               ),
             field("signing-sign", "Assinar", "sign", [
-              h.div.attr("class", cx(signing.actions)).children(
-                h.button
-                  .attr("type", "submit")
-                  .attr("data-submit", "")
-                  .attr("class", cx(shell.primary, signing.submit))
-                  .children(icon(h, "pen"), "Assinar"),
-                h.button
-                  .attr("type", "button")
-                  .attr("data-cancel", "")
-                  .attr("hidden", "")
-                  .attr("class", cx(signing.cancel))
-                  .children("Cancelar"),
-              ),
+              h.div
+                .attr("class", cx(signing.actions))
+                .children(
+                  h.button
+                    .attr("type", "submit")
+                    .attr("data-submit", "")
+                    .attr("class", cx(shell.primary, signing.submit))
+                    .children(icon(h, "pen"), "Assinar"),
+                  h.button
+                    .attr("type", "button")
+                    .attr("data-cancel", "")
+                    .attr("hidden", "")
+                    .attr("class", cx(signing.cancel))
+                    .children("Cancelar"),
+                ),
               h.div
                 .attr("id", "signing-progress")
                 .attr("role", "progressbar")

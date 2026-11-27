@@ -5,10 +5,6 @@ import stylex from "@stylexjs/unplugin";
 import { defineConfig } from "vitest/config";
 import { playwright } from "@vitest/browser-playwright";
 
-import { feedbackBfcache } from "./foldkit/feedback-bfcache-command.ts";
-import { feedbackBrowserServer } from "./foldkit/feedback-browser-server.ts";
-import { homeBrowserServer } from "./foldkit/home-browser-server.ts";
-
 const docsRoot = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
@@ -20,15 +16,11 @@ export default defineConfig({
       dev: false,
       unstable_moduleResolution: { type: "commonJS", rootDir: docsRoot },
     }),
-    feedbackBrowserServer(docsRoot),
-    homeBrowserServer(),
   ],
   optimizeDeps: {
-    entries: ["apps/docs/**/*.browser.test.*", "apps/docs/foldkit/compose-worker.ts"],
+    entries: ["apps/docs/**/*.browser.test.*", "apps/docs/ui/compose-worker.ts"],
     include: [
       "posthog-js",
-      "react/jsx-dev-runtime",
-      "react-dom/client",
       "@effect/platform-browser",
       "@effect/platform-browser/BrowserRuntime",
       "effect/persistence/KeyValueStore",
@@ -51,7 +43,6 @@ export default defineConfig({
       enabled: true,
       headless: true,
       instances: [{ browser: "chromium" }],
-      commands: { feedbackBfcache },
       provider: playwright({
         launchOptions: { channel: "chromium", ignoreDefaultArgs: ["--disable-back-forward-cache"] },
         contextOptions: { permissions: ["clipboard-read", "clipboard-write"] },
@@ -61,8 +52,6 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": docsRoot,
-      react: path.join(docsRoot, "node_modules/react"),
-      "react-dom": path.join(docsRoot, "node_modules/react-dom"),
       "posthog-js": path.join(docsRoot, "node_modules/posthog-js"),
     },
   },

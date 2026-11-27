@@ -29,7 +29,6 @@
     "mermaid": "^12.2.0",
     "posthog-js": "^1.438.13",
     "posthog-node": "^5.56.4",
-    "react-pdf": "11.0.0",
     "remark-gfm": "4.0.1",
     "remark-mdx": "3.1.1",
     "remark-parse": "11.0.0",
@@ -40,7 +39,6 @@
     "yaml": "2.9.0"
   },
   "devDependencies": {
-    "@foldkit/vite-plugin": "0.29.0",
     "@hono/node-server": "2.1.5",
     "@napi-rs/canvas": "1.0.13",
     "@stylexjs/unplugin": "0.19.1",

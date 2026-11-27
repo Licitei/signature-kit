@@ -74,15 +74,7 @@ it("copies the install command from the footer in Chromium", async () => {
   );
 }, 25000);
 
-// Blocked by a ui/signing-mount.ts product bug: the SigningMount effect body is wrapped
-// in Effect.scoped, so the scope closes as soon as the mount effect completes and the
-// acquireRelease cleanup runs immediately, removing every DOM listener (readIdentity,
-// submit, preview) right after attaching them. The signer is therefore inert in the
-// browser: clicks on "[data-load-identity]" never fire. Evidence captured with an
-// instrumented build: the attach log ran once, the handler never fired, and a direct
-// client.openA1 call with the same worker succeeds. Fix: drop the Effect.scoped wrapper
-// so the mount uses the element-lifetime scope provided by the Mount runtime.
-it.skip("signs a PDF from the home and exposes a verifiable download", async () => {
+it("signs a PDF from the home and exposes a verifiable download", async () => {
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -98,8 +90,12 @@ it.skip("signs a PDF from the home and exposes a verifiable download", async () 
         );
         const form = host.querySelector<HTMLFormElement>("[data-overlay-panel] form");
         const certificate = host.querySelector<HTMLInputElement>("[data-overlay-panel] [name=pfx]");
-        const documentInput = host.querySelector<HTMLInputElement>("[data-overlay-panel] [name=pdf]");
-        const password = host.querySelector<HTMLInputElement>("[data-overlay-panel] [name=password]");
+        const documentInput = host.querySelector<HTMLInputElement>(
+          "[data-overlay-panel] [name=pdf]",
+        );
+        const password = host.querySelector<HTMLInputElement>(
+          "[data-overlay-panel] [name=password]",
+        );
         if (form === null || certificate === null || documentInput === null || password === null)
           return expect.fail("Missing signer controls");
         const certificates = new DataTransfer();
@@ -121,9 +117,12 @@ it.skip("signs a PDF from the home and exposes a verifiable download", async () 
         loadIdentity.click();
         yield* Effect.promise(() =>
           expect
-            .poll(() => host.querySelector("[data-overlay-panel] [data-identity]")?.textContent ?? "", {
-              timeout: 30000,
-            })
+            .poll(
+              () => host.querySelector("[data-overlay-panel] [data-identity]")?.textContent ?? "",
+              {
+                timeout: 30000,
+              },
+            )
             .not.toBe(""),
         );
         yield* Effect.promise(() =>

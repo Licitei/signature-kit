@@ -1,5 +1,5 @@
 import posthog, { type CaptureResult, type PostHogConfig, type Properties } from "posthog-js";
-import { installFeedbackSelection } from "../../foldkit/feedback";
+import { installFeedbackSelection } from "../../ui/feedback";
 
 import { DOCS_ANALYTICS_EVENT_PREFIX, docsAnalyticsProperties, docsEventName } from "./events";
 

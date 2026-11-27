@@ -4,21 +4,18 @@ import { Effect } from "effect";
 
 export const MermaidMount = Mount.make("MermaidMount", { args: {} }, (node: HTMLElement) =>
   Effect.gen(function* () {
-    const resource = yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        const workspace = document.createElement("div");
-        workspace.setAttribute("data-mermaid-workspace", "");
-        workspace.style.position = "absolute";
-        workspace.style.visibility = "hidden";
-        node.append(workspace);
-        return { workspace, active: true };
-      }),
-      (resource) =>
-        Effect.sync(() => {
-          resource.active = false;
-          resource.workspace.remove();
-        }),
-    );
+    const resource = yield* Effect.sync(() => {
+      const workspace = document.createElement("div");
+      workspace.setAttribute("data-mermaid-workspace", "");
+      workspace.style.position = "absolute";
+      workspace.style.visibility = "hidden";
+      node.append(workspace);
+      return { workspace, active: true };
+    });
+    const dispose = Effect.sync(() => {
+      resource.active = false;
+      resource.workspace.remove();
+    });
     const source = node.querySelector("code")?.textContent ?? "";
     yield* Effect.promise(() =>
       import("mermaid")
@@ -55,8 +52,8 @@ export const MermaidMount = Mount.make("MermaidMount", { args: {} }, (node: HTML
           },
         ),
     ).pipe(Effect.ignore);
-    return Component.noop;
-  }).pipe(Effect.scoped, Effect.as(Component.noop)),
+    return yield* Effect.never.pipe(Effect.ensuring(dispose));
+  }).pipe(Effect.as(Component.noop)),
 );
 
 export const mermaidView = <Msg>(
