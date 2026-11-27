@@ -12,7 +12,7 @@ use crate::deflate::zlib_compress;
 use crate::document::{Document, Page, decode_text_string};
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::{Limits, PageInfo};
-use crate::num::{f64_to_i64, sort_total, unsigned_decimal, widen};
+use crate::num::{f64_to_i64, sort_total, widen};
 use crate::object::{Dict, ObjRef, Object, Stream};
 use crate::png::{self, Image};
 use crate::revision::revision_complete;
@@ -966,7 +966,7 @@ fn first_unused_field_name(
     }
     let mut out = String::with_capacity(prefix.len().saturating_add(20));
     out.push_str(prefix);
-    out.push_str(&unsigned_decimal(suffix));
+    out.push_str(&suffix.to_string());
     Ok(Ok(out))
 }
 
