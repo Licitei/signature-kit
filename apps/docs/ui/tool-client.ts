@@ -2,7 +2,7 @@ import { LocalClient } from "@signature-kit/browser/client";
 import { LocalError, LocalErrorCode } from "@signature-kit/engine/rpc";
 import type { PdfSignatureVerification } from "@signature-kit/engine/rpc";
 import { Effect, Redacted, Schema } from "effect";
-import { captureDocsEvent } from "../foldkit/analytics";
+import { captureDocsEvent } from "./analytics";
 
 export const toolErrorMessages: Record<LocalErrorCode, string> = {
   staleHandle: "O documento não está mais disponível. Recarregue a página.",

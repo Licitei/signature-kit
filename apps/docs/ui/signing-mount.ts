@@ -19,8 +19,8 @@ import type {
   VarGroup,
 } from "@stylexjs/stylex/lib/types/StyleXTypes";
 import { Context, Effect, Fiber, Layer, Redacted, Result } from "effect";
-import { captureDocsEvent } from "../foldkit/analytics";
-import { shell } from "../foldkit/styles/shell";
+import { captureDocsEvent } from "./analytics";
+import { shell } from "./styles/shell";
 import { describeError, unexpectedMessage } from "./tool-client";
 import { signing } from "./tool-pages";
 

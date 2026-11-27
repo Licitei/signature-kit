@@ -5,9 +5,9 @@ import type { ContentNode } from "./content";
 import type { ReleaseCover } from "./content";
 import { renderContent } from "./render-content";
 import { brandMark } from "./home";
-import { prose } from "../foldkit/styles/prose";
+import { prose } from "./styles/prose";
 import { cx } from "./styles";
-import { tokens } from "../foldkit/styles/tokens.stylex";
+import { tokens } from "./styles/tokens.stylex";
 
 type ChangelogEntry = {
   readonly slug: string;

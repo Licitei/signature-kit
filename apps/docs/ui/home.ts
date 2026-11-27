@@ -6,8 +6,8 @@ import { captureDocsEvent } from "./analytics";
 import { codeBlock } from "./highlight";
 import { icon } from "./icons";
 import { pagePath } from "./routes";
-import { landing } from "../foldkit/styles/landing";
-import { shell } from "../foldkit/styles/shell";
+import { landing } from "./styles/landing";
+import { shell } from "./styles/shell";
 import { cx } from "./styles";
 
 export const installCommand = "bun add @signature-kit/signatures @signature-kit/a1 effect";

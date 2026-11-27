@@ -6,7 +6,7 @@ import { contractTemplate } from "@signature-kit/engine/templates";
 import { Effect, Redacted, Schema, Scope, Stream } from "effect";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
-import { shell } from "../foldkit/styles/shell";
+import { shell } from "./styles/shell";
 import { cx } from "./styles";
 
 const DemoItem = Schema.Struct({

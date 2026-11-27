@@ -2,9 +2,9 @@ import { Option, Schema } from "effect";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
-import { landing } from "../foldkit/styles/landing";
-import { tokens } from "../foldkit/styles/tokens.stylex";
-import { pages } from "../foldkit/styles/pages";
+import { landing } from "./styles/landing";
+import { tokens } from "./styles/tokens.stylex";
+import { pages } from "./styles/pages";
 import type {
   CompiledStyles,
   InlineStyles,

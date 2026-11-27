@@ -36,10 +36,10 @@ import { signingView } from "./signing-view";
 import { FaqIndex, toolLanding, toolPageAt, toolPages } from "./tool-pages";
 import { initialToolWidget, ToolsMount, toolView, ToolWidgetState } from "./tool-view";
 import type { ToolWidgetId } from "./tool-view";
-import { overlay as overlayStyles } from "../foldkit/styles/overlay";
-import { prose } from "../foldkit/styles/prose";
-import { shell } from "../foldkit/styles/shell";
-import { tokens } from "../foldkit/styles/tokens.stylex";
+import { overlay as overlayStyles } from "./styles/overlay";
+import { prose } from "./styles/prose";
+import { shell } from "./styles/shell";
+import { tokens } from "./styles/tokens.stylex";
 
 export const OverlayKind = Schema.Literals(["signer", "menu", "search"]);
 export type OverlayKind = typeof OverlayKind.Type;

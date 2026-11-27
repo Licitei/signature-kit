@@ -4,9 +4,9 @@ import { codeBlock } from "./highlight";
 import { icon } from "./icons";
 import type { IconName } from "./icons";
 import { pagePath } from "./routes";
-import { landing } from "../foldkit/styles/landing";
-import { pages } from "../foldkit/styles/pages";
-import { shell } from "../foldkit/styles/shell";
+import { landing } from "./styles/landing";
+import { pages } from "./styles/pages";
+import { shell } from "./styles/shell";
 import { cx } from "./styles";
 
 export const pdfCorePath = pagePath("pdf-core");

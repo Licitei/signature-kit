@@ -2,8 +2,8 @@ import { Command, Component, Mount, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Exit, Schema } from "effect";
 import { captureDocsEvent } from "./analytics";
-import { landing } from "../foldkit/styles/landing";
-import { shell } from "../foldkit/styles/shell";
+import { landing } from "./styles/landing";
+import { shell } from "./styles/shell";
 import { cx } from "./styles";
 
 const names = ["Contrato de serviços", "Aditivo contratual", "Procuração", "Termo de adesão"];

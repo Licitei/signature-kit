@@ -8,7 +8,7 @@ import type { IconName } from "./icons";
 import { toolPages } from "./tool-pages";
 import { pagePath } from "./routes";
 import { cx } from "./styles";
-import { tokens } from "../foldkit/styles/tokens.stylex";
+import { tokens } from "./styles/tokens.stylex";
 
 export const NavMenuKind = Schema.Literals(["docs", "tools", "resources"]);
 export type NavMenuKind = typeof NavMenuKind.Type;

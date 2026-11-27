@@ -5,7 +5,7 @@ import { toString } from "mdast-util-to-string";
 import type { ContentNode } from "./content";
 import { expressionText } from "./content";
 import { mermaidView } from "./mermaid";
-import { prose } from "../foldkit/styles/prose";
+import { prose } from "./styles/prose";
 import { cx } from "./styles";
 
 const safeUrl = (url: string | undefined) => {

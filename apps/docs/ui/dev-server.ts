@@ -14,7 +14,7 @@ const devAssets = {
 
 const readBody = async (request: NodeJS.ReadableStream) => {
   const chunks: Array<Uint8Array> = [];
-  for await (const chunk of request) chunks.push(chunk as Uint8Array);
+  for await (const chunk of request) chunks.push(Buffer.from(chunk));
   return Buffer.concat(chunks);
 };
 
@@ -34,10 +34,13 @@ const ssrDev = (): Plugin => ({
             headers.set(key, Array.isArray(value) ? value.join(", ") : value);
           }
           const hasBody = request.method !== "GET" && request.method !== "HEAD";
-          const entry = await server.ssrLoadModule("/ui/entry.server.ts");
+          const loaded = await server.ssrLoadModule("/ui/entry.server.ts");
+          const handleServerRequest: typeof import("./entry.server").handleServerRequest =
+            loaded.handleServerRequest;
+          const notFoundHtml: string = loaded.notFoundHtml;
           // [allow-run: dev server boundary — vite-loaded SSR module driven per request]
           const handled = await Effect.runPromise(
-            entry.handleServerRequest(
+            handleServerRequest(
               new Request(url, {
                 method: request.method,
                 headers,
@@ -50,7 +53,7 @@ const ssrDev = (): Plugin => ({
           if (handled === undefined) {
             if (request.method === "GET" || request.method === "HEAD") {
               response.writeHead(404, { "content-type": "text/html; charset=utf-8" });
-              response.end(request.method === "HEAD" ? undefined : entry.notFoundHtml);
+              response.end(request.method === "HEAD" ? undefined : notFoundHtml);
               return;
             }
             response.writeHead(404).end();

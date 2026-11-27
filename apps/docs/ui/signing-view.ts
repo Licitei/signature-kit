@@ -2,7 +2,7 @@ import { Component, Mount } from "@effect/ui";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Effect } from "effect";
-import { shell } from "../foldkit/styles/shell";
+import { shell } from "./styles/shell";
 import { icon } from "./icons";
 import type { IconName } from "./icons";
 import { SigningMount } from "./signing-mount";

@@ -2,8 +2,8 @@ import * as stylex from "@stylexjs/stylex";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { icon } from "./icons";
-import { prose } from "../foldkit/styles/prose";
-import { tokens } from "../foldkit/styles/tokens.stylex";
+import { prose } from "./styles/prose";
+import { tokens } from "./styles/tokens.stylex";
 import { cx } from "./styles";
 
 const styles = stylex.create({

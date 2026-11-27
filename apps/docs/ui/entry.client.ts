@@ -5,8 +5,8 @@ import { App } from "./App";
 import { initDocsAnalytics } from "./analytics";
 import { installFeedbackSelection } from "./feedback";
 import { AppRoute } from "./routes";
-import "../foldkit/styles/fonts";
-import "../foldkit/styles/transitions.css";
+import "./styles/fonts";
+import "./styles/transitions.css";
 
 if (typeof window.requestIdleCallback === "function")
   window.requestIdleCallback(() => initDocsAnalytics(), { timeout: 4000 });

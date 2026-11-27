@@ -4,8 +4,8 @@ import type { Html } from "@effect/ui/html";
 import { localClientLayer } from "@signature-kit/browser/client";
 import { LocalError } from "@signature-kit/engine/rpc";
 import { Effect, Schema, Stream } from "effect";
-import { shell } from "../foldkit/styles/shell";
-import { tools } from "../foldkit/styles/tools";
+import { shell } from "./styles/shell";
+import { tools } from "./styles/tools";
 import type {
   CompiledStyles,
   InlineStyles,
