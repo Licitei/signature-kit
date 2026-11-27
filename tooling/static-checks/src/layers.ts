@@ -558,7 +558,7 @@ const importDiagnostics = (
 ): readonly WorkspaceLayerDiagnostic[] =>
   sourceFilePaths(
     `${rootDirectory}/${workspacePackage.directory}`,
-    `${rootDirectory}/apps/docs/dist-foldkit`,
+    `${rootDirectory}/apps/docs/dist-ui`,
   ).flatMap((absoluteSourcePath) => {
     const sourcePath = normalizePath(relative(rootDirectory, absoluteSourcePath));
     const source = readFileSync(absoluteSourcePath, "utf8");
