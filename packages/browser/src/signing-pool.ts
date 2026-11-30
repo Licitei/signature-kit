@@ -18,7 +18,6 @@ import type { A1SessionBinding } from "@signature-kit/engine/rpc";
 import { SignaturePool, makeLocalCompute } from "@signature-kit/engine/signature-compute";
 import { SigningHelperRpcs } from "@signature-kit/engine/signing-helper";
 import { PdfCoreModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
-import type { ComputeSource } from "@signature-kit/engine/signature-compute";
 
 export const SigningPoolSizeSchema = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 64 }),
@@ -57,16 +56,6 @@ const helperLayer = (createWorker: () => Worker, module: WebAssembly.Module) =>
       ),
     ),
   );
-
-const joined = ({ revision }: ComputeSource) => {
-  const bytes = new Uint8Array(revision.byteLength);
-  let offset = 0;
-  for (const part of revision.parts) {
-    bytes.set(part, offset);
-    offset += part.byteLength;
-  }
-  return bytes;
-};
 
 export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
   Layer.effect(
@@ -207,7 +196,11 @@ export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
                 Effect.all(
                   [
                     adopt(helper, input.options.session),
-                    helper.client.HelperPrepare({ key: source.key, bytes: joined(source), input }),
+                    source.revision.read.pipe(
+                      Effect.flatMap((bytes) =>
+                        helper.client.HelperPrepare({ key: source.key, bytes, input }),
+                      ),
+                    ),
                   ],
                   { concurrency: 2 },
                 ).pipe(Effect.map(([, prepared]) => prepared)),
@@ -229,7 +222,7 @@ export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
               yield* adopt(helper, input.session);
               return yield* helper.client.HelperSign({
                 key: source.key,
-                bytes: helper === known ? undefined : joined(source),
+                bytes: helper === known ? undefined : yield* source.revision.read,
                 input:
                   helper === known
                     ? {

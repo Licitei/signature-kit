@@ -1,4 +1,4 @@
-import { Context, Effect, Option, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import * as Transferable from "effect/workers/Transferable";
 import { A1Hash } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
@@ -262,15 +262,7 @@ export const makeLocalCompute = (
     const hash = input.hash;
     const before = appendix.subarray(0, firstLength - sourceLength);
     const after = appendix.subarray(secondStart - sourceLength);
-    let digest: Uint8Array | undefined;
-    if (hash !== undefined) {
-      const resident = yield* signing
-        .digestUpdate(hash, before, after)
-        .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
-      digest = Option.isSome(resident)
-        ? resident.value
-        : yield* revision.digest(hash, before, after);
-    }
+    const digest = hash === undefined ? undefined : yield* revision.digest(hash, before, after);
     return {
       widget,
       appearance,
