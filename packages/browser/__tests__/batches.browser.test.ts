@@ -28,6 +28,7 @@ it("signs batches of 10 and 50 composed contracts while Chromium blocks network 
     const warm = yield* client.composePdf({ document: contractTemplate() });
     yield* client.releaseDocument(warm.handle);
     const session = yield* beginSession;
+    yield* client.prewarm();
     yield* collectSpans;
     yield* Effect.acquireRelease(
       Effect.promise(() => commands.blockLocalRuntimeNetwork(true)),

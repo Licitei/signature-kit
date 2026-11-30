@@ -60,11 +60,12 @@ export const localHandlersLayer = <E, R>(viewer: Effect.Effect<ViewerHandlers, E
           return { instanceId, version: PROTOCOL_VERSION, telemetry: telemetry !== undefined };
         }),
         Prewarm: () => signatures.prewarm.pipe(Effect.andThen(pool?.prewarm ?? Effect.void)),
-        DocumentsOpen: ({ bytes }) => documents.open(bytes),
+        DocumentsOpen: ({ bytes }) => documents.open(bytes, { transfer: true }),
         DocumentsExport: ({ handle }) => documents.export(handle),
         DocumentsDigest: ({ revision }) => documents.digest(revision),
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
+        PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
         A1Open: a1.open,
         A1Close: a1.close,
         PdfSignatureFields: ({ revision }) => signatures.fields(revision),

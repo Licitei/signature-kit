@@ -19,7 +19,7 @@ import {
   SignaturePool,
   computePlacement,
   helperByteBudget,
-  helperSource,
+  noteHelperHandoff,
   makeLocalCompute,
 } from "@signature-kit/engine/signature-compute";
 import { SigningHelperRpcs } from "@signature-kit/engine/signing-helper";
@@ -227,7 +227,8 @@ export const signingPoolLayer = (
           return yield* withHelper(undefined, (helper) => {
             if (helper === undefined) return local.prepare(source, input);
             return Effect.gen(function* () {
-              const bytes = yield* helperSource(source.revision.parts, source.revision.byteLength);
+              const bytes = yield* source.revision.read;
+              yield* noteHelperHandoff(bytes.byteLength);
               yield* Ref.update(affinity, (current) => new Map(current).set(source.key, helper));
               const [, prepared] = yield* Effect.all(
                 [
@@ -261,7 +262,9 @@ export const signingPoolLayer = (
               const bytes =
                 helper === known
                   ? undefined
-                  : yield* helperSource(source.revision.parts, source.revision.byteLength);
+                  : yield* source.revision.read.pipe(
+                      Effect.tap((read) => noteHelperHandoff(read.byteLength)),
+                    );
               return yield* helper.client.HelperSign({
                 key: source.key,
                 bytes,

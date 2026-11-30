@@ -50,6 +50,7 @@ it("propagates a single trace through offline Chromium and exports the sanitized
     Effect.gen(function* () {
       const client = yield* LocalClient;
       const telemetry = yield* LocalTelemetry;
+      yield* client.prewarm();
       yield* telemetry.drain;
       yield* client.collectTelemetry();
       yield* telemetry.drain;
@@ -140,14 +141,14 @@ it("measures DocumentsOpen and warm viewer paint with telemetry off, buffered an
     await Effect.runPromise(
       Effect.gen(function* () {
         const client = yield* LocalClient;
-        const { handle } = yield* client.openDocument(source.slice());
+        const { handle } = yield* client.openDocument(source);
         const canvas = document.createElement("canvas");
         const paint = paintPage(canvas, { handle, pageIndex: 0, scale: 1 });
         const openTimings: number[] = [];
         const renderTimings: number[] = [];
         for (let index = -20; index < samples; index += 1) {
           const openStart = performance.now();
-          const document = yield* client.openDocument(source.slice());
+          const document = yield* client.openDocument(source);
           const openDuration = performance.now() - openStart;
           yield* client.releaseDocument(document.handle);
           const renderStart = performance.now();

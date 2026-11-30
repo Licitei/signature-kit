@@ -51,6 +51,10 @@ export const toolErrorMessages: Record<LocalErrorCode, string> = {
   batchExecutionFailed: "O lote parou depois de uma falha inesperada.",
   batchResumeMismatch: "Os documentos não conferem com o lote salvo.",
   selfVerificationFailed: "O PDF assinado não passou na conferência interna.",
+  placementNoMatch: "O texto de referência da assinatura não foi encontrado no PDF.",
+  placementAmbiguous:
+    "O texto de referência aparece mais de uma vez. Escolha qual ocorrência usar.",
+  placementRectOutsidePage: "A posição da assinatura fica fora da página.",
 };
 
 export const describeError = (error: LocalError): string => toolErrorMessages[error.code];

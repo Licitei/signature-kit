@@ -4,6 +4,9 @@ import {
   PdfCoreBoxSchema,
   PdfCoreNewSignatureFieldsSchema,
   PdfCorePrepareSignatureRequestSchema,
+  PdfCoreOptimizeOptionsSchema,
+  PdfCoreOptimizeStatsSchema,
+  PdfCoreTextOccurrenceSchema,
   PdfCoreRevisionChangesSchema,
   PdfCoreSignatureFieldsSchema,
   PdfCoreValidationDataSchema,
@@ -24,6 +27,7 @@ export const RpcMethod = Schema.Literals([
   "DocumentsDigest",
   "DocumentsRelease",
   "PdfInspect",
+  "PdfOptimize",
   "PdfCompose",
   "PdfRenderPage",
   "A1Open",
@@ -57,6 +61,7 @@ const SpanName = Schema.Union([
     "local.documents.release",
     "local.pdf.open",
     "local.pdf.inspect",
+    "local.pdf.optimize",
     "local.pdf.renderPage",
     "local.pdf.prepare",
     "local.pdf.prewarm",
@@ -167,6 +172,12 @@ export const RevisionRef = Schema.Struct({
 });
 export type RevisionRef = (typeof RevisionRef)["Type"];
 
+export const DocumentOpenOptionsSchema = Schema.Struct({
+  transfer: Schema.optional(Schema.Boolean),
+  warmCheckpoint: Schema.optional(Schema.Boolean),
+});
+export type DocumentOpenOptions = typeof DocumentOpenOptionsSchema.Type;
+
 export const A1Profile = Schema.Struct({
   holderKind: Schema.Literals(["e-cpf", "e-cnpj", "other"]),
   subjectName: Schema.String,
@@ -201,6 +212,18 @@ export const PdfInspection = Schema.Struct({
 });
 export type PdfInspection = (typeof PdfInspection)["Type"];
 
+export const PdfOptimizeInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  options: Schema.optional(PdfCoreOptimizeOptionsSchema),
+});
+export type PdfOptimizeInput = (typeof PdfOptimizeInputSchema)["Type"];
+
+export const PdfOptimizeResultSchema = Schema.Struct({
+  revision: RevisionRef,
+  stats: PdfCoreOptimizeStatsSchema,
+});
+export type PdfOptimizeResult = (typeof PdfOptimizeResultSchema)["Type"];
+
 export const PdfRenderInputSchema = Schema.Struct({
   handle: Handle,
   pageIndex: PageIndex,
@@ -223,11 +246,19 @@ export const PdfViewport = Schema.Struct({
 });
 export type PdfViewport = (typeof PdfViewport)["Type"];
 
-export const PdfPagePixels = Schema.Struct({
+const ImageBitmapSchema = Schema.declare(
+  (value): value is ImageBitmap =>
+    typeof value === "object" &&
+    value !== null &&
+    Object.prototype.toString.call(value) === "[object ImageBitmap]",
+);
+const TransferableImageBitmap = Transferable.schema(ImageBitmapSchema, (bitmap) => [bitmap]);
+
+export const PdfPageBitmap = Schema.Struct({
   ...PdfViewport.fields,
-  pixels: Transferable.Uint8Array,
+  bitmap: TransferableImageBitmap,
 });
-export type PdfPagePixels = (typeof PdfPagePixels)["Type"];
+export type PdfPageBitmap = (typeof PdfPageBitmap)["Type"];
 
 export const A1SessionBinding = A1SessionInfo.mapFields(({ sessionId, generation }) => ({
   sessionId,
@@ -253,9 +284,47 @@ export type PdfValidationData = (typeof PdfValidationDataSchema)["Type"];
 
 export type PdfNewSignatureFields = (typeof PdfCoreNewSignatureFieldsSchema)["Type"];
 
+const PdfPlacementPageIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const PdfPlacementLength = Schema.Finite.check(Schema.isGreaterThan(0));
+const PdfPlacementOffset = Schema.Finite;
+export const PdfSignaturePlacementSizeSchema = Schema.Struct({
+  width: PdfPlacementLength,
+  height: PdfPlacementLength,
+});
+export type PdfSignaturePlacementSize = (typeof PdfSignaturePlacementSizeSchema)["Type"];
+
+export const PdfSignaturePlacementFallbackSchema = Schema.Struct({
+  kind: Schema.Literal("lastPageCorner"),
+  corner: Schema.Literals(["bottomRight", "bottomLeft", "topRight", "topLeft"]),
+  margin: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  size: PdfSignaturePlacementSizeSchema,
+});
+export type PdfSignaturePlacementFallback = (typeof PdfSignaturePlacementFallbackSchema)["Type"];
+
+export const PdfSignatureTextPlacementSchema = Schema.Struct({
+  kind: Schema.Literal("text"),
+  name: Schema.String.check(Schema.isMinLength(1)),
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  caseInsensitive: Schema.optional(Schema.Boolean),
+  accentInsensitive: Schema.optional(Schema.Boolean),
+  occurrence: Schema.optional(PdfCoreTextOccurrenceSchema),
+  pageIndexes: Schema.optional(Schema.Array(PdfPlacementPageIndex)),
+  position: Schema.Literals(["below", "above", "right", "left", "over"]),
+  offset: Schema.optional(Schema.Tuple([PdfPlacementOffset, PdfPlacementOffset])),
+  size: PdfSignaturePlacementSizeSchema,
+  fallback: Schema.optional(PdfSignaturePlacementFallbackSchema),
+});
+export type PdfSignatureTextPlacement = (typeof PdfSignatureTextPlacementSchema)["Type"];
+
+export const PdfSignaturePlacementSpecSchema = Schema.Union([
+  ...PdfCorePrepareSignatureRequestSchema.fields.field.members,
+  PdfSignatureTextPlacementSchema,
+]);
+export type PdfSignaturePlacementSpec = (typeof PdfSignaturePlacementSpecSchema)["Type"];
+
 export const PdfPrepareOptionsSchema = Schema.Struct({
   session: A1SessionBinding,
-  field: PdfCorePrepareSignatureRequestSchema.fields.field,
+  field: PdfSignaturePlacementSpecSchema,
   appearance: PdfAppearance,
   policy: PdfSigningPolicy,
   reason: Schema.optional(Schema.String),
@@ -405,6 +474,7 @@ export const LocalErrorCode = Schema.Literals([
   "staleHandle",
   "unknownHandle",
   "pdfInspectFailed",
+  "pdfOptimizeFailed",
   "pdfComposeFailed",
   "pdfRenderFailed",
   "invalidPageIndex",
@@ -425,6 +495,9 @@ export const LocalErrorCode = Schema.Literals([
   "pdfPrepareFailed",
   "validationDataFailed",
   "documentTimestampFailed",
+  "placementNoMatch",
+  "placementAmbiguous",
+  "placementRectOutsidePage",
   "fieldNotFound",
   "fieldAmbiguous",
   "fieldSigned",
@@ -455,6 +528,7 @@ export const localErrorMessages = {
   unknownHandle: "The document handle is no longer available.",
   pdfComposeFailed: "The PDF could not be composed.",
   pdfInspectFailed: "The PDF page geometry could not be read.",
+  pdfOptimizeFailed: "The PDF could not be optimized.",
   pdfRenderFailed: "The PDF page could not be rendered.",
   invalidPageIndex: "The PDF page index is outside the document.",
   renderTooLarge: "The PDF page exceeds the raster size limit at this scale.",
@@ -475,6 +549,9 @@ export const localErrorMessages = {
   validationDataFailed: "The PDF validation data could not be appended.",
   documentTimestampFailed:
     "The document timestamp could not be prepared or its token does not match.",
+  placementNoMatch: "The signature text placement did not match the document.",
+  placementAmbiguous: "The signature text placement matched more than once.",
+  placementRectOutsidePage: "The signature rectangle falls outside the visible page.",
   fieldNotFound: "The PDF signature field was not found.",
   fieldAmbiguous: "The PDF signature field or widget is ambiguous.",
   fieldSigned: "The PDF signature field is already signed.",
@@ -652,9 +729,14 @@ export const LocalRpcs = RpcGroup.make(
     success: PdfInspection,
     error: LocalError,
   }),
+  Rpc.make("PdfOptimize", {
+    payload: PdfOptimizeInputSchema,
+    success: PdfOptimizeResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
   Rpc.make("PdfRenderPage", {
     payload: PdfRenderInputSchema,
-    success: PdfPagePixels,
+    success: PdfPageBitmap,
     error: LocalError,
   }),
   Rpc.make("A1Open", {

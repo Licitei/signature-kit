@@ -42,9 +42,8 @@ it("measures warm-session signing through the Chromium worker on the 1.x corpus"
 
     for (const { name, pdf } of signingCorpus(yield* PdfCore)) {
       const bytes = yield* pdf;
-      const owned = bytes.slice();
       const openStarted = performance.now();
-      const source = yield* client.openDocument(owned);
+      const source = yield* client.openDocument(bytes);
       const openMs = performance.now() - openStarted;
       const sign = Effect.gen(function* () {
         const started = performance.now();

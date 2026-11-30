@@ -8,6 +8,8 @@
 
 extern crate alloc;
 
+pub mod book;
+pub mod book_index;
 mod ccitt;
 mod cff;
 mod cmap;
@@ -34,8 +36,9 @@ pub mod lazy;
 mod markdown;
 pub mod num;
 pub mod object;
+pub mod optimize;
 mod pdf_cipher;
-mod pdf_hash;
+pub mod pdf_hash;
 pub mod png;
 pub mod render;
 pub mod revision;
@@ -43,6 +46,7 @@ mod shading;
 mod syntax;
 pub mod table;
 mod text;
+pub mod text_find;
 pub mod write;
 
 #[cfg(test)]

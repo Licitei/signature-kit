@@ -11,6 +11,7 @@ export const PdfCoreErrorCodeSchema = Schema.Literals([
   "pdfCore.RANGE_READ_FAILED",
   "pdfCore.DOCUMENT_CLOSED",
   "pdfCore.DAMAGED_XREF",
+  "pdfCore.SIGNED_PDF",
 ]);
 export type PdfCoreErrorCode = (typeof PdfCoreErrorCodeSchema)["Type"];
 
@@ -25,6 +26,7 @@ export const PdfCoreErrorCodeValue = {
   rangeReadFailed: "pdfCore.RANGE_READ_FAILED",
   documentClosed: "pdfCore.DOCUMENT_CLOSED",
   damagedXref: "pdfCore.DAMAGED_XREF",
+  signedPdf: "pdfCore.SIGNED_PDF",
 } satisfies Record<string, PdfCoreErrorCode>;
 
 export const PdfCoreErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
@@ -48,6 +50,7 @@ export const pdfCoreErrorMessages = {
     "pdfCore.DOCUMENT_CLOSED": "The PDF document is closed.",
     "pdfCore.DAMAGED_XREF":
       "The PDF cross-reference chain is damaged, so changes cannot be appended without rewriting the file.",
+    "pdfCore.SIGNED_PDF": "The PDF contains signatures, and this operation would invalidate them.",
   },
   "pt-BR": {
     "pdfCore.WASM_LOAD_FAILED": "Não foi possível carregar o módulo WebAssembly do núcleo PDF.",
@@ -61,6 +64,7 @@ export const pdfCoreErrorMessages = {
     "pdfCore.DOCUMENT_CLOSED": "O documento PDF está fechado.",
     "pdfCore.DAMAGED_XREF":
       "A tabela de referências cruzadas do PDF está danificada; não é possível acrescentar alterações sem reescrever o arquivo.",
+    "pdfCore.SIGNED_PDF": "O PDF contém assinaturas, e esta operação as invalidaria.",
   },
 } satisfies Record<PdfCoreErrorMessageLocale, Record<PdfCoreErrorCode, string>>;
 
@@ -70,12 +74,15 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.readRange",
   "pdfCore.inspect",
   "pdfCore.text",
+  "pdfCore.book",
+  "pdfCore.findText",
   "pdfCore.tables",
   "pdfCore.pageDiagnostics",
   "pdfCore.render",
   "pdfCore.paint",
   "pdfCore.signatures",
   "pdfCore.openSigningDocument",
+  "pdfCore.sha2",
   "pdfCore.signatureFields",
   "pdfCore.prepareSignature",
   "pdfCore.addSignatureFields",
@@ -87,6 +94,7 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.revision",
   "pdfCore.document",
   "pdfCore.edit",
+  "pdfCore.optimize",
   "pdfCore.merge",
   "pdfCore.deflate",
   "pdfCore.create",
@@ -100,12 +108,15 @@ export const PdfCoreOperationValue = {
   readRange: "pdfCore.readRange",
   inspect: "pdfCore.inspect",
   text: "pdfCore.text",
+  book: "pdfCore.book",
+  findText: "pdfCore.findText",
   tables: "pdfCore.tables",
   pageDiagnostics: "pdfCore.pageDiagnostics",
   render: "pdfCore.render",
   paint: "pdfCore.paint",
   signatures: "pdfCore.signatures",
   openSigningDocument: "pdfCore.openSigningDocument",
+  sha2: "pdfCore.sha2",
   signatureFields: "pdfCore.signatureFields",
   prepareSignature: "pdfCore.prepareSignature",
   addSignatureFields: "pdfCore.addSignatureFields",
@@ -117,6 +128,7 @@ export const PdfCoreOperationValue = {
   revision: "pdfCore.revision",
   document: "pdfCore.document",
   edit: "pdfCore.edit",
+  optimize: "pdfCore.optimize",
   merge: "pdfCore.merge",
   deflate: "pdfCore.deflate",
   create: "pdfCore.create",
@@ -131,6 +143,8 @@ export const PdfCoreSchemaNameSchema = Schema.Literals([
   "PdfCoreInspection",
   "PdfCoreTextOptions",
   "PdfCoreText",
+  "PdfCoreFindTextOptions",
+  "PdfCoreFindText",
   "PdfCoreTablesOptions",
   "PdfCoreTables",
   "PdfCorePageDiagnosticsOptions",
@@ -149,6 +163,8 @@ export const PdfCoreSchemaNameSchema = Schema.Literals([
   "PdfCoreDocument",
   "PdfCoreEditOperations",
   "PdfCoreEditOptions",
+  "PdfCoreOptimizeOptions",
+  "PdfCoreOptimizeResult",
   "PdfCoreMergeSources",
   "PdfCoreMergeOptions",
   "PdfCoreCreateOptions",
@@ -162,6 +178,8 @@ export const PdfCoreSchemaNameValue = {
   inspection: "PdfCoreInspection",
   textOptions: "PdfCoreTextOptions",
   text: "PdfCoreText",
+  findTextOptions: "PdfCoreFindTextOptions",
+  findText: "PdfCoreFindText",
   tablesOptions: "PdfCoreTablesOptions",
   tables: "PdfCoreTables",
   pageDiagnosticsOptions: "PdfCorePageDiagnosticsOptions",
@@ -180,6 +198,8 @@ export const PdfCoreSchemaNameValue = {
   document: "PdfCoreDocument",
   editOperations: "PdfCoreEditOperations",
   editOptions: "PdfCoreEditOptions",
+  optimizeOptions: "PdfCoreOptimizeOptions",
+  optimizeResult: "PdfCoreOptimizeResult",
   mergeSources: "PdfCoreMergeSources",
   mergeOptions: "PdfCoreMergeOptions",
   createOptions: "PdfCoreCreateOptions",
@@ -223,6 +243,44 @@ export const PdfCoreTextOptionsSchema = Schema.Struct({
   mergeAcrossPages: Schema.optional(Schema.Boolean),
 });
 export type PdfCoreTextOptions = (typeof PdfCoreTextOptionsSchema)["Type"];
+
+export const PdfCoreBookRangeSchema = Schema.Struct({
+  start: pageIndexSchema,
+  end: pageIndexSchema,
+});
+export type PdfCoreBookRange = (typeof PdfCoreBookRangeSchema)["Type"];
+
+export const PdfCoreBookSchema = Schema.Struct({
+  pages: pageIndexSchema,
+  nonemptyPages: pageIndexSchema,
+  markdown: Schema.String,
+});
+export type PdfCoreBook = (typeof PdfCoreBookSchema)["Type"];
+export const PdfCoreTextOccurrenceSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("first") }),
+  Schema.Struct({ kind: Schema.Literal("last") }),
+  Schema.Struct({ kind: Schema.Literal("all") }),
+  Schema.Struct({
+    kind: Schema.Literal("index"),
+    index: Schema.Int.check(Schema.isGreaterThan(0)),
+  }),
+]);
+export type PdfCoreTextOccurrence = (typeof PdfCoreTextOccurrenceSchema)["Type"];
+
+export const PdfCoreFindTextOptionsSchema = Schema.Struct({
+  query: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  caseInsensitive: Schema.optional(Schema.Boolean),
+  accentInsensitive: Schema.optional(Schema.Boolean),
+  occurrence: Schema.optional(PdfCoreTextOccurrenceSchema),
+  pageIndexes: Schema.optional(Schema.Array(pageIndexSchema)),
+});
+export type PdfCoreFindTextOptions = (typeof PdfCoreFindTextOptionsSchema)["Type"];
+
+export const PdfCoreBookPlanSchema = Schema.Struct({
+  index: Schema.Uint8Array,
+  pageCosts: Schema.Array(Schema.Int),
+});
+export type PdfCoreBookPlan = (typeof PdfCoreBookPlanSchema)["Type"];
 
 export const PdfCoreTablesOptionsSchema = Schema.Struct({
   dropRunningHeaders: Schema.optional(Schema.Boolean),
@@ -345,6 +403,25 @@ export const PdfCoreTextPageSchema = Schema.Struct({
 });
 export type PdfCoreTextPage = (typeof PdfCoreTextPageSchema)["Type"];
 
+export const PdfCoreTextMatchSchema = Schema.Struct({
+  pageIndex: pageIndexSchema,
+  quads: Schema.Array(PdfCoreBoxSchema).check(Schema.isMinLength(1)),
+});
+export type PdfCoreTextMatch = (typeof PdfCoreTextMatchSchema)["Type"];
+
+export const PdfCoreFindTextPageSchema = Schema.Struct({
+  ...PdfCorePageSchema.fields,
+  pageIndex: pageIndexSchema,
+});
+export type PdfCoreFindTextPage = (typeof PdfCoreFindTextPageSchema)["Type"];
+
+export const PdfCoreFindTextSchema = Schema.Struct({
+  pageCount: pageIndexSchema,
+  pages: Schema.Array(PdfCoreFindTextPageSchema),
+  matches: Schema.Array(PdfCoreTextMatchSchema),
+});
+export type PdfCoreFindText = (typeof PdfCoreFindTextSchema)["Type"];
+
 export const PdfCoreInspectionSchema = Schema.Struct({
   pages: Schema.Array(PdfCorePageSchema),
   links: Schema.Array(PdfCoreLinkSchema),
@@ -365,7 +442,37 @@ const isInspectFunction = (
   pagesPointer: number,
   pagesLength: number,
 ) => number => typeof value === "function" && value.length === 5;
+const isBookFunction = (
+  value: unknown,
+): value is (pdfPointer: number, pdfLength: number, start: number, end: number) => number =>
+  typeof value === "function" && value.length === 4;
+const isBookPlannedFunction = (
+  value: unknown,
+): value is (
+  pdfPointer: number,
+  pdfLength: number,
+  planPointer: number,
+  planLength: number,
+  start: number,
+  end: number,
+) => number => typeof value === "function" && value.length === 6;
+const isLazyBookFunction = (
+  value: unknown,
+): value is (handle: number, start: number, end: number) => number =>
+  typeof value === "function" && value.length === 3;
 const isTextFunction = isInspectFunction;
+const isFindTextFunction = (
+  value: unknown,
+): value is (
+  pdfPointer: number,
+  pdfLength: number,
+  flags: number,
+  pagesPointer: number,
+  pagesLength: number,
+  queryPointer: number,
+  queryLength: number,
+  occurrence: number,
+) => number => typeof value === "function" && value.length === 8;
 const isRenderFunction = (
   value: unknown,
 ): value is (
@@ -430,12 +537,34 @@ const isLazyRunFunction = (
 ): value is (handle: number, profile: number, flags: number, scale: number) => number =>
   typeof value === "function" && value.length === 4;
 
+const isSha2BlocksFunction = (
+  value: unknown,
+): value is (
+  wide: number,
+  statePointer: number,
+  inputPointer: number,
+  inputLength: number,
+) => number => typeof value === "function" && value.length === 4;
+
 export const PdfCoreExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
   pdf_core_alloc: Schema.declare(isAllocFunction, { identifier: "pdf_core_alloc" }),
   pdf_core_free: Schema.declare(isFreeFunction, { identifier: "pdf_core_free" }),
+  pdf_core_sha2: Schema.declare(isSha2BlocksFunction, {
+    identifier: "pdf_core_sha2",
+  }),
   pdf_core_inspect: Schema.declare(isInspectFunction, { identifier: "pdf_core_inspect" }),
   pdf_core_text: Schema.declare(isTextFunction, { identifier: "pdf_core_text" }),
+  pdf_core_book: Schema.optional(Schema.declare(isBookFunction, { identifier: "pdf_core_book" })),
+  pdf_core_book_plan: Schema.optional(
+    Schema.declare(isBufferFunction, { identifier: "pdf_core_book_plan" }),
+  ),
+  pdf_core_book_planned: Schema.optional(
+    Schema.declare(isBookPlannedFunction, { identifier: "pdf_core_book_planned" }),
+  ),
+  pdf_core_find_text: Schema.optional(
+    Schema.declare(isFindTextFunction, { identifier: "pdf_core_find_text" }),
+  ),
   pdf_core_tables: Schema.declare(isTextFunction, { identifier: "pdf_core_tables" }),
   pdf_core_page_diagnostics: Schema.declare(isTextFunction, {
     identifier: "pdf_core_page_diagnostics",
@@ -474,6 +603,7 @@ export const PdfCoreExportsSchema = Schema.Struct({
   }),
   pdf_core_document: Schema.declare(isDocumentFunction, { identifier: "pdf_core_document" }),
   pdf_core_edit: Schema.declare(isEditFunction, { identifier: "pdf_core_edit" }),
+  pdf_core_optimize: Schema.declare(isEditFunction, { identifier: "pdf_core_optimize" }),
   pdf_core_merge: Schema.declare(isSignaturesFunction, { identifier: "pdf_core_merge" }),
   pdf_core_deflate: Schema.declare(isBufferFunction, { identifier: "pdf_core_deflate" }),
   pdf_core_create: Schema.declare(isBufferFunction, { identifier: "pdf_core_create" }),
@@ -486,10 +616,68 @@ export const PdfCoreExportsSchema = Schema.Struct({
   }),
   pdf_core_lazy_feed: Schema.declare(isLazyFeedFunction, { identifier: "pdf_core_lazy_feed" }),
   pdf_core_lazy_plan: Schema.declare(isLazyPlanFunction, { identifier: "pdf_core_lazy_plan" }),
+  pdf_core_lazy_book: Schema.optional(
+    Schema.declare(isLazyBookFunction, { identifier: "pdf_core_lazy_book" }),
+  ),
   pdf_core_lazy_run: Schema.declare(isLazyRunFunction, { identifier: "pdf_core_lazy_run" }),
   pdf_core_lazy_trim: Schema.declare(isLazyTrimFunction, { identifier: "pdf_core_lazy_trim" }),
 });
 export type PdfCoreExports = (typeof PdfCoreExportsSchema)["Type"];
+
+const optimizeCountSchema = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+);
+
+export const PdfCoreOptimizeSanitizeSchema = Schema.Struct({
+  embeddedFiles: Schema.optional(Schema.Boolean),
+  info: Schema.optional(Schema.Boolean),
+  javascript: Schema.optional(Schema.Boolean),
+  pieceInfo: Schema.optional(Schema.Boolean),
+  thumbnails: Schema.optional(Schema.Boolean),
+  xmpMetadata: Schema.optional(Schema.Boolean),
+});
+export type PdfCoreOptimizeSanitize = (typeof PdfCoreOptimizeSanitizeSchema)["Type"];
+
+export const PdfCoreOptimizeOptionsSchema = Schema.Struct({
+  invalidateSignatures: Schema.optional(Schema.Boolean),
+  maxImageDpi: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2400 }))),
+  sanitize: Schema.optional(PdfCoreOptimizeSanitizeSchema),
+});
+export type PdfCoreOptimizeOptions = (typeof PdfCoreOptimizeOptionsSchema)["Type"];
+
+export const PdfCoreOptimizeStatsSchema = Schema.Struct({
+  duplicateBytesAfter: optimizeCountSchema,
+  duplicateBytesBefore: optimizeCountSchema,
+  duplicatesMerged: optimizeCountSchema,
+  embeddedFilesRemoved: optimizeCountSchema,
+  imageBytesAfter: optimizeCountSchema,
+  imageBytesBefore: optimizeCountSchema,
+  imagesDownsampled: optimizeCountSchema,
+  imagesSeen: optimizeCountSchema,
+  infoRemoved: optimizeCountSchema,
+  inputBytes: optimizeCountSchema,
+  javascriptRemoved: optimizeCountSchema,
+  metadataBytesBefore: optimizeCountSchema,
+  metadataEntriesRemoved: optimizeCountSchema,
+  objectsAfter: optimizeCountSchema,
+  objectsBefore: optimizeCountSchema,
+  objectsDropped: optimizeCountSchema,
+  outputBytes: optimizeCountSchema,
+  pieceInfoRemoved: optimizeCountSchema,
+  recompressedBytesAfter: optimizeCountSchema,
+  recompressedBytesBefore: optimizeCountSchema,
+  streamsRecompressed: optimizeCountSchema,
+  streamsSeen: optimizeCountSchema,
+  thumbnailsRemoved: optimizeCountSchema,
+  xmpMetadataRemoved: optimizeCountSchema,
+});
+export type PdfCoreOptimizeStats = (typeof PdfCoreOptimizeStatsSchema)["Type"];
+
+export const PdfCoreOptimizeResultSchema = Schema.Struct({
+  bytes: Schema.instanceOf(Uint8Array),
+  stats: PdfCoreOptimizeStatsSchema,
+});
+export type PdfCoreOptimizeResult = (typeof PdfCoreOptimizeResultSchema)["Type"];
 
 const byteOffsetSchema = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxUint32 }));
 

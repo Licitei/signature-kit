@@ -11,6 +11,7 @@ import {
   TimeoutMillisSchema,
 } from "./config.js";
 import { digest } from "./engine.js";
+import type { CmsHashAlgorithm } from "./config.js";
 import { EvidenceFetcher } from "../validation/fetcher.js";
 
 const TSA_TST_INFO_CONTENT_TYPE = "1.2.840.113549.1.9.16.1.4";
@@ -300,7 +301,9 @@ const validateTimestampToken = Effect.fn(function* (
   return tstInfo.genTime;
 });
 
-const verifyTimestampImprint = Effect.fn(function* (tstInfo: pkijs.TSTInfo, data: Uint8Array) {
+type TimestampDigest = (hash: CmsHashAlgorithm) => Effect.Effect<Uint8Array, CmsError>;
+
+const verifyTimestampImprint = Effect.fn(function* (tstInfo: pkijs.TSTInfo, hash: TimestampDigest) {
   const algorithm = CmsHashAlgorithmSchema.literals.find(
     (hash) => hashAlgorithmOid(hash) === tstInfo.messageImprint.hashAlgorithm.algorithmId,
   );
@@ -310,7 +313,7 @@ const verifyTimestampImprint = Effect.fn(function* (tstInfo: pkijs.TSTInfo, data
       reason: "The RFC 3161 message imprint algorithm is unsupported.",
       operation: CmsOperationValue.timestamp,
     });
-  const imprint = yield* digest(algorithm, data);
+  const imprint = yield* hash(algorithm);
   if (!bytesEqual(imprint, tstInfo.messageImprint.hashedMessage.valueBlock.valueHexView)) {
     return yield* new CmsError({
       code: CmsErrorCodeValue.timestampError,
@@ -356,26 +359,9 @@ const decodeTimestampToken = Effect.fn(function* (der: Uint8Array) {
   return parsed;
 });
 
-export const checkTimestampSha256Imprint = Effect.fn(function* (
+export const verifyTimestampTokenImprint = Effect.fn(function* (
   der: Uint8Array,
-  imprint: Uint8Array,
-) {
-  const { tstInfo } = yield* decodeTimestampToken(der);
-  if (
-    tstInfo.messageImprint.hashAlgorithm.algorithmId !== hashAlgorithmOid("sha256") ||
-    !bytesEqual(imprint, tstInfo.messageImprint.hashedMessage.valueBlock.valueHexView)
-  ) {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "The timestamp token does not match the reserved PDF byte range.",
-      operation: CmsOperationValue.timestamp,
-    });
-  }
-});
-
-export const verifyTimestampToken = Effect.fn(function* (
-  der: Uint8Array,
-  data: Uint8Array,
+  hash: TimestampDigest,
   roots: readonly Uint8Array[],
   at: Date,
 ) {
@@ -396,9 +382,16 @@ export const verifyTimestampToken = Effect.fn(function* (
         operation: CmsOperationValue.timestamp,
       }),
   });
-  yield* verifyTimestampImprint(tstInfo, data);
+  yield* verifyTimestampImprint(tstInfo, hash);
   return yield* validateTimestampToken(token, signed, tstInfo, trustedCerts);
 });
+
+export const verifyTimestampToken = (
+  der: Uint8Array,
+  data: Uint8Array,
+  roots: readonly Uint8Array[],
+  at: Date,
+) => verifyTimestampTokenImprint(der, (hash) => digest(hash, data), roots, at);
 
 const TimestampImprintRequest = RequestTimestampInputSchema.mapFields(
   ({ data: _data, ...fields }) => ({

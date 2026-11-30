@@ -1,9 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { Duration, Effect, Layer, Redacted, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
+import { signingCorpus, signingOptions } from "../../../tooling/testing/pdf-signing-benchmark.js";
 import { ByteCopies, byteCopiesLayer, dedicatedBytes, detachedContent } from "../src/bytes.js";
 import { VerifyDetachedSignedDataInputSchema } from "../src/cms/config.js";
 import { verifyDetachedSignedData } from "../src/cms/verify.js";
@@ -11,7 +12,8 @@ import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src
 import { signedBytes } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
-import { computePlacement, helperSource } from "../src/signature-compute.js";
+import { computePlacement, noteHelperHandoff } from "../src/signature-compute.js";
+import { PdfCore } from "../src/wasm/pdf-core.js";
 
 const counts = Effect.gen(function* () {
   return yield* (yield* ByteCopies).read;
@@ -43,9 +45,7 @@ it.effect("keeps an owned byte range in one ArrayBuffer through verification", (
     expect(computePlacement(64)).toBe("helper");
     expect(computePlacement(2 * 1024 * 1024)).toBe("local");
     const part = new Uint8Array([1, 2, 3, 4]);
-    const handed = yield* helperSource([part], part.byteLength);
-    expect(handed).not.toBe(part);
-    expect(Array.from(handed)).toEqual(Array.from(part));
+    yield* noteHelperHandoff(part.byteLength);
     yield* Effect.exit(verifyDetachedSignedData({ cms: content, content }));
     expect(Object.fromEntries(yield* counts)).toEqual({
       documentJoin: 0,
@@ -80,7 +80,9 @@ it.effect("copies a signed document once per contiguous consumer and never twice
     );
     const session = yield* a1.open({ pfx, password: Redacted.make("changeit") });
     const revision = yield* documents.open(source);
-    expect((yield* documents.read(revision)).buffer).toBe(source.buffer);
+    const read = yield* documents.read(revision);
+    expect(Array.from(read)).toEqual(Array.from(source));
+    expect(read.buffer).not.toBe(source.buffer);
     const preparation = yield* signatures.prepare(revision, {
       session,
       field: { kind: "create", name: "Approval", page: 0, rect: [32, 28, 192, 76] },
@@ -92,11 +94,49 @@ it.effect("copies a signed document once per contiguous consumer and never twice
     const report = yield* verification.verify(receipt.signedRevision);
     expect(report.signatures[0]?.integrity).toBe("valid");
     expect(Object.fromEntries(yield* counts)).toEqual({
-      documentJoin: 2,
-      documentCopy: 0,
+      documentJoin: 1,
+      documentCopy: 2,
       helperHandoff: 0,
-      byteRange: 1,
-      cmsContent: 0,
+      byteRange: 0,
+      cmsContent: 1,
     });
+  }).pipe(Effect.provide(byteCopiesLayer), Effect.provide(signing)),
+);
+
+it.live("prepares a checkpointed revision without joining or re-reading its bytes", () =>
+  Effect.gen(function* () {
+    const documents = yield* Documents;
+    const a1 = yield* A1Sessions;
+    const signatures = yield* PdfSignatures;
+    const verification = yield* PdfVerification;
+    const core = yield* PdfCore;
+    const input = signingCorpus(core).find(({ name }) => name === "synthetic-21mib");
+    if (input === undefined) return yield* Effect.die("Missing the 21 MiB corpus entry.");
+    const source = new Uint8Array(yield* input.pdf);
+    const pfx = Redacted.make(
+      new Uint8Array(
+        yield* Effect.promise(() =>
+          readFile(new URL("../../../tooling/testing/fixtures/local/ecpf.p12", import.meta.url)),
+        ),
+      ),
+    );
+    const session = yield* a1.open({ pfx, password: Redacted.make("changeit") });
+    const revision = yield* documents.open(source);
+    yield* Effect.sleep(Duration.seconds(1));
+    const before = yield* counts;
+    const started = performance.now();
+    const preparation = yield* signatures.prepare(revision, signingOptions(session));
+    const prepareMs = performance.now() - started;
+    const prepared = yield* counts;
+    expect(prepared.get("documentJoin") ?? 0).toBe(before.get("documentJoin") ?? 0);
+    expect(prepared.get("byteRange") ?? 0).toBe(0);
+    expect(prepareMs).toBeLessThan(40);
+    const receipt = yield* signatures.confirm(preparation.preparationId);
+    const report = yield* verification.verify(receipt.signedRevision);
+    expect(report.signatures[0]?.integrity).toBe("valid");
+    const after = yield* counts;
+    expect(after.get("byteRange") ?? 0).toBe(0);
+    expect(after.get("cmsContent") ?? 0).toBe(1);
+    expect(after.get("helperHandoff") ?? 0).toBe(0);
   }).pipe(Effect.provide(byteCopiesLayer), Effect.provide(signing)),
 );

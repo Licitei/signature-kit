@@ -215,8 +215,15 @@ const fixtures = Effect.gen(function* () {
 const signOnce = (fixture: Fixture, session: A1SessionBinding) =>
   Effect.gen(function* () {
     const client = yield* LocalClient;
+    const copied =
+      fixture.name === "synthetic-21mib"
+        ? yield* timed(client.openDocument(fixture.bytes))
+        : undefined;
+    if (copied !== undefined) yield* client.releaseDocument(copied.value.handle);
     const owned = fixture.bytes.slice();
-    const { value: source, ms: openMs } = yield* timed(client.openDocument(owned));
+    const { value: source, ms: openMs } = yield* timed(
+      client.openDocument(owned, { transfer: true }),
+    );
     const { value: preparation, ms: prepareMs } = yield* timed(
       client.preparePdf(source, fixture.options(session)),
     );
@@ -233,6 +240,7 @@ const signOnce = (fixture: Fixture, session: A1SessionBinding) =>
     yield* client.releaseDocument(source.handle);
     return {
       openMs,
+      ...(copied === undefined ? {} : { openCopyMs: copied.ms }),
       prepareMs,
       confirmMs,
       exportMs,
@@ -413,6 +421,7 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
       }),
     );
 
+    const afterWarm = yield* Effect.promise(() => commands.sampleRuntimeMemory());
     const batches = [];
     yield* batchRun(10, session);
     const batchRuns = new Map<number, Array<Effect.Success<ReturnType<typeof batchRun>>>>();
@@ -434,6 +443,9 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
         budgetPeakBytes: Math.max(...runs.map(({ budgetPeakBytes }) => budgetPeakBytes)),
         pageHeapPeakBytes: Math.max(...runs.map(({ pageHeapBytes }) => pageHeapBytes)),
         workerHeapPeakBytes: Math.max(...runs.map(({ workerHeapBytes }) => workerHeapBytes)),
+        workerBackingMinBytes: Math.min(
+          ...runs.map(({ workerBackingBytes }) => workerBackingBytes),
+        ),
         workerBackingPeakBytes: Math.max(
           ...runs.map(({ workerBackingBytes }) => workerBackingBytes),
         ),
@@ -448,6 +460,7 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
       coldSigning: summarize(coldSigning),
       coldStages: summarize(coldStages),
       warm,
+      backingAfterWarmBytes: afterWarm.workerBackingBytes,
       batches,
     };
   });

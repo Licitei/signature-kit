@@ -40,6 +40,8 @@ const Space = Schema.Union([Measure, Spacing]);
 export const Edges = Schema.Union([Space, Schema.Tuple([Space, Space, Space, Space])]);
 const FontStyle = Schema.Literals(["normal", "italic"]);
 const Weight = Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 900 }));
+export const TextDecoration = Schema.Literals(["underline", "lineThrough"]);
+const Hex = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
 
 export const TextStyleSchema = Schema.Struct({
   color: Schema.optional(Color),
@@ -50,6 +52,7 @@ export const TextStyleSchema = Schema.Struct({
   letterSpacing: Schema.optional(
     Schema.Finite.check(Schema.isBetween({ minimum: -3, maximum: 20 })),
   ),
+  textDecoration: Schema.optional(TextDecoration),
 });
 export type TextStyle = typeof TextStyleSchema.Type;
 
@@ -77,6 +80,7 @@ export const StyleSchema = Schema.Struct({
   minWidth: Schema.optional(Dimension),
   opacity: Schema.optional(Ratio),
   padding: Schema.optional(Edges),
+  rotate: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -360, maximum: 360 }))),
   shrink: Schema.optional(Factor),
   textAlign: Schema.optional(Schema.Literals(["left", "center", "right", "justify"])),
   widowsOrphans: Schema.optional(Schema.Boolean),
@@ -159,12 +163,22 @@ export const NodeSchema = Schema.Union([
   }),
 ]);
 
+export const FirstPageSchema = Schema.Struct({
+  background: Schema.optional(NodeSchema),
+  footer: Schema.optional(NodeSchema),
+  header: Schema.optional(NodeSchema),
+  margins: Schema.optional(Edges),
+});
+export type FirstPage = typeof FirstPageSchema.Type;
+
 export const PageSchema = Schema.Struct({
-  size: Schema.Union([Schema.Literals(["A4", "Letter"]), Schema.Tuple([Positive, Positive])]),
-  margins: Edges,
-  header: NodeSchema,
+  background: Schema.optional(NodeSchema),
   body: NodeSchema,
+  firstPage: Schema.optional(FirstPageSchema),
   footer: NodeSchema,
+  header: NodeSchema,
+  margins: Edges,
+  size: Schema.Union([Schema.Literals(["A4", "Letter"]), Schema.Tuple([Positive, Positive])]),
 });
 export type ComposePage = typeof PageSchema.Type;
 
@@ -185,9 +199,22 @@ export const ComposeFont = Schema.Struct({
   bytes: Schema.Uint8Array,
 });
 export type ComposeFont = typeof ComposeFont.Type;
+export const ThemeSchema = Schema.Struct({
+  accent: Schema.optional(Hex),
+  fontFamily: Schema.optional(Schema.NonEmptyString),
+  ink: Schema.optional(Hex),
+  line: Schema.optional(Hex),
+  muted: Schema.optional(Hex),
+  paper: Schema.optional(Hex),
+  tint: Schema.optional(Hex),
+  white: Schema.optional(Hex),
+});
+export type Theme = typeof ThemeSchema.Type;
+
 export const ComposeOptionsSchema = Schema.Struct({
   fonts: Schema.optional(Schema.Array(ComposeFont).check(Schema.isMaxLength(60))),
   metadata: Schema.optional(ComposeMetadata),
+  theme: Schema.optional(ThemeSchema),
 });
 export type ComposeOptions = typeof ComposeOptionsSchema.Type;
 

@@ -296,6 +296,36 @@ it.effect(
     ),
 );
 
+it.effect("marks a text placement miss as needsAttention with its typed reason", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const layer = base().pipe(Layer.provideMerge(localRuntimeLayer()), Layer.provide(wasm));
+      yield* Effect.gen(function* () {
+        const batches = yield* Batches;
+        const input = yield* prepareInput;
+        const reviewed = yield* batches.prepare({
+          ...input,
+          documents: [input.documents[0]],
+          template: {
+            ...input.template,
+            field: {
+              kind: "text",
+              name: "Approval",
+              text: "missing batch anchor",
+              position: "below",
+              size: { width: 120, height: 36 },
+            },
+          },
+        });
+        expect(reviewed.items[0]).toMatchObject({
+          state: "needsAttention",
+          reason: "placementNoMatch",
+        });
+      }).pipe(Effect.provide(layer));
+    }),
+  ),
+);
+
 it.effect("checks the LocalMachine event before sending an invalid transition", () =>
   Effect.scoped(
     Effect.gen(function* () {

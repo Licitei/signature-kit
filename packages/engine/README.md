@@ -83,6 +83,16 @@ const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
 );
 ```
 
+Color fields accept a palette token or a `#rrggbb` hex string. Tokens are `ink`, `muted`, `paper`, `line`, `accent`, `tint`, and `white`. Pass `theme` on the compose options (it is document metadata, next to fonts) to remap those tokens and to set `fontFamily`. The built-in palette and `Plex Sans` stay in force when `theme` is omitted, and tokens are resolved once during encoding.
+
+`textDecoration` on a text style or span is `"underline"` or `"lineThrough"`. Each run is a filled rectangle taken from the font's `post` underline metrics or `OS/2` strikeout metrics, in that span's color, including across line wraps.
+
+A page `background` node is laid out on the full paper box, ignoring page margins, and painted before the header, body, and footer. `pageNumber` and `totalPages` work there the same way they do in a header.
+
+`rotate` on a view, text, image, or shape is clockwise degrees around that box's center. It changes painting only, so flow layout stays put; that is what places a diagonal watermark.
+
+`firstPage` overrides `margins`, `header`, `footer`, and `background` on page 1. Later pages, including content that breaks forward, use the page's own margins and bands.
+
 The browser worker exposes the same operation as `LocalClient.composePdf({ document })`.
 It returns an immutable revision handle for inspection, rendering, export, and signing.
 For Vite production builds, set `worker.format` to `"es"` to keep the bundled fonts in their own lazy-loaded module.
@@ -179,6 +189,42 @@ const prepared =
 
 The result contains the PDF, its four ByteRange numbers, SHA-256, and SHA-512 when requested. Embed the hex-encoded detached CMS at `contentsStart`, leaving any remaining zero padding in place through `contentsEnd` (exclusive). These offsets exclude the angle brackets. The default SubFilter is `ETSI.CAdES.detached`. `docMdp` can certify the first signature with permission 1, 2, or 3. Creating a field accepts `lock` with action `All`, `Include`, or `Exclude` and the applicable list of field names.
 
+### Signature placement on arbitrary PDFs
+
+The high-level `PdfPrepare` RPC accepts exactly three field placements: the existing `existing`/`create` forms and `{ kind: "text" }`, which is resolved before preparation:
+
+```ts
+const preparation =
+  yield *
+  signatures.prepare(revision, {
+    session,
+    policy: "cades",
+    appearance: { kind: "visible" },
+    field: {
+      kind: "text",
+      name: "Approval",
+      text: "[[licitei-assinatura]]",
+      caseInsensitive: true,
+      accentInsensitive: true,
+      occurrence: { kind: "first" },
+      pageIndexes: [0],
+      position: "below",
+      offset: [0, 6],
+      size: { width: 160, height: 48 },
+      fallback: {
+        kind: "lastPageCorner",
+        corner: "bottomRight",
+        margin: 24,
+        size: { width: 160, height: 48 },
+      },
+    },
+  });
+```
+
+Text matching is whitespace-normalised, can cross text runs and line boundaries on one page, and searches only the selected pages. `occurrence` is `first` (default), `last`, `{ kind: "index", index }` using a one-based index, or `all`; since one preparation creates one widget, `all` succeeds only when the match is unique. `position` is viewer-relative (`below`, `above`, `right`, `left`, or `over`), so rotation and non-zero crop-box origins are translated back into PDF user space. Rectangles that intersect the visible page are clamped; a rectangle completely outside it fails.
+
+Resolution failures are typed `LocalError` codes: `placementNoMatch`, `placementAmbiguous`, and `placementRectOutsidePage`. Without a fallback these codes surface unchanged as batch `needsAttention` reasons. `lastPageCorner` is opt-in and applies only after the text search misses.
+
 `revisionChanges(pdf, fromRevisionEnd)` compares consecutive revisions after the supplied boundary. Each entry identifies its object, revision end, category, and whether the object was added, modified, or removed. `pageContentChanged` indicates a page content or resource change, including inherited resources. Entries with an unrecognized role are reported as `unknown`. A change to the document trailer uses the current catalog reference and the `catalogOther` category.
 
 ## Writing
@@ -214,6 +260,23 @@ PNG input is bounded to 16 MiB, 16 Mi pixels, 64 MiB of decoded scanlines and 4,
 `pngSize(png)` decodes a PNG with the same bounded decoder as the `png` edit operation and returns its `width` and `height`; it fails with `pdfCore.INVALID_OPTIONS` or `pdfCore.LIMIT_EXCEEDED` for anything that operation would reject, including animated PNG chunks and bytes after `IEND`.
 
 `merge(sources, options)` copies pages into a new document: each source may select `pageIndexes`; inherited boxes, rotation, and resources are materialized, references to pages that are not copied become `null`, and `dropWidgets` removes widget annotations. `deflate(bytes)` returns a zlib stream.
+
+## Optimizing PDFs
+
+`optimize(pdf, options)` performs a lossless full rewrite for size reduction. It decodes Flate and uncompressed streams once, recompresses them with the in-house zlib encoder only when the result is smaller, deduplicates byte-identical streams and objects by content hash, rewrites references, drops unreachable objects, and writes object streams plus a cross-reference stream. DCT, JPX, JBIG2, and CCITT image data is copied without re-encoding; JPEG recompression is not currently implemented.
+
+```ts
+const optimized =
+  yield *
+  core.optimize(pdf, {
+    maxImageDpi: 150,
+    sanitize: { info: true, xmpMetadata: true, javascript: true },
+  });
+```
+
+`maxImageDpi` additionally downsamples 8-bit DeviceGray/DeviceRGB images when their placement matrix shows a higher effective resolution; images whose placement cannot be determined are left unchanged. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
+
+The result is `{ bytes, stats }`. Stats include input/output bytes, object and stream counts, recompressed byte totals, duplicate byte totals, image byte totals, and per-category sanitize counters. Signed PDFs fail with `pdfCore.SIGNED_PDF` because a full rewrite invalidates signatures; pass `invalidateSignatures: true` to permit that rewrite. Encrypted PDFs fail with `pdfCore.ENCRYPTED_PDF` rather than being corrupted.
 
 ## Rendering
 
@@ -371,6 +434,83 @@ With a local file-backed range source, pdf-core's first-page Markdown p50 was **
 A separate run isolates a subsequent change that stops the full-input page-tree walk after the requested pages. With the PDF already in memory, pass `pageIndexes: [0]` to `text` with `format: "markdown"`. Across all 30 files, the first-page median fell from **4.82 ms to 3.31 ms** and p90 from **11.80 ms to 6.49 ms** versus `67c61c3`. The final build's slowest first page took **11.83 ms**. Whole-document Markdown took **74.29 ms** at p50, **1.34 s** at p90, and **2.08 s** on the slowest file.
 
 Each build warmed up once per file and workload. First-page results use seven timed calls per file, interleaved between builds. Whole-document results use one timed call per file after warm-up. All 60 first-page and whole-document outputs matched the baseline byte for byte.
+
+#### Books
+
+`PdfCore.book(pdf, range?)` converts a text-layer PDF into prose Markdown and returns
+`{ pages, nonemptyPages, markdown }`. Use zero-based, half-open ranges
+`{ start, end }`. Concatenate fragments in order with `join("")`. A fragment can
+start with the whitespace needed at its seam or finish inside a paragraph.
+The same range contract is available on a scoped `openLazy(source).book(range)`
+for immutable file, Blob or HTTP range sources. The Promise client exposes both
+operations as well.
+
+`PdfCore.bookPlan(pdf)` prepares a serialized `index` and one estimated byte cost
+per page. A coordinator can send the index alongside the same immutable PDF to
+workers and call `PdfCore.bookPlanned(pdf, index, range)`. Each worker reuses the
+indexed object offsets and page references. The index is specific to the source
+bytes and the current WASM build. Encrypted and repaired PDFs, direct page
+objects, and pages with inherited resources can require the ordinary `book` path.
+For sparse first-page extraction, `openLazy(source, { probeBytes: 1024 * 1024 })`
+can reduce round trips on books with densely packed objects.
+
+Book extraction preserves reading order, supports chapter and volume headings,
+and reflows prose across pages. It uses bounded page windows to infer typography
+and recurring page furniture. Use `text(pdf, { format: "markdown" })` for GFM
+table recognition and the general document-wide reflow heuristics. Both paths
+require a PDF text layer.
+
+Run the opt-in benchmark from the repository root after building the engine.
+It compares whole-document Markdown, eager and lazy WASM workers, release Rust,
+and Poppler. It reports process CPU time, wall time, phase timings, memory,
+page coverage and text counts. It prints hashes and counts without printing
+the extracted text.
+
+```sh
+cargo build --release -p signature-kit-pdf-core --example book
+SIGNATURE_KIT_BOOK_CORPUS=/path/to/local/pdfs bun packages/engine/bench/book.ts
+```
+
+Set `SIGNATURE_KIT_BOOK_TRIALS=9` for interleaved repetitions and minimum wall
+times. Set `SIGNATURE_KIT_BOOK_MODES` to a comma-separated subset of
+`poppler,poppler-layout,baseline,wasm,parallel,parallel-lazy,native` and
+`SIGNATURE_KIT_BOOK_WORKERS` to change the worker count. The baseline uses the
+general Markdown path. Set `SIGNATURE_KIT_BOOK_BASELINE_WASM` to compare a
+preserved pre-change build. Optionally pass specific filenames after the script
+path. Lazy worker results report how many workers needed full-file recovery.
+Set `SIGNATURE_KIT_BOOK_REQUIRE_LAZY=1` to require sparse reads. The benchmark
+skips when `SIGNATURE_KIT_BOOK_CORPUS` is unset.
+
+Use `parallel-control`, `parallel-planned`, `parallel-sliced`, `parallel-sliced-worker`,
+`parallel-weighted`, and `parallel-steal` to compare equal ranges, indexed workers,
+byte projection, projection with a short-lived planner, byte-weighted ranges, and
+a shared work queue. Sliced workers use the projection when it reduces input bytes
+and retry with the full input when they encounter an omitted dependency. The harness
+reports coordinator time, worker startup and completion times, and bytes copied into
+WASM. Set `SIGNATURE_KIT_BOOK_SHARED=0` to exercise the structured-clone path. Set
+`SIGNATURE_KIT_BOOK_PROBE_BYTES` to tune the sparse read probe and compare planning
+rounds with `parallel-lazy`.
+
+For the Chromium comparison, pass a local PDF path through
+`SIGNATURE_KIT_BENCH_NOVEL_PDF` and run the browser performance test. The book
+and viewer benchmarks read the same loopback route. Selecting shared-input modes
+enables cross-origin isolation. Set `SIGNATURE_KIT_BOOK_BROWSER_MODES=copy` for
+structured-clone tests without isolation. The book test runs nine interleaved
+trials by default and checks each result against the single-worker digest. Use
+`SIGNATURE_KIT_BOOK_BROWSER_MODES` to select a subset of `copy,shared,shared-control,planned,sliced,sliced-worker,weighted,steal`.
+
+```sh
+SIGNATURE_KIT_BENCH_NOVEL_PDF=/path/to/local/book.pdf bun x vitest run \
+  --no-file-parallelism --config tooling/vitest/browser-performance.config.ts \
+  packages/engine/__tests__/pdf/book.performance.browser.test.ts
+```
+
+For a native optimization, point `SIGNATURE_KIT_BOOK_NATIVE_BASELINE` at a
+preserved release binary. Set
+`SIGNATURE_KIT_BOOK_MODES=native-baseline,native-control,native` and
+`SIGNATURE_KIT_BOOK_TRIALS=9` to rotate two runs of that binary and one run
+of the candidate. The comparison checks identical output and compares the
+median paired CPU gain with the largest CPU difference between the controls.
 
 #### Markdown rendering
 
