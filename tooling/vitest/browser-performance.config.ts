@@ -5,19 +5,22 @@ import { sampleRuntimeMemory, writeBenchmark } from "./benchmark-command.ts";
 
 declare module "vitest" {
   interface ProvidedContext {
-    bookBrowserEnabled: boolean;
+    benchmarkNovelPdfUrl: string | undefined;
     bookBrowserModes: ReadonlyArray<string> | undefined;
     bookBrowserTrials: number;
   }
 }
 
-const bookSource = process.env.SIGNATURE_KIT_BOOK_BROWSER_PDF;
+const novelPdf = process.env.SIGNATURE_KIT_BENCH_NOVEL_PDF ?? "";
+const novelPdfUrl = novelPdf.length > 0 ? "/__signature-kit-novel.pdf" : undefined;
+const bookBrowserModes = process.env.SIGNATURE_KIT_BOOK_BROWSER_MODES?.split(",");
+const isolate =
+  novelPdfUrl !== undefined && (bookBrowserModes ?? ["shared"]).some((mode) => mode !== "copy");
 
 export default defineConfig({
   ...browser,
-  ...(bookSource === undefined
-    ? {}
-    : {
+  ...(isolate
+    ? {
         server: {
           ...browser.server,
           headers: {
@@ -26,11 +29,21 @@ export default defineConfig({
             "Cross-Origin-Embedder-Policy": "require-corp",
           },
         },
+      }
+    : {}),
+  ...(novelPdfUrl === undefined
+    ? {}
+    : {
         plugins: [
+          ...(browser.plugins ?? []),
           {
-            name: "signature-kit-book-corpus",
+            name: "signature-kit-benchmark-novel",
             configureServer(server) {
-              server.middlewares.use("/__signature-kit-book.pdf", (request, response) => {
+              server.middlewares.use((request, response, next) => {
+                if (request.url !== novelPdfUrl) {
+                  next();
+                  return;
+                }
                 const address = request.socket.remoteAddress;
                 if (
                   address !== "127.0.0.1" &&
@@ -40,10 +53,18 @@ export default defineConfig({
                   response.writeHead(403).end();
                   return;
                 }
-                const source = createReadStream(bookSource);
-                source.on("error", () => response.destroy());
+                if (request.method !== "GET") {
+                  response.writeHead(405, { Allow: "GET" }).end();
+                  return;
+                }
+                const source = createReadStream(novelPdf);
+                source.on("error", () => {
+                  if (response.headersSent) response.destroy();
+                  else response.writeHead(404).end();
+                });
                 response.setHeader("Content-Type", "application/pdf");
                 response.setHeader("Cache-Control", "no-store");
+                response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
                 response.on("close", () => source.destroy());
                 source.pipe(response);
               });
@@ -55,8 +76,8 @@ export default defineConfig({
     ...browser.test,
     provide: {
       ...browser.test?.provide,
-      bookBrowserEnabled: bookSource !== undefined,
-      bookBrowserModes: process.env.SIGNATURE_KIT_BOOK_BROWSER_MODES?.split(","),
+      benchmarkNovelPdfUrl: novelPdfUrl,
+      bookBrowserModes,
       bookBrowserTrials: Number(process.env.SIGNATURE_KIT_BOOK_BROWSER_TRIALS ?? 9),
     },
     include: ["packages/**/*.performance.browser.test.*"],

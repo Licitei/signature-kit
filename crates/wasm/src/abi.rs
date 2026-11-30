@@ -9,6 +9,7 @@ use core::cell::{Cell, RefCell};
 use core::mem;
 use core::ptr;
 use core::slice;
+use core::str::from_utf8;
 
 use signature_kit_pdf_core::deflate::zlib_compress;
 use signature_kit_pdf_core::diagnostics::{self, PageDiagnostics, TextLayer};
@@ -32,6 +33,7 @@ use signature_kit_pdf_core::render::{self, RenderedPage};
 use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_changes};
 use signature_kit_pdf_core::revision::{Analysis, Report, analyze, revision_complete};
 use signature_kit_pdf_core::table::Table;
+use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSearch, find_text};
 use signature_kit_pdf_core::write::{Packing, create, merge};
 use signature_kit_pdf_core::{book, book_index};
 
@@ -77,6 +79,14 @@ const MERGE_OBJECT_STREAMS: u32 = 2;
 const ALL_PAGES: u32 = u32::MAX;
 const METRICS_MAGIC: u32 = 0x4d46_4450;
 const METRICS_VERSION: u32 = 1;
+const FIND_TEXT_MAGIC: u32 = 0x5446_4450;
+const FIND_TEXT_VERSION: u32 = 1;
+const FIND_TEXT_HEADER_LEN: usize = 32;
+const FIND_TEXT_PAGE_RECORD_LEN: usize = 80;
+const FIND_TEXT_MATCH_HEADER_LEN: usize = 16;
+const FIND_CASE_INSENSITIVE: u32 = 1;
+const FIND_ACCENT_INSENSITIVE: u32 = 2;
+const FIND_OCCURRENCE_SHIFT: u32 = 8;
 
 type MergeRequest<'data> = (Vec<&'data [u8]>, Vec<Option<Vec<u32>>>);
 
@@ -381,6 +391,51 @@ fn encode(inspection: &Inspection) -> Outcome<Writer> {
     out.done()
 }
 
+fn encode_find_text(search: &TextSearch) -> Outcome<Writer> {
+    let mut matches_len: usize = 0;
+    for found in &search.matches {
+        matches_len = matches_len
+            .checked_add(FIND_TEXT_MATCH_HEADER_LEN)
+            .and_then(|sum| sum.checked_add(found.quads.len().saturating_mul(32)))
+            .and_then(|sum| sum.checked_add(ALIGNMENT))
+            .ok_or_else(|| Failure::limit("text search result size overflow"))?;
+    }
+    let capacity = FIND_TEXT_HEADER_LEN
+        .checked_add(search.pages.len().saturating_mul(FIND_TEXT_PAGE_RECORD_LEN))
+        .and_then(|sum| sum.checked_add(matches_len))
+        .ok_or_else(|| Failure::limit("text search result size overflow"))?;
+    let mut out = Writer::with_capacity(capacity);
+    out.u32(FIND_TEXT_MAGIC);
+    out.u32(FIND_TEXT_VERSION);
+    out.u32(search.page_count);
+    out.u32(len32(search.matches.len())?);
+    out.u32(len32(search.pages.len())?);
+    out.u32(len32(FIND_TEXT_HEADER_LEN)?);
+    out.u32(0);
+    out.u32(0);
+    for page in &search.pages {
+        out.u32(page.page_index);
+        out.u32(0);
+        out.boxed(&page.info.media_box);
+        out.boxed(&page.info.crop_box);
+        out.i32(page.info.rotate);
+        out.u32(0);
+    }
+    let matches_offset = len32(out.payload_len())?;
+    out.patch_u32(24, matches_offset);
+    for found in &search.matches {
+        out.u32(found.page_index);
+        out.u32(len32(found.quads.len())?);
+        out.u32(0);
+        out.u32(0);
+        for quad in &found.quads {
+            out.boxed(quad);
+        }
+        out.align();
+    }
+    out.done()
+}
+
 fn encode_text(pages: &[String]) -> Outcome<Writer> {
     let page_count = len32(pages.len())?;
     let mut text_len: usize = 0;
@@ -620,6 +675,49 @@ pub(crate) unsafe extern "C" fn pdf_core_inspect(
         };
         let inspection = document::inspect(inner_request.pdf, &options, &layout::text_limits())?;
         encode(&inspection)
+    }))
+}
+
+/// # Safety
+///
+/// `pdf_ptr`, `pages_ptr`, and `query_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_find_text(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    flags: u32,
+    pages_ptr: *const u32,
+    pages_len: usize,
+    query_ptr: *const u8,
+    query_len: usize,
+    occurrence: u32,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let request = unsafe { Request::from_raw(pdf_ptr, pdf_len, flags, pages_ptr, pages_len) };
+    // SAFETY: forwarded from this function's contract.
+    let raw_query = unsafe { view(query_ptr, query_len) };
+    finish(request.and_then(|inner_request| {
+        let query_bytes = raw_query?;
+        let query = from_utf8(query_bytes)
+            .map_err(|_error| Failure::request("text search query must be UTF-8"))?;
+        let occurrence_mode = match (inner_request.flags >> FIND_OCCURRENCE_SHIFT) & 3 {
+            0 => FindOccurrence::First,
+            1 => FindOccurrence::Last,
+            2 => FindOccurrence::All,
+            _ => FindOccurrence::Index(occurrence),
+        };
+        let search = find_text(
+            inner_request.pdf,
+            &FindTextOptions {
+                accent_insensitive: inner_request.has(FIND_ACCENT_INSENSITIVE),
+                case_insensitive: inner_request.has(FIND_CASE_INSENSITIVE),
+                occurrence: occurrence_mode,
+                page_indexes: inner_request.pages.map(<[u32]>::to_vec),
+                query: query.to_owned(),
+            },
+            &layout::text_limits(),
+        )?;
+        encode_find_text(&search)
     }))
 }
 

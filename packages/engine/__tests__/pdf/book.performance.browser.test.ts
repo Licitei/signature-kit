@@ -166,10 +166,16 @@ async function run(module: WebAssembly.Module, bytes: Uint8Array, pages: number,
   };
 }
 
-it.skipIf(!inject("bookBrowserEnabled"))(
+const novelPdfUrl = inject("benchmarkNovelPdfUrl");
+
+it.skipIf(novelPdfUrl === undefined)(
   "measures whole-book ranges in Chromium workers",
   async () => {
-    const response = await fetch("/__signature-kit-book.pdf");
+    const requested = inject("bookBrowserModes") ?? modes;
+    expect(requested.length).toBeGreaterThan(0);
+    expect(requested.every((mode) => modes.includes(mode))).toBe(true);
+    expect(globalThis.crossOriginIsolated).toBe(requested.some((mode) => mode !== "copy"));
+    const response = await fetch(novelPdfUrl ?? expect.fail("Missing the benchmark PDF URL"));
     expect(response.ok).toBe(true);
     const pdf = new Uint8Array(await response.arrayBuffer());
     const module = await WebAssembly.compileStreaming(fetch(wasmUrl));
@@ -177,9 +183,6 @@ it.skipIf(!inject("bookBrowserEnabled"))(
       makePdfCore(module).pipe(Effect.flatMap((core) => core.book(pdf))),
     );
     const expected = await digest(reference.markdown);
-    const requested = inject("bookBrowserModes") ?? modes;
-    expect(requested.length).toBeGreaterThan(0);
-    expect(requested.every((mode) => modes.includes(mode))).toBe(true);
     const samples = [];
     let path = "";
     for (let trial = 0; trial < inject("bookBrowserTrials"); trial++) {

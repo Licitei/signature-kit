@@ -14,6 +14,8 @@ import {
   PdfCoreErrorCodeValue,
   PdfCoreExportsSchema,
   PdfCoreFieldNameFailureSchema,
+  PdfCoreFindTextOptionsSchema,
+  PdfCoreFindTextSchema,
   PdfCoreInspectionSchema,
   PdfCoreInspectOptionsSchema,
   PdfCoreMergeOptionsSchema,
@@ -58,6 +60,8 @@ import type {
   PdfCoreEditOperations,
   PdfCoreEditOptions,
   PdfCoreEditTarget,
+  PdfCoreFindText,
+  PdfCoreFindTextOptions,
   PdfCoreFontMetrics,
   PdfCoreInspection,
   PdfCoreInspectOptions,
@@ -155,6 +159,9 @@ export type PdfCoreSigningSession = {
   readonly addFields: (
     fields: PdfCoreNewSignatureFields,
   ) => Effect.Effect<Uint8Array, PdfCoreError>;
+  readonly findText: (
+    options: PdfCoreFindTextOptions,
+  ) => Effect.Effect<PdfCoreFindText, PdfCoreError>;
   readonly prepare: <E = never>(
     request: PdfCorePrepareSignatureRequest,
     reserve?: (appendixBytes: number, payloadBytes: number) => Effect.Effect<void, E>,
@@ -274,6 +281,13 @@ const FLAG_PAGE_LIMIT = 128;
 const FLAG_LAZY_RECOVER = 256;
 const LAZY_ROUND_SLACK = 1024;
 const FLAG_RUNS = 32;
+const FIND_CASE_INSENSITIVE_FLAG = 1;
+const FIND_ACCENT_INSENSITIVE_FLAG = 2;
+const FIND_OCCURRENCE_SHIFT = 8;
+const FIND_TEXT_MAGIC = 0x5446_4450;
+const FIND_TEXT_VERSION = 1;
+const FIND_TEXT_PAGE_RECORD_BYTES = 80;
+const FIND_TEXT_MATCH_HEADER_BYTES = 16;
 const STATUS_OK = 0;
 const STATUS_INVALID_PDF = 1;
 const STATUS_LIMIT_EXCEEDED = 3;
@@ -957,6 +971,130 @@ export const makePdfCore = (
           ),
         );
       });
+
+    const decodeFindTextBlock = (
+      block: ResultBlock,
+    ): Effect.Effect<PdfCoreFindText, PdfCoreError> =>
+      Effect.gen(function* () {
+        const operation = PdfCoreOperationValue.findText;
+        const view = new DataView(block.memory, block.pointer, block.length);
+        if (view.getUint32(4, true) !== STATUS_OK) {
+          return yield* failStatus(operation, block);
+        }
+        const base = RESULT_HEADER_BYTES;
+        if (
+          view.getUint32(base, true) !== FIND_TEXT_MAGIC ||
+          view.getUint32(base + 4, true) !== FIND_TEXT_VERSION
+        ) {
+          return yield* new PdfCoreError({
+            code: PdfCoreErrorCodeValue.wasmLoadFailed,
+            operation,
+            reason: "The PDF core find-text format is not supported by this package version.",
+          });
+        }
+        const pageCount = view.getUint32(base + 8, true);
+        const matchCount = view.getUint32(base + 12, true);
+        const searchPageCount = view.getUint32(base + 16, true);
+        const pagesStart = base + view.getUint32(base + 20, true);
+        const matchesStart = base + view.getUint32(base + 24, true);
+        const box = (at: number): [number, number, number, number] => [
+          view.getFloat64(at, true),
+          view.getFloat64(at + 8, true),
+          view.getFloat64(at + 16, true),
+          view.getFloat64(at + 24, true),
+        ];
+        const pages = Array.from({ length: searchPageCount }, (_, index) => {
+          const at = pagesStart + index * FIND_TEXT_PAGE_RECORD_BYTES;
+          return {
+            pageIndex: view.getUint32(at, true),
+            mediaBox: box(at + 8),
+            cropBox: box(at + 40),
+            rotate: view.getInt32(at + 72, true),
+          };
+        });
+        const matches = [];
+        let cursor = matchesStart;
+        for (let index = 0; index < matchCount; index += 1) {
+          const pageIndex = view.getUint32(cursor, true);
+          const quadCount = view.getUint32(cursor + 4, true);
+          const quads = Array.from({ length: quadCount }, (_, quadIndex) =>
+            box(cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadIndex * 32),
+          );
+          matches.push({ pageIndex, quads });
+          cursor = align8(cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadCount * 32);
+        }
+        return yield* Schema.decodeUnknownEffect(PdfCoreFindTextSchema)({
+          pageCount,
+          pages,
+          matches,
+        }).pipe(
+          Effect.mapError(
+            malformedResult(
+              operation,
+              PdfCoreSchemaNameValue.findText,
+              "The PDF core returned an invalid find-text result.",
+            ),
+          ),
+        );
+      });
+
+    const runFindText = Effect.fn(PdfCoreOperationValue.findText)(function* (
+      pdf: SigningInput,
+      rawOptions: PdfCoreFindTextOptions,
+    ) {
+      const operation = PdfCoreOperationValue.findText;
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreFindTextOptionsSchema)(
+        rawOptions,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.findTextOptions)));
+      const entry = core.pdf_core_find_text;
+      if (entry === undefined) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.unsupportedFeature,
+          operation,
+          reason: "The PDF core module does not export positioned text search.",
+        });
+      }
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* pdf(operation);
+          const queryBytes = utf8Encoder.encode(options.query);
+          const query = yield* copyIn(operation, queryBytes);
+          const pageIndexes = options.pageIndexes ?? [];
+          const pages = yield* allocate(
+            operation,
+            pageIndexes.length * Uint32Array.BYTES_PER_ELEMENT,
+          );
+          new Uint32Array(core.memory.buffer, pages.pointer, pageIndexes.length).set(pageIndexes);
+          const occurrence = options.occurrence ?? { kind: "first" };
+          const occurrenceMode = Match.value(occurrence).pipe(
+            Match.when({ kind: "first" }, () => 0),
+            Match.when({ kind: "last" }, () => 1),
+            Match.when({ kind: "all" }, () => 2),
+            Match.when({ kind: "index" }, () => 3),
+            Match.exhaustive,
+          );
+          const flags =
+            (options.caseInsensitive === true ? FIND_CASE_INSENSITIVE_FLAG : 0) |
+            (options.accentInsensitive === true ? FIND_ACCENT_INSENSITIVE_FLAG : 0) |
+            (options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES) |
+            (occurrenceMode << FIND_OCCURRENCE_SHIFT);
+          const index = occurrence.kind === "index" ? occurrence.index - 1 : 0;
+          const block = yield* resultBlock(operation, () =>
+            entry(
+              input.pointer,
+              input.length,
+              flags,
+              pages.pointer,
+              pageIndexes.length,
+              query.pointer,
+              queryBytes.byteLength,
+              index,
+            ),
+          );
+          return yield* decodeResult(block, decodeFindTextBlock);
+        }),
+      );
+    });
 
     const runText = Effect.fn(PdfCoreOperationValue.text)(function* (
       read: BlockReader,
@@ -1787,6 +1925,7 @@ export const makePdfCore = (
       return {
         fields: live(signatureFields(resident)),
         addFields: (fields) => live(addSignatureFields(resident, fields)),
+        findText: (options) => live(runFindText(resident, options)),
         prepare: (request, reserve) => live(prepareSignatureUpdate(resident, request, reserve)),
         digestUpdate,
         signatures: (analysis) => live(signatures(resident, analysis)),

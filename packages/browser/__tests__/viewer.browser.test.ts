@@ -226,7 +226,9 @@ it("measures cold and warm renders on small, medium, and large PDFs", async () =
         const { handle } = yield* client.openDocument(bytes);
         const first = yield* client.renderPage({ handle, pageIndex: 0, scale: 0.5 });
         const firstMs = performance.now() - started;
-        expect(first.pixels.byteLength).toBe(first.width * first.height * 4);
+        expect(first.bitmap.width).toBe(first.width);
+        expect(first.bitmap.height).toBe(first.height);
+        first.bitmap.close();
         expect((yield* client.inspectPdf(handle)).pageCount).toBe(pages);
 
         const timings = yield* Effect.forEach(
@@ -236,7 +238,9 @@ it("measures cold and warm renders on small, medium, and large PDFs", async () =
               const start = performance.now();
               const page = yield* client.renderPage({ handle, pageIndex, scale: 0.5 });
               const elapsed = performance.now() - start;
-              expect(page.pixels.byteLength).toBe(page.width * page.height * 4);
+              expect(page.bitmap.width).toBe(page.width);
+              expect(page.bitmap.height).toBe(page.height);
+              page.bitmap.close();
               return elapsed;
             }),
         );

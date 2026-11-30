@@ -1,9 +1,10 @@
 use alloc::rc::Rc;
-use core::mem;
+use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
+use std::collections::HashMap;
 
-use crate::spec::{Kind, Node, PathCommand, Section, Style};
-use crate::text::{FontMetrics, Line, lines};
+use crate::spec::{Kind, Node, PathCommand, Run, Section, Style};
+use crate::text::{FontMetrics, Line, lines as shape_lines};
 
 pub(crate) const NO_COLOR: u32 = u32::MAX;
 
@@ -63,6 +64,25 @@ pub(crate) struct Page<'doc> {
 pub(crate) struct Layout<'faces, 'data> {
     pub(crate) fonts: &'faces [FontMetrics<'faces, 'data>],
     pub(crate) images: &'faces [[u32; 2]],
+    pub(crate) lines: RefCell<HashMap<LineKey, Rc<[Rc<Line>]>>>,
+}
+
+#[derive(Debug, Eq, Hash, PartialEq)]
+pub(crate) struct RunKey {
+    color: u32,
+    face: usize,
+    kind: u8,
+    size: u64,
+    text: String,
+    tracking: u64,
+}
+
+#[derive(Debug, Eq, Hash, PartialEq)]
+pub(crate) struct LineKey {
+    line_height: u64,
+    runs: Vec<RunKey>,
+    text_align: u8,
+    width: u64,
 }
 
 #[derive(Debug)]
@@ -267,7 +287,7 @@ impl Layout<'_, '_> {
                     width,
                     ..Block::default()
                 };
-                for line in lines(self.fonts, runs, style, width)? {
+                for line in self.text_lines(runs, style, width)?.iter() {
                     let line_height = line.height;
                     block.items.push(Item {
                         area: Area {
@@ -277,7 +297,7 @@ impl Layout<'_, '_> {
                             height: line_height,
                         },
                         opacity: 1.0,
-                        paint: Paint::Text(Rc::new(line)),
+                        paint: Paint::Text(Rc::clone(line)),
                     });
                     block.height += line_height;
                 }
@@ -565,6 +585,19 @@ impl Layout<'_, '_> {
             .collect())
     }
 
+    fn text_lines(&self, runs: &[Run<'_>], style: &Style, width: f64) -> Outcome<Rc<[Rc<Line>]>> {
+        let key = line_key(runs, style, width);
+        if let Some(cached) = self.lines.borrow().get(&key) {
+            return Ok(Rc::clone(cached));
+        }
+        let shaped = Rc::from(shape_lines(self.fonts, runs, style, width)?);
+        let mut cache = self.lines.borrow_mut();
+        if cache.len() < 4_096 {
+            let _previous = cache.insert(key, Rc::clone(&shaped));
+        }
+        Ok(shaped)
+    }
+
     fn wrapped_columns<'doc>(
         &self,
         children: &'doc [Node<'doc>],
@@ -813,6 +846,25 @@ const fn decoration(style: &Style) -> Decoration {
         stroke: style.border,
         thickness: style.border_width,
         radius: style.radius,
+    }
+}
+
+fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
+    LineKey {
+        line_height: style.line_height.to_bits(),
+        runs: runs
+            .iter()
+            .map(|run| RunKey {
+                color: run.style.color,
+                face: run.style.face,
+                kind: run.kind,
+                size: run.style.size.to_bits(),
+                text: String::from(run.text),
+                tracking: run.style.tracking.to_bits(),
+            })
+            .collect(),
+        text_align: style.text_align,
+        width: width.to_bits(),
     }
 }
 
