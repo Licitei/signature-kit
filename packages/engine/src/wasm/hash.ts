@@ -5,7 +5,7 @@ import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./co
 const headerBytes = 9;
 const algorithms = {
   "SHA-256": {
-    id: 256,
+    wide: 0,
     tag: 1,
     block: 64,
     word: 4,
@@ -16,7 +16,7 @@ const algorithms = {
     ],
   },
   "SHA-384": {
-    id: 512,
+    wide: 1,
     tag: 2,
     block: 128,
     word: 8,
@@ -28,7 +28,7 @@ const algorithms = {
     ],
   },
   "SHA-512": {
-    id: 512,
+    wide: 1,
     tag: 3,
     block: 128,
     word: 8,
@@ -42,7 +42,7 @@ const algorithms = {
 } satisfies Record<
   A1Hash,
   {
-    id: number;
+    wide: number;
     tag: number;
     block: number;
     word: number;
@@ -58,7 +58,7 @@ export const sha2Plan = Effect.fnUntraced(function* (
   after: Uint8Array | undefined,
   finalize: boolean,
 ) {
-  const { id, tag, block, word, digest, initial } = algorithms[hash];
+  const { wide, tag, block, word, digest, initial } = algorithms[hash];
   const stateBytes = 8 * word;
   const checkpointHeader = headerBytes + stateBytes;
   let prefix = 0;
@@ -96,7 +96,7 @@ export const sha2Plan = Effect.fnUntraced(function* (
   const padded = Math.ceil((contents + 1 + 2 * word) / block) * block;
   const compressed = finalize ? padded : contents - (contents % block);
   return {
-    id,
+    wide,
     stateBytes,
     compressed,
     allocationBytes: stateBytes + Math.max(contents, compressed),

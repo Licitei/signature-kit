@@ -465,6 +465,7 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     sha256_parts(&[data])
 }
 
+#[inline(never)]
 pub(crate) fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     let words = sha256_words(parts, SHA256_INITIAL);
     let mut digest = [0_u8; 32];
@@ -478,6 +479,7 @@ pub(crate) fn sha512(data: &[u8], truncated: bool) -> Vec<u8> {
     sha512_parts(&[data], truncated)
 }
 
+#[inline(never)]
 pub(crate) fn sha512_parts(parts: &[&[u8]], truncated: bool) -> Vec<u8> {
     let initial = if truncated {
         SHA384_INITIAL

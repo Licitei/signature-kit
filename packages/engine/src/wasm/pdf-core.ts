@@ -699,7 +699,7 @@ export const makePdfCore = (
           const buffer = new Uint8Array(core.memory.buffer, pointer, length);
           plan.write(buffer);
           const success = core.pdf_core_sha2_blocks(
-            plan.id,
+            plan.wide,
             pointer,
             pointer + plan.stateBytes,
             plan.compressed,

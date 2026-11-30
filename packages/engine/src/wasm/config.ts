@@ -435,7 +435,7 @@ const isLazyRunFunction = (
 const isSha2BlocksFunction = (
   value: unknown,
 ): value is (
-  algorithm: number,
+  wide: number,
   statePointer: number,
   inputPointer: number,
   inputLength: number,
