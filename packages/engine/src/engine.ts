@@ -2,6 +2,7 @@ import { makeDetachedSigner } from "./cms/detached.js";
 import { CryptoErrorCodeValue } from "./crypto/config.js";
 import { parsePkcs12 } from "./crypto/pkcs12.js";
 import { displayListViewport } from "./wasm/canvas.js";
+import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type { PdfCoreDisplayList, PdfCoreSignatureFields } from "./wasm/config.js";
 import { PdfCore, pdfCoreBytesSource } from "./wasm/pdf-core.js";
 import type { PdfCoreSigningSession, PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
@@ -460,27 +461,29 @@ export const pdfEngineLayer = Layer.effectContext(
       lookup: Effect.fn("local.pdf.open")(function* (handle: Handle) {
         const { parts, byteLength } = yield* documents[loadRevision](handle);
         const scope = yield* Effect.scope;
-        const view = yield* Effect.cached(
+        const bytes = () =>
+          parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
+        const inspection = yield* Effect.cached(
           Effect.gen(function* () {
-            const bytes =
-              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
             const { pages } = yield* core
-              .inspect(bytes, { links: false, text: false })
+              .inspect(bytes(), { links: false, text: false })
               .pipe(
                 Effect.mapError(
                   ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
                 ),
               );
-            const pdf = yield* core
-              .openLazy(pdfCoreBytesSource(bytes))
-              .pipe(
-                Effect.mapError(
-                  ({ code }) => new LocalError({ code: "pdfRenderFailed", pdfCode: code }),
-                ),
-              );
-            return { inspection: { pageCount: pages.length, pages }, pdf };
-          }).pipe(Scope.provide(scope)),
+            return { pageCount: pages.length, pages };
+          }),
         );
+        const pdf = yield* Effect.cached(
+          core.openLazy(pdfCoreBytesSource(bytes())).pipe(
+            Effect.mapError(
+              ({ code }) => new LocalError({ code: "pdfRenderFailed", pdfCode: code }),
+            ),
+            Scope.provide(scope),
+          ),
+        );
+        const view = { inspection, pdf };
         const signing = yield* Effect.cached(
           core.openSigningDocument(parts, signingDigestSpareBytes).pipe(
             Scope.provide(scope),
@@ -530,7 +533,7 @@ export const pdfEngineLayer = Layer.effectContext(
 
     const getView = (handle: Handle) =>
       getDocument(handle).pipe(
-        Effect.flatMap(({ view }) => view),
+        Effect.map(({ view }) => view),
         Effect.onError(() => ScopedCache.invalidate(cache, handle)),
       );
 
@@ -542,21 +545,26 @@ export const pdfEngineLayer = Layer.effectContext(
             documents.validate(revision).pipe(Effect.andThen(getDocument(revision.handle))),
           ).pipe(Effect.flatMap(use)),
         inspect: (handle) =>
-          lock(getView(handle)).pipe(
-            Effect.map(({ inspection }) => inspection),
+          lock(getView(handle).pipe(Effect.flatMap(({ inspection }) => inspection))).pipe(
             Effect.withSpan("local.pdf.inspect"),
           ),
         renderPage: Effect.fn(
           function* ({ handle, pageIndex, scale, rotation = 0 }) {
-            const { pdf, inspection } = yield* getView(handle);
-            if (inspection.pages[pageIndex] === undefined) {
-              return yield* new LocalError({ code: "invalidPageIndex" });
-            }
-            const [rendered] = yield* pdf
+            const { pdf } = yield* getView(handle);
+            const document = yield* pdf;
+            const [rendered] = yield* document
               .renderPages({ pageIndexes: [pageIndex], scale })
               .pipe(
                 Effect.mapError(
-                  ({ code }) => new LocalError({ code: "pdfRenderFailed", pdfCode: code }),
+                  (error) =>
+                    new LocalError({
+                      code:
+                        error.code === PdfCoreErrorCodeValue.invalidPdf &&
+                        error.reason === "page index out of range"
+                          ? "invalidPageIndex"
+                          : "pdfRenderFailed",
+                      pdfCode: error.code,
+                    }),
                 ),
               );
             if (rendered === undefined) return yield* Effect.die("The PDF core omitted a page.");
