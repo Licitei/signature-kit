@@ -4,6 +4,7 @@ import {
   PdfCoreBoxSchema,
   PdfCoreNewSignatureFieldsSchema,
   PdfCorePrepareSignatureRequestSchema,
+  PdfCoreTextOccurrenceSchema,
   PdfCoreRevisionChangesSchema,
   PdfCoreSignatureFieldsSchema,
   PdfCoreValidationDataSchema,
@@ -253,9 +254,56 @@ export type PdfValidationData = (typeof PdfValidationDataSchema)["Type"];
 
 export type PdfNewSignatureFields = (typeof PdfCoreNewSignatureFieldsSchema)["Type"];
 
+const PdfPlacementPageIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const PdfPlacementLength = Schema.Finite.check(Schema.isGreaterThan(0));
+const PdfPlacementOffset = Schema.Finite;
+export const PdfSignaturePlacementSizeSchema = Schema.Struct({
+  width: PdfPlacementLength,
+  height: PdfPlacementLength,
+});
+export type PdfSignaturePlacementSize = (typeof PdfSignaturePlacementSizeSchema)["Type"];
+
+export const PdfSignaturePlacementFallbackSchema = Schema.Struct({
+  kind: Schema.Literal("lastPageCorner"),
+  corner: Schema.Literals(["bottomRight", "bottomLeft", "topRight", "topLeft"]),
+  margin: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  size: PdfSignaturePlacementSizeSchema,
+});
+export type PdfSignaturePlacementFallback = (typeof PdfSignaturePlacementFallbackSchema)["Type"];
+
+export const PdfSignaturePlacementSpecSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("field"),
+    name: Schema.String.check(Schema.isMinLength(1)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("rect"),
+    name: Schema.String.check(Schema.isMinLength(1)),
+    page: PdfPlacementPageIndex,
+    rect: PdfCoreBoxSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("text"),
+    name: Schema.String.check(Schema.isMinLength(1)),
+    text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+    caseInsensitive: Schema.optional(Schema.Boolean),
+    accentInsensitive: Schema.optional(Schema.Boolean),
+    occurrence: Schema.optional(PdfCoreTextOccurrenceSchema),
+    pageIndexes: Schema.optional(Schema.Array(PdfPlacementPageIndex)),
+    position: Schema.Literals(["below", "above", "right", "left", "over"]),
+    offset: Schema.optional(Schema.Tuple([PdfPlacementOffset, PdfPlacementOffset])),
+    size: PdfSignaturePlacementSizeSchema,
+    fallback: Schema.optional(PdfSignaturePlacementFallbackSchema),
+  }),
+]);
+export type PdfSignaturePlacementSpec = (typeof PdfSignaturePlacementSpecSchema)["Type"];
+
 export const PdfPrepareOptionsSchema = Schema.Struct({
   session: A1SessionBinding,
-  field: PdfCorePrepareSignatureRequestSchema.fields.field,
+  field: Schema.Union([
+    ...PdfCorePrepareSignatureRequestSchema.fields.field.members,
+    ...PdfSignaturePlacementSpecSchema.members,
+  ]),
   appearance: PdfAppearance,
   policy: PdfSigningPolicy,
   reason: Schema.optional(Schema.String),
@@ -425,6 +473,9 @@ export const LocalErrorCode = Schema.Literals([
   "pdfPrepareFailed",
   "validationDataFailed",
   "documentTimestampFailed",
+  "placementNoMatch",
+  "placementAmbiguous",
+  "placementRectOutsidePage",
   "fieldNotFound",
   "fieldAmbiguous",
   "fieldSigned",
@@ -475,6 +526,9 @@ export const localErrorMessages = {
   validationDataFailed: "The PDF validation data could not be appended.",
   documentTimestampFailed:
     "The document timestamp could not be prepared or its token does not match.",
+  placementNoMatch: "The signature text placement did not match the document.",
+  placementAmbiguous: "The signature text placement matched more than once.",
+  placementRectOutsidePage: "The signature rectangle falls outside the visible page.",
   fieldNotFound: "The PDF signature field was not found.",
   fieldAmbiguous: "The PDF signature field or widget is ambiguous.",
   fieldSigned: "The PDF signature field is already signed.",
