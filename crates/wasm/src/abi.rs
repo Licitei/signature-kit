@@ -37,7 +37,7 @@ use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_change
 use signature_kit_pdf_core::revision::{Analysis, Report, analyze, revision_complete};
 use signature_kit_pdf_core::table::Table;
 use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSearch, find_text};
-use signature_kit_pdf_core::transform::{from_payload, split_payload};
+use signature_kit_pdf_core::transform::{SplitDocument, from_payload, split_payload};
 use signature_kit_pdf_core::write::{Packing, create, merge};
 use signature_kit_pdf_core::{book, book_index};
 
@@ -111,7 +111,7 @@ const FIND_CASE_INSENSITIVE: u32 = 1;
 const FIND_ACCENT_INSENSITIVE: u32 = 2;
 const FIND_OCCURRENCE_SHIFT: u32 = 8;
 const SPLIT_MAGIC: u32 = 0x5453_4450;
-const SPLIT_VERSION: u32 = 1;
+const SPLIT_VERSION: u32 = 2;
 
 type MergeRequest<'data> = (Vec<&'data [u8]>, Vec<Option<Vec<u32>>>);
 
@@ -993,16 +993,17 @@ fn bytes_result(bytes: &[u8]) -> Outcome<Writer> {
     out.done()
 }
 
-fn encode_split(parts: &[Vec<u8>]) -> Outcome<Writer> {
+fn encode_split(parts: &[SplitDocument]) -> Outcome<Writer> {
     let payload = parts.iter().fold(12_usize, |total, part| {
-        total.saturating_add(4).saturating_add(part.len())
+        total.saturating_add(8).saturating_add(part.bytes.len())
     });
     let mut out = Writer::with_capacity(payload);
     out.u32(SPLIT_MAGIC);
     out.u32(SPLIT_VERSION);
     out.u32(len32(parts.len())?);
     for part in parts {
-        sized_bytes(&mut out, part)?;
+        sized_bytes(&mut out, &part.bytes)?;
+        out.u32(u32::from(part.over_budget));
     }
     out.done()
 }

@@ -75,6 +75,7 @@ import type {
   PdfCoreLazyStats,
   PdfCoreMergeOptions,
   PdfCoreMergeSources,
+  PdfCoreSplitDocuments,
   PdfCoreSplitOptions,
   PdfCoreSplitPlan,
   PdfCoreTransformOptions,
@@ -275,12 +276,12 @@ export type PdfCoreService = {
     pdf: Uint8Array,
     steps: PdfCoreTransformSteps,
     options?: PdfCoreTransformOptions,
-  ) => Effect.Effect<Uint8Array, PdfCoreError>;
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError>;
   readonly split: (
     pdf: Uint8Array,
     plan: PdfCoreSplitPlan,
     options?: PdfCoreSplitOptions,
-  ) => Effect.Effect<ReadonlyArray<Uint8Array>, PdfCoreError>;
+  ) => Effect.Effect<PdfCoreSplitDocuments, PdfCoreError>;
   readonly deflate: (data: Uint8Array) => Effect.Effect<Uint8Array, PdfCoreError>;
   readonly create: (options: PdfCoreCreateOptions) => Effect.Effect<Uint8Array, PdfCoreError>;
   readonly fontMetrics: (
@@ -557,7 +558,7 @@ const lazyProfiles = {
 };
 
 const SPLIT_MAGIC = 0x5453_4450;
-const SPLIT_VERSION = 1;
+const SPLIT_VERSION = 2;
 
 const writeRanges = (
   writer: PayloadWriter,
@@ -630,25 +631,28 @@ const writeSplitPlan = (writer: PayloadWriter, plan: PdfCoreSplitPlan) => {
   );
 };
 
-const splitParts = (bytes: Uint8Array): ReadonlyArray<Uint8Array> | undefined => {
+const splitParts = (bytes: Uint8Array): PdfCoreSplitDocuments | undefined => {
   if (bytes.byteLength < 12) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.getUint32(0, true) !== SPLIT_MAGIC || view.getUint32(4, true) !== SPLIT_VERSION) {
     return undefined;
   }
   const count = view.getUint32(8, true);
-  const parts: Array<Uint8Array> = [];
+  const parts: Array<PdfCoreSplitDocuments[number]> = [];
   let offset = 12;
   for (let index = 0; index < count; index += 1) {
-    if (offset + 4 > bytes.byteLength) return undefined;
+    if (offset + 8 > bytes.byteLength) return undefined;
     const length = view.getUint32(offset, true);
     offset += 4;
     const end = offset + length;
-    if (end > bytes.byteLength) return undefined;
-    parts.push(bytes.slice(offset, end));
-    offset = end;
+    if (end + 4 > bytes.byteLength) return undefined;
+    const overBudget = view.getUint32(end, true);
+    if (overBudget > 1) return undefined;
+    parts.push({ bytes: bytes.slice(offset, end), overBudget: overBudget === 1 });
+    offset = end + 4;
   }
-  return offset === bytes.byteLength ? parts : undefined;
+  const [first, ...rest] = parts;
+  return offset === bytes.byteLength && first !== undefined ? [first, ...rest] : undefined;
 };
 
 export const makePdfCore = (
@@ -826,7 +830,7 @@ export const makePdfCore = (
       operation: PdfCoreOperation,
       block: ResultBlock,
       reserve?: (view: Uint8Array) => Effect.Effect<void, E>,
-    ): Effect.Effect<Uint8Array, PdfCoreError | E> => {
+    ): Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError | E> => {
       if (
         new DataView(block.memory, block.pointer, block.length).getUint32(4, true) !== STATUS_OK
       ) {
@@ -2541,8 +2545,17 @@ export const makePdfCore = (
           const block = yield* resultBlock(operation, () =>
             core.pdf_core_split(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
           );
-          const bundle = yield* payloadBytes(operation, block);
-          const decoded = splitParts(bundle);
+          const header = new DataView(block.memory, block.pointer, RESULT_HEADER_BYTES);
+          if (header.getUint32(4, true) !== STATUS_OK) {
+            return yield* failStatus(operation, block);
+          }
+          const decoded = splitParts(
+            new Uint8Array(
+              block.memory,
+              block.pointer + RESULT_HEADER_BYTES,
+              block.length - RESULT_HEADER_BYTES,
+            ),
+          );
           if (decoded === undefined) {
             return yield* Effect.die("The PDF core returned an invalid split bundle.");
           }

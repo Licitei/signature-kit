@@ -1299,6 +1299,14 @@ export const PdfCoreSplitOptionsSchema = Schema.Struct({
 });
 export type PdfCoreSplitOptions = (typeof PdfCoreSplitOptionsSchema)["Type"];
 
+export const PdfCoreSplitDocumentsSchema = Schema.NonEmptyArray(
+  Schema.Struct({
+    bytes: Schema.instanceOf(Uint8Array<ArrayBuffer>),
+    overBudget: Schema.Boolean,
+  }),
+);
+export type PdfCoreSplitDocuments = (typeof PdfCoreSplitDocumentsSchema)["Type"];
+
 export const PdfCoreCreateOptionsSchema = Schema.Struct({
   pages: Schema.NonEmptyArray(
     Schema.Struct({ width: pageSideSchema, height: pageSideSchema }),

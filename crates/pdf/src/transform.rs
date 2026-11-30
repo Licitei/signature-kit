@@ -110,6 +110,16 @@ struct Cost {
     shared: Vec<(u32, u64)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "split results are a closed contract shared with the engine schema"
+)]
+pub struct SplitDocument {
+    pub bytes: Vec<u8>,
+    pub over_budget: bool,
+}
+
 enum Anchor {
     External,
     Page(u32),
@@ -242,24 +252,18 @@ pub fn split(
     plan: &SplitPlan,
     options: &Options,
     limits: &Limits,
-) -> Outcome<Vec<Vec<u8>>> {
+) -> Outcome<Vec<SplitDocument>> {
     let document = Document::open(bytes, limits)?;
     ensure_writable(&document, options.invalidate_signatures)?;
     let leaves = initial_leaves(&document)?;
     let groups = groups_for(&document, &leaves, plan)?;
+    let budget = match plan {
+        SplitPlan::MaxBytes(max_bytes) => Some(*max_bytes),
+        SplitPlan::EveryPages(_) | SplitPlan::Ranges(_) => None,
+    };
     let mut outputs = Vec::with_capacity(groups.len());
     for indexes in groups {
-        let mut subset = Vec::with_capacity(indexes.len());
-        for index in indexes {
-            let Some(leaf) = leaves.get(index) else {
-                return Err(Failure::request("split page is out of range"));
-            };
-            subset.push(leaf.clone());
-        }
-        if subset.is_empty() {
-            return Err(Failure::request("split produced an empty document"));
-        }
-        outputs.push(emit(&document, &subset)?);
+        emit_split(&document, &leaves, &indexes, budget, &mut outputs)?;
     }
     if outputs.is_empty() {
         return Err(Failure::request("split produced no documents"));
@@ -290,7 +294,7 @@ pub fn from_payload(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 #[must_use = "the split documents are the result of the operation"]
-pub fn split_payload(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<Vec<u8>>> {
+pub fn split_payload(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<SplitDocument>> {
     let (plan, options) = decode_split(payload)?;
     split(pdf, &plan, &options, limits)
 }
@@ -1487,21 +1491,52 @@ fn shared_cost(
     let Some(page) = &leaf.source else {
         return Ok(Vec::new());
     };
-    let mut foreign = all_pages.clone();
-    if let Some(reference) = page.obj_ref {
-        let _: bool = foreign.remove(&reference.number);
-    }
     let mut sizes = HashMap::new();
     let mut dict = page.dict.clone();
     dict.entries.retain(|(key, _)| key.as_slice() != b"Parent");
     if dict.get(b"Resources").is_none() {
         dict.insert(b"Resources", page.resources_for_write());
     }
-    measure_object(document, &Object::Dict(dict), &mut sizes, &foreign)?;
+    measure_object(document, &Object::Dict(dict), &mut sizes, all_pages)?;
     if let Some(reference) = page.obj_ref {
         let _: &mut u64 = sizes.entry(reference.number).or_insert(OBJECT_OVERHEAD);
     }
     Ok(sizes.into_iter().collect())
+}
+
+fn emit_split(
+    document: &Document<'_>,
+    leaves: &[Leaf],
+    indexes: &[usize],
+    budget: Option<u64>,
+    outputs: &mut Vec<SplitDocument>,
+) -> Outcome<()> {
+    let bytes = emit(document, &subset_of(leaves, indexes)?)?;
+    let over_budget =
+        budget.is_some_and(|limit| u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit);
+    if over_budget && indexes.len() > 1 {
+        drop(bytes);
+        let (left, right) = indexes.split_at(indexes.len().div_euclid(2));
+        emit_split(document, leaves, left, budget, outputs)?;
+        emit_split(document, leaves, right, budget, outputs)?;
+    } else {
+        outputs.push(SplitDocument { bytes, over_budget });
+    }
+    Ok(())
+}
+
+fn subset_of(leaves: &[Leaf], indexes: &[usize]) -> Outcome<Vec<Leaf>> {
+    let mut subset = Vec::with_capacity(indexes.len());
+    for index in indexes {
+        let Some(leaf) = leaves.get(*index) else {
+            return Err(Failure::request("split page is out of range"));
+        };
+        subset.push(leaf.clone());
+    }
+    if subset.is_empty() {
+        return Err(Failure::request("split produced an empty document"));
+    }
+    Ok(subset)
 }
 
 fn source_dict(
@@ -1741,6 +1776,7 @@ mod tests {
         payload.extend_from_slice(&1_u32.to_le_bytes());
         let parts = super::split_payload(&bytes, &payload, &Limits::default()).expect("split");
         assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|part| !part.over_budget));
     }
 
     #[test]
@@ -1985,7 +2021,7 @@ mod tests {
         )
         .expect("split");
         assert_eq!(parts.len(), 1);
-        let output = &parts[0];
+        let output = &parts[0].bytes;
         assert!(pages_text(output)[0].contains("KeepPage"));
         assert!(!output.windows(8).any(|window| window == b"DropPage"));
         assert!(output.windows(11).any(|window| window == b"KeepOutline"));
@@ -2000,7 +2036,7 @@ mod tests {
         )
         .expect("every");
         assert_eq!(every.len(), 2);
-        assert!(pages_text(&every[1])[0].contains("DropPage"));
+        assert!(pages_text(&every[1].bytes)[0].contains("DropPage"));
     }
 
     #[test]
@@ -2162,6 +2198,14 @@ mod tests {
         let signed_document =
             transform(SIGNED, &[], &Options::default(), &Limits::default()).unwrap_err();
         assert_eq!(signed_document.code, FailureCode::SignedPdf);
+        let split_failure = split(
+            SIGNED,
+            &SplitPlan::EveryPages(1),
+            &Options::default(),
+            &Limits::default(),
+        )
+        .unwrap_err();
+        assert_eq!(split_failure.code, FailureCode::SignedPdf);
         let allowed =
             transform(SIGNED, &[], &options(true), &Limits::default()).expect("invalidate");
         let _reopened = Document::open(&allowed, &Limits::default()).unwrap();
@@ -2250,7 +2294,11 @@ mod tests {
     fn measure(bytes: &[u8], plan: &SplitPlan) -> (Vec<Vec<u8>>, Duration, u64) {
         let before = rss_bytes();
         let started = Instant::now();
-        let parts = split(bytes, plan, &Options::default(), &Limits::default()).expect("split");
+        let parts = split(bytes, plan, &Options::default(), &Limits::default())
+            .expect("split")
+            .into_iter()
+            .map(|part| part.bytes)
+            .collect();
         let elapsed = started.elapsed();
         let peak = rss_bytes().saturating_sub(before);
         (parts, elapsed, peak)
