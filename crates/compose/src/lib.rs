@@ -14,6 +14,7 @@ mod pdf;
 mod spec;
 mod text;
 
+use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
@@ -49,6 +50,7 @@ where
     let layout = layout::Layout {
         fonts: &fonts,
         images: &sizes,
+        lines: RefCell::default(),
     };
     let mut pages = Vec::new();
     for section in &document.sections {

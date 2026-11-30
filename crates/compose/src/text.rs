@@ -1,3 +1,4 @@
+use alloc::rc::Rc;
 use core::{cell::RefCell, iter::from_fn, mem};
 use signature_kit_font::sfnt::Face;
 use signature_kit_pdf_core::failure::{Failure, Outcome};
@@ -214,7 +215,7 @@ pub(crate) fn lines(
     runs: &[Run<'_>],
     style: &Style,
     width: f64,
-) -> Outcome<Vec<Line>> {
+) -> Outcome<Vec<Rc<Line>>> {
     let mut lines = Vec::new();
     let mut line = Line::default();
     let mut edge = 0_usize;
@@ -222,7 +223,7 @@ pub(crate) fn lines(
         match token {
             Token::Break => {
                 drop(split_at(&mut line, usize::MAX));
-                lines.push(finish(mem::take(&mut line), style, width, false));
+                lines.push(Rc::new(finish(mem::take(&mut line), style, width, false)));
                 edge = 0;
             }
             Token::Soft => edge = line.letters.len(),
@@ -239,7 +240,7 @@ pub(crate) fn lines(
                         edge = line.letters.len().saturating_sub(1);
                     }
                     let rest = split_at(&mut line, edge);
-                    lines.push(finish(mem::take(&mut line), style, width, true));
+                    lines.push(Rc::new(finish(mem::take(&mut line), style, width, true)));
                     edge = 0;
                     for letter in rest {
                         add_letter(&mut line, fonts, letter.style, letter.symbol)?;
@@ -255,7 +256,7 @@ pub(crate) fn lines(
             .is_some_and(|run| run.kind == 1 || run.text.ends_with('\n'))
     {
         drop(split_at(&mut line, usize::MAX));
-        lines.push(finish(line, style, width, false));
+        lines.push(Rc::new(finish(line, style, width, false)));
     }
     Ok(lines)
 }
