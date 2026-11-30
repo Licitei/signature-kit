@@ -239,6 +239,12 @@ export const PdfCoreBookSchema = Schema.Struct({
 });
 export type PdfCoreBook = (typeof PdfCoreBookSchema)["Type"];
 
+export const PdfCoreBookPlanSchema = Schema.Struct({
+  index: Schema.Uint8Array,
+  pageCosts: Schema.Array(Schema.Int),
+});
+export type PdfCoreBookPlan = (typeof PdfCoreBookPlanSchema)["Type"];
+
 export const PdfCoreTablesOptionsSchema = Schema.Struct({
   dropRunningHeaders: Schema.optional(Schema.Boolean),
   mergeAcrossPages: Schema.optional(Schema.Boolean),
@@ -384,6 +390,16 @@ const isBookFunction = (
   value: unknown,
 ): value is (pdfPointer: number, pdfLength: number, start: number, end: number) => number =>
   typeof value === "function" && value.length === 4;
+const isBookPlannedFunction = (
+  value: unknown,
+): value is (
+  pdfPointer: number,
+  pdfLength: number,
+  planPointer: number,
+  planLength: number,
+  start: number,
+  end: number,
+) => number => typeof value === "function" && value.length === 6;
 const isLazyBookFunction = (
   value: unknown,
 ): value is (handle: number, start: number, end: number) => number =>
@@ -460,6 +476,12 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_inspect: Schema.declare(isInspectFunction, { identifier: "pdf_core_inspect" }),
   pdf_core_text: Schema.declare(isTextFunction, { identifier: "pdf_core_text" }),
   pdf_core_book: Schema.optional(Schema.declare(isBookFunction, { identifier: "pdf_core_book" })),
+  pdf_core_book_plan: Schema.optional(
+    Schema.declare(isBufferFunction, { identifier: "pdf_core_book_plan" }),
+  ),
+  pdf_core_book_planned: Schema.optional(
+    Schema.declare(isBookPlannedFunction, { identifier: "pdf_core_book_planned" }),
+  ),
   pdf_core_tables: Schema.declare(isTextFunction, { identifier: "pdf_core_tables" }),
   pdf_core_page_diagnostics: Schema.declare(isTextFunction, {
     identifier: "pdf_core_page_diagnostics",

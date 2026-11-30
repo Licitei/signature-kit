@@ -10,7 +10,6 @@ use core::mem;
 use core::ptr;
 use core::slice;
 
-use signature_kit_pdf_core::book;
 use signature_kit_pdf_core::deflate::zlib_compress;
 use signature_kit_pdf_core::diagnostics::{self, PageDiagnostics, TextLayer};
 use signature_kit_pdf_core::document::{self, PageRequest};
@@ -34,6 +33,7 @@ use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_change
 use signature_kit_pdf_core::revision::{Analysis, Report, analyze, revision_complete};
 use signature_kit_pdf_core::table::Table;
 use signature_kit_pdf_core::write::{Packing, create, merge};
+use signature_kit_pdf_core::{book, book_index};
 
 const MAGIC: u32 = 0x4346_4450;
 const VERSION: u32 = 3;
@@ -686,6 +686,47 @@ pub(crate) unsafe extern "C" fn pdf_core_book(
         let range = (start != 0 || end != 0).then_some(widen(start)..widen(end));
         encode_book(|write| book::write_markdown(pdf, range, &layout::text_limits(), write, |_| {}))
     }))
+}
+
+/// # Safety
+///
+/// The input pointer must satisfy the view contract for the duration of the call.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_book_plan(pdf: *const u8, len: usize) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    finish(
+        unsafe { view(pdf, len) }
+            .and_then(|bytes| bytes_result(&book_index::prepare(bytes, &layout::text_limits())?)),
+    )
+}
+
+/// # Safety
+///
+/// Both input pointers must satisfy the view contract for the duration of the call.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_book_planned(
+    pdf: *const u8,
+    len: usize,
+    plan: *const u8,
+    plan_len: usize,
+    start: u32,
+    end: u32,
+) -> *mut u8 {
+    finish((|| {
+        // SAFETY: forwarded from this function's contract.
+        let bytes = unsafe { view(pdf, len) }?;
+        // SAFETY: forwarded from this function's contract.
+        let index = unsafe { view(plan, plan_len) }?;
+        encode_book(|write| {
+            book_index::write_markdown(
+                bytes,
+                index,
+                widen(start)..widen(end),
+                &layout::text_limits(),
+                write,
+            )
+        })
+    })())
 }
 
 /// # Safety

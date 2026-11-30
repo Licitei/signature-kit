@@ -89,6 +89,8 @@ const toClient = (core: PdfCoreService): PdfCoreClient => ({
   inspect: (...args) => run(core.inspect(...args)),
   text: (...args) => run(core.text(...args)),
   book: (...args) => run(core.book(...args)),
+  bookPlan: (...args) => run(core.bookPlan(...args)),
+  bookPlanned: (...args) => run(core.bookPlanned(...args)),
   tables: (...args) => run(core.tables(...args)),
   pageDiagnostics: (...args) => run(core.pageDiagnostics(...args)),
   signatures: (...args) => run(core.signatures(...args)),
