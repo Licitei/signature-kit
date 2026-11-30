@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { expect, it } from "vitest";
+import { commands } from "vitest/browser";
 import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
 import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 import rootUrl from "../../../tooling/testing/fixtures/cosign/root.der?url&inline";
@@ -12,5 +13,5 @@ it("interleaves full and checkpointed hashing, preparation, and comparison", asy
     measureRevisionHash(pfx, root).pipe(Effect.provide(pdfCoreBrowserLayer)),
   );
   expect(measurements["checkpointed.byteRangeDigest"]?.trials).toBe(12);
-  console.info(JSON.stringify(measurements));
+  await commands.writeBenchmark("revision-hash", JSON.stringify(measurements, null, 2));
 }, 120_000);
