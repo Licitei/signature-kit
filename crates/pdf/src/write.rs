@@ -26,7 +26,7 @@ pub(crate) struct Body {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Changes(Vec<(u32, Body)>);
+pub(crate) struct Changes(Vec<(u32, Rc<Body>)>);
 
 #[derive(Debug, Default)]
 pub struct Composition {
@@ -66,24 +66,31 @@ impl Changes {
         self.position(number)
             .ok()
             .and_then(|found| self.0.get(found))
-            .map(|(_, body)| body)
+            .map(|(_, body)| body.as_ref())
     }
 
     pub(crate) fn get_mut(&mut self, number: u32) -> Option<&mut Body> {
         self.position(number)
             .ok()
             .and_then(|found| self.0.get_mut(found))
-            .map(|(_, body)| body)
+            .map(|(_, body)| Rc::make_mut(body))
+    }
+
+    fn get_shared(&self, number: u32) -> Option<Rc<Body>> {
+        self.position(number)
+            .ok()
+            .and_then(|found| self.0.get(found))
+            .map(|(_, body)| Rc::clone(body))
     }
 
     pub(crate) fn insert(&mut self, number: u32, body: Body) {
         match self.position(number) {
             Ok(found) => {
                 if let Some(slot) = self.0.get_mut(found) {
-                    slot.1 = body;
+                    slot.1 = Rc::new(body);
                 }
             }
-            Err(found) => self.0.insert(found, (number, body)),
+            Err(found) => self.0.insert(found, (number, Rc::new(body))),
         }
     }
 
@@ -771,8 +778,8 @@ pub(crate) fn rewrite(
         .ok_or_else(|| Failure::invalid("missing document catalog"))?;
     let info = trailer.get(b"Info").copied_ref();
     let fetch = |reference: ObjRef| -> Outcome<Option<Rc<Body>>> {
-        if let Some(body) = changed.get(reference.number) {
-            return Ok(Some(Rc::new(body.clone())));
+        if let Some(body) = changed.get_shared(reference.number) {
+            return Ok(Some(body));
         }
         let object = document.load(reference)?;
         if matches!(*object, Object::Null) {

@@ -1,5 +1,7 @@
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
+#[cfg(test)]
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::collections::{HashMap, HashSet};
 
 use crate::deflate::{zlib_compress, zlib_compress_best};
@@ -10,7 +12,6 @@ use crate::inspection::Limits;
 use crate::num::{f64_to_i64, f64_to_usize, usize_to_f64};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::optimize_jpeg::{JpegImage, jpeg_image};
-use crate::pdf_hash::sha256_parts;
 use crate::revision::{Analysis, analyze};
 use crate::syntax::{ContentLexer, Operand};
 use crate::write::{Body, Changes, Packing, rewrite};
@@ -20,8 +21,12 @@ const MAX_OPERANDS: usize = 256;
 const MATRIX_IDENTITY: [f64; 6] = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
 
 const COMPRESS_PROBE_INPUT: usize = 1 << 20;
+const COMPRESS_REWRITE_MIN: usize = 4 << 10;
 const COMPRESS_PROBE_LEN: usize = 64 << 10;
 const COMPRESS_PROBE_PERCENT: usize = 95;
+
+#[cfg(test)]
+static FORCE_TEST_COLLISIONS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
@@ -152,6 +157,8 @@ impl Entries {
     }
 }
 
+type EqualityState = (HashMap<(u32, u32), bool>, HashSet<(u32, u32)>);
+
 struct ObjectHasher {
     memo: Vec<Option<[u8; 32]>>,
     visiting: Vec<bool>,
@@ -185,12 +192,12 @@ impl ObjectHasher {
             self,
         );
         let digest = match (&item.object, &item.data) {
-            (Object::Stream(_stream), Some(data)) => sha256_parts(&[&canonical, data]),
+            (Object::Stream(_stream), Some(data)) => structural_hash_parts(&[&canonical, data]),
             (Object::Stream(stream), None) => {
                 let encoded = stream.encoded_bytes(document.bytes()).ok()?;
-                sha256_parts(&[&canonical, encoded])
+                structural_hash_parts(&[&canonical, encoded])
             }
-            _ => sha256_parts(&[&canonical]),
+            _ => structural_hash_parts(&[&canonical]),
         };
         if let Some(slot) = self.visiting.get_mut(position) {
             *slot = false;
@@ -570,6 +577,49 @@ fn scan_xobject(
     Ok(())
 }
 
+fn structural_hash_parts(parts: &[&[u8]]) -> [u8; 32] {
+    #[cfg(test)]
+    if FORCE_TEST_COLLISIONS.load(Ordering::Relaxed) {
+        return [0; 32];
+    }
+    let mut first = 0xcbf2_9ce4_8422_2325_u64;
+    let mut second = 0x8422_2325_cbf2_9ce4_u64;
+    let mut third = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut fourth = 0x517c_c1b7_2722_0a95_u64;
+    let mut len = 0_u64;
+    for part in parts {
+        len = len.saturating_add(u64::try_from(part.len()).unwrap_or(u64::MAX));
+        for chunk in part.chunks(8) {
+            let mut bytes = [0_u8; 8];
+            for (slot, byte) in bytes.iter_mut().zip(chunk) {
+                *slot = *byte;
+            }
+            let word = u64::from_le_bytes(bytes);
+            first = (first ^ word).wrapping_mul(0x0100_0000_01b3);
+            second = (second ^ word.rotate_left(29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            third = third.wrapping_add(word).wrapping_mul(0xff51_afd7_ed55_8ccd);
+            fourth = (fourth ^ word.swap_bytes()).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+        }
+    }
+    first = (first ^ len).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    second = (second ^ len.rotate_left(17)).wrapping_mul(0x0100_0000_01b3);
+    third = (third ^ first)
+        .wrapping_add(len)
+        .wrapping_mul(0x94d0_49bb_1331_11eb);
+    fourth = (fourth ^ second)
+        .wrapping_add(len.rotate_left(31))
+        .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let mut out = [0_u8; 32];
+    for (index, word) in [first, second, third, fourth].iter().enumerate() {
+        if let Some(slot) =
+            out.get_mut(index.saturating_mul(8)..index.saturating_add(1).saturating_mul(8))
+        {
+            slot.copy_from_slice(&word.to_be_bytes());
+        }
+    }
+    out
+}
+
 fn tail_matrix(operands: &[Operand<'_>]) -> Option<[f64; 6]> {
     let start = operands.len().checked_sub(6)?;
     let values: Vec<f64> = operands
@@ -873,7 +923,8 @@ fn transform_stream(
             return Ok(prepared);
         }
     }
-    if filter_kind(&stream).is_none() {
+    let filtered = filter_kind(&stream);
+    if filtered.is_none() || (filtered == Some(true) && encoded_len < COMPRESS_REWRITE_MIN) {
         if is_image {
             stats.image_bytes_after = stats
                 .image_bytes_after
@@ -901,7 +952,11 @@ fn transform_stream(
             });
         }
     }
-    let compressed = zlib_compress_best(&decoded);
+    let compressed = if encoded_len < COMPRESS_REWRITE_MIN {
+        zlib_compress(&decoded)
+    } else {
+        zlib_compress_best(&decoded)
+    };
     drop(cache.remove(&number));
     if compressed.len() >= encoded_len {
         if is_image {
@@ -1266,6 +1321,126 @@ fn prepared_size(document: &Document<'_>, item: &Prepared) -> u64 {
     }
 }
 
+fn sorted_dict_entries(dict: &Dict, stream_dict: bool) -> Vec<&(Vec<u8>, Object)> {
+    let mut items: Vec<&(Vec<u8>, Object)> = dict.entries.iter().collect();
+    if stream_dict {
+        items.retain(|(key, _)| key.as_slice() != b"Length");
+    }
+    items.sort_by(|left, right| left.0.cmp(&right.0));
+    items
+}
+
+fn dict_exactly_equal(
+    first: &Dict,
+    second: &Dict,
+    stream_dict: bool,
+    entries: &Entries,
+    document: &Document<'_>,
+    state: &mut EqualityState,
+) -> bool {
+    let first_items = sorted_dict_entries(first, stream_dict);
+    let second_items = sorted_dict_entries(second, stream_dict);
+    first_items.len() == second_items.len()
+        && first_items
+            .iter()
+            .zip(second_items)
+            .all(|(first_item, second_item)| {
+                first_item.0 == second_item.0
+                    && object_exactly_equal(&first_item.1, &second_item.1, entries, document, state)
+            })
+}
+
+fn encoded_stream_data<'data>(
+    stream: &'data Stream,
+    document: &'data Document<'_>,
+) -> Option<&'data [u8]> {
+    stream.encoded_bytes(document.bytes()).ok()
+}
+
+fn entries_exactly_equal(
+    left_number: u32,
+    right_number: u32,
+    entries: &Entries,
+    document: &Document<'_>,
+    state: &mut EqualityState,
+) -> bool {
+    if left_number == right_number {
+        return true;
+    }
+    let key = (left_number.min(right_number), left_number.max(right_number));
+    if let Some(result) = state.0.get(&key) {
+        return *result;
+    }
+    if !state.1.insert(key) {
+        return true;
+    }
+    let result = match (entries.get(left_number), entries.get(right_number)) {
+        (Some(left), Some(right)) => {
+            object_exactly_equal(&left.object, &right.object, entries, document, state)
+                && match (&left.object, &right.object) {
+                    (Object::Stream(left_stream), Object::Stream(right_stream)) => {
+                        let left_data = left
+                            .data
+                            .as_deref()
+                            .or_else(|| encoded_stream_data(left_stream, document));
+                        let right_data = right
+                            .data
+                            .as_deref()
+                            .or_else(|| encoded_stream_data(right_stream, document));
+                        left_data == right_data
+                    }
+                    _ => true,
+                }
+        }
+        _ => false,
+    };
+    let _: bool = state.1.remove(&key);
+    let _: Option<bool> = state.0.insert(key, result);
+    result
+}
+
+fn object_exactly_equal(
+    first: &Object,
+    second: &Object,
+    entries: &Entries,
+    document: &Document<'_>,
+    state: &mut EqualityState,
+) -> bool {
+    match (first, second) {
+        (Object::Array(first_items), Object::Array(second_items)) => {
+            first_items.len() == second_items.len()
+                && first_items
+                    .iter()
+                    .zip(second_items)
+                    .all(|(first_item, second_item)| {
+                        object_exactly_equal(first_item, second_item, entries, document, state)
+                    })
+        }
+        (Object::Dict(first_dict), Object::Dict(second_dict)) => {
+            dict_exactly_equal(first_dict, second_dict, false, entries, document, state)
+        }
+        (Object::Ref(first_ref), Object::Ref(second_ref)) => {
+            entries_exactly_equal(
+                first_ref.number,
+                second_ref.number,
+                entries,
+                document,
+                state,
+            ) || (first_ref.number == second_ref.number
+                && first_ref.generation == second_ref.generation)
+        }
+        (Object::Stream(first_stream), Object::Stream(second_stream)) => dict_exactly_equal(
+            &first_stream.dict,
+            &second_stream.dict,
+            true,
+            entries,
+            document,
+            state,
+        ),
+        _ => first == second,
+    }
+}
+
 fn deduplicate(document: &Document<'_>, entries: &mut Entries, stats: &mut OptimizeStats) {
     let mut groups: HashMap<[u8; 32], Vec<u32>> = HashMap::new();
     let mut hasher = ObjectHasher::new(entries.items.len());
@@ -1287,28 +1462,53 @@ fn deduplicate(document: &Document<'_>, entries: &mut Entries, stats: &mut Optim
     }
     grouped.sort_by(|left, right| left.first().cmp(&right.first()));
     let mut replacements = HashMap::new();
+    let mut equality_state: EqualityState = (HashMap::new(), HashSet::new());
     for ordered in grouped {
-        if ordered.len() < 2 {
-            continue;
+        let mut classes: Vec<Vec<u32>> = Vec::new();
+        for number in ordered {
+            let mut found = false;
+            for class in &mut classes {
+                if class.first().is_some_and(|representative| {
+                    entries_exactly_equal(
+                        *representative,
+                        number,
+                        entries,
+                        document,
+                        &mut equality_state,
+                    )
+                }) {
+                    class.push(number);
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                classes.push(vec![number]);
+            }
         }
-        let Some((&representative, duplicates)) = ordered.split_first() else {
-            continue;
-        };
-        let before: u64 = ordered
-            .iter()
-            .filter_map(|number| entries.get(*number))
-            .map(|item| prepared_size(document, item))
-            .sum();
-        let after = entries
-            .get(representative)
-            .map_or(0, |item| prepared_size(document, item));
-        for duplicate in duplicates {
-            let _: Option<u32> = replacements.insert(*duplicate, representative);
-            drop(entries.remove(*duplicate));
-            stats.duplicates_merged = stats.duplicates_merged.saturating_add(1);
+        for class in classes {
+            if class.len() < 2 {
+                continue;
+            }
+            let Some((&representative, duplicates)) = class.split_first() else {
+                continue;
+            };
+            let before: u64 = class
+                .iter()
+                .filter_map(|number| entries.get(*number))
+                .map(|item| prepared_size(document, item))
+                .sum();
+            let after = entries
+                .get(representative)
+                .map_or(0, |item| prepared_size(document, item));
+            for duplicate in duplicates {
+                let _: Option<u32> = replacements.insert(*duplicate, representative);
+                drop(entries.remove(*duplicate));
+                stats.duplicates_merged = stats.duplicates_merged.saturating_add(1);
+            }
+            stats.duplicate_bytes_before = stats.duplicate_bytes_before.saturating_add(before);
+            stats.duplicate_bytes_after = stats.duplicate_bytes_after.saturating_add(after);
         }
-        stats.duplicate_bytes_before = stats.duplicate_bytes_before.saturating_add(before);
-        stats.duplicate_bytes_after = stats.duplicate_bytes_after.saturating_add(after);
     }
     if replacements.is_empty() {
         return;
@@ -1451,6 +1651,22 @@ mod tests {
         );
         let optimized = optimize(&pdf, OptimizeOptions::default(), &Limits::default()).unwrap();
         assert_eq!(optimized.stats.duplicates_merged, 1);
+        assert_eq!(open(&optimized.bytes).pages().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hash_collisions_do_not_merge_distinct_objects() {
+        FORCE_TEST_COLLISIONS.store(true, Ordering::Relaxed);
+        let content = "q 10 0 0 10 0 0 cm /Im1 Do Q q 10 0 0 10 20 0 cm /Im2 Do Q";
+        let pdf = fixture(
+            "",
+            "",
+            content,
+            &[(20, image_object("abcd")), (21, image_object("wxyz"))],
+        );
+        let optimized = optimize(&pdf, OptimizeOptions::default(), &Limits::default()).unwrap();
+        FORCE_TEST_COLLISIONS.store(false, Ordering::Relaxed);
+        assert_eq!(optimized.stats.duplicates_merged, 0);
         assert_eq!(open(&optimized.bytes).pages().unwrap().len(), 1);
     }
 
