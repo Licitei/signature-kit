@@ -83,6 +83,16 @@ const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
 );
 ```
 
+Color fields accept a palette token or a `#rrggbb` hex string. Tokens are `ink`, `muted`, `paper`, `line`, `accent`, `tint`, and `white`. Pass `theme` on the compose options (it is document metadata, next to fonts) to remap those tokens and to set `fontFamily`. The built-in palette and `Plex Sans` stay in force when `theme` is omitted, and tokens are resolved once during encoding.
+
+`textDecoration` on a text style or span is `"underline"` or `"lineThrough"`. Each run is a filled rectangle taken from the font's `post` underline metrics or `OS/2` strikeout metrics, in that span's color, including across line wraps.
+
+A page `background` node is laid out on the full paper box, ignoring page margins, and painted before the header, body, and footer. `pageNumber` and `totalPages` work there the same way they do in a header.
+
+`rotate` on a view, text, image, or shape is clockwise degrees around that box's center. It changes painting only, so flow layout stays put; that is what places a diagonal watermark.
+
+`firstPage` overrides `margins`, `header`, `footer`, and `background` on page 1. Later pages, including content that breaks forward, use the page's own margins and bands.
+
 The browser worker exposes the same operation as `LocalClient.composePdf({ document })`.
 It returns an immutable revision handle for inspection, rendering, export, and signing.
 For Vite production builds, set `worker.format` to `"es"` to keep the bundled fonts in their own lazy-loaded module.
