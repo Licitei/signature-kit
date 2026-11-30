@@ -3,10 +3,11 @@ use core::slice::from_ref;
 use std::collections::{HashMap, HashSet};
 
 use crate::document::{Document, Page};
-use crate::failure::{Failure, Outcome};
+use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
 use crate::num::f64_to_i64;
-use crate::object::{Dict, ObjRef, Object, Stream};
+use crate::object::{Dict, ObjRef, Object};
+use crate::revision::contains_signature;
 use crate::write::{self, rect_object};
 
 const DOCUMENT_OVERHEAD: u64 = 4_096;
@@ -216,8 +217,8 @@ pub fn transform(
     limits: &Limits,
 ) -> Outcome<Vec<u8>> {
     let document = Document::open(bytes, limits)?;
+    ensure_writable(&document, options.invalidate_signatures)?;
     let mut leaves = initial_leaves(&document)?;
-    ensure_writable(&document, &leaves, options.invalidate_signatures)?;
     for step in steps {
         leaves = apply_step(&document, leaves, step, options.invalidate_signatures)?;
     }
@@ -243,8 +244,8 @@ pub fn split(
     limits: &Limits,
 ) -> Outcome<Vec<Vec<u8>>> {
     let document = Document::open(bytes, limits)?;
+    ensure_writable(&document, options.invalidate_signatures)?;
     let leaves = initial_leaves(&document)?;
-    ensure_writable(&document, &leaves, options.invalidate_signatures)?;
     let groups = groups_for(&document, &leaves, plan)?;
     let mut outputs = Vec::with_capacity(groups.len());
     for indexes in groups {
@@ -640,11 +641,14 @@ fn emit(document: &Document<'_>, leaves: &[Leaf]) -> Outcome<Vec<u8>> {
     write::assemble_document(document, &pages, &outline_pieces(document, &kept)?, &fields)
 }
 
-fn ensure_writable(document: &Document<'_>, leaves: &[Leaf], invalidate: bool) -> Outcome<()> {
-    if invalidate || !signed_document(document, leaves)? {
+fn ensure_writable(document: &Document<'_>, invalidate: bool) -> Outcome<()> {
+    if invalidate || !contains_signature(document.bytes()) {
         Ok(())
     } else {
-        Err(Failure::request("signed PDF requires invalidateSignatures"))
+        Err(Failure::new(
+            FailureCode::SignedPdf,
+            "PDF contains signatures; pass invalidateSignatures to rewrite it",
+        ))
     }
 }
 
@@ -805,7 +809,8 @@ fn flatten_leaf(
             continue;
         }
         if field_is_signature(document, dict, 0)? && !invalidate_signatures {
-            return Err(Failure::request("signed PDF requires invalidateSignatures"));
+            kept_items.push(Object::Ref(reference));
+            continue;
         }
         if let Some(appearance) = appearance_ref(document, dict)?
             && let Some(content) = widget_content(document, dict, appearance, &used)?
@@ -1499,35 +1504,6 @@ fn shared_cost(
     Ok(sizes.into_iter().collect())
 }
 
-fn signed_document(document: &Document<'_>, leaves: &[Leaf]) -> Outcome<bool> {
-    if let Some(catalog) = document.catalog()?
-        && let Some(dict) = catalog.as_dict()
-    {
-        if let Some(form) = dict.get(b"AcroForm")
-            && tree_is_signed(document, form, &mut HashSet::new(), 0)?
-        {
-            return Ok(true);
-        }
-        if let Some(perms) = dict.get(b"Perms")
-            && tree_is_signed(document, perms, &mut HashSet::new(), 0)?
-        {
-            return Ok(true);
-        }
-    }
-    for leaf in leaves {
-        let Some(page) = &leaf.source else {
-            continue;
-        };
-        let Some(annots) = page.dict.get(b"Annots") else {
-            continue;
-        };
-        if tree_is_signed(document, annots, &mut HashSet::new(), 0)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 fn source_dict(
     document: &Document<'_>,
     leaf: &Leaf,
@@ -1577,58 +1553,6 @@ fn title_object(document: &Document<'_>, dict: &Dict) -> Object {
         | Object::Real(_)
         | Object::Ref(_)
         | Object::Stream(_) => Object::String(b"Untitled".to_vec()),
-    }
-}
-
-fn tree_is_signed(
-    document: &Document<'_>,
-    object: &Object,
-    seen: &mut HashSet<u32>,
-    depth: usize,
-) -> Outcome<bool> {
-    if depth > 32 {
-        return Ok(false);
-    }
-    if let Some(reference) = object.as_reference()
-        && !seen.insert(reference.number)
-    {
-        return Ok(false);
-    }
-    let resolved = document.follow(object)?;
-    if resolved.as_dict().is_some_and(dict_is_signature) {
-        return Ok(true);
-    }
-    if let Some(dict) = resolved.as_dict()
-        && field_is_signature(document, dict, 0)?
-    {
-        return Ok(true);
-    }
-    match &*resolved {
-        Object::Array(items) => {
-            for item in items {
-                if tree_is_signed(document, item, seen, depth.saturating_add(1))? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        Object::Dict(dict) | Object::Stream(Stream { dict, .. }) => {
-            for key in [b"Fields".as_slice(), b"Kids".as_slice(), b"V".as_slice()] {
-                if let Some(value) = dict.get(key)
-                    && tree_is_signed(document, value, seen, depth.saturating_add(1))?
-                {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        Object::Bool(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Ref(_)
-        | Object::String(_) => Ok(false),
     }
 }
 
@@ -1715,6 +1639,7 @@ mod tests {
     use super::{Options, PageRange, SplitPlan, Step, from_payload, split, transform};
     use crate::deflate::zlib_compress;
     use crate::document::{Document, PageRequest, inspect};
+    use crate::failure::FailureCode;
     use crate::inspection::{InspectOptions, Limits, PageInfo};
     use crate::layout::{TextOptions, document_text};
     use crate::render::render_pages;
@@ -2222,14 +2147,21 @@ mod tests {
                     .to_owned(),
             ),
         ]);
-        let _failure = transform(
+        let blank_signature = transform(
             &signed,
             &[Step::Flatten],
             &Options::default(),
             &Limits::default(),
         )
-        .unwrap_err();
-        let _signed = transform(SIGNED, &[], &Options::default(), &Limits::default()).unwrap_err();
+        .expect("empty signature widget remains available");
+        assert!(
+            blank_signature
+                .windows(8)
+                .any(|window| window == b"/FT /Sig")
+        );
+        let signed_document =
+            transform(SIGNED, &[], &Options::default(), &Limits::default()).unwrap_err();
+        assert_eq!(signed_document.code, FailureCode::SignedPdf);
         let allowed =
             transform(SIGNED, &[], &options(true), &Limits::default()).expect("invalidate");
         let _reopened = Document::open(&allowed, &Limits::default()).unwrap();

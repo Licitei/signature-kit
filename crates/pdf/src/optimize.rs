@@ -11,7 +11,7 @@ use crate::num::{f64_to_i64, f64_to_usize, usize_to_f64};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::optimize_jpeg::{JpegImage, jpeg_image};
 use crate::pdf_hash::sha256_parts;
-use crate::revision::{Analysis, analyze};
+use crate::revision::contains_signature;
 use crate::syntax::{ContentLexer, Operand};
 use crate::write::{Body, Changes, Packing, rewrite};
 
@@ -230,8 +230,7 @@ pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcom
             "encrypted PDFs cannot be optimized without a password",
         ));
     }
-    let signatures = analyze(pdf, Analysis::Dictionaries);
-    if !signatures.dictionaries.is_empty() && !options.invalidate_signatures {
+    if !options.invalidate_signatures && contains_signature(pdf) {
         return Err(Failure::new(
             FailureCode::SignedPdf,
             "PDF contains signatures; pass invalidateSignatures to rewrite it",
@@ -1602,7 +1601,7 @@ mod tests {
                 ),
             ],
         );
-        assert_ne!(analyze(&pdf, Analysis::Dictionaries).dictionaries.len(), 0);
+        assert!(contains_signature(&pdf));
         let rejected = optimize(&pdf, OptimizeOptions::default(), &Limits::default());
         drop(rejected.unwrap_err());
         let allowed = optimize(
