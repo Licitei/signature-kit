@@ -894,7 +894,7 @@ fn transform_stream(
     if is_image && !is_mask {
         let scale = placements.get(&number).and_then(|placement| {
             let dpi = f64::from(options.max_image_dpi?);
-            (placement.dpi > dpi).then_some(dpi / placement.dpi)
+            (placement.dpi.round() > dpi).then_some(dpi / placement.dpi)
         });
         let candidate =
             if let Some(jpeg) = jpeg_image(document, &stream, options.jpeg_quality, scale) {

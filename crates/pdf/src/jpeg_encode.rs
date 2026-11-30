@@ -8,8 +8,8 @@
 
 use core::array;
 
-use crate::jpeg_dct::{divisors, forward};
-use crate::jpeg_decode::{Block, Decoder, Plane, RowEvent};
+use crate::jpeg_dct::{Divisor, divisors, forward};
+use crate::jpeg_decode::{Block, Decoder, Plane};
 use crate::jpeg_huffman::Histogram;
 use crate::jpeg_tables::{CHROMA_AC, CHROMA_DC, CHROMA_QUANT, LUMA_AC, LUMA_DC, LUMA_QUANT};
 
@@ -101,7 +101,7 @@ impl Writer {
 struct Component {
     ac: Huffman,
     dc: Huffman,
-    divisors: [i32; 64],
+    divisors: [Divisor; 64],
     quant: [u8; 64],
 }
 
@@ -150,11 +150,14 @@ impl Encoder {
                 Self::with_tables(planes, icc, quality, bytes.len().min(limit), &slices, false)?;
             let decoder = Decoder::new(&bytes, true)?;
             let repacked = decoder
-                .decode(|event| {
-                    if let RowEvent::Block { index, block, .. } = event {
-                        packed.write_block(index, block)?;
-                    }
-                    Some(())
+                .repack_baseline(|index, ac, symbol, value, width| {
+                    let component = &packed.components[usize::from(index != 0)];
+                    let table = if ac { &component.ac } else { &component.dc };
+                    let code = table.code(usize::from(symbol));
+                    packed
+                        .writer
+                        .bits((code.value << width) | value, code.length + width);
+                    (packed.writer.bytes.len() + 2 < packed.writer.limit).then_some(())
                 })
                 .and_then(|()| packed.finish());
             if repacked.is_some() {
@@ -165,12 +168,11 @@ impl Encoder {
     }
 
     pub(crate) fn new(planes: &[Plane], icc: &[&[u8]], quality: u32, limit: usize) -> Option<Self> {
-        let cap = limit.saturating_add((limit / 8).min(2 << 20_u32));
         Self::with_tables(
             planes,
             icc,
             quality,
-            cap,
+            limit,
             standard_tables(planes.len()),
             true,
         )
@@ -185,6 +187,9 @@ impl Encoder {
     pub(crate) fn requantize(&self, index: usize, input: &Block, source: &[u8; 64]) -> Block {
         let steps = &self.components[usize::from(index != 0)].quant;
         array::from_fn(|coefficient| {
+            if input[coefficient] == 0 {
+                return 0;
+            }
             let value = i32::from(input[coefficient]) * i32::from(source[coefficient]);
             let step = i32::from(steps[coefficient]);
             let rounded = ((value.abs() + (step >> 1_u32)) / step) * value.signum();
