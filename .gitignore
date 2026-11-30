@@ -14,3 +14,4 @@ coverage/
 .vitest/
 packages/engine/bench/results/
 /target/
+shared/pdf-core/rust/target/
