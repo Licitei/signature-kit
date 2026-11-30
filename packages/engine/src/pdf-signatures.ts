@@ -1,5 +1,5 @@
 import type { A1Hash } from "./a1-certificate.js";
-import { checkTimestampSha256Imprint } from "./cms/timestamp.js";
+import { checkTimestampSha256Imprint } from "./cms/timestamp-imprint.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import { MAX_PDF_CORE_SIGNATURE_CONTENTS } from "./wasm/config.js";
 import type {
