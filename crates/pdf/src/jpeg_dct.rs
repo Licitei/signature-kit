@@ -47,6 +47,50 @@ impl Divisor {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn inverse(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    let mut natural = [0_i32; 64];
+    for ((&index, &coefficient), &step) in ZIGZAG.iter().zip(block).zip(quant) {
+        let value = i32::from(coefficient) * i32::from(step);
+        if !(-0x8000_i32..=0x7fff_i32).contains(&value) {
+            return None;
+        }
+        natural[index] = value;
+    }
+    if natural[1..].iter().all(|&value| value == 0_i32) {
+        return Some([sample((natural[0] + 4) >> 3); 64]);
+    }
+
+    let mut pass = [[0_i32; 8]; 8];
+    for (row, values) in natural.as_chunks::<8>().0.iter().enumerate() {
+        if values[1..].iter().all(|&value| value == 0_i32) {
+            pass[row].fill((values[0] * 1_448_i32 + 2_048_i32) >> 12_i32);
+        } else {
+            for (target, weights) in pass[row].iter_mut().zip(INVERSE.iter()) {
+                *target = (dot(values, weights) + 2_048_i32) >> 12_i32;
+            }
+        }
+    }
+    let mut output = [0; 64];
+    for x in 0..8 {
+        let column = pass.map(|row| row[x]);
+        for (y, weights) in INVERSE.iter().enumerate() {
+            output[y * 8 + x] = sample((dot(&column, weights) + 2048) >> 12);
+        }
+    }
+    Some(output)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn dot(values: &[i32; 8], weights: &[i32; 8]) -> i32 {
+    values
+        .iter()
+        .zip(weights)
+        .map(|(value, weight)| value * weight)
+        .sum()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn inverse(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
     inverse_box::<8>(block, quant)
 }
