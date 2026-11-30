@@ -174,7 +174,7 @@ export type PdfCoreService = {
     source: PdfCoreRangeSource,
     options?: PdfCoreLazyOptions,
   ) => Effect.Effect<PdfCoreLazyDocument, PdfCoreError, Scope.Scope>;
-  readonly wasmMemoryBytes: () => Effect.Effect<number>;
+  readonly wasmMemoryBytes: () => Effect.Effect<number, PdfCoreError>;
   readonly inspect: (
     pdf: Uint8Array,
     options: PdfCoreInspectOptions,
@@ -243,6 +243,11 @@ export class PdfCore extends Context.Service<PdfCore, PdfCoreService>()(
 export class PdfCoreModule extends Context.Service<PdfCoreModule, WebAssembly.Module>()(
   "@signature-kit/engine/PdfCoreModule",
 ) {}
+
+export class PdfCoreModuleLoader extends Context.Service<
+  PdfCoreModuleLoader,
+  Effect.Effect<WebAssembly.Module, PdfCoreError>
+>()("@signature-kit/engine/PdfCoreModuleLoader") {}
 
 const FLAG_TEXT = 1;
 const FLAG_LINKS = 2;
@@ -2520,3 +2525,44 @@ export const pdfCoreModuleLayer: Layer.Layer<PdfCore, PdfCoreError, PdfCoreModul
     return yield* makePdfCore(yield* PdfCoreModule);
   }),
 );
+
+export const makeLazyPdfCore = (
+  loadModule: Effect.Effect<WebAssembly.Module, PdfCoreError>,
+): Effect.Effect<PdfCoreService, PdfCoreError> =>
+  Effect.gen(function* () {
+    const service = yield* Effect.cached(Effect.flatMap(loadModule, makePdfCore));
+    const use = <A, E, R>(run: (core: PdfCoreService) => Effect.Effect<A, E, R>) =>
+      Effect.flatMap(service, run);
+    return {
+      openLazy: (source, options) => use((core) => core.openLazy(source, options)),
+      wasmMemoryBytes: () => use((core) => core.wasmMemoryBytes()),
+      inspect: (pdf, options) => use((core) => core.inspect(pdf, options)),
+      text: (pdf, options) => use((core) => core.text(pdf, options)),
+      tables: (pdf, options) => use((core) => core.tables(pdf, options)),
+      pageDiagnostics: (pdf, options) => use((core) => core.pageDiagnostics(pdf, options)),
+      signatures: (pdf, analysis) => use((core) => core.signatures(pdf, analysis)),
+      signatureFields: (pdf) => use((core) => core.signatureFields(pdf)),
+      prepareSignature: (pdf, request) => use((core) => core.prepareSignature(pdf, request)),
+      openSigningDocument: (parts, spareBytes) =>
+        use((core) => core.openSigningDocument(parts, spareBytes)),
+      revisionChanges: (pdf, fromRevisionEnd) =>
+        use((core) => core.revisionChanges(pdf, fromRevisionEnd)),
+      revisionComplete: (pdf, end) => use((core) => core.revisionComplete(pdf, end)),
+      document: (pdf, options) => use((core) => core.document(pdf, options)),
+      edit: (pdf, operations, options) => use((core) => core.edit(pdf, operations, options)),
+      merge: (sources, options) => use((core) => core.merge(sources, options)),
+      deflate: (data) => use((core) => core.deflate(data)),
+      create: (options) => use((core) => core.create(options)),
+      fontMetrics: (baseFont) => use((core) => core.fontMetrics(baseFont)),
+      pngSize: (png) => use((core) => core.pngSize(png)),
+      renderPages: (pdf, options) => use((core) => core.renderPages(pdf, options)),
+    };
+  });
+
+export const pdfCoreLazyModuleLayer: Layer.Layer<PdfCore, PdfCoreError, PdfCoreModuleLoader> =
+  Layer.effect(
+    PdfCore,
+    Effect.gen(function* () {
+      return yield* makeLazyPdfCore(yield* PdfCoreModuleLoader);
+    }),
+  );

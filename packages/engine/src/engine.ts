@@ -71,6 +71,9 @@ export class Documents extends Context.Service<
     readonly [loadRevision]: (handle: Handle) => Effect.Effect<RevisionBytes, LocalError>;
     readonly retain: (revision: RevisionRef) => Effect.Effect<RevisionRef, LocalError>;
     readonly read: (revision: RevisionRef) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+    readonly readParts: (
+      revision: RevisionRef,
+    ) => Effect.Effect<ReadonlyArray<Uint8Array>, LocalError>;
     readonly validate: (revision: RevisionRef) => Effect.Effect<void, LocalError>;
     readonly digest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
     readonly export: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
@@ -199,6 +202,7 @@ const documentsLayer = (instanceId: InstanceId) =>
         }),
         read: (revision) =>
           readRevision(revision).pipe(Effect.map(({ parts }) => joinParts(parts))),
+        readParts: (revision) => readRevision(revision).pipe(Effect.map(({ parts }) => parts)),
         validate: (revision) => readRevision(revision).pipe(Effect.asVoid),
         digest: (revision) => readRevision(revision).pipe(Effect.flatMap(({ digest }) => digest)),
         export: Effect.fn("local.documents.export")(function* (handle) {
