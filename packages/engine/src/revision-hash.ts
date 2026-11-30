@@ -5,7 +5,7 @@ import { LocalError } from "./rpc.js";
 import type { PdfCoreService } from "./wasm/pdf-core.js";
 
 const checkpointMinBytes = 128 * 1024;
-const checkpointChunkBytes = 2 * 1024 * 1024;
+const checkpointChunkBytes = 512 * 1024;
 
 type Checkpoint = {
   readonly byteLength: number;
