@@ -84,8 +84,8 @@ class Wire {
 
 type Space = NonNullable<Style["gap"]>;
 const space = (value: Space): number => (typeof value === "number" ? value : spacing[value]);
-const color = (value: NonNullable<Style["color"]>): number =>
-  value.startsWith("#") ? Number.parseInt(value.slice(1), 16) : (palette.get(value) ?? noColor);
+const color = (colors: ReadonlyMap<string, number>, value: NonNullable<Style["color"]>): number =>
+  value.startsWith("#") ? Number.parseInt(value.slice(1), 16) : (colors.get(value) ?? noColor);
 const dimension = (value: Style["width"]): number =>
   typeof value === "string" ? -Number.parseFloat(value) : (value ?? 0);
 const fontSize = (value: NonNullable<TextStyle["fontSize"]>): number =>
@@ -96,19 +96,21 @@ function edges(wire: Wire, value: NonNullable<Style["padding"]>): void {
   for (const edge of values) wire.number(space(edge));
 }
 
-function style(wire: Wire, value: Style): void {
+function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): void {
+  const rotate = value.rotate ?? 0;
   const flags =
     (value.direction === "row" ? 0 : 1) |
     (value.wrap === true ? 2 : 0) |
     (value.keepTogether === true ? 4 : 0) |
-    (value.widowsOrphans === true ? 8 : 0);
+    (value.widowsOrphans === true ? 8 : 0) |
+    (rotate === 0 ? 0 : 16);
   wire.byte(flags);
   wire.byte(justify.indexOf(value.justify ?? "start"));
   wire.byte(align.indexOf(value.align ?? "stretch"));
   wire.byte(textAlign.indexOf(value.textAlign ?? "left"));
-  wire.word(value.background === undefined ? noColor : color(value.background));
+  wire.word(value.background === undefined ? noColor : color(colors, value.background));
   const border = value.borderColor ?? (value.borderWidth === undefined ? undefined : "line");
-  wire.word(border === undefined ? noColor : color(border));
+  wire.word(border === undefined ? noColor : color(colors, border));
   for (const measure of [
     value.width,
     value.height,
@@ -129,6 +131,7 @@ function style(wire: Wire, value: Style): void {
   wire.number(value.shrink ?? 1);
   wire.number(dimension(value.basis));
   wire.number(value.lineHeight ?? 1.24);
+  if (rotate !== 0) wire.number(rotate);
 }
 
 function pathCommand(wire: Wire, command: PathCommand): void {
@@ -159,9 +162,13 @@ class Encoder {
   private readonly fontIndexes = new Map<string, number>();
   private readonly imageIndexes = new Map<Uint8Array, number>();
   private readonly catalog: ReadonlyMap<string, ComposeFont>;
+  private readonly colors: ReadonlyMap<string, number>;
+  private readonly family: string;
 
-  constructor(fonts: readonly ComposeFont[]) {
+  constructor(fonts: readonly ComposeFont[], colors: ReadonlyMap<string, number>, family: string) {
     this.catalog = new Map(fonts.map((font) => [faceKey(font), font]));
+    this.colors = colors;
+    this.family = family;
   }
 
   face(font: Pick<ComposeFont, "family" | "style" | "weight">): number | undefined {
@@ -179,22 +186,29 @@ class Encoder {
   private *run(value: Inline, parent: TextStyle) {
     const { wire } = this;
     const appearance = typeof value === "string" ? parent : { ...parent, ...value.style };
-    const family = appearance.family ?? "Plex Sans";
-    const style = appearance.fontStyle ?? "normal";
+    const family = appearance.family ?? this.family;
+    const styleName = appearance.fontStyle ?? "normal";
     const weight = appearance.fontWeight ?? 400;
     const kind = typeof value === "string" ? 0 : controls.indexOf(value.kind);
-    const face = kind === 1 || kind === 2 ? 0 : this.face({ family, style, weight });
+    const face = kind === 1 || kind === 2 ? 0 : this.face({ family, style: styleName, weight });
     if (face === undefined) {
       return yield* new ComposeError({
         code: "invalidFont",
-        reason: `Missing font face ${family} ${weight} ${style}`,
+        reason: `Missing font face ${family} ${weight} ${styleName}`,
       });
     }
-    wire.byte(kind);
+    const decoration =
+      appearance.textDecoration === "underline"
+        ? 1
+        : appearance.textDecoration === "lineThrough"
+          ? 2
+          : 0;
+    wire.byte(kind | (decoration === 0 ? 0 : 128));
+    if (decoration !== 0) wire.byte(decoration);
     wire.word(face);
     wire.number(fontSize(appearance.fontSize ?? "body"));
     wire.number(appearance.letterSpacing ?? 0);
-    wire.word(color(appearance.color ?? "ink"));
+    wire.word(color(this.colors, appearance.color ?? "ink"));
     wire.text(typeof value === "string" ? value : value.kind === "span" ? value.text : "");
   }
 
@@ -223,46 +237,46 @@ class Encoder {
     switch (node.kind) {
       case "view":
         wire.byte(0);
-        style(wire, node.style);
+        style(wire, node.style, this.colors);
         yield* this.children(node.children, appearance, depth + 1);
         return;
       case "text":
         wire.byte(1);
-        style(wire, node.style);
+        style(wire, node.style, this.colors);
         wire.word(node.runs.length);
         for (const run of node.runs) yield* this.run(run, appearance);
         return;
       case "image":
         wire.byte(2);
-        style(wire, node.style);
+        style(wire, node.style, this.colors);
         wire.word(this.image(node.bytes));
         wire.byte(node.fit === "cover" ? 1 : 0);
         return;
       case "shape":
         wire.byte(3);
-        style(wire, node.style);
+        style(wire, node.style, this.colors);
         wire.word(node.path.length);
         for (const command of node.path) pathCommand(wire, command);
         return;
       case "anchor":
         wire.byte(4);
-        style(wire, node.style);
+        style(wire, node.style, this.colors);
         wire.text(node.name);
         wire.byte(node.field ? 1 : 0);
         return;
       case "pageBreak":
         wire.byte(5);
-        style(wire, node.style);
+        style(wire, node.style, this.colors);
         return;
       case "table":
         wire.byte(6);
-        style(wire, node.style);
+        style(wire, node.style, this.colors);
         wire.word(node.header.length);
         yield* this.children([...node.header, ...node.rows], appearance, depth + 1);
         return;
       case "link":
         wire.byte(7);
-        style(wire, node.style);
+        style(wire, node.style, this.colors);
         wire.text(node.uri);
         yield* this.children(node.children, appearance, depth + 1);
         return;
@@ -270,13 +284,34 @@ class Encoder {
   }
 }
 
+const themed = (theme: ComposeOptions["theme"]): ReadonlyMap<string, number> => {
+  if (theme === undefined) return palette;
+  const next = new Map(palette);
+  const paint = (name: string, value: string | undefined) => {
+    if (value !== undefined) next.set(name, Number.parseInt(value.slice(1), 16));
+  };
+  paint("accent", theme.accent);
+  paint("ink", theme.ink);
+  paint("line", theme.line);
+  paint("muted", theme.muted);
+  paint("paper", theme.paper);
+  paint("tint", theme.tint);
+  paint("white", theme.white);
+  return next;
+};
+
 export const encodeComposition = Effect.fn(function* (
   document: ComposeDocument,
   defaults: readonly ComposeFont[],
   options: ComposeOptions,
 ) {
-  const encoder = new Encoder([...defaults, ...(options.fonts ?? [])]);
-  if (encoder.face({ family: "Plex Sans", weight: 400, style: "normal" }) === undefined) {
+  const family = options.theme?.fontFamily ?? "Plex Sans";
+  const encoder = new Encoder(
+    [...defaults, ...(options.fonts ?? [])],
+    themed(options.theme),
+    family,
+  );
+  if (encoder.face({ family, weight: 400, style: "normal" }) === undefined) {
     return yield* new ComposeError({
       code: "invalidFont",
       reason: "The default font face is unavailable",
@@ -296,6 +331,27 @@ export const encodeComposition = Effect.fn(function* (
     yield* encoder.node(page.header, {}, 0);
     yield* encoder.node(page.footer, {}, 0);
     yield* encoder.node(page.body, {}, 0);
+    const first = page.firstPage;
+    const hasFirst =
+      first !== undefined &&
+      (first.background !== undefined ||
+        first.footer !== undefined ||
+        first.header !== undefined ||
+        first.margins !== undefined);
+    wire.byte((page.background === undefined ? 0 : 1) | (hasFirst ? 2 : 0));
+    if (page.background !== undefined) yield* encoder.node(page.background, {}, 0);
+    if (first !== undefined && hasFirst) {
+      wire.byte(
+        (first.margins === undefined ? 0 : 1) |
+          (first.header === undefined ? 0 : 2) |
+          (first.footer === undefined ? 0 : 4) |
+          (first.background === undefined ? 0 : 8),
+      );
+      if (first.margins !== undefined) edges(wire, first.margins);
+      if (first.header !== undefined) yield* encoder.node(first.header, {}, 0);
+      if (first.footer !== undefined) yield* encoder.node(first.footer, {}, 0);
+      if (first.background !== undefined) yield* encoder.node(first.background, {}, 0);
+    }
   }
   if (encoder.images.length > 256) {
     return yield* new ComposeError({ code: "invalidDocument", reason: "Too many image assets" });
