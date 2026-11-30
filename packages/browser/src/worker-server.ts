@@ -39,7 +39,7 @@ const viewerHandlers = Effect.gen(function* () {
               canvas.height = 0;
             }),
           );
-          const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+          const context = canvas.getContext("2d", { alpha: false });
           if (context === null) return yield* new LocalError({ code: "canvasUnavailable" });
           context.fillStyle = "#ffffff";
           context.fillRect(0, 0, width, height);
@@ -50,11 +50,7 @@ const viewerHandlers = Effect.gen(function* () {
             ),
           );
           return yield* Effect.try({
-            try: () => {
-              const { data } = context.getImageData(0, 0, width, height);
-              const pixels = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-              return { ...viewport, pixels };
-            },
+            try: () => ({ ...viewport, bitmap: canvas.transferToImageBitmap() }),
             catch: () => new LocalError({ code: "canvasUnavailable" }),
           });
         }).pipe(Effect.scoped),

@@ -30,21 +30,25 @@ export const paintPage = (
 ): Effect.Effect<PdfViewport, LocalError, LocalClient> =>
   Effect.gen(function* () {
     const client = yield* LocalClient;
-    const { width, height, transform, pixels } = yield* client.renderPage(input);
+    const { width, height, transform, bitmap } = yield* client.renderPage(input);
     const context = yield* Effect.try({
-      try: () => canvas.getContext("2d"),
+      try: () => canvas.getContext("2d", { alpha: false }),
       catch: () => new LocalError({ code: "canvasUnavailable" }),
     });
     if (context === null) return yield* new LocalError({ code: "canvasUnavailable" });
 
-    yield* Effect.try({
-      try: () => {
-        canvas.width = width;
-        canvas.height = height;
-        const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
-        context.putImageData(new ImageData(rgba, width, height), 0, 0);
-      },
-      catch: () => new LocalError({ code: "canvasUnavailable" }),
-    });
+    yield* Effect.acquireUseRelease(
+      Effect.succeed(bitmap),
+      (image) =>
+        Effect.try({
+          try: () => {
+            canvas.width = width;
+            canvas.height = height;
+            context.drawImage(image, 0, 0);
+          },
+          catch: () => new LocalError({ code: "canvasUnavailable" }),
+        }),
+      (image) => Effect.sync(() => image.close()),
+    );
     return { width, height, transform };
   });

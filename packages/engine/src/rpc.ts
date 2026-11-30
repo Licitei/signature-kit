@@ -223,11 +223,19 @@ export const PdfViewport = Schema.Struct({
 });
 export type PdfViewport = (typeof PdfViewport)["Type"];
 
-export const PdfPagePixels = Schema.Struct({
+const ImageBitmapSchema = Schema.declare(
+  (value): value is ImageBitmap =>
+    typeof value === "object" &&
+    value !== null &&
+    Object.prototype.toString.call(value) === "[object ImageBitmap]",
+);
+const TransferableImageBitmap = Transferable.schema(ImageBitmapSchema, (bitmap) => [bitmap]);
+
+export const PdfPageBitmap = Schema.Struct({
   ...PdfViewport.fields,
-  pixels: Transferable.Uint8Array,
+  bitmap: TransferableImageBitmap,
 });
-export type PdfPagePixels = (typeof PdfPagePixels)["Type"];
+export type PdfPageBitmap = (typeof PdfPageBitmap)["Type"];
 
 export const A1SessionBinding = A1SessionInfo.mapFields(({ sessionId, generation }) => ({
   sessionId,
@@ -654,7 +662,7 @@ export const LocalRpcs = RpcGroup.make(
   }),
   Rpc.make("PdfRenderPage", {
     payload: PdfRenderInputSchema,
-    success: PdfPagePixels,
+    success: PdfPageBitmap,
     error: LocalError,
   }),
   Rpc.make("A1Open", {
