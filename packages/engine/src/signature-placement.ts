@@ -10,15 +10,6 @@ import type {
 } from "./wasm/config.js";
 
 type VisibleRect = readonly [number, number, number, number];
-type CoreField = PdfCorePrepareSignatureRequest["field"];
-
-const existingField = (name: string): CoreField => ({ kind: "existing", name });
-const createdField = (name: string, page: number, rect: PdfCoreBox): CoreField => ({
-  kind: "create",
-  name,
-  page,
-  rect,
-});
 
 const visibleRect = (x0: number, y0: number, x1: number, y1: number): VisibleRect => [
   x0,
@@ -169,15 +160,11 @@ const fallbackRect = (
 
 export const resolveSignaturePlacement = (
   source: PdfRevision,
-  field: PdfSignaturePlacementSpec | PdfCorePrepareSignatureRequest["field"],
+  field: PdfSignaturePlacementSpec,
 ): Effect.Effect<PdfCorePrepareSignatureRequest["field"], LocalError> =>
   Match.value(field).pipe(
     Match.when({ kind: "existing" }, (value) => Effect.succeed(value)),
     Match.when({ kind: "create" }, (value) => Effect.succeed(value)),
-    Match.when({ kind: "field" }, (value) => Effect.succeed(existingField(value.name))),
-    Match.when({ kind: "rect" }, (value) =>
-      Effect.succeed(createdField(value.name, value.page, value.rect)),
-    ),
     Match.when({ kind: "text" }, (spec) =>
       Effect.gen(function* () {
         const signing = yield* source.signing;
@@ -198,7 +185,13 @@ export const resolveSignaturePlacement = (
             return yield* new LocalError({ code: "placementNoMatch" });
           }
           const rect = yield* fallbackRect(lastPage, spec.fallback);
-          return createdField(spec.name, lastPage.pageIndex, rect);
+          const created: PdfCorePrepareSignatureRequest["field"] = {
+            kind: "create",
+            name: spec.name,
+            page: lastPage.pageIndex,
+            rect,
+          };
+          return created;
         }
         if (search.matches.length !== 1) {
           return yield* new LocalError({ code: "placementAmbiguous" });
@@ -209,7 +202,13 @@ export const resolveSignaturePlacement = (
         if (page === undefined) return yield* new LocalError({ code: "pdfInspectFailed" });
         const box = unionVisible(found.quads, page);
         const visible = yield* clampVisible(positioned(box, spec), page);
-        return createdField(spec.name, found.pageIndex, rectFromVisible(visible, page));
+        const created: PdfCorePrepareSignatureRequest["field"] = {
+          kind: "create",
+          name: spec.name,
+          page: found.pageIndex,
+          rect: rectFromVisible(visible, page),
+        };
+        return created;
       }),
     ),
     Match.exhaustive,

@@ -181,7 +181,7 @@ The result contains the PDF, its four ByteRange numbers, SHA-256, and SHA-512 wh
 
 ### Signature placement on arbitrary PDFs
 
-The high-level `PdfPrepare` RPC accepts the existing `existing`/`create` field forms and the explicit placement spellings `{ kind: "field", name }` and `{ kind: "rect", name, page, rect }`. It also resolves `{ kind: "text" }` placements before preparation:
+The high-level `PdfPrepare` RPC accepts exactly three field placements: the existing `existing`/`create` forms and `{ kind: "text" }`, which is resolved before preparation:
 
 ```ts
 const preparation =

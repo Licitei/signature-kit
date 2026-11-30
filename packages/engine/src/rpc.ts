@@ -271,39 +271,30 @@ export const PdfSignaturePlacementFallbackSchema = Schema.Struct({
 });
 export type PdfSignaturePlacementFallback = (typeof PdfSignaturePlacementFallbackSchema)["Type"];
 
+export const PdfSignatureTextPlacementSchema = Schema.Struct({
+  kind: Schema.Literal("text"),
+  name: Schema.String.check(Schema.isMinLength(1)),
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  caseInsensitive: Schema.optional(Schema.Boolean),
+  accentInsensitive: Schema.optional(Schema.Boolean),
+  occurrence: Schema.optional(PdfCoreTextOccurrenceSchema),
+  pageIndexes: Schema.optional(Schema.Array(PdfPlacementPageIndex)),
+  position: Schema.Literals(["below", "above", "right", "left", "over"]),
+  offset: Schema.optional(Schema.Tuple([PdfPlacementOffset, PdfPlacementOffset])),
+  size: PdfSignaturePlacementSizeSchema,
+  fallback: Schema.optional(PdfSignaturePlacementFallbackSchema),
+});
+export type PdfSignatureTextPlacement = (typeof PdfSignatureTextPlacementSchema)["Type"];
+
 export const PdfSignaturePlacementSpecSchema = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("field"),
-    name: Schema.String.check(Schema.isMinLength(1)),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("rect"),
-    name: Schema.String.check(Schema.isMinLength(1)),
-    page: PdfPlacementPageIndex,
-    rect: PdfCoreBoxSchema,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("text"),
-    name: Schema.String.check(Schema.isMinLength(1)),
-    text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
-    caseInsensitive: Schema.optional(Schema.Boolean),
-    accentInsensitive: Schema.optional(Schema.Boolean),
-    occurrence: Schema.optional(PdfCoreTextOccurrenceSchema),
-    pageIndexes: Schema.optional(Schema.Array(PdfPlacementPageIndex)),
-    position: Schema.Literals(["below", "above", "right", "left", "over"]),
-    offset: Schema.optional(Schema.Tuple([PdfPlacementOffset, PdfPlacementOffset])),
-    size: PdfSignaturePlacementSizeSchema,
-    fallback: Schema.optional(PdfSignaturePlacementFallbackSchema),
-  }),
+  ...PdfCorePrepareSignatureRequestSchema.fields.field.members,
+  PdfSignatureTextPlacementSchema,
 ]);
 export type PdfSignaturePlacementSpec = (typeof PdfSignaturePlacementSpecSchema)["Type"];
 
 export const PdfPrepareOptionsSchema = Schema.Struct({
   session: A1SessionBinding,
-  field: Schema.Union([
-    ...PdfCorePrepareSignatureRequestSchema.fields.field.members,
-    ...PdfSignaturePlacementSpecSchema.members,
-  ]),
+  field: PdfSignaturePlacementSpecSchema,
   appearance: PdfAppearance,
   policy: PdfSigningPolicy,
   reason: Schema.optional(Schema.String),
