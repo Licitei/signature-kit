@@ -19,6 +19,7 @@ const MAX_OPERANDS: usize = 256;
 const MATRIX_IDENTITY: [f64; 6] = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
 
 const COMPRESS_PROBE_INPUT: usize = 1 << 20;
+const COMPRESS_REWRITE_MIN: usize = 4 << 10;
 const COMPRESS_PROBE_LEN: usize = 64 << 10;
 const COMPRESS_PROBE_PERCENT: usize = 95;
 
@@ -827,7 +828,8 @@ fn transform_stream(
         }
         return Ok(prepared);
     }
-    if filter_kind(&stream).is_none() {
+    let filtered = filter_kind(&stream);
+    if filtered.is_none() || (filtered == Some(true) && encoded_len < COMPRESS_REWRITE_MIN) {
         if is_image {
             stats.image_bytes_after = stats
                 .image_bytes_after
@@ -855,7 +857,11 @@ fn transform_stream(
             });
         }
     }
-    let compressed = zlib_compress_best(&decoded);
+    let compressed = if encoded_len < COMPRESS_REWRITE_MIN {
+        zlib_compress(&decoded)
+    } else {
+        zlib_compress_best(&decoded)
+    };
     drop(cache.remove(&number));
     if compressed.len() >= encoded_len {
         if is_image {
