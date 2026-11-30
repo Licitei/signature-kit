@@ -1,3 +1,4 @@
+use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
@@ -54,7 +55,7 @@ pub(crate) enum PathCommand {
     Move([f64; 2]),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct TextStyle {
     pub(crate) color: u32,
     pub(crate) face: usize,
@@ -69,6 +70,47 @@ impl TextStyle {
             2 => 2,
             _ => 0,
         }
+    }
+}
+
+impl Eq for TextStyle {}
+
+impl Hash for TextStyle {
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: Hasher,
+    {
+        let Self {
+            color,
+            face,
+            size,
+            tracking,
+        } = *self;
+        color.hash(state);
+        face.hash(state);
+        size.to_bits().hash(state);
+        tracking.to_bits().hash(state);
+    }
+}
+
+impl PartialEq for TextStyle {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            color,
+            face,
+            size,
+            tracking,
+        } = *self;
+        let Self {
+            color: other_color,
+            face: other_face,
+            size: other_size,
+            tracking: other_tracking,
+        } = *other;
+        color == other_color
+            && face == other_face
+            && size.to_bits() == other_size.to_bits()
+            && tracking.to_bits() == other_tracking.to_bits()
     }
 }
 

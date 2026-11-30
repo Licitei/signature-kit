@@ -9,6 +9,7 @@ declare module "vitest" {
     bundledSigningWorkerUrl: string;
     bundleSizes: string;
     benchmarkWorkers: number;
+    benchmarkNovelPdfPath: string;
   }
 }
 
@@ -68,5 +69,6 @@ export default async function setup(project: TestProject) {
   project.provide("bundledSigningWorkerUrl", `/@fs${output}/signing-worker/worker.js`);
   project.provide("bundleSizes", JSON.stringify(sizes));
   project.provide("benchmarkWorkers", Number(process.env.SIGNATURE_KIT_BENCH_WORKERS ?? "7"));
+  project.provide("benchmarkNovelPdfPath", process.env.SIGNATURE_KIT_BENCH_NOVEL_PDF ?? "");
   return () => rm(output, { recursive: true, force: true });
 }

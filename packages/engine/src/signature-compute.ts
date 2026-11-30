@@ -18,8 +18,14 @@ import type {
 } from "./wasm/config.js";
 import type { PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
 
+export const ResolvedPdfPrepareOptionsSchema = Schema.Struct({
+  ...PdfPrepareOptionsSchema.fields,
+  field: PdfCorePrepareSignatureRequestSchema.fields.field,
+});
+export type ResolvedPdfPrepareOptions = (typeof ResolvedPdfPrepareOptionsSchema)["Type"];
+
 export const PrepareComputeInputSchema = Schema.Struct({
-  options: PdfPrepareOptionsSchema,
+  options: ResolvedPdfPrepareOptionsSchema,
   defaultLines: Schema.Array(Schema.String),
   date: Schema.String,
   contentsCapacity: PdfCorePrepareSignatureRequestSchema.fields.contentsCapacity,

@@ -189,6 +189,42 @@ const prepared =
 
 The result contains the PDF, its four ByteRange numbers, SHA-256, and SHA-512 when requested. Embed the hex-encoded detached CMS at `contentsStart`, leaving any remaining zero padding in place through `contentsEnd` (exclusive). These offsets exclude the angle brackets. The default SubFilter is `ETSI.CAdES.detached`. `docMdp` can certify the first signature with permission 1, 2, or 3. Creating a field accepts `lock` with action `All`, `Include`, or `Exclude` and the applicable list of field names.
 
+### Signature placement on arbitrary PDFs
+
+The high-level `PdfPrepare` RPC accepts exactly three field placements: the existing `existing`/`create` forms and `{ kind: "text" }`, which is resolved before preparation:
+
+```ts
+const preparation =
+  yield *
+  signatures.prepare(revision, {
+    session,
+    policy: "cades",
+    appearance: { kind: "visible" },
+    field: {
+      kind: "text",
+      name: "Approval",
+      text: "[[licitei-assinatura]]",
+      caseInsensitive: true,
+      accentInsensitive: true,
+      occurrence: { kind: "first" },
+      pageIndexes: [0],
+      position: "below",
+      offset: [0, 6],
+      size: { width: 160, height: 48 },
+      fallback: {
+        kind: "lastPageCorner",
+        corner: "bottomRight",
+        margin: 24,
+        size: { width: 160, height: 48 },
+      },
+    },
+  });
+```
+
+Text matching is whitespace-normalised, can cross text runs and line boundaries on one page, and searches only the selected pages. `occurrence` is `first` (default), `last`, `{ kind: "index", index }` using a one-based index, or `all`; since one preparation creates one widget, `all` succeeds only when the match is unique. `position` is viewer-relative (`below`, `above`, `right`, `left`, or `over`), so rotation and non-zero crop-box origins are translated back into PDF user space. Rectangles that intersect the visible page are clamped; a rectangle completely outside it fails.
+
+Resolution failures are typed `LocalError` codes: `placementNoMatch`, `placementAmbiguous`, and `placementRectOutsidePage`. Without a fallback these codes surface unchanged as batch `needsAttention` reasons. `lastPageCorner` is opt-in and applies only after the text search misses.
+
 `revisionChanges(pdf, fromRevisionEnd)` compares consecutive revisions after the supplied boundary. Each entry identifies its object, revision end, category, and whether the object was added, modified, or removed. `pageContentChanged` indicates a page content or resource change, including inherited resources. Entries with an unrecognized role are reported as `unknown`. A change to the document trailer uses the current catalog reference and the `catalogOther` category.
 
 ## Writing
@@ -381,6 +417,50 @@ With a local file-backed range source, pdf-core's first-page Markdown p50 was **
 A separate run isolates a subsequent change that stops the full-input page-tree walk after the requested pages. With the PDF already in memory, pass `pageIndexes: [0]` to `text` with `format: "markdown"`. Across all 30 files, the first-page median fell from **4.82 ms to 3.31 ms** and p90 from **11.80 ms to 6.49 ms** versus `67c61c3`. The final build's slowest first page took **11.83 ms**. Whole-document Markdown took **74.29 ms** at p50, **1.34 s** at p90, and **2.08 s** on the slowest file.
 
 Each build warmed up once per file and workload. First-page results use seven timed calls per file, interleaved between builds. Whole-document results use one timed call per file after warm-up. All 60 first-page and whole-document outputs matched the baseline byte for byte.
+
+#### Books
+
+`PdfCore.book(pdf, range?)` converts a text-layer PDF into prose Markdown and returns
+`{ pages, nonemptyPages, markdown }`. Use zero-based, half-open ranges
+`{ start, end }`. Concatenate fragments in order with `join("")`. A fragment can
+start with the whitespace needed at its seam or finish inside a paragraph.
+The same range contract is available on a scoped `openLazy(source).book(range)`
+for immutable file, Blob or HTTP range sources. The Promise client exposes both
+operations as well.
+
+Book extraction preserves reading order, supports chapter and volume headings,
+and reflows prose across pages. It uses bounded page windows to infer typography
+and recurring page furniture. Use `text(pdf, { format: "markdown" })` for GFM
+table recognition and the general document-wide reflow heuristics. Both paths
+require a PDF text layer.
+
+Run the opt-in benchmark from the repository root after building the engine.
+It compares whole-document Markdown, eager and lazy WASM workers, release Rust,
+and Poppler. It reports process CPU time, wall time, phase timings, memory,
+page coverage and text counts. It prints hashes and counts without printing
+the extracted text.
+
+```sh
+cargo build --release -p signature-kit-pdf-core --example book
+SIGNATURE_KIT_BOOK_CORPUS=/path/to/local/pdfs bun packages/engine/bench/book.ts
+```
+
+Set `SIGNATURE_KIT_BOOK_TRIALS=9` for interleaved repetitions and minimum wall
+times. Set `SIGNATURE_KIT_BOOK_MODES` to a comma-separated subset of
+`poppler,poppler-layout,baseline,wasm,parallel,parallel-lazy,native` and
+`SIGNATURE_KIT_BOOK_WORKERS` to change the worker count. The baseline uses the
+general Markdown path. Set `SIGNATURE_KIT_BOOK_BASELINE_WASM` to compare a
+preserved pre-change build. Optionally pass specific filenames after the script
+path. Lazy worker results report how many workers needed full-file recovery.
+Set `SIGNATURE_KIT_BOOK_REQUIRE_LAZY=1` to require sparse reads. The benchmark
+skips when `SIGNATURE_KIT_BOOK_CORPUS` is unset.
+
+For a native optimization, point `SIGNATURE_KIT_BOOK_NATIVE_BASELINE` at a
+preserved release binary. Set
+`SIGNATURE_KIT_BOOK_MODES=native-baseline,native-control,native` and
+`SIGNATURE_KIT_BOOK_TRIALS=9` to rotate two runs of that binary and one run
+of the candidate. The comparison checks identical output and compares the
+median paired CPU gain with the largest CPU difference between the controls.
 
 #### Markdown rendering
 

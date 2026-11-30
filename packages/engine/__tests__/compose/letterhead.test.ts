@@ -123,6 +123,7 @@ const walk = (ops: Uint8Array) => {
     const at = claim(4);
     return at === undefined ? 0 : view.getFloat32(at, true);
   };
+  const colors: Array<readonly [number, number, number, number]> = [];
   const fills: Array<readonly [number, number, number, number]> = [];
   const thin: number[] = [];
   let textAt = -1;
@@ -155,6 +156,7 @@ const walk = (ops: Uint8Array) => {
         const at = claim(4);
         if (code === 8 && at !== undefined) {
           fillColor = [ops[at] ?? 0, ops[at + 1] ?? 0, ops[at + 2] ?? 0, ops[at + 3] ?? 0];
+          colors.push(fillColor);
         }
         break;
       }
@@ -230,7 +232,7 @@ const walk = (ops: Uint8Array) => {
         failed = true;
     }
   }
-  return { failed, fills, rotated, textAt, thin };
+  return { colors, failed, fills, rotated, textAt, thin };
 };
 
 it.effect("keeps existing templates byte-identical when letterhead fields are unused", () =>
@@ -289,5 +291,27 @@ it.effect("paints a letterhead behind the text and switches the continuation pag
     yield* Effect.promise(() => writeFile(file, pdf));
     const check = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
     expect(check.status, check.stdout + check.stderr).toBe(0);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("paints lines that differ only by decoration or theme color", () =>
+  Effect.gen(function* () {
+    const pdf = yield* compose(
+      Document(
+        Page([
+          Text("Protocolo", { color: "ink" }),
+          Text("Protocolo", { color: "ink", textDecoration: "underline" }),
+          Text("Protocolo", { color: "accent" }),
+        ]),
+      ),
+      { theme: { accent: "#0e4d42", ink: "#142127" } },
+    );
+    const core = yield* PdfCore;
+    const rendered = yield* core.renderPages(pdf, { scale: 1 });
+    const page = walk(rendered[0]?.ops ?? new Uint8Array());
+    expect(page.failed).toBe(false);
+    expect(page.colors).toContainEqual([20, 33, 39, 255]);
+    expect(page.colors).toContainEqual([14, 77, 66, 255]);
+    expect(page.thin).toHaveLength(1);
   }).pipe(Effect.provide(layer)),
 );

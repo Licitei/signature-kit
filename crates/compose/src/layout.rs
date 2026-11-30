@@ -1,9 +1,10 @@
 use alloc::rc::Rc;
-use core::mem;
+use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
+use std::collections::HashMap;
 
-use crate::spec::{Kind, Node, PathCommand, Section, Style};
-use crate::text::{FontMetrics, Letter, Line, lines, reflow};
+use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
+use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
 
 pub(crate) const NO_COLOR: u32 = u32::MAX;
 
@@ -57,6 +58,22 @@ pub(crate) struct Page<'doc> {
 pub(crate) struct Layout<'faces, 'data> {
     pub(crate) fonts: &'faces [FontMetrics<'faces, 'data>],
     pub(crate) images: &'faces [[u32; 2]],
+    pub(crate) lines: RefCell<HashMap<LineKey, Rc<[Rc<Line>]>>>,
+}
+
+#[derive(Debug, Eq, Hash, PartialEq)]
+pub(crate) struct RunKey {
+    kind: u8,
+    style: TextStyle,
+    text: String,
+}
+
+#[derive(Debug, Eq, Hash, PartialEq)]
+pub(crate) struct LineKey {
+    line_height: u64,
+    runs: Vec<RunKey>,
+    text_align: u8,
+    width: u64,
 }
 
 #[derive(Debug)]
@@ -353,7 +370,7 @@ impl Layout<'_, '_> {
                     width,
                     ..Block::default()
                 };
-                for line in lines(self.fonts, runs, style, width)? {
+                for line in self.text_lines(runs, style, width)?.iter() {
                     let line_height = line.height;
                     block.items.push(Item {
                         area: Area {
@@ -363,7 +380,7 @@ impl Layout<'_, '_> {
                             height: line_height,
                         },
                         opacity: 1.0,
-                        paint: Paint::Text(Rc::new(line)),
+                        paint: Paint::Text(Rc::clone(line)),
                     });
                     block.height += line_height;
                 }
@@ -890,6 +907,19 @@ impl Layout<'_, '_> {
         Ok(())
     }
 
+    fn text_lines(&self, runs: &[Run<'_>], style: &Style, width: f64) -> Outcome<Rc<[Rc<Line>]>> {
+        let key = line_key(runs, style, width);
+        if let Some(cached) = self.lines.borrow().get(&key) {
+            return Ok(Rc::clone(cached));
+        }
+        let shaped = Rc::from(shape_lines(self.fonts, runs, style, width)?);
+        let mut cache = self.lines.borrow_mut();
+        if cache.len() < 4_096 {
+            let _previous = cache.insert(key, Rc::clone(&shaped));
+        }
+        Ok(shaped)
+    }
+
     fn text_variable<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<()> {
         if (flow.rest_width - flow.body.width).abs() <= 0.001_f64 {
             return self.flow_text(node, flow);
@@ -1320,6 +1350,74 @@ const fn decoration(style: &Style) -> Decoration {
     }
 }
 
+fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
+    let Style {
+        align,
+        background,
+        basis,
+        border,
+        border_width,
+        flags,
+        gap,
+        grow,
+        height,
+        justify,
+        line_height,
+        margin,
+        max_height,
+        max_width,
+        min_height,
+        min_width,
+        opacity,
+        padding,
+        radius,
+        rotate,
+        shrink,
+        text_align,
+        width: requested,
+    } = style;
+    #[expect(
+        clippy::no_effect_underscore_binding,
+        reason = "every Style field is named so a new one fails until the line cache considers it"
+    )]
+    let _flow = (
+        align,
+        background,
+        basis,
+        border,
+        border_width,
+        flags,
+        gap,
+        grow,
+        height,
+        justify,
+        margin,
+        max_height,
+        max_width,
+        min_height,
+        min_width,
+        opacity,
+        padding,
+        radius,
+        rotate,
+        shrink,
+        requested,
+    );
+    LineKey {
+        line_height: line_height.to_bits(),
+        runs: runs
+            .iter()
+            .map(|run| RunKey {
+                kind: run.kind,
+                style: run.style,
+                text: String::from(run.text),
+            })
+            .collect(),
+        text_align: *text_align,
+        width: width.to_bits(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -1450,6 +1548,7 @@ mod tests {
         let pages = Layout {
             fonts: &[],
             images: &[],
+            lines: RefCell::default(),
         }
         .section(&document)
         .expect("layout");
@@ -1484,6 +1583,7 @@ mod tests {
         let pages = Layout {
             fonts: &[],
             images: &[],
+            lines: RefCell::default(),
         }
         .section(&document)
         .expect("layout");
@@ -1519,6 +1619,7 @@ mod tests {
         let layout = Layout {
             fonts: &[],
             images: &[],
+            lines: RefCell::default(),
         };
         let turned_section = section(Node {
             kind: Kind::View(Vec::new()),

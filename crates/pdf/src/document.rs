@@ -97,6 +97,7 @@ impl Page {
 pub enum PageRequest<T> {
     First(usize),
     Indexes(Option<T>),
+    Span(usize, usize),
 }
 
 impl PageRequest<&[u32]> {
@@ -104,6 +105,7 @@ impl PageRequest<&[u32]> {
         match self {
             Self::First(count) => PageRequest::First(count),
             Self::Indexes(indexes) => PageRequest::Indexes(indexes.map(<[u32]>::to_vec)),
+            Self::Span(start, end) => PageRequest::Span(start, end),
         }
     }
 
@@ -111,12 +113,13 @@ impl PageRequest<&[u32]> {
         match self {
             Self::First(limit) => Ok((0..count.min(limit)).collect()),
             Self::Indexes(indexes) => select_pages(count, indexes),
+            Self::Span(start, end) => Ok((start..end.min(count)).collect()),
         }
     }
 
     pub(crate) fn stop_after(self) -> Option<usize> {
         match self {
-            Self::First(count) => Some(count),
+            Self::First(count) | Self::Span(_, count) => Some(count),
             Self::Indexes(indexes) => indexes.map(|items| {
                 items
                     .iter()
@@ -133,6 +136,7 @@ impl PageRequest<Vec<u32>> {
         match self {
             Self::First(count) => PageRequest::First(*count),
             Self::Indexes(indexes) => PageRequest::Indexes(indexes.as_deref()),
+            Self::Span(start, end) => PageRequest::Span(*start, *end),
         }
     }
 }
@@ -269,64 +273,7 @@ impl<'data> Document<'data> {
     }
 
     pub(crate) fn content(&self, page: &Page) -> Outcome<Vec<u8>> {
-        if self.sparse.as_ref().is_some_and(|sparse| sparse.abort) && self.pending_reads() != 0 {
-            return Err(Failure::invalid("byte ranges are pending"));
-        }
-        let Some(contents) = page.dict.get(b"Contents") else {
-            return Ok(Vec::new());
-        };
-        let Some(resolved) = lenient(self.follow(contents))? else {
-            return Ok(Vec::new());
-        };
-        let max = self.limits.max_decoded_stream_bytes;
-        let mut out: Vec<u8> = Vec::new();
-        let mut append = |object: &Object| -> Outcome<()> {
-            let Object::Stream(stream) = object else {
-                return Ok(());
-            };
-            let Some(mut data) = lenient(self.stream_data(stream))? else {
-                return Ok(());
-            };
-            if out.is_empty() {
-                if data.len() > max {
-                    return Err(Failure::limit("page content exceeds limit"));
-                }
-                out = data;
-                return Ok(());
-            }
-            let extra = data.len().saturating_add(1);
-            if out.len().saturating_add(extra) > max {
-                return Err(Failure::limit("page content exceeds limit"));
-            }
-            if data.len() > out.len() {
-                mem::swap(&mut out, &mut data);
-                data.push(b'\n');
-                out.reserve_exact(data.len());
-                let end = out.len();
-                out.resize(end.saturating_add(data.len()), 0);
-                out.copy_within(..end, data.len());
-                if let Some(front) = out.get_mut(..data.len()) {
-                    front.copy_from_slice(&data);
-                }
-                return Ok(());
-            }
-            if out.len() >= EXACT_APPEND_BYTES {
-                out.reserve_exact(extra.max(out.len() >> 5_i32));
-            }
-            out.push(b'\n');
-            out.extend_from_slice(&data);
-            Ok(())
-        };
-        if let Object::Array(items) = &*resolved {
-            for item in items {
-                if let Some(part) = lenient(self.follow(item))? {
-                    append(&part)?;
-                }
-            }
-        } else {
-            append(&resolved)?;
-        }
-        Ok(out)
+        self.page_content(page, Self::follow)
     }
 
     fn encryption_dictionary(&self, reference: ObjRef) -> Option<Dict> {
@@ -711,6 +658,71 @@ impl<'data> Document<'data> {
             resources_ref,
             info: self.page_info(&merged)?,
         })
+    }
+
+    fn page_content(
+        &self,
+        page: &Page,
+        follow: fn(&Self, &Object) -> Outcome<Rc<Object>>,
+    ) -> Outcome<Vec<u8>> {
+        if self.sparse.as_ref().is_some_and(|sparse| sparse.abort) && self.pending_reads() != 0 {
+            return Err(Failure::invalid("byte ranges are pending"));
+        }
+        let Some(contents) = page.dict.get(b"Contents") else {
+            return Ok(Vec::new());
+        };
+        let Some(resolved) = lenient(follow(self, contents))? else {
+            return Ok(Vec::new());
+        };
+        let max = self.limits.max_decoded_stream_bytes;
+        let mut out: Vec<u8> = Vec::new();
+        let mut append = |object: &Object| -> Outcome<()> {
+            let Object::Stream(stream) = object else {
+                return Ok(());
+            };
+            let Some(mut data) = lenient(self.stream_data(stream))? else {
+                return Ok(());
+            };
+            if out.is_empty() {
+                if data.len() > max {
+                    return Err(Failure::limit("page content exceeds limit"));
+                }
+                out = data;
+                return Ok(());
+            }
+            let extra = data.len().saturating_add(1);
+            if out.len().saturating_add(extra) > max {
+                return Err(Failure::limit("page content exceeds limit"));
+            }
+            if data.len() > out.len() {
+                mem::swap(&mut out, &mut data);
+                data.push(b'\n');
+                out.reserve_exact(data.len());
+                let end = out.len();
+                out.resize(end.saturating_add(data.len()), 0);
+                out.copy_within(..end, data.len());
+                if let Some(front) = out.get_mut(..data.len()) {
+                    front.copy_from_slice(&data);
+                }
+                return Ok(());
+            }
+            if out.len() >= EXACT_APPEND_BYTES {
+                out.reserve_exact(extra.max(out.len() >> 5_i32));
+            }
+            out.push(b'\n');
+            out.extend_from_slice(&data);
+            Ok(())
+        };
+        if let Object::Array(items) = &*resolved {
+            for item in items {
+                if let Some(part) = lenient(follow(self, item))? {
+                    append(&part)?;
+                }
+            }
+        } else {
+            append(&resolved)?;
+        }
+        Ok(out)
     }
 
     fn page_info(&self, inherited: &Inherited) -> Outcome<PageInfo> {
@@ -1350,6 +1362,10 @@ impl<'data> Document<'data> {
         self.trailer.borrow().clone()
     }
 
+    pub(crate) fn transient_content(&self, page: &Page) -> Outcome<Vec<u8>> {
+        self.page_content(page, Self::follow_transient)
+    }
+
     fn unlock(&self) -> Outcome<()> {
         let stored = self.trailer.borrow();
         let trailer = self
@@ -1385,6 +1401,28 @@ impl<'data> Document<'data> {
             )
         })?);
         Ok(())
+    }
+
+    pub(crate) fn visit_page_range<Visit>(
+        &self,
+        start: usize,
+        end: Option<usize>,
+        mut visit: Visit,
+    ) -> Outcome<usize>
+    where
+        Visit: FnMut(usize, Page) -> Outcome<()>,
+    {
+        let mut selected = |index, reference, dict: &Dict, inherited: &Inherited| {
+            if index >= start && end.is_none_or(|limit| index < limit) {
+                visit(index, self.page(reference, dict, inherited)?)?;
+            }
+            Ok(())
+        };
+        let count = self.walk_pages(end, None, &mut selected)?;
+        if count == 0 && !self.repaired.get() && self.rebuild().is_ok() {
+            return self.walk_pages(end, None, &mut selected);
+        }
+        Ok(count)
     }
 
     fn waiting(&self) -> bool {
@@ -1499,6 +1537,21 @@ impl<'data> Document<'data> {
         }
         if let PageRequest::Indexes(Some(indexes)) = selection {
             return self.requested_pages(indexes, stop_after);
+        }
+        if let PageRequest::Span(start, end) = selection {
+            let wanted = selection.select(self.limits.max_pages)?;
+            let mut pages = Vec::new();
+            let count = self.walk_pages(
+                stop_after,
+                Some(&wanted),
+                &mut |index, obj_ref, dict, inherited| {
+                    if index >= start && index < end {
+                        pages.push((index, self.page(obj_ref, dict, inherited)?));
+                    }
+                    Ok(())
+                },
+            )?;
+            return Ok((count, pages));
         }
         let mut pages = Vec::new();
         let count = self.walk_pages(stop_after, None, &mut |index, obj_ref, dict, inherited| {
@@ -1873,6 +1926,7 @@ pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outco
                 },
                 split_style: options.runs,
                 structure: false,
+                skip_rulings: false,
             };
             let content = extract_content(&document, page, limits, capture, &mut session)?;
             let items = content.items();

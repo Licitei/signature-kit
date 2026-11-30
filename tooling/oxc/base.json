@@ -147,7 +147,7 @@
   },
   "overrides": [
     {
-      "files": ["**/__tests__/**", "**/tooling/testing/**", "**/scripts/**", "**/apps/docs/**"],
+      "files": ["**/__tests__/**", "**/tooling/testing/**", "**/scripts/**", "**/bench/**", "**/apps/docs/**"],
       "rules": {
         "effecttsgo/strict-effect-provide": "off"
       }

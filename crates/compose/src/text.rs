@@ -1,3 +1,4 @@
+use alloc::rc::Rc;
 use core::{cell::RefCell, iter::from_fn, mem};
 use signature_kit_font::sfnt::Face;
 use signature_kit_pdf_core::failure::{Failure, Outcome};
@@ -216,7 +217,7 @@ pub(crate) fn lines(
     runs: &[Run<'_>],
     style: &Style,
     width: f64,
-) -> Outcome<Vec<Line>> {
+) -> Outcome<Vec<Rc<Line>>> {
     let decorated = runs.iter().any(|run| run.style.decoration() != 0);
     let mut lines = Vec::new();
     let mut line = Line::default();
@@ -225,7 +226,13 @@ pub(crate) fn lines(
         match token {
             Token::Break => {
                 drop(split_at(&mut line, usize::MAX));
-                lines.push(finish(mem::take(&mut line), style, width, false, decorated));
+                lines.push(Rc::new(finish(
+                    mem::take(&mut line),
+                    style,
+                    width,
+                    false,
+                    decorated,
+                )));
                 edge = 0;
             }
             Token::Soft => edge = line.letters.len(),
@@ -242,7 +249,13 @@ pub(crate) fn lines(
                         edge = line.letters.len().saturating_sub(1);
                     }
                     let rest = split_at(&mut line, edge);
-                    lines.push(finish(mem::take(&mut line), style, width, true, decorated));
+                    lines.push(Rc::new(finish(
+                        mem::take(&mut line),
+                        style,
+                        width,
+                        true,
+                        decorated,
+                    )));
                     edge = 0;
                     for letter in rest {
                         add_letter(&mut line, fonts, letter.style, letter.symbol)?;
@@ -258,7 +271,7 @@ pub(crate) fn lines(
             .is_some_and(|run| run.kind == 1 || run.text.ends_with('\n'))
     {
         drop(split_at(&mut line, usize::MAX));
-        lines.push(finish(line, style, width, false, decorated));
+        lines.push(Rc::new(finish(line, style, width, false, decorated)));
     }
     Ok(lines)
 }

@@ -22,6 +22,91 @@ import type {
 const countObjects = (changes: PdfCoreRevisionChanges["changes"]) =>
   new Set(changes.map(({ ref }) => ref.number)).size;
 
+const joinParts = (parts: ReadonlyArray<Uint8Array>) => {
+  const joined = new Uint8Array(parts.reduce((length, part) => length + part.byteLength, 0));
+  let offset = 0;
+  for (const part of parts) {
+    joined.set(part, offset);
+    offset += part.byteLength;
+  }
+  return joined;
+};
+
+const contiguousParts = (parts: ReadonlyArray<Uint8Array>) => {
+  const [part] = parts;
+  return parts.length === 1 && part !== undefined ? part : joinParts(parts);
+};
+
+const equalRange = (
+  left: Uint8Array,
+  leftOffset: number,
+  right: Uint8Array,
+  rightOffset: number,
+  length: number,
+) => {
+  const leftView = new DataView(left.buffer, left.byteOffset + leftOffset, length);
+  const rightView = new DataView(right.buffer, right.byteOffset + rightOffset, length);
+  let offset = 0;
+  for (; offset + 8 <= length; offset += 8) {
+    if (leftView.getBigUint64(offset, true) !== rightView.getBigUint64(offset, true)) return false;
+  }
+  if (offset + 4 <= length) {
+    if (leftView.getUint32(offset, true) !== rightView.getUint32(offset, true)) return false;
+    offset += 4;
+  }
+  for (; offset < length; offset += 1) {
+    if (leftView.getUint8(offset) !== rightView.getUint8(offset)) return false;
+  }
+  return true;
+};
+
+const partsHavePrefix = (
+  sentParts: ReadonlyArray<Uint8Array>,
+  sentLength: number,
+  returnedParts: ReadonlyArray<Uint8Array>,
+  returnedLength: number,
+) => {
+  if (sentLength > returnedLength) return false;
+  if (sentParts.every((part, index) => returnedParts[index] === part)) return true;
+  let sentIndex = 0;
+  let sentOffset = 0;
+  let returnedIndex = 0;
+  let returnedOffset = 0;
+  let remaining = sentLength;
+  while (remaining > 0) {
+    while ((sentParts[sentIndex]?.byteLength ?? 0) === sentOffset) {
+      sentIndex += 1;
+      sentOffset = 0;
+    }
+    while ((returnedParts[returnedIndex]?.byteLength ?? 0) === returnedOffset) {
+      returnedIndex += 1;
+      returnedOffset = 0;
+    }
+    const sent = sentParts[sentIndex];
+    const returned = returnedParts[returnedIndex];
+    if (sent === undefined || returned === undefined) return false;
+    const length = Math.min(
+      sent.byteLength - sentOffset,
+      returned.byteLength - returnedOffset,
+      remaining,
+    );
+    if (
+      (sent !== returned || sentOffset !== returnedOffset) &&
+      !equalRange(sent, sentOffset, returned, returnedOffset, length)
+    ) {
+      return false;
+    }
+    sentOffset += length;
+    returnedOffset += length;
+    remaining -= length;
+  }
+  return true;
+};
+
+const bytesHavePrefix = (sent: Uint8Array, returned: Uint8Array) =>
+  sent.length <= returned.length &&
+  (sent === returned || equalRange(sent, 0, returned, 0, sent.length));
+
 const reportChanges = ({ changes, pageContentChanged }: PdfCoreRevisionChanges) => {
   const recognised = changes.filter(({ kind }) => kind !== "unknown");
   const unknown = changes.filter(({ kind }) => kind === "unknown");
@@ -361,16 +446,15 @@ export const verifyPdfRevision = (
   options?: PdfVerifyOptions,
 ) => Effect.map(readVerification(signing, pdf, options), ({ signatures }) => ({ signatures }));
 
-export const comparePdfRevisions = Effect.fn("local.pdf.compare")(function* (
+const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
   signing: PdfCoreSigningSession,
-  sent: Uint8Array,
+  prefix: boolean,
+  sentLength: number,
   returned: Uint8Array,
   options?: PdfVerifyOptions,
 ): Effect.fn.Return<ComparisonReport, LocalError> {
-  const prefix =
-    sent.length <= returned.length && sent.every((byte, index) => byte === returned[index]);
   const baseline = prefix
-    ? yield* signing.changes(sent.length).pipe(
+    ? yield* signing.changes(sentLength).pipe(
         Effect.asSome,
         Effect.catch((error) =>
           error.reason === "fromRevisionEnd does not identify a complete PDF revision"
@@ -395,7 +479,7 @@ export const comparePdfRevisions = Effect.fn("local.pdf.compare")(function* (
     );
   const signatures = sentPreserved
     ? allSignatures.filter(
-        ({ coverage }) => coverage.revisionEnd === undefined || coverage.revisionEnd > sent.length,
+        ({ coverage }) => coverage.revisionEnd === undefined || coverage.revisionEnd > sentLength,
       )
     : allSignatures;
   const signedEnds = new Set(signatures.map(({ coverage }) => coverage.revisionEnd));
@@ -460,6 +544,30 @@ export const comparePdfRevisions = Effect.fn("local.pdf.compare")(function* (
   };
 });
 
+export const comparePdfRevisions = (
+  signing: PdfCoreSigningSession,
+  sent: Uint8Array,
+  returned: Uint8Array,
+  options?: PdfVerifyOptions,
+) =>
+  comparePdfRevisionsCore(signing, bytesHavePrefix(sent, returned), sent.length, returned, options);
+
+const comparePdfRevisionParts = (
+  signing: PdfCoreSigningSession,
+  sentParts: ReadonlyArray<Uint8Array>,
+  sentLength: number,
+  returnedParts: ReadonlyArray<Uint8Array>,
+  returnedLength: number,
+  options?: PdfVerifyOptions,
+) =>
+  comparePdfRevisionsCore(
+    signing,
+    partsHavePrefix(sentParts, sentLength, returnedParts, returnedLength),
+    sentLength,
+    joinParts(returnedParts),
+    options,
+  );
+
 export class PdfVerification extends Context.Service<
   PdfVerification,
   {
@@ -484,19 +592,24 @@ export const pdfVerificationLayer = Layer.effect(
       verify: (revision, options) =>
         engine.withRevision(revision, (source) =>
           Effect.gen(function* () {
-            const bytes = yield* documents.export(revision.handle);
+            const bytes = contiguousParts(yield* documents.readParts(revision));
             const signing = yield* source.signing;
             return yield* verifyPdfRevision(signing, bytes, options);
           }),
         ),
       compare: Effect.fn(function* (sent, returned, options) {
-        yield* documents.validate(sent);
+        const sentParts = yield* documents.readParts(sent);
         return yield* engine.withRevision(returned, (target) =>
           Effect.gen(function* () {
             const signing = yield* target.signing;
-            const sentBytes = yield* documents.export(sent.handle);
-            const returnedBytes = yield* documents.export(returned.handle);
-            return yield* comparePdfRevisions(signing, sentBytes, returnedBytes, options);
+            return yield* comparePdfRevisionParts(
+              signing,
+              sentParts,
+              sent.byteLength,
+              target.parts,
+              target.byteLength,
+              options,
+            );
           }),
         );
       }),

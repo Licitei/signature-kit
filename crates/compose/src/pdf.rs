@@ -741,6 +741,7 @@ mod tests {
     )]
 
     use alloc::collections::BTreeMap;
+    use core::cell::RefCell;
     use core::slice;
     use std::collections::HashMap;
 
@@ -750,7 +751,7 @@ mod tests {
 
     use super::{PageContext, Writer};
     use crate::images::Image;
-    use crate::layout::{Layout, NO_COLOR};
+    use crate::layout::{Layout, NO_COLOR, Page};
     use crate::spec::{Kind, Node, Run, Section, Style, TextStyle};
     use crate::text::FontMetrics;
 
@@ -789,6 +790,33 @@ mod tests {
         }
     }
 
+    fn contents(face: &Face<'_>, page: &Page<'_>) -> String {
+        let images: &[Image<'_>] = &[];
+        let mut writer = Writer {
+            adjustments: HashMap::new(),
+            faces: slice::from_ref(face),
+            fields: BTreeMap::new(),
+            glyphs: vec![GlyphSet::default()],
+            images,
+            opacities: BTreeMap::new(),
+            pdf: Composition::default(),
+        };
+        let mut contents = String::new();
+        let mut annotations = Vec::new();
+        let context = PageContext {
+            height: page.size[1],
+            number: 1,
+            reference: 1,
+            total: 1,
+        };
+        for item in &page.items {
+            writer
+                .item(&mut contents, context, item, 0.0, 0.0, &mut annotations)
+                .expect("paint");
+        }
+        contents
+    }
+
     fn paint(face: &Face<'_>, body: Node<'_>) -> String {
         let metrics = [FontMetrics::new(face)];
         let document = Section {
@@ -809,34 +837,11 @@ mod tests {
         let pages = Layout {
             fonts: &metrics,
             images: &[],
+            lines: RefCell::default(),
         }
         .section(&document)
         .expect("layout");
-        let images: &[Image<'_>] = &[];
-        let mut writer = Writer {
-            adjustments: HashMap::new(),
-            faces: slice::from_ref(face),
-            fields: BTreeMap::new(),
-            glyphs: vec![GlyphSet::default()],
-            images,
-            opacities: BTreeMap::new(),
-            pdf: Composition::default(),
-        };
-        let mut contents = String::new();
-        let mut annotations = Vec::new();
-        let page = &pages[0];
-        let context = PageContext {
-            height: page.size[1],
-            number: 1,
-            reference: 1,
-            total: 1,
-        };
-        for item in &page.items {
-            writer
-                .item(&mut contents, context, item, 0.0, 0.0, &mut annotations)
-                .expect("paint");
-        }
-        contents
+        contents(face, &pages[0])
     }
 
     fn text(value: &'static str, color: u32) -> Node<'static> {
@@ -910,6 +915,49 @@ mod tests {
         let contents = paint(&face, node);
         assert_eq!(contents.matches("0.6600 re").count(), 2, "{contents}");
         assert!(contents.contains("0.32941 0.40000 0.41569 rg"));
+    }
+
+    #[test]
+    fn cached_lines_keep_decoration_and_resolved_color() {
+        let face = face();
+        let metrics = [FontMetrics::new(&face)];
+        let body = Node {
+            kind: Kind::View(vec![
+                text("Protocolo", 0x0014_2127),
+                text("Protocolo", 0x0114_2127),
+                text("Protocolo", 0x000e_4d42),
+            ]),
+            style: style(),
+        };
+        let document = Section {
+            background: None,
+            body,
+            first: None,
+            footer: Node {
+                kind: Kind::View(Vec::new()),
+                style: style(),
+            },
+            header: Node {
+                kind: Kind::View(Vec::new()),
+                style: style(),
+            },
+            margins: [8.0; 4],
+            size: [200.0, 240.0],
+        };
+        let layout = Layout {
+            fonts: &metrics,
+            images: &[],
+            lines: RefCell::default(),
+        };
+        let pages = layout.section(&document).expect("layout");
+        assert_eq!(layout.lines.borrow().len(), 3);
+        let painted = contents(&face, &pages[0]);
+        let rule = painted.find("0.6600 re").expect("underline");
+        let ink = painted.find("0.07843 0.12941 0.15294 rg").expect("ink");
+        let accent = painted.find("0.05490 0.30196 0.25882 rg").expect("accent");
+        assert_eq!(painted.matches("0.6600 re").count(), 1, "{painted}");
+        assert!(ink < rule, "{painted}");
+        assert!(rule < accent, "{painted}");
     }
 
     #[test]

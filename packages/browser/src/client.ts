@@ -30,7 +30,7 @@ import type {
   PdfComposeInput,
   PdfInspection,
   PdfNewSignatureFields,
-  PdfPagePixels,
+  PdfPageBitmap,
   PdfRenderInput,
   PdfPreparation,
   PdfPrepareOptions,
@@ -54,7 +54,7 @@ export class LocalClient extends Context.Service<
     readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
     readonly composePdf: (input: PdfComposeInput) => Effect.Effect<RevisionRef, LocalError>;
     readonly inspectPdf: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
-    readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPagePixels, LocalError>;
+    readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
     readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly collectTelemetry: () => Effect.Effect<void, LocalError>;
     readonly closeA1: () => Effect.Effect<void, LocalError>;
@@ -110,6 +110,7 @@ export class LocalClient extends Context.Service<
 
 export const LocalClientOptionsSchema = Schema.Struct({
   requestTimeout: Schema.optional(Schema.Duration),
+  prewarmOnIdle: Schema.optional(Schema.Boolean),
 });
 export type LocalClientOptions = (typeof LocalClientOptionsSchema)["Type"];
 
@@ -190,6 +191,17 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
               () => trace(send(request())),
               () => settle,
             );
+
+          if (options.prewarmOnIdle === true) {
+            yield* Effect.callback<void>((resume, signal) => {
+              const id = requestIdleCallback(() => resume(Effect.void));
+              signal.addEventListener("abort", () => cancelIdleCallback(id), { once: true });
+            }).pipe(
+              Effect.andThen(call(() => rpc.Prewarm(undefined))),
+              Effect.ignore,
+              Effect.forkScoped,
+            );
+          }
 
           return LocalClient.of({
             instanceId,

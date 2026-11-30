@@ -1,7 +1,7 @@
 import { Effect, Layer } from "effect";
 
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
-import { PdfCore, PdfCoreModule, makePdfCore } from "./pdf-core.js";
+import { PdfCore, PdfCoreModule, PdfCoreModuleLoader, makePdfCore } from "./pdf-core.js";
 
 const WASM_CONTENT_TYPE = "application/wasm";
 
@@ -42,6 +42,11 @@ export const pdfCoreBrowserModule: Effect.Effect<WebAssembly.Module, PdfCoreErro
 export const pdfCoreModuleBrowserLayer: Layer.Layer<PdfCoreModule, PdfCoreError> = Layer.effect(
   PdfCoreModule,
   pdfCoreBrowserModule,
+);
+
+export const pdfCoreModuleLoaderBrowserLayer: Layer.Layer<PdfCoreModuleLoader> = Layer.effect(
+  PdfCoreModuleLoader,
+  Effect.cached(pdfCoreBrowserModule),
 );
 
 export const pdfCoreBrowserLayer: Layer.Layer<PdfCore, PdfCoreError> = Layer.effect(
