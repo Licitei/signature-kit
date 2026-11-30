@@ -12,6 +12,26 @@ use crate::jpeg_encode::Encoder;
 use crate::jpeg_tables::LUMA_QUANT;
 use crate::resample::AreaRows;
 
+#[derive(Debug, Default)]
+struct RequantizationSample {
+    after: usize,
+    before: usize,
+    finished: bool,
+}
+
+impl RequantizationSample {
+    const fn negligible_gain(&self) -> bool {
+        self.before >= 4096 && self.after * 100 >= self.before * 99
+    }
+
+    fn observe(&mut self, input: &Block, output: &Block) {
+        if !self.finished {
+            self.before += ac_cost(input);
+            self.after += ac_cost(output);
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Stripe {
     data: Vec<u8>,
@@ -67,14 +87,24 @@ pub(crate) fn transcode(
     requested_quality: Option<u32>,
     color_transform: bool,
 ) -> Option<Vec<u8>> {
+    if bytes.len() < 1024 {
+        return None;
+    }
     let decoder = Decoder::new(bytes, color_transform)?;
     if (decoder.frame.width, decoder.frame.height) != input
         || decoder.frame.planes().count() != components
     {
         return None;
     }
-    let quality =
-        requested_quality.unwrap_or_else(|| decoder.luma_quant().map_or(85, source_quality));
+    let estimated_quality = decoder.luma_quant().map(source_quality);
+    if input == output
+        && requested_quality
+            .zip(estimated_quality)
+            .is_some_and(|(requested, existing)| requested >= existing)
+    {
+        return None;
+    }
+    let quality = requested_quality.unwrap_or_else(|| estimated_quality.unwrap_or(85).min(85));
     let luma = decoder.frame.planes().next()?;
     let factor = if luma.horizontal == 2 || luma.vertical == 2 {
         2
@@ -153,6 +183,7 @@ pub(crate) fn transcode(
 
 fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> Option<()> {
     let columns = encoder.columns();
+    let mut sample = RequantizationSample::default();
     let mut blocks: Vec<Vec<Block>> = planes
         .iter()
         .map(|plane| vec![[0; 64]; columns * plane.horizontal * plane.vertical])
@@ -167,9 +198,17 @@ fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> 
                 quant,
             } => {
                 let stride = columns * planes[index].horizontal;
-                blocks[index][y * stride + x] = encoder.requantize(index, block, quant);
+                let adjusted = encoder.requantize(index, block, quant);
+                sample.observe(block, &adjusted);
+                blocks[index][y * stride + x] = adjusted;
             }
-            RowEvent::End(_) => {
+            RowEvent::End(row) => {
+                if row == 3 {
+                    if sample.negligible_gain() {
+                        return None;
+                    }
+                    sample.finished = true;
+                }
                 for col in 0..columns {
                     for (index, plane) in planes.iter().enumerate() {
                         for y in 0..plane.vertical {
@@ -186,6 +225,16 @@ fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> 
     })
 }
 
+fn ac_cost(block: &Block) -> usize {
+    block[1..]
+        .iter()
+        .filter(|&&coefficient| coefficient != 0)
+        .map(|coefficient| {
+            usize::try_from(coefficient.unsigned_abs().ilog2()).unwrap_or_default() + 3
+        })
+        .sum()
+}
+
 fn source_quality(quant: &[u8; 64]) -> u32 {
     let sum: u32 = quant.iter().take(16).copied().map(u32::from).sum();
     let baseline: u32 = LUMA_QUANT.iter().take(16).copied().map(u32::from).sum();
@@ -195,7 +244,7 @@ fn source_quality(quant: &[u8; 64]) -> u32 {
     } else {
         (200 - scale) / 2
     };
-    quality.clamp(1, 85)
+    quality.clamp(1, 100)
 }
 
 #[cfg(test)]

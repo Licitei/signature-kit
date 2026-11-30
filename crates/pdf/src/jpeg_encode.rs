@@ -165,12 +165,11 @@ impl Encoder {
     }
 
     pub(crate) fn new(planes: &[Plane], icc: &[&[u8]], quality: u32, limit: usize) -> Option<Self> {
-        let cap = limit.saturating_add((limit / 8).min(2 << 20_u32));
         Self::with_tables(
             planes,
             icc,
             quality,
-            cap,
+            limit,
             standard_tables(planes.len()),
             true,
         )
@@ -185,6 +184,9 @@ impl Encoder {
     pub(crate) fn requantize(&self, index: usize, input: &Block, source: &[u8; 64]) -> Block {
         let steps = &self.components[usize::from(index != 0)].quant;
         array::from_fn(|coefficient| {
+            if input[coefficient] == 0 {
+                return 0;
+            }
             let value = i32::from(input[coefficient]) * i32::from(source[coefficient]);
             let step = i32::from(steps[coefficient]);
             let rounded = ((value.abs() + (step >> 1_u32)) / step) * value.signum();
