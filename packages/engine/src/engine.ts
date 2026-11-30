@@ -8,10 +8,15 @@ import type {
   PdfCoreOptimizeOptions,
   PdfCoreOptimizeResult,
   PdfCoreSignatureFields,
+  PdfCoreSplitOptions,
+  PdfCoreSplitPlan,
+  PdfCoreTransformOptions,
+  PdfCoreTransformSteps,
 } from "./wasm/config.js";
 import { PdfCore, pdfCoreBytesSource } from "./wasm/pdf-core.js";
 import type { PdfCoreSigningSession, PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
 import {
+  Array as Arr,
   Context,
   Duration,
   Effect,
@@ -36,6 +41,8 @@ import type {
   InstanceId,
   PdfInspection,
   PdfRenderInput,
+  PdfSplitResult,
+  PdfTransformResult,
   PdfViewport,
   RevisionRef,
 } from "./rpc.js";
@@ -53,6 +60,7 @@ const cmsHash = {
 
 type DetachedSigner = Effect.Success<ReturnType<typeof makeDetachedSigner>>;
 const storeRevision = Symbol();
+const storeDocuments = Symbol();
 type RevisionBytes = {
   readonly parts: ReadonlyArray<Uint8Array<ArrayBuffer>>;
   readonly byteLength: number;
@@ -70,6 +78,9 @@ export class Documents extends Context.Service<
       source: RevisionBytes,
       appendix: Uint8Array,
     ) => Effect.Effect<RevisionRef, LocalError>;
+    readonly [storeDocuments]: (
+      bytes: readonly [Uint8Array<ArrayBuffer>, ...ReadonlyArray<Uint8Array<ArrayBuffer>>],
+    ) => Effect.Effect<PdfSplitResult["revisions"], LocalError>;
     readonly [loadRevision]: (handle: Handle) => Effect.Effect<RevisionBytes, LocalError>;
     readonly retain: (revision: RevisionRef) => Effect.Effect<RevisionRef, LocalError>;
     readonly read: (revision: RevisionRef) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
@@ -145,14 +156,32 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
         return stored.value;
       });
 
-      const store = Effect.fnUntraced(function* (revision: RevisionBytes) {
-        const { byteLength } = revision;
-        const handle = Handle.make(`${prefix}${crypto.randomUUID()}`);
-        const stored = yield* Ref.modify(documents, (current) =>
-          current === undefined ? [false, current] : [true, HashMap.set(current, handle, revision)],
-        );
+      const storeBatch = Effect.fnUntraced(function* (
+        revisions: readonly [RevisionBytes, ...ReadonlyArray<RevisionBytes>],
+      ) {
+        const entries = Arr.map(revisions, (revision) => ({
+          handle: Handle.make(`${prefix}${crypto.randomUUID()}`),
+          revision,
+        }));
+        const stored = yield* Ref.modify(documents, (current) => {
+          if (current === undefined) return [false, current];
+          const next = HashMap.mutate(current, (map) => {
+            for (const { handle, revision } of entries) {
+              HashMap.set(map, handle, revision);
+            }
+          });
+          return [true, next];
+        });
         if (!stored) return yield* new LocalError({ code: "runtimeClosed" });
-        return { handle, byteLength };
+        return Arr.map(entries, ({ handle, revision }) => ({
+          handle,
+          byteLength: revision.byteLength,
+        }));
+      });
+
+      const store = Effect.fnUntraced(function* (revision: RevisionBytes) {
+        const [ref] = yield* storeBatch([revision]);
+        return ref;
       });
 
       const readRevision = Effect.fnUntraced(function* (revision: RevisionRef) {
@@ -169,6 +198,17 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
           const byteLength = source.byteLength + appendix.byteLength;
           const hash = yield* makeRevisionHash(core, parts, byteLength, source.hash);
           return yield* store({ parts, byteLength, hash });
+        }),
+        [storeDocuments]: Effect.fnUntraced(function* (bytes) {
+          const revisions = yield* Effect.forEach(bytes, (pdf) =>
+            Effect.gen(function* () {
+              const parts = [pdf];
+              const byteLength = pdf.byteLength;
+              const hash = yield* makeRevisionHash(core, parts, byteLength);
+              return { parts, byteLength, hash };
+            }),
+          );
+          return yield* storeBatch(revisions);
         }),
         [loadRevision]: load,
         open: Effect.fn(
@@ -443,6 +483,16 @@ export class PdfEngine extends Context.Service<
       { readonly revision: RevisionRef; readonly stats: PdfCoreOptimizeResult["stats"] },
       LocalError
     >;
+    readonly transform: (
+      revision: RevisionRef,
+      steps: PdfCoreTransformSteps,
+      options?: PdfCoreTransformOptions,
+    ) => Effect.Effect<PdfTransformResult, LocalError>;
+    readonly split: (
+      revision: RevisionRef,
+      plan: PdfCoreSplitPlan,
+      options?: PdfCoreSplitOptions,
+    ) => Effect.Effect<PdfSplitResult, LocalError>;
     readonly renderPage: (
       input: PdfRenderInput,
     ) => Effect.Effect<
@@ -590,6 +640,51 @@ export const pdfEngineLayer = Layer.effectContext(
             return { revision: stored, stats: optimized.stats };
           },
           (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.optimize")),
+        ),
+        transform: Effect.fn(
+          function* (revision, steps, options = {}) {
+            const { parts, byteLength } = yield* documents[loadRevision](revision.handle);
+            if (revision.byteLength !== byteLength) {
+              return yield* new LocalError({ code: "preparationStale" });
+            }
+            const bytes =
+              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
+            const transformed = yield* core
+              .transform(bytes, steps, options)
+              .pipe(
+                Effect.mapError(
+                  ({ code }) => new LocalError({ code: "pdfTransformFailed", pdfCode: code }),
+                ),
+              );
+            const [stored] = yield* documents[storeDocuments]([transformed]);
+            return { revision: stored };
+          },
+          (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.transform")),
+        ),
+        split: Effect.fn(
+          function* (revision, plan, options = {}) {
+            const { parts, byteLength } = yield* documents[loadRevision](revision.handle);
+            if (revision.byteLength !== byteLength) {
+              return yield* new LocalError({ code: "preparationStale" });
+            }
+            const bytes =
+              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
+            const documentsOut = yield* core
+              .split(bytes, plan, options)
+              .pipe(
+                Effect.mapError(
+                  ({ code }) => new LocalError({ code: "pdfSplitFailed", pdfCode: code }),
+                ),
+              );
+            const revisions = yield* documents[storeDocuments](
+              Arr.map(documentsOut, ({ bytes }) => bytes),
+            );
+            const overBudget = documentsOut.flatMap(({ overBudget: flagged }, index) =>
+              flagged ? [index] : [],
+            );
+            return { revisions, overBudget };
+          },
+          (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.split")),
         ),
         renderPage: Effect.fn(
           function* ({ handle, pageIndex, scale, rotation = 0 }) {

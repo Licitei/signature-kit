@@ -66,6 +66,8 @@ export const localHandlersLayer = <E, R>(viewer: Effect.Effect<ViewerHandlers, E
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
         PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
+        PdfTransform: ({ revision, steps, options }) => pdf.transform(revision, steps, options),
+        PdfSplit: ({ revision, plan, options }) => pdf.split(revision, plan, options),
         A1Open: a1.open,
         A1Close: a1.close,
         PdfSignatureFields: ({ revision }) => signatures.fields(revision),
