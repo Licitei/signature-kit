@@ -385,6 +385,7 @@ async function bench(dir: string) {
         process.exitCode = 1;
       if (matchingWasmDigest === false) process.exitCode = 1;
     }
+    compareNativeTrials(basename(file), samples);
     if (failed.size > 0) process.exitCode = 1;
   }
 }
@@ -393,10 +394,61 @@ function best(rows: readonly Stats[] | undefined): Stats | undefined {
   return rows?.reduce((left, right) => (left.wallMs <= right.wallMs ? left : right));
 }
 
+function median(values: readonly number[]) {
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  const right = sorted[middle] ?? 0;
+  return sorted.length % 2 === 0 ? ((sorted[middle - 1] ?? right) + right) / 2 : right;
+}
+
+function compareNativeTrials(file: string, samples: ReadonlyMap<string, Stats[]>) {
+  const baseline = samples.get("native-baseline");
+  const control = samples.get("native-control");
+  const candidate = samples.get("native");
+  if (baseline === undefined || control === undefined || candidate === undefined) return;
+  if (baseline.length !== control.length || baseline.length !== candidate.length) return;
+  const controls: number[] = [];
+  const gains: number[] = [];
+  let matchingDigest = true;
+  for (const [index, first] of baseline.entries()) {
+    const second = control[index];
+    const next = candidate[index];
+    if (second === undefined || next === undefined) continue;
+    controls.push(Math.abs(first.cpuMs - second.cpuMs));
+    gains.push((first.cpuMs + second.cpuMs) / 2 - next.cpuMs);
+    matchingDigest &&= first.digest === second.digest && first.digest === next.digest;
+  }
+  const controlSpreadMs = Math.max(...controls);
+  const pairedMedianGainMs = median(gains);
+  console.log(
+    JSON.stringify({
+      file,
+      comparison: "native-aab",
+      trials: gains.length,
+      controlSpreadMs,
+      pairedMedianGainMs,
+      minBaselineCpuMs: Math.min(...baseline.map(({ cpuMs }) => cpuMs)),
+      minControlCpuMs: Math.min(...control.map(({ cpuMs }) => cpuMs)),
+      minCandidateCpuMs: Math.min(...candidate.map(({ cpuMs }) => cpuMs)),
+      matchingDigest,
+      beatsControlSpread:
+        gains.length >= 9 && matchingDigest && pairedMedianGainMs > controlSpreadMs,
+    }),
+  );
+}
+
 function childMeasure(mode: string, file: string, pages: number, workers: number): Stats {
+  const nativeBaseline = mode === "native-baseline" || mode === "native-control";
+  const native = mode === "native" || nativeBaseline;
+  const executable = nativeBaseline
+    ? process.env.SIGNATURE_KIT_BOOK_NATIVE_BASELINE
+    : (process.env.SIGNATURE_KIT_BOOK_NATIVE ?? "target/release/examples/book");
+  if (native && executable === undefined) {
+    throw new Error("Set SIGNATURE_KIT_BOOK_NATIVE_BASELINE for native control trials");
+  }
   const cmd =
-    mode === "native"
-      ? [process.env.SIGNATURE_KIT_BOOK_NATIVE ?? "target/release/examples/book", file]
+    native && executable !== undefined
+      ? [executable, file]
       : [
           process.execPath,
           import.meta.filename,
@@ -412,7 +464,7 @@ function childMeasure(mode: string, file: string, pages: number, workers: number
       result.stderr.toString() ||
         `Benchmark process exited with status ${result.exitCode ?? result.signalCode}`,
     );
-  if (mode === "native") {
+  if (native) {
     return {
       ...JSON.parse(result.stderr.toString()),
       bytesRead: statSync(file).size,

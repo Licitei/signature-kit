@@ -409,6 +409,13 @@ path. Lazy worker results report how many workers needed full-file recovery.
 Set `SIGNATURE_KIT_BOOK_REQUIRE_LAZY=1` to require sparse reads. The benchmark
 skips when `SIGNATURE_KIT_BOOK_CORPUS` is unset.
 
+For a native optimization, point `SIGNATURE_KIT_BOOK_NATIVE_BASELINE` at a
+preserved release binary. Set
+`SIGNATURE_KIT_BOOK_MODES=native-baseline,native-control,native` and
+`SIGNATURE_KIT_BOOK_TRIALS=9` to rotate two runs of that binary and one run
+of the candidate. The comparison checks identical output and compares the
+median paired CPU gain with the largest CPU difference between the controls.
+
 #### Markdown rendering
 
 A separate paired run compared whole-document Markdown before and after removing temporary renderer allocations. Each of the 30 procurement PDFs warmed up both builds and contributed five timed calls per build in alternating order. The median paired latency improved **2.35%**. The candidate was faster on 26 of 30 files. Across the corpus, p50 moved from 67.49 to 66.61 ms, p90 from 1.519 to 1.524 s, and the slowest file from 2.282 to 2.118 s. Output hashes matched on all 30 files. The optimized Wasm was 1,144,819 bytes.
