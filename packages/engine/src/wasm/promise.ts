@@ -26,7 +26,7 @@ export type PdfCorePromiseDocument = PromiseMethods<Omit<PdfCoreLazyDocument, "s
 };
 
 export type PdfCoreClient = PromiseMethods<
-  Omit<PdfCoreService, "openLazy" | "openSigningDocument">
+  Omit<PdfCoreService, "openLazy" | "openSigningDocument" | "sha2">
 > & {
   readonly openLazy: (
     source: PdfCorePromiseRangeSource,
@@ -69,6 +69,7 @@ const openLazy = (
       const close = () => run(Scope.close(scope, Exit.void));
       return {
         text: (...args: Parameters<PdfCoreLazyDocument["text"]>) => run(document.text(...args)),
+        book: (...args: Parameters<PdfCoreLazyDocument["book"]>) => run(document.book(...args)),
         tables: (...args: Parameters<PdfCoreLazyDocument["tables"]>) =>
           run(document.tables(...args)),
         pageDiagnostics: (...args: Parameters<PdfCoreLazyDocument["pageDiagnostics"]>) =>
@@ -87,6 +88,9 @@ const toClient = (core: PdfCoreService): PdfCoreClient => ({
   wasmMemoryBytes: () => run(core.wasmMemoryBytes()),
   inspect: (...args) => run(core.inspect(...args)),
   text: (...args) => run(core.text(...args)),
+  book: (...args) => run(core.book(...args)),
+  bookPlan: (...args) => run(core.bookPlan(...args)),
+  bookPlanned: (...args) => run(core.bookPlanned(...args)),
   tables: (...args) => run(core.tables(...args)),
   pageDiagnostics: (...args) => run(core.pageDiagnostics(...args)),
   signatures: (...args) => run(core.signatures(...args)),
@@ -96,6 +100,7 @@ const toClient = (core: PdfCoreService): PdfCoreClient => ({
   revisionComplete: (...args) => run(core.revisionComplete(...args)),
   document: (...args) => run(core.document(...args)),
   edit: (...args) => run(core.edit(...args)),
+  optimize: (...args) => run(core.optimize(...args)),
   merge: (...args) => run(core.merge(...args)),
   transform: (...args) => run(core.transform(...args)),
   split: (...args) => run(core.split(...args)),

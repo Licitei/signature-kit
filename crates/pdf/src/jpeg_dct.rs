@@ -1,0 +1,144 @@
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "fixed 8 by 8 transforms use bounded sample and coefficient ranges"
+)]
+
+use core::array;
+
+use crate::jpeg_decode::Block;
+use crate::jpeg_tables::ZIGZAG;
+
+const INVERSE: [[i32; 8]; 8] = [
+    [1448, 2009, 1892, 1703, 1448, 1138, 784, 400],
+    [1448, 1703, 784, -400, -1448, -2009, -1892, -1138],
+    [1448, 1138, -784, -2009, -1448, 400, 1892, 1703],
+    [1448, 400, -1892, -1138, 1448, 1703, -784, -2009],
+    [1448, -400, -1892, 1138, 1448, -1703, -784, 2009],
+    [1448, -1138, -784, 2009, -1448, -400, 1892, -1703],
+    [1448, -1703, 784, 400, -1448, 2009, -1892, 1138],
+    [1448, -2009, 1892, -1703, 1448, -1138, 784, -400],
+];
+
+const FORWARD_SCALE: [i32; 64] = [
+    0x4000, 22725, 21407, 19266, 0x4000, 12873, 8867, 4520, 22725, 31521, 29692, 26722, 22725,
+    17855, 12299, 6270, 21407, 29692, 27969, 25172, 21407, 16819, 11585, 5906, 19266, 26722, 25172,
+    22654, 19266, 15137, 10426, 5315, 0x4000, 22725, 21407, 19266, 0x4000, 12873, 8867, 4520,
+    12873, 17855, 16819, 15137, 12873, 10114, 6967, 3552, 8867, 12299, 11585, 10426, 8867, 6967,
+    4799, 2446, 4520, 6270, 5906, 5315, 4520, 3552, 2446, 1247,
+];
+
+pub(crate) fn inverse(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    let mut natural = [0_i32; 64];
+    for ((&index, &coefficient), &step) in ZIGZAG.iter().zip(block).zip(quant) {
+        let value = i32::from(coefficient) * i32::from(step);
+        if !(-0x8000_i32..=0x7fff_i32).contains(&value) {
+            return None;
+        }
+        natural[index] = value;
+    }
+    if natural[1..].iter().all(|&value| value == 0_i32) {
+        return Some([sample((natural[0] + 4) >> 3); 64]);
+    }
+
+    let mut pass = [[0_i32; 8]; 8];
+    for (row, values) in natural.as_chunks::<8>().0.iter().enumerate() {
+        if values[1..].iter().all(|&value| value == 0_i32) {
+            pass[row].fill((values[0] * 1_448_i32 + 2_048_i32) >> 12_i32);
+        } else {
+            for (target, weights) in pass[row].iter_mut().zip(INVERSE.iter()) {
+                *target = (dot(values, weights) + 2_048_i32) >> 12_i32;
+            }
+        }
+    }
+    let mut output = [0; 64];
+    for x in 0..8 {
+        let column = pass.map(|row| row[x]);
+        for (y, weights) in INVERSE.iter().enumerate() {
+            output[y * 8 + x] = sample((dot(&column, weights) + 2048) >> 12);
+        }
+    }
+    Some(output)
+}
+
+fn dot(values: &[i32; 8], weights: &[i32; 8]) -> i32 {
+    values
+        .iter()
+        .zip(weights)
+        .map(|(value, weight)| value * weight)
+        .sum()
+}
+
+fn sample(value: i32) -> u8 {
+    u8::try_from((value + 128).clamp(0, 255)).unwrap_or_default()
+}
+
+pub(crate) fn divisors(quant: &[u8; 64]) -> [i32; 64] {
+    array::from_fn(|index| {
+        (i32::from(quant[index]) * FORWARD_SCALE[ZIGZAG[index]] * 8_i32 + 32_i32) >> 6_i32
+    })
+}
+
+pub(crate) fn forward(samples: &[u8; 64], divisors: &[i32; 64]) -> Block {
+    let mut transformed = [[0_i32; 8]; 8];
+    for (row, samples_row) in transformed.iter_mut().zip(samples.as_chunks::<8>().0) {
+        *row = butterfly(samples_row.map(|value| (i32::from(value) - 128_i32) << 3_i32));
+    }
+    let mut natural = [0_i32; 64];
+    for x in 0..8 {
+        for (y, value) in butterfly(transformed.map(|row| row[x]))
+            .into_iter()
+            .enumerate()
+        {
+            natural[y * 8 + x] = value;
+        }
+    }
+    array::from_fn(|index| {
+        let value = natural[ZIGZAG[index]];
+        let divisor = divisors[index];
+        let rounded = (((value.abs() << 5_i32) + (divisor >> 1_i32)) / divisor) * value.signum();
+        let minimum = if index == 0 { -1_024_i32 } else { -1_023_i32 };
+        i16::try_from(rounded.clamp(minimum, 1_023_i32)).unwrap_or_default()
+    })
+}
+
+const fn butterfly([x0, x1, x2, x3, x4, x5, x6, x7]: [i32; 8]) -> [i32; 8] {
+    let a0 = x0 + x7;
+    let a1 = x1 + x6;
+    let a2 = x2 + x5;
+    let a3 = x3 + x4;
+    let a4 = x3 - x4;
+    let a5 = x2 - x5;
+    let a6 = x1 - x6;
+    let a7 = x0 - x7;
+    let b0 = a0 + a3;
+    let b1 = a1 + a2;
+    let b2 = a1 - a2;
+    let b3 = a0 - a3;
+    let even = fixed(b2 + b3, 2896);
+    let odd0 = a4 + a5;
+    let odd1 = a5 + a6;
+    let odd2 = a6 + a7;
+    let rotation = fixed(odd0 - odd2, 1567);
+    let low = fixed(odd0, 2217) + rotation;
+    let high = fixed(odd2, 5352) + rotation;
+    let mid = fixed(odd1, 2896);
+    let plus = a7 + mid;
+    let minus = a7 - mid;
+    [
+        b0 + b1,
+        plus + high,
+        b3 + even,
+        minus - low,
+        b0 - b1,
+        minus + low,
+        b3 - even,
+        plus - high,
+    ]
+}
+
+const fn fixed(value: i32, factor: i32) -> i32 {
+    (value * factor + 2048) >> 12
+}

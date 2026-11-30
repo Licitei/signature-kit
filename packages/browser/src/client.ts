@@ -30,7 +30,9 @@ import type {
   PdfComposeInput,
   PdfInspection,
   PdfNewSignatureFields,
-  PdfPagePixels,
+  PdfOptimizeInput,
+  PdfOptimizeResult,
+  PdfPageBitmap,
   PdfRenderInput,
   PdfPreparation,
   PdfPrepareOptions,
@@ -54,7 +56,11 @@ export class LocalClient extends Context.Service<
     readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
     readonly composePdf: (input: PdfComposeInput) => Effect.Effect<RevisionRef, LocalError>;
     readonly inspectPdf: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
-    readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPagePixels, LocalError>;
+    readonly optimizePdf: (
+      revision: RevisionRef,
+      options?: PdfOptimizeInput["options"],
+    ) => Effect.Effect<PdfOptimizeResult, LocalError>;
+    readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
     readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly collectTelemetry: () => Effect.Effect<void, LocalError>;
     readonly closeA1: () => Effect.Effect<void, LocalError>;
@@ -110,6 +116,7 @@ export class LocalClient extends Context.Service<
 
 export const LocalClientOptionsSchema = Schema.Struct({
   requestTimeout: Schema.optional(Schema.Duration),
+  prewarmOnIdle: Schema.optional(Schema.Boolean),
 });
 export type LocalClientOptions = (typeof LocalClientOptionsSchema)["Type"];
 
@@ -191,6 +198,17 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
               () => settle,
             );
 
+          if (options.prewarmOnIdle === true) {
+            yield* Effect.callback<void>((resume, signal) => {
+              const id = requestIdleCallback(() => resume(Effect.void));
+              signal.addEventListener("abort", () => cancelIdleCallback(id), { once: true });
+            }).pipe(
+              Effect.andThen(call(() => rpc.Prewarm(undefined))),
+              Effect.ignore,
+              Effect.forkScoped,
+            );
+          }
+
           return LocalClient.of({
             instanceId,
             prewarm: () => call(() => rpc.Prewarm(undefined)),
@@ -201,6 +219,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             releaseDocument: (handle) => call(() => rpc.DocumentsRelease({ handle })),
             composePdf: (input) => call(() => rpc.PdfCompose(input)),
             inspectPdf: (handle) => call(() => rpc.PdfInspect({ handle })),
+            optimizePdf: (revision, options) => call(() => rpc.PdfOptimize({ revision, options })),
             renderPage: (input) => call(() => rpc.PdfRenderPage(input)),
             openA1: ({ pfx, password }) =>
               call(() =>

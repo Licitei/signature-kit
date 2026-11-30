@@ -27,8 +27,12 @@ import {
   signingHelperHandlersLayer,
 } from "@signature-kit/engine/signing-helper";
 import { localTelemetryLayer, TelemetryOptionsSchema } from "@signature-kit/engine/telemetry";
-import { pdfCoreModuleBrowserLayer } from "@signature-kit/engine/wasm/browser";
-import { PdfCoreModule, pdfCoreModuleLayer } from "@signature-kit/engine/wasm/pdf-core";
+import { pdfCoreModuleLoaderBrowserLayer } from "@signature-kit/engine/wasm/browser";
+import {
+  PdfCoreModule,
+  pdfCoreLazyModuleLayer,
+  pdfCoreModuleLayer,
+} from "@signature-kit/engine/wasm/pdf-core";
 import { batchDatabase, indexedDbBatchStorageLayer } from "./batch-storage.js";
 import { SigningPoolSizeSchema, signingPoolLayer } from "./signing-pool.js";
 
@@ -61,6 +65,7 @@ export const localHandlersLayer = <E, R>(viewer: Effect.Effect<ViewerHandlers, E
         DocumentsDigest: ({ revision }) => documents.digest(revision),
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
+        PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
         A1Open: a1.open,
         A1Close: a1.close,
         PdfSignatureFields: ({ revision }) => signatures.fields(revision),
@@ -158,8 +163,8 @@ export const localWorkerRuntime = <E>(
           Layer.provide(pdfSignaturesLayer),
           Layer.provide(pdfEngineLayer),
           Layer.provide(localRuntimeLayer()),
-          Layer.provide(pdfCoreModuleLayer),
-          Layer.provide(pdfCoreModuleBrowserLayer),
+          Layer.provide(pdfCoreLazyModuleLayer),
+          Layer.provide(pdfCoreModuleLoaderBrowserLayer),
         ),
       ),
       Layer.provide(

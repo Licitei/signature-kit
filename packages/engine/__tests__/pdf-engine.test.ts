@@ -75,6 +75,23 @@ it.effect("inspects and renders a cropped, rotated document through one cached W
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("optimizes a document revision into a new immutable revision", () =>
+  Effect.gen(function* () {
+    const documents = yield* Documents;
+    const pdf = yield* PdfEngine;
+    const input = createPages(2);
+    const original = yield* documents.open(input);
+    const optimized = yield* pdf.optimize(original);
+    expect(optimized.stats.inputBytes).toBe(input.byteLength);
+    expect(optimized.stats.outputBytes).toBeGreaterThan(0);
+    expect(yield* documents.export(original.handle)).toEqual(input);
+    const inspection = yield* pdf.inspect(optimized.revision.handle);
+    expect(inspection.pageCount).toBe(2);
+    yield* documents.release(original.handle);
+    yield* documents.release(optimized.revision.handle);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("closes the parsed cache and the document store with the layer scope", () =>
   Effect.gen(function* () {
     const { documents, pdf, handle } = yield* Effect.scoped(

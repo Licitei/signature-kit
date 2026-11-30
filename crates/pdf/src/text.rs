@@ -473,6 +473,7 @@ pub(crate) enum Reposition {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Capture {
     pub reposition: Reposition,
+    pub skip_rulings: bool,
     pub split_style: bool,
     pub structure: bool,
 }
@@ -545,6 +546,7 @@ pub(crate) struct Session {
     fonts: FontCache,
     forms: FormCache,
     generation: u32,
+    page_scope: Option<Scope>,
     scopes: u32,
     skipped: HashSet<ObjRef>,
 }
@@ -1035,7 +1037,7 @@ impl Interpreter<'_, '_, '_> {
         curves: &mut u32,
     ) -> bool {
         let Some(scan) = self.scan.as_deref_mut() else {
-            return self.path_operator(code, operands, state, path);
+            return !self.capture.skip_rulings && self.path_operator(code, operands, state, path);
         };
         graphics(scan, code, curves)
     }
@@ -1842,6 +1844,18 @@ fn extract_page(
     scan: Option<&mut PageScan>,
 ) -> Outcome<PageContent> {
     let content = document.content(page)?;
+    interpret_content(document, page, limits, capture, session, scan, &content)
+}
+
+pub(crate) fn interpret_content(
+    document: &Document<'_>,
+    page: &Page,
+    limits: &Limits,
+    capture: Capture,
+    session: &mut Session,
+    scan: Option<&mut PageScan>,
+    content: &[u8],
+) -> Outcome<PageContent> {
     if content.is_empty() {
         return Ok(PageContent::default());
     }
@@ -1879,19 +1893,34 @@ fn extract_page(
         actual: None,
         actual_emitted: false,
     };
-    let mut scope = Scope::new(
-        interpreter.next_scope(),
-        Rc::clone(&page.resources),
-        page.resources_ref,
-    );
+    let reusable_scope =
+        capture.skip_rulings && page.resources_ref.is_some() && !document.was_repaired();
+    let mut scope = session
+        .page_scope
+        .take()
+        .filter(|cached| reusable_scope && cached.origin == page.resources_ref)
+        .unwrap_or_else(|| {
+            Scope::new(
+                interpreter.next_scope(),
+                Rc::clone(&page.resources),
+                page.resources_ref,
+            )
+        });
     let mut state = GState::initial();
     let mut matrices = TextMatrices {
         tm: IDENTITY,
         tlm: IDENTITY,
     };
     let outcome = interpreter
-        .run(&content, &mut scope, &mut state, &mut matrices, 0)
+        .run(content, &mut scope, &mut state, &mut matrices, 0)
         .and_then(|()| interpreter.flush());
+    if reusable_scope
+        && outcome.is_ok()
+        && !document.was_repaired()
+        && document.pending_reads() == 0
+    {
+        session.page_scope = Some(scope);
+    }
     session.fonts = mem::take(&mut interpreter.fonts);
     session.forms = mem::take(&mut interpreter.forms);
     session.skipped = mem::take(&mut interpreter.skipped);
@@ -2175,6 +2204,7 @@ mod tests {
             },
             structure: false,
             split_style: false,
+            skip_rulings: false,
         };
         extract_content(document, page, limits, capture, session)
     }
@@ -2458,6 +2488,7 @@ mod tests {
             reposition: Reposition::Split,
             structure: true,
             split_style: false,
+            skip_rulings: false,
         };
         extract_content(
             &document,
@@ -2569,6 +2600,7 @@ mod tests {
             reposition: Reposition::Split,
             structure: false,
             split_style: false,
+            skip_rulings: false,
         };
         extract_content(
             &document,
@@ -2652,6 +2684,7 @@ mod tests {
             reposition: Reposition::Split,
             structure: true,
             split_style: false,
+            skip_rulings: false,
         };
         let result = extract_content(
             &document,

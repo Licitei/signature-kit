@@ -2,6 +2,7 @@ import * as asn1js from "asn1js";
 import { Effect, Option, Schema } from "effect";
 import * as pkijs from "pkijs";
 import { Hex } from "effect/encoding";
+import { A1Hash } from "../a1-certificate.js";
 import { embeddedRevocation } from "../validation/revocation.js";
 import {
   VerifyDetachedSignedDataEvidenceInputSchema,
@@ -38,9 +39,48 @@ const signerSerialHex = (signed: pkijs.SignedData): string | null => {
   return Hex.encode(view);
 };
 
+export type DetachedContent = {
+  readonly byteLength: number;
+  readonly bytes: () => Uint8Array;
+  readonly digest: (hash: A1Hash) => Effect.Effect<Uint8Array<ArrayBuffer>, CmsError>;
+};
+
+const verifyCmsWithDigest = (
+  engine: pkijs.ICryptoEngine,
+  data: ArrayBuffer,
+  hash: A1Hash,
+  digest: ArrayBuffer,
+) => {
+  let consumed = false;
+  const proxy = new Proxy(engine, {
+    get(target, property) {
+      if (property === "digest") {
+        return (algorithm: AlgorithmIdentifier, input: BufferSource) => {
+          const name = typeof algorithm === "string" ? algorithm : algorithm.name;
+          if (
+            ArrayBuffer.isView(input) &&
+            input.buffer === data &&
+            input.byteOffset === 0 &&
+            input.byteLength === data.byteLength &&
+            name.toUpperCase() === hash
+          ) {
+            consumed = true;
+            return Promise.resolve(digest);
+          }
+          return target.digest(algorithm, input);
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { proxy, consumed: () => consumed };
+};
+
 const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
   input: VerifyDetachedSignedDataEvidenceInput,
   checkRevocation: boolean,
+  detached?: DetachedContent,
 ) {
   const valid = yield* Schema.decodeUnknownEffect(VerifyDetachedSignedDataEvidenceInputSchema)(
     input,
@@ -143,7 +183,7 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
   const checkChain = trustedCerts.length > 0;
   yield* Effect.annotateCurrentSpan({
     "signature_kit.cms.bytes": valid.cms.byteLength,
-    "signature_kit.cms.content_bytes": valid.content.byteLength,
+    "signature_kit.cms.content_bytes": detached?.byteLength ?? valid.content.byteLength,
     "signature_kit.cms.certificate_count": signed.certificates?.length ?? 0,
     "signature_kit.cms.trusted_root_count": trustedCerts.length,
     "signature_kit.cms.chain_checked": checkChain,
@@ -167,16 +207,38 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     delete signed.crls;
     delete signed.ocsps;
   }
+  const engine = pkijs.getCrypto(true);
+  const digestAlgorithm =
+    detached !== undefined && detached.byteLength > 0 && signer?.signedAttrs !== undefined
+      ? engine.getAlgorithmByOID(signer.digestAlgorithm.algorithmId)
+      : undefined;
+  const name =
+    digestAlgorithm !== undefined && "name" in digestAlgorithm ? digestAlgorithm.name : undefined;
+  const hash =
+    typeof name === "string"
+      ? A1Hash.literals.find((hashName) => hashName === name.toUpperCase())
+      : undefined;
+  const data =
+    hash === undefined
+      ? new Uint8Array(detached?.bytes() ?? valid.content).buffer
+      : new ArrayBuffer(1);
+  const digestAdapter =
+    detached !== undefined && hash !== undefined
+      ? verifyCmsWithDigest(engine, data, hash, (yield* detached.digest(hash)).buffer)
+      : undefined;
   const verification = yield* Effect.promise(() =>
-    signed.verify({
-      signer: 0,
-      data: new Uint8Array(valid.content).buffer,
-      checkChain,
-      ...(valid.at === undefined ? {} : { checkDate: valid.at }),
-      trustedCerts,
-      passedWhenNotRevValues: false,
-      extendedMode: true,
-    }),
+    signed.verify(
+      {
+        signer: 0,
+        data,
+        checkChain,
+        ...(valid.at === undefined ? {} : { checkDate: valid.at }),
+        trustedCerts,
+        passedWhenNotRevValues: false,
+        extendedMode: true,
+      },
+      digestAdapter?.proxy ?? engine,
+    ),
   ).pipe(
     Effect.catchDefect((cause) =>
       Schema.decodeUnknownEffect(SignedDataVerifyErrorSchema)(cause).pipe(
@@ -194,7 +256,7 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
   );
 
   const result: CmsVerifyResult = {
-    valid: verification.signatureVerified === true,
+    valid: verification.signatureVerified === true && (digestAdapter?.consumed() ?? true),
     chainValid: checkChain ? verification.signerCertificateVerified === true : false,
     revocationStatus:
       checkChain && checkRevocation && revocation.ocsp.length + revocation.crls.length > 0
@@ -217,8 +279,10 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
   };
 });
 
-export const verifyDetachedSignedDataEvidence = (input: VerifyDetachedSignedDataEvidenceInput) =>
-  verifySignedData(input, false);
+export const verifyDetachedSignedDataEvidence = (
+  input: Omit<VerifyDetachedSignedDataEvidenceInput, "content">,
+  content: DetachedContent,
+) => verifySignedData({ ...input, content: new Uint8Array(0) }, false, content);
 
 export const verifyDetachedSignedData = (
   input: VerifyDetachedSignedDataInput,

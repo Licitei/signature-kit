@@ -14,7 +14,7 @@ use signature_kit_pdf_core::{
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 use crate::spec::{PathCommand, TextStyle};
-use crate::text::{Line, Symbol, glyph};
+use crate::text::{Letter, Line, Symbol, glyph};
 
 #[derive(Debug)]
 struct Writer<'data> {
@@ -162,8 +162,13 @@ impl Writer<'_> {
         out: &mut String,
         page: PageContext,
         item: &Item<'_>,
-    ) -> Outcome<Option<u32>> {
-        let area = item.area;
+        origin_x: f64,
+        origin_y: f64,
+        annotations: &mut Vec<u32>,
+    ) -> Outcome<()> {
+        let mut area = item.area;
+        area.x += origin_x;
+        area.y += origin_y;
         out.push_str("q\n");
         if item.opacity < 1.0_f64 {
             let opacity = format!("{:.0}", item.opacity * 1_000.0_f64)
@@ -178,10 +183,15 @@ impl Writer<'_> {
             }
             let _written: FmtResult = writeln!(out, "/GS{opacity} gs");
         }
-        let annotation = match &item.paint {
+        match &item.paint {
+            Paint::Group(degrees, children) => {
+                spin(out, page.height, area, *degrees);
+                for child in children {
+                    self.item(out, page, child, area.x, area.y, annotations)?;
+                }
+            }
             Paint::Shape(fill, commands) => {
                 paint_shape(out, page.height, area, *fill, commands);
-                None
             }
             Paint::Image(index, cover) => {
                 let image = self
@@ -189,7 +199,6 @@ impl Writer<'_> {
                     .get(usize::try_from(*index).unwrap_or(usize::MAX))
                     .ok_or_else(|| Failure::request("Unknown image"))?;
                 paint_image(out, page.height, area, *index, *cover, image.size);
-                None
             }
             Paint::Link(uri) => {
                 if !["https://", "http://", "mailto:"]
@@ -201,16 +210,60 @@ impl Writer<'_> {
                 }
                 let rect = pdf_rect(page.height, area);
                 let encoded = literal_bytes(uri);
-                Some(self.pdf.add(format!("<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>")))
+                annotations.push(self.pdf.add(format!("<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>")));
             }
-            Paint::Anchor(name, field) => self.anchor(out, page, area, name, *field)?,
-            Paint::Text(line) => {
-                self.text(out, page, area, line)?;
-                None
+            Paint::Anchor(name, field) => {
+                if let Some(annotation) = self.anchor(out, page, area, name, *field)? {
+                    annotations.push(annotation);
+                }
             }
-        };
+            Paint::Text(line) => self.text(out, page, area, line)?,
+        }
         out.push_str("Q\n");
-        Ok(annotation)
+        Ok(())
+    }
+
+    fn paint_rules(
+        &self,
+        out: &mut String,
+        baseline: f64,
+        origin: f64,
+        line: &Line,
+        current: &str,
+        total: &str,
+    ) -> Outcome<()> {
+        let mut reduction = 0.0_f64;
+        for letter in &line.letters {
+            if let Symbol::Counter(kind) = letter.symbol {
+                let text = if kind == 3 { current } else { total };
+                reduction += letter.advance - self.counter_width(letter.style, text)?;
+            }
+        }
+        let mut x = line_origin(origin, line, reduction);
+        let mut span: Option<(f64, TextStyle)> = None;
+        for letter in &line.letters {
+            let at = x;
+            x = pen_after(self, line, letter, x, current, total)?;
+            if letter.style.decoration() == 0 {
+                if let Some((from, style)) = span.take() {
+                    rule(out, self, baseline, from, at, style)?;
+                }
+                continue;
+            }
+            if let Some((from, style)) = span
+                && !same_rule(style, letter.style)
+            {
+                rule(out, self, baseline, from, at, style)?;
+                span = None;
+            }
+            if span.is_none() {
+                span = Some((at, letter.style));
+            }
+        }
+        if let Some((from, style)) = span {
+            rule(out, self, baseline, from, x, style)?;
+        }
+        Ok(())
     }
 
     fn text(
@@ -238,12 +291,7 @@ impl Writer<'_> {
                 reduction += letter.advance - self.counter_width(letter.style, counter(kind))?;
             }
         }
-        let mut x = area.x
-            + match line.alignment {
-                1 => reduction * 0.5_f64,
-                2 => reduction,
-                _ => 0.0_f64,
-            };
+        let mut x = line_origin(area.x, line, reduction);
         for letter in &line.letters {
             let style = letter.style;
             if previous != Some(style) {
@@ -303,8 +351,57 @@ impl Writer<'_> {
             close_glyphs(out, &mut hex);
             out.push_str("] TJ ET\n");
         }
+        if line.decorated {
+            self.paint_rules(out, y, area.x, line, &current, &total)?;
+        }
         Ok(())
     }
+}
+
+fn line_origin(origin: f64, line: &Line, reduction: f64) -> f64 {
+    origin
+        + match line.alignment {
+            1 => reduction * 0.5_f64,
+            2 => reduction,
+            _ => 0.0_f64,
+        }
+}
+
+fn note_images(item: &Item<'_>, used: &mut BTreeSet<u32>) {
+    match &item.paint {
+        Paint::Image(index, _) => {
+            let _used: bool = used.insert(*index);
+        }
+        Paint::Group(_, children) => {
+            for child in children {
+                note_images(child, used);
+            }
+        }
+        Paint::Anchor(..) | Paint::Link(_) | Paint::Shape(..) | Paint::Text(_) => {}
+    }
+}
+
+fn pen_after(
+    writer: &Writer<'_>,
+    line: &Line,
+    letter: &Letter,
+    x: f64,
+    current: &str,
+    total: &str,
+) -> Outcome<f64> {
+    let mut space = 0.0_f64;
+    let advance = match letter.symbol {
+        Symbol::Character(' ') => {
+            space = line.stretch;
+            letter.advance
+        }
+        Symbol::Counter(kind) => {
+            let text = if kind == 3 { current } else { total };
+            writer.counter_width(letter.style, text)?
+        }
+        Symbol::Character(_) => letter.advance,
+    };
+    Ok(x + advance + letter.kern + space)
 }
 
 fn push_glyph(out: &mut String, hex: &mut bool, cid: u16) {
@@ -323,6 +420,60 @@ fn close_glyphs(out: &mut String, hex: &mut bool) {
         out.push('>');
         *hex = false;
     }
+}
+
+fn rule(
+    out: &mut String,
+    writer: &Writer<'_>,
+    baseline: f64,
+    from: f64,
+    to: f64,
+    style: TextStyle,
+) -> Outcome<()> {
+    let width = to - from;
+    if width <= 0.01_f64 {
+        return Ok(());
+    }
+    let face = writer
+        .faces
+        .get(style.face)
+        .ok_or_else(|| Failure::request("Unknown font face"))?;
+    let metrics = if style.decoration() == 1 {
+        face.underline()
+    } else {
+        face.strikeout()
+    };
+    let scale = style.size / 1_000.0_f64;
+    let thickness = metrics.thickness * scale;
+    let top = baseline + metrics.position * scale;
+    let [red, green, blue] = rgb(style.color);
+    let _written: FmtResult = writeln!(
+        out,
+        "{red:.5} {green:.5} {blue:.5} rg\n{from:.4} {:.4} {width:.4} {thickness:.4} re\nf",
+        top - thickness
+    );
+    Ok(())
+}
+
+fn same_rule(left: TextStyle, right: TextStyle) -> bool {
+    left.decoration() == right.decoration()
+        && left.color == right.color
+        && left.face == right.face
+        && (left.size - right.size).abs() < 0.001_f64
+}
+
+fn spin(out: &mut String, page_height: f64, area: Area, degrees: f64) {
+    let angle = degrees.rem_euclid(360.0_f64);
+    if !(0.001_f64..=359.999_f64).contains(&angle) {
+        return;
+    }
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let (a, b, c, d) = (cos, -sin, sin, cos);
+    let px = area.x + area.width * 0.5_f64;
+    let py = page_height - (area.y + area.height * 0.5_f64);
+    let e = px - a * px - c * py;
+    let f = py - b * px - d * py;
+    let _written: FmtResult = writeln!(out, "{a:.4} {b:.4} {c:.4} {d:.4} {e:.4} {f:.4} cm");
 }
 
 fn rgb(color: u32) -> [f64; 3] {
@@ -528,12 +679,8 @@ pub(crate) fn write(
         let mut contents = String::new();
         let mut annotations = Vec::new();
         for item in &page.items {
-            if let Paint::Image(image, _) = item.paint {
-                let _used: bool = used_images.insert(image);
-            }
-            if let Some(annotation) = writer.item(&mut contents, ctx, item)? {
-                annotations.push(annotation);
-            }
+            note_images(item, &mut used_images);
+            writer.item(&mut contents, ctx, item, 0.0, 0.0, &mut annotations)?;
         }
         let content = writer
             .pdf
@@ -584,4 +731,267 @@ pub(crate) fn write(
         unicode_string(author)
     ));
     Ok(writer.pdf.finish(root, info))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::default_numeric_fallback,
+        reason = "paint fixture coordinates stay next to the assertion they describe"
+    )]
+
+    use alloc::collections::BTreeMap;
+    use core::cell::RefCell;
+    use core::slice;
+    use std::collections::HashMap;
+
+    use signature_kit_font::sfnt::Face;
+    use signature_kit_font::subset::GlyphSet;
+    use signature_kit_pdf_core::write::Composition;
+
+    use super::{PageContext, Writer};
+    use crate::images::Image;
+    use crate::layout::{Layout, NO_COLOR, Page};
+    use crate::spec::{Kind, Node, Run, Section, Style, TextStyle};
+    use crate::text::FontMetrics;
+
+    fn face() -> Face<'static> {
+        Face::parse(include_bytes!(
+            "../../../packages/engine/assets/fonts/IBMPlexSans-Regular.ttf"
+        ))
+        .expect("Plex Sans")
+    }
+
+    fn style() -> Style {
+        Style {
+            align: 0,
+            background: NO_COLOR,
+            basis: 0.0,
+            border: NO_COLOR,
+            border_width: 0.0,
+            flags: 3,
+            gap: 0.0,
+            grow: 0.0,
+            height: 0.0,
+            justify: 0,
+            line_height: 1.2,
+            margin: [0.0; 4],
+            max_height: 0.0,
+            max_width: 0.0,
+            min_height: 0.0,
+            min_width: 0.0,
+            opacity: 1.0,
+            padding: [0.0; 4],
+            radius: 0.0,
+            rotate: 0.0,
+            shrink: 1.0,
+            text_align: 0,
+            width: 120.0,
+        }
+    }
+
+    fn contents(face: &Face<'_>, page: &Page<'_>) -> String {
+        let images: &[Image<'_>] = &[];
+        let mut writer = Writer {
+            adjustments: HashMap::new(),
+            faces: slice::from_ref(face),
+            fields: BTreeMap::new(),
+            glyphs: vec![GlyphSet::default()],
+            images,
+            opacities: BTreeMap::new(),
+            pdf: Composition::default(),
+        };
+        let mut contents = String::new();
+        let mut annotations = Vec::new();
+        let context = PageContext {
+            height: page.size[1],
+            number: 1,
+            reference: 1,
+            total: 1,
+        };
+        for item in &page.items {
+            writer
+                .item(&mut contents, context, item, 0.0, 0.0, &mut annotations)
+                .expect("paint");
+        }
+        contents
+    }
+
+    fn paint(face: &Face<'_>, body: Node<'_>) -> String {
+        let metrics = [FontMetrics::new(face)];
+        let document = Section {
+            background: None,
+            body,
+            first: None,
+            footer: Node {
+                kind: Kind::View(Vec::new()),
+                style: style(),
+            },
+            header: Node {
+                kind: Kind::View(Vec::new()),
+                style: style(),
+            },
+            margins: [8.0; 4],
+            size: [200.0, 240.0],
+        };
+        let pages = Layout {
+            fonts: &metrics,
+            images: &[],
+            lines: RefCell::default(),
+        }
+        .section(&document)
+        .expect("layout");
+        contents(face, &pages[0])
+    }
+
+    fn text(value: &'static str, color: u32) -> Node<'static> {
+        Node {
+            kind: Kind::Text(vec![Run {
+                kind: 0,
+                style: TextStyle {
+                    color,
+                    face: 0,
+                    size: 11.0,
+                    tracking: 0.0,
+                },
+                text: value,
+            }]),
+            style: style(),
+        }
+    }
+
+    #[test]
+    fn underline_is_one_rectangle_per_line_in_the_span_color() {
+        let face = face();
+        let contents = paint(
+            &face,
+            text(
+                "underline across the wrap of this letterhead line",
+                0x0114_2127,
+            ),
+        );
+        let rules = contents.matches("0.6600 re").count();
+        assert!(rules >= 2, "{contents}");
+        assert!(rules < 20, "{contents}");
+        assert!(contents.contains("0.07843 0.12941 0.15294 rg"));
+        assert!(
+            contents
+                .find("BT")
+                .is_some_and(|text| { contents.find("0.6600 re").is_some_and(|rule| rule > text) })
+        );
+    }
+
+    #[test]
+    fn mixed_decoration_merges_each_span_once() {
+        let face = face();
+        let node = Node {
+            kind: Kind::Text(vec![
+                Run {
+                    kind: 0,
+                    style: TextStyle {
+                        color: 0x0114_2127,
+                        face: 0,
+                        size: 11.0,
+                        tracking: 0.0,
+                    },
+                    text: "Protocolo ",
+                },
+                Run {
+                    kind: 0,
+                    style: TextStyle {
+                        color: 0x0254_666a,
+                        face: 0,
+                        size: 11.0,
+                        tracking: 0.0,
+                    },
+                    text: "AT-16",
+                },
+            ]),
+            style: Style {
+                width: 180.0,
+                ..style()
+            },
+        };
+        let contents = paint(&face, node);
+        assert_eq!(contents.matches("0.6600 re").count(), 2, "{contents}");
+        assert!(contents.contains("0.32941 0.40000 0.41569 rg"));
+    }
+
+    #[test]
+    fn cached_lines_keep_decoration_and_resolved_color() {
+        let face = face();
+        let metrics = [FontMetrics::new(&face)];
+        let body = Node {
+            kind: Kind::View(vec![
+                text("Protocolo", 0x0014_2127),
+                text("Protocolo", 0x0114_2127),
+                text("Protocolo", 0x000e_4d42),
+            ]),
+            style: style(),
+        };
+        let document = Section {
+            background: None,
+            body,
+            first: None,
+            footer: Node {
+                kind: Kind::View(Vec::new()),
+                style: style(),
+            },
+            header: Node {
+                kind: Kind::View(Vec::new()),
+                style: style(),
+            },
+            margins: [8.0; 4],
+            size: [200.0, 240.0],
+        };
+        let layout = Layout {
+            fonts: &metrics,
+            images: &[],
+            lines: RefCell::default(),
+        };
+        let pages = layout.section(&document).expect("layout");
+        assert_eq!(layout.lines.borrow().len(), 3);
+        let painted = contents(&face, &pages[0]);
+        let rule = painted.find("0.6600 re").expect("underline");
+        let ink = painted.find("0.07843 0.12941 0.15294 rg").expect("ink");
+        let accent = painted.find("0.05490 0.30196 0.25882 rg").expect("accent");
+        assert_eq!(painted.matches("0.6600 re").count(), 1, "{painted}");
+        assert!(ink < rule, "{painted}");
+        assert!(rule < accent, "{painted}");
+    }
+
+    #[test]
+    fn rotation_emits_one_matrix_and_a_background_is_painted_before_text() {
+        let face = face();
+        let mut watermark = style();
+        watermark.rotate = 90.0;
+        watermark.width = 80.0;
+        watermark.height = 18.0;
+        watermark.background = 0x009b_b0ac;
+        let body = Node {
+            kind: Kind::View(vec![
+                Node {
+                    kind: Kind::View(Vec::new()),
+                    style: Style {
+                        background: 0x000e_4d42,
+                        height: 24.0,
+                        width: 0.0,
+                        ..style()
+                    },
+                },
+                Node {
+                    kind: Kind::View(Vec::new()),
+                    style: watermark,
+                },
+                text("Continua\u{e7}\u{e3}o", 0x0014_2127),
+            ]),
+            style: style(),
+        };
+        let contents = paint(&face, body);
+        let band = contents.find("0.05490 0.30196 0.25882 rg").expect("band");
+        let text = contents.find("BT").expect("text");
+        assert!(band < text);
+        assert_eq!(contents.matches(" cm\n").count(), 1, "{contents}");
+        assert!(contents.contains("0.0000 -1.0000 1.0000 0.0000"));
+    }
 }

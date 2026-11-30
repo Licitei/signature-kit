@@ -15,6 +15,13 @@ pub struct Face<'data> {
     pub(crate) units: u16,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Rule {
+    pub position: f64,
+    pub thickness: f64,
+}
+
 impl<'data> Face<'data> {
     #[inline]
     #[must_use]
@@ -84,9 +91,27 @@ impl<'data> Face<'data> {
         })
     }
 
+    #[inline]
+    #[must_use]
+    pub fn strikeout(&self) -> Rule {
+        rule_from(self, *b"OS/2", 26, 28).unwrap_or(Rule {
+            position: 300.0,
+            thickness: 50.0,
+        })
+    }
+
     pub(crate) fn table(&self, tag: [u8; 4]) -> Option<&'data [u8]> {
         let (_, start, end) = tables(self.bytes)?.find(|entry| entry.0 == tag)?;
         self.bytes.get(start..end)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn underline(&self) -> Rule {
+        rule_from(self, *b"post", 10, 8).unwrap_or(Rule {
+            position: -100.0,
+            thickness: 50.0,
+        })
     }
 
     #[inline]
@@ -114,6 +139,25 @@ pub fn tables(bytes: &[u8]) -> Option<impl Iterator<Item = ([u8; 4], usize, usiz
         let end = start.checked_add(size)?;
         (size > 0 && end <= bytes.len()).then_some((tag, start, end))
     }))
+}
+
+fn rule_from(
+    face: &Face<'_>,
+    tag: [u8; 4],
+    thickness_at: usize,
+    position_at: usize,
+) -> Option<Rule> {
+    let table = face.table(tag)?;
+    let end = position_at.max(thickness_at).checked_add(2)?;
+    if table.len() < end {
+        return None;
+    }
+    let thickness = read_u16(table, thickness_at)?.cast_signed();
+    let position = read_u16(table, position_at)?.cast_signed();
+    (thickness > 0).then_some(Rule {
+        position: f64::from(position) * 1_000.0_f64 / f64::from(face.units),
+        thickness: f64::from(thickness) * 1_000.0_f64 / f64::from(face.units),
+    })
 }
 
 fn legacy_kern(table: &[u8], left: u16, right: u16) -> Option<i16> {
@@ -146,4 +190,21 @@ fn legacy_kern(table: &[u8], left: u16, right: u16) -> Option<i16> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plex_sans_underline_and_strikeout_match_post_and_os2() {
+        let bytes = include_bytes!("../../../packages/engine/assets/fonts/IBMPlexSans-Regular.ttf");
+        let face = Face::parse(bytes).expect("Plex Sans");
+        let underline = face.underline();
+        let strikeout = face.strikeout();
+        assert!((underline.position - -95.0).abs() < f64::EPSILON);
+        assert!((underline.thickness - 60.0).abs() < f64::EPSILON);
+        assert!((strikeout.position - 309.0).abs() < f64::EPSILON);
+        assert!((strikeout.thickness - 60.0).abs() < f64::EPSILON);
+    }
 }
