@@ -59,6 +59,10 @@
       "types": "./dist/wasm/browser.d.ts",
       "import": "./dist/wasm/browser.js"
     },
+    "./wasm/signing-browser": {
+      "types": "./dist/wasm/signing-browser.d.ts",
+      "import": "./dist/wasm/signing-browser.js"
+    },
     "./wasm/file": {
       "types": "./dist/wasm/file.d.ts",
       "import": "./dist/wasm/file.js"
@@ -76,6 +80,7 @@
       "import": "./dist/wasm/canvas.js"
     },
     "./signature-kit.wasm": "./dist/wasm/signature-kit.wasm",
+    "./signature-kit-signing.wasm": "./dist/wasm/signature-kit-signing.wasm",
     "./compose": {
       "types": "./dist/compose.d.ts",
       "import": "./dist/compose.js"
@@ -141,6 +146,7 @@
         ],
         "outputs": [
           "{projectRoot}/dist/wasm/signature-kit.wasm",
+          "{projectRoot}/dist/wasm/signature-kit-signing.wasm",
           "{projectRoot}/dist/wasm/compose.wasm",
           "{projectRoot}/dist/wasm/compose-fonts.mjs",
           "{projectRoot}/dist/wasm/IBM-Plex-OFL.txt"

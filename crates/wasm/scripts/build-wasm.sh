@@ -12,7 +12,10 @@ ENGINE="$ROOT/packages/engine"
 OUT_DIR="$ENGINE/dist/wasm"
 OUT="$OUT_DIR/signature-kit.wasm"
 FEATURES=()
-if [[ "${1:-}" == "--compose" ]]; then
+if [[ "${1:-}" == "--signing" ]]; then
+  OUT="$OUT_DIR/signature-kit-signing.wasm"
+  FEATURES=(--no-default-features --features signing)
+elif [[ "${1:-}" == "--compose" ]]; then
   OUT="$OUT_DIR/compose.wasm"
   FEATURES=(--no-default-features --features compose)
 fi

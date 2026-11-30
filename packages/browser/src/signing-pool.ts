@@ -17,7 +17,7 @@ import { A1Sessions } from "@signature-kit/engine/engine";
 import type { A1SessionBinding } from "@signature-kit/engine/rpc";
 import { SignaturePool, makeLocalCompute } from "@signature-kit/engine/signature-compute";
 import { SigningHelperRpcs } from "@signature-kit/engine/signing-helper";
-import { PdfCoreModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
+import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
 
 export const SigningPoolSizeSchema = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 64 }),
@@ -65,7 +65,7 @@ export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
         Effect.orDie,
       );
       const a1 = yield* A1Sessions;
-      const loadModule = yield* PdfCoreModuleLoader;
+      const loadModule = yield* SigningModuleLoader;
       const local = makeLocalCompute(a1);
       const scope = yield* Effect.scope;
       const started = yield* Deferred.make<ReadonlyArray<Helper>>();

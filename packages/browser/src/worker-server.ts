@@ -5,6 +5,7 @@ import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf
 import { LocalError, LocalTelemetry } from "@signature-kit/engine/rpc";
 import { withQueueTiming } from "@signature-kit/engine/telemetry";
 import { paintDisplayList, prepareDisplayListImages } from "@signature-kit/engine/wasm/canvas";
+import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { localHandlersLayer, localWorkerRuntime } from "./signing-worker-server.js";
 import type { LocalWorkerOptions, ViewerHandlers } from "./signing-worker-server.js";
@@ -69,4 +70,11 @@ export const localWorker = (
   telemetry: boolean,
   options: LocalWorkerOptions = {},
   createSigningHelper?: () => Worker,
-) => localWorkerRuntime(fullHandlersLayer, telemetry, options, createSigningHelper);
+) =>
+  localWorkerRuntime(
+    fullHandlersLayer,
+    telemetry,
+    options,
+    createSigningHelper,
+    workerModuleLoaderLayer(createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0),
+  );

@@ -554,7 +554,7 @@ export const PdfCoreExportsSchema = Schema.Struct({
     identifier: "pdf_core_sha2",
   }),
   pdf_core_inspect: Schema.declare(isInspectFunction, { identifier: "pdf_core_inspect" }),
-  pdf_core_text: Schema.declare(isTextFunction, { identifier: "pdf_core_text" }),
+  pdf_core_text: Schema.optional(Schema.declare(isTextFunction, { identifier: "pdf_core_text" })),
   pdf_core_book: Schema.optional(Schema.declare(isBookFunction, { identifier: "pdf_core_book" })),
   pdf_core_book_plan: Schema.optional(
     Schema.declare(isBufferFunction, { identifier: "pdf_core_book_plan" }),
@@ -565,11 +565,17 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_find_text: Schema.optional(
     Schema.declare(isFindTextFunction, { identifier: "pdf_core_find_text" }),
   ),
-  pdf_core_tables: Schema.declare(isTextFunction, { identifier: "pdf_core_tables" }),
-  pdf_core_page_diagnostics: Schema.declare(isTextFunction, {
-    identifier: "pdf_core_page_diagnostics",
-  }),
-  pdf_core_render: Schema.declare(isRenderFunction, { identifier: "pdf_core_render" }),
+  pdf_core_tables: Schema.optional(
+    Schema.declare(isTextFunction, { identifier: "pdf_core_tables" }),
+  ),
+  pdf_core_page_diagnostics: Schema.optional(
+    Schema.declare(isTextFunction, {
+      identifier: "pdf_core_page_diagnostics",
+    }),
+  ),
+  pdf_core_render: Schema.optional(
+    Schema.declare(isRenderFunction, { identifier: "pdf_core_render" }),
+  ),
   pdf_core_signatures: Schema.declare(isSignaturesFunction, { identifier: "pdf_core_signatures" }),
   pdf_core_signature_fields: Schema.optional(
     Schema.declare(isBufferFunction, { identifier: "pdf_core_signature_fields" }),
@@ -601,26 +607,54 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_revision_complete: Schema.declare(isSignaturesFunction, {
     identifier: "pdf_core_revision_complete",
   }),
-  pdf_core_document: Schema.declare(isDocumentFunction, { identifier: "pdf_core_document" }),
-  pdf_core_edit: Schema.declare(isEditFunction, { identifier: "pdf_core_edit" }),
-  pdf_core_optimize: Schema.declare(isEditFunction, { identifier: "pdf_core_optimize" }),
-  pdf_core_merge: Schema.declare(isSignaturesFunction, { identifier: "pdf_core_merge" }),
-  pdf_core_deflate: Schema.declare(isBufferFunction, { identifier: "pdf_core_deflate" }),
-  pdf_core_create: Schema.declare(isBufferFunction, { identifier: "pdf_core_create" }),
-  pdf_core_font_metrics: Schema.declare(isBufferFunction, { identifier: "pdf_core_font_metrics" }),
-  pdf_core_png_size: Schema.declare(isBufferFunction, { identifier: "pdf_core_png_size" }),
-  pdf_core_lazy_open: Schema.declare(isLazyOpenFunction, { identifier: "pdf_core_lazy_open" }),
-  pdf_core_lazy_close: Schema.declare(isLazyCloseFunction, { identifier: "pdf_core_lazy_close" }),
-  pdf_core_lazy_full_bytes: Schema.declare(isLazyFullBytesFunction, {
-    identifier: "pdf_core_lazy_full_bytes",
-  }),
-  pdf_core_lazy_feed: Schema.declare(isLazyFeedFunction, { identifier: "pdf_core_lazy_feed" }),
-  pdf_core_lazy_plan: Schema.declare(isLazyPlanFunction, { identifier: "pdf_core_lazy_plan" }),
+  pdf_core_document: Schema.optional(
+    Schema.declare(isDocumentFunction, { identifier: "pdf_core_document" }),
+  ),
+  pdf_core_edit: Schema.optional(Schema.declare(isEditFunction, { identifier: "pdf_core_edit" })),
+  pdf_core_optimize: Schema.optional(
+    Schema.declare(isEditFunction, { identifier: "pdf_core_optimize" }),
+  ),
+  pdf_core_merge: Schema.optional(
+    Schema.declare(isSignaturesFunction, { identifier: "pdf_core_merge" }),
+  ),
+  pdf_core_deflate: Schema.optional(
+    Schema.declare(isBufferFunction, { identifier: "pdf_core_deflate" }),
+  ),
+  pdf_core_create: Schema.optional(
+    Schema.declare(isBufferFunction, { identifier: "pdf_core_create" }),
+  ),
+  pdf_core_font_metrics: Schema.optional(
+    Schema.declare(isBufferFunction, { identifier: "pdf_core_font_metrics" }),
+  ),
+  pdf_core_png_size: Schema.optional(
+    Schema.declare(isBufferFunction, { identifier: "pdf_core_png_size" }),
+  ),
+  pdf_core_lazy_open: Schema.optional(
+    Schema.declare(isLazyOpenFunction, { identifier: "pdf_core_lazy_open" }),
+  ),
+  pdf_core_lazy_close: Schema.optional(
+    Schema.declare(isLazyCloseFunction, { identifier: "pdf_core_lazy_close" }),
+  ),
+  pdf_core_lazy_full_bytes: Schema.optional(
+    Schema.declare(isLazyFullBytesFunction, {
+      identifier: "pdf_core_lazy_full_bytes",
+    }),
+  ),
+  pdf_core_lazy_feed: Schema.optional(
+    Schema.declare(isLazyFeedFunction, { identifier: "pdf_core_lazy_feed" }),
+  ),
+  pdf_core_lazy_plan: Schema.optional(
+    Schema.declare(isLazyPlanFunction, { identifier: "pdf_core_lazy_plan" }),
+  ),
   pdf_core_lazy_book: Schema.optional(
     Schema.declare(isLazyBookFunction, { identifier: "pdf_core_lazy_book" }),
   ),
-  pdf_core_lazy_run: Schema.declare(isLazyRunFunction, { identifier: "pdf_core_lazy_run" }),
-  pdf_core_lazy_trim: Schema.declare(isLazyTrimFunction, { identifier: "pdf_core_lazy_trim" }),
+  pdf_core_lazy_run: Schema.optional(
+    Schema.declare(isLazyRunFunction, { identifier: "pdf_core_lazy_run" }),
+  ),
+  pdf_core_lazy_trim: Schema.optional(
+    Schema.declare(isLazyTrimFunction, { identifier: "pdf_core_lazy_trim" }),
+  ),
 });
 export type PdfCoreExports = (typeof PdfCoreExportsSchema)["Type"];
 

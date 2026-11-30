@@ -27,12 +27,13 @@ import {
   signingHelperHandlersLayer,
 } from "@signature-kit/engine/signing-helper";
 import { localTelemetryLayer, TelemetryOptionsSchema } from "@signature-kit/engine/telemetry";
-import { pdfCoreModuleLoaderBrowserLayer } from "@signature-kit/engine/wasm/browser";
+import { signingWorkerModuleLoaderLayer } from "@signature-kit/engine/wasm/signing-browser";
 import {
   PdfCoreModule,
   pdfCoreLazyModuleLayer,
   pdfCoreModuleLayer,
 } from "@signature-kit/engine/wasm/pdf-core";
+import type { PdfCoreModuleLoader, SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
 import { batchDatabase, indexedDbBatchStorageLayer } from "./batch-storage.js";
 import { SigningPoolSizeSchema, signingPoolLayer } from "./signing-pool.js";
 
@@ -139,6 +140,9 @@ export const localWorkerRuntime = <E>(
   telemetry: boolean,
   options: LocalWorkerOptions,
   createSigningHelper?: () => Worker,
+  moduleLoader: Layer.Layer<
+    PdfCoreModuleLoader | SigningModuleLoader
+  > = signingWorkerModuleLoaderLayer,
 ) => {
   const helpers = createSigningHelper === undefined ? 0 : (options.signingWorkers ?? 0);
   const pool =
@@ -164,7 +168,7 @@ export const localWorkerRuntime = <E>(
           Layer.provide(pdfEngineLayer),
           Layer.provide(localRuntimeLayer()),
           Layer.provide(pdfCoreLazyModuleLayer),
-          Layer.provide(pdfCoreModuleLoaderBrowserLayer),
+          Layer.provide(moduleLoader),
         ),
       ),
       Layer.provide(

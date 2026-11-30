@@ -1,13 +1,13 @@
-#[cfg(any(feature = "pdf", feature = "compose"))]
+#[cfg(any(feature = "signing", feature = "compose"))]
 extern crate alloc;
 
-#[cfg(feature = "pdf")]
+#[cfg(feature = "signing")]
 mod abi;
 
-#[cfg(feature = "pdf")]
+#[cfg(feature = "signing")]
 mod hash;
 
-#[cfg(feature = "pdf")]
+#[cfg(feature = "signing")]
 #[cfg(test)]
 #[expect(
     dead_code,
