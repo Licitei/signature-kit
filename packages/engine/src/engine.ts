@@ -33,6 +33,7 @@ import type {
   RevisionRef,
 } from "./rpc.js";
 import { withQueueTiming } from "./telemetry.js";
+import { copiedBytes, isArrayBufferBytes, joinedBytes, recordCopy, sharedBytes } from "./bytes.js";
 
 const signingDigestSpareBytes = 128 * 1024;
 
@@ -49,16 +50,6 @@ type RevisionBytes = {
   readonly parts: ReadonlyArray<Uint8Array>;
   readonly byteLength: number;
   readonly digest: Effect.Effect<string, LocalError>;
-};
-
-const joinParts = (parts: ReadonlyArray<Uint8Array>) => {
-  const joined = new Uint8Array(parts.reduce((length, part) => length + part.byteLength, 0));
-  let offset = 0;
-  for (const part of parts) {
-    joined.set(part, offset);
-    offset += part.byteLength;
-  }
-  return joined;
 };
 
 export class Documents extends Context.Service<
@@ -121,19 +112,26 @@ export class LocalRuntime extends Context.Service<
   { readonly instanceId: InstanceId }
 >()("@signature-kit/engine/LocalRuntime") {}
 
-const arrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
-  bytes.buffer instanceof ArrayBuffer;
-
-const contiguousParts = (parts: ReadonlyArray<Uint8Array>) => {
+const materialize = (
+  parts: ReadonlyArray<Uint8Array>,
+  copy: boolean,
+): {
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly kind: "documentCopy" | "documentJoin" | undefined;
+} => {
   const [part] = parts;
-  return parts.length === 1 && part !== undefined && arrayBufferBytes(part)
-    ? part
-    : joinParts(parts);
+  if (!copy && parts.length === 1 && part !== undefined && isArrayBufferBytes(part)) {
+    return { bytes: part, kind: undefined };
+  }
+  if (parts.length === 1 && part !== undefined && isArrayBufferBytes(part)) {
+    return { bytes: copiedBytes(part), kind: "documentCopy" };
+  }
+  return { bytes: joinedBytes(parts), kind: "documentJoin" };
 };
 
 const contentDigest = (parts: ReadonlyArray<Uint8Array>) =>
   Effect.tryPromise({
-    try: () => crypto.subtle.digest("SHA-256", contiguousParts(parts)),
+    try: () => crypto.subtle.digest("SHA-256", sharedBytes(parts)),
     catch: () => new LocalError({ code: "digestFailed" }),
   }).pipe(
     Effect.map((buffer) =>
@@ -201,14 +199,25 @@ const documentsLayer = (instanceId: InstanceId) =>
           return yield* store(parts);
         }),
         read: (revision) =>
-          readRevision(revision).pipe(Effect.map(({ parts }) => joinParts(parts))),
+          readRevision(revision).pipe(
+            Effect.flatMap(({ parts }) => {
+              const materialized = materialize(parts, false);
+              return materialized.kind === undefined
+                ? Effect.succeed(materialized.bytes)
+                : recordCopy(materialized.kind, materialized.bytes.byteLength).pipe(
+                    Effect.as(materialized.bytes),
+                  );
+            }),
+          ),
         readParts: (revision) => readRevision(revision).pipe(Effect.map(({ parts }) => parts)),
         validate: (revision) => readRevision(revision).pipe(Effect.asVoid),
         digest: (revision) => readRevision(revision).pipe(Effect.flatMap(({ digest }) => digest)),
         export: Effect.fn("local.documents.export")(function* (handle) {
           const { parts, byteLength } = yield* load(handle);
           yield* Effect.annotateCurrentSpan("byteLength", byteLength);
-          return joinParts(parts);
+          const materialized = materialize(parts, true);
+          if (materialized.kind !== undefined) yield* recordCopy(materialized.kind, byteLength);
+          return materialized.bytes;
         }),
         release: Effect.fn("local.documents.release")(function* (handle) {
           if (!handle.startsWith(prefix)) return yield* new LocalError({ code: "staleHandle" });
@@ -462,8 +471,7 @@ export const pdfEngineLayer = Layer.effectContext(
         const scope = yield* Effect.scope;
         const view = yield* Effect.cached(
           Effect.gen(function* () {
-            const bytes =
-              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
+            const bytes = sharedBytes(parts);
             const { pages } = yield* core
               .inspect(bytes, { links: false, text: false })
               .pipe(
@@ -496,7 +504,7 @@ export const pdfEngineLayer = Layer.effectContext(
         );
         const digest: PdfRevision["digest"] = (hash, before, after) =>
           Effect.tryPromise({
-            try: () => crypto.subtle.digest(hash, contiguousParts([...parts, before, after])),
+            try: () => crypto.subtle.digest(hash, sharedBytes([...parts, before, after])),
             catch: () => new LocalError({ code: "digestFailed" }),
           }).pipe(
             Effect.map((buffer) => new Uint8Array(buffer)),

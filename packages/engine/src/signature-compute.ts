@@ -1,5 +1,6 @@
 import { Context, Effect, Option, Schema } from "effect";
 import * as Transferable from "effect/workers/Transferable";
+import { joinedBytes, recordCopy } from "./bytes.js";
 import { A1Hash } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import type { CmsError } from "./cms/config.js";
@@ -17,6 +18,15 @@ import type {
   PdfCoreSignatureFields,
 } from "./wasm/config.js";
 import type { PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
+
+export const localComputeBytes = 1024 * 1024;
+export const helperByteBudget = 64 * 1024 * 1024;
+
+export const computePlacement = (byteLength: number) =>
+  byteLength >= localComputeBytes ? "local" : "helper";
+
+export const helperSource = (parts: ReadonlyArray<Uint8Array>, byteLength: number) =>
+  recordCopy("helperHandoff", byteLength).pipe(Effect.as(joinedBytes(parts)));
 
 export const PrepareComputeInputSchema = Schema.Struct({
   options: PdfPrepareOptionsSchema,

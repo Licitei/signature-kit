@@ -6,6 +6,7 @@ import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
 import type { PdfCoreRevisionChanges } from "./wasm/config.js";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { Documents, PdfEngine } from "./engine.js";
+import { dedicatedBytes, joinedCopyLength, recordCopy, sharedBytes } from "./bytes.js";
 import { icpBrasilIdentity } from "./a1-certificate.js";
 import { parseX509 } from "./certificates/certificate.js";
 import { decodeSignatureContents, signatureContents, signedBytes } from "./pdf-contents.js";
@@ -21,21 +22,6 @@ import type {
 
 const countObjects = (changes: PdfCoreRevisionChanges["changes"]) =>
   new Set(changes.map(({ ref }) => ref.number)).size;
-
-const joinParts = (parts: ReadonlyArray<Uint8Array>) => {
-  const joined = new Uint8Array(parts.reduce((length, part) => length + part.byteLength, 0));
-  let offset = 0;
-  for (const part of parts) {
-    joined.set(part, offset);
-    offset += part.byteLength;
-  }
-  return joined;
-};
-
-const contiguousParts = (parts: ReadonlyArray<Uint8Array>) => {
-  const [part] = parts;
-  return parts.length === 1 && part !== undefined ? part : joinParts(parts);
-};
 
 const equalRange = (
   left: Uint8Array,
@@ -198,6 +184,11 @@ const readTimestamp = Effect.fn(function* (
     : { kind: "verified", genTime };
 });
 
+const coveredBytes = (pdf: Uint8Array, range: Parameters<typeof signedBytes>[1]) => {
+  const bytes = signedBytes(pdf, range);
+  return recordCopy("byteRange", bytes.byteLength).pipe(Effect.as(bytes));
+};
+
 const readVerification = Effect.fn("local.pdf.verify")(function* (
   signing: PdfCoreSigningSession,
   pdf: Uint8Array,
@@ -251,7 +242,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
           revisionEnd: range[2] + range[3],
           timestampEvidence: yield* readTimestamp(
             [token.value],
-            signedBytes(pdf, range),
+            yield* coveredBytes(pdf, range),
             tsaTrust,
             at,
           ),
@@ -337,8 +328,8 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
         );
         if (Option.isNone(der)) return covered;
         const cms = {
-          cms: der.value,
-          content: signedBytes(pdf, range),
+          cms: dedicatedBytes(der.value).bytes,
+          content: yield* coveredBytes(pdf, range),
           certificates: validationData?.certificates,
         };
         const verification = yield* verifyDetachedSignedDataEvidence(cms).pipe(Effect.option);
@@ -564,7 +555,7 @@ const comparePdfRevisionParts = (
     signing,
     partsHavePrefix(sentParts, sentLength, returnedParts, returnedLength),
     sentLength,
-    joinParts(returnedParts),
+    sharedBytes(returnedParts),
     options,
   );
 
@@ -592,7 +583,9 @@ export const pdfVerificationLayer = Layer.effect(
       verify: (revision, options) =>
         engine.withRevision(revision, (source) =>
           Effect.gen(function* () {
-            const bytes = contiguousParts(yield* documents.readParts(revision));
+            const parts = yield* documents.readParts(revision);
+            yield* recordCopy("documentJoin", joinedCopyLength(parts));
+            const bytes = sharedBytes(parts);
             const signing = yield* source.signing;
             return yield* verifyPdfRevision(signing, bytes, options);
           }),
@@ -602,6 +595,7 @@ export const pdfVerificationLayer = Layer.effect(
         return yield* engine.withRevision(returned, (target) =>
           Effect.gen(function* () {
             const signing = yield* target.signing;
+            yield* recordCopy("documentJoin", joinedCopyLength(target.parts));
             return yield* comparePdfRevisionParts(
               signing,
               sentParts,

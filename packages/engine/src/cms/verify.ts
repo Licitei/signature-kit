@@ -2,6 +2,7 @@ import * as asn1js from "asn1js";
 import { Effect, Option, Schema } from "effect";
 import * as pkijs from "pkijs";
 import { Hex } from "effect/encoding";
+import { detachedContent, recordCopy } from "../bytes.js";
 import { embeddedRevocation } from "../validation/revocation.js";
 import {
   VerifyDetachedSignedDataEvidenceInputSchema,
@@ -55,8 +56,11 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     ),
   );
 
+  const cms = detachedContent(valid.cms);
+  const content = detachedContent(valid.content);
+  yield* recordCopy("cmsContent", content.copied ? valid.content.byteLength : 0);
   const contentInfo = yield* Effect.try({
-    try: () => pkijs.ContentInfo.fromBER(new Uint8Array(valid.cms).buffer),
+    try: () => pkijs.ContentInfo.fromBER(cms.buffer),
     catch: () =>
       new CmsError({
         code: CmsErrorCodeValue.decodeError,
@@ -170,7 +174,7 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
   const verification = yield* Effect.promise(() =>
     signed.verify({
       signer: 0,
-      data: new Uint8Array(valid.content).buffer,
+      data: content.buffer,
       checkChain,
       ...(valid.at === undefined ? {} : { checkDate: valid.at }),
       trustedCerts,
