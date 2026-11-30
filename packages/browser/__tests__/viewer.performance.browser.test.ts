@@ -21,12 +21,11 @@ const fixture = (name: string) => {
   const url = Object.entries(fixtures).find(([path]) => path.endsWith(`/${name}.pdf`))?.[1];
   return fetchBytes(url ?? expect.fail(`Missing PDF fixture ${name}`));
 };
-const fetchBytes = async (url: string) => new Uint8Array(await (await fetch(url)).arrayBuffer());
-const filesystemUrl = (path: string) =>
-  `/@fs${path
-    .split("/")
-    .map((part) => encodeURIComponent(part))
-    .join("/")}`;
+const fetchBytes = async (url: string) => {
+  const response = await fetch(url);
+  expect(response.ok).toBe(true);
+  return new Uint8Array(await response.arrayBuffer());
+};
 
 type Source = {
   readonly name: string;
@@ -101,7 +100,7 @@ const measure = (canvas: HTMLCanvasElement, source: Source, roundIndex: number) 
   });
 
 it("measures viewer time to first page and scrolling throughput", async () => {
-  const novelPath = inject("benchmarkNovelPdfPath");
+  const novelUrl = inject("benchmarkNovelPdfUrl");
   const large = await Effect.runPromise(largePdf);
   const sources: Source[] = [
     { name: "fixture-embedded-fonts", bytes: await fixture("embedded-fonts") },
@@ -112,10 +111,10 @@ it("measures viewer time to first page and scrolling throughput", async () => {
     { name: "generated-20", bytes: createPages(20) },
     { name: "synthetic-21mib", bytes: large },
   ];
-  if (novelPath.length > 0) {
+  if (novelUrl !== undefined) {
     sources.push({
       name: "external-novel-19004",
-      bytes: await fetchBytes(filesystemUrl(novelPath)),
+      bytes: await fetchBytes(novelUrl),
     });
   }
 

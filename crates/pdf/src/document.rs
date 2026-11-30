@@ -4,7 +4,7 @@ use crate::syntax::is_whitespace;
 use crate::text::Session;
 use crate::text::{Capture, Reposition, extract_content};
 use alloc::rc::Rc;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, Ref, RefCell};
 use core::fmt;
 use core::mem;
 use std::collections::{HashMap, HashSet};
@@ -204,6 +204,7 @@ pub struct Document<'data> {
     cache: DocumentCache,
     depth: Cell<u32>,
     encryption: RefCell<Option<Encryption>>,
+    indexed: bool,
     limits: Limits,
     repaired: Cell<bool>,
     shift: Cell<usize>,
@@ -246,6 +247,53 @@ impl<'data> Document<'data> {
             }
         }
         Err(Failure::invalid("no document catalog found"))
+    }
+
+    pub(crate) fn book_entries(&self) -> Outcome<Ref<'_, Vec<Entry>>> {
+        if self.is_encrypted() || self.was_repaired() {
+            return Err(Failure::new(
+                FailureCode::UnsupportedFeature,
+                "book index requires an intact unencrypted PDF",
+            ));
+        }
+        Ok(self.table.borrow())
+    }
+
+    pub(crate) fn book_page(
+        &self,
+        reference: ObjRef,
+        crop_box: [f64; 4],
+        rotate: i32,
+    ) -> Outcome<Page> {
+        let object = self.load_transient(reference)?;
+        let dict = object
+            .as_dict()
+            .ok_or_else(|| Failure::invalid("invalid indexed book page"))?;
+        let mut page = self.page(Some(reference), dict, &Inherited::default())?;
+        page.info.crop_box = crop_box;
+        page.info.rotate = rotate;
+        Ok(page)
+    }
+
+    pub(crate) fn book_page_index<Visit>(&self, mut visit: Visit) -> Outcome<usize>
+    where
+        Visit: FnMut(ObjRef, &Dict, &PageInfo) -> Outcome<()>,
+    {
+        self.walk_pages(None, None, &mut |_, page_ref, dict, inherited| {
+            let reference = page_ref.ok_or_else(|| {
+                Failure::new(
+                    FailureCode::UnsupportedFeature,
+                    "book index requires indirect pages",
+                )
+            })?;
+            if inherited.resources.is_some() && dict.get(b"Resources").is_none() {
+                return Err(Failure::new(
+                    FailureCode::UnsupportedFeature,
+                    "book index requires page-local resources",
+                ));
+            }
+            visit(reference, dict, &self.page_info(&inherited.merged(dict))?)
+        })
     }
 
     pub(crate) const fn bytes(&self) -> &'data [u8] {
@@ -368,6 +416,14 @@ impl<'data> Document<'data> {
             }
         }
         compressed
+    }
+
+    pub(crate) fn indexed(bytes: &'data [u8], limits: &Limits, table: Vec<Entry>) -> Self {
+        let mut document = Self::new(bytes, limits);
+        document.indexed = true;
+        document.shift.set(0);
+        document.install(table, Dict::default());
+        document
     }
 
     fn install(&self, table: Vec<Entry>, trailer: Dict) {
@@ -498,6 +554,13 @@ impl<'data> Document<'data> {
         let before = self.pending_reads();
         let loaded = match self.entry(reference.number) {
             Entry::Unset | Entry::Free => return Ok(Rc::new(Object::Null)),
+            Entry::Offset(usize::MAX) if self.indexed => {
+                self.repaired.set(true);
+                return Err(Failure::new(
+                    FailureCode::UnsupportedFeature,
+                    "book index needs omitted data",
+                ));
+            }
             Entry::Offset(offset) => self.load_at(reference.number, offset),
             Entry::Compressed {
                 stream,
@@ -542,6 +605,7 @@ impl<'data> Document<'data> {
             repaired: Cell::new(false),
             depth: Cell::new(0),
             encryption: RefCell::new(None),
+            indexed: false,
         }
     }
 

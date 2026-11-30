@@ -9,7 +9,7 @@ use crate::text::{Capture, Reposition, Session, interpret_content};
 use core::ops::Range;
 use std::collections::{HashMap, HashSet};
 
-const WINDOW: usize = 128;
+pub(crate) const WINDOW: usize = 128;
 const PARAGRAPH_BREAK: &str = "\n\n";
 
 type FurnitureKey = (bool, String);
@@ -259,6 +259,31 @@ fn selection_end(range: &Range<usize>, limits: &Limits) -> Outcome<usize> {
         return Err(Failure::request("invalid book page range"));
     }
     Ok((range.end.saturating_add(WINDOW) & !(WINDOW.saturating_sub(1))).min(limits.max_pages))
+}
+
+pub(crate) fn write_indexed<Load, Write>(
+    document: &Document<'_>,
+    range: Range<usize>,
+    count: usize,
+    limits: &Limits,
+    mut load: Load,
+    mut write: Write,
+) -> Outcome<(usize, usize)>
+where
+    Load: FnMut(usize) -> Outcome<Page>,
+    Write: FnMut(&str) -> Outcome<()>,
+{
+    let end = selection_end(&range, limits)?.min(count);
+    if range.end > count {
+        return Err(Failure::request("book page range exceeds page count"));
+    }
+    let start = window_start(range.start);
+    let mut observe = |_| {};
+    let mut book = Book::new(range, start, limits, &mut write, &mut observe);
+    for index in start..end {
+        book.extract(document, index, &load(index)?)?;
+    }
+    book.finish(end)
 }
 
 /// Selects the requested pages and the analysis windows needed at both seams.

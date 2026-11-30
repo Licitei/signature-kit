@@ -50,6 +50,7 @@ import {
 } from "./config.js";
 import type {
   PdfCoreBook,
+  PdfCoreBookPlan,
   PdfCoreBookRange,
   PdfCoreValidationData,
   PdfCoreCreateOptions,
@@ -206,6 +207,12 @@ export type PdfCoreService = {
   readonly book: (
     pdf: Uint8Array,
     range?: PdfCoreBookRange,
+  ) => Effect.Effect<PdfCoreBook, PdfCoreError>;
+  readonly bookPlan: (pdf: Uint8Array) => Effect.Effect<PdfCoreBookPlan, PdfCoreError>;
+  readonly bookPlanned: (
+    pdf: Uint8Array,
+    index: Uint8Array,
+    range: PdfCoreBookRange,
   ) => Effect.Effect<PdfCoreBook, PdfCoreError>;
   readonly tables: (
     pdf: Uint8Array,
@@ -1225,6 +1232,72 @@ export const makePdfCore = (
           const input = yield* copyIn(operation, pdf);
           const result = yield* resultBlock(operation, () =>
             entry(input.pointer, pdf.byteLength, start, end),
+          );
+          return yield* decodeResult(result, decodeBookBlock);
+        }),
+      );
+    });
+
+    const bookPlan = Effect.fn("PdfCore.bookPlan")(function* (pdf: Uint8Array) {
+      const operation = PdfCoreOperationValue.book;
+      const entry = core.pdf_core_book_plan;
+      if (entry === undefined) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.unsupportedFeature,
+          operation,
+          reason: "The PDF core does not support book planning.",
+        });
+      }
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const result = yield* resultBlock(operation, () => entry(input.pointer, input.length));
+          const index = yield* payloadBytes(operation, result);
+          const view = new DataView(index.buffer, index.byteOffset, index.byteLength);
+          const pages = index.byteLength >= 24 ? view.getUint32(16, true) : 0;
+          const start = index.byteLength >= 24 ? 24 + view.getUint32(12, true) * 8 : 24;
+          if (
+            index.byteLength < 24 ||
+            view.getUint32(0, true) !== 0x314b_4250 ||
+            start + pages * 52 !== index.byteLength
+          ) {
+            return yield* new PdfCoreError({
+              code: PdfCoreErrorCodeValue.wasmLoadFailed,
+              operation,
+              reason: "The PDF core returned a malformed book index.",
+            });
+          }
+          return {
+            index,
+            pageCosts: Array.from({ length: pages }, (_, page) =>
+              view.getUint32(start + page * 52 + 8, true),
+            ),
+          };
+        }),
+      );
+    });
+
+    const bookPlanned = Effect.fn("PdfCore.bookPlanned")(function* (
+      pdf: Uint8Array,
+      index: Uint8Array,
+      range: PdfCoreBookRange,
+    ) {
+      const operation = PdfCoreOperationValue.book;
+      const entry = core.pdf_core_book_planned;
+      if (entry === undefined) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.unsupportedFeature,
+          operation,
+          reason: "The PDF core does not support indexed book extraction.",
+        });
+      }
+      const { start, end } = yield* decodeBookRange(range);
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const plan = yield* copyIn(operation, index);
+          const result = yield* resultBlock(operation, () =>
+            entry(input.pointer, input.length, plan.pointer, plan.length, start, end),
           );
           return yield* decodeResult(result, decodeBookBlock);
         }),
@@ -2775,6 +2848,8 @@ export const makePdfCore = (
       inspect,
       text: (pdf, options) => runText(full(pdf), options),
       book,
+      bookPlan,
+      bookPlanned,
       tables: (pdf, options) => runTables(full(pdf), options),
       pageDiagnostics: (pdf, options) => runPageDiagnostics(full(pdf), options),
       renderPages: (pdf, options) => runRenderPages(full(pdf), options),
@@ -2819,6 +2894,8 @@ export const makeLazyPdfCore = (
       inspect: (pdf, options) => use((core) => core.inspect(pdf, options)),
       text: (pdf, options) => use((core) => core.text(pdf, options)),
       book: (pdf, range) => use((core) => core.book(pdf, range)),
+      bookPlan: (pdf) => use((core) => core.bookPlan(pdf)),
+      bookPlanned: (pdf, index, range) => use((core) => core.bookPlanned(pdf, index, range)),
       tables: (pdf, options) => use((core) => core.tables(pdf, options)),
       pageDiagnostics: (pdf, options) => use((core) => core.pageDiagnostics(pdf, options)),
       signatures: (pdf, analysis) => use((core) => core.signatures(pdf, analysis)),

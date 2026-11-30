@@ -1,6 +1,9 @@
 import { closeSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { bookProjection } from "./book-projection.ts";
+import { bookRanges, sharedBookBytes } from "./book-schedule.ts";
+import { openSlicedWasm, openWasm } from "./book-wasm.ts";
 
 type Stats = {
   readonly pages: number;
@@ -18,107 +21,59 @@ type Stats = {
   readonly numberedChapters: number;
   readonly bytesRead: number | null;
   readonly fallbackWorkers: number | null;
+  readonly coordinatorMs?: number;
+  readonly planBytes?: number;
+  readonly wasmInputBytes?: number;
+  readonly sparseRounds?: number;
+  readonly sharedInput?: boolean;
+  readonly workerTimings?: ReadonlyArray<{ startupMs: number; finishMs: number; tasks: number }>;
 };
 
-type Exports = {
-  readonly memory: WebAssembly.Memory;
-  readonly pdf_core_alloc: (length: number) => number;
-  readonly pdf_core_free: (pointer: number, length: number) => void;
-  readonly pdf_core_text: (
-    pointer: number,
-    length: number,
-    flags: number,
-    selection: number,
-    count: number,
-  ) => number;
-  readonly pdf_core_book:
-    | ((pointer: number, length: number, start: number, end: number) => number)
-    | undefined;
-};
-
-function coreExports(instance: WebAssembly.Instance): Exports {
-  const { memory, pdf_core_alloc, pdf_core_free, pdf_core_text, pdf_core_book } = instance.exports;
-  if (
-    !(memory instanceof WebAssembly.Memory) ||
-    typeof pdf_core_alloc !== "function" ||
-    typeof pdf_core_free !== "function" ||
-    typeof pdf_core_text !== "function"
-  ) {
-    throw new Error("Missing PDF ABI exports");
+function wasmText(module: WebAssembly.Module, pdf: Uint8Array, mode: string) {
+  const opened = openWasm(module, pdf);
+  try {
+    return opened.read(mode, 0, 0);
+  } finally {
+    opened.close();
   }
-  return {
-    memory,
-    pdf_core_alloc,
-    pdf_core_free,
-    pdf_core_text,
-    pdf_core_book: typeof pdf_core_book === "function" ? pdf_core_book : undefined,
-  };
 }
 
-function wasmText(
-  module: WebAssembly.Module,
-  pdf: Uint8Array,
-  mode: string,
-  start: number,
-  end: number,
-) {
-  const core = coreExports(new WebAssembly.Instance(module));
-  const uploadStart = performance.now();
-  const input = core.pdf_core_alloc(pdf.length) >>> 0;
-  if (input === 0) throw new Error("Could not allocate PDF input");
-  new Uint8Array(core.memory.buffer, input, pdf.length).set(pdf);
-  const uploadMs = performance.now() - uploadStart;
-  let output = 0;
-  let length = 0;
+function indexBytes(module: WebAssembly.Module, pdf: Uint8Array) {
+  const opened = openWasm(module, pdf);
   try {
-    output =
-      (mode === "baseline"
-        ? core.pdf_core_text(input, pdf.length, 8 | 16, 0, 0)
-        : (core.pdf_core_book?.(input, pdf.length, start, end) ?? 0)) >>> 0;
-    if (output === 0) throw new Error("Could not allocate book output or missing book ABI export");
-    const downloadStart = performance.now();
-    const view = new DataView(core.memory.buffer, output);
-    length = view.getUint32(0, true);
-    if (view.getUint32(4, true) !== 0) {
-      const reason = new TextDecoder().decode(
-        new Uint8Array(core.memory.buffer, output + 8, length - 8),
-      );
-      throw new Error(reason);
-    }
-    const utf8 = new TextDecoder();
-    const pages = view.getUint32(mode === "baseline" ? 16 : 8, true);
-    const wasmBytes = core.memory.buffer.byteLength;
-    if (mode !== "baseline") {
-      const markdown = utf8.decode(new Uint8Array(core.memory.buffer, output + 16, length - 16));
-      return {
-        markdown,
-        pages,
-        wasmBytes,
-        uploadMs,
-        downloadMs: performance.now() - downloadStart,
-        emptyPages: pages - view.getUint32(12, true),
-      };
-    }
-    const pageOffsets = 24;
-    const blob = Math.ceil((pageOffsets + (pages + 1) * 4) / 8) * 8;
-    const texts = Array.from({ length: pages }, (_, index) => {
-      const from = view.getUint32(pageOffsets + index * 4, true);
-      const to = view.getUint32(pageOffsets + (index + 1) * 4, true);
-      return utf8.decode(new Uint8Array(core.memory.buffer, output + blob + from, to - from));
-    });
-    const markdown = texts.filter(Boolean).join("\n\n");
-    return {
-      markdown,
-      pages,
-      wasmBytes,
-      uploadMs,
-      downloadMs: performance.now() - downloadStart,
-      emptyPages: texts.filter((page) => page.trim() === "").length,
-    };
+    return opened.prepare();
   } finally {
-    core.pdf_core_free(output, length);
-    core.pdf_core_free(input, pdf.length);
+    opened.close();
   }
+}
+
+async function prepareInWorker(module: WebAssembly.Module, pdf: Uint8Array) {
+  const worker = new Worker(import.meta.filename, { workerData: { module, pdf, planOnly: true } });
+  try {
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      worker.once("message", resolve);
+      worker.once("error", reject);
+      worker.once("exit", (code) => reject(new Error(`Book planner exited with status ${code}`)));
+    });
+  } finally {
+    await worker.terminate();
+  }
+}
+
+function sharedFile(file: string) {
+  const bytes = new Uint8Array(new SharedArrayBuffer(statSync(file).size));
+  const fd = openSync(file, "r");
+  try {
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (count === 0) throw new Error("PDF ended during shared input read");
+      offset += count;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return bytes;
 }
 
 function quality(text: string, markdown = true) {
@@ -150,11 +105,11 @@ async function measure(mode: string, file: string, pages: number, workers: numbe
       new URL("../dist/wasm/signature-kit.wasm", import.meta.url),
   );
   const module = await WebAssembly.compile(await wasm.arrayBuffer());
-  const fanout = mode === "parallel" || mode === "parallel-lazy";
+  const fanout = mode.startsWith("parallel");
   const result = fanout
-    ? await parallel(module, file, pages, workers, mode === "parallel-lazy")
+    ? await parallel(module, file, pages, workers, mode)
     : {
-        ...wasmText(module, new Uint8Array(await Bun.file(file).arrayBuffer()), mode, 0, 0),
+        ...wasmText(module, new Uint8Array(await Bun.file(file).arrayBuffer()), mode),
         bytesRead: statSync(file).size,
         fallbackWorkers: null,
       };
@@ -171,35 +126,31 @@ async function measure(mode: string, file: string, pages: number, workers: numbe
     emptyPages: result.emptyPages,
     bytesRead: result.bytesRead,
     fallbackWorkers: result.fallbackWorkers,
+    ...("workerTimings" in result
+      ? {
+          coordinatorMs: result.coordinatorMs,
+          planBytes: result.planBytes,
+          wasmInputBytes: result.wasmInputBytes,
+          sparseRounds: result.sparseRounds,
+          sharedInput: result.sharedInput,
+          workerTimings: result.workerTimings,
+        }
+      : {}),
     ...quality(result.markdown),
   };
-}
-
-function sharedFile(file: string) {
-  const bytes = new Uint8Array(new SharedArrayBuffer(statSync(file).size));
-  const fd = openSync(file, "r");
-  try {
-    let offset = 0;
-    while (offset < bytes.length) {
-      const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
-      if (count === 0) throw new Error("PDF ended during shared input read");
-      offset += count;
-    }
-  } finally {
-    closeSync(fd);
-  }
-  return bytes;
 }
 
 async function lazyText(module: WebAssembly.Module, file: string, start: number, end: number) {
   const { Effect } = await import("effect");
   const { makePdfCore, pdfCoreBlobSource } = await import("../dist/wasm/pdf-core.js");
+  const probe = process.env.SIGNATURE_KIT_BOOK_PROBE_BYTES;
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const core = yield* makePdfCore(module);
         const document = yield* core.openLazy(pdfCoreBlobSource(Bun.file(file)), {
           allowFullRead: process.env.SIGNATURE_KIT_BOOK_REQUIRE_LAZY !== "1",
+          ...(probe === undefined ? {} : { probeBytes: Number(probe) }),
         });
         const result = yield* document.book({ start, end });
         const stats = yield* document.stats;
@@ -210,6 +161,7 @@ async function lazyText(module: WebAssembly.Module, file: string, start: number,
           uploadMs: null,
           downloadMs: null,
           bytesRead: stats.bytesRead,
+          sparseRounds: stats.rounds,
           fallback: stats.strategy === "fallback",
           emptyPages: result.pages - result.nonemptyPages,
         };
@@ -220,47 +172,154 @@ async function lazyText(module: WebAssembly.Module, file: string, start: number,
 
 type WorkerResult =
   | Awaited<ReturnType<typeof lazyText>>
-  | (ReturnType<typeof wasmText> & { bytesRead: number; fallback: boolean });
+  | (ReturnType<ReturnType<typeof openWasm>["read"]> & {
+      bytesRead: number;
+      fallback: boolean;
+      sparseRounds: number;
+    });
 
 async function parallel(
   module: WebAssembly.Module,
   file: string,
   pages: number,
   workers: number,
-  lazy: boolean,
+  mode: string,
 ) {
-  const shared = lazy ? undefined : sharedFile(file);
+  const lazy = mode === "parallel-lazy";
+  const started = performance.now();
+  const share =
+    process.env.SIGNATURE_KIT_BOOK_SHARED !== "0" && typeof SharedArrayBuffer !== "undefined";
+  const pdf = lazy
+    ? undefined
+    : share
+      ? sharedFile(file)
+      : new Uint8Array(await Bun.file(file).arrayBuffer());
+  const plan =
+    pdf === undefined ||
+    mode === "parallel" ||
+    mode === "parallel-control" ||
+    mode === "parallel-sliced-worker"
+      ? undefined
+      : await preparePlan(module, pdf);
+  const prepared =
+    pdf === undefined
+      ? undefined
+      : mode === "parallel-sliced-worker"
+        ? await prepareInWorker(module, pdf)
+        : plan?.index;
+  const index = prepared === undefined ? undefined : sharedBookBytes(prepared, share);
   const count = Math.min(workers, pages);
-  const tasks = await Promise.all(
-    Array.from({ length: count }, async (_, index) => {
-      const start = Math.floor((pages * index) / count);
-      const end = Math.floor((pages * (index + 1)) / count);
-      const worker = new Worker(import.meta.filename, {
-        workerData: { module, pdf: shared, file, start, end },
-      });
-      try {
-        return await new Promise<WorkerResult>((accept, reject) => {
-          worker.once("message", accept);
-          worker.once("error", reject);
-          worker.once("exit", (code) =>
-            reject(new Error(`Book worker exited with status ${code}`)),
-          );
+  const ranges = bookRanges(
+    pages,
+    mode === "parallel-steal" ? count * 2 : count,
+    mode === "parallel-weighted" ? plan?.pageCosts : undefined,
+  );
+  const project =
+    mode.startsWith("parallel-sliced") && index !== undefined && share
+      ? bookProjection(index)
+      : undefined;
+  const projections =
+    pdf === undefined || project === undefined
+      ? []
+      : ranges.map((range) => {
+          const projected = project(pdf, range);
+          return projected.bytes < pdf.byteLength ? projected : undefined;
         });
+  const coordinatorMs = performance.now() - started;
+  const queue = ranges.entries();
+  const output: WorkerResult[] = [];
+  const workerMetrics = await Promise.all(
+    Array.from({ length: count }, async (_, workerIndex) => {
+      const workerStart = performance.now();
+      const worker = new Worker(import.meta.filename, {
+        workerData: { module, pdf, index, file, projection: projections[workerIndex] },
+      });
+      let wasmBytes = 0;
+      let completed = 0;
+      const receive = <A>() =>
+        new Promise<A>((accept, reject) => {
+          const clear = () => {
+            worker.off("message", message);
+            worker.off("error", failure);
+            worker.off("exit", ended);
+          };
+          const message = (value: A) => {
+            clear();
+            accept(value);
+          };
+          const failure = (error: Error) => {
+            clear();
+            reject(error);
+          };
+          const ended = (code: number) =>
+            failure(new Error(`Book worker exited with status ${code}`));
+          worker.on("message", message);
+          worker.on("error", failure);
+          worker.on("exit", ended);
+        });
+      try {
+        const uploadMs = await receive<number>();
+        const startupMs = performance.now() - workerStart;
+        const pinned = ranges[workerIndex];
+        const assigned =
+          mode === "parallel-steal"
+            ? queue
+            : pinned === undefined
+              ? []
+              : [[workerIndex, pinned] satisfies [number, typeof pinned]];
+        for (const [ordinal, range] of assigned) {
+          const pending = receive<WorkerResult>();
+          worker.postMessage(range);
+          const result = await pending;
+          output[ordinal] = result;
+          wasmBytes = Math.max(wasmBytes, result.wasmBytes);
+          completed++;
+        }
+        return {
+          startupMs,
+          finishMs: performance.now() - started,
+          tasks: completed,
+          wasmBytes,
+          uploadMs,
+        };
       } finally {
         await worker.terminate();
       }
     }),
   );
   return {
-    markdown: tasks.map((task) => task.markdown).join(""),
-    pages: tasks.reduce((sum, task) => sum + task.pages, 0),
-    wasmBytes: tasks.reduce((sum, task) => sum + task.wasmBytes, 0),
-    uploadMs: lazy ? null : tasks.reduce((sum, task) => sum + (task.uploadMs ?? 0), 0),
-    downloadMs: lazy ? null : tasks.reduce((sum, task) => sum + (task.downloadMs ?? 0), 0),
-    bytesRead: lazy ? tasks.reduce((sum, task) => sum + task.bytesRead, 0) : statSync(file).size,
-    emptyPages: tasks.reduce((sum, task) => sum + task.emptyPages, 0),
-    fallbackWorkers: lazy ? tasks.filter((task) => task.fallback).length : null,
+    markdown: output.map((task) => task.markdown).join(""),
+    pages: output.reduce((sum, task) => sum + task.pages, 0),
+    wasmBytes: workerMetrics.reduce((sum, worker) => sum + worker.wasmBytes, 0),
+    uploadMs: lazy ? null : workerMetrics.reduce((sum, worker) => sum + worker.uploadMs, 0),
+    downloadMs: lazy ? null : output.reduce((sum, task) => sum + (task.downloadMs ?? 0), 0),
+    bytesRead: lazy ? output.reduce((sum, task) => sum + task.bytesRead, 0) : statSync(file).size,
+    emptyPages: output.reduce((sum, task) => sum + task.emptyPages, 0),
+    fallbackWorkers:
+      lazy || project !== undefined ? output.filter((task) => task.fallback).length : null,
+    coordinatorMs,
+    planBytes: index?.byteLength ?? 0,
+    wasmInputBytes:
+      pdf === undefined
+        ? undefined
+        : projections.length === 0
+          ? pdf.byteLength * count
+          : projections.reduce((sum, part) => sum + (part?.bytes ?? pdf.byteLength), 0) +
+            output.filter((task) => task.fallback).length * pdf.byteLength,
+    sparseRounds: output.reduce((rounds, task) => rounds + task.sparseRounds, 0),
+    sharedInput: share && !lazy,
+    workerTimings: workerMetrics.map(({ startupMs, finishMs, tasks }) => ({
+      startupMs,
+      finishMs,
+      tasks,
+    })),
   };
+}
+
+async function preparePlan(module: WebAssembly.Module, pdf: Uint8Array) {
+  const { Effect } = await import("effect");
+  const { makePdfCore } = await import("../dist/wasm/pdf-core.js");
+  return Effect.runPromise(makePdfCore(module).pipe(Effect.flatMap((core) => core.bookPlan(pdf))));
 }
 
 function poppler(file: string, layout: boolean) {
@@ -358,11 +417,11 @@ async function bench(dir: string) {
       }
     }
     const reference = best(samples.get("poppler"));
-    const wasm = best(samples.get("wasm"));
+    const wasm = best(samples.get("wasm") ?? samples.get("parallel"));
     for (const [mode, rows] of samples) {
       const fastest = best(rows);
       if (fastest === undefined) continue;
-      const compare = mode === "parallel" || mode === "parallel-lazy" || mode === "native";
+      const compare = mode.startsWith("parallel") || mode === "native";
       const matchingWasmDigest =
         compare && wasm !== undefined ? wasm.digest === fastest.digest : null;
       console.log(
@@ -476,12 +535,27 @@ function childMeasure(mode: string, file: string, pages: number, workers: number
 }
 
 if (!isMainThread) {
-  const { module, pdf, file, start, end } = workerData;
-  parentPort?.postMessage(
-    pdf === undefined
-      ? await lazyText(module, file, start, end)
-      : { ...wasmText(module, pdf, "wasm", start, end), bytesRead: 0, fallback: false },
-  );
+  const { module, pdf, index, file, projection, planOnly } = workerData;
+  if (planOnly === true) {
+    const bytes = indexBytes(module, pdf);
+    parentPort?.postMessage(bytes, [bytes.buffer]);
+  } else {
+    const opened = pdf === undefined ? undefined : openSlicedWasm(module, pdf, index, projection);
+    parentPort?.on("message", ({ start, end }) => {
+      if (opened !== undefined) {
+        parentPort?.postMessage({ ...opened.read(start, end), bytesRead: 0, sparseRounds: 0 });
+        return;
+      }
+      void lazyText(module, file, start, end).then(
+        (result) => parentPort?.postMessage(result),
+        (error: unknown) =>
+          queueMicrotask(() => {
+            throw error;
+          }),
+      );
+    });
+    parentPort?.postMessage(opened?.uploadMs ?? 0);
+  }
 } else if (process.argv[2] === "--measure") {
   const [, , , mode = "", file = "", pages = "0", workers = "1"] = process.argv;
   console.log(JSON.stringify(await measure(mode, file, Number(pages), Number(workers))));

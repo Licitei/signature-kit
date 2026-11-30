@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 
+import { bookParts, bookProjection } from "../../bench/book-projection.ts";
 import { Box, Document, Page, Stack, Text, compose } from "../../dist/compose.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
@@ -71,6 +72,14 @@ it.effect("stitches across analysis windows and preserves blank-page coverage", 
     expect(left.pages + right.pages).toBe(130);
     expect(left.nonemptyPages + right.nonemptyPages).toBe(129);
     expect(left.markdown + right.markdown).toBe(full.markdown);
+    const plan = yield* core.bookPlan(pdf);
+    expect(plan.pageCosts).toHaveLength(full.pages);
+    expect(yield* core.bookPlanned(pdf, plan.index, { start: 0, end: 128 })).toEqual(left);
+    expect(yield* core.bookPlanned(pdf, plan.index, { start: 128, end: 130 })).toEqual(right);
+    const corrupt = yield* Effect.flip(
+      core.bookPlanned(pdf, plan.index.subarray(1), { start: 0, end: 1 }),
+    );
+    expect(corrupt.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
     const sparse = yield* core.openLazy(pdfCoreBytesSource(pdf), { allowFullRead: false });
     expect(yield* sparse.book({ start: 128, end: 130 })).toEqual(right);
     expect(yield* sparse.book({ start: 0, end: 128 })).toEqual(left);
@@ -80,5 +89,32 @@ it.effect("stitches across analysis windows and preserves blank-page coverage", 
     expect(empty.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
     const outside = yield* Effect.flip(core.book(pdf, { start: 129, end: 131 }));
     expect(outside.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
+  }).pipe(Effect.scoped, Effect.provide(layers)),
+);
+
+it.effect("preserves a projected range and detects access to omitted streams", () =>
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    const sheets = Array.from({ length: 300 }, (_, index) =>
+      page(index + 1, [`Chapter ${index + 1}: A separate entry`, `The record is ${index + 1}.`]),
+    );
+    const pdf = yield* compose(Document(...sheets));
+    const plan = yield* core.bookPlan(pdf);
+    const range = { start: 0, end: 128 };
+    const projected = bookProjection(plan.index)(pdf, range);
+    expect(projected.bytes).toBeLessThan(pdf.byteLength);
+    const input = new Uint8Array(projected.bytes);
+    let cursor = 0;
+    for (const part of bookParts(pdf, projected.segments)) {
+      input.set(part, cursor);
+      cursor += part.byteLength;
+    }
+    expect(yield* core.bookPlanned(input, projected.index, range)).toEqual(
+      yield* core.book(pdf, range),
+    );
+    const omitted = yield* Effect.flip(
+      core.bookPlanned(input, projected.index, { start: 280, end: 281 }),
+    );
+    expect(omitted.code).toBe(PdfCoreErrorCodeValue.unsupportedFeature);
   }).pipe(Effect.scoped, Effect.provide(layers)),
 );
