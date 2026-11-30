@@ -405,7 +405,9 @@ times. Set `SIGNATURE_KIT_BOOK_MODES` to a comma-separated subset of
 `SIGNATURE_KIT_BOOK_WORKERS` to change the worker count. The baseline uses the
 general Markdown path. Set `SIGNATURE_KIT_BOOK_BASELINE_WASM` to compare a
 preserved pre-change build. Optionally pass specific filenames after the script
-path. The benchmark skips when `SIGNATURE_KIT_BOOK_CORPUS` is unset.
+path. Lazy worker results report how many workers needed full-file recovery.
+Set `SIGNATURE_KIT_BOOK_REQUIRE_LAZY=1` to require sparse reads. The benchmark
+skips when `SIGNATURE_KIT_BOOK_CORPUS` is unset.
 
 #### Markdown rendering
 

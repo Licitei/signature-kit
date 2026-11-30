@@ -16,7 +16,8 @@ type Stats = {
   readonly emptyPages: number | null;
   readonly digest: string;
   readonly numberedChapters: number;
-  readonly bytesRead: number;
+  readonly bytesRead: number | null;
+  readonly fallbackWorkers: number | null;
 };
 
 type Exports = {
@@ -30,7 +31,9 @@ type Exports = {
     selection: number,
     count: number,
   ) => number;
-  readonly pdf_core_book?: (pointer: number, length: number, start: number, end: number) => number;
+  readonly pdf_core_book:
+    | ((pointer: number, length: number, start: number, end: number) => number)
+    | undefined;
 };
 
 function coreExports(instance: WebAssembly.Instance): Exports {
@@ -118,15 +121,16 @@ function wasmText(
   }
 }
 
-function quality(text: string) {
+function quality(text: string, markdown = true) {
   let alphanumerics = 0;
   for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
     alphanumerics += Array.from(match[0]).length;
   }
+  const chapterPattern = markdown
+    ? /^#{1,6}[ \t]+(?:chapter|cap[ií]tulo)[ \t]+(\d+)\b/gimu
+    : /^[ \t]*(?:chapter|cap[ií]tulo)[ \t]+(\d+)\b/gimu;
   const numberedChapters = new Set(
-    [...text.matchAll(/^(?:#{1,6} +)?(?:chapter|cap[ií]tulo) +(\d+)\b/gimu)].map((match) =>
-      Number(match[1]),
-    ),
+    Array.from(text.matchAll(chapterPattern), (match) => Number(match[1])),
   ).size;
   return {
     outputBytes: Buffer.byteLength(text),
@@ -152,6 +156,7 @@ async function measure(mode: string, file: string, pages: number, workers: numbe
     : {
         ...wasmText(module, new Uint8Array(await Bun.file(file).arrayBuffer()), mode, 0, 0),
         bytesRead: statSync(file).size,
+        fallbackWorkers: null,
       };
   const wallMs = performance.now() - started;
   const cpu = process.cpuUsage(cpuStart);
@@ -165,6 +170,7 @@ async function measure(mode: string, file: string, pages: number, workers: numbe
     downloadMs: result.downloadMs,
     emptyPages: result.emptyPages,
     bytesRead: result.bytesRead,
+    fallbackWorkers: result.fallbackWorkers,
     ...quality(result.markdown),
   };
 }
@@ -193,7 +199,7 @@ async function lazyText(module: WebAssembly.Module, file: string, start: number,
       Effect.gen(function* () {
         const core = yield* makePdfCore(module);
         const document = yield* core.openLazy(pdfCoreBlobSource(Bun.file(file)), {
-          allowFullRead: false,
+          allowFullRead: process.env.SIGNATURE_KIT_BOOK_REQUIRE_LAZY !== "1",
         });
         const result = yield* document.book({ start, end });
         const stats = yield* document.stats;
@@ -204,6 +210,7 @@ async function lazyText(module: WebAssembly.Module, file: string, start: number,
           uploadMs: null,
           downloadMs: null,
           bytesRead: stats.bytesRead,
+          fallback: stats.strategy === "fallback",
           emptyPages: result.pages - result.nonemptyPages,
         };
       }),
@@ -213,7 +220,7 @@ async function lazyText(module: WebAssembly.Module, file: string, start: number,
 
 type WorkerResult =
   | Awaited<ReturnType<typeof lazyText>>
-  | (ReturnType<typeof wasmText> & { bytesRead: number });
+  | (ReturnType<typeof wasmText> & { bytesRead: number; fallback: boolean });
 
 async function parallel(
   module: WebAssembly.Module,
@@ -252,6 +259,7 @@ async function parallel(
     downloadMs: lazy ? null : tasks.reduce((sum, task) => sum + (task.downloadMs ?? 0), 0),
     bytesRead: lazy ? tasks.reduce((sum, task) => sum + task.bytesRead, 0) : statSync(file).size,
     emptyPages: tasks.reduce((sum, task) => sum + task.emptyPages, 0),
+    fallbackWorkers: lazy ? tasks.filter((task) => task.fallback).length : null,
   };
 }
 
@@ -291,8 +299,9 @@ sys.stdout.buffer.write(data)
     uploadMs: 0,
     downloadMs: 0,
     emptyPages: pages.filter((page) => page.trim() === "").length,
-    bytesRead: statSync(file).size,
-    ...quality(text),
+    bytesRead: null,
+    fallbackWorkers: null,
+    ...quality(text, false),
     chapterHeadings,
   };
 }
@@ -349,9 +358,13 @@ async function bench(dir: string) {
       }
     }
     const reference = best(samples.get("poppler"));
+    const wasm = best(samples.get("wasm"));
     for (const [mode, rows] of samples) {
       const fastest = best(rows);
       if (fastest === undefined) continue;
+      const compare = mode === "parallel" || mode === "parallel-lazy" || mode === "native";
+      const matchingWasmDigest =
+        compare && wasm !== undefined ? wasm.digest === fastest.digest : null;
       console.log(
         JSON.stringify({
           file: basename(file),
@@ -365,18 +378,12 @@ async function bench(dir: string) {
           vsPoppler: reference === undefined ? null : reference.wallMs / fastest.wallMs,
           characterRatio:
             reference === undefined ? null : fastest.alphanumerics / reference.alphanumerics,
-          matchingWasmDigest: best(samples.get("wasm"))?.digest === fastest.digest,
+          matchingWasmDigest,
         }),
       );
       if (rows.some((row) => row.pages !== pages || row.digest !== fastest.digest))
         process.exitCode = 1;
-      if (
-        (mode === "parallel" || mode === "parallel-lazy" || mode === "native") &&
-        samples.has("wasm") &&
-        fastest.digest !== best(samples.get("wasm"))?.digest
-      ) {
-        process.exitCode = 1;
-      }
+      if (matchingWasmDigest === false) process.exitCode = 1;
     }
     if (failed.size > 0) process.exitCode = 1;
   }
@@ -409,6 +416,7 @@ function childMeasure(mode: string, file: string, pages: number, workers: number
     return {
       ...JSON.parse(result.stderr.toString()),
       bytesRead: statSync(file).size,
+      fallbackWorkers: null,
       ...quality(result.stdout.toString()),
     };
   }
@@ -420,7 +428,7 @@ if (!isMainThread) {
   parentPort?.postMessage(
     pdf === undefined
       ? await lazyText(module, file, start, end)
-      : { ...wasmText(module, pdf, "wasm", start, end), bytesRead: 0 },
+      : { ...wasmText(module, pdf, "wasm", start, end), bytesRead: 0, fallback: false },
   );
 } else if (process.argv[2] === "--measure") {
   const [, , , mode = "", file = "", pages = "0", workers = "1"] = process.argv;
