@@ -382,6 +382,15 @@ The same range contract is available on a scoped `openLazy(source).book(range)`
 for immutable file, Blob or HTTP range sources. The Promise client exposes both
 operations as well.
 
+`PdfCore.bookPlan(pdf)` prepares a serialized `index` and one estimated byte cost
+per page. A coordinator can send the index alongside the same immutable PDF to
+workers and call `PdfCore.bookPlanned(pdf, index, range)`. Each worker reuses the
+indexed object offsets and page references. The index is specific to the source
+bytes and the current WASM build. Encrypted and repaired PDFs, direct page
+objects, and pages with inherited resources can require the ordinary `book` path.
+For sparse first-page extraction, `openLazy(source, { probeBytes: 1024 * 1024 })`
+can reduce round trips on books with densely packed objects.
+
 Book extraction preserves reading order, supports chapter and volume headings,
 and reflows prose across pages. It uses bounded page windows to infer typography
 and recurring page furniture. Use `text(pdf, { format: "markdown" })` for GFM
@@ -408,6 +417,29 @@ preserved pre-change build. Optionally pass specific filenames after the script
 path. Lazy worker results report how many workers needed full-file recovery.
 Set `SIGNATURE_KIT_BOOK_REQUIRE_LAZY=1` to require sparse reads. The benchmark
 skips when `SIGNATURE_KIT_BOOK_CORPUS` is unset.
+
+Use `parallel-control`, `parallel-planned`, `parallel-sliced`, `parallel-sliced-worker`,
+`parallel-weighted`, and `parallel-steal` to compare equal ranges, indexed workers,
+byte projection, projection with a short-lived planner, byte-weighted ranges, and
+a shared work queue. Sliced workers use the projection when it reduces input bytes
+and retry with the full input when they encounter an omitted dependency. The harness
+reports coordinator time, worker startup and completion times, and bytes copied into
+WASM. Set `SIGNATURE_KIT_BOOK_SHARED=0` to exercise the structured-clone path. Set
+`SIGNATURE_KIT_BOOK_PROBE_BYTES` to tune the sparse read probe and compare planning
+rounds with `parallel-lazy`.
+
+For the Chromium comparison, pass a local PDF path through
+`SIGNATURE_KIT_BOOK_BROWSER_PDF` and run the browser performance test. The
+opt-in server serves the private file over loopback and enables cross-origin
+isolation for SharedArrayBuffer measurements. The test runs nine interleaved
+trials by default and checks each result against the single-worker digest. Use
+`SIGNATURE_KIT_BOOK_BROWSER_MODES` to select a subset of `copy,shared,shared-control,planned,sliced,sliced-worker,weighted,steal`.
+
+```sh
+SIGNATURE_KIT_BOOK_BROWSER_PDF=/path/to/local/book.pdf bun x vitest run \
+  --no-file-parallelism --config tooling/vitest/browser-performance.config.ts \
+  packages/engine/__tests__/pdf/book.performance.browser.test.ts
+```
 
 For a native optimization, point `SIGNATURE_KIT_BOOK_NATIVE_BASELINE` at a
 preserved release binary. Set
