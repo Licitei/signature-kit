@@ -32,6 +32,7 @@ use signature_kit_pdf_core::render::{self, RenderedPage};
 use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_changes};
 use signature_kit_pdf_core::revision::{Analysis, Report, analyze, revision_complete};
 use signature_kit_pdf_core::table::Table;
+use signature_kit_pdf_core::transform::{from_payload, split_payload};
 use signature_kit_pdf_core::write::{Packing, create, merge};
 
 const MAGIC: u32 = 0x4346_4450;
@@ -76,6 +77,8 @@ const MERGE_OBJECT_STREAMS: u32 = 2;
 const ALL_PAGES: u32 = u32::MAX;
 const METRICS_MAGIC: u32 = 0x4d46_4450;
 const METRICS_VERSION: u32 = 1;
+const SPLIT_MAGIC: u32 = 0x5453_4450;
+const SPLIT_VERSION: u32 = 1;
 
 type MergeRequest<'data> = (Vec<&'data [u8]>, Vec<Option<Vec<u32>>>);
 
@@ -702,6 +705,20 @@ pub(crate) unsafe extern "C" fn pdf_core_page_diagnostics(
 fn bytes_result(bytes: &[u8]) -> Outcome<Writer> {
     let mut out = Writer::with_capacity(bytes.len());
     out.bytes(bytes);
+    out.done()
+}
+
+fn encode_split(parts: &[Vec<u8>]) -> Outcome<Writer> {
+    let payload = parts.iter().fold(12_usize, |total, part| {
+        total.saturating_add(4).saturating_add(part.len())
+    });
+    let mut out = Writer::with_capacity(payload);
+    out.u32(SPLIT_MAGIC);
+    out.u32(SPLIT_VERSION);
+    out.u32(len32(parts.len())?);
+    for part in parts {
+        sized_bytes(&mut out, part)?;
+    }
     out.done()
 }
 
@@ -1346,6 +1363,40 @@ pub(crate) unsafe extern "C" fn pdf_core_merge(
         )?;
         bytes_result(&output)
     }))
+}
+
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_split(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| encode_split(&split_payload(bytes, payload?, &Limits::default())?)))
+}
+
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_transform(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| bytes_result(&from_payload(bytes, payload?, &Limits::default())?)))
 }
 
 /// # Safety
