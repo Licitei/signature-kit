@@ -6,7 +6,7 @@ const HASH_SIZE: usize = 1 << 15;
 const HASH_MASK: u32 = (1 << 15) - 1;
 const MIN_MATCH: usize = 3;
 const MAX_MATCH: usize = 258;
-const MAX_CHAIN: usize = 48;
+const MAX_CHAIN: usize = 128;
 const NICE_MATCH: usize = 128;
 const BLOCK_TOKENS: usize = 1 << 15;
 const MAX_STORED: usize = 0xffff;
@@ -761,15 +761,21 @@ pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
         tokens.clear();
         while position < data.len() && tokens.len() < BLOCK_TOKENS {
             let (length, distance) = matcher.longest(data, position);
-            if length >= MIN_MATCH {
-                tokens.push(match_token(length, distance));
-                matcher.insert_run(data, position, length);
-                position = position.saturating_add(length);
-            } else {
+            matcher.insert(data, position);
+            if length < MIN_MATCH {
                 tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
-                matcher.insert(data, position);
                 position = position.saturating_add(1);
+                continue;
             }
+            let (next_length, _) = matcher.longest(data, position.saturating_add(1));
+            if next_length > length {
+                tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
+                position = position.saturating_add(1);
+                continue;
+            }
+            tokens.push(match_token(length, distance));
+            matcher.insert_run(data, position.saturating_add(1), length.saturating_sub(1));
+            position = position.saturating_add(length);
         }
         let last = position >= data.len();
         let block = Block::new(data.get(block_start..position).unwrap_or_default(), &tokens);
@@ -823,6 +829,27 @@ mod tests {
         assert!(
             compressed.len().saturating_mul(20) < repeated.len(),
             "{}",
+            compressed.len()
+        );
+    }
+
+    #[test]
+    fn operator_text_ratio_is_close_to_zlib_level_nine() {
+        let data: Vec<u8> = (0..10_000_u32)
+            .flat_map(|index| {
+                format!(
+                    "BT /F1 10 Tf 1 0 0 1 {} {} Tm (line {}) Tj ET\n",
+                    index.rem_euclid(600),
+                    index.rem_euclid(800),
+                    index.rem_euclid(100)
+                )
+                .into_bytes()
+            })
+            .collect();
+        let compressed = round_trip(&data);
+        assert!(
+            compressed.len() < 32_000,
+            "{} bytes compressed; zlib level 9 is 28,992 bytes",
             compressed.len()
         );
     }
