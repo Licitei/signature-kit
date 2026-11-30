@@ -30,6 +30,23 @@ const FORWARD_SCALE: [i32; 64] = [
     4799, 2446, 4520, 6270, 5906, 5315, 4520, 3552, 2446, 1247,
 ];
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Divisor {
+    reciprocal: u32,
+    step: u32,
+}
+
+impl Divisor {
+    fn quantize(self, value: i32, minimum: i32) -> i16 {
+        let numerator = (value.unsigned_abs() << 5_u32) + (self.step >> 1_u32);
+        let product = u64::from(numerator) * u64::from(self.reciprocal);
+        let estimate = u32::try_from(product >> 32_u32).unwrap_or_default();
+        let rounded = estimate - u32::from(estimate * self.step > numerator);
+        let signed = i32::try_from(rounded).unwrap_or_default() * value.signum();
+        i16::try_from(signed.clamp(minimum, 1023)).unwrap_or_default()
+    }
+}
+
 pub(crate) fn inverse(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
     inverse_box::<8>(block, quant)
 }
@@ -125,13 +142,25 @@ fn sample(value: i32) -> u8 {
     u8::try_from((value + 128).clamp(0, 255)).unwrap_or_default()
 }
 
-pub(crate) fn divisors(quant: &[u8; 64]) -> [i32; 64] {
+pub(crate) fn divisors(quant: &[u8; 64]) -> [Divisor; 64] {
     array::from_fn(|index| {
-        (i32::from(quant[index]) * FORWARD_SCALE[ZIGZAG[index]] * 8_i32 + 32_i32) >> 6_i32
+        let scaled =
+            (i32::from(quant[index]) * FORWARD_SCALE[ZIGZAG[index]] * 8_i32 + 32_i32) >> 6_i32;
+        let step = u32::try_from(scaled).unwrap_or(1);
+        Divisor {
+            reciprocal: u32::MAX / step + 1,
+            step,
+        }
     })
 }
 
-pub(crate) fn forward(samples: &[u8; 64], divisors: &[i32; 64]) -> Block {
+pub(crate) fn forward(samples: &[u8; 64], divisors: &[Divisor; 64]) -> Block {
+    let first = samples[0];
+    if samples[1..].iter().all(|&value| value == first) {
+        let mut block = [0; 64];
+        block[0] = divisors[0].quantize((i32::from(first) - 128_i32) << 9_u32, -1024);
+        return block;
+    }
     let mut transformed = [[0_i32; 8]; 8];
     for (row, samples_row) in transformed.iter_mut().zip(samples.as_chunks::<8>().0) {
         *row = butterfly(samples_row.map(|value| (i32::from(value) - 128_i32) << 3_i32));
@@ -147,10 +176,11 @@ pub(crate) fn forward(samples: &[u8; 64], divisors: &[i32; 64]) -> Block {
     }
     array::from_fn(|index| {
         let value = natural[ZIGZAG[index]];
-        let divisor = divisors[index];
-        let rounded = (((value.abs() << 5_i32) + (divisor >> 1_i32)) / divisor) * value.signum();
+        if value == 0_i32 {
+            return 0;
+        }
         let minimum = if index == 0 { -1_024_i32 } else { -1_023_i32 };
-        i16::try_from(rounded.clamp(minimum, 1_023_i32)).unwrap_or_default()
+        divisors[index].quantize(value, minimum)
     })
 }
 

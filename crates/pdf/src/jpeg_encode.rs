@@ -8,8 +8,8 @@
 
 use core::array;
 
-use crate::jpeg_dct::{divisors, forward};
-use crate::jpeg_decode::{Block, Decoder, Plane, RowEvent};
+use crate::jpeg_dct::{Divisor, divisors, forward};
+use crate::jpeg_decode::{Block, Decoder, Plane};
 use crate::jpeg_huffman::Histogram;
 use crate::jpeg_tables::{CHROMA_AC, CHROMA_DC, CHROMA_QUANT, LUMA_AC, LUMA_DC, LUMA_QUANT};
 
@@ -101,7 +101,7 @@ impl Writer {
 struct Component {
     ac: Huffman,
     dc: Huffman,
-    divisors: [i32; 64],
+    divisors: [Divisor; 64],
     quant: [u8; 64],
 }
 
@@ -150,11 +150,14 @@ impl Encoder {
                 Self::with_tables(planes, icc, quality, bytes.len().min(limit), &slices, false)?;
             let decoder = Decoder::new(&bytes, true)?;
             let repacked = decoder
-                .decode(|event| {
-                    if let RowEvent::Block { index, block, .. } = event {
-                        packed.write_block(index, block)?;
-                    }
-                    Some(())
+                .repack_baseline(|index, ac, symbol, value, width| {
+                    let component = &packed.components[usize::from(index != 0)];
+                    let table = if ac { &component.ac } else { &component.dc };
+                    let code = table.code(usize::from(symbol));
+                    packed
+                        .writer
+                        .bits((code.value << width) | value, code.length + width);
+                    (packed.writer.bytes.len() + 2 < packed.writer.limit).then_some(())
                 })
                 .and_then(|()| packed.finish());
             if repacked.is_some() {
