@@ -259,12 +259,13 @@ PNG input is bounded to 16 MiB, 16 Mi pixels, 64 MiB of decoded scanlines and 4,
 const optimized =
   yield *
   core.optimize(pdf, {
+    jpegQuality: 75,
     maxImageDpi: 150,
     sanitize: { info: true, xmpMetadata: true, javascript: true },
   });
 ```
 
-`maxImageDpi` additionally downsamples 8-bit DeviceGray/DeviceRGB images when their placement matrix shows a higher effective resolution; images whose placement cannot be determined are left unchanged. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
+`jpegQuality` (integer 1–100) enables recompression of supported 8-bit grayscale and YCbCr JPEGs. `maxImageDpi` downsamples eligible images when their placement matrix shows a higher effective resolution. For DPI-only resizing, the encoder estimates quality from the source quantization table and caps it at 85. JPEG replacements must be smaller than their source stream. Masked images and JPEGs with unsupported color transforms are preserved. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
 
 The result is `{ bytes, stats }`. Stats include input/output bytes, object and stream counts, recompressed byte totals, duplicate byte totals, image byte totals, and per-category sanitize counters. Signed PDFs fail with `pdfCore.SIGNED_PDF` because a full rewrite invalidates signatures; pass `invalidateSignatures: true` to permit that rewrite. Encrypted PDFs fail with `pdfCore.ENCRYPTED_PDF` rather than being corrupted.
 

@@ -154,13 +154,23 @@ const passes = (
   tolerance: { readonly mean: number; readonly divergent: number },
 ): boolean => score.mean < tolerance.mean && score.divergent < tolerance.divergent;
 
-const singlePage = (content: string, mediaBox = "0 0 200 100"): Uint8Array => {
+const singlePage = (
+  content: string,
+  mediaBox = "0 0 200 100",
+  image?: { readonly bytes: Uint8Array; readonly width: number; readonly height: number },
+): Uint8Array => {
+  const xobjects = image === undefined ? "" : "/XObject << /Scan 5 0 R >>";
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    `<< /Type /Page /Parent 2 0 R /MediaBox [${mediaBox}] /Contents 4 0 R /Resources << >> >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [${mediaBox}] /Contents 4 0 R /Resources << ${xobjects} >> >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
   ];
+  if (image !== undefined) {
+    objects.push(
+      `<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode /Length ${image.bytes.length} >>\nstream\n${"X".repeat(image.bytes.length)}\nendstream`,
+    );
+  }
   let pdf = "%PDF-1.7\n";
   const offsets: Array<number> = [];
   objects.forEach((body, index) => {
@@ -171,7 +181,9 @@ const singlePage = (content: string, mediaBox = "0 0 200 100"): Uint8Array => {
   pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
   pdf += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new TextEncoder().encode(pdf);
+  const encoded = new TextEncoder().encode(pdf);
+  if (image !== undefined) encoded.set(image.bytes, pdf.indexOf("stream\nXXXXX") + 7);
+  return encoded;
 };
 
 describe("pdf-core page rendering", () => {
@@ -232,6 +244,62 @@ describe("pdf-core page rendering", () => {
       expect(inked, `${path} has no page with ink`).toBeGreaterThan(0);
     }, 120_000);
   }
+
+  it("paints downsampled JPEG images consistently with pdf.js", async () => {
+    const width = 513;
+    const height = 387;
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext("2d");
+    if (context === null) return expect.fail("2D context unavailable");
+    const background = context.createLinearGradient(0, 0, width, height);
+    background.addColorStop(0, "#d9ebfc");
+    background.addColorStop(1, "#bba14c");
+    context.fillStyle = background;
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = "#142a48";
+    context.font = "28px sans-serif";
+    for (let y = 30; y < height; y += 36) {
+      context.fillText("SignatureKit JPEG image", 12, y);
+    }
+    const jpeg = await canvas.convertToBlob({ type: "image/jpeg", quality: 1 });
+    const input = singlePage("q 144 0 0 108 0 0 cm /Scan Do Q", "0 0 144 108", {
+      bytes: new Uint8Array(await jpeg.arrayBuffer()),
+      width,
+      height,
+    });
+    const optimized = await Effect.runPromise(
+      Effect.gen(function* () {
+        const core = yield* PdfCore;
+        return yield* core.optimize(input, { jpegQuality: 75, maxImageDpi: 150 });
+      }).pipe(Effect.provide(pdfCoreBrowserLayer)),
+    );
+    expect(optimized.stats.imagesDownsampled).toBe(1);
+    expect(optimized.bytes.length).toBeLessThan(input.length);
+
+    const [list] = await renderList(optimized.bytes);
+    if (list === undefined) return expect.fail("missing display list");
+    const [original] = await renderList(input);
+    if (original === undefined) return expect.fail("missing source display list");
+    const ours = await paint(list);
+    const source = await paint(original);
+    expect(compare(ours, source).mean).toBeLessThan(12);
+
+    await Effect.runPromise(
+      Effect.acquireUseRelease(
+        Effect.sync(() => openReference(optimized.bytes)),
+        (task) =>
+          Effect.promise(async () => {
+            const expected = await referencePixels(await task.promise, 0);
+            if (expected === undefined) return expect.fail("reference render failed");
+            const score = compare(ours, expected);
+            expect(score.referenceInk).toBeGreaterThan(MIN_REFERENCE_INK);
+            expect(score.mean).toBeLessThan(TOLERANCES.exact.mean);
+            expect(score.divergent).toBeLessThan(TOLERANCES.exact.divergent);
+          }),
+        (task) => Effect.promise(() => task.destroy()),
+      ),
+    );
+  }, 30_000);
 
   it("keeps upscaled 1-bit images crisp", async () => {
     const url = fixtures["../../../../crates/pdf/tests/fixtures/pdf/render/qr-upscaled.pdf"];
