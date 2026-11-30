@@ -6,7 +6,7 @@
     reason = "all stripe offsets are derived from validated JPEG frame geometry"
 )]
 
-use crate::jpeg_dct::inverse;
+use crate::jpeg_dct::{inverse, inverse_eighth, inverse_half, inverse_quarter};
 use crate::jpeg_decode::{Block, Decoder, Plane, RowEvent};
 use crate::jpeg_encode::Encoder;
 use crate::jpeg_tables::LUMA_QUANT;
@@ -34,6 +34,7 @@ impl RequantizationSample {
 
 #[derive(Debug)]
 struct Stripe {
+    block_side: usize,
     data: Vec<u8>,
     output: AreaRows,
     source: Plane,
@@ -42,18 +43,26 @@ struct Stripe {
 }
 
 impl Stripe {
-    fn block(&mut self, x: usize, y: usize, samples: &[u8; 64]) -> Option<()> {
-        for (row, pixels) in samples.as_chunks::<8>().0.iter().enumerate() {
-            let offset = (y * 8 + row) * self.stride + x * 8;
+    fn block(&mut self, x: usize, y: usize, block: &Block, quant: &[u8; 64]) -> Option<()> {
+        let samples = match self.block_side {
+            8 => inverse(block, quant)?,
+            4 => inverse_half(block, quant)?,
+            2 => inverse_quarter(block, quant)?,
+            1 => inverse_eighth(block, quant)?,
+            _ => return None,
+        };
+        let side = self.block_side;
+        for (row, pixels) in samples.chunks_exact(side).take(side).enumerate() {
+            let offset = (y * side + row) * self.stride + x * side;
             self.data
-                .get_mut(offset..offset + 8)?
+                .get_mut(offset..offset + side)?
                 .copy_from_slice(pixels);
         }
         Some(())
     }
 
     fn end(&mut self, index: usize) {
-        let height = self.source.vertical * 8;
+        let height = self.source.vertical * self.block_side;
         let count = (self.source.height - index * height).min(height);
         self.output.compact();
         for row in self.data.chunks_exact(self.stride).take(count) {
@@ -62,13 +71,27 @@ impl Stripe {
     }
 
     fn new(source: Plane, target: Plane) -> Self {
-        let stride = source.width.div_ceil(source.horizontal * 8) * source.horizontal * 8;
+        let reduction = [8, 4, 2]
+            .into_iter()
+            .find(|&factor| {
+                target.width <= source.width.div_ceil(factor)
+                    && target.height <= source.height.div_ceil(factor)
+            })
+            .unwrap_or(1);
+        let block_side = 8 / reduction;
+        let stride = source.width.div_ceil(source.horizontal * 8) * source.horizontal * block_side;
+        let reduced = Plane {
+            width: source.width.div_ceil(reduction),
+            height: source.height.div_ceil(reduction),
+            ..source
+        };
         Self {
-            data: vec![0; stride * source.vertical * 8],
-            source,
-            target,
-            output: AreaRows::new(source.width, source.height, target.width, target.height),
+            block_side,
+            data: vec![0; stride * source.vertical * block_side],
+            source: reduced,
+            output: AreaRows::new(reduced.width, reduced.height, target.width, target.height),
             stride,
+            target,
         }
     }
 
@@ -148,7 +171,7 @@ pub(crate) fn transcode(
                 block,
                 quant,
             } => {
-                stripes[index].block(x, y, &inverse(block, quant)?)?;
+                stripes[index].block(x, y, block, quant)?;
             }
             RowEvent::End(index) => {
                 for stripe in &mut stripes {
@@ -368,6 +391,31 @@ mod tests {
             assert!(output.status.success(), "{tool}: {:?}", output.status);
             Some(output.stdout)
         })
+    }
+
+    #[test]
+    fn reduced_idct_agrees_with_djpeg_on_odd_dimensions() {
+        let samples = samples(0);
+        let mut pgm = format!("P5\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
+        pgm.extend_from_slice(&samples);
+        let Some(source) = oracle("cjpeg", &["-quality", "100"], &pgm) else {
+            return;
+        };
+        for (scale, factor) in [("1/2", 2), ("1/4", 4), ("1/8", 8)] {
+            let Some(reference) =
+                oracle("djpeg", &["-pnm", "-grayscale", "-scale", scale], &source)
+            else {
+                return;
+            };
+            let (width, height) = (WIDTH.div_ceil(factor), HEIGHT.div_ceil(factor));
+            let header = format!("P5\n{width} {height}\n255\n");
+            let pixels = reference.strip_prefix(header.as_bytes()).unwrap();
+            let candidate =
+                transcode(&source, 1, (WIDTH, HEIGHT), (width, height), Some(95), true).unwrap();
+            let decoded = decode_luma(&candidate).unwrap();
+            let score = psnr(&decoded, pixels);
+            assert!(score > 43.0_f64, "scale {scale}: {score:.2} dB");
+        }
     }
 
     #[test]

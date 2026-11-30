@@ -31,44 +31,94 @@ const FORWARD_SCALE: [i32; 64] = [
 ];
 
 pub(crate) fn inverse(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
-    let mut natural = [0_i32; 64];
-    for ((&index, &coefficient), &step) in ZIGZAG.iter().zip(block).zip(quant) {
-        let value = i32::from(coefficient) * i32::from(step);
-        if !(-0x8000_i32..=0x7fff_i32).contains(&value) {
-            return None;
-        }
-        natural[index] = value;
-    }
-    if natural[1..].iter().all(|&value| value == 0_i32) {
-        return Some([sample((natural[0] + 4) >> 3); 64]);
-    }
+    inverse_box::<8>(block, quant)
+}
 
-    let mut pass = [[0_i32; 8]; 8];
-    for (row, values) in natural.as_chunks::<8>().0.iter().enumerate() {
-        if values[1..].iter().all(|&value| value == 0_i32) {
-            pass[row].fill((values[0] * 1_448_i32 + 2_048_i32) >> 12_i32);
-        } else {
-            for (target, weights) in pass[row].iter_mut().zip(INVERSE.iter()) {
-                *target = (dot(values, weights) + 2_048_i32) >> 12_i32;
+pub(crate) fn inverse_half(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    inverse_box::<4>(block, quant)
+}
+
+pub(crate) fn inverse_quarter(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    inverse_box::<2>(block, quant)
+}
+
+pub(crate) fn inverse_eighth(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    inverse_box::<1>(block, quant)
+}
+
+fn inverse_box<const SIDE: usize>(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    let dc = i32::from(block[0]) * i32::from(quant[0]);
+    if !(-0x8000_i32..=0x7fff_i32).contains(&dc) {
+        return None;
+    }
+    if SIDE == 1 || block[1..].iter().all(|&value| value == 0) {
+        return Some([sample((dc + 4) >> 3); 64]);
+    }
+    let mut natural = [0_i32; 64];
+    natural[0] = dc;
+    for ((&index, &coefficient), &step) in ZIGZAG[1..].iter().zip(&block[1..]).zip(&quant[1..]) {
+        if coefficient != 0 {
+            let value = i32::from(coefficient) * i32::from(step);
+            if !(-0x8000_i32..=0x7fff_i32).contains(&value) {
+                return None;
             }
+            natural[index] = value;
         }
+    }
+    let weights = const { box_weights::<SIDE>() };
+    let mut horizontal = [[0_i32; SIDE]; 8];
+    for (row, values) in horizontal.iter_mut().zip(natural.as_chunks::<8>().0) {
+        *row = inverse_axis(values, &weights);
     }
     let mut output = [0; 64];
-    for x in 0..8 {
-        let column = pass.map(|row| row[x]);
-        for (y, weights) in INVERSE.iter().enumerate() {
-            output[y * 8 + x] = sample((dot(&column, weights) + 2048) >> 12);
+    for x in 0..SIDE {
+        let vertical = inverse_axis(&horizontal.map(|row| row[x]), &weights);
+        for (y, value) in vertical.into_iter().enumerate() {
+            output[y * SIDE + x] = sample(value);
         }
     }
     Some(output)
 }
 
-fn dot(values: &[i32; 8], weights: &[i32; 8]) -> i32 {
-    values
-        .iter()
-        .zip(weights)
-        .map(|(value, weight)| value * weight)
-        .sum()
+fn inverse_axis<const SIDE: usize>(values: &[i32; 8], basis: &[[i32; 8]; SIDE]) -> [i32; SIDE] {
+    let &[dc, one, two, three, four, five, six, seven] = values;
+    let dc_term = dc * 1_448_i32;
+    if values[1..].iter().all(|&value| value == 0_i32) {
+        return [(dc_term + 2_048_i32) >> 12_i32; SIDE];
+    }
+    let mut output = [0_i32; SIDE];
+    for (position, &[_, first, second, third, fourth, fifth, sixth, seventh]) in
+        basis.iter().take(SIDE / 2).enumerate()
+    {
+        let even = dc_term + two * second + four * fourth + six * sixth;
+        let odd = one * first + three * third + five * fifth + seven * seventh;
+        output[position] = (even + odd + 2_048_i32) >> 12_i32;
+        output[SIDE - 1 - position] = (even - odd + 2_048_i32) >> 12_i32;
+    }
+    output
+}
+
+const fn box_weights<const SIDE: usize>() -> [[i32; 8]; SIDE] {
+    let mut basis = [[0_i32; 8]; SIDE];
+    let step = 8 / SIDE;
+    let shift = step.trailing_zeros();
+    let mut position = 0;
+    while position < SIDE {
+        let mut frequency = 0;
+        while frequency < 8 {
+            let mut index = 0;
+            let mut weight = 0_i32;
+            while index < step {
+                weight += INVERSE[position * step + index][frequency];
+                index += 1;
+            }
+            basis[position][frequency] =
+                ((weight.abs() + ((1_i32 << shift) >> 1_i32)) >> shift) * weight.signum();
+            frequency += 1;
+        }
+        position += 1;
+    }
+    basis
 }
 
 fn sample(value: i32) -> u8 {
