@@ -6,7 +6,8 @@ const HASH_SIZE: usize = 1 << 15;
 const HASH_MASK: u32 = (1 << 15) - 1;
 const MIN_MATCH: usize = 3;
 const MAX_MATCH: usize = 258;
-const MAX_CHAIN: usize = 128;
+const FAST_MAX_CHAIN: usize = 48;
+const BEST_MAX_CHAIN: usize = 128;
 const NICE_MATCH: usize = 128;
 const BLOCK_TOKENS: usize = 1 << 15;
 const MAX_STORED: usize = 0xffff;
@@ -184,7 +185,7 @@ impl Matcher {
         }
     }
 
-    fn longest(&self, data: &[u8], position: usize) -> (usize, usize) {
+    fn longest(&self, data: &[u8], position: usize, max_chain: usize) -> (usize, usize) {
         let Some(hash) = Self::chain_hash(data, position) else {
             return (0, 0);
         };
@@ -195,7 +196,7 @@ impl Matcher {
         let mut candidate = self.head.get(hash).copied().unwrap_or(NO_POSITION);
         let mut best_length = 0_usize;
         let mut best_distance = 0_usize;
-        for _ in 0..MAX_CHAIN {
+        for _ in 0..max_chain {
             if candidate == NO_POSITION {
                 break;
             }
@@ -742,6 +743,19 @@ fn write_stored(writer: &mut BitWriter, raw: &[u8], last: bool) {
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
+    zlib_compress_with(data, FAST_MAX_CHAIN, false)
+}
+
+#[must_use]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across the internal Rust boundary"
+)]
+pub fn zlib_compress_best(data: &[u8]) -> Vec<u8> {
+    zlib_compress_with(data, BEST_MAX_CHAIN, true)
+}
+
+fn zlib_compress_with(data: &[u8], max_chain: usize, lazy: bool) -> Vec<u8> {
     let mut writer = BitWriter {
         buffer: 0,
         count: 0,
@@ -760,22 +774,34 @@ pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
         let block_start = position;
         tokens.clear();
         while position < data.len() && tokens.len() < BLOCK_TOKENS {
-            let (length, distance) = matcher.longest(data, position);
-            matcher.insert(data, position);
-            if length < MIN_MATCH {
-                tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
-                position = position.saturating_add(1);
+            let (length, distance) = matcher.longest(data, position, max_chain);
+            if lazy {
+                matcher.insert(data, position);
+                if length < MIN_MATCH {
+                    tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
+                    position = position.saturating_add(1);
+                    continue;
+                }
+                let (next_length, _) = matcher.longest(data, position.saturating_add(1), max_chain);
+                if next_length > length {
+                    tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
+                    position = position.saturating_add(1);
+                    continue;
+                }
+                tokens.push(match_token(length, distance));
+                matcher.insert_run(data, position.saturating_add(1), length.saturating_sub(1));
+                position = position.saturating_add(length);
                 continue;
             }
-            let (next_length, _) = matcher.longest(data, position.saturating_add(1));
-            if next_length > length {
+            if length >= MIN_MATCH {
+                tokens.push(match_token(length, distance));
+                matcher.insert_run(data, position, length);
+                position = position.saturating_add(length);
+            } else {
                 tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
+                matcher.insert(data, position);
                 position = position.saturating_add(1);
-                continue;
             }
-            tokens.push(match_token(length, distance));
-            matcher.insert_run(data, position.saturating_add(1), length.saturating_sub(1));
-            position = position.saturating_add(length);
         }
         let last = position >= data.len();
         let block = Block::new(data.get(block_start..position).unwrap_or_default(), &tokens);
@@ -846,7 +872,11 @@ mod tests {
                 .into_bytes()
             })
             .collect();
-        let compressed = round_trip(&data);
+        let compressed = zlib_compress_best(&data);
+        assert_eq!(
+            inflate(&compressed, data.len().saturating_add(16)).unwrap(),
+            data
+        );
         assert!(
             compressed.len() < 32_000,
             "{} bytes compressed; zlib level 9 is 28,992 bytes",

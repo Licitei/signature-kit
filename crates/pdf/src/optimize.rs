@@ -2,7 +2,7 @@ use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use std::collections::{HashMap, HashSet};
 
-use crate::deflate::zlib_compress;
+use crate::deflate::zlib_compress_best;
 use crate::display::multiply;
 use crate::document::Document;
 use crate::failure::{Failure, FailureCode, Outcome};
@@ -835,7 +835,7 @@ fn transform_stream(
         });
     }
     let decoded = decoded_stream(document, cache, Some(number), &stream)?;
-    let compressed = zlib_compress(&decoded);
+    let compressed = zlib_compress_best(&decoded);
     drop(cache.remove(&number));
     if compressed.len() >= encoded_len {
         if is_image {
@@ -957,7 +957,7 @@ fn downsample_image(
         usize::try_from(out_width).unwrap_or(1),
         usize::try_from(out_height).unwrap_or(1),
     );
-    let compressed = zlib_compress(&resized);
+    let compressed = zlib_compress_best(&resized);
     if compressed.len() >= encoded_len {
         return Ok(None);
     }
