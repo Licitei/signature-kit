@@ -3,7 +3,12 @@ import { CryptoErrorCodeValue } from "./crypto/config.js";
 import { parsePkcs12 } from "./crypto/pkcs12.js";
 import { displayListViewport } from "./wasm/canvas.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
-import type { PdfCoreDisplayList, PdfCoreSignatureFields } from "./wasm/config.js";
+import type {
+  PdfCoreDisplayList,
+  PdfCoreOptimizeOptions,
+  PdfCoreOptimizeResult,
+  PdfCoreSignatureFields,
+} from "./wasm/config.js";
 import { PdfCore, pdfCoreBytesSource } from "./wasm/pdf-core.js";
 import type { PdfCoreSigningSession, PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
 import {
@@ -431,6 +436,13 @@ export class PdfEngine extends Context.Service<
       use: (revision: PdfRevision) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | LocalError, R>;
     readonly inspect: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
+    readonly optimize: (
+      revision: RevisionRef,
+      options?: PdfCoreOptimizeOptions,
+    ) => Effect.Effect<
+      { readonly revision: RevisionRef; readonly stats: PdfCoreOptimizeResult["stats"] },
+      LocalError
+    >;
     readonly renderPage: (
       input: PdfRenderInput,
     ) => Effect.Effect<
@@ -554,6 +566,31 @@ export const pdfEngineLayer = Layer.effectContext(
           lock(getView(handle).pipe(Effect.flatMap(({ inspection }) => inspection))).pipe(
             Effect.withSpan("local.pdf.inspect"),
           ),
+        optimize: Effect.fn(
+          function* (revision, options = {}) {
+            const { parts, byteLength } = yield* documents[loadRevision](revision.handle);
+            if (revision.byteLength !== byteLength) {
+              return yield* new LocalError({ code: "preparationStale" });
+            }
+            const bytes =
+              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
+            const optimized = yield* core
+              .optimize(bytes, options)
+              .pipe(
+                Effect.mapError(
+                  ({ code }) => new LocalError({ code: "pdfOptimizeFailed", pdfCode: code }),
+                ),
+              );
+            const optimizedParts = [optimized.bytes];
+            const hash = yield* makeRevisionHash(core, optimizedParts, optimized.bytes.byteLength);
+            const stored = yield* documents[storeRevision](
+              { parts: optimizedParts, byteLength: optimized.bytes.byteLength, hash },
+              new Uint8Array(),
+            );
+            return { revision: stored, stats: optimized.stats };
+          },
+          (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.optimize")),
+        ),
         renderPage: Effect.fn(
           function* ({ handle, pageIndex, scale, rotation = 0 }) {
             const { pdf } = yield* getView(handle);

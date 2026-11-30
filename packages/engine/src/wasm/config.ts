@@ -11,6 +11,7 @@ export const PdfCoreErrorCodeSchema = Schema.Literals([
   "pdfCore.RANGE_READ_FAILED",
   "pdfCore.DOCUMENT_CLOSED",
   "pdfCore.DAMAGED_XREF",
+  "pdfCore.SIGNED_PDF",
 ]);
 export type PdfCoreErrorCode = (typeof PdfCoreErrorCodeSchema)["Type"];
 
@@ -25,6 +26,7 @@ export const PdfCoreErrorCodeValue = {
   rangeReadFailed: "pdfCore.RANGE_READ_FAILED",
   documentClosed: "pdfCore.DOCUMENT_CLOSED",
   damagedXref: "pdfCore.DAMAGED_XREF",
+  signedPdf: "pdfCore.SIGNED_PDF",
 } satisfies Record<string, PdfCoreErrorCode>;
 
 export const PdfCoreErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
@@ -48,6 +50,7 @@ export const pdfCoreErrorMessages = {
     "pdfCore.DOCUMENT_CLOSED": "The PDF document is closed.",
     "pdfCore.DAMAGED_XREF":
       "The PDF cross-reference chain is damaged, so changes cannot be appended without rewriting the file.",
+    "pdfCore.SIGNED_PDF": "The PDF contains signatures, and this operation would invalidate them.",
   },
   "pt-BR": {
     "pdfCore.WASM_LOAD_FAILED": "Não foi possível carregar o módulo WebAssembly do núcleo PDF.",
@@ -61,6 +64,7 @@ export const pdfCoreErrorMessages = {
     "pdfCore.DOCUMENT_CLOSED": "O documento PDF está fechado.",
     "pdfCore.DAMAGED_XREF":
       "A tabela de referências cruzadas do PDF está danificada; não é possível acrescentar alterações sem reescrever o arquivo.",
+    "pdfCore.SIGNED_PDF": "O PDF contém assinaturas, e esta operação as invalidaria.",
   },
 } satisfies Record<PdfCoreErrorMessageLocale, Record<PdfCoreErrorCode, string>>;
 
@@ -90,6 +94,7 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.revision",
   "pdfCore.document",
   "pdfCore.edit",
+  "pdfCore.optimize",
   "pdfCore.merge",
   "pdfCore.deflate",
   "pdfCore.create",
@@ -123,6 +128,7 @@ export const PdfCoreOperationValue = {
   revision: "pdfCore.revision",
   document: "pdfCore.document",
   edit: "pdfCore.edit",
+  optimize: "pdfCore.optimize",
   merge: "pdfCore.merge",
   deflate: "pdfCore.deflate",
   create: "pdfCore.create",
@@ -157,6 +163,8 @@ export const PdfCoreSchemaNameSchema = Schema.Literals([
   "PdfCoreDocument",
   "PdfCoreEditOperations",
   "PdfCoreEditOptions",
+  "PdfCoreOptimizeOptions",
+  "PdfCoreOptimizeResult",
   "PdfCoreMergeSources",
   "PdfCoreMergeOptions",
   "PdfCoreCreateOptions",
@@ -190,6 +198,8 @@ export const PdfCoreSchemaNameValue = {
   document: "PdfCoreDocument",
   editOperations: "PdfCoreEditOperations",
   editOptions: "PdfCoreEditOptions",
+  optimizeOptions: "PdfCoreOptimizeOptions",
+  optimizeResult: "PdfCoreOptimizeResult",
   mergeSources: "PdfCoreMergeSources",
   mergeOptions: "PdfCoreMergeOptions",
   createOptions: "PdfCoreCreateOptions",
@@ -593,6 +603,7 @@ export const PdfCoreExportsSchema = Schema.Struct({
   }),
   pdf_core_document: Schema.declare(isDocumentFunction, { identifier: "pdf_core_document" }),
   pdf_core_edit: Schema.declare(isEditFunction, { identifier: "pdf_core_edit" }),
+  pdf_core_optimize: Schema.declare(isEditFunction, { identifier: "pdf_core_optimize" }),
   pdf_core_merge: Schema.declare(isSignaturesFunction, { identifier: "pdf_core_merge" }),
   pdf_core_deflate: Schema.declare(isBufferFunction, { identifier: "pdf_core_deflate" }),
   pdf_core_create: Schema.declare(isBufferFunction, { identifier: "pdf_core_create" }),
@@ -612,6 +623,61 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_lazy_trim: Schema.declare(isLazyTrimFunction, { identifier: "pdf_core_lazy_trim" }),
 });
 export type PdfCoreExports = (typeof PdfCoreExportsSchema)["Type"];
+
+const optimizeCountSchema = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+);
+
+export const PdfCoreOptimizeSanitizeSchema = Schema.Struct({
+  embeddedFiles: Schema.optional(Schema.Boolean),
+  info: Schema.optional(Schema.Boolean),
+  javascript: Schema.optional(Schema.Boolean),
+  pieceInfo: Schema.optional(Schema.Boolean),
+  thumbnails: Schema.optional(Schema.Boolean),
+  xmpMetadata: Schema.optional(Schema.Boolean),
+});
+export type PdfCoreOptimizeSanitize = (typeof PdfCoreOptimizeSanitizeSchema)["Type"];
+
+export const PdfCoreOptimizeOptionsSchema = Schema.Struct({
+  invalidateSignatures: Schema.optional(Schema.Boolean),
+  maxImageDpi: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2400 }))),
+  sanitize: Schema.optional(PdfCoreOptimizeSanitizeSchema),
+});
+export type PdfCoreOptimizeOptions = (typeof PdfCoreOptimizeOptionsSchema)["Type"];
+
+export const PdfCoreOptimizeStatsSchema = Schema.Struct({
+  duplicateBytesAfter: optimizeCountSchema,
+  duplicateBytesBefore: optimizeCountSchema,
+  duplicatesMerged: optimizeCountSchema,
+  embeddedFilesRemoved: optimizeCountSchema,
+  imageBytesAfter: optimizeCountSchema,
+  imageBytesBefore: optimizeCountSchema,
+  imagesDownsampled: optimizeCountSchema,
+  imagesSeen: optimizeCountSchema,
+  infoRemoved: optimizeCountSchema,
+  inputBytes: optimizeCountSchema,
+  javascriptRemoved: optimizeCountSchema,
+  metadataBytesBefore: optimizeCountSchema,
+  metadataEntriesRemoved: optimizeCountSchema,
+  objectsAfter: optimizeCountSchema,
+  objectsBefore: optimizeCountSchema,
+  objectsDropped: optimizeCountSchema,
+  outputBytes: optimizeCountSchema,
+  pieceInfoRemoved: optimizeCountSchema,
+  recompressedBytesAfter: optimizeCountSchema,
+  recompressedBytesBefore: optimizeCountSchema,
+  streamsRecompressed: optimizeCountSchema,
+  streamsSeen: optimizeCountSchema,
+  thumbnailsRemoved: optimizeCountSchema,
+  xmpMetadataRemoved: optimizeCountSchema,
+});
+export type PdfCoreOptimizeStats = (typeof PdfCoreOptimizeStatsSchema)["Type"];
+
+export const PdfCoreOptimizeResultSchema = Schema.Struct({
+  bytes: Schema.instanceOf(Uint8Array),
+  stats: PdfCoreOptimizeStatsSchema,
+});
+export type PdfCoreOptimizeResult = (typeof PdfCoreOptimizeResultSchema)["Type"];
 
 const byteOffsetSchema = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxUint32 }));
 

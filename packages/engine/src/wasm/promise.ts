@@ -100,6 +100,7 @@ const toClient = (core: PdfCoreService): PdfCoreClient => ({
   revisionComplete: (...args) => run(core.revisionComplete(...args)),
   document: (...args) => run(core.document(...args)),
   edit: (...args) => run(core.edit(...args)),
+  optimize: (...args) => run(core.optimize(...args)),
   merge: (...args) => run(core.merge(...args)),
   deflate: (...args) => run(core.deflate(...args)),
   create: (...args) => run(core.create(...args)),

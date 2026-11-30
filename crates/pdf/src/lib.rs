@@ -36,6 +36,7 @@ pub mod lazy;
 mod markdown;
 pub mod num;
 pub mod object;
+pub mod optimize;
 mod pdf_cipher;
 pub mod pdf_hash;
 pub mod png;

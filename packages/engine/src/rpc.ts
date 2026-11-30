@@ -4,6 +4,8 @@ import {
   PdfCoreBoxSchema,
   PdfCoreNewSignatureFieldsSchema,
   PdfCorePrepareSignatureRequestSchema,
+  PdfCoreOptimizeOptionsSchema,
+  PdfCoreOptimizeStatsSchema,
   PdfCoreTextOccurrenceSchema,
   PdfCoreRevisionChangesSchema,
   PdfCoreSignatureFieldsSchema,
@@ -25,6 +27,7 @@ export const RpcMethod = Schema.Literals([
   "DocumentsDigest",
   "DocumentsRelease",
   "PdfInspect",
+  "PdfOptimize",
   "PdfCompose",
   "PdfRenderPage",
   "A1Open",
@@ -58,6 +61,7 @@ const SpanName = Schema.Union([
     "local.documents.release",
     "local.pdf.open",
     "local.pdf.inspect",
+    "local.pdf.optimize",
     "local.pdf.renderPage",
     "local.pdf.prepare",
     "local.pdf.prewarm",
@@ -201,6 +205,18 @@ export const PdfInspection = Schema.Struct({
   pages: Schema.Array(Schema.Struct({ mediaBox: PdfBox, cropBox: PdfBox, rotate: Schema.Int })),
 });
 export type PdfInspection = (typeof PdfInspection)["Type"];
+
+export const PdfOptimizeInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  options: Schema.optional(PdfCoreOptimizeOptionsSchema),
+});
+export type PdfOptimizeInput = (typeof PdfOptimizeInputSchema)["Type"];
+
+export const PdfOptimizeResultSchema = Schema.Struct({
+  revision: RevisionRef,
+  stats: PdfCoreOptimizeStatsSchema,
+});
+export type PdfOptimizeResult = (typeof PdfOptimizeResultSchema)["Type"];
 
 export const PdfRenderInputSchema = Schema.Struct({
   handle: Handle,
@@ -452,6 +468,7 @@ export const LocalErrorCode = Schema.Literals([
   "staleHandle",
   "unknownHandle",
   "pdfInspectFailed",
+  "pdfOptimizeFailed",
   "pdfComposeFailed",
   "pdfRenderFailed",
   "invalidPageIndex",
@@ -505,6 +522,7 @@ export const localErrorMessages = {
   unknownHandle: "The document handle is no longer available.",
   pdfComposeFailed: "The PDF could not be composed.",
   pdfInspectFailed: "The PDF page geometry could not be read.",
+  pdfOptimizeFailed: "The PDF could not be optimized.",
   pdfRenderFailed: "The PDF page could not be rendered.",
   invalidPageIndex: "The PDF page index is outside the document.",
   renderTooLarge: "The PDF page exceeds the raster size limit at this scale.",
@@ -705,6 +723,11 @@ export const LocalRpcs = RpcGroup.make(
     success: PdfInspection,
     error: LocalError,
   }),
+  Rpc.make("PdfOptimize", {
+    payload: PdfOptimizeInputSchema,
+    success: PdfOptimizeResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
   Rpc.make("PdfRenderPage", {
     payload: PdfRenderInputSchema,
     success: PdfPageBitmap,
