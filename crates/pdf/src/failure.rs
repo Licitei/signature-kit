@@ -13,6 +13,7 @@ pub enum FailureCode {
     InvalidPdf,
     InvalidRequest,
     LimitExceeded,
+    SignedPdf,
     UnsupportedFeature,
 }
 
@@ -26,6 +27,7 @@ impl From<FailureCode> for u32 {
             FailureCode::UnsupportedFeature => 4,
             FailureCode::InvalidRequest => 5,
             FailureCode::DamagedXref => 6,
+            FailureCode::SignedPdf => 7,
         }
     }
 }
