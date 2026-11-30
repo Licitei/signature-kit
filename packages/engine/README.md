@@ -215,6 +215,23 @@ PNG input is bounded to 16 MiB, 16 Mi pixels, 64 MiB of decoded scanlines and 4,
 
 `merge(sources, options)` copies pages into a new document: each source may select `pageIndexes`; inherited boxes, rotation, and resources are materialized, references to pages that are not copied become `null`, and `dropWidgets` removes widget annotations. `deflate(bytes)` returns a zlib stream.
 
+## Optimizing PDFs
+
+`optimize(pdf, options)` performs a lossless full rewrite for size reduction. It decodes Flate and uncompressed streams once, recompresses them with the in-house zlib encoder only when the result is smaller, deduplicates byte-identical streams and objects by content hash, rewrites references, drops unreachable objects, and writes object streams plus a cross-reference stream. DCT, JPX, JBIG2, and CCITT image data is copied without re-encoding; JPEG recompression is not currently implemented.
+
+```ts
+const optimized =
+  yield *
+  core.optimize(pdf, {
+    maxImageDpi: 150,
+    sanitize: { info: true, xmpMetadata: true, javascript: true },
+  });
+```
+
+`maxImageDpi` additionally downsamples 8-bit DeviceGray/DeviceRGB images when their placement matrix shows a higher effective resolution; images whose placement cannot be determined are left unchanged. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
+
+The result is `{ bytes, stats }`. Stats include input/output bytes, object and stream counts, recompressed byte totals, duplicate byte totals, image byte totals, and per-category sanitize counters. Signed PDFs fail with `pdfCore.SIGNED_PDF` because a full rewrite invalidates signatures; pass `invalidateSignatures: true` to permit that rewrite. Encrypted PDFs fail with `pdfCore.ENCRYPTED_PDF` rather than being corrupted.
+
 ## Rendering
 
 `renderPages` turns pages into compact display lists; the browser painter draws them with Canvas 2D, so JPEG decoding and anti-aliased rasterization stay in the browser and the wasm module stays small.
