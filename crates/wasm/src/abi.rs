@@ -27,6 +27,9 @@ use signature_kit_pdf_core::layout::{self, TextOptions};
 use signature_kit_pdf_core::lazy::{Lazy, Plan, Tuning};
 use signature_kit_pdf_core::num::{u64_to_f64, widen};
 use signature_kit_pdf_core::object::ObjRef;
+use signature_kit_pdf_core::optimize::{
+    OptimizeOptions, OptimizeStats, SanitizeOptions, optimize as optimize_pdf,
+};
 use signature_kit_pdf_core::png;
 use signature_kit_pdf_core::render::{self, RenderedPage};
 use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_changes};
@@ -76,6 +79,25 @@ const MERGE_OBJECT_STREAMS: u32 = 2;
 const ALL_PAGES: u32 = u32::MAX;
 const METRICS_MAGIC: u32 = 0x4d46_4450;
 const METRICS_VERSION: u32 = 1;
+const OPTIMIZE_REQUEST_MAGIC: u32 = 0x524f_4450;
+const OPTIMIZE_REQUEST_VERSION: u32 = 1;
+const OPTIMIZE_RESULT_MAGIC: u32 = 0x4f50_4450;
+const OPTIMIZE_RESULT_VERSION: u32 = 1;
+const OPTIMIZE_STATS_COUNT: usize = 24;
+const OPTIMIZE_INVALIDATE_SIGNATURES: u32 = 1;
+const OPTIMIZE_REMOVE_INFO: u32 = 2;
+const OPTIMIZE_REMOVE_XMP: u32 = 4;
+const OPTIMIZE_REMOVE_PIECE_INFO: u32 = 8;
+const OPTIMIZE_REMOVE_THUMBNAILS: u32 = 16;
+const OPTIMIZE_REMOVE_JAVASCRIPT: u32 = 32;
+const OPTIMIZE_REMOVE_EMBEDDED_FILES: u32 = 64;
+const OPTIMIZE_FLAGS: u32 = OPTIMIZE_INVALIDATE_SIGNATURES
+    | OPTIMIZE_REMOVE_INFO
+    | OPTIMIZE_REMOVE_XMP
+    | OPTIMIZE_REMOVE_PIECE_INFO
+    | OPTIMIZE_REMOVE_THUMBNAILS
+    | OPTIMIZE_REMOVE_JAVASCRIPT
+    | OPTIMIZE_REMOVE_EMBEDDED_FILES;
 
 type MergeRequest<'data> = (Vec<&'data [u8]>, Vec<Option<Vec<u32>>>);
 
@@ -207,6 +229,10 @@ impl Writer {
     }
 
     fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
         self.bytes(&value.to_le_bytes());
     }
 
@@ -699,6 +725,83 @@ pub(crate) unsafe extern "C" fn pdf_core_page_diagnostics(
     }))
 }
 
+fn optimize_options(payload: &[u8]) -> Outcome<OptimizeOptions> {
+    if payload.len() != 16 {
+        return Err(Failure::request("optimize payload must be 16 bytes"));
+    }
+    let word = |at: usize| -> Outcome<u32> {
+        payload
+            .get(at..at.saturating_add(4))
+            .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
+            .map(u32::from_le_bytes)
+            .ok_or_else(|| Failure::request("optimize payload is truncated"))
+    };
+    if word(0)? != OPTIMIZE_REQUEST_MAGIC || word(4)? != OPTIMIZE_REQUEST_VERSION {
+        return Err(Failure::request("optimize payload version is unsupported"));
+    }
+    let flags = word(8)?;
+    if flags & !OPTIMIZE_FLAGS != 0 {
+        return Err(Failure::request("optimize payload has unknown flags"));
+    }
+    let max_image_dpi = match word(12)? {
+        0 => None,
+        value => Some(value),
+    };
+    Ok(OptimizeOptions {
+        invalidate_signatures: flags & OPTIMIZE_INVALIDATE_SIGNATURES != 0,
+        max_image_dpi,
+        sanitize: SanitizeOptions {
+            embedded_files: flags & OPTIMIZE_REMOVE_EMBEDDED_FILES != 0,
+            info: flags & OPTIMIZE_REMOVE_INFO != 0,
+            javascript: flags & OPTIMIZE_REMOVE_JAVASCRIPT != 0,
+            piece_info: flags & OPTIMIZE_REMOVE_PIECE_INFO != 0,
+            thumbnails: flags & OPTIMIZE_REMOVE_THUMBNAILS != 0,
+            xmp_metadata: flags & OPTIMIZE_REMOVE_XMP != 0,
+        },
+    })
+}
+
+fn encode_optimize(stats: &OptimizeStats, bytes: &[u8]) -> Outcome<Writer> {
+    let values = [
+        stats.duplicate_bytes_after,
+        stats.duplicate_bytes_before,
+        stats.duplicates_merged,
+        stats.embedded_files_removed,
+        stats.image_bytes_after,
+        stats.image_bytes_before,
+        stats.images_downsampled,
+        stats.images_seen,
+        stats.info_removed,
+        stats.input_bytes,
+        stats.javascript_removed,
+        stats.metadata_bytes_before,
+        stats.metadata_entries_removed,
+        stats.objects_after,
+        stats.objects_before,
+        stats.objects_dropped,
+        stats.output_bytes,
+        stats.piece_info_removed,
+        stats.recompressed_bytes_after,
+        stats.recompressed_bytes_before,
+        stats.streams_recompressed,
+        stats.streams_seen,
+        stats.thumbnails_removed,
+        stats.xmp_metadata_removed,
+    ];
+    let mut out = Writer::with_capacity(
+        8_usize
+            .saturating_add(OPTIMIZE_STATS_COUNT.saturating_mul(8))
+            .saturating_add(bytes.len()),
+    );
+    out.u32(OPTIMIZE_RESULT_MAGIC);
+    out.u32(OPTIMIZE_RESULT_VERSION);
+    for value in values {
+        out.u64(value);
+    }
+    out.bytes(bytes);
+    out.done()
+}
+
 fn bytes_result(bytes: &[u8]) -> Outcome<Writer> {
     let mut out = Writer::with_capacity(bytes.len());
     out.bytes(bytes);
@@ -1140,6 +1243,27 @@ pub(crate) unsafe extern "C" fn pdf_core_edit(
     finish(pdf.and_then(|document| {
         let output = edit(document, ops?, &Limits::default())?;
         bytes_result(&output)
+    }))
+}
+
+/// # Safety
+///
+/// `pdf_ptr` and `options_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_optimize(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    options_ptr: *const u8,
+    options_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let options = unsafe { view(options_ptr, options_len) };
+    finish(pdf.and_then(|document| {
+        let request = optimize_options(options?)?;
+        let output = optimize_pdf(document, request, &Limits::default())?;
+        encode_optimize(&output.stats, &output.bytes)
     }))
 }
 
