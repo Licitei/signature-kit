@@ -26,7 +26,7 @@ export type PdfCorePromiseDocument = PromiseMethods<Omit<PdfCoreLazyDocument, "s
 };
 
 export type PdfCoreClient = PromiseMethods<
-  Omit<PdfCoreService, "openLazy" | "openSigningDocument">
+  Omit<PdfCoreService, "openLazy" | "openSigningDocument" | "sha2">
 > & {
   readonly openLazy: (
     source: PdfCorePromiseRangeSource,

@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";
+import type { A1Hash } from "../a1-certificate.js";
 
 import {
   PdfCoreBookRangeSchema,
@@ -90,6 +91,7 @@ import type {
   PdfCoreWinAnsiFont,
 } from "./config.js";
 
+import { sha2Plan } from "./hash.js";
 import type { PayloadWriter } from "./signing-payload.js";
 import {
   decodePreparedSignature,
@@ -181,6 +183,13 @@ export type PdfCoreSigningSession = {
 };
 
 export type PdfCoreService = {
+  readonly sha2: (
+    hash: A1Hash,
+    checkpoint: Uint8Array | undefined,
+    before: Uint8Array,
+    after?: Uint8Array,
+    finalize?: boolean,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError>;
   readonly openLazy: (
     source: PdfCoreRangeSource,
     options?: PdfCoreLazyOptions,
@@ -704,6 +713,31 @@ export const makePdfCore = (
         ? copy
         : reserve(new Uint8Array(block.memory, start, length)).pipe(Effect.andThen(copy));
     };
+
+    const sha2: PdfCoreService["sha2"] = (hash, checkpoint, before, after, finalize = true) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const operation = PdfCoreOperationValue.sha2;
+          const plan = yield* sha2Plan(hash, checkpoint, before, after, finalize);
+          const { pointer, length } = yield* allocate(operation, plan.allocationBytes);
+          const buffer = new Uint8Array(core.memory.buffer, pointer, length);
+          plan.write(buffer);
+          const success = core.pdf_core_sha2(
+            plan.wide,
+            pointer,
+            pointer + plan.stateBytes,
+            plan.compressed,
+          );
+          if (success !== 1) {
+            return yield* new PdfCoreError({
+              code: PdfCoreErrorCodeValue.invalidOptions,
+              operation,
+              reason: "The SHA-2 input is not aligned to complete blocks.",
+            });
+          }
+          return plan.read(buffer);
+        }),
+      );
 
     const failStatus = (
       operation: PdfCoreOperation,
@@ -1811,10 +1845,7 @@ export const makePdfCore = (
                   operation,
                   reason: "The digest algorithm is not supported by WebCrypto.",
                 }),
-            }).pipe(
-              Effect.map((digest) => Option.some(new Uint8Array(digest))),
-              Effect.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }),
-            );
+            }).pipe(Effect.map((digest) => Option.some(new Uint8Array(digest))));
           }),
         );
       const withAppendix = <A, E>(
@@ -2751,6 +2782,7 @@ export const makePdfCore = (
       signatureFields: (pdf) => signatureFields(signingInput(pdf)),
       prepareSignature,
       openSigningDocument,
+      sha2,
       revisionChanges: (pdf, from) => revisionChanges(signingInput(pdf), from),
       revisionComplete,
       document,
@@ -2792,6 +2824,7 @@ export const makeLazyPdfCore = (
       signatures: (pdf, analysis) => use((core) => core.signatures(pdf, analysis)),
       signatureFields: (pdf) => use((core) => core.signatureFields(pdf)),
       prepareSignature: (pdf, request) => use((core) => core.prepareSignature(pdf, request)),
+      sha2: (...args) => use((core) => core.sha2(...args)),
       openSigningDocument: (parts, spareBytes) =>
         use((core) => core.openSigningDocument(parts, spareBytes)),
       revisionChanges: (pdf, fromRevisionEnd) =>

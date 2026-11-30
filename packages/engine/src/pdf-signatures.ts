@@ -1,3 +1,4 @@
+import { prefersCheckpoint } from "./revision-hash.js";
 import type { A1Hash } from "./a1-certificate.js";
 import { checkTimestampSha256Imprint } from "./cms/timestamp-imprint.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
@@ -238,7 +239,7 @@ export const pdfSignaturesLayer = Layer.effect(
                   ],
                   date: "D:" + now.toISOString().slice(0, 19).replace(/[-:T]/g, "") + "Z",
                   contentsCapacity,
-                  hash: certificate.hash,
+                  hash: source[prefersCheckpoint] ? undefined : certificate.hash,
                 },
               )
               .pipe(

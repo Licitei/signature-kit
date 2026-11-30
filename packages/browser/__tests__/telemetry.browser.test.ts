@@ -50,6 +50,7 @@ it("propagates a single trace through offline Chromium and exports the sanitized
     Effect.gen(function* () {
       const client = yield* LocalClient;
       const telemetry = yield* LocalTelemetry;
+      yield* client.prewarm();
       yield* telemetry.drain;
       yield* client.collectTelemetry();
       yield* telemetry.drain;

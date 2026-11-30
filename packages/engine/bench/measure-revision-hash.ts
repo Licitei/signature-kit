@@ -1,0 +1,18 @@
+import { Effect } from "effect";
+import { readFile } from "node:fs/promises";
+import { pdfCoreLayer } from "../src/wasm/pdf-core.js";
+import { measureRevisionHash } from "./revision-hash.js";
+
+const pfx = await readFile(
+  new URL("../../../tooling/testing/fixtures/cosign/ecpf.p12", import.meta.url),
+);
+const root = await readFile(
+  new URL("../../../tooling/testing/fixtures/cosign/root.der", import.meta.url),
+);
+const wasm = await WebAssembly.compile(
+  await readFile(new URL("../dist/wasm/signature-kit.wasm", import.meta.url)),
+);
+const measurements = await Effect.runPromise(
+  measureRevisionHash(pfx, root).pipe(Effect.provide(pdfCoreLayer(wasm))),
+);
+console.info(JSON.stringify(measurements, null, 2));

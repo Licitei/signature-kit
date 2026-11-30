@@ -78,6 +78,7 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.paint",
   "pdfCore.signatures",
   "pdfCore.openSigningDocument",
+  "pdfCore.sha2",
   "pdfCore.signatureFields",
   "pdfCore.prepareSignature",
   "pdfCore.addSignatureFields",
@@ -110,6 +111,7 @@ export const PdfCoreOperationValue = {
   paint: "pdfCore.paint",
   signatures: "pdfCore.signatures",
   openSigningDocument: "pdfCore.openSigningDocument",
+  sha2: "pdfCore.sha2",
   signatureFields: "pdfCore.signatureFields",
   prepareSignature: "pdfCore.prepareSignature",
   addSignatureFields: "pdfCore.addSignatureFields",
@@ -509,10 +511,22 @@ const isLazyRunFunction = (
 ): value is (handle: number, profile: number, flags: number, scale: number) => number =>
   typeof value === "function" && value.length === 4;
 
+const isSha2BlocksFunction = (
+  value: unknown,
+): value is (
+  wide: number,
+  statePointer: number,
+  inputPointer: number,
+  inputLength: number,
+) => number => typeof value === "function" && value.length === 4;
+
 export const PdfCoreExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
   pdf_core_alloc: Schema.declare(isAllocFunction, { identifier: "pdf_core_alloc" }),
   pdf_core_free: Schema.declare(isFreeFunction, { identifier: "pdf_core_free" }),
+  pdf_core_sha2: Schema.declare(isSha2BlocksFunction, {
+    identifier: "pdf_core_sha2",
+  }),
   pdf_core_inspect: Schema.declare(isInspectFunction, { identifier: "pdf_core_inspect" }),
   pdf_core_text: Schema.declare(isTextFunction, { identifier: "pdf_core_text" }),
   pdf_core_book: Schema.optional(Schema.declare(isBookFunction, { identifier: "pdf_core_book" })),
