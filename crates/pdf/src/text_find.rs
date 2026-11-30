@@ -232,7 +232,11 @@ fn entries(
                     &mut entries,
                     &mut whitespace,
                     Entry {
-                        ch: folded_ch,
+                        ch: if folded_ch.is_whitespace() {
+                            ' '
+                        } else {
+                            folded_ch
+                        },
                         char_index,
                         piece: piece_index,
                         whitespace: folded_ch.is_whitespace(),
@@ -559,6 +563,18 @@ mod tests {
         let found = find(&bytes, "assinatura do cliente", FindOccurrence::First);
         assert_eq!(found.matches.len(), 1);
         assert!(found.matches[0].quads.len() >= 2);
+    }
+
+    #[test]
+    fn normalises_whitespace_inside_runs() {
+        let bytes = document(
+            &[page(
+                "BT /F1 12 Tf 1 0 0 1 50 700 Tm (a\tb\nc) Tj ET\n".to_owned(),
+            )],
+            &[],
+        );
+        let found = find(&bytes, "a b c", FindOccurrence::First);
+        assert_eq!(found.matches.len(), 1);
     }
 
     #[test]
