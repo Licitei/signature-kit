@@ -30,6 +30,8 @@ import type {
   PdfComposeInput,
   PdfInspection,
   PdfNewSignatureFields,
+  PdfOptimizeInput,
+  PdfOptimizeResult,
   PdfPagePixels,
   PdfRenderInput,
   PdfPreparation,
@@ -54,6 +56,10 @@ export class LocalClient extends Context.Service<
     readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
     readonly composePdf: (input: PdfComposeInput) => Effect.Effect<RevisionRef, LocalError>;
     readonly inspectPdf: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
+    readonly optimizePdf: (
+      revision: RevisionRef,
+      options?: PdfOptimizeInput["options"],
+    ) => Effect.Effect<PdfOptimizeResult, LocalError>;
     readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPagePixels, LocalError>;
     readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly collectTelemetry: () => Effect.Effect<void, LocalError>;
@@ -201,6 +207,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             releaseDocument: (handle) => call(() => rpc.DocumentsRelease({ handle })),
             composePdf: (input) => call(() => rpc.PdfCompose(input)),
             inspectPdf: (handle) => call(() => rpc.PdfInspect({ handle })),
+            optimizePdf: (revision, options) => call(() => rpc.PdfOptimize({ revision, options })),
             renderPage: (input) => call(() => rpc.PdfRenderPage(input)),
             openA1: ({ pfx, password }) =>
               call(() =>
