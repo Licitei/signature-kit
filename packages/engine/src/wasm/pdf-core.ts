@@ -2647,6 +2647,7 @@ export const makeLazyPdfCore = (
       wasmMemoryBytes: () => use((core) => core.wasmMemoryBytes()),
       inspect: (pdf, options) => use((core) => core.inspect(pdf, options)),
       text: (pdf, options) => use((core) => core.text(pdf, options)),
+      book: (pdf, range) => use((core) => core.book(pdf, range)),
       tables: (pdf, options) => use((core) => core.tables(pdf, options)),
       pageDiagnostics: (pdf, options) => use((core) => core.pageDiagnostics(pdf, options)),
       signatures: (pdf, analysis) => use((core) => core.signatures(pdf, analysis)),
