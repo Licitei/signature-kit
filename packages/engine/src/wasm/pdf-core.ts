@@ -567,6 +567,7 @@ export const makePdfCore = (
       "signature_kit.wasm.memory_bytes",
       core.memory.buffer.byteLength,
     );
+    const exclusive = yield* Semaphore.make(1);
 
     const allocate = (
       operation: PdfCoreOperation,
@@ -739,28 +740,30 @@ export const makePdfCore = (
     };
 
     const sha2: PdfCoreService["sha2"] = (hash, checkpoint, before, after, finalize = true) =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const operation = PdfCoreOperationValue.sha2;
-          const plan = yield* sha2Plan(hash, checkpoint, before, after, finalize);
-          const { pointer, length } = yield* allocate(operation, plan.allocationBytes);
-          const buffer = new Uint8Array(core.memory.buffer, pointer, length);
-          plan.write(buffer);
-          const success = core.pdf_core_sha2(
-            plan.wide,
-            pointer,
-            pointer + plan.stateBytes,
-            plan.compressed,
-          );
-          if (success !== 1) {
-            return yield* new PdfCoreError({
-              code: PdfCoreErrorCodeValue.invalidOptions,
-              operation,
-              reason: "The SHA-2 input is not aligned to complete blocks.",
-            });
-          }
-          return plan.read(buffer);
-        }),
+      exclusive.withPermit(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const operation = PdfCoreOperationValue.sha2;
+            const plan = yield* sha2Plan(hash, checkpoint, before, after, finalize);
+            const { pointer, length } = yield* allocate(operation, plan.allocationBytes);
+            const buffer = new Uint8Array(core.memory.buffer, pointer, length);
+            plan.write(buffer);
+            const success = core.pdf_core_sha2(
+              plan.wide,
+              pointer,
+              pointer + plan.stateBytes,
+              plan.compressed,
+            );
+            if (success !== 1) {
+              return yield* new PdfCoreError({
+                code: PdfCoreErrorCodeValue.invalidOptions,
+                operation,
+                reason: "The SHA-2 input is not aligned to complete blocks.",
+              });
+            }
+            return plan.read(buffer);
+          }),
+        ),
       );
 
     const failStatus = (
@@ -1884,25 +1887,27 @@ export const makePdfCore = (
       const operation = PdfCoreOperationValue.openSigningDocument;
       const length = parts.reduce((sum, part) => sum + part.byteLength, 0);
       const spare = Number.isSafeInteger(spareBytes) && spareBytes > 0 ? spareBytes : 0;
-      const allocation = yield* allocate(operation, length + spare).pipe(
-        Effect.tap((allocated) =>
-          Effect.sync(() => {
-            let offset = allocated.pointer;
-            for (const part of parts) {
-              new Uint8Array(core.memory.buffer, offset, part.byteLength).set(part);
-              offset += part.byteLength;
-            }
-          }),
-        ),
-        Effect.withSpan(
-          "pdfCore.wasm.copyIn",
-          {
-            attributes: {
-              "signature_kit.wasm.input_bytes": length,
-              "signature_kit.pdf_core.operation": operation,
+      const allocation = yield* exclusive.withPermit(
+        allocate(operation, length + spare).pipe(
+          Effect.tap((allocated) =>
+            Effect.sync(() => {
+              let offset = allocated.pointer;
+              for (const part of parts) {
+                new Uint8Array(core.memory.buffer, offset, part.byteLength).set(part);
+                offset += part.byteLength;
+              }
+            }),
+          ),
+          Effect.withSpan(
+            "pdfCore.wasm.copyIn",
+            {
+              attributes: {
+                "signature_kit.wasm.input_bytes": length,
+                "signature_kit.pdf_core.operation": operation,
+              },
             },
-          },
-          { captureStackTrace: false },
+            { captureStackTrace: false },
+          ),
         ),
       );
       const input = { pointer: allocation.pointer, length };
@@ -1910,13 +1915,15 @@ export const makePdfCore = (
       const closed = yield* Ref.make(false);
       yield* Effect.addFinalizer(() => lock.withPermit(Ref.set(closed, true)));
       const live = <A, E>(effect: Effect.Effect<A, E>) =>
-        lock.withPermit(
-          Effect.suspend<A, PdfCoreError | E, never>(() =>
-            Ref.getUnsafe(closed)
-              ? Effect.fail(
-                  new PdfCoreError({ code: PdfCoreErrorCodeValue.documentClosed, operation }),
-                )
-              : effect,
+        exclusive.withPermit(
+          lock.withPermit(
+            Effect.suspend<A, PdfCoreError | E, never>(() =>
+              Ref.getUnsafe(closed)
+                ? Effect.fail(
+                    new PdfCoreError({ code: PdfCoreErrorCodeValue.documentClosed, operation }),
+                  )
+                : effect,
+            ),
           ),
         );
 
@@ -1953,31 +1960,33 @@ export const makePdfCore = (
         use: (session: PdfCoreSigningVerificationSession) => Effect.Effect<A, E>,
       ): Effect.Effect<Option.Option<A>, PdfCoreError | E> => {
         if (appendix.byteLength > spare) return Effect.succeedNone;
-        return lock.withPermit(
-          Effect.suspend((): Effect.Effect<Option.Option<A>, PdfCoreError | E> => {
-            if (Ref.getUnsafe(closed)) {
-              return Effect.fail(
-                new PdfCoreError({ code: PdfCoreErrorCodeValue.documentClosed, operation }),
-              );
-            }
-            return Effect.gen(function* () {
-              yield* Effect.sync(() =>
-                new Uint8Array(
-                  core.memory.buffer,
-                  input.pointer + input.length,
-                  appendix.byteLength,
-                ).set(appendix),
-              );
-              const length = input.length + appendix.byteLength;
-              const extended: SigningInput = () =>
-                Effect.succeed({ pointer: input.pointer, length });
-              const result = yield* use({
-                signatures: (analysis) => signatures(extended, analysis),
-                changes: (from) => revisionChanges(extended, from),
+        return exclusive.withPermit(
+          lock.withPermit(
+            Effect.suspend((): Effect.Effect<Option.Option<A>, PdfCoreError | E> => {
+              if (Ref.getUnsafe(closed)) {
+                return Effect.fail(
+                  new PdfCoreError({ code: PdfCoreErrorCodeValue.documentClosed, operation }),
+                );
+              }
+              return Effect.gen(function* () {
+                yield* Effect.sync(() =>
+                  new Uint8Array(
+                    core.memory.buffer,
+                    input.pointer + input.length,
+                    appendix.byteLength,
+                  ).set(appendix),
+                );
+                const length = input.length + appendix.byteLength;
+                const extended: SigningInput = () =>
+                  Effect.succeed({ pointer: input.pointer, length });
+                const result = yield* use({
+                  signatures: (analysis) => signatures(extended, analysis),
+                  changes: (from) => revisionChanges(extended, from),
+                });
+                return Option.some(result);
               });
-              return Option.some(result);
-            });
-          }),
+            }),
+          ),
         );
       };
       return {
