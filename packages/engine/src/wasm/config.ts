@@ -71,6 +71,7 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.inspect",
   "pdfCore.text",
   "pdfCore.book",
+  "pdfCore.findText",
   "pdfCore.tables",
   "pdfCore.pageDiagnostics",
   "pdfCore.render",
@@ -102,6 +103,7 @@ export const PdfCoreOperationValue = {
   inspect: "pdfCore.inspect",
   text: "pdfCore.text",
   book: "pdfCore.book",
+  findText: "pdfCore.findText",
   tables: "pdfCore.tables",
   pageDiagnostics: "pdfCore.pageDiagnostics",
   render: "pdfCore.render",
@@ -133,6 +135,8 @@ export const PdfCoreSchemaNameSchema = Schema.Literals([
   "PdfCoreInspection",
   "PdfCoreTextOptions",
   "PdfCoreText",
+  "PdfCoreFindTextOptions",
+  "PdfCoreFindText",
   "PdfCoreTablesOptions",
   "PdfCoreTables",
   "PdfCorePageDiagnosticsOptions",
@@ -164,6 +168,8 @@ export const PdfCoreSchemaNameValue = {
   inspection: "PdfCoreInspection",
   textOptions: "PdfCoreTextOptions",
   text: "PdfCoreText",
+  findTextOptions: "PdfCoreFindTextOptions",
+  findText: "PdfCoreFindText",
   tablesOptions: "PdfCoreTablesOptions",
   tables: "PdfCoreTables",
   pageDiagnosticsOptions: "PdfCorePageDiagnosticsOptions",
@@ -238,6 +244,25 @@ export const PdfCoreBookSchema = Schema.Struct({
   markdown: Schema.String,
 });
 export type PdfCoreBook = (typeof PdfCoreBookSchema)["Type"];
+export const PdfCoreTextOccurrenceSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("first") }),
+  Schema.Struct({ kind: Schema.Literal("last") }),
+  Schema.Struct({ kind: Schema.Literal("all") }),
+  Schema.Struct({
+    kind: Schema.Literal("index"),
+    index: Schema.Int.check(Schema.isGreaterThan(0)),
+  }),
+]);
+export type PdfCoreTextOccurrence = (typeof PdfCoreTextOccurrenceSchema)["Type"];
+
+export const PdfCoreFindTextOptionsSchema = Schema.Struct({
+  query: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  caseInsensitive: Schema.optional(Schema.Boolean),
+  accentInsensitive: Schema.optional(Schema.Boolean),
+  occurrence: Schema.optional(PdfCoreTextOccurrenceSchema),
+  pageIndexes: Schema.optional(Schema.Array(pageIndexSchema)),
+});
+export type PdfCoreFindTextOptions = (typeof PdfCoreFindTextOptionsSchema)["Type"];
 
 export const PdfCoreTablesOptionsSchema = Schema.Struct({
   dropRunningHeaders: Schema.optional(Schema.Boolean),
@@ -360,6 +385,25 @@ export const PdfCoreTextPageSchema = Schema.Struct({
 });
 export type PdfCoreTextPage = (typeof PdfCoreTextPageSchema)["Type"];
 
+export const PdfCoreTextMatchSchema = Schema.Struct({
+  pageIndex: pageIndexSchema,
+  quads: Schema.Array(PdfCoreBoxSchema).check(Schema.isMinLength(1)),
+});
+export type PdfCoreTextMatch = (typeof PdfCoreTextMatchSchema)["Type"];
+
+export const PdfCoreFindTextPageSchema = Schema.Struct({
+  ...PdfCorePageSchema.fields,
+  pageIndex: pageIndexSchema,
+});
+export type PdfCoreFindTextPage = (typeof PdfCoreFindTextPageSchema)["Type"];
+
+export const PdfCoreFindTextSchema = Schema.Struct({
+  pageCount: pageIndexSchema,
+  pages: Schema.Array(PdfCoreFindTextPageSchema),
+  matches: Schema.Array(PdfCoreTextMatchSchema),
+});
+export type PdfCoreFindText = (typeof PdfCoreFindTextSchema)["Type"];
+
 export const PdfCoreInspectionSchema = Schema.Struct({
   pages: Schema.Array(PdfCorePageSchema),
   links: Schema.Array(PdfCoreLinkSchema),
@@ -389,6 +433,18 @@ const isLazyBookFunction = (
 ): value is (handle: number, start: number, end: number) => number =>
   typeof value === "function" && value.length === 3;
 const isTextFunction = isInspectFunction;
+const isFindTextFunction = (
+  value: unknown,
+): value is (
+  pdfPointer: number,
+  pdfLength: number,
+  flags: number,
+  pagesPointer: number,
+  pagesLength: number,
+  queryPointer: number,
+  queryLength: number,
+  occurrence: number,
+) => number => typeof value === "function" && value.length === 8;
 const isRenderFunction = (
   value: unknown,
 ): value is (
@@ -460,6 +516,9 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_inspect: Schema.declare(isInspectFunction, { identifier: "pdf_core_inspect" }),
   pdf_core_text: Schema.declare(isTextFunction, { identifier: "pdf_core_text" }),
   pdf_core_book: Schema.optional(Schema.declare(isBookFunction, { identifier: "pdf_core_book" })),
+  pdf_core_find_text: Schema.optional(
+    Schema.declare(isFindTextFunction, { identifier: "pdf_core_find_text" }),
+  ),
   pdf_core_tables: Schema.declare(isTextFunction, { identifier: "pdf_core_tables" }),
   pdf_core_page_diagnostics: Schema.declare(isTextFunction, {
     identifier: "pdf_core_page_diagnostics",

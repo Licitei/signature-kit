@@ -179,6 +179,42 @@ const prepared =
 
 The result contains the PDF, its four ByteRange numbers, SHA-256, and SHA-512 when requested. Embed the hex-encoded detached CMS at `contentsStart`, leaving any remaining zero padding in place through `contentsEnd` (exclusive). These offsets exclude the angle brackets. The default SubFilter is `ETSI.CAdES.detached`. `docMdp` can certify the first signature with permission 1, 2, or 3. Creating a field accepts `lock` with action `All`, `Include`, or `Exclude` and the applicable list of field names.
 
+### Signature placement on arbitrary PDFs
+
+The high-level `PdfPrepare` RPC accepts exactly three field placements: the existing `existing`/`create` forms and `{ kind: "text" }`, which is resolved before preparation:
+
+```ts
+const preparation =
+  yield *
+  signatures.prepare(revision, {
+    session,
+    policy: "cades",
+    appearance: { kind: "visible" },
+    field: {
+      kind: "text",
+      name: "Approval",
+      text: "[[licitei-assinatura]]",
+      caseInsensitive: true,
+      accentInsensitive: true,
+      occurrence: { kind: "first" },
+      pageIndexes: [0],
+      position: "below",
+      offset: [0, 6],
+      size: { width: 160, height: 48 },
+      fallback: {
+        kind: "lastPageCorner",
+        corner: "bottomRight",
+        margin: 24,
+        size: { width: 160, height: 48 },
+      },
+    },
+  });
+```
+
+Text matching is whitespace-normalised, can cross text runs and line boundaries on one page, and searches only the selected pages. `occurrence` is `first` (default), `last`, `{ kind: "index", index }` using a one-based index, or `all`; since one preparation creates one widget, `all` succeeds only when the match is unique. `position` is viewer-relative (`below`, `above`, `right`, `left`, or `over`), so rotation and non-zero crop-box origins are translated back into PDF user space. Rectangles that intersect the visible page are clamped; a rectangle completely outside it fails.
+
+Resolution failures are typed `LocalError` codes: `placementNoMatch`, `placementAmbiguous`, and `placementRectOutsidePage`. Without a fallback these codes surface unchanged as batch `needsAttention` reasons. `lastPageCorner` is opt-in and applies only after the text search misses.
+
 `revisionChanges(pdf, fromRevisionEnd)` compares consecutive revisions after the supplied boundary. Each entry identifies its object, revision end, category, and whether the object was added, modified, or removed. `pageContentChanged` indicates a page content or resource change, including inherited resources. Entries with an unrecognized role are reported as `unknown`. A change to the document trailer uses the current catalog reference and the `catalogOther` category.
 
 ## Writing

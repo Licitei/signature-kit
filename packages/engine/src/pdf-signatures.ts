@@ -21,6 +21,7 @@ import type {
   RevisionRef,
 } from "./rpc.js";
 import { makeLocalCompute, prepareErrorCode, SignaturePool } from "./signature-compute.js";
+import { resolveSignaturePlacement } from "./signature-placement.js";
 import type { SignatureComputeService } from "./signature-compute.js";
 
 const PREPARED_HEADER_BYTES = 36;
@@ -192,7 +193,7 @@ export const pdfSignaturesLayer = Layer.effect(
         const options = yield* Schema.decodeUnknownEffect(PdfPrepareOptionsSchema)(input).pipe(
           Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
         );
-        const { session, field, policy } = options;
+        const { session, field: requestedField, policy } = options;
         const certificate = yield* a1.certificate(session);
         const { profile } = certificate;
         yield* Effect.annotateCurrentSpan({
@@ -220,6 +221,8 @@ export const pdfSignaturesLayer = Layer.effect(
               return yield* new LocalError({ code: "signatureTooLarge" });
             }
 
+            const field = yield* resolveSignaturePlacement(source, requestedField);
+            const resolvedOptions = { ...options, field };
             const sourceLength = source.byteLength;
             const compute = allocation?.compute ?? pool ?? local;
             const key = `${revision.handle}/${crypto.randomUUID()}`;
@@ -227,7 +230,7 @@ export const pdfSignaturesLayer = Layer.effect(
               .prepare(
                 { key, revision: source },
                 {
-                  options,
+                  options: resolvedOptions,
                   defaultLines: [
                     profile.subjectName,
                     holderLabel[profile.holderKind],
