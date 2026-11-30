@@ -22,13 +22,13 @@ Delivery order is fixed:
 
 ## Ownership
 
-| Owner | Responsibility |
-| --- | --- |
-| `crates/pdf` | PDF structure, rendering, revision analysis, AcroForm fields, appearance streams, incremental writes and ByteRange digests. |
-| `crates/wasm` | C ABI around the enabled Rust engines. Each call performs a complete operation. |
+| Owner                                                | Responsibility                                                                                                                        |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/pdf`                                         | PDF structure, rendering, revision analysis, AcroForm fields, appearance streams, incremental writes and ByteRange digests.           |
+| `crates/wasm`                                        | C ABI around the enabled Rust engines. Each call performs a complete operation.                                                       |
 | `packages/engine/src/{asn1,crypto,cms,certificates}` | Internal TypeScript implementations of ASN.1, PKCS#12, CMS/CAdES and X.509. In-house codec replacements use independent oracle tests. |
-| WebCrypto | Private-key operations. A1 keys are imported once per session as non-extractable `CryptoKey`s and remain in the worker. |
-| `packages/browser` | Browser transport, worker assembly, viewer and optional page-side OTLP export. |
+| WebCrypto                                            | Private-key operations. A1 keys are imported once per session as non-extractable `CryptoKey`s and remain in the worker.               |
+| `packages/browser`                                   | Browser transport, worker assembly, viewer and optional page-side OTLP export.                                                        |
 
 ## Packages
 
@@ -95,6 +95,7 @@ Delivery order is fixed:
 ## Runtime
 
 - Web Worker is the reference runtime; Node runs the same engine for tests.
+- The browser worker starts fetching and compiling the PDF core when the worker is created. Compilation does not block the handshake or the first RPC. The module is instantiated on the first PDF operation, and signing helpers receive that compiled module. A page that goes offline after the worker has started can still sign.
 - RPC is Effect `RpcGroup` with Schema-encoded requests, typed errors and a
   protocol version handshake. Abrupt worker death surfaces as a typed failure;
   orderly shutdown drains in-flight work.

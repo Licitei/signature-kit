@@ -17,7 +17,10 @@ export {
   ComposeError,
   ComposeOptionsSchema,
   DocumentSchema,
+  FirstPageSchema,
   StyleSchema,
+  TextDecoration,
+  ThemeSchema,
 } from "./composition/config.js";
 export type {
   ComposeDocument,
@@ -25,10 +28,12 @@ export type {
   ComposeNode,
   ComposeOptions,
   ComposePage,
+  FirstPage,
   Inline,
   PathCommand,
   Style,
   TextStyle,
+  Theme,
 } from "./composition/config.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
@@ -42,6 +47,8 @@ export const Page = (
   header: options.header ?? Stack([]),
   footer: options.footer ?? Stack([]),
   body: Stack(children),
+  ...(options.background === undefined ? {} : { background: options.background }),
+  ...(options.firstPage === undefined ? {} : { firstPage: options.firstPage }),
 });
 
 export const Box = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({

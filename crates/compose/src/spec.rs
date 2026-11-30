@@ -1,3 +1,4 @@
+use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
@@ -10,8 +11,18 @@ pub(crate) struct Document<'data> {
 }
 
 #[derive(Debug)]
+pub(crate) struct First<'data> {
+    pub(crate) background: Option<Node<'data>>,
+    pub(crate) footer: Option<Node<'data>>,
+    pub(crate) header: Option<Node<'data>>,
+    pub(crate) margins: Option<[f64; 4]>,
+}
+
+#[derive(Debug)]
 pub(crate) struct Section<'data> {
+    pub(crate) background: Option<Node<'data>>,
     pub(crate) body: Node<'data>,
+    pub(crate) first: Option<First<'data>>,
     pub(crate) footer: Node<'data>,
     pub(crate) header: Node<'data>,
     pub(crate) margins: [f64; 4],
@@ -44,12 +55,63 @@ pub(crate) enum PathCommand {
     Move([f64; 2]),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct TextStyle {
     pub(crate) color: u32,
     pub(crate) face: usize,
     pub(crate) size: f64,
     pub(crate) tracking: f64,
+}
+
+impl TextStyle {
+    pub(crate) const fn decoration(self) -> u8 {
+        match self.color >> 24_i32 {
+            1 => 1,
+            2 => 2,
+            _ => 0,
+        }
+    }
+}
+
+impl Eq for TextStyle {}
+
+impl Hash for TextStyle {
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: Hasher,
+    {
+        let Self {
+            color,
+            face,
+            size,
+            tracking,
+        } = *self;
+        color.hash(state);
+        face.hash(state);
+        size.to_bits().hash(state);
+        tracking.to_bits().hash(state);
+    }
+}
+
+impl PartialEq for TextStyle {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            color,
+            face,
+            size,
+            tracking,
+        } = *self;
+        let Self {
+            color: other_color,
+            face: other_face,
+            size: other_size,
+            tracking: other_tracking,
+        } = *other;
+        color == other_color
+            && face == other_face
+            && size.to_bits() == other_size.to_bits()
+            && tracking.to_bits() == other_tracking.to_bits()
+    }
 }
 
 #[derive(Debug)]
@@ -80,6 +142,7 @@ pub(crate) struct Style {
     pub(crate) opacity: f64,
     pub(crate) padding: [f64; 4],
     pub(crate) radius: f64,
+    pub(crate) rotate: f64,
     pub(crate) shrink: f64,
     pub(crate) text_align: u8,
     pub(crate) width: f64,
@@ -164,6 +227,39 @@ impl<'data> Reader<'data> {
         ])
     }
 
+    fn first(&mut self) -> Option<First<'data>> {
+        let flags = self.byte()?;
+        if flags & !0b1111 != 0 {
+            return None;
+        }
+        let margins = if flags & 1 == 0 {
+            None
+        } else {
+            Some(self.edges()?)
+        };
+        let header = if flags & 2 == 0 {
+            None
+        } else {
+            Some(self.node(0)?)
+        };
+        let footer = if flags & 4 == 0 {
+            None
+        } else {
+            Some(self.node(0)?)
+        };
+        let background = if flags & 8 == 0 {
+            None
+        } else {
+            Some(self.node(0)?)
+        };
+        Some(First {
+            background,
+            footer,
+            header,
+            margins,
+        })
+    }
+
     fn node(&mut self, depth: usize) -> Option<Node<'data>> {
         self.nodes = self.nodes.checked_add(1)?;
         if depth > 48 || self.nodes > 50_000 {
@@ -225,25 +321,64 @@ impl<'data> Reader<'data> {
     }
 
     fn run(&mut self) -> Option<Run<'data>> {
+        let packed = self.byte()?;
+        let kind = packed & 0x7f;
+        if kind > 4 {
+            return None;
+        }
+        let decoration = if packed & 0x80 == 0 {
+            0
+        } else {
+            let value = self.byte()?;
+            if value == 0 || value > 2 {
+                return None;
+            }
+            value
+        };
+        let face = self.count(63)?;
+        let size = self.number()?;
+        let tracking = self.number()?;
+        let color = self.word()? & 0x00ff_ffff;
         Some(Run {
-            kind: self.byte()?,
+            kind,
             style: TextStyle {
-                face: self.count(63)?,
-                size: self.number()?,
-                tracking: self.number()?,
-                color: self.word()?,
+                color: color | (u32::from(decoration) << 24_i32),
+                face,
+                size,
+                tracking,
             },
             text: self.string()?,
         })
     }
 
     fn section(&mut self) -> Option<Section<'data>> {
+        let size = self.point()?;
+        let margins = self.edges()?;
+        let header = self.node(0)?;
+        let footer = self.node(0)?;
+        let body = self.node(0)?;
+        let flags = self.byte()?;
+        if flags & !0b11 != 0 {
+            return None;
+        }
+        let background = if flags & 1 == 0 {
+            None
+        } else {
+            Some(self.node(0)?)
+        };
+        let first = if flags & 2 == 0 {
+            None
+        } else {
+            Some(self.first()?)
+        };
         Some(Section {
-            size: self.point()?,
-            margins: self.edges()?,
-            header: self.node(0)?,
-            footer: self.node(0)?,
-            body: self.node(0)?,
+            background,
+            body,
+            first,
+            footer,
+            header,
+            margins,
+            size,
         })
     }
 
@@ -276,6 +411,15 @@ impl<'data> Reader<'data> {
             shrink: self.number()?,
             basis: self.number()?,
             line_height: self.number()?,
+            rotate: if flags & 16 == 0 {
+                0.0
+            } else {
+                let value = self.number()?;
+                if !(-360.0..=360.0).contains(&value) {
+                    return None;
+                }
+                value
+            },
         })
     }
 

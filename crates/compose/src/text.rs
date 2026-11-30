@@ -24,6 +24,7 @@ pub(crate) struct Letter {
 #[derive(Debug, Default)]
 pub(crate) struct Line {
     pub(crate) alignment: u8,
+    pub(crate) decorated: bool,
     pub(crate) height: f64,
     pub(crate) letters: Vec<Letter>,
     pub(crate) offset: f64,
@@ -186,8 +187,9 @@ fn split_at(line: &mut Line, index: usize) -> Vec<Letter> {
     rest
 }
 
-fn finish(mut line: Line, style: &Style, width: f64, wrapped: bool) -> Line {
+fn finish(mut line: Line, style: &Style, width: f64, wrapped: bool, decorated: bool) -> Line {
     line.alignment = style.text_align;
+    line.decorated = decorated;
     line.height = line.size.max(11.0) * style.line_height;
     let free = (width - line.width).max(0.0);
     match style.text_align {
@@ -216,6 +218,7 @@ pub(crate) fn lines(
     style: &Style,
     width: f64,
 ) -> Outcome<Vec<Rc<Line>>> {
+    let decorated = runs.iter().any(|run| run.style.decoration() != 0);
     let mut lines = Vec::new();
     let mut line = Line::default();
     let mut edge = 0_usize;
@@ -223,7 +226,13 @@ pub(crate) fn lines(
         match token {
             Token::Break => {
                 drop(split_at(&mut line, usize::MAX));
-                lines.push(Rc::new(finish(mem::take(&mut line), style, width, false)));
+                lines.push(Rc::new(finish(
+                    mem::take(&mut line),
+                    style,
+                    width,
+                    false,
+                    decorated,
+                )));
                 edge = 0;
             }
             Token::Soft => edge = line.letters.len(),
@@ -240,7 +249,13 @@ pub(crate) fn lines(
                         edge = line.letters.len().saturating_sub(1);
                     }
                     let rest = split_at(&mut line, edge);
-                    lines.push(Rc::new(finish(mem::take(&mut line), style, width, true)));
+                    lines.push(Rc::new(finish(
+                        mem::take(&mut line),
+                        style,
+                        width,
+                        true,
+                        decorated,
+                    )));
                     edge = 0;
                     for letter in rest {
                         add_letter(&mut line, fonts, letter.style, letter.symbol)?;
@@ -256,7 +271,50 @@ pub(crate) fn lines(
             .is_some_and(|run| run.kind == 1 || run.text.ends_with('\n'))
     {
         drop(split_at(&mut line, usize::MAX));
-        lines.push(Rc::new(finish(line, style, width, false)));
+        lines.push(Rc::new(finish(line, style, width, false, decorated)));
+    }
+    Ok(lines)
+}
+
+pub(crate) fn reflow(
+    fonts: &[FontMetrics<'_, '_>],
+    letters: &[Letter],
+    style: &Style,
+    width: f64,
+) -> Outcome<Vec<Line>> {
+    if letters.is_empty() {
+        return Ok(Vec::new());
+    }
+    let decorated = letters.iter().any(|letter| letter.style.decoration() != 0);
+    let mut lines = Vec::new();
+    let mut line = Line::default();
+    let mut edge = 0_usize;
+    for letter in letters {
+        if line.letters.is_empty() && matches!(letter.symbol, Symbol::Character(' ')) {
+            continue;
+        }
+        add_letter(&mut line, fonts, letter.style, letter.symbol)?;
+        if matches!(
+            letter.symbol,
+            Symbol::Character(' ' | '-' | '\u{2010}' | '/')
+        ) {
+            edge = line.letters.len();
+        }
+        if line.width > width && line.letters.len() > 1 {
+            if edge == 0 {
+                edge = line.letters.len().saturating_sub(1);
+            }
+            let rest = split_at(&mut line, edge);
+            lines.push(finish(mem::take(&mut line), style, width, true, decorated));
+            edge = 0;
+            for item in rest {
+                add_letter(&mut line, fonts, item.style, item.symbol)?;
+            }
+        }
+    }
+    if !line.letters.is_empty() {
+        drop(split_at(&mut line, usize::MAX));
+        lines.push(finish(line, style, width, false, decorated));
     }
     Ok(lines)
 }

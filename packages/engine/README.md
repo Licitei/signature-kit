@@ -21,14 +21,14 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the option and inspection schemas.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
-- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` (and `pdfCoreBrowserModule`, the loader behind it): fetches `signature-kit.wasm` next to the module, compiles it with `WebAssembly.compileStreaming`, and falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
+- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates `signature-kit.wasm` when the layer is built. `pdfCoreModuleLoaderBrowserLayer` starts `fetch` and `WebAssembly.compileStreaming` in the background as soon as the worker layer is built, without blocking the handshake, and leaves instantiation until the first PDF operation. Both fall back to `WebAssembly.compile` when the response is not served as `application/wasm`. The compiled module is shared with signing helpers.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
 - `@signature-kit/engine/wasm/promise` — `loadPdfCoreBrowser()` and `createPdfCoreClient(module)`: the same operations as `PdfCore`, returning Promises.
 - `@signature-kit/engine/wasm/node` — `loadPdfCoreNode()`: reads `signature-kit.wasm` next to the module with `node:fs` and returns the Promise client.
 - `@signature-kit/engine/wasm/canvas` — browser painter for render display lists: `paintDisplayList`, `prepareDisplayListImages`, `renderDisplayListImage`, `displayListViewport`, and `displayListImageBlobs`. It uses Canvas 2D (`OffscreenCanvas`, `Path2D`, `createImageBitmap`), so it runs in windows and workers.
 - `@signature-kit/engine/signature-kit.wasm` — the compiled module for bundlers and custom loaders.
 
-`WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once when the layer is built.
+`WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once. The browser worker loader starts that compile in the background at worker creation; instantiation stays on first use.
 
 ## Bundling
 
@@ -82,6 +82,16 @@ const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
   Effect.provide(composeFileLayer.pipe(Layer.provide(NodeServices.layer))),
 );
 ```
+
+Color fields accept a palette token or a `#rrggbb` hex string. Tokens are `ink`, `muted`, `paper`, `line`, `accent`, `tint`, and `white`. Pass `theme` on the compose options (it is document metadata, next to fonts) to remap those tokens and to set `fontFamily`. The built-in palette and `Plex Sans` stay in force when `theme` is omitted, and tokens are resolved once during encoding.
+
+`textDecoration` on a text style or span is `"underline"` or `"lineThrough"`. Each run is a filled rectangle taken from the font's `post` underline metrics or `OS/2` strikeout metrics, in that span's color, including across line wraps.
+
+A page `background` node is laid out on the full paper box, ignoring page margins, and painted before the header, body, and footer. `pageNumber` and `totalPages` work there the same way they do in a header.
+
+`rotate` on a view, text, image, or shape is clockwise degrees around that box's center. It changes painting only, so flow layout stays put; that is what places a diagonal watermark.
+
+`firstPage` overrides `margins`, `header`, `footer`, and `background` on page 1. Later pages, including content that breaks forward, use the page's own margins and bands.
 
 The browser worker exposes the same operation as `LocalClient.composePdf({ document })`.
 It returns an immutable revision handle for inspection, rendering, export, and signing.
@@ -259,12 +269,13 @@ PNG input is bounded to 16 MiB, 16 Mi pixels, 64 MiB of decoded scanlines and 4,
 const optimized =
   yield *
   core.optimize(pdf, {
+    jpegQuality: 75,
     maxImageDpi: 150,
     sanitize: { info: true, xmpMetadata: true, javascript: true },
   });
 ```
 
-`maxImageDpi` additionally downsamples 8-bit DeviceGray/DeviceRGB images when their placement matrix shows a higher effective resolution; images whose placement cannot be determined are left unchanged. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
+`jpegQuality` (integer 1–100) enables recompression of supported 8-bit grayscale and YCbCr JPEGs. `maxImageDpi` downsamples eligible images when their placement matrix shows a higher effective resolution. For DPI-only resizing, the encoder estimates quality from the source quantization table and caps it at 85. JPEG replacements must be smaller than their source stream. Masked images and JPEGs with unsupported color transforms are preserved. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
 
 The result is `{ bytes, stats }`. Stats include input/output bytes, object and stream counts, recompressed byte totals, duplicate byte totals, image byte totals, and per-category sanitize counters. Signed PDFs fail with `pdfCore.SIGNED_PDF` because a full rewrite invalidates signatures; pass `invalidateSignatures: true` to permit that rewrite. Encrypted PDFs fail with `pdfCore.ENCRYPTED_PDF` rather than being corrupted.
 

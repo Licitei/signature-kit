@@ -1,5 +1,7 @@
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
+#[cfg(test)]
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::collections::{HashMap, HashSet};
 
 use crate::deflate::{zlib_compress, zlib_compress_best};
@@ -9,6 +11,7 @@ use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
 use crate::num::{f64_to_i64, f64_to_usize, usize_to_f64};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
+use crate::optimize_jpeg::{JpegImage, jpeg_image};
 use crate::revision::{Analysis, analyze};
 use crate::syntax::{ContentLexer, Operand};
 use crate::write::{Body, Changes, Packing, rewrite};
@@ -21,6 +24,9 @@ const COMPRESS_PROBE_INPUT: usize = 1 << 20;
 const COMPRESS_REWRITE_MIN: usize = 4 << 10;
 const COMPRESS_PROBE_LEN: usize = 64 << 10;
 const COMPRESS_PROBE_PERCENT: usize = 95;
+
+#[cfg(test)]
+static FORCE_TEST_COLLISIONS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
@@ -51,6 +57,7 @@ pub struct SanitizeOptions {
 )]
 pub struct OptimizeOptions {
     pub invalidate_signatures: bool,
+    pub jpeg_quality: Option<u32>,
     pub max_image_dpi: Option<u32>,
     pub sanitize: SanitizeOptions,
 }
@@ -150,6 +157,8 @@ impl Entries {
     }
 }
 
+type EqualityState = (HashMap<(u32, u32), bool>, HashSet<(u32, u32)>);
+
 struct ObjectHasher {
     memo: Vec<Option<[u8; 32]>>,
     visiting: Vec<bool>,
@@ -215,6 +224,12 @@ impl ObjectHasher {
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcome<OptimizedPdf> {
+    if options
+        .jpeg_quality
+        .is_some_and(|quality| !(1..=100).contains(&quality))
+    {
+        return Err(Failure::request("jpegQuality must be between 1 and 100"));
+    }
     let document = Document::open(pdf, limits)?;
     if document.is_encrypted() {
         return Err(Failure::new(
@@ -240,6 +255,11 @@ pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcom
         trailer.get(b"Info").and_then(Object::as_reference)
     };
     let objects = collect_objects(&document, root, info)?;
+    let masks = if options.jpeg_quality.is_some() || options.max_image_dpi.is_some() {
+        image_mask_references(&objects)
+    } else {
+        HashSet::new()
+    };
     let mut cache = DecodeCache::new();
     let placements = match options.max_image_dpi {
         Some(_) => scan_placements(&document, &mut cache)?,
@@ -277,6 +297,7 @@ pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcom
             number,
             sanitized,
             options,
+            masks.contains(&number),
             &placements,
             &mut cache,
             &mut stats,
@@ -557,6 +578,10 @@ fn scan_xobject(
 }
 
 fn structural_hash_parts(parts: &[&[u8]]) -> [u8; 32] {
+    #[cfg(test)]
+    if FORCE_TEST_COLLISIONS.load(Ordering::Relaxed) {
+        return [0; 32];
+    }
     let mut first = 0xcbf2_9ce4_8422_2325_u64;
     let mut second = 0x8422_2325_cbf2_9ce4_u64;
     let mut third = 0x9e37_79b9_7f4a_7c15_u64;
@@ -647,7 +672,7 @@ fn image_dpi(matrix: [f64; 6], width: u32, height: u32) -> Option<f64> {
     (dpi.is_finite() && dpi > 0.0_f64).then_some(dpi)
 }
 
-fn integer_value(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Option<u32> {
+pub(crate) fn integer_value(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Option<u32> {
     let value = dict.get(key)?;
     let resolved = document.follow(value).ok()?;
     let integer = resolved.as_integer()?;
@@ -824,11 +849,29 @@ fn image_components(document: &Document<'_>, dict: &Dict) -> Option<usize> {
     }
 }
 
+fn image_mask_references(objects: &[(u32, Rc<Object>)]) -> HashSet<u32> {
+    objects
+        .iter()
+        .filter_map(|(_, object)| object.as_stream())
+        .filter(|stream| stream.dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Image"))
+        .flat_map(|stream| [stream.dict.get(b"Mask"), stream.dict.get(b"SMask")])
+        .filter_map(|mask| {
+            mask.and_then(Object::as_reference)
+                .map(|reference| reference.number)
+        })
+        .collect()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "image transformation uses the document-level mask and placement analysis"
+)]
 fn transform_stream(
     document: &Document<'_>,
     number: u32,
     object: Object,
     options: OptimizeOptions,
+    is_mask: bool,
     placements: &Placements,
     cache: &mut DecodeCache,
     stats: &mut OptimizeStats,
@@ -848,23 +891,37 @@ fn transform_stream(
             .image_bytes_before
             .saturating_add(u64::try_from(encoded_len).unwrap_or(u64::MAX));
     }
-    if let Some(prepared) = downsample_image(
-        document,
-        number,
-        &stream,
-        options.max_image_dpi,
-        placements,
-        cache,
-        stats,
-        encoded_len,
-    )? {
-        if is_image {
+    if is_image && !is_mask {
+        let scale = placements.get(&number).and_then(|placement| {
+            let dpi = f64::from(options.max_image_dpi?);
+            (placement.dpi > dpi).then_some(dpi / placement.dpi)
+        });
+        let candidate =
+            if let Some(jpeg) = jpeg_image(document, &stream, options.jpeg_quality, scale) {
+                record_jpeg(stats, encoded_len, &jpeg);
+                Some(Prepared {
+                    data: Some(jpeg.bytes),
+                    object: Object::Stream(jpeg.stream),
+                })
+            } else {
+                downsample_image(
+                    document,
+                    number,
+                    &stream,
+                    options.max_image_dpi,
+                    placements,
+                    cache,
+                    stats,
+                    encoded_len,
+                )?
+            };
+        if let Some(prepared) = candidate {
             let output_len = prepared.data.as_ref().map_or(encoded_len, Vec::len);
             stats.image_bytes_after = stats
                 .image_bytes_after
                 .saturating_add(u64::try_from(output_len).unwrap_or(u64::MAX));
+            return Ok(prepared);
         }
-        return Ok(prepared);
     }
     let filtered = filter_kind(&stream);
     if filtered.is_none() || (filtered == Some(true) && encoded_len < COMPRESS_REWRITE_MIN) {
@@ -937,6 +994,19 @@ fn transform_stream(
             dict,
         }),
     })
+}
+
+fn record_jpeg(stats: &mut OptimizeStats, before: usize, jpeg: &JpegImage) {
+    if jpeg.resized {
+        stats.images_downsampled = stats.images_downsampled.saturating_add(1);
+    }
+    stats.streams_recompressed = stats.streams_recompressed.saturating_add(1);
+    stats.recompressed_bytes_before = stats
+        .recompressed_bytes_before
+        .saturating_add(u64::try_from(before).unwrap_or(u64::MAX));
+    stats.recompressed_bytes_after = stats
+        .recompressed_bytes_after
+        .saturating_add(u64::try_from(jpeg.bytes.len()).unwrap_or(u64::MAX));
 }
 
 #[expect(
@@ -1251,6 +1321,126 @@ fn prepared_size(document: &Document<'_>, item: &Prepared) -> u64 {
     }
 }
 
+fn sorted_dict_entries(dict: &Dict, stream_dict: bool) -> Vec<&(Vec<u8>, Object)> {
+    let mut items: Vec<&(Vec<u8>, Object)> = dict.entries.iter().collect();
+    if stream_dict {
+        items.retain(|(key, _)| key.as_slice() != b"Length");
+    }
+    items.sort_by(|left, right| left.0.cmp(&right.0));
+    items
+}
+
+fn dict_exactly_equal(
+    first: &Dict,
+    second: &Dict,
+    stream_dict: bool,
+    entries: &Entries,
+    document: &Document<'_>,
+    state: &mut EqualityState,
+) -> bool {
+    let first_items = sorted_dict_entries(first, stream_dict);
+    let second_items = sorted_dict_entries(second, stream_dict);
+    first_items.len() == second_items.len()
+        && first_items
+            .iter()
+            .zip(second_items)
+            .all(|(first_item, second_item)| {
+                first_item.0 == second_item.0
+                    && object_exactly_equal(&first_item.1, &second_item.1, entries, document, state)
+            })
+}
+
+fn encoded_stream_data<'data>(
+    stream: &'data Stream,
+    document: &'data Document<'_>,
+) -> Option<&'data [u8]> {
+    stream.encoded_bytes(document.bytes()).ok()
+}
+
+fn entries_exactly_equal(
+    left_number: u32,
+    right_number: u32,
+    entries: &Entries,
+    document: &Document<'_>,
+    state: &mut EqualityState,
+) -> bool {
+    if left_number == right_number {
+        return true;
+    }
+    let key = (left_number.min(right_number), left_number.max(right_number));
+    if let Some(result) = state.0.get(&key) {
+        return *result;
+    }
+    if !state.1.insert(key) {
+        return true;
+    }
+    let result = match (entries.get(left_number), entries.get(right_number)) {
+        (Some(left), Some(right)) => {
+            object_exactly_equal(&left.object, &right.object, entries, document, state)
+                && match (&left.object, &right.object) {
+                    (Object::Stream(left_stream), Object::Stream(right_stream)) => {
+                        let left_data = left
+                            .data
+                            .as_deref()
+                            .or_else(|| encoded_stream_data(left_stream, document));
+                        let right_data = right
+                            .data
+                            .as_deref()
+                            .or_else(|| encoded_stream_data(right_stream, document));
+                        left_data == right_data
+                    }
+                    _ => true,
+                }
+        }
+        _ => false,
+    };
+    let _: bool = state.1.remove(&key);
+    let _: Option<bool> = state.0.insert(key, result);
+    result
+}
+
+fn object_exactly_equal(
+    first: &Object,
+    second: &Object,
+    entries: &Entries,
+    document: &Document<'_>,
+    state: &mut EqualityState,
+) -> bool {
+    match (first, second) {
+        (Object::Array(first_items), Object::Array(second_items)) => {
+            first_items.len() == second_items.len()
+                && first_items
+                    .iter()
+                    .zip(second_items)
+                    .all(|(first_item, second_item)| {
+                        object_exactly_equal(first_item, second_item, entries, document, state)
+                    })
+        }
+        (Object::Dict(first_dict), Object::Dict(second_dict)) => {
+            dict_exactly_equal(first_dict, second_dict, false, entries, document, state)
+        }
+        (Object::Ref(first_ref), Object::Ref(second_ref)) => {
+            entries_exactly_equal(
+                first_ref.number,
+                second_ref.number,
+                entries,
+                document,
+                state,
+            ) || (first_ref.number == second_ref.number
+                && first_ref.generation == second_ref.generation)
+        }
+        (Object::Stream(first_stream), Object::Stream(second_stream)) => dict_exactly_equal(
+            &first_stream.dict,
+            &second_stream.dict,
+            true,
+            entries,
+            document,
+            state,
+        ),
+        _ => first == second,
+    }
+}
+
 fn deduplicate(document: &Document<'_>, entries: &mut Entries, stats: &mut OptimizeStats) {
     let mut groups: HashMap<[u8; 32], Vec<u32>> = HashMap::new();
     let mut hasher = ObjectHasher::new(entries.items.len());
@@ -1272,28 +1462,53 @@ fn deduplicate(document: &Document<'_>, entries: &mut Entries, stats: &mut Optim
     }
     grouped.sort_by(|left, right| left.first().cmp(&right.first()));
     let mut replacements = HashMap::new();
+    let mut equality_state: EqualityState = (HashMap::new(), HashSet::new());
     for ordered in grouped {
-        if ordered.len() < 2 {
-            continue;
+        let mut classes: Vec<Vec<u32>> = Vec::new();
+        for number in ordered {
+            let mut found = false;
+            for class in &mut classes {
+                if class.first().is_some_and(|representative| {
+                    entries_exactly_equal(
+                        *representative,
+                        number,
+                        entries,
+                        document,
+                        &mut equality_state,
+                    )
+                }) {
+                    class.push(number);
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                classes.push(vec![number]);
+            }
         }
-        let Some((&representative, duplicates)) = ordered.split_first() else {
-            continue;
-        };
-        let before: u64 = ordered
-            .iter()
-            .filter_map(|number| entries.get(*number))
-            .map(|item| prepared_size(document, item))
-            .sum();
-        let after = entries
-            .get(representative)
-            .map_or(0, |item| prepared_size(document, item));
-        for duplicate in duplicates {
-            let _: Option<u32> = replacements.insert(*duplicate, representative);
-            drop(entries.remove(*duplicate));
-            stats.duplicates_merged = stats.duplicates_merged.saturating_add(1);
+        for class in classes {
+            if class.len() < 2 {
+                continue;
+            }
+            let Some((&representative, duplicates)) = class.split_first() else {
+                continue;
+            };
+            let before: u64 = class
+                .iter()
+                .filter_map(|number| entries.get(*number))
+                .map(|item| prepared_size(document, item))
+                .sum();
+            let after = entries
+                .get(representative)
+                .map_or(0, |item| prepared_size(document, item));
+            for duplicate in duplicates {
+                let _: Option<u32> = replacements.insert(*duplicate, representative);
+                drop(entries.remove(*duplicate));
+                stats.duplicates_merged = stats.duplicates_merged.saturating_add(1);
+            }
+            stats.duplicate_bytes_before = stats.duplicate_bytes_before.saturating_add(before);
+            stats.duplicate_bytes_after = stats.duplicate_bytes_after.saturating_add(after);
         }
-        stats.duplicate_bytes_before = stats.duplicate_bytes_before.saturating_add(before);
-        stats.duplicate_bytes_after = stats.duplicate_bytes_after.saturating_add(after);
     }
     if replacements.is_empty() {
         return;
@@ -1436,6 +1651,22 @@ mod tests {
         );
         let optimized = optimize(&pdf, OptimizeOptions::default(), &Limits::default()).unwrap();
         assert_eq!(optimized.stats.duplicates_merged, 1);
+        assert_eq!(open(&optimized.bytes).pages().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hash_collisions_do_not_merge_distinct_objects() {
+        FORCE_TEST_COLLISIONS.store(true, Ordering::Relaxed);
+        let content = "q 10 0 0 10 0 0 cm /Im1 Do Q q 10 0 0 10 20 0 cm /Im2 Do Q";
+        let pdf = fixture(
+            "",
+            "",
+            content,
+            &[(20, image_object("abcd")), (21, image_object("wxyz"))],
+        );
+        let optimized = optimize(&pdf, OptimizeOptions::default(), &Limits::default()).unwrap();
+        FORCE_TEST_COLLISIONS.store(false, Ordering::Relaxed);
+        assert_eq!(optimized.stats.duplicates_merged, 0);
         assert_eq!(open(&optimized.bytes).pages().unwrap().len(), 1);
     }
 
