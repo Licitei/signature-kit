@@ -10,6 +10,7 @@ use core::mem;
 use core::ptr;
 use core::slice;
 
+use signature_kit_pdf_core::book;
 use signature_kit_pdf_core::deflate::zlib_compress;
 use signature_kit_pdf_core::diagnostics::{self, PageDiagnostics, TextLayer};
 use signature_kit_pdf_core::document::{self, PageRequest};
@@ -648,6 +649,42 @@ pub(crate) unsafe extern "C" fn pdf_core_text(
             options,
         )?;
         encode_text(&pages)
+    }))
+}
+
+fn encode_book<Run>(run: Run) -> Outcome<Writer>
+where
+    Run: FnOnce(&mut dyn FnMut(&str) -> Outcome<()>) -> Outcome<(usize, usize)>,
+{
+    let mut out = Writer::with_capacity(8);
+    out.u32(0);
+    out.u32(0);
+    let (pages, nonempty) = run(&mut |markdown| {
+        out.bytes(markdown.as_bytes());
+        if out.failed {
+            return Err(Failure::limit("book result allocation failed"));
+        }
+        Ok(())
+    })?;
+    out.patch_u32(0, len32(pages)?);
+    out.patch_u32(4, len32(nonempty)?);
+    out.done()
+}
+
+/// # Safety
+///
+/// `pdf_ptr` must satisfy [`view`] for `pdf_len` bytes until this call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_book(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    start: u32,
+    end: u32,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    finish(unsafe { view(pdf_ptr, pdf_len) }.and_then(|pdf| {
+        let range = (start != 0 || end != 0).then_some(widen(start)..widen(end));
+        encode_book(|write| book::write_markdown(pdf, range, &layout::text_limits(), write, |_| {}))
     }))
 }
 
@@ -1550,8 +1587,17 @@ pub(crate) unsafe extern "C" fn pdf_core_lazy_plan(
                 .map(|(_, document)| document)
                 .ok_or_else(|| Failure::invalid("invalid lazy handle"))?;
             let limits = lazy_limits(profile);
+            let selection = if profile == 4 {
+                if let [start, end] = indexes {
+                    book::select(&(widen(*start)..widen(*end)), &limits)?
+                } else {
+                    return Err(Failure::request("expected a book page range"));
+                }
+            } else {
+                page_request(flags, (flags & FLAG_PAGE_INDEXES != 0).then_some(indexes))?
+            };
             let plan = document.plan_with_recovery(
-                page_request(flags, (flags & FLAG_PAGE_INDEXES != 0).then_some(indexes))?,
+                selection,
                 profile == 2,
                 &limits,
                 flags & FLAG_LAZY_RECOVER != 0,
@@ -1559,6 +1605,38 @@ pub(crate) unsafe extern "C" fn pdf_core_lazy_plan(
             encode_plan(plan)
         })
     }))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn pdf_core_lazy_book(handle: u32, start: u32, end: u32) -> *mut u8 {
+    finish(LAZY_DOCUMENTS.with(|documents| {
+        let all = documents.borrow();
+        let lazy = all
+            .iter()
+            .find(|(id, _)| *id == handle)
+            .map(|(_, document)| document)
+            .ok_or_else(|| Failure::invalid("invalid lazy handle"))?;
+        let limits = layout::text_limits();
+        let payload = lazy.execute(&limits, |document, pages| {
+            encode_book(|write| {
+                book::write_opened(document, pages, widen(start)..widen(end), &limits, write)
+            })
+        })?;
+        lazy_payload(lazy, payload)
+    }))
+}
+
+fn lazy_payload(lazy: &Lazy, payload: Option<Writer>) -> Outcome<Writer> {
+    payload.map_or_else(
+        || {
+            if lazy.needs_ranges() {
+                bytes_result(&1_u32.to_le_bytes())
+            } else {
+                bytes_result(&[])
+            }
+        },
+        Ok,
+    )
 }
 
 fn lazy_limits(profile: u32) -> Limits {
@@ -1606,16 +1684,7 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
             3 => encode_diagnostics(&diagnostics::opened_diagnostics(document, pages, &limits)?),
             _ => Err(Failure::invalid("invalid lazy profile")),
         })?;
-        payload.map_or_else(
-            || {
-                if lazy.needs_ranges() {
-                    bytes_result(&1_u32.to_le_bytes())
-                } else {
-                    bytes_result(&[])
-                }
-            },
-            Ok,
-        )
+        lazy_payload(lazy, payload)
     }))
 }
 

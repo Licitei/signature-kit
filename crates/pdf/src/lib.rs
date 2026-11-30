@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod book;
 mod ccitt;
 mod cff;
 mod cmap;

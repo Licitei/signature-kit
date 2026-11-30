@@ -372,6 +372,50 @@ A separate run isolates a subsequent change that stops the full-input page-tree 
 
 Each build warmed up once per file and workload. First-page results use seven timed calls per file, interleaved between builds. Whole-document results use one timed call per file after warm-up. All 60 first-page and whole-document outputs matched the baseline byte for byte.
 
+#### Books
+
+`PdfCore.book(pdf, range?)` converts a text-layer PDF into prose Markdown and returns
+`{ pages, nonemptyPages, markdown }`. Use zero-based, half-open ranges
+`{ start, end }`. Concatenate fragments in order with `join("")`. A fragment can
+start with the whitespace needed at its seam or finish inside a paragraph.
+The same range contract is available on a scoped `openLazy(source).book(range)`
+for immutable file, Blob or HTTP range sources. The Promise client exposes both
+operations as well.
+
+Book extraction preserves reading order, supports chapter and volume headings,
+and reflows prose across pages. It uses bounded page windows to infer typography
+and recurring page furniture. Use `text(pdf, { format: "markdown" })` for GFM
+table recognition and the general document-wide reflow heuristics. Both paths
+require a PDF text layer.
+
+Run the opt-in benchmark from the repository root after building the engine.
+It compares whole-document Markdown, eager and lazy WASM workers, release Rust,
+and Poppler. It reports process CPU time, wall time, phase timings, memory,
+page coverage and text counts. It prints hashes and counts without printing
+the extracted text.
+
+```sh
+cargo build --release -p signature-kit-pdf-core --example book
+SIGNATURE_KIT_BOOK_CORPUS=/path/to/local/pdfs bun packages/engine/bench/book.ts
+```
+
+Set `SIGNATURE_KIT_BOOK_TRIALS=9` for interleaved repetitions and minimum wall
+times. Set `SIGNATURE_KIT_BOOK_MODES` to a comma-separated subset of
+`poppler,poppler-layout,baseline,wasm,parallel,parallel-lazy,native` and
+`SIGNATURE_KIT_BOOK_WORKERS` to change the worker count. The baseline uses the
+general Markdown path. Set `SIGNATURE_KIT_BOOK_BASELINE_WASM` to compare a
+preserved pre-change build. Optionally pass specific filenames after the script
+path. Lazy worker results report how many workers needed full-file recovery.
+Set `SIGNATURE_KIT_BOOK_REQUIRE_LAZY=1` to require sparse reads. The benchmark
+skips when `SIGNATURE_KIT_BOOK_CORPUS` is unset.
+
+For a native optimization, point `SIGNATURE_KIT_BOOK_NATIVE_BASELINE` at a
+preserved release binary. Set
+`SIGNATURE_KIT_BOOK_MODES=native-baseline,native-control,native` and
+`SIGNATURE_KIT_BOOK_TRIALS=9` to rotate two runs of that binary and one run
+of the candidate. The comparison checks identical output and compares the
+median paired CPU gain with the largest CPU difference between the controls.
+
 #### Markdown rendering
 
 A separate paired run compared whole-document Markdown before and after removing temporary renderer allocations. Each of the 30 procurement PDFs warmed up both builds and contributed five timed calls per build in alternating order. The median paired latency improved **2.35%**. The candidate was faster on 26 of 30 files. Across the corpus, p50 moved from 67.49 to 66.61 ms, p90 from 1.519 to 1.524 s, and the slowest file from 2.282 to 2.118 s. Output hashes matched on all 30 files. The optimized Wasm was 1,144,819 bytes.

@@ -2,6 +2,7 @@ import { Context, Effect, Layer, Match, Option, Ref, Schema, Semaphore, Tracer }
 import type { Scope } from "effect";
 
 import {
+  PdfCoreBookRangeSchema,
   PdfCoreCreateOptionsSchema,
   PDF_CORE_DEFAULT_RENDER_SCALE,
   PdfCoreDisplayListsSchema,
@@ -45,6 +46,8 @@ import {
   PdfCoreWinAnsiFontSchema,
 } from "./config.js";
 import type {
+  PdfCoreBook,
+  PdfCoreBookRange,
   PdfCoreValidationData,
   PdfCoreCreateOptions,
   PdfCoreDisplayLists,
@@ -103,6 +106,7 @@ export type PdfCoreRangeSource = {
 
 export type PdfCoreLazyDocument = {
   readonly text: (options?: PdfCoreTextOptions) => Effect.Effect<PdfCoreText, PdfCoreError>;
+  readonly book: (range: PdfCoreBookRange) => Effect.Effect<PdfCoreBook, PdfCoreError>;
   readonly tables: (options?: PdfCoreTablesOptions) => Effect.Effect<PdfCoreTables, PdfCoreError>;
   readonly pageDiagnostics: (
     options?: PdfCorePageDiagnosticsOptions,
@@ -183,6 +187,10 @@ export type PdfCoreService = {
     pdf: Uint8Array,
     options?: PdfCoreTextOptions,
   ) => Effect.Effect<PdfCoreText, PdfCoreError>;
+  readonly book: (
+    pdf: Uint8Array,
+    range?: PdfCoreBookRange,
+  ) => Effect.Effect<PdfCoreBook, PdfCoreError>;
   readonly tables: (
     pdf: Uint8Array,
     options?: PdfCoreTablesOptions,
@@ -471,6 +479,7 @@ type BlockReader = <A>(
   pageIndexes: ReadonlyArray<number>,
   decode: (block: ResultBlock) => Effect.Effect<A, PdfCoreError>,
   scale?: number,
+  runLazy?: (handle: number) => number,
 ) => Effect.Effect<A, PdfCoreError>;
 
 const lazyProfiles = {
@@ -478,6 +487,7 @@ const lazyProfiles = {
   [PdfCoreOperationValue.tables]: 1,
   [PdfCoreOperationValue.render]: 2,
   [PdfCoreOperationValue.pageDiagnostics]: 3,
+  [PdfCoreOperationValue.book]: 4,
 };
 
 export const makePdfCore = (
@@ -975,6 +985,78 @@ export const makePdfCore = (
       );
       yield* Effect.annotateCurrentSpan("signature_kit.pdf.page_count", pages.length);
       return pages;
+    });
+
+    const decodeBookBlock = (result: ResultBlock): Effect.Effect<PdfCoreBook, PdfCoreError> =>
+      Effect.gen(function* () {
+        const operation = PdfCoreOperationValue.book;
+        const view = new DataView(result.memory, result.pointer, result.length);
+        if (view.getUint32(4, true) !== STATUS_OK) {
+          return yield* failStatus(operation, result);
+        }
+        const payload = RESULT_HEADER_BYTES + 8;
+        if (result.length < payload) {
+          return yield* new PdfCoreError({
+            code: PdfCoreErrorCodeValue.wasmLoadFailed,
+            operation,
+            reason: "The PDF core returned a malformed book result.",
+          });
+        }
+        return {
+          pages: view.getUint32(RESULT_HEADER_BYTES, true),
+          nonemptyPages: view.getUint32(RESULT_HEADER_BYTES + 4, true),
+          markdown: utf8.decode(
+            new Uint8Array(result.memory, result.pointer + payload, result.length - payload),
+          ),
+        };
+      });
+
+    const decodeBookRange = (range: PdfCoreBookRange) =>
+      Schema.decodeUnknownEffect(PdfCoreBookRangeSchema)(range).pipe(
+        Effect.mapError(
+          (issue) =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.invalidOptions,
+              operation: PdfCoreOperationValue.book,
+              reason: "The book page range is invalid.",
+              issueMessage: String(issue),
+            }),
+        ),
+        Effect.filterOrFail(
+          ({ start, end }) => start < end,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.invalidOptions,
+              operation: PdfCoreOperationValue.book,
+              reason: "The book page range must contain at least one page.",
+            }),
+        ),
+      );
+
+    const book = Effect.fn(PdfCoreOperationValue.book)(function* (
+      pdf: Uint8Array,
+      range?: PdfCoreBookRange,
+    ) {
+      const operation = PdfCoreOperationValue.book;
+      const entry = core.pdf_core_book;
+      if (entry === undefined) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.unsupportedFeature,
+          operation,
+          reason: "The PDF core does not support book extraction.",
+        });
+      }
+      const { start, end } =
+        range === undefined ? { start: 0, end: 0 } : yield* decodeBookRange(range);
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const result = yield* resultBlock(operation, () =>
+            entry(input.pointer, pdf.byteLength, start, end),
+          );
+          return yield* decodeResult(result, decodeBookBlock);
+        }),
+      );
     });
 
     const decodeTablesBlock = (block: ResultBlock): Effect.Effect<PdfCoreTables, PdfCoreError> =>
@@ -2372,7 +2454,7 @@ export const makePdfCore = (
         );
       });
 
-      const read: BlockReader = (operation, entry, flags, indexes, decode, scale = 1) =>
+      const read: BlockReader = (operation, entry, flags, indexes, decode, scale, runLazy) =>
         lock.withPermits(1)(
           Effect.scoped(
             Effect.gen(function* () {
@@ -2380,7 +2462,8 @@ export const makePdfCore = (
                 operation === PdfCoreOperationValue.text ||
                 operation === PdfCoreOperationValue.tables ||
                 operation === PdfCoreOperationValue.pageDiagnostics ||
-                operation === PdfCoreOperationValue.render
+                operation === PdfCoreOperationValue.render ||
+                operation === PdfCoreOperationValue.book
                   ? lazyProfiles[operation]
                   : undefined;
               if (profile === undefined) {
@@ -2448,7 +2531,8 @@ export const makePdfCore = (
                       () =>
                         fallback
                           ? entry(pointer, size, readFlags, pages.pointer, selection.length)
-                          : core.pdf_core_lazy_run(handle, profile, readFlags, scale),
+                          : (runLazy?.(handle) ??
+                            core.pdf_core_lazy_run(handle, profile, readFlags, scale ?? 1)),
                       closed,
                     );
                     const view = new DataView(result.memory, result.pointer, result.length);
@@ -2481,8 +2565,32 @@ export const makePdfCore = (
           ).pipe(Effect.ensuring(trim)),
         );
 
+      const lazyBook = Effect.fn(PdfCoreOperationValue.book)(function* (range: PdfCoreBookRange) {
+        const operation = PdfCoreOperationValue.book;
+        const eager = core.pdf_core_book;
+        const sparse = core.pdf_core_lazy_book;
+        if (eager === undefined || sparse === undefined) {
+          return yield* new PdfCoreError({
+            code: PdfCoreErrorCodeValue.unsupportedFeature,
+            operation,
+            reason: "The PDF core does not support lazy book extraction.",
+          });
+        }
+        const { start, end } = yield* decodeBookRange(range);
+        return yield* read(
+          operation,
+          (pointer, length) => eager(pointer, length, start, end),
+          FLAG_PAGE_INDEXES,
+          [start, end],
+          decodeBookBlock,
+          1,
+          (opened) => sparse(opened, start, end),
+        );
+      });
+
       return {
         text: (options?: PdfCoreTextOptions) => runText(read, options),
+        book: lazyBook,
         tables: (options?: PdfCoreTablesOptions) => runTables(read, options),
         pageDiagnostics: (options?: PdfCorePageDiagnosticsOptions) =>
           runPageDiagnostics(read, options),
@@ -2496,6 +2604,7 @@ export const makePdfCore = (
       wasmMemoryBytes: () => Effect.sync(() => core.memory.buffer.byteLength),
       inspect,
       text: (pdf, options) => runText(full(pdf), options),
+      book,
       tables: (pdf, options) => runTables(full(pdf), options),
       pageDiagnostics: (pdf, options) => runPageDiagnostics(full(pdf), options),
       renderPages: (pdf, options) => runRenderPages(full(pdf), options),

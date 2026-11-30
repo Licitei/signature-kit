@@ -70,6 +70,7 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.readRange",
   "pdfCore.inspect",
   "pdfCore.text",
+  "pdfCore.book",
   "pdfCore.tables",
   "pdfCore.pageDiagnostics",
   "pdfCore.render",
@@ -100,6 +101,7 @@ export const PdfCoreOperationValue = {
   readRange: "pdfCore.readRange",
   inspect: "pdfCore.inspect",
   text: "pdfCore.text",
+  book: "pdfCore.book",
   tables: "pdfCore.tables",
   pageDiagnostics: "pdfCore.pageDiagnostics",
   render: "pdfCore.render",
@@ -223,6 +225,19 @@ export const PdfCoreTextOptionsSchema = Schema.Struct({
   mergeAcrossPages: Schema.optional(Schema.Boolean),
 });
 export type PdfCoreTextOptions = (typeof PdfCoreTextOptionsSchema)["Type"];
+
+export const PdfCoreBookRangeSchema = Schema.Struct({
+  start: pageIndexSchema,
+  end: pageIndexSchema,
+});
+export type PdfCoreBookRange = (typeof PdfCoreBookRangeSchema)["Type"];
+
+export const PdfCoreBookSchema = Schema.Struct({
+  pages: pageIndexSchema,
+  nonemptyPages: pageIndexSchema,
+  markdown: Schema.String,
+});
+export type PdfCoreBook = (typeof PdfCoreBookSchema)["Type"];
 
 export const PdfCoreTablesOptionsSchema = Schema.Struct({
   dropRunningHeaders: Schema.optional(Schema.Boolean),
@@ -365,6 +380,14 @@ const isInspectFunction = (
   pagesPointer: number,
   pagesLength: number,
 ) => number => typeof value === "function" && value.length === 5;
+const isBookFunction = (
+  value: unknown,
+): value is (pdfPointer: number, pdfLength: number, start: number, end: number) => number =>
+  typeof value === "function" && value.length === 4;
+const isLazyBookFunction = (
+  value: unknown,
+): value is (handle: number, start: number, end: number) => number =>
+  typeof value === "function" && value.length === 3;
 const isTextFunction = isInspectFunction;
 const isRenderFunction = (
   value: unknown,
@@ -436,6 +459,7 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_free: Schema.declare(isFreeFunction, { identifier: "pdf_core_free" }),
   pdf_core_inspect: Schema.declare(isInspectFunction, { identifier: "pdf_core_inspect" }),
   pdf_core_text: Schema.declare(isTextFunction, { identifier: "pdf_core_text" }),
+  pdf_core_book: Schema.optional(Schema.declare(isBookFunction, { identifier: "pdf_core_book" })),
   pdf_core_tables: Schema.declare(isTextFunction, { identifier: "pdf_core_tables" }),
   pdf_core_page_diagnostics: Schema.declare(isTextFunction, {
     identifier: "pdf_core_page_diagnostics",
@@ -486,6 +510,9 @@ export const PdfCoreExportsSchema = Schema.Struct({
   }),
   pdf_core_lazy_feed: Schema.declare(isLazyFeedFunction, { identifier: "pdf_core_lazy_feed" }),
   pdf_core_lazy_plan: Schema.declare(isLazyPlanFunction, { identifier: "pdf_core_lazy_plan" }),
+  pdf_core_lazy_book: Schema.optional(
+    Schema.declare(isLazyBookFunction, { identifier: "pdf_core_lazy_book" }),
+  ),
   pdf_core_lazy_run: Schema.declare(isLazyRunFunction, { identifier: "pdf_core_lazy_run" }),
   pdf_core_lazy_trim: Schema.declare(isLazyTrimFunction, { identifier: "pdf_core_lazy_trim" }),
 });
