@@ -3,6 +3,7 @@ import { Duration, Effect, Layer, Redacted } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import { expect, it } from "vitest";
 import { commands } from "vitest/browser";
+import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { LocalClient, localClientLayer } from "../src/client.js";
 import { LocalRpcs, PROTOCOL_VERSION } from "@signature-kit/engine/rpc";
@@ -73,6 +74,34 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
     ),
   );
 }, 15_000);
+
+it("transforms and splits immutable revisions through the real worker", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const client = yield* LocalClient;
+      const bytes = createPages(2);
+      const original = yield* client.openDocument(bytes.slice());
+      const { revision } = yield* client.transformPdf(original, [
+        { op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] },
+      ]);
+      expect(revision.handle).not.toBe(original.handle);
+      expect((yield* client.inspectPdf(revision.handle)).pages[0]?.rotate).toBe(180);
+      const { revisions, overBudget } = yield* client.splitPdf(revision, {
+        kind: "maxBytes",
+        maxBytes: 1,
+      });
+      expect(overBudget).toEqual([0, 1]);
+      expect(revisions).toHaveLength(2);
+      for (const part of revisions) {
+        expect((yield* client.inspectPdf(part.handle)).pageCount).toBe(1);
+        yield* client.releaseDocument(part.handle);
+      }
+      expect(yield* client.exportDocument(original.handle)).toEqual(bytes);
+      yield* client.releaseDocument(revision.handle);
+      yield* client.releaseDocument(original.handle);
+    }).pipe(Effect.provide(localClientLayer(createWorker))),
+  );
+});
 
 it("rejects a skewed Hello and transfers a 16 MiB document over the native RPC protocol", async () => {
   const worker = createWorker();

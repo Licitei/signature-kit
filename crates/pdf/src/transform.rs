@@ -2126,6 +2126,60 @@ mod tests {
     }
 
     #[test]
+    fn max_bytes_rewrites_an_output_that_exceeds_the_budget() {
+        let payload = "x".repeat(4_000);
+        let mut objects = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (
+                2,
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_owned(),
+            ),
+        ];
+        for (number, contents) in [(3_u32, 6_u32), (4, 7), (5, 8)] {
+            objects.push((
+                number,
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {contents} 0 R /Resources << >> /LongValue ({payload}) >>"
+                ),
+            ));
+        }
+        for contents in [6_u32, 7, 8] {
+            objects.push((contents, stream_object("", "")));
+        }
+        let bytes = build(&objects);
+        let underestimated = split(
+            &bytes,
+            &SplitPlan::MaxBytes(6_000),
+            &Options::default(),
+            &Limits::default(),
+        )
+        .expect("budget");
+        assert!(
+            underestimated.len() > 1,
+            "pages that do not fit together are written apart"
+        );
+        assert!(
+            underestimated
+                .iter()
+                .all(|part| !part.over_budget && part.bytes.len() <= 6_000),
+            "{:?}",
+            underestimated
+                .iter()
+                .map(|part| part.bytes.len())
+                .collect::<Vec<_>>()
+        );
+        let single = split(
+            &bytes,
+            &SplitPlan::MaxBytes(1),
+            &Options::default(),
+            &Limits::default(),
+        )
+        .expect("one page");
+        assert_eq!(single.len(), 3);
+        assert!(single.iter().all(|part| part.over_budget));
+    }
+
+    #[test]
     fn flatten_bakes_a_widget_and_signed_documents_fail_closed() {
         let appearance = "1 0 0 rg 0 0 80 20 re f\n";
         let bytes = build(&[
