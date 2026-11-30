@@ -22,6 +22,8 @@ const result = readBack(new Uint8Array([1, 2, 3])).pipe(Effect.provide(runtime))
 
 The client checks the protocol version when the layer starts. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Calls default to a 30-second deadline, configurable with an Effect `Duration`.
 
+`prewarm()` explicitly warms the PDF core and signing helpers before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Idle prewarm is never enabled by default.
+
 The client preserves caller buffers. The worker transport transfers the client-owned snapshots and independent export buffers. Direct calls through `LocalRpcs` transfer ownership of their byte-array backing buffers.
 
 Pass PFX bytes and passwords to `openA1` as `Redacted` values. A successful open returns public certificate metadata. Each open or close invalidates the preceding generation. Private signing keys stay inside the engine as non-extractable WebCrypto keys. The holder classification reads ICP-Brasil OIDs from X.509 Subject Alternative Name otherNames.

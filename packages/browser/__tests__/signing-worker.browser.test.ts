@@ -1,10 +1,11 @@
-import { Effect, Redacted, Stream } from "effect";
+import { Effect, Layer, Redacted, Stream } from "effect";
 import { commands } from "vitest/browser";
 import { expect, it } from "vitest";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
+import { LocalTelemetry } from "@signature-kit/engine/rpc";
 import { LocalClient, localClientLayer } from "../src/client.js";
-import { reviewedSelection } from "./batch-page.js";
+import { batchTelemetry, reviewedSelection } from "./batch-page.js";
 
 const createSigningWorker = () =>
   new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" });
@@ -77,3 +78,28 @@ it("signs single documents and batches offline on the signing-only worker entry"
     Effect.scoped(program).pipe(Effect.provide(localClientLayer(createSigningWorker))),
   );
 }, 120_000);
+
+it("prewarms on browser idle when explicitly enabled", async () => {
+  const program = Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const telemetry = yield* LocalTelemetry;
+    yield* Effect.sleep("2 seconds");
+    yield* client.collectTelemetry();
+    const { spans } = yield* telemetry.drain;
+    expect(spans.some((span) => span.name === "local.pdf.prewarm")).toBe(true);
+  });
+  await Effect.runPromise(
+    Effect.scoped(program).pipe(
+      Effect.provide(
+        localClientLayer(
+          () =>
+            new Worker(new URL("./batch-benchmark.worker.ts", import.meta.url), {
+              type: "module",
+              name: "1",
+            }),
+          { prewarmOnIdle: true },
+        ).pipe(Layer.provideMerge(batchTelemetry)),
+      ),
+    ),
+  );
+}, 30_000);

@@ -110,6 +110,7 @@ export class LocalClient extends Context.Service<
 
 export const LocalClientOptionsSchema = Schema.Struct({
   requestTimeout: Schema.optional(Schema.Duration),
+  prewarmOnIdle: Schema.optional(Schema.Boolean),
 });
 export type LocalClientOptions = (typeof LocalClientOptionsSchema)["Type"];
 
@@ -190,6 +191,17 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
               () => trace(send(request())),
               () => settle,
             );
+
+          if (options.prewarmOnIdle === true) {
+            yield* Effect.callback<void>((resume, signal) => {
+              const id = requestIdleCallback(() => resume(Effect.void));
+              signal.addEventListener("abort", () => cancelIdleCallback(id), { once: true });
+            }).pipe(
+              Effect.andThen(call(() => rpc.Prewarm(undefined))),
+              Effect.ignore,
+              Effect.forkScoped,
+            );
+          }
 
           return LocalClient.of({
             instanceId,
