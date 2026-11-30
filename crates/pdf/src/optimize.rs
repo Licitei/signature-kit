@@ -9,7 +9,6 @@ use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
 use crate::num::{f64_to_i64, f64_to_usize, usize_to_f64};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
-use crate::pdf_hash::sha256_parts;
 use crate::revision::{Analysis, analyze};
 use crate::syntax::{ContentLexer, Operand};
 use crate::write::{Body, Changes, Packing, rewrite};
@@ -184,12 +183,12 @@ impl ObjectHasher {
             self,
         );
         let digest = match (&item.object, &item.data) {
-            (Object::Stream(_stream), Some(data)) => sha256_parts(&[&canonical, data]),
+            (Object::Stream(_stream), Some(data)) => structural_hash_parts(&[&canonical, data]),
             (Object::Stream(stream), None) => {
                 let encoded = stream.encoded_bytes(document.bytes()).ok()?;
-                sha256_parts(&[&canonical, encoded])
+                structural_hash_parts(&[&canonical, encoded])
             }
-            _ => sha256_parts(&[&canonical]),
+            _ => structural_hash_parts(&[&canonical]),
         };
         if let Some(slot) = self.visiting.get_mut(position) {
             *slot = false;
@@ -555,6 +554,45 @@ fn scan_xobject(
         _ => {}
     }
     Ok(())
+}
+
+fn structural_hash_parts(parts: &[&[u8]]) -> [u8; 32] {
+    let mut first = 0xcbf2_9ce4_8422_2325_u64;
+    let mut second = 0x8422_2325_cbf2_9ce4_u64;
+    let mut third = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut fourth = 0x517c_c1b7_2722_0a95_u64;
+    let mut len = 0_u64;
+    for part in parts {
+        len = len.saturating_add(u64::try_from(part.len()).unwrap_or(u64::MAX));
+        for chunk in part.chunks(8) {
+            let mut bytes = [0_u8; 8];
+            for (slot, byte) in bytes.iter_mut().zip(chunk) {
+                *slot = *byte;
+            }
+            let word = u64::from_le_bytes(bytes);
+            first = (first ^ word).wrapping_mul(0x0100_0000_01b3);
+            second = (second ^ word.rotate_left(29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            third = third.wrapping_add(word).wrapping_mul(0xff51_afd7_ed55_8ccd);
+            fourth = (fourth ^ word.swap_bytes()).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+        }
+    }
+    first = (first ^ len).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    second = (second ^ len.rotate_left(17)).wrapping_mul(0x0100_0000_01b3);
+    third = (third ^ first)
+        .wrapping_add(len)
+        .wrapping_mul(0x94d0_49bb_1331_11eb);
+    fourth = (fourth ^ second)
+        .wrapping_add(len.rotate_left(31))
+        .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let mut out = [0_u8; 32];
+    for (index, word) in [first, second, third, fourth].iter().enumerate() {
+        if let Some(slot) =
+            out.get_mut(index.saturating_mul(8)..index.saturating_add(1).saturating_mul(8))
+        {
+            slot.copy_from_slice(&word.to_be_bytes());
+        }
+    }
+    out
 }
 
 fn tail_matrix(operands: &[Operand<'_>]) -> Option<[f64; 6]> {
