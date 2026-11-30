@@ -698,7 +698,7 @@ export const makePdfCore = (
           const { pointer, length } = yield* allocate(operation, plan.allocationBytes);
           const buffer = new Uint8Array(core.memory.buffer, pointer, length);
           plan.write(buffer);
-          const success = core.pdf_core_sha2_blocks(
+          const success = core.pdf_core_sha2(
             plan.wide,
             pointer,
             pointer + plan.stateBytes,

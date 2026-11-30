@@ -445,8 +445,8 @@ export const PdfCoreExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
   pdf_core_alloc: Schema.declare(isAllocFunction, { identifier: "pdf_core_alloc" }),
   pdf_core_free: Schema.declare(isFreeFunction, { identifier: "pdf_core_free" }),
-  pdf_core_sha2_blocks: Schema.declare(isSha2BlocksFunction, {
-    identifier: "pdf_core_sha2_blocks",
+  pdf_core_sha2: Schema.declare(isSha2BlocksFunction, {
+    identifier: "pdf_core_sha2",
   }),
   pdf_core_inspect: Schema.declare(isInspectFunction, { identifier: "pdf_core_inspect" }),
   pdf_core_text: Schema.declare(isTextFunction, { identifier: "pdf_core_text" }),

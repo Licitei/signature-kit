@@ -12,7 +12,7 @@ use signature_kit_pdf_core::pdf_hash::{sha256_blocks, sha512_blocks};
 /// when `wide` is zero and 64 bytes otherwise. `input_ptr` must be non-null
 /// and address `input_len` initialized bytes disjoint from the state.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn pdf_core_sha2_blocks(
+pub(crate) unsafe extern "C" fn pdf_core_sha2(
     wide: u32,
     state_ptr: *mut u8,
     input_ptr: *const u8,
