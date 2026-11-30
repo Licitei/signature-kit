@@ -2,7 +2,7 @@ use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use std::collections::{HashMap, HashSet};
 
-use crate::deflate::zlib_compress_best;
+use crate::deflate::{zlib_compress, zlib_compress_best};
 use crate::display::multiply;
 use crate::document::Document;
 use crate::failure::{Failure, FailureCode, Outcome};
@@ -17,6 +17,10 @@ use crate::write::{Body, Changes, Packing, rewrite};
 const MAX_FORM_DEPTH: usize = 24;
 const MAX_OPERANDS: usize = 256;
 const MATRIX_IDENTITY: [f64; 6] = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
+
+const COMPRESS_PROBE_INPUT: usize = 1 << 20;
+const COMPRESS_PROBE_LEN: usize = 64 << 10;
+const COMPRESS_PROBE_PERCENT: usize = 95;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
@@ -835,6 +839,22 @@ fn transform_stream(
         });
     }
     let decoded = decoded_stream(document, cache, Some(number), &stream)?;
+    if decoded.len() >= COMPRESS_PROBE_INPUT {
+        let probe_len = decoded.len().min(COMPRESS_PROBE_LEN);
+        let probe = zlib_compress(decoded.get(..probe_len).unwrap_or_default());
+        if probe.len().saturating_mul(100) >= probe_len.saturating_mul(COMPRESS_PROBE_PERCENT) {
+            drop(cache.remove(&number));
+            if is_image {
+                stats.image_bytes_after = stats
+                    .image_bytes_after
+                    .saturating_add(u64::try_from(encoded_len).unwrap_or(u64::MAX));
+            }
+            return Ok(Prepared {
+                data: None,
+                object: Object::Stream(stream),
+            });
+        }
+    }
     let compressed = zlib_compress_best(&decoded);
     drop(cache.remove(&number));
     if compressed.len() >= encoded_len {
