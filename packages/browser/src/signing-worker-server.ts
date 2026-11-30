@@ -140,10 +140,15 @@ export const localWorkerRuntime = <E>(
   createSigningHelper?: () => Worker,
 ) => {
   const helpers = createSigningHelper === undefined ? 0 : (options.signingWorkers ?? 0);
+  const batchConfig =
+    options.batchConfig ??
+    defaultBatchConfig(
+      createSigningHelper === undefined || helpers === 0 ? 2 : Math.min(64, helpers * 2),
+    );
   const pool =
     createSigningHelper === undefined || helpers === 0
       ? undefined
-      : signingPoolLayer(helpers, createSigningHelper);
+      : signingPoolLayer(helpers, createSigningHelper, batchConfig.byteBudget);
   return Layer.launch(
     RpcServer.layer(LocalRpcs, {
       spanPrefix: "local.worker",
@@ -151,12 +156,7 @@ export const localWorkerRuntime = <E>(
     }).pipe(
       Layer.provide(
         handlers.pipe(
-          Layer.provide(
-            batchesLayer(
-              options.batchConfig ??
-                defaultBatchConfig(pool === undefined ? 2 : Math.min(64, helpers * 2)),
-            ),
-          ),
+          Layer.provide(batchesLayer(batchConfig)),
           Layer.provide(options.resumeBatches === true ? resumeLayer : Layer.empty),
           Layer.provide(pool ?? Layer.empty),
           Layer.provide(pdfSignaturesLayer),

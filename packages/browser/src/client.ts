@@ -43,6 +43,14 @@ import type {
   RevisionRef,
 } from "@signature-kit/engine/rpc";
 
+const isTransferableBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
+  bytes.byteOffset === 0 &&
+  bytes.byteLength === bytes.buffer.byteLength &&
+  Object.prototype.toString.call(bytes.buffer) === "[object ArrayBuffer]";
+
+const transferableBytes = (bytes: Uint8Array): Uint8Array<ArrayBuffer> =>
+  isTransferableBuffer(bytes) ? bytes : new Uint8Array(bytes);
+
 export class LocalClient extends Context.Service<
   LocalClient,
   {
@@ -195,7 +203,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             instanceId,
             prewarm: () => call(() => rpc.Prewarm(undefined)),
             openDocument: (bytes) =>
-              call(() => rpc.DocumentsOpen({ bytes: new Uint8Array(bytes) })),
+              call(() => rpc.DocumentsOpen({ bytes: transferableBytes(bytes) })),
             documentDigest: (revision) => call(() => rpc.DocumentsDigest({ revision })),
             exportDocument: (handle) => call(() => rpc.DocumentsExport({ handle })),
             releaseDocument: (handle) => call(() => rpc.DocumentsRelease({ handle })),

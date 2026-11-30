@@ -36,11 +36,15 @@ const nearest = (values: ReadonlyArray<number>, p: number) => {
   return sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)] ?? 0;
 };
 const round = (value: number) => Math.round(value * 100) / 100;
-const summary = (values: ReadonlyArray<number>) => ({
-  p50: round(nearest(values, 0.5)),
-  p95: round(nearest(values, 0.95)),
-  n: values.length,
-});
+const summary = (values: ReadonlyArray<number>) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return {
+    min: round(sorted[0] ?? 0),
+    p50: round(nearest(values, 0.5)),
+    p95: round(nearest(values, 0.95)),
+    n: values.length,
+  };
+};
 const summarize = (rows: ReadonlyArray<Record<string, number>>) => {
   const [first] = rows;
   if (first === undefined) return {};
@@ -211,7 +215,8 @@ const fixtures = Effect.gen(function* () {
 const signOnce = (fixture: Fixture, session: A1SessionBinding) =>
   Effect.gen(function* () {
     const client = yield* LocalClient;
-    const { value: source, ms: openMs } = yield* timed(client.openDocument(fixture.bytes));
+    const owned = fixture.bytes.slice();
+    const { value: source, ms: openMs } = yield* timed(client.openDocument(owned));
     const { value: preparation, ms: prepareMs } = yield* timed(
       client.preparePdf(source, fixture.options(session)),
     );
@@ -410,14 +415,17 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
 
     const batches = [];
     yield* batchRun(10, session);
-    for (const { count, trials } of [
-      { count: 10, trials: 5 },
-      { count: 50, trials: 5 },
-      { count: 200, trials: 3 },
-    ]) {
-      const runs = yield* Effect.forEach(Array.from({ length: trials }), () =>
-        batchRun(count, session),
-      );
+    const batchRuns = new Map<number, Array<Effect.Success<ReturnType<typeof batchRun>>>>();
+    const batchCounts = [10, 50, 200];
+    for (const count of batchCounts) batchRuns.set(count, []);
+    for (let trial = 0; trial < 12; trial += 1) {
+      const order = trial % 2 === 0 ? batchCounts : [...batchCounts].reverse();
+      for (const count of order) {
+        batchRuns.get(count)?.push(yield* batchRun(count, session));
+      }
+    }
+    for (const count of batchCounts) {
+      const runs = batchRuns.get(count) ?? [];
       batches.push({
         documents: count,
         prepareMs: summary(runs.map(({ prepareMs }) => prepareMs)),
@@ -476,30 +484,32 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     );
   });
 
-  const scaling = Effect.forEach([0, 1, 2, 4, poolSize], (workers) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const session = yield* openSession;
-        yield* (yield* LocalClient).prewarm();
-        yield* batchRun(10, session);
-        yield* blockNetwork;
-        const runs = yield* Effect.forEach([1, 2], () => batchRun(200, session));
-        return {
-          signingWorkers: workers,
-          documents: 200,
-          prepareMs: summary(runs.map(({ prepareMs }) => prepareMs)),
-          signMs: summary(runs.map(({ signMs }) => signMs)),
-          totalMs: summary(runs.map(({ totalMs }) => totalMs)),
-          workerBackingPeakBytes: Math.max(
-            ...runs.map(({ workerBackingBytes }) => workerBackingBytes),
+  const scaling = Effect.forEach(
+    [...new Set([0, 1, 2, 4, poolSize])].sort((left, right) => left - right),
+    (workers) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* openSession;
+          yield* (yield* LocalClient).prewarm();
+          yield* batchRun(10, session);
+          yield* blockNetwork;
+          const runs = yield* Effect.forEach([1, 2], () => batchRun(200, session));
+          return {
+            signingWorkers: workers,
+            documents: 200,
+            prepareMs: summary(runs.map(({ prepareMs }) => prepareMs)),
+            signMs: summary(runs.map(({ signMs }) => signMs)),
+            totalMs: summary(runs.map(({ totalMs }) => totalMs)),
+            workerBackingPeakBytes: Math.max(
+              ...runs.map(({ workerBackingBytes }) => workerBackingBytes),
+            ),
+          };
+        }).pipe(
+          Effect.provide(
+            localClientLayer(plainWorker(workers), { requestTimeout: Duration.seconds(120) }),
           ),
-        };
-      }).pipe(
-        Effect.provide(
-          localClientLayer(plainWorker(workers), { requestTimeout: Duration.seconds(120) }),
         ),
       ),
-    ),
   );
 
   const tracedBatches = Effect.gen(function* () {
