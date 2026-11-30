@@ -69,6 +69,7 @@ const openLazy = (
       const close = () => run(Scope.close(scope, Exit.void));
       return {
         text: (...args: Parameters<PdfCoreLazyDocument["text"]>) => run(document.text(...args)),
+        book: (...args: Parameters<PdfCoreLazyDocument["book"]>) => run(document.book(...args)),
         tables: (...args: Parameters<PdfCoreLazyDocument["tables"]>) =>
           run(document.tables(...args)),
         pageDiagnostics: (...args: Parameters<PdfCoreLazyDocument["pageDiagnostics"]>) =>
@@ -87,6 +88,7 @@ const toClient = (core: PdfCoreService): PdfCoreClient => ({
   wasmMemoryBytes: () => run(core.wasmMemoryBytes()),
   inspect: (...args) => run(core.inspect(...args)),
   text: (...args) => run(core.text(...args)),
+  book: (...args) => run(core.book(...args)),
   tables: (...args) => run(core.tables(...args)),
   pageDiagnostics: (...args) => run(core.pageDiagnostics(...args)),
   signatures: (...args) => run(core.signatures(...args)),
