@@ -21,14 +21,14 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the option and inspection schemas.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
-- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` (and `pdfCoreBrowserModule`, the loader behind it): fetches `signature-kit.wasm` next to the module, compiles it with `WebAssembly.compileStreaming`, and falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
+- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates `signature-kit.wasm` when the layer is built. `pdfCoreModuleLoaderBrowserLayer` starts `fetch` and `WebAssembly.compileStreaming` in the background as soon as the worker layer is built, without blocking the handshake, and leaves instantiation until the first PDF operation. Both fall back to `WebAssembly.compile` when the response is not served as `application/wasm`. The compiled module is shared with signing helpers.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
 - `@signature-kit/engine/wasm/promise` — `loadPdfCoreBrowser()` and `createPdfCoreClient(module)`: the same operations as `PdfCore`, returning Promises.
 - `@signature-kit/engine/wasm/node` — `loadPdfCoreNode()`: reads `signature-kit.wasm` next to the module with `node:fs` and returns the Promise client.
 - `@signature-kit/engine/wasm/canvas` — browser painter for render display lists: `paintDisplayList`, `prepareDisplayListImages`, `renderDisplayListImage`, `displayListViewport`, and `displayListImageBlobs`. It uses Canvas 2D (`OffscreenCanvas`, `Path2D`, `createImageBitmap`), so it runs in windows and workers.
 - `@signature-kit/engine/signature-kit.wasm` — the compiled module for bundlers and custom loaders.
 
-`WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once when the layer is built.
+`WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once. The browser worker loader starts that compile in the background at worker creation; instantiation stays on first use.
 
 ## Bundling
 
