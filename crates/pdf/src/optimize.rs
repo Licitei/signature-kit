@@ -9,6 +9,7 @@ use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
 use crate::num::{f64_to_i64, f64_to_usize, usize_to_f64};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
+use crate::optimize_jpeg::{JpegImage, jpeg_image};
 use crate::pdf_hash::sha256_parts;
 use crate::revision::{Analysis, analyze};
 use crate::syntax::{ContentLexer, Operand};
@@ -51,6 +52,7 @@ pub struct SanitizeOptions {
 )]
 pub struct OptimizeOptions {
     pub invalidate_signatures: bool,
+    pub jpeg_quality: Option<u32>,
     pub max_image_dpi: Option<u32>,
     pub sanitize: SanitizeOptions,
 }
@@ -215,6 +217,12 @@ impl ObjectHasher {
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcome<OptimizedPdf> {
+    if options
+        .jpeg_quality
+        .is_some_and(|quality| !(1..=100).contains(&quality))
+    {
+        return Err(Failure::request("jpegQuality must be between 1 and 100"));
+    }
     let document = Document::open(pdf, limits)?;
     if document.is_encrypted() {
         return Err(Failure::new(
@@ -240,6 +248,11 @@ pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcom
         trailer.get(b"Info").and_then(Object::as_reference)
     };
     let objects = collect_objects(&document, root, info)?;
+    let masks = if options.jpeg_quality.is_some() || options.max_image_dpi.is_some() {
+        image_mask_references(&objects)
+    } else {
+        HashSet::new()
+    };
     let mut cache = DecodeCache::new();
     let placements = match options.max_image_dpi {
         Some(_) => scan_placements(&document, &mut cache)?,
@@ -277,6 +290,7 @@ pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcom
             number,
             sanitized,
             options,
+            masks.contains(&number),
             &placements,
             &mut cache,
             &mut stats,
@@ -608,7 +622,7 @@ fn image_dpi(matrix: [f64; 6], width: u32, height: u32) -> Option<f64> {
     (dpi.is_finite() && dpi > 0.0_f64).then_some(dpi)
 }
 
-fn integer_value(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Option<u32> {
+pub(crate) fn integer_value(document: &Document<'_>, dict: &Dict, key: &[u8]) -> Option<u32> {
     let value = dict.get(key)?;
     let resolved = document.follow(value).ok()?;
     let integer = resolved.as_integer()?;
@@ -785,11 +799,29 @@ fn image_components(document: &Document<'_>, dict: &Dict) -> Option<usize> {
     }
 }
 
+fn image_mask_references(objects: &[(u32, Rc<Object>)]) -> HashSet<u32> {
+    objects
+        .iter()
+        .filter_map(|(_, object)| object.as_stream())
+        .filter(|stream| stream.dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Image"))
+        .flat_map(|stream| [stream.dict.get(b"Mask"), stream.dict.get(b"SMask")])
+        .filter_map(|mask| {
+            mask.and_then(Object::as_reference)
+                .map(|reference| reference.number)
+        })
+        .collect()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "image transformation uses the document-level mask and placement analysis"
+)]
 fn transform_stream(
     document: &Document<'_>,
     number: u32,
     object: Object,
     options: OptimizeOptions,
+    is_mask: bool,
     placements: &Placements,
     cache: &mut DecodeCache,
     stats: &mut OptimizeStats,
@@ -809,23 +841,37 @@ fn transform_stream(
             .image_bytes_before
             .saturating_add(u64::try_from(encoded_len).unwrap_or(u64::MAX));
     }
-    if let Some(prepared) = downsample_image(
-        document,
-        number,
-        &stream,
-        options.max_image_dpi,
-        placements,
-        cache,
-        stats,
-        encoded_len,
-    )? {
-        if is_image {
+    if is_image && !is_mask {
+        let scale = placements.get(&number).and_then(|placement| {
+            let dpi = f64::from(options.max_image_dpi?);
+            (placement.dpi > dpi).then_some(dpi / placement.dpi)
+        });
+        let candidate =
+            if let Some(jpeg) = jpeg_image(document, &stream, options.jpeg_quality, scale) {
+                record_jpeg(stats, encoded_len, &jpeg);
+                Some(Prepared {
+                    data: Some(jpeg.bytes),
+                    object: Object::Stream(jpeg.stream),
+                })
+            } else {
+                downsample_image(
+                    document,
+                    number,
+                    &stream,
+                    options.max_image_dpi,
+                    placements,
+                    cache,
+                    stats,
+                    encoded_len,
+                )?
+            };
+        if let Some(prepared) = candidate {
             let output_len = prepared.data.as_ref().map_or(encoded_len, Vec::len);
             stats.image_bytes_after = stats
                 .image_bytes_after
                 .saturating_add(u64::try_from(output_len).unwrap_or(u64::MAX));
+            return Ok(prepared);
         }
-        return Ok(prepared);
     }
     if filter_kind(&stream).is_none() {
         if is_image {
@@ -893,6 +939,19 @@ fn transform_stream(
             dict,
         }),
     })
+}
+
+fn record_jpeg(stats: &mut OptimizeStats, before: usize, jpeg: &JpegImage) {
+    if jpeg.resized {
+        stats.images_downsampled = stats.images_downsampled.saturating_add(1);
+    }
+    stats.streams_recompressed = stats.streams_recompressed.saturating_add(1);
+    stats.recompressed_bytes_before = stats
+        .recompressed_bytes_before
+        .saturating_add(u64::try_from(before).unwrap_or(u64::MAX));
+    stats.recompressed_bytes_after = stats
+        .recompressed_bytes_after
+        .saturating_add(u64::try_from(jpeg.bytes.len()).unwrap_or(u64::MAX));
 }
 
 #[expect(
