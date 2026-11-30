@@ -17,6 +17,7 @@ import {
   PdfCoreInspectOptionsSchema,
   PdfCoreMergeOptionsSchema,
   PdfCoreMergeSourcesSchema,
+  PdfCoreOptimizeOptionsSchema,
   PdfCoreOperationValue,
   PDF_CORE_MAX_LAZY_BYTES,
   PdfCoreLazyOptionsSchema,
@@ -63,6 +64,8 @@ import type {
   PdfCoreMergeSources,
   PdfCoreObjectRef,
   PdfCoreOperation,
+  PdfCoreOptimizeOptions,
+  PdfCoreOptimizeResult,
   PdfCorePageDiagnostics,
   PdfCorePageDiagnosticsOptions,
   PdfCorePngSize,
@@ -220,6 +223,10 @@ export type PdfCoreService = {
     operations: PdfCoreEditOperations,
     options?: PdfCoreEditOptions,
   ) => Effect.Effect<Uint8Array, PdfCoreError>;
+  readonly optimize: (
+    pdf: Uint8Array,
+    options?: PdfCoreOptimizeOptions,
+  ) => Effect.Effect<PdfCoreOptimizeResult, PdfCoreError>;
   readonly merge: (
     sources: PdfCoreMergeSources,
     options?: PdfCoreMergeOptions,
@@ -257,6 +264,16 @@ const FLAG_RUNS = 32;
 const STATUS_OK = 0;
 const STATUS_INVALID_PDF = 1;
 const STATUS_LIMIT_EXCEEDED = 3;
+const OPTIMIZE_REQUEST_MAGIC = 0x524f_4450;
+const OPTIMIZE_RESULT_MAGIC = 0x4f50_4450;
+const OPTIMIZE_RESULT_HEADER = 8 + 24 * 8;
+const OPTIMIZE_INVALIDATE_SIGNATURES = 1;
+const OPTIMIZE_REMOVE_INFO = 2;
+const OPTIMIZE_REMOVE_XMP = 4;
+const OPTIMIZE_REMOVE_PIECE_INFO = 8;
+const OPTIMIZE_REMOVE_THUMBNAILS = 16;
+const OPTIMIZE_REMOVE_JAVASCRIPT = 32;
+const OPTIMIZE_REMOVE_EMBEDDED_FILES = 64;
 const MAGIC = 0x4346_4450;
 const VERSION = 3;
 const TEXT_MAGIC = 0x5854_4450;
@@ -745,6 +762,16 @@ export const makePdfCore = (
             () =>
               new PdfCoreError({
                 code: PdfCoreErrorCodeValue.damagedXref,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            7,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.signedPdf,
                 operation,
                 status,
                 reason,
@@ -1857,6 +1884,99 @@ export const makePdfCore = (
       return edited;
     });
 
+    const optimize = Effect.fn(PdfCoreOperationValue.optimize)(function* (
+      pdf: Uint8Array,
+      rawOptions: PdfCoreOptimizeOptions = {},
+    ) {
+      const operation = PdfCoreOperationValue.optimize;
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreOptimizeOptionsSchema)(
+        rawOptions,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.optimizeOptions)));
+      const sanitize = options.sanitize ?? {};
+      const flags =
+        (options.invalidateSignatures === true ? OPTIMIZE_INVALIDATE_SIGNATURES : 0) |
+        (sanitize.info === true ? OPTIMIZE_REMOVE_INFO : 0) |
+        (sanitize.xmpMetadata === true ? OPTIMIZE_REMOVE_XMP : 0) |
+        (sanitize.pieceInfo === true ? OPTIMIZE_REMOVE_PIECE_INFO : 0) |
+        (sanitize.thumbnails === true ? OPTIMIZE_REMOVE_THUMBNAILS : 0) |
+        (sanitize.javascript === true ? OPTIMIZE_REMOVE_JAVASCRIPT : 0) |
+        (sanitize.embeddedFiles === true ? OPTIMIZE_REMOVE_EMBEDDED_FILES : 0);
+      const writer = payloadWriter();
+      writer.u32(OPTIMIZE_REQUEST_MAGIC);
+      writer.u32(1);
+      writer.u32(flags);
+      writer.u32(options.maxImageDpi ?? 0);
+      const request = writer.finish();
+      yield* Effect.annotateCurrentSpan({
+        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.optimize_flags": flags,
+      });
+      const optimized = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const requestInput = yield* copyIn(operation, request);
+          const block = yield* resultBlock(operation, () =>
+            core.pdf_core_optimize(
+              input.pointer,
+              pdf.byteLength,
+              requestInput.pointer,
+              request.byteLength,
+            ),
+          );
+          return yield* payloadBytes(operation, block);
+        }),
+      );
+      if (
+        optimized.byteLength < OPTIMIZE_RESULT_HEADER ||
+        new DataView(optimized.buffer, optimized.byteOffset, optimized.byteLength).getUint32(
+          0,
+          true,
+        ) !== OPTIMIZE_RESULT_MAGIC
+      ) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.wasmLoadFailed,
+          operation,
+          reason: "The PDF core optimize result format is not supported by this package version.",
+        });
+      }
+      const view = new DataView(optimized.buffer, optimized.byteOffset, optimized.byteLength);
+      const u64 = (at: number): number =>
+        view.getUint32(at, true) + view.getUint32(at + 4, true) * 0x1_0000_0000;
+      const stats: PdfCoreOptimizeResult["stats"] = {
+        duplicateBytesAfter: u64(8),
+        duplicateBytesBefore: u64(16),
+        duplicatesMerged: u64(24),
+        embeddedFilesRemoved: u64(32),
+        imageBytesAfter: u64(40),
+        imageBytesBefore: u64(48),
+        imagesDownsampled: u64(56),
+        imagesSeen: u64(64),
+        infoRemoved: u64(72),
+        inputBytes: u64(80),
+        javascriptRemoved: u64(88),
+        metadataBytesBefore: u64(96),
+        metadataEntriesRemoved: u64(104),
+        objectsAfter: u64(112),
+        objectsBefore: u64(120),
+        objectsDropped: u64(128),
+        outputBytes: u64(136),
+        pieceInfoRemoved: u64(144),
+        recompressedBytesAfter: u64(152),
+        recompressedBytesBefore: u64(160),
+        streamsRecompressed: u64(168),
+        streamsSeen: u64(176),
+        thumbnailsRemoved: u64(184),
+        xmpMetadataRemoved: u64(192),
+      };
+      const bytes = optimized.slice(OPTIMIZE_RESULT_HEADER);
+      yield* Effect.annotateCurrentSpan({
+        "signature_kit.pdf.output_bytes": bytes.byteLength,
+        "signature_kit.pdf.optimize_objects_dropped": stats.objectsDropped,
+        "signature_kit.pdf.optimize_streams_recompressed": stats.streamsRecompressed,
+      });
+      return { bytes, stats };
+    });
+
     const merge = Effect.fn(PdfCoreOperationValue.merge)(function* (
       rawSources: PdfCoreMergeSources,
       rawOptions: PdfCoreMergeOptions = {},
@@ -2502,6 +2622,7 @@ export const makePdfCore = (
       revisionComplete,
       document,
       edit,
+      optimize,
       merge,
       deflate,
       create,
