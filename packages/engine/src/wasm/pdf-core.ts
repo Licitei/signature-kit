@@ -1,7 +1,9 @@
 import { Context, Effect, Layer, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";
+import type { A1Hash } from "../a1-certificate.js";
 
 import {
+  PdfCoreBookRangeSchema,
   PdfCoreCreateOptionsSchema,
   PDF_CORE_DEFAULT_RENDER_SCALE,
   PdfCoreDisplayListsSchema,
@@ -13,6 +15,8 @@ import {
   PdfCoreErrorCodeValue,
   PdfCoreExportsSchema,
   PdfCoreFieldNameFailureSchema,
+  PdfCoreFindTextOptionsSchema,
+  PdfCoreFindTextSchema,
   PdfCoreInspectionSchema,
   PdfCoreInspectOptionsSchema,
   PdfCoreMergeOptionsSchema,
@@ -46,6 +50,9 @@ import {
   PdfCoreWinAnsiFontSchema,
 } from "./config.js";
 import type {
+  PdfCoreBook,
+  PdfCoreBookPlan,
+  PdfCoreBookRange,
   PdfCoreValidationData,
   PdfCoreCreateOptions,
   PdfCoreDisplayLists,
@@ -55,6 +62,8 @@ import type {
   PdfCoreEditOperations,
   PdfCoreEditOptions,
   PdfCoreEditTarget,
+  PdfCoreFindText,
+  PdfCoreFindTextOptions,
   PdfCoreFontMetrics,
   PdfCoreInspection,
   PdfCoreInspectOptions,
@@ -86,6 +95,7 @@ import type {
   PdfCoreWinAnsiFont,
 } from "./config.js";
 
+import { sha2Plan } from "./hash.js";
 import type { PayloadWriter } from "./signing-payload.js";
 import {
   decodePreparedSignature,
@@ -106,6 +116,7 @@ export type PdfCoreRangeSource = {
 
 export type PdfCoreLazyDocument = {
   readonly text: (options?: PdfCoreTextOptions) => Effect.Effect<PdfCoreText, PdfCoreError>;
+  readonly book: (range: PdfCoreBookRange) => Effect.Effect<PdfCoreBook, PdfCoreError>;
   readonly tables: (options?: PdfCoreTablesOptions) => Effect.Effect<PdfCoreTables, PdfCoreError>;
   readonly pageDiagnostics: (
     options?: PdfCorePageDiagnosticsOptions,
@@ -153,6 +164,9 @@ export type PdfCoreSigningSession = {
   readonly addFields: (
     fields: PdfCoreNewSignatureFields,
   ) => Effect.Effect<Uint8Array, PdfCoreError>;
+  readonly findText: (
+    options: PdfCoreFindTextOptions,
+  ) => Effect.Effect<PdfCoreFindText, PdfCoreError>;
   readonly prepare: <E = never>(
     request: PdfCorePrepareSignatureRequest,
     reserve?: (appendixBytes: number, payloadBytes: number) => Effect.Effect<void, E>,
@@ -173,11 +187,18 @@ export type PdfCoreSigningSession = {
 };
 
 export type PdfCoreService = {
+  readonly sha2: (
+    hash: A1Hash,
+    checkpoint: Uint8Array | undefined,
+    before: Uint8Array,
+    after?: Uint8Array,
+    finalize?: boolean,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError>;
   readonly openLazy: (
     source: PdfCoreRangeSource,
     options?: PdfCoreLazyOptions,
   ) => Effect.Effect<PdfCoreLazyDocument, PdfCoreError, Scope.Scope>;
-  readonly wasmMemoryBytes: () => Effect.Effect<number>;
+  readonly wasmMemoryBytes: () => Effect.Effect<number, PdfCoreError>;
   readonly inspect: (
     pdf: Uint8Array,
     options: PdfCoreInspectOptions,
@@ -186,6 +207,16 @@ export type PdfCoreService = {
     pdf: Uint8Array,
     options?: PdfCoreTextOptions,
   ) => Effect.Effect<PdfCoreText, PdfCoreError>;
+  readonly book: (
+    pdf: Uint8Array,
+    range?: PdfCoreBookRange,
+  ) => Effect.Effect<PdfCoreBook, PdfCoreError>;
+  readonly bookPlan: (pdf: Uint8Array) => Effect.Effect<PdfCoreBookPlan, PdfCoreError>;
+  readonly bookPlanned: (
+    pdf: Uint8Array,
+    index: Uint8Array,
+    range: PdfCoreBookRange,
+  ) => Effect.Effect<PdfCoreBook, PdfCoreError>;
   readonly tables: (
     pdf: Uint8Array,
     options?: PdfCoreTablesOptions,
@@ -251,6 +282,11 @@ export class PdfCoreModule extends Context.Service<PdfCoreModule, WebAssembly.Mo
   "@signature-kit/engine/PdfCoreModule",
 ) {}
 
+export class PdfCoreModuleLoader extends Context.Service<
+  PdfCoreModuleLoader,
+  Effect.Effect<WebAssembly.Module, PdfCoreError>
+>()("@signature-kit/engine/PdfCoreModuleLoader") {}
+
 const FLAG_TEXT = 1;
 const FLAG_LINKS = 2;
 const FLAG_PAGE_INDEXES = 4;
@@ -261,6 +297,13 @@ const FLAG_PAGE_LIMIT = 128;
 const FLAG_LAZY_RECOVER = 256;
 const LAZY_ROUND_SLACK = 1024;
 const FLAG_RUNS = 32;
+const FIND_CASE_INSENSITIVE_FLAG = 1;
+const FIND_ACCENT_INSENSITIVE_FLAG = 2;
+const FIND_OCCURRENCE_SHIFT = 8;
+const FIND_TEXT_MAGIC = 0x5446_4450;
+const FIND_TEXT_VERSION = 1;
+const FIND_TEXT_PAGE_RECORD_BYTES = 80;
+const FIND_TEXT_MATCH_HEADER_BYTES = 16;
 const STATUS_OK = 0;
 const STATUS_INVALID_PDF = 1;
 const STATUS_LIMIT_EXCEEDED = 3;
@@ -483,6 +526,7 @@ type BlockReader = <A>(
   pageIndexes: ReadonlyArray<number>,
   decode: (block: ResultBlock) => Effect.Effect<A, PdfCoreError>,
   scale?: number,
+  runLazy?: (handle: number) => number,
 ) => Effect.Effect<A, PdfCoreError>;
 
 const lazyProfiles = {
@@ -490,6 +534,7 @@ const lazyProfiles = {
   [PdfCoreOperationValue.tables]: 1,
   [PdfCoreOperationValue.render]: 2,
   [PdfCoreOperationValue.pageDiagnostics]: 3,
+  [PdfCoreOperationValue.book]: 4,
 };
 
 export const makePdfCore = (
@@ -692,6 +737,31 @@ export const makePdfCore = (
         ? copy
         : reserve(new Uint8Array(block.memory, start, length)).pipe(Effect.andThen(copy));
     };
+
+    const sha2: PdfCoreService["sha2"] = (hash, checkpoint, before, after, finalize = true) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const operation = PdfCoreOperationValue.sha2;
+          const plan = yield* sha2Plan(hash, checkpoint, before, after, finalize);
+          const { pointer, length } = yield* allocate(operation, plan.allocationBytes);
+          const buffer = new Uint8Array(core.memory.buffer, pointer, length);
+          plan.write(buffer);
+          const success = core.pdf_core_sha2(
+            plan.wide,
+            pointer,
+            pointer + plan.stateBytes,
+            plan.compressed,
+          );
+          if (success !== 1) {
+            return yield* new PdfCoreError({
+              code: PdfCoreErrorCodeValue.invalidOptions,
+              operation,
+              reason: "The SHA-2 input is not aligned to complete blocks.",
+            });
+          }
+          return plan.read(buffer);
+        }),
+      );
 
     const failStatus = (
       operation: PdfCoreOperation,
@@ -963,6 +1033,130 @@ export const makePdfCore = (
         );
       });
 
+    const decodeFindTextBlock = (
+      block: ResultBlock,
+    ): Effect.Effect<PdfCoreFindText, PdfCoreError> =>
+      Effect.gen(function* () {
+        const operation = PdfCoreOperationValue.findText;
+        const view = new DataView(block.memory, block.pointer, block.length);
+        if (view.getUint32(4, true) !== STATUS_OK) {
+          return yield* failStatus(operation, block);
+        }
+        const base = RESULT_HEADER_BYTES;
+        if (
+          view.getUint32(base, true) !== FIND_TEXT_MAGIC ||
+          view.getUint32(base + 4, true) !== FIND_TEXT_VERSION
+        ) {
+          return yield* new PdfCoreError({
+            code: PdfCoreErrorCodeValue.wasmLoadFailed,
+            operation,
+            reason: "The PDF core find-text format is not supported by this package version.",
+          });
+        }
+        const pageCount = view.getUint32(base + 8, true);
+        const matchCount = view.getUint32(base + 12, true);
+        const searchPageCount = view.getUint32(base + 16, true);
+        const pagesStart = base + view.getUint32(base + 20, true);
+        const matchesStart = base + view.getUint32(base + 24, true);
+        const box = (at: number): [number, number, number, number] => [
+          view.getFloat64(at, true),
+          view.getFloat64(at + 8, true),
+          view.getFloat64(at + 16, true),
+          view.getFloat64(at + 24, true),
+        ];
+        const pages = Array.from({ length: searchPageCount }, (_, index) => {
+          const at = pagesStart + index * FIND_TEXT_PAGE_RECORD_BYTES;
+          return {
+            pageIndex: view.getUint32(at, true),
+            mediaBox: box(at + 8),
+            cropBox: box(at + 40),
+            rotate: view.getInt32(at + 72, true),
+          };
+        });
+        const matches = [];
+        let cursor = matchesStart;
+        for (let index = 0; index < matchCount; index += 1) {
+          const pageIndex = view.getUint32(cursor, true);
+          const quadCount = view.getUint32(cursor + 4, true);
+          const quads = Array.from({ length: quadCount }, (_, quadIndex) =>
+            box(cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadIndex * 32),
+          );
+          matches.push({ pageIndex, quads });
+          cursor = align8(cursor + FIND_TEXT_MATCH_HEADER_BYTES + quadCount * 32);
+        }
+        return yield* Schema.decodeUnknownEffect(PdfCoreFindTextSchema)({
+          pageCount,
+          pages,
+          matches,
+        }).pipe(
+          Effect.mapError(
+            malformedResult(
+              operation,
+              PdfCoreSchemaNameValue.findText,
+              "The PDF core returned an invalid find-text result.",
+            ),
+          ),
+        );
+      });
+
+    const runFindText = Effect.fn(PdfCoreOperationValue.findText)(function* (
+      pdf: SigningInput,
+      rawOptions: PdfCoreFindTextOptions,
+    ) {
+      const operation = PdfCoreOperationValue.findText;
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreFindTextOptionsSchema)(
+        rawOptions,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.findTextOptions)));
+      const entry = core.pdf_core_find_text;
+      if (entry === undefined) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.unsupportedFeature,
+          operation,
+          reason: "The PDF core module does not export positioned text search.",
+        });
+      }
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* pdf(operation);
+          const queryBytes = utf8Encoder.encode(options.query);
+          const query = yield* copyIn(operation, queryBytes);
+          const pageIndexes = options.pageIndexes ?? [];
+          const pages = yield* allocate(
+            operation,
+            pageIndexes.length * Uint32Array.BYTES_PER_ELEMENT,
+          );
+          new Uint32Array(core.memory.buffer, pages.pointer, pageIndexes.length).set(pageIndexes);
+          const occurrence = options.occurrence ?? { kind: "first" };
+          const occurrenceMode = Match.value(occurrence).pipe(
+            Match.when({ kind: "first" }, () => 0),
+            Match.when({ kind: "last" }, () => 1),
+            Match.when({ kind: "all" }, () => 2),
+            Match.when({ kind: "index" }, () => 3),
+            Match.exhaustive,
+          );
+          const flags =
+            (options.caseInsensitive === true ? FIND_CASE_INSENSITIVE_FLAG : 0) |
+            (options.accentInsensitive === true ? FIND_ACCENT_INSENSITIVE_FLAG : 0) |
+            (options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES) |
+            (occurrenceMode << FIND_OCCURRENCE_SHIFT);
+          const index = occurrence.kind === "index" ? occurrence.index - 1 : 0;
+          const block = yield* resultBlock(operation, () =>
+            entry(
+              input.pointer,
+              input.length,
+              flags,
+              pages.pointer,
+              pageIndexes.length,
+              query.pointer,
+              queryBytes.byteLength,
+              index,
+            ),
+          );
+          return yield* decodeResult(block, decodeFindTextBlock);
+        }),
+      );
+    });
+
     const runText = Effect.fn(PdfCoreOperationValue.text)(function* (
       read: BlockReader,
       rawOptions: PdfCoreTextOptions = {},
@@ -997,6 +1191,144 @@ export const makePdfCore = (
       );
       yield* Effect.annotateCurrentSpan("signature_kit.pdf.page_count", pages.length);
       return pages;
+    });
+
+    const decodeBookBlock = (result: ResultBlock): Effect.Effect<PdfCoreBook, PdfCoreError> =>
+      Effect.gen(function* () {
+        const operation = PdfCoreOperationValue.book;
+        const view = new DataView(result.memory, result.pointer, result.length);
+        if (view.getUint32(4, true) !== STATUS_OK) {
+          return yield* failStatus(operation, result);
+        }
+        const payload = RESULT_HEADER_BYTES + 8;
+        if (result.length < payload) {
+          return yield* new PdfCoreError({
+            code: PdfCoreErrorCodeValue.wasmLoadFailed,
+            operation,
+            reason: "The PDF core returned a malformed book result.",
+          });
+        }
+        return {
+          pages: view.getUint32(RESULT_HEADER_BYTES, true),
+          nonemptyPages: view.getUint32(RESULT_HEADER_BYTES + 4, true),
+          markdown: utf8.decode(
+            new Uint8Array(result.memory, result.pointer + payload, result.length - payload),
+          ),
+        };
+      });
+
+    const decodeBookRange = (range: PdfCoreBookRange) =>
+      Schema.decodeUnknownEffect(PdfCoreBookRangeSchema)(range).pipe(
+        Effect.mapError(
+          (issue) =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.invalidOptions,
+              operation: PdfCoreOperationValue.book,
+              reason: "The book page range is invalid.",
+              issueMessage: String(issue),
+            }),
+        ),
+        Effect.filterOrFail(
+          ({ start, end }) => start < end,
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.invalidOptions,
+              operation: PdfCoreOperationValue.book,
+              reason: "The book page range must contain at least one page.",
+            }),
+        ),
+      );
+
+    const book = Effect.fn(PdfCoreOperationValue.book)(function* (
+      pdf: Uint8Array,
+      range?: PdfCoreBookRange,
+    ) {
+      const operation = PdfCoreOperationValue.book;
+      const entry = core.pdf_core_book;
+      if (entry === undefined) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.unsupportedFeature,
+          operation,
+          reason: "The PDF core does not support book extraction.",
+        });
+      }
+      const { start, end } =
+        range === undefined ? { start: 0, end: 0 } : yield* decodeBookRange(range);
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const result = yield* resultBlock(operation, () =>
+            entry(input.pointer, pdf.byteLength, start, end),
+          );
+          return yield* decodeResult(result, decodeBookBlock);
+        }),
+      );
+    });
+
+    const bookPlan = Effect.fn("PdfCore.bookPlan")(function* (pdf: Uint8Array) {
+      const operation = PdfCoreOperationValue.book;
+      const entry = core.pdf_core_book_plan;
+      if (entry === undefined) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.unsupportedFeature,
+          operation,
+          reason: "The PDF core does not support book planning.",
+        });
+      }
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const result = yield* resultBlock(operation, () => entry(input.pointer, input.length));
+          const index = yield* payloadBytes(operation, result);
+          const view = new DataView(index.buffer, index.byteOffset, index.byteLength);
+          const pages = index.byteLength >= 24 ? view.getUint32(16, true) : 0;
+          const start = index.byteLength >= 24 ? 24 + view.getUint32(12, true) * 8 : 24;
+          if (
+            index.byteLength < 24 ||
+            view.getUint32(0, true) !== 0x314b_4250 ||
+            start + pages * 52 !== index.byteLength
+          ) {
+            return yield* new PdfCoreError({
+              code: PdfCoreErrorCodeValue.wasmLoadFailed,
+              operation,
+              reason: "The PDF core returned a malformed book index.",
+            });
+          }
+          return {
+            index,
+            pageCosts: Array.from({ length: pages }, (_, page) =>
+              view.getUint32(start + page * 52 + 8, true),
+            ),
+          };
+        }),
+      );
+    });
+
+    const bookPlanned = Effect.fn("PdfCore.bookPlanned")(function* (
+      pdf: Uint8Array,
+      index: Uint8Array,
+      range: PdfCoreBookRange,
+    ) {
+      const operation = PdfCoreOperationValue.book;
+      const entry = core.pdf_core_book_planned;
+      if (entry === undefined) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.unsupportedFeature,
+          operation,
+          reason: "The PDF core does not support indexed book extraction.",
+        });
+      }
+      const { start, end } = yield* decodeBookRange(range);
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const plan = yield* copyIn(operation, index);
+          const result = yield* resultBlock(operation, () =>
+            entry(input.pointer, input.length, plan.pointer, plan.length, start, end),
+          );
+          return yield* decodeResult(result, decodeBookBlock);
+        }),
+      );
     });
 
     const decodeTablesBlock = (block: ResultBlock): Effect.Effect<PdfCoreTables, PdfCoreError> =>
@@ -1613,10 +1945,7 @@ export const makePdfCore = (
                   operation,
                   reason: "The digest algorithm is not supported by WebCrypto.",
                 }),
-            }).pipe(
-              Effect.map((digest) => Option.some(new Uint8Array(digest))),
-              Effect.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }),
-            );
+            }).pipe(Effect.map((digest) => Option.some(new Uint8Array(digest))));
           }),
         );
       const withAppendix = <A, E>(
@@ -1654,6 +1983,7 @@ export const makePdfCore = (
       return {
         fields: live(signatureFields(resident)),
         addFields: (fields) => live(addSignatureFields(resident, fields)),
+        findText: (options) => live(runFindText(resident, options)),
         prepare: (request, reserve) => live(prepareSignatureUpdate(resident, request, reserve)),
         digestUpdate,
         signatures: (analysis) => live(signatures(resident, analysis)),
@@ -2487,7 +2817,7 @@ export const makePdfCore = (
         );
       });
 
-      const read: BlockReader = (operation, entry, flags, indexes, decode, scale = 1) =>
+      const read: BlockReader = (operation, entry, flags, indexes, decode, scale, runLazy) =>
         lock.withPermits(1)(
           Effect.scoped(
             Effect.gen(function* () {
@@ -2495,7 +2825,8 @@ export const makePdfCore = (
                 operation === PdfCoreOperationValue.text ||
                 operation === PdfCoreOperationValue.tables ||
                 operation === PdfCoreOperationValue.pageDiagnostics ||
-                operation === PdfCoreOperationValue.render
+                operation === PdfCoreOperationValue.render ||
+                operation === PdfCoreOperationValue.book
                   ? lazyProfiles[operation]
                   : undefined;
               if (profile === undefined) {
@@ -2563,7 +2894,8 @@ export const makePdfCore = (
                       () =>
                         fallback
                           ? entry(pointer, size, readFlags, pages.pointer, selection.length)
-                          : core.pdf_core_lazy_run(handle, profile, readFlags, scale),
+                          : (runLazy?.(handle) ??
+                            core.pdf_core_lazy_run(handle, profile, readFlags, scale ?? 1)),
                       closed,
                     );
                     const view = new DataView(result.memory, result.pointer, result.length);
@@ -2596,8 +2928,32 @@ export const makePdfCore = (
           ).pipe(Effect.ensuring(trim)),
         );
 
+      const lazyBook = Effect.fn(PdfCoreOperationValue.book)(function* (range: PdfCoreBookRange) {
+        const operation = PdfCoreOperationValue.book;
+        const eager = core.pdf_core_book;
+        const sparse = core.pdf_core_lazy_book;
+        if (eager === undefined || sparse === undefined) {
+          return yield* new PdfCoreError({
+            code: PdfCoreErrorCodeValue.unsupportedFeature,
+            operation,
+            reason: "The PDF core does not support lazy book extraction.",
+          });
+        }
+        const { start, end } = yield* decodeBookRange(range);
+        return yield* read(
+          operation,
+          (pointer, length) => eager(pointer, length, start, end),
+          FLAG_PAGE_INDEXES,
+          [start, end],
+          decodeBookBlock,
+          1,
+          (opened) => sparse(opened, start, end),
+        );
+      });
+
       return {
         text: (options?: PdfCoreTextOptions) => runText(read, options),
+        book: lazyBook,
         tables: (options?: PdfCoreTablesOptions) => runTables(read, options),
         pageDiagnostics: (options?: PdfCorePageDiagnosticsOptions) =>
           runPageDiagnostics(read, options),
@@ -2611,6 +2967,9 @@ export const makePdfCore = (
       wasmMemoryBytes: () => Effect.sync(() => core.memory.buffer.byteLength),
       inspect,
       text: (pdf, options) => runText(full(pdf), options),
+      book,
+      bookPlan,
+      bookPlanned,
       tables: (pdf, options) => runTables(full(pdf), options),
       pageDiagnostics: (pdf, options) => runPageDiagnostics(full(pdf), options),
       renderPages: (pdf, options) => runRenderPages(full(pdf), options),
@@ -2618,6 +2977,7 @@ export const makePdfCore = (
       signatureFields: (pdf) => signatureFields(signingInput(pdf)),
       prepareSignature,
       openSigningDocument,
+      sha2,
       revisionChanges: (pdf, from) => revisionChanges(signingInput(pdf), from),
       revisionComplete,
       document,
@@ -2641,3 +3001,49 @@ export const pdfCoreModuleLayer: Layer.Layer<PdfCore, PdfCoreError, PdfCoreModul
     return yield* makePdfCore(yield* PdfCoreModule);
   }),
 );
+
+export const makeLazyPdfCore = (
+  loadModule: Effect.Effect<WebAssembly.Module, PdfCoreError>,
+): Effect.Effect<PdfCoreService, PdfCoreError> =>
+  Effect.gen(function* () {
+    const service = yield* Effect.cached(Effect.flatMap(loadModule, makePdfCore));
+    const use = <A, E, R>(run: (core: PdfCoreService) => Effect.Effect<A, E, R>) =>
+      Effect.flatMap(service, run);
+    return {
+      openLazy: (source, options) => use((core) => core.openLazy(source, options)),
+      wasmMemoryBytes: () => use((core) => core.wasmMemoryBytes()),
+      inspect: (pdf, options) => use((core) => core.inspect(pdf, options)),
+      text: (pdf, options) => use((core) => core.text(pdf, options)),
+      book: (pdf, range) => use((core) => core.book(pdf, range)),
+      bookPlan: (pdf) => use((core) => core.bookPlan(pdf)),
+      bookPlanned: (pdf, index, range) => use((core) => core.bookPlanned(pdf, index, range)),
+      tables: (pdf, options) => use((core) => core.tables(pdf, options)),
+      pageDiagnostics: (pdf, options) => use((core) => core.pageDiagnostics(pdf, options)),
+      signatures: (pdf, analysis) => use((core) => core.signatures(pdf, analysis)),
+      signatureFields: (pdf) => use((core) => core.signatureFields(pdf)),
+      prepareSignature: (pdf, request) => use((core) => core.prepareSignature(pdf, request)),
+      sha2: (...args) => use((core) => core.sha2(...args)),
+      openSigningDocument: (parts, spareBytes) =>
+        use((core) => core.openSigningDocument(parts, spareBytes)),
+      revisionChanges: (pdf, fromRevisionEnd) =>
+        use((core) => core.revisionChanges(pdf, fromRevisionEnd)),
+      revisionComplete: (pdf, end) => use((core) => core.revisionComplete(pdf, end)),
+      document: (pdf, options) => use((core) => core.document(pdf, options)),
+      edit: (pdf, operations, options) => use((core) => core.edit(pdf, operations, options)),
+      optimize: (pdf, options) => use((core) => core.optimize(pdf, options)),
+      merge: (sources, options) => use((core) => core.merge(sources, options)),
+      deflate: (data) => use((core) => core.deflate(data)),
+      create: (options) => use((core) => core.create(options)),
+      fontMetrics: (baseFont) => use((core) => core.fontMetrics(baseFont)),
+      pngSize: (png) => use((core) => core.pngSize(png)),
+      renderPages: (pdf, options) => use((core) => core.renderPages(pdf, options)),
+    };
+  });
+
+export const pdfCoreLazyModuleLayer: Layer.Layer<PdfCore, PdfCoreError, PdfCoreModuleLoader> =
+  Layer.effect(
+    PdfCore,
+    Effect.gen(function* () {
+      return yield* makeLazyPdfCore(yield* PdfCoreModuleLoader);
+    }),
+  );

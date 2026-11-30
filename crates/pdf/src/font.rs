@@ -35,6 +35,7 @@ const UNRESOLVED: IdentitySlot = IdentitySlot {
     start: usize::MAX,
     end: usize::MAX,
     advance: 0.0,
+    scalar: 0,
 };
 static BUILTIN_TEXT_TABLES: [OnceLock<Vec<Option<Vec<u32>>>>; BuiltinEncoding::COUNT] =
     [const { OnceLock::new() }; BuiltinEncoding::COUNT];
@@ -89,6 +90,8 @@ struct CompositeFont {
 struct IdentitySlot {
     advance: f64,
     end: usize,
+    /// One Unicode scalar, or 0 when the mapping is empty or longer than one scalar.
+    scalar: u32,
     start: usize,
 }
 
@@ -545,20 +548,35 @@ impl CompositeFont {
             if slot.start == usize::MAX {
                 let start = table.text.len();
                 self.push_text(code, Some(code), &mut table.text);
+                let end = table.text.len();
+                let piece = table.text.get(start..end).unwrap_or_default();
+                let scalar = match piece.chars().next() {
+                    Some(ch) if piece.len() == ch.len_utf8() => u32::from(ch),
+                    _ => 0,
+                };
                 slot = IdentitySlot {
                     start,
-                    end: table.text.len(),
+                    end,
                     advance: self.horizontal.width(Some(code)) / 1000.0,
+                    scalar,
                 };
                 if let Some(stored) = table.slots.get_mut(index) {
                     *stored = slot;
                 }
             }
             let text_start = text.len();
-            push_piece(
-                text,
-                table.text.get(slot.start..slot.end).unwrap_or_default(),
-            );
+            // `scalar == 0` is the sentinel for an empty or multi-scalar mapping.
+            // U+0000 is a valid char, so it cannot be the sentinel check by itself.
+            if slot.scalar != 0
+                && let Some(ch) = char::from_u32(slot.scalar)
+            {
+                text.push(ch);
+            } else {
+                push_piece(
+                    text,
+                    table.text.get(slot.start..slot.end).unwrap_or_default(),
+                );
+            }
             glyphs.push(Glyph {
                 code,
                 advance: slot.advance,

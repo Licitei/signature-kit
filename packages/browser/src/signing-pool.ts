@@ -17,8 +17,7 @@ import { A1Sessions } from "@signature-kit/engine/engine";
 import type { A1SessionBinding } from "@signature-kit/engine/rpc";
 import { SignaturePool, makeLocalCompute } from "@signature-kit/engine/signature-compute";
 import { SigningHelperRpcs } from "@signature-kit/engine/signing-helper";
-import { PdfCoreModule } from "@signature-kit/engine/wasm/pdf-core";
-import type { ComputeSource } from "@signature-kit/engine/signature-compute";
+import { PdfCoreModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
 
 export const SigningPoolSizeSchema = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 64 }),
@@ -58,16 +57,6 @@ const helperLayer = (createWorker: () => Worker, module: WebAssembly.Module) =>
     ),
   );
 
-const joined = ({ revision }: ComputeSource) => {
-  const bytes = new Uint8Array(revision.byteLength);
-  let offset = 0;
-  for (const part of revision.parts) {
-    bytes.set(part, offset);
-    offset += part.byteLength;
-  }
-  return bytes;
-};
-
 export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
   Layer.effect(
     SignaturePool,
@@ -76,7 +65,7 @@ export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
         Effect.orDie,
       );
       const a1 = yield* A1Sessions;
-      const module = yield* PdfCoreModule;
+      const loadModule = yield* PdfCoreModuleLoader;
       const local = makeLocalCompute(a1);
       const scope = yield* Effect.scope;
       const started = yield* Deferred.make<ReadonlyArray<Helper>>();
@@ -86,6 +75,7 @@ export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
         lost: new Set(),
       });
       const startOne = Effect.gen(function* () {
+        const module = yield* loadModule;
         const context = yield* Layer.build(helperLayer(createWorker, module));
         const client = Context.get(context, HelperClient);
         yield* client.HelperReady(undefined);
@@ -96,6 +86,7 @@ export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
         } satisfies Helper;
       }).pipe(
         Effect.timeoutOption(HELPER_START_TIMEOUT),
+        Effect.catchTag("PdfCoreError", () => Effect.succeed(Option.none<Helper>())),
         Effect.catchTag("RpcClientError", () => Effect.succeed(Option.none<Helper>())),
         Scope.provide(scope),
       );
@@ -205,7 +196,11 @@ export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
                 Effect.all(
                   [
                     adopt(helper, input.options.session),
-                    helper.client.HelperPrepare({ key: source.key, bytes: joined(source), input }),
+                    source.revision.read.pipe(
+                      Effect.flatMap((bytes) =>
+                        helper.client.HelperPrepare({ key: source.key, bytes, input }),
+                      ),
+                    ),
                   ],
                   { concurrency: 2 },
                 ).pipe(Effect.map(([, prepared]) => prepared)),
@@ -227,7 +222,7 @@ export const signingPoolLayer = (size: number, createWorker: () => Worker) =>
               yield* adopt(helper, input.session);
               return yield* helper.client.HelperSign({
                 key: source.key,
-                bytes: helper === known ? undefined : joined(source),
+                bytes: helper === known ? undefined : yield* source.revision.read,
                 input:
                   helper === known
                     ? {

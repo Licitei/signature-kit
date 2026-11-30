@@ -5,6 +5,9 @@ extern crate alloc;
 mod abi;
 
 #[cfg(feature = "pdf")]
+mod hash;
+
+#[cfg(feature = "pdf")]
 #[cfg(test)]
 #[expect(
     dead_code,
