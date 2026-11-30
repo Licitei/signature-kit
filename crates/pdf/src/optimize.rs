@@ -743,9 +743,12 @@ fn sanitize_dict(
             count_removed_value(document, &value, stats);
             stats.embedded_files_removed = stats.embedded_files_removed.saturating_add(1);
         }
+        if let Some(value) = remove_key(&mut out, b"EF") {
+            count_removed_value(document, &value, stats);
+            stats.embedded_files_removed = stats.embedded_files_removed.saturating_add(1);
+        }
     }
     if sanitize.xmp_metadata
-        && number == root
         && let Some(value) = remove_key(&mut out, b"Metadata")
     {
         count_removed_value(document, &value, stats);
@@ -1432,8 +1435,8 @@ mod tests {
     #[test]
     fn sanitize_switches_remove_metadata_javascript_and_embedded_files() {
         let pdf = fixture(
-            "/Metadata 30 0 R /PieceInfo << /Marked true >> /Names << /EmbeddedFiles 31 0 R /JavaScript 32 0 R >> /AF [33 0 R] /OpenAction 34 0 R",
-            "/Thumb 35 0 R",
+            "/Metadata 30 0 R /PieceInfo << /Marked true >> /Names << /EmbeddedFiles 31 0 R /JavaScript 32 0 R >> /AF [33 0 R] /OpenAction 34 0 R /KeepFileSpec 33 0 R",
+            "/Thumb 35 0 R /Metadata 36 0 R",
             "q Q",
             &[
                 (20, image_object("abcd")),
@@ -1443,7 +1446,15 @@ mod tests {
                 ),
                 (31, "<< /Names [(a) 33 0 R] >>".to_owned()),
                 (32, "<< /Names [(a) 34 0 R] >>".to_owned()),
-                (33, stream_object("/Type /EmbeddedFile", "attachment")),
+                (
+                    33,
+                    "<< /Type /Filespec /F (attachment.bin) /EF << /F 37 0 R >> >>".to_owned(),
+                ),
+                (
+                    36,
+                    stream_object("/Type /Metadata /Subtype /XML", "<x:page/>"),
+                ),
+                (37, stream_object("/Type /EmbeddedFile", "attachment")),
                 (
                     34,
                     "<< /Type /Action /S /JavaScript /JS (app.alert()) >>".to_owned(),
@@ -1467,7 +1478,7 @@ mod tests {
             &Limits::default(),
         )
         .unwrap();
-        assert_eq!(optimized.stats.xmp_metadata_removed, 1);
+        assert_eq!(optimized.stats.xmp_metadata_removed, 2);
         assert_eq!(optimized.stats.piece_info_removed, 1);
         assert_eq!(optimized.stats.thumbnails_removed, 1);
         assert!(optimized.stats.embedded_files_removed >= 1);
@@ -1484,6 +1495,18 @@ mod tests {
         assert!(dict.get(b"PieceInfo").is_none());
         assert!(dict.get(b"OpenAction").is_none());
         assert!(dict.get(b"AF").is_none());
+        let file_spec_reference = dict
+            .get(b"KeepFileSpec")
+            .and_then(Object::as_reference)
+            .unwrap();
+        let file_spec = document.load(file_spec_reference).unwrap();
+        assert!(file_spec.as_dict().unwrap().get(b"EF").is_none());
+        let pages = document.pages().unwrap();
+        assert!(
+            pages
+                .first()
+                .is_some_and(|page| page.dict.get(b"Metadata").is_none())
+        );
     }
 
     #[test]
