@@ -142,31 +142,31 @@ export const DemoMount = Mount.make("DemoMount", { args: {} }, (element: HTMLEle
           const pageBlob = (page: {
             readonly width: number;
             readonly height: number;
-            readonly pixels: Uint8Array<ArrayBuffer>;
+            readonly bitmap: ImageBitmap;
           }) =>
-            Effect.tryPromise({
-              try: async () => {
-                const canvas = document.createElement("canvas");
-                canvas.width = page.width;
-                canvas.height = page.height;
-                const context = canvas.getContext("2d");
-                if (context === null)
-                  return await Promise.reject(new LocalError({ code: "canvasUnavailable" }));
-                const rgba = new Uint8ClampedArray(
-                  page.pixels.buffer,
-                  page.pixels.byteOffset,
-                  page.pixels.byteLength,
-                );
-                context.putImageData(new ImageData(rgba, page.width, page.height), 0, 0);
-                return await new Promise<Blob>((resolve, reject) => {
-                  canvas.toBlob((blob) => {
-                    if (blob === null) reject(new LocalError({ code: "canvasUnavailable" }));
-                    else resolve(blob);
-                  }, "image/png");
-                });
-              },
-              catch: () => new LocalError({ code: "canvasUnavailable" }),
-            });
+            Effect.acquireUseRelease(
+              Effect.succeed(page.bitmap),
+              (bitmap) =>
+                Effect.tryPromise({
+                  try: async () => {
+                    const canvas = document.createElement("canvas");
+                    canvas.width = page.width;
+                    canvas.height = page.height;
+                    const context = canvas.getContext("2d");
+                    if (context === null)
+                      return await Promise.reject(new LocalError({ code: "canvasUnavailable" }));
+                    context.drawImage(bitmap, 0, 0);
+                    return await new Promise<Blob>((resolve, reject) => {
+                      canvas.toBlob((blob) => {
+                        if (blob === null) reject(new LocalError({ code: "canvasUnavailable" }));
+                        else resolve(blob);
+                      }, "image/png");
+                    });
+                  },
+                  catch: () => new LocalError({ code: "canvasUnavailable" }),
+                }),
+              (bitmap) => Effect.sync(() => bitmap.close()),
+            );
           return Effect.gen(function* () {
             const client = yield* LocalClient;
             return yield* Effect.forEach(variants, (variant, index) =>
