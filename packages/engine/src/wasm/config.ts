@@ -88,6 +88,8 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.document",
   "pdfCore.edit",
   "pdfCore.merge",
+  "pdfCore.transform",
+  "pdfCore.split",
   "pdfCore.deflate",
   "pdfCore.create",
   "pdfCore.fontMetrics",
@@ -118,6 +120,8 @@ export const PdfCoreOperationValue = {
   document: "pdfCore.document",
   edit: "pdfCore.edit",
   merge: "pdfCore.merge",
+  transform: "pdfCore.transform",
+  split: "pdfCore.split",
   deflate: "pdfCore.deflate",
   create: "pdfCore.create",
   fontMetrics: "pdfCore.fontMetrics",
@@ -151,6 +155,10 @@ export const PdfCoreSchemaNameSchema = Schema.Literals([
   "PdfCoreEditOptions",
   "PdfCoreMergeSources",
   "PdfCoreMergeOptions",
+  "PdfCoreTransformSteps",
+  "PdfCoreTransformOptions",
+  "PdfCoreSplitPlan",
+  "PdfCoreSplitOptions",
   "PdfCoreCreateOptions",
   "PdfCoreFontName",
 ]);
@@ -182,6 +190,10 @@ export const PdfCoreSchemaNameValue = {
   editOptions: "PdfCoreEditOptions",
   mergeSources: "PdfCoreMergeSources",
   mergeOptions: "PdfCoreMergeOptions",
+  transformSteps: "PdfCoreTransformSteps",
+  transformOptions: "PdfCoreTransformOptions",
+  splitPlan: "PdfCoreSplitPlan",
+  splitOptions: "PdfCoreSplitOptions",
   createOptions: "PdfCoreCreateOptions",
   fontName: "PdfCoreFontName",
 } satisfies Record<string, PdfCoreSchemaName>;
@@ -475,6 +487,8 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_document: Schema.declare(isDocumentFunction, { identifier: "pdf_core_document" }),
   pdf_core_edit: Schema.declare(isEditFunction, { identifier: "pdf_core_edit" }),
   pdf_core_merge: Schema.declare(isSignaturesFunction, { identifier: "pdf_core_merge" }),
+  pdf_core_transform: Schema.declare(isEditFunction, { identifier: "pdf_core_transform" }),
+  pdf_core_split: Schema.declare(isEditFunction, { identifier: "pdf_core_split" }),
   pdf_core_deflate: Schema.declare(isBufferFunction, { identifier: "pdf_core_deflate" }),
   pdf_core_create: Schema.declare(isBufferFunction, { identifier: "pdf_core_create" }),
   pdf_core_font_metrics: Schema.declare(isBufferFunction, { identifier: "pdf_core_font_metrics" }),
@@ -1040,6 +1054,61 @@ const pageSideSchema = Schema.Finite.check(
   Schema.isGreaterThan(0),
   Schema.isLessThanOrEqualTo(MAX_PDF_CORE_PAGE_SIDE),
 );
+
+const pdfCorePageRangeSchema = Schema.Struct({
+  end: pageIndexSchema,
+  start: pageIndexSchema,
+});
+const pdfCorePageRangesSchema = Schema.NonEmptyArray(pdfCorePageRangeSchema);
+const pdfCorePositivePageCountSchema = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: maxUint32 }),
+);
+
+export const PdfCoreTransformStepSchema = Schema.Union([
+  Schema.Struct({
+    op: Schema.Literal("crop"),
+    pages: pdfCorePageRangesSchema,
+    rectangle: PdfCoreBoxSchema,
+  }),
+  Schema.Struct({ op: Schema.Literal("delete"), ranges: pdfCorePageRangesSchema }),
+  Schema.Struct({ op: Schema.Literal("flatten") }),
+  Schema.Struct({
+    at: pageIndexSchema,
+    op: Schema.Literal("insertBlank"),
+    size: Schema.optional(Schema.Struct({ height: pageSideSchema, width: pageSideSchema })),
+  }),
+  Schema.Struct({ op: Schema.Literal("reorder"), order: Schema.NonEmptyArray(pageIndexSchema) }),
+  Schema.Struct({
+    degrees: Schema.Literals([90, 180, 270]),
+    op: Schema.Literal("rotate"),
+    pages: pdfCorePageRangesSchema,
+  }),
+  Schema.Struct({ op: Schema.Literal("select"), ranges: pdfCorePageRangesSchema }),
+]);
+export type PdfCoreTransformStep = (typeof PdfCoreTransformStepSchema)["Type"];
+
+export const PdfCoreTransformStepsSchema = Schema.Array(PdfCoreTransformStepSchema);
+export type PdfCoreTransformSteps = (typeof PdfCoreTransformStepsSchema)["Type"];
+
+export const PdfCoreTransformOptionsSchema = Schema.Struct({
+  invalidateSignatures: Schema.optional(Schema.Boolean),
+});
+export type PdfCoreTransformOptions = (typeof PdfCoreTransformOptionsSchema)["Type"];
+
+export const PdfCoreSplitPlanSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("everyPages"), pages: pdfCorePositivePageCountSchema }),
+  Schema.Struct({
+    kind: Schema.Literal("maxBytes"),
+    maxBytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  }),
+  Schema.Struct({ kind: Schema.Literal("ranges"), ranges: pdfCorePageRangesSchema }),
+]);
+export type PdfCoreSplitPlan = (typeof PdfCoreSplitPlanSchema)["Type"];
+
+export const PdfCoreSplitOptionsSchema = Schema.Struct({
+  invalidateSignatures: Schema.optional(Schema.Boolean),
+});
+export type PdfCoreSplitOptions = (typeof PdfCoreSplitOptionsSchema)["Type"];
 
 export const PdfCoreCreateOptionsSchema = Schema.Struct({
   pages: Schema.NonEmptyArray(
