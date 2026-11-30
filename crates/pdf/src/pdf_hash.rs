@@ -1,5 +1,5 @@
 macro_rules! sha2 {
-    ($name:ident, $compress:ident, $blocks:ident, $word:ty, $length:ty, $block:literal, $size:literal, $rounds:literal,
+    ($name:ident, $compress:ident, $blocks:ident, $word:ty, $length:ty, $block:literal, $size:literal, $state_size:literal, $rounds:literal,
      $constants:ident, [$s0a:expr, $s0b:expr, $s0c:expr], [$s1a:expr, $s1b:expr, $s1c:expr],
      [$s2a:expr, $s2b:expr, $s2c:expr], [$s3a:expr, $s3b:expr, $s3c:expr]) => {
         #[inline(never)]
@@ -58,12 +58,13 @@ macro_rules! sha2 {
             }
         }
 
-        fn $blocks(state: &mut [u8], input: &[u8]) -> bool {
-            let (encoded, state_remainder) = state.as_chunks_mut::<$size>();
+        #[inline]
+        #[must_use]
+        pub fn $blocks(state: &mut [u8; $state_size], input: &[u8]) -> bool {
+            let (encoded, _) = state.as_chunks_mut::<$size>();
             let (input_blocks, remainder) = input.as_chunks::<$block>();
             let mut words = [0; 8];
-            if encoded.len() != words.len() || !state_remainder.is_empty() || !remainder.is_empty()
-            {
+            if !remainder.is_empty() {
                 return false;
             }
             for (slot, bytes) in words.iter_mut().zip(encoded.iter()) {
@@ -435,6 +436,7 @@ sha2!(
     u64,
     64,
     4,
+    32,
     64,
     SHA256_CONSTANTS,
     [7, 18, 3_u32],
@@ -450,6 +452,7 @@ sha2!(
     u128,
     128,
     8,
+    64,
     80,
     SHA512_CONSTANTS,
     [1, 8, 7_u32],
@@ -486,14 +489,4 @@ pub(crate) fn sha512_parts(parts: &[&[u8]], truncated: bool) -> Vec<u8> {
         .take(if truncated { 6 } else { 8 })
         .flat_map(u64::to_be_bytes)
         .collect()
-}
-
-#[inline]
-#[must_use]
-pub fn sha2_blocks(algorithm: u32, state: &mut [u8], input: &[u8]) -> bool {
-    match algorithm {
-        256 => sha256_blocks(state, input),
-        384 | 512 => sha512_blocks(state, input),
-        _ => false,
-    }
 }

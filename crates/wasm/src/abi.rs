@@ -564,7 +564,7 @@ fn finish(outcome: Outcome<Writer>) -> *mut u8 {
 /// # Safety
 ///
 /// `data` must be null or valid for reads of `len` initialised elements that stay unmodified for `'data`.
-pub(crate) unsafe fn view<'data, T>(data: *const T, len: usize) -> Outcome<&'data [T]> {
+unsafe fn view<'data, T>(data: *const T, len: usize) -> Outcome<&'data [T]> {
     if len == 0 || data.is_null() {
         return Ok(&[]);
     }

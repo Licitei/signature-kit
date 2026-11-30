@@ -16,7 +16,7 @@ const algorithms = {
     ],
   },
   "SHA-384": {
-    id: 384,
+    id: 512,
     tag: 2,
     block: 128,
     word: 8,
