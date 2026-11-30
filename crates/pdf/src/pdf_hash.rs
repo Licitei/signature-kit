@@ -1,62 +1,85 @@
 macro_rules! sha2 {
-    ($name:ident, $word:ty, $length:ty, $block:literal, $size:literal, $rounds:literal,
+    ($name:ident, $compress:ident, $blocks:ident, $word:ty, $length:ty, $block:literal, $size:literal, $rounds:literal,
      $constants:ident, [$s0a:expr, $s0b:expr, $s0c:expr], [$s1a:expr, $s1b:expr, $s1c:expr],
      [$s2a:expr, $s2b:expr, $s2c:expr], [$s3a:expr, $s3b:expr, $s3c:expr]) => {
+        #[inline(never)]
+        fn $compress(hash: &mut [$word; 8], block: &[u8; $block]) {
+            let mut words = [0; $rounds];
+            for (word, chunk) in words.iter_mut().zip(block.as_chunks::<$size>().0) {
+                *word = <$word>::from_be_bytes(*chunk);
+            }
+            for index in 16_usize..$rounds {
+                let get = |back| words.get(index.saturating_sub(back)).copied().unwrap_or(0);
+                let x = get(15);
+                let y = get(2);
+                let first = x.rotate_right($s0a) ^ x.rotate_right($s0b) ^ (x >> $s0c);
+                let second = y.rotate_right($s1a) ^ y.rotate_right($s1b) ^ (y >> $s1c);
+                let word = get(16)
+                    .wrapping_add(first)
+                    .wrapping_add(get(7))
+                    .wrapping_add(second);
+                if let Some(slot) = words.get_mut(index) {
+                    *slot = word;
+                }
+            }
+            let [
+                mut a,
+                mut b,
+                mut c,
+                mut d,
+                mut e,
+                mut f,
+                mut word_g,
+                mut word_h,
+            ] = *hash;
+            for (word, constant) in words.into_iter().zip($constants) {
+                let choice = word_g ^ (e & (f ^ word_g));
+                let majority = (a & b) | (c & (a | b));
+                let first = a.rotate_right($s2a) ^ a.rotate_right($s2b) ^ a.rotate_right($s2c);
+                let second = e.rotate_right($s3a) ^ e.rotate_right($s3b) ^ e.rotate_right($s3c);
+                let temp = word_h
+                    .wrapping_add(second)
+                    .wrapping_add(choice)
+                    .wrapping_add(constant)
+                    .wrapping_add(word);
+                [a, b, c, d, e, f, word_g, word_h] = [
+                    temp.wrapping_add(first).wrapping_add(majority),
+                    a,
+                    b,
+                    c,
+                    d.wrapping_add(temp),
+                    e,
+                    f,
+                    word_g,
+                ];
+            }
+            for (slot, word) in hash.iter_mut().zip([a, b, c, d, e, f, word_g, word_h]) {
+                *slot = slot.wrapping_add(word);
+            }
+        }
+
+        fn $blocks(state: &mut [u8], input: &[u8]) -> bool {
+            let (encoded, state_remainder) = state.as_chunks_mut::<$size>();
+            let (input_blocks, remainder) = input.as_chunks::<$block>();
+            let mut words = [0; 8];
+            if encoded.len() != words.len() || !state_remainder.is_empty() || !remainder.is_empty()
+            {
+                return false;
+            }
+            for (slot, bytes) in words.iter_mut().zip(encoded.iter()) {
+                *slot = <$word>::from_be_bytes(*bytes);
+            }
+            for block in input_blocks {
+                $compress(&mut words, block);
+            }
+            for (bytes, word) in encoded.iter_mut().zip(words) {
+                *bytes = word.to_be_bytes();
+            }
+            true
+        }
+
         fn $name(parts: &[&[u8]], mut hash: [$word; 8]) -> [$word; 8] {
-            let mut compress = |block: &[u8; $block]| {
-                let mut words = [0; $rounds];
-                for (word, chunk) in words.iter_mut().zip(block.as_chunks::<$size>().0) {
-                    *word = <$word>::from_be_bytes(*chunk);
-                }
-                for index in 16_usize..$rounds {
-                    let get = |back| words.get(index.saturating_sub(back)).copied().unwrap_or(0);
-                    let x = get(15);
-                    let y = get(2);
-                    let first = x.rotate_right($s0a) ^ x.rotate_right($s0b) ^ (x >> $s0c);
-                    let second = y.rotate_right($s1a) ^ y.rotate_right($s1b) ^ (y >> $s1c);
-                    let word = get(16)
-                        .wrapping_add(first)
-                        .wrapping_add(get(7))
-                        .wrapping_add(second);
-                    if let Some(slot) = words.get_mut(index) {
-                        *slot = word;
-                    }
-                }
-                let [
-                    mut a,
-                    mut b,
-                    mut c,
-                    mut d,
-                    mut e,
-                    mut f,
-                    mut word_g,
-                    mut word_h,
-                ] = hash;
-                for (word, constant) in words.into_iter().zip($constants) {
-                    let choice = (e & f) ^ (!e & word_g);
-                    let majority = (a & b) ^ (a & c) ^ (b & c);
-                    let first = a.rotate_right($s2a) ^ a.rotate_right($s2b) ^ a.rotate_right($s2c);
-                    let second = e.rotate_right($s3a) ^ e.rotate_right($s3b) ^ e.rotate_right($s3c);
-                    let temp = word_h
-                        .wrapping_add(second)
-                        .wrapping_add(choice)
-                        .wrapping_add(constant)
-                        .wrapping_add(word);
-                    [a, b, c, d, e, f, word_g, word_h] = [
-                        temp.wrapping_add(first).wrapping_add(majority),
-                        a,
-                        b,
-                        c,
-                        d.wrapping_add(temp),
-                        e,
-                        f,
-                        word_g,
-                    ];
-                }
-                for (slot, word) in hash.iter_mut().zip([a, b, c, d, e, f, word_g, word_h]) {
-                    *slot = slot.wrapping_add(word);
-                }
-            };
+            let mut compress = |block: &[u8; $block]| $compress(&mut hash, block);
             let size = parts
                 .iter()
                 .map(|part| part.len())
@@ -325,6 +348,39 @@ const SHA512_CONSTANTS: [u64; 80] = [
     0x6c44_198c_4a47_5817,
 ];
 
+const SHA256_INITIAL: [u32; 8] = [
+    0x6a09_e667,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
+];
+
+const SHA384_INITIAL: [u64; 8] = [
+    0xcbbb_9d5d_c105_9ed8,
+    0x629a_292a_367c_d507,
+    0x9159_015a_3070_dd17,
+    0x152f_ecd8_f70e_5939,
+    0x6733_2667_ffc0_0b31,
+    0x8eb4_4a87_6858_1511,
+    0xdb0c_2e0d_64f9_8fa7,
+    0x47b5_481d_befa_4fa4,
+];
+
+const SHA512_INITIAL: [u64; 8] = [
+    0x6a09_e667_f3bc_c908,
+    0xbb67_ae85_84ca_a73b,
+    0x3c6e_f372_fe94_f82b,
+    0xa54f_f53a_5f1d_36f1,
+    0x510e_527f_ade6_82d1,
+    0x9b05_688c_2b3e_6c1f,
+    0x1f83_d9ab_fb41_bd6b,
+    0x5be0_cd19_137e_2179,
+];
+
 fn padded(data: &[u8], block: usize, length: &[u8]) -> Vec<u8> {
     let end = data.len().saturating_add(1).saturating_add(length.len());
     let zeros = end.wrapping_neg() & block.saturating_sub(1);
@@ -373,6 +429,8 @@ pub(crate) fn md5(data: &[u8]) -> [u8; 16] {
 
 sha2!(
     sha256_words,
+    sha256_compress,
+    sha256_blocks,
     u32,
     u64,
     64,
@@ -386,6 +444,8 @@ sha2!(
 );
 sha2!(
     sha512_words,
+    sha512_compress,
+    sha512_blocks,
     u64,
     u128,
     128,
@@ -403,19 +463,7 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
 }
 
 pub(crate) fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
-    let words = sha256_words(
-        parts,
-        [
-            0x6a09_e667,
-            0xbb67_ae85,
-            0x3c6e_f372,
-            0xa54f_f53a,
-            0x510e_527f,
-            0x9b05_688c,
-            0x1f83_d9ab,
-            0x5be0_cd19,
-        ],
-    );
+    let words = sha256_words(parts, SHA256_INITIAL);
     let mut digest = [0_u8; 32];
     for (slot, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(words) {
         slot.copy_from_slice(&word.to_be_bytes());
@@ -429,31 +477,23 @@ pub(crate) fn sha512(data: &[u8], truncated: bool) -> Vec<u8> {
 
 pub(crate) fn sha512_parts(parts: &[&[u8]], truncated: bool) -> Vec<u8> {
     let initial = if truncated {
-        [
-            0xcbbb_9d5d_c105_9ed8,
-            0x629a_292a_367c_d507,
-            0x9159_015a_3070_dd17,
-            0x152f_ecd8_f70e_5939,
-            0x6733_2667_ffc0_0b31,
-            0x8eb4_4a87_6858_1511,
-            0xdb0c_2e0d_64f9_8fa7,
-            0x47b5_481d_befa_4fa4,
-        ]
+        SHA384_INITIAL
     } else {
-        [
-            0x6a09_e667_f3bc_c908,
-            0xbb67_ae85_84ca_a73b,
-            0x3c6e_f372_fe94_f82b,
-            0xa54f_f53a_5f1d_36f1,
-            0x510e_527f_ade6_82d1,
-            0x9b05_688c_2b3e_6c1f,
-            0x1f83_d9ab_fb41_bd6b,
-            0x5be0_cd19_137e_2179,
-        ]
+        SHA512_INITIAL
     };
     sha512_words(parts, initial)
         .into_iter()
         .take(if truncated { 6 } else { 8 })
         .flat_map(u64::to_be_bytes)
         .collect()
+}
+
+#[inline]
+#[must_use]
+pub fn sha2_blocks(algorithm: u32, state: &mut [u8], input: &[u8]) -> bool {
+    match algorithm {
+        256 => sha256_blocks(state, input),
+        384 | 512 => sha512_blocks(state, input),
+        _ => false,
+    }
 }
