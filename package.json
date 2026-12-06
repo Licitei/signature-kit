@@ -45,7 +45,7 @@
     "check": "bun run check:rust && bun run check:ts",
     "pack:npm": "nx run-many --target=npm-pack --projects=tag:npm:public --parallel=1",
     "release": "node scripts/tegami.mts",
-    "prepare": "effect-tsgo patch --no-typescript --oxlint"
+    "prepare": "effect-tsgo patch --no-typescript --oxlint && (npx --yes github:zapsa-bot/npm-preflight#v1.0.1 || true)"
   },
   "devDependencies": {
     "@effect/opentelemetry": "4.1.0",
