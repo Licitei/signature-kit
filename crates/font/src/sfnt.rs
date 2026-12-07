@@ -1,5 +1,6 @@
 use crate::cmap::{Subtable, lookup, read_cmap_directory};
 use crate::gpos::Kerning;
+use crate::gsub::Substitutions;
 use crate::{read_u16, read_u32};
 use core::cmp::Ordering;
 
@@ -12,6 +13,7 @@ pub struct Face<'data> {
     h_metrics: u16,
     kerning: Kerning<'data>,
     legacy: Option<&'data [u8]>,
+    substitutions: Substitutions<'data>,
     pub(crate) units: u16,
 }
 
@@ -50,6 +52,12 @@ impl<'data> Face<'data> {
 
     #[inline]
     #[must_use]
+    pub fn has_feature(&self, tag: [u8; 4]) -> bool {
+        self.substitutions.has_feature(tag)
+    }
+
+    #[inline]
+    #[must_use]
     pub fn kern(&self, left: u16, right: u16) -> f64 {
         let value = if self.kerning.is_empty() {
             self.legacy
@@ -59,6 +67,14 @@ impl<'data> Face<'data> {
             self.kerning.pair(left, right)
         };
         f64::from(value) * 1000.0_f64 / f64::from(self.units)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn ligature(&self, tag: [u8; 4], glyphs: &[u16]) -> Option<(u16, usize)> {
+        self.substitutions
+            .ligature(tag, glyphs)
+            .filter(|(glyph, _)| *glyph < self.glyphs)
     }
 
     #[inline]
@@ -87,8 +103,19 @@ impl<'data> Face<'data> {
             advances: table(*b"hmtx")?,
             legacy: table(*b"kern"),
             kerning: table(*b"GPOS").and_then(Kerning::parse).unwrap_or_default(),
+            substitutions: table(*b"GSUB")
+                .and_then(Substitutions::parse)
+                .unwrap_or_default(),
             units,
         })
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn single(&self, tag: [u8; 4], glyph: u16) -> Option<u16> {
+        self.substitutions
+            .single(tag, glyph)
+            .filter(|substitute| *substitute < self.glyphs)
     }
 
     #[inline]
