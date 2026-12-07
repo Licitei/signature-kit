@@ -83,6 +83,7 @@ pub(crate) struct RunKey {
 #[derive(Debug, Eq, Hash, PartialEq)]
 pub(crate) struct LineKey {
     fit_single_line: bool,
+    indent: u64,
     line_height: u64,
     runs: Vec<RunKey>,
     text_align: u8,
@@ -94,6 +95,8 @@ struct Flow<'doc> {
     body: Block<'doc>,
     capacity: f64,
     framed: bool,
+    indent: f64,
+    marker: Option<Block<'doc>>,
     origin: [f64; 2],
     origins: Vec<[f64; 2]>,
     pages: Vec<Block<'doc>>,
@@ -182,10 +185,8 @@ impl Layout<'_, '_> {
             height: box_height,
             items: Vec::new(),
         };
-        if (style.background != NO_COLOR || style.border != NO_COLOR)
-            && !matches!(&node.kind, Kind::Shape(path) if !path.is_empty())
-        {
-            box_block.item(Paint::Shape(decoration(style), &[]));
+        if !matches!(&node.kind, Kind::Shape(path) if !path.is_empty()) {
+            paint_box(&mut box_block, style);
         }
         box_block.add(content, pl, pt);
         if let Kind::Link(uri, _) = &node.kind {
@@ -259,9 +260,7 @@ impl Layout<'_, '_> {
             height: box_height,
             items: Vec::new(),
         };
-        if style.background != NO_COLOR || style.border != NO_COLOR {
-            box_block.item(Paint::Shape(decoration(style), &[]));
-        }
+        paint_box(&mut box_block, style);
         box_block.add(content, pl, pt);
         for item in &mut box_block.items {
             item.opacity *= style.opacity;
@@ -377,6 +376,33 @@ impl Layout<'_, '_> {
                 }
             }
             Kind::Table(_, rows) => self.column(rows, style, width, height, fixed),
+            Kind::List(marker, items) => {
+                let mut block = Block {
+                    width,
+                    ..Block::default()
+                };
+                for (index, (label, body)) in items.iter().enumerate() {
+                    if index > 0 {
+                        block.height += style.gap;
+                    }
+                    let content = self.block(
+                        body,
+                        (width - marker).max(0.0),
+                        height,
+                        BlockWidth::Styled,
+                        None,
+                    )?;
+                    let sign = self.block(label, *marker, height, BlockWidth::Fill, None)?;
+                    let offset = marker_offset(&sign, &content);
+                    let row = content.height.max(sign.height + offset);
+                    let y = block.height;
+                    block.add(sign, 0.0, y + offset);
+                    block.add(content, *marker, y);
+                    block.height += row;
+                }
+                block.height = block.height.max(fixed);
+                Ok(block)
+            }
             Kind::Text(runs) => {
                 let mut block = Block {
                     width,
@@ -447,45 +473,56 @@ impl Layout<'_, '_> {
         match &node.kind {
             Kind::Break => flow.next(),
             Kind::View(children) if plain_column(&node.style) => {
-                for (index, child) in children.iter().enumerate() {
-                    if index > 0 {
-                        flow.pending_gap += node.style.gap;
-                    }
-                    self.flow(child, flow)?;
+                spaced(&node.style, flow, |inner| {
+                    self.flow_children(children, node.style.gap, inner)
+                })
+            }
+            Kind::List(marker, items) if plain_list(&node.style) => {
+                spaced(&node.style, flow, |inner| {
+                    self.flow_list(*marker, items, node.style.gap, inner)
+                })
+            }
+            Kind::View(children) if kept_column(&node.style) => {
+                if self.flow_kept(node, flow)? {
+                    Ok(())
+                } else {
+                    spaced(&node.style, flow, |inner| {
+                        self.flow_children(children, node.style.gap, inner)
+                    })
                 }
-                Ok(())
+            }
+            Kind::Text(_) if node.style.keep() => {
+                if self.flow_kept(node, flow)? {
+                    Ok(())
+                } else {
+                    self.flow_text(node, flow)
+                }
             }
             Kind::Table(count, rows) if plain_column(&node.style) => {
                 let (head, body) = rows
                     .split_at_checked(*count)
                     .ok_or_else(|| Failure::request("Invalid table header count"))?;
-                let header = self.column(head, &node.style, flow.body.width, flow.capacity, 0.0)?;
-                flow.table(
-                    header,
-                    body.iter()
-                        .map(|row| {
-                            self.block(
-                                row,
-                                flow.body.width,
-                                flow.capacity,
-                                BlockWidth::Styled,
-                                None,
-                            )
-                        })
-                        .collect::<Outcome<_>>()?,
-                    node.style.gap,
-                )
+                let header = self.column(head, &node.style, flow.width(), flow.capacity, 0.0)?;
+                let blocks = body
+                    .iter()
+                    .map(|row| {
+                        self.block(row, flow.width(), flow.capacity, BlockWidth::Styled, None)
+                    })
+                    .collect::<Outcome<_>>()?;
+                spaced(&node.style, flow, |inner| {
+                    inner.table(header, blocks, node.style.gap)
+                })
             }
-            Kind::Text(_) if !node.style.keep() => self.flow_text(node, flow),
+            Kind::Text(_) => self.flow_text(node, flow),
             Kind::View(_)
-            | Kind::Text(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
             | Kind::Anchor(_, _)
             | Kind::Table(_, _)
+            | Kind::List(_, _)
             | Kind::Link(_, _) => flow.place(self.block(
                 node,
-                flow.body.width,
+                flow.width(),
                 flow.capacity,
                 BlockWidth::Styled,
                 None,
@@ -501,14 +538,76 @@ impl Layout<'_, '_> {
         }
     }
 
+    fn flow_children<'doc>(
+        &self,
+        children: &'doc [Node<'doc>],
+        gap: f64,
+        flow: &mut Flow<'doc>,
+    ) -> Outcome<()> {
+        for (index, child) in children.iter().enumerate() {
+            if index > 0 {
+                flow.pending_gap += gap;
+            }
+            if child.style.keep_with_next()
+                && let Some(next) = children.get(index.saturating_add(1))
+            {
+                let own =
+                    self.block(child, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
+                let lead = self.lead(next, flow.width(), flow.capacity)?;
+                let needed = own.height + gap + lead;
+                if needed > flow.available() + 0.001_f64
+                    && needed <= flow.capacity
+                    && flow.body.height > 0.0_f64
+                {
+                    flow.next()?;
+                }
+            }
+            self.flow_body(child, flow)?;
+        }
+        Ok(())
+    }
+
+    fn flow_kept<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<bool> {
+        let block = self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
+        if block.height <= flow.capacity + 0.001_f64 {
+            if block.height > flow.available() + 0.001_f64 && flow.body.height > 0.0_f64 {
+                flow.next()?;
+            }
+            flow.place(block)?;
+            return Ok(true);
+        }
+        if flow.body.height > 0.0_f64 {
+            flow.next()?;
+        }
+        Ok(false)
+    }
+
+    fn flow_list<'doc>(
+        &self,
+        marker: f64,
+        items: &'doc [(Node<'doc>, Node<'doc>)],
+        gap: f64,
+        flow: &mut Flow<'doc>,
+    ) -> Outcome<()> {
+        let outer = flow.indent;
+        for (index, (label, body)) in items.iter().enumerate() {
+            if index > 0 {
+                flow.pending_gap += gap;
+            }
+            flow.indent = outer;
+            let sign = self.block(label, marker, flow.capacity, BlockWidth::Fill, None)?;
+            flow.indent = outer + marker;
+            flow.marker = Some(sign);
+            let result = self.flow_body(body, flow);
+            flow.marker = None;
+            result?;
+        }
+        flow.indent = outer;
+        Ok(())
+    }
+
     fn flow_text<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<()> {
-        let block = self.block(
-            node,
-            flow.body.width,
-            flow.capacity,
-            BlockWidth::Styled,
-            None,
-        )?;
+        let block = self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
         if splits(&block) {
             flow.text(block, widow_policy(&node.style))
         } else {
@@ -520,16 +619,28 @@ impl Layout<'_, '_> {
         match &node.kind {
             Kind::Break => flow.next(),
             Kind::View(children) if plain_column(&node.style) => {
-                for (index, child) in children.iter().enumerate() {
-                    if index > 0 {
-                        flow.pending_gap += node.style.gap;
-                    }
-                    self.flow_body(child, flow)?;
+                spaced(&node.style, flow, |inner| {
+                    self.flow_children(children, node.style.gap, inner)
+                })
+            }
+            Kind::List(marker, items) if plain_list(&node.style) => {
+                spaced(&node.style, flow, |inner| {
+                    self.flow_list(*marker, items, node.style.gap, inner)
+                })
+            }
+            Kind::View(children) if kept_column(&node.style) => {
+                if self.flow_kept(node, flow)? {
+                    Ok(())
+                } else {
+                    spaced(&node.style, flow, |inner| {
+                        self.flow_children(children, node.style.gap, inner)
+                    })
                 }
-                Ok(())
             }
             Kind::Table(count, rows) if plain_column(&node.style) => {
-                self.table_variable(*count, rows, &node.style, flow)
+                spaced(&node.style, flow, |inner| {
+                    self.table_variable(*count, rows, &node.style, inner)
+                })
             }
             Kind::Text(_) if !node.style.keep() => self.text_variable(node, flow),
             Kind::View(_)
@@ -538,6 +649,7 @@ impl Layout<'_, '_> {
             | Kind::Shape(_)
             | Kind::Anchor(_, _)
             | Kind::Table(_, _)
+            | Kind::List(_, _)
             | Kind::Link(_, _) => self.place_variable(node, flow),
         }
     }
@@ -579,6 +691,51 @@ impl Layout<'_, '_> {
         })
     }
 
+    fn lead<'doc>(&self, node: &'doc Node<'doc>, width: f64, capacity: f64) -> Outcome<f64> {
+        match &node.kind {
+            Kind::View(children) if plain_column(&node.style) => children
+                .first()
+                .map_or(Ok(0.0), |first| self.lead(first, width, capacity))
+                .map(|lead| lead + node.style.margin[0]),
+            Kind::Table(count, rows) if plain_column(&node.style) => {
+                let take = count.saturating_add(1).min(rows.len());
+                let head = self.column(
+                    rows.get(..take).unwrap_or_default(),
+                    &node.style,
+                    width,
+                    capacity,
+                    0.0,
+                )?;
+                Ok(head.height + node.style.margin[0])
+            }
+            Kind::List(marker, items) => items.first().map_or(Ok(0.0), |(_, body)| {
+                self.lead(body, (width - marker).max(0.0), capacity)
+            }),
+            Kind::Break => Ok(0.0),
+            Kind::View(_)
+            | Kind::Text(_)
+            | Kind::Image(_, _)
+            | Kind::Shape(_)
+            | Kind::Anchor(_, _)
+            | Kind::Table(_, _)
+            | Kind::Link(_, _) => {
+                let block = self.block(node, width, capacity, BlockWidth::Styled, None)?;
+                if splits(&block) && !node.style.keep() {
+                    let lines = if node.style.widow() { 2 } else { 1 };
+                    let bottom = block
+                        .items
+                        .iter()
+                        .take(lines)
+                        .map(|item| item.area.y + item.area.height)
+                        .fold(0.0_f64, f64::max);
+                    Ok(bottom.min(capacity))
+                } else {
+                    Ok(block.height.min(capacity))
+                }
+            }
+        }
+    }
+
     fn opening<'doc>(&self, section: &'doc Section<'doc>) -> Outcome<Frame<'doc>> {
         let Some(spec) = &section.first else {
             return self.frame(
@@ -600,13 +757,7 @@ impl Layout<'_, '_> {
 
     fn place_variable<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<()> {
         loop {
-            let block = self.block(
-                node,
-                flow.body.width,
-                flow.capacity,
-                BlockWidth::Styled,
-                None,
-            )?;
+            let block = self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
             if block.height > flow.capacity + 0.001_f64 {
                 return Err(Failure::request(
                     "A non-splittable block exceeds the page body",
@@ -787,6 +938,8 @@ impl Layout<'_, '_> {
             },
             capacity: first.capacity,
             framed: true,
+            indent: 0.0,
+            marker: None,
             origin: [first.left, first.top + first.header.height],
             origins: Vec::new(),
             pages: Vec::new(),
@@ -847,6 +1000,8 @@ impl Layout<'_, '_> {
             },
             capacity,
             framed: false,
+            indent: 0.0,
+            marker: None,
             origin: [0.0_f64, 0.0_f64],
             origins: Vec::new(),
             pages: Vec::new(),
@@ -900,19 +1055,14 @@ impl Layout<'_, '_> {
             .split_at_checked(count)
             .ok_or_else(|| Failure::request("Invalid table header count"))?;
         if body.is_empty() {
-            return flow.place(self.column(head, style, flow.body.width, flow.capacity, 0.0)?);
+            return flow.place(self.column(head, style, flow.width(), flow.capacity, 0.0)?);
         }
         let mut started = false;
         for row in body {
             loop {
-                let header = self.column(head, style, flow.body.width, flow.capacity, 0.0)?;
-                let block = self.block(
-                    row,
-                    flow.body.width,
-                    flow.capacity,
-                    BlockWidth::Styled,
-                    None,
-                )?;
+                let header = self.column(head, style, flow.width(), flow.capacity, 0.0)?;
+                let block =
+                    self.block(row, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
                 let repeated = header.height
                     + if header.height > 0.0_f64 {
                         style.gap
@@ -966,13 +1116,7 @@ impl Layout<'_, '_> {
         if (flow.rest_width - flow.body.width).abs() <= 0.001_f64 {
             return self.flow_text(node, flow);
         }
-        let block = self.block(
-            node,
-            flow.body.width,
-            flow.capacity,
-            BlockWidth::Styled,
-            None,
-        )?;
+        let block = self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
         if !splits(&block) {
             return self.place_variable(node, flow);
         }
@@ -996,7 +1140,7 @@ impl Layout<'_, '_> {
         if letters.is_empty() {
             return Ok(());
         }
-        let rebuilt = self.block_from_letters(node, flow.body.width, flow.capacity, &letters)?;
+        let rebuilt = self.block_from_letters(node, flow.width(), flow.capacity, &letters)?;
         if splits(&rebuilt) {
             flow.text(rebuilt, widow_policy(&node.style))
         } else {
@@ -1085,8 +1229,13 @@ impl<'doc> Flow<'doc> {
             self.next()?;
         }
         let y = self.body.height + self.pending_gap;
+        if let Some(sign) = self.marker.take() {
+            let offset = marker_offset(&sign, &block);
+            let x = self.indent - sign.width;
+            self.body.add(sign, x, y + offset);
+        }
         self.body.height = y + block.height;
-        self.body.add(block, 0.0, y);
+        self.body.add(block, self.indent, y);
         self.pending_gap = 0.0_f64;
         Ok(())
     }
@@ -1187,6 +1336,10 @@ impl<'doc> Flow<'doc> {
             }
         }
         Ok(())
+    }
+
+    fn width(&self) -> f64 {
+        (self.body.width - self.indent).max(0.0)
     }
 }
 
@@ -1321,6 +1474,68 @@ fn place_text_prefix<'doc>(
     Ok(rest)
 }
 
+fn marker_offset(sign: &Block<'_>, content: &Block<'_>) -> f64 {
+    let (Some(inner), Some(outer)) = (
+        content.items.iter().find_map(item_baseline),
+        sign.items.iter().find_map(item_baseline),
+    ) else {
+        return 0.0;
+    };
+    (inner - outer).clamp(0.0, content.height.max(0.0))
+}
+
+fn paint_box(target: &mut Block<'_>, style: &Style) {
+    if !style.sided() {
+        if style.background != NO_COLOR || style.border != NO_COLOR {
+            target.item(Paint::Shape(decoration(style), &[]));
+        }
+        return;
+    }
+    if style.background != NO_COLOR {
+        target.item(Paint::Shape(
+            Decoration {
+                fill: style.background,
+                radius: style.radius,
+                stroke: NO_COLOR,
+                thickness: 0.0,
+            },
+            &[],
+        ));
+    }
+    if style.border == NO_COLOR {
+        return;
+    }
+    let [top, right, bottom, left] = style.sides;
+    let Block { width, height, .. } = *target;
+    for (left_edge, top_edge, span, depth) in [
+        (0.0_f64, 0.0_f64, width, top),
+        (width - right, 0.0_f64, right, height),
+        (0.0_f64, height - bottom, width, bottom),
+        (0.0_f64, 0.0_f64, left, height),
+    ] {
+        if span > 0.0_f64 && depth > 0.0_f64 {
+            target.items.push(Item {
+                area: Area {
+                    x: left_edge,
+                    y: top_edge,
+                    width: span,
+                    height: depth,
+                },
+                opacity: 1.0,
+                paint: Paint::Shape(
+                    Decoration {
+                        fill: style.border,
+                        radius: 0.0,
+                        stroke: NO_COLOR,
+                        thickness: 0.0,
+                    },
+                    &[],
+                ),
+            });
+        }
+    }
+}
+
 fn splits(block: &Block<'_>) -> bool {
     block.items.len() > 1
         && block
@@ -1345,9 +1560,20 @@ fn flex_weight(style: &Style, basis: f64, delta: f64) -> f64 {
 }
 
 fn plain_column(style: &Style) -> bool {
+    !style.keep() && kept_column(style)
+}
+
+fn plain_list(style: &Style) -> bool {
+    !style.keep() && unframed(style)
+}
+
+fn kept_column(style: &Style) -> bool {
+    style.column() && unframed(style)
+}
+
+fn unframed(style: &Style) -> bool {
     style.rotate.abs() < f64::EPSILON
-        && style.column()
-        && !style.keep()
+        && !style.sided()
         && style.justify == 0
         && style.align == 0
         && style.background == NO_COLOR
@@ -1361,10 +1587,22 @@ fn plain_column(style: &Style) -> bool {
             style.max_height,
         ]
         .into_iter()
-        .chain(style.margin)
+        .chain([style.margin[1], style.margin[3]])
         .chain(style.padding)
         .all(|value| value.abs() < f64::EPSILON)
         && (style.opacity - 1.0).abs() < f64::EPSILON
+}
+
+fn spaced<'doc>(
+    style: &Style,
+    flow: &mut Flow<'doc>,
+    body: impl FnOnce(&mut Flow<'doc>) -> Outcome<()>,
+) -> Outcome<()> {
+    let [top, _, bottom, _] = style.margin;
+    flow.pending_gap += top;
+    body(flow)?;
+    flow.pending_gap += bottom;
+    Ok(())
 }
 
 fn length(value: f64, available: f64, fallback: f64) -> f64 {
@@ -1422,6 +1660,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         gap,
         grow,
         height,
+        indent,
         justify,
         line_height,
         margin,
@@ -1434,6 +1673,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         radius,
         rotate,
         shrink,
+        sides,
         text_align,
         width: requested,
     } = style;
@@ -1462,10 +1702,12 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         radius,
         rotate,
         shrink,
+        sides,
         requested,
     );
     LineKey {
         fit_single_line: style.fit_single_line(),
+        indent: indent.to_bits(),
         line_height: line_height.to_bits(),
         runs: runs
             .iter()
@@ -1489,6 +1731,8 @@ mod tests {
 
     use super::*;
     use crate::spec::First;
+    use core::iter::repeat_with;
+    use signature_kit_font::sfnt::Face;
 
     #[test]
     fn distributes_gaps_and_starts_a_new_page_for_a_whole_block() {
@@ -1499,6 +1743,8 @@ mod tests {
             body: Block::default(),
             capacity: 44.0,
             framed: false,
+            indent: 0.0,
+            marker: None,
             origin: [0.0_f64, 0.0_f64],
             origins: Vec::new(),
             pages: Vec::new(),
@@ -1533,6 +1779,7 @@ mod tests {
             gap: 0.0,
             grow: 0.0,
             height: 0.0,
+            indent: 0.0,
             justify: 0,
             line_height: 1.24,
             margin: [0.0; 4],
@@ -1545,6 +1792,7 @@ mod tests {
             radius: 0.0,
             rotate: 0.0,
             shrink: 1.0,
+            sides: [0.0; 4],
             text_align: 0,
             width: 0.0,
         }
@@ -1717,5 +1965,233 @@ mod tests {
         assert!((group.0.width - plain_shape.area.width).abs() < 0.01);
         assert!((group.1 - 35.0).abs() < 0.01);
         assert!(group.2.iter().all(|child| child.area.x.abs() < 0.01));
+    }
+
+    fn plex() -> Face<'static> {
+        Face::parse(include_bytes!(
+            "../../../packages/engine/assets/fonts/IBMPlexSans-Regular.ttf"
+        ))
+        .expect("Plex Sans")
+    }
+
+    fn words(text: &'static str, style: Style) -> Node<'static> {
+        Node {
+            kind: Kind::Text(vec![Run {
+                kind: 0,
+                style: TextStyle {
+                    color: 0,
+                    face: 0,
+                    link: 0,
+                    size: 10.0,
+                    tracking: 0.0,
+                },
+                text,
+            }]),
+            style,
+        }
+    }
+
+    fn lines_of(page: &Page<'_>) -> Vec<(f64, f64)> {
+        page.items
+            .iter()
+            .filter(|item| matches!(item.paint, Paint::Text(_)))
+            .map(|item| (item.area.x, item.area.y))
+            .collect()
+    }
+
+    #[test]
+    fn text_indent_moves_only_the_first_line() {
+        let face = plex();
+        let metrics = [FontMetrics::new(&face)];
+        let layout = Layout {
+            fonts: &metrics,
+            images: &[],
+            lines: RefCell::default(),
+        };
+        let mut indented = style();
+        indented.indent = 24.0;
+        let document = section(words(
+            "Declaramos para os devidos fins que a empresa atende a todos os requisitos do edital.",
+            indented,
+        ));
+        let pages = layout.section(&document).expect("layout");
+        let lines = lines_of(&pages[0]);
+        assert!(lines.len() > 1);
+        assert!((lines[0].0 - 34.0).abs() < 0.01, "{lines:?}");
+        assert!((lines[1].0 - 10.0).abs() < 0.01, "{lines:?}");
+    }
+
+    #[test]
+    fn per_side_borders_paint_only_the_requested_edges() {
+        let mut ruled = style();
+        ruled.height = 20.0;
+        ruled.border = 0x0012_3456;
+        ruled.sides = [0.0, 0.0, 2.0, 3.0];
+        let document = section(Node {
+            kind: Kind::View(Vec::new()),
+            style: ruled,
+        });
+        let pages = Layout {
+            fonts: &[],
+            images: &[],
+            lines: RefCell::default(),
+        }
+        .section(&document)
+        .expect("layout");
+        let painted = shapes(&pages[0]);
+        assert_eq!(painted.len(), 2, "{painted:?}");
+        assert!(painted.iter().any(|shape| (shape.1 - 28.0).abs() < 0.01
+            && (shape.2 - 180.0).abs() < 0.01
+            && (shape.3 - 2.0).abs() < 0.01));
+        assert!(
+            painted
+                .iter()
+                .any(|shape| (shape.2 - 3.0).abs() < 0.01 && (shape.3 - 20.0).abs() < 0.01)
+        );
+    }
+
+    #[test]
+    fn list_markers_follow_their_item_across_pages() {
+        let face = plex();
+        let metrics = [FontMetrics::new(&face)];
+        let layout = Layout {
+            fonts: &metrics,
+            images: &[],
+            lines: RefCell::default(),
+        };
+        let items = repeat_with(|| {
+            (
+                words("1.", style()),
+                words(
+                    "Item da lista com texto suficiente para ocupar duas linhas no corpo.",
+                    style(),
+                ),
+            )
+        })
+        .take(14)
+        .collect();
+        let document = section(Node {
+            kind: Kind::View(vec![Node {
+                kind: Kind::List(18.0, items),
+                style: Style {
+                    gap: 4.0,
+                    ..style()
+                },
+            }]),
+            style: style(),
+        });
+        let pages = layout.section(&document).expect("layout");
+        assert!(pages.len() > 1);
+        for page in &pages {
+            let lines = lines_of(page);
+            let markers: Vec<_> = lines
+                .iter()
+                .filter(|line| (line.0 - 10.0).abs() < 0.01)
+                .collect();
+            let bodies: Vec<_> = lines
+                .iter()
+                .filter(|line| (line.0 - 28.0).abs() < 0.01)
+                .collect();
+            assert!(
+                !markers.is_empty() && bodies.len() >= markers.len(),
+                "{lines:?}"
+            );
+            for marker in markers {
+                assert!(
+                    bodies.iter().any(|body| (body.1 - marker.1).abs() < 0.01),
+                    "{lines:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keep_with_next_moves_a_heading_to_the_next_page() {
+        let heading = Style {
+            flags: 1 | 128,
+            height: 20.0,
+            background: 7,
+            ..style()
+        };
+        let body = Node {
+            kind: Kind::View(vec![
+                band(250.0, 1),
+                Node {
+                    kind: Kind::View(Vec::new()),
+                    style: heading,
+                },
+                band(40.0, 2),
+            ]),
+            style: style(),
+        };
+        let document = section(body);
+        let pages = Layout {
+            fonts: &[],
+            images: &[],
+            lines: RefCell::default(),
+        }
+        .section(&document)
+        .expect("layout");
+        assert_eq!(pages.len(), 2);
+        assert!(shapes(&pages[1]).iter().any(|shape| shape.4 == 7));
+        assert!(shapes(&pages[1]).iter().any(|shape| shape.4 == 2));
+    }
+
+    #[test]
+    fn an_oversized_kept_block_breaks_honestly() {
+        let kept = Node {
+            kind: Kind::View(vec![band(200.0, 3), band(200.0, 4)]),
+            style: Style {
+                flags: 1 | 4,
+                ..style()
+            },
+        };
+        let document = section(Node {
+            kind: Kind::View(vec![band(30.0, 2), kept]),
+            style: style(),
+        });
+        let pages = Layout {
+            fonts: &[],
+            images: &[],
+            lines: RefCell::default(),
+        }
+        .section(&document)
+        .expect("an oversized kept block still lays out");
+        assert_eq!(pages.len(), 3);
+        assert!(shapes(&pages[1]).iter().any(|shape| shape.4 == 3));
+        assert!(shapes(&pages[2]).iter().any(|shape| shape.4 == 4));
+    }
+
+    #[test]
+    fn vertical_margins_space_a_splitting_column() {
+        let spaced = Node {
+            kind: Kind::View(vec![band(200.0, 3), band(200.0, 4)]),
+            style: Style {
+                flags: 1,
+                margin: [20.0, 0.0, 15.0, 0.0],
+                ..style()
+            },
+        };
+        let document = section(Node {
+            kind: Kind::View(vec![band(30.0, 2), spaced, band(10.0, 5)]),
+            style: style(),
+        });
+        let pages = Layout {
+            fonts: &[],
+            images: &[],
+            lines: RefCell::default(),
+        }
+        .section(&document)
+        .expect("a margined column splits");
+        assert_eq!(pages.len(), 2);
+        let top = |page: &Page<'_>, color: u32| {
+            shapes(page)
+                .iter()
+                .find(|shape| shape.4 == color)
+                .map(|shape| shape.1)
+        };
+        assert_eq!(top(&pages[0], 3), Some(60.0));
+        assert_eq!(top(&pages[1], 4), Some(10.0));
+        assert_eq!(top(&pages[1], 5), Some(225.0));
     }
 }

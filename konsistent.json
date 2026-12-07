@@ -38,6 +38,20 @@
       }
     },
     {
+      "name": "engine-core-is-ui-free",
+      "description": "Only the Effect UI document modules import @effect/ui; the compose IR, fonts, rich text and letterhead helpers stay UI-free.",
+      "paths": "packages/engine/src/**/*.{ts,tsx,js,jsx,mjs,cjs}",
+      "excludeFiles": [
+        "packages/engine/src/pdf-ui.ts",
+        "packages/engine/src/pdf-blocks.ts",
+        "packages/engine/src/pdf-letterheads.ts"
+      ],
+      "mustNot": {
+        "importValuesFrom": ["@effect/ui", "@effect/ui/*"],
+        "importTypesFrom": ["@effect/ui", "@effect/ui/*"]
+      }
+    },
+    {
       "name": "page-code-imports-the-rpc-boundary",
       "description": "Page-side browser modules import the RPC contract from the engine.",
       "paths": "packages/browser/src/{client,viewer,telemetry-otlp}.ts",

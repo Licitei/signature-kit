@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import {
   access,
   copyFile,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -11,10 +12,11 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber, Schema } from "effect";
 import { expect, test } from "vitest";
 
 const waitForExit = (child: ChildProcessWithoutNullStreams) =>
@@ -247,6 +249,109 @@ test("serves the Effect UI build over HTTP", async () => {
           expect(fallbackHtml).toMatch(/const entry = "\/assets\/[^"]+\.js";/);
           const retiredRoute = await request(new URL("/en-US/docs?q=a", origin));
           expect(retiredRoute.status).toBe(404);
+        }).pipe(Effect.timeout(20000));
+      }),
+    ),
+  );
+}, 40000);
+
+const scanServerImports = `
+const transpiler = new Bun.Transpiler({ loader: "js" });
+const found = [];
+for (const file of ["server.mjs", "ui/host.mjs"]) {
+  for (const entry of transpiler.scanImports(await Bun.file(file).text())) found.push({ file, ...entry });
+}
+for await (const file of new Bun.Glob("dist-ui/server/**/*.js").scan(".")) {
+  for (const entry of transpiler.scanImports(await Bun.file(file).text())) found.push({ file, ...entry });
+}
+console.log(JSON.stringify(found));
+`;
+
+test("the Vercel function boots from its entry and dist-ui alone", async () => {
+  const root = new URL("../", import.meta.url);
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(join(tmpdir(), "ui-function-test-"))),
+          (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+        );
+        yield* Effect.uninterruptible(
+          Effect.promise(async () => {
+            await mkdir(join(fixture, "ui"), { recursive: true });
+            await mkdir(join(fixture, "dist-ui"), { recursive: true });
+            await copyFile(new URL("server.mjs", root), join(fixture, "server.mjs"));
+            await copyFile(new URL("ui/host.mjs", root), join(fixture, "ui/host.mjs"));
+            await cp(new URL("dist-ui/server", root), join(fixture, "dist-ui/server"), {
+              recursive: true,
+            });
+            await symlink(
+              new URL("dist-ui/client", root).pathname,
+              join(fixture, "dist-ui/client"),
+              "dir",
+            );
+          }),
+        );
+        const imports = yield* Effect.promise(
+          () =>
+            new Promise<string>((done, fail) =>
+              execFile(
+                "bun",
+                ["-e", scanServerImports],
+                { cwd: fixture, maxBuffer: 1 << 26 },
+                (error, stdout) => (error === null ? done(stdout) : fail(error)),
+              ),
+            ),
+        );
+        const scanned = yield* Schema.decodeUnknownEffect(
+          Schema.fromJsonString(
+            Schema.Array(
+              Schema.Struct({ file: Schema.String, path: Schema.String, kind: Schema.String }),
+            ),
+          ),
+        )(imports);
+        const unresolved = scanned.filter(
+          (entry) =>
+            entry.kind !== "require-call" &&
+            entry.kind !== "require-resolve" &&
+            !entry.path.startsWith(".") &&
+            !entry.path.startsWith("/") &&
+            !isBuiltin(entry.path),
+        );
+        expect(unresolved).toEqual([]);
+        const server = yield* child("bun", ["server.mjs"], fixture);
+        const origin = yield* readiness(server);
+        yield* Effect.promise(async (signal) => {
+          const request = (url: URL | string, options?: RequestInit) =>
+            fetch(url, { ...options, signal });
+          for (const path of [
+            "/",
+            "/assine-documentos-gratis",
+            "/docs",
+            "/blog",
+            "/comprimir-pdf",
+          ]) {
+            const page = await request(new URL(path, origin));
+            expect(page.status, path).toBe(200);
+            expect(page.headers.get("content-type"), path).toBe("text/html; charset=utf-8");
+            expect(await page.text(), path).toContain("data-eui-app");
+          }
+          const index = await (await request(new URL("/", origin))).text();
+          const asset = index.match(/const entry = "(\/assets\/[^"]+\.js)";/)?.[1];
+          if (asset === undefined) return expect.fail("Missing asset");
+          const script = await request(new URL(asset, origin), {
+            headers: { "accept-encoding": "br" },
+          });
+          expect(script.status).toBe(200);
+          expect(script.headers.get("content-encoding")).toBe("br");
+          expect(script.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+          const agent = await request(new URL("/llms.txt", origin));
+          expect(agent.status).toBe(200);
+          expect(agent.headers.get("content-type")).toMatch(/text\/plain/);
+          const missing = await request(new URL("/rota-inexistente", origin));
+          expect(missing.status).toBe(404);
+          expect(missing.headers.get("content-type")).toBe("text/html; charset=utf-8");
+          expect(await missing.text()).toContain("404");
         }).pipe(Effect.timeout(20000));
       }),
     ),
