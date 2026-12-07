@@ -21,7 +21,7 @@ const HEAD_YES: u8 = 2;
 const HYPHEN_PENALTY: f64 = 50.0_f64;
 const LINE_PENALTY: f64 = 10.0_f64;
 const RUNT_DEMERITS: f64 = 4_000.0_f64;
-const SHRINK: f64 = 0.33_f64;
+const SHRINK: f64 = 0.2_f64;
 const STRETCH: f64 = 0.6_f64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
