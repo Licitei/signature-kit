@@ -500,7 +500,7 @@ const pieChart = (spec: PieChartSpec): ComposeNode => {
     bottom: { ticks: [] },
     marks,
     labels,
-    style: { width: "42%" },
+    style: { width: "32%" },
   };
   const valueWidth = 6 + Math.max(...spec.slices.map((slice) => value(slice.value).length)) * 4.8;
   const legend = Stack(
@@ -645,7 +645,10 @@ export const Sparkline = (spec: SparklineSpec, style: Style = {}): ComposeNode =
 
 export const KpiTile = (spec: KpiSpec, style: Style = {}): ComposeNode => {
   const full = numberFormatter(spec.format ?? {})(spec.value);
-  const value = full.length > 10 ? numberFormatter(spec.format ?? {}, true)(spec.value) : full;
+  const value =
+    full.length > 10
+      ? numberFormatter({ ...spec.format, fractionDigits: 1 }, true)(spec.value)
+      : full;
   const children: ComposeNode[] = [
     Text(spec.label, { fontSize: "caption", color: "muted", fontWeight: 600, letterSpacing: 0.2 }),
     Text(value, {

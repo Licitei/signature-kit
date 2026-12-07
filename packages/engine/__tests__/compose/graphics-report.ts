@@ -45,7 +45,6 @@ const rows = [
   ["CC 007/2026", "Reforma do bloco cirúrgico", "Hosp. Central", "R$ 1,1 mi", "Em recurso"],
   ["PE 112/2026", "Manutenção predial preventiva", "UF Planalto", "R$ 860 mil", "Vencida"],
   ["DE 019/2026", "Drenagem pluvial emergencial", "Saneamento", "R$ 430 mil", "Perdida"],
-  ["PE 087/2026", "Iluminação pública em LED", "SEINFRA", "R$ 3,9 mi", "Em andamento"],
 ];
 const widths = [62, 190, 86, 80, 76];
 
@@ -207,6 +206,7 @@ const report = <M>(h: H<M>) => {
       "Hospital Universitário Central",
     ],
     series: [{ name: "Valor", values: [5_240_000, 3_910_000, 2_870_000, 1_960_000, 1_120_000] }],
+    aspect: 0.3,
     valueFormat: { style: "currency" },
   });
   const outcomes = Chart(h, {
@@ -264,13 +264,13 @@ const report = <M>(h: H<M>) => {
         ],
       },
     ],
-    aspect: 0.62,
+    aspect: 0.42,
   });
   const verification = h.row
     .style({
       gap: 16,
       align: "start",
-      padding: 12,
+      padding: 10,
       borderColor: "line",
       borderWidth: 0.75,
       borderRadius: 6,
@@ -279,7 +279,7 @@ const report = <M>(h: H<M>) => {
     .children(
       QrCode(h, "https://verifica.exemplo.com.br/relatorio/2026-RL-0148?h=9f2c41ab", {
         errorCorrection: "M",
-        style: { width: 78 },
+        style: { width: 64 },
       }),
       h.view
         .style({ gap: 5, grow: 1, basis: 1 })
@@ -292,7 +292,7 @@ const report = <M>(h: H<M>) => {
             .children(
               "Aponte a câmera para o QR Code ou acesse verifica.exemplo.com.br e informe o protocolo abaixo.",
             ),
-          Barcode(h, "RL2026-0148-9F2C", { height: 26, style: { width: 170 } }),
+          Barcode(h, "RL2026-0148-9F2C", { height: 22, style: { width: 170 } }),
         ),
       h.view.style({ gap: 5, width: 200 }).children(
         h.text
@@ -300,11 +300,11 @@ const report = <M>(h: H<M>) => {
           .children("Boleto da taxa de inscrição"),
         Barcode(h, "23793381286008301234567890123456789012345678", {
           symbology: "itf",
-          height: 30,
+          height: 24,
           humanReadable: false,
           style: { width: 190 },
         }),
-        Barcode(h, "789100031550", { symbology: "ean13", height: 30, style: { width: 120 } }),
+        Barcode(h, "789100031550", { symbology: "ean13", height: 24, style: { width: 120 } }),
       ),
     );
   const margins: readonly [number, number, number, number] = [36, 40, 34, 40];
@@ -315,7 +315,7 @@ const report = <M>(h: H<M>) => {
       .children(...bands(h), kpis, line, h.row.style({ gap: 22 }).children(modalities, quarters)),
     h.page
       .margins(margins)
-      .style({ gap: 22 })
+      .style({ gap: 16 })
       .children(
         ...bands(h),
         agencies,
