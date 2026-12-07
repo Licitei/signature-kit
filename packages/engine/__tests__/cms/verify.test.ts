@@ -516,51 +516,19 @@ describe("CMS detached verification", () => {
     }),
   );
 
-  it.effect("hashes the embedded certificate, not ignored trailing input bytes", () =>
+  it.effect("rejects a signer certificate with trailing input bytes", () =>
     Effect.gen(function* () {
       const certificate = yield* Effect.promise(() => createCertificateFixture("ESS signer", 1));
       const certificateWithTrailingByte = new Uint8Array(certificate.certificateDer.byteLength + 1);
       certificateWithTrailingByte.set(certificate.certificateDer);
-      const content = new TextEncoder().encode("ESS certificate hash CMS content");
-      const cms = yield* signDetachedCms({
-        content,
-        signingKey: certificate.signingKey,
-        certificateDer: certificateWithTrailingByte,
-      });
-      const { signed } = parseCms(cms);
-      const embeddedCertificate = signed.certificates?.find(
-        (entry): entry is pkijs.Certificate => entry instanceof pkijs.Certificate,
+      const error = yield* Effect.flip(
+        signDetachedCms({
+          content: new TextEncoder().encode("ESS certificate hash CMS content"),
+          signingKey: certificate.signingKey,
+          certificateDer: certificateWithTrailingByte,
+        }),
       );
-      const signerInfo = signed.signerInfos[0];
-      const signingCertificateAttribute = signerInfo?.signedAttrs?.attributes.find(
-        (attribute) => attribute.type === CmsOid.signingCertificateV2,
-      );
-      const signingCertificateValue = signingCertificateAttribute?.values[0];
-      expect(embeddedCertificate).toBeDefined();
-      expect(signingCertificateValue).toBeDefined();
-      if (embeddedCertificate === undefined || signingCertificateValue === undefined) return;
-      const signingCertificateSchema = asn1js.fromBER(signingCertificateValue.toBER(false)).result;
-      expect(signingCertificateSchema).toBeInstanceOf(asn1js.Sequence);
-      if (!(signingCertificateSchema instanceof asn1js.Sequence)) return;
-      const certificateList = signingCertificateSchema.valueBlock.value[0];
-      expect(certificateList).toBeInstanceOf(asn1js.Sequence);
-      if (!(certificateList instanceof asn1js.Sequence)) return;
-      const certificateIdentifier = certificateList.valueBlock.value[0];
-      expect(certificateIdentifier).toBeInstanceOf(asn1js.Sequence);
-      if (!(certificateIdentifier instanceof asn1js.Sequence)) return;
-      const certificateHash = certificateIdentifier.valueBlock.value[0];
-      expect(certificateHash).toBeInstanceOf(asn1js.OctetString);
-      if (!(certificateHash instanceof asn1js.OctetString)) return;
-      const expectedHash = new Uint8Array(
-        yield* Effect.promise(() =>
-          crypto.subtle.digest(
-            "SHA-256",
-            new Uint8Array(new Uint8Array(embeddedCertificate.toSchema().toBER(false))),
-          ),
-        ),
-      );
-
-      expect(new Uint8Array(certificateHash.valueBlock.valueHexView)).toEqual(expectedHash);
+      expect(error).toMatchObject({ code: "cms.DECODE_ERROR" });
     }),
   );
 });
