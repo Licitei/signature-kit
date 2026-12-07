@@ -16,6 +16,7 @@ import {
   Semaphore,
   Stream,
 } from "effect";
+import { SecureRandom } from "effect/crypto";
 import { startBatchMachine } from "./batch-machine.js";
 import { BatchPlan, BatchStorage } from "./batch-storage.js";
 import { A1Sessions, Documents } from "./engine.js";
@@ -63,6 +64,13 @@ const terminal = (state: BatchState) =>
   state === "completed" || state === "failed" || state === "cancelled";
 const encodePlan = Schema.encodeEffect(Schema.fromJsonString(BatchPlan));
 
+type Lifecycle = {
+  readonly state: BatchState;
+  readonly reason: LocalError["code"] | undefined;
+  readonly seq: number;
+  readonly released: boolean;
+};
+
 export const batchesLayer = (
   options: BatchConfig = {
     concurrency: 2,
@@ -74,6 +82,7 @@ export const batchesLayer = (
   Layer.effect(
     Batches,
     Effect.gen(function* () {
+      const random = yield* SecureRandom.SecureRandom;
       const config = yield* Schema.decodeUnknownEffect(BatchConfigSchema)(options).pipe(
         Effect.orDie,
       );
@@ -106,14 +115,26 @@ export const batchesLayer = (
         const sources = new Map<string, Source>();
         const outputs = new Map<string, RevisionRef>();
         const stopped = yield* Deferred.make<void>();
-        let state: BatchState = "preparing";
-        let reason: LocalError["code"] | undefined;
-        let seq = 0;
-        let retained = 0;
-        let inFlight = 0;
-        let peak = 0;
-        let released = false;
-        const progress = (): BatchSnapshot["progress"] => {
+        const lifecycle = yield* Ref.make<Lifecycle>({
+          state: "preparing",
+          reason: undefined,
+          seq: 0,
+          released: false,
+        });
+        const usage = yield* Ref.make({ retained: 0, inFlight: 0, peak: 0 });
+        const nextSeq = Ref.modify(lifecycle, (current: Lifecycle): readonly [number, Lifecycle] => [
+          current.seq + 1,
+          { ...current, seq: current.seq + 1 },
+        ]);
+        const raisePeak = (extra: number) =>
+          Ref.update(usage, (current) => ({
+            ...current,
+            peak: Math.max(current.peak, current.retained + extra),
+          }));
+        const releaseWork = (working: number) =>
+          Ref.update(usage, (current) => ({ ...current, inFlight: current.inFlight - working }));
+        const progress = Ref.get(usage).pipe(
+          Effect.map(({ retained, peak }): BatchSnapshot["progress"] => {
           let signed = 0;
           let failed = 0;
           let cancelled = 0;
@@ -130,26 +151,43 @@ export const batchesLayer = (
             retainedBytes: retained,
             peakBytes: peak,
           };
-        };
-        const snapshot = (): BatchSnapshot => ({
-          batchId: id,
-          seq,
-          state,
-          signingWorkers,
-          items: Array.from(items.values()),
-          progress: progress(),
-          reason,
-        });
-        const publishProgress = Effect.suspend(() =>
-          PubSub.publish(updates, { _tag: "progress", seq: ++seq, progress: progress() }),
+          }),
         );
+        const snapshot = Effect.all([Ref.get(lifecycle), progress]).pipe(
+          Effect.map(
+            ([{ seq, state, reason }, current]): BatchSnapshot => ({
+              batchId: id,
+              seq,
+              state,
+              signingWorkers,
+              items: Array.from(items.values()),
+              progress: current,
+              reason,
+            }),
+          ),
+        );
+        const publishProgress = Effect.gen(function* () {
+          const seq = yield* nextSeq;
+          yield* PubSub.publish(updates, { _tag: "progress", seq, progress: yield* progress });
+        });
         const move = Effect.fn(function* (
           event: Parameters<typeof transition>[0],
           code?: LocalError["code"],
         ) {
-          state = yield* transition(event);
-          reason = code;
-          yield* PubSub.publish(updates, { _tag: "batchStateChanged", seq: ++seq, state, reason });
+          const state = yield* transition(event);
+          const seq = yield* Ref.modify(
+            lifecycle,
+            (current: Lifecycle): readonly [number, Lifecycle] => [
+              current.seq + 1,
+              { ...current, state, reason: code, seq: current.seq + 1 },
+            ],
+          );
+          yield* PubSub.publish(updates, {
+            _tag: "batchStateChanged",
+            seq,
+            state,
+            reason: code,
+          });
         });
         const save = (item: BatchItem, outputDigest?: string) => {
           const { preparation: _preparation, ...stored } = item;
@@ -163,7 +201,7 @@ export const batchesLayer = (
         };
         const change = Effect.fn(function* (item: BatchItem) {
           items.set(item.itemId, item);
-          yield* PubSub.publish(updates, { _tag: "itemStateChanged", seq: ++seq, item });
+          yield* PubSub.publish(updates, { _tag: "itemStateChanged", seq: yield* nextSeq, item });
           yield* publishProgress;
         });
         const update = Effect.fn(function* (item: BatchItem) {
@@ -171,11 +209,10 @@ export const batchesLayer = (
           yield* change(item);
         });
         const account = (delta: number) =>
-          Effect.suspend(() => {
-            retained += delta;
-            peak = Math.max(peak, retained + inFlight);
-            return bytes.resize(config.byteBudget - retained);
-          });
+          Ref.updateAndGet(usage, (current) => {
+            const retained = current.retained + delta;
+            return { ...current, retained, peak: Math.max(current.peak, retained + current.inFlight) };
+          }).pipe(Effect.flatMap(({ retained }) => bytes.resize(config.byteBudget - retained)));
 
         const dropSource = Effect.fn(function* (itemId: string, outputBytes = 0) {
           const source = sources.get(itemId);
@@ -193,7 +230,7 @@ export const batchesLayer = (
             discard: true,
           });
           outputs.clear();
-          yield* account(-retained);
+          yield* account(-(yield* Ref.get(usage)).retained);
         });
         yield* Effect.addFinalizer(() => cleanup.pipe(Effect.orDie));
 
@@ -205,7 +242,7 @@ export const batchesLayer = (
               }
               let largest = working;
               for (const source of sources.values()) largest = Math.max(largest, source.working);
-              if (retained + much + largest > config.byteBudget) {
+              if ((yield* Ref.get(usage)).retained + much + largest > config.byteBudget) {
                 return yield* new LocalError({ code: "batchBudgetFull" });
               }
               yield* account(much);
@@ -229,7 +266,7 @@ export const batchesLayer = (
             if (output?.byteLength !== length) {
               return yield* new LocalError({ code: "batchStorageCorrupt" });
             }
-            peak = Math.max(peak, retained + length);
+            yield* raisePeak(length);
             const restored = yield* documents.open(output);
             outputs.set(itemId, restored);
             if ((yield* documents.digest(restored)) !== saved.outputDigest) {
@@ -280,7 +317,7 @@ export const batchesLayer = (
               },
               {
                 identity: owner,
-                nonce: crypto.randomUUID(),
+                nonce: yield* random.uuidV4(),
                 compute,
                 reserve: ({
                   appendixBytes,
@@ -297,10 +334,7 @@ export const batchesLayer = (
                       previewBytes * (persistence === undefined ? 2 : 3);
                     yield* reserveReview(owned + additional, working, additional);
                     owned += additional;
-                    peak = Math.max(
-                      peak,
-                      retained - previewBytes - digestBytes + preparedPayloadBytes,
-                    );
+                    yield* raisePeak(preparedPayloadBytes - previewBytes - digestBytes);
                   });
                 },
               },
@@ -362,11 +396,11 @@ export const batchesLayer = (
             discard: true,
           });
           yield* move({ _tag: "Review" });
-          if (progress().signed === items.size) {
+          if ((yield* progress).signed === items.size) {
             yield* move({ _tag: "Drain" });
             yield* move({ _tag: "Complete" });
           }
-          return snapshot();
+          return yield* snapshot;
         });
 
         const sign = Effect.fn(function* (itemId: string, queuedAt: number) {
@@ -379,8 +413,14 @@ export const batchesLayer = (
             Effect.gen(function* () {
               if (yield* Deferred.isDone(stopped)) return false;
               yield* update({ ...item, state: "signing" });
-              inFlight += source.working;
-              peak = Math.max(peak, retained + inFlight);
+              yield* Ref.update(usage, (current) => {
+                const inFlight = current.inFlight + source.working;
+                return {
+                  ...current,
+                  inFlight,
+                  peak: Math.max(current.peak, current.retained + inFlight),
+                };
+              });
               return true;
             }),
           );
@@ -414,7 +454,7 @@ export const batchesLayer = (
                     yield* persistence.writeOutput(id, itemId, output);
                     yield* save(signed, yield* documents.digest(receipt.signedRevision));
                   }
-                  inFlight -= working;
+                  yield* releaseWork(working);
                   working = 0;
                   yield* dropSource(itemId, receipt.signedRevision.byteLength);
                   yield* change(signed);
@@ -423,11 +463,7 @@ export const batchesLayer = (
             }).pipe(
               Effect.withSpan("local.batch.item.confirm"),
               Effect.ensuring(
-                lock.withPermit(
-                  Effect.sync(() => {
-                    inFlight -= working;
-                  }),
-                ),
+                lock.withPermit(Effect.suspend(() => releaseWork(working))),
               ),
             );
           });
@@ -465,7 +501,9 @@ export const batchesLayer = (
           );
           yield* lock.withPermit(
             Effect.gen(function* () {
-              if (state === "confirming") yield* move({ _tag: "Drain" });
+              if ((yield* Ref.get(lifecycle)).state === "confirming") {
+                yield* move({ _tag: "Drain" });
+              }
               const wasCancelled = yield* Deferred.isDone(stopped);
               let storageCode: LocalError["code"] | undefined;
               for (const item of items.values()) {
@@ -503,12 +541,17 @@ export const batchesLayer = (
           const queued = yield* Effect.forEach(selected, (itemId) => {
             const item = items.get(itemId);
             if (item === undefined) return Effect.die("Expected a selected batch item.");
-            return Effect.succeed({
-              ...item,
-              state: "queued",
-              reason: undefined,
-              attemptId: crypto.randomUUID(),
-            } satisfies BatchItem);
+            return random.uuidV4().pipe(
+              Effect.map(
+                (attemptId) =>
+                  ({
+                    ...item,
+                    state: "queued",
+                    reason: undefined,
+                    attemptId,
+                  }) satisfies BatchItem,
+              ),
+            );
           });
           yield* Effect.forEach([...skipped, ...queued], (item) => save(item), { discard: true });
           yield* move(event);
@@ -521,7 +564,8 @@ export const batchesLayer = (
         });
 
         const confirm = Effect.fn(function* (selection: BatchSelection) {
-          if (state !== "reviewing" || released)
+          const current = yield* Ref.get(lifecycle);
+          if (current.state !== "reviewing" || current.released)
             return yield* new LocalError({ code: "batchTransition" });
           const ids = selection.map(({ itemId }) => itemId);
           if (
@@ -539,11 +583,12 @@ export const batchesLayer = (
               : [],
           );
           yield* beginAttempt(ids, { _tag: "Confirm" }, skipped);
-          return snapshot();
+          return yield* snapshot;
         });
 
         const cancel = Effect.gen(function* () {
-          if (released || terminal(state)) return snapshot();
+          const { state, released } = yield* Ref.get(lifecycle);
+          if (released || terminal(state)) return yield* snapshot;
           const alreadyReviewing = state === "reviewing";
           if (state !== "draining") yield* move({ _tag: "Drain" });
           yield* Deferred.succeed(stopped, undefined);
@@ -561,11 +606,12 @@ export const batchesLayer = (
               ? move({ _tag: "Cancel" })
               : move({ _tag: "Fail" }, storageCode);
           }
-          return snapshot();
+          return yield* snapshot;
         });
 
         const retry = Effect.fn(function* (itemIds: BatchItemIds) {
-          if (state !== "completed" || released)
+          const current = yield* Ref.get(lifecycle);
+          if (current.state !== "completed" || current.released)
             return yield* new LocalError({ code: "batchTransition" });
           if (
             new Set(itemIds).size !== itemIds.length ||
@@ -573,7 +619,7 @@ export const batchesLayer = (
           )
             return yield* new LocalError({ code: "batchSelection" });
           yield* beginAttempt(itemIds, { _tag: "Retry" });
-          return snapshot();
+          return yield* snapshot;
         });
 
         const events = Stream.unwrap(
@@ -581,10 +627,12 @@ export const batchesLayer = (
             const observerScope = yield* Effect.scope;
             const { initial, subscription } = yield* lock.withPermit(
               Effect.gen(function* () {
-                if (released) return yield* new LocalError({ code: "batchUnknown" });
+                if ((yield* Ref.get(lifecycle)).released) {
+                  return yield* new LocalError({ code: "batchUnknown" });
+                }
                 return {
                   subscription: yield* Scope.provide(PubSub.subscribe(updates), observerScope),
-                  initial: snapshot(),
+                  initial: yield* snapshot,
                 };
               }),
             );
@@ -604,11 +652,14 @@ export const batchesLayer = (
         );
 
         const release = Effect.gen(function* () {
-          if (!terminal(state) || released)
-            return yield* new LocalError({ code: "batchTransition" });
-          released = true;
+          const claimed = yield* Ref.modify(lifecycle, (current: Lifecycle): readonly [boolean, Lifecycle] =>
+            !terminal(current.state) || current.released
+              ? [false, current]
+              : [true, { ...current, released: true }],
+          );
+          if (!claimed) return yield* new LocalError({ code: "batchTransition" });
           yield* cleanup;
-          return snapshot();
+          return yield* snapshot;
         });
 
         return {
@@ -618,7 +669,7 @@ export const batchesLayer = (
             lock.withPermit(confirm(selection).pipe(Effect.uninterruptible)),
           cancel: lock.withPermit(cancel.pipe(Effect.uninterruptible)),
           retry: (ids: BatchItemIds) => lock.withPermit(retry(ids).pipe(Effect.uninterruptible)),
-          snapshot: lock.withPermit(Effect.sync(snapshot)),
+          snapshot: lock.withPermit(snapshot),
           events,
           release: lock.withPermit(release),
         };
@@ -650,7 +701,7 @@ export const batchesLayer = (
             return yield* new LocalError({ code: "batchResumeUnavailable" });
           }
           yield* a1.validate(parsed.session);
-          const id = parsed.resumeId ?? crypto.randomUUID();
+          const id = parsed.resumeId ?? (yield* random.uuidV4());
           const scope = yield* Scope.fork(runtimeScope);
           return yield* Effect.gen(function* () {
             if ((yield* Ref.get(batches)).has(id))
