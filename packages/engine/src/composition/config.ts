@@ -38,6 +38,11 @@ const Printable = Schema.String.check(
 const Dimension = Schema.Union([Positive, Fraction]);
 const Space = Schema.Union([Measure, Spacing]);
 export const Edges = Schema.Union([Space, Schema.Tuple([Space, Space, Space, Space])]);
+const Offset = Schema.Union([
+  Schema.Finite.check(Schema.isBetween({ minimum: -14400, maximum: 14400 })),
+  Spacing,
+]);
+const MarginEdges = Schema.Union([Offset, Schema.Tuple([Offset, Offset, Offset, Offset])]);
 const FontStyle = Schema.Literals(["normal", "italic"]);
 const Weight = Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 900 }));
 export const TextDecoration = Schema.Literals(["underline", "lineThrough"]);
@@ -73,7 +78,7 @@ export const StyleSchema = Schema.Struct({
   ),
   keepTogether: Schema.optional(Schema.Boolean),
   lineHeight: Schema.optional(Positive.check(Schema.isLessThanOrEqualTo(10))),
-  margin: Schema.optional(Edges),
+  margin: Schema.optional(MarginEdges),
   maxHeight: Schema.optional(Dimension),
   maxWidth: Schema.optional(Dimension),
   minHeight: Schema.optional(Dimension),
