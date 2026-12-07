@@ -52,13 +52,14 @@
       "@signature-kit/engine/wasm/file": ["../../packages/engine/src/wasm/file.ts"],
       "@signature-kit/engine/wasm/promise": ["../../packages/engine/src/wasm/promise.ts"],
       "@signature-kit/engine/wasm/node": ["../../packages/engine/src/wasm/node.ts"],
-      "@signature-kit/engine/wasm/canvas": ["../../packages/engine/src/wasm/canvas.ts"],
+      "@signature-kit/engine/wasm/display-list": ["../../packages/engine/src/wasm/display-list.ts"],
       "@signature-kit/browser/client": ["../../packages/browser/src/client.ts"],
+      "@signature-kit/browser/canvas": ["../../packages/browser/src/canvas.ts"],
       "@signature-kit/browser/viewer": ["../../packages/browser/src/viewer.ts"],
-      "@signature-kit/browser/worker-runtime": ["../../packages/browser/src/worker-server.ts"],
+      "@signature-kit/browser/worker-server": ["../../packages/browser/src/worker-server.ts"],
       "@signature-kit/browser/worker": ["../../packages/browser/src/worker.ts"],
       "@signature-kit/browser/signing-worker": ["../../packages/browser/src/signing-worker.ts"],
-      "@signature-kit/browser/signing-worker-runtime": [
+      "@signature-kit/browser/signing-worker-server": [
         "../../packages/browser/src/signing-worker-server.ts"
       ],
       "@signature-kit/browser/worker-telemetry": ["../../packages/browser/src/worker-telemetry.ts"],

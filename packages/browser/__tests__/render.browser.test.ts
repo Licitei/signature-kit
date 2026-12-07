@@ -5,16 +5,17 @@ import standardFontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.tt
 import jbig2WasmUrl from "pdfjs-dist/wasm/jbig2.wasm?url";
 import { describe, expect, it } from "vitest";
 
-import { pdfCoreBrowserLayer } from "../../dist/wasm/browser.js";
+import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
+import { displayListViewport } from "@signature-kit/engine/wasm/display-list";
 import {
-  displayListViewport,
+  displayListImageBlobs,
   paintDisplayList,
   prepareDisplayListImages,
   renderDisplayListImage,
-} from "../../dist/wasm/canvas.js";
-import type { PdfCoreImageSource } from "../../dist/wasm/canvas.js";
-import type { PdfCoreDisplayList } from "../../dist/wasm/config.js";
-import { PdfCore } from "../../dist/wasm/pdf-core.js";
+} from "../src/canvas.js";
+import type { PdfCoreImageSource } from "../src/canvas.js";
+import type { PdfCoreDisplayList } from "@signature-kit/engine/wasm/config";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 
 const SCALE = 1;
 const INK = 245;
@@ -27,8 +28,8 @@ const MIN_REFERENCE_INK = 200;
 
 const fixtures = import.meta.glob<string>(
   [
-    "../../../../crates/pdf/tests/fixtures/pdf/*.pdf",
-    "../../../../crates/pdf/tests/fixtures/pdf/render/*.pdf",
+    "../../../crates/pdf/tests/fixtures/pdf/*.pdf",
+    "../../../crates/pdf/tests/fixtures/pdf/render/*.pdf",
   ],
   {
     query: "?url",
@@ -38,7 +39,7 @@ const fixtures = import.meta.glob<string>(
 );
 
 GlobalWorkerOptions.workerPort = new Worker(
-  new URL("../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url),
+  new URL("../node_modules/pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url),
   { type: "module" },
 );
 
@@ -203,7 +204,7 @@ describe("pdf-core page rendering", () => {
       "optional-content",
     ]) {
       expect(
-        fixtures[`../../../../crates/pdf/tests/fixtures/pdf/render/${name}.pdf`],
+        fixtures[`../../../crates/pdf/tests/fixtures/pdf/render/${name}.pdf`],
         name,
       ).toBeDefined();
     }
@@ -216,7 +217,7 @@ describe("pdf-core page rendering", () => {
       const task = openReference(pdf);
       const reference = await task.promise;
       expect(lists).toHaveLength(reference.numPages);
-      const tolerance = path.startsWith("../../../../crates/pdf/tests/fixtures/pdf/render/")
+      const tolerance = path.startsWith("../../../crates/pdf/tests/fixtures/pdf/render/")
         ? TOLERANCES.exact
         : TOLERANCES.substitutedFonts;
       let inked = 0;
@@ -302,7 +303,7 @@ describe("pdf-core page rendering", () => {
   }, 30_000);
 
   it("keeps upscaled 1-bit images crisp", async () => {
-    const url = fixtures["../../../../crates/pdf/tests/fixtures/pdf/render/qr-upscaled.pdf"];
+    const url = fixtures["../../../crates/pdf/tests/fixtures/pdf/render/qr-upscaled.pdf"];
     if (url === undefined) return expect.fail("qr fixture missing");
     const [list] = await renderList(await fetchBytes(url));
     if (list === undefined) return expect.fail("missing display list");
@@ -320,7 +321,7 @@ describe("pdf-core page rendering", () => {
   }, 30_000);
 
   it("releases decoded images when the paint scope closes", async () => {
-    const url = fixtures["../../../../crates/pdf/tests/fixtures/pdf/render/images.pdf"];
+    const url = fixtures["../../../crates/pdf/tests/fixtures/pdf/render/images.pdf"];
     if (url === undefined) return expect.fail("images fixture missing");
     const [list] = await renderList(await fetchBytes(url));
     if (list === undefined) return expect.fail("missing display list");
@@ -336,6 +337,21 @@ describe("pdf-core page rendering", () => {
       expect(source.width).toBe(0);
       expect(source.height).toBe(0);
     }
+  }, 30_000);
+
+  it("returns decoded images as blobs referenced by image operations", async () => {
+    const [list] = await renderList(
+      singlePage(
+        "q 20 0 0 10 10 10 cm BI /W 2 /H 1 /CS /RGB /BPC 8 /F /AHx ID ff000000ff00> EI Q",
+      ),
+    );
+    if (list === undefined) return expect.fail("missing display list");
+    const images = displayListImageBlobs(list);
+    expect(images).toHaveLength(1);
+    expect(images[0]).toMatchObject({ jpeg: false, width: 2, height: 1 });
+    expect(Array.from(list.blobs[images[0]?.blob ?? 0] ?? [])).toEqual([
+      255, 0, 0, 255, 0, 255, 0, 255,
+    ]);
   }, 30_000);
 
   it("fails with a typed error on malformed display lists", async () => {
@@ -367,7 +383,7 @@ describe("pdf-core page rendering", () => {
   }, 60_000);
 
   it("encodes a page image as PNG at the requested scale", async () => {
-    const url = fixtures["../../../../crates/pdf/tests/fixtures/pdf/links.pdf"];
+    const url = fixtures["../../../crates/pdf/tests/fixtures/pdf/links.pdf"];
     if (url === undefined) return expect.fail("links fixture missing");
     const pdf = await fetchBytes(url);
     const image = await Effect.runPromise(

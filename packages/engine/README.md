@@ -25,7 +25,7 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
 - `@signature-kit/engine/wasm/promise` — `loadPdfCoreBrowser()` and `createPdfCoreClient(module)`: the same operations as `PdfCore`, returning Promises.
 - `@signature-kit/engine/wasm/node` — `loadPdfCoreNode()`: reads `signature-kit.wasm` next to the module with `node:fs` and returns the Promise client.
-- `@signature-kit/engine/wasm/canvas` — browser painter for render display lists: `paintDisplayList`, `prepareDisplayListImages`, `renderDisplayListImage`, `displayListViewport`, and `displayListImageBlobs`. It uses Canvas 2D (`OffscreenCanvas`, `Path2D`, `createImageBitmap`), so it runs in windows and workers.
+- `@signature-kit/engine/wasm/display-list` — `displayListViewport`: the page size and device transform of a render display list. The Canvas 2D painter lives in `@signature-kit/browser/canvas`.
 - `@signature-kit/engine/signature-kit.wasm` — the tools engine for bundlers and custom loaders. `@signature-kit/engine/signature-kit-signing.wasm` is the signing engine.
 
 `WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once. The browser worker loader starts that compile in the background at worker creation; instantiation stays on first use.
@@ -359,7 +359,7 @@ The result is `{ bytes, stats }`. Stats include input/output bytes, object and s
 `renderPages` turns pages into compact display lists; the browser painter draws them with Canvas 2D, so JPEG decoding and anti-aliased rasterization stay in the browser and the wasm module stays small.
 
 ```ts
-import { renderDisplayListImage } from "@signature-kit/engine/wasm/canvas";
+import { renderDisplayListImage } from "@signature-kit/browser/canvas";
 
 const lists = yield * core.renderPages(pdf, { pageIndexes: [0], scale: 150 / 72 });
 const thumbnail = yield * renderDisplayListImage(lists[0]); // { pageIndex, width, height, image: Blob }
