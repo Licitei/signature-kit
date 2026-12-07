@@ -1,4 +1,5 @@
 use alloc::collections::BTreeMap;
+use core::fmt::{Result as FmtResult, Write as _};
 use signature_kit_pdf_core::{
     deflate::zlib_compress,
     failure::{Failure, Outcome},
@@ -226,6 +227,9 @@ impl<'data> Source<'data> {
             Format::Png => pixels(codec::png_pixels(self.bytes)?)?,
             Format::Webp => {
                 let decoded = webp::decode(self.bytes)?;
+                if exif::orientation(decoded.exif) != self.orientation {
+                    return Err(Failure::request("WebP orientation changed between reads"));
+                }
                 (decoded.raster, decoded.icc.to_vec())
             }
         };
@@ -292,6 +296,31 @@ pub(crate) struct Rendition {
     pub(crate) shown: [f64; 2],
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Cache {
+    entries: BTreeMap<(usize, u64, u64), (u32, [f64; 2])>,
+}
+
+impl Cache {
+    pub(crate) fn placed(
+        &mut self,
+        pdf: &mut Composition,
+        key: usize,
+        source: &Source<'_>,
+        photo: &Photo,
+        area: [f64; 2],
+    ) -> Outcome<(u32, [f64; 2])> {
+        let entry = (key, area[0].to_bits(), area[1].to_bits());
+        if let Some(&placed) = self.entries.get(&entry) {
+            return Ok(placed);
+        }
+        let rendition = render(source, photo, area)?;
+        let reference = write(pdf, &rendition.raster, photo.quality)?;
+        let _previous = self.entries.insert(entry, (reference, rendition.shown));
+        Ok((reference, rendition.shown))
+    }
+}
+
 pub(crate) fn render(source: &Source<'_>, photo: &Photo, area: [f64; 2]) -> Outcome<Rendition> {
     let [image_width, image_height] = source.size().map(f64::from);
     let [box_width, box_height] = area.map(|side| side.max(0.01_f64));
@@ -311,7 +340,7 @@ pub(crate) fn render(source: &Source<'_>, photo: &Photo, area: [f64; 2]) -> Outc
         let scale = (box_width / image_width).min(box_height / image_height);
         (
             [image_width, image_height],
-            [0.0, 0.0],
+            [0.0_f64, 0.0_f64],
             [image_width * scale, image_height * scale],
         )
     };
@@ -325,10 +354,10 @@ pub(crate) fn render(source: &Source<'_>, photo: &Photo, area: [f64; 2]) -> Outc
         let shrink = (MAX_OUTPUT_PIXELS / area_pixels).sqrt();
         target = target.map(|side| side * shrink);
     }
-    let target = target.map(|side| pixel_count(side.round().max(1.0_f64)));
+    let pixels_out = target.map(|side| pixel_count(side.round().max(1.0_f64)));
     let ratio = [
-        f64::from(target[0]) / crop_size[0],
-        f64::from(target[1]) / crop_size[1],
+        f64::from(pixels_out[0]) / crop_size[0],
+        f64::from(pixels_out[1]) / crop_size[1],
     ];
     let minimum = [
         pixel_count((image_width * ratio[0]).ceil()),
@@ -340,8 +369,8 @@ pub(crate) fn render(source: &Source<'_>, photo: &Photo, area: [f64; 2]) -> Outc
         f64::from(decoded.height) / image_height,
     ];
     let origin = [
-        pixel_count((crop_origin[0] * scale[0]).floor()),
-        pixel_count((crop_origin[1] * scale[1]).floor()),
+        pixel_offset((crop_origin[0] * scale[0]).floor()),
+        pixel_offset((crop_origin[1] * scale[1]).floor()),
     ];
     let size = [
         pixel_count((crop_size[0] * scale[0]).round())
@@ -350,7 +379,7 @@ pub(crate) fn render(source: &Source<'_>, photo: &Photo, area: [f64; 2]) -> Outc
             .clamp(1, decoded.height.saturating_sub(origin[1]).max(1)),
     ];
     let cropped = decoded.crop(origin, size)?;
-    let fitted = [target[0].min(size[0]), target[1].min(size[1])];
+    let fitted = [pixels_out[0].min(size[0]), pixels_out[1].min(size[1])];
     let mut raster = cropped.resize(fitted)?;
     adjust::apply(&mut raster, &photo.adjustments);
     Ok(Rendition { raster, shown })
@@ -379,31 +408,31 @@ pub(crate) fn write(pdf: &mut Composition, raster: &Raster, quality: u8) -> Outc
         3
     };
     let [width, height] = [raster.width, raster.height];
-    let mask = if alpha {
+    let mask = alpha.then(|| {
         let opacity: Vec<u8> = raster
             .samples
             .chunks_exact(channels)
             .filter_map(|pixel| pixel.last().copied())
             .collect();
-        Some(pdf.stream(
+        pdf.stream(
             &format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"),
             &zlib_compress(&opacity),
-        ))
-    } else {
-        None
-    };
+        )
+    });
     let smask = mask.map_or_else(String::new, |reference| format!(" /SMask {reference} 0 R"));
     let base = format!(
         "/Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8{smask}"
     );
-    if let Some((palette, indices)) = palette(&colors, color_channels) {
-        let count = palette.len() / color_channels;
+    if let Some((count, palette, indices)) = palette(&colors, color_channels) {
         let space = if color_channels == 1 {
             "DeviceGray"
         } else {
             "DeviceRGB"
         };
-        let hex: String = palette.iter().map(|byte| format!("{byte:02X}")).collect();
+        let hex = palette.iter().fold(String::new(), |mut text, byte| {
+            let _written: FmtResult = write!(text, "{byte:02X}");
+            text
+        });
         let indexed = pdf.stream(
             &format!(
                 "{base} /ColorSpace [/Indexed /{space} {} <{hex}>] /Filter /FlateDecode",
@@ -490,31 +519,6 @@ pub(crate) fn parse(reader: &mut Reader<'_>) -> Option<Photo> {
     })
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct Cache {
-    entries: BTreeMap<(usize, u64, u64), (u32, [f64; 2])>,
-}
-
-impl Cache {
-    pub(crate) fn placed(
-        &mut self,
-        pdf: &mut Composition,
-        key: usize,
-        source: &Source<'_>,
-        photo: &Photo,
-        area: [f64; 2],
-    ) -> Outcome<(u32, [f64; 2])> {
-        let entry = (key, area[0].to_bits(), area[1].to_bits());
-        if let Some(&placed) = self.entries.get(&entry) {
-            return Ok(placed);
-        }
-        let rendition = render(source, photo, area)?;
-        let reference = write(pdf, &rendition.raster, photo.quality)?;
-        let _previous = self.entries.insert(entry, (reference, rendition.shown));
-        Ok((reference, rendition.shown))
-    }
-}
-
 pub(crate) fn decode_for_fuzzing(bytes: &[u8]) -> Outcome<[u32; 2]> {
     let source = Source::probe(bytes)?;
     let photo = Photo {
@@ -546,9 +550,9 @@ pub(crate) fn decode_for_fuzzing(bytes: &[u8]) -> Outcome<[u32; 2]> {
     Ok([rendition.raster.width, rendition.raster.height])
 }
 
-fn palette(colors: &[u8], channels: usize) -> Option<(Vec<u8>, Vec<u8>)> {
+fn palette(colors: &[u8], channels: usize) -> Option<(usize, Vec<u8>, Vec<u8>)> {
     let mut table: BTreeMap<[u8; 3], u8> = BTreeMap::new();
-    let mut indices = Vec::with_capacity(colors.len() / channels.max(1));
+    let mut indices = Vec::with_capacity(colors.len());
     for pixel in colors.chunks_exact(channels) {
         let key = [
             pixel.first().copied().unwrap_or_default(),
@@ -556,13 +560,12 @@ fn palette(colors: &[u8], channels: usize) -> Option<(Vec<u8>, Vec<u8>)> {
             pixel.get(2).copied().unwrap_or_default(),
         ];
         let next = table.len();
-        let index = match table.get(&key) {
-            Some(&index) => index,
-            None => {
-                let index = u8::try_from(next).ok()?;
-                let _previous = table.insert(key, index);
-                index
-            }
+        let index = if let Some(&known) = table.get(&key) {
+            known
+        } else {
+            let fresh = u8::try_from(next).ok()?;
+            let _previous = table.insert(key, fresh);
+            fresh
         };
         indices.push(index);
     }
@@ -572,7 +575,7 @@ fn palette(colors: &[u8], channels: usize) -> Option<(Vec<u8>, Vec<u8>)> {
         .iter()
         .flat_map(|(color, _)| color.get(..channels).unwrap_or_default().iter().copied())
         .collect();
-    Some((palette, indices))
+    Some((ordered.len(), palette, indices))
 }
 
 fn pixels(decoded: codec::Pixels) -> Outcome<(Raster, Vec<u8>)> {
@@ -607,6 +610,14 @@ fn pixel_count(value: f64) -> u32 {
     }
 }
 
+fn pixel_offset(value: f64) -> u32 {
+    if value < 1.0_f64 {
+        0
+    } else {
+        pixel_count(value)
+    }
+}
+
 fn unit(value: f64) -> Option<f64> {
     (0.0_f64..=1.0_f64).contains(&value).then_some(value)
 }
@@ -614,12 +625,12 @@ fn unit(value: f64) -> Option<f64> {
 fn webp_exif(bytes: &[u8]) -> &[u8] {
     let mut rest = bytes.get(12..).unwrap_or_default();
     while let Some((header, body)) = rest.split_first_chunk::<8>() {
-        let [a, b, c, d, e, f, g, h] = *header;
-        let length = widen(u32::from_le_bytes([e, f, g, h]));
+        let (tag, size) = header.split_at(4);
+        let length = widen(u32::from_le_bytes(size.try_into().unwrap_or_default()));
         let Some(payload) = body.get(..length) else {
             return &[];
         };
-        if [a, b, c, d] == *b"EXIF" {
+        if tag == b"EXIF" {
             return payload;
         }
         rest = body
@@ -627,4 +638,137 @@ fn webp_exif(bytes: &[u8]) -> &[u8] {
             .unwrap_or_default();
     }
     &[]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WEBP: &[u8] = include_bytes!("../tests/fixtures/webp/lossy.webp");
+    const WEBP_ALPHA: &[u8] = include_bytes!("../tests/fixtures/webp/lossy_alpha.webp");
+    const ROTATED_JPEG: &[u8] = include_bytes!("../../pdf/tests/fixtures/photo/exif_icc.jpg");
+    const FIXTURES: [&[u8]; 13] = [
+        WEBP,
+        WEBP_ALPHA,
+        ROTATED_JPEG,
+        include_bytes!("../tests/fixtures/webp/extended.webp"),
+        include_bytes!("../tests/fixtures/webp/lossless.webp"),
+        include_bytes!("../tests/fixtures/webp/lossless_palette.webp"),
+        include_bytes!("../tests/fixtures/webp/lossy_simple.webp"),
+        include_bytes!("../tests/fixtures/webp/partitions.webp"),
+        include_bytes!("../../pdf/tests/fixtures/photo/cmyk.jpg"),
+        include_bytes!("../../pdf/tests/fixtures/photo/ycck.jpg"),
+        include_bytes!("../../pdf/tests/fixtures/photo/progressive.jpg"),
+        include_bytes!("../../pdf/tests/fixtures/photo/palette.png"),
+        include_bytes!("../../pdf/tests/fixtures/photo/rgba16_interlaced.png"),
+    ];
+
+    fn photo(cover: bool, focus: [f64; 2], dpi: f64) -> Photo {
+        Photo {
+            adjustments: Adjustments::default(),
+            cover,
+            dpi,
+            focus,
+            quality: 80,
+            source: 0,
+        }
+    }
+
+    #[test]
+    fn formats_are_detected_by_signature_not_name() {
+        assert_eq!(Format::sniff(WEBP), Some(Format::Webp));
+        assert_eq!(Format::sniff(ROTATED_JPEG), Some(Format::Jpeg));
+        assert_eq!(Format::sniff(b"GIF89a"), None);
+        assert_eq!(
+            Source::probe(b"GIF89a....")
+                .err()
+                .map(|failure| failure.reason),
+            Some(String::from("Unsupported photo format"))
+        );
+    }
+
+    #[test]
+    fn exif_orientation_swaps_the_display_size() {
+        let source = Source::probe(ROTATED_JPEG).expect("probe");
+        assert_eq!(source.size(), [16, 24]);
+        let rendition =
+            render(&source, &photo(false, [0.5, 0.5], 72.0), [16.0, 24.0]).expect("render");
+        assert_eq!([rendition.raster.width, rendition.raster.height], [16, 24]);
+    }
+
+    #[test]
+    fn cover_crops_to_the_box_around_the_focus() {
+        let source = Source::probe(WEBP).expect("probe");
+        assert_eq!(source.size(), [40, 24]);
+        let left = render(&source, &photo(true, [0.0, 0.5], 72.0), [12.0, 24.0]).expect("left");
+        let right = render(&source, &photo(true, [1.0, 0.5], 72.0), [12.0, 24.0]).expect("right");
+        assert_eq!([left.raster.width, left.raster.height], [12, 24]);
+        assert_eq!(left.shown, [12.0, 24.0]);
+        assert_ne!(left.raster.samples, right.raster.samples);
+        let full = source.decode([40, 24]).expect("decode");
+        let edge = full.crop([28, 0], [12, 24]).expect("crop");
+        assert_eq!(right.raster.samples, edge.samples);
+    }
+
+    #[test]
+    fn contain_keeps_the_aspect_and_never_upscales() {
+        let source = Source::probe(WEBP).expect("probe");
+        let rendition =
+            render(&source, &photo(false, [0.5, 0.5], 600.0), [200.0, 200.0]).expect("render");
+        assert_eq!([rendition.raster.width, rendition.raster.height], [40, 24]);
+        assert_eq!(rendition.shown, [200.0, 120.0]);
+        let small = render(&source, &photo(false, [0.5, 0.5], 72.0), [20.0, 20.0]).expect("small");
+        assert_eq!([small.raster.width, small.raster.height], [20, 12]);
+    }
+
+    #[test]
+    fn alpha_becomes_a_soft_mask_and_posterized_photos_are_indexed() {
+        let source = Source::probe(WEBP_ALPHA).expect("probe");
+        let rendition =
+            render(&source, &photo(false, [0.5, 0.5], 72.0), [33.0, 17.0]).expect("render");
+        let mut pdf = Composition::default();
+        let _image = write(&mut pdf, &rendition.raster, 80).expect("write");
+        let bytes = pdf.finish(1, 1);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/SMask"));
+        assert!(text.contains("/DCTDecode"));
+
+        let mut posterized = photo(false, [0.5, 0.5], 72.0);
+        posterized.adjustments.posterize = 4;
+        let flat = render(
+            &Source::probe(WEBP).expect("probe"),
+            &posterized,
+            [40.0, 24.0],
+        )
+        .expect("posterized");
+        let mut indexed = Composition::default();
+        let _image = write(&mut indexed, &flat.raster, 80).expect("write");
+        let text = String::from_utf8_lossy(&indexed.finish(1, 1)).into_owned();
+        assert!(text.contains("/Indexed /DeviceRGB"));
+        assert!(!text.contains("/DCTDecode"));
+    }
+
+    #[test]
+    fn every_fixture_renders_through_the_whole_pipeline() {
+        for bytes in FIXTURES {
+            let size = decode_for_fuzzing(bytes).expect("fixture");
+            assert!(size[0] > 0 && size[1] > 0);
+        }
+    }
+
+    #[test]
+    fn hostile_bytes_never_panic() {
+        for bytes in FIXTURES {
+            for end in 0..bytes.len() {
+                let _truncated = decode_for_fuzzing(bytes.get(..end).unwrap_or_default());
+            }
+            let mut flipped = bytes.to_vec();
+            for index in (0..flipped.len()).step_by(7) {
+                if let Some(byte) = flipped.get_mut(index) {
+                    *byte ^= 0x5A;
+                }
+                let _mutated = decode_for_fuzzing(&flipped);
+            }
+        }
+    }
 }

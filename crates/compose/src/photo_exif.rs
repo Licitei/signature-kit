@@ -37,13 +37,6 @@ impl Tiff<'_> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the photo pipeline orients rasters once the decoders land"
-    )
-)]
 fn destination(
     orientation: Orientation,
     [x, y]: [usize; 2],
@@ -63,13 +56,6 @@ fn destination(
     })
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the photo pipeline orients rasters once the decoders land"
-    )
-)]
 pub(crate) fn orient(raster: Raster, orientation: Orientation) -> Raster {
     if orientation == Orientation::Normal {
         return raster;
