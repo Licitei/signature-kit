@@ -27,11 +27,10 @@ import {
   Semaphore,
 } from "effect";
 import * as Transferable from "effect/workers/Transferable";
-import { A1Hash, a1Profile, importA1SigningKey } from "./a1-certificate.js";
+import { A1Hash, A1SigningProfile, a1Profile, importA1SigningKey } from "./a1-certificate.js";
 import { A1SessionInfo, LocalTelemetry, Handle, LocalError } from "./rpc.js";
 import type {
   A1OpenInput,
-  A1Profile,
   A1SessionBinding,
   InstanceId,
   PdfInspection,
@@ -105,6 +104,7 @@ export class A1Sessions extends Context.Service<
 const ClonedBytes = Transferable.schema(Schema.Uint8Array, () => []);
 export const SharedA1SessionSchema = Schema.Struct({
   ...A1SessionInfo.fields,
+  profile: A1SigningProfile,
   key: Transferable.schema(Schema.instanceOf(CryptoKey), () => []),
   certificateDer: ClonedBytes,
   chainDer: Schema.Array(ClonedBytes),
@@ -217,7 +217,7 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
 type SessionCertificate = {
   readonly certificateDer: Uint8Array;
   readonly chainDer: readonly Uint8Array[];
-  readonly profile: A1Profile;
+  readonly profile: A1SigningProfile;
   readonly signatureBytes: number;
   readonly cms: Effect.Effect<DetachedSigner, LocalError>;
   readonly hash: A1Hash;
@@ -340,7 +340,8 @@ const a1SessionsLayer = (hash: A1Hash) =>
           if (!installed) return yield* new LocalError({ code: "staleGeneration" });
 
           yield* Effect.annotateCurrentSpan("holderKind", profile.holderKind);
-          return { sessionId, generation, profile };
+          const { brazilian: _brazilian, organization: _organization, ...publicProfile } = profile;
+          return { sessionId, generation, profile: publicProfile };
         }),
         close: () => advance.pipe(Effect.asVoid, Effect.withSpan("local.a1.close")),
         validate: ({ sessionId, generation }) =>

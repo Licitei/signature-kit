@@ -16,8 +16,9 @@ crate-type = ["cdylib"]
 
 [features]
 default = ["tools"]
-signing = ["dep:signature-kit-pdf-core"]
-tools = ["signing"]
+pdf-abi = ["dep:signature-kit-pdf-core"]
+signing = ["pdf-abi", "compose"]
+tools = ["pdf-abi"]
 pdf = ["tools"]
 compose = ["dep:signature-kit-compose"]
 

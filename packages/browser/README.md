@@ -171,10 +171,9 @@ Chromium worker measurements and WASM copy breakdown.
 ## Signing-only worker
 
 `@signature-kit/browser/signing-worker` is a separate worker entry for pages that only
-sign. Its module graph has no composition, canvas rendering or verification code, so a
-production bundle is about half the size of `@signature-kit/browser/worker` (531 KB
-against 964 KB minified, before compression, in the repository benchmark) and boots
-sooner. It answers the same `LocalRpcs` protocol: documents, inspection, A1 sessions,
+sign. It compiles `signature-kit-signing.wasm` in the background and shares the
+module with its signing helpers. The module composes vector signature badges and
+subsets their fonts. It answers the same `LocalRpcs` protocol: documents, inspection, A1 sessions,
 signature fields, preparation, confirmation, batches and telemetry work as in the full
 worker. The signing-only worker returns `operationUnavailable` for `composePdf`,
 `renderPage`, `optimizePdf`, `verifyPdf` and `comparePdf`.

@@ -2,8 +2,14 @@ import { decode, oidString } from "./asn1/asn1.js";
 import type { Asn1Node } from "./asn1/asn1.js";
 import { parseX509 } from "./certificates/certificate.js";
 import { Effect, Schema } from "effect";
-import { LocalError } from "./rpc.js";
-import type { A1Profile } from "./rpc.js";
+import { BrazilianFieldsSchema } from "./certificates/config.js";
+import { A1Profile, LocalError } from "./rpc.js";
+export const A1SigningProfile = Schema.Struct({
+  ...A1Profile.fields,
+  organization: Schema.NullOr(Schema.String),
+  brazilian: BrazilianFieldsSchema,
+});
+export type A1SigningProfile = typeof A1SigningProfile.Type;
 
 export const A1Hash = Schema.Literals(["SHA-256", "SHA-384", "SHA-512"]);
 export type A1Hash = (typeof A1Hash)["Type"];
@@ -87,11 +93,13 @@ export const a1Profile = Effect.fn(function* (der: Uint8Array) {
   return {
     holderKind: identity.holderKind,
     subjectName: certificate.subject.commonName ?? certificate.subject.raw,
+    organization: certificate.subject.organization,
+    brazilian: identity.brazilian,
     notBefore: certificate.validity.notBefore,
     notAfter: certificate.validity.notAfter,
     issuerName: certificate.issuer.commonName ?? certificate.issuer.raw,
     fingerprintSha256,
-  } satisfies A1Profile;
+  } satisfies A1SigningProfile;
 });
 
 export const importA1SigningKey = (pkcs8: Uint8Array, hash: A1Hash) =>

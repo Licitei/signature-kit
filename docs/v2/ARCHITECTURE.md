@@ -42,20 +42,23 @@ Delivery order is fixed:
   the tools engine (text, book, tables, render, edit, merge, optimize, transform,
   split, create, and the lazy viewer). `signature-kit-signing.wasm` is the signing
   engine (inspect, findText, sha2, signature fields, preparation, revision changes
-  and completion, signature appearance, DSS, DocTimeStamp, and validation data).
+  and completion, signature appearance and badge composition, DSS, DocTimeStamp,
+  and validation data).
   The Cargo workspace builds both from the `crates/wasm` cdylib: `tools` (the default, and the `pdf`
   alias) and `signing`. `crates/pdf` is an rlib. A new ABI operation goes in the
   signing engine only when the signing-only worker or a signing helper calls it;
   book, render, JPEG recompression, and PDF editing are tools operations.
-  Letterheads use the separate `compose.wasm` module through the tools worker.
+  The tools worker uses the separate `compose.wasm` module for letterheads.
+  The signing worker and its helpers use the signing module for badge composition
+  and font subsetting.
   The signing worker compiles the signing module
   in the background at startup. A tools worker compiles the tools module, and
   compiles the signing module as well when it starts signing helpers. Helpers
   receive the signing module. Compilation does not block the handshake.
 - `@signature-kit/browser/worker` assembles the worker RPC server from the public
   engine subpaths. `@signature-kit/browser/signing-worker` assembles the same
-  protocol. Composition, canvas rendering, optimization and verification report
-  `operationUnavailable` on that worker. Pages that only sign load about half the code.
+  protocol. Standalone composition, canvas rendering, optimization and verification
+  report `operationUnavailable` on that worker.
   Verification lives in its own `PdfVerification` service, and the CMS signer is
   built on the in-house ASN.1 module, so the signing graph does not include PKI.js. `/client` provides the page-side client layer and `/viewer`
   paints pages and transforms between PDF user space and canvas pixels.

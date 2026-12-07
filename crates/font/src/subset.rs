@@ -62,6 +62,31 @@ impl GlyphSet {
             widths,
         })
     }
+
+    #[inline]
+    #[must_use]
+    pub fn subset_tag(&self, face: &Face<'_>) -> [u8; 6] {
+        let checksum = face
+            .table(*b"head")
+            .and_then(|table| read_u32(table, 8))
+            .unwrap_or_default();
+        let mut hash = self
+            .entries
+            .iter()
+            .fold(checksum, |tag, &(character, glyph)| {
+                tag.wrapping_mul(16_777_619)
+                    ^ u32::from(character).rotate_left(16)
+                    ^ u32::from(glyph)
+            });
+        let mut tag = [b'A'; 6];
+        for letter in &mut tag {
+            *letter = letter.saturating_add(
+                u8::try_from(hash.checked_rem(26).unwrap_or_default()).unwrap_or_default(),
+            );
+            hash = hash.checked_div(26).unwrap_or_default();
+        }
+        tag
+    }
 }
 
 fn to_unicode(entries: &[(char, u16)]) -> Option<String> {

@@ -64,7 +64,6 @@ const viewerHandlers = Effect.gen(function* () {
 
 const fullHandlersLayer = localHandlersLayer(viewerHandlers).pipe(
   Layer.provide(pdfVerificationLayer),
-  Layer.provide(composeBrowserLayer),
 );
 
 export const localWorker = (
@@ -78,4 +77,5 @@ export const localWorker = (
     options,
     createSigningHelper,
     workerModuleLoaderLayer(createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0),
+    composeBrowserLayer,
   );

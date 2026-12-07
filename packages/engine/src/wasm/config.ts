@@ -987,6 +987,7 @@ const pdfSignatureAppearanceSchema = Schema.Union([
       }),
     ),
   }),
+  Schema.Struct({ kind: Schema.Literal("vector"), pdf: Schema.Uint8Array }),
 ]);
 
 const pdfSignaturePlacement = {

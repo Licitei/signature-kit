@@ -5,6 +5,7 @@ import type * as Rpc from "effect/rpc/Rpc";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { Batches, batchesLayer } from "@signature-kit/engine/batches";
+import type { ComposeRuntime } from "@signature-kit/engine/compose";
 import {
   A1Sessions,
   Documents,
@@ -27,13 +28,15 @@ import {
   signingHelperHandlersLayer,
 } from "@signature-kit/engine/signing-helper";
 import { localTelemetryLayer, TelemetryOptionsSchema } from "@signature-kit/engine/telemetry";
+import { composeFromModuleLayer } from "@signature-kit/engine/wasm/compose";
 import { signingWorkerModuleLoaderLayer } from "@signature-kit/engine/wasm/signing-browser";
 import {
   PdfCoreModule,
+  SigningModuleLoader,
   pdfCoreLazyModuleLayer,
   pdfCoreModuleLayer,
 } from "@signature-kit/engine/wasm/pdf-core";
-import type { PdfCoreModuleLoader, SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
+import type { PdfCoreModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
 import { batchDatabase, indexedDbBatchStorageLayer } from "./batch-storage.js";
 import { SigningPoolSizeSchema, signingPoolLayer } from "./signing-pool.js";
 
@@ -131,11 +134,13 @@ const defaultBatchConfig = (concurrency: number) => ({
   eventCapacity: 128,
 });
 
+const signingComposeLayer = Layer.unwrap(Effect.map(SigningModuleLoader, composeFromModuleLayer));
+
 export const localWorkerRuntime = <E>(
   handlers: Layer.Layer<
     Rpc.ToHandler<RpcGroup.Rpcs<typeof LocalRpcs>>,
     E,
-    LocalRuntime | Documents | A1Sessions | PdfEngine | PdfSignatures | Batches
+    LocalRuntime | Documents | A1Sessions | PdfEngine | PdfSignatures | Batches | ComposeRuntime
   >,
   telemetry: boolean,
   options: LocalWorkerOptions,
@@ -143,6 +148,7 @@ export const localWorkerRuntime = <E>(
   moduleLoader: Layer.Layer<
     PdfCoreModuleLoader | SigningModuleLoader
   > = signingWorkerModuleLoaderLayer,
+  composeLayer: Layer.Layer<ComposeRuntime, never, SigningModuleLoader> = signingComposeLayer,
 ) => {
   const helpers = createSigningHelper === undefined ? 0 : (options.signingWorkers ?? 0);
   const pool =
@@ -165,6 +171,7 @@ export const localWorkerRuntime = <E>(
           Layer.provide(options.resumeBatches === true ? resumeLayer : Layer.empty),
           Layer.provide(pool ?? Layer.empty),
           Layer.provide(pdfSignaturesLayer),
+          Layer.provide(composeLayer),
           Layer.provide(pdfEngineLayer),
           Layer.provide(localRuntimeLayer()),
           Layer.provide(pdfCoreLazyModuleLayer),
@@ -200,6 +207,7 @@ export const signingHelperWorker = (bootstrap: unknown) =>
           Layer.provide(
             signingHelperHandlersLayer.pipe(
               Layer.provide(pdfSignaturesLayer),
+              Layer.provide(composeFromModuleLayer(Effect.succeed(module))),
               Layer.provide(pdfEngineLayer),
               Layer.provide(localRuntimeLayer()),
               Layer.provide(pdfCoreModuleLayer),

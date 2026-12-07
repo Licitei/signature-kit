@@ -25,7 +25,7 @@ const anchoredPdf = () => {
   ]);
 };
 
-it("signs single documents and batches offline on the signing-only worker entry", async () => {
+it("signs documents and batches with vector badges offline on the signing-only worker", async () => {
   const program = Effect.gen(function* () {
     const client = yield* LocalClient;
     const pfx = yield* Effect.promise(async () => {
@@ -61,7 +61,7 @@ it("signs single documents and batches offline on the signing-only worker entry"
         position: "below",
         size: { width: 160, height: 48 },
       },
-      appearance: { kind: "visible" },
+      appearance: { kind: "badge" },
       policy: "icpBrasilAdRbV11",
     });
     expect(preparation.widget).toMatchObject({ kind: "visible", page: 1 });
@@ -81,7 +81,7 @@ it("signs single documents and batches offline on the signing-only worker entry"
       documents: [first, ...rest],
       template: {
         field: { kind: "create", name: "Batch", page: 0, rect: [32, 28, 192, 76] },
-        appearance: { kind: "visible" },
+        appearance: { kind: "badge" },
         policy: "cades",
       },
     });

@@ -105,7 +105,8 @@ export const encodePrepareSignature = (request: PdfCorePrepareSignatureRequest):
     if (value !== undefined) writer.text(value);
   }
   writeLock(writer, lock);
-  writer.u32(appearance.kind === "visible" ? 1 : 0);
+  writer.u32(appearance.kind === "vector" ? 2 : appearance.kind === "visible" ? 1 : 0);
+  if (appearance.kind === "vector") writer.bytes(appearance.pdf);
   if (appearance.kind === "visible") {
     writer.u32(appearance.lines.length);
     for (const line of appearance.lines) {
@@ -223,7 +224,11 @@ const readField = (reader: PayloadReader) => {
     const page = reader.u32();
     const rect =
       reader.u32() === 0 ? undefined : [reader.f64(), reader.f64(), reader.f64(), reader.f64()];
-    return { ref: widgetRef, page: page === absentPage ? undefined : page, rect };
+    return {
+      ref: widgetRef,
+      page: page === absentPage ? undefined : page,
+      rect,
+    };
   });
   return { name, ref, signed: (flags & 1) !== 0, signature, lock, widgets };
 };

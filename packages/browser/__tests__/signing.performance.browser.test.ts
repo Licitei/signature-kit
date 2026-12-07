@@ -37,6 +37,7 @@ const nearest = (values: ReadonlyArray<number>, p: number) => {
 };
 const round = (value: number) => Math.round(value * 100) / 100;
 const summary = (values: ReadonlyArray<number>) => ({
+  min: round(nearest(values, 0)),
   p50: round(nearest(values, 0.5)),
   p95: round(nearest(values, 0.95)),
   n: values.length,
@@ -208,7 +209,7 @@ const fixtures = Effect.gen(function* () {
   ] satisfies ReadonlyArray<Fixture>;
 });
 
-const signOnce = (fixture: Fixture, session: A1SessionBinding) =>
+const signOnce = (fixture: Fixture, session: A1SessionBinding, render = false) =>
   Effect.gen(function* () {
     const client = yield* LocalClient;
     const { value: source, ms: openMs } = yield* timed(client.openDocument(fixture.bytes));
@@ -222,6 +223,20 @@ const signOnce = (fixture: Fixture, session: A1SessionBinding) =>
       client.exportDocument(receipt.signedRevision.handle),
     );
     expect(signed.byteLength).toBe(receipt.signedRevision.byteLength);
+    const renderMs = render
+      ? yield* timed(
+          client.renderPage({
+            handle: receipt.signedRevision.handle,
+            pageIndex: 0,
+            scale: 2,
+          }),
+        ).pipe(
+          Effect.map(({ value, ms }) => {
+            value.bitmap.close();
+            return ms;
+          }),
+        )
+      : 0;
     yield* client.releasePdf(preparation.preparationId);
     yield* client.releaseDocument(preparation.previewRevision.handle);
     yield* client.releaseDocument(receipt.signedRevision.handle);
@@ -232,6 +247,8 @@ const signOnce = (fixture: Fixture, session: A1SessionBinding) =>
       confirmMs,
       exportMs,
       totalMs: openMs + prepareMs + confirmMs + exportMs,
+      renderMs,
+      signedBytes: signed.byteLength,
     };
   });
 
@@ -309,7 +326,11 @@ const coldTraced = (fixture: Fixture) =>
     }),
   );
 
-const batchRun = (count: number, session: A1SessionBinding) =>
+const batchRun = (
+  count: number,
+  session: A1SessionBinding,
+  appearance: PdfPrepareOptions["appearance"] = { kind: "visible" },
+) =>
   Effect.scoped(
     Effect.gen(function* () {
       const client = yield* LocalClient;
@@ -330,7 +351,7 @@ const batchRun = (count: number, session: A1SessionBinding) =>
           documents: [first, ...rest],
           template: {
             field: { kind: "existing", name: "assinatura-contratante" },
-            appearance: { kind: "visible" },
+            appearance,
             policy: "cades",
           },
         }),
@@ -633,4 +654,67 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
   for (const { name, measured, limit } of gates) {
     expect.soft(measured, name).toBeLessThanOrEqual(limit);
   }
+}, 900_000);
+
+it("compares vector badge and text-only signing in paired Chromium trials", async () => {
+  const results = await Effect.runPromise(
+    Effect.gen(function* () {
+      const client = yield* LocalClient;
+      const revision = yield* client.composePdf({ document: contractTemplate(1) });
+      const bytes = yield* client.exportDocument(revision.handle);
+      yield* client.releaseDocument(revision.handle);
+      const session = yield* openSession;
+      yield* client.prewarm();
+
+      const run = (badge: boolean) => {
+        const appearance: PdfPrepareOptions["appearance"] = badge
+          ? { kind: "badge" }
+          : { kind: "visible" };
+        return Effect.gen(function* () {
+          const single = yield* signOnce(
+            {
+              name: "contract-1p",
+              bytes,
+              options: (binding) => ({ ...contractOptions(binding), appearance }),
+              warmups: 0,
+              samples: 1,
+            },
+            session,
+            true,
+          );
+          const batch = yield* batchRun(200, session, appearance);
+          return {
+            badge,
+            singlePrepareMs: single.prepareMs,
+            renderMs: single.renderMs,
+            signedBytes: single.signedBytes,
+            batchPrepareMs: batch.prepareMs,
+            batchTotalMs: batch.totalMs,
+          };
+        });
+      };
+      const firstBadge = yield* run(true);
+      yield* run(false);
+      yield* blockNetwork;
+      const pairs = yield* Effect.forEach(
+        Array.from({ length: 9 }, (_, index) => index),
+        (index) => Effect.forEach(index % 2 === 0 ? [false, true] : [true, false], run),
+      );
+      const rows = pairs.flat();
+      yield* client.closeA1();
+      const summarizeMode = (badge: boolean) =>
+        summarize(
+          rows.filter((row) => row.badge === badge).map(({ badge: _badge, ...timings }) => timings),
+        );
+      return { firstBadge, withoutBadge: summarizeMode(false), withBadge: summarizeMode(true) };
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        localClientLayer(plainWorker(poolSize), { requestTimeout: Duration.seconds(120) }),
+      ),
+    ),
+  );
+  const json = JSON.stringify(results, null, 2);
+  console.info(json);
+  await commands.writeBenchmark("signing-badge", json);
 }, 900_000);

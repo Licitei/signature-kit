@@ -25,6 +25,7 @@ pub(crate) struct Letter {
 pub(crate) struct Line {
     pub(crate) alignment: u8,
     pub(crate) decorated: bool,
+    pub(crate) fitted: bool,
     pub(crate) height: f64,
     pub(crate) letters: Vec<Letter>,
     pub(crate) offset: f64,
@@ -190,7 +191,9 @@ fn split_at(line: &mut Line, index: usize) -> Vec<Letter> {
 fn finish(mut line: Line, style: &Style, width: f64, wrapped: bool, decorated: bool) -> Line {
     line.alignment = style.text_align;
     line.decorated = decorated;
-    line.height = line.size.max(11.0) * style.line_height;
+    line.fitted = style.fit_single_line();
+    let minimum = if line.fitted { 0.0_f64 } else { 11.0_f64 };
+    line.height = line.size.max(minimum) * style.line_height;
     let free = (width - line.width).max(0.0);
     match style.text_align {
         1 => line.offset = free * 0.5_f64,
@@ -212,6 +215,42 @@ fn finish(mut line: Line, style: &Style, width: f64, wrapped: bool, decorated: b
     line
 }
 
+fn fit_line(mut line: Line, fonts: &[FontMetrics<'_, '_>], width: f64) -> Outcome<Line> {
+    let factor = (width / line.width).clamp(0.8_f64, 1.0_f64);
+    if factor < 1.0_f64 {
+        line.width *= factor;
+        line.size *= factor;
+        for letter in &mut line.letters {
+            letter.advance *= factor;
+            letter.kern *= factor;
+            letter.style.size *= factor;
+            letter.style.tracking *= factor;
+        }
+    }
+    if line.width > width
+        && let Some(last) = line.letters.last()
+    {
+        let style = last.style;
+        let mut ellipsis = Line::default();
+        add_letter(&mut ellipsis, fonts, style, Symbol::Character('\u{2026}'))?;
+        while let Some(letter) = line.letters.pop() {
+            line.width -= letter.advance + letter.kern;
+            if line.width + ellipsis.width > width {
+                continue;
+            }
+            add_letter(&mut line, fonts, style, Symbol::Character('\u{2026}'))?;
+            if line.width <= width {
+                return Ok(line);
+            }
+            let Some(removed) = line.letters.pop() else {
+                break;
+            };
+            line.width -= removed.advance + removed.kern;
+        }
+    }
+    Ok(line)
+}
+
 pub(crate) fn lines(
     fonts: &[FontMetrics<'_, '_>],
     runs: &[Run<'_>],
@@ -221,6 +260,21 @@ pub(crate) fn lines(
     let decorated = runs.iter().any(|run| run.style.decoration() != 0);
     let mut lines = Vec::new();
     let mut line = Line::default();
+    if style.fit_single_line() {
+        for token in tokens(runs) {
+            match token {
+                Token::Break => break,
+                Token::Soft => (),
+                Token::Letter(appearance, symbol) => {
+                    add_letter(&mut line, fonts, appearance, symbol)?;
+                }
+            }
+        }
+        let fitted = fit_line(line, fonts, width)?;
+        return Ok(vec![Rc::new(finish(
+            fitted, style, width, false, decorated,
+        ))]);
+    }
     let mut edge = 0_usize;
     for token in tokens(runs) {
         match token {
