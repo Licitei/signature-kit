@@ -8,16 +8,28 @@
 
 extern crate alloc;
 
+#[cfg(feature = "graphics")]
 mod blue;
+#[cfg(feature = "graphics")]
 mod dither;
 mod draw;
 mod images;
 mod layout;
+#[cfg(feature = "graphics")]
+mod mosaic;
+#[cfg(feature = "graphics")]
 mod noise;
+#[cfg(feature = "graphics")]
+mod outline;
 mod pdf;
+#[cfg(not(feature = "graphics"))]
+mod plain;
 mod spec;
 mod text;
 mod vector;
+
+#[cfg(not(feature = "graphics"))]
+use plain as dither;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;

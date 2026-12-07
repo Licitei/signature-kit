@@ -8,7 +8,7 @@ use signature_kit_pdf_core::write::Composition;
 use crate::layout::Area;
 use crate::vector::{Drawing, Gradient, Group, Paint, Segment, Shape, Source, Stop, Stroke, Tint};
 
-const BLENDS: [&str; 6] = [
+pub(crate) const BLENDS: [&str; 6] = [
     "Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten",
 ];
 pub(crate) const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];

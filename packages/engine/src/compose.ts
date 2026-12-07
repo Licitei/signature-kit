@@ -5,6 +5,7 @@ import type {
   ComposeFont,
   ComposeNode,
   DitherArt,
+  GlyphArt,
   ComposeOptions,
   ComposePage,
   Gradient,
@@ -37,6 +38,8 @@ export type {
   DitherArt,
   DitherMethod,
   DitherSource,
+  GlyphArt,
+  GlyphMarks,
   ComposeNode,
   ComposeOptions,
   ComposePage,
@@ -215,6 +218,12 @@ export const Drawing = (
 
 export const Dither = (art: DitherArt, style: Style = {}): ComposeNode => ({
   kind: "dither",
+  style,
+  ...art,
+});
+
+export const Glyphs = (art: GlyphArt, style: Style = {}): ComposeNode => ({
+  kind: "glyphs",
   style,
   ...art,
 });

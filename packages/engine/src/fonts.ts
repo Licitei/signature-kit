@@ -70,10 +70,23 @@ const facesOf = (
       note({ ...appearance, ...node.markerStyle });
       for (const child of node.items) facesOf(child, appearance, found, family);
       return;
+    case "dither":
+    case "glyphs": {
+      const faces = [
+        node.source.kind === "text" ? { fallback: family, face: node.source } : undefined,
+        node.kind === "glyphs" && (node.marks.kind === "characters" || node.marks.kind === "sequence")
+          ? { fallback: "Plex Mono", face: node.marks }
+          : undefined,
+      ];
+      for (const entry of faces) {
+        if (entry !== undefined)
+          note({ family: entry.face.family ?? entry.fallback, fontWeight: entry.face.fontWeight });
+      }
+      return;
+    }
     case "image":
     case "shape":
     case "drawing":
-    case "dither":
     case "anchor":
     case "pageBreak":
       return;

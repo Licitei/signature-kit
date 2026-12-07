@@ -1,10 +1,11 @@
 import { Effect, Match } from "effect";
-import { ComposeError, DitherMethod } from "./config.js";
+import { BlendMode, ComposeError, DitherMethod } from "./config.js";
 import type {
   ComposeDocument,
   ComposeFont,
   ComposeNode,
   ComposeOptions,
+  DitherSource,
   Inline,
   ListMarker,
   PathCommand,
@@ -149,6 +150,7 @@ function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): v
   wire.number(dimension(value.basis));
   wire.number(value.lineHeight ?? 1.24);
   if (rotate !== 0) wire.number(rotate);
+  if (value.fitSingleLine === true) wire.number(value.fitMinScale ?? 0.8);
   if (extended) {
     for (const side of sides) wire.number(side ?? 0);
     wire.number(indent);
@@ -176,6 +178,8 @@ function faceKey(font: Pick<ComposeFont, "family" | "style" | "weight">): string
   return `${font.family}/${font.style}/${font.weight}`;
 }
 
+type ArtNode = Extract<ComposeNode, { kind: "dither" | "glyphs" }>;
+type ArtFace = Pick<TextStyle, "family" | "fontWeight">;
 type FaceRequest = Pick<ComposeFont, "family" | "style" | "weight">;
 
 export const nearestFace = <F extends FaceRequest>(
@@ -230,6 +234,74 @@ class Encoder {
     this.fontIndexes.set(key, index);
     this.fontIndexes.set(resolved, index);
     return index;
+  }
+
+  private *artFace(face: ArtFace, fallback: string) {
+    const family = face.family ?? fallback;
+    const weight = face.fontWeight ?? 400;
+    const index = this.face({ family, style: "normal", weight });
+    if (index === undefined) {
+      return yield* new ComposeError({
+        code: "invalidFont",
+        reason: `Missing font face ${family} ${weight} normal`,
+      });
+    }
+    return index;
+  }
+
+  private *source(source: DitherSource) {
+    if (source.kind === "image" && !rasterImage(source.bytes)) {
+      return yield* new ComposeError({
+        code: "unsupportedImage",
+        reason:
+          "Dither sources must be PNG or JPEG bytes; convert other formats at the application edge",
+      });
+    }
+    return undefined;
+  }
+
+  private *tone(node: ArtNode) {
+    const { wire } = this;
+    const { source } = node;
+    switch (source.kind) {
+      case "image":
+        wire.byte(0);
+        wire.word(this.image(source.bytes));
+        wire.byte(source.fit === "contain" ? 0 : 1);
+        break;
+      case "linear":
+        wire.byte(1);
+        wire.number(source.angle ?? 90);
+        break;
+      case "radial":
+        wire.byte(2);
+        wire.number(source.center?.[0] ?? 0.5);
+        wire.number(source.center?.[1] ?? 0.5);
+        wire.number(source.radius ?? 0.5);
+        break;
+      case "noise":
+        wire.byte(3);
+        wire.word(source.seed ?? 1);
+        wire.number(source.scale ?? 48);
+        wire.byte(source.octaves ?? 4);
+        wire.byte(source.bands ?? 0);
+        break;
+      case "text":
+        wire.byte(4);
+        wire.word(yield* this.artFace(source, this.family));
+        wire.byte(["left", "center", "right"].indexOf(source.align ?? "left"));
+        wire.text(source.text);
+        break;
+    }
+    if (node.kind === "dither") {
+      wire.byte(DitherMethod.literals.indexOf(node.method ?? "blueNoise"));
+      wire.number(node.cell ?? 1.5);
+      wire.number(node.angle ?? 45);
+      wire.number(node.period ?? 6);
+    }
+    wire.number(node.brightness ?? 0);
+    wire.number(node.contrast ?? 0);
+    wire.number(node.gamma ?? 1);
   }
 
   private *run(value: Inline, parent: TextStyle) {
@@ -349,56 +421,10 @@ class Encoder {
         drawing(wire, node, this.colors);
         return;
       case "dither": {
-        const { source } = node;
-        if (source.kind === "image" && !rasterImage(source.bytes)) {
-          return yield* new ComposeError({
-            code: "unsupportedImage",
-            reason:
-              "Dither sources must be PNG or JPEG bytes; convert other formats at the application edge",
-          });
-        }
+        yield* this.source(node.source);
         wire.byte(35);
         style(wire, node.style, this.colors);
-        switch (source.kind) {
-          case "image":
-            wire.byte(0);
-            wire.word(this.image(source.bytes));
-            wire.byte(source.fit === "contain" ? 0 : 1);
-            break;
-          case "linear":
-            wire.byte(1);
-            wire.number(source.angle ?? 90);
-            break;
-          case "radial":
-            wire.byte(2);
-            wire.number(source.center?.[0] ?? 0.5);
-            wire.number(source.center?.[1] ?? 0.5);
-            wire.number(source.radius ?? 0.5);
-            break;
-          case "noise":
-            wire.byte(3);
-            wire.word(source.seed ?? 1);
-            wire.number(source.scale ?? 48);
-            wire.byte(source.octaves ?? 4);
-            break;
-          case "ridges":
-            wire.byte(4);
-            wire.word(source.seed ?? 1);
-            wire.byte(source.layers ?? 4);
-            wire.number(source.horizon ?? 0.42);
-            wire.number(source.relief ?? 0.6);
-            wire.number(source.mesa ?? 0.7);
-            wire.number(source.sky ?? 0.84);
-            wire.number(source.light ?? 0.5);
-            break;
-        }
-        wire.byte(DitherMethod.literals.indexOf(node.method ?? "blueNoise"));
-        wire.number(node.cell ?? 1.5);
-        wire.number(node.angle ?? 45);
-        wire.number(node.period ?? 6);
-        wire.number(node.brightness ?? 0);
-        wire.number(node.contrast ?? 0);
-        wire.number(node.gamma ?? 1);
+        yield* this.tone(node);
         if (node.fade === undefined) wire.byte(0);
         else {
           wire.byte(1);
@@ -407,6 +433,41 @@ class Encoder {
           wire.number(node.fade.to);
         }
         wire.byte(node.knockout === true ? 1 : 0);
+        wire.byte(BlendMode.literals.indexOf(node.blend ?? "normal"));
+        wire.word(node.palette.length);
+        for (const entry of node.palette) wire.word(color(this.colors, entry) & 0xffffff);
+        return;
+      }
+      case "glyphs": {
+        const { marks } = node;
+        yield* this.source(node.source);
+        wire.byte(36);
+        style(wire, node.style, this.colors);
+        yield* this.tone(node);
+        switch (marks.kind) {
+          case "characters":
+            wire.byte(0);
+            wire.word(yield* this.artFace(marks, "Plex Mono"));
+            wire.text(marks.ramp);
+            break;
+          case "sequence":
+            wire.byte(1);
+            wire.word(yield* this.artFace(marks, "Plex Mono"));
+            wire.text(marks.text);
+            break;
+          case "dots":
+            wire.byte(2);
+            break;
+          case "squares":
+            wire.byte(3);
+            break;
+        }
+        wire.number(node.size);
+        wire.number(node.pitch?.[0] ?? node.size * 0.6);
+        wire.number(node.pitch?.[1] ?? node.size);
+        wire.number(node.threshold ?? 0.5);
+        wire.byte(node.dither === true ? 1 : 0);
+        wire.byte(BlendMode.literals.indexOf(node.blend ?? "normal"));
         wire.word(node.palette.length);
         for (const entry of node.palette) wire.word(color(this.colors, entry) & 0xffffff);
         return;

@@ -11,10 +11,16 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
-use crate::dither::Dither;
+use crate::dither::Art;
+#[cfg(feature = "graphics")]
+use crate::dither::Scene;
+#[cfg(feature = "graphics")]
+use crate::draw::BLENDS;
 use crate::draw::{Canvas, IDENTITY, Matrix, Resources, State, clip, concat};
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
+#[cfg(feature = "graphics")]
+use crate::mosaic::Sheet;
 use crate::spec::{PathCommand, TextStyle, link_allowed};
 use crate::text::{Letter, Line, Symbol, glyph};
 
@@ -34,6 +40,13 @@ enum ImageFit {
 struct Writer<'data> {
     adjustments: HashMap<u64, String>,
     artwork: String,
+    #[cfg_attr(
+        not(feature = "graphics"),
+        expect(
+            dead_code,
+            reason = "art is cached only when the graphics feature is enabled"
+        )
+    )]
     dithers: HashMap<String, (u32, [f64; 2])>,
     faces: &'data [Face<'data>],
     fields: BTreeMap<String, u32>,
@@ -134,31 +147,63 @@ impl Writer<'_> {
         Ok(width)
     }
 
-    fn dither(
-        &mut self,
-        out: &mut String,
-        height: f64,
-        area: Area,
-        dither: &Dither,
-    ) -> Outcome<()> {
+    #[cfg(not(feature = "graphics"))]
+    #[expect(
+        clippy::unused_self,
+        reason = "mirrors the graphics build, where art is rasterised into the document"
+    )]
+    const fn dither(&self, _out: &mut String, _height: f64, _area: Area, art: &Art) -> Outcome<()> {
+        match art.0 {}
+    }
+
+    #[cfg(feature = "graphics")]
+    fn dither(&mut self, out: &mut String, height: f64, area: Area, art: &Art) -> Outcome<()> {
+        let scene = Scene {
+            faces: self.faces,
+            images: self.images,
+        };
+        let blend = match art {
+            Art::Mosaic(mosaic) => mosaic.blend,
+            Art::Raster(dither) => dither.blend,
+        };
+        if blend != 0 {
+            let key = 2_000_u16.saturating_add(u16::from(blend));
+            if let Entry::Vacant(entry) = self.opacities.entry(key) {
+                let mode = BLENDS.get(usize::from(blend)).copied().unwrap_or("Normal");
+                let object = self.pdf.add(format!("<< /Type /ExtGState /BM /{mode} >>"));
+                let _: &mut u32 = entry.insert(object);
+            }
+            let _state: FmtResult = writeln!(out, "/GS{key} gs");
+        }
+        let lower = height - area.y - area.height;
+        let _clip: FmtResult = writeln!(
+            out,
+            "{:.4} {lower:.4} {:.4} {:.4} re W n",
+            area.x, area.width, area.height
+        );
+        let dither = match art {
+            Art::Mosaic(mosaic) => {
+                let mut sheet = Sheet {
+                    forms: &mut self.dithers,
+                    names: &mut self.artwork,
+                    pdf: &mut self.pdf,
+                };
+                return mosaic.place(out, &mut sheet, scene, height, area);
+            }
+            Art::Raster(dither) => dither,
+        };
         let key = dither.key(area.width, area.height);
         let (reference, [wide, tall]) = if let Some(known) = self.dithers.get(&key) {
             *known
         } else {
-            let raster = dither.raster(area.width, area.height, self.images)?;
+            let raster = dither.raster(area.width, area.height, scene)?;
             let reference = raster.write(&mut self.pdf, dither);
             let entry = (reference, raster.size(dither.cell));
             let _name: FmtResult = write!(self.artwork, "/D{reference} {reference} 0 R ");
             let _known: Option<(u32, [f64; 2])> = self.dithers.insert(key, entry);
             entry
         };
-        let lower = height - area.y - area.height;
         let base = height - area.y - tall;
-        let _clip: FmtResult = writeln!(
-            out,
-            "{:.4} {lower:.4} {:.4} {:.4} re W n",
-            area.x, area.width, area.height
-        );
         if dither.stencil() {
             let color = dither.palette.first().copied().unwrap_or_default();
             let [_, red, green, blue] = color
@@ -980,6 +1025,7 @@ mod tests {
             basis: 0.0,
             border: NO_COLOR,
             border_width: 0.0,
+            fit: 0.8,
             flags: 3,
             gap: 0.0,
             grow: 0.0,

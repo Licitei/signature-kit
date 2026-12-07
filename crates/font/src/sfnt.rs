@@ -38,6 +38,12 @@ impl<'data> Face<'data> {
 
     #[inline]
     #[must_use]
+    pub const fn bytes(&self) -> &'data [u8] {
+        self.bytes
+    }
+
+    #[inline]
+    #[must_use]
     pub fn glyph(&self, character: char) -> Option<u16> {
         self.cmaps
             .iter()
@@ -112,6 +118,12 @@ impl<'data> Face<'data> {
             position: -100.0,
             thickness: 50.0,
         })
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn units(&self) -> u16 {
+        self.units
     }
 
     #[inline]

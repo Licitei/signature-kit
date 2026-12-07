@@ -99,6 +99,7 @@ export const StyleSchema = Schema.Struct({
   width: Schema.optional(Dimension),
   wrap: Schema.optional(Schema.Boolean),
   fitSingleLine: Schema.optional(Schema.Boolean),
+  fitMinScale: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 1 }))),
 });
 export type Style = typeof StyleSchema.Type;
 
@@ -279,6 +280,11 @@ const ListFields = {
 };
 const Seed = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffffffff }));
 const Degrees = Schema.Finite.check(Schema.isBetween({ minimum: -360, maximum: 360 }));
+const ArtFace = {
+  family: Schema.optional(Schema.NonEmptyString),
+  fontWeight: Schema.optional(Weight),
+};
+const Anchor = Schema.Finite.check(Schema.isBetween({ minimum: -4, maximum: 5 }));
 export const DitherSource = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("image"),
@@ -288,7 +294,7 @@ export const DitherSource = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("linear"), angle: Schema.optional(Degrees) }),
   Schema.Struct({
     kind: Schema.Literal("radial"),
-    center: Schema.optional(Schema.Tuple([Ratio, Ratio])),
+    center: Schema.optional(Schema.Tuple([Anchor, Anchor])),
     radius: Schema.optional(Positive),
   }),
   Schema.Struct({
@@ -296,16 +302,13 @@ export const DitherSource = Schema.Union([
     seed: Schema.optional(Seed),
     scale: Schema.optional(Positive),
     octaves: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }))),
+    bands: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 64 }))),
   }),
   Schema.Struct({
-    kind: Schema.Literal("ridges"),
-    seed: Schema.optional(Seed),
-    layers: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8 }))),
-    horizon: Schema.optional(Ratio),
-    relief: Schema.optional(Ratio),
-    mesa: Schema.optional(Ratio),
-    sky: Schema.optional(Ratio),
-    light: Schema.optional(Ratio),
+    ...ArtFace,
+    kind: Schema.Literal("text"),
+    text: Printable.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+    align: Schema.optional(Schema.Literals(["left", "center", "right"])),
   }),
 ]);
 export type DitherSource = typeof DitherSource.Type;
@@ -320,21 +323,46 @@ export const DitherMethod = Schema.Literals([
   "halftoneLines",
 ]);
 export type DitherMethod = typeof DitherMethod.Type;
+const ToneFields = {
+  brightness: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 1 }))),
+  contrast: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 4 }))),
+  gamma: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 10 }))),
+  blend: Schema.optional(BlendMode),
+};
 const DitherFields = {
+  ...ToneFields,
   source: DitherSource,
   palette: Schema.Array(Color).check(Schema.isMinLength(2), Schema.isMaxLength(16)),
   method: Schema.optional(DitherMethod),
   cell: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 200 }))),
   angle: Schema.optional(Degrees),
   period: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 2, maximum: 400 }))),
-  brightness: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 1 }))),
-  contrast: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 4 }))),
-  gamma: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 10 }))),
   fade: Schema.optional(Schema.Struct({ angle: Schema.optional(Degrees), from: Ratio, to: Ratio })),
   knockout: Schema.optional(Schema.Boolean),
 };
 export const DitherArt = Schema.Struct(DitherFields);
 export type DitherArt = typeof DitherArt.Type;
+const GlyphText = Printable.check(Schema.isMinLength(1), Schema.isMaxLength(512));
+const GlyphStep = Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 400 }));
+export const GlyphMarks = Schema.Union([
+  Schema.Struct({ ...ArtFace, kind: Schema.Literal("characters"), ramp: GlyphText }),
+  Schema.Struct({ ...ArtFace, kind: Schema.Literal("sequence"), text: GlyphText }),
+  Schema.Struct({ kind: Schema.Literal("dots") }),
+  Schema.Struct({ kind: Schema.Literal("squares") }),
+]);
+export type GlyphMarks = typeof GlyphMarks.Type;
+const GlyphFields = {
+  ...ToneFields,
+  source: DitherSource,
+  marks: GlyphMarks,
+  palette: Schema.Array(Color).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
+  size: GlyphStep,
+  pitch: Schema.optional(Schema.Tuple([GlyphStep, GlyphStep])),
+  threshold: Schema.optional(Ratio),
+  dither: Schema.optional(Schema.Boolean),
+};
+export const GlyphArt = Schema.Struct(GlyphFields);
+export type GlyphArt = typeof GlyphArt.Type;
 const Leaf = Schema.Union([
   Schema.Struct({ ...StyleField, kind: Schema.Literal("text"), runs: Schema.Array(Inline) }),
   Schema.Struct({
@@ -359,6 +387,7 @@ const Leaf = Schema.Union([
     viewBox: Schema.optional(Schema.Tuple([Coordinate, Coordinate, Positive, Positive])),
   }),
   Schema.Struct({ ...StyleField, ...DitherFields, kind: Schema.Literal("dither") }),
+  Schema.Struct({ ...StyleField, ...GlyphFields, kind: Schema.Literal("glyphs") }),
 ]);
 
 export type ComposeNode =

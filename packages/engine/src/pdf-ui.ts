@@ -5,6 +5,7 @@ import type {
   ComposeNode,
   ComposeOptions,
   DitherArt,
+  GlyphArt,
   ListMarker,
   PathCommand,
   PathSegment,
@@ -139,6 +140,13 @@ export class DitherElement<out Msg, out R = never> extends PdfVoid<Msg, R, "dith
   }
 }
 
+export class GlyphsElement<out Msg, out R = never> extends PdfVoid<Msg, R, "glyphs"> {
+  declare readonly "~With"?: GlyphsElement<Msg, R | this["~Add"]>;
+  art(value: GlyphArt): this {
+    return this.prop("art", value);
+  }
+}
+
 export class FragmentElement<out Msg, out R = never> extends PdfVoid<Msg, R, "fragment"> {
   declare readonly "~With"?: FragmentElement<Msg, R | this["~Add"]>;
   nodes(value: ReadonlyArray<ComposeNode>): this {
@@ -178,6 +186,7 @@ export type Tags<Msg> = {
   readonly clip: View.Shorthand<ClipElement<Msg>>;
   readonly drawing: DrawingElement<Msg>;
   readonly dither: DitherElement<Msg>;
+  readonly glyphs: GlyphsElement<Msg>;
   readonly image: ImageElement<Msg>;
   readonly anchor: AnchorElement<Msg, never, "anchor">;
   readonly signature: AnchorElement<Msg, never, "signature">;
@@ -224,6 +233,7 @@ const tags: Tags<never> = {
   clip: View.shorthand(new ClipElement("clip")),
   drawing: new DrawingElement("drawing"),
   dither: new DitherElement("dither"),
+  glyphs: new GlyphsElement("glyphs"),
   image: new ImageElement("image"),
   anchor: new AnchorElement("anchor"),
   signature: new AnchorElement("signature"),
@@ -348,6 +358,8 @@ const lower = (
         };
       case "dither":
         return { kind: "dither", style, ...record(props.art) };
+      case "glyphs":
+        return { kind: "glyphs", style, ...record(props.art) };
       case "text": {
         const runs: unknown[] = [];
         yield* inlines(node.children, {}, undefined, runs);

@@ -3,7 +3,7 @@ use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
-use crate::dither::Dither;
+use crate::dither::Art;
 use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
 use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
 use crate::vector::{Drawing, Segment};
@@ -34,7 +34,7 @@ enum Widows {
 pub(crate) enum Paint<'doc> {
     Anchor(&'doc str, bool),
     Clip(&'doc [Segment], f64, Vec<Item<'doc>>),
-    Dither(&'doc Dither),
+    Dither(&'doc Art),
     Drawing(&'doc Drawing),
     Group(f64, Vec<Item<'doc>>),
     Image(u32, bool),
@@ -87,7 +87,7 @@ pub(crate) struct RunKey {
 
 #[derive(Debug, Eq, Hash, PartialEq)]
 pub(crate) struct LineKey {
-    fit_single_line: bool,
+    fit: u64,
     indent: u64,
     line_height: u64,
     runs: Vec<RunKey>,
@@ -1730,6 +1730,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         basis,
         border,
         border_width,
+        fit,
         flags,
         gap,
         grow,
@@ -1780,7 +1781,11 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         requested,
     );
     LineKey {
-        fit_single_line: style.fit_single_line(),
+        fit: if style.fit_single_line() {
+            fit.to_bits()
+        } else {
+            0
+        },
         indent: indent.to_bits(),
         line_height: line_height.to_bits(),
         runs: runs
@@ -1849,6 +1854,7 @@ mod tests {
             basis: 0.0,
             border: NO_COLOR,
             border_width: 0.0,
+            fit: 0.8,
             flags: 1,
             gap: 0.0,
             grow: 0.0,

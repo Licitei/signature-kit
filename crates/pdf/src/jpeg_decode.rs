@@ -77,15 +77,23 @@ impl Frame {
         }
         let mut components = Vec::with_capacity(usize::from(*count));
         for (index, &[id, sampling, table]) in entries.as_chunks::<3>().0.iter().enumerate() {
-            let horizontal = usize::from(sampling >> 4_i32);
-            let vertical = usize::from(sampling & 15);
+            let single = *count == 1;
+            let horizontal = if single {
+                usize::from(sampling >> 4_i32 != 0)
+            } else {
+                usize::from(sampling >> 4_i32)
+            };
+            let vertical = if single {
+                usize::from(sampling & 15 != 0)
+            } else {
+                usize::from(sampling & 15)
+            };
             if horizontal == 0
                 || vertical == 0
                 || horizontal > 2
                 || vertical > 2
                 || table > 3
                 || (index > 0 && sampling != 0x11)
-                || (*count == 1 && sampling != 0x11)
                 || components
                     .iter()
                     .any(|previous: &Component| previous.id == id)

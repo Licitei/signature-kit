@@ -2,11 +2,14 @@ use signature_kit_font::read_u16;
 use signature_kit_pdf_core::{
     deflate::zlib_compress,
     failure::{Failure, Outcome},
-    jpeg_gray, png,
+    png,
     write::Composition,
 };
 
+#[cfg(feature = "graphics")]
 use crate::dither::{count, float};
+#[cfg(feature = "graphics")]
+use signature_kit_pdf_core::jpeg_gray;
 
 #[derive(Debug)]
 pub(crate) struct Image<'data> {
@@ -21,6 +24,7 @@ enum Data<'data> {
     Png(png::Image),
 }
 
+#[cfg(feature = "graphics")]
 #[derive(Debug)]
 pub(crate) struct Luma {
     height: usize,
@@ -29,6 +33,7 @@ pub(crate) struct Luma {
 }
 
 impl<'data> Image<'data> {
+    #[cfg(feature = "graphics")]
     pub(crate) fn luma(&self) -> Outcome<Luma> {
         let decoded;
         let image = match &self.data {
@@ -127,6 +132,7 @@ impl<'data> Image<'data> {
     }
 }
 
+#[cfg(feature = "graphics")]
 impl Luma {
     pub(crate) fn mean(&self, left: f64, top: f64, right: f64, bottom: f64) -> f64 {
         let last_x = self.width.saturating_sub(1);
@@ -158,6 +164,7 @@ impl Luma {
     }
 }
 
+#[cfg(feature = "graphics")]
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,

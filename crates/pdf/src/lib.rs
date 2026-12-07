@@ -28,6 +28,7 @@ pub mod font_tables;
 mod fontprog;
 mod function;
 mod glyph;
+pub mod glyph_path;
 mod image;
 mod inflate;
 pub mod inspection;

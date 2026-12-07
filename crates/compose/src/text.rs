@@ -235,8 +235,13 @@ fn finish(
     line
 }
 
-fn fit_line(mut line: Line, fonts: &[FontMetrics<'_, '_>], width: f64) -> Outcome<Line> {
-    let factor = (width / line.width).clamp(0.8_f64, 1.0_f64);
+fn fit_line(
+    mut line: Line,
+    fonts: &[FontMetrics<'_, '_>],
+    width: f64,
+    floor: f64,
+) -> Outcome<Line> {
+    let factor = (width / line.width).clamp(floor, 1.0_f64);
     if factor < 1.0_f64 {
         line.width *= factor;
         line.size *= factor;
@@ -247,7 +252,7 @@ fn fit_line(mut line: Line, fonts: &[FontMetrics<'_, '_>], width: f64) -> Outcom
             letter.style.tracking *= factor;
         }
     }
-    if line.width > width
+    if line.width > width + 0.01_f64
         && let Some(last) = line.letters.last()
     {
         let style = last.style;
@@ -295,7 +300,7 @@ pub(crate) fn lines(
                 }
             }
         }
-        let fitted = fit_line(line, fonts, width - indent)?;
+        let fitted = fit_line(line, fonts, width - indent, style.fit)?;
         return Ok(vec![Rc::new(finish(
             fitted,
             style,

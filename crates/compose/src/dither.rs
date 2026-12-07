@@ -8,15 +8,26 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
+use signature_kit_font::sfnt::Face;
+
 use crate::images::{Image, Luma};
+use crate::mosaic::{self, Mosaic};
 use crate::noise::{blue, fbm};
+use crate::outline::coverage;
 use crate::spec::Reader;
 
 const MAX_CELLS: usize = 2_000_000;
 
 #[derive(Debug)]
+pub(crate) enum Art {
+    Mosaic(Mosaic),
+    Raster(Dither),
+}
+
+#[derive(Debug)]
 pub(crate) struct Dither {
     pub(crate) angle: f64,
+    pub(crate) blend: u8,
     pub(crate) cell: f64,
     pub(crate) fade: Option<[f64; 3]>,
     pub(crate) knockout: bool,
@@ -45,18 +56,25 @@ pub(crate) struct Raster {
 pub(crate) enum Source {
     Image(u32, Fit),
     Linear(f64),
-    Noise(u32, f64, u8),
+    Noise(u32, f64, [u8; 2]),
     Radial([f64; 3]),
-    Ridges(u32, u8, [f64; 5]),
+    Text(u32, u8, String),
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Grid {
-    cell: f64,
-    columns: usize,
-    height: f64,
-    rows: usize,
-    width: f64,
+pub(crate) struct Grid {
+    pub(crate) cell: f64,
+    pub(crate) columns: usize,
+    pub(crate) height: f64,
+    pub(crate) rise: f64,
+    pub(crate) rows: usize,
+    pub(crate) width: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Scene<'run, 'data> {
+    pub(crate) faces: &'run [Face<'data>],
+    pub(crate) images: &'run [Image<'data>],
 }
 
 impl Dither {
@@ -125,7 +143,7 @@ impl Dither {
             let column = at.checked_rem(grid.columns).unwrap_or_default();
             let row = at.checked_div(grid.columns).unwrap_or_default();
             let fx = (float(column) + 0.5_f64) * grid.cell / grid.width;
-            let fy = (float(row) + 0.5_f64) * grid.cell / grid.height;
+            let fy = (float(row) + 0.5_f64) * grid.rise / grid.height;
             let along = ((fx - 0.5_f64) * cos + (fy - 0.5_f64) * sin) / extent + 0.5_f64;
             let amount = ((along - from) / span).clamp(0.0_f64, 1.0_f64);
             let eased = amount * amount * (3.0_f64 - 2.0_f64 * amount);
@@ -133,73 +151,6 @@ impl Dither {
                 *index = paper;
             }
         }
-    }
-
-    fn field(&self, grid: Grid, images: &[Image<'_>]) -> Outcome<Vec<f64>> {
-        let luma = match self.source {
-            Source::Image(index, _) => Some(
-                images
-                    .get(usize::try_from(index).unwrap_or(usize::MAX))
-                    .ok_or_else(|| Failure::request("Unknown image"))?
-                    .luma()?,
-            ),
-            Source::Linear(_) | Source::Noise(..) | Source::Radial(_) | Source::Ridges(..) => None,
-        };
-        let skylines: Vec<Vec<[f64; 3]>> = match self.source {
-            Source::Ridges(seed, layers, shape) => (0..grid.columns)
-                .map(|column| {
-                    let px = (float(column) + 0.5_f64) * grid.cell;
-                    skyline(seed, layers, shape, px / grid.height)
-                })
-                .collect(),
-            Source::Image(..) | Source::Linear(_) | Source::Noise(..) | Source::Radial(_) => {
-                Vec::new()
-            }
-        };
-        let [brightness, contrast, gamma] = self.tone;
-        let mut tones = Vec::with_capacity(grid.columns.saturating_mul(grid.rows));
-        for row in 0..grid.rows {
-            for column in 0..grid.columns {
-                let px = (float(column) + 0.5_f64) * grid.cell;
-                let py = (float(row) + 0.5_f64) * grid.cell;
-                let (fx, fy) = (px / grid.width, py / grid.height);
-                let raw = match (&self.source, &luma) {
-                    (Source::Image(_, fit), Some(pixels)) => {
-                        sample(pixels, grid, *fit, column, row)
-                    }
-                    (Source::Linear(angle), _) => {
-                        let (sin, cos) = angle.to_radians().sin_cos();
-                        let extent = (cos.abs() + sin.abs()).max(0.000_1_f64);
-                        ((fx - 0.5_f64) * cos + (fy - 0.5_f64) * sin) / extent + 0.5_f64
-                    }
-                    (Source::Radial([cx, cy, radius]), _) => {
-                        let dx = (fx - cx) * grid.width;
-                        let dy = (fy - cy) * grid.height;
-                        let reach = radius * grid.width.max(grid.height);
-                        (dx * dx + dy * dy).sqrt() / reach.max(0.000_1_f64)
-                    }
-                    (Source::Noise(seed, scale, octaves), _) => {
-                        let size = scale.max(0.1_f64);
-                        fbm(px / size, py / size, *seed, *octaves)
-                    }
-                    (Source::Ridges(seed, _, shape), _) => ridges(
-                        *seed,
-                        *shape,
-                        skylines.get(column).map_or(&[], Vec::as_slice),
-                        px / grid.height,
-                        fy,
-                    ),
-                    (Source::Image(..), None) => 1.0_f64,
-                };
-                let mut tone = ((raw - 0.5_f64) * (1.0_f64 + contrast) + 0.5_f64 + brightness)
-                    .clamp(0.0_f64, 1.0_f64);
-                if (gamma - 1.0_f64).abs() > 0.001_f64 {
-                    tone = tone.powf(gamma);
-                }
-                tones.push(tone.clamp(0.0_f64, 1.0_f64));
-            }
-        }
-        Ok(tones)
     }
 
     pub(crate) fn key(&self, width: f64, height: f64) -> String {
@@ -242,7 +193,7 @@ impl Dither {
         indices
     }
 
-    pub(crate) fn raster(&self, width: f64, height: f64, images: &[Image<'_>]) -> Outcome<Raster> {
+    pub(crate) fn raster(&self, width: f64, height: f64, scene: Scene<'_, '_>) -> Outcome<Raster> {
         let cell = self.cell.max(0.1_f64);
         let columns = count((width / cell).ceil()).max(1);
         let rows = count((height / cell).ceil()).max(1);
@@ -253,10 +204,11 @@ impl Dither {
             cell,
             columns,
             height: height.max(cell),
+            rise: cell,
             rows,
             width: width.max(cell),
         };
-        let mut tones = self.field(grid, images)?;
+        let mut tones = tones(&self.source, self.tone, grid, scene)?;
         let mut indices = if matches!(self.method, 4 | 5) {
             self.diffuse(&mut tones, grid)
         } else {
@@ -372,8 +324,53 @@ const fn level(value: f64) -> u8 {
     value as u8
 }
 
-pub(crate) fn parse(reader: &mut Reader<'_>) -> Option<Dither> {
-    let source = match reader.byte()? {
+pub(crate) fn parse(reader: &mut Reader<'_>, kind: u8) -> Option<Art> {
+    match kind {
+        35 => raster(reader).map(Art::Raster),
+        36 => mosaic::parse(reader).map(Art::Mosaic),
+        _ => None,
+    }
+}
+
+fn raster(reader: &mut Reader<'_>) -> Option<Dither> {
+    let source = source(reader)?;
+    let method = reader.byte()?;
+    let cell = reader.number()?;
+    let angle = reader.number()?;
+    let period = reader.number()?;
+    let tone = tone(reader)?;
+    let fade = match reader.byte()? {
+        0 => None,
+        1 => Some([reader.number()?, reader.number()?, reader.number()?]),
+        _ => return None,
+    };
+    let knockout = reader.byte()? != 0;
+    let blend = reader.byte()?;
+    let colors = reader.count(16)?;
+    let palette = repeat_with(|| reader.word().map(|color| color & 0x00ff_ffff))
+        .take(colors)
+        .collect::<Option<Vec<_>>>()?;
+    let valid = method <= 7
+        && blend <= 5
+        && (0.1_f64..=200.0_f64).contains(&cell)
+        && (2.0_f64..=400.0_f64).contains(&period)
+        && palette.len() >= 2;
+    valid.then_some(Dither {
+        angle,
+        blend,
+        cell,
+        fade,
+        knockout,
+        method,
+        palette,
+        period,
+        source,
+        tone,
+    })
+}
+
+pub(crate) fn source(reader: &mut Reader<'_>) -> Option<Source> {
+    Some(match reader.byte()? {
         0 => Source::Image(
             reader.word()?,
             if reader.byte()? == 0 {
@@ -388,88 +385,112 @@ pub(crate) fn parse(reader: &mut Reader<'_>) -> Option<Dither> {
             let seed = reader.word()?;
             let scale = reader.number()?;
             let octaves = reader.byte()?;
-            if scale <= 0.0_f64 || !(1..=6).contains(&octaves) {
+            let bands = reader.byte()?;
+            if scale <= 0.0_f64 || !(1..=6).contains(&octaves) || bands > 64 {
                 return None;
             }
-            Source::Noise(seed, scale, octaves)
+            Source::Noise(seed, scale, [octaves, bands])
         }
         4 => {
-            let seed = reader.word()?;
-            let layers = reader.byte()?;
-            let shape = [
-                reader.number()?,
-                reader.number()?,
-                reader.number()?,
-                reader.number()?,
-                reader.number()?,
-            ];
-            if !(1..=8).contains(&layers)
-                || shape
-                    .iter()
-                    .any(|value| !(0.0_f64..=1.0_f64).contains(value))
-            {
+            let font = reader.word()?;
+            let align = reader.byte()?;
+            let text = reader.string()?;
+            if align > 2 || text.chars().count() > 256 {
                 return None;
             }
-            Source::Ridges(seed, layers, shape)
+            Source::Text(font, align, String::from(text))
         }
         _ => return None,
-    };
-    let method = reader.byte()?;
-    let cell = reader.number()?;
-    let angle = reader.number()?;
-    let period = reader.number()?;
-    let tone = [reader.number()?, reader.number()?, reader.number()?];
-    let [brightness, contrast, gamma] = tone;
-    let fade = match reader.byte()? {
-        0 => None,
-        1 => Some([reader.number()?, reader.number()?, reader.number()?]),
-        _ => return None,
-    };
-    let knockout = reader.byte()? != 0;
-    let colors = reader.count(16)?;
-    let palette = repeat_with(|| reader.word().map(|color| color & 0x00ff_ffff))
-        .take(colors)
-        .collect::<Option<Vec<_>>>()?;
-    let valid = method <= 7
-        && (0.1_f64..=200.0_f64).contains(&cell)
-        && (2.0_f64..=400.0_f64).contains(&period)
-        && (-1.0_f64..=1.0_f64).contains(&brightness)
-        && (-1.0_f64..=4.0_f64).contains(&contrast)
-        && (0.1_f64..=10.0_f64).contains(&gamma)
-        && palette.len() >= 2;
-    valid.then_some(Dither {
-        angle,
-        cell,
-        fade,
-        knockout,
-        method,
-        palette,
-        period,
-        source,
-        tone,
     })
 }
 
-fn ridges(seed: u32, shape: [f64; 5], skyline: &[[f64; 3]], across: f64, down: f64) -> f64 {
-    let [horizon, _, _, sky, light] = shape;
-    let total = float(skyline.len().max(1));
-    let mut tone = sky + 0.14_f64 * (down / horizon.max(0.05_f64)).min(1.0_f64);
-    for (layer, [crest, rise, cliff]) in skyline.iter().enumerate() {
-        if down >= *crest {
-            let depth = (float(layer) + 1.0_f64) / total;
-            let face = (rise * 0.45_f64).max(0.01_f64);
-            let lit = (1.0_f64 - (down - crest) / face).clamp(0.0_f64, 1.0_f64) * cliff * light;
-            let body = sky * 0.78_f64 * (1.0_f64 - depth) + 0.05_f64 * depth;
-            let strata = fbm(
-                across * 23.0_f64,
-                down * 31.0_f64,
-                seed.wrapping_add(977),
-                2,
-            ) - 0.5_f64;
-            tone = body + (0.66_f64 - body) * lit + strata * 0.09_f64;
+pub(crate) fn tone(reader: &mut Reader<'_>) -> Option<[f64; 3]> {
+    let tone = [reader.number()?, reader.number()?, reader.number()?];
+    let [brightness, contrast, gamma] = tone;
+    let valid = (-1.0_f64..=1.0_f64).contains(&brightness)
+        && (-1.0_f64..=4.0_f64).contains(&contrast)
+        && (0.1_f64..=10.0_f64).contains(&gamma);
+    valid.then_some(tone)
+}
+
+pub(crate) fn tones(
+    source: &Source,
+    tone: [f64; 3],
+    grid: Grid,
+    scene: Scene<'_, '_>,
+) -> Outcome<Vec<f64>> {
+    let luma = match source {
+        Source::Image(index, _) => Some(
+            scene
+                .images
+                .get(usize::try_from(*index).unwrap_or(usize::MAX))
+                .ok_or_else(|| Failure::request("Unknown image"))?
+                .luma()?,
+        ),
+        Source::Linear(_) | Source::Noise(..) | Source::Radial(_) | Source::Text(..) => None,
+    };
+    let ink = match source {
+        Source::Text(font, align, text) => Some(coverage(
+            scene
+                .faces
+                .get(usize::try_from(*font).unwrap_or(usize::MAX))
+                .ok_or_else(|| Failure::request("Unknown font"))?,
+            text,
+            *align,
+            grid,
+        )?),
+        Source::Image(..) | Source::Linear(_) | Source::Noise(..) | Source::Radial(_) => None,
+    };
+    let [brightness, contrast, gamma] = tone;
+    let mut tones = Vec::with_capacity(grid.columns.saturating_mul(grid.rows));
+    for row in 0..grid.rows {
+        for column in 0..grid.columns {
+            let px = (float(column) + 0.5_f64) * grid.cell;
+            let py = (float(row) + 0.5_f64) * grid.rise;
+            let (fx, fy) = (px / grid.width, py / grid.height);
+            let raw = match source {
+                Source::Image(_, fit) => luma
+                    .as_ref()
+                    .map_or(1.0_f64, |pixels| sample(pixels, grid, *fit, column, row)),
+                Source::Linear(angle) => {
+                    let (sin, cos) = angle.to_radians().sin_cos();
+                    let extent = (cos.abs() + sin.abs()).max(0.000_1_f64);
+                    ((fx - 0.5_f64) * cos + (fy - 0.5_f64) * sin) / extent + 0.5_f64
+                }
+                Source::Radial([cx, cy, radius]) => {
+                    let dx = (fx - cx) * grid.width;
+                    let dy = (fy - cy) * grid.height;
+                    let reach = radius * grid.width.max(grid.height);
+                    (dx * dx + dy * dy).sqrt() / reach.max(0.000_1_f64)
+                }
+                Source::Noise(seed, scale, [octaves, bands]) => {
+                    let size = scale.max(0.1_f64);
+                    let height = fbm(px / size, py / size, *seed, *octaves);
+                    if *bands == 0 {
+                        height
+                    } else {
+                        (height * f64::from(*bands)).fract()
+                    }
+                }
+                Source::Text(..) => {
+                    let at = row.saturating_mul(grid.columns).saturating_add(column);
+                    1.0_f64
+                        - ink
+                            .as_ref()
+                            .and_then(|cells| cells.get(at))
+                            .copied()
+                            .unwrap_or_default()
+                }
+            };
+            let mut value = ((raw - 0.5_f64) * (1.0_f64 + contrast) + 0.5_f64 + brightness)
+                .clamp(0.0_f64, 1.0_f64);
+            if (gamma - 1.0_f64).abs() > 0.001_f64 {
+                value = value.powf(gamma);
+            }
+            tones.push(value.clamp(0.0_f64, 1.0_f64));
         }
     }
-    tone
+    Ok(tones)
 }
 
 fn sample(pixels: &Luma, grid: Grid, fit: Fit, column: usize, row: usize) -> f64 {
@@ -484,45 +505,28 @@ fn sample(pixels: &Luma, grid: Grid, fit: Fit, column: usize, row: usize) -> f64
     let left = (grid.width - wide * factor) * 0.5_f64;
     let top = (grid.height - tall * factor) * 0.5_f64;
     let from_x = (float(column) * grid.cell - left) / factor;
-    let from_y = (float(row) * grid.cell - top) / factor;
+    let from_y = (float(row) * grid.rise - top) / factor;
     let span = grid.cell / factor;
-    if from_x + span <= 0.0_f64 || from_y + span <= 0.0_f64 || from_x >= wide || from_y >= tall {
+    let drop = grid.rise / factor;
+    if from_x + span <= 0.0_f64 || from_y + drop <= 0.0_f64 || from_x >= wide || from_y >= tall {
         return 1.0_f64;
     }
-    pixels.mean(from_x, from_y, from_x + span, from_y + span)
-}
-
-fn skyline(seed: u32, layers: u8, shape: [f64; 5], across: f64) -> Vec<[f64; 3]> {
-    let [horizon, relief, mesa, _, _] = shape;
-    let total = f64::from(layers);
-    (0..layers)
-        .zip(0_u32..)
-        .map(|(layer, offset)| {
-            let depth = (f64::from(layer) + 1.0_f64) / total;
-            let base = horizon + (1.0_f64 - horizon) * (f64::from(layer) / total) * 0.9_f64;
-            let frequency = 0.9_f64 + 0.7_f64 * f64::from(layer);
-            let raw = fbm(
-                across * frequency + f64::from(layer) * 7.31_f64,
-                0.5_f64,
-                seed.wrapping_add(offset.wrapping_mul(131)),
-                4,
-            );
-            let step = ((raw - 0.42_f64) / 0.1_f64).clamp(0.0_f64, 1.0_f64);
-            let cliff = step * step * (3.0_f64 - 2.0_f64 * step);
-            let shaped = raw + (cliff * 0.85_f64 + raw * 0.15_f64 - raw) * mesa;
-            let rise = relief * (0.7_f64 - 0.35_f64 * depth) * shaped;
-            [base - rise, rise, cliff]
-        })
-        .collect()
+    pixels.mean(from_x, from_y, from_x + span, from_y + drop)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Dither, Raster, Source, bayer};
+    use super::{Dither, Raster, Scene, Source, bayer};
+
+    const EMPTY: Scene<'_, '_> = Scene {
+        faces: &[],
+        images: &[],
+    };
 
     fn linear(method: u8, palette: Vec<u32>) -> Dither {
         Dither {
             angle: 45.0_f64,
+            blend: 0,
             cell: 1.0_f64,
             fade: None,
             knockout: false,
@@ -550,7 +554,7 @@ mod tests {
     fn every_method_keeps_the_ramp_direction() {
         for method in 0_u8..8 {
             let raster = linear(method, vec![0, 0x00ff_ffff])
-                .raster(64.0_f64, 32.0_f64, &[])
+                .raster(64.0_f64, 32.0_f64, EMPTY)
                 .unwrap();
             let lit = |skip: usize| -> u32 {
                 raster
@@ -579,7 +583,7 @@ mod tests {
             (16, 4, 160),
         ] {
             let raster = linear(3, (0..colors).collect())
-                .raster(40.0_f64, 8.0_f64, &[])
+                .raster(40.0_f64, 8.0_f64, EMPTY)
                 .unwrap();
             assert_eq!(raster.bits, bits);
             assert_eq!(raster.data.len(), bytes);
@@ -591,7 +595,7 @@ mod tests {
         let mut dither = linear(3, vec![0, 0x0000_00ff, 0x00ff_ffff]);
         dither.tone = [-1.0_f64, 0.0_f64, 1.0_f64];
         dither.fade = Some([90.0_f64, 0.25_f64, 0.75_f64]);
-        let raster = dither.raster(32.0_f64, 32.0_f64, &[]).unwrap();
+        let raster = dither.raster(32.0_f64, 32.0_f64, EMPTY).unwrap();
         assert!(raster.data.iter().take(64).all(|byte| *byte == 0));
         assert!(raster.data.iter().skip(192).all(|byte| *byte == 0xaa));
         assert!(
@@ -606,7 +610,7 @@ mod tests {
     fn grids_beyond_the_cell_budget_fail() {
         let mut dither = linear(0, vec![0, 1]);
         dither.cell = 0.1_f64;
-        let _failure = dither.raster(1_000.0_f64, 1_000.0_f64, &[]).unwrap_err();
-        let _raster: Raster = dither.raster(100.0_f64, 100.0_f64, &[]).unwrap();
+        let _failure = dither.raster(1_000.0_f64, 1_000.0_f64, EMPTY).unwrap_err();
+        let _raster: Raster = dither.raster(100.0_f64, 100.0_f64, EMPTY).unwrap();
     }
 }

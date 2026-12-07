@@ -2,7 +2,7 @@ use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
-use crate::dither::{Dither, parse as dither};
+use crate::dither::{Art, parse as art};
 use crate::vector::{Drawing, Segment, drawing, segments};
 
 #[derive(Debug)]
@@ -44,7 +44,7 @@ pub(crate) enum Kind<'data> {
     Anchor(&'data str, bool),
     Break,
     Clip(Vec<Segment>, Vec<Node<'data>>),
-    Dither(Box<Dither>),
+    Dither(Box<Art>),
     Drawing(Drawing),
     Image(u32, bool),
     Layer(Vec<Node<'data>>),
@@ -143,6 +143,7 @@ pub(crate) struct Style {
     pub(crate) basis: f64,
     pub(crate) border: u32,
     pub(crate) border_width: f64,
+    pub(crate) fit: f64,
     pub(crate) flags: u8,
     pub(crate) gap: f64,
     pub(crate) grow: f64,
@@ -331,7 +332,7 @@ impl<'data> Reader<'data> {
             32 => Kind::Layer(self.children(next)?),
             33 => Kind::Clip(segments(self)?, self.children(next)?),
             34 => Kind::Drawing(drawing(self)?),
-            35 => Kind::Dither(Box::new(dither(self)?)),
+            35 | 36 => Kind::Dither(Box::new(art(self, tag)?)),
             8 => {
                 let marker = self.number()?;
                 let count = self.count(10_000)?;
@@ -451,7 +452,7 @@ impl<'data> Reader<'data> {
         (self.shapes <= 400_000).then_some(())
     }
 
-    fn string(&mut self) -> Option<&'data str> {
+    pub(crate) fn string(&mut self) -> Option<&'data str> {
         str::from_utf8(self.blob()?).ok()
     }
 
@@ -485,6 +486,15 @@ impl<'data> Reader<'data> {
             } else {
                 let value = self.number()?;
                 if !(-360.0..=360.0).contains(&value) {
+                    return None;
+                }
+                value
+            },
+            fit: if flags & 32 == 0 {
+                0.8
+            } else {
+                let value = self.number()?;
+                if !(0.05..=1.0).contains(&value) {
                     return None;
                 }
                 value
