@@ -47,13 +47,11 @@ const badgeLine = (
   value: string,
   fontSize: number,
   color: "ink" | "muted" | "accent" = "ink",
-  bold = false,
   link = false,
 ): ComposeNode =>
   Text(value, {
     color,
     fontSize,
-    fontWeight: bold ? 700 : 400,
     lineHeight: 1.26,
     fitSingleLine: true,
     ...(link ? { textDecoration: "underline" } : {}),
@@ -133,14 +131,14 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
     const render = Effect.suspend(() => {
       const detail = (full ? 6.5 : 5.4) * scale;
       const lines = [
-        badgeLine(`Signatário · ${name}`, (full ? 9.4 : 7.0) * scale, "accent", true),
+        badgeLine(`Signatário · ${name}`, (full ? 9.4 : 7.0) * scale, "accent"),
         ...(id === undefined && organization === ""
           ? []
-          : [badgeLine([id, organization].filter(Boolean).join(" · "), detail, "ink", true)]),
+          : [badgeLine([id, organization].filter(Boolean).join(" · "), detail, "ink")]),
         badgeLine(`Assinado em ${time}`, detail),
         badgeLine(`Certificado emitido por ${issuer}`, detail, "muted"),
         badgeLine(basis, (full ? 5.2 : 4.5) * scale, "muted"),
-        ...(showLink ? [Link(url, [badgeLine(label, detail, "accent", true, true)])] : []),
+        ...(showLink ? [Link(url, [badgeLine(label, detail, "accent", true)])] : []),
       ];
       const details = Stack(lines, { gap: (full ? 1.6 : 0.35) * scale, grow: 1 });
       const body = Stack(

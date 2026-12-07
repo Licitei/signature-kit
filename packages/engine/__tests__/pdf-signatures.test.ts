@@ -141,7 +141,7 @@ describe("local PDF signatures", () => {
         const secondReceipt = yield* pdf.confirm(second.preparationId);
         const cosigned = yield* documents.export(secondReceipt.signedRevision.handle);
         const raw = new TextDecoder().decode(cosigned);
-        expect(raw.match(/\/FontFile2\b/g)).toHaveLength(2);
+        expect(raw.match(/\/FontFile2\b/g)).toHaveLength(1);
         expect(new TextDecoder().decode(cosigned.subarray(prior.length))).not.toContain(
           "/FontFile2",
         );
