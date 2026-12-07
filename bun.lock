@@ -108,12 +108,12 @@
         "pkijs": "3.4.3",
       },
       "devDependencies": {
-        "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c8278e18",
+        "@effect/ui": "file:../../apps/docs/vendor/effect-ui-9a74c8278e18.tgz",
         "binaryen": "130.0.0",
         "pdfjs-dist": "6.3.289",
       },
       "peerDependencies": {
-        "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c8278e18",
+        "@effect/ui": "*",
       },
       "optionalPeers": [
         "@effect/ui",
