@@ -5,7 +5,13 @@ import { Effect, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
 import * as pki from "pkijs";
-import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { verifyIndependently } from "../../../tooling/testing/verify-pdf.js";
@@ -13,7 +19,7 @@ import { existingField } from "../../../tooling/testing/cosign.js";
 
 const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer()),
+  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
 );
 

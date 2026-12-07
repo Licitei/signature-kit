@@ -250,7 +250,7 @@ mod tests {
             &Limits::default(),
         )
         .expect_err("missing page");
-        assert_eq!(missing.code, FailureCode::InvalidPdf);
+        assert_eq!(missing.code, FailureCode::PageOutOfRange);
     }
 
     #[test]

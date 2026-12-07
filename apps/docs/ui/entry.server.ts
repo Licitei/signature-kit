@@ -1,7 +1,7 @@
 import { Router } from "@effect/ui";
 import type { Renderer } from "@effect/ui";
 import { HtmlServer } from "@effect/ui/html";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { App } from "./App";
 import { AppRoute } from "./routes";
 import { agentMeta, agentResponse } from "./agents";
@@ -214,6 +214,7 @@ export const renderPage = (url: string, assets: PageAssets) =>
       bodyAttributes: rendered.bodyAttributes,
       assets,
     });
+    // [allow-provide: server entry assembles the static router per request]
   }).pipe(Effect.provide(Router.static({ routes: AppRoute, url })));
 
 export const isKnownPath = (path: string): boolean => {
@@ -288,6 +289,12 @@ export const decodeBuildManifest = (input: unknown): Promise<BuildManifest> =>
 export const serveRequest = (request: Request, assets: PageAssets): Promise<Response | undefined> =>
   // effect-boundary: the self-contained server bundle carries its own Effect runtime [allow-run: Bun host boundary]
   Effect.runPromise(handleServerRequest(request, assets));
+
+export const decodeRequestPath = (path: string): string | undefined =>
+  Option.getOrUndefined(
+    // [allow-run: Bun host boundary]
+    Effect.runSync(Effect.option(Effect.try(() => decodeURIComponent(path)))),
+  );
 
 export const renderPageHtml = (path: string, assets: PageAssets): Promise<string> =>
   // effect-boundary: the self-contained server bundle carries its own Effect runtime [allow-run: build script boundary]

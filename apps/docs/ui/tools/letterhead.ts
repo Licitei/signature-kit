@@ -312,7 +312,10 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
           const options = yield* withFonts(document, {
             theme: brandTheme(brand.value),
             metadata: { title: "Papel timbrado" },
-          }).pipe(Effect.provideService(FontLibrary, library));
+          }).pipe(
+            // [allow-provide: docs tool hands its loaded font library to the composer]
+            Effect.provideService(FontLibrary, library),
+          );
           const revision = yield* client.composePdf({ document, options });
           const preview = yield* client
             .renderPage({ handle: revision.handle, pageIndex: 0, scale: 1.4 })
@@ -571,6 +574,7 @@ const LetterheadView = LetterheadDef.make({
 export const LetterheadTool = Component.provide(
   LetterheadView,
   Layer.mergeAll(Warm.layer, KeepLogo.layer, RenderLetterhead.layer).pipe(
+    // [allow-provide: docs tool component assembly]
     Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer, fontLibraryBrowserLayer]),
   ),
   { onFailure: () => Message.EngineFailed(), server: false, local: true },

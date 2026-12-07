@@ -234,6 +234,7 @@ test("serves the Effect UI build over HTTP", async () => {
           expect(
             (await request(new URL("/assets/%2e%2e%2fserver/ui.build.json", origin))).status,
           ).toBe(404);
+          expect((await request(new URL("/assets/%E0%A4%A", origin))).status).toBe(400);
           const missing = await request(new URL("/missing", origin));
           expect(missing.status).toBe(404);
           expect(await missing.text()).toContain("404");

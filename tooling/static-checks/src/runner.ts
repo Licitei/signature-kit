@@ -1,11 +1,14 @@
 import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import * as ts from "typescript";
-import { roots } from "./config";
+import { docsPathPrefix, roots, toolingPathPrefix } from "./config";
+import { misplacedDirectiveLines } from "./directives";
 import { walk } from "./filesystem";
 import type { Check } from "./model";
 import { runWorkspaceLayerChecks } from "./layers";
 import { checks } from "./rule-set";
+import { configChecks } from "./rules/config";
+import { effectBoundaryChecks } from "./rules/effect-boundaries";
 import { errorHandlingChecks } from "./rules/error-handling";
 import { typeSafetyChecks } from "./rules/type-safety";
 import { createCheckContexts, parseSourceFile } from "./source-context";
@@ -30,16 +33,33 @@ export const importDeclarationLineMap = (
   return lines;
 };
 
+const codeExtensionPattern = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
+
 const checksForPath = (path: string): readonly Check[] => {
   const isTestFile = /(?:^|\/)__tests__\/|(?:\.test|\.spec)\.[^./]+$/.test(path);
-  return isTestFile
-    ? checks.filter(
-        (check) => typeSafetyChecks.includes(check) || errorHandlingChecks.includes(check),
-      )
-    : path.startsWith("apps/docs/")
-      ? checks.filter((check) => check.message.startsWith("Do not apply Effect/Layer provide"))
-      : checks;
+  const isScriptTree = path.startsWith(docsPathPrefix) || path.startsWith(toolingPathPrefix);
+  if (isScriptTree && !codeExtensionPattern.test(path)) {
+    return [];
+  }
+  if (isTestFile || path.startsWith(toolingPathPrefix)) {
+    return checks.filter(
+      (check) => typeSafetyChecks.includes(check) || errorHandlingChecks.includes(check),
+    );
+  }
+  if (path.startsWith(docsPathPrefix)) {
+    return checks.filter(
+      (check) =>
+        typeSafetyChecks.includes(check) ||
+        errorHandlingChecks.includes(check) ||
+        effectBoundaryChecks.includes(check) ||
+        configChecks.includes(check),
+    );
+  }
+  return checks;
 };
+
+const directiveMessage =
+  "`[allow-run|allow-provide|allow-string-secret: reason]` directives need a reason and are allowed only in apps/docs (allow-run also in the Promise entry modules).";
 
 export const runFileDeclarativeChecks = (
   file: string,
@@ -55,6 +75,14 @@ export const runFileDeclarativeChecks = (
   );
   const activeChecks = checksForPath(displayPath);
   let failed = false;
+
+  if (codeExtensionPattern.test(displayPath)) {
+    for (const line of misplacedDirectiveLines(sourceFile, displayPath)) {
+      console.error(`${displayPath}:${line + 1}: ${contexts[line]?.rawLine.trim() ?? ""}`);
+      console.error(`Declarative error handling check failed. ${directiveMessage}`);
+      failed = true;
+    }
+  }
 
   for (const [index, context] of contexts.entries()) {
     if (

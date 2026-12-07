@@ -43,5 +43,6 @@ BrowserRuntime.runMain(
         Effect.ignore,
       ),
     );
+    // [allow-provide: docs extraction worker entry]
   }).pipe(Effect.provide(Layer.mergeAll(BrowserWorkerRunner.layer, pdfCoreBrowserLayer))),
 );

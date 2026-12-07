@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Redacted } from "effect";
 
-import { parseCertificate } from "../../src/certificates/certificate";
+import { parseX509 } from "../../src/certificates/certificate";
+import { parsePkcs12 } from "../../src/crypto/pkcs12";
 import { childSpans, recordSpans, spanNamed } from "../../../../tooling/testing/tracing.ts";
 
 const readFixture = (name: string): Effect.Effect<Uint8Array> =>
@@ -22,15 +23,18 @@ describe("certificate tracing", () => {
   it.effect("records PKCS#12 and X.509 parse spans without certificate material", () =>
     Effect.gen(function* () {
       const pfx = yield* readFixture("lacuna-turing.pfx");
-      const { exit, spans } = yield* recordSpans(parseCertificate(pfx, Redacted.make("1234")));
+      const { exit, spans } = yield* recordSpans(
+        parsePkcs12(pfx, Redacted.make("1234")).pipe(
+          Effect.flatMap(({ certificate }) => parseX509(certificate)),
+          Effect.withSpan("certificates.readPkcs12"),
+        ),
+      );
       expect(Exit.isSuccess(exit)).toBe(true);
 
-      const parse = spanNamed(spans, "certificates.parseCertificate");
-      expect(parse?.attributes).toMatchObject({
-        "signature_kit.pkcs12.bytes": pfx.byteLength,
-        "signature_kit.certificate.validity_status": expect.any(String),
+      const parse = spanNamed(spans, "certificates.readPkcs12");
+      expect(spanNamed(spans, "certificates.parseX509")?.attributes).toMatchObject({
+        "signature_kit.certificate.bytes": expect.any(Number),
       });
-      expect(parse?.attributes["signature_kit.certificate_count"]).toBeGreaterThan(0);
       const children = childSpans(spans, parse).map((span) => span.name);
       expect(children).toContain("crypto.pkcs12.parse");
       expect(children).toContain("certificates.parseX509");
@@ -56,11 +60,13 @@ describe("certificate tracing", () => {
     Effect.gen(function* () {
       const pfx = yield* readFixture("lacuna-turing.pfx");
       const { exit, spans } = yield* recordSpans(
-        parseCertificate(pfx, Redacted.make("wrong-password")),
+        parsePkcs12(pfx, Redacted.make("wrong-password")).pipe(
+          Effect.withSpan("certificates.readPkcs12"),
+        ),
       );
       expect(Exit.isFailure(exit)).toBe(true);
       expect(spanNamed(spans, "crypto.pkcs12.mac")?.status.code).toBe(2);
-      const parse = spanNamed(spans, "certificates.parseCertificate");
+      const parse = spanNamed(spans, "certificates.readPkcs12");
       expect(parse?.status.code).toBe(2);
       expect(parse?.events.map((event) => event.name)).toContain("exception");
       expect(JSON.stringify(spans.map((span) => [span.attributes, span.events]))).not.toContain(

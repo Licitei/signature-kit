@@ -8,8 +8,10 @@ import {
   PdfCoreOperationValue,
   PdfCorePaintOptionsSchema,
   PdfCoreSchemaNameValue,
-} from "./config.js";
-import type { PdfCoreDisplayList, PdfCorePaintOptions } from "./config.js";
+} from "@signature-kit/engine/wasm/config";
+import type { PdfCoreDisplayList, PdfCorePaintOptions } from "@signature-kit/engine/wasm/config";
+import { displayListViewport } from "@signature-kit/engine/wasm/display-list";
+import type { Matrix } from "@signature-kit/engine/wasm/display-list";
 
 export type PdfCoreCanvasContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type PdfCoreImageSource = ImageBitmap | OffscreenCanvas;
@@ -20,8 +22,6 @@ export type PdfCorePageImage = {
   readonly height: number;
   readonly image: Blob;
 };
-
-type Matrix = readonly [number, number, number, number, number, number];
 
 type GradientSpec = {
   readonly radial: boolean;
@@ -151,30 +151,6 @@ const deviceScale = (matrix: Matrix): number =>
 
 const rgba = (red: number, green: number, blue: number, alpha: number): string =>
   `rgba(${red},${green},${blue},${alpha / 255})`;
-
-export const displayListViewport = (
-  list: PdfCoreDisplayList,
-  scale: number = list.scale,
-): { readonly width: number; readonly height: number; readonly transform: Matrix } => {
-  const [x0, y0, x1, y1] = list.view;
-  const rotate = ((list.rotate % 360) + 360) % 360;
-  const pageWidth = (x1 - x0) * scale;
-  const pageHeight = (y1 - y0) * scale;
-  const sideways = rotate === 90 || rotate === 270;
-  const transform: Matrix =
-    rotate === 90
-      ? [0, scale, scale, 0, -y0 * scale, -x0 * scale]
-      : rotate === 180
-        ? [-scale, 0, 0, scale, x1 * scale, -y0 * scale]
-        : rotate === 270
-          ? [0, -scale, -scale, 0, y1 * scale, x1 * scale]
-          : [scale, 0, 0, -scale, -x0 * scale, y1 * scale];
-  return {
-    width: Math.max(1, Math.ceil(sideways ? pageHeight : pageWidth)),
-    height: Math.max(1, Math.ceil(sideways ? pageWidth : pageHeight)),
-    transform,
-  };
-};
 
 const VERB_COORDS = [2, 2, 6, 0, 4];
 

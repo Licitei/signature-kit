@@ -5,6 +5,7 @@ import {
   packageToolingPathPattern,
   skippedSegments,
   skippedSuffixes,
+  vendoredPathPattern,
 } from "./config";
 
 export const hasCheckedExtension = (path: string): boolean => {
@@ -17,6 +18,7 @@ export const shouldSkip = (path: string): boolean => {
   return (
     parts.some((part) => skippedSegments[part] === true) ||
     skippedSuffixes.some((suffix) => path.endsWith(suffix)) ||
+    vendoredPathPattern.test(path) ||
     packageToolingPathPattern.test(path)
   );
 };

@@ -5,6 +5,7 @@ import {
 } from "@signature-kit/engine/evidence-fetcher";
 import type { PdfVerificationReport } from "@signature-kit/engine/rpc";
 import { Effect, Layer, Redacted, Result } from "effect";
+import { Digest, SecureRandom } from "effect/crypto";
 import * as Base64 from "effect/encoding/Base64";
 import { FetchHttpClient } from "effect/http";
 import { existingField } from "../../../tooling/testing/cosign.js";
@@ -76,7 +77,11 @@ export const archiveWithFetchedEvidence = (
         archived: summary(yield* client.verifyPdf(archived, { ...options, at: at() })),
         pdf: Base64.encode(yield* client.exportDocument(archived.handle)),
       };
-    }).pipe(Effect.provide(Layer.merge(layer, evidence))),
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layer, evidence, Digest.layerWebCrypto, SecureRandom.layerWebCrypto),
+      ),
+    ),
   );
 
 export const verifyOffline = (pdf: string, ca: string) =>

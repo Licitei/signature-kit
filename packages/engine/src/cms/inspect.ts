@@ -4,7 +4,8 @@ import type { Asn1Error, Asn1Node } from "../asn1/asn1.js";
 import { Effect, Option, Schema } from "effect";
 import * as pkijs from "pkijs";
 import { CmsError, CmsErrorCodeValue, CmsOid, CmsOperationValue } from "./config.js";
-import { digest } from "./engine.js";
+import { Digest } from "effect/crypto";
+import { bytesEqual, isUint8Array } from "../bytes.js";
 
 export const CmsSignedAttributeSchema = Schema.Struct({
   type: Schema.NonEmptyString,
@@ -98,9 +99,6 @@ type SignerIdentifier =
 const COMMON_NAME_OID = "2.5.4.3";
 const SUBJECT_KEY_IDENTIFIER_OID = "2.5.29.14";
 const isObject = (value: unknown): value is object => value !== null && typeof value === "object";
-
-const isUint8Array = (value: unknown): value is Uint8Array =>
-  Object.prototype.toString.call(value) === "[object Uint8Array]";
 
 const BerSerializableSchema = Schema.declare<BerSerializable>((value): value is BerSerializable => {
   if (!isObject(value)) return false;
@@ -201,14 +199,6 @@ const derBytes = (value: BerSerializable | BerSchemaSerializable): Uint8Array =>
     ? new Uint8Array(value.toBER(false))
     : new Uint8Array(value.toSchema(true).toBER(false));
 
-const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean => {
-  if (left.byteLength !== right.byteLength) return false;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
-};
-
 const matchesSignerSid = (
   certificate: InspectableCertificate,
   sid: SignerIssuerAndSerial,
@@ -246,6 +236,7 @@ const subjectKeyIdentifierFromCertificate = (
 const findSignerCertificate = (
   certificates: readonly unknown[] | undefined,
   sid: SignerIdentifier | undefined,
+  digest: Digest.Digest["Service"],
 ): Effect.Effect<InspectableCertificate | undefined, CmsError> =>
   Effect.gen(function* () {
     if (sid === undefined) return undefined;
@@ -266,8 +257,8 @@ const findSignerCertificate = (
         }
         continue;
       }
-      const keyIdentifier = yield* digest(
-        "sha1",
+      const keyIdentifier = yield* digest.digest(
+        Digest.sha1,
         inspectable.subjectPublicKeyInfo.subjectPublicKey.valueBlock.valueHexView,
       );
       if (bytesEqual(keyIdentifier, sid.subjectKeyIdentifier)) return inspectable;
@@ -348,7 +339,7 @@ const valueOids = (value: unknown): Effect.Effect<readonly string[], CmsError> =
         (error) =>
           new CmsError({
             code: CmsErrorCodeValue.decodeError,
-            reason: error.reason ?? error.message,
+            asn1Code: error.code,
             operation: CmsOperationValue.attributes,
           }),
       ),
@@ -358,7 +349,7 @@ const valueOids = (value: unknown): Effect.Effect<readonly string[], CmsError> =
         (error) =>
           new CmsError({
             code: CmsErrorCodeValue.decodeError,
-            reason: error.reason ?? error.message,
+            asn1Code: error.code,
             operation: CmsOperationValue.attributes,
           }),
       ),
@@ -374,7 +365,7 @@ const signaturePolicyIdFromNode = (node: Asn1Node): Effect.Effect<string | null,
             (error) =>
               new CmsError({
                 code: CmsErrorCodeValue.decodeError,
-                reason: error.reason ?? error.message,
+                asn1Code: error.code,
                 operation: CmsOperationValue.attributes,
               }),
           ),
@@ -396,7 +387,7 @@ const signaturePolicyIdFromValue = (value: unknown): Effect.Effect<string | null
         (error) =>
           new CmsError({
             code: CmsErrorCodeValue.decodeError,
-            reason: error.reason ?? error.message,
+            asn1Code: error.code,
             operation: CmsOperationValue.attributes,
           }),
       ),
@@ -442,6 +433,7 @@ export const unpadSignedData = Effect.fnUntraced(function* (padded: Uint8Array) 
 
 export const inspectDetachedSignedData = (
   input: InspectDetachedSignedDataInput,
+  digest: Digest.Digest["Service"],
 ): Effect.Effect<CmsSignedDataInspection, CmsError> =>
   Effect.gen(function* () {
     const valid = yield* Schema.decodeUnknownEffect(InspectDetachedSignedDataInputSchema)(
@@ -515,7 +507,11 @@ export const inspectDetachedSignedData = (
       "signature_kit.cms.signed_attribute_count": attributes.length,
     });
     const signerSid = signerIdentifierFromSid(signerInfo.sid);
-    const inspectableCertificate = yield* findSignerCertificate(signed.certificates, signerSid);
+    const inspectableCertificate = yield* findSignerCertificate(
+      signed.certificates,
+      signerSid,
+      digest,
+    );
 
     return {
       signerCommonName:

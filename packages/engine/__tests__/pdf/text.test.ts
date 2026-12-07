@@ -102,7 +102,7 @@ describe("PdfCore.text", () => {
       const outOfRange = yield* Effect.flip(
         core.text(readFixture("links.pdf"), { pageIndexes: [3] }),
       );
-      expect(outOfRange.code).toBe(PdfCoreErrorCodeValue.invalidPdf);
+      expect(outOfRange.code).toBe(PdfCoreErrorCodeValue.pageOutOfRange);
       expect(outOfRange.operation).toBe("pdfCore.text");
       const invalid = yield* Effect.flip(
         core.text(readFixture("links.pdf"), { pageIndexes: [-1] }),

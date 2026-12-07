@@ -425,6 +425,7 @@ const BadgeView = BadgeDef.make({
 export const BadgeTool = Component.provide(
   BadgeView,
   Layer.mergeAll(Warm.layer, KeepLogo.layer, RenderBadge.layer).pipe(
+    // [allow-provide: docs tool component assembly]
     Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer]),
   ),
   { onFailure: () => Message.EngineFailed(), server: false, local: true },

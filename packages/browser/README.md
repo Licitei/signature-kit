@@ -73,11 +73,14 @@ pixels with an opaque white page background and transfers the buffer over RPC.
 A raster may have up to 8,192 pixels on an edge and 16,777,216 pixels total.
 `renderTooLarge` lets callers retry at a smaller scale.
 
-For a non-browser engine, import `pdfEngineLayer` from `@signature-kit/engine/engine` and provide it with `localRuntimeLayer()`
+For a non-browser engine, import `pdfEngineLayer` from `@signature-kit/engine/engine` and provide it with `localRuntimeLayer()`,
+`webCryptoLayer` (Effect's WebCrypto `Digest`, `SecureRandom` and `Signature` services)
 and your platform's `PdfCore` layer. Use the `Documents` service returned by
 `pdfEngineLayer`; its release also closes the corresponding parsed WASM
 document. The display list returned by the engine can be painted at the
-platform boundary.
+platform boundary: `@signature-kit/browser/canvas` exports the Canvas 2D painter
+(`paintDisplayList`, `prepareDisplayListImages`, `renderDisplayListImage`,
+`displayListImageBlobs`) for windows and workers.
 
 The Chromium parity gate checks every page of six fixtures at 1× and 2×,
 including an embedded font, images, transparency masks, intrinsic page
@@ -185,7 +188,7 @@ import { localClientLayer } from "@signature-kit/browser/client";
 const runtime = localClientLayer(() => new SigningWorker());
 ```
 
-Custom entries import `signingWorker` from `@signature-kit/browser/signing-worker-runtime`
+Custom entries import `signingWorker` from `@signature-kit/browser/signing-worker-server`
 and take the same options as `localWorker`.
 
 ## Local batches
@@ -218,9 +221,8 @@ worker, so the PFX is parsed once, and the compiled signing
 and shared with every helper. The
 runtime worker keeps handles, digests, receipts, admission, the byte budget and
 events. A custom entry sets the count with the Schema-checked `signingWorkers`
-option (0–64) and passes the helper factory as the third argument of `localWorker`,
-for example
-`localWorker(false, { signingWorkers: 2 }, () => new Worker(new URL("./signing-helper.js", import.meta.url), { type: "module" }))`;
+option (0–64) and passes the helper factory as `createSigningHelper`, for example
+`localWorker({ signingWorkers: 2, createSigningHelper: () => new Worker(new URL("./signing-helper.js", import.meta.url), { type: "module" }) })`;
 omit either to sign batch items in the runtime worker.
 
 Helpers start in the background when the worker boots, so a batch started after
@@ -232,8 +234,8 @@ worker. `LocalClient.prewarm()` waits for the configured helpers and warms the
 signing path in each of them.
 
 To opt in to recovery, import `localWorker` from
-`@signature-kit/browser/worker-runtime`. In your worker entry, pass
-`localWorker(false, { resumeBatches: true })` to `BrowserRuntime.runMain`.
+`@signature-kit/browser/worker-server`. In your worker entry, pass
+`localWorker({ resumeBatches: true })` to `BrowserRuntime.runMain`.
 Pass a stable UUID as
 `resumeId` to `prepareBatch`. On reload, open a new A1 session and pass the same
 template and source documents with that UUID. Committed signed results are

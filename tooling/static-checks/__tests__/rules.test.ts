@@ -79,12 +79,46 @@ describe("declarative smell rules", () => {
     }
   });
 
-  it("allows instanceof for structural parsed-node discrimination", () => {
+  it("rejects instanceof against any class in library source", () => {
     for (const line of [
       "if (object instanceof PDFNumber) return object.asNumber();",
       "if (value instanceof asn1js.Sequence) return value.valueBlock.value;",
+      "const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);",
     ]) {
-      expect(anyCheckMatches(errorHandlingChecks, line)).toBe(false);
+      expect(anyCheckMatches(errorHandlingChecks, line)).toBe(true);
+    }
+  });
+
+  it("allows instanceof only through asn1js/pkijs import bindings in library source", () => {
+    const path = "packages/engine/src/cms/verify.ts";
+    for (const source of [
+      'import * as asn1 from "asn1js";\nconst ok = value instanceof asn1.Sequence;',
+      'import { Sequence as Seq } from "asn1js";\nconst ok = value instanceof Seq;',
+      'import pkijs from "pkijs";\nconst ok =\n  value instanceof\n    pkijs.ExtKeyUsage;',
+    ]) {
+      expect(anyCheckMatchesSource(errorHandlingChecks, path, source)).toBe(false);
+    }
+    for (const source of [
+      'import * as asn1 from "asn1js";\nconst asn2 = asn1;\nconst ok = value instanceof asn2.Sequence;',
+      'import * as asn1 from "./asn1";\nconst ok = value instanceof asn1.Sequence;',
+      'import * as asn1 from "asn1js";\nconst ok = value instanceof asn1.Sequence || value instanceof Map;',
+    ]) {
+      expect(anyCheckMatchesSource(errorHandlingChecks, path, source)).toBe(true);
+    }
+  });
+
+  it("limits the any-class instanceof ban to library source", () => {
+    for (const path of [
+      "apps/docs/ui/view.ts",
+      "tooling/vitest/command.ts",
+      "packages/engine/__tests__/value.test.ts",
+    ]) {
+      expect(
+        anyCheckMatchesSource(errorHandlingChecks, path, "const ok = node instanceof HTMLElement;"),
+      ).toBe(false);
+      expect(
+        anyCheckMatchesSource(errorHandlingChecks, path, "const ok = cause instanceof LocalError;"),
+      ).toBe(true);
     }
   });
 
@@ -103,9 +137,28 @@ describe("declarative smell rules", () => {
     expect(anyCheckMatches(errorHandlingChecks, "cause: cause.message,")).toBe(true);
     expect(anyCheckMatches(errorHandlingChecks, "message: unknown.message,")).toBe(true);
     expect(anyCheckMatches(errorHandlingChecks, "issueMessage: String(issue),")).toBe(false);
-    expect(anyCheckMatches(errorHandlingChecks, "reason: error.reason ?? error.message,")).toBe(
-      false,
-    );
+  });
+
+  it("rejects reason/message fallbacks that launder upstream errors", () => {
+    for (const source of [
+      "reason: error.reason ?? error.message,",
+      "reason: `Invalid: ${error?.reason ?? error?.message}`,",
+      "reason: (cause.message || cause.reason),",
+      "const reason =\n  error.reason ??\n  error.message;",
+    ]) {
+      expect(
+        anyCheckMatchesSource(errorHandlingChecks, "packages/engine/src/cms/inspect.ts", source),
+      ).toBe(true);
+    }
+    for (const source of [
+      "return this.reason ?? defaultMessage;",
+      "return this.reason ?? this.message;",
+      "reason: error.reason ?? fallbackReason,",
+    ]) {
+      expect(
+        anyCheckMatchesSource(errorHandlingChecks, "packages/engine/src/cms/config.ts", source),
+      ).toBe(false);
+    }
   });
 
   it("requires catalog values for domain code, operation, and phase strings", () => {
@@ -357,6 +410,71 @@ const CredentialsSchema = Schema.Struct({
       ),
     ).toBe(true);
   });
+  it("accepts reasoned docs directives on the same or the previous line only", () => {
+    const docs = "apps/docs/ui/mount.ts";
+    for (const source of [
+      "const fiber = Effect.runForkWith(context)(effect); // [allow-run: DOM handler boundary]",
+      "/* [allow-run: DOM handler boundary] */\nconst fiber = Effect.runForkWith(context)(effect);",
+      "/*\n * [allow-run: DOM handler boundary]\n */\nEffect.runPromise(program);",
+    ]) {
+      expect(anyCheckMatchesSource(effectBoundaryChecks, docs, source)).toBe(false);
+    }
+    for (const source of [
+      "Effect.runForkWith(context)(\n  // [allow-run: DOM handler boundary]\n  effect,\n);",
+      "// [allow-run: DOM handler boundary]\n\nEffect.runPromise(program);",
+      "// [allow-run:   ]\nEffect.runPromise(program);",
+      "// [allow-provide: wrong directive kind]\nEffect.runPromise(program);",
+      'const note = "[allow-run: inside a string]"; Effect.runPromise(program);',
+    ]) {
+      expect(anyCheckMatchesSource(effectBoundaryChecks, docs, source)).toBe(true);
+    }
+  });
+
+  it("rejects directives outside apps/docs and directives without a reason", async () => {
+    const root = await mkdtemp(join(tmpdir(), "signature-kit-directives-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const run = (path: string, source: string) =>
+      runFileDeclarativeChecks(join(root, path), source, root);
+    expect(
+      run("apps/docs/ui/a.ts", "// [allow-provide: docs boundary]\nexport const a = 1;\n"),
+    ).toBe(false);
+    expect(run("apps/docs/ui/a.ts", "// [allow-provide]\nexport const a = 1;\n")).toBe(true);
+    expect(run("apps/docs/ui/a.ts", "// [allow-throw: invented]\nexport const a = 1;\n")).toBe(
+      true,
+    );
+    expect(run("tooling/vitest/a.ts", "// [allow-run: tooling]\nexport const a = 1;\n")).toBe(true);
+    expect(
+      run("packages/engine/src/a.ts", "// [allow-provide: library]\nexport const a = 1;\n"),
+    ).toBe(true);
+    expect(
+      run(
+        "packages/engine/src/wasm/promise.ts",
+        "// effect-boundary: promise entry [allow-run: rejects with the tagged error]\nexport const a = 1;\n",
+      ),
+    ).toBe(false);
+    expect(
+      run(
+        "packages/engine/src/wasm/promise.ts",
+        "// [allow-provide: not a run]\nexport const a = 1;\n",
+      ),
+    ).toBe(true);
+  });
+
+  it("scans apps/docs and tooling code but not docs content", async () => {
+    expect(roots).toEqual(expect.arrayContaining(["packages", "apps/docs", "tooling"]));
+    const root = await mkdtemp(join(tmpdir(), "signature-kit-roots-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, "apps/docs/content"), { recursive: true });
+    await mkdir(join(root, "apps/docs/ui"), { recursive: true });
+    await mkdir(join(root, "tooling/vitest"), { recursive: true });
+    await writeFile(join(root, "apps/docs/content/post.mdx"), "Use it as a guide.\n");
+    expect(runDeclarativeChecks(root, ["apps/docs/content"])).toBe(false);
+    await writeFile(join(root, "apps/docs/ui/view.ts"), "export const paths = [] as const;\n");
+    expect(runDeclarativeChecks(root, ["apps/docs/ui"])).toBe(true);
+    await writeFile(join(root, "tooling/vitest/run.ts"), "const value = input as Uint8Array;\n");
+    expect(runDeclarativeChecks(root, ["tooling/vitest"])).toBe(true);
+  });
+
   it("scans package manifests so dependency checks are live", () => {
     expect(hasCheckedExtension("packages/engine/package.json")).toBe(true);
   });
@@ -514,6 +632,13 @@ const CredentialsSchema = Schema.Struct({
         "Effect.runPromise(program);\n",
         root,
       ),
+    ).toBe(true);
+    expect(
+      runFileDeclarativeChecks(
+        join(root, "apps/docs/src/page.ts"),
+        "Effect.runPromise(program); // [allow-run: page boundary]\n",
+        root,
+      ),
     ).toBe(false);
     expect(
       runFileDeclarativeChecks(
@@ -542,6 +667,13 @@ const CredentialsSchema = Schema.Struct({
     ]) {
       expect(shouldSkip(path)).toBe(false);
     }
+  });
+
+  it("skips the vendored docs component library but keeps docs sources", () => {
+    expect(shouldSkip("apps/docs/ui/fluid/components/button/index.ts")).toBe(true);
+    expect(shouldSkip("/repo/apps/docs/ui/fluid/lib/cn.ts")).toBe(true);
+    expect(shouldSkip("apps/docs/ui/tools/badge.ts")).toBe(false);
+    expect(shouldSkip("apps/docs/ui/fluid-demo.ts")).toBe(false);
   });
 
   it("runs fixtures through the declarative entry point", async () => {
