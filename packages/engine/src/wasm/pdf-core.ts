@@ -2281,9 +2281,10 @@ export const makePdfCore = (
         (sanitize.embeddedFiles === true ? OPTIMIZE_REMOVE_EMBEDDED_FILES : 0);
       const writer = payloadWriter();
       writer.u32(OPTIMIZE_REQUEST_MAGIC);
-      writer.u32(1);
+      writer.u32(2);
       writer.u32(flags);
       writer.u32(options.maxImageDpi ?? 0);
+      writer.u32(options.jpegQuality ?? 0);
       const request = writer.finish();
       yield* Effect.annotateCurrentSpan({
         "signature_kit.pdf.bytes": pdf.byteLength,
