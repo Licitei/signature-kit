@@ -7,7 +7,7 @@ O motor de composição faz a tipografia em Rust, dentro do `compose.wasm`, sem 
 
 ## Parágrafos [#paragraphs]
 
-- `hyphens: "auto"` ativa a hifenização com padrões de Liang para português (`pt-BR`) e inglês (`en-US`). O idioma vem de `lang` no estilo ou de `metadata.language`. URLs, e-mails, CPF, CNPJ, números e siglas curtas nunca são hifenizados.
+- `hyphens: "auto"` ativa a hifenização com padrões de Liang para português (`pt-BR`) e inglês (`en-US`). O idioma vem de `lang` no estilo ou de `metadata.language`. URLs, e-mails, CPF, CNPJ, números e siglas curtas nunca são hifenizados nem quebrados no hífen; uma URL longa só quebra depois de uma barra do caminho, sem hífen.
 - `textAlign: "justify"` usa a quebra de linha ótima de Knuth e Plass: o parágrafo inteiro é considerado de uma vez, com espaços que esticam e encolhem dentro de limites. Quando não existe solução aceitável, o motor volta para a quebra gulosa.
 - `widowsOrphans: true` impede que uma linha isolada fique no fim ou no começo de uma página.
 - Um hífen discricionário (`­`, ou `<hyphen>` no pdf-ui) marca um ponto de quebra manual.
