@@ -220,6 +220,15 @@ pub(crate) fn transcode(
     }
 }
 
+pub(crate) fn dct_scaled_size(input: (usize, usize), target: (usize, usize)) -> (usize, usize) {
+    [1, 2, 4, 6, 8]
+        .into_iter()
+        .map(|side| ((input.0 * side).div_ceil(8), (input.1 * side).div_ceil(8)))
+        .find(|&(width, height)| target.0 <= width && target.1 <= height)
+        .filter(|&(width, height)| width * 50 <= target.0 * 51 && height * 50 <= target.1 * 51)
+        .unwrap_or(target)
+}
+
 fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> Option<()> {
     let columns = encoder.columns();
     let mut sample = RequantizationSample::default();
@@ -453,6 +462,15 @@ mod tests {
                 "{output:?} {quality:?}"
             );
         }
+    }
+
+    #[test]
+    fn targets_close_to_a_reduced_idct_size_snap_to_it() {
+        assert_eq!(dct_scaled_size((1656, 2372), (1240, 1777)), (1242, 1779));
+        assert_eq!(dct_scaled_size((1654, 2329), (826, 1163)), (827, 1165));
+        assert_eq!(dct_scaled_size((1656, 2372), (1654, 2369)), (1656, 2372));
+        assert_eq!(dct_scaled_size((1656, 2372), (1100, 1600)), (1100, 1600));
+        assert_eq!(dct_scaled_size((1000, 1000), (1, 1)), (1, 1));
     }
 
     #[test]
