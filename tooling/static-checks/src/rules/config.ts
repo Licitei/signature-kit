@@ -1,20 +1,16 @@
+import { hasDirectiveFor } from "../directives";
 import type { Check, CheckContext } from "../model";
 
-const hasLocalPlainSecretBoundary = (context: CheckContext): boolean => {
-  if (!context.path.startsWith("apps/docs/")) {
-    return false;
-  }
-  const current = context.rawLine;
-  const previous = context.rawLines[context.lineNumber - 2] ?? "";
-  const boundaryPattern = /\/\/\s*secret-boundary:\s*\S[\s\S]*\[allow-string-secret:\s*[^\]]+\]/;
-  return boundaryPattern.test(current) || boundaryPattern.test(previous);
-};
+const hasLocalPlainSecretBoundary = (context: CheckContext): boolean =>
+  hasDirectiveFor(context.sourceFile, context.path, "string-secret", context.lineNumber - 1);
+
+const secretStringField =
+  /\b[A-Za-z_$]*(?:password|secret|token|privatekey|apikey|certificate)[A-Za-z_$]*\s*\??\s*:\s*(?:Schema\.String|Schema\.NonEmptyString|nonEmptyString|string)\b/i;
 
 const hasSecretStringInInternalConfig = (context: CheckContext): boolean =>
   !hasLocalPlainSecretBoundary(context) &&
   !/\bcredentials\s*:/.test(context.line) &&
-  /(?:password|secret|token|privatekey|apikey|\bcertificate\b)/i.test(context.line) &&
-  /\b(?:Schema\.String|Schema\.NonEmptyString|nonEmptyString|:\s*string)\b/.test(context.line) &&
+  secretStringField.test(context.line) &&
   !/\b(?:Redacted|Schema\.RedactedFromValue)\b/.test(context.line);
 
 export const configChecks: readonly Check[] = [
