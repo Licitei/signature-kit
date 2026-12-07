@@ -18,7 +18,7 @@ use crate::inspection::{Limits, PageInfo};
 use crate::num::{f64_to_i64, sort_total, widen};
 use crate::object::{Dict, ObjRef, Object, Stream};
 use crate::png::{self, Image};
-use crate::revision::revision_complete;
+use crate::revision::{DocumentRevisions, revision_complete};
 use crate::syntax::{Parser, skip_whitespace_at};
 use crate::write::{Body, Changes, Packing, incremental, rewrite};
 
@@ -1022,6 +1022,14 @@ fn image_dict(width: u32, height: u32, color_space: &[u8]) -> Dict {
 }
 
 fn appendable<'data>(pdf: &'data [u8], limits: &Limits) -> Outcome<Document<'data>> {
+    appendable_revision(&DocumentRevisions::new(pdf), limits)
+}
+
+fn appendable_revision<'data>(
+    revision: &DocumentRevisions<'data>,
+    limits: &Limits,
+) -> Outcome<Document<'data>> {
+    let pdf = revision.bytes();
     let document = Document::open(pdf, limits)?;
     if document.is_encrypted() {
         return Err(Failure::new(
@@ -1029,7 +1037,7 @@ fn appendable<'data>(pdf: &'data [u8], limits: &Limits) -> Outcome<Document<'dat
             "incremental editing of encrypted PDFs is not supported",
         ));
     }
-    if intact_xref(&document, pdf) {
+    if has_xref(&document) && revision.complete() {
         return Ok(document);
     }
     if let Some(end) = final_eof_end(pdf)
@@ -1069,10 +1077,11 @@ pub(crate) fn final_eof_end(pdf: &[u8]) -> Option<usize> {
 }
 
 fn intact_xref(document: &Document<'_>, pdf: &[u8]) -> bool {
-    !document.was_repaired()
-        && document.shift() == 0
-        && document.startxref().is_some()
-        && revision_complete(pdf, pdf.len())
+    has_xref(document) && revision_complete(pdf, pdf.len())
+}
+
+fn has_xref(document: &Document<'_>) -> bool {
+    !document.was_repaired() && document.shift() == 0 && document.startxref().is_some()
 }
 
 fn navigate<'object>(object: &'object Object, path: &[Step]) -> Option<&'object Object> {
