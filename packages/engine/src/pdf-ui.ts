@@ -12,6 +12,7 @@ import type {
   VectorShape,
 } from "./compose.js";
 import { ComposeError } from "./composition/config.js";
+import type { ErrorCorrection, Symbology } from "./composition/config.js";
 import { withFonts } from "./fonts.js";
 
 export class PdfVoid<
@@ -194,6 +195,29 @@ export class FieldElement<out Msg, out R = never, out Tag extends string = strin
   }
 }
 
+export class SvgElement<out Msg, out R = never> extends PdfVoid<Msg, R, "svg"> {
+  declare readonly "~With"?: SvgElement<Msg, R | this["~Add"]>;
+  source(value: string): this {
+    return this.prop("source", value);
+  }
+}
+
+export class CodeElement<out Msg, out R = never> extends PdfVoid<Msg, R, "code"> {
+  declare readonly "~With"?: CodeElement<Msg, R | this["~Add"]>;
+  symbology(value: Symbology): this {
+    return this.prop("symbology", value);
+  }
+  data(value: string): this {
+    return this.prop("data", value);
+  }
+  errorCorrection(value: ErrorCorrection): this {
+    return this.prop("errorCorrection", value);
+  }
+  color(value: NonNullable<Style["color"]>): this {
+    return this.prop("color", value);
+  }
+}
+
 export class ClipElement<out Msg, out R = never> extends PdfElement<Msg, R, "clip"> {
   declare readonly "~With"?: ClipElement<Msg, R | this["~Add"]>;
   path(value: ReadonlyArray<PathSegment>): this {
@@ -257,6 +281,8 @@ export type Tags<Msg> = {
   readonly anchor: AnchorElement<Msg, never, "anchor">;
   readonly signature: AnchorElement<Msg, never, "signature">;
   readonly shape: ShapeElement<Msg>;
+  readonly svg: SvgElement<Msg>;
+  readonly code: CodeElement<Msg>;
   readonly fragment: FragmentElement<Msg>;
   readonly columns: View.Shorthand<ColumnsElement<Msg>>;
   readonly heading: View.Shorthand<HeadingElement<Msg>>;
@@ -312,6 +338,8 @@ const tags: Tags<never> = {
   anchor: new AnchorElement("anchor"),
   signature: new AnchorElement("signature"),
   shape: new ShapeElement("shape"),
+  svg: new SvgElement("svg"),
+  code: new CodeElement("code"),
   fragment: new FragmentElement("fragment"),
   columns: View.shorthand(new ColumnsElement("columns")),
   heading: View.shorthand(new HeadingElement("heading")),
@@ -505,6 +533,17 @@ const lower = (
         return { kind: "image", style, bytes: props.src, fit: props.fit ?? "contain" };
       case "shape":
         return { kind: "shape", style, path: props.path ?? [] };
+      case "svg":
+        return { kind: "svg", style, source: props.source };
+      case "code":
+        return {
+          kind: "code",
+          style,
+          symbology: props.symbology,
+          data: props.data,
+          ...optional("errorCorrection", props.errorCorrection),
+          ...optional("color", props.color),
+        };
       case "rule":
         return { kind: "shape", style: { background: "line", height: 1, ...style }, path: [] };
       case "anchor":

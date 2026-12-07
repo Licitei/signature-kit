@@ -86,6 +86,11 @@ const facesOf = (
       note({ ...appearance, ...node.markerStyle });
       for (const child of node.items) facesOf(child, appearance, found, family);
       return;
+    case "plot":
+      note(appearance);
+      for (const axis of [node.left, node.bottom]) note({ ...appearance, ...axis.style });
+      for (const label of node.labels) note({ ...appearance, ...label.style });
+      return;
     case "image":
     case "shape":
     case "drawing":
@@ -93,6 +98,8 @@ const facesOf = (
     case "pageBreak":
     case "mark":
     case "field":
+    case "svg":
+    case "code":
       return;
   }
 };

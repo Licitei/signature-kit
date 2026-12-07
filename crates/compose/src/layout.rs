@@ -5,6 +5,8 @@ use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
+use crate::figure;
+use crate::graphic::Graphic;
 use crate::hyphen::Hyphenator;
 use crate::spec::{
     Balance, Columns, Field, Hyphens, Kind, Mark, Node, PathCommand, Run, Section, Style, TextStyle,
@@ -41,7 +43,7 @@ enum Widows {
 pub(crate) enum Paint<'doc> {
     Anchor(&'doc str, bool),
     Clip(&'doc [Segment], f64, Vec<Item<'doc>>),
-    Drawing(&'doc Drawing),
+    Drawing(Rc<Drawing>),
     Field(&'doc Field<'doc>),
     Group(f64, Vec<Item<'doc>>),
     Image(u32, bool),
@@ -608,14 +610,13 @@ impl<'faces> Layout<'faces, '_> {
                 } else {
                     width * f64::from(ih) / f64::from(iw)
                 };
-                let mut block = Block {
+                Ok(Block::painted(
                     width,
-                    height: image_height,
-                    items: Vec::new(),
-                };
-                block.item(Paint::Image(*index, *cover));
-                Ok(block)
+                    image_height,
+                    Paint::Image(*index, *cover),
+                ))
             }
+            Kind::Graphic(graphic) => self.figure(graphic, width, fixed),
             Kind::Mark(mark) => Ok(Block::painted(width, 0.0_f64, Paint::Mark(mark))),
             Kind::Field(field) => {
                 let natural = field.size * 1.9_f64;
@@ -631,7 +632,7 @@ impl<'faces> Layout<'faces, '_> {
                 Ok(Block::painted(
                     width,
                     drawing_height,
-                    Paint::Drawing(drawing),
+                    Paint::Drawing(Rc::clone(drawing)),
                 ))
             }
             Kind::Layer(children) => self.layer(children, width, height, fixed),
@@ -639,6 +640,20 @@ impl<'faces> Layout<'faces, '_> {
                 "Page breaks must be inside a flowing stack",
             )),
         }
+    }
+
+    fn figure<'doc>(
+        &self,
+        graphic: &'doc Graphic<'doc>,
+        width: f64,
+        fixed: f64,
+    ) -> Outcome<Block<'doc>> {
+        let (extent, items) = figure::layout(self, graphic, width, fixed)?;
+        Ok(Block {
+            height: extent,
+            items,
+            width,
+        })
     }
 
     fn flow<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<()> {
@@ -692,6 +707,7 @@ impl<'faces> Layout<'faces, '_> {
             Kind::View(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
             | Kind::Drawing(_)
@@ -883,6 +899,7 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Text(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
             | Kind::Drawing(_)
@@ -983,6 +1000,7 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Text(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Field(_)
             | Kind::Table(_, _)
@@ -1452,7 +1470,7 @@ impl<'faces> Layout<'faces, '_> {
         }
     }
 
-    const fn typesetter(&self) -> Typesetter<'_, '_, '_> {
+    pub(crate) const fn typesetter(&self) -> Typesetter<'_, '_, '_> {
         Typesetter {
             fonts: self.fonts,
             hyphenator: &self.hyphenator,

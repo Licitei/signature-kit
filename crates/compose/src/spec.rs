@@ -1,7 +1,9 @@
+use alloc::rc::Rc;
 use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
+use crate::graphic::{self, Graphic};
 use crate::vector::{Drawing, Segment, drawing, segments};
 
 pub(crate) const FEATURE_NO_LIGATURES: u8 = 1;
@@ -119,8 +121,9 @@ pub(crate) enum Kind<'data> {
     Break,
     Clip(Vec<Segment>, Vec<Node<'data>>),
     Columns(Columns<'data>),
-    Drawing(Drawing),
+    Drawing(Rc<Drawing>),
     Field(Field<'data>),
+    Graphic(Graphic<'data>),
     Image(u32, bool),
     Layer(Vec<Node<'data>>),
     Link(&'data str, Vec<Node<'data>>),
@@ -495,7 +498,7 @@ impl<'data> Reader<'data> {
             7 => Kind::Link(self.string()?, self.children(next)?),
             32 => Kind::Layer(self.children(next)?),
             33 => Kind::Clip(segments(self)?, self.children(next)?),
-            34 => Kind::Drawing(drawing(self)?),
+            34 => Kind::Drawing(Rc::new(drawing(self)?)),
             8 => {
                 let marker = self.number()?;
                 let count = self.count(10_000)?;
@@ -562,6 +565,7 @@ impl<'data> Reader<'data> {
                     value,
                 })
             }
+            20 => Kind::Graphic(graphic::parse(self.blob()?)?),
             _ => return None,
         };
         Some(Node { kind, style })

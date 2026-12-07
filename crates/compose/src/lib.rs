@@ -9,14 +9,28 @@
 extern crate alloc;
 
 mod catalog;
+#[cfg(feature = "graphics")]
+mod chart;
+#[cfg(feature = "graphics")]
+mod codes;
+#[cfg(not(feature = "graphics"))]
+mod disabled;
 mod draw;
+mod figure;
+#[cfg(feature = "graphics")]
+mod graphic;
 mod hyphen;
 mod images;
 mod layout;
 mod pdf;
 mod spec;
+#[cfg(feature = "graphics")]
+mod svg;
 mod text;
 mod vector;
+
+#[cfg(not(feature = "graphics"))]
+use disabled as graphic;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;
