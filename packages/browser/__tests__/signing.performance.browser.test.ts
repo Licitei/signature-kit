@@ -158,6 +158,19 @@ const memorySampler = Effect.gen(function* () {
   };
 });
 
+const phase =
+  (name: string, deadline: Duration.Input) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.timeoutOrElse({
+        duration: deadline,
+        orElse: () =>
+          Effect.die(
+            `Phase "${name}" exceeded ${Duration.format(Duration.fromInputUnsafe(deadline))}`,
+          ),
+      }),
+    );
+
 const now = Effect.sync(() => performance.now());
 const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
@@ -601,25 +614,27 @@ it("pairs cold signing starts and records worker entry and timer hops", async ()
 it("measures cold and warm single signatures and batches in a Chromium worker", async () => {
   const program = Effect.gen(function* () {
     const client = yield* LocalClient;
-    const corpus = yield* fixtures;
+    const corpus = yield* fixtures.pipe(phase("fixtures", "1 minute"));
     const [contract] = corpus;
     if (contract === undefined) return yield* Effect.die("Expected the contract fixture.");
 
     const cold = yield* Effect.forEach(Array.from({ length: 9 }), () =>
       coldPlain(contract, plainWorker(poolSize)),
-    );
+    ).pipe(phase("cold plain worker", "1 minute"));
     const coldBundled = yield* Effect.forEach(Array.from({ length: 9 }), () =>
       coldPlain(contract, bundledWorker),
-    );
+    ).pipe(phase("cold bundled worker", "1 minute"));
     const coldPrewarmed = yield* Effect.forEach(Array.from({ length: 9 }), () =>
       coldPlain(contract, bundledWorker, true),
-    );
+    ).pipe(phase("cold prewarmed worker", "1 minute"));
     const coldSigning = yield* Effect.forEach(Array.from({ length: 9 }), () =>
       coldPlain(contract, bundledSigningWorker),
-    );
-    const coldStages = yield* Effect.forEach(Array.from({ length: 3 }), () => coldTraced(contract));
+    ).pipe(phase("cold signing worker", "1 minute"));
+    const coldStages = yield* Effect.forEach(Array.from({ length: 3 }), () =>
+      coldTraced(contract),
+    ).pipe(phase("cold traced stages", "1 minute"));
 
-    yield* client.prewarm();
+    yield* client.prewarm().pipe(phase("prewarm", "30 seconds"));
     yield* blockNetwork;
     const session = yield* openSession;
     const warm = yield* Effect.forEach(corpus, (fixture) =>
@@ -629,19 +644,25 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
           signOnce(fixture, session),
         );
         return { fixture: fixture.name, bytes: fixture.bytes.byteLength, ...summarize(samples) };
-      }),
+      }).pipe(phase(`warm ${fixture.name}`, "1 minute")),
     );
 
     const afterWarm = yield* Effect.promise(() => commands.sampleRuntimeMemory());
     const batches = [];
-    yield* batchRun(10, session);
+    yield* batchRun(10, session).pipe(phase("batch warmup 10", "30 seconds"));
     const batchRuns = new Map<number, Array<Effect.Success<ReturnType<typeof batchRun>>>>();
     const batchCounts = [10, 50, 200];
     for (const count of batchCounts) batchRuns.set(count, []);
     for (let trial = 0; trial < 12; trial += 1) {
       const order = trial % 2 === 0 ? batchCounts : [...batchCounts].reverse();
       for (const count of order) {
-        batchRuns.get(count)?.push(yield* batchRun(count, session));
+        batchRuns
+          .get(count)
+          ?.push(
+            yield* batchRun(count, session).pipe(
+              phase(`batch ${count} trial ${trial + 1}`, "30 seconds"),
+            ),
+          );
       }
     }
     for (const count of batchCounts) {
@@ -715,9 +736,13 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
         Effect.gen(function* () {
           const session = yield* openSession;
           yield* (yield* LocalClient).prewarm();
-          yield* batchRun(10, session);
+          yield* batchRun(10, session).pipe(phase(`scaling ${workers} warmup`, "30 seconds"));
           yield* blockNetwork;
-          const runs = yield* Effect.forEach([1, 2], () => batchRun(200, session));
+          const runs = yield* Effect.forEach([1, 2], (run) =>
+            batchRun(200, session).pipe(
+              phase(`scaling ${workers} batch 200 run ${run}`, "1 minute"),
+            ),
+          );
           return {
             signingWorkers: workers,
             documents: 200,
@@ -764,7 +789,7 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
             Effect.repeat({ while: () => !stopped }),
             Effect.forkScoped,
           );
-          yield* batchRun(count, session);
+          yield* batchRun(count, session).pipe(phase(`traced batch ${count}`, "1 minute"));
           stopped = true;
           yield* Fiber.join(fiber);
           yield* gather;
@@ -787,11 +812,13 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
   const result = await Effect.runPromise(
     Effect.gen(function* () {
       const measured = yield* Effect.scoped(program).pipe(
+        phase("measured program", "5 minutes"),
         Effect.provide(
           localClientLayer(plainWorker(poolSize), { requestTimeout: Duration.seconds(120) }),
         ),
       );
       const stages = yield* Effect.scoped(traced).pipe(
+        phase("traced stages", "2 minutes"),
         Effect.provide(
           localClientLayer(tracedWorker, { requestTimeout: Duration.seconds(120) }).pipe(
             Layer.provideMerge(batchTelemetry),
@@ -799,13 +826,14 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
         ),
       );
       const batchItems = yield* Effect.scoped(tracedBatches).pipe(
+        phase("traced batches", "2 minutes"),
         Effect.provide(
           localClientLayer(tracedWorker, { requestTimeout: Duration.seconds(120) }).pipe(
             Layer.provideMerge(batchTelemetry),
           ),
         ),
       );
-      const poolScaling = yield* scaling;
+      const poolScaling = yield* scaling.pipe(phase("pool scaling", "3 minutes"));
       return {
         hardwareConcurrency: navigator.hardwareConcurrency,
         bundleSizes: inject("bundleSizes"),
@@ -905,7 +933,9 @@ it("compares vector badge and text-only signing in paired Chromium trials", asyn
             session,
             true,
           );
-          const batch = yield* batchRun(200, session, appearance);
+          const batch = yield* batchRun(200, session, appearance).pipe(
+            phase(`${badge ? "badge" : "text"} batch 200`, "1 minute"),
+          );
           return {
             badge,
             singlePrepareMs: single.prepareMs,
