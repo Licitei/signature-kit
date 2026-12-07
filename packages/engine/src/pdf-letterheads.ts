@@ -54,6 +54,7 @@ export type LetterheadProps = {
   readonly design: LetterheadDesign;
   readonly brand: Brand;
   readonly artwork?: Uint8Array | undefined;
+  readonly highlights?: Uint8Array | undefined;
 };
 
 const classic = <M>(h: H<M>, brand: Brand): Frame<M> => ({
@@ -670,9 +671,12 @@ const classicFrame = <M>(h: H<M>, design: typeof ClassicDesign.Type, brand: Bran
 
 const isArt = Schema.is(ArtDesign);
 
-export const Letterhead = <M>(h: H<M>, { design, brand, artwork }: LetterheadProps) => {
+export const Letterhead = <M>(
+  h: H<M>,
+  { design, brand, artwork, highlights }: LetterheadProps,
+) => {
   const { margins, firstMargins, bands } = isArt(design)
-    ? artFrame(h, design, brand, artwork)
+    ? artFrame(h, design, brand, { photo: artwork, highlights })
     : classicFrame(h, design, brand);
   const page = h.page.margins(margins);
   return h.view.forward((body) =>
