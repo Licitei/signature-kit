@@ -1,5 +1,4 @@
 import { Match, Schema } from "effect";
-import { ArrayBufferBytes } from "../bytes.js";
 
 export const CmsErrorCodeSchema = Schema.Literals([
   "cms.ENCODE_ERROR",
@@ -192,8 +191,8 @@ export const DetachedSignatureOptionsSchema = Schema.Struct({
 export type DetachedSignatureOptions = (typeof DetachedSignatureOptionsSchema)["Type"];
 
 export const VerifyDetachedSignedDataInputSchema = Schema.Struct({
-  cms: ArrayBufferBytes,
-  content: ArrayBufferBytes,
+  cms: Schema.Uint8Array,
+  content: Schema.Uint8Array,
   trustedRoots: Schema.optional(Schema.Array(Schema.Uint8Array)),
 });
 export type VerifyDetachedSignedDataInput = (typeof VerifyDetachedSignedDataInputSchema)["Type"];

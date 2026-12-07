@@ -47,17 +47,8 @@ export const recordCopy = (kind: CopyKind, bytes: number) =>
 
 const objectTag = (value: unknown) => Object.prototype.toString.call(value);
 
-export const isUint8Array = (value: unknown): value is Uint8Array =>
-  ArrayBuffer.isView(value) && objectTag(value) === "[object Uint8Array]";
-
 export const isArrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
   objectTag(bytes.buffer) === "[object ArrayBuffer]";
-
-export const ArrayBufferBytes = Schema.declare(
-  (value: unknown): value is Uint8Array<ArrayBuffer> =>
-    isUint8Array(value) && isArrayBufferBytes(value),
-  { identifier: "Uint8Array<ArrayBuffer>" },
-);
 
 export const joinedBytes = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
   const joined = new Uint8Array(parts.reduce((length, part) => length + part.byteLength, 0));
@@ -95,8 +86,8 @@ export const dedicatedBytes = (
     : { bytes: copiedBytes(bytes), copied: true };
 
 export const detachedContent = (
-  bytes: Uint8Array<ArrayBuffer>,
-): { readonly buffer: ArrayBuffer; readonly copied: boolean } =>
-  bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-    ? { buffer: bytes.buffer, copied: false }
-    : { buffer: bytes.slice().buffer, copied: true };
+  bytes: Uint8Array,
+): { readonly buffer: ArrayBuffer; readonly copied: boolean } => {
+  const owned = dedicatedBytes(bytes);
+  return { buffer: owned.bytes.buffer, copied: owned.copied };
+};
