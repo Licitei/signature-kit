@@ -14,7 +14,6 @@
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "jsx": "react-jsx",
     "incremental": true,
     "tsBuildInfoFile": ".cache/typecheck.tsbuildinfo",
     "plugins": [
@@ -27,7 +26,7 @@
       "@/*": ["./*"]
     }
   },
-  "include": ["**/*.ts", "**/*.tsx"],
+  "include": ["**/*.ts"],
   "exclude": ["node_modules", "vitest.browser.config.ts"],
   "references": [
     {

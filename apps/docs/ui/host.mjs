@@ -9,11 +9,17 @@ const distRoot = resolve(root, "dist-ui");
 const manifest = await Effect.runPromise(
   Schema.decodeUnknownEffect(
     Schema.Struct({
-      schemaVersion: Schema.Literal(1),
+      schemaVersion: Schema.Literal(2),
       client: Schema.String,
       server: Schema.String,
       serverEntry: Schema.String,
       prerendered: Schema.Array(Schema.String),
+      assets: Schema.Struct({
+        scripts: Schema.Array(Schema.String),
+        styles: Schema.Array(Schema.String),
+        inlineStyles: Schema.Array(Schema.String),
+        modulePreloads: Schema.Array(Schema.String),
+      }),
     }),
   )(await Bun.file(resolve(distRoot, "server/ui.build.json")).json()),
 );
@@ -26,90 +32,13 @@ const prerendered = new Map(
     resolve(client, ...path.split("/").filter(Boolean).map(decodeURIComponent), "index.html"),
   ]),
 );
-
-const viteManifest = await Bun.file(resolve(client, ".vite/manifest.json"))
-  .json()
-  .catch(() => undefined);
-const clientEntry =
-  viteManifest === undefined
-    ? undefined
-    : Object.entries(viteManifest).find(([key]) => key.includes("entry.client"))?.[1];
-const assets = {
-  scripts: clientEntry === undefined ? [] : [`/${clientEntry.file}`],
-  styles: (clientEntry?.css ?? []).map((file) => `/${file}`),
-  modulePreloads: [],
-};
+const assets = manifest.assets;
 
 const encoded = new Map();
 const compressible = /^(?:text\/|application\/(?:javascript|json|xml)|image\/svg\+xml)/;
 
-const intentLoader = (src) =>
-  [
-    `const entry = ${JSON.stringify(src)};`,
-    `const intents = ["pointermove", "pointerdown", "touchstart", "keydown", "wheel", "scroll", "focusin", "dragenter"];`,
-    `let loading;`,
-    `let ready = false;`,
-    `const hydrate = () => {`,
-    `  if (loading !== undefined) return loading;`,
-    `  for (const name of intents) removeEventListener(name, hydrate, true);`,
-    `  loading = import(entry).then(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))).then(() => { ready = true; });`,
-    `  return loading;`,
-    `};`,
-    `for (const name of intents) addEventListener(name, hydrate, { capture: true, passive: true });`,
-    `const scheduleIdle = () => {`,
-    `  if (typeof requestIdleCallback === "function") requestIdleCallback(() => hydrate(), { timeout: 2000 });`,
-    `  else setTimeout(() => hydrate(), 1200);`,
-    `};`,
-    `if (document.readyState === "complete") scheduleIdle();`,
-    `else addEventListener("load", scheduleIdle, { once: true });`,
-    `addEventListener("click", (event) => {`,
-    `  if (ready) return;`,
-    `  const target = typeof event.target?.closest === "function" ? event.target.closest("button, [data-overlay], [aria-haspopup]") : null;`,
-    `  if (target === null) return;`,
-    `  event.preventDefault();`,
-    `  event.stopPropagation();`,
-    `  hydrate().then(() => target.click());`,
-    `}, true);`,
-  ].join("\n");
-
-const optimizedPages = new Map();
-const optimizePage = async (realFile) => {
-  const cached = optimizedPages.get(realFile);
-  if (cached !== undefined) return cached;
-  const html = await Bun.file(realFile).text();
-  const links = [...html.matchAll(/<link rel="stylesheet" href="(\/assets\/[^"]+\.css)"\s*\/?>/g)];
-  const styles = await Promise.all(
-    links.map(([, href]) =>
-      Bun.file(resolve(client, `.${href}`))
-        .text()
-        .catch(() => undefined),
-    ),
-  );
-  const inlined = links
-    .reduce(
-      (page, [tag], index) =>
-        styles[index] === undefined ? page : page.replace(tag, `<style>${styles[index]}</style>`),
-      html,
-    )
-    .replace(/<link rel="modulepreload" href="\/assets\/[^"]+\.js"\s*\/?>/g, "")
-    .replace(
-      /<script type="module" src="(\/assets\/[^"]+\.js)"><\/script>/,
-      (_, src) => `<script type="module">${intentLoader(src)}</script>`,
-    )
-    .replace(
-      '<script type="module" src="/webmcp.js"></script>',
-      '<script type="module">addEventListener("load", () => setTimeout(() => import("/webmcp.js")), { once: true });</script>',
-    );
-  const bytes = new TextEncoder().encode(inlined);
-  optimizedPages.set(realFile, bytes);
-  return bytes;
-};
-
 const fileResponse = async (request, realFile, type, cacheControl) => {
-  const file =
-    type.startsWith("text/html") === true
-      ? new Blob([await optimizePage(realFile)])
-      : Bun.file(realFile);
+  const file = Bun.file(realFile);
   const accept = request.headers.get("accept-encoding") ?? "";
   const encoding =
     compressible.test(type) === false || file.size < 1024

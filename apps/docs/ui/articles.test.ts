@@ -3,7 +3,7 @@ import { DOMParser } from "@xmldom/xmldom";
 import { Effect, Schema } from "effect";
 import { UiSchema } from "@effect/ui";
 import { Html, HtmlServer } from "@effect/ui/html";
-import { parseContent } from "./content";
+import { parseContent } from "./content-compile";
 import { renderContent } from "./render-content";
 import {
   ArticleDate,

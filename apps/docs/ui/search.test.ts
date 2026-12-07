@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect";
 import { UiSchema } from "@effect/ui";
 import { Html, HtmlServer } from "@effect/ui/html";
 import { searchDocs } from "./search";
-import { parseContent } from "./content";
+import { parseContent } from "./content-compile";
 import { renderContent } from "./render-content";
 import { renderPage } from "./entry.server";
 
@@ -41,14 +41,14 @@ describe("documentation search", () => {
   });
 
   it("finds titles and body text in the corpus without a locale prefix", () => {
-    expect(searchDocs("reconstrução").some((result) => result.href === "/docs")).toBe(true);
+    expect(searchDocs("introdução").some((result) => result.href === "/docs")).toBe(true);
     const accented = searchDocs("navegador");
     expect(accented.length).toBeGreaterThan(0);
     expect(accented.every((result) => result.href.startsWith("/docs"))).toBe(true);
     expect(searchDocs("CERTIFICADO")).toEqual(searchDocs("certificado"));
-    const unaccented = searchDocs("reconstrucao");
+    const unaccented = searchDocs("introducao");
     expect(unaccented.length).toBeGreaterThan(0);
-    expect(unaccented).toEqual(searchDocs("reconstrução"));
+    expect(unaccented).toEqual(searchDocs("introdução"));
   });
 
   it("bounds unsafe queries", () => {

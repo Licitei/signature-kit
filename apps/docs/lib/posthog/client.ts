@@ -4,10 +4,9 @@ import { installFeedbackSelection } from "../../ui/feedback";
 import { DOCS_ANALYTICS_EVENT_PREFIX, docsAnalyticsProperties, docsEventName } from "./events";
 
 const POSTHOG_PROJECT_TOKEN =
-  import.meta.env.WAKU_PUBLIC_POSTHOG_PROJECT_TOKEN ??
+  import.meta.env.VITE_POSTHOG_PROJECT_TOKEN ??
   (import.meta.env.PROD ? "phc_QH0tubrCNfjjLLKw4KS66FGYHRTBCOPKYq2vhIQz15s" : undefined);
-const POSTHOG_HOST =
-  import.meta.env.WAKU_PUBLIC_POSTHOG_HOST ?? "https://futeboldesabao.licitei.com.br";
+const POSTHOG_HOST = import.meta.env.VITE_POSTHOG_HOST ?? "https://futeboldesabao.licitei.com.br";
 
 const sanitizeUrl = (value: string): string => {
   if (value.startsWith("//") && URL.canParse(`https:${value}`)) {

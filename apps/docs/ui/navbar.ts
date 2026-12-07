@@ -2,11 +2,15 @@ import * as stylex from "@stylexjs/stylex";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Schema } from "effect";
+import type { Scope } from "effect";
 import { docsNavigation } from "./content";
+import { Dropdown } from "./fluid/components/dropdown";
+import type { DropdownItem } from "./fluid/components/dropdown";
 import { icon, groupIcon } from "./icons";
 import type { IconName } from "./icons";
 import { toolPages } from "./tool-pages";
 import { pagePath } from "./routes";
+import { FluidHover } from "./hover";
 import { cx } from "./styles";
 import { tokens } from "./styles/tokens.stylex";
 
@@ -53,6 +57,7 @@ const styles = stylex.create({
     backgroundColor: { default: "transparent", ":hover": "rgba(127, 127, 127, 0.14)" },
     color: "inherit",
     opacity: { default: 0.82, ":hover": 1 },
+    ":active": { transform: "scale(0.97)" },
     font: "inherit",
     fontSize: "0.875rem",
     fontWeight: 500,
@@ -73,48 +78,16 @@ const styles = stylex.create({
   chevronOpen: {
     transform: "rotate(180deg)",
   },
-  backdrop: {
-    position: "fixed",
-    inset: 0,
-    zIndex: 49,
-  },
-  panel: {
-    position: "absolute",
-    zIndex: 50,
-    transformOrigin: "top left",
-    transitionProperty: "opacity, transform",
-    transitionDuration: "180ms",
-    transitionTimingFunction: tokens.ease,
-    padding: "8px",
-    borderRadius: "16px",
-    backgroundColor: tokens.bgElevated,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.line,
-    boxShadow: "0 1px 2px rgba(13, 26, 32, 0.06), 0 28px 56px -18px rgba(13, 26, 32, 0.32)",
-    color: tokens.fg,
-    fontFamily: tokens.font,
-    letterSpacing: "-0.011em",
-    outline: "none",
-  },
-  panelClosed: {
-    opacity: 0,
-    transform: "translateY(-4px) scale(0.97)",
-  },
-  docsPanel: {
-    display: "grid",
-    gridTemplateColumns: "220px 400px",
-    gap: "8px",
-  },
   feature: {
     position: "relative",
     display: "flex",
     flexDirection: "column",
     justifyContent: "flex-end",
-    minHeight: "236px",
-    padding: "16px",
+    minHeight: "120px",
+    margin: "4px 4px 0",
+    padding: "14px",
     overflow: "hidden",
-    borderRadius: "11px",
+    borderRadius: "9px",
     backgroundColor: tokens.ink,
     backgroundImage: "url(/landing/drop-chapada.webp)",
     backgroundSize: "cover",
@@ -142,20 +115,6 @@ const styles = stylex.create({
     fontSize: "0.8125rem",
     lineHeight: 1.45,
   },
-  grid: {
-    display: "grid",
-    gridTemplateColumns: "1fr 1fr",
-    gap: "2px",
-    alignContent: "start",
-  },
-  list: {
-    display: "grid",
-    gap: "2px",
-    minWidth: "300px",
-  },
-  toolsPanel: {
-    width: "560px",
-  },
   link: {
     display: "flex",
     alignItems: "flex-start",
@@ -164,8 +123,9 @@ const styles = stylex.create({
     borderRadius: "10px",
     color: "inherit",
     textDecoration: "none",
-    backgroundColor: { default: "transparent", ":hover": tokens.bgSubtle },
-    ":focus-visible": { outline: "none", backgroundColor: tokens.bgSubtle },
+    position: "relative",
+    zIndex: 1,
+    ":focus-visible": { outline: "none", boxShadow: tokens.focus },
   },
   sheet: {
     display: "grid",
@@ -301,60 +261,42 @@ const row = <Msg>(
         ),
     );
 
-const content = <Msg>(h: Html.H<Msg>, kind: NavMenuKind): View.Input<Msg> => {
+const menuItems = (kind: NavMenuKind): ReadonlyArray<DropdownItem & { glyph: IconName }> => {
   if (kind === "docs")
-    return h.div.attr("class", cx(styles.docsPanel)).children(
-      h.a
-        .attr("class", cx(styles.feature))
-        .attr("href", signFreePath)
-        .children(
-          h.span.attr("class", cx(styles.featureShade)),
-          h.span.attr("class", cx(styles.featureTitle)).children("Assinar PDF grátis"),
-          h.span
-            .attr("class", cx(styles.featureHint))
-            .children("Com certificado A1, no navegador. Nada é enviado a servidores."),
-        ),
-      h.div.attr("class", cx(styles.grid)).children(
-        ...docsNavigation()
-          .filter((group) => groupBlurb[group.title] !== undefined)
-          .map((group) =>
-            h.div.key(group.title).children(
-              row(h, {
-                href: group.links[0]?.href ?? pagePath("docs"),
-                title: group.title,
-                hint: groupBlurb[group.title] ?? "",
-                glyph: icon(h, groupIcon(group.title)),
-              }),
-            ),
-          ),
-      ),
-    );
+    return [
+      { value: pagePath("docs"), label: "Introdução", glyph: "book" },
+      ...docsNavigation()
+        .filter((group) => groupBlurb[group.title] !== undefined)
+        .map((group) => ({
+          value: group.links[0]?.href ?? pagePath("docs"),
+          label: group.title,
+          glyph: groupIcon(group.title),
+        })),
+    ];
   if (kind === "tools")
-    return h.div.attr("class", cx(styles.grid, styles.toolsPanel)).children(
-      ...toolPages.map((page) =>
-        h.div.key(page.path).children(
-          row(h, {
-            href: `/${page.path}`,
-            title: page.nav.label,
-            hint: page.nav.hint,
-            glyph: icon(h, page.nav.glyph),
-          }),
-        ),
-      ),
-    );
-  return h.div.attr("class", cx(styles.list)).children(
-    ...resources.map((resource) =>
-      h.div.key(resource.title).children(
-        row(h, {
-          href: resource.href,
-          title: resource.title,
-          hint: resource.hint,
-          glyph: icon(h, resource.glyph),
-        }),
-      ),
-    ),
-  );
+    return toolPages.map((page) => ({
+      value: `/${page.path}`,
+      label: page.nav.label,
+      glyph: page.nav.glyph,
+    }));
+  return resources.map((resource) => ({
+    value: resource.href,
+    label: resource.title,
+    glyph: resource.glyph,
+  }));
 };
+
+const featureCard = <Msg>(h: Html.H<Msg>): View.Content<Msg> =>
+  h.a
+    .attr("class", cx(styles.feature))
+    .attr("href", signFreePath)
+    .children(
+      h.span.attr("class", cx(styles.featureShade)),
+      h.span.attr("class", cx(styles.featureTitle)).children("Assinar PDF grátis"),
+      h.span
+        .attr("class", cx(styles.featureHint))
+        .children("Com certificado A1, no navegador. Nada é enviado a servidores."),
+    );
 
 export const mobileMenuView = <Msg>(
   h: Html.H<Msg>,
@@ -408,53 +350,62 @@ export const mobileMenuView = <Msg>(
               ),
           )
         : [
-            h.div.attr("class", cx(styles.sheetRows)).children(
-              ...docsNavigation()
-                .filter((group) => groupBlurb[group.title] !== undefined)
-                .map((group) =>
-                  h.div.key(group.title).children(
-                    row(h, {
-                      href: group.links[0]?.href ?? pagePath("docs"),
-                      title: group.title,
-                      hint: groupBlurb[group.title] ?? "",
-                      glyph: icon(h, groupIcon(group.title)),
-                    }),
+            h.div
+              .attr("class", cx(styles.sheetRows))
+              .onMount(FluidHover({ items: "a" }))
+              .children(
+                ...docsNavigation()
+                  .filter((group) => groupBlurb[group.title] !== undefined)
+                  .map((group) =>
+                    h.div.key(group.title).children(
+                      row(h, {
+                        href: group.links[0]?.href ?? pagePath("docs"),
+                        title: group.title,
+                        hint: groupBlurb[group.title] ?? "",
+                        glyph: icon(h, groupIcon(group.title)),
+                      }),
+                    ),
                   ),
-                ),
-            ),
+              ),
           ]),
     ),
     h.div.children(
       h.p.attr("class", cx(styles.sheetLabel)).children("Ferramentas"),
-      h.div.attr("class", cx(styles.sheetRows)).children(
-        ...toolPages
-          .filter((page) => `/${page.path}` !== signFreePath)
-          .map((page) =>
-            h.div.key(page.path).children(
-              row(h, {
-                href: `/${page.path}`,
-                title: page.nav.label,
-                hint: page.nav.hint,
-                glyph: icon(h, page.nav.glyph),
-              }),
+      h.div
+        .attr("class", cx(styles.sheetRows))
+        .onMount(FluidHover({ items: "a" }))
+        .children(
+          ...toolPages
+            .filter((page) => `/${page.path}` !== signFreePath)
+            .map((page) =>
+              h.div.key(page.path).children(
+                row(h, {
+                  href: `/${page.path}`,
+                  title: page.nav.label,
+                  hint: page.nav.hint,
+                  glyph: icon(h, page.nav.glyph),
+                }),
+              ),
             ),
-          ),
-      ),
+        ),
     ),
     h.div.children(
       h.p.attr("class", cx(styles.sheetLabel)).children("Recursos"),
-      h.div.attr("class", cx(styles.sheetRows)).children(
-        ...resources.map((resource) =>
-          h.div.key(resource.title).children(
-            row(h, {
-              href: resource.href,
-              title: resource.title,
-              hint: resource.hint,
-              glyph: icon(h, resource.glyph),
-            }),
+      h.div
+        .attr("class", cx(styles.sheetRows))
+        .onMount(FluidHover({ items: "a" }))
+        .children(
+          ...resources.map((resource) =>
+            h.div.key(resource.title).children(
+              row(h, {
+                href: resource.href,
+                title: resource.title,
+                hint: resource.hint,
+                glyph: icon(h, resource.glyph),
+              }),
+            ),
           ),
         ),
-      ),
     ),
   );
 
@@ -468,34 +419,32 @@ export const navMenuView = <Msg>(
   h: Html.H<Msg>,
   input: {
     kind: NavMenuKind;
-    open: boolean;
     current: boolean;
-    toggle: Msg;
-    close: Msg;
+    pick: (href: string) => Msg;
   },
-): View.Input<Msg> =>
-  h.div.children(
-    h.button
-      .attr("type", "button")
-      .attr("class", cx(styles.trigger, (input.current || input.open) && styles.triggerOn))
-      .attr("aria-expanded", input.open ? "true" : "false")
-      .attr("aria-haspopup", "true")
-      .attr("aria-controls", `nav-${input.kind}-panel`)
-      .attr("aria-label", labels[input.kind])
-      .on("click", input.toggle)
-      .children(
-        labels[input.kind],
-        h.span
-          .attr("class", cx(styles.chevron, input.open && styles.chevronOpen))
-          .children(icon(h, "chevron")),
-      ),
-    ...(input.open
-      ? [
-          h.div.attr("class", cx(styles.backdrop)).on("click", input.close),
-          h.div
-            .attr("class", cx(styles.panel))
-            .attr("id", `nav-${input.kind}-panel`)
-            .children(content(h, input.kind)),
-        ]
-      : []),
-  );
+): View.Input<Msg, Scope.Scope> => {
+  const items = menuItems(input.kind);
+  return Dropdown(h, {
+    key: `nav-${input.kind}`,
+    props: { label: labels[input.kind], items, placement: "bottom-start" },
+    menuWidth: input.kind === "tools" ? 300 : 280,
+    onPick: input.pick,
+    header: input.kind === "docs" ? featureCard(h) : undefined,
+    itemIcon: (item) => {
+      const glyph = items.find((entry) => entry.value === item.value)?.glyph;
+      return glyph === undefined ? undefined : icon(h, glyph);
+    },
+    trigger: (element, open) =>
+      element
+        .attr("type", "button")
+        .attr("class", cx(styles.trigger, (input.current || open) && styles.triggerOn))
+        .attr("data-nav-menu", input.kind)
+        .children(
+          labels[input.kind],
+          h.span
+            .attr("class", cx(styles.chevron, open && styles.chevronOpen))
+            .attr("aria-hidden", "true")
+            .children(icon(h, "chevron")),
+        ),
+  });
+};
