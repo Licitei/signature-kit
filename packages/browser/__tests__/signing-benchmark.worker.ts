@@ -12,6 +12,7 @@ BrowserRuntime.runMain(
       byteBudget: 256 * 1024 * 1024,
       eventCapacity: 4096,
     },
-    createSigningHelper: () => new Worker(new URL("../src/signing-helper.ts", import.meta.url), { type: "module" }),
+    createSigningHelper: () =>
+      new Worker(new URL("../src/signing-helper.ts", import.meta.url), { type: "module" }),
   }),
 );

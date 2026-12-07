@@ -191,7 +191,7 @@ it.effect("creates empty widgets atomically and respects certification and field
     });
     expect(
       yield* Effect.flip(pdf.addFields(draft, [signatories[0], signatories[0]])),
-    ).toMatchObject({ code: "fieldAmbiguous" });
+    ).toMatchObject({ code: "fieldAmbiguous", pdfCode: "pdfCore.FIELD_AMBIGUOUS" });
     expect((yield* pdf.fields(draft)).fields).toEqual([]);
     const sent = yield* pdf.addFields(draft, signatories);
     expect((yield* pdf.fields(sent)).revisions).toEqual([draft.byteLength, sent.byteLength]);

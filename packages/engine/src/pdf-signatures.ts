@@ -160,8 +160,7 @@ export const pdfSignaturesLayer = Layer.effect(
                 .addFields(fields)
                 .pipe(
                   Effect.mapError(
-                    ({ reason, code }) =>
-                      new LocalError({ code: prepareErrorCode(reason), pdfCode: code }),
+                    ({ code }) => new LocalError({ code: prepareErrorCode(code), pdfCode: code }),
                   ),
                 ),
             ),

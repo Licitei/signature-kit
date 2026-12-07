@@ -1,4 +1,5 @@
-import { ThemeSchema } from "./composition/config.js";
+import { ComposeErrorCode, ThemeSchema } from "./composition/config.js";
+import { CmsErrorCodeSchema } from "./cms/config.js";
 import {
   PdfCoreOperationSchema,
   PdfCoreBoxSchema,
@@ -7,6 +8,7 @@ import {
   PdfCoreTextOccurrenceSchema,
   PdfCoreSignatureFieldsSchema,
   PdfCoreValidationDataSchema,
+  PdfCoreErrorCodeSchema,
 } from "./wasm/config.js";
 import { Asn1ErrorCodeSchema } from "./asn1/asn1.js";
 import { Context, Schema } from "effect";
@@ -407,60 +409,125 @@ export const LocalErrorCode = Schema.Literals([
 ]);
 export type LocalErrorCode = (typeof LocalErrorCode)["Type"];
 
+export const LocalErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
+export type LocalErrorMessageLocale = (typeof LocalErrorMessageLocaleSchema)["Type"];
+export const LocalErrorMessagesSchema = Schema.Record(
+  LocalErrorMessageLocaleSchema,
+  Schema.Record(LocalErrorCode, Schema.String),
+);
+export type LocalErrorMessages = (typeof LocalErrorMessagesSchema)["Type"];
+
 export const localErrorMessages = {
-  staleHandle: "The document handle belongs to another runtime instance.",
-  unknownHandle: "The document handle is no longer available.",
-  pdfComposeFailed: "The PDF could not be composed.",
-  pdfInspectFailed: "The PDF page geometry could not be read.",
-  pdfOptimizeFailed: "The PDF could not be optimized.",
-  pdfTransformFailed: "The PDF pages could not be transformed.",
-  pdfSplitFailed: "The PDF could not be split.",
-  pdfRenderFailed: "The PDF page could not be rendered.",
-  invalidPageIndex: "The PDF page index is outside the document.",
-  renderTooLarge: "The PDF page exceeds the raster size limit at this scale.",
-  canvasUnavailable: "The page pixels could not be painted into the canvas.",
-  invalidPkcs12: "The PKCS#12 file could not be read.",
-  wrongPassword: "The PKCS#12 password is incorrect.",
-  sessionClosed: "The A1 session is closed.",
-  staleGeneration: "The A1 session changed.",
-  protocolMismatch: "The local runtime protocol versions do not match.",
-  workerUnavailable: "The local worker failed to respond.",
-  operationUnavailable: "This worker entry does not include the requested operation.",
-  runtimeClosed: "The local runtime is closed.",
-  digestFailed: "The document digest could not be computed.",
-  keyImportFailed: "The A1 signing key could not be imported.",
-  signFailed: "The A1 signing operation failed.",
-  pdfReadFailed: "The PDF signature data could not be read.",
-  pdfPrepareFailed: "The PDF could not be prepared for signing.",
-  validationDataFailed: "The PDF validation data could not be appended.",
-  documentTimestampFailed:
-    "The document timestamp could not be prepared or its token does not match.",
-  placementNoMatch: "The signature text placement did not match the document.",
-  placementAmbiguous: "The signature text placement matched more than once.",
-  placementRectOutsidePage: "The signature rectangle falls outside the visible page.",
-  fieldNotFound: "The PDF signature field was not found.",
-  fieldAmbiguous: "The PDF signature field or widget is ambiguous.",
-  fieldSigned: "The PDF signature field is already signed.",
-  documentLocked: "The PDF certification or a field lock forbids signing.",
-  preparationUnknown: "The PDF signature preparation is no longer available.",
-  preparationStale: "The PDF revision does not match the supplied revision reference.",
-  certificateExpired: "The signing certificate has expired.",
-  certificateNotYetValid: "The signing certificate is not yet valid.",
-  signatureTooLarge: "The CMS signature exceeds the reserved PDF contents capacity.",
-  batchUnknown: "The batch is no longer available.",
-  batchTransition: "The requested transition is unavailable in the current batch state.",
-  batchSelection: "The selection does not match the eligible batch items.",
-  itemExceedsBudget: "The item exceeds the total batch byte budget.",
-  batchBudgetFull: "The remaining batch byte budget cannot hold this item for review.",
-  batchResumeUnavailable: "This worker does not have batch persistence enabled.",
-  batchLocked: "Another runtime owns the batch resume record.",
-  batchStorageFailed: "The batch resume record could not be read or written.",
-  batchStorageQuota: "The browser storage quota was exceeded.",
-  batchExecutionFailed: "The batch stopped after an unexpected execution fault.",
-  batchStorageCorrupt: "The batch resume record failed integrity validation.",
-  batchResumeMismatch: "The supplied documents or template do not match the saved batch.",
-  selfVerificationFailed: "The signed PDF failed verification before export.",
-} satisfies Record<LocalErrorCode, string>;
+  "en-US": {
+    staleHandle: "The document handle belongs to another runtime instance.",
+    unknownHandle: "The document handle is no longer available.",
+    pdfComposeFailed: "The PDF could not be composed.",
+    pdfInspectFailed: "The PDF page geometry could not be read.",
+    pdfOptimizeFailed: "The PDF could not be optimized.",
+    pdfTransformFailed: "The PDF pages could not be transformed.",
+    pdfSplitFailed: "The PDF could not be split.",
+    pdfRenderFailed: "The PDF page could not be rendered.",
+    invalidPageIndex: "The PDF page index is outside the document.",
+    renderTooLarge: "The PDF page exceeds the raster size limit at this scale.",
+    canvasUnavailable: "The page pixels could not be painted into the canvas.",
+    invalidPkcs12: "The PKCS#12 file could not be read.",
+    wrongPassword: "The PKCS#12 password is incorrect.",
+    sessionClosed: "The A1 session is closed.",
+    staleGeneration: "The A1 session changed.",
+    protocolMismatch: "The local runtime protocol versions do not match.",
+    workerUnavailable: "The local worker failed to respond.",
+    operationUnavailable: "This worker entry does not include the requested operation.",
+    runtimeClosed: "The local runtime is closed.",
+    digestFailed: "The document digest could not be computed.",
+    keyImportFailed: "The A1 signing key could not be imported.",
+    signFailed: "The A1 signing operation failed.",
+    pdfReadFailed: "The PDF signature data could not be read.",
+    pdfPrepareFailed: "The PDF could not be prepared for signing.",
+    validationDataFailed: "The PDF validation data could not be appended.",
+    documentTimestampFailed:
+      "The document timestamp could not be prepared or its token does not match.",
+    placementNoMatch: "The signature text placement did not match the document.",
+    placementAmbiguous: "The signature text placement matched more than once.",
+    placementRectOutsidePage: "The signature rectangle falls outside the visible page.",
+    fieldNotFound: "The PDF signature field was not found.",
+    fieldAmbiguous: "The PDF signature field or widget is ambiguous.",
+    fieldSigned: "The PDF signature field is already signed.",
+    documentLocked: "The PDF certification or a field lock forbids signing.",
+    preparationUnknown: "The PDF signature preparation is no longer available.",
+    preparationStale: "The PDF revision does not match the supplied revision reference.",
+    certificateExpired: "The signing certificate has expired.",
+    certificateNotYetValid: "The signing certificate is not yet valid.",
+    signatureTooLarge: "The CMS signature exceeds the reserved PDF contents capacity.",
+    batchUnknown: "The batch is no longer available.",
+    batchTransition: "The requested transition is unavailable in the current batch state.",
+    batchSelection: "The selection does not match the eligible batch items.",
+    itemExceedsBudget: "The item exceeds the total batch byte budget.",
+    batchBudgetFull: "The remaining batch byte budget cannot hold this item for review.",
+    batchResumeUnavailable: "This worker does not have batch persistence enabled.",
+    batchLocked: "Another runtime owns the batch resume record.",
+    batchStorageFailed: "The batch resume record could not be read or written.",
+    batchStorageQuota: "The browser storage quota was exceeded.",
+    batchExecutionFailed: "The batch stopped after an unexpected execution fault.",
+    batchStorageCorrupt: "The batch resume record failed integrity validation.",
+    batchResumeMismatch: "The supplied documents or template do not match the saved batch.",
+    selfVerificationFailed: "The signed PDF failed verification before export.",
+  },
+  "pt-BR": {
+    staleHandle: "O documento pertence a outra instância do assinador. Abra o documento de novo.",
+    unknownHandle: "O documento não está mais disponível. Abra o documento de novo.",
+    pdfInspectFailed: "Não foi possível ler a estrutura do PDF.",
+    pdfComposeFailed: "Não foi possível compor o PDF.",
+    pdfOptimizeFailed: "Não foi possível otimizar o PDF.",
+    pdfTransformFailed: "Não foi possível transformar as páginas do PDF.",
+    pdfSplitFailed: "Não foi possível dividir o PDF.",
+    pdfRenderFailed: "Não foi possível renderizar a página do PDF.",
+    invalidPageIndex: "A página do PDF está fora do documento.",
+    renderTooLarge: "A página do PDF é grande demais para renderizar.",
+    canvasUnavailable: "Não foi possível desenhar a página no navegador.",
+    invalidPkcs12: "O arquivo não é um certificado PKCS#12 válido (.pfx ou .p12).",
+    wrongPassword: "Senha do certificado incorreta.",
+    sessionClosed: "A sessão do certificado foi encerrada. Carregue o certificado de novo.",
+    staleGeneration: "O certificado mudou. Carregue o certificado de novo.",
+    protocolMismatch: "A versão do assinador não confere. Recarregue a aplicação.",
+    workerUnavailable:
+      "Não foi possível iniciar o assinador. Recarregue a aplicação e tente novamente.",
+    operationUnavailable: "Esta operação não está disponível neste assinador.",
+    runtimeClosed: "O assinador foi encerrado. Recarregue a aplicação.",
+    digestFailed: "Não foi possível calcular o resumo do documento.",
+    keyImportFailed: "Não foi possível importar a chave do certificado.",
+    signFailed: "A assinatura falhou.",
+    pdfReadFailed: "Não foi possível ler os dados de assinatura do PDF.",
+    pdfPrepareFailed: "Não foi possível preparar o PDF para assinatura.",
+    validationDataFailed: "Não foi possível anexar os dados de validação ao PDF.",
+    documentTimestampFailed: "Não foi possível aplicar o carimbo do tempo ao documento.",
+    placementNoMatch: "O texto de referência da assinatura não foi encontrado no PDF.",
+    placementAmbiguous:
+      "O texto de referência aparece mais de uma vez. Escolha qual ocorrência usar.",
+    placementRectOutsidePage: "A posição da assinatura fica fora da página.",
+    fieldNotFound: "O PDF não tem assinatura digital ou o campo de assinatura não foi encontrado.",
+    fieldAmbiguous: "O campo de assinatura do PDF é ambíguo.",
+    fieldSigned: "O campo de assinatura já está assinado.",
+    documentLocked: "O PDF está protegido contra novas assinaturas.",
+    preparationUnknown: "A preparação da assinatura expirou. Tente novamente.",
+    preparationStale: "O documento mudou depois da preparação. Tente novamente.",
+    certificateExpired: "O certificado está expirado.",
+    certificateNotYetValid: "O certificado ainda não está vigente.",
+    signatureTooLarge: "A assinatura não coube no espaço reservado do PDF.",
+    batchUnknown: "O lote não está mais disponível.",
+    batchTransition: "O lote não aceita essa operação agora.",
+    batchSelection: "A seleção não confere com os documentos do lote.",
+    itemExceedsBudget: "Um dos documentos é grande demais para o lote.",
+    batchBudgetFull: "O lote não tem espaço para todos os documentos.",
+    batchResumeUnavailable: "O lote não pode ser retomado neste ambiente.",
+    batchLocked: "O lote está em uso por outra aba.",
+    batchStorageFailed: "Não foi possível ler ou gravar o lote salvo no navegador.",
+    batchStorageQuota: "O armazenamento do navegador está cheio.",
+    batchStorageCorrupt: "O lote salvo no navegador está corrompido.",
+    batchExecutionFailed: "O lote parou depois de uma falha inesperada.",
+    batchResumeMismatch: "Os documentos não conferem com o lote salvo.",
+    selfVerificationFailed: "O PDF assinado não passou na conferência interna.",
+  },
+} satisfies Record<LocalErrorMessageLocale, Record<LocalErrorCode, string>>;
 
 const WorkerUnavailableReason = Schema.Literals([
   "workerCreation",
@@ -478,17 +545,30 @@ const WorkerUnavailableReason = Schema.Literals([
   "RpcClientDefect",
 ]);
 
+export const SelfVerificationCheck = Schema.Literals([
+  "byteRange",
+  "contentsDelimiters",
+  "signatureDictionary",
+  "cmsSignature",
+  "revisionChanges",
+  "unexpectedChanges",
+]);
+export type SelfVerificationCheck = (typeof SelfVerificationCheck)["Type"];
+
 export class LocalError extends Schema.TaggedError<LocalError, { readonly brand: unique symbol }>()(
   "LocalError",
   {
     code: LocalErrorCode,
-    pdfCode: Schema.optional(Schema.String),
+    pdfCode: Schema.optional(PdfCoreErrorCodeSchema),
     asn1Code: Schema.optional(Asn1ErrorCodeSchema),
+    cmsCode: Schema.optional(CmsErrorCodeSchema),
+    composeCode: Schema.optional(ComposeErrorCode),
+    check: Schema.optional(SelfVerificationCheck),
     workerReason: Schema.optional(WorkerUnavailableReason),
   },
 ) {
   get message(): string {
-    const message = localErrorMessages[this.code];
+    const message = localErrorMessages["en-US"][this.code];
     return this.workerReason === undefined ? message : `${message} (${this.workerReason})`;
   }
 }

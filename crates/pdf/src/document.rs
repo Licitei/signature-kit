@@ -1369,7 +1369,7 @@ impl<'data> Document<'data> {
         if selection.stop_after().is_some_and(|limit| limit > count)
             && matches!(selection, PageRequest::Indexes(Some(_)))
         {
-            return Err(Failure::invalid("page index out of range"));
+            return Err(Failure::page_out_of_range());
         }
         Ok(pages)
     }
@@ -2047,7 +2047,7 @@ pub(crate) fn select_pages(count: usize, page_indexes: Option<&[u32]>) -> Outcom
         let position = usize::try_from(index)
             .ok()
             .filter(|position| *position < count)
-            .ok_or_else(|| Failure::invalid("page index out of range"))?;
+            .ok_or_else(Failure::page_out_of_range)?;
         if seen.insert(position) {
             chosen.push(position);
         }
@@ -2110,7 +2110,7 @@ pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outco
             inspection.text.push(PageText {
                 page_index: u32::try_from(position)
                     .ok()
-                    .ok_or_else(|| Failure::limit("page index out of range"))?,
+                    .ok_or_else(Failure::page_out_of_range)?,
                 items,
             });
         }
@@ -2501,7 +2501,7 @@ mod tests {
             page_indexes: Some(vec![5]),
         };
         let error_2 = inspect(&bytes, &options, &Limits::default()).unwrap_err();
-        assert_eq!(error_2.code, FailureCode::InvalidPdf);
+        assert_eq!(error_2.code, FailureCode::PageOutOfRange);
         let options_2 = InspectOptions {
             runs: false,
             text: true,
@@ -3568,7 +3568,7 @@ mod tests {
         assert!(cache[8].is_some());
         drop(cache);
         let invalid = document.selected_pages(Some(&[3])).unwrap_err();
-        assert_eq!(invalid.code, FailureCode::InvalidPdf);
+        assert_eq!(invalid.code, FailureCode::PageOutOfRange);
     }
 
     #[test]

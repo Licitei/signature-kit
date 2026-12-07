@@ -152,7 +152,6 @@ const deviceScale = (matrix: Matrix): number =>
 const rgba = (red: number, green: number, blue: number, alpha: number): string =>
   `rgba(${red},${green},${blue},${alpha / 255})`;
 
-
 const VERB_COORDS = [2, 2, 6, 0, 4];
 
 class OpReader {

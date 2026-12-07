@@ -10,9 +10,9 @@ import { dedicatedBytes, joinBytes, recordCopy } from "./bytes.js";
 import { digestByteRange, loadRevision } from "./revision-hash.js";
 import type { RevisionHash } from "./revision-hash.js";
 import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
-import { isSigningChangeKind } from "./wasm/config.js";
+import { isSigningChangeKind, PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type { PdfCoreRevisionChanges } from "./wasm/config.js";
-import { Cache, Clock, Context, Effect, Layer, Option, Schema } from "effect";
+import { Cache, Clock, Context, Effect, Layer, Option, Result, Schema } from "effect";
 import { Documents, PdfEngine } from "./engine.js";
 import { A1Hash, icpBrasilIdentity } from "./a1-certificate.js";
 import { parseX509 } from "./certificates/certificate.js";
@@ -413,7 +413,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
           Effect.option,
         );
         const signerCertificate = Option.getOrUndefined(inspection)?.signerCertificateDer;
-        const signer =
+        const signerResult =
           signerCertificate == null
             ? undefined
             : yield* Effect.all([
@@ -424,15 +424,31 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
                   commonName: certificate.subject.commonName,
                   ...identity,
                 })),
-                Effect.orElseSucceed(() => undefined),
+                Effect.result,
               );
-        const trusted =
+        const signer =
+          signerResult !== undefined && Result.isSuccess(signerResult)
+            ? signerResult.success
+            : undefined;
+        const signerError =
+          signerResult !== undefined && Result.isFailure(signerResult)
+            ? signerResult.failure.code
+            : undefined;
+        const trustedResult =
           roots === undefined || !result.valid
             ? undefined
             : yield* verifyDetachedSignedDataEvidence(
                 { ...cms, trustedRoots: roots, at: effectiveTime.at },
                 content,
-              ).pipe(Effect.orElseSucceed(() => undefined));
+              ).pipe(Effect.result);
+        const trusted =
+          trustedResult !== undefined && Result.isSuccess(trustedResult)
+            ? trustedResult.success
+            : undefined;
+        const trustError =
+          trustedResult !== undefined && Result.isFailure(trustedResult)
+            ? trustedResult.failure.code
+            : undefined;
         const trustedPath =
           trusted !== undefined && trusted.result.valid && trusted.result.chainValid
             ? trusted.certificatePath
@@ -474,10 +490,12 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
           ...covered,
           integrity: result.valid ? "valid" : "invalid",
           signer,
+          ...(signerError === undefined ? {} : { signerError }),
           claimedSigningTime,
           timestampEvidence,
           evaluationTime: effectiveTime,
           trust,
+          ...(trustError === undefined ? {} : { trustError }),
           revocation: revocationReport,
           ltvLevel,
         };
@@ -510,7 +528,7 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
     ? yield* signing.changes(sentLength).pipe(
         Effect.asSome,
         Effect.catch((error) =>
-          error.reason === "fromRevisionEnd does not identify a complete PDF revision"
+          error.code === PdfCoreErrorCodeValue.incompleteRevision
             ? Effect.succeedNone
             : Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: error.code })),
         ),

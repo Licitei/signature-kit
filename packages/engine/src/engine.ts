@@ -621,7 +621,11 @@ export const pdfEngineLayer = Layer.effectContext(
         const fields = yield* Effect.cached(
           signing.pipe(
             Effect.flatMap(({ fields }) =>
-              fields.pipe(Effect.mapError(() => new LocalError({ code: "pdfReadFailed" }))),
+              fields.pipe(
+                Effect.mapError(
+                  ({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code }),
+                ),
+              ),
             ),
           ),
         );
@@ -640,7 +644,14 @@ export const pdfEngineLayer = Layer.effectContext(
         const check: PdfRevision["check"] = (appendix, validate) => {
           const fallback = core.pipe(
             Effect.flatMap((backend) => backend.openSigningDocument([...parts, appendix])),
-            Effect.mapError(() => new LocalError({ code: "selfVerificationFailed" })),
+            Effect.mapError(
+              ({ code }) =>
+                new LocalError({
+                  code: "selfVerificationFailed",
+                  check: "signatureDictionary",
+                  pdfCode: code,
+                }),
+            ),
             Effect.flatMap(validate),
             Effect.scoped,
           );
@@ -790,8 +801,7 @@ export const pdfEngineLayer = Layer.effectContext(
                   (error) =>
                     new LocalError({
                       code:
-                        error.code === PdfCoreErrorCodeValue.invalidPdf &&
-                        error.reason === "page index out of range"
+                        error.code === PdfCoreErrorCodeValue.pageOutOfRange
                           ? "invalidPageIndex"
                           : "pdfRenderFailed",
                       pdfCode: error.code,

@@ -208,6 +208,8 @@ export const STATUS_OK = 0;
 
 export const STATUS_LIMIT_EXCEEDED = 3;
 
+export const STATUS_PAGE_OUT_OF_RANGE = 12;
+
 const MAGIC = 0x4346_4450;
 
 const VERSION = 3;
@@ -590,6 +592,66 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
             () =>
               new PdfCoreError({
                 code: PdfCoreErrorCodeValue.signedPdf,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            8,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.documentLocked,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            9,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.fieldAmbiguous,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            10,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.fieldNotFound,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            11,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.fieldSigned,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            STATUS_PAGE_OUT_OF_RANGE,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.pageOutOfRange,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            13,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.incompleteRevision,
                 operation,
                 status,
                 reason,

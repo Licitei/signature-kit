@@ -466,7 +466,7 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
     let mut selected = select_pages(pages.len(), options.page_indexes.as_deref())?;
     let page_count = u32::try_from(pages.len())
         .ok()
-        .ok_or_else(|| Failure::limit("page index out of range"))?;
+        .ok_or_else(Failure::page_out_of_range)?;
     let capture = Capture {
         reposition: Reposition::Join,
         split_style: false,
@@ -501,7 +501,7 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
         if !scanned.matches.is_empty() {
             let page_index = u32::try_from(position)
                 .ok()
-                .ok_or_else(|| Failure::limit("page index out of range"))?;
+                .ok_or_else(Failure::page_out_of_range)?;
             for quads in scanned.matches {
                 matches.push(TextMatch { page_index, quads });
                 if matches.len() > limits.max_items {

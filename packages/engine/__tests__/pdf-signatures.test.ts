@@ -365,6 +365,7 @@ describe("local PDF signatures", () => {
       const preparation = yield* pdf.prepare(source, { ...options(person), policy: "cades" });
       expect(yield* Effect.flip(pdf.confirm(preparation.preparationId))).toMatchObject({
         code: "selfVerificationFailed",
+        check: "cmsSignature",
       });
       yield* a1.adopt(genuine);
       const retried = yield* pdf.prepare(source, { ...options(person, "Retry"), policy: "cades" });

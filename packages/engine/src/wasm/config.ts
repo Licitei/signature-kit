@@ -12,6 +12,12 @@ export const PdfCoreErrorCodeSchema = Schema.Literals([
   "pdfCore.DOCUMENT_CLOSED",
   "pdfCore.DAMAGED_XREF",
   "pdfCore.SIGNED_PDF",
+  "pdfCore.DOCUMENT_LOCKED",
+  "pdfCore.FIELD_AMBIGUOUS",
+  "pdfCore.FIELD_NOT_FOUND",
+  "pdfCore.FIELD_SIGNED",
+  "pdfCore.PAGE_OUT_OF_RANGE",
+  "pdfCore.INCOMPLETE_REVISION",
 ]);
 export type PdfCoreErrorCode = (typeof PdfCoreErrorCodeSchema)["Type"];
 
@@ -27,6 +33,12 @@ export const PdfCoreErrorCodeValue = {
   documentClosed: "pdfCore.DOCUMENT_CLOSED",
   damagedXref: "pdfCore.DAMAGED_XREF",
   signedPdf: "pdfCore.SIGNED_PDF",
+  documentLocked: "pdfCore.DOCUMENT_LOCKED",
+  fieldAmbiguous: "pdfCore.FIELD_AMBIGUOUS",
+  fieldNotFound: "pdfCore.FIELD_NOT_FOUND",
+  fieldSigned: "pdfCore.FIELD_SIGNED",
+  pageOutOfRange: "pdfCore.PAGE_OUT_OF_RANGE",
+  incompleteRevision: "pdfCore.INCOMPLETE_REVISION",
 } satisfies Record<string, PdfCoreErrorCode>;
 
 export const PdfCoreErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
@@ -51,6 +63,13 @@ export const pdfCoreErrorMessages = {
     "pdfCore.DAMAGED_XREF":
       "The PDF cross-reference chain is damaged, so changes cannot be appended without rewriting the file.",
     "pdfCore.SIGNED_PDF": "The PDF contains signatures, and this operation would invalidate them.",
+    "pdfCore.DOCUMENT_LOCKED": "DocMDP or FieldMDP permissions forbid this change.",
+    "pdfCore.FIELD_AMBIGUOUS": "The signature field name is already used or ambiguous.",
+    "pdfCore.FIELD_NOT_FOUND":
+      "The signature field is missing or is not a terminal signature field.",
+    "pdfCore.FIELD_SIGNED": "The signature field is already signed.",
+    "pdfCore.PAGE_OUT_OF_RANGE": "The page index is outside the PDF document.",
+    "pdfCore.INCOMPLETE_REVISION": "The byte offset does not end a complete PDF revision.",
   },
   "pt-BR": {
     "pdfCore.WASM_LOAD_FAILED": "Não foi possível carregar o módulo WebAssembly do núcleo PDF.",
@@ -65,6 +84,13 @@ export const pdfCoreErrorMessages = {
     "pdfCore.DAMAGED_XREF":
       "A tabela de referências cruzadas do PDF está danificada; não é possível acrescentar alterações sem reescrever o arquivo.",
     "pdfCore.SIGNED_PDF": "O PDF contém assinaturas, e esta operação as invalidaria.",
+    "pdfCore.DOCUMENT_LOCKED": "As permissões DocMDP ou FieldMDP do PDF impedem esta alteração.",
+    "pdfCore.FIELD_AMBIGUOUS": "O nome do campo de assinatura já existe ou é ambíguo.",
+    "pdfCore.FIELD_NOT_FOUND":
+      "O campo de assinatura não existe ou não é um campo de assinatura terminal.",
+    "pdfCore.FIELD_SIGNED": "O campo de assinatura já está assinado.",
+    "pdfCore.PAGE_OUT_OF_RANGE": "O índice da página está fora do documento PDF.",
+    "pdfCore.INCOMPLETE_REVISION": "O deslocamento não termina uma revisão completa do PDF.",
   },
 } satisfies Record<PdfCoreErrorMessageLocale, Record<PdfCoreErrorCode, string>>;
 

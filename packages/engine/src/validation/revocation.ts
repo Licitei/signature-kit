@@ -163,7 +163,7 @@ const verifyOcsp = Effect.fn(function* (
       const delegated = yield* Effect.tryPromise({
         try: () => candidate.verify(issuer),
         catch: () => new RevocationError({ code: "unauthorizedResponder" }),
-      }).pipe(Effect.orElseSucceed(() => false));
+      });
       if (!delegated) continue;
     }
     authorizedResponder = true;
@@ -178,7 +178,7 @@ const verifyOcsp = Effect.fn(function* (
             response.signatureAlgorithm,
           ),
       catch: () => new RevocationError({ code: "invalidSignature" }),
-    }).pipe(Effect.orElseSucceed(() => false));
+    });
     if (authentic) break;
   }
   if (!authentic)

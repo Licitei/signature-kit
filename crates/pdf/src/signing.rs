@@ -10,6 +10,7 @@ use super::{
     dict_of, field_title, field_type, next_object_number, qualify, rect_tuple, standard_font,
     widen,
 };
+use crate::failure::FailureCode;
 use crate::font_tables::win_ansi_unicode;
 use crate::num::f64_to_i64;
 use crate::pdf_hash::{sha256_parts, sha512_parts};
@@ -826,10 +827,14 @@ fn check_historical_transforms(
         let document = Document::open(bytes, limits)?;
         let (certified, permission) = doc_mdp(&document)?;
         if certified && (adding_fields || !matches!(permission, Some(2 | 3))) {
-            return Err(Failure::request("DocMDP forbids signing this document"));
+            return Err(Failure::new(
+                FailureCode::DocumentLocked,
+                "DocMDP forbids signing this document",
+            ));
         }
         if field_locked(&document, &FieldTree::read(&document, false)?, names)? {
-            return Err(Failure::request(
+            return Err(Failure::new(
+                FailureCode::DocumentLocked,
                 "FieldMDP forbids changing the selected field",
             ));
         }
@@ -1073,7 +1078,10 @@ fn select_field(
     match &request.selection {
         Selection::Create(new) => {
             if tree.fields.iter().any(|field| field.name == new.name) {
-                return Err(Failure::request("signature field name already exists"));
+                return Err(Failure::new(
+                    FailureCode::FieldAmbiguous,
+                    "signature field name already exists",
+                ));
             }
             let reference = objects.reserve()?;
             let widget = create_field(store, new, request.lock.as_ref(), reference)?;
@@ -1081,19 +1089,26 @@ fn select_field(
         }
         Selection::Existing(title) => {
             let mut selected = tree.fields.iter().filter(|field| field.name == *title);
-            let field = selected
-                .next()
-                .ok_or_else(|| Failure::request("signature field is missing"))?;
+            let field = selected.next().ok_or_else(|| {
+                Failure::new(FailureCode::FieldNotFound, "signature field is missing")
+            })?;
             if selected.next().is_some() {
-                return Err(Failure::request("signature field name is ambiguous"));
+                return Err(Failure::new(
+                    FailureCode::FieldAmbiguous,
+                    "signature field name is ambiguous",
+                ));
             }
             if !field.signature || !field.terminal {
-                return Err(Failure::request(
+                return Err(Failure::new(
+                    FailureCode::FieldNotFound,
                     "selected field is not a terminal signature field",
                 ));
             }
             if field.value.is_some() {
-                return Err(Failure::request("signature field is already signed"));
+                return Err(Failure::new(
+                    FailureCode::FieldSigned,
+                    "signature field is already signed",
+                ));
             }
             if request.lock.is_some() {
                 return Err(Failure::request(
@@ -1542,7 +1557,10 @@ pub fn add_signature_fields(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outc
     let document = appendable(pdf, limits)?;
     let (certified, _) = doc_mdp(&document)?;
     if certified {
-        return Err(Failure::request("DocMDP forbids creating signature fields"));
+        return Err(Failure::new(
+            FailureCode::DocumentLocked,
+            "DocMDP forbids creating signature fields",
+        ));
     }
     let tree = FieldTree::read(&document, true)?;
     let mut names = Vec::with_capacity(tree.fields.len().saturating_add(count));
@@ -1566,7 +1584,10 @@ pub fn add_signature_fields(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outc
             return Err(Failure::request("signature rectangle is empty"));
         }
         let Err(index) = names.binary_search(&field.name) else {
-            return Err(Failure::request("signature field name already exists"));
+            return Err(Failure::new(
+                FailureCode::FieldAmbiguous,
+                "signature field name already exists",
+            ));
         };
         names.insert(index, field.name);
         selected_names.push(field.name);
@@ -1588,7 +1609,8 @@ pub fn add_signature_fields(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outc
         ));
     }
     if field_locked(&document, &tree, &selected_names)? {
-        return Err(Failure::request(
+        return Err(Failure::new(
+            FailureCode::DocumentLocked,
             "FieldMDP forbids changing the selected field",
         ));
     }
@@ -1600,7 +1622,10 @@ fn prepare_update(pdf: &[u8], request: &Request<'_>, limits: &Limits) -> Outcome
     let document = appendable(pdf, limits)?;
     let (certified, permission) = doc_mdp(&document)?;
     if certified && !matches!(permission, Some(2 | 3)) {
-        return Err(Failure::request("DocMDP forbids signing this document"));
+        return Err(Failure::new(
+            FailureCode::DocumentLocked,
+            "DocMDP forbids signing this document",
+        ));
     }
     let tree = FieldTree::read(
         &document,
@@ -1614,7 +1639,8 @@ fn prepare_update(pdf: &[u8], request: &Request<'_>, limits: &Limits) -> Outcome
         Selection::Existing(name) => name,
     };
     if field_locked(&document, &tree, &[title])? {
-        return Err(Failure::request(
+        return Err(Failure::new(
+            FailureCode::DocumentLocked,
             "FieldMDP forbids changing the selected field",
         ));
     }
@@ -1836,7 +1862,6 @@ fn patch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::failure::FailureCode;
     use crate::num::u64_to_f64;
     use crate::pdf_hash::{sha256, sha512};
     use crate::test_pdf::build;
@@ -1960,12 +1985,9 @@ mod tests {
                 .unwrap()
                 .signed
         );
-        assert_eq!(
-            prepare_signature(&prepared.pdf, &payload, &limits)
-                .unwrap_err()
-                .reason,
-            "signature field is already signed"
-        );
+        let signed_field = prepare_signature(&prepared.pdf, &payload, &limits).unwrap_err();
+        assert_eq!(signed_field.code, FailureCode::FieldSigned);
+        assert_eq!(signed_field.reason, "signature field is already signed");
     }
 
     #[test]
@@ -1980,7 +2002,7 @@ mod tests {
         let blocked =
             prepare_signature(&prepared.pdf, &request("Second", false, 0, false), &limits)
                 .unwrap_err();
-        assert_eq!(blocked.code, FailureCode::InvalidRequest);
+        assert_eq!(blocked.code, FailureCode::DocumentLocked);
         assert_eq!(blocked.reason, "DocMDP forbids signing this document");
         let signed = prepare_signature(&pdf, &request("Second", false, 0, false), &limits).unwrap();
         let second =
@@ -2041,17 +2063,29 @@ mod tests {
     fn rejects_bad_selectors_and_malformed_requests() {
         let pdf = fixture(false);
         let limits = Limits::default();
-        for (title, create, reason) in [
-            ("Missing", false, "signature field is missing"),
-            ("Second", true, "signature field name already exists"),
+        for (title, create, code, reason) in [
+            (
+                "Missing",
+                false,
+                FailureCode::FieldNotFound,
+                "signature field is missing",
+            ),
+            (
+                "Second",
+                true,
+                FailureCode::FieldAmbiguous,
+                "signature field name already exists",
+            ),
             (
                 "Group",
                 false,
+                FailureCode::FieldNotFound,
                 "selected field is not a terminal signature field",
             ),
         ] {
             let fault =
                 prepare_signature(&pdf, &request(title, create, 0, false), &limits).unwrap_err();
+            assert_eq!(fault.code, code);
             assert_eq!(fault.reason, reason);
         }
         let ambiguous = prepare_signature(
@@ -2060,6 +2094,7 @@ mod tests {
             &limits,
         )
         .unwrap_err();
+        assert_eq!(ambiguous.code, FailureCode::FieldAmbiguous);
         assert_eq!(ambiguous.reason, "signature field name is ambiguous");
         let mut payload = request("Second", false, 0, false);
         assert!(payload.pop().is_some());

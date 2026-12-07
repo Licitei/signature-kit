@@ -1202,7 +1202,7 @@ mod tests {
                     else {
                         panic!("out-of-range selection did not fail");
                     };
-                    assert_eq!(failure.code, FailureCode::InvalidPdf);
+                    assert_eq!(failure.code, FailureCode::PageOutOfRange);
                     assert!(matches!(lazy.plan(request, false, &limits), Plan::Ready));
                     return;
                 }

@@ -2244,7 +2244,7 @@ fn render_selected(
             list,
             page_index: u32::try_from(position)
                 .ok()
-                .ok_or_else(|| Failure::limit("page index out of range"))?,
+                .ok_or_else(Failure::page_out_of_range)?,
             rotate: page.info.rotate,
             view: visible_box(page),
         });

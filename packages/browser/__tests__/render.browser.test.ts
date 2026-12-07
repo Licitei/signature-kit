@@ -341,9 +341,7 @@ describe("pdf-core page rendering", () => {
 
   it("returns decoded images as blobs referenced by image operations", async () => {
     const [list] = await renderList(
-      singlePage(
-        "q 20 0 0 10 10 10 cm BI /W 2 /H 1 /CS /RGB /BPC 8 /F /AHx ID ff000000ff00> EI Q",
-      ),
+      singlePage("q 20 0 0 10 10 10 cm BI /W 2 /H 1 /CS /RGB /BPC 8 /F /AHx ID ff000000ff00> EI Q"),
     );
     if (list === undefined) return expect.fail("missing display list");
     const images = displayListImageBlobs(list);
