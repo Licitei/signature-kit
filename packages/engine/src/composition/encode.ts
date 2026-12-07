@@ -103,7 +103,8 @@ function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): v
     (value.wrap === true ? 2 : 0) |
     (value.keepTogether === true ? 4 : 0) |
     (value.widowsOrphans === true ? 8 : 0) |
-    (rotate === 0 ? 0 : 16);
+    (rotate === 0 ? 0 : 16) |
+    (value.fitSingleLine === true ? 32 : 0);
   wire.byte(flags);
   wire.byte(justify.indexOf(value.justify ?? "start"));
   wire.byte(align.indexOf(value.align ?? "stretch"));

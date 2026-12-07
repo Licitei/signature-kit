@@ -86,6 +86,7 @@ export const StyleSchema = Schema.Struct({
   widowsOrphans: Schema.optional(Schema.Boolean),
   width: Schema.optional(Dimension),
   wrap: Schema.optional(Schema.Boolean),
+  fitSingleLine: Schema.optional(Schema.Boolean),
 });
 export type Style = typeof StyleSchema.Type;
 
