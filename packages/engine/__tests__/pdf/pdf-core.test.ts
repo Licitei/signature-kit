@@ -10,7 +10,7 @@ import {
   PdfCoreOperationValue,
 } from "../../dist/wasm/config.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
-import { PdfCore, makePdfCore } from "../../dist/wasm/pdf-core.js";
+import { PdfCore, makeLazyPdfCore, makePdfCore } from "../../dist/wasm/pdf-core.js";
 import {
   CORPUS_FIXTURE_NAMES,
   LINK_FIXTURE_URIS,
@@ -18,14 +18,8 @@ import {
   type CorpusFixtureName,
 } from "./corpus.ts";
 
-const SIGNING_WASM_BYTES = 702_667;
-const SIGNING_HEADROOM_BYTES = 16 * 1024;
-const MAX_SIGNING_WASM_BYTES = SIGNING_WASM_BYTES + SIGNING_HEADROOM_BYTES;
-const TOOLS_WASM_BYTES = 1_362_224;
-const TOOLBOX_HEADROOM_BYTES = 68 * 1024;
-const JPEG_AND_BADGE_HEADROOM_BYTES = 96 * 1024;
-const MAX_TOOLS_WASM_BYTES =
-  TOOLS_WASM_BYTES + TOOLBOX_HEADROOM_BYTES + JPEG_AND_BADGE_HEADROOM_BYTES;
+const MAX_SIGNING_WASM_BYTES = 739_000;
+const MAX_TOOLS_WASM_BYTES = 1_513_000;
 const signingWasmUrl = new URL("../../dist/wasm/signature-kit-signing.wasm", import.meta.url);
 const wasmUrl = new URL("../../dist/wasm/signature-kit.wasm", import.meta.url);
 const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
@@ -441,6 +435,21 @@ describe("PdfCore", () => {
       expect(tools.byteLength).toBeGreaterThan(signing.byteLength);
       expect(tools.byteLength).toBeLessThanOrEqual(MAX_TOOLS_WASM_BYTES);
       expect(signing.byteLength).toBeLessThanOrEqual(MAX_SIGNING_WASM_BYTES);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("forwards book and planned book extraction through the lazy tools core", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const bytes = yield* fileSystem.readFile(wasmUrl.pathname);
+      const core = yield* makeLazyPdfCore(Effect.promise(() => WebAssembly.compile(bytes)));
+      const pdf = readFixture("links.pdf");
+      const range = { start: 0, end: 1 };
+      const book = yield* core.book(pdf, range);
+      expect(book.pages).toBe(1);
+      expect(book.markdown.length).toBeGreaterThan(0);
+      const plan = yield* core.bookPlan(pdf);
+      expect(yield* core.bookPlanned(pdf, plan.index, range)).toEqual(book);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

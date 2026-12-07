@@ -2058,6 +2058,7 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "tools")]
     use crate::test_pdf::assert_exact;
     use crate::test_pdf::document;
     use crate::test_pdf::page;
@@ -2065,6 +2066,8 @@ mod tests {
     use core::iter;
     use signature_kit_pdf_core::failure::FailureCode;
     use signature_kit_pdf_core::inspection::{LinkInfo, PageInfo, PageText, TextItem};
+    #[cfg(not(feature = "tools"))]
+    use signature_kit_pdf_core::num::widen;
 
     const LINKS_PDF: &[u8] = include_bytes!("../../pdf/tests/fixtures/pdf/links.pdf");
 
@@ -2116,6 +2119,7 @@ mod tests {
 
     type Entry = unsafe extern "C" fn(*const u8, usize, u32, *const u32, usize) -> *mut u8;
 
+    #[cfg(feature = "tools")]
     struct DecodedCell {
         bbox: [f64; 4],
         col: u32,
@@ -2124,6 +2128,7 @@ mod tests {
         text: String,
     }
 
+    #[cfg(feature = "tools")]
     struct DecodedTable {
         bbox: [f64; 4],
         cells: Vec<DecodedCell>,
@@ -2341,10 +2346,12 @@ mod tests {
         unsafe { pdf_core_free(block.ptr, block.total) };
     }
 
+    #[cfg(feature = "tools")]
     fn call_text(bytes: &[u8], flags: u32, pages: &[u32]) -> Block {
         call_entry(pdf_core_text, bytes, flags, pages)
     }
 
+    #[cfg(feature = "tools")]
     fn call_tables(bytes: &[u8], flags: u32, pages: &[u32]) -> Block {
         call_entry(pdf_core_tables, bytes, flags, pages)
     }
@@ -2393,6 +2400,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tools")]
     fn decode_text(payload: &[u8]) -> Vec<String> {
         let word = |at: usize| {
             widen(u32::from_le_bytes([
@@ -2427,6 +2435,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "tools")]
     fn table_pdf() -> Vec<u8> {
         use crate::test_pdf::{grid, text};
         let mut pages = Vec::new();
@@ -2446,6 +2455,7 @@ mod tests {
         document(&pages, &[])
     }
 
+    #[cfg(feature = "tools")]
     fn decode_tables(payload: &[u8]) -> Vec<DecodedTable> {
         let word = |at: usize| {
             u32::from_le_bytes([
@@ -2505,6 +2515,7 @@ mod tests {
         out
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn tables_round_trip_every_field() {
         let block = call_tables(&table_pdf(), 0, &[]);
@@ -2523,6 +2534,7 @@ mod tests {
         release(&block);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn tables_honour_page_indexes_and_report_failures() {
         let pdf = table_pdf();
@@ -2543,6 +2555,7 @@ mod tests {
         release(&none);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_flags_select_markdown_and_running_header_dropping() {
         let pdf = table_pdf();
@@ -2567,6 +2580,7 @@ mod tests {
         release(&markdown);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn empty_tables_payload_is_header_only() {
         let payload = encode_tables(&[]).unwrap().payload();
@@ -2574,6 +2588,7 @@ mod tests {
         assert_eq!(payload.len() & 7, 0);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_returns_reading_order_pages() {
         let block = call_text(LINKS_PDF, 0, &[]);
@@ -2584,6 +2599,7 @@ mod tests {
         release(&block);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_honours_page_indexes() {
         let all = call_text(LINKS_PDF, 0, &[]);
@@ -2597,6 +2613,7 @@ mod tests {
         release(&missing);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_failures_carry_code_and_reason() {
         let block = call_text(b"not a pdf", 0, &[]);
@@ -2608,6 +2625,7 @@ mod tests {
         release(&empty);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_covers_rotated_pages() {
         let block = call_text(ROTATED_PDF, 0, &[]);
@@ -2680,6 +2698,7 @@ mod tests {
         release(&block);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn create_writes_blank_pages_that_reopen() {
         let sizes = [595.0_f64, 842.0_f64, 200.5_f64, 100.0_f64];
@@ -2708,6 +2727,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn font_metrics_map_win_ansi_codes_to_unicode_and_widths() {
         let name = b"Helvetica-Bold";
@@ -2749,6 +2769,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn png_size_decodes_the_whole_image() {
         let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
@@ -2848,6 +2869,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tools")]
     /// # Safety
     ///
     /// Same contract as [`pdf_core_render`].
@@ -2862,14 +2884,17 @@ mod tests {
         unsafe { pdf_core_render(pdf_ptr, pdf_len, flags, pages_ptr, pages_len, 2.0) }
     }
 
+    #[cfg(feature = "tools")]
     fn read_u32(payload: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(payload[at..at.saturating_add(4)].try_into().unwrap())
     }
 
+    #[cfg(feature = "tools")]
     fn read_f64(payload: &[u8], at: usize) -> f64 {
         f64::from_le_bytes(payload[at..at.saturating_add(8)].try_into().unwrap())
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn render_payload_carries_views_ops_and_blobs() {
         let bytes = document(
