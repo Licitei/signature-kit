@@ -474,6 +474,46 @@ mod tests {
     }
 
     #[test]
+    fn optimized_huffman_tables_preserve_every_coefficient() {
+        let (width, height) = (WIDTH * 3, HEIGHT * 3);
+        let plane = Plane {
+            height,
+            horizontal: 1,
+            vertical: 1,
+            width,
+        };
+        let pixels: Vec<u8> = (0..width * height)
+            .map(|index| {
+                let (x, y) = (index % width, index / width);
+                u8::try_from((x * x / 90 + y * y / 70 + x * y / 130) % 256).unwrap()
+            })
+            .collect();
+        let mut encoder = Encoder::new(&[plane], &[], 100, usize::MAX).unwrap();
+        for rows in pixels.chunks(width * 8) {
+            encoder.row(&[plane], &[rows]).unwrap();
+        }
+        let source = encoder.finish().unwrap();
+        let size = (width, height);
+        let standard = transcode(&source, 1, size, size, None, true).unwrap();
+        let optimized = transcode(&source, 1, size, size, Some(85), true).unwrap();
+        assert!(optimized.len() < standard.len());
+        let coefficients = |bytes: &[u8]| {
+            let mut blocks = Vec::new();
+            Decoder::new(bytes, true)
+                .unwrap()
+                .decode(|event| {
+                    if let RowEvent::Block { block, .. } = event {
+                        blocks.push(*block);
+                    }
+                    Some(())
+                })
+                .unwrap();
+            blocks
+        };
+        assert_eq!(coefficients(&standard), coefficients(&optimized));
+    }
+
+    #[test]
     fn roundtrip_quality_for_gradients_photographic_texture_and_scan_strokes() {
         for (quality, thresholds) in [
             (100, [49.0_f64, 43.0_f64, 45.0_f64]),
