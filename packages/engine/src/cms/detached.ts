@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { Digest, KeyFormat, Signature } from "effect/crypto";
+import { Digest, Signature, WebCrypto } from "effect/crypto";
 import { digestAlgorithm } from "../crypto/config.js";
 import { decode, encode, oidNode, sequenceNode, setNode } from "../asn1/asn1.js";
 import type { Asn1Node } from "../asn1/asn1.js";
@@ -99,20 +99,28 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
     yield* oid(rsaEncryption).pipe(Effect.mapError(encodingError)),
     Uint8Array.of(5, 0),
   ]);
-  const key = yield* KeyFormat.decodePublic(
-    KeyFormat.spki,
+  const publicKeyError = () =>
+    new CmsError({
+      code: CmsErrorCodeValue.verifyError,
+      reason: "Failed to import the CMS signer RSA public key.",
+      operation: CmsOperationValue.verify,
+    });
+  const webCrypto = yield* WebCrypto.WebCrypto;
+  const cryptoKey = yield* Effect.tryPromise({
+    try: () =>
+      webCrypto.subtle.importKey(
+        "spki",
+        spki,
+        { name: "RSASSA-PKCS1-v1_5", hash: digestAlgorithm(hashAlgorithm).name },
+        false,
+        ["verify"],
+      ),
+    catch: publicKeyError,
+  });
+  const key = yield* Signature.publicKeyFromCryptoKey(
     Signature.rsaPkcs1v15({ hash: digestAlgorithm(hashAlgorithm), modulusLength: 2048 }),
-    spki,
-  ).pipe(
-    Effect.mapError(
-      (error) =>
-        new CmsError({
-          code: CmsErrorCodeValue.verifyError,
-          reason: `Failed to import the CMS signer RSA public key: ${error.reason._tag}.`,
-          operation: CmsOperationValue.verify,
-        }),
-    ),
-  );
+    cryptoKey,
+  ).pipe(Effect.mapError(publicKeyError));
   const signatureLength = Math.ceil(key.algorithm.modulusLength / 8);
   const certificateSha256 = yield* digest.digest(Digest.sha256, encodedSigner);
   const algorithm = tagged(0x30, [
