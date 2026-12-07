@@ -8,7 +8,13 @@ import { TestClock } from "effect/testing";
 import { readFile, writeFile } from "node:fs/promises";
 import { verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
-import { A1Sessions, Documents, localRuntimeLayer, webCryptoLayer, pdfEngineLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { embedPreparedSignature } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";

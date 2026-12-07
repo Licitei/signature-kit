@@ -145,10 +145,7 @@ const createTsaSigner = async ({
 };
 
 const httpEvidence = evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer));
-const timestampInput = (
-  tsaUrl: string,
-  signer: TimestampSigner,
-): TimestampRequest => ({
+const timestampInput = (tsaUrl: string, signer: TimestampSigner): TimestampRequest => ({
   data: new Uint8Array([1, 2, 3]),
   tsaUrl,
   trustedRoots: [signer.certificateDer],

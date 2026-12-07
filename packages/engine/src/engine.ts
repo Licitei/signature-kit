@@ -50,7 +50,13 @@ import {
   importA1SigningKey,
   signingKey,
 } from "./a1-certificate.js";
-import { A1SessionInfo, LocalTelemetry, Handle, LocalError, isDedicatedBuffer } from "./rpc-signing.js";
+import {
+  A1SessionInfo,
+  LocalTelemetry,
+  Handle,
+  LocalError,
+  isDedicatedBuffer,
+} from "./rpc-signing.js";
 import type {
   A1OpenInput,
   A1SessionBinding,
@@ -373,13 +379,14 @@ const a1SessionsLayer = (hash: A1Hash) =>
 
       const activate = (shared: SharedA1Session) =>
         Effect.all({
-          signer: makeDetachedSigner({
-            certificateDer: shared.certificateDer,
-            chainDer: shared.chainDer,
-            hashAlgorithm: shared.hash,
-          },
-          digest,
-          signature,
+          signer: makeDetachedSigner(
+            {
+              certificateDer: shared.certificateDer,
+              chainDer: shared.chainDer,
+              hashAlgorithm: shared.hash,
+            },
+            digest,
+            signature,
           ).pipe(Effect.mapError(() => new LocalError({ code: "signFailed" }))),
           signingKey: signingKey(shared.key, shared.hash),
         }).pipe(
@@ -477,9 +484,10 @@ const a1SessionsLayer = (hash: A1Hash) =>
         sign: Effect.fn("local.a1.sign")(function* (sessionId, generation, data) {
           yield* Effect.annotateCurrentSpan("byteLength", data.byteLength);
           const active = yield* activeSession(sessionId, generation);
-          const signed = yield* signature
-            .sign(active.signingKey, data)
-            .pipe(Effect.mapError(() => new LocalError({ code: "signFailed" })), sign);
+          const signed = yield* signature.sign(active.signingKey, data).pipe(
+            Effect.mapError(() => new LocalError({ code: "signFailed" })),
+            sign,
+          );
           yield* activeSession(sessionId, generation);
           return new Uint8Array(signed);
         }),
@@ -702,7 +710,12 @@ export const pdfEngineLayer = Layer.effectContext(
                 ),
               );
             const optimizedParts = [optimized.bytes];
-            const hash = yield* makeRevisionHash(core, digest, optimizedParts, optimized.bytes.byteLength);
+            const hash = yield* makeRevisionHash(
+              core,
+              digest,
+              optimizedParts,
+              optimized.bytes.byteLength,
+            );
             const stored = yield* documents[storeRevision](
               { parts: optimizedParts, byteLength: optimized.bytes.byteLength, hash },
               new Uint8Array(),

@@ -8,7 +8,13 @@ import { readFile } from "node:fs/promises";
 import { existingField, signatories, trustAt } from "../../../tooling/testing/cosign.js";
 import { verifyIndependently } from "../../../tooling/testing/verify-pdf.js";
 import { recordSpans } from "../../../tooling/testing/tracing.js";
-import { A1Sessions, Documents, localRuntimeLayer, webCryptoLayer, pdfEngineLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { exportComparisonReport } from "../src/rpc.js";

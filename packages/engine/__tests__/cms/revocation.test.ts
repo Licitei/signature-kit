@@ -40,7 +40,9 @@ it.effect("validates OCSP and CRL signatures, authority, serial and validity", (
       source: "ocsp",
       result: { status: "good" },
     });
-    expect(yield* evaluateRevocation({ ocsp: [good, revoked], crls: [] }, path, at, digest)).toMatchObject({
+    expect(
+      yield* evaluateRevocation({ ocsp: [good, revoked], crls: [] }, path, at, digest),
+    ).toMatchObject({
       kind: "verified",
       source: "ocsp",
       result: { status: "revoked", reason: 1 },
@@ -50,7 +52,9 @@ it.effect("validates OCSP and CRL signatures, authority, serial and validity", (
       source: "crl",
       result: { status: "revoked", reason: 1 },
     });
-    expect(yield* evaluateRevocation({ ocsp: [expired], crls: [] }, path, future, digest)).toMatchObject({
+    expect(
+      yield* evaluateRevocation({ ocsp: [expired], crls: [] }, path, future, digest),
+    ).toMatchObject({
       kind: "embeddedEvidence",
       reasons: ["outsideValidity"],
     });
@@ -66,9 +70,11 @@ it.effect("validates OCSP and CRL signatures, authority, serial and validity", (
     const signature = basic.signature.valueBlock.valueHexView;
     signature[0] = (signature[0] ?? 0) ^ 1;
     const forged = new Uint8Array(basic.toSchema().toBER(false));
-    expect(yield* evaluateRevocation({ ocsp: [forged], crls: [] }, path, at, digest)).toMatchObject({
-      kind: "embeddedEvidence",
-      reasons: ["invalidSignature"],
-    });
+    expect(yield* evaluateRevocation({ ocsp: [forged], crls: [] }, path, at, digest)).toMatchObject(
+      {
+        kind: "embeddedEvidence",
+        reasons: ["invalidSignature"],
+      },
+    );
   }).pipe(Effect.provide(Digest.layerWebCrypto)),
 );

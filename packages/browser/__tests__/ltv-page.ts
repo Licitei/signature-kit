@@ -77,9 +77,11 @@ export const archiveWithFetchedEvidence = (
         archived: summary(yield* client.verifyPdf(archived, { ...options, at: at() })),
         pdf: Base64.encode(yield* client.exportDocument(archived.handle)),
       };
-    }).pipe(Effect.provide(
-      Layer.mergeAll(layer, evidence, Digest.layerWebCrypto, SecureRandom.layerWebCrypto),
-    )),
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layer, evidence, Digest.layerWebCrypto, SecureRandom.layerWebCrypto),
+      ),
+    ),
   );
 
 export const verifyOffline = (pdf: string, ca: string) =>

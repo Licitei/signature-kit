@@ -127,10 +127,13 @@ export const batchesLayer = (
           released: false,
         });
         const usage = yield* Ref.make({ retained: 0, inFlight: 0, peak: 0 });
-        const nextSeq = Ref.modify(lifecycle, (current: Lifecycle): readonly [number, Lifecycle] => [
-          current.seq + 1,
-          { ...current, seq: current.seq + 1 },
-        ]);
+        const nextSeq = Ref.modify(
+          lifecycle,
+          (current: Lifecycle): readonly [number, Lifecycle] => [
+            current.seq + 1,
+            { ...current, seq: current.seq + 1 },
+          ],
+        );
         const raisePeak = (extra: number) =>
           Ref.update(usage, (current) => ({
             ...current,
@@ -140,36 +143,34 @@ export const batchesLayer = (
           Ref.update(usage, (current) => ({ ...current, inFlight: current.inFlight - working }));
         const progress = Ref.get(usage).pipe(
           Effect.map(({ retained, peak }): BatchSnapshot["progress"] => {
-          let signed = 0;
-          let failed = 0;
-          let cancelled = 0;
-          for (const item of items.values()) {
-            if (item.state === "signed") signed++;
-            if (item.state === "failed" || item.state === "needsAttention") failed++;
-            if (item.state === "cancelled") cancelled++;
-          }
-          return {
-            signed,
-            failed,
-            cancelled,
-            total: items.size,
-            retainedBytes: retained,
-            peakBytes: peak,
-          };
+            let signed = 0;
+            let failed = 0;
+            let cancelled = 0;
+            for (const item of items.values()) {
+              if (item.state === "signed") signed++;
+              if (item.state === "failed" || item.state === "needsAttention") failed++;
+              if (item.state === "cancelled") cancelled++;
+            }
+            return {
+              signed,
+              failed,
+              cancelled,
+              total: items.size,
+              retainedBytes: retained,
+              peakBytes: peak,
+            };
           }),
         );
         const snapshot = Effect.all([Ref.get(lifecycle), progress]).pipe(
-          Effect.map(
-            ([{ seq, state, reason }, current]): BatchSnapshot => ({
-              batchId: id,
-              seq,
-              state,
-              signingWorkers,
-              items: Array.from(items.values()),
-              progress: current,
-              reason,
-            }),
-          ),
+          Effect.map(([{ seq, state, reason }, current]): BatchSnapshot => ({
+            batchId: id,
+            seq,
+            state,
+            signingWorkers,
+            items: Array.from(items.values()),
+            progress: current,
+            reason,
+          })),
         );
         const publishProgress = Effect.gen(function* () {
           const seq = yield* nextSeq;
@@ -216,7 +217,11 @@ export const batchesLayer = (
         const account = (delta: number) =>
           Ref.updateAndGet(usage, (current) => {
             const retained = current.retained + delta;
-            return { ...current, retained, peak: Math.max(current.peak, retained + current.inFlight) };
+            return {
+              ...current,
+              retained,
+              peak: Math.max(current.peak, retained + current.inFlight),
+            };
           }).pipe(Effect.flatMap(({ retained }) => bytes.resize(config.byteBudget - retained)));
 
         const dropSource = Effect.fn(function* (itemId: string, outputBytes = 0) {
@@ -467,9 +472,7 @@ export const batchesLayer = (
               );
             }).pipe(
               Effect.withSpan("local.batch.item.confirm"),
-              Effect.ensuring(
-                lock.withPermit(Effect.suspend(() => releaseWork(working))),
-              ),
+              Effect.ensuring(lock.withPermit(Effect.suspend(() => releaseWork(working)))),
             );
           });
           yield* Effect.scoped(
@@ -657,10 +660,12 @@ export const batchesLayer = (
         );
 
         const release = Effect.gen(function* () {
-          const claimed = yield* Ref.modify(lifecycle, (current: Lifecycle): readonly [boolean, Lifecycle] =>
-            !terminal(current.state) || current.released
-              ? [false, current]
-              : [true, { ...current, released: true }],
+          const claimed = yield* Ref.modify(
+            lifecycle,
+            (current: Lifecycle): readonly [boolean, Lifecycle] =>
+              !terminal(current.state) || current.released
+                ? [false, current]
+                : [true, { ...current, released: true }],
           );
           if (!claimed) return yield* new LocalError({ code: "batchTransition" });
           yield* cleanup;

@@ -139,5 +139,12 @@ it.effect("keeps engine operations independent of timeouts and classified export
       "byteLength",
       1,
     ]);
-  }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)).pipe(Layer.provideMerge(localTelemetryLayer())))),
+  }).pipe(
+    Effect.provide(
+      localRuntimeLayer().pipe(
+        Layer.provideMerge(webCryptoLayer),
+        Layer.provideMerge(localTelemetryLayer()),
+      ),
+    ),
+  ),
 );

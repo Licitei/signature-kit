@@ -339,7 +339,7 @@ const valueOids = (value: unknown): Effect.Effect<readonly string[], CmsError> =
         (error) =>
           new CmsError({
             code: CmsErrorCodeValue.decodeError,
-            reason: error.reason ?? error.message,
+            asn1Code: error.code,
             operation: CmsOperationValue.attributes,
           }),
       ),
@@ -349,7 +349,7 @@ const valueOids = (value: unknown): Effect.Effect<readonly string[], CmsError> =
         (error) =>
           new CmsError({
             code: CmsErrorCodeValue.decodeError,
-            reason: error.reason ?? error.message,
+            asn1Code: error.code,
             operation: CmsOperationValue.attributes,
           }),
       ),
@@ -365,7 +365,7 @@ const signaturePolicyIdFromNode = (node: Asn1Node): Effect.Effect<string | null,
             (error) =>
               new CmsError({
                 code: CmsErrorCodeValue.decodeError,
-                reason: error.reason ?? error.message,
+                asn1Code: error.code,
                 operation: CmsOperationValue.attributes,
               }),
           ),
@@ -387,7 +387,7 @@ const signaturePolicyIdFromValue = (value: unknown): Effect.Effect<string | null
         (error) =>
           new CmsError({
             code: CmsErrorCodeValue.decodeError,
-            reason: error.reason ?? error.message,
+            asn1Code: error.code,
             operation: CmsOperationValue.attributes,
           }),
       ),
@@ -507,7 +507,11 @@ export const inspectDetachedSignedData = (
       "signature_kit.cms.signed_attribute_count": attributes.length,
     });
     const signerSid = signerIdentifierFromSid(signerInfo.sid);
-    const inspectableCertificate = yield* findSignerCertificate(signed.certificates, signerSid, digest);
+    const inspectableCertificate = yield* findSignerCertificate(
+      signed.certificates,
+      signerSid,
+      digest,
+    );
 
     return {
       signerCommonName:

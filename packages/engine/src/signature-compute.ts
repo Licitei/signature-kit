@@ -1,5 +1,5 @@
 import { Context, Effect, Schema } from "effect";
-import { Digest } from "effect/crypto";
+import type { Digest } from "effect/crypto";
 import * as Transferable from "effect/workers/Transferable";
 import { recordCopy } from "./bytes.js";
 import { A1Hash, A1SigningProfile } from "./a1-certificate.js";

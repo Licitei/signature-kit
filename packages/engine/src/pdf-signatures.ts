@@ -106,7 +106,6 @@ type Entry = {
   readonly state: Ref.Ref<Preparation | PdfReceipt | undefined>;
 };
 
-
 export const pdfSignaturesLayer = Layer.effect(
   PdfSignatures,
   Effect.gen(function* () {

@@ -1,4 +1,5 @@
 import { Match, Schema } from "effect";
+import { Asn1ErrorCodeSchema } from "../asn1/asn1.js";
 import { HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 
@@ -177,6 +178,7 @@ export class CmsError extends Schema.TaggedError<CmsError, { readonly brand: uni
     code: CmsErrorCodeSchema,
     reason: Schema.optional(Schema.String),
     operation: Schema.optional(CmsOperationSchema),
+    asn1Code: Schema.optional(Asn1ErrorCodeSchema),
   },
 ) {
   get message(): string {

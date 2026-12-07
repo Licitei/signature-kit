@@ -5,7 +5,13 @@ import { Effect, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
 import { compose, Document, Page, Span, Text } from "../dist/compose.js";
-import { A1Sessions, Documents, localRuntimeLayer, webCryptoLayer, pdfEngineLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { composeFileLayer } from "../dist/wasm/compose.js";

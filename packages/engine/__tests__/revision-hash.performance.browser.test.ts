@@ -11,7 +11,9 @@ it("interleaves full and checkpointed hashing, preparation, and comparison", asy
   const pfx = new Uint8Array(await (await fetch(pfxUrl)).arrayBuffer());
   const root = new Uint8Array(await (await fetch(rootUrl)).arrayBuffer());
   const measurements = await Effect.runPromise(
-    measureRevisionHash(pfx, root).pipe(Effect.provide(Layer.merge(pdfCoreBrowserLayer, webCryptoLayer))),
+    measureRevisionHash(pfx, root).pipe(
+      Effect.provide(Layer.merge(pdfCoreBrowserLayer, webCryptoLayer)),
+    ),
   );
   expect(measurements["checkpointed.byteRangeDigest"]?.trials).toBe(12);
   await commands.writeBenchmark("revision-hash", JSON.stringify(measurements, null, 2));

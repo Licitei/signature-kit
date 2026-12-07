@@ -6,7 +6,8 @@ import {
   A1Sessions,
   Documents,
   PdfEngine,
-  localRuntimeLayer, webCryptoLayer,
+  localRuntimeLayer,
+  webCryptoLayer,
   pdfEngineLayer,
 } from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
@@ -115,16 +116,21 @@ export const measureRevisionHash = (pfx: Uint8Array, root: Uint8Array) =>
       Layer.provideMerge(pdfEngineLayer),
     );
     const checkpointedServices = yield* Layer.build(
-      services.pipe(Layer.provideMerge(Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)), pdfCore))),
+      services.pipe(
+        Layer.provideMerge(
+          Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)), pdfCore),
+        ),
+      ),
     );
-    const fullRuntime = yield* Layer.build(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))).pipe(
+    const fullRuntime = yield* Layer.build(
+      localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)),
+    ).pipe(
       Effect.updateContext(
         (
           context: Context.Context<
             Scope.Scope | PdfCore | Digest.Digest | SecureRandom.SecureRandom | Signature.Signature
           >,
-        ) =>
-        Context.omit(PdfCore)(context),
+        ) => Context.omit(PdfCore)(context),
       ),
     );
     const fullServices = yield* Layer.build(

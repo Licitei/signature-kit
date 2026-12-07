@@ -8,12 +8,16 @@ import {
   oidString,
 } from "../asn1/asn1.js";
 import { Effect, Redacted } from "effect";
-import { CryptoError, CryptoErrorCodeValue, CryptoOperationValue, digestAlgorithm } from "./config.js";
+import {
+  CryptoError,
+  CryptoErrorCodeValue,
+  CryptoOperationValue,
+  digestAlgorithm,
+} from "./config.js";
 import type { HashAlgorithm, Pkcs12Result } from "./config.js";
 import { hashBytes, hmac } from "./primitives/hmac.js";
-import { sha1, sha1Iterate } from "./primitives/sha1.js";
-import { sha256, sha256Iterate } from "./primitives/sha256.js";
-import { sha384, sha512 } from "./primitives/sha512.js";
+import { sha1Iterate } from "./primitives/sha1.js";
+import { sha256Iterate } from "./primitives/sha256.js";
 import { aesCbcDecrypt } from "./primitives/aes.js";
 import { tripleDesCbcDecrypt } from "./primitives/des.js";
 import { rc2CbcDecrypt } from "./primitives/rc2.js";
@@ -275,7 +279,12 @@ const pbkdf2Kdf = (
           ["deriveBits"],
         );
         const bits = await crypto.subtle.deriveBits(
-          { name: "PBKDF2", hash: digestAlgorithm(prf).name, salt: new Uint8Array(salt), iterations },
+          {
+            name: "PBKDF2",
+            hash: digestAlgorithm(prf).name,
+            salt: new Uint8Array(salt),
+            iterations,
+          },
           key,
           keyLength * 8,
         );
