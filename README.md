@@ -29,6 +29,9 @@ bun run test:integration:browser
 bun run site:build
 ```
 
+On Linux, browser integration uses a loopback-only network namespace when `ip` and unprivileged
+`unshare` are available. This keeps localhost test traffic independent of host interface changes.
+
 Use `bun run site:dev` to work on the documentation site. `bun run pack:npm` checks package tarballs. Tegami owns package versions and npm trusted publishing.
 
 ## License
