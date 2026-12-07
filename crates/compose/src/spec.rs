@@ -2,6 +2,18 @@ use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
+pub(crate) const FEATURE_NO_LIGATURES: u8 = 1;
+pub(crate) const FEATURE_TABULAR: u8 = 2;
+pub(crate) const FEATURE_PROPORTIONAL: u8 = 4;
+pub(crate) const FEATURE_OLDSTYLE: u8 = 8;
+pub(crate) const FEATURE_LINING: u8 = 16;
+pub(crate) const FEATURE_SMALL_CAPS: u8 = 32;
+pub(crate) const FEATURE_CAPITALS_TO_SMALL_CAPS: u8 = 64;
+pub(crate) const FEATURE_NO_KERNING: u8 = 128;
+
+pub(crate) const LANGUAGE_PORTUGUESE: u8 = 1;
+pub(crate) const LANGUAGE_ENGLISH: u8 = 2;
+
 #[derive(Debug)]
 pub(crate) struct Document<'data> {
     pub(crate) extension: Extension<'data>,
@@ -135,18 +147,6 @@ pub(crate) struct TextStyle {
     pub(crate) size: f64,
     pub(crate) tracking: f64,
 }
-
-pub(crate) const FEATURE_NO_LIGATURES: u8 = 1;
-pub(crate) const FEATURE_TABULAR: u8 = 2;
-pub(crate) const FEATURE_PROPORTIONAL: u8 = 4;
-pub(crate) const FEATURE_OLDSTYLE: u8 = 8;
-pub(crate) const FEATURE_LINING: u8 = 16;
-pub(crate) const FEATURE_SMALL_CAPS: u8 = 32;
-pub(crate) const FEATURE_CAPITALS_TO_SMALL_CAPS: u8 = 64;
-pub(crate) const FEATURE_NO_KERNING: u8 = 128;
-
-pub(crate) const LANGUAGE_PORTUGUESE: u8 = 1;
-pub(crate) const LANGUAGE_ENGLISH: u8 = 2;
 
 impl TextStyle {
     pub(crate) const fn decoration(self) -> u8 {

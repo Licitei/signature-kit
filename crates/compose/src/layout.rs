@@ -1,4 +1,6 @@
 use alloc::rc::Rc;
+use core::iter::repeat_n;
+use core::slice::from_ref;
 use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
@@ -125,6 +127,14 @@ struct Flow<'doc> {
     variable_width: bool,
 }
 
+struct ColumnPlan<'doc> {
+    first: f64,
+    full: f64,
+    inner: f64,
+    note_nodes: &'doc [Node<'doc>],
+    notes: Rc<[Block<'doc>]>,
+}
+
 struct Frame<'doc> {
     background: Block<'doc>,
     bottom: f64,
@@ -162,6 +172,16 @@ impl<'doc> Block<'doc> {
             opacity: 1.0,
             paint,
         });
+    }
+
+    fn painted(width: f64, height: f64, paint: Paint<'doc>) -> Self {
+        let mut block = Self {
+            width,
+            height,
+            items: Vec::new(),
+        };
+        block.item(paint);
+        block
     }
 }
 
@@ -309,6 +329,70 @@ impl<'faces> Layout<'faces, '_> {
         self.column_line(children, style, width, height, fixed)
     }
 
+    fn column_balance<'doc>(
+        &self,
+        columns: &'doc Columns<'doc>,
+        plan: &ColumnPlan<'doc>,
+        pieces: Vec<Block<'doc>>,
+    ) -> Vec<Block<'doc>> {
+        let count = columns.count;
+        let sets = pieces.len().div_ceil(count).max(1);
+        let tail = pieces
+            .iter()
+            .skip(sets.saturating_sub(1).saturating_mul(count))
+            .map(|piece| piece.height)
+            .sum::<f64>();
+        let ceiling = if sets == 1 { plan.first } else { plan.full };
+        let mut low = (tail / f64::from(u32::try_from(count).unwrap_or(1))).min(ceiling);
+        let mut high = ceiling;
+        let mut best = pieces;
+        for _ in 0_u8..14 {
+            let middle = low.midpoint(high);
+            match self.column_fill(columns, plan, Some(middle), sets) {
+                Ok(attempt) if attempt.len() <= sets.saturating_mul(count) => {
+                    high = middle;
+                    best = attempt;
+                }
+                Ok(_) | Err(_) => low = middle,
+            }
+            if high - low < 0.5_f64 {
+                break;
+            }
+        }
+        best
+    }
+
+    fn column_fill<'doc>(
+        &self,
+        columns: &'doc Columns<'doc>,
+        plan: &ColumnPlan<'doc>,
+        last: Option<f64>,
+        sets: usize,
+    ) -> Outcome<Vec<Block<'doc>>> {
+        let mut limits = Vec::new();
+        for set in 0..sets {
+            let base = if set == 0 { plan.first } else { plan.full };
+            let room = if set.saturating_add(1) == sets {
+                last.map_or(base, |value| value.min(base))
+            } else {
+                base
+            };
+            limits.extend(repeat_n(room, columns.count));
+        }
+        let mut sub = Flow::unframed(plan.inner, limits.first().copied().unwrap_or(plan.full));
+        sub.full = plan.full;
+        sub.limits = limits;
+        sub.note_nodes = plan.note_nodes;
+        sub.notes = Rc::clone(&plan.notes);
+        self.flow_children(&columns.children, 0.0_f64, &mut sub)?;
+        sub.next()?;
+        let mut pieces = sub.pages;
+        while pieces.last().is_some_and(|piece| piece.items.is_empty()) {
+            let _empty: Option<Block<'doc>> = pieces.pop();
+        }
+        Ok(pieces)
+    }
+
     fn column_line<'doc>(
         &self,
         children: &'doc [Node<'doc>],
@@ -376,6 +460,18 @@ impl<'faces> Layout<'faces, '_> {
         Ok(result)
     }
 
+    fn column_pieces<'doc>(
+        &self,
+        columns: &'doc Columns<'doc>,
+        width: f64,
+        limit: f64,
+    ) -> Outcome<Vec<Block<'doc>>> {
+        let mut sub = Flow::unframed(width, limit.max(1.0_f64));
+        self.flow_children(&columns.children, 0.0_f64, &mut sub)?;
+        sub.next()?;
+        Ok(sub.pages)
+    }
+
     fn columns_block<'doc>(
         &self,
         columns: &'doc Columns<'doc>,
@@ -407,18 +503,6 @@ impl<'faces> Layout<'faces, '_> {
             x += inner + columns.gap;
         }
         Ok(result)
-    }
-
-    fn column_pieces<'doc>(
-        &self,
-        columns: &'doc Columns<'doc>,
-        width: f64,
-        limit: f64,
-    ) -> Outcome<Vec<Block<'doc>>> {
-        let mut sub = Flow::unframed(width, limit.max(1.0_f64));
-        self.flow_children(&columns.children, 0.0_f64, &mut sub)?;
-        sub.next()?;
-        Ok(sub.pages)
     }
 
     fn content<'doc>(
@@ -525,24 +609,11 @@ impl<'faces> Layout<'faces, '_> {
                 block.item(Paint::Image(*index, *cover));
                 Ok(block)
             }
-            Kind::Mark(mark) => {
-                let mut block = Block {
-                    width,
-                    height: 0.0_f64,
-                    items: Vec::new(),
-                };
-                block.item(Paint::Mark(mark));
-                Ok(block)
-            }
+            Kind::Mark(mark) => Ok(Block::painted(width, 0.0_f64, Paint::Mark(mark))),
             Kind::Field(field) => {
                 let natural = field.size * 1.9_f64;
-                let mut block = Block {
-                    width,
-                    height: if fixed > 0.0_f64 { fixed } else { natural },
-                    items: Vec::new(),
-                };
-                block.item(Paint::Field(field));
-                Ok(block)
+                let field_height = if fixed > 0.0_f64 { fixed } else { natural };
+                Ok(Block::painted(width, field_height, Paint::Field(field)))
             }
             Kind::Columns(columns) => self.columns_block(columns, width, height),
             Kind::Break => Err(Failure::request(
@@ -661,86 +732,30 @@ impl<'faces> Layout<'faces, '_> {
     ) -> Outcome<()> {
         let width = flow.width();
         let inner = column_width(columns, width);
-        let count = columns.count;
         if flow.available() < 36.0_f64 && flow.body.height > 0.0_f64 {
             flow.next()?;
         }
-        let first = flow.available().max(0.0_f64);
-        let full = flow.capacity;
-        let notes = if flow.note_nodes.is_empty() {
-            Rc::from(Vec::new())
-        } else {
-            self.note_blocks(flow.note_nodes, inner)?
+        let plan = ColumnPlan {
+            first: flow.available().max(0.0_f64),
+            full: flow.capacity,
+            inner,
+            note_nodes: flow.note_nodes,
+            notes: if flow.note_nodes.is_empty() {
+                Rc::from(Vec::new())
+            } else {
+                self.note_blocks(flow.note_nodes, inner)?
+            },
         };
-        let fill = |limits: Vec<f64>| -> Outcome<Vec<Block<'doc>>> {
-            let mut sub = Flow::unframed(inner, limits.first().copied().unwrap_or(full));
-            sub.full = full;
-            sub.limits = limits;
-            sub.note_nodes = flow.note_nodes;
-            sub.notes = Rc::clone(&notes);
-            self.flow_children(&columns.children, 0.0_f64, &mut sub)?;
-            sub.next()?;
-            Ok(sub.pages)
-        };
-        let limits = |last: Option<f64>, sets: usize| -> Vec<f64> {
-            let mut values = Vec::new();
-            for set in 0..sets {
-                let height = if set == 0 { first } else { full };
-                let height = if set.saturating_add(1) == sets {
-                    last.unwrap_or(height).min(height)
-                } else {
-                    height
-                };
-                values.extend(core::iter::repeat_n(height, count));
-            }
-            values
-        };
-        let mut pieces = fill(limits(None, 1000))?;
-        if pieces.iter().all(|piece| piece.items.is_empty()) {
+        let mut pieces = self.column_fill(columns, &plan, None, 1_000)?;
+        if pieces.is_empty() {
             return Ok(());
         }
-        while pieces.last().is_some_and(|piece| piece.items.is_empty()) {
-            let _empty: Option<Block<'doc>> = pieces.pop();
-        }
-        let sets = pieces.len().div_ceil(count).max(1);
         if columns.balance == Balance::Balanced {
-            let tail = pieces
-                .iter()
-                .skip(sets.saturating_sub(1).saturating_mul(count))
-                .map(|piece| piece.height)
-                .sum::<f64>();
-            let ceiling = if sets == 1 { first } else { full };
-            let mut low = (tail / f64::from(u32::try_from(count).unwrap_or(1))).min(ceiling);
-            let mut high = ceiling;
-            let mut best: Option<Vec<Block<'doc>>> = None;
-            for _ in 0_u8..14 {
-                let middle = (low + high) * 0.5_f64;
-                let Ok(attempt) = fill(limits(Some(middle), sets)) else {
-                    low = middle;
-                    continue;
-                };
-                let used = attempt
-                    .iter()
-                    .rposition(|piece| !piece.items.is_empty())
-                    .map_or(0, |last| last.saturating_add(1));
-                if used <= sets.saturating_mul(count) {
-                    high = middle;
-                    best = Some(attempt);
-                } else {
-                    low = middle;
-                }
-                if high - low < 0.5_f64 {
-                    break;
-                }
-            }
-            if let Some(balanced) = best {
-                pieces = balanced;
-                while pieces.last().is_some_and(|piece| piece.items.is_empty()) {
-                    let _empty: Option<Block<'doc>> = pieces.pop();
-                }
-            }
+            pieces = self.column_balance(columns, &plan, pieces);
         }
-        for (set, chunk) in pieces.chunks(count).enumerate() {
+        let mut set = 0_usize;
+        let mut rest = pieces.into_iter().peekable();
+        while rest.peek().is_some() {
             if set > 0 {
                 flow.next()?;
             }
@@ -749,15 +764,16 @@ impl<'faces> Layout<'faces, '_> {
                 ..Block::default()
             };
             let mut x = 0.0_f64;
-            for piece in chunk {
+            for piece in rest.by_ref().take(columns.count) {
                 row.height = row.height.max(piece.height);
-                row.add(cloned_items(piece), x, 0.0_f64);
+                row.add(piece, x, 0.0_f64);
                 x += inner + columns.gap;
             }
             if row.height > flow.available() + 0.001_f64 && flow.body.height > 0.0_f64 {
                 flow.next()?;
             }
             flow.place_unchecked(row);
+            set = set.saturating_add(1);
         }
         Ok(())
     }
@@ -940,6 +956,18 @@ impl<'faces> Layout<'faces, '_> {
         }
     }
 
+    fn note_blocks<'doc>(
+        &self,
+        nodes: &'doc [Node<'doc>],
+        width: f64,
+    ) -> Outcome<Rc<[Block<'doc>]>> {
+        let blocks: Vec<_> = nodes
+            .iter()
+            .map(|node| self.block(node, width, 14_400.0_f64, BlockWidth::Styled, None))
+            .collect::<Outcome<_>>()?;
+        Ok(Rc::from(blocks))
+    }
+
     fn opening<'doc>(&self, section: &'doc Section<'doc>) -> Outcome<Frame<'doc>> {
         let Some(spec) = &section.first else {
             return self.frame(
@@ -1110,18 +1138,6 @@ impl<'faces> Layout<'faces, '_> {
         }
         row.height += row_height;
         Ok(())
-    }
-
-    fn note_blocks<'doc>(
-        &self,
-        nodes: &'doc [Node<'doc>],
-        width: f64,
-    ) -> Outcome<Rc<[Block<'doc>]>> {
-        let blocks: Vec<_> = nodes
-            .iter()
-            .map(|node| self.block(node, width, 14_400.0_f64, false, None))
-            .collect::<Outcome<_>>()?;
-        Ok(Rc::from(blocks))
     }
 
     pub(crate) fn section<'doc>(&self, section: &'doc Section<'doc>) -> Outcome<Vec<Page<'doc>>>
@@ -1385,7 +1401,7 @@ impl<'faces> Layout<'faces, '_> {
         }
     }
 
-    fn typesetter(&self) -> Typesetter<'_, '_, '_> {
+    const fn typesetter(&self) -> Typesetter<'_, '_, '_> {
         Typesetter {
             fonts: self.fonts,
             hyphenator: &self.hyphenator,
@@ -1632,7 +1648,7 @@ impl<'doc> Flow<'doc> {
                     } else {
                         0.0_f64
                     };
-                    let (ids, more) = self.notes_needed(core::slice::from_ref(*item), &seen);
+                    let (ids, more) = self.notes_needed(from_ref(*item), &seen);
                     extra += more;
                     seen.extend(ids);
                     item.area.y + item.area.height - end + tail + extra <= available + 0.001_f64
@@ -2063,7 +2079,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         gap,
         grow,
         height,
-        hyphens: _,
+        hyphens,
         indent,
         justify,
         line_height,
@@ -2111,7 +2127,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
     );
     LineKey {
         fit_single_line: style.fit_single_line(),
-        hyphens: style.hyphens,
+        hyphens: *hyphens,
         indent: indent.to_bits(),
         line_height: line_height.to_bits(),
         runs: runs

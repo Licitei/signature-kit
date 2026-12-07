@@ -80,6 +80,24 @@ struct Piece {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Case {
+    Lower,
+    Upper,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Decoration {
+    Decorated,
+    Plain,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Hyphenation {
+    Allowed,
+    Forbidden,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Ending {
     After,
     Emergency,
@@ -90,8 +108,8 @@ enum Ending {
 
 #[derive(Clone, Copy, Debug)]
 struct Cut {
-    ending: Ending,
     end: usize,
+    ending: Ending,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -102,7 +120,6 @@ struct Candidate {
     line: usize,
     position: usize,
     previous: Option<usize>,
-    ratio: f64,
 }
 
 #[derive(Debug)]
@@ -122,6 +139,16 @@ struct Sums {
 pub(crate) struct Typesetter<'fonts, 'face, 'data> {
     pub(crate) fonts: &'fonts [FontMetrics<'face, 'data>],
     pub(crate) hyphenator: &'fonts Hyphenator,
+}
+
+impl Case {
+    const fn of(character: char) -> Self {
+        if character.is_uppercase() {
+            Self::Upper
+        } else {
+            Self::Lower
+        }
+    }
 }
 
 impl Line {
@@ -191,7 +218,7 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
         }
     }
 
-    fn substitute(&self, glyph: u16, features: u8, upper: bool) -> u16 {
+    fn substitute(&self, glyph: u16, features: u8, case: Case) -> u16 {
         let wanted = features
             & (FEATURE_TABULAR
                 | FEATURE_PROPORTIONAL
@@ -202,7 +229,7 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
         if wanted == 0 {
             return glyph;
         }
-        let key = (glyph, wanted | if upper { 0 } else { 0x80 });
+        let key = (glyph, wanted | if case == Case::Upper { 0 } else { 0x80 });
         if let Some(&cached) = self.substitutions.borrow().get(&key) {
             return cached;
         }
@@ -216,7 +243,7 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
             (FEATURE_PROPORTIONAL, *b"pnum"),
         ] {
             if wanted & flag != 0
-                && (flag != FEATURE_CAPITALS_TO_SMALL_CAPS || upper)
+                && (flag != FEATURE_CAPITALS_TO_SMALL_CAPS || case == Case::Upper)
                 && let Some(next) = self.face.single(tag, current)
             {
                 current = next;
@@ -237,6 +264,46 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
 }
 
 impl Typesetter<'_, '_, '_> {
+    fn fit_line(&self, letters: Vec<Letter>, width: f64) -> Outcome<Line> {
+        let mut line = Line::default();
+        for letter in letters {
+            push(&mut line, &letter);
+        }
+        let factor = (width / line.width).clamp(0.8_f64, 1.0_f64);
+        if factor < 1.0_f64 {
+            line.width *= factor;
+            line.size *= factor;
+            for letter in &mut line.letters {
+                letter.advance *= factor;
+                letter.kern *= factor;
+                letter.style.size *= factor;
+                letter.style.tracking *= factor;
+            }
+        }
+        if line.width > width
+            && let Some(last) = line.letters.last().copied()
+        {
+            let font = self.font(last.style)?;
+            let (glyph, advance) = font.character('\u{2026}')?;
+            let ellipsis = Letter {
+                advance: advance * last.style.size / 1_000.0_f64 + last.style.tracking,
+                glyph,
+                kern: 0.0_f64,
+                opportunity: Opportunity::None,
+                style: last.style,
+                symbol: Symbol::Character('\u{2026}'),
+            };
+            while let Some(letter) = line.letters.pop() {
+                line.width -= letter.advance + letter.kern;
+                if line.width + ellipsis.advance <= width {
+                    push(&mut line, &ellipsis);
+                    return Ok(line);
+                }
+            }
+        }
+        Ok(line)
+    }
+
     fn font(&self, style: TextStyle) -> Outcome<&FontMetrics<'_, '_>> {
         self.fonts
             .get(style.face)
@@ -291,7 +358,7 @@ impl Typesetter<'_, '_, '_> {
             let Some(first) = token.get(index) else {
                 break;
             };
-            let language = match first.style.language {
+            let tagged = match first.style.language {
                 LANGUAGE_PORTUGUESE => Some(Language::Portuguese),
                 LANGUAGE_ENGLISH => Some(Language::English),
                 _ => None,
@@ -305,7 +372,7 @@ impl Typesetter<'_, '_, '_> {
                 index = index.saturating_add(1);
                 continue;
             }
-            if let Some(language) = language
+            if let Some(language) = tagged
                 && let Some(word) = token.get_mut(index..end)
             {
                 let mut letters = String::new();
@@ -313,11 +380,11 @@ impl Typesetter<'_, '_, '_> {
                     piece.symbol.push_text(&mut letters);
                 }
                 for offset in self.hyphenator.points(&letters, language) {
-                    let position = letters
+                    let before = letters
                         .char_indices()
                         .position(|(at, _)| at == offset)
-                        .and_then(|position| position.checked_sub(1));
-                    if let Some(piece) = position.and_then(|position| word.get_mut(position))
+                        .and_then(|found| found.checked_sub(1));
+                    if let Some(piece) = before.and_then(|at| word.get_mut(at))
                         && piece.opportunity == Opportunity::None
                     {
                         piece.opportunity = Opportunity::Hyphen;
@@ -328,17 +395,82 @@ impl Typesetter<'_, '_, '_> {
         }
     }
 
+    fn ligature(
+        &self,
+        pieces: &[Piece],
+        index: usize,
+        first: u16,
+    ) -> Outcome<Option<(u16, Symbol, usize, Opportunity)>> {
+        let Some(head) = pieces.get(index) else {
+            return Ok(None);
+        };
+        if head.style.features & FEATURE_NO_LIGATURES != 0 || head.opportunity != Opportunity::None
+        {
+            return Ok(None);
+        }
+        let font = self.font(head.style)?;
+        let mut glyphs = [first, 0, 0, 0];
+        let mut characters = ['\0'; 4];
+        let mut length = 0_usize;
+        for (slot, piece) in pieces.iter().skip(index).take(4).enumerate() {
+            let Symbol::Character(character) = piece.symbol else {
+                break;
+            };
+            if piece.style != head.style || !character.is_alphabetic() {
+                break;
+            }
+            if slot > 0 {
+                let (base, _) = font.character(character)?;
+                if let Some(target) = glyphs.get_mut(slot) {
+                    *target = font.substitute(base, piece.style.features, Case::of(character));
+                }
+            }
+            if let Some(target) = characters.get_mut(slot) {
+                *target = character;
+            }
+            length = slot.saturating_add(1);
+            if piece.opportunity != Opportunity::None {
+                break;
+            }
+        }
+        if length < 2 {
+            return Ok(None);
+        }
+        let Some((glyph, consumed)) = glyphs.get(..length).and_then(|run| font.ligature(run))
+        else {
+            return Ok(None);
+        };
+        let opportunity = pieces
+            .get(index.saturating_add(consumed).saturating_sub(1))
+            .map_or(Opportunity::None, |piece| piece.opportunity);
+        let count = u8::try_from(consumed).unwrap_or(4);
+        let mut text = ['\0'; 4];
+        for (target, character) in text.iter_mut().zip(characters).take(consumed) {
+            *target = character;
+        }
+        Ok(Some((
+            glyph,
+            Symbol::Cluster(text, count),
+            consumed,
+            opportunity,
+        )))
+    }
+
     pub(crate) fn lines(
         &self,
         runs: &[Run<'_>],
         style: &Style,
         width: f64,
     ) -> Outcome<Vec<Rc<Line>>> {
-        let decorated = runs.iter().any(|run| run.style.decoration() != 0);
+        let decoration = if runs.iter().any(|run| run.style.decoration() != 0) {
+            Decoration::Decorated
+        } else {
+            Decoration::Plain
+        };
         let indent = style.indent.clamp(0.0, width);
-        let mut paragraphs = pieces(runs);
+        let paragraphs = pieces(runs);
         if style.fit_single_line() {
-            let first = paragraphs.drain(..).next().unwrap_or_default();
+            let first = paragraphs.into_iter().next().unwrap_or_default();
             let letters = self.shape(&first)?;
             let line = self.fit_line(letters, width - indent)?;
             return Ok(vec![Rc::new(finish(
@@ -347,7 +479,7 @@ impl Typesetter<'_, '_, '_> {
                 width,
                 indent,
                 Ending::Final,
-                decorated,
+                decoration,
             ))]);
         }
         let mut lines = Vec::new();
@@ -357,50 +489,10 @@ impl Typesetter<'_, '_, '_> {
             }
             let letters = self.shape(&paragraph)?;
             let first = if lines.is_empty() { indent } else { 0.0_f64 };
-            let built = self.set(&letters, style, width, first, decorated)?;
+            let built = self.set(&letters, style, width, first, decoration)?;
             lines.extend(built.into_iter().map(Rc::new));
         }
         Ok(lines)
-    }
-
-    fn fit_line(&self, letters: Vec<Letter>, width: f64) -> Outcome<Line> {
-        let mut line = Line::default();
-        for letter in letters {
-            push(&mut line, letter);
-        }
-        let factor = (width / line.width).clamp(0.8_f64, 1.0_f64);
-        if factor < 1.0_f64 {
-            line.width *= factor;
-            line.size *= factor;
-            for letter in &mut line.letters {
-                letter.advance *= factor;
-                letter.kern *= factor;
-                letter.style.size *= factor;
-                letter.style.tracking *= factor;
-            }
-        }
-        if line.width > width
-            && let Some(last) = line.letters.last().copied()
-        {
-            let font = self.font(last.style)?;
-            let (glyph, advance) = font.character('\u{2026}')?;
-            let ellipsis = Letter {
-                advance: advance * last.style.size / 1_000.0_f64 + last.style.tracking,
-                glyph,
-                kern: 0.0_f64,
-                opportunity: Opportunity::None,
-                style: last.style,
-                symbol: Symbol::Character('\u{2026}'),
-            };
-            while let Some(letter) = line.letters.pop() {
-                line.width -= letter.advance + letter.kern;
-                if line.width + ellipsis.advance <= width {
-                    push(&mut line, ellipsis);
-                    return Ok(line);
-                }
-            }
-        }
-        Ok(line)
     }
 
     pub(crate) fn reflow(
@@ -412,8 +504,12 @@ impl Typesetter<'_, '_, '_> {
         if letters.is_empty() {
             return Ok(Vec::new());
         }
-        let decorated = letters.iter().any(|letter| letter.style.decoration() != 0);
-        self.set(letters, style, width, 0.0_f64, decorated)
+        let decoration = if letters.iter().any(|letter| letter.style.decoration() != 0) {
+            Decoration::Decorated
+        } else {
+            Decoration::Plain
+        };
+        self.set(letters, style, width, 0.0_f64, decoration)
     }
 
     fn set(
@@ -422,7 +518,7 @@ impl Typesetter<'_, '_, '_> {
         style: &Style,
         width: f64,
         indent: f64,
-        decorated: bool,
+        decoration: Decoration,
     ) -> Outcome<Vec<Line>> {
         let measure = Measure {
             first: (width - indent).max(0.0_f64),
@@ -457,19 +553,19 @@ impl Typesetter<'_, '_, '_> {
                 if line.letters.is_empty() {
                     copy.kern = 0.0_f64;
                 }
-                push(&mut line, copy);
+                push(&mut line, &copy);
             }
             trim(&mut line);
             if cut.ending == Ending::Hyphen
                 && let Some(previous) = line.letters.last().copied()
             {
-                push(&mut line, self.hyphen(&previous)?);
+                push(&mut line, &self.hyphen(&previous)?);
             }
             if cut.ending == Ending::Glue {
                 line.joint = letters.get(cut.end).copied();
             }
             let first = if lines.is_empty() { indent } else { 0.0_f64 };
-            lines.push(finish(line, style, width, first, cut.ending, decorated));
+            lines.push(finish(line, style, width, first, cut.ending, decoration));
             start = if cut.ending == Ending::Glue {
                 cut.end.saturating_add(1)
             } else {
@@ -488,8 +584,7 @@ impl Typesetter<'_, '_, '_> {
             let (glyph, width, symbol, consumed, opportunity) = match piece.symbol {
                 Symbol::Character(character) => {
                     let (base, _) = font.character(character)?;
-                    let glyph =
-                        font.substitute(base, piece.style.features, character.is_uppercase());
+                    let glyph = font.substitute(base, piece.style.features, Case::of(character));
                     match self.ligature(pieces, index, glyph)? {
                         Some((ligature, symbol, count, opportunity)) => {
                             (ligature, font.width(ligature)?, symbol, count, opportunity)
@@ -547,71 +642,6 @@ impl Typesetter<'_, '_, '_> {
         }
         Ok(letters)
     }
-
-    #[expect(
-        clippy::type_complexity,
-        reason = "the ligature result names glyph, text, span and break opportunity together"
-    )]
-    fn ligature(
-        &self,
-        pieces: &[Piece],
-        index: usize,
-        first: u16,
-    ) -> Outcome<Option<(u16, Symbol, usize, Opportunity)>> {
-        let Some(head) = pieces.get(index) else {
-            return Ok(None);
-        };
-        if head.style.features & FEATURE_NO_LIGATURES != 0 || head.opportunity != Opportunity::None
-        {
-            return Ok(None);
-        }
-        let font = self.font(head.style)?;
-        let mut glyphs = [first, 0, 0, 0];
-        let mut characters = ['\0'; 4];
-        let mut length = 0_usize;
-        for (slot, piece) in pieces.iter().skip(index).take(4).enumerate() {
-            let Symbol::Character(character) = piece.symbol else {
-                break;
-            };
-            if piece.style != head.style || !character.is_alphabetic() {
-                break;
-            }
-            if slot > 0 {
-                let (base, _) = font.character(character)?;
-                if let Some(target) = glyphs.get_mut(slot) {
-                    *target = font.substitute(base, piece.style.features, character.is_uppercase());
-                }
-            }
-            if let Some(target) = characters.get_mut(slot) {
-                *target = character;
-            }
-            length = slot.saturating_add(1);
-            if piece.opportunity != Opportunity::None {
-                break;
-            }
-        }
-        if length < 2 {
-            return Ok(None);
-        }
-        let Some((glyph, consumed)) = glyphs.get(..length).and_then(|run| font.ligature(run))
-        else {
-            return Ok(None);
-        };
-        let opportunity = pieces
-            .get(index.saturating_add(consumed).saturating_sub(1))
-            .map_or(Opportunity::None, |piece| piece.opportunity);
-        let count = u8::try_from(consumed).unwrap_or(4);
-        let mut text = ['\0'; 4];
-        for (target, character) in text.iter_mut().zip(characters).take(consumed) {
-            *target = character;
-        }
-        Ok(Some((
-            glyph,
-            Symbol::Cluster(text, count),
-            consumed,
-            opportunity,
-        )))
-    }
 }
 
 pub(crate) fn glyph(face: &Face<'_>, character: char) -> Outcome<u16> {
@@ -625,10 +655,8 @@ pub(crate) fn glyph(face: &Face<'_>, character: char) -> Outcome<u16> {
 
 fn pieces(runs: &[Run<'_>]) -> Vec<Vec<Piece>> {
     let mut paragraphs = vec![Vec::new()];
-    let mark = |paragraphs: &mut Vec<Vec<Piece>>, opportunity: Opportunity| {
-        if let Some(last) = paragraphs
-            .last_mut()
-            .and_then(|paragraph| paragraph.last_mut())
+    let mark = |list: &mut Vec<Vec<Piece>>, opportunity: Opportunity| {
+        if let Some(last) = list.last_mut().and_then(|paragraph| paragraph.last_mut())
             && last.opportunity == Opportunity::None
         {
             last.opportunity = opportunity;
@@ -636,7 +664,7 @@ fn pieces(runs: &[Run<'_>]) -> Vec<Vec<Piece>> {
     };
     for run in runs {
         let style = run.style;
-        let symbol = match run.kind {
+        let special = match run.kind {
             1 => {
                 paragraphs.push(Vec::new());
                 continue;
@@ -650,7 +678,7 @@ fn pieces(runs: &[Run<'_>]) -> Vec<Vec<Piece>> {
             6 => run.text.chars().next().map(Symbol::Leader),
             _ => None,
         };
-        if let Some(symbol) = symbol {
+        if let Some(symbol) = special {
             if let Some(paragraph) = paragraphs.last_mut() {
                 paragraph.push(Piece {
                     opportunity: Opportunity::None,
@@ -691,10 +719,10 @@ fn pieces(runs: &[Run<'_>]) -> Vec<Vec<Piece>> {
     paragraphs
 }
 
-fn push(line: &mut Line, letter: Letter) {
+fn push(line: &mut Line, letter: &Letter) {
     line.width += letter.advance + letter.kern;
     line.size = line.size.max(letter.style.size);
-    line.letters.push(letter);
+    line.letters.push(*letter);
 }
 
 fn trim(line: &mut Line) {
@@ -722,10 +750,10 @@ fn finish(
     width: f64,
     indent: f64,
     ending: Ending,
-    decorated: bool,
+    decoration: Decoration,
 ) -> Line {
     line.alignment = style.text_align;
-    line.decorated = decorated;
+    line.decorated = decoration == Decoration::Decorated;
     line.fitted = style.fit_single_line();
     let minimum = if line.fitted { 0.0_f64 } else { 11.0_f64 };
     line.height = line.size.max(minimum) * style.line_height;
@@ -948,142 +976,65 @@ fn optimal(letters: &[Letter], hyphens: &[f64], measure: &Measure) -> Option<Vec
     let hyphenated = letters
         .iter()
         .any(|letter| letter.opportunity == Opportunity::Hyphen);
-    let passes: &[(f64, bool)] = if hyphenated {
-        &[(100.0_f64, false), (200.0_f64, true), (2_000.0_f64, true)]
+    let passes: &[(f64, Hyphenation)] = if hyphenated {
+        &[
+            (100.0_f64, Hyphenation::Forbidden),
+            (200.0_f64, Hyphenation::Allowed),
+            (2_000.0_f64, Hyphenation::Allowed),
+        ]
     } else {
-        &[(200.0_f64, false), (2_000.0_f64, false)]
+        &[
+            (200.0_f64, Hyphenation::Forbidden),
+            (2_000.0_f64, Hyphenation::Forbidden),
+        ]
     };
-    passes.iter().find_map(|&(tolerance, hyphenate)| {
-        breakpoints(letters, hyphens, measure, tolerance, hyphenate)
+    passes.iter().find_map(|&(tolerance, hyphenation)| {
+        breakpoints(letters, hyphens, measure, tolerance, hyphenation)
     })
 }
 
-fn breakpoints(
-    letters: &[Letter],
-    hyphens: &[f64],
-    measure: &Measure,
-    tolerance: f64,
-    hyphenate: bool,
-) -> Option<Vec<Cut>> {
-    let totals = sums(letters);
-    let cuts: Vec<Cut> = legal(letters)
-        .into_iter()
-        .filter(|cut| hyphenate || cut.ending != Ending::Hyphen)
-        .collect();
-    let mut nodes = vec![Candidate {
-        demerits: 0.0_f64,
-        fitness: 1,
-        flagged: false,
-        line: 0,
-        position: usize::MAX,
-        previous: None,
-        ratio: 0.0_f64,
-    }];
-    let mut active = vec![0_usize];
-    for (position, cut) in cuts.iter().enumerate() {
-        let mut best: [Option<Candidate>; 4] = [None; 4];
-        let mut keep = Vec::with_capacity(active.len());
-        for &node_index in &active {
-            let Some(node) = nodes.get(node_index).copied() else {
-                continue;
-            };
-            let start = match node.previous {
-                None if node.position == usize::MAX => 0,
-                _ => cuts
-                    .get(node.position)
-                    .map_or(0, |previous| start_after(letters, *previous)),
-            };
-            if start > cut.end {
-                keep.push(node_index);
-                continue;
-            }
-            let limit = if node.line == 0 {
-                measure.first
-            } else {
-                measure.rest
-            };
-            let [mut width, stretch, shrink] = natural(letters, &totals, start, cut.end);
-            if cut.ending == Ending::Hyphen {
-                width += hyphens
-                    .get(cut.end.saturating_sub(1))
-                    .copied()
-                    .unwrap_or_default();
-            }
-            let ratio = if cut.ending == Ending::Final && width <= limit {
-                0.0_f64
-            } else if width < limit {
-                if stretch > 0.0_f64 {
-                    (limit - width) / stretch
-                } else {
-                    f64::INFINITY
-                }
-            } else if width > limit {
-                if shrink > 0.0_f64 {
-                    (limit - width) / shrink
-                } else {
-                    f64::NEG_INFINITY
-                }
-            } else {
-                0.0_f64
-            };
-            if ratio < -1.0_f64 {
-                continue;
-            }
-            keep.push(node_index);
-            let bad = badness(ratio);
-            if bad > tolerance {
-                continue;
-            }
-            let flagged = matches!(cut.ending, Ending::Hyphen | Ending::After);
-            let penalty = if cut.ending == Ending::Hyphen {
-                HYPHEN_PENALTY
-            } else {
-                0.0_f64
-            };
-            let base = LINE_PENALTY + bad;
-            let mut demerits = base * base + penalty * penalty;
-            if flagged && node.flagged {
-                demerits += DOUBLE_HYPHEN_DEMERITS;
-            }
-            if cut.ending == Ending::Final && node.flagged {
-                demerits += FINAL_HYPHEN_DEMERITS;
-            }
-            if cut.ending == Ending::Final && width < limit * 0.12_f64 && node.line > 0 {
-                demerits += RUNT_DEMERITS;
-            }
-            let class = if cut.ending == Ending::Final {
-                1
-            } else {
-                fitness(ratio)
-            };
-            if class.abs_diff(node.fitness) > 1 {
-                demerits += FITNESS_DEMERITS;
-            }
-            let total = node.demerits + demerits;
-            let slot = best.get_mut(usize::from(class));
-            if let Some(slot) = slot
-                && slot.is_none_or(|current| total < current.demerits)
-            {
-                *slot = Some(Candidate {
-                    demerits: total,
-                    fitness: class,
-                    flagged,
-                    line: node.line.saturating_add(1),
-                    position,
-                    previous: Some(node_index),
-                    ratio,
-                });
-            }
+fn adjustment(width: f64, stretch: f64, shrink: f64, limit: f64, ending: Ending) -> f64 {
+    if ending == Ending::Final && width <= limit {
+        0.0_f64
+    } else if width < limit {
+        if stretch > 0.0_f64 {
+            (limit - width) / stretch
+        } else {
+            f64::INFINITY
         }
-        active = keep;
-        for candidate in best.into_iter().flatten() {
-            active.push(nodes.len());
-            nodes.push(candidate);
+    } else if width > limit {
+        if shrink > 0.0_f64 {
+            (limit - width) / shrink
+        } else {
+            f64::NEG_INFINITY
         }
-        if active.is_empty() {
-            return None;
-        }
+    } else {
+        0.0_f64
     }
+}
+
+fn demerits(node: &Candidate, ending: Ending, bad: f64, class: u8) -> f64 {
+    let flagged = matches!(ending, Ending::Hyphen | Ending::After);
+    let penalty = if ending == Ending::Hyphen {
+        HYPHEN_PENALTY
+    } else {
+        0.0_f64
+    };
+    let base = LINE_PENALTY + bad;
+    let mut total = base * base + penalty * penalty;
+    if flagged && node.flagged {
+        total += DOUBLE_HYPHEN_DEMERITS;
+    }
+    if ending == Ending::Final && node.flagged {
+        total += FINAL_HYPHEN_DEMERITS;
+    }
+    if class.abs_diff(node.fitness) > 1 {
+        total += FITNESS_DEMERITS;
+    }
+    node.demerits + total
+}
+
+fn trace(nodes: &[Candidate], active: &[usize], cuts: &[Cut]) -> Option<Vec<Cut>> {
     let last = cuts.len().checked_sub(1)?;
     let winner = active
         .iter()
@@ -1103,6 +1054,101 @@ fn breakpoints(
     }
     chosen.reverse();
     Some(chosen)
+}
+
+fn breakpoints(
+    letters: &[Letter],
+    hyphens: &[f64],
+    measure: &Measure,
+    tolerance: f64,
+    hyphenation: Hyphenation,
+) -> Option<Vec<Cut>> {
+    let totals = sums(letters);
+    let cuts: Vec<Cut> = legal(letters)
+        .into_iter()
+        .filter(|cut| hyphenation == Hyphenation::Allowed || cut.ending != Ending::Hyphen)
+        .collect();
+    let mut nodes = vec![Candidate {
+        demerits: 0.0_f64,
+        fitness: 1,
+        flagged: false,
+        line: 0,
+        position: usize::MAX,
+        previous: None,
+    }];
+    let mut active = vec![0_usize];
+    for (position, cut) in cuts.iter().enumerate() {
+        let mut best: [Option<Candidate>; 4] = [None; 4];
+        let mut keep = Vec::with_capacity(active.len());
+        for &node_index in &active {
+            let Some(node) = nodes.get(node_index).copied() else {
+                continue;
+            };
+            let start = if node.position == usize::MAX {
+                0
+            } else {
+                cuts.get(node.position)
+                    .map_or(0, |previous| start_after(letters, *previous))
+            };
+            if start > cut.end {
+                keep.push(node_index);
+                continue;
+            }
+            let limit = if node.line == 0 {
+                measure.first
+            } else {
+                measure.rest
+            };
+            let [mut width, stretch, shrink] = natural(letters, &totals, start, cut.end);
+            if cut.ending == Ending::Hyphen {
+                width += hyphens
+                    .get(cut.end.saturating_sub(1))
+                    .copied()
+                    .unwrap_or_default();
+            }
+            let ratio = adjustment(width, stretch, shrink, limit, cut.ending);
+            if ratio < -1.0_f64 {
+                continue;
+            }
+            keep.push(node_index);
+            let bad = badness(ratio);
+            if bad > tolerance {
+                continue;
+            }
+            let class = if cut.ending == Ending::Final {
+                1
+            } else {
+                fitness(ratio)
+            };
+            let runt = if cut.ending == Ending::Final && width < limit * 0.12_f64 && node.line > 0 {
+                RUNT_DEMERITS
+            } else {
+                0.0_f64
+            };
+            let total = demerits(&node, cut.ending, bad, class) + runt;
+            if let Some(slot) = best.get_mut(usize::from(class))
+                && slot.is_none_or(|current| total < current.demerits)
+            {
+                *slot = Some(Candidate {
+                    demerits: total,
+                    fitness: class,
+                    flagged: matches!(cut.ending, Ending::Hyphen | Ending::After),
+                    line: node.line.saturating_add(1),
+                    position,
+                    previous: Some(node_index),
+                });
+            }
+        }
+        active = keep;
+        for candidate in best.into_iter().flatten() {
+            active.push(nodes.len());
+            nodes.push(candidate);
+        }
+        if active.is_empty() {
+            return None;
+        }
+    }
+    trace(&nodes, &active, &cuts)
 }
 
 pub(crate) fn rejoin<'line>(lines: impl Iterator<Item = &'line Line>) -> Vec<Letter> {
