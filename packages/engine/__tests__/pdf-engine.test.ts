@@ -48,6 +48,7 @@ it.effect("inspects and renders a cropped, rotated document through one cached W
           yield* Effect.flip(pdf.renderPage({ handle, pageIndex: 2, scale: 1 })),
         ).toMatchObject({
           code: "invalidPageIndex",
+          pdfCode: "pdfCore.PAGE_OUT_OF_RANGE",
         });
       }),
     );

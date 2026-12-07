@@ -1,4 +1,4 @@
-import { Context, Effect, Schema } from "effect";
+import { Context, Effect, Match, Schema } from "effect";
 import * as Transferable from "effect/workers/Transferable";
 import { recordCopy } from "./bytes.js";
 import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
@@ -12,7 +12,7 @@ import {
   PdfCorePreparedUpdateSchema,
 } from "./wasm/config.js";
 import type {
-  PdfCoreError,
+  PdfCoreErrorCode,
   PdfCorePrepareSignatureRequest,
   PdfCoreSignatureFields,
 } from "./wasm/config.js";
@@ -158,25 +158,15 @@ const appearanceFor = (
   };
 };
 
-export const prepareErrorCode = (reason: PdfCoreError["reason"]): LocalError["code"] => {
-  switch (reason) {
-    case "DocMDP forbids signing this document":
-    case "DocMDP forbids creating signature fields":
-    case "FieldMDP forbids changing the selected field":
-      return "documentLocked";
-    case "signature field name already exists":
-    case "signature field name is ambiguous":
-      return "fieldAmbiguous";
-    case "signature field is missing":
-    case "selected field is not a terminal signature field":
-      return "fieldNotFound";
-    case "signature field is already signed":
-      return "fieldSigned";
-    case undefined:
-    default:
-      return "pdfPrepareFailed";
-  }
-};
+export const prepareErrorCode = (code: PdfCoreErrorCode): LocalError["code"] =>
+  Match.value(code).pipe(
+    Match.withReturnType<LocalError["code"]>(),
+    Match.when("pdfCore.DOCUMENT_LOCKED", () => "documentLocked"),
+    Match.when("pdfCore.FIELD_AMBIGUOUS", () => "fieldAmbiguous"),
+    Match.when("pdfCore.FIELD_NOT_FOUND", () => "fieldNotFound"),
+    Match.when("pdfCore.FIELD_SIGNED", () => "fieldSigned"),
+    Match.orElse(() => "pdfPrepareFailed"),
+  );
 
 const expectedChanges = new Set(["signature", "signatureField", "widgetAppearance", "acroForm"]);
 
@@ -200,24 +190,52 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
     contentsEnd <= contentsStart ||
     signed.byteLength !== prepared.appendix.byteLength
   )
-    return yield* new LocalError({ code: "selfVerificationFailed" });
+    return yield* new LocalError({ code: "selfVerificationFailed", check: "byteRange" });
 
   const holeStart = contentsStart - sourceLength;
   const holeEnd = contentsEnd - sourceLength;
   if (signed[holeStart - 1] !== 0x3c || signed[holeEnd] !== 0x3e) {
-    return yield* new LocalError({ code: "selfVerificationFailed" });
+    return yield* new LocalError({ code: "selfVerificationFailed", check: "contentsDelimiters" });
   }
-  const reportEffect = signing
-    .signatures("verification")
-    .pipe(Effect.mapError(() => new LocalError({ code: "selfVerificationFailed" })));
+  const reportEffect = signing.signatures("verification").pipe(
+    Effect.mapError(
+      ({ code }) =>
+        new LocalError({
+          code: "selfVerificationFailed",
+          check: "signatureDictionary",
+          pdfCode: code,
+        }),
+    ),
+  );
   const verify = decodeSignatureContents(signed.subarray(holeStart, holeEnd)).pipe(
     Effect.withSpan("local.pdf.decodeContents"),
-    Effect.flatMap((cms) => verifyCms(cms).pipe(Effect.withSpan("local.pdf.checkCms"))),
-    Effect.mapError(() => new LocalError({ code: "selfVerificationFailed" })),
+    Effect.mapError(
+      () => new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" }),
+    ),
+    Effect.flatMap((cms) =>
+      verifyCms(cms).pipe(
+        Effect.withSpan("local.pdf.checkCms"),
+        Effect.mapError(
+          ({ code }) =>
+            new LocalError({
+              code: "selfVerificationFailed",
+              check: "cmsSignature",
+              cmsCode: code,
+            }),
+        ),
+      ),
+    ),
   );
-  const revisionChanges = signing
-    .changes(sourceLength)
-    .pipe(Effect.mapError(() => new LocalError({ code: "selfVerificationFailed" })));
+  const revisionChanges = signing.changes(sourceLength).pipe(
+    Effect.mapError(
+      ({ code }) =>
+        new LocalError({
+          code: "selfVerificationFailed",
+          check: "revisionChanges",
+          pdfCode: code,
+        }),
+    ),
+  );
   const [report, result, changes] = yield* Effect.all([reportEffect, verify, revisionChanges], {
     concurrency: 3,
   });
@@ -228,8 +246,11 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
       dictionary.contents.valueEnd === secondStart &&
       dictionary.byteRangeValues?.every((value, index) => value === byteRange[index]),
   );
-  if (report.failure !== undefined || signature === undefined || !result) {
-    return yield* new LocalError({ code: "selfVerificationFailed" });
+  if (report.failure !== undefined || signature === undefined) {
+    return yield* new LocalError({ code: "selfVerificationFailed", check: "signatureDictionary" });
+  }
+  if (!result) {
+    return yield* new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" });
   }
 
   if (
@@ -244,7 +265,7 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
         kind === "signature" && change === "added" && revisionEnd === byteLength,
     )
   )
-    return yield* new LocalError({ code: "selfVerificationFailed" });
+    return yield* new LocalError({ code: "selfVerificationFailed", check: "unexpectedChanges" });
 });
 
 export const makeLocalCompute = Effect.fn(function* (
@@ -284,7 +305,7 @@ export const makeLocalCompute = Effect.fn(function* (
         })
         .pipe(
           Effect.mapError(
-            ({ reason, code }) => new LocalError({ code: prepareErrorCode(reason), pdfCode: code }),
+            ({ code }) => new LocalError({ code: prepareErrorCode(code), pdfCode: code }),
           ),
         );
       const sourceLength = revision.byteLength;

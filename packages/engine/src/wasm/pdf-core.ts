@@ -332,6 +332,7 @@ const FIND_TEXT_MATCH_HEADER_BYTES = 16;
 const STATUS_OK = 0;
 const STATUS_INVALID_PDF = 1;
 const STATUS_LIMIT_EXCEEDED = 3;
+const STATUS_PAGE_OUT_OF_RANGE = 12;
 const OPTIMIZE_REQUEST_MAGIC = 0x524f_4450;
 const OPTIMIZE_RESULT_MAGIC = 0x4f50_4450;
 const OPTIMIZE_RESULT_HEADER = 8 + 24 * 8;
@@ -982,6 +983,66 @@ export const makePdfCore = (
             () =>
               new PdfCoreError({
                 code: PdfCoreErrorCodeValue.signedPdf,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            8,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.documentLocked,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            9,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.fieldAmbiguous,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            10,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.fieldNotFound,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            11,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.fieldSigned,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            STATUS_PAGE_OUT_OF_RANGE,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.pageOutOfRange,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            13,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.incompleteRevision,
                 operation,
                 status,
                 reason,
@@ -3100,7 +3161,11 @@ export const makePdfCore = (
             );
             const view = new DataView(result.memory, result.pointer, result.length);
             const resultStatus = view.getUint32(4, true);
-            if (resultStatus === STATUS_INVALID_PDF || resultStatus === STATUS_LIMIT_EXCEEDED) {
+            if (
+              resultStatus === STATUS_INVALID_PDF ||
+              resultStatus === STATUS_LIMIT_EXCEEDED ||
+              resultStatus === STATUS_PAGE_OUT_OF_RANGE
+            ) {
               return yield* failStatus(operation, result);
             }
             if (resultStatus !== STATUS_OK) {

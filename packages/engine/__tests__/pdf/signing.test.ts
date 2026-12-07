@@ -107,7 +107,7 @@ it.effect("reports fields, FieldMDP, DocMDP, ranges and signing-only revision ch
     );
     const rejected = yield* Effect.result(core.prepareSignature(prepared.pdf, request("Another")));
     expect(Result.isFailure(rejected) && rejected.failure).toMatchObject({
-      code: PdfCoreErrorCodeValue.invalidOptions,
+      code: PdfCoreErrorCodeValue.documentLocked,
       reason: "DocMDP forbids signing this document",
     });
     const malformed = yield* Effect.result(

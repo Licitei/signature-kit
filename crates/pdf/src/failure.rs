@@ -9,10 +9,16 @@
 )]
 pub enum FailureCode {
     DamagedXref,
+    DocumentLocked,
     EncryptedPdf,
+    FieldAmbiguous,
+    FieldNotFound,
+    FieldSigned,
+    IncompleteRevision,
     InvalidPdf,
     InvalidRequest,
     LimitExceeded,
+    PageOutOfRange,
     SignedPdf,
     UnsupportedFeature,
 }
@@ -28,6 +34,12 @@ impl From<FailureCode> for u32 {
             FailureCode::InvalidRequest => 5,
             FailureCode::DamagedXref => 6,
             FailureCode::SignedPdf => 7,
+            FailureCode::DocumentLocked => 8,
+            FailureCode::FieldAmbiguous => 9,
+            FailureCode::FieldNotFound => 10,
+            FailureCode::FieldSigned => 11,
+            FailureCode::PageOutOfRange => 12,
+            FailureCode::IncompleteRevision => 13,
         }
     }
 }
@@ -73,6 +85,10 @@ impl Failure {
             code,
             reason: reason.into(),
         }
+    }
+
+    pub(crate) fn page_out_of_range() -> Self {
+        Self::new(FailureCode::PageOutOfRange, "page index out of range")
     }
 
     #[expect(

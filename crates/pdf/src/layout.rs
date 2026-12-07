@@ -3253,7 +3253,7 @@ mod structure_tests {
             true,
         )
         .unwrap_err();
-        assert_eq!(missing.code, FailureCode::InvalidPdf);
+        assert_eq!(missing.code, FailureCode::PageOutOfRange);
     }
 
     #[test]

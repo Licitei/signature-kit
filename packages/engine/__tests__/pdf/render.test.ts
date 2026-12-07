@@ -112,7 +112,7 @@ describe("PdfCore.renderPages", () => {
       const outOfRange = yield* Effect.flip(
         core.renderPages(readFixture("links.pdf"), { pageIndexes: [4] }),
       );
-      expect(outOfRange.code).toBe(PdfCoreErrorCodeValue.invalidPdf);
+      expect(outOfRange.code).toBe(PdfCoreErrorCodeValue.pageOutOfRange);
     }).pipe(Effect.provide(layer)),
   );
 
