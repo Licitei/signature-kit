@@ -9,7 +9,7 @@
 use core::array;
 
 use crate::jpeg_dct::{Divisor, divisors, forward};
-use crate::jpeg_decode::{Block, Decoder, Plane};
+use crate::jpeg_decode::{Block, ColorTransform, Decoder, Plane};
 use crate::jpeg_huffman::Histogram;
 use crate::jpeg_tables::{CHROMA_AC, CHROMA_DC, CHROMA_QUANT, LUMA_AC, LUMA_DC, LUMA_QUANT};
 
@@ -97,6 +97,12 @@ impl Writer {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SymbolCounts {
+    Record,
+    Skip,
+}
+
 #[derive(Debug)]
 struct Component {
     ac: Huffman,
@@ -146,9 +152,15 @@ impl Encoder {
         let gain = usize::try_from(savings >> 3_u32).ok()?;
         if gain >= 1024 && gain >= bytes.len() / 25 {
             let slices: Vec<&[u8]> = tables.iter().map(Vec::as_slice).collect();
-            let mut packed =
-                Self::with_tables(planes, icc, quality, bytes.len().min(limit), &slices, false)?;
-            let decoder = Decoder::new(&bytes, true)?;
+            let mut packed = Self::with_tables(
+                planes,
+                icc,
+                quality,
+                bytes.len().min(limit),
+                &slices,
+                SymbolCounts::Skip,
+            )?;
+            let decoder = Decoder::new(&bytes, ColorTransform::YCbCr)?;
             let repacked = decoder
                 .repack_baseline(|index, ac, symbol, value, width| {
                     let component = &packed.components[usize::from(index != 0)];
@@ -174,7 +186,7 @@ impl Encoder {
             quality,
             limit,
             standard_tables(planes.len()),
-            true,
+            SymbolCounts::Record,
         )
     }
 
@@ -230,7 +242,7 @@ impl Encoder {
             quality,
             limit,
             standard_tables(planes.len()),
-            false,
+            SymbolCounts::Skip,
         )
     }
 
@@ -240,7 +252,7 @@ impl Encoder {
         quality: u32,
         limit: usize,
         codes: &[&[u8]],
-        collect_stats: bool,
+        counts: SymbolCounts,
     ) -> Option<Self> {
         let luma = planes.first()?;
         let mut writer = Writer {
@@ -310,7 +322,10 @@ impl Encoder {
         Some(Self {
             components,
             dc: [0; 3],
-            histograms: collect_stats.then(|| codes.iter().map(|_| Histogram::new()).collect()),
+            histograms: match counts {
+                SymbolCounts::Record => Some(codes.iter().map(|_| Histogram::new()).collect()),
+                SymbolCounts::Skip => None,
+            },
             mcu_columns: luma.width.div_ceil(luma.horizontal * 8),
             writer,
         })

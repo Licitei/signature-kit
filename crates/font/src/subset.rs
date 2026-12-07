@@ -4,6 +4,12 @@ use core::fmt::Write as _;
 
 use crate::{read_u16, read_u32, sfnt::Face};
 
+#[derive(Clone, Copy)]
+enum LocaFormat {
+    Long,
+    Short,
+}
+
 #[derive(Debug, Default)]
 pub struct GlyphSet {
     cids: BTreeMap<u16, Vec<(String, u16)>>,
@@ -121,13 +127,17 @@ fn to_unicode(entries: &[(String, u16)]) -> Option<String> {
 
 fn subset_glyf(face: &Face<'_>, entries: &[(String, u16)], name: &str) -> Option<Vec<u8>> {
     let mut head = face.table(*b"head")?.to_vec();
-    let long = read_u16(&head, 50)? != 0;
+    let format = if read_u16(&head, 50)? == 0 {
+        LocaFormat::Short
+    } else {
+        LocaFormat::Long
+    };
     let old_loca = face.table(*b"loca")?;
     let old_glyf = face.table(*b"glyf")?;
     let glyph_data = |glyph: u16| {
         let at = usize::from(glyph);
-        let start = loca_offset(old_loca, long, at)?;
-        let end = loca_offset(old_loca, long, at.checked_add(1)?)?;
+        let start = loca_offset(old_loca, format, at)?;
+        let end = loca_offset(old_loca, format, at.checked_add(1)?)?;
         old_glyf.get(start..end)
     };
     let mut selected: BTreeSet<u16> = entries.iter().map(|entry| entry.1).chain([0]).collect();
@@ -224,11 +234,11 @@ fn subset_name(name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn loca_offset(bytes: &[u8], long: bool, index: usize) -> Option<usize> {
-    if long {
-        return usize::try_from(read_u32(bytes, index.checked_mul(4)?)?).ok();
+fn loca_offset(bytes: &[u8], format: LocaFormat, index: usize) -> Option<usize> {
+    match format {
+        LocaFormat::Long => usize::try_from(read_u32(bytes, index.checked_mul(4)?)?).ok(),
+        LocaFormat::Short => usize::from(read_u16(bytes, index.checked_mul(2)?)?).checked_mul(2),
     }
-    usize::from(read_u16(bytes, index.checked_mul(2)?)?).checked_mul(2)
 }
 
 fn visit_components(glyph: &[u8], visit: &mut dyn FnMut(u16)) -> Option<()> {

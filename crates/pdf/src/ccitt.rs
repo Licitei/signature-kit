@@ -224,6 +224,18 @@ pub(crate) struct CcittParams {
     pub rows: usize,
 }
 
+#[derive(Clone, Copy)]
+enum BlackBit {
+    One,
+    Zero,
+}
+
+#[derive(Clone, Copy)]
+enum Color {
+    Black,
+    White,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Horizontal,
@@ -271,6 +283,15 @@ impl Bits<'_> {
     }
 }
 
+impl Color {
+    const fn opposite(self) -> Self {
+        match self {
+            Self::Black => Self::White,
+            Self::White => Self::Black,
+        }
+    }
+}
+
 fn build_table(terminating: &[(u8, u16); 64], makeup: &[(u8, u16); 27]) -> Vec<u32> {
     let mut table = vec![0_u32; TABLE_SIZE];
     let mut place = |length: u8, code: u16, run: u32| {
@@ -293,11 +314,10 @@ fn build_table(terminating: &[(u8, u16); 64], makeup: &[(u8, u16); 27]) -> Vec<u
     table
 }
 
-fn read_run(bits: &mut Bits<'_>, black: bool) -> Option<usize> {
-    let table = if black {
-        BLACK_TABLE.get_or_init(|| build_table(&BLACK_TERMINATING, &BLACK_MAKEUP))
-    } else {
-        WHITE_TABLE.get_or_init(|| build_table(&WHITE_TERMINATING, &WHITE_MAKEUP))
+fn read_run(bits: &mut Bits<'_>, color: Color) -> Option<usize> {
+    let table = match color {
+        Color::Black => BLACK_TABLE.get_or_init(|| build_table(&BLACK_TERMINATING, &BLACK_MAKEUP)),
+        Color::White => WHITE_TABLE.get_or_init(|| build_table(&WHITE_TERMINATING, &WHITE_MAKEUP)),
     };
     let mut total = 0_usize;
     for _ in 0..MAX_RUN_CODES {
@@ -374,12 +394,12 @@ fn push_change(line: &mut Vec<usize>, position: usize, columns: usize) {
 
 fn decode_1d(bits: &mut Bits<'_>, columns: usize, line: &mut Vec<usize>) -> Option<()> {
     let mut position = 0_usize;
-    let mut black = false;
+    let mut color = Color::White;
     while position < columns {
-        let run = read_run(bits, black)?;
+        let run = read_run(bits, color)?;
         position = position.saturating_add(run);
         push_change(line, position, columns);
-        black = !black;
+        color = color.opposite();
     }
     Some(())
 }
@@ -391,7 +411,7 @@ fn decode_2d(
     line: &mut Vec<usize>,
 ) -> Option<()> {
     let mut a0: Option<usize> = None;
-    let mut black = false;
+    let mut color = Color::White;
     let mut search = 0_usize;
     let limit = columns.saturating_add(2);
     let mut previous: Option<usize> = None;
@@ -406,7 +426,7 @@ fn decode_2d(
         }
         search = search.saturating_sub(2);
         while let Some(&element) = reference.get(search) {
-            let opposite = (search & 1 == 1) == black;
+            let opposite = (search & 1 == 1) == matches!(color, Color::Black);
             if opposite && a0.is_none_or(|current| element > current) {
                 break;
             }
@@ -420,8 +440,8 @@ fn decode_2d(
         match read_mode(bits) {
             Mode::Pass => a0 = Some(b2),
             Mode::Horizontal => {
-                let a1 = start.saturating_add(read_run(bits, black)?);
-                let a2 = a1.saturating_add(read_run(bits, !black)?);
+                let a1 = start.saturating_add(read_run(bits, color)?);
+                let a2 = a1.saturating_add(read_run(bits, color.opposite())?);
                 push_change(line, a1, columns);
                 push_change(line, a2, columns);
                 a0 = Some(a2.min(columns));
@@ -435,15 +455,18 @@ fn decode_2d(
                 };
                 push_change(line, a1, columns);
                 a0 = Some(a1.min(columns));
-                black = !black;
+                color = color.opposite();
             }
             Mode::Stop => return None,
         }
     }
 }
 
-fn fill_row(row: &mut [u8], line: &[usize], black_bit: bool) {
-    row.fill(if black_bit { 0x00 } else { 0xFF });
+fn fill_row(row: &mut [u8], line: &[usize], black_bit: BlackBit) {
+    row.fill(match black_bit {
+        BlackBit::One => 0x00,
+        BlackBit::Zero => 0xFF,
+    });
     for pair in line.chunks(2) {
         let start = pair.first().copied().unwrap_or(0);
         let end = pair
@@ -453,10 +476,9 @@ fn fill_row(row: &mut [u8], line: &[usize], black_bit: bool) {
         for pixel in start..end {
             if let Some(byte) = row.get_mut(pixel >> 3_u32) {
                 let mask = 0x80_u8 >> (pixel & 7);
-                if black_bit {
-                    *byte |= mask;
-                } else {
-                    *byte &= !mask;
+                match black_bit {
+                    BlackBit::One => *byte |= mask,
+                    BlackBit::Zero => *byte &= !mask,
                 }
             }
         }
@@ -477,6 +499,11 @@ pub(crate) fn decode(data: &[u8], params: &CcittParams, max_output: usize) -> Op
     let mut bits = Bits { data, position: 0 };
     let mut reference: Vec<usize> = vec![columns, columns];
     let mut line: Vec<usize> = Vec::with_capacity(columns.min(4096));
+    let black_bit = if params.black_is_1 {
+        BlackBit::One
+    } else {
+        BlackBit::Zero
+    };
     for row in output.chunks_mut(row_bytes) {
         if params.byte_align {
             bits.align();
@@ -505,7 +532,7 @@ pub(crate) fn decode(data: &[u8], params: &CcittParams, max_output: usize) -> Op
         if decoded.is_none() {
             break;
         }
-        fill_row(row, &line, params.black_is_1);
+        fill_row(row, &line, black_bit);
         reference.clear();
         reference.extend_from_slice(&line);
         reference.push(columns);
@@ -548,6 +575,12 @@ mod tests {
         0x30,
     ];
 
+    #[derive(Clone, Copy)]
+    enum RowAlignment {
+        Bit,
+        Byte,
+    }
+
     fn pattern_white(x: usize, y: usize) -> bool {
         x.wrapping_mul(x)
             .wrapping_add(y.wrapping_mul(3))
@@ -557,10 +590,10 @@ mod tests {
             || y == 9 && x > 2
     }
 
-    fn params(factor: i64, byte_align: bool) -> CcittParams {
+    fn params(factor: i64, alignment: RowAlignment) -> CcittParams {
         CcittParams {
             black_is_1: true,
-            byte_align,
+            byte_align: matches!(alignment, RowAlignment::Byte),
             columns: WIDTH,
             end_of_line: false,
             k_factor: factor,
@@ -582,24 +615,26 @@ mod tests {
 
     #[test]
     fn decodes_group4() {
-        assert_pattern(&decode(&GROUP4, &params(-1, false), 1 << 20).unwrap());
+        assert_pattern(&decode(&GROUP4, &params(-1, RowAlignment::Bit), 1 << 20).unwrap());
     }
 
     #[test]
     fn decodes_group3_one_dimensional_with_eols() {
-        assert_pattern(&decode(&GROUP3, &params(0, false), 1 << 20).unwrap());
+        assert_pattern(&decode(&GROUP3, &params(0, RowAlignment::Bit), 1 << 20).unwrap());
     }
 
     #[test]
     fn decodes_byte_aligned_modified_huffman() {
-        assert_pattern(&decode(&MODIFIED_HUFFMAN, &params(0, true), 1 << 20).unwrap());
+        assert_pattern(
+            &decode(&MODIFIED_HUFFMAN, &params(0, RowAlignment::Byte), 1 << 20).unwrap(),
+        );
     }
 
     #[test]
     fn black_is_zero_inverts_the_output() {
-        let mut inverted = params(-1, false);
+        let mut inverted = params(-1, RowAlignment::Bit);
         inverted.black_is_1 = false;
-        let normal = decode(&GROUP4, &params(-1, false), 1 << 20).unwrap();
+        let normal = decode(&GROUP4, &params(-1, RowAlignment::Bit), 1 << 20).unwrap();
         let flipped = decode(&GROUP4, &inverted, 1 << 20).unwrap();
         let row_bytes = WIDTH.div_ceil(8);
         for y in 0..HEIGHT {
@@ -613,19 +648,29 @@ mod tests {
 
     #[test]
     fn hostile_input_is_bounded() {
-        assert!(decode(&GROUP4, &params(-1, false), 4).is_none());
-        let mut huge = params(-1, false);
+        assert!(decode(&GROUP4, &params(-1, RowAlignment::Bit), 4).is_none());
+        let mut huge = params(-1, RowAlignment::Bit);
         huge.columns = MAX_COLUMNS + 1;
         assert!(decode(&GROUP4, &huge, usize::MAX).is_none());
         for seed in 0..64_u8 {
             let noise: Vec<u8> = (0..200_u8)
                 .map(|index| index.wrapping_mul(31).wrapping_add(seed).rotate_left(3))
                 .collect();
+            let alignment = if seed.is_multiple_of(2) {
+                RowAlignment::Byte
+            } else {
+                RowAlignment::Bit
+            };
             for factor in [-1, 0, 2] {
-                let _decoded = decode(&noise, &params(factor, seed.is_multiple_of(2)), 1 << 20);
+                let _decoded = decode(&noise, &params(factor, alignment), 1 << 20);
             }
         }
-        let truncated = decode(GROUP4.get(..20).unwrap(), &params(-1, false), 1 << 20).unwrap();
+        let truncated = decode(
+            GROUP4.get(..20).unwrap(),
+            &params(-1, RowAlignment::Bit),
+            1 << 20,
+        )
+        .unwrap();
         assert_eq!(truncated.len(), WIDTH.div_ceil(8) * HEIGHT);
     }
 

@@ -22,6 +22,18 @@ pub(crate) struct Area {
     pub(crate) y: f64,
 }
 
+#[derive(Clone, Copy)]
+enum BlockWidth {
+    Fill,
+    Styled,
+}
+
+#[derive(Clone, Copy)]
+enum Widows {
+    Allow,
+    Avoid,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Paint<'doc> {
     Anchor(&'doc str, bool),
@@ -159,17 +171,16 @@ impl<'faces> Layout<'faces, '_> {
         node: &'doc Node<'doc>,
         available_width: f64,
         height: f64,
-        force_width: bool,
+        block_width: BlockWidth,
         flex_height: Option<f64>,
     ) -> Outcome<Block<'doc>> {
         let style = &node.style;
         let [mt, mr, mb, ml] = style.margin;
         let [pt, pr, pb, pl] = style.padding;
         let available = (available_width - ml - mr).max(0.0);
-        let outer = if force_width {
-            available
-        } else {
-            length(style.width, available, available)
+        let outer = match block_width {
+            BlockWidth::Fill => available,
+            BlockWidth::Styled => length(style.width, available, available),
         };
         let width = constrained(outer, style.min_width, style.max_width, available);
         let inner = (width - pl - pr).max(0.0);
@@ -308,7 +319,7 @@ impl<'faces> Layout<'faces, '_> {
     ) -> Outcome<Block<'doc>> {
         let mut blocks: Vec<_> = children
             .iter()
-            .map(|child| self.block(child, width, height, false, None))
+            .map(|child| self.block(child, width, height, BlockWidth::Styled, None))
             .collect::<Outcome<_>>()?;
         let gaps = style.gap
             * f64::from(u32::try_from(blocks.len().saturating_sub(1)).unwrap_or(u32::MAX));
@@ -338,7 +349,7 @@ impl<'faces> Layout<'faces, '_> {
                         child,
                         width,
                         fixed,
-                        false,
+                        BlockWidth::Styled,
                         Some((size - top - bottom).max(0.0)),
                     )?;
                 }
@@ -436,9 +447,14 @@ impl<'faces> Layout<'faces, '_> {
                     if index > 0 {
                         block.height += style.gap;
                     }
-                    let content =
-                        self.block(body, (width - marker).max(0.0), height, false, None)?;
-                    let sign = self.block(label, *marker, height, true, None)?;
+                    let content = self.block(
+                        body,
+                        (width - marker).max(0.0),
+                        height,
+                        BlockWidth::Styled,
+                        None,
+                    )?;
+                    let sign = self.block(label, *marker, height, BlockWidth::Fill, None)?;
                     let offset = marker_offset(&sign, &content);
                     let row = content.height.max(sign.height + offset);
                     let y = block.height;
@@ -571,7 +587,9 @@ impl<'faces> Layout<'faces, '_> {
                 let header = self.column(head, &node.style, flow.width(), flow.capacity, 0.0)?;
                 let blocks = body
                     .iter()
-                    .map(|row| self.block(row, flow.width(), flow.capacity, false, None))
+                    .map(|row| {
+                        self.block(row, flow.width(), flow.capacity, BlockWidth::Styled, None)
+                    })
                     .collect::<Outcome<_>>()?;
                 spaced(&node.style, flow, |inner| {
                     inner.table(header, blocks, node.style.gap)
@@ -589,9 +607,13 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Mark(_)
             | Kind::Table(_, _)
             | Kind::List(_, _)
-            | Kind::Link(_, _) => {
-                flow.place(self.block(node, flow.width(), flow.capacity, false, None)?)
-            }
+            | Kind::Link(_, _) => flow.place(self.block(
+                node,
+                flow.width(),
+                flow.capacity,
+                BlockWidth::Styled,
+                None,
+            )?),
         }
     }
 
@@ -616,7 +638,8 @@ impl<'faces> Layout<'faces, '_> {
             if child.style.keep_with_next()
                 && let Some(next) = children.get(index.saturating_add(1))
             {
-                let own = self.block(child, flow.width(), flow.capacity, false, None)?;
+                let own =
+                    self.block(child, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
                 let lead = self.lead(next, flow.width(), flow.capacity)?;
                 let needed = own.height + gap + lead;
                 if needed > flow.available() + 0.001_f64
@@ -740,7 +763,7 @@ impl<'faces> Layout<'faces, '_> {
     }
 
     fn flow_kept<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<bool> {
-        let block = self.block(node, flow.width(), flow.capacity, false, None)?;
+        let block = self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
         if block.height <= flow.capacity + 0.001_f64 {
             if block.height > flow.available() + 0.001_f64 && flow.body.height > 0.0_f64 {
                 flow.next()?;
@@ -767,7 +790,7 @@ impl<'faces> Layout<'faces, '_> {
                 flow.pending_gap += gap;
             }
             flow.indent = outer;
-            let sign = self.block(label, marker, flow.capacity, true, None)?;
+            let sign = self.block(label, marker, flow.capacity, BlockWidth::Fill, None)?;
             flow.indent = outer + marker;
             flow.marker = Some(sign);
             let result = self.flow_body(body, flow);
@@ -779,9 +802,9 @@ impl<'faces> Layout<'faces, '_> {
     }
 
     fn flow_text<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<()> {
-        let block = self.block(node, flow.width(), flow.capacity, false, None)?;
+        let block = self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
         if splits(&block) {
-            flow.text(block, node.style.widow())
+            flow.text(block, widow_policy(&node.style))
         } else {
             flow.place(block)
         }
@@ -846,14 +869,14 @@ impl<'faces> Layout<'faces, '_> {
         if width <= 0.0_f64 || available <= 0.0_f64 {
             return Err(Failure::request("Page margins exceed the page size"));
         }
-        let band = self.block(header, width, available, false, None)?;
-        let tail = self.block(footer, width, available, false, None)?;
+        let band = self.block(header, width, available, BlockWidth::Styled, None)?;
+        let tail = self.block(footer, width, available, BlockWidth::Styled, None)?;
         let capacity = available - band.height - tail.height;
         if capacity <= 0.0_f64 {
             return Err(Failure::request("Page bands exceed the page height"));
         }
         let backdrop = match background {
-            Some(node) => self.block(node, page_width, page_height, false, None)?,
+            Some(node) => self.block(node, page_width, page_height, BlockWidth::Styled, None)?,
             None => Block::default(),
         };
         Ok(Frame {
@@ -900,7 +923,7 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Field(_)
             | Kind::Table(_, _)
             | Kind::Link(_, _) => {
-                let block = self.block(node, width, capacity, false, None)?;
+                let block = self.block(node, width, capacity, BlockWidth::Styled, None)?;
                 if splits(&block) && !node.style.keep() {
                     let lines = if node.style.widow() { 2 } else { 1 };
                     let bottom = block
@@ -938,7 +961,7 @@ impl<'faces> Layout<'faces, '_> {
 
     fn place_variable<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<()> {
         loop {
-            let block = self.block(node, flow.width(), flow.capacity, false, None)?;
+            let block = self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
             if block.height > flow.capacity + 0.001_f64 {
                 return Err(Failure::request(
                     "A non-splittable block exceeds the page body",
@@ -1038,7 +1061,7 @@ impl<'faces> Layout<'faces, '_> {
                     node,
                     flex_size(&node.style, *width, delta, weight),
                     height,
-                    true,
+                    BlockWidth::Fill,
                     None,
                 )
             })
@@ -1195,8 +1218,8 @@ impl<'faces> Layout<'faces, '_> {
         if width <= 0.0_f64 || available <= 0.0_f64 {
             return Err(Failure::request("Page margins exceed the page size"));
         }
-        let header = self.block(&section.header, width, available, false, None)?;
-        let footer = self.block(&section.footer, width, available, false, None)?;
+        let header = self.block(&section.header, width, available, BlockWidth::Styled, None)?;
+        let footer = self.block(&section.footer, width, available, BlockWidth::Styled, None)?;
         let capacity = available - header.height - footer.height;
         if capacity <= 0.0_f64 {
             return Err(Failure::request("Page bands exceed the page height"));
@@ -1275,7 +1298,8 @@ impl<'faces> Layout<'faces, '_> {
         for row in body {
             loop {
                 let header = self.column(head, style, flow.width(), flow.capacity, 0.0)?;
-                let block = self.block(row, flow.width(), flow.capacity, false, None)?;
+                let block =
+                    self.block(row, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
                 let repeated = header.height
                     + if header.height > 0.0_f64 {
                         style.gap
@@ -1329,14 +1353,14 @@ impl<'faces> Layout<'faces, '_> {
         if (flow.rest_width - flow.body.width).abs() <= 0.001_f64 {
             return self.flow_text(node, flow);
         }
-        let block = self.block(node, flow.width(), flow.capacity, false, None)?;
+        let block = self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
         if !splits(&block) {
             return self.place_variable(node, flow);
         }
         if block.height <= flow.available() + 0.001_f64 {
             return flow.place(block);
         }
-        let count = fitting(flow, &block, node.style.widow());
+        let count = fitting(flow, &block, widow_policy(&node.style));
         if count == 0 {
             if flow.body.height <= 0.0_f64 {
                 return Err(Failure::request("A text line exceeds the page body"));
@@ -1355,7 +1379,7 @@ impl<'faces> Layout<'faces, '_> {
         }
         let rebuilt = self.block_from_letters(node, flow.width(), flow.capacity, &letters)?;
         if splits(&rebuilt) {
-            flow.text(rebuilt, node.style.widow())
+            flow.text(rebuilt, widow_policy(&node.style))
         } else {
             flow.place(rebuilt)
         }
@@ -1380,7 +1404,9 @@ impl<'faces> Layout<'faces, '_> {
         let mut start = 0_usize;
         let mut allocated = 0.0_f64;
         for (index, child) in children.iter().enumerate() {
-            let natural = self.block(child, width, fixed, false, None)?.height;
+            let natural = self
+                .block(child, width, fixed, BlockWidth::Styled, None)?
+                .height;
             if index > start && allocated + style.gap + natural > fixed + 0.001_f64 {
                 columns.push(children.get(start..index).unwrap_or_default());
                 start = index;
@@ -1581,7 +1607,8 @@ impl<'doc> Flow<'doc> {
         Ok(())
     }
 
-    fn text(&mut self, block: Block<'doc>, widow: bool) -> Outcome<()> {
+    fn text(&mut self, block: Block<'doc>, widows: Widows) -> Outcome<()> {
+        let avoid_widows = matches!(widows, Widows::Avoid);
         if block.height <= self.available() {
             return self.place(block);
         }
@@ -1611,13 +1638,13 @@ impl<'doc> Flow<'doc> {
                     item.area.y + item.area.height - end + tail + extra <= available + 0.001_f64
                 })
                 .count();
-            let adjusted = if widow && items.len().saturating_sub(fit) == 1 && fit > 2 {
+            let adjusted = if avoid_widows && items.len().saturating_sub(fit) == 1 && fit > 2 {
                 fit.saturating_sub(1)
             } else {
                 fit
             };
             if adjusted == 0
-                || (widow && adjusted == 1 && items.len() > 1 && self.body.height > 0.0_f64)
+                || (avoid_widows && adjusted == 1 && items.len() > 1 && self.body.height > 0.0_f64)
             {
                 if self.body.height <= 0.0_f64 {
                     return Err(Failure::request("A text line exceeds the page body"));
@@ -1757,7 +1784,8 @@ fn cloned_items<'doc>(block: &Block<'doc>) -> Block<'doc> {
     }
 }
 
-fn fitting(flow: &Flow<'_>, block: &Block<'_>, widow: bool) -> usize {
+fn fitting(flow: &Flow<'_>, block: &Block<'_>, widows: Widows) -> usize {
+    let avoid_widows = matches!(widows, Widows::Avoid);
     let items = block.items.as_slice();
     let Some(head) = items.first() else {
         return 0;
@@ -1780,15 +1808,24 @@ fn fitting(flow: &Flow<'_>, block: &Block<'_>, widow: bool) -> usize {
             item.area.y + item.area.height - end + tail <= available + 0.001_f64
         })
         .count();
-    let adjusted = if widow && items.len().saturating_sub(fit) == 1 && fit > 2 {
+    let adjusted = if avoid_widows && items.len().saturating_sub(fit) == 1 && fit > 2 {
         fit.saturating_sub(1)
     } else {
         fit
     };
-    if adjusted == 0 || (widow && adjusted == 1 && items.len() > 1 && flow.body.height > 0.0) {
+    if adjusted == 0 || (avoid_widows && adjusted == 1 && items.len() > 1 && flow.body.height > 0.0)
+    {
         0
     } else {
         adjusted
+    }
+}
+
+const fn widow_policy(style: &Style) -> Widows {
+    if style.widow() {
+        Widows::Avoid
+    } else {
+        Widows::Allow
     }
 }
 

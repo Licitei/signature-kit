@@ -9,7 +9,7 @@
 use crate::jpeg_dct::{
     inverse, inverse_eighth, inverse_half, inverse_quarter, inverse_three_quarters,
 };
-use crate::jpeg_decode::{Block, Decoder, Plane, RowEvent};
+use crate::jpeg_decode::{Block, ColorTransform, Decoder, Plane, RowEvent};
 use crate::jpeg_encode::Encoder;
 use crate::jpeg_tables::LUMA_QUANT;
 use crate::resample::AreaRows;
@@ -116,7 +116,7 @@ pub(crate) fn transcode(
     input: (usize, usize),
     output: (usize, usize),
     requested_quality: Option<u32>,
-    color_transform: bool,
+    transform: ColorTransform,
 ) -> Option<Vec<u8>> {
     if bytes.len() < 1024
         || output.0 == 0
@@ -127,7 +127,7 @@ pub(crate) fn transcode(
     {
         return None;
     }
-    let decoder = Decoder::new(bytes, color_transform)?;
+    let decoder = Decoder::new(bytes, transform)?;
     if (decoder.frame.width, decoder.frame.height) != input
         || decoder.frame.planes().count() != components
     {
@@ -355,7 +355,7 @@ mod tests {
     }
 
     fn decode_luma(jpeg: &[u8]) -> Option<Vec<u8>> {
-        let decoder = Decoder::new(jpeg, true)?;
+        let decoder = Decoder::new(jpeg, ColorTransform::YCbCr)?;
         let (width, height) = (decoder.frame.width, decoder.frame.height);
         let mut output = vec![0; width * height];
         let mut y0 = 0;
@@ -441,8 +441,15 @@ mod tests {
             let (width, height) = ((WIDTH * side).div_ceil(8), (HEIGHT * side).div_ceil(8));
             let header = format!("P5\n{width} {height}\n255\n");
             let pixels = reference.strip_prefix(header.as_bytes()).unwrap();
-            let candidate =
-                transcode(&source, 1, (WIDTH, HEIGHT), (width, height), Some(95), true).unwrap();
+            let candidate = transcode(
+                &source,
+                1,
+                (WIDTH, HEIGHT),
+                (width, height),
+                Some(95),
+                ColorTransform::YCbCr,
+            )
+            .unwrap();
             let decoded = decode_luma(&candidate).unwrap();
             let score = psnr(&decoded, pixels);
             assert!(score > 43.0_f64, "scale {scale}: {score:.2} dB");
@@ -453,7 +460,17 @@ mod tests {
     fn transcode_rejects_upscaling_empty_targets_and_out_of_range_quality() {
         let source = encode(&samples(1), 90);
         let input = (WIDTH, HEIGHT);
-        assert!(transcode(&source, 1, input, (WIDTH / 2, HEIGHT / 2), Some(75), true).is_some());
+        assert!(
+            transcode(
+                &source,
+                1,
+                input,
+                (WIDTH / 2, HEIGHT / 2),
+                Some(75),
+                ColorTransform::YCbCr
+            )
+            .is_some()
+        );
         for (output, quality) in [
             ((WIDTH + 1, HEIGHT), Some(75)),
             ((WIDTH, HEIGHT * 4), None),
@@ -464,7 +481,7 @@ mod tests {
             ((WIDTH / 2, HEIGHT / 2), Some(190)),
         ] {
             assert!(
-                transcode(&source, 1, input, output, quality, true).is_none(),
+                transcode(&source, 1, input, output, quality, ColorTransform::YCbCr).is_none(),
                 "{output:?} {quality:?}"
             );
         }
@@ -500,12 +517,12 @@ mod tests {
         }
         let source = encoder.finish().unwrap();
         let size = (width, height);
-        let standard = transcode(&source, 1, size, size, None, true).unwrap();
-        let optimized = transcode(&source, 1, size, size, Some(85), true).unwrap();
+        let standard = transcode(&source, 1, size, size, None, ColorTransform::YCbCr).unwrap();
+        let optimized = transcode(&source, 1, size, size, Some(85), ColorTransform::YCbCr).unwrap();
         assert!(optimized.len() < standard.len());
         let coefficients = |bytes: &[u8]| {
             let mut blocks = Vec::new();
-            Decoder::new(bytes, true)
+            Decoder::new(bytes, ColorTransform::YCbCr)
                 .unwrap()
                 .decode(|event| {
                     if let RowEvent::Block { block, .. } = event {
@@ -558,7 +575,15 @@ mod tests {
             };
             let decoded = decode_luma(&source).unwrap();
             assert!(psnr(&decoded, &reference[header_len..]) > 47.0_f64);
-            let small = transcode(&source, 1, (WIDTH, HEIGHT), (79, 61), Some(75), true).unwrap();
+            let small = transcode(
+                &source,
+                1,
+                (WIDTH, HEIGHT),
+                (79, 61),
+                Some(75),
+                ColorTransform::YCbCr,
+            )
+            .unwrap();
             let native = decode_luma(&small).unwrap();
             let jpeg = oracle("djpeg", &["-pnm", "-grayscale"], &small).unwrap();
             assert_eq!(native.len(), 79 * 61);
@@ -614,8 +639,16 @@ mod tests {
             let mut source = encoded[..2].to_vec();
             source.extend_from_slice(marker);
             source.extend_from_slice(&encoded[2..]);
-            let output = transcode(&source, 3, (WIDTH, HEIGHT), (95, 71), None, true).unwrap();
-            let decoder = Decoder::new(&output, true).unwrap();
+            let output = transcode(
+                &source,
+                3,
+                (WIDTH, HEIGHT),
+                (95, 71),
+                None,
+                ColorTransform::YCbCr,
+            )
+            .unwrap();
+            let decoder = Decoder::new(&output, ColorTransform::YCbCr).unwrap();
             let planes: Vec<Plane> = decoder.frame.planes().collect();
             assert_eq!(planes[0].horizontal, factor);
             assert_eq!(planes[1].width, 95_usize.div_ceil(factor));
@@ -672,7 +705,7 @@ mod tests {
                 (WIDTH, HEIGHT),
                 (WIDTH, HEIGHT),
                 Some(100),
-                true
+                ColorTransform::YCbCr
             )
             .is_none()
         );
