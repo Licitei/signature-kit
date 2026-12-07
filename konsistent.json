@@ -44,7 +44,9 @@
       "excludeFiles": [
         "packages/engine/src/pdf-ui.ts",
         "packages/engine/src/pdf-blocks.ts",
-        "packages/engine/src/pdf-letterheads.ts"
+        "packages/engine/src/pdf-letterheads.ts",
+        "packages/engine/src/pdf-letterhead-parts.ts",
+        "packages/engine/src/pdf-letterhead-art.ts"
       ],
       "mustNot": {
         "importValuesFrom": ["@effect/ui", "@effect/ui/*"],
