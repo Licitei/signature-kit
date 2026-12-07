@@ -11,8 +11,17 @@ extern crate alloc;
 #[cfg(feature = "graphics")]
 mod blue;
 #[cfg(feature = "graphics")]
+mod chart;
+#[cfg(feature = "graphics")]
+mod codes;
+#[cfg(not(feature = "graphics"))]
+mod disabled;
+#[cfg(feature = "graphics")]
 mod dither;
 mod draw;
+mod figure;
+#[cfg(feature = "graphics")]
+mod graphic;
 mod images;
 mod layout;
 #[cfg(feature = "graphics")]
@@ -25,9 +34,13 @@ mod pdf;
 #[cfg(not(feature = "graphics"))]
 mod plain;
 mod spec;
+#[cfg(feature = "graphics")]
+mod svg;
 mod text;
 mod vector;
 
+#[cfg(not(feature = "graphics"))]
+use disabled as graphic;
 #[cfg(not(feature = "graphics"))]
 use plain as dither;
 

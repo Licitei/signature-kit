@@ -2,14 +2,14 @@ use core::iter::repeat_with;
 
 use crate::spec::Reader;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Drawing {
     pub(crate) fit: u8,
     pub(crate) shapes: Vec<Shape>,
     pub(crate) view: Option<[f64; 4]>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Gradient {
     pub(crate) coords: [f64; 6],
     pub(crate) matrix: Option<[f64; 6]>,
@@ -18,7 +18,7 @@ pub(crate) struct Gradient {
     pub(crate) user: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Group {
     pub(crate) clip: Option<Outline>,
     pub(crate) matrix: Option<[f64; 6]>,
@@ -26,13 +26,13 @@ pub(crate) struct Group {
     pub(crate) shapes: Vec<Shape>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Outline {
     pub(crate) even_odd: bool,
     pub(crate) segments: Vec<Segment>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Paint {
     pub(crate) blend: u8,
     pub(crate) dash: Vec<f64>,
@@ -42,7 +42,7 @@ pub(crate) struct Paint {
     pub(crate) stroke: Option<Stroke>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Segment {
     Arc([f64; 5], u8),
     Close,
@@ -52,7 +52,7 @@ pub(crate) enum Segment {
     Quad([f64; 4]),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Shape {
     Ellipse(Box<Paint>, [f64; 4]),
     Group(Box<Group>),
@@ -60,7 +60,7 @@ pub(crate) enum Shape {
     Rect(Box<Paint>, [f64; 6]),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Source {
     Gradient(Box<Gradient>),
     Solid(u32),
@@ -72,14 +72,14 @@ enum Spread {
     Radial,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Stop {
     pub(crate) color: u32,
     pub(crate) offset: f64,
     pub(crate) opacity: f64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Stroke {
     pub(crate) cap: u8,
     pub(crate) join: u8,
@@ -88,7 +88,7 @@ pub(crate) struct Stroke {
     pub(crate) width: f64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Tint {
     pub(crate) opacity: f64,
     pub(crate) source: Source,

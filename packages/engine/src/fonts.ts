@@ -84,11 +84,18 @@ const facesOf = (
       }
       return;
     }
+    case "plot":
+      note(appearance);
+      for (const axis of [node.left, node.bottom]) note({ ...appearance, ...axis.style });
+      for (const label of node.labels) note({ ...appearance, ...label.style });
+      return;
     case "image":
     case "shape":
     case "drawing":
     case "anchor":
     case "pageBreak":
+    case "svg":
+    case "code":
       return;
   }
 };

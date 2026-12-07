@@ -4,6 +4,8 @@ use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
 use crate::dither::Art;
+use crate::figure;
+use crate::graphic::Graphic;
 use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
 use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
 use crate::vector::{Drawing, Segment};
@@ -35,7 +37,7 @@ pub(crate) enum Paint<'doc> {
     Anchor(&'doc str, bool),
     Clip(&'doc [Segment], f64, Vec<Item<'doc>>),
     Dither(&'doc Art),
-    Drawing(&'doc Drawing),
+    Drawing(Rc<Drawing>),
     Group(f64, Vec<Item<'doc>>),
     Image(u32, bool),
     Link(&'doc str),
@@ -488,8 +490,9 @@ impl Layout<'_, '_> {
                 fixed,
                 width * 0.25_f64,
             )),
+            Kind::Graphic(graphic) => self.figure(graphic, width, fixed),
             Kind::Drawing(drawing) => Ok(Self::art(
-                Paint::Drawing(drawing),
+                Paint::Drawing(Rc::clone(drawing)),
                 width,
                 fixed,
                 drawing
@@ -501,6 +504,20 @@ impl Layout<'_, '_> {
                 "Page breaks must be inside a flowing stack",
             )),
         }
+    }
+
+    fn figure<'doc>(
+        &self,
+        graphic: &'doc Graphic<'doc>,
+        width: f64,
+        fixed: f64,
+    ) -> Outcome<Block<'doc>> {
+        let (extent, items) = figure::layout(self, graphic, width, fixed)?;
+        Ok(Block {
+            height: extent,
+            items,
+            width,
+        })
     }
 
     fn flow<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<()> {
@@ -551,6 +568,7 @@ impl Layout<'_, '_> {
             Kind::View(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
             | Kind::Dither(_)
@@ -685,6 +703,7 @@ impl Layout<'_, '_> {
             | Kind::Text(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
             | Kind::Dither(_)
@@ -781,6 +800,7 @@ impl Layout<'_, '_> {
             | Kind::Text(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Table(_, _)
             | Kind::Clip(_, _)

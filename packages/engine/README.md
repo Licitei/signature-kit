@@ -16,8 +16,9 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 - `@signature-kit/engine/engine` — Effect services for documents, sessions and PDF operations.
 - `@signature-kit/engine/telemetry` — bounded tracing and telemetry summaries.
 - `@signature-kit/engine/compose` — typed component functions and the Effect composition API.
+- `@signature-kit/engine/graphics` — charts, sparklines, KPI tiles, SVG logos, QR Codes and bar codes as compose nodes.
 - `@signature-kit/engine/templates` — Portuguese contract, signature evidence report, and receipt examples.
-- `@signature-kit/engine/wasm/compose` — browser and file layers for `compose.wasm`. The runtime loads composition assets on the first compose request.
+- `@signature-kit/engine/wasm/compose` — browser and file layers for `compose.wasm`. The runtime loads composition assets on the first compose request. Documents with charts, SVG or codes use `compose-graphics.wasm` instead, which the runtime loads only when such a document is composed; documents without graphics never download it.
 
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the option and inspection schemas.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
@@ -139,6 +140,19 @@ Unknown node types fall back to their children.
 `@signature-kit/engine/pdf-ui` is an [Effect UI](https://github.com/Effect-TS/ui) vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine. `@effect/ui` is an optional peer dependency; the other engine subpaths do not import it.
 
 `@signature-kit/engine/pdf-blocks` adds view functions for common documents: `DocumentHeader`, `SignatureBlock` (a signature field or an invisible anchor for v2 text placement), `ProposalItems` (repeated table header, totals and discount), and `CatalogGrid`.
+
+### Charts, SVG and codes
+
+`@signature-kit/engine/graphics` builds compose nodes for data graphics. Everything is drawn as PDF vectors: no raster images, and text stays selectable.
+
+- `Chart(spec)` takes a `ChartSpecSchema` value: `bar` (vertical or horizontal; grouped or stacked), `line` and `area` (multiple series, optional smoothing and target lines), `pie` and `donut`, or `scatter`. Scales are linear, band or time, with nice ticks. Numbers, `R$`, percentages and dates are formatted with `Intl` in `pt-BR` by default. The Rust layout measures every label: axis gutters fit the widest tick, band labels wrap at word boundaries, crowded ticks are thinned, and data labels that collide are dropped.
+- Colors follow a validated categorical order. A single series uses the theme `accent`. `palette: "monochrome"` and `patterns: true` add hatch patterns so that series stay distinct in black and white.
+- `Sparkline` and `KpiTile` cover dashboard rows. `Legend` is exported for custom layouts.
+- `Svg(source)` parses an SVG subset into the same vector drawing that `drawing` nodes use. The subset covers paths, shapes, groups, `use`, transforms, linear and radial gradients, clip paths, opacity and CSS classes. Company logos stay vectors. Text, images, scripts, external references and oversized input are rejected with a typed `ComposeError`.
+- These nodes run in the separate `compose-graphics.wasm` engine, loaded on demand. The signing engine does not include them, so a signature badge cannot contain them.
+- `QrCode(data, { errorCorrection })` writes QR Codes in byte, alphanumeric or numeric mode at levels L, M, Q and H. Non-ASCII text is marked with ECI UTF-8. `Barcode(data, { symbology })` writes Code 128, EAN-13 (it computes the check digit for the printed text) and ITF.
+
+`@signature-kit/engine/pdf-graphics` exposes the same components as Effect UI view functions (`Chart(h, spec)`, `KpiTile(h, spec)`, `Sparkline`, `QrCode`, `Barcode`). `pdf-ui` adds `h.svg.source(svg)` and `h.code.symbology(...).data(...)` leaf elements.
 
 ### Letterheads
 
@@ -850,7 +864,7 @@ Fuzzing uses `cargo-fuzz` on nightly from `crates/pdf` (`cargo +nightly fuzz run
 - `lazy`: drives the range-request planner on the input bytes and asserts every planned range is in bounds, accepted, and that lazy text equals eager text whenever the lazy path answers.
 - `decoders`: filter chains and functions of a single indirect object, raw inflate, CCITT, PNG, CMaps, font programs, Type 1 glyphs, the RC4 and AES ciphers, the content lexer and the object parser.
 
-`bun run build` compiles the WASM crate for `wasm32-unknown-unknown` using the root toolchain pin and Rust `opt-level = 2` (the `build-wasm` Nx target), shrinks each module with Binaryen `wasm-opt -O3`, and copies the tools engine to `dist/wasm/signature-kit.wasm`, the signing engine to `dist/wasm/signature-kit-signing.wasm`, and compose to `dist/wasm/compose.wasm`. It requires a Rust toolchain with that target installed. The size test caps each PDF engine on its own. The [WASM optimization comparison](docs/signing-performance.md#wasm-optimization-comparison) records the size and runtime trade-offs.
+`bun run build` compiles the WASM crate for `wasm32-unknown-unknown` using the root toolchain pin and Rust `opt-level = 2` (the `build-wasm` Nx target), shrinks each module with Binaryen `wasm-opt -O3`, and copies the tools engine to `dist/wasm/signature-kit.wasm`, the signing engine to `dist/wasm/signature-kit-signing.wasm`, compose to `dist/wasm/compose.wasm`, and compose with the `graphics` feature to `dist/wasm/compose-graphics.wasm`. It requires a Rust toolchain with that target installed. The size test caps each PDF engine on its own. The [WASM optimization comparison](docs/signing-performance.md#wasm-optimization-comparison) records the size and runtime trade-offs.
 
 ## License
 
