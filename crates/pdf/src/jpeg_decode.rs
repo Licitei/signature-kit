@@ -789,6 +789,45 @@ impl<'data> Decoder<'data> {
         self.data = state.bits.data;
         Some(())
     }
+    pub(crate) fn repack_baseline(
+        &self,
+        mut emit: impl FnMut(usize, bool, u8, u32, u32) -> Option<()>,
+    ) -> Option<()> {
+        if self.frame.progressive
+            || self.tables.restart != 0
+            || self.scan.components.len() != self.frame.components.len()
+        {
+            return None;
+        }
+        let mut bits = Entropy::new(self.data);
+        for _ in 0..self.frame.mcu_rows * self.frame.mcu_columns {
+            for selector in &self.scan.components {
+                let plane = self.frame.components[selector.index].plane;
+                let dc = self.tables.dc[selector.dc].as_ref()?;
+                let ac = self.tables.ac[selector.ac].as_ref()?;
+                for _ in 0..plane.horizontal * plane.vertical {
+                    let size = dc.symbol(&mut bits)?;
+                    if size > 11 {
+                        return None;
+                    }
+                    let width = u32::from(size);
+                    emit(selector.index, false, size, bits.take(width)?, width)?;
+                    let mut left = 63_usize;
+                    while left > 0 {
+                        let symbol = ac.symbol(&mut bits)?;
+                        let ac_width = u32::from(symbol & 15);
+                        let value = bits.take(ac_width)?;
+                        emit(selector.index, true, symbol, value, ac_width)?;
+                        if symbol == 0 {
+                            break;
+                        }
+                        left = left.checked_sub(usize::from(symbol >> 4_u32) + 1)?;
+                    }
+                }
+            }
+        }
+        (bits.marker()? == 0xd9).then_some(())
+    }
 }
 
 #[derive(Debug)]

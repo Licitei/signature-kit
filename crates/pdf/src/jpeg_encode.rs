@@ -9,7 +9,7 @@
 use core::array;
 
 use crate::jpeg_dct::{Divisor, divisors, forward};
-use crate::jpeg_decode::{Block, Plane};
+use crate::jpeg_decode::{Block, Decoder, Plane};
 use crate::jpeg_huffman::Histogram;
 use crate::jpeg_tables::{CHROMA_AC, CHROMA_DC, CHROMA_QUANT, LUMA_AC, LUMA_DC, LUMA_QUANT};
 
@@ -54,6 +54,16 @@ struct Writer {
 }
 
 impl Writer {
+    fn amplitude(&mut self, symbol: Code, value: i32, width: u32) {
+        let mask = (1 << width) - 1;
+        let amplitude = if value < 0_i32 {
+            u32::try_from(value - 1_i32 + (1_i32 << width)).unwrap_or_default()
+        } else {
+            value.unsigned_abs() & mask
+        };
+        self.bits((symbol.value << width) | amplitude, symbol.length + width);
+    }
+
     fn bits(&mut self, value: u32, length: u32) {
         self.register = (self.register << length) | u64::from(value);
         self.count += length;
@@ -81,6 +91,10 @@ impl Writer {
         self.bytes.extend_from_slice(data);
         Some(())
     }
+
+    fn symbol(&mut self, symbol: Code) {
+        self.bits(symbol.value, symbol.length);
+    }
 }
 
 #[derive(Debug)]
@@ -92,17 +106,11 @@ struct Component {
 }
 
 #[derive(Debug)]
-struct Statistics {
-    histograms: Vec<Histogram>,
-    tokens: Vec<u32>,
-}
-
-#[derive(Debug)]
 pub(crate) struct Encoder {
     components: Vec<Component>,
     dc: [i16; 3],
+    histograms: Option<Vec<Histogram>>,
     mcu_columns: usize,
-    statistics: Option<Statistics>,
     writer: Writer,
 }
 
@@ -111,32 +119,12 @@ impl Encoder {
         self.mcu_columns
     }
 
-    fn emit(&mut self, table: usize, symbol: usize, value: i32, width: u32) {
-        let amplitude = if value < 0_i32 {
-            u32::try_from(value - 1_i32 + (1_i32 << width)).unwrap_or_default()
-        } else {
-            value.unsigned_abs() & ((1 << width) - 1)
-        };
-        if let Some(statistics) = &mut self.statistics {
-            statistics.histograms[table].record(symbol);
-            let packed_symbol = u32::try_from(symbol).unwrap_or_default();
-            let table_bits = u32::try_from(table).unwrap_or_default();
-            statistics.tokens.push(
-                (table_bits << 29_u32) | (packed_symbol << 21_u32) | (width << 16_u32) | amplitude,
-            );
-        }
-        let codes = &self.components[table >> 1_u32];
-        let code = if table & 1 == 1 { &codes.ac } else { &codes.dc }.code(symbol);
-        self.writer
-            .bits((code.value << width) | amplitude, code.length + width);
-    }
-
     pub(crate) fn finish(self) -> Option<Vec<u8>> {
         self.writer.finish()
     }
 
     pub(crate) fn finish_optimized(
-        mut self,
+        self,
         planes: &[Plane],
         icc: &[&[u8]],
         quality: u32,
@@ -144,8 +132,7 @@ impl Encoder {
     ) -> Option<Vec<u8>> {
         let mut tables = Vec::new();
         let mut savings = 0;
-        let statistics = self.statistics.take();
-        if let Some(Statistics { histograms, .. }) = &statistics {
+        if let Some(histograms) = &self.histograms {
             for (histogram, &table) in histograms.iter().zip(standard_tables(planes.len())) {
                 if let Some((new_table, gain)) = histogram.optimized(table) {
                     tables.push(new_table);
@@ -157,31 +144,24 @@ impl Encoder {
         }
         let bytes = self.finish()?;
         let gain = usize::try_from(savings >> 3_u32).ok()?;
-        if let Some(Statistics { tokens, .. }) = statistics
-            && gain >= 1024
-            && gain >= bytes.len() / 25
-        {
+        if gain >= 1024 && gain >= bytes.len() / 25 {
             let slices: Vec<&[u8]> = tables.iter().map(Vec::as_slice).collect();
             let mut packed =
                 Self::with_tables(planes, icc, quality, bytes.len().min(limit), &slices, false)?;
-            let replayed = tokens.into_iter().try_for_each(|token| {
-                let table = usize::try_from(token >> 29_u32).ok()?;
-                let component = &packed.components[table >> 1_u32];
-                let codes = if table & 1 == 1 {
-                    &component.ac
-                } else {
-                    &component.dc
-                };
-                let code = codes.code(usize::try_from((token >> 21_u32) & 0xff).ok()?);
-                let width = (token >> 16_u32) & 0x1f;
-                packed.writer.bits(
-                    (code.value << width) | (token & 0xffff),
-                    code.length + width,
-                );
-                (packed.writer.bytes.len() + 2 < packed.writer.limit).then_some(())
-            });
-            if let Some(repacked) = replayed.and_then(|()| packed.finish()) {
-                return Some(repacked);
+            let decoder = Decoder::new(&bytes, true)?;
+            let repacked = decoder
+                .repack_baseline(|index, ac, symbol, value, width| {
+                    let component = &packed.components[usize::from(index != 0)];
+                    let table = if ac { &component.ac } else { &component.dc };
+                    let code = table.code(usize::from(symbol));
+                    packed
+                        .writer
+                        .bits((code.value << width) | value, code.length + width);
+                    (packed.writer.bytes.len() + 2 < packed.writer.limit).then_some(())
+                })
+                .and_then(|()| packed.finish());
+            if repacked.is_some() {
+                return repacked;
             }
         }
         (bytes.len() < limit).then_some(bytes)
@@ -196,6 +176,12 @@ impl Encoder {
             standard_tables(planes.len()),
             true,
         )
+    }
+
+    fn record(&mut self, table: usize, symbol: usize) {
+        if let Some(histograms) = &mut self.histograms {
+            histograms[table].record(symbol);
+        }
     }
 
     pub(crate) fn requantize(&self, index: usize, input: &Block, source: &[u8; 64]) -> Block {
@@ -324,10 +310,7 @@ impl Encoder {
         Some(Self {
             components,
             dc: [0; 3],
-            statistics: collect_stats.then(|| Statistics {
-                histograms: codes.iter().map(|_| Histogram::new()).collect(),
-                tokens: Vec::new(),
-            }),
+            histograms: collect_stats.then(|| codes.iter().map(|_| Histogram::new()).collect()),
             mcu_columns: luma.width.div_ceil(luma.horizontal * 8),
             writer,
         })
@@ -339,7 +322,9 @@ impl Encoder {
         self.dc[index] = coefficients[0];
         let width = i32::BITS - dc.unsigned_abs().leading_zeros();
         let symbol = usize::try_from(width).ok()?;
-        self.emit(component * 2, symbol, dc, width);
+        self.record(component * 2, symbol);
+        self.writer
+            .amplitude(self.components[component].dc.code(symbol), dc, width);
         let mut zeros = 0;
         for &coefficient in &coefficients[1..] {
             if coefficient == 0 {
@@ -347,17 +332,24 @@ impl Encoder {
                 continue;
             }
             while zeros >= 16 {
-                self.emit(component * 2 + 1, 240, 0, 0);
+                self.record(component * 2 + 1, 240);
+                self.writer.symbol(self.components[component].ac.code(240));
                 zeros -= 16;
             }
             let value = i32::from(coefficient);
             let ac_width = i32::BITS - value.unsigned_abs().leading_zeros();
             let ac_symbol = (zeros << 4_u32) | usize::try_from(ac_width).ok()?;
-            self.emit(component * 2 + 1, ac_symbol, value, ac_width);
+            self.record(component * 2 + 1, ac_symbol);
+            self.writer.amplitude(
+                self.components[component].ac.code(ac_symbol),
+                value,
+                ac_width,
+            );
             zeros = 0;
         }
         if zeros != 0 {
-            self.emit(component * 2 + 1, 0, 0, 0);
+            self.record(component * 2 + 1, 0);
+            self.writer.symbol(self.components[component].ac.code(0));
         }
         (self.writer.bytes.len() + 2 < self.writer.limit).then_some(())
     }
