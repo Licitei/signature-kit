@@ -19,7 +19,9 @@ const viewerHandlers = Effect.gen(function* () {
   return {
     PdfCompose: ({ document, options }) =>
       compose(document, options).pipe(
-        Effect.mapError(({ code }) => new LocalError({ code: "pdfComposeFailed", pdfCode: code })),
+        Effect.mapError(
+          ({ code }) => new LocalError({ code: "pdfComposeFailed", composeCode: code }),
+        ),
         Effect.flatMap(documents.open),
       ),
     PdfRenderPage: (input) =>

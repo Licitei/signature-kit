@@ -146,7 +146,7 @@ export const BatchDemoMount = Mount.makeStream(
         ),
       ),
       Stream.catch((error: LocalError) =>
-        Stream.succeed(Errored.make({ detail: localErrorMessages[error.code] })),
+        Stream.succeed(Errored.make({ detail: localErrorMessages["pt-BR"][error.code] })),
       ),
     ),
 );
@@ -208,7 +208,7 @@ export const batchDemoView = <Msg>(
                   : null,
                 item.url === undefined
                   ? h.span.children(
-                      `#${item.itemId} ${item.reason === undefined ? "" : localErrorMessages[item.reason]}`,
+                      `#${item.itemId} ${item.reason === undefined ? "" : localErrorMessages["pt-BR"][item.reason]}`,
                     )
                   : (batch._tag === "review"
                       ? h.a.attr("href", item.url).attr("target", "_blank").attr("rel", "noopener")

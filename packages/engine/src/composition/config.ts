@@ -224,17 +224,20 @@ export const ComposeOptionsSchema = Schema.Struct({
 });
 export type ComposeOptions = typeof ComposeOptionsSchema.Type;
 
+export const ComposeErrorCode = Schema.Literals([
+  "invalidDocument",
+  "invalidFont",
+  "assetLoadFailed",
+  "wasmFailed",
+  "composeFailed",
+]);
+export type ComposeErrorCode = (typeof ComposeErrorCode)["Type"];
+
 export class ComposeError extends Schema.TaggedError<
   ComposeError,
   { readonly brand: unique symbol }
 >()("ComposeError", {
-  code: Schema.Literals([
-    "invalidDocument",
-    "invalidFont",
-    "assetLoadFailed",
-    "wasmFailed",
-    "composeFailed",
-  ]),
+  code: ComposeErrorCode,
   reason: Schema.String,
   status: Schema.optional(Schema.Int),
 }) {
