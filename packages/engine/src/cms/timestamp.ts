@@ -13,7 +13,7 @@ import {
   hashAlgorithmOid,
   TimeoutMillisSchema,
 } from "./config.js";
-import { EvidenceFetcher } from "../validation/fetcher.js";
+import { EvidenceFetcher } from "../validation/evidence-fetcher.js";
 
 const TSA_TST_INFO_CONTENT_TYPE = "1.2.840.113549.1.9.16.1.4";
 const TSA_EXTENDED_KEY_USAGE_OID = "2.5.29.37";
