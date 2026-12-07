@@ -2,6 +2,7 @@ use core::iter::repeat_with;
 use core::str;
 
 use crate::spec::{Run, TextStyle};
+use crate::vector::{Drawing, Paint, Segment, Shape, Source, Stroke, Tint};
 
 const MARKS: usize = 20_000;
 const POINTS: usize = 100_000;
@@ -359,4 +360,38 @@ pub(crate) fn parse(payload: &[u8]) -> Option<Graphic<'_>> {
         _ => None,
     }?;
     cursor.bytes.is_empty().then_some(graphic)
+}
+
+pub(crate) const fn canvas(width: f64, height: f64, shapes: Vec<Shape>) -> Drawing {
+    Drawing {
+        fit: 0,
+        shapes,
+        view: Some([0.0_f64, 0.0_f64, width, height]),
+    }
+}
+
+pub(crate) const fn tint(color: u32, opacity: f64) -> Tint {
+    Tint {
+        opacity,
+        source: Source::Solid(color),
+    }
+}
+
+pub(crate) fn path(
+    fill: Option<Tint>,
+    stroke: Option<Stroke>,
+    dash: Vec<f64>,
+    segments: Vec<Segment>,
+) -> Shape {
+    Shape::Path(
+        Box::new(Paint {
+            blend: 0,
+            dash,
+            even_odd: false,
+            fill,
+            phase: 0.0_f64,
+            stroke,
+        }),
+        segments,
+    )
 }

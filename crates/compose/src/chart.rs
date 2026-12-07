@@ -3,11 +3,11 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use core::slice;
 use signature_kit_pdf_core::failure::Outcome;
 
-use crate::graphic::{Axis, Chart, Curve, Label, Line as Series, Mark};
+use crate::graphic::{Axis, Chart, Curve, Label, Line as Series, Mark, canvas, path, tint};
 use crate::layout::{Area, Item, NO_COLOR, Paint};
 use crate::spec::{Run, Style};
 use crate::text::{FontMetrics, Line, lines};
-use crate::vector::{Fill, IDENTITY, Op, Segment, Stroke, Vector};
+use crate::vector::{Group, Outline, Segment, Shape, Stroke};
 
 const HATCH_SPACING: f64 = 3.6_f64;
 const LABEL_GAP: f64 = 3.0_f64;
@@ -63,7 +63,7 @@ impl Measure<'_, '_, '_> {
         chart: &'doc Chart<'doc>,
         width: f64,
         height: f64,
-        ops: &mut Vec<Op>,
+        ops: &mut Vec<Shape>,
         texts: &mut Vec<Item<'doc>>,
     ) -> Outcome<()> {
         let gutters = self.gutters(chart, width)?;
@@ -162,6 +162,8 @@ impl Measure<'_, '_, '_> {
         } else {
             self.cartesian(chart, width, height, &mut ops, &mut texts)?;
         }
+        let mut drawing = canvas(width, height, ops);
+        drawing.fit = 1;
         let mut items = vec![Item {
             area: Area {
                 height,
@@ -170,12 +172,7 @@ impl Measure<'_, '_, '_> {
                 y: 0.0_f64,
             },
             opacity: 1.0_f64,
-            paint: Paint::Vector(Rc::new(Vector {
-                gradients: Vec::new(),
-                height,
-                ops,
-                width,
-            })),
+            paint: Paint::Drawing(Rc::new(drawing)),
         }];
         items.append(&mut texts);
         Ok((height, items))
@@ -312,7 +309,7 @@ impl Measure<'_, '_, '_> {
         chart: &'doc Chart<'doc>,
         width: f64,
         height: f64,
-        ops: &mut Vec<Op>,
+        ops: &mut Vec<Shape>,
         texts: &mut Vec<Item<'doc>>,
     ) -> Outcome<()> {
         let polar = Polar {
@@ -611,7 +608,7 @@ fn darker(color: u32) -> u32 {
     channel(16) | channel(8) | channel(0)
 }
 
-fn grid(chart: &Chart<'_>, gutters: &Gutters, plot: Plot, ops: &mut Vec<Op>) {
+fn grid(chart: &Chart<'_>, gutters: &Gutters, plot: Plot, ops: &mut Vec<Shape>) {
     if chart.grid == NO_COLOR {
         return;
     }
@@ -643,7 +640,7 @@ fn grid(chart: &Chart<'_>, gutters: &Gutters, plot: Plot, ops: &mut Vec<Op>) {
     }
 }
 
-fn hatch(ops: &mut Vec<Op>, clip: Vec<Segment>, bounds: [f64; 4], kind: u8, color: u32) {
+fn hatch(ops: &mut Vec<Shape>, clip: Vec<Segment>, bounds: [f64; 4], kind: u8, color: u32) {
     let [x0, y0, x1, y1] = bounds;
     let span = (x1 - x0) + (y1 - y0);
     let tall = y1 - y0;
@@ -671,21 +668,26 @@ fn hatch(ops: &mut Vec<Op>, clip: Vec<Segment>, bounds: [f64; 4], kind: u8, colo
             strokes.push(Segment::Line([x1, level]));
         }
     }
-    ops.push(Op::Push {
-        alpha: 1.0_f64,
-        clip: Some((clip, false)),
-        transform: IDENTITY,
-    });
-    let mut stroke = stroked(strokes, color, 0.6_f64, Vec::new());
-    if let Op::Path {
-        stroke: Some(value),
-        ..
-    } = &mut stroke
-    {
-        value.cap = 0;
-    }
-    ops.push(stroke);
-    ops.push(Op::Pop);
+    ops.push(Shape::Group(Box::new(Group {
+        clip: Some(Outline {
+            even_odd: false,
+            segments: clip,
+        }),
+        matrix: None,
+        opacity: 1.0_f64,
+        shapes: vec![path(
+            None,
+            Some(Stroke {
+                cap: 0,
+                join: 1,
+                miter: 4.0_f64,
+                tint: tint(color, 1.0_f64),
+                width: 0.6_f64,
+            }),
+            Vec::new(),
+            strokes,
+        )],
+    })));
 }
 
 const fn label_style(text_align: u8) -> Style {
@@ -727,7 +729,7 @@ pub(crate) fn layout<'doc>(
     Measure { fonts }.chart(chart, width, fixed)
 }
 
-fn line_op(series: &Series, plot: Plot, surface: u32, ops: &mut Vec<Op>) {
+fn line_op(series: &Series, plot: Plot, surface: u32, ops: &mut Vec<Shape>) {
     let points: Vec<_> = series.points.iter().map(|&point| plot.at(point)).collect();
     if points.len() < 2 {
         return;
@@ -748,7 +750,7 @@ fn line_op(series: &Series, plot: Plot, surface: u32, ops: &mut Vec<Op>) {
     ));
 }
 
-fn mark_ops(mark: &Mark, plot: Plot, surface: u32, ops: &mut Vec<Op>) {
+fn mark_ops(mark: &Mark, plot: Plot, surface: u32, ops: &mut Vec<Shape>) {
     match mark {
         Mark::Bar {
             bounds: [u0, v0, u1, v1],
@@ -935,15 +937,8 @@ fn push_text(texts: &mut Vec<Item<'_>>, text: &Text, rect: Rect, align: u8) {
     }
 }
 
-const fn solid_path(segments: Vec<Segment>, fill: u32, alpha: f64) -> Op {
-    Op::Path {
-        even_odd: false,
-        fill: Some(Fill::Solid(fill)),
-        fill_alpha: alpha,
-        segments,
-        stroke: None,
-        stroke_alpha: 1.0_f64,
-    }
+fn solid_path(segments: Vec<Segment>, fill: u32, alpha: f64) -> Shape {
+    path(Some(tint(fill, alpha)), None, Vec::new(), segments)
 }
 
 fn stack_ends(ends: Vec<(f64, Text)>, plot: Plot, height: f64) -> Vec<(f64, Text)> {
@@ -971,35 +966,31 @@ fn stack_ends(ends: Vec<(f64, Text)>, plot: Plot, height: f64) -> Vec<(f64, Text
     stacked
 }
 
-const fn stroked(segments: Vec<Segment>, color: u32, width: f64, dash: Vec<f64>) -> Op {
-    Op::Path {
-        even_odd: false,
-        fill: None,
-        fill_alpha: 1.0_f64,
-        segments,
-        stroke: Some(Stroke {
+fn stroked(segments: Vec<Segment>, color: u32, width: f64, dash: Vec<f64>) -> Shape {
+    path(
+        None,
+        Some(Stroke {
             cap: 1,
-            color: Fill::Solid(color),
-            dash,
             join: 1,
             miter: 4.0_f64,
+            tint: tint(color, 1.0_f64),
             width,
         }),
-        stroke_alpha: 1.0_f64,
-    }
+        dash,
+        segments,
+    )
 }
 
-fn surface_gap(op: &mut Op, surface: u32, width: f64) {
+fn surface_gap(shape: &mut Shape, surface: u32, width: f64) {
     if surface == NO_COLOR {
         return;
     }
-    if let Op::Path { stroke, .. } = op {
-        *stroke = Some(Stroke {
+    if let Shape::Path(paint, _) = shape {
+        paint.stroke = Some(Stroke {
             cap: 0,
-            color: Fill::Solid(surface),
-            dash: Vec::new(),
             join: 1,
             miter: 4.0_f64,
+            tint: tint(surface, 1.0_f64),
             width,
         });
     }

@@ -8,14 +8,14 @@ use crate::chart;
 use crate::codes::{self, Level, Matrix};
 use crate::graphic::Graphic;
 #[cfg(feature = "graphics")]
-use crate::graphic::{Code, Symbology};
+use crate::graphic::{Code, Symbology, canvas, path, tint};
 #[cfg(feature = "graphics")]
 use crate::layout::{Area, Paint};
 use crate::layout::{Item, Layout};
 #[cfg(feature = "graphics")]
 use crate::svg;
 #[cfg(feature = "graphics")]
-use crate::vector::{Fill, Op, Segment, Vector};
+use crate::vector::{Drawing, Segment};
 
 #[cfg(feature = "graphics")]
 pub(crate) fn layout<'doc>(
@@ -27,17 +27,21 @@ pub(crate) fn layout<'doc>(
     {
         match graphic {
             Graphic::Svg(source) => {
-                let vector = svg::parse(source).map_err(|error| {
+                let drawing = svg::parse(source).map_err(|error| {
                     Failure::request(format!("Invalid SVG: {}", error.message()))
                 })?;
+                let Some([_, _, wide, tall]) = drawing.view else {
+                    return Ok((0.0_f64, Vec::new()));
+                };
+                if wide <= 0.0_f64 || tall <= 0.0_f64 {
+                    return Ok((0.0_f64, Vec::new()));
+                }
                 let height = if fixed > 0.0_f64 {
                     fixed
-                } else if vector.width > 0.0_f64 {
-                    width * vector.height / vector.width
                 } else {
-                    0.0_f64
+                    width * tall / wide
                 };
-                Ok(vector_block(width, height, vector))
+                Ok(drawing_block(width, height, drawing))
             }
             Graphic::Code(code) => code_block(code, width, fixed),
             Graphic::Chart(spec) => chart::layout(layout.fonts, spec, width, fixed),
@@ -46,7 +50,7 @@ pub(crate) fn layout<'doc>(
 }
 
 #[cfg(feature = "graphics")]
-fn vector_block<'doc>(width: f64, height: f64, vector: Vector) -> (f64, Vec<Item<'doc>>) {
+fn drawing_block<'doc>(width: f64, height: f64, drawing: Drawing) -> (f64, Vec<Item<'doc>>) {
     (
         height,
         vec![Item {
@@ -57,7 +61,7 @@ fn vector_block<'doc>(width: f64, height: f64, vector: Vector) -> (f64, Vec<Item
                 y: 0.0_f64,
             },
             opacity: 1.0_f64,
-            paint: Paint::Vector(Rc::new(vector)),
+            paint: Paint::Drawing(Rc::new(drawing)),
         }],
     )
 }
@@ -74,24 +78,12 @@ fn rectangle(segments: &mut Vec<Segment>, x: f64, y: f64, width: f64, height: f6
 }
 
 #[cfg(feature = "graphics")]
-const fn solid(color: u32, segments: Vec<Segment>) -> Op {
-    Op::Path {
-        even_odd: false,
-        fill: Some(Fill::Solid(color)),
-        fill_alpha: 1.0_f64,
-        segments,
-        stroke: None,
-        stroke_alpha: 1.0_f64,
-    }
-}
-
-#[cfg(feature = "graphics")]
 fn count(value: usize) -> f64 {
     f64::from(u32::try_from(value).unwrap_or(u32::MAX))
 }
 
 #[cfg(feature = "graphics")]
-fn matrix_vector(matrix: &Matrix, side: f64, color: u32) -> Vector {
+fn matrix_drawing(matrix: &Matrix, side: f64, color: u32) -> Drawing {
     let module = side / count(matrix.size).max(1.0_f64);
     let mut segments = Vec::new();
     for (row, cells) in matrix.modules.chunks(matrix.size.max(1)).enumerate() {
@@ -114,16 +106,15 @@ fn matrix_vector(matrix: &Matrix, side: f64, color: u32) -> Vector {
             }
         }
     }
-    Vector {
-        gradients: Vec::new(),
-        height: side,
-        ops: vec![solid(color, segments)],
-        width: side,
-    }
+    canvas(
+        side,
+        side,
+        vec![path(Some(tint(color, 1.0_f64)), None, Vec::new(), segments)],
+    )
 }
 
 #[cfg(feature = "graphics")]
-fn bars_vector(widths: &[u8], width: f64, height: f64, color: u32) -> Vector {
+fn bars_drawing(widths: &[u8], width: f64, height: f64, color: u32) -> Drawing {
     let total: u32 = widths.iter().map(|&value| u32::from(value)).sum();
     let module = width / f64::from(total.max(1));
     let mut segments = Vec::new();
@@ -138,12 +129,11 @@ fn bars_vector(widths: &[u8], width: f64, height: f64, color: u32) -> Vector {
         }
         x += span;
     }
-    Vector {
-        gradients: Vec::new(),
-        height,
-        ops: vec![solid(color, segments)],
+    canvas(
         width,
-    }
+        height,
+        vec![path(Some(tint(color, 1.0_f64)), None, Vec::new(), segments)],
+    )
 }
 
 #[cfg(feature = "graphics")]
@@ -162,7 +152,7 @@ fn code_block<'doc>(code: &Code<'_>, width: f64, fixed: f64) -> Outcome<(f64, Ve
         } else {
             width
         };
-        let mut block = vector_block(width, side, matrix_vector(&matrix, side, code.color));
+        let mut block = drawing_block(width, side, matrix_drawing(&matrix, side, code.color));
         if let Some(item) = block.1.first_mut() {
             item.area.width = side;
         }
@@ -179,10 +169,10 @@ fn code_block<'doc>(code: &Code<'_>, width: f64, fixed: f64) -> Outcome<(f64, Ve
     } else {
         width * 0.28_f64
     };
-    Ok(vector_block(
+    Ok(drawing_block(
         width,
         height,
-        bars_vector(&widths, width, height, code.color),
+        bars_drawing(&widths, width, height, code.color),
     ))
 }
 

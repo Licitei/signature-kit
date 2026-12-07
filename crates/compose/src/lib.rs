@@ -14,9 +14,8 @@ mod chart;
 mod codes;
 #[cfg(not(feature = "graphics"))]
 mod disabled;
+mod draw;
 mod figure;
-#[cfg(feature = "graphics")]
-mod forms;
 #[cfg(feature = "graphics")]
 mod graphic;
 mod images;
@@ -26,15 +25,10 @@ mod spec;
 #[cfg(feature = "graphics")]
 mod svg;
 mod text;
-#[cfg(feature = "graphics")]
 mod vector;
 
 #[cfg(not(feature = "graphics"))]
-use disabled as forms;
-#[cfg(not(feature = "graphics"))]
 use disabled as graphic;
-#[cfg(not(feature = "graphics"))]
-use disabled as vector;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;

@@ -1,8 +1,12 @@
-use crate::vector::{Fill, Geometry, Gradient, IDENTITY, Op, Segment, Stop, Stroke, Vector};
+use crate::draw::{IDENTITY, concat};
+use crate::graphic::canvas;
+use crate::vector::{
+    Drawing, Gradient, Group, Outline as Clip, Paint as Brush, Segment, Shape, Source, Stop,
+    Stroke, Tint,
+};
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use core::f64::consts::{FRAC_PI_2, TAU};
-use core::iter::repeat_n;
 use core::{ptr, str};
 
 const KAPPA: f64 = 0.552_284_749_830_793_4;
@@ -515,26 +519,18 @@ impl PathBuilder {
 struct Renderer<'doc, 'src> {
     chain: Vec<usize>,
     document: &'doc Document<'src>,
-    output: Vector,
+    gradients: usize,
+    output: Vec<Shape>,
     segments: usize,
     visits: usize,
 }
 
 impl<'doc, 'src> Renderer<'doc, 'src> {
     fn bounds(&self, start: usize) -> Option<[f64; 4]> {
-        let mut stack = vec![IDENTITY];
-        let mut bounds = None;
-        for op in self.output.ops.get(start..)? {
-            let top = stack.last().copied().unwrap_or(IDENTITY);
-            match op {
-                Op::Path { segments, .. } => {
-                    bounds = merge(bounds, bbox(&transformed(segments, top)));
-                }
-                Op::Pop => stack.truncate(stack.len().saturating_sub(1)),
-                Op::Push { transform, .. } => stack.push(multiply(top, *transform)),
-            }
-        }
-        bounds
+        self.output
+            .get(start..)?
+            .iter()
+            .fold(None, |bounds, shape| merge(bounds, extent(shape, IDENTITY)))
     }
 
     fn clip_path(
@@ -555,9 +551,9 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
             let Some([left, top, right, bottom]) = self.bounds(start) else {
                 return Ok(Some((Vec::new(), false)));
             };
-            matrix = multiply(
-                [right - left, 0.0_f64, 0.0_f64, bottom - top, left, top],
+            matrix = concat(
                 matrix,
+                [right - left, 0.0_f64, 0.0_f64, bottom - top, left, top],
             );
         }
         let mut segments = Vec::new();
@@ -583,7 +579,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
                     document.length(child, "x", Axis::Horizontal, Length::Absolute(0.0_f64)),
                     document.length(child, "y", Axis::Vertical, Length::Absolute(0.0_f64)),
                 ];
-                (target, multiply(element_transform(child), offset))
+                (target, concat(offset, element_transform(child)))
             } else {
                 (child, IDENTITY)
             };
@@ -593,7 +589,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
             if !is_shape(shape.name) {
                 continue;
             }
-            let full = multiply(matrix, multiply(placement, element_transform(shape)));
+            let full = concat(concat(element_transform(shape), placement), matrix);
             segments.extend(transformed(&geometry(document, shape)?, full));
             if even_odd.is_none() {
                 even_odd = Some(child_state.clip_even_odd);
@@ -645,7 +641,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
             .map_or_else(Vec::new, |element| gradient_stops(document, element));
         let last = match stops.as_slice() {
             [] => return Ok(Resolved::Paint(None)),
-            [single] => return Ok(Resolved::Paint(Some(Fill::Solid(single.color)))),
+            [single] => return Ok(Resolved::Paint(Some(Source::Solid(single.color)))),
             [.., last] => last.color,
         };
         let bounding = attribute("gradientUnits").map(str::trim) != Some("userSpaceOnUse");
@@ -673,52 +669,47 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
             let cy = coordinate("cy", 0.5_f64, Axis::Vertical);
             let radius = coordinate("r", 0.5_f64, Axis::Diagonal);
             if radius <= 0.0_f64 {
-                return Ok(Resolved::Paint(Some(Fill::Solid(last))));
+                return Ok(Resolved::Paint(Some(Source::Solid(last))));
             }
             let fx = attribute("fx").map_or(cx, |_| coordinate("fx", 0.5_f64, Axis::Horizontal));
             let fy = attribute("fy").map_or(cy, |_| coordinate("fy", 0.5_f64, Axis::Vertical));
-            Geometry::Radial([fx, fy, 0.0_f64, cx, cy, radius])
+            [cx, cy, radius, fx, fy, 0.0_f64]
         } else {
-            Geometry::Linear([
+            [
                 coordinate("x1", 0.0_f64, Axis::Horizontal),
                 coordinate("y1", 0.0_f64, Axis::Vertical),
                 coordinate("x2", 1.0_f64, Axis::Horizontal),
                 coordinate("y2", 0.0_f64, Axis::Vertical),
-            ])
+                0.0_f64,
+                0.0_f64,
+            ]
         };
-        let transform = multiply(
-            base,
+        let transform = concat(
             attribute("gradientTransform")
                 .and_then(transform)
                 .unwrap_or(IDENTITY),
+            base,
         );
-        let values = match geometry {
-            Geometry::Linear(values) => values.to_vec(),
-            Geometry::Radial(values) => values.to_vec(),
-        };
-        if !values
+        if !geometry
             .iter()
             .chain(&transform)
             .all(|value| value.is_finite())
         {
             return Err(SvgError::Number);
         }
-        let gradient = Gradient {
-            geometry,
-            stops,
-            transform,
-        };
-        let gradients = &mut self.output.gradients;
-        let index = if let Some(index) = gradients.iter().position(|known| *known == gradient) {
-            index
-        } else {
-            if gradients.len() >= MAX_GRADIENTS {
-                return Err(SvgError::GradientLimit);
-            }
-            gradients.push(gradient);
-            gradients.len().saturating_sub(1)
-        };
-        Ok(Resolved::Paint(Some(Fill::Gradient(index))))
+        if self.gradients >= MAX_GRADIENTS {
+            return Err(SvgError::GradientLimit);
+        }
+        self.gradients = self.gradients.saturating_add(1);
+        Ok(Resolved::Paint(Some(Source::Gradient(Box::new(
+            Gradient {
+                coords: geometry,
+                matrix: Some(transform),
+                radial: head.name == "radialGradient",
+                stops,
+                user: true,
+            },
+        )))))
     }
 
     fn group(
@@ -734,14 +725,14 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
             return Ok(());
         }
         let (extra, viewport) = frame;
-        let start = self.output.ops.len();
+        let start = self.output.len();
         let next = depth.saturating_add(1);
         for &child in children {
             self.render(child, &state, next)?;
         }
         self.wrap(
             start,
-            multiply(element_transform(element), extra),
+            concat(extra, element_transform(element)),
             viewport,
             local.clip,
         )
@@ -752,13 +743,13 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
         paint: Paint<'_>,
         color: u32,
         bounds: Option<[f64; 4]>,
-    ) -> Result<Option<Fill>, SvgError> {
+    ) -> Result<Option<Source>, SvgError> {
         Ok(match paint {
             Paint::Absent => None,
-            Paint::Color(rgb) => Some(Fill::Solid(rgb)),
-            Paint::Current => Some(Fill::Solid(color)),
+            Paint::Color(rgb) => Some(Source::Solid(rgb)),
+            Paint::Current => Some(Source::Solid(color)),
             Paint::Server(id, fallback) => match self.gradient(id, bounds)? {
-                Resolved::Missing => fallback.map(Fill::Solid),
+                Resolved::Missing => fallback.map(Source::Solid),
                 Resolved::Paint(fill) => fill,
             },
         })
@@ -801,7 +792,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
                     element,
                     parent,
                     depth,
-                    (multiply(offset, matrix), Some(clip)),
+                    (concat(matrix, offset), Some(clip)),
                     &element.children,
                 )
             }
@@ -837,7 +828,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
             document.length(element, "x", Axis::Horizontal, Length::Absolute(0.0_f64)),
             document.length(element, "y", Axis::Vertical, Length::Absolute(0.0_f64)),
         ];
-        let start = self.output.ops.len();
+        let start = self.output.len();
         let before = self.chain.len();
         self.chain.push(target);
         let next = depth.saturating_add(1);
@@ -863,7 +854,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
         result?;
         self.wrap(
             start,
-            multiply(element_transform(element), offset),
+            concat(offset, element_transform(element)),
             None,
             local.clip,
         )
@@ -892,15 +883,21 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
             None
         } else {
             self.paint(state.fill, state.color, bounds)?
+                .map(|source| Tint {
+                    opacity: state.fill_opacity * state.alpha,
+                    source,
+                })
         };
         let stroke = if state.stroke_width > 0.0_f64 {
             self.paint(state.stroke, state.color, bounds)?
-                .map(|color| Stroke {
+                .map(|source| Stroke {
                     cap: state.cap,
-                    color,
-                    dash: state.dash.clone(),
                     join: state.join,
                     miter: state.miter,
+                    tint: Tint {
+                        opacity: state.stroke_opacity * state.alpha,
+                        source,
+                    },
                     width: state.stroke_width,
                 })
         } else {
@@ -909,15 +906,23 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
         if fill.is_none() && stroke.is_none() {
             return Ok(());
         }
-        let start = self.output.ops.len();
-        self.output.ops.push(Op::Path {
-            even_odd: state.even_odd,
-            fill,
-            fill_alpha: state.fill_opacity * state.alpha,
+        let start = self.output.len();
+        let dash = if stroke.is_some() {
+            state.dash.clone()
+        } else {
+            Vec::new()
+        };
+        self.output.push(Shape::Path(
+            Box::new(Brush {
+                blend: 0,
+                dash,
+                even_odd: state.even_odd,
+                fill,
+                phase: 0.0_f64,
+                stroke,
+            }),
             segments,
-            stroke,
-            stroke_alpha: state.stroke_opacity * state.alpha,
-        });
+        ));
         self.wrap(start, element_transform(element), None, local.clip)
     }
 
@@ -928,7 +933,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
         viewport: Option<Vec<Segment>>,
         clip: Option<&str>,
     ) -> Result<(), SvgError> {
-        if self.output.ops.len() <= start {
+        if self.output.len() <= start {
             return Ok(());
         }
         let referenced = match clip {
@@ -939,7 +944,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
             .as_ref()
             .is_some_and(|(segments, _)| segments.is_empty())
         {
-            self.output.ops.truncate(start);
+            self.output.truncate(start);
             return Ok(());
         }
         let (outer, inner) = match viewport {
@@ -956,22 +961,21 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
         if is_identity(transform) && outer.is_none() {
             return Ok(());
         }
-        let tail = self.output.ops.split_off(start);
-        let pops = if inner.is_some() { 2 } else { 1 };
-        self.output.ops.push(Op::Push {
-            alpha: 1.0_f64,
-            clip: outer,
-            transform,
-        });
-        if inner.is_some() {
-            self.output.ops.push(Op::Push {
-                alpha: 1.0_f64,
-                clip: inner,
-                transform: IDENTITY,
-            });
+        let mut shapes = self.output.split_off(start);
+        if let Some((segments, even_odd)) = inner {
+            shapes = vec![Shape::Group(Box::new(Group {
+                clip: Some(Clip { even_odd, segments }),
+                matrix: None,
+                opacity: 1.0_f64,
+                shapes,
+            }))];
         }
-        self.output.ops.extend(tail);
-        self.output.ops.extend(repeat_n(Op::Pop, pops));
+        self.output.push(Shape::Group(Box::new(Group {
+            clip: outer.map(|(segments, even_odd)| Clip { even_odd, segments }),
+            matrix: Some(transform),
+            opacity: 1.0_f64,
+            shapes,
+        })));
         Ok(())
     }
 }
@@ -979,7 +983,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
 #[derive(Debug)]
 enum Resolved {
     Missing,
-    Paint(Option<Fill>),
+    Paint(Option<Source>),
 }
 
 #[derive(Debug)]
@@ -1412,7 +1416,7 @@ impl<'src> Xml<'src> {
     }
 }
 
-pub(crate) fn parse(source: &[u8]) -> Result<Vector, SvgError> {
+pub(crate) fn parse(source: &[u8]) -> Result<Drawing, SvgError> {
     if source.len() > MAX_SOURCE {
         return Err(SvgError::SourceLimit);
     }
@@ -1459,12 +1463,8 @@ pub(crate) fn parse(source: &[u8]) -> Result<Vector, SvgError> {
     let mut renderer = Renderer {
         chain: Vec::new(),
         document: &document,
-        output: Vector {
-            gradients: Vec::new(),
-            height,
-            ops: Vec::new(),
-            width,
-        },
+        gradients: 0,
+        output: Vec::new(),
         segments: 0,
         visits: 0,
     };
@@ -1475,7 +1475,7 @@ pub(crate) fn parse(source: &[u8]) -> Result<Vector, SvgError> {
         (matrix, Some(clip)),
         &element.children,
     )?;
-    Ok(renderer.output)
+    Ok(canvas(width, height, renderer.output))
 }
 
 fn apply<'doc>(
@@ -1590,9 +1590,11 @@ fn bbox(segments: &[Segment]) -> Option<[f64; 4]> {
                 include([x, y]);
                 current = [x, y];
             }
-            Segment::Line(point) => {
-                include(point);
-                current = point;
+            Segment::Arc([_, _, _, x, y], _)
+            | Segment::Line([x, y])
+            | Segment::Quad([_, _, x, y]) => {
+                include([x, y]);
+                current = [x, y];
             }
             Segment::Move(point) => {
                 include(point);
@@ -1857,8 +1859,10 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 fn finite(segments: &[Segment]) -> bool {
     segments.iter().all(|segment| match *segment {
         Segment::Close => true,
+        Segment::Arc(values, _) => values.iter().all(|value| value.is_finite()),
         Segment::Cubic(values) => values.iter().all(|value| value.is_finite()),
         Segment::Line(point) | Segment::Move(point) => point.iter().all(|value| value.is_finite()),
+        Segment::Quad(values) => values.iter().all(|value| value.is_finite()),
     })
 }
 
@@ -2050,17 +2054,18 @@ const fn merge(first: Option<[f64; 4]>, second: Option<[f64; 4]>) -> Option<[f64
     }
 }
 
-fn multiply(outer: [f64; 6], inner: [f64; 6]) -> [f64; 6] {
-    let [a, b, c, d, e, f] = outer;
-    let [a2, b2, c2, d2, e2, f2] = inner;
-    [
-        a * a2 + c * b2,
-        b * a2 + d * b2,
-        a * c2 + c * d2,
-        b * c2 + d * d2,
-        a * e2 + c * f2 + e,
-        b * e2 + d * f2 + f,
-    ]
+fn extent(shape: &Shape, matrix: [f64; 6]) -> Option<[f64; 4]> {
+    match shape {
+        Shape::Path(_, segments) => bbox(&transformed(segments, matrix)),
+        Shape::Group(group) => {
+            let local = group.matrix.map_or(matrix, |own| concat(own, matrix));
+            group
+                .shapes
+                .iter()
+                .fold(None, |bounds, child| merge(bounds, extent(child, local)))
+        }
+        Shape::Ellipse(..) | Shape::Rect(..) => None,
+    }
 }
 
 fn opacity(value: &str) -> Option<f64> {
@@ -2293,9 +2298,17 @@ fn gradient_stops<'src>(document: &Document<'src>, element: &Element<'src>) -> V
                 .filter_map(|(_, value)| color(value))
                 .next_back()
                 .unwrap_or(0);
+            let alpha = document
+                .declarations(stop)
+                .into_iter()
+                .filter(|&(name, _)| name == "stop-opacity")
+                .filter_map(|(_, value)| opacity(value))
+                .next_back()
+                .unwrap_or(1.0_f64);
             Stop {
                 color: rgb,
                 offset: previous,
+                opacity: alpha,
             }
         })
         .collect()
@@ -2358,12 +2371,12 @@ fn transform(text: &str) -> Option<[f64; 6]> {
             ("matrix", 6) => values,
             ("rotate", 1 | 3) => {
                 let (sin, cos) = a.to_radians().sin_cos();
-                multiply(
-                    multiply(
-                        [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, b, c],
-                        [cos, sin, -sin, cos, 0.0_f64, 0.0_f64],
-                    ),
+                concat(
                     [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, -b, -c],
+                    concat(
+                        [cos, sin, -sin, cos, 0.0_f64, 0.0_f64],
+                        [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, b, c],
+                    ),
                 )
             }
             ("scale", 1) => [a, 0.0_f64, 0.0_f64, a, 0.0_f64, 0.0_f64],
@@ -2387,7 +2400,7 @@ fn transform(text: &str) -> Option<[f64; 6]> {
             ("translate", 1 | 2) => [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, a, b],
             _ => return None,
         };
-        result = multiply(result, matrix);
+        result = concat(matrix, result);
     }
     Some(result)
 }
@@ -2407,6 +2420,12 @@ fn transformed(segments: &[Segment], matrix: [f64; 6]) -> Vec<Segment> {
             }
             Segment::Line([x, y]) => Segment::Line(map(x, y)),
             Segment::Move([x, y]) => Segment::Move(map(x, y)),
+            Segment::Quad([x1, y1, x, y]) => {
+                let [ax, ay] = map(x1, y1);
+                let [bx, by] = map(x, y);
+                Segment::Quad([ax, ay, bx, by])
+            }
+            Segment::Arc(..) => *segment,
         })
         .collect()
 }
@@ -2528,12 +2547,120 @@ mod tests {
 
     const OPEN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100">"#;
 
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Fill {
+        Gradient(usize),
+        Solid(u32),
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Stroke {
+        cap: u8,
+        color: Fill,
+        dash: Vec<f64>,
+        join: u8,
+        miter: f64,
+        width: f64,
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Op {
+        Path {
+            even_odd: bool,
+            fill: Option<Fill>,
+            fill_alpha: f64,
+            segments: Vec<Segment>,
+            stroke: Option<Stroke>,
+            stroke_alpha: f64,
+        },
+        Pop,
+        Push {
+            clip: Option<(Vec<Segment>, bool)>,
+            transform: [f64; 6],
+        },
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Vector {
+        gradients: Vec<Gradient>,
+        height: f64,
+        ops: Vec<Op>,
+        width: f64,
+    }
+
+    fn fill(source: &Source, gradients: &mut Vec<Gradient>) -> Fill {
+        match source {
+            Source::Solid(color) => Fill::Solid(*color),
+            Source::Gradient(gradient) => {
+                let known = gradients.iter().position(|seen| seen == gradient.as_ref());
+                Fill::Gradient(known.unwrap_or_else(|| {
+                    gradients.push(gradient.as_ref().clone());
+                    gradients.len().saturating_sub(1)
+                }))
+            }
+        }
+    }
+
+    fn flatten(shapes: &[Shape], gradients: &mut Vec<Gradient>, ops: &mut Vec<Op>) {
+        for shape in shapes {
+            match shape {
+                Shape::Path(paint, segments) => ops.push(Op::Path {
+                    even_odd: paint.even_odd,
+                    fill: paint
+                        .fill
+                        .as_ref()
+                        .map(|tint| fill(&tint.source, gradients)),
+                    fill_alpha: paint.fill.as_ref().map_or(1.0, |tint| tint.opacity),
+                    segments: segments.clone(),
+                    stroke: paint.stroke.as_ref().map(|line| Stroke {
+                        cap: line.cap,
+                        color: fill(&line.tint.source, gradients),
+                        dash: paint.dash.clone(),
+                        join: line.join,
+                        miter: line.miter,
+                        width: line.width,
+                    }),
+                    stroke_alpha: paint.stroke.as_ref().map_or(1.0, |line| line.tint.opacity),
+                }),
+                Shape::Group(group) => {
+                    ops.push(Op::Push {
+                        clip: group
+                            .clip
+                            .as_ref()
+                            .map(|clip| (clip.segments.clone(), clip.even_odd)),
+                        transform: group.matrix.unwrap_or(IDENTITY),
+                    });
+                    flatten(&group.shapes, gradients, ops);
+                    ops.push(Op::Pop);
+                }
+                Shape::Ellipse(..) | Shape::Rect(..) => panic!("SVG emits paths and groups only"),
+            }
+        }
+    }
+
+    fn view(drawing: &Drawing) -> Vector {
+        let [_, _, width, height] = drawing.view.unwrap();
+        let mut gradients = Vec::new();
+        let mut ops = Vec::new();
+        flatten(&drawing.shapes, &mut gradients, &mut ops);
+        Vector {
+            gradients,
+            height,
+            ops,
+            width,
+        }
+    }
+
+    fn parsed(source: &[u8]) -> Result<Vector, SvgError> {
+        parse(source).map(|drawing| view(&drawing))
+    }
+
     fn draw(body: &str) -> Vector {
-        parse(format!("{OPEN}{body}</svg>").as_bytes()).unwrap()
+        parsed(format!("{OPEN}{body}</svg>").as_bytes()).unwrap()
     }
 
     fn rejected(body: &str) -> SvgError {
-        parse(format!("{OPEN}{body}</svg>").as_bytes()).unwrap_err()
+        parsed(format!("{OPEN}{body}</svg>").as_bytes()).unwrap_err()
     }
 
     fn inner(vector: &Vector) -> &[Op] {
@@ -2574,10 +2701,7 @@ mod tests {
     }
 
     fn pushed(op: &Op) -> ([f64; 6], Option<(Vec<Segment>, bool)>) {
-        let Op::Push {
-            transform, clip, ..
-        } = op
-        else {
+        let Op::Push { transform, clip } = op else {
             panic!("expected a push, found {op:?}");
         };
         (*transform, clip.clone())
@@ -2600,7 +2724,9 @@ mod tests {
 
     fn end_of(segment: Segment) -> [f64; 2] {
         match segment {
-            Segment::Close => panic!("close has no end point"),
+            Segment::Close | Segment::Arc(..) | Segment::Quad(_) => {
+                panic!("SVG paths end on points")
+            }
             Segment::Cubic([_, _, _, _, x, y]) | Segment::Line([x, y]) | Segment::Move([x, y]) => {
                 [x, y]
             }
@@ -2801,7 +2927,7 @@ mod tests {
     #[test]
     fn view_box_honours_preserve_aspect_ratio() {
         let mapped = |attributes: &str| {
-            let vector = parse(
+            let vector = parsed(
                 format!(
                     r#"<svg xmlns="http://www.w3.org/2000/svg" {attributes}><rect width="1" height="1"/></svg>"#
                 )
@@ -2841,7 +2967,7 @@ mod tests {
     #[test]
     fn size_falls_back_to_the_view_box_and_converts_units() {
         let sized = |attributes: &str| {
-            parse(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" {attributes}/>"#).as_bytes())
+            parsed(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" {attributes}/>"#).as_bytes())
                 .map(|vector| [vector.width, vector.height])
         };
         assert_eq!(sized(r#"viewBox="0 0 40 20""#), Ok([40.0, 20.0]));
@@ -2996,18 +3122,23 @@ mod tests {
         );
         assert_eq!(vector.gradients.len(), 1);
         let gradient = &vector.gradients[0];
-        assert_eq!(gradient.geometry, Geometry::Linear([0.0, 0.0, 1.0, 0.0]));
-        assert_numbers(&gradient.transform, &[100.0, 0.0, 0.0, 50.0, 10.0, 20.0]);
+        assert_eq!(gradient.coords, [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        assert_numbers(
+            &gradient.matrix.unwrap(),
+            &[100.0, 0.0, 0.0, 50.0, 10.0, 20.0],
+        );
         assert_eq!(
             gradient.stops,
             vec![
                 Stop {
                     color: 0x00ff_0000,
-                    offset: 0.0
+                    offset: 0.0,
+                    opacity: 1.0,
                 },
                 Stop {
                     color: 0x0000_00ff,
-                    offset: 1.0
+                    offset: 1.0,
+                    opacity: 1.0,
                 },
             ]
         );
@@ -3027,11 +3158,8 @@ mod tests {
         assert_eq!(shapes.len(), 2);
         assert_eq!(vector.gradients.len(), 1);
         let gradient = &vector.gradients[0];
-        assert_eq!(
-            gradient.geometry,
-            Geometry::Radial([40.0, 50.0, 0.0, 50.0, 50.0, 40.0])
-        );
-        assert_numbers(&gradient.transform, &[1.0, 0.0, 0.0, 1.0, 5.0, 0.0]);
+        assert_eq!(gradient.coords, [50.0, 50.0, 40.0, 40.0, 50.0, 0.0]);
+        assert_numbers(&gradient.matrix.unwrap(), &[1.0, 0.0, 0.0, 1.0, 5.0, 0.0]);
         assert_numbers(
             &gradient
                 .stops
@@ -3163,7 +3291,7 @@ mod tests {
     #[test]
     fn xml_tokenizer_handles_prologs_comments_and_namespaces() {
         let source = "\u{feff}<?xml version=\"1.0\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"x.dtd\">\n<!-- a > b -->\n<svg:svg xmlns:svg=\"http://www.w3.org/2000/svg\" width='4' height='4'><svg:rect width='1' height='1'/><!-- <rect/> --></svg:svg>\n";
-        let vector = parse(source.as_bytes()).unwrap();
+        let vector = parsed(source.as_bytes()).unwrap();
         assert_eq!(painted(&vector).len(), 1);
         let nested = draw(
             r#"<svg x="10" y="10" width="20" height="20" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#,
@@ -3176,7 +3304,7 @@ mod tests {
 
     #[test]
     fn hostile_documents_are_rejected() {
-        let root = |body: &str| parse(body.as_bytes()).unwrap_err();
+        let root = |body: &str| parsed(body.as_bytes()).unwrap_err();
         assert_eq!(rejected("<text>Hi</text>"), SvgError::Text);
         assert_eq!(rejected("<g><tspan/></g>"), SvgError::Text);
         assert_eq!(
@@ -3213,9 +3341,9 @@ mod tests {
         assert_eq!(root(""), SvgError::MissingRoot);
         assert_eq!(root("<!-- only -->"), SvgError::MissingRoot);
         assert_eq!(root("<html/>"), SvgError::MissingRoot);
-        assert_eq!(parse(&[0x3c, 0xff, 0xfe]), Err(SvgError::Encoding));
+        assert_eq!(parsed(&[0x3c, 0xff, 0xfe]), Err(SvgError::Encoding));
         assert_eq!(
-            parse(&vec![b' '; MAX_SOURCE.saturating_add(1)]),
+            parsed(&vec![b' '; MAX_SOURCE.saturating_add(1)]),
             Err(SvgError::SourceLimit)
         );
         let points = "0 0 ".repeat(200_001);
@@ -3263,20 +3391,20 @@ mod tests {
 
     #[test]
     fn realistic_logos_produce_expected_display_lists() {
-        let acme = parse(ACME.as_bytes()).unwrap();
+        let acme = parsed(ACME.as_bytes()).unwrap();
         assert_eq!(acme.ops.len(), 9);
         assert_eq!(painted(&acme).len(), 5);
         assert_eq!(acme.gradients.len(), 1);
         assert_eq!((acme.width, acme.height), (240.0, 64.0));
         assert_eq!(fill_of(&acme.ops[1]), Some(Fill::Gradient(0)));
         assert_numbers(
-            &acme.gradients[0].transform,
+            &acme.gradients[0].matrix.unwrap(),
             &[56.0, 0.0, 0.0, 56.0, 4.0, 4.0],
         );
         assert_numbers(&pushed(&acme.ops[3]).0, &[1.0, 0.0, 0.0, 1.0, 72.0, 18.0]);
         assert_eq!(fill_of(&acme.ops[4]), Some(Fill::Solid(0x001d_1d1f)));
 
-        let illustrator = parse(ILLUSTRATOR.as_bytes()).unwrap();
+        let illustrator = parsed(ILLUSTRATOR.as_bytes()).unwrap();
         assert_eq!(illustrator.ops.len(), 7);
         assert_eq!((illustrator.width, illustrator.height), (200.0, 80.0));
         let shapes = painted(&illustrator);
@@ -3289,7 +3417,7 @@ mod tests {
         assert_eq!(fill_of(shapes[4]), None);
         assert_eq!(stroke_of(shapes[4]).unwrap().cap, 1);
 
-        let inkscape = parse(INKSCAPE.as_bytes()).unwrap();
+        let inkscape = parsed(INKSCAPE.as_bytes()).unwrap();
         assert_eq!(inkscape.ops.len(), 15);
         assert_eq!(painted(&inkscape).len(), 5);
         assert_eq!(inkscape.gradients.len(), 1);
@@ -3298,8 +3426,8 @@ mod tests {
             &[241.889_763_779_527_56, 120.944_881_889_763_78],
         );
         assert_eq!(
-            inkscape.gradients[0].geometry,
-            Geometry::Radial([12.0, 12.0, 0.0, 16.0, 16.0, 14.0])
+            inkscape.gradients[0].coords,
+            [16.0, 16.0, 14.0, 12.0, 12.0, 0.0]
         );
         let (_, clip) = pushed(&inkscape.ops[1]);
         assert_eq!(clip.unwrap().0.len(), 10);
@@ -3367,7 +3495,7 @@ mod tests {
                     _ => insert(&mut bytes, at, tokens[random(tokens.len())]),
                 }
             }
-            match parse(&bytes) {
+            match parsed(&bytes) {
                 Ok(_) => accepted = accepted.saturating_add(1),
                 Err(_) => refused = refused.saturating_add(1),
             }

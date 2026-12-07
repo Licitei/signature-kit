@@ -138,7 +138,7 @@ describe("graphics rendering", () => {
     Effect.gen(function* () {
       const pdf = yield* compose(Document(Page([Svg(companyLogo, { width: 220 })])));
       const body = new TextDecoder("latin1").decode(pdf);
-      expect(body).toContain("/Subtype /Form");
+      expect(body).toContain("/PatternType 2");
       expect(body).toContain("/ShadingType 2");
       expect(body).not.toContain("/Subtype /Image");
       const failure = yield* compose(
@@ -174,7 +174,7 @@ describe("graphics rendering", () => {
         "code",
       ]);
       const pdf = yield* compose(document);
-      expect(new TextDecoder("latin1").decode(pdf)).toContain("/Subtype /Form");
+      expect(new TextDecoder("latin1").decode(pdf)).toContain("/PatternType 2");
     }).pipe(Effect.provide(layer)),
   );
 

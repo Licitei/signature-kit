@@ -59,6 +59,8 @@ const facesOf = (
       return;
     case "view":
     case "link":
+    case "layer":
+    case "clip":
       for (const child of node.children) facesOf(child, appearance, found, family);
       return;
     case "table":
@@ -75,6 +77,7 @@ const facesOf = (
       return;
     case "image":
     case "shape":
+    case "drawing":
     case "anchor":
     case "pageBreak":
     case "svg":
