@@ -642,6 +642,12 @@ fn webp_exif(bytes: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::default_numeric_fallback,
+        clippy::fn_params_excessive_bools,
+        reason = "photo fixture geometry stays next to the assertion it describes"
+    )]
+
     use super::*;
 
     const WEBP: &[u8] = include_bytes!("../tests/fixtures/webp/lossy.webp");
@@ -742,10 +748,10 @@ mod tests {
         )
         .expect("posterized");
         let mut indexed = Composition::default();
-        let _image = write(&mut indexed, &flat.raster, 80).expect("write");
-        let text = String::from_utf8_lossy(&indexed.finish(1, 1)).into_owned();
-        assert!(text.contains("/Indexed /DeviceRGB"));
-        assert!(!text.contains("/DCTDecode"));
+        let _indexed_image = write(&mut indexed, &flat.raster, 80).expect("write");
+        let indexed_text = String::from_utf8_lossy(&indexed.finish(1, 1)).into_owned();
+        assert!(indexed_text.contains("/Indexed /DeviceRGB"));
+        assert!(!indexed_text.contains("/DCTDecode"));
     }
 
     #[test]
