@@ -38,6 +38,12 @@ struct Cursor<'data> {
     bytes: &'data [u8],
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Curve {
+    Smooth,
+    Straight,
+}
+
 #[derive(Debug)]
 pub(crate) enum Graphic<'data> {
     Chart(Chart<'data>),
@@ -59,7 +65,7 @@ pub(crate) struct Line {
     pub(crate) color: u32,
     pub(crate) dash: Vec<f64>,
     pub(crate) points: Vec<[f64; 2]>,
-    pub(crate) smooth: bool,
+    pub(crate) smooth: Curve,
     pub(crate) width: f64,
 }
 
@@ -69,7 +75,7 @@ pub(crate) enum Mark {
         alpha: f64,
         fill: u32,
         lower: Vec<[f64; 2]>,
-        smooth: bool,
+        smooth: Curve,
         upper: Vec<[f64; 2]>,
     },
     Bar {
@@ -240,14 +246,22 @@ impl<'data> Cursor<'data> {
                 color: self.paint()?,
                 width: self.number()?.min(12.0_f64),
                 dash: self.dash()?,
-                smooth: self.byte()? != 0,
+                smooth: if self.byte()? == 0 {
+                    Curve::Straight
+                } else {
+                    Curve::Smooth
+                },
             }),
             2 => Mark::Area {
                 upper: self.points()?,
                 lower: self.points()?,
                 fill: self.paint()?,
                 alpha: self.number()?.clamp(0.0_f64, 1.0_f64),
-                smooth: self.byte()? != 0,
+                smooth: if self.byte()? == 0 {
+                    Curve::Straight
+                } else {
+                    Curve::Smooth
+                },
             },
             3 => Mark::Dot {
                 center: self.units()?,

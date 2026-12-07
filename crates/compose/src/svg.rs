@@ -309,6 +309,12 @@ struct Local<'doc> {
     opacity: f64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Outline {
+    Closed,
+    Open,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Paint<'doc> {
     Absent,
@@ -1849,7 +1855,11 @@ fn geometry(document: &Document<'_>, element: &Element<'_>) -> Result<Vec<Segmen
         "path" => element.attribute("d").map_or(Ok(Vec::new()), path)?,
         "polygon" | "polyline" => polyline(
             element.attribute("points").unwrap_or_default(),
-            element.name == "polygon",
+            if element.name == "polygon" {
+                Outline::Closed
+            } else {
+                Outline::Open
+            },
         )?,
         "rect" => {
             let width = value("width", Axis::Horizontal);
@@ -2037,7 +2047,7 @@ fn path(data: &str) -> Result<Vec<Segment>, SvgError> {
     Ok(builder.segments)
 }
 
-fn polyline(text: &str, closed: bool) -> Result<Vec<Segment>, SvgError> {
+fn polyline(text: &str, outline: Outline) -> Result<Vec<Segment>, SvgError> {
     let mut scanner = Scanner { position: 0, text };
     let mut segments = Vec::new();
     while let Some(x) = scanner.number()
@@ -2052,7 +2062,7 @@ fn polyline(text: &str, closed: bool) -> Result<Vec<Segment>, SvgError> {
             return Err(SvgError::PathLimit);
         }
     }
-    if closed && !segments.is_empty() {
+    if outline == Outline::Closed && !segments.is_empty() {
         segments.push(Segment::Close);
     }
     Ok(segments)

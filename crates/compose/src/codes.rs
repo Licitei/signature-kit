@@ -190,6 +190,24 @@ enum Set {
     Text,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Direction {
+    Column,
+    Row,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Shade {
+    Dark,
+    Light,
+}
+
+impl From<bool> for Shade {
+    fn from(dark: bool) -> Self {
+        if dark { Self::Dark } else { Self::Light }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Grid {
     function: Vec<bool>,
@@ -203,7 +221,7 @@ impl Grid {
             for x in 0..self.size {
                 if !self.is_function(x, y) && mask_bit(mask, x, y) {
                     let dark = self.get(x, y);
-                    self.set(x, y, !dark);
+                    self.set(x, y, Shade::from(!dark));
                 }
             }
         }
@@ -216,7 +234,7 @@ impl Grid {
                 self.reserve(
                     x.wrapping_add(dx).wrapping_sub(2),
                     y.wrapping_add(dy).wrapping_sub(2),
-                    ring != 1,
+                    Shade::from(ring != 1),
                 );
             }
         }
@@ -239,7 +257,7 @@ impl Grid {
                 for x in [right, right.wrapping_sub(1)] {
                     if !self.is_function(x, y) {
                         let dark = bits.next().unwrap_or(false);
-                        self.set(x, y, dark);
+                        self.set(x, y, Shade::from(dark));
                     }
                 }
             }
@@ -253,7 +271,7 @@ impl Grid {
                 self.reserve(
                     left.wrapping_add(dx).wrapping_sub(1),
                     top.wrapping_add(dy).wrapping_sub(1),
-                    ring != 2 && ring != 4,
+                    Shade::from(ring != 2 && ring != 4),
                 );
             }
         }
@@ -264,28 +282,36 @@ impl Grid {
         let bit = |index: u32| bits.wrapping_shr(index) & 1 != 0;
         let last = self.size.wrapping_sub(1);
         for index in 0..6_u32 {
-            self.reserve(8, usize_from(index), bit(index));
+            self.reserve(8, usize_from(index), Shade::from(bit(index)));
         }
-        self.reserve(8, 7, bit(6));
-        self.reserve(8, 8, bit(7));
-        self.reserve(7, 8, bit(8));
+        self.reserve(8, 7, Shade::from(bit(6)));
+        self.reserve(8, 8, Shade::from(bit(7)));
+        self.reserve(7, 8, Shade::from(bit(8)));
         for index in 9..15_u32 {
-            self.reserve(usize_from(14_u32.wrapping_sub(index)), 8, bit(index));
+            self.reserve(
+                usize_from(14_u32.wrapping_sub(index)),
+                8,
+                Shade::from(bit(index)),
+            );
         }
         for index in 0..8_u32 {
-            self.reserve(last.wrapping_sub(usize_from(index)), 8, bit(index));
+            self.reserve(
+                last.wrapping_sub(usize_from(index)),
+                8,
+                Shade::from(bit(index)),
+            );
         }
         for index in 8..15_u32 {
             let y = self.size.wrapping_sub(15).wrapping_add(usize_from(index));
-            self.reserve(8, y, bit(index));
+            self.reserve(8, y, Shade::from(bit(index)));
         }
-        self.reserve(8, self.size.wrapping_sub(8), true);
+        self.reserve(8, self.size.wrapping_sub(8), Shade::Dark);
     }
 
     fn draw_function_patterns(&mut self, version: usize) {
         for index in 0..self.size {
-            self.reserve(6, index, index & 1 == 0);
-            self.reserve(index, 6, index & 1 == 0);
+            self.reserve(6, index, Shade::from(index & 1 == 0));
+            self.reserve(index, 6, Shade::from(index & 1 == 0));
         }
         let far = self.size.wrapping_sub(7);
         for (left, top) in [(0, 0), (far, 0), (0, far)] {
@@ -317,8 +343,8 @@ impl Grid {
             let dark = bits.wrapping_shr(index) & 1 != 0;
             let a = edge.wrapping_add(usize_from(index.wrapping_rem(3)));
             let b = usize_from(index.wrapping_div(3));
-            self.reserve(a, b, dark);
-            self.reserve(b, a, dark);
+            self.reserve(a, b, Shade::from(dark));
+            self.reserve(b, a, Shade::from(dark));
         }
     }
 
@@ -340,10 +366,10 @@ impl Grid {
             .unwrap_or(true)
     }
 
-    fn line(&self, index: usize, vertical: bool) -> Vec<bool> {
+    fn line(&self, index: usize, direction: Direction) -> Vec<bool> {
         (0..self.size)
             .map(|step| {
-                if vertical {
+                if direction == Direction::Column {
                     self.get(index, step)
                 } else {
                     self.get(step, index)
@@ -367,8 +393,8 @@ impl Grid {
     fn penalty(&self) -> usize {
         let mut score = 0_usize;
         for index in 0..self.size {
-            for vertical in [false, true] {
-                let line = self.line(index, vertical);
+            for direction in [Direction::Row, Direction::Column] {
+                let line = self.line(index, direction);
                 score = score
                     .saturating_add(run_penalty(&line))
                     .saturating_add(finder_penalty(&line));
@@ -399,10 +425,10 @@ impl Grid {
         score.saturating_add(steps.saturating_mul(10))
     }
 
-    fn reserve(&mut self, x: usize, y: usize, dark: bool) {
+    fn reserve(&mut self, x: usize, y: usize, shade: Shade) {
         if let Some(index) = self.index(x, y) {
             if let Some(module) = self.modules.get_mut(index) {
-                *module = dark;
+                *module = shade == Shade::Dark;
             }
             if let Some(function) = self.function.get_mut(index) {
                 *function = true;
@@ -410,12 +436,12 @@ impl Grid {
         }
     }
 
-    fn set(&mut self, x: usize, y: usize, dark: bool) {
+    fn set(&mut self, x: usize, y: usize, shade: Shade) {
         if let Some(module) = self
             .index(x, y)
             .and_then(|index| self.modules.get_mut(index))
         {
-            *module = dark;
+            *module = shade == Shade::Dark;
         }
     }
 }

@@ -3,7 +3,7 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use core::slice;
 use signature_kit_pdf_core::failure::Outcome;
 
-use crate::graphic::{Axis, Chart, Label, Line as Series, Mark};
+use crate::graphic::{Axis, Chart, Curve, Label, Line as Series, Mark};
 use crate::layout::{Area, Item, NO_COLOR, Paint};
 use crate::spec::{Run, Style};
 use crate::text::{FontMetrics, Line, lines};
@@ -1059,8 +1059,8 @@ fn thinning(bottom: &[(f64, Text)], offset: f64, width: f64) -> usize {
         .unwrap_or_else(|| centers.len().max(1))
 }
 
-fn trace(points: &[[f64; 2]], smooth: bool) -> Vec<Segment> {
-    if smooth {
+fn trace(points: &[[f64; 2]], curve: Curve) -> Vec<Segment> {
+    if curve == Curve::Smooth {
         return monotone(points);
     }
     points
