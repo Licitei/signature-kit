@@ -52,6 +52,18 @@ enum Alpha {
     Plane(Raster, Option<[u8; 3]>),
 }
 
+#[derive(Clone, Copy)]
+enum ChannelMap {
+    Identity,
+    Lookup,
+}
+
+#[derive(Clone, Copy)]
+enum ImageForm {
+    Sampled,
+    Stencil,
+}
+
 enum Converter<'space> {
     Cmyk([Vec<f64>; 4]),
     Generic(Box<Generic<'space>>),
@@ -387,7 +399,7 @@ fn convert_bytes(
     row: &[u8],
     width: usize,
     out: &mut [u8],
-    identity: bool,
+    channels: ChannelMap,
 ) -> bool {
     let pixels = out.as_chunks_mut::<4>().0;
     match converter {
@@ -409,7 +421,7 @@ fn convert_bytes(
             ) else {
                 return false;
             };
-            if identity {
+            if matches!(channels, ChannelMap::Identity) {
                 for (pixel, rgb) in pixels.iter_mut().zip(row.as_chunks::<3>().0).take(width) {
                     *pixel = [rgb[0], rgb[1], rgb[2], 255];
                 }
@@ -494,7 +506,17 @@ fn convert_row(
     let components = layout.components;
     if layout.bits == 8
         && row.len() >= layout.width.saturating_mul(components)
-        && convert_bytes(converter, row, layout.width, out, layout.identity)
+        && convert_bytes(
+            converter,
+            row,
+            layout.width,
+            out,
+            if layout.identity {
+                ChannelMap::Identity
+            } else {
+                ChannelMap::Lookup
+            },
+        )
     {
         return;
     }
@@ -693,7 +715,8 @@ fn matte_of(ctx: &ImageContext<'_>, object: &Object, space: &ColorSpace) -> Opti
     Some(space.rgb(&values, &mut Vec::new()).map(unit_to_u8))
 }
 
-fn decode_alpha(ctx: &ImageContext<'_>, object: &Object, stencil: bool) -> Option<Pixels> {
+fn decode_alpha(ctx: &ImageContext<'_>, object: &Object, form: ImageForm) -> Option<Pixels> {
+    let stencil = matches!(form, ImageForm::Stencil);
     let resolved = ctx.resolver.resolve(object).ok()?;
     let stream = resolved.as_stream()?;
     let dict = &stream.dict;
@@ -701,7 +724,7 @@ fn decode_alpha(ctx: &ImageContext<'_>, object: &Object, stencil: bool) -> Optio
     let (filter, parms) = image_filter(ctx.resolver, dict);
     let raw = ctx.resolver.stream_data(stream).ok()?;
     let (data, bits) = match filter.as_deref() {
-        None => (raw, bits_of(ctx.resolver, dict, stencil)?),
+        None => (raw, bits_of(ctx.resolver, dict, form)?),
         Some(b"CCITTFaxDecode") => (
             ccitt::decode(
                 &raw,
@@ -776,8 +799,8 @@ fn decode_alpha(ctx: &ImageContext<'_>, object: &Object, stencil: bool) -> Optio
     }))
 }
 
-fn bits_of(resolver: &dyn Resolver, dict: &Dict, stencil: bool) -> Option<u32> {
-    if stencil {
+fn bits_of(resolver: &dyn Resolver, dict: &Dict, form: ImageForm) -> Option<u32> {
+    if matches!(form, ImageForm::Stencil) {
         return Some(1);
     }
     let bits = integer(resolver, dict, b"BitsPerComponent").unwrap_or(8);
@@ -789,7 +812,7 @@ fn bits_of(resolver: &dyn Resolver, dict: &Dict, stencil: bool) -> Option<u32> {
 fn alpha_source(ctx: &ImageContext<'_>, dict: &Dict, space: &ColorSpace) -> Alpha {
     let components = space.components().max(1);
     if let Some(smask) = dict.get(b"SMask") {
-        match decode_alpha(ctx, smask, false) {
+        match decode_alpha(ctx, smask, ImageForm::Sampled) {
             Some(Pixels::Raster(plane)) => return Alpha::Plane(plane, matte_of(ctx, smask, space)),
             Some(Pixels::Jpeg(jpeg)) => return Alpha::Deferred(jpeg),
             None => {}
@@ -820,7 +843,7 @@ fn alpha_source(ctx: &ImageContext<'_>, dict: &Dict, space: &ColorSpace) -> Alph
                     .collect(),
             )
         }
-        Object::Stream(_) => match decode_alpha(ctx, mask, true) {
+        Object::Stream(_) => match decode_alpha(ctx, mask, ImageForm::Stencil) {
             Some(Pixels::Raster(plane)) => Alpha::Plane(plane, None),
             Some(Pixels::Jpeg(_)) | None => Alpha::Opaque,
         },
@@ -840,6 +863,11 @@ pub(crate) fn decode_image(ctx: &ImageContext<'_>, input: &ImageInput<'_>) -> Op
     let dict = input.dict;
     let (width, height) = dimensions(resolver, dict)?;
     let stencil = flag(resolver, dict, b"ImageMask");
+    let form = if stencil {
+        ImageForm::Stencil
+    } else {
+        ImageForm::Sampled
+    };
     let fallback = if ctx.space.is_none() && !stencil {
         dict.get(b"ColorSpace")
             .and_then(|value| ColorSpace::parse(resolver, value, None))
@@ -860,13 +888,13 @@ pub(crate) fn decode_image(ctx: &ImageContext<'_>, input: &ImageInput<'_>) -> Op
                 pixels: input.data.to_vec(),
                 width: u32::try_from(width).ok()?,
             }),
-            mask: smask.and_then(|object| decode_alpha(ctx, object, false)),
+            mask: smask.and_then(|object| decode_alpha(ctx, object, ImageForm::Sampled)),
             matte: smask.and_then(|object| matte_of(ctx, object, space)),
         });
     }
     let ccitt_data;
     let (data, bits) = match input.filter {
-        None => (input.data, bits_of(resolver, dict, stencil)?),
+        None => (input.data, bits_of(resolver, dict, form)?),
         Some(b"CCITTFaxDecode") => {
             ccitt_data = ccitt::decode(
                 input.data,

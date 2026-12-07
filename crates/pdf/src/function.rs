@@ -190,14 +190,16 @@ impl DerefMut for Stack {
     }
 }
 
-impl Value {
-    const fn flag(state: bool) -> Self {
+impl From<bool> for Value {
+    fn from(state: bool) -> Self {
         Self {
             boolean: true,
             value: if state { 1.0 } else { 0.0 },
         }
     }
+}
 
+impl Value {
     const fn is_true(self) -> bool {
         self.boolean && self.value > 0.5
     }
@@ -789,7 +791,7 @@ fn run_operator(code: u8, stack: &mut Stack) {
                 PS_LT => left < right,
                 _ => left <= right,
             };
-            push(stack, Value::flag(result));
+            push(stack, Value::from(result));
         }
         PS_AND | PS_OR | PS_XOR => {
             let right = stack.pop();
@@ -804,7 +806,7 @@ fn run_operator(code: u8, stack: &mut Stack) {
             let both_flags =
                 left.is_some_and(|value| value.boolean) && right.is_some_and(|value| value.boolean);
             let value = if both_flags {
-                Value::flag(combined != 0)
+                Value::from(combined != 0)
             } else {
                 Value::real(i64_to_f64(combined))
             };
@@ -812,9 +814,9 @@ fn run_operator(code: u8, stack: &mut Stack) {
         }
         PS_NOT => {
             let value = match stack.pop() {
-                Some(top) if top.boolean => Value::flag(!top.is_true()),
+                Some(top) if top.boolean => Value::from(!top.is_true()),
                 Some(top) => Value::real(i64_to_f64(!f64_to_i64(top.value))),
-                None => Value::flag(true),
+                None => Value::from(true),
             };
             push(stack, value);
         }
@@ -832,8 +834,8 @@ fn run_operator(code: u8, stack: &mut Stack) {
             };
             push(stack, Value::real(i64_to_f64(shifted)));
         }
-        PS_TRUE => push(stack, Value::flag(true)),
-        PS_FALSE => push(stack, Value::flag(false)),
+        PS_TRUE => push(stack, Value::from(true)),
+        PS_FALSE => push(stack, Value::from(false)),
         PS_DUP => {
             if let Some(top) = stack.last().copied() {
                 push(stack, top);

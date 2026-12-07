@@ -7,9 +7,9 @@ use core::slice;
 use std::collections::HashSet;
 
 use crate::document::{
-    Document, DocumentCache, Entry, MAX_SECTIONS, Page, PageRequest, STARTXREF_PROBE, Section,
-    apply_entries, borrow_pages, find_startxref, merge_section_trailer, object_bound,
-    previous_section,
+    Document, DocumentCache, Entry, Extent, MAX_SECTIONS, Page, PageRequest, PendingReads,
+    STARTXREF_PROBE, Section, apply_entries, borrow_pages, find_startxref, merge_section_trailer,
+    object_bound, previous_section,
 };
 use crate::failure::{Failure, Outcome};
 use crate::inspection::Limits;
@@ -58,6 +58,26 @@ pub enum Plan {
     Full(Vec<Range<usize>>),
     Need(Vec<Range<usize>>),
     Ready,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the internal ABI shares these variants with the WASM crate"
+)]
+pub enum Purpose {
+    Render,
+    Text,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the internal ABI shares these variants with the WASM crate"
+)]
+pub enum Recovery {
+    FullRead,
+    Lazy,
 }
 
 #[derive(Debug)]
@@ -167,17 +187,22 @@ impl Sparse {
         (self.window(offset, ceiling), ceiling)
     }
 
-    fn plan_ranges(&self, wanted: Vec<Range<usize>>, read_ahead: bool) -> Plan {
-        self.plan_requests(wanted, read_ahead, false)
+    fn plan_ranges(&self, wanted: Vec<Range<usize>>, read_ahead: ReadAhead) -> Plan {
+        self.plan_requests(wanted, read_ahead, Overflow::Drop)
     }
 
-    fn plan_requests(&self, mut wanted: Vec<Range<usize>>, read_ahead: bool, carry: bool) -> Plan {
+    fn plan_requests(
+        &self,
+        mut wanted: Vec<Range<usize>>,
+        read_ahead: ReadAhead,
+        overflow: Overflow,
+    ) -> Plan {
         sort_unstable_with(&mut wanted, &|left, right| left.start.cmp(&right.start));
         let gap = self
             .tuning
             .gap
             .min(self.tuning.round_bytes.checked_div(4).unwrap_or_default());
-        if read_ahead && gap != 0 {
+        if matches!(read_ahead, ReadAhead::Widen) && gap != 0 {
             let cached = self.cached_bytes();
             let budget = self
                 .size
@@ -189,14 +214,14 @@ impl Sparse {
                 .iter()
                 .fold(cached, |sum, range| sum.saturating_add(range.len()));
             if !requests.is_empty() && planned < self.size && planned <= budget {
-                return Plan::Need(self.round_with(requests, carry));
+                return Plan::Need(self.round_with(requests, overflow));
             }
         }
         let requests = self.ranges(&wanted, 0);
         if requests.is_empty() {
             return Plan::Fallback;
         }
-        Plan::Need(self.round_with(requests, carry))
+        Plan::Need(self.round_with(requests, overflow))
     }
 
     fn ranges(&self, wanted: &[Range<usize>], gap: usize) -> Vec<Range<usize>> {
@@ -233,17 +258,17 @@ impl Sparse {
     }
 
     fn round(&self, requests: Vec<Range<usize>>) -> Vec<Range<usize>> {
-        self.round_with(requests, false)
+        self.round_with(requests, Overflow::Drop)
     }
 
-    fn round_with(&self, mut requests: Vec<Range<usize>>, carry: bool) -> Vec<Range<usize>> {
+    fn round_with(&self, mut requests: Vec<Range<usize>>, overflow: Overflow) -> Vec<Range<usize>> {
         let mut remaining = self.tuning.round_bytes;
         let mut backlog = self.backlog.borrow_mut();
         backlog.clear();
         for request in &mut requests {
             let length = request.len().min(remaining);
             let split = request.start.saturating_add(length);
-            if carry && split < request.end {
+            if matches!(overflow, Overflow::Carry) && split < request.end {
                 backlog.push(split..request.end);
             }
             request.end = split;
@@ -273,10 +298,28 @@ impl Sparse {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Overflow {
+    Carry,
+    Drop,
+}
+
+#[derive(Clone, Copy)]
+enum PageScope {
+    FirstPage,
+    Selection,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Prefetch,
     Probe,
+}
+
+#[derive(Clone, Copy)]
+enum ReadAhead {
+    Exact,
+    Widen,
 }
 
 #[derive(Debug)]
@@ -305,6 +348,7 @@ struct Frontier {
 
 impl Frontier {
     fn advance(&mut self, document: &Document<'_>, sparse: &Sparse) -> Outcome<()> {
+        let purpose = self.purpose();
         let mut retry = Vec::new();
         let mut retry_xobjects = Vec::new();
         let mut retry_jobs = Vec::new();
@@ -316,7 +360,7 @@ impl Frontier {
                 let before = sparse.misses();
                 let object = document.load_transient(reference)?;
                 if sparse.misses() == before {
-                    collect(&object, &mut self.pending, self.render);
+                    collect(&object, &mut self.pending, purpose);
                 } else {
                     retry.push(reference);
                 }
@@ -367,7 +411,8 @@ impl Frontier {
         if let Object::Stream(stream) = &*object
             && stream.dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Form")
         {
-            collect(&object, &mut self.pending, self.render);
+            let purpose = self.purpose();
+            collect(&object, &mut self.pending, purpose);
             self.jobs.push(Job {
                 parent,
                 source: Source::Form(object),
@@ -380,38 +425,46 @@ impl Frontier {
         document: &Document<'_>,
         selection: PageRequest<&[u32]>,
         pages: Vec<(usize, Page)>,
-        render: bool,
-        prefetch: bool,
+        purpose: Purpose,
+        phase: Phase,
     ) -> Outcome<Self> {
         let mut pending = Vec::new();
         for (_, page) in &pages {
-            collect(&page.resources, &mut pending, render);
+            collect(&page.resources, &mut pending, purpose);
             for key in [b"Contents".as_slice(), b"Annots"] {
                 if let Some(value) = page.dict.get(key) {
-                    collect(value, &mut pending, render);
+                    collect(value, &mut pending, purpose);
                 }
             }
         }
-        if render
+        if purpose == Purpose::Render
             && let Some(catalog) = document.catalog()?
             && let Some(properties) = catalog.as_dict().and_then(|dict| dict.get(b"OCProperties"))
         {
-            collect(properties, &mut pending, render);
+            collect(properties, &mut pending, purpose);
         }
         let mut frontier = Self {
             jobs: Vec::new(),
             selection: selection.owned(),
             pages,
             pending,
-            render,
+            render: purpose == Purpose::Render,
             scanned: HashSet::new(),
             visited: HashSet::new(),
             xobjects: Vec::new(),
         };
-        if prefetch {
+        if phase == Phase::Prefetch {
             frontier.queue_scans();
         }
         Ok(frontier)
+    }
+
+    const fn purpose(&self) -> Purpose {
+        if self.render {
+            Purpose::Render
+        } else {
+            Purpose::Text
+        }
     }
 
     fn queue_scans(&mut self) {
@@ -494,8 +547,8 @@ impl Frontier {
         document: &Document<'_>,
         sparse: &Sparse,
         requested: PageRequest<&[u32]>,
-        render: bool,
-        prefetch: bool,
+        purpose: Purpose,
+        phase: Phase,
     ) -> Outcome<Option<Failure>> {
         if frontier.is_none() {
             let (count, pages) = document.sparse_pages(requested)?;
@@ -508,7 +561,7 @@ impl Frontier {
             {
                 return Ok(Some(failure));
             }
-            *frontier = Some(Self::new(document, requested, pages, render, prefetch)?);
+            *frontier = Some(Self::new(document, requested, pages, purpose, phase)?);
         }
         if let Some(selection) = frontier {
             selection.advance(document, sparse)?;
@@ -566,7 +619,7 @@ impl Lazy {
         merge_section_trailer(&mut self.index.trailer, section.trailer);
     }
 
-    fn document(&self, limits: &Limits, abort: bool) -> Outcome<Document<'_>> {
+    fn document(&self, limits: &Limits, pending: PendingReads) -> Outcome<Document<'_>> {
         let trailer = self
             .index
             .trailer
@@ -578,7 +631,7 @@ impl Lazy {
             trailer,
             &self.cache,
             limits,
-            abort,
+            pending,
         )
     }
 
@@ -594,7 +647,11 @@ impl Lazy {
     where
         Run: FnOnce(&Document<'_>, &[(usize, &Page)]) -> Outcome<A>,
     {
-        let document = self.document(limits, self.phase == Phase::Probe)?;
+        let pending = match self.phase {
+            Phase::Probe => PendingReads::Abort,
+            Phase::Prefetch => PendingReads::Continue,
+        };
+        let document = self.document(limits, pending)?;
         let frontier = self
             .frontier
             .as_ref()
@@ -651,7 +708,7 @@ impl Lazy {
             wanted.push(tail_start..sparse.size);
         }
         if !wanted.is_empty() {
-            return Some(sparse.plan_ranges(wanted, false));
+            return Some(sparse.plan_ranges(wanted, ReadAhead::Exact));
         }
         let head = sparse.window(0, head_end);
         if !head.starts_with(b"%PDF-") {
@@ -662,7 +719,7 @@ impl Lazy {
         if self.next_section.is_none() && tail.len() < STARTXREF_PROBE.min(sparse.size) {
             return Some(sparse.plan_ranges(
                 iter::once(sparse.size.saturating_sub(STARTXREF_PROBE)..sparse.size).collect(),
-                false,
+                ReadAhead::Exact,
             ));
         }
         self.linearized = linearized_first_page(head, sparse.size, limits);
@@ -679,7 +736,7 @@ impl Lazy {
         self.sparse.bytes(0..end).is_none().then_some(end)
     }
 
-    fn index(&mut self, first: bool, limits: &Limits) -> Option<Plan> {
+    fn index(&mut self, scope: PageScope, limits: &Limits) -> Option<Plan> {
         if self.indexed {
             return None;
         }
@@ -699,7 +756,12 @@ impl Lazy {
             }
             let window = self.sparse.window(offset, size);
             let complete = offset.saturating_add(window.len()) == size;
-            let parsed = Document::section_window(window, limits, complete);
+            let extent = if complete {
+                Extent::Complete
+            } else {
+                Extent::Partial
+            };
+            let parsed = Document::section_window(window, limits, extent);
             let Ok(section) = parsed else {
                 let start = skip_whitespace_at(window, 0);
                 if complete
@@ -730,14 +792,18 @@ impl Lazy {
                 {
                     wanted.push(self.section_range(prev, 0));
                 }
-                if first && let Some(end) = self.hinted_end() {
+                if matches!(scope, PageScope::FirstPage)
+                    && let Some(end) = self.hinted_end()
+                {
                     let mut speculative = wanted.clone();
                     speculative.push(0..end);
-                    if let plan @ Plan::Need(_) = self.sparse.plan_ranges(speculative, false) {
+                    if let plan @ Plan::Need(_) =
+                        self.sparse.plan_ranges(speculative, ReadAhead::Exact)
+                    {
                         return Some(plan);
                     }
                 }
-                return Some(self.sparse.plan_ranges(wanted, false));
+                return Some(self.sparse.plan_ranges(wanted, ReadAhead::Exact));
             };
             let _: bool = self.index.visited.insert(offset);
             self.sparse.offsets.push(offset);
@@ -793,9 +859,10 @@ impl Lazy {
     pub(crate) fn plan(
         &mut self,
         requested: PageRequest<&[u32]>,
-        render: bool,
+        purpose: Purpose,
         limits: &Limits,
     ) -> Plan {
+        let render = purpose == Purpose::Render;
         if self.stalled.get() {
             return Plan::Fallback;
         }
@@ -810,7 +877,7 @@ impl Lazy {
                 let outstanding = self.sparse.ranges(&backlog, 0);
                 if !outstanding.is_empty() {
                     self.frontier = frontier;
-                    return Plan::Need(self.sparse.round_with(outstanding, true));
+                    return Plan::Need(self.sparse.round_with(outstanding, Overflow::Carry));
                 }
             } else {
                 let probing = self.phase == Phase::Probe;
@@ -820,7 +887,9 @@ impl Lazy {
                 }
                 if frontier.as_ref().is_some_and(Frontier::ready) {
                     self.frontier = frontier;
-                    return self.sparse.plan_requests(misses, true, true);
+                    return self
+                        .sparse
+                        .plan_requests(misses, ReadAhead::Widen, Overflow::Carry);
                 }
             }
         }
@@ -832,23 +901,29 @@ impl Lazy {
             return Plan::Fallback;
         }
         let stop_after = requested.stop_after();
-        let first = stop_after == Some(1);
-        if let Some(plan) = self.index(first, limits) {
+        let scope = if stop_after == Some(1) {
+            PageScope::FirstPage
+        } else {
+            PageScope::Selection
+        };
+        if let Some(plan) = self.index(scope, limits) {
             return plan;
         }
         let mut repaired = false;
-        let result = self.document(limits, false).and_then(|document| {
-            let walked = Frontier::walk(
-                &mut frontier,
-                &document,
-                &self.sparse,
-                requested,
-                render,
-                self.phase == Phase::Prefetch,
-            );
-            repaired = document.was_repaired();
-            walked
-        });
+        let result = self
+            .document(limits, PendingReads::Continue)
+            .and_then(|document| {
+                let walked = Frontier::walk(
+                    &mut frontier,
+                    &document,
+                    &self.sparse,
+                    requested,
+                    purpose,
+                    self.phase,
+                );
+                repaired = document.was_repaired();
+                walked
+            });
         if repaired {
             self.sparse.missing.get_mut().clear();
             return Plan::Fallback;
@@ -856,14 +931,17 @@ impl Lazy {
         self.frontier = frontier;
         if self.sparse.misses() != 0 {
             let wanted = mem::take(self.sparse.missing.get_mut());
-            if first && let Some(end) = self.hinted_end() {
+            if matches!(scope, PageScope::FirstPage)
+                && let Some(end) = self.hinted_end()
+            {
                 let mut speculative = wanted.clone();
                 speculative.push(0..end);
-                if let plan @ Plan::Need(_) = self.sparse.plan_ranges(speculative, true) {
+                if let plan @ Plan::Need(_) = self.sparse.plan_ranges(speculative, ReadAhead::Widen)
+                {
                     return plan;
                 }
             }
-            return self.sparse.plan_ranges(wanted, true);
+            return self.sparse.plan_ranges(wanted, ReadAhead::Widen);
         }
         match result {
             Ok(Some(failure)) => Plan::Failed(failure),
@@ -879,13 +957,13 @@ impl Lazy {
     pub fn plan_with_recovery(
         &mut self,
         requested: PageRequest<&[u32]>,
-        render: bool,
+        purpose: Purpose,
         limits: &Limits,
-        recover: bool,
+        recovery: Recovery,
     ) -> Plan {
         if !self.fallback {
-            if !recover {
-                let plan = self.plan(requested, render, limits);
+            if matches!(recovery, Recovery::Lazy) {
+                let plan = self.plan(requested, purpose, limits);
                 let rounds = self.rounds.get().saturating_add(1);
                 self.rounds.set(rounds);
                 if !matches!(plan, Plan::Fallback)
@@ -1067,7 +1145,7 @@ fn invoked_names(data: &[u8], mut visit: impl FnMut(&[u8])) {
     }
 }
 
-fn references(dict: &Dict, refs: &mut Vec<ObjRef>, render: bool) {
+fn references(dict: &Dict, refs: &mut Vec<ObjRef>, purpose: Purpose) {
     let object_type = dict.get(b"Type").and_then(Object::as_name);
     if matches!(object_type, Some(b"Page" | b"Pages" | b"Catalog")) {
         return;
@@ -1082,21 +1160,21 @@ fn references(dict: &Dict, refs: &mut Vec<ObjRef>, render: bool) {
         if key == b"XObject" {
             continue;
         }
-        if !render
+        if purpose == Purpose::Text
             && (TEXT_SKIPPED_KEYS.contains(&key.as_slice())
                 || annotation && !widget && key == b"AP")
         {
             continue;
         }
-        collect(value, refs, render);
+        collect(value, refs, purpose);
     }
 }
-fn collect(object: &Object, refs: &mut Vec<ObjRef>, render: bool) {
+fn collect(object: &Object, refs: &mut Vec<ObjRef>, purpose: Purpose) {
     match object {
         Object::Ref(reference) => refs.push(*reference),
-        Object::Dict(dict) => references(dict, refs, render),
-        Object::Stream(stream) => references(&stream.dict, refs, render),
-        Object::Array(items) => items.iter().for_each(|item| collect(item, refs, render)),
+        Object::Dict(dict) => references(dict, refs, purpose),
+        Object::Stream(stream) => references(&stream.dict, refs, purpose),
+        Object::Array(items) => items.iter().for_each(|item| collect(item, refs, purpose)),
         Object::Null
         | Object::Bool(_)
         | Object::Integer(_)
@@ -1108,7 +1186,7 @@ fn collect(object: &Object, refs: &mut Vec<ObjRef>, render: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lazy, Plan, Tuning, invoked_names};
+    use super::{Lazy, Plan, Purpose, Recovery, Tuning, invoked_names};
     use crate::document::PageRequest;
     use crate::failure::FailureCode;
     use crate::inspection::Limits;
@@ -1182,7 +1260,7 @@ mod tests {
         );
         let request = PageRequest::Indexes(Some(&[1][..]));
         for _ in 0_i32..16_i32 {
-            match lazy.plan(request, false, &limits) {
+            match lazy.plan(request, Purpose::Text, &limits) {
                 Plan::Need(ranges) => {
                     for range in ranges {
                         assert!(!range.contains(&excluded), "read unselected resources");
@@ -1198,12 +1276,15 @@ mod tests {
                     assert_eq!(indexes, Some(vec![1]));
                     let missing = PageRequest::Indexes(Some(&[2][..]));
                     let Plan::Failed(failure) =
-                        lazy.plan_with_recovery(missing, false, &limits, false)
+                        lazy.plan_with_recovery(missing, Purpose::Text, &limits, Recovery::Lazy)
                     else {
                         panic!("out-of-range selection did not fail");
                     };
                     assert_eq!(failure.code, FailureCode::InvalidPdf);
-                    assert!(matches!(lazy.plan(request, false, &limits), Plan::Ready));
+                    assert!(matches!(
+                        lazy.plan(request, Purpose::Text, &limits),
+                        Plan::Ready
+                    ));
                     return;
                 }
                 Plan::Failed(_) | Plan::Fallback | Plan::Full(_) => {
@@ -1256,7 +1337,7 @@ mod tests {
             },
         );
         for _ in 0_i32..64_i32 {
-            match lazy.plan_with_recovery(request, false, &limits, false) {
+            match lazy.plan_with_recovery(request, Purpose::Text, &limits, Recovery::Lazy) {
                 Plan::Need(ranges) | Plan::Full(ranges) if !ranges.is_empty() => {
                     for range in ranges {
                         assert!(lazy.feed(range.start, &bytes[range.clone()]));
@@ -1364,7 +1445,7 @@ mod tests {
         );
         let mut runs = 0_u32;
         for _ in 0_i32..64_i32 {
-            match lazy.plan_with_recovery(request, false, &limits, false) {
+            match lazy.plan_with_recovery(request, Purpose::Text, &limits, Recovery::Lazy) {
                 Plan::Need(ranges) if !ranges.is_empty() => {
                     for range in ranges {
                         assert!(lazy.feed(range.start, &bytes[range.clone()]));
@@ -1427,7 +1508,7 @@ mod tests {
         );
         let mut runs = 0_u32;
         for _ in 0_i32..128_i32 {
-            match lazy.plan_with_recovery(request, false, &limits, false) {
+            match lazy.plan_with_recovery(request, Purpose::Text, &limits, Recovery::Lazy) {
                 Plan::Need(ranges) if !ranges.is_empty() => {
                     for range in ranges {
                         assert!(lazy.feed(range.start, &bytes[range.clone()]));
@@ -1501,7 +1582,7 @@ mod tests {
         );
         let mut stalls = 0_u32;
         for _ in 0_i32..64_i32 {
-            match lazy.plan_with_recovery(request, false, &limits, false) {
+            match lazy.plan_with_recovery(request, Purpose::Text, &limits, Recovery::Lazy) {
                 Plan::Need(ranges) | Plan::Full(ranges) if !ranges.is_empty() => {
                     for range in ranges {
                         assert!(lazy.feed(range.start, &bytes[range.clone()]));
@@ -1562,7 +1643,7 @@ mod tests {
             let bound = lazy.round_cap() + bytes.len().div_ceil(512) + 8;
             let mut lazy_rounds = 0_usize;
             let settled = (0..bound).find_map(|_| {
-                match lazy.plan_with_recovery(request, false, &limits, false) {
+                match lazy.plan_with_recovery(request, Purpose::Text, &limits, Recovery::Lazy) {
                     Plan::Need(ranges) => {
                         lazy_rounds += 1;
                         for range in ranges {
@@ -1592,7 +1673,7 @@ mod tests {
     fn settle(
         bytes: &[u8],
         request: PageRequest<&[u32]>,
-        render: bool,
+        purpose: Purpose,
         mut inspect: impl FnMut(&Range<usize>),
     ) -> (Vec<String>, usize) {
         let limits = text_limits();
@@ -1610,7 +1691,7 @@ mod tests {
             },
         );
         for round in 1..=256 {
-            match lazy.plan_with_recovery(request, render, &limits, false) {
+            match lazy.plan_with_recovery(request, purpose, &limits, Recovery::Lazy) {
                 Plan::Need(ranges) => {
                     for range in ranges {
                         inspect(&range);
@@ -1701,7 +1782,7 @@ mod tests {
         let (pages, _) = settle(
             &bytes,
             PageRequest::Indexes(Some(&[0][..])),
-            false,
+            Purpose::Text,
             |range| {
                 for offset in skipped {
                     assert!(!range.contains(&offset), "text plan read {range:?}");
@@ -1714,7 +1795,7 @@ mod tests {
         drop(settle(
             &bytes,
             PageRequest::Indexes(Some(&[0][..])),
-            true,
+            Purpose::Render,
             |range| {
                 image_read |= range.contains(&skipped[0]);
             },
@@ -1765,7 +1846,12 @@ mod tests {
             objects.push((page + 2, "<< /Font << /F1 5 0 R >> >>".to_owned()));
         }
         let bytes = build(&objects);
-        let (pages, rounds) = settle(&bytes, PageRequest::First(widen(total)), false, |_| {});
+        let (pages, rounds) = settle(
+            &bytes,
+            PageRequest::First(widen(total)),
+            Purpose::Text,
+            |_| {},
+        );
         assert_eq!(pages.len(), 40);
         assert!(rounds <= 12, "page walk took {rounds} rounds");
     }

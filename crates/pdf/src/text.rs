@@ -1,5 +1,5 @@
-use crate::diagnostics::PageScan;
-use crate::display::{Matrix, multiply};
+use crate::diagnostics::{GlyphSource, PageScan};
+use crate::display::{Matrix, PaintOp, Visibility, multiply};
 use crate::edit::form_import::badge_form;
 use crate::num::f64_to_i64;
 use crate::num::widen;
@@ -650,15 +650,19 @@ impl Interpreter<'_, '_, '_> {
         }
     }
 
-    fn diagnose_glyph(
-        &mut self,
-        extracted: &str,
-        spanned: bool,
-        bounds: Option<[f64; 4]>,
-        invisible: bool,
-    ) {
+    fn diagnose_glyph(&mut self, extracted: &str, bounds: Option<[f64; 4]>, state: &GState) {
+        let source = if self.actual.is_some() {
+            GlyphSource::ActualText
+        } else {
+            GlyphSource::Font
+        };
+        let visibility = if state.invisible_text {
+            Visibility::Hidden
+        } else {
+            Visibility::Visible
+        };
         if let Some(scan) = self.scan.as_deref_mut() {
-            scan.glyph(extracted, spanned, bounds, invisible);
+            scan.glyph(extracted, source, bounds, visibility);
         }
     }
 
@@ -792,8 +796,8 @@ impl Interpreter<'_, '_, '_> {
         result
     }
 
-    fn extend(&mut self, text: &str, visible: bool, spaced: bool) {
-        if spaced && visible {
+    fn extend(&mut self, text: &str, visibility: Visibility, join: Join) {
+        if matches!((join, visibility), (Join::Spaced, Visibility::Visible)) {
             let tail_space = self
                 .pending
                 .text
@@ -986,7 +990,7 @@ impl Interpreter<'_, '_, '_> {
         self.scopes
     }
 
-    fn paint(&mut self, path: &mut PathBuilder, state: &GState, stroke: bool) {
+    fn paint(&mut self, path: &mut PathBuilder, state: &GState, op: PaintOp) {
         let [a, b, c, d, _, _] = state.ctm;
         let width = state.line_width.abs() * (a * d - b * c).abs().sqrt();
         let (page_width, page_height) = self.page_extent;
@@ -997,7 +1001,7 @@ impl Interpreter<'_, '_, '_> {
             if frame {
                 continue;
             }
-            if stroke {
+            if matches!(op, PaintOp::Stroke) {
                 self.push_ruling([x0, y0, x1, y0], width);
                 self.push_ruling([x0, y1, x1, y1], width);
                 self.push_ruling([x0, y0, x0, y1], width);
@@ -1018,7 +1022,7 @@ impl Interpreter<'_, '_, '_> {
                 }
             }
         }
-        if stroke {
+        if matches!(op, PaintOp::Stroke) {
             for segment in &path.segments {
                 self.push_ruling(*segment, width);
             }
@@ -1073,12 +1077,14 @@ impl Interpreter<'_, '_, '_> {
             }
             OP_CLOSE => path.close(self.ruling_cap),
             OP_NO_PAINT => path.clear(),
-            OP_STROKE | OP_FILL_STROKE | OP_FILL_STROKE_EO => self.paint(path, state, true),
+            OP_STROKE | OP_FILL_STROKE | OP_FILL_STROKE_EO => {
+                self.paint(path, state, PaintOp::Stroke);
+            }
             OP_CLOSE_STROKE | OP_CLOSE_FILL_STROKE | OP_CLOSE_FILL_STROKE_EO => {
                 path.close(self.ruling_cap);
-                self.paint(path, state, true);
+                self.paint(path, state, PaintOp::Stroke);
             }
-            OP_FILL | OP_FILL_OLD | OP_FILL_EO => self.paint(path, state, false),
+            OP_FILL | OP_FILL_OLD | OP_FILL_EO => self.paint(path, state, PaintOp::Fill),
             _ => return false,
         }
         true
@@ -1157,12 +1163,7 @@ impl Interpreter<'_, '_, '_> {
             let end = at(pen_x + step_x, pen_y + step_y);
             let in_form = usable && !self.clip.is_some_and(|clip| outside(bounds, clip));
             if DIAGNOSTICS {
-                self.diagnose_glyph(
-                    glyph_text,
-                    spanned,
-                    in_form.then_some(bounds),
-                    state.invisible_text,
-                );
+                self.diagnose_glyph(glyph_text, in_form.then_some(bounds), state);
             } else if in_form {
                 let visible = spanned || glyph_text.chars().any(|ch| !ch.is_whitespace());
                 let mut join = self.join(origin, direction, effective_size, entry.space_gap);
@@ -1185,7 +1186,15 @@ impl Interpreter<'_, '_, '_> {
                     join = Join::Split;
                 }
                 if matches!(join, Join::Same | Join::Spaced) {
-                    self.extend(glyph_text, visible, join == Join::Spaced);
+                    self.extend(
+                        glyph_text,
+                        if visible {
+                            Visibility::Visible
+                        } else {
+                            Visibility::Hidden
+                        },
+                        join,
+                    );
                     if visible {
                         self.merge_bounds(bounds);
                         self.pending.bold &= style.0;
@@ -2274,15 +2283,11 @@ mod tests {
         document: &Document<'_>,
         page: &Page,
         limits: &Limits,
-        split_repositioned: bool,
+        reposition: Reposition,
         session: &mut Session,
     ) -> Outcome<PageContent> {
         let capture = Capture {
-            reposition: if split_repositioned {
-                Reposition::Split
-            } else {
-                Reposition::Join
-            },
+            reposition,
             structure: false,
             split_style: false,
             skip_rulings: false,
@@ -2297,7 +2302,7 @@ mod tests {
             &document,
             pages.first().unwrap(),
             limits,
-            false,
+            Reposition::Join,
             &mut Session::default(),
         )
         .map(|content| content.items())
@@ -2553,10 +2558,23 @@ mod tests {
         let document = Document::open(&bytes, &limits).unwrap();
         let pages = document.pages().unwrap();
         let page = pages.first().unwrap();
-        let merged =
-            extract_runs(&document, page, &limits, false, &mut Session::default()).unwrap();
+        let merged = extract_runs(
+            &document,
+            page,
+            &limits,
+            Reposition::Join,
+            &mut Session::default(),
+        )
+        .unwrap();
         assert_eq!(run_texts(&merged), ["abc def"]);
-        let split = extract_runs(&document, page, &limits, true, &mut Session::default()).unwrap();
+        let split = extract_runs(
+            &document,
+            page,
+            &limits,
+            Reposition::Split,
+            &mut Session::default(),
+        )
+        .unwrap();
         assert_eq!(run_texts(&split), ["abc", "def"]);
         assert_eq!(split.runs[0].direction, (1.0_f64, 0.0_f64));
     }
@@ -2787,7 +2805,8 @@ mod tests {
         let page = pages.first().unwrap();
         let mut session = Session::default();
         for _ in 0_i32..3_i32 {
-            let runs = extract_runs(&document, page, &limits, true, &mut session).unwrap();
+            let runs =
+                extract_runs(&document, page, &limits, Reposition::Split, &mut session).unwrap();
             assert_eq!(run_texts(&runs), ["Again"]);
         }
         assert_eq!(session.fonts.len(), 1);
@@ -2832,8 +2851,22 @@ mod tests {
         let document = Document::open(&bytes, &limits).unwrap();
         let pages = document.pages().unwrap();
         let mut session = Session::default();
-        let first = extract_runs(&document, &pages[0], &limits, true, &mut session).unwrap();
-        let second = extract_runs(&document, &pages[1], &limits, true, &mut session).unwrap();
+        let first = extract_runs(
+            &document,
+            &pages[0],
+            &limits,
+            Reposition::Split,
+            &mut session,
+        )
+        .unwrap();
+        let second = extract_runs(
+            &document,
+            &pages[1],
+            &limits,
+            Reposition::Split,
+            &mut session,
+        )
+        .unwrap();
         assert_eq!(run_texts(&first), ["Shared", "Form"]);
         assert_eq!(run_texts(&second), ["Shared"]);
         assert_eq!(session.fonts.len(), 1);
@@ -2851,7 +2884,14 @@ mod tests {
         let pages = document.pages().unwrap();
         let mut session = Session::default();
         for _ in 0_i32..3_i32 {
-            let content = extract_runs(&document, &pages[0], &limits, true, &mut session).unwrap();
+            let content = extract_runs(
+                &document,
+                &pages[0],
+                &limits,
+                Reposition::Split,
+                &mut session,
+            )
+            .unwrap();
             assert_eq!(run_texts(&content), ["Shared", "Form"]);
         }
         assert_eq!(session.forms.entries.len(), 1);
@@ -2875,7 +2915,14 @@ mod tests {
         let drawn_pages = drawn.pages().unwrap();
         let mut fresh = Session::default();
         for _ in 0_i32..2_i32 {
-            let content = extract_runs(&drawn, &drawn_pages[0], &limits, true, &mut fresh).unwrap();
+            let content = extract_runs(
+                &drawn,
+                &drawn_pages[0],
+                &limits,
+                Reposition::Split,
+                &mut fresh,
+            )
+            .unwrap();
             assert_eq!(run_texts(&content), ["After"]);
         }
         assert_eq!(fresh.forms.entries.len(), 0);
@@ -2913,7 +2960,16 @@ mod tests {
         let document = Document::open(&bytes, &limits).unwrap();
         let pages = document.pages().unwrap();
         let mut session = Session::default();
-        drop(extract_runs(&document, &pages[0], &limits, true, &mut session).unwrap());
+        drop(
+            extract_runs(
+                &document,
+                &pages[0],
+                &limits,
+                Reposition::Split,
+                &mut session,
+            )
+            .unwrap(),
+        );
         let (&hot_key, (hot, _)) = session.fonts.iter().next().unwrap();
         let shared_hot = Rc::clone(hot.as_ref().unwrap());
         session.generation = 100;
@@ -2925,7 +2981,14 @@ mod tests {
                     .insert(FontKey::Inline(u32::MAX, index), (None, 0)),
             );
         }
-        let runs = extract_runs(&document, &pages[0], &limits, true, &mut session).unwrap();
+        let runs = extract_runs(
+            &document,
+            &pages[0],
+            &limits,
+            Reposition::Split,
+            &mut session,
+        )
+        .unwrap();
         assert_eq!(run_texts(&runs), ["Hot"]);
         assert_eq!(session.fonts.len(), 1);
         let (kept, _) = &session.fonts[&hot_key];
@@ -2939,7 +3002,16 @@ mod tests {
         let document = Document::open(&bytes, &limits).unwrap();
         let pages = document.pages().unwrap();
         let mut session = Session::default();
-        drop(extract_runs(&document, &pages[0], &limits, true, &mut session).unwrap());
+        drop(
+            extract_runs(
+                &document,
+                &pages[0],
+                &limits,
+                Reposition::Split,
+                &mut session,
+            )
+            .unwrap(),
+        );
         session.generation = 100;
         for (age, index) in (0..=FONT_HORIZON + 1).zip(0_u32..) {
             drop(session.fonts.insert(
@@ -2954,7 +3026,16 @@ mod tests {
                     .insert(FontKey::Inline(u32::MAX - 1, index), (None, 0)),
             );
         }
-        drop(extract_runs(&document, &pages[0], &limits, true, &mut session).unwrap());
+        drop(
+            extract_runs(
+                &document,
+                &pages[0],
+                &limits,
+                Reposition::Split,
+                &mut session,
+            )
+            .unwrap(),
+        );
         let survivors = session
             .fonts
             .keys()

@@ -382,6 +382,12 @@ const SHA512_INITIAL: [u64; 8] = [
     0x5be0_cd19_137e_2179,
 ];
 
+#[derive(Clone, Copy)]
+pub(crate) enum Sha512Variant {
+    Sha384,
+    Sha512,
+}
+
 fn padded(data: &[u8], block: usize, length: &[u8]) -> Vec<u8> {
     let end = data.len().saturating_add(1).saturating_add(length.len());
     let zeros = end.wrapping_neg() & block.saturating_sub(1);
@@ -475,20 +481,19 @@ pub(crate) fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     digest
 }
 
-pub(crate) fn sha512(data: &[u8], truncated: bool) -> Vec<u8> {
-    sha512_parts(&[data], truncated)
+pub(crate) fn sha512(data: &[u8], variant: Sha512Variant) -> Vec<u8> {
+    sha512_parts(&[data], variant)
 }
 
 #[inline(never)]
-pub(crate) fn sha512_parts(parts: &[&[u8]], truncated: bool) -> Vec<u8> {
-    let initial = if truncated {
-        SHA384_INITIAL
-    } else {
-        SHA512_INITIAL
+pub(crate) fn sha512_parts(parts: &[&[u8]], variant: Sha512Variant) -> Vec<u8> {
+    let (initial, words) = match variant {
+        Sha512Variant::Sha384 => (SHA384_INITIAL, 6),
+        Sha512Variant::Sha512 => (SHA512_INITIAL, 8),
     };
     sha512_words(parts, initial)
         .into_iter()
-        .take(if truncated { 6 } else { 8 })
+        .take(words)
         .flat_map(u64::to_be_bytes)
         .collect()
 }

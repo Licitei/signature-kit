@@ -2,13 +2,25 @@ use alloc::rc::Rc;
 
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::object::{Dict, ObjRef, Object, Stream};
-use crate::pdf_cipher::{aes_cbc, rc4};
-use crate::pdf_hash::{md5, sha256, sha512};
+use crate::pdf_cipher::{Direction, aes_cbc, rc4};
+use crate::pdf_hash::{Sha512Variant, md5, sha256, sha512};
 
 const PASSWORD_PADDING: [u8; 32] = [
     0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,
     0x2e, 0x2e, 0x00, 0xb6, 0xd0, 0x68, 0x3e, 0x80, 0x2f, 0x0c, 0xa9, 0xfe, 0x64, 0x53, 0x69, 0x7a,
 ];
+
+#[derive(Clone, Copy)]
+enum KeySalt {
+    Aes,
+    Rc4,
+}
+
+#[derive(Clone, Copy)]
+enum Metadata {
+    Encrypted,
+    Plain,
+}
 
 #[derive(Clone, Copy)]
 enum Cipher {
@@ -45,6 +57,11 @@ impl Encryption {
             .or_else(|_| u32::try_from(flags).map(u32::cast_signed))
             .ok()?;
         let encrypt_metadata = !matches!(dict.get(b"EncryptMetadata"), Some(Object::Bool(false)));
+        let metadata = if encrypt_metadata {
+            Metadata::Encrypted
+        } else {
+            Metadata::Plain
+        };
         let key = match (version, revision) {
             (1 | 2, 2 | 3) | (4, 4) => {
                 let id = trailer.get(b"ID")?.as_array()?.first()?.as_string()?;
@@ -53,9 +70,9 @@ impl Encryption {
                 } else {
                     legacy_key_length(dict, version)?
                 };
-                legacy_key(dict, id, revision, len, permissions, encrypt_metadata)?
+                legacy_key(dict, id, revision, len, permissions, metadata)?
             }
-            (5, 5 | 6) => aes256_key(dict, revision, permissions, encrypt_metadata)?.to_vec(),
+            (5, 5 | 6) => aes256_key(dict, revision, permissions, metadata)?.to_vec(),
             _ => return None,
         };
         let stream = default_cipher(dict, b"StmF", version)?;
@@ -79,8 +96,8 @@ impl Encryption {
     fn decrypt_bytes(&self, data: &mut Vec<u8>, cipher: Cipher, reference: ObjRef) {
         match cipher {
             Cipher::Identity => (),
-            Cipher::Rc4 => rc4(data, &self.object_key(reference, false)),
-            Cipher::Aes128 => decrypt_aes(data, &self.object_key(reference, true)),
+            Cipher::Rc4 => rc4(data, &self.object_key(reference, KeySalt::Rc4)),
+            Cipher::Aes128 => decrypt_aes(data, &self.object_key(reference, KeySalt::Aes)),
             Cipher::Aes256 => decrypt_aes(data, &self.key),
         }
     }
@@ -160,12 +177,12 @@ impl Encryption {
         }
     }
 
-    fn object_key(&self, reference: ObjRef, aes: bool) -> Vec<u8> {
+    fn object_key(&self, reference: ObjRef, salt: KeySalt) -> Vec<u8> {
         let [low, middle, high, _] = reference.number.to_le_bytes();
         let mut input = self.key.clone();
         input.extend([low, middle, high]);
         input.extend(reference.generation.to_le_bytes());
-        if aes {
+        if matches!(salt, KeySalt::Aes) {
             input.extend(b"sAlT");
         }
         md5(&input)
@@ -197,7 +214,7 @@ fn decrypt_aes(data: &mut Vec<u8>, key: &[u8]) {
     let Some((iv, ciphertext)) = data.split_first_chunk_mut::<16>() else {
         return;
     };
-    if aes_cbc(ciphertext, key, *iv, true).is_none() {
+    if aes_cbc(ciphertext, key, *iv, Direction::Decrypt).is_none() {
         return;
     }
     let len = ciphertext.len();
@@ -263,7 +280,7 @@ fn legacy_key(
     revision: i64,
     len: usize,
     permissions: i32,
-    encrypt_metadata: bool,
+    metadata: Metadata,
 ) -> Option<Vec<u8>> {
     let owner: &[u8; 32] = dict.get(b"O")?.as_string()?.try_into().ok()?;
     let user: &[u8; 32] = dict.get(b"U")?.as_string()?.try_into().ok()?;
@@ -271,7 +288,7 @@ fn legacy_key(
     input.extend(owner);
     input.extend(permissions.to_le_bytes());
     input.extend(id);
-    if revision >= 4 && !encrypt_metadata {
+    if revision >= 4 && matches!(metadata, Metadata::Plain) {
         input.extend([0xff; 4]);
     }
     let mut digest = md5(&input);
@@ -350,13 +367,13 @@ fn revision_six_hash(salt: [u8; 8]) -> Option<[u8; 32]> {
         for _ in 0_u8..64 {
             cipher.extend(&hash);
         }
-        aes_cbc(&mut cipher, key, *iv, false)?;
+        aes_cbc(&mut cipher, key, *iv, Direction::Encrypt)?;
         let head = cipher.first_chunk::<16>()?;
         let sum: u16 = head.iter().map(|&byte| u16::from(byte)).sum();
         hash = match sum.checked_rem(3)? {
             0 => sha256(&cipher).to_vec(),
-            1 => sha512(&cipher, true),
-            _ => sha512(&cipher, false),
+            1 => sha512(&cipher, Sha512Variant::Sha384),
+            _ => sha512(&cipher, Sha512Variant::Sha512),
         };
         if round >= 64 && u16::from(*cipher.last()?) <= round.saturating_sub(32) {
             return hash.first_chunk().copied();
@@ -369,7 +386,7 @@ fn aes256_key(
     dict: &Dict,
     revision: i64,
     permissions: i32,
-    encrypt_metadata: bool,
+    metadata: Metadata,
 ) -> Option<[u8; 32]> {
     let user = dict.get(b"U")?.as_string()?;
     let (expected, salts) = user.split_first_chunk::<32>()?;
@@ -386,10 +403,13 @@ fn aes256_key(
         return None;
     }
     let mut key: [u8; 32] = dict.get(b"UE")?.as_string()?.try_into().ok()?;
-    aes_cbc(&mut key, &hash(*key_salt)?, [0; 16], true)?;
+    aes_cbc(&mut key, &hash(*key_salt)?, [0; 16], Direction::Decrypt)?;
     let mut perms: [u8; 16] = dict.get(b"Perms")?.as_string()?.try_into().ok()?;
-    aes_cbc(&mut perms, &key, [0; 16], true)?;
-    let metadata_flag = if encrypt_metadata { b'T' } else { b'F' };
+    aes_cbc(&mut perms, &key, [0; 16], Direction::Decrypt)?;
+    let metadata_flag = match metadata {
+        Metadata::Encrypted => b'T',
+        Metadata::Plain => b'F',
+    };
     (perms.starts_with(&permissions.to_le_bytes())
         && perms.get(4..12) == Some(&[0xff, 0xff, 0xff, 0xff, metadata_flag, b'a', b'd', b'b']))
     .then_some(key)

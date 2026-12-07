@@ -104,9 +104,9 @@ pub(crate) struct Line {
 }
 
 impl Line {
-    fn accepts(&self, frags: &[Frag<'_>], frag: &Frag<'_>) -> Option<bool> {
+    fn accepts(&self, frags: &[Frag<'_>], frag: &Frag<'_>) -> Option<Script> {
         if (self.center - frag.center()).abs() <= SAME_LINE * self.height.min(frag.height()) {
-            return Some(false);
+            return Some(Script::Baseline);
         }
         let mixed = frag.size <= SCRIPT_RATIO * self.size || self.least <= SCRIPT_RATIO * frag.size;
         (mixed
@@ -115,13 +115,13 @@ impl Line {
                 .iter()
                 .filter_map(|&member| frags.get(member))
                 .any(|member| scripted(member, frag) || scripted(frag, member)))
-        .then_some(true)
+        .then_some(Script::Scripted)
     }
 
-    fn admit(&mut self, index: usize, frag: &Frag<'_>, scripted: bool) {
+    fn admit(&mut self, index: usize, frag: &Frag<'_>, script: Script) {
         self.members.push(index);
         self.height = self.height.min(frag.height());
-        if scripted && self.size <= SCRIPT_RATIO * frag.size {
+        if matches!(script, Script::Scripted) && self.size <= SCRIPT_RATIO * frag.size {
             self.center = frag.center();
         }
         self.size = self.size.max(frag.size);
@@ -219,9 +219,47 @@ pub(crate) enum Band {
 }
 
 #[derive(Clone, Copy)]
+enum CutOrder {
+    ColumnsFirst,
+    RowsFirst,
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Ascending,
+    Descending,
+}
+
+#[derive(Clone, Copy)]
 enum FragOrder {
     Center,
     X0,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the internal ABI shares this enum with the WASM crate"
+)]
+pub enum RunningContent {
+    Drop,
+    Keep,
+}
+
+#[derive(Clone, Copy)]
+enum Script {
+    Baseline,
+    Scripted,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the internal ABI shares this enum with the WASM crate"
+)]
+pub enum TableMerge {
+    AcrossPages,
+    PerPage,
 }
 
 struct Piece {
@@ -711,7 +749,7 @@ fn by_start(
     blocks: &[Block],
     ids: &[usize],
     key: fn(&Block) -> (f64, f64),
-    descending: bool,
+    direction: Direction,
 ) -> Vec<usize> {
     let mut sorted: Vec<usize> = ids.to_vec();
     sort_unstable_with(
@@ -720,10 +758,9 @@ fn by_start(
             (Some(left), Some(right)) => {
                 let (left_start, _) = key(left);
                 let (right_start, _) = key(right);
-                if descending {
-                    compare(right_start, left_start)
-                } else {
-                    compare(left_start, right_start)
+                match direction {
+                    Direction::Ascending => compare(left_start, right_start),
+                    Direction::Descending => compare(right_start, left_start),
                 }
             }
             _ => Ordering::Equal,
@@ -737,14 +774,13 @@ fn cut_bands(
     ids: &[usize],
     out: &mut Vec<Vec<usize>>,
     key: fn(&Block) -> (f64, f64),
-    descending: bool,
+    direction: Direction,
 ) {
-    let sorted = by_start(blocks, ids, key, descending);
+    let sorted = by_start(blocks, ids, key, direction);
     let mut band: Vec<usize> = Vec::new();
-    let mut frontier = if descending {
-        f64::INFINITY
-    } else {
-        f64::NEG_INFINITY
+    let mut frontier = match direction {
+        Direction::Ascending => f64::NEG_INFINITY,
+        Direction::Descending => f64::INFINITY,
     };
     for id in sorted {
         let Some(block) = blocks.get(id) else {
@@ -752,24 +788,21 @@ fn cut_bands(
         };
         let (start, end) = key(block);
         let separated = !band.is_empty()
-            && if descending {
-                start <= frontier
-            } else {
-                start >= frontier
+            && match direction {
+                Direction::Ascending => start >= frontier,
+                Direction::Descending => start <= frontier,
             };
         if separated {
             out.push(mem::take(&mut band));
-            frontier = if descending {
-                f64::INFINITY
-            } else {
-                f64::NEG_INFINITY
+            frontier = match direction {
+                Direction::Ascending => f64::NEG_INFINITY,
+                Direction::Descending => f64::INFINITY,
             };
         }
         band.push(id);
-        frontier = if descending {
-            frontier.min(end)
-        } else {
-            frontier.max(end)
+        frontier = match direction {
+            Direction::Ascending => frontier.max(end),
+            Direction::Descending => frontier.min(end),
         };
     }
     if !band.is_empty() {
@@ -795,7 +828,7 @@ fn reading_order(
     blocks: &[Block],
     ids: Vec<usize>,
     depth: usize,
-    columns_first: bool,
+    cut_order: CutOrder,
     out: &mut Vec<usize>,
 ) {
     if ids.len() <= 1 || depth >= MAX_CUT_DEPTH {
@@ -809,18 +842,36 @@ fn reading_order(
         return;
     }
     let mut bands: Vec<Vec<usize>> = Vec::new();
-    if columns_first {
-        cut_bands(blocks, &ids, &mut bands, horizontal_key, false);
+    if matches!(cut_order, CutOrder::ColumnsFirst) {
+        cut_bands(
+            blocks,
+            &ids,
+            &mut bands,
+            horizontal_key,
+            Direction::Ascending,
+        );
         if bands.len() < 2 || !bands.iter().all(|band| flowing(blocks, band)) {
             bands.clear();
         }
     }
     if bands.is_empty() {
-        cut_bands(blocks, &ids, &mut bands, vertical_key, true);
+        cut_bands(
+            blocks,
+            &ids,
+            &mut bands,
+            vertical_key,
+            Direction::Descending,
+        );
     }
     if bands.len() < 2 {
         bands.clear();
-        cut_bands(blocks, &ids, &mut bands, horizontal_key, false);
+        cut_bands(
+            blocks,
+            &ids,
+            &mut bands,
+            horizontal_key,
+            Direction::Ascending,
+        );
     }
     if bands.len() < 2 {
         let mut sorted = ids;
@@ -829,7 +880,7 @@ fn reading_order(
         return;
     }
     for band in bands {
-        reading_order(blocks, band, depth.saturating_add(1), columns_first, out);
+        reading_order(blocks, band, depth.saturating_add(1), cut_order, out);
     }
 }
 
@@ -1471,7 +1522,12 @@ fn flow_region(
     }
     let ids: Vec<usize> = (0..blocks.len()).collect();
     let mut order: Vec<usize> = Vec::with_capacity(blocks.len());
-    reading_order(&blocks, ids, 0, context.mode.markdown, &mut order);
+    let cut_order = if context.mode.markdown {
+        CutOrder::ColumnsFirst
+    } else {
+        CutOrder::RowsFirst
+    };
+    reading_order(&blocks, ids, 0, cut_order, &mut order);
     let view = View {
         frags,
         segments: &segments,
@@ -2045,11 +2101,15 @@ fn continuation_tables(
     )
 }
 
-fn merge_tables(layouts: &mut [PageLayout], pages: &[Vec<MdBlock>], drop_running: bool) {
+fn merge_tables(
+    layouts: &mut [PageLayout],
+    pages: &[Vec<MdBlock>],
+    running_content: RunningContent,
+) {
     if pages.len() < 2 {
         return;
     }
-    let running = if drop_running {
+    let running = if matches!(running_content, RunningContent::Drop) {
         running_keys(
             &pages
                 .iter()
@@ -2104,7 +2164,7 @@ fn merged_document_tables(
     document: &Document<'_>,
     selected: &[(usize, &Page)],
     limits: &Limits,
-    drop_running: bool,
+    running: RunningContent,
 ) -> Outcome<Vec<Table>> {
     let mode = Mode {
         aligned: true,
@@ -2131,7 +2191,7 @@ fn merged_document_tables(
         .iter()
         .map(|layout| page_blocks(&layout.md, None, metrics, &Words::default()))
         .collect();
-    merge_tables(&mut layouts, &blocks, drop_running);
+    merge_tables(&mut layouts, &blocks, running);
     Ok(layouts
         .into_iter()
         .flat_map(|layout| layout.tables)
@@ -2156,7 +2216,15 @@ fn markdown_pages(
         })
         .collect();
     if options.merge_across_pages && pages.len() >= 2 {
-        merge_tables(layouts, &pages, options.drop_running);
+        merge_tables(
+            layouts,
+            &pages,
+            if options.drop_running {
+                RunningContent::Drop
+            } else {
+                RunningContent::Keep
+            },
+        );
         for (layout, blocks) in layouts.iter().zip(&mut pages) {
             blocks.retain_mut(|block| {
                 let Some(table) = block
@@ -2221,18 +2289,12 @@ pub fn document_tables(
     bytes: &[u8],
     page_indexes: PageRequest<&[u32]>,
     limits: &Limits,
-    merge_across_pages: bool,
-    drop_running: bool,
+    merge: TableMerge,
+    running: RunningContent,
 ) -> Outcome<Vec<Table>> {
     let document = Document::open(bytes, limits)?;
     let pages = document.selected_page_entries(page_indexes)?;
-    opened_tables(
-        &document,
-        &borrow_pages(&pages),
-        limits,
-        merge_across_pages,
-        drop_running,
-    )
+    opened_tables(&document, &borrow_pages(&pages), limits, merge, running)
 }
 
 #[inline(never)]
@@ -2244,11 +2306,11 @@ pub fn opened_tables(
     document: &Document<'_>,
     selected: &[(usize, &Page)],
     limits: &Limits,
-    merge_across_pages: bool,
-    drop_running: bool,
+    merge: TableMerge,
+    running: RunningContent,
 ) -> Outcome<Vec<Table>> {
-    if merge_across_pages {
-        return merged_document_tables(document, selected, limits, drop_running);
+    if matches!(merge, TableMerge::AcrossPages) {
+        return merged_document_tables(document, selected, limits, running);
     }
     let mode = Mode {
         markdown: false,
@@ -2811,8 +2873,8 @@ mod structure_tests {
             bytes,
             PageRequest::Indexes(None),
             &text_limits(),
-            false,
-            true,
+            TableMerge::PerPage,
+            RunningContent::Drop,
         )
         .unwrap()
     }
@@ -3239,8 +3301,8 @@ mod structure_tests {
             &bytes,
             PageRequest::Indexes(Some(&[1])),
             &text_limits(),
-            false,
-            true,
+            TableMerge::PerPage,
+            RunningContent::Drop,
         )
         .unwrap();
         assert_eq!(second.len(), 1);
@@ -3249,8 +3311,8 @@ mod structure_tests {
             &bytes,
             PageRequest::Indexes(Some(&[5])),
             &text_limits(),
-            false,
-            true,
+            TableMerge::PerPage,
+            RunningContent::Drop,
         )
         .unwrap_err();
         assert_eq!(missing.code, FailureCode::InvalidPdf);
@@ -3284,8 +3346,8 @@ mod structure_tests {
             &bytes,
             PageRequest::Indexes(None),
             &text_limits(),
-            true,
-            true,
+            TableMerge::AcrossPages,
+            RunningContent::Drop,
         )
         .unwrap();
         assert_eq!(tables.len(), 1);
@@ -3325,8 +3387,8 @@ mod structure_tests {
             &bytes,
             PageRequest::Indexes(None),
             &text_limits(),
-            true,
-            true,
+            TableMerge::AcrossPages,
+            RunningContent::Drop,
         )
         .unwrap();
         assert_eq!(tables.len(), 1);
@@ -3617,8 +3679,8 @@ mod structure_tests {
                 &bytes,
                 PageRequest::Indexes(None),
                 &limits,
-                false,
-                true,
+                TableMerge::PerPage,
+                RunningContent::Drop,
             )));
             drop(black_box(document_text(
                 &bytes,
@@ -3645,8 +3707,14 @@ mod structure_tests {
                 document_text(&bytes, PageRequest::Indexes(None), &tight, options).unwrap_err();
             assert_eq!(error.code, FailureCode::LimitExceeded);
         }
-        let error =
-            document_tables(&bytes, PageRequest::Indexes(None), &tight, false, true).unwrap_err();
+        let error = document_tables(
+            &bytes,
+            PageRequest::Indexes(None),
+            &tight,
+            TableMerge::PerPage,
+            RunningContent::Drop,
+        )
+        .unwrap_err();
         assert_eq!(error.code, FailureCode::LimitExceeded);
         assert_eq!(
             document_text(&bytes, PageRequest::Indexes(Some(&[0])), &tight, PLAIN).unwrap(),
@@ -3758,8 +3826,8 @@ mod structure_tests {
                 &bytes,
                 PageRequest::Indexes(None),
                 &text_limits(),
-                false,
-                true,
+                TableMerge::PerPage,
+                RunningContent::Drop,
             )
             .unwrap(),
         );
@@ -4213,8 +4281,13 @@ mod structure_tests {
             blocks in prop::collection::vec(block_strategy(), 0..64),
             columns_first in any::<bool>(),
         ) {
+            let cut_order = if columns_first {
+                CutOrder::ColumnsFirst
+            } else {
+                CutOrder::RowsFirst
+            };
             let mut order = Vec::new();
-            reading_order(&blocks, (0..blocks.len()).collect(), 0, columns_first, &mut order);
+            reading_order(&blocks, (0..blocks.len()).collect(), 0, cut_order, &mut order);
             order.sort_unstable();
             prop_assert_eq!(order, (0..blocks.len()).collect::<Vec<_>>());
         }

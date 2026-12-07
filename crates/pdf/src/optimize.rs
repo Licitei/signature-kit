@@ -109,6 +109,18 @@ pub struct OptimizedPdf {
     pub stats: OptimizeStats,
 }
 
+#[derive(Clone, Copy)]
+enum DictRole {
+    Plain,
+    Stream,
+}
+
+#[derive(Clone, Copy)]
+enum ImageRole {
+    Content,
+    Mask,
+}
+
 #[derive(Clone, Debug)]
 struct Prepared {
     data: Option<Vec<u8>>,
@@ -187,7 +199,11 @@ impl ObjectHasher {
         append_canonical(
             &mut canonical,
             &item.object,
-            matches!(item.object, Object::Stream(_)),
+            if matches!(item.object, Object::Stream(_)) {
+                DictRole::Stream
+            } else {
+                DictRole::Plain
+            },
             entries,
             document,
             self,
@@ -297,7 +313,11 @@ pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcom
             number,
             sanitized,
             options,
-            masks.contains(&number),
+            if masks.contains(&number) {
+                ImageRole::Mask
+            } else {
+                ImageRole::Content
+            },
             &placements,
             &mut cache,
             &mut stats,
@@ -871,7 +891,7 @@ fn transform_stream(
     number: u32,
     object: Object,
     options: OptimizeOptions,
-    is_mask: bool,
+    role: ImageRole,
     placements: &Placements,
     cache: &mut DecodeCache,
     stats: &mut OptimizeStats,
@@ -891,7 +911,7 @@ fn transform_stream(
             .image_bytes_before
             .saturating_add(u64::try_from(encoded_len).unwrap_or(u64::MAX));
     }
-    if is_image && !is_mask {
+    if is_image && matches!(role, ImageRole::Content) {
         let scale = placements.get(&number).and_then(|placement| {
             let dpi = f64::from(options.max_image_dpi?);
             (placement.dpi.round() > dpi).then_some(dpi / placement.dpi)
@@ -1148,7 +1168,7 @@ fn append_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 fn append_canonical(
     out: &mut Vec<u8>,
     object: &Object,
-    stream_dict: bool,
+    role: DictRole,
     entries: &Entries,
     document: &Document<'_>,
     hasher: &mut ObjectHasher,
@@ -1158,13 +1178,13 @@ fn append_canonical(
             out.push(b'a');
             append_len(out, items.len());
             for item in items {
-                append_canonical(out, item, false, entries, document, hasher);
+                append_canonical(out, item, DictRole::Plain, entries, document, hasher);
             }
         }
         Object::Bool(value) => out.push(u8::from(*value)),
         Object::Dict(dict) => {
             out.push(b'd');
-            append_canonical_dict(out, dict, stream_dict, entries, document, hasher);
+            append_canonical_dict(out, dict, role, entries, document, hasher);
         }
         Object::Integer(value) => {
             out.push(b'i');
@@ -1190,7 +1210,14 @@ fn append_canonical(
         }
         Object::Stream(stream) => {
             out.push(b's');
-            append_canonical_dict(out, &stream.dict, true, entries, document, hasher);
+            append_canonical_dict(
+                out,
+                &stream.dict,
+                DictRole::Stream,
+                entries,
+                document,
+                hasher,
+            );
         }
         Object::String(value) => {
             out.push(b't');
@@ -1202,7 +1229,7 @@ fn append_canonical(
 fn append_canonical_dict(
     out: &mut Vec<u8>,
     dict: &Dict,
-    stream_dict: bool,
+    role: DictRole,
     entries: &Entries,
     document: &Document<'_>,
     hasher: &mut ObjectHasher,
@@ -1223,11 +1250,11 @@ fn append_canonical_dict(
     }
     append_len(out, items.len());
     for (key, value) in items {
-        if stream_dict && key.as_slice() == b"Length" {
+        if matches!(role, DictRole::Stream) && key.as_slice() == b"Length" {
             continue;
         }
         append_bytes(out, key);
-        append_canonical(out, value, false, entries, document, hasher);
+        append_canonical(out, value, DictRole::Plain, entries, document, hasher);
     }
 }
 
@@ -1265,9 +1292,9 @@ fn prepared_size(document: &Document<'_>, item: &Prepared) -> u64 {
     }
 }
 
-fn sorted_dict_entries(dict: &Dict, stream_dict: bool) -> Vec<&(Vec<u8>, Object)> {
+fn sorted_dict_entries(dict: &Dict, role: DictRole) -> Vec<&(Vec<u8>, Object)> {
     let mut items: Vec<&(Vec<u8>, Object)> = dict.entries.iter().collect();
-    if stream_dict {
+    if matches!(role, DictRole::Stream) {
         items.retain(|(key, _)| key.as_slice() != b"Length");
     }
     items.sort_by(|left, right| left.0.cmp(&right.0));
@@ -1277,13 +1304,13 @@ fn sorted_dict_entries(dict: &Dict, stream_dict: bool) -> Vec<&(Vec<u8>, Object)
 fn dict_exactly_equal(
     first: &Dict,
     second: &Dict,
-    stream_dict: bool,
+    role: DictRole,
     entries: &Entries,
     document: &Document<'_>,
     state: &mut EqualityState,
 ) -> bool {
-    let first_items = sorted_dict_entries(first, stream_dict);
-    let second_items = sorted_dict_entries(second, stream_dict);
+    let first_items = sorted_dict_entries(first, role);
+    let second_items = sorted_dict_entries(second, role);
     first_items.len() == second_items.len()
         && first_items
             .iter()
@@ -1360,9 +1387,14 @@ fn object_exactly_equal(
                         object_exactly_equal(first_item, second_item, entries, document, state)
                     })
         }
-        (Object::Dict(first_dict), Object::Dict(second_dict)) => {
-            dict_exactly_equal(first_dict, second_dict, false, entries, document, state)
-        }
+        (Object::Dict(first_dict), Object::Dict(second_dict)) => dict_exactly_equal(
+            first_dict,
+            second_dict,
+            DictRole::Plain,
+            entries,
+            document,
+            state,
+        ),
         (Object::Ref(first_ref), Object::Ref(second_ref)) => {
             entries_exactly_equal(
                 first_ref.number,
@@ -1376,7 +1408,7 @@ fn object_exactly_equal(
         (Object::Stream(first_stream), Object::Stream(second_stream)) => dict_exactly_equal(
             &first_stream.dict,
             &second_stream.dict,
-            true,
+            DictRole::Stream,
             entries,
             document,
             state,

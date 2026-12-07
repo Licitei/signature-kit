@@ -18,6 +18,18 @@ use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 use crate::spec::{PathCommand, TextStyle, link_allowed};
 use crate::text::{Letter, Line, Symbol, glyph};
 
+#[derive(Clone, Copy)]
+enum AnchorKind {
+    SignatureField,
+    Text,
+}
+
+#[derive(Clone, Copy)]
+enum ImageFit {
+    Contain,
+    Cover,
+}
+
 #[derive(Debug)]
 struct Writer<'data> {
     adjustments: HashMap<u64, String>,
@@ -60,7 +72,7 @@ impl Writer<'_> {
         page: PageContext,
         area: Area,
         name: &str,
-        field: bool,
+        kind: AnchorKind,
     ) -> Outcome<Option<u32>> {
         let y = page.height - area.y - area.height + 4.0_f64;
         let _written: FmtResult =
@@ -79,7 +91,7 @@ impl Writer<'_> {
         }
         close_glyphs(out, &mut hex);
         out.push_str("] TJ ET\n");
-        if !field {
+        if matches!(kind, AnchorKind::Text) {
             return Ok(None);
         }
         let encoded = unicode_string(name);
@@ -258,7 +270,12 @@ impl Writer<'_> {
                     .images
                     .get(usize::try_from(*index).unwrap_or(usize::MAX))
                     .ok_or_else(|| Failure::request("Unknown image"))?;
-                paint_image(out, page.height, area, *index, *cover, image.size);
+                let fit = if *cover {
+                    ImageFit::Cover
+                } else {
+                    ImageFit::Contain
+                };
+                paint_image(out, page.height, area, *index, fit, image.size);
             }
             Paint::Link(uri) => {
                 if !link_allowed(uri) {
@@ -267,7 +284,12 @@ impl Writer<'_> {
                 annotations.push(self.link(page.height, area, uri));
             }
             Paint::Anchor(name, field) => {
-                if let Some(annotation) = self.anchor(out, page, area, name, *field)? {
+                let kind = if *field {
+                    AnchorKind::SignatureField
+                } else {
+                    AnchorKind::Text
+                };
+                if let Some(annotation) = self.anchor(out, page, area, name, kind)? {
                     annotations.push(annotation);
                 }
             }
@@ -709,7 +731,7 @@ fn paint_image(
     height: f64,
     area: Area,
     index: u32,
-    cover: bool,
+    fit: ImageFit,
     pixels: [u32; 2],
 ) {
     let Area {
@@ -720,10 +742,9 @@ fn paint_image(
     } = area;
     let lower = height - y - box_height;
     let [pw, ph] = pixels.map(f64::from);
-    let factor = if cover {
-        (width / pw).max(box_height / ph)
-    } else {
-        (width / pw).min(box_height / ph)
+    let factor = match fit {
+        ImageFit::Contain => (width / pw).min(box_height / ph),
+        ImageFit::Cover => (width / pw).max(box_height / ph),
     };
     let sw = pw * factor;
     let sh = ph * factor;
