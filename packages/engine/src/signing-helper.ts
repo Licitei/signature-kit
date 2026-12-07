@@ -5,8 +5,8 @@ import * as Transferable from "effect/workers/Transferable";
 import { ComposeRuntime } from "./compose.js";
 import { A1Sessions, Documents, PdfEngine, SharedA1SessionSchema } from "./engine.js";
 import { PdfSignatures } from "./pdf-signatures.js";
-import { LocalError } from "./rpc.js";
-import type { RevisionRef } from "./rpc.js";
+import { LocalError } from "./rpc-signing.js";
+import type { RevisionRef } from "./rpc-signing.js";
 import {
   PrepareComputeInputSchema,
   PreparedComputeSchema,

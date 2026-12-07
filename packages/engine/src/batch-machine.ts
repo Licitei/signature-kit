@@ -1,6 +1,6 @@
 import { Machine } from "@typeonce/effect-machine";
 import { Effect, Schema } from "effect";
-import { LocalError } from "./rpc.js";
+import { LocalError } from "./rpc-signing.js";
 
 const Review = Schema.TaggedStruct("Review", {});
 const Confirm = Schema.TaggedStruct("Confirm", {});
