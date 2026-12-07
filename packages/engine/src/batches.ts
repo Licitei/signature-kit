@@ -20,7 +20,7 @@ import { startBatchMachine } from "./batch-machine.js";
 import { BatchPlan, BatchStorage } from "./batch-storage.js";
 import { A1Sessions, Documents } from "./engine.js";
 import { PdfSignatures } from "./pdf-signatures.js";
-import { SignaturePool } from "./signature-compute.js";
+import { SignaturePool, localComputeBytes } from "./signature-compute.js";
 import { BatchConfigSchema, BatchEventSchema, BatchPrepareInputSchema, LocalError } from "./rpc.js";
 import type {
   BatchConfig,
@@ -261,7 +261,8 @@ export const batchesLayer = (
             if (field.kind === "anchor" && placement === undefined) {
               return yield* new LocalError({ code: "fieldNotFound" });
             }
-            const sourceBytes = revision.byteLength * 2;
+            const helperCopy = revision.byteLength >= localComputeBytes ? 0 : revision.byteLength;
+            const sourceBytes = revision.byteLength + helperCopy;
             yield* reserveReview(sourceBytes, 0, sourceBytes);
             owned = sourceBytes;
             source = yield* documents.retain(revision);

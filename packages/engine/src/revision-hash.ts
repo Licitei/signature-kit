@@ -1,6 +1,7 @@
 import { Cache, Effect, Option } from "effect";
 import { Hex } from "effect/encoding";
 import { A1Hash } from "./a1-certificate.js";
+import { recordCopy } from "./bytes.js";
 import { LocalError } from "./rpc.js";
 import type { PdfCoreService } from "./wasm/pdf-core.js";
 
@@ -135,22 +136,20 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
         return yield* webCryptoDigest(hash, joinParts([...parts, before, after]));
       }
       const resident = yield* native;
-      return Option.isSome(resident)
-        ? resident.value
-        : yield* webCryptoDigest(hash, joinParts([...parts, before, after]));
+      if (Option.isSome(resident)) return resident.value;
+      const joined = joinParts([...parts, before, after]);
+      yield* recordCopy("documentJoin", joined.byteLength);
+      return yield* webCryptoDigest(hash, joined);
     }).pipe(Effect.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }));
   const digest = yield* Effect.cached(
     Effect.gen(function* () {
       const cached = yield* checkpoint("SHA-256", byteLength);
+      if (cached !== undefined) return Hex.encode(yield* cached.resume(new Uint8Array(0)));
       const [first] = parts;
-      const bytes =
-        cached === undefined
-          ? yield* webCryptoDigest(
-              "SHA-256",
-              parts.length === 1 && first !== undefined ? first : joinParts(parts),
-            )
-          : yield* cached.resume(new Uint8Array(0));
-      return Hex.encode(bytes);
+      const direct = parts.length === 1 && first !== undefined ? first : undefined;
+      const payload = direct ?? joinParts(parts);
+      if (direct === undefined) yield* recordCopy("documentJoin", payload.byteLength);
+      return Hex.encode(yield* webCryptoDigest("SHA-256", payload));
     }).pipe(
       Effect.withSpan("local.crypto.documentDigest", undefined, { captureStackTrace: false }),
     ),

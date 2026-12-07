@@ -5,6 +5,7 @@ import { inspectDetachedSignedData, unpadSignedData } from "./cms/inspect.js";
 import { verifyDetachedSignedDataEvidence } from "./cms/verify.js";
 import type { DetachedContent } from "./cms/verify.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue, webCryptoHashName } from "./cms/config.js";
+import { dedicatedBytes, recordCopy } from "./bytes.js";
 import { digestByteRange, joinParts, loadRevision } from "./revision-hash.js";
 import type { RevisionHash } from "./revision-hash.js";
 import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
@@ -369,7 +370,9 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
           bytes: () => signedBytes(pdf, range),
           digest: (hash) => Cache.get(digests, hash),
         };
-        const cms = { cms: der.value, certificates: validationData?.certificates };
+        const cmsBytes = dedicatedBytes(der.value);
+        if (cmsBytes.copied) yield* recordCopy("cmsContent", der.value.byteLength);
+        const cms = { cms: cmsBytes.bytes, certificates: validationData?.certificates };
         const verification = yield* verifyDetachedSignedDataEvidence(cms, content).pipe(
           Effect.option,
         );
