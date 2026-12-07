@@ -8,10 +8,16 @@
 
 extern crate alloc;
 
+mod chart;
+mod codes;
+mod figure;
+mod forms;
+mod graphic;
 mod images;
 mod layout;
 mod pdf;
 mod spec;
+mod svg;
 mod text;
 mod vector;
 

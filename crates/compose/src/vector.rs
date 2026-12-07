@@ -1,3 +1,5 @@
+pub(crate) const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Segment {
     Close,
@@ -66,5 +68,3 @@ pub(crate) struct Vector {
     pub(crate) ops: Vec<Op>,
     pub(crate) width: f64,
 }
-
-pub(crate) const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];

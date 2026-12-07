@@ -3,8 +3,10 @@ use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
+use crate::figure;
 use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
 use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
+use crate::vector::Vector;
 
 pub(crate) const NO_COLOR: u32 = u32::MAX;
 
@@ -24,6 +26,7 @@ pub(crate) enum Paint<'doc> {
     Link(&'doc str),
     Shape(Decoration, &'doc [PathCommand]),
     Text(Rc<Line>),
+    Vector(Rc<Vector>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -426,6 +429,14 @@ impl Layout<'_, '_> {
                 block.item(Paint::Image(*index, *cover));
                 Ok(block)
             }
+            Kind::Graphic(graphic) => {
+                let (extent, items) = figure::layout(self, graphic, width, fixed)?;
+                Ok(Block {
+                    height: extent,
+                    items,
+                    width,
+                })
+            }
             Kind::Break => Err(Failure::request(
                 "Page breaks must be inside a flowing stack",
             )),
@@ -462,6 +473,7 @@ impl Layout<'_, '_> {
             | Kind::Text(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Table(_, _)
             | Kind::Link(_, _) => {
@@ -507,6 +519,7 @@ impl Layout<'_, '_> {
             | Kind::Text(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Table(_, _)
             | Kind::Link(_, _) => self.place_variable(node, flow),
@@ -1147,7 +1160,11 @@ fn item_baseline(item: &Item<'_>) -> Option<f64> {
             .iter()
             .find_map(item_baseline)
             .map(|offset| item.area.y + offset),
-        Paint::Anchor(..) | Paint::Image(..) | Paint::Link(_) | Paint::Shape(..) => None,
+        Paint::Anchor(..)
+        | Paint::Image(..)
+        | Paint::Link(_)
+        | Paint::Shape(..)
+        | Paint::Vector(_) => None,
     }
 }
 
@@ -1536,9 +1553,14 @@ mod tests {
                     | Paint::Group(..)
                     | Paint::Image(..)
                     | Paint::Link(_)
-                    | Paint::Text(_) => None,
+                    | Paint::Text(_)
+                    | Paint::Vector(_) => None,
                 }),
-                Paint::Anchor(..) | Paint::Image(..) | Paint::Link(_) | Paint::Text(_) => None,
+                Paint::Anchor(..)
+                | Paint::Image(..)
+                | Paint::Link(_)
+                | Paint::Text(_)
+                | Paint::Vector(_) => None,
             })
             .collect()
     }
@@ -1644,7 +1666,8 @@ mod tests {
                 | Paint::Image(..)
                 | Paint::Link(_)
                 | Paint::Shape(..)
-                | Paint::Text(_) => None,
+                | Paint::Text(_)
+                | Paint::Vector(_) => None,
             })
             .expect("group");
         let plain_shape = plain_page

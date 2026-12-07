@@ -2,6 +2,8 @@ use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
+use crate::graphic::{self, Graphic};
+
 #[derive(Debug)]
 pub(crate) struct Document<'data> {
     pub(crate) fonts: Vec<u32>,
@@ -39,6 +41,7 @@ pub(crate) struct Node<'data> {
 pub(crate) enum Kind<'data> {
     Anchor(&'data str, bool),
     Break,
+    Graphic(Graphic<'data>),
     Image(u32, bool),
     Link(&'data str, Vec<Node<'data>>),
     Shape(Vec<PathCommand>),
@@ -293,6 +296,7 @@ impl<'data> Reader<'data> {
             5 => Kind::Break,
             6 => Kind::Table(self.count(128)?, self.children(next)?),
             7 => Kind::Link(self.string()?, self.children(next)?),
+            20 => Kind::Graphic(graphic::parse(self.blob()?)?),
             _ => return None,
         };
         Some(Node { kind, style })

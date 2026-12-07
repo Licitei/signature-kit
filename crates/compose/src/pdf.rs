@@ -1,5 +1,6 @@
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use core::fmt::{Result as FmtResult, Write as _};
 use core::mem;
 use std::collections::HashMap;
@@ -11,6 +12,7 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
+use crate::forms;
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 use crate::spec::{PathCommand, TextStyle};
@@ -26,6 +28,7 @@ struct Writer<'data> {
     images: &'data [Image<'data>],
     opacities: BTreeMap<u16, u32>,
     pdf: Composition,
+    vectors: BTreeMap<usize, (usize, u32)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -224,6 +227,19 @@ impl Writer<'_> {
                 }
             }
             Paint::Text(line) => self.text(out, page, area, line)?,
+            Paint::Vector(vector) => {
+                let key = Rc::as_ptr(vector).addr();
+                let next = self.vectors.len();
+                let known = self.vectors.get(&key).map(|&(name, _)| name);
+                let name = if let Some(name) = known {
+                    name
+                } else {
+                    let reference = forms::form(&mut self.pdf, vector);
+                    let _previous = self.vectors.insert(key, (next, reference));
+                    next
+                };
+                forms::place(out, page.height, area, vector, name);
+            }
         }
         out.push_str("Q\n");
         Ok(())
@@ -400,7 +416,11 @@ fn note_images(item: &Item<'_>, used: &mut BTreeSet<u32>) {
                 note_images(child, used);
             }
         }
-        Paint::Anchor(..) | Paint::Link(_) | Paint::Shape(..) | Paint::Text(_) => {}
+        Paint::Anchor(..)
+        | Paint::Link(_)
+        | Paint::Shape(..)
+        | Paint::Text(_)
+        | Paint::Vector(_) => {}
     }
 }
 
@@ -684,6 +704,7 @@ pub(crate) fn write(
         images,
         opacities: BTreeMap::new(),
         pdf: Composition::default(),
+        vectors: BTreeMap::new(),
     };
     let root = writer.pdf.reserve();
     let parent = writer.pdf.reserve();
@@ -726,6 +747,9 @@ pub(crate) fn write(
             let reference = asset.write(&mut writer.pdf);
             let _written: FmtResult = write!(xobjects, "/Im{image} {reference} 0 R ");
         }
+    }
+    for (name, reference) in writer.vectors.values() {
+        let _written: FmtResult = write!(xobjects, "/Vg{name} {reference} 0 R ");
     }
     let mut opacities = String::new();
     for (opacity, reference) in &writer.opacities {
@@ -825,6 +849,7 @@ mod tests {
             images,
             opacities: BTreeMap::new(),
             pdf: Composition::default(),
+            vectors: BTreeMap::new(),
         };
         let mut contents = String::new();
         let mut annotations = Vec::new();
