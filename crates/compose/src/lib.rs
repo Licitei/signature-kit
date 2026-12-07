@@ -38,6 +38,10 @@ mod text;
 mod vector;
 #[cfg(feature = "photo")]
 mod webp;
+#[cfg(feature = "photo")]
+mod webp_lossless;
+#[cfg(feature = "photo")]
+mod webp_lossy;
 
 #[cfg(not(feature = "photo"))]
 use photo_disabled as photo;
