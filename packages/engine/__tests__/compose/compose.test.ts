@@ -330,9 +330,14 @@ it.effect("embeds a PNG alpha channel and rejects a damaged image", () =>
     const core = yield* PdfCore;
     const [page] = yield* core.pageDiagnostics(pdf);
     expect(page?.imageCount).toBe(1);
-    png.fill(0);
+    png.fill(0, 8);
     const invalid = yield* Effect.flip(compose(doc));
     expect(invalid.code).toBe("composeFailed");
+    const webp = new TextEncoder().encode("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ");
+    const unsupported = yield* Effect.flip(
+      compose(Document(Page([Image(webp, { width: 20, height: 20 })]))),
+    );
+    expect(unsupported.code).toBe("unsupportedImage");
     expect(yield* compose(copied)).toEqual(pdf);
   }).pipe(Effect.provide(layer)),
 );

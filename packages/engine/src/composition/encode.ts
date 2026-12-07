@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Match } from "effect";
 import { ComposeError } from "./config.js";
 import type {
   ComposeDocument,
@@ -6,6 +6,7 @@ import type {
   ComposeNode,
   ComposeOptions,
   Inline,
+  ListMarker,
   PathCommand,
   Style,
   TextStyle,
@@ -29,6 +30,61 @@ const align = ["stretch", "start", "center", "end", "baseline"];
 const textAlign = ["left", "center", "right", "justify"];
 const controls = ["span", "hardBreak", "softBreak", "pageNumber", "totalPages"];
 const noColor = 0xffffffff;
+const ordered = new Set(["decimal", "lowerAlpha", "upperAlpha", "lowerRoman", "upperRoman"]);
+const romans = [
+  [1000, "m"],
+  [900, "cm"],
+  [500, "d"],
+  [400, "cd"],
+  [100, "c"],
+  [90, "xc"],
+  [50, "l"],
+  [40, "xl"],
+  [10, "x"],
+  [9, "ix"],
+  [5, "v"],
+  [4, "iv"],
+  [1, "i"],
+] satisfies ReadonlyArray<readonly [number, string]>;
+const roman = (value: number): string => {
+  let rest = value;
+  let out = "";
+  for (const [amount, letters] of romans) {
+    while (rest >= amount) {
+      out += letters;
+      rest -= amount;
+    }
+  }
+  return out;
+};
+const alpha = (value: number): string => {
+  let rest = value;
+  let out = "";
+  while (rest > 0) {
+    const digit = (rest - 1) % 26;
+    out = String.fromCharCode(97 + digit) + out;
+    rest = Math.floor((rest - 1) / 26);
+  }
+  return out;
+};
+const startsWith = (bytes: Uint8Array, signature: readonly number[]) =>
+  signature.every((value, index) => bytes[index] === value);
+export const rasterImage = (bytes: Uint8Array): boolean =>
+  startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
+  startsWith(bytes, [0xff, 0xd8, 0xff]);
+export const listLabel = (marker: ListMarker, ordinal: number): string =>
+  Match.value(marker).pipe(
+    Match.when("disc", () => "\u2022"),
+    Match.when("dot", () => "\u00b7"),
+    Match.when("dash", () => "\u2013"),
+    Match.when("decimal", () => `${ordinal}.`),
+    Match.when("lowerAlpha", () => `${alpha(ordinal)})`),
+    Match.when("upperAlpha", () => `${alpha(ordinal).toUpperCase()})`),
+    Match.when("lowerRoman", () => `${roman(ordinal)}.`),
+    Match.when("upperRoman", () => `${roman(ordinal).toUpperCase()}.`),
+    Match.when("none", () => ""),
+    Match.exhaustive,
+  );
 const utf8 = new TextEncoder();
 
 class Wire {
@@ -98,19 +154,31 @@ function edges(wire: Wire, value: NonNullable<Style["padding"]>): void {
 
 function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): void {
   const rotate = value.rotate ?? 0;
+  const sides = [
+    value.borderTopWidth,
+    value.borderRightWidth,
+    value.borderBottomWidth,
+    value.borderLeftWidth,
+  ];
+  const sided = sides.some((side) => side !== undefined && side > 0);
+  const indent = value.textIndent ?? 0;
+  const extended = sided || indent > 0;
   const flags =
     (value.direction === "row" ? 0 : 1) |
     (value.wrap === true ? 2 : 0) |
     (value.keepTogether === true ? 4 : 0) |
     (value.widowsOrphans === true ? 8 : 0) |
     (rotate === 0 ? 0 : 16) |
-    (value.fitSingleLine === true ? 32 : 0);
+    (value.fitSingleLine === true ? 32 : 0) |
+    (extended ? 64 : 0) |
+    (value.keepWithNext === true ? 128 : 0);
   wire.byte(flags);
   wire.byte(justify.indexOf(value.justify ?? "start"));
   wire.byte(align.indexOf(value.align ?? "stretch"));
   wire.byte(textAlign.indexOf(value.textAlign ?? "left"));
   wire.word(value.background === undefined ? noColor : color(colors, value.background));
-  const border = value.borderColor ?? (value.borderWidth === undefined ? undefined : "line");
+  const border =
+    value.borderColor ?? (value.borderWidth === undefined && !sided ? undefined : "line");
   wire.word(border === undefined ? noColor : color(colors, border));
   for (const measure of [
     value.width,
@@ -126,13 +194,17 @@ function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): v
   edges(wire, value.padding ?? 0);
   wire.number(space(value.gap ?? 0));
   wire.number(value.borderRadius ?? 0);
-  wire.number(value.borderWidth ?? (value.borderColor === undefined ? 0 : 1));
+  wire.number(sided ? 0 : (value.borderWidth ?? (value.borderColor === undefined ? 0 : 1)));
   wire.number(value.opacity ?? 1);
   wire.number(value.grow ?? 0);
   wire.number(value.shrink ?? 1);
   wire.number(dimension(value.basis));
   wire.number(value.lineHeight ?? 1.24);
   if (rotate !== 0) wire.number(rotate);
+  if (extended) {
+    for (const side of sides) wire.number(side ?? 0);
+    wire.number(indent);
+  }
 }
 
 function pathCommand(wire: Wire, command: PathCommand): void {
@@ -156,6 +228,27 @@ function faceKey(font: Pick<ComposeFont, "family" | "style" | "weight">): string
   return `${font.family}/${font.style}/${font.weight}`;
 }
 
+type FaceRequest = Pick<ComposeFont, "family" | "style" | "weight">;
+
+export const nearestFace = <F extends FaceRequest>(
+  faces: Iterable<F>,
+  request: FaceRequest,
+): F | undefined => {
+  let best: F | undefined;
+  let score = Number.POSITIVE_INFINITY;
+  for (const face of faces) {
+    if (face.family !== request.family) continue;
+    const distance = Math.abs(face.weight - request.weight);
+    const lean = face.weight > request.weight === request.weight >= 500 ? 0 : 0.5;
+    const value = (face.style === request.style ? 0 : 10_000) + distance + lean;
+    if (value < score) {
+      score = value;
+      best = face;
+    }
+  }
+  return best;
+};
+
 class Encoder {
   readonly wire = new Wire();
   readonly fonts: Uint8Array[] = [];
@@ -176,11 +269,18 @@ class Encoder {
     const key = faceKey(font);
     const previous = this.fontIndexes.get(key);
     if (previous !== undefined) return previous;
-    const asset = this.catalog.get(key);
+    const asset = this.catalog.get(key) ?? nearestFace(this.catalog.values(), font);
     if (asset === undefined) return undefined;
+    const resolved = faceKey(asset);
+    const known = this.fontIndexes.get(resolved);
+    if (known !== undefined) {
+      this.fontIndexes.set(key, known);
+      return known;
+    }
     const index = this.fonts.length;
     this.fonts.push(asset.bytes);
     this.fontIndexes.set(key, index);
+    this.fontIndexes.set(resolved, index);
     return index;
   }
 
@@ -204,8 +304,10 @@ class Encoder {
         : appearance.textDecoration === "lineThrough"
           ? 2
           : 0;
-    wire.byte(kind | (decoration === 0 ? 0 : 128));
+    const href = typeof value === "object" && value.kind === "span" ? value.href : undefined;
+    wire.byte(kind | (decoration === 0 ? 0 : 128) | (href === undefined ? 0 : 64));
     if (decoration !== 0) wire.byte(decoration);
+    if (href !== undefined) wire.text(href);
     wire.word(face);
     wire.number(fontSize(appearance.fontSize ?? "body"));
     wire.number(appearance.letterSpacing ?? 0);
@@ -248,6 +350,13 @@ class Encoder {
         for (const run of node.runs) yield* this.run(run, appearance);
         return;
       case "image":
+        if (!rasterImage(node.bytes)) {
+          return yield* new ComposeError({
+            code: "unsupportedImage",
+            reason:
+              "Images must be PNG or JPEG bytes; convert other formats at the application edge",
+          });
+        }
         wire.byte(2);
         style(wire, node.style, this.colors);
         wire.word(this.image(node.bytes));
@@ -281,6 +390,43 @@ class Encoder {
         wire.text(node.uri);
         yield* this.children(node.children, appearance, depth + 1);
         return;
+      case "list": {
+        wire.byte(8);
+        style(wire, node.style, this.colors);
+        const size = fontSize(appearance.fontSize ?? "body");
+        const start = node.start ?? 1;
+        const width =
+          node.markerWidth ??
+          size *
+            (node.marker === "none"
+              ? 0.6
+              : ordered.has(node.marker)
+                ? Math.max(1.6, String(start + node.items.length - 1).length * 0.62 + 1)
+                : 1.5);
+        wire.number(width);
+        wire.word(node.items.length);
+        const inherited: TextStyle = {
+          ...(appearance.color === undefined ? {} : { color: appearance.color }),
+          ...(appearance.family === undefined ? {} : { family: appearance.family }),
+          ...(appearance.fontSize === undefined ? {} : { fontSize: appearance.fontSize }),
+          ...(appearance.fontWeight === undefined ? {} : { fontWeight: appearance.fontWeight }),
+          ...node.markerStyle,
+        };
+        const labelStyle: Style = {
+          textAlign: ordered.has(node.marker) ? "right" : "left",
+          padding: [0, ordered.has(node.marker) ? size * 0.45 : 0, 0, 0],
+          lineHeight: appearance.lineHeight ?? 1.24,
+        };
+        for (const [index, item] of node.items.entries()) {
+          yield* this.node(
+            { kind: "text", style: labelStyle, runs: [listLabel(node.marker, start + index)] },
+            inherited,
+            depth + 1,
+          );
+          yield* this.node(item, appearance, depth + 1);
+        }
+        return;
+      }
     }
   }
 }
