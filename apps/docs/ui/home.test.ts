@@ -40,7 +40,7 @@ describe("Effect UI home", () => {
       "Precisa de cadastro?",
       "Funciona com certificado A3 (token, cartão ou nuvem)?",
       'id="assinar"',
-      'id="signer-certificate"',
+      'aria-busy="true"',
     ])
       expect(html).toContain(text);
     const match = /<script type="application\/ld\+json">([^<]+)<\/script>/.exec(html);

@@ -1334,7 +1334,7 @@ const engine = {
   compose: {
     label: "Composição de PDF",
     hint: "Gere documentos com cabeçalho, rodapé e timbre pela biblioteca.",
-    href: "/docs/compose",
+    href: "/docs/pdf/compose",
   },
 } satisfies Record<string, ToolPageLink>;
 
