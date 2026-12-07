@@ -71,12 +71,17 @@ pub fn add_validation_data(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outco
             next = next
                 .checked_add(1)
                 .ok_or_else(|| Failure::limit("too many PDF objects"))?;
-            store.set_stream(reference, Dict::default(), bytes.to_vec(), true);
+            store.set_stream(
+                reference,
+                Dict::default(),
+                bytes.to_vec(),
+                super::Compression::Flate,
+            );
             items.push(Object::Ref(reference));
             values.push(bytes.to_vec());
         }
         if items.len() != previous {
-            let (root, path) = store.locate(&target, true)?;
+            let (root, path) = store.locate(&target, super::MissingPath::Create)?;
             let dss = store.dict_at(root, &path)?;
             dss.insert(b"Type", Object::Name(b"DSS".to_vec()));
             dss.insert(key, Object::Array(items));

@@ -171,6 +171,18 @@ struct Span {
     text: String,
 }
 
+#[derive(Clone, Copy)]
+enum Matter {
+    Body,
+    Notes,
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    Book,
+    Page,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
     Bullet,
@@ -1636,7 +1648,7 @@ pub(crate) fn book_furniture(item: &MdItem) -> Option<(Band, Cow<'_, str>)> {
 }
 
 pub(crate) fn book_blocks(items: &[MdItem], metrics: Metrics, words: &Words) -> Vec<MdBlock> {
-    blocks(items, None, metrics, words, true)
+    blocks(items, None, metrics, words, Scope::Book)
 }
 
 pub(crate) fn page_blocks(
@@ -1645,7 +1657,7 @@ pub(crate) fn page_blocks(
     metrics: Metrics,
     words: &Words,
 ) -> Vec<MdBlock> {
-    blocks(items, tables, metrics, words, false)
+    blocks(items, tables, metrics, words, Scope::Page)
 }
 
 fn chapter_heading(text: &str) -> Option<usize> {
@@ -1677,7 +1689,7 @@ fn blocks(
     tables: Option<&[Table]>,
     metrics: Metrics,
     words: &Words,
-    book: bool,
+    scope: Scope,
 ) -> Vec<MdBlock> {
     let body = metrics.body;
     let prepared: Vec<Option<Prepared<'_>>> =
@@ -1718,7 +1730,9 @@ fn blocks(
             }
             continue;
         };
-        if book && let Some(level) = chapter_heading(&line_next.plain) {
+        if matches!(scope, Scope::Book)
+            && let Some(level) = chapter_heading(&line_next.plain)
+        {
             if let Some((para, _)) = current.take() {
                 finish(para, body, &mut list, &mut out);
             }
@@ -1803,14 +1817,17 @@ fn caption(block: &MdBlock) -> bool {
             .is_some_and(|ch| ch.is_ascii_digit() || ROMAN.contains(&ch))
 }
 
-fn floating(block: &MdBlock, local: f64, notes: bool) -> bool {
-    note(block, local) != notes || caption(block) || block.table_index().is_some()
+fn floating(block: &MdBlock, local: f64, matter: Matter) -> bool {
+    note(block, local) != matches!(matter, Matter::Notes)
+        || caption(block)
+        || block.table_index().is_some()
 }
 
-fn tail_scan(blocks: &[MdBlock], body: f64, local: f64, notes: bool) -> Option<usize> {
+fn tail_scan(blocks: &[MdBlock], body: f64, local: f64, matter: Matter) -> Option<usize> {
+    let notes = matches!(matter, Matter::Notes);
     let mut skipped = 0_usize;
     for (index, block) in blocks.iter().enumerate().rev().take(HEAD_SCAN) {
-        let float = floating(block, local, notes);
+        let float = floating(block, local, matter);
         let marginal = block.band != Band::Free && block.size < MARGINAL_SIZE * body;
         if !float
             && (notes || !marginal)
@@ -1833,10 +1850,10 @@ fn tail_scan(blocks: &[MdBlock], body: f64, local: f64, notes: bool) -> Option<u
     None
 }
 
-fn head_scan(blocks: &[MdBlock], tail: &MdBlock, local: f64, notes: bool) -> Option<usize> {
+fn head_scan(blocks: &[MdBlock], tail: &MdBlock, local: f64, matter: Matter) -> Option<usize> {
     let mut skipped = 0_usize;
     for (index, block) in blocks.iter().enumerate().take(HEAD_SCAN) {
-        let float = floating(block, local, notes);
+        let float = floating(block, local, matter);
         let evident = evident(&tail.plain, &block.plain);
         let continues = !float
             && (block.band == Band::Free || evident)
@@ -1861,11 +1878,13 @@ fn head_scan(blocks: &[MdBlock], tail: &MdBlock, local: f64, notes: bool) -> Opt
 
 fn join_point(left: &[MdBlock], right: &[MdBlock], body: f64) -> Option<(usize, usize)> {
     let (near, far) = (page_body(left), page_body(right));
-    [false, true].into_iter().find_map(|notes| {
-        let tail = tail_scan(left, body, near, notes)?;
-        let head = head_scan(right, left.get(tail)?, far, notes)?;
-        Some((tail, head))
-    })
+    [Matter::Body, Matter::Notes]
+        .into_iter()
+        .find_map(|matter| {
+            let tail = tail_scan(left, body, near, matter)?;
+            let head = head_scan(right, left.get(tail)?, far, matter)?;
+            Some((tail, head))
+        })
 }
 
 pub(crate) fn book_seam(
@@ -2208,14 +2227,20 @@ mod tests {
         x1: f64,
     }
 
-    fn run(text: &str, x0: f64, bold: bool) -> TestRun {
+    #[derive(Clone, Copy)]
+    enum Weight {
+        Bold,
+        Regular,
+    }
+
+    fn run(text: &str, x0: f64, weight: Weight) -> TestRun {
         let width = 5.0_f64 * f64::from(u32::try_from(text.chars().count()).unwrap());
         TestRun {
             text: text.to_owned(),
             x0,
             x1: x0 + width,
             size: 10.0,
-            bold,
+            bold: matches!(weight, Weight::Bold),
             italic: false,
             link: None,
         }
@@ -2320,7 +2345,12 @@ mod tests {
         let items: Vec<MdItem> = texts
             .iter()
             .zip(0_u32..)
-            .map(|(text, row)| line(vec![run(text, 0.0, false)], 700.0 - 12.0 * f64::from(row)))
+            .map(|(text, row)| {
+                line(
+                    vec![run(text, 0.0, Weight::Regular)],
+                    700.0 - 12.0 * f64::from(row),
+                )
+            })
             .collect();
         let words = Words::collect([items.as_slice()]);
         let glued = |left: &str, right: &str| {
@@ -2518,11 +2548,14 @@ mod tests {
     fn justified_lines_reflow_into_one_paragraph() {
         let items = [
             line(
-                vec![run("O texto segue at\u{e9} a margem", 0.0, false)],
+                vec![run("O texto segue at\u{e9} a margem", 0.0, Weight::Regular)],
                 100.0,
             ),
-            line(vec![run("sem pausa e acaba.", 0.0, false)], 88.0),
-            line(vec![run("Outro par\u{e1}grafo.", 0.0, false)], 76.0),
+            line(vec![run("sem pausa e acaba.", 0.0, Weight::Regular)], 88.0),
+            line(
+                vec![run("Outro par\u{e1}grafo.", 0.0, Weight::Regular)],
+                76.0,
+            ),
         ];
         assert_eq!(
             render(&items),
@@ -2533,13 +2566,13 @@ mod tests {
     #[test]
     fn bold_runs_merge_and_headings_drop_markers() {
         let items = [
-            line(vec![run("1. DO OBJETO", 0.0, true)], 100.0),
+            line(vec![run("1. DO OBJETO", 0.0, Weight::Bold)], 100.0),
             line(
                 vec![
-                    run("Texto com", 0.0, false),
-                    run("dois", 50.0, true),
-                    run("negritos", 72.0, true),
-                    run("final.", 120.0, false),
+                    run("Texto com", 0.0, Weight::Regular),
+                    run("dois", 50.0, Weight::Bold),
+                    run("negritos", 72.0, Weight::Bold),
+                    run("final.", 120.0, Weight::Regular),
                 ],
                 70.0,
             ),
@@ -2562,9 +2595,9 @@ mod tests {
     #[test]
     fn lists_nest_by_indentation() {
         let items = [
-            line(vec![run("\u{2022} um", 0.0, false)], 100.0),
-            line(vec![run("\u{2013} filho", 20.0, false)], 88.0),
-            line(vec![run("\u{2022} dois", 0.0, false)], 76.0),
+            line(vec![run("\u{2022} um", 0.0, Weight::Regular)], 100.0),
+            line(vec![run("\u{2013} filho", 20.0, Weight::Regular)], 88.0),
+            line(vec![run("\u{2022} dois", 0.0, Weight::Regular)], 76.0),
         ];
         assert_eq!(render(&items), "- um\n  - filho\n- dois");
     }
@@ -2572,11 +2605,14 @@ mod tests {
     #[test]
     fn body_size_is_the_weighted_median() {
         let items = [
-            line(vec![run("corpo de texto longo", 0.0, false)], 100.0),
+            line(
+                vec![run("corpo de texto longo", 0.0, Weight::Regular)],
+                100.0,
+            ),
             MdItem::Line(md_line_of(
                 vec![TestRun {
                     size: 20.0,
-                    ..run("T", 0.0, true)
+                    ..run("T", 0.0, Weight::Bold)
                 }],
                 120.0,
                 20.0,

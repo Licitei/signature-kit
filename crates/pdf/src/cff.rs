@@ -35,6 +35,18 @@ enum BuiltinEncoding {
     Table(Vec<u16>),
 }
 
+#[derive(Clone, Copy)]
+enum Keying {
+    Cid,
+    Name,
+}
+
+#[derive(Clone, Copy)]
+enum Subrs {
+    Global,
+    Local,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct CffFont {
     charset: Vec<u16>,
@@ -170,7 +182,8 @@ impl CffFont {
         }
         let cid_keyed = top.iter().any(|(key, _)| *key == OP_ROS);
         let charset_offset = offset(OP_CHARSET).unwrap_or(0_i32);
-        let charset = read_charset(bytes, charset_offset, glyph_count, cid_keyed)?;
+        let keying = if cid_keyed { Keying::Cid } else { Keying::Name };
+        let charset = read_charset(bytes, charset_offset, glyph_count, keying)?;
         let mut custom_strings = Vec::new();
         for item in 0..strings.count().min(MAX_CUSTOM_STRINGS) {
             custom_strings.push(strings.get(bytes, item)?.to_vec());
@@ -247,11 +260,10 @@ impl Type2<'_> {
         self.stack.get(index).copied().unwrap_or(0.0)
     }
 
-    fn call(&mut self, global: bool, depth: usize) -> Option<bool> {
-        let index = if global {
-            self.font.global_subrs
-        } else {
-            self.local?
+    fn call(&mut self, subrs: Subrs, depth: usize) -> Option<bool> {
+        let index = match subrs {
+            Subrs::Global => self.font.global_subrs,
+            Subrs::Local => self.local?,
         };
         let raw = f64_to_i64(self.stack.pop()?);
         let biased =
@@ -539,7 +551,12 @@ impl Type2<'_> {
             }
             match byte {
                 10 | 29 => {
-                    if self.call(byte == 29, depth)? {
+                    let subrs = if byte == 29 {
+                        Subrs::Global
+                    } else {
+                        Subrs::Local
+                    };
+                    if self.call(subrs, depth)? {
                         return Some(true);
                     }
                 }
@@ -656,12 +673,7 @@ fn cff_standard_string(index: usize) -> Option<&'static str> {
     cff_standard_string_text().get(start..end)
 }
 
-fn read_charset(
-    bytes: &[u8],
-    offset: i32,
-    glyph_count: usize,
-    cid_keyed: bool,
-) -> Option<Vec<u16>> {
+fn read_charset(bytes: &[u8], offset: i32, glyph_count: usize, keying: Keying) -> Option<Vec<u16>> {
     let mut charset = vec![0_u16; glyph_count];
     if offset <= 2_i32 {
         let predefined: Option<&[u16]> = match offset {
@@ -672,7 +684,9 @@ fn read_charset(
         for (gid, slot) in charset.iter_mut().enumerate() {
             let value = match predefined {
                 Some(table) => table.get(gid).copied().unwrap_or(0),
-                None if cid_keyed || gid <= ISO_ADOBE_LAST_SID => u16::try_from(gid).ok()?,
+                None if matches!(keying, Keying::Cid) || gid <= ISO_ADOBE_LAST_SID => {
+                    u16::try_from(gid).ok()?
+                }
                 None => 0,
             };
             *slot = value;

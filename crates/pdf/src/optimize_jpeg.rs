@@ -1,4 +1,5 @@
 use crate::document::Document;
+use crate::jpeg_decode::ColorTransform;
 use crate::jpeg_transcode::{dct_scaled_size, transcode};
 use crate::num::f64_to_usize;
 use crate::object::{Dict, Object, Stream};
@@ -116,21 +117,21 @@ fn components(document: &Document<'_>, dict: &Dict) -> Option<usize> {
     }
 }
 
-fn color_transform(document: &Document<'_>, dict: &Dict) -> Option<bool> {
+fn color_transform(document: &Document<'_>, dict: &Dict) -> Option<ColorTransform> {
     let Some(params) = dict.get(b"DecodeParms").or_else(|| dict.get(b"DP")) else {
-        return Some(true);
+        return Some(ColorTransform::YCbCr);
     };
     let resolved = single_item(document, params)?;
     if matches!(resolved, Object::Null) {
-        return Some(true);
+        return Some(ColorTransform::YCbCr);
     }
     let fields = resolved.as_dict()?;
     if fields.get(b"ColorTransform").is_none() {
-        return Some(true);
+        return Some(ColorTransform::YCbCr);
     }
     match integer_value(document, fields, b"ColorTransform")? {
-        0 => Some(false),
-        1 => Some(true),
+        0 => Some(ColorTransform::Untransformed),
+        1 => Some(ColorTransform::YCbCr),
         _ => None,
     }
 }

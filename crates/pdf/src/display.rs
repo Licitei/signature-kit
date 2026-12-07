@@ -32,6 +32,18 @@ pub(crate) const NO_BLOB: u32 = u32::MAX;
 
 pub(crate) type Matrix = [f64; 6];
 
+#[derive(Clone, Copy)]
+pub(crate) enum PaintOp {
+    Fill,
+    Stroke,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Visibility {
+    Hidden,
+    Visible,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PathData {
     pub coords: Vec<f32>,
@@ -187,11 +199,10 @@ impl DisplayList {
         index
     }
 
-    pub(crate) fn color(&mut self, stroke: bool, rgba: [u8; 4]) {
-        self.ops.push(if stroke {
-            OP_STROKE_COLOR
-        } else {
-            OP_FILL_COLOR
+    pub(crate) fn color(&mut self, op: PaintOp, rgba: [u8; 4]) {
+        self.ops.push(match op {
+            PaintOp::Fill => OP_FILL_COLOR,
+            PaintOp::Stroke => OP_STROKE_COLOR,
         });
         self.ops.extend_from_slice(&rgba);
     }

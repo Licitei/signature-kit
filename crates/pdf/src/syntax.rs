@@ -17,6 +17,12 @@ const POW10: [f64; 19] = [
 
 const SPARE_ARRAYS: usize = 8;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Grammar {
+    Content,
+    Object,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reject {
     Garbage,
@@ -342,12 +348,17 @@ impl<'data> Parser<'data> {
         out
     }
 
-    pub(crate) const fn new(data: &'data [u8], pos: usize, max_depth: usize, refs: bool) -> Self {
+    pub(crate) const fn new(
+        data: &'data [u8],
+        pos: usize,
+        max_depth: usize,
+        grammar: Grammar,
+    ) -> Self {
         Self {
             data,
             max_depth,
             pos,
-            refs,
+            refs: matches!(grammar, Grammar::Object),
         }
     }
 
@@ -661,7 +672,7 @@ impl<'data> ContentLexer<'data> {
     pub(crate) const fn new(data: &'data [u8]) -> Self {
         Self {
             inline: None,
-            parser: Parser::new(data, 0, CONTENT_NESTING, false),
+            parser: Parser::new(data, 0, CONTENT_NESTING, Grammar::Content),
             spare: Vec::new(),
         }
     }
@@ -1108,7 +1119,7 @@ pub(crate) fn parse_object_head(
     max_depth: usize,
 ) -> Option<(ObjRef, Object, bool)> {
     let (obj_ref, body) = parse_object_header(data, offset)?;
-    let mut parser = Parser::new(data, body, max_depth, true);
+    let mut parser = Parser::new(data, body, max_depth, Grammar::Object);
     parser.skip_whitespace();
     let object = parser.parse_object().ok()?;
     let after = skip_whitespace_at(data, parser.position());
@@ -1124,7 +1135,7 @@ pub(crate) fn parse_indirect_object(
 ) -> Outcome<IndirectObject> {
     let (obj_ref, body) = parse_object_header(data, offset)
         .ok_or_else(|| Failure::invalid("missing object header"))?;
-    let mut parser = Parser::new(data, body, max_depth, true);
+    let mut parser = Parser::new(data, body, max_depth, Grammar::Object);
     parser.skip_whitespace();
     let object = if parser.keyword_here(b"endobj") {
         Object::Null
@@ -1178,7 +1189,7 @@ mod tests {
     }
 
     fn parse(input: &[u8]) -> Object {
-        Parser::new(input, 0, 64, true)
+        Parser::new(input, 0, 64, Grammar::Object)
             .parse_object()
             .unwrap_or(Object::Null)
     }
@@ -1365,18 +1376,24 @@ mod tests {
     #[test]
     fn nesting_limit_fails_hard() {
         let deep = vec![b'['; 200];
-        let result = Parser::new(&deep, 0, 64, true).parse_object();
+        let result = Parser::new(&deep, 0, 64, Grammar::Object).parse_object();
         assert_eq!(result.map_err(|f| f.code), Err(FailureCode::LimitExceeded));
         let nested = b"[[[[1]]]]";
-        drop(Parser::new(nested, 0, 64, true).parse_object().unwrap());
-        let shallow = Parser::new(nested, 0, 3, true).parse_object();
+        drop(
+            Parser::new(nested, 0, 64, Grammar::Object)
+                .parse_object()
+                .unwrap(),
+        );
+        let shallow = Parser::new(nested, 0, 3, Grammar::Object).parse_object();
         assert_eq!(shallow.map_err(|f| f.code), Err(FailureCode::LimitExceeded));
     }
 
     #[test]
     fn garbage_never_hangs() {
         for input in [&b")))))"[..], b">>>>", b"}{}{", b"%", b"", b"   "] {
-            drop(black_box(Parser::new(input, 0, 8, true).parse_object()));
+            drop(black_box(
+                Parser::new(input, 0, 8, Grammar::Object).parse_object(),
+            ));
         }
     }
 

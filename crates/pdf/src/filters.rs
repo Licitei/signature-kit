@@ -14,6 +14,24 @@ const IMAGE_FILTERS: [&[u8]; 4] = [
 type FilterChain<'data> = (Vec<&'data [u8]>, Vec<Option<&'data Dict>>);
 
 #[derive(Clone, Copy)]
+enum Ascii85Group {
+    Full,
+    Partial,
+}
+
+#[derive(Clone, Copy)]
+enum CodeWidthChange {
+    Early,
+    Late,
+}
+
+#[derive(Clone, Copy)]
+enum FilterStage {
+    Final,
+    Inner,
+}
+
+#[derive(Clone, Copy)]
 struct Samples {
     bits: usize,
     colors: usize,
@@ -57,14 +75,18 @@ pub(crate) fn decode_stream(
     }
     let mut data: Option<Vec<u8>> = None;
     for (index, filter) in filters.iter().enumerate() {
-        let last = index.saturating_add(1) == filters.len();
+        let stage = if index.saturating_add(1) == filters.len() {
+            FilterStage::Final
+        } else {
+            FilterStage::Inner
+        };
         let parms_next = parms.get(index).copied().flatten();
         data = Some(apply_filter(
             filter,
             parms_next,
             data.as_deref().unwrap_or(raw),
             max_output,
-            last,
+            stage,
         )?);
     }
     Ok(data.unwrap_or_default())
@@ -143,10 +165,10 @@ fn apply_filter(
     parms: Option<&Dict>,
     data: &[u8],
     max_output: usize,
-    last: bool,
+    stage: FilterStage,
 ) -> Outcome<Vec<u8>> {
     if is_image_filter(name) {
-        if last {
+        if matches!(stage, FilterStage::Final) {
             if data.len() > max_output {
                 return Err(Failure::limit("decoded stream exceeds limit"));
             }
@@ -225,11 +247,16 @@ fn flate_decode(parms: Option<&Dict>, data: &[u8], max_output: usize) -> Outcome
 }
 
 fn lzw_decode(parms: Option<&Dict>, data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
-    let early_change = parms
+    let width_change = if parms
         .and_then(|d| d.get(b"EarlyChange"))
         .and_then(Object::as_integer)
-        != Some(0);
-    let mut decoded = lzw_expand(data, early_change, max_output)?;
+        == Some(0)
+    {
+        CodeWidthChange::Late
+    } else {
+        CodeWidthChange::Early
+    };
+    let mut decoded = lzw_expand(data, width_change, max_output)?;
     apply_predictor(parms, &mut decoded, max_output)?;
     Ok(decoded)
 }
@@ -289,12 +316,12 @@ fn ascii85_decode(data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
         }
         group.push(byte);
         if group.len() == 5 {
-            push_ascii85_group(&mut out, &group, false, max_output)?;
+            push_ascii85_group(&mut out, &group, Ascii85Group::Full, max_output)?;
             group.clear();
         }
     }
     if !group.is_empty() {
-        push_ascii85_group(&mut out, &group, true, max_output)?;
+        push_ascii85_group(&mut out, &group, Ascii85Group::Partial, max_output)?;
     }
     Ok(out)
 }
@@ -302,7 +329,7 @@ fn ascii85_decode(data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
 fn push_ascii85_group(
     out: &mut Vec<u8>,
     group: &[u8],
-    partial: bool,
+    kind: Ascii85Group,
     max_output: usize,
 ) -> Outcome<()> {
     let mut chars = [b'u'; 5];
@@ -322,10 +349,9 @@ fn push_ascii85_group(
             .saturating_mul(85)
             .saturating_add(u32::from(b.saturating_sub(0x21)));
     }
-    let emit = if partial {
-        group.len().saturating_sub(1)
-    } else {
-        4_usize
+    let emit = match kind {
+        Ascii85Group::Full => 4_usize,
+        Ascii85Group::Partial => group.len().saturating_sub(1),
     };
     for index in 0..emit {
         if out.len() >= max_output {
@@ -377,7 +403,7 @@ fn run_length_decode(data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
     Ok(out)
 }
 
-fn lzw_expand(data: &[u8], early_change: bool, max_output: usize) -> Outcome<Vec<u8>> {
+fn lzw_expand(data: &[u8], width_change: CodeWidthChange, max_output: usize) -> Outcome<Vec<u8>> {
     let mut dict: Vec<Vec<u8>> = Vec::with_capacity(MAX_LZW_CODES);
     for byte in 0..=u8::MAX {
         dict.push(vec![byte]);
@@ -458,11 +484,11 @@ fn lzw_expand(data: &[u8], early_change: bool, max_output: usize) -> Outcome<Vec
                 *slot = next_entry;
             }
             next_code = next_code.saturating_add(1);
-            if early_change {
-                if next_code == (1_u16 << code_bits).saturating_sub(1) && code_bits < 12 {
-                    code_bits = code_bits.saturating_add(1);
-                }
-            } else if next_code == 1_u16 << code_bits && code_bits < 12 {
+            let threshold = match width_change {
+                CodeWidthChange::Early => (1_u16 << code_bits).saturating_sub(1),
+                CodeWidthChange::Late => 1_u16 << code_bits,
+            };
+            if next_code == threshold && code_bits < 12 {
                 code_bits = code_bits.saturating_add(1);
             }
         }
@@ -984,6 +1010,70 @@ mod tests {
     }
 
     #[test]
+    fn output_exactly_at_the_limit_is_accepted() {
+        let at_limit = |dict: &Dict, data: &[u8], expected: &[u8]| {
+            assert_eq!(
+                decode_stream(dict, data, expected.len(), None).unwrap(),
+                expected
+            );
+            assert_eq!(
+                decode_stream(dict, data, expected.len() - 1, None)
+                    .unwrap_err()
+                    .code,
+                FailureCode::LimitExceeded
+            );
+        };
+        at_limit(&Dict::default(), b"plain", b"plain");
+        at_limit(
+            &dict_filter(b"DCTDecode", None),
+            b"\xff\xd8jpeg",
+            b"\xff\xd8jpeg",
+        );
+        at_limit(&dict_filter(b"ASCII85Decode", None), b"z~>", &[0, 0, 0, 0]);
+        at_limit(
+            &dict_filter(b"LZWDecode", None),
+            LZW_EARLY_CHANGE,
+            LZW_PLAIN,
+        );
+        let mut parms = Dict::default();
+        parms.insert(b"Predictor", Object::Integer(11));
+        parms.insert(b"Colors", Object::Integer(1));
+        parms.insert(b"BitsPerComponent", Object::Integer(8));
+        parms.insert(b"Columns", Object::Integer(2));
+        let mut png = dict_filter(b"FlateDecode", Some(Object::Dict(parms)));
+        let stored = [
+            0x78_u8, 0x01, 0x01, 0x03, 0x00, 0xfc, 0xff, 0x01, 0x01, 0x02, 0x00, 0x0a, 0x00, 0x05,
+        ];
+        assert_eq!(decode_stream(&png, &stored, 1024, None).unwrap(), [1, 3]);
+        let mut unsupported = Dict::default();
+        unsupported.insert(b"Predictor", Object::Integer(3));
+        png.insert(b"DecodeParms", Object::Dict(unsupported));
+        assert_eq!(
+            decode_stream(&png, &stored, 1024, None).unwrap_err().code,
+            FailureCode::UnsupportedFeature
+        );
+    }
+
+    #[test]
+    fn crypt_filter_passes_only_the_identity_handler() {
+        let crypt = |name: &[u8]| {
+            let mut parms = Dict::default();
+            parms.insert(b"Name", Object::Name(name.to_vec()));
+            decode_stream(
+                &dict_filter(b"Crypt", Some(Object::Dict(parms))),
+                b"bytes",
+                1024,
+                None,
+            )
+        };
+        assert_eq!(crypt(b"Identity").unwrap(), b"bytes");
+        assert_eq!(
+            crypt(b"StdCF").unwrap_err().code,
+            FailureCode::UnsupportedFeature
+        );
+    }
+
+    #[test]
     fn corruption_loop_no_panic() {
         let dict = dict_filter(b"FlateDecode", None);
         let seed = [0x78_u8, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9];
@@ -1259,7 +1349,7 @@ mod proofs {
         }
         kani::assume(expected <= u64::from(u32::MAX));
         let mut out = Vec::new();
-        assert!(push_ascii85_group(&mut out, &group, false, 4).is_ok());
+        assert!(push_ascii85_group(&mut out, &group, Ascii85Group::Full, 4).is_ok());
         assert_eq!(out, u32::try_from(expected).unwrap().to_be_bytes());
     }
 }
