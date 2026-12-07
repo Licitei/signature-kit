@@ -3,6 +3,8 @@ use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
+use crate::figure;
+use crate::graphic::Graphic;
 use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
 use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
 use crate::vector::{Drawing, Segment};
@@ -33,7 +35,7 @@ enum Widows {
 pub(crate) enum Paint<'doc> {
     Anchor(&'doc str, bool),
     Clip(&'doc [Segment], f64, Vec<Item<'doc>>),
-    Drawing(&'doc Drawing),
+    Drawing(Rc<Drawing>),
     Group(f64, Vec<Item<'doc>>),
     Image(u32, bool),
     Link(&'doc str),
@@ -472,6 +474,7 @@ impl Layout<'_, '_> {
                 block.item(Paint::Image(*index, *cover));
                 Ok(block)
             }
+            Kind::Graphic(graphic) => self.figure(graphic, width, fixed),
             Kind::Photo(index) => self.photo_block(*index, width, fixed),
             Kind::Drawing(drawing) => {
                 let natural = drawing
@@ -482,7 +485,7 @@ impl Layout<'_, '_> {
                     height: if fixed > 0.0_f64 { fixed } else { natural },
                     items: Vec::new(),
                 };
-                block.item(Paint::Drawing(drawing));
+                block.item(Paint::Drawing(Rc::clone(drawing)));
                 Ok(block)
             }
             Kind::Layer(children) => self.layer(children, width, height, fixed),
@@ -490,6 +493,20 @@ impl Layout<'_, '_> {
                 "Page breaks must be inside a flowing stack",
             )),
         }
+    }
+
+    fn figure<'doc>(
+        &self,
+        graphic: &'doc Graphic<'doc>,
+        width: f64,
+        fixed: f64,
+    ) -> Outcome<Block<'doc>> {
+        let (extent, items) = figure::layout(self, graphic, width, fixed)?;
+        Ok(Block {
+            height: extent,
+            items,
+            width,
+        })
     }
 
     fn flow<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<()> {
@@ -541,6 +558,7 @@ impl Layout<'_, '_> {
             | Kind::Image(_, _)
             | Kind::Photo(_)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
             | Kind::Drawing(_)
@@ -675,6 +693,7 @@ impl Layout<'_, '_> {
             | Kind::Image(_, _)
             | Kind::Photo(_)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
             | Kind::Drawing(_)
@@ -771,6 +790,7 @@ impl Layout<'_, '_> {
             | Kind::Image(_, _)
             | Kind::Photo(_)
             | Kind::Shape(_)
+            | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Table(_, _)
             | Kind::Clip(_, _)

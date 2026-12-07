@@ -8,7 +8,16 @@
 
 extern crate alloc;
 
+#[cfg(feature = "graphics")]
+mod chart;
+#[cfg(feature = "graphics")]
+mod codes;
+#[cfg(not(feature = "graphics"))]
+mod disabled;
 mod draw;
+mod figure;
+#[cfg(feature = "graphics")]
+mod graphic;
 mod images;
 mod layout;
 mod pdf;
@@ -23,6 +32,8 @@ mod photo_exif;
 #[cfg(feature = "photo")]
 mod photo_icc;
 mod spec;
+#[cfg(feature = "graphics")]
+mod svg;
 mod text;
 mod vector;
 #[cfg(feature = "photo")]
@@ -30,6 +41,9 @@ mod webp;
 
 #[cfg(not(feature = "photo"))]
 use photo_disabled as photo;
+
+#[cfg(not(feature = "graphics"))]
+use disabled as graphic;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;

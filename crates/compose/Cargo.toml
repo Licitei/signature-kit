@@ -13,6 +13,7 @@ publish = false
 
 [features]
 default = ["photo"]
+graphics = []
 photo = []
 
 [dependencies]
