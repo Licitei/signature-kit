@@ -77,6 +77,7 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
           expect(yield* Effect.flip(client.openDocument(Uint8Array.of(1)))).toMatchObject({
             _tag: "LocalError",
             code: "workerUnavailable",
+            workerReason: "requestDeadline",
           });
         }),
       );
@@ -85,6 +86,24 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
     ),
   );
 }, 15_000);
+
+it("reports a worker entry load failure separately from a request deadline", async () => {
+  const failure = await Effect.runPromise(
+    Effect.service(LocalClient).pipe(
+      Effect.provide(
+        localClientLayer(
+          () =>
+            new Worker(new URL("/__missing_local_worker_probe", location.href), { type: "module" }),
+        ),
+      ),
+      Effect.flip,
+    ),
+  );
+  expect(failure).toMatchObject({
+    code: "workerUnavailable",
+    workerReason: "WorkerReceiveError",
+  });
+});
 
 it("transforms and splits immutable revisions through the real worker", async () => {
   await Effect.runPromise(

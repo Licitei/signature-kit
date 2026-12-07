@@ -645,12 +645,33 @@ export const localErrorMessages = {
   selfVerificationFailed: "The signed PDF failed verification before export.",
 } satisfies Record<LocalErrorCode, string>;
 
+const WorkerUnavailableReason = Schema.Literals([
+  "workerCreation",
+  "requestDeadline",
+  "WorkerSpawnError",
+  "WorkerSendError",
+  "WorkerReceiveError",
+  "WorkerUnknownError",
+  "SocketReadError",
+  "SocketWriteError",
+  "SocketOpenError",
+  "SocketUpgradeError",
+  "SocketCloseError",
+  "HttpError",
+  "RpcClientDefect",
+]);
+
 export class LocalError extends Schema.TaggedError<LocalError, { readonly brand: unique symbol }>()(
   "LocalError",
-  { code: LocalErrorCode, pdfCode: Schema.optional(Schema.String) },
+  {
+    code: LocalErrorCode,
+    pdfCode: Schema.optional(Schema.String),
+    workerReason: Schema.optional(WorkerUnavailableReason),
+  },
 ) {
   get message(): string {
-    return localErrorMessages[this.code];
+    const message = localErrorMessages[this.code];
+    return this.workerReason === undefined ? message : `${message} (${this.workerReason})`;
   }
 }
 
