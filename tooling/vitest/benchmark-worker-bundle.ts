@@ -155,10 +155,8 @@ const bundle = async (entry: string, directory = entry, plugins: Plugin[] = []) 
 };
 
 export default async function setup(project: TestProject) {
-  const {
-    benchmarkBaselineDirectory: baseline,
-    benchmarkSaveBaselineDirectory: saveBaseline,
-  } = project.getProvidedContext();
+  const { benchmarkBaselineDirectory: baseline, benchmarkSaveBaselineDirectory: saveBaseline } =
+    project.getProvidedContext();
   await rm(output, { recursive: true, force: true });
   try {
     const sizes = {
