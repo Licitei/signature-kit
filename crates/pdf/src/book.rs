@@ -13,6 +13,10 @@ pub(crate) const WINDOW: usize = 128;
 const PARAGRAPH_BREAK: &str = "\n\n";
 
 type FurnitureKey = (bool, String);
+type Sinks<'callbacks> = (
+    &'callbacks mut dyn FnMut(&str) -> Outcome<()>,
+    &'callbacks mut dyn FnMut(Phase),
+);
 
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug)]
@@ -186,6 +190,25 @@ impl Book<'_, '_> {
     fn phase(&mut self, phase: Phase) {
         (self.observe)(phase);
     }
+
+    fn resume<'callbacks, 'limits>(
+        document: &Document<'_>,
+        requested: Range<usize>,
+        start: usize,
+        limits: &'limits Limits,
+        held: &mut Vec<(usize, Page)>,
+        sinks: Option<Sinks<'callbacks>>,
+    ) -> Outcome<Book<'callbacks, 'limits>> {
+        let (write, observe) =
+            sinks.ok_or_else(|| Failure::invalid("book sinks were already taken"))?;
+        let mut book = Book::new(requested, start, limits, write, observe);
+        for (index, page) in held.drain(..) {
+            if index >= start {
+                book.extract(document, index, &page)?;
+            }
+        }
+        Ok(book)
+    }
 }
 
 fn furniture_key(item: &MdItem) -> Option<FurnitureKey> {
@@ -239,19 +262,71 @@ where
         .map(|requested| selection_end(requested, limits))
         .transpose()?;
     let requested = range.unwrap_or(0..usize::MAX);
-    let start = window_start(requested.start);
+    let lead = lead_start(requested.start);
+    let settle = settle_count(requested.start);
     observe(Phase::Open);
     let document = Document::open(bytes, limits)?;
     observe(Phase::PageTree);
-    let mut book = Book::new(requested, start, limits, &mut write, &mut observe);
-    let count = document.visit_page_range(start, end, |index, page| {
-        book.extract(&document, index, &page)
+    let mut held: Vec<(usize, Page)> = Vec::new();
+    let mut sinks: Option<Sinks<'_>> = Some((&mut write, &mut observe));
+    let mut opened = None;
+    let count = document.visit_page_range(lead, end, |index, page| {
+        if let Some(active) = opened.as_mut() {
+            return Book::extract(active, &document, index, &page);
+        }
+        held.push((index, page));
+        if index.saturating_add(1) >= settle {
+            opened = Some(Book::resume(
+                &document,
+                requested.clone(),
+                window_start(requested.start, settle),
+                limits,
+                &mut held,
+                sinks.take(),
+            )?);
+        }
+        Ok(())
     })?;
+    let book = match opened {
+        Some(active) => active,
+        None => Book::resume(
+            &document,
+            requested.clone(),
+            window_start(requested.start, count),
+            limits,
+            &mut held,
+            sinks.take(),
+        )?,
+    };
     book.finish(count)
 }
 
-const fn window_start(start: usize) -> usize {
-    start.saturating_sub(WINDOW) & !(WINDOW.saturating_sub(1))
+const fn previous_window(start: usize) -> usize {
+    start.saturating_sub(1) & !(WINDOW.saturating_sub(1))
+}
+
+const fn lead_start(start: usize) -> usize {
+    if start.is_multiple_of(WINDOW) {
+        previous_window(start)
+    } else {
+        previous_window(start).saturating_sub(WINDOW)
+    }
+}
+
+const fn settle_count(start: usize) -> usize {
+    if lead_start(start) == previous_window(start) {
+        0
+    } else {
+        previous_window(start).saturating_add(WINDOW)
+    }
+}
+
+const fn window_start(start: usize, count: usize) -> usize {
+    if count >= settle_count(start) {
+        previous_window(start)
+    } else {
+        lead_start(start)
+    }
 }
 
 fn selection_end(range: &Range<usize>, limits: &Limits) -> Outcome<usize> {
@@ -277,7 +352,7 @@ where
     if range.end > count {
         return Err(Failure::request("book page range exceeds page count"));
     }
-    let start = window_start(range.start);
+    let start = window_start(range.start, count);
     let mut observe = |_| {};
     let mut book = Book::new(range, start, limits, &mut write, &mut observe);
     for index in start..end {
@@ -294,7 +369,7 @@ where
 #[inline]
 pub fn select(range: &Range<usize>, limits: &Limits) -> Outcome<PageRequest<&'static [u32]>> {
     Ok(PageRequest::Span(
-        window_start(range.start),
+        lead_start(range.start),
         selection_end(range, limits)?,
     ))
 }
@@ -318,7 +393,7 @@ pub fn write_opened<Write>(
 where
     Write: FnMut(&str) -> Outcome<()>,
 {
-    let start = window_start(range.start);
+    let start = lead_start(range.start);
     let mut observe = |_| {};
     let mut book = Book::new(range, start, limits, &mut write, &mut observe);
     let mut count = start;
@@ -330,4 +405,133 @@ where
         count = count.saturating_add(1);
     }
     book.finish(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Phase, WINDOW, write_markdown};
+    use crate::book_index;
+    use crate::inspection::Limits;
+    use crate::test_pdf::{document, page, text};
+    use core::ops::Range;
+
+    fn sheet(index: usize, total: usize) -> String {
+        let mut content = text(72.0, 760.0, 9.0, "The Running Header");
+        if index.is_multiple_of(37) {
+            content.push_str(&text(72.0, 700.0, 14.0, &format!("Chapter {index}")));
+        }
+        if index.checked_rem(3) == Some(1) {
+            content.push_str(&text(72.0, 674.0, 11.0, "nal to the following page."));
+        }
+        content.push_str(&text(
+            72.0,
+            660.0,
+            11.0,
+            &format!("The record contains entry {index} and continues"),
+        ));
+        if index.is_multiple_of(3) && index.saturating_add(1) < total {
+            content.push_str(&text(72.0, 646.0, 11.0, "with a boundary that sent a sig-"));
+        } else {
+            content.push_str(&text(72.0, 646.0, 11.0, "and the entry ends here."));
+        }
+        content.push_str(&text(
+            300.0,
+            40.0,
+            9.0,
+            &index.saturating_add(1).to_string(),
+        ));
+        if index <= total.saturating_sub(1) & !(WINDOW - 1) || index == total.saturating_sub(10) {
+            content.push_str(&text(72.0, 28.0, 8.0, "Licensed copy for review"));
+        }
+        content
+    }
+
+    fn book(total: usize) -> Vec<u8> {
+        let pages: Vec<_> = (0..total).map(|index| page(sheet(index, total))).collect();
+        document(&pages, &[])
+    }
+
+    fn markdown(bytes: &[u8], range: Option<Range<usize>>) -> (String, usize) {
+        let mut out = String::new();
+        let mut decoded = 0_usize;
+        let _: (usize, usize) = write_markdown(
+            bytes,
+            range,
+            &Limits::default(),
+            |chunk| {
+                out.push_str(chunk);
+                Ok(())
+            },
+            |phase| {
+                if matches!(phase, Phase::Decode) {
+                    decoded = decoded.saturating_add(1);
+                }
+            },
+        )
+        .unwrap();
+        (out, decoded)
+    }
+
+    fn planned(bytes: &[u8], plan: &[u8], range: Range<usize>) -> String {
+        let mut out = String::new();
+        let _: (usize, usize) =
+            book_index::write_markdown(bytes, plan, range, &Limits::default(), |chunk| {
+                out.push_str(chunk);
+                Ok(())
+            })
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn split_ranges_concatenate_to_the_whole_book() {
+        let total = 300;
+        let bytes = book(total);
+        let plan = book_index::prepare(&bytes, &Limits::default()).unwrap();
+        let (whole, decoded) = markdown(&bytes, None);
+        assert_eq!(decoded, total);
+        assert!(whole.contains("signal to the following page."));
+        assert!(!whole.contains("The Running Header"));
+        assert!(!whole.contains("Licensed copy"));
+        let splits: [&[usize]; 9] = [
+            &[0, 300],
+            &[0, 100, 200, 300],
+            &[0, 75, 150, 225, 300],
+            &[0, 128, 256, 300],
+            &[0, 127, 129, 255, 257, 300],
+            &[0, 1, 299, 300],
+            &[0, 200, 260, 300],
+            &[0, 130, 131, 132, 133, 300],
+            &[0, 64, 192, 288, 300],
+        ];
+        for bounds in splits {
+            let mut joined = String::new();
+            let mut indexed = String::new();
+            for pair in bounds.windows(2) {
+                let &[start, end] = pair else {
+                    continue;
+                };
+                let range = start..end;
+                joined.push_str(&markdown(&bytes, Some(range.clone())).0);
+                indexed.push_str(&planned(&bytes, &plan, range));
+            }
+            assert_eq!(joined, whole, "split {bounds:?}");
+            assert_eq!(indexed, whole, "indexed split {bounds:?}");
+        }
+    }
+
+    #[test]
+    fn ranges_extract_only_the_windows_they_need() {
+        let total = 300;
+        let bytes = book(total);
+        let extracted = |range: Range<usize>| markdown(&bytes, Some(range)).1;
+        assert_eq!(extracted(0..100), WINDOW);
+        assert_eq!(extracted(100..200), 2 * WINDOW);
+        assert_eq!(extracted(200..250), WINDOW);
+        assert_eq!(extracted(129..255), WINDOW);
+        assert_eq!(extracted(128..256), total);
+        assert_eq!(extracted(256..300), total - WINDOW);
+        assert_eq!(extracted(260..300), total - WINDOW);
+        assert_eq!(extracted(299..300), total - WINDOW);
+    }
 }

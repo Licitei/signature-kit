@@ -338,15 +338,9 @@ impl Scope {
             xobjects.as_dict().is_some_and(|dict| {
                 dict.entries.iter().any(|(_, entry)| {
                     let before = document.pending_reads();
-                    let is_form = document.follow(entry).is_ok_and(|resolved| {
-                        resolved.as_stream().is_some_and(|stream| {
-                            stream
-                                .dict
-                                .get(b"Subtype")
-                                .and_then(Object::as_name)
-                                .is_some_and(|subtype| subtype == b"Form")
-                        })
-                    });
+                    let is_form = document
+                        .stream_subtype(entry)
+                        .is_ok_and(|subtype| subtype.as_deref() == Some(b"Form"));
                     is_form || document.pending_reads() != before
                 })
             })
@@ -695,16 +689,12 @@ impl Interpreter<'_, '_, '_> {
         {
             return Ok(());
         }
-        let Ok(resolved) = self.document.follow_transient(entry) else {
+        let Ok(Some(subtype)) = self.document.stream_subtype(entry) else {
             return Ok(());
         };
-        let Object::Stream(stream) = &*resolved else {
-            return Ok(());
-        };
-        let subtype = stream.dict.get(b"Subtype").and_then(Object::as_name);
-        if subtype != Some(b"Form") {
+        if subtype != b"Form" {
             match (self.scan.as_deref_mut(), reference) {
-                (Some(scan), _) if subtype == Some(b"Image") => {
+                (Some(scan), _) if subtype == b"Image" => {
                     scan.image(
                         transformed_bounds(&state.ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64),
                         self.clip,
@@ -717,6 +707,12 @@ impl Interpreter<'_, '_, '_> {
             }
             return Ok(());
         }
+        let Ok(resolved) = self.document.follow_transient(entry) else {
+            return Ok(());
+        };
+        let Object::Stream(stream) = &*resolved else {
+            return Ok(());
+        };
         let cached = reference.and_then(|known| self.forms.get(known, self.generation));
         let (shared, owned): (Option<Rc<[u8]>>, Vec<u8>) = match cached {
             Some(data) => (Some(data), Vec::new()),
