@@ -1,6 +1,7 @@
-import { Context, Effect, Option, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import * as Transferable from "effect/workers/Transferable";
-import { A1Hash } from "./a1-certificate.js";
+import { recordCopy } from "./bytes.js";
+import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import type { CmsError } from "./cms/config.js";
 import type { A1Sessions, PdfRevision } from "./engine.js";
@@ -13,15 +14,32 @@ import {
 import type {
   PdfCoreError,
   PdfCorePrepareSignatureRequest,
-  PdfCorePreparedUpdate,
   PdfCoreSignatureFields,
 } from "./wasm/config.js";
 import type { PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
+import type { ComposeRuntimeService } from "./compose.js";
+import { makeSignatureBadge } from "./signature-badge.js";
+
+export const localComputeBytes = 1024 * 1024;
+export const helperByteBudget = 64 * 1024 * 1024;
+
+export const computePlacement = (byteLength: number) =>
+  byteLength >= localComputeBytes ? "local" : "helper";
+
+export const noteHelperHandoff = (byteLength: number) => recordCopy("helperHandoff", byteLength);
+
+export const ResolvedPdfPrepareOptionsSchema = Schema.Struct({
+  ...PdfPrepareOptionsSchema.fields,
+  field: PdfCorePrepareSignatureRequestSchema.fields.field,
+});
+export type ResolvedPdfPrepareOptions = (typeof ResolvedPdfPrepareOptionsSchema)["Type"];
 
 export const PrepareComputeInputSchema = Schema.Struct({
-  options: PdfPrepareOptionsSchema,
+  options: ResolvedPdfPrepareOptionsSchema,
   defaultLines: Schema.Array(Schema.String),
   date: Schema.String,
+  profile: Schema.optional(A1SigningProfile),
+  signedAt: Schema.optional(Schema.Date),
   contentsCapacity: PdfCorePrepareSignatureRequestSchema.fields.contentsCapacity,
   hash: Schema.optional(A1Hash),
 });
@@ -31,11 +49,11 @@ const ClonedBytes = Transferable.schema(Schema.Uint8Array, () => []);
 
 export const PreparedComputeSchema = Schema.Struct({
   widget: PdfWidget,
-  appearance: PdfCorePrepareSignatureRequestSchema.fields.appearance,
   prepared: Schema.Struct({
     ...PdfCorePreparedUpdateSchema.fields,
     appendix: ClonedBytes,
     digest: Schema.optional(Schema.Uint8Array),
+    hasBadge: Schema.optional(Schema.Boolean),
   }),
 });
 export type PreparedCompute = (typeof PreparedComputeSchema)["Type"];
@@ -43,6 +61,7 @@ export type PreparedCompute = (typeof PreparedComputeSchema)["Type"];
 const SignPreparedSchema = Schema.Struct({
   ...PdfCorePreparedUpdateSchema.fields,
   appendix: ClonedBytes,
+  hasBadge: Schema.optional(Schema.Boolean),
 });
 
 export const SignComputeInputSchema = Schema.Struct({
@@ -60,7 +79,10 @@ export const HelperSignComputeInputSchema = Schema.Struct({
 });
 export type HelperSignComputeInput = (typeof HelperSignComputeInputSchema)["Type"];
 
-export type ComputeSource = { readonly key: string; readonly revision: PdfRevision };
+export type ComputeSource = {
+  readonly key: string;
+  readonly revision: PdfRevision;
+};
 
 export type SignatureComputeService = {
   readonly prepare: (
@@ -159,7 +181,7 @@ export const prepareErrorCode = (reason: PdfCoreError["reason"]): LocalError["co
 const expectedChanges = new Set(["signature", "signatureField", "widgetAppearance", "acroForm"]);
 
 const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
-  prepared: PdfCorePreparedUpdate,
+  prepared: SignComputeInput["prepared"],
   sourceLength: number,
   verifyCms: (cms: Uint8Array) => Effect.Effect<boolean, CmsError>,
   signed: Uint8Array,
@@ -213,7 +235,9 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
   if (
     changes.pageContentChanged ||
     changes.changes.some(
-      ({ kind, change }) => !expectedChanges.has(kind) || change === "removed",
+      ({ kind, change }) =>
+        change === "removed" ||
+        (!expectedChanges.has(kind) && !(kind === "annotation" && prepared.hasBadge === true)),
     ) ||
     !changes.changes.some(
       ({ kind, change, revisionEnd }) =>
@@ -223,90 +247,102 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
     return yield* new LocalError({ code: "selfVerificationFailed" });
 });
 
-export const makeLocalCompute = (
+export const makeLocalCompute = Effect.fn(function* (
   a1: Context.Service.Shape<typeof A1Sessions>,
-): SignatureComputeService => ({
-  prepare: Effect.fnUntraced(function* ({ revision }, input) {
-    const { options, defaultLines, date, contentsCapacity } = input;
-    const widget = yield* resolveWidget(yield* revision.fields, options);
-    const lines = options.appearance.kind === "visible" ? options.appearance.lines : undefined;
-    const appearance = appearanceFor(widget, lines ?? defaultLines);
-    const signing = yield* revision.signing;
-    const prepared = yield* signing
-      .prepare({
-        field: options.field,
-        appearance,
-        date,
-        contentsCapacity,
-        reason: options.reason,
-        location: options.location,
-        docMdp: options.docMdp,
-      })
-      .pipe(
-        Effect.mapError(
-          ({ reason, code }) => new LocalError({ code: prepareErrorCode(reason), pdfCode: code }),
-        ),
+  composeRuntime?: ComposeRuntimeService,
+): Effect.fn.Return<SignatureComputeService> {
+  const renderBadge = yield* makeSignatureBadge(composeRuntime);
+  return {
+    prepare: Effect.fnUntraced(function* ({ revision }, input) {
+      const { options, defaultLines, date, contentsCapacity } = input;
+      const widget = yield* resolveWidget(yield* revision.fields, options);
+      const lines = options.appearance.kind === "visible" ? options.appearance.lines : undefined;
+      let appearance = appearanceFor(widget, lines ?? defaultLines);
+      if (options.appearance.kind === "badge" && widget.kind === "visible") {
+        if (input.profile === undefined || input.signedAt === undefined) {
+          return yield* new LocalError({ code: "pdfPrepareFailed" });
+        }
+        const vector = yield* renderBadge(
+          options.session,
+          widget,
+          options.appearance,
+          input.profile,
+          input.signedAt,
+        );
+        appearance = { kind: "vector", pdf: vector };
+      }
+      const signing = yield* revision.signing;
+      const prepared = yield* signing
+        .prepare({
+          field: options.field,
+          appearance,
+          date,
+          contentsCapacity,
+          reason: options.reason,
+          location: options.location,
+          docMdp: options.docMdp,
+        })
+        .pipe(
+          Effect.mapError(
+            ({ reason, code }) => new LocalError({ code: prepareErrorCode(reason), pdfCode: code }),
+          ),
+        );
+      const sourceLength = revision.byteLength;
+      const { appendix, byteRange, contentsStart, contentsEnd } = prepared;
+      const [start, firstLength, secondStart, secondLength] = byteRange;
+      if (
+        start !== 0 ||
+        contentsStart <= sourceLength ||
+        contentsEnd <= contentsStart ||
+        firstLength !== contentsStart - 1 ||
+        secondStart !== contentsEnd + 1 ||
+        secondStart + secondLength !== sourceLength + appendix.byteLength
+      )
+        return yield* new LocalError({ code: "pdfPrepareFailed" });
+      const hash = input.hash;
+      const before = appendix.subarray(0, firstLength - sourceLength);
+      const after = appendix.subarray(secondStart - sourceLength);
+      const digest = hash === undefined ? undefined : yield* revision.digest(hash, before, after);
+      return {
+        widget,
+        prepared: {
+          ...prepared,
+          ...(appearance.kind === "vector" ? { hasBadge: true } : {}),
+          ...(digest === undefined ? {} : { digest }),
+        },
+      };
+    }),
+    sign: Effect.fnUntraced(function* ({ revision }, input) {
+      const { session, policy, signedAt, digest, prepared } = input;
+      const certificate = yield* a1.certificate(session);
+      const bindCms = yield* certificate.cms;
+      const detached = yield* bindCms({
+        messageDigest: digest,
+        signingTime: signedAt,
+        icpBrasil: policy === "icpBrasilAdRbV11" ? IcpBrasilPadesPolicy.adRbV11 : undefined,
+      }).pipe(Effect.mapError(() => new LocalError({ code: "signFailed" })));
+      const cms = yield* detached
+        .sign((attributes) => a1.sign(session.sessionId, session.generation, attributes))
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "LocalError" ? error : new LocalError({ code: "signFailed" }),
+          ),
+          Effect.withSpan("local.pdf.cms", { attributes: { policy } }),
+        );
+      const sourceLength = revision.byteLength;
+      const signed = yield* embedPreparedSignature(
+        {
+          pdf: prepared.appendix,
+          contentsStart: prepared.contentsStart - sourceLength,
+          contentsEnd: prepared.contentsEnd - sourceLength,
+        },
+        cms,
+      ).pipe(Effect.withSpan("local.pdf.embed"));
+      yield* revision.check(signed, (document) =>
+        selfVerify(prepared, sourceLength, detached.verify, signed, document),
       );
-    const sourceLength = revision.byteLength;
-    const { appendix, byteRange, contentsStart, contentsEnd } = prepared;
-    const [start, firstLength, secondStart, secondLength] = byteRange;
-    if (
-      start !== 0 ||
-      contentsStart <= sourceLength ||
-      contentsEnd <= contentsStart ||
-      firstLength !== contentsStart - 1 ||
-      secondStart !== contentsEnd + 1 ||
-      secondStart + secondLength !== sourceLength + appendix.byteLength
-    )
-      return yield* new LocalError({ code: "pdfPrepareFailed" });
-    const hash = input.hash;
-    const before = appendix.subarray(0, firstLength - sourceLength);
-    const after = appendix.subarray(secondStart - sourceLength);
-    let digest: Uint8Array | undefined;
-    if (hash !== undefined) {
-      const resident = yield* signing
-        .digestUpdate(hash, before, after)
-        .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
-      digest = Option.isSome(resident)
-        ? resident.value
-        : yield* revision.digest(hash, before, after);
-    }
-    return {
-      widget,
-      appearance,
-      prepared: { ...prepared, ...(digest === undefined ? {} : { digest }) },
-    };
-  }),
-  sign: Effect.fnUntraced(function* ({ revision }, input) {
-    const { session, policy, signedAt, digest, prepared } = input;
-    const certificate = yield* a1.certificate(session);
-    const bindCms = yield* certificate.cms;
-    const detached = yield* bindCms({
-      messageDigest: digest,
-      signingTime: signedAt,
-      icpBrasil: policy === "icpBrasilAdRbV11" ? IcpBrasilPadesPolicy.adRbV11 : undefined,
-    }).pipe(Effect.mapError(() => new LocalError({ code: "signFailed" })));
-    const cms = yield* detached
-      .sign((attributes) => a1.sign(session.sessionId, session.generation, attributes))
-      .pipe(
-        Effect.mapError((error) =>
-          error._tag === "LocalError" ? error : new LocalError({ code: "signFailed" }),
-        ),
-        Effect.withSpan("local.pdf.cms", { attributes: { policy } }),
-      );
-    const sourceLength = revision.byteLength;
-    const signed = yield* embedPreparedSignature(
-      {
-        pdf: prepared.appendix,
-        contentsStart: prepared.contentsStart - sourceLength,
-        contentsEnd: prepared.contentsEnd - sourceLength,
-      },
-      cms,
-    ).pipe(Effect.withSpan("local.pdf.embed"));
-    yield* revision.check(signed, (document) =>
-      selfVerify(prepared, sourceLength, detached.verify, signed, document),
-    );
-    return signed;
-  }),
-  release: () => Effect.void,
+      return signed;
+    }),
+    release: () => Effect.void,
+  };
 });

@@ -4,9 +4,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, FileSystem, Layer, Result } from "effect";
 
-import { PdfCoreError, PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
+import {
+  PdfCoreError,
+  PdfCoreErrorCodeValue,
+  PdfCoreOperationValue,
+} from "../../dist/wasm/config.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
-import { PdfCore, makePdfCore } from "../../dist/wasm/pdf-core.js";
+import { PdfCore, makeLazyPdfCore, makePdfCore } from "../../dist/wasm/pdf-core.js";
 import {
   CORPUS_FIXTURE_NAMES,
   LINK_FIXTURE_URIS,
@@ -14,7 +18,9 @@ import {
   type CorpusFixtureName,
 } from "./corpus.ts";
 
-const MAX_WASM_BYTES = 1224 * 1024;
+const MAX_SIGNING_WASM_BYTES = 1_021_000;
+const MAX_TOOLS_WASM_BYTES = 1_637_000;
+const signingWasmUrl = new URL("../../dist/wasm/signature-kit-signing.wasm", import.meta.url);
 const wasmUrl = new URL("../../dist/wasm/signature-kit.wasm", import.meta.url);
 const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 
@@ -421,12 +427,46 @@ describe("PdfCore", () => {
     60_000,
   );
 
-  it.effect("keeps the wasm module within the size budget", () =>
+  it.effect("keeps each wasm engine within its size budget", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const tools = yield* fileSystem.readFile(wasmUrl.pathname);
+      const signing = yield* fileSystem.readFile(signingWasmUrl.pathname);
+      expect(tools.byteLength).toBeGreaterThan(signing.byteLength);
+      expect(tools.byteLength).toBeLessThanOrEqual(MAX_TOOLS_WASM_BYTES);
+      expect(signing.byteLength).toBeLessThanOrEqual(MAX_SIGNING_WASM_BYTES);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("forwards book and planned book extraction through the lazy tools core", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const bytes = yield* fileSystem.readFile(wasmUrl.pathname);
-      expect(bytes.byteLength).toBeGreaterThan(0);
-      expect(bytes.byteLength).toBeLessThanOrEqual(MAX_WASM_BYTES);
+      const core = yield* makeLazyPdfCore(Effect.promise(() => WebAssembly.compile(bytes)));
+      const pdf = readFixture("links.pdf");
+      const range = { start: 0, end: 1 };
+      const book = yield* core.book(pdf, range);
+      expect(book.pages).toBe(1);
+      expect(book.markdown.length).toBeGreaterThan(0);
+      const plan = yield* core.bookPlan(pdf);
+      expect(yield* core.bookPlanned(pdf, plan.index, range)).toEqual(book);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("inspects with the signing engine and rejects a tools operation", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const bytes = yield* fileSystem.readFile(signingWasmUrl.pathname);
+      const module = yield* Effect.promise(() => WebAssembly.compile(bytes));
+      const core = yield* makePdfCore(module);
+      const inspected = yield* core.inspect(readFixture("links.pdf"), {
+        text: false,
+        links: false,
+      });
+      expect(inspected.pages).toHaveLength(1);
+      const error = yield* Effect.flip(core.optimize(readFixture("links.pdf")));
+      expect(error.code).toBe(PdfCoreErrorCodeValue.unsupportedFeature);
+      expect(error.operation).toBe(PdfCoreOperationValue.optimize);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

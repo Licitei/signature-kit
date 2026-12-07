@@ -17,7 +17,10 @@ export {
   ComposeError,
   ComposeOptionsSchema,
   DocumentSchema,
+  FirstPageSchema,
   StyleSchema,
+  TextDecoration,
+  ThemeSchema,
 } from "./composition/config.js";
 export type {
   ComposeDocument,
@@ -25,10 +28,12 @@ export type {
   ComposeNode,
   ComposeOptions,
   ComposePage,
+  FirstPage,
   Inline,
   PathCommand,
   Style,
   TextStyle,
+  Theme,
 } from "./composition/config.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
@@ -42,6 +47,8 @@ export const Page = (
   header: options.header ?? Stack([]),
   footer: options.footer ?? Stack([]),
   body: Stack(children),
+  ...(options.background === undefined ? {} : { background: options.background }),
+  ...(options.firstPage === undefined ? {} : { firstPage: options.firstPage }),
 });
 
 export const Box = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
@@ -152,7 +159,10 @@ export class ComposeRuntime extends Context.Service<
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
-export const compose = Effect.fn(function* (
+export type ComposeRuntimeService = Context.Service.Shape<typeof ComposeRuntime>;
+
+export const composeWithRuntime = Effect.fn(function* (
+  runtime: ComposeRuntimeService,
   document: ComposeDocument,
   options: ComposeOptions = {},
 ) {
@@ -170,8 +180,15 @@ export const compose = Effect.fn(function* (
       ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
     ),
   );
-  const runtime = yield* ComposeRuntime;
   const fonts = yield* runtime.fonts;
   const input = yield* encodeComposition(tree, fonts, settings);
   return yield* runtime.render(input);
+});
+
+export const compose = Effect.fn(function* (
+  document: ComposeDocument,
+  options: ComposeOptions = {},
+) {
+  const runtime = yield* ComposeRuntime;
+  return yield* composeWithRuntime(runtime, document, options);
 });

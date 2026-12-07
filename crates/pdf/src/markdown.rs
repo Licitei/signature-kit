@@ -1620,11 +1620,64 @@ fn prepare(item: &MdItem, metrics: Metrics) -> Option<Prepared<'_>> {
     })
 }
 
+pub(crate) fn book_furniture(item: &MdItem) -> Option<(Band, Cow<'_, str>)> {
+    let MdItem::Line(line) = item else {
+        return None;
+    };
+    if line.band == Band::Free || line.text.len() > HEADING_CHARS {
+        return None;
+    }
+    let text = if let [run] = line.runs.as_slice() {
+        Cow::Borrowed(line.text_of(run))
+    } else {
+        Cow::Owned(concat(&line_spans(line)))
+    };
+    (!text.trim().is_empty() && chapter_heading(&text).is_none()).then_some((line.band, text))
+}
+
+pub(crate) fn book_blocks(items: &[MdItem], metrics: Metrics, words: &Words) -> Vec<MdBlock> {
+    blocks(items, None, metrics, words, true)
+}
+
 pub(crate) fn page_blocks(
     items: &[MdItem],
     tables: Option<&[Table]>,
     metrics: Metrics,
     words: &Words,
+) -> Vec<MdBlock> {
+    blocks(items, tables, metrics, words, false)
+}
+
+fn chapter_heading(text: &str) -> Option<usize> {
+    let mut words = text.split_whitespace();
+    let label = words.next()?;
+    let level = if label.eq_ignore_ascii_case("volume") || label.eq_ignore_ascii_case("book") {
+        1
+    } else if label.eq_ignore_ascii_case("chapter")
+        || (!label.is_ascii() && fold_string(label) == "cap\u{ed}tulo")
+    {
+        2
+    } else {
+        return None;
+    };
+    let marker = words.next()?;
+    let number =
+        marker.trim_matches(|ch: char| matches!(ch, '.' | ':' | '-' | '\u{2013}' | '\u{2014}'));
+    let numbered = !number.is_empty()
+        && (number.chars().all(|ch| ch.is_ascii_digit())
+            || number.chars().all(|ch| ROMAN.contains(&ch)));
+    let title = words
+        .next()
+        .is_none_or(|word| marker != number || word.starts_with(|ch: char| !ch.is_lowercase()));
+    (numbered && title && text.chars().count() <= HEADING_CHARS).then_some(level)
+}
+
+fn blocks(
+    items: &[MdItem],
+    tables: Option<&[Table]>,
+    metrics: Metrics,
+    words: &Words,
+    book: bool,
 ) -> Vec<MdBlock> {
     let body = metrics.body;
     let prepared: Vec<Option<Prepared<'_>>> =
@@ -1665,6 +1718,24 @@ pub(crate) fn page_blocks(
             }
             continue;
         };
+        if book && let Some(level) = chapter_heading(&line_next.plain) {
+            if let Some((para, _)) = current.take() {
+                finish(para, body, &mut list, &mut out);
+            }
+            list.open = false;
+            let para = start(line_next);
+            out.push(MdBlock {
+                kind: Kind::Heading(level),
+                plain: para.plain,
+                spans: para.spans,
+                band: para.band,
+                lines: para.lines,
+                size: para.size,
+                top: para.top,
+                typical: para.size,
+            });
+            continue;
+        }
         let flow = flows.get(index).copied().unwrap_or(Flow {
             id: usize::MAX,
             left: 0.0,
@@ -1794,6 +1865,37 @@ fn join_point(left: &[MdBlock], right: &[MdBlock], body: f64) -> Option<(usize, 
         let tail = tail_scan(left, body, near, notes)?;
         let head = head_scan(right, left.get(tail)?, far, notes)?;
         Some((tail, head))
+    })
+}
+
+pub(crate) fn book_seam(
+    left: &mut [MdBlock],
+    right: &[MdBlock],
+    words: &Words,
+) -> Option<&'static str> {
+    let tail = left.last_mut()?;
+    let head = right.first()?;
+    if tail.kind != Kind::Paragraph
+        || head.kind != Kind::Paragraph
+        || !strong_continuation(&tail.plain, &head.plain)
+    {
+        return None;
+    }
+    Some(match glue(&tail.plain, &head.plain, words) {
+        Glue::Direct => "",
+        Glue::Space => " ",
+        Glue::DropLast => {
+            let _: Option<char> = tail.plain.pop();
+            if let Some(span) = tail
+                .spans
+                .iter_mut()
+                .rev()
+                .find(|span| !span.text.is_empty())
+            {
+                let _: Option<char> = span.text.pop();
+            }
+            ""
+        }
     })
 }
 

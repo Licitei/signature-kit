@@ -11,6 +11,7 @@ const utf8 = new TextDecoder();
 export type PayloadWriter = {
   readonly f64: (value: number) => void;
   readonly u32: (value: number) => void;
+  readonly u64: (value: number) => void;
   readonly bytes: (value: Uint8Array) => void;
   readonly text: (value: string) => void;
   readonly finish: () => Uint8Array;
@@ -30,6 +31,15 @@ export const payloadWriter = (): PayloadWriter => {
   };
   return {
     u32,
+    u64: (value) => {
+      const word = new Uint8Array(8);
+      const view = new DataView(word.buffer);
+      const whole = Math.trunc(value);
+      const high = Math.trunc(whole / 0x1_0000_0000);
+      view.setUint32(0, whole - high * 0x1_0000_0000, true);
+      view.setUint32(4, high, true);
+      push(word);
+    },
     f64: (value) => {
       const word = new Uint8Array(8);
       new DataView(word.buffer).setFloat64(0, value, true);
@@ -105,7 +115,8 @@ export const encodePrepareSignature = (request: PdfCorePrepareSignatureRequest):
     if (value !== undefined) writer.text(value);
   }
   writeLock(writer, lock);
-  writer.u32(appearance.kind === "visible" ? 1 : 0);
+  writer.u32(appearance.kind === "vector" ? 2 : appearance.kind === "visible" ? 1 : 0);
+  if (appearance.kind === "vector") writer.bytes(appearance.pdf);
   if (appearance.kind === "visible") {
     writer.u32(appearance.lines.length);
     for (const line of appearance.lines) {
@@ -223,7 +234,11 @@ const readField = (reader: PayloadReader) => {
     const page = reader.u32();
     const rect =
       reader.u32() === 0 ? undefined : [reader.f64(), reader.f64(), reader.f64(), reader.f64()];
-    return { ref: widgetRef, page: page === absentPage ? undefined : page, rect };
+    return {
+      ref: widgetRef,
+      page: page === absentPage ? undefined : page,
+      rect,
+    };
   });
   return { name, ref, signed: (flags & 1) !== 0, signature, lock, widgets };
 };

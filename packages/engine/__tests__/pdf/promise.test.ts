@@ -17,10 +17,14 @@ describe("Promise client", () => {
     });
 
     const { pages } = await core.document(pdf);
+    const optimized = await core.optimize(pdf);
+    const optimizedDocument = await core.document(optimized.bytes);
     const chunk = await core.merge([{ pdf, pageIndexes: [1, 2] }]);
     const extracted = await core.document(chunk);
 
     expect(pages).toHaveLength(3);
+    expect(optimized.stats.inputBytes).toBe(pdf.byteLength);
+    expect(optimizedDocument.pages).toHaveLength(3);
     expect(extracted.pages.map((page) => page.mediaBox)).toStrictEqual([
       [0, 0, 200, 100],
       [0, 0, 300, 100],

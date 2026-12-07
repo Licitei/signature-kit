@@ -15,9 +15,16 @@ import {
 import type { Duration } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
-import { LocalTelemetry, LocalError, LocalRpcs, PROTOCOL_VERSION } from "@signature-kit/engine/rpc";
+import {
+  DocumentOpenOptionsSchema,
+  LocalTelemetry,
+  LocalError,
+  LocalRpcs,
+  PROTOCOL_VERSION,
+} from "@signature-kit/engine/rpc";
 import type {
   A1OpenInput,
+  DocumentOpenOptions,
   BatchEvent,
   BatchItemIds,
   BatchPrepareInput,
@@ -30,7 +37,13 @@ import type {
   PdfComposeInput,
   PdfInspection,
   PdfNewSignatureFields,
-  PdfPagePixels,
+  PdfOptimizeInput,
+  PdfOptimizeResult,
+  PdfSplitInput,
+  PdfSplitResult,
+  PdfTransformInput,
+  PdfTransformResult,
+  PdfPageBitmap,
   PdfRenderInput,
   PdfPreparation,
   PdfPrepareOptions,
@@ -43,18 +56,40 @@ import type {
   RevisionRef,
 } from "@signature-kit/engine/rpc";
 
+const isTransferableBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
+  bytes.byteOffset === 0 &&
+  bytes.byteLength === bytes.buffer.byteLength &&
+  Object.prototype.toString.call(bytes.buffer) === "[object ArrayBuffer]";
+
 export class LocalClient extends Context.Service<
   LocalClient,
   {
     readonly instanceId: InstanceId;
     readonly prewarm: () => Effect.Effect<void, LocalError>;
-    readonly openDocument: (bytes: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
+    readonly openDocument: (
+      bytes: Uint8Array,
+      options?: DocumentOpenOptions,
+    ) => Effect.Effect<RevisionRef, LocalError>;
     readonly documentDigest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
     readonly exportDocument: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
     readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
     readonly composePdf: (input: PdfComposeInput) => Effect.Effect<RevisionRef, LocalError>;
     readonly inspectPdf: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
-    readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPagePixels, LocalError>;
+    readonly optimizePdf: (
+      revision: RevisionRef,
+      options?: PdfOptimizeInput["options"],
+    ) => Effect.Effect<PdfOptimizeResult, LocalError>;
+    readonly transformPdf: (
+      revision: RevisionRef,
+      steps: PdfTransformInput["steps"],
+      options?: PdfTransformInput["options"],
+    ) => Effect.Effect<PdfTransformResult, LocalError>;
+    readonly splitPdf: (
+      revision: RevisionRef,
+      plan: PdfSplitInput["plan"],
+      options?: PdfSplitInput["options"],
+    ) => Effect.Effect<PdfSplitResult, LocalError>;
+    readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
     readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly collectTelemetry: () => Effect.Effect<void, LocalError>;
     readonly closeA1: () => Effect.Effect<void, LocalError>;
@@ -110,6 +145,7 @@ export class LocalClient extends Context.Service<
 
 export const LocalClientOptionsSchema = Schema.Struct({
   requestTimeout: Schema.optional(Schema.Duration),
+  prewarmOnIdle: Schema.optional(Schema.Boolean),
 });
 export type LocalClientOptions = (typeof LocalClientOptionsSchema)["Type"];
 
@@ -117,12 +153,15 @@ const withDeadline =
   (duration: Duration.Input) =>
   <A>(effect: Effect.Effect<A, LocalError | RpcClientError>): Effect.Effect<A, LocalError> =>
     effect.pipe(
-      Effect.catchTag("RpcClientError", () =>
-        Effect.fail(new LocalError({ code: "workerUnavailable" })),
+      Effect.catchTag("RpcClientError", ({ reason }) =>
+        Effect.fail(new LocalError({ code: "workerUnavailable", workerReason: reason._tag })),
       ),
       Effect.timeoutOrElse({
         duration,
-        orElse: () => Effect.fail(new LocalError({ code: "workerUnavailable" })),
+        orElse: () =>
+          Effect.fail(
+            new LocalError({ code: "workerUnavailable", workerReason: "requestDeadline" }),
+          ),
       }),
     );
 
@@ -132,7 +171,8 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
       const worker = yield* Effect.acquireRelease(
         Effect.try({
           try: createWorker,
-          catch: () => new LocalError({ code: "workerUnavailable" }),
+          catch: () =>
+            new LocalError({ code: "workerUnavailable", workerReason: "workerCreation" }),
         }),
         (worker) => Effect.sync(() => worker.terminate()),
       );
@@ -191,16 +231,45 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
               () => settle,
             );
 
+          if (options.prewarmOnIdle === true) {
+            yield* Effect.callback<void>((resume, signal) => {
+              const id = requestIdleCallback(() => resume(Effect.void));
+              signal.addEventListener("abort", () => cancelIdleCallback(id), { once: true });
+            }).pipe(
+              Effect.andThen(call(() => rpc.Prewarm(undefined))),
+              Effect.ignore,
+              Effect.forkScoped,
+            );
+          }
+
           return LocalClient.of({
             instanceId,
             prewarm: () => call(() => rpc.Prewarm(undefined)),
-            openDocument: (bytes) =>
-              call(() => rpc.DocumentsOpen({ bytes: new Uint8Array(bytes) })),
+            openDocument: (bytes, options) =>
+              call(() =>
+                Effect.gen(function* () {
+                  const parsed =
+                    options === undefined
+                      ? undefined
+                      : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
+                          Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
+                        );
+                  const transfer = parsed?.transfer === true && isTransferableBuffer(bytes);
+                  return yield* rpc.DocumentsOpen({
+                    bytes: transfer ? bytes : new Uint8Array(bytes),
+                  });
+                }),
+              ),
             documentDigest: (revision) => call(() => rpc.DocumentsDigest({ revision })),
             exportDocument: (handle) => call(() => rpc.DocumentsExport({ handle })),
             releaseDocument: (handle) => call(() => rpc.DocumentsRelease({ handle })),
             composePdf: (input) => call(() => rpc.PdfCompose(input)),
             inspectPdf: (handle) => call(() => rpc.PdfInspect({ handle })),
+            optimizePdf: (revision, options) => call(() => rpc.PdfOptimize({ revision, options })),
+            transformPdf: (revision, steps, options) =>
+              call(() => rpc.PdfTransform({ revision, steps, options })),
+            splitPdf: (revision, plan, options) =>
+              call(() => rpc.PdfSplit({ revision, plan, options })),
             renderPage: (input) => call(() => rpc.PdfRenderPage(input)),
             openA1: ({ pfx, password }) =>
               call(() =>
@@ -242,12 +311,20 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
                 admit.pipe(
                   Effect.as(
                     rpc.BatchEvents({ batchId }).pipe(
-                      Stream.catchTag("RpcClientError", () =>
-                        Stream.fail(new LocalError({ code: "workerUnavailable" })),
+                      Stream.catchTag("RpcClientError", ({ reason }) =>
+                        Stream.fail(
+                          new LocalError({ code: "workerUnavailable", workerReason: reason._tag }),
+                        ),
                       ),
                       Stream.timeoutOrElse({
                         duration: options.requestTimeout ?? "30 seconds",
-                        orElse: () => Stream.fail(new LocalError({ code: "workerUnavailable" })),
+                        orElse: () =>
+                          Stream.fail(
+                            new LocalError({
+                              code: "workerUnavailable",
+                              workerReason: "requestDeadline",
+                            }),
+                          ),
                       }),
                       Stream.interruptWhen(Deferred.await(closingSignal)),
                       Stream.ensuring(settle),
@@ -264,10 +341,12 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
         Layer.provide(
           RpcClient.layerProtocolWorker({ size: 1, concurrency: 16 }).pipe(
             Layer.provide(BrowserWorker.layer(() => worker)),
-            Layer.catchTag("WorkerError", () =>
+            Layer.catchTag("WorkerError", ({ reason }) =>
               Layer.effect(
                 RpcClient.Protocol,
-                Effect.fail(new LocalError({ code: "workerUnavailable" })),
+                Effect.fail(
+                  new LocalError({ code: "workerUnavailable", workerReason: reason._tag }),
+                ),
               ),
             ),
           ),

@@ -22,13 +22,13 @@ Delivery order is fixed:
 
 ## Ownership
 
-| Owner | Responsibility |
-| --- | --- |
-| `crates/pdf` | PDF structure, rendering, revision analysis, AcroForm fields, appearance streams, incremental writes and ByteRange digests. |
-| `crates/wasm` | C ABI around the enabled Rust engines. Each call performs a complete operation. |
+| Owner                                                | Responsibility                                                                                                                        |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/pdf`                                         | PDF structure, rendering, revision analysis, AcroForm fields, appearance streams, incremental writes and ByteRange digests.           |
+| `crates/wasm`                                        | C ABI around the enabled Rust engines. Each call performs a complete operation.                                                       |
 | `packages/engine/src/{asn1,crypto,cms,certificates}` | Internal TypeScript implementations of ASN.1, PKCS#12, CMS/CAdES and X.509. In-house codec replacements use independent oracle tests. |
-| WebCrypto | Private-key operations. A1 keys are imported once per session as non-extractable `CryptoKey`s and remain in the worker. |
-| `packages/browser` | Browser transport, worker assembly, viewer and optional page-side OTLP export. |
+| WebCrypto                                            | Private-key operations. A1 keys are imported once per session as non-extractable `CryptoKey`s and remain in the worker.               |
+| `packages/browser`                                   | Browser transport, worker assembly, viewer and optional page-side OTLP export.                                                        |
 
 ## Packages
 
@@ -38,13 +38,28 @@ Delivery order is fixed:
 - `@signature-kit/engine/engine` owns `Documents`, `A1Sessions` and `PdfEngine`
   services. `@signature-kit/engine/pdf-signatures` owns PDF preparation,
   confirmation and verification.
-- Engine subpaths under `/wasm/` load and call `signature-kit.wasm`. The Cargo
-  workspace builds that asset from the `crates/wasm` cdylib with its `pdf` feature
-  enabled by default. `crates/pdf` is an rlib.
+- Engine subpaths under `/wasm/` load one PDF engine. `signature-kit.wasm` is
+  the tools engine (text, book, tables, render, edit, merge, optimize, transform,
+  split, create, and the lazy viewer). `signature-kit-signing.wasm` is the signing
+  engine (inspect, findText, sha2, signature fields, preparation, revision changes
+  and completion, signature appearance and badge composition, DSS, DocTimeStamp,
+  and validation data).
+  The Cargo workspace builds both from the `crates/wasm` cdylib using the `tools`
+  and `signing` features. `tools` is the default and has a `pdf` alias.
+  `crates/pdf` is an rlib. The signing engine exposes the operations needed by
+  the signing-only worker and signing helpers. Book extraction, render, JPEG
+  recompression, transforms, and splitting are tools operations.
+  The tools worker uses the separate `compose.wasm` module for letterheads.
+  The signing worker and its helpers use the signing module for badge composition
+  and font subsetting.
+  The signing worker compiles the signing module
+  in the background at startup. A tools worker compiles the tools module, and
+  compiles the signing module as well when it starts signing helpers. Helpers
+  receive the signing module. Compilation does not block the handshake.
 - `@signature-kit/browser/worker` assembles the worker RPC server from the public
   engine subpaths. `@signature-kit/browser/signing-worker` assembles the same
-  protocol without composition, canvas rendering or verification (those calls fail
-  with `operationUnavailable`), so pages that only sign load about half the code.
+  protocol. Standalone composition, canvas rendering, optimization, transforms,
+  splitting, and verification report `operationUnavailable` on that worker.
   Verification lives in its own `PdfVerification` service, and the CMS signer is
   built on the in-house ASN.1 module, so the signing graph does not include PKI.js. `/client` provides the page-side client layer and `/viewer`
   paints pages and transforms between PDF user space and canvas pixels.
@@ -52,11 +67,11 @@ Delivery order is fixed:
 ## Core model
 
 - **Document and revision are immutable.** `documents.open(bytes)` takes
-  ownership of the bytes and returns a `RevisionRef { handle, byteLength }`; the
+  snapshots the bytes and returns a `RevisionRef { handle, byteLength }`. The
   handle identifies a worker-owned buffer within one runtime instance.
-  `documents.digest(revision)` computes the SHA-256 that identifies content across
-  machines on demand (once per revision) instead of hashing every opened or
-  derived revision. Every mutation (field creation, signing) yields a new revision;
+  When the PDF core is available, large documents warm a SHA-2 checkpoint after
+  open. Derived revisions can extend the parent's checkpoint. The SHA-256 digest
+  returned by `documents.digest(revision)` identifies content across machines. Every mutation (field creation, signing) yields a new revision;
   the previous one is never touched. `documents.release(handle)` is idempotent.
   Handles carry the runtime instance id, so a handle from a dead worker fails with
   a typed `staleHandle` error instead of resolving to the wrong buffer.
@@ -69,7 +84,9 @@ Delivery order is fixed:
 - **Preparation is a real operation.** `pdf.prepare(revision, { session, field,
   appearance, policy })` resolves the field, writes the `/AP` widget appearance,
   reserves `/Contents`, writes one incremental update and computes the `ByteRange`
-  digest — once, with one native WebCrypto pass. The result is an immutable
+  digest. Preparation resumes a checkpoint over an unchanged prefix when one
+  covers the source revision and uses WebCrypto for a full hash otherwise. The
+  result is an immutable
   `Preparation` whose id is the hash of (certificate fingerprint, session
   generation, field, appearance, policy, ByteRange digest); the ByteRange digest
   covers the source revision and the prepared update.
@@ -93,6 +110,7 @@ Delivery order is fixed:
 ## Runtime
 
 - Web Worker is the reference runtime; Node runs the same engine for tests.
+- The browser worker starts fetching and compiling the PDF engine it needs when the worker is created. Compilation does not block the handshake or the first RPC. The module is instantiated on the first PDF operation. A page that goes offline after the worker has started can still sign.
 - RPC is Effect `RpcGroup` with Schema-encoded requests, typed errors and a
   protocol version handshake. Abrupt worker death surfaces as a typed failure;
   orderly shutdown drains in-flight work.

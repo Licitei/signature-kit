@@ -8,6 +8,8 @@
 
 extern crate alloc;
 
+pub mod book;
+pub mod book_index;
 mod ccitt;
 mod cff;
 mod cmap;
@@ -29,20 +31,31 @@ mod glyph;
 mod image;
 mod inflate;
 pub mod inspection;
+mod jpeg_dct;
+mod jpeg_decode;
+mod jpeg_encode;
+mod jpeg_huffman;
+mod jpeg_tables;
+mod jpeg_transcode;
 pub mod layout;
 pub mod lazy;
 mod markdown;
 pub mod num;
 pub mod object;
+pub mod optimize;
+mod optimize_jpeg;
 mod pdf_cipher;
-mod pdf_hash;
+pub mod pdf_hash;
 pub mod png;
 pub mod render;
+mod resample;
 pub mod revision;
 mod shading;
 mod syntax;
 pub mod table;
 mod text;
+pub mod text_find;
+pub mod transform;
 pub mod write;
 
 #[cfg(test)]

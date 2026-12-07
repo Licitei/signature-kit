@@ -5,6 +5,7 @@ import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf
 import { LocalError, LocalTelemetry } from "@signature-kit/engine/rpc";
 import { withQueueTiming } from "@signature-kit/engine/telemetry";
 import { paintDisplayList, prepareDisplayListImages } from "@signature-kit/engine/wasm/canvas";
+import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { localHandlersLayer, localWorkerRuntime } from "./signing-worker-server.js";
 import type { LocalWorkerOptions, ViewerHandlers } from "./signing-worker-server.js";
@@ -39,7 +40,7 @@ const viewerHandlers = Effect.gen(function* () {
               canvas.height = 0;
             }),
           );
-          const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+          const context = canvas.getContext("2d", { alpha: false });
           if (context === null) return yield* new LocalError({ code: "canvasUnavailable" });
           context.fillStyle = "#ffffff";
           context.fillRect(0, 0, width, height);
@@ -50,27 +51,33 @@ const viewerHandlers = Effect.gen(function* () {
             ),
           );
           return yield* Effect.try({
-            try: () => {
-              const { data } = context.getImageData(0, 0, width, height);
-              const pixels = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-              return { ...viewport, pixels };
-            },
+            try: () => ({ ...viewport, bitmap: canvas.transferToImageBitmap() }),
             catch: () => new LocalError({ code: "canvasUnavailable" }),
           });
         }).pipe(Effect.scoped),
       ),
     PdfVerify: ({ revision, options }) => verification.verify(revision, options),
     PdfCompare: ({ sent, returned, options }) => verification.compare(sent, returned, options),
+    PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
+    PdfTransform: ({ revision, steps, options }) => pdf.transform(revision, steps, options),
+    PdfSplit: ({ revision, plan, options }) => pdf.split(revision, plan, options),
   } satisfies ViewerHandlers;
 });
 
 const fullHandlersLayer = localHandlersLayer(viewerHandlers).pipe(
   Layer.provide(pdfVerificationLayer),
-  Layer.provide(composeBrowserLayer),
 );
 
 export const localWorker = (
   telemetry: boolean,
   options: LocalWorkerOptions = {},
   createSigningHelper?: () => Worker,
-) => localWorkerRuntime(fullHandlersLayer, telemetry, options, createSigningHelper);
+) =>
+  localWorkerRuntime(
+    fullHandlersLayer,
+    telemetry,
+    options,
+    createSigningHelper,
+    workerModuleLoaderLayer(createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0),
+    composeBrowserLayer,
+  );

@@ -5,34 +5,60 @@
 
 use alloc::alloc::{alloc, dealloc, realloc};
 use core::alloc::Layout;
+#[cfg(feature = "tools")]
 use core::cell::{Cell, RefCell};
 use core::mem;
 use core::ptr;
 use core::slice;
+use core::str::from_utf8;
 
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::deflate::zlib_compress;
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::diagnostics::{self, PageDiagnostics, TextLayer};
-use signature_kit_pdf_core::document::{self, PageRequest};
+use signature_kit_pdf_core::document;
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::document::PageRequest;
 use signature_kit_pdf_core::edit::signing::{
     FieldLock, PreparedSignature, PreparedUpdate, SignatureField, SignatureFields,
     add_document_timestamp, add_signature_fields, prepare_document_timestamp, prepare_signature,
     prepare_signature_update, signature_fields,
 };
 use signature_kit_pdf_core::edit::validation::{add_validation_data, read_validation_data};
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::edit::{DocumentInfo, FieldTarget, Slot, document_info, edit};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::font_tables::{Standard14Font, win_ansi_unicode};
 use signature_kit_pdf_core::inspection::{InspectOptions, Inspection, Limits};
+use signature_kit_pdf_core::layout::text_limits;
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::layout::{self, TextOptions};
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::lazy::{Lazy, Plan, Tuning};
-use signature_kit_pdf_core::num::{u64_to_f64, widen};
+use signature_kit_pdf_core::num::u64_to_f64;
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::num::widen;
 use signature_kit_pdf_core::object::ObjRef;
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::optimize::{
+    OptimizeOptions, OptimizeStats, SanitizeOptions, optimize as optimize_pdf,
+};
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::png;
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::render::{self, RenderedPage};
 use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_changes};
 use signature_kit_pdf_core::revision::{Analysis, Report, analyze, revision_complete};
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::table::Table;
+use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSearch, find_text};
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::transform::{SplitDocument, from_payload, split_payload};
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::write::{Packing, create, merge};
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::{book, book_index};
 
 const MAGIC: u32 = 0x4346_4450;
 const VERSION: u32 = 3;
@@ -42,41 +68,114 @@ const RESULT_HEADER_LEN: usize = 8;
 const FLAG_TEXT: u32 = 1;
 const FLAG_LINKS: u32 = 2;
 const FLAG_PAGE_INDEXES: u32 = 4;
+#[cfg(feature = "tools")]
 const FLAG_MARKDOWN: u32 = 8;
+#[cfg(feature = "tools")]
 const FLAG_DROP_RUNNING: u32 = 16;
+#[cfg(feature = "tools")]
 const FLAG_MERGE_TABLES: u32 = 64;
+#[cfg(feature = "tools")]
 const FLAG_PAGE_LIMIT: u32 = 128;
+#[cfg(feature = "tools")]
 const FLAG_LAZY_RECOVER: u32 = 256;
 const FLAG_RUNS: u32 = 32;
 const STATUS_OK: u32 = 0;
+#[cfg(feature = "tools")]
 const TEXT_MAGIC: u32 = 0x5854_4450;
+#[cfg(feature = "tools")]
 const TEXT_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
 const TEXT_HEADER_LEN: usize = 16;
+#[cfg(feature = "tools")]
 const TABLES_MAGIC: u32 = 0x4254_4450;
+#[cfg(feature = "tools")]
 const TABLES_VERSION: u32 = 2;
+#[cfg(feature = "tools")]
 const TABLES_HEADER_LEN: usize = 16;
+#[cfg(feature = "tools")]
 const TABLE_RECORD_LEN: usize = 56;
+#[cfg(feature = "tools")]
 const CELL_RECORD_LEN: usize = 64;
+#[cfg(feature = "tools")]
 const DIAGNOSTICS_MAGIC: u32 = 0x4744_4450;
+#[cfg(feature = "tools")]
 const DIAGNOSTICS_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
 const RENDER_MAGIC: u32 = 0x4C52_4450;
+#[cfg(feature = "tools")]
 const RENDER_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
 const RENDER_HEADER_LEN: usize = 16;
+#[cfg(feature = "tools")]
 const RENDER_PAGE_HEADER_LEN: usize = 56;
 const ALIGNMENT: usize = 8;
 const SIGNATURES_MAGIC: u32 = 0x4753_4450;
 const SIGNATURES_VERSION: u32 = 2;
 const SIGNATURE_RECORD_LEN: usize = 80;
+#[cfg(feature = "tools")]
 const DOCUMENT_MAGIC: u32 = 0x4944_4450;
+#[cfg(feature = "tools")]
 const DOCUMENT_VERSION: u32 = 2;
+#[cfg(feature = "tools")]
 const DOCUMENT_PAGE_RECORD_LEN: usize = 80;
+#[cfg(feature = "tools")]
 const DOCUMENT_ANNOTATION_RECORD_LEN: usize = 72;
+#[cfg(feature = "tools")]
 const MERGE_DROP_WIDGETS: u32 = 1;
+#[cfg(feature = "tools")]
 const MERGE_OBJECT_STREAMS: u32 = 2;
+#[cfg(feature = "tools")]
 const ALL_PAGES: u32 = u32::MAX;
+#[cfg(feature = "tools")]
 const METRICS_MAGIC: u32 = 0x4d46_4450;
+#[cfg(feature = "tools")]
 const METRICS_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
+const OPTIMIZE_REQUEST_MAGIC: u32 = 0x524f_4450;
+#[cfg(feature = "tools")]
+const OPTIMIZE_REQUEST_VERSION: u32 = 2;
+#[cfg(feature = "tools")]
+const OPTIMIZE_RESULT_MAGIC: u32 = 0x4f50_4450;
+#[cfg(feature = "tools")]
+const OPTIMIZE_RESULT_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
+const OPTIMIZE_STATS_COUNT: usize = 24;
+#[cfg(feature = "tools")]
+const OPTIMIZE_INVALIDATE_SIGNATURES: u32 = 1;
+#[cfg(feature = "tools")]
+const OPTIMIZE_REMOVE_INFO: u32 = 2;
+#[cfg(feature = "tools")]
+const OPTIMIZE_REMOVE_XMP: u32 = 4;
+#[cfg(feature = "tools")]
+const OPTIMIZE_REMOVE_PIECE_INFO: u32 = 8;
+#[cfg(feature = "tools")]
+const OPTIMIZE_REMOVE_THUMBNAILS: u32 = 16;
+#[cfg(feature = "tools")]
+const OPTIMIZE_REMOVE_JAVASCRIPT: u32 = 32;
+#[cfg(feature = "tools")]
+const OPTIMIZE_REMOVE_EMBEDDED_FILES: u32 = 64;
+#[cfg(feature = "tools")]
+const OPTIMIZE_FLAGS: u32 = OPTIMIZE_INVALIDATE_SIGNATURES
+    | OPTIMIZE_REMOVE_INFO
+    | OPTIMIZE_REMOVE_XMP
+    | OPTIMIZE_REMOVE_PIECE_INFO
+    | OPTIMIZE_REMOVE_THUMBNAILS
+    | OPTIMIZE_REMOVE_JAVASCRIPT
+    | OPTIMIZE_REMOVE_EMBEDDED_FILES;
+const FIND_TEXT_MAGIC: u32 = 0x5446_4450;
+const FIND_TEXT_VERSION: u32 = 1;
+const FIND_TEXT_HEADER_LEN: usize = 32;
+const FIND_TEXT_PAGE_RECORD_LEN: usize = 80;
+const FIND_TEXT_MATCH_HEADER_LEN: usize = 16;
+const FIND_CASE_INSENSITIVE: u32 = 1;
+const FIND_ACCENT_INSENSITIVE: u32 = 2;
+const FIND_OCCURRENCE_SHIFT: u32 = 8;
+#[cfg(feature = "tools")]
+const SPLIT_MAGIC: u32 = 0x5453_4450;
+#[cfg(feature = "tools")]
+const SPLIT_VERSION: u32 = 2;
 
+#[cfg(feature = "tools")]
 type MergeRequest<'data> = (Vec<&'data [u8]>, Vec<Option<Vec<u32>>>);
 
 struct Writer {
@@ -210,6 +309,11 @@ impl Writer {
         self.bytes(&value.to_le_bytes());
     }
 
+    #[cfg(feature = "tools")]
+    fn u64(&mut self, value: u64) {
+        self.bytes(&value.to_le_bytes());
+    }
+
     fn with_capacity(payload: usize) -> Self {
         let capacity = payload.saturating_add(RESULT_HEADER_LEN);
         let data = block_layout(capacity).map_or(ptr::null_mut(), |layout| {
@@ -270,6 +374,7 @@ impl Request<'_> {
     }
 }
 
+#[cfg(feature = "tools")]
 fn page_request(flags: u32, indexes: Option<&[u32]>) -> Outcome<PageRequest<&[u32]>> {
     if flags & FLAG_PAGE_LIMIT != 0 {
         if let Some([count]) = indexes {
@@ -380,6 +485,52 @@ fn encode(inspection: &Inspection) -> Outcome<Writer> {
     out.done()
 }
 
+fn encode_find_text(search: &TextSearch) -> Outcome<Writer> {
+    let mut matches_len: usize = 0;
+    for found in &search.matches {
+        matches_len = matches_len
+            .checked_add(FIND_TEXT_MATCH_HEADER_LEN)
+            .and_then(|sum| sum.checked_add(found.quads.len().saturating_mul(32)))
+            .and_then(|sum| sum.checked_add(ALIGNMENT))
+            .ok_or_else(|| Failure::limit("text search result size overflow"))?;
+    }
+    let capacity = FIND_TEXT_HEADER_LEN
+        .checked_add(search.pages.len().saturating_mul(FIND_TEXT_PAGE_RECORD_LEN))
+        .and_then(|sum| sum.checked_add(matches_len))
+        .ok_or_else(|| Failure::limit("text search result size overflow"))?;
+    let mut out = Writer::with_capacity(capacity);
+    out.u32(FIND_TEXT_MAGIC);
+    out.u32(FIND_TEXT_VERSION);
+    out.u32(search.page_count);
+    out.u32(len32(search.matches.len())?);
+    out.u32(len32(search.pages.len())?);
+    out.u32(len32(FIND_TEXT_HEADER_LEN)?);
+    out.u32(0);
+    out.u32(0);
+    for page in &search.pages {
+        out.u32(page.page_index);
+        out.u32(0);
+        out.boxed(&page.info.media_box);
+        out.boxed(&page.info.crop_box);
+        out.i32(page.info.rotate);
+        out.u32(0);
+    }
+    let matches_offset = len32(out.payload_len())?;
+    out.patch_u32(24, matches_offset);
+    for found in &search.matches {
+        out.u32(found.page_index);
+        out.u32(len32(found.quads.len())?);
+        out.u32(0);
+        out.u32(0);
+        for quad in &found.quads {
+            out.boxed(quad);
+        }
+        out.align();
+    }
+    out.done()
+}
+
+#[cfg(feature = "tools")]
 fn encode_text(pages: &[String]) -> Outcome<Writer> {
     let page_count = len32(pages.len())?;
     let mut text_len: usize = 0;
@@ -421,6 +572,7 @@ fn encode_text(pages: &[String]) -> Outcome<Writer> {
     out.done()
 }
 
+#[cfg(feature = "tools")]
 fn encode_diagnostics(pages: &[PageDiagnostics]) -> Outcome<Writer> {
     let mut out = Writer::with_capacity(16);
     out.u32(DIAGNOSTICS_MAGIC);
@@ -442,6 +594,7 @@ fn encode_diagnostics(pages: &[PageDiagnostics]) -> Outcome<Writer> {
     out.done()
 }
 
+#[cfg(feature = "tools")]
 fn encode_tables(tables: &[Table]) -> Outcome<Writer> {
     let table_count = len32(tables.len())?;
     let mut cell_count: usize = 0;
@@ -507,6 +660,7 @@ fn encode_tables(tables: &[Table]) -> Outcome<Writer> {
     out.done()
 }
 
+#[cfg(feature = "tools")]
 fn encode_render(pages: &[RenderedPage]) -> Outcome<Writer> {
     let mut capacity = RENDER_HEADER_LEN;
     for page in pages {
@@ -617,11 +771,55 @@ pub(crate) unsafe extern "C" fn pdf_core_inspect(
             page_indexes: inner_request.pages.map(<[u32]>::to_vec),
             runs: inner_request.has(FLAG_RUNS),
         };
-        let inspection = document::inspect(inner_request.pdf, &options, &layout::text_limits())?;
+        let inspection = document::inspect(inner_request.pdf, &options, &text_limits())?;
         encode(&inspection)
     }))
 }
 
+/// # Safety
+///
+/// `pdf_ptr`, `pages_ptr`, and `query_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_find_text(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    flags: u32,
+    pages_ptr: *const u32,
+    pages_len: usize,
+    query_ptr: *const u8,
+    query_len: usize,
+    occurrence: u32,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let request = unsafe { Request::from_raw(pdf_ptr, pdf_len, flags, pages_ptr, pages_len) };
+    // SAFETY: forwarded from this function's contract.
+    let raw_query = unsafe { view(query_ptr, query_len) };
+    finish(request.and_then(|inner_request| {
+        let query_bytes = raw_query?;
+        let query = from_utf8(query_bytes)
+            .map_err(|_error| Failure::request("text search query must be UTF-8"))?;
+        let occurrence_mode = match (inner_request.flags >> FIND_OCCURRENCE_SHIFT) & 3 {
+            0 => FindOccurrence::First,
+            1 => FindOccurrence::Last,
+            2 => FindOccurrence::All,
+            _ => FindOccurrence::Index(occurrence),
+        };
+        let search = find_text(
+            inner_request.pdf,
+            &FindTextOptions {
+                accent_insensitive: inner_request.has(FIND_ACCENT_INSENSITIVE),
+                case_insensitive: inner_request.has(FIND_CASE_INSENSITIVE),
+                occurrence: occurrence_mode,
+                page_indexes: inner_request.pages.map(<[u32]>::to_vec),
+                query: query.to_owned(),
+            },
+            &text_limits(),
+        )?;
+        encode_find_text(&search)
+    }))
+}
+
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `pdf_ptr` and `pages_ptr` must satisfy [`view`] for their lengths until the call returns.
@@ -644,13 +842,95 @@ pub(crate) unsafe extern "C" fn pdf_core_text(
         let pages = layout::document_text(
             inner_request.pdf,
             page_request(inner_request.flags, inner_request.pages)?,
-            &layout::text_limits(),
+            &text_limits(),
             options,
         )?;
         encode_text(&pages)
     }))
 }
 
+#[cfg(feature = "tools")]
+fn encode_book<Run>(run: Run) -> Outcome<Writer>
+where
+    Run: FnOnce(&mut dyn FnMut(&str) -> Outcome<()>) -> Outcome<(usize, usize)>,
+{
+    let mut out = Writer::with_capacity(8);
+    out.u32(0);
+    out.u32(0);
+    let (pages, nonempty) = run(&mut |markdown| {
+        out.bytes(markdown.as_bytes());
+        if out.failed {
+            return Err(Failure::limit("book result allocation failed"));
+        }
+        Ok(())
+    })?;
+    out.patch_u32(0, len32(pages)?);
+    out.patch_u32(4, len32(nonempty)?);
+    out.done()
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// `pdf_ptr` must satisfy [`view`] for `pdf_len` bytes until this call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_book(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    start: u32,
+    end: u32,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    finish(unsafe { view(pdf_ptr, pdf_len) }.and_then(|pdf| {
+        let range = (start != 0 || end != 0).then_some(widen(start)..widen(end));
+        encode_book(|write| book::write_markdown(pdf, range, &text_limits(), write, |_| {}))
+    }))
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// The input pointer must satisfy the view contract for the duration of the call.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_book_plan(pdf: *const u8, len: usize) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    finish(
+        unsafe { view(pdf, len) }
+            .and_then(|bytes| bytes_result(&book_index::prepare(bytes, &text_limits())?)),
+    )
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// Both input pointers must satisfy the view contract for the duration of the call.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_book_planned(
+    pdf: *const u8,
+    len: usize,
+    plan: *const u8,
+    plan_len: usize,
+    start: u32,
+    end: u32,
+) -> *mut u8 {
+    finish((|| {
+        // SAFETY: forwarded from this function's contract.
+        let bytes = unsafe { view(pdf, len) }?;
+        // SAFETY: forwarded from this function's contract.
+        let index = unsafe { view(plan, plan_len) }?;
+        encode_book(|write| {
+            book_index::write_markdown(
+                bytes,
+                index,
+                widen(start)..widen(end),
+                &text_limits(),
+                write,
+            )
+        })
+    })())
+}
+
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `pdf_ptr` and `pages_ptr` must satisfy [`view`] for their lengths until the call returns.
@@ -668,7 +948,7 @@ pub(crate) unsafe extern "C" fn pdf_core_tables(
         let tables = layout::document_tables(
             inner_request.pdf,
             page_request(inner_request.flags, inner_request.pages)?,
-            &layout::text_limits(),
+            &text_limits(),
             inner_request.has(FLAG_MERGE_TABLES),
             inner_request.has(FLAG_DROP_RUNNING),
         )?;
@@ -676,6 +956,7 @@ pub(crate) unsafe extern "C" fn pdf_core_tables(
     }))
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `pdf_ptr` and `pages_ptr` must satisfy [`view`] for their lengths until the call returns.
@@ -693,10 +974,95 @@ pub(crate) unsafe extern "C" fn pdf_core_page_diagnostics(
         let pages = diagnostics::document_diagnostics(
             inner_request.pdf,
             page_request(inner_request.flags, inner_request.pages)?,
-            &layout::text_limits(),
+            &text_limits(),
         )?;
         encode_diagnostics(&pages)
     }))
+}
+
+#[cfg(feature = "tools")]
+fn optimize_options(payload: &[u8]) -> Outcome<OptimizeOptions> {
+    if payload.len() != 20 {
+        return Err(Failure::request("optimize payload must be 20 bytes"));
+    }
+    let word = |at: usize| -> Outcome<u32> {
+        payload
+            .get(at..at.saturating_add(4))
+            .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
+            .map(u32::from_le_bytes)
+            .ok_or_else(|| Failure::request("optimize payload is truncated"))
+    };
+    if word(0)? != OPTIMIZE_REQUEST_MAGIC || word(4)? != OPTIMIZE_REQUEST_VERSION {
+        return Err(Failure::request("optimize payload version is unsupported"));
+    }
+    let flags = word(8)?;
+    if flags & !OPTIMIZE_FLAGS != 0 {
+        return Err(Failure::request("optimize payload has unknown flags"));
+    }
+    let max_image_dpi = match word(12)? {
+        0 => None,
+        value => Some(value),
+    };
+    let jpeg_quality = match word(16)? {
+        0 => None,
+        value @ 1..=100 => Some(value),
+        _ => return Err(Failure::request("jpegQuality must be between 1 and 100")),
+    };
+    Ok(OptimizeOptions {
+        jpeg_quality,
+        invalidate_signatures: flags & OPTIMIZE_INVALIDATE_SIGNATURES != 0,
+        max_image_dpi,
+        sanitize: SanitizeOptions {
+            embedded_files: flags & OPTIMIZE_REMOVE_EMBEDDED_FILES != 0,
+            info: flags & OPTIMIZE_REMOVE_INFO != 0,
+            javascript: flags & OPTIMIZE_REMOVE_JAVASCRIPT != 0,
+            piece_info: flags & OPTIMIZE_REMOVE_PIECE_INFO != 0,
+            thumbnails: flags & OPTIMIZE_REMOVE_THUMBNAILS != 0,
+            xmp_metadata: flags & OPTIMIZE_REMOVE_XMP != 0,
+        },
+    })
+}
+
+#[cfg(feature = "tools")]
+fn encode_optimize(stats: &OptimizeStats, bytes: &[u8]) -> Outcome<Writer> {
+    let values = [
+        stats.duplicate_bytes_after,
+        stats.duplicate_bytes_before,
+        stats.duplicates_merged,
+        stats.embedded_files_removed,
+        stats.image_bytes_after,
+        stats.image_bytes_before,
+        stats.images_downsampled,
+        stats.images_seen,
+        stats.info_removed,
+        stats.input_bytes,
+        stats.javascript_removed,
+        stats.metadata_bytes_before,
+        stats.metadata_entries_removed,
+        stats.objects_after,
+        stats.objects_before,
+        stats.objects_dropped,
+        stats.output_bytes,
+        stats.piece_info_removed,
+        stats.recompressed_bytes_after,
+        stats.recompressed_bytes_before,
+        stats.streams_recompressed,
+        stats.streams_seen,
+        stats.thumbnails_removed,
+        stats.xmp_metadata_removed,
+    ];
+    let mut out = Writer::with_capacity(
+        8_usize
+            .saturating_add(OPTIMIZE_STATS_COUNT.saturating_mul(8))
+            .saturating_add(bytes.len()),
+    );
+    out.u32(OPTIMIZE_RESULT_MAGIC);
+    out.u32(OPTIMIZE_RESULT_VERSION);
+    for value in values {
+        out.u64(value);
+    }
+    out.bytes(bytes);
+    out.done()
 }
 
 fn bytes_result(bytes: &[u8]) -> Outcome<Writer> {
@@ -705,6 +1071,23 @@ fn bytes_result(bytes: &[u8]) -> Outcome<Writer> {
     out.done()
 }
 
+#[cfg(feature = "tools")]
+fn encode_split(parts: &[SplitDocument]) -> Outcome<Writer> {
+    let payload = parts.iter().fold(12_usize, |total, part| {
+        total.saturating_add(8).saturating_add(part.bytes.len())
+    });
+    let mut out = Writer::with_capacity(payload);
+    out.u32(SPLIT_MAGIC);
+    out.u32(SPLIT_VERSION);
+    out.u32(len32(parts.len())?);
+    for part in parts {
+        sized_bytes(&mut out, &part.bytes)?;
+        out.u32(u32::from(part.over_budget));
+    }
+    out.done()
+}
+
+#[cfg(feature = "tools")]
 fn encode_document(info: &DocumentInfo) -> Outcome<Writer> {
     let (name_flags, failure, name): (u32, u32, &[u8]) = match &info.field_name {
         None => (0, 0, &[]),
@@ -978,6 +1361,7 @@ fn encode_revision_changes(report: &RevisionChanges) -> Outcome<Writer> {
     out.done()
 }
 
+#[cfg(feature = "tools")]
 fn merge_request(payload: &[u8]) -> Outcome<MergeRequest<'_>> {
     let mut cursor = 0_usize;
     let next = |position: &mut usize| -> Outcome<u32> {
@@ -1023,6 +1407,7 @@ fn merge_request(payload: &[u8]) -> Outcome<MergeRequest<'_>> {
     Ok((sources, selections))
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `data_ptr` must satisfy [`view`] for `data_len` until the call returns.
@@ -1033,6 +1418,7 @@ pub(crate) unsafe extern "C" fn pdf_core_deflate(data_ptr: *const u8, data_len: 
     finish(data.and_then(|bytes| bytes_result(&zlib_compress(bytes))))
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `sizes_ptr` must satisfy [`view`] for `sizes_len` `f64` values until the call returns.
@@ -1054,6 +1440,7 @@ pub(crate) unsafe extern "C" fn pdf_core_create(
     }))
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `name_ptr` must satisfy [`view`] for `name_len` until the call returns.
@@ -1079,6 +1466,7 @@ pub(crate) unsafe extern "C" fn pdf_core_font_metrics(
     }))
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `png_ptr` must satisfy [`view`] for `png_len` until the call returns.
@@ -1095,6 +1483,7 @@ pub(crate) unsafe extern "C" fn pdf_core_png_size(png_ptr: *const u8, png_len: u
     }))
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `pdf_ptr`, `pages_ptr` and `prefix_ptr` must satisfy [`view`] for their lengths until the call returns.
@@ -1123,6 +1512,7 @@ pub(crate) unsafe extern "C" fn pdf_core_document(
     }))
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `pdf_ptr` and `ops_ptr` must satisfy [`view`] for their lengths until the call returns.
@@ -1140,6 +1530,28 @@ pub(crate) unsafe extern "C" fn pdf_core_edit(
     finish(pdf.and_then(|document| {
         let output = edit(document, ops?, &Limits::default())?;
         bytes_result(&output)
+    }))
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// `pdf_ptr` and `options_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_optimize(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    options_ptr: *const u8,
+    options_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let options = unsafe { view(options_ptr, options_len) };
+    finish(pdf.and_then(|document| {
+        let request = optimize_options(options?)?;
+        let output = optimize_pdf(document, request, &Limits::default())?;
+        encode_optimize(&output.stats, &output.bytes)
     }))
 }
 
@@ -1319,6 +1731,7 @@ pub(crate) unsafe extern "C" fn pdf_core_add_document_timestamp(
     }))
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `payload_ptr` must satisfy [`view`] for `payload_len` until the call returns.
@@ -1346,6 +1759,42 @@ pub(crate) unsafe extern "C" fn pdf_core_merge(
         )?;
         bytes_result(&output)
     }))
+}
+
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[cfg(feature = "tools")]
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_split(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| encode_split(&split_payload(bytes, payload?, &Limits::default())?)))
+}
+
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[cfg(feature = "tools")]
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_transform(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| bytes_result(&from_payload(bytes, payload?, &Limits::default())?)))
 }
 
 /// # Safety
@@ -1384,6 +1833,7 @@ pub(crate) unsafe extern "C" fn pdf_core_signatures(
     }))
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `pdf_ptr` and `pages_ptr` must satisfy [`view`] for their lengths until the call returns.
@@ -1409,11 +1859,13 @@ pub(crate) unsafe extern "C" fn pdf_core_render(
     }))
 }
 
+#[cfg(feature = "tools")]
 std::thread_local! {
     static LAZY_DOCUMENTS: RefCell<Vec<(u32, Lazy)>> = const { RefCell::new(Vec::new()) };
     static NEXT_LAZY_HANDLE: Cell<u32> = const { Cell::new(1) };
 }
 
+#[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn pdf_core_lazy_open(
     size: usize,
@@ -1446,6 +1898,7 @@ pub(crate) extern "C" fn pdf_core_lazy_open(
     })
 }
 
+#[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn pdf_core_lazy_close(handle: u32) {
     LAZY_DOCUMENTS.with(|documents| {
@@ -1456,6 +1909,7 @@ pub(crate) extern "C" fn pdf_core_lazy_close(handle: u32) {
     });
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `data` must satisfy [`view`] for `length` until the call returns.
@@ -1482,6 +1936,7 @@ pub(crate) unsafe extern "C" fn pdf_core_lazy_feed(
     })
 }
 
+#[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn pdf_core_lazy_full_bytes(handle: u32) -> *const u8 {
     LAZY_DOCUMENTS.with(|documents| {
@@ -1493,6 +1948,7 @@ pub(crate) extern "C" fn pdf_core_lazy_full_bytes(handle: u32) -> *const u8 {
     })
 }
 
+#[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn pdf_core_lazy_trim(handle: u32, limit: usize) -> usize {
     LAZY_DOCUMENTS.with(|documents| {
@@ -1503,6 +1959,7 @@ pub(crate) extern "C" fn pdf_core_lazy_trim(handle: u32, limit: usize) -> usize 
     })
 }
 
+#[cfg(feature = "tools")]
 fn encode_plan(plan: Plan) -> Outcome<Writer> {
     let mut out = Writer::with_capacity(4);
     let ranges = match plan {
@@ -1528,6 +1985,7 @@ fn encode_plan(plan: Plan) -> Outcome<Writer> {
     out.done()
 }
 
+#[cfg(feature = "tools")]
 /// # Safety
 ///
 /// `pages_ptr` must satisfy [`view`] for `pages_len` until the call returns.
@@ -1550,8 +2008,17 @@ pub(crate) unsafe extern "C" fn pdf_core_lazy_plan(
                 .map(|(_, document)| document)
                 .ok_or_else(|| Failure::invalid("invalid lazy handle"))?;
             let limits = lazy_limits(profile);
+            let selection = if profile == 4 {
+                if let [start, end] = indexes {
+                    book::select(&(widen(*start)..widen(*end)), &limits)?
+                } else {
+                    return Err(Failure::request("expected a book page range"));
+                }
+            } else {
+                page_request(flags, (flags & FLAG_PAGE_INDEXES != 0).then_some(indexes))?
+            };
             let plan = document.plan_with_recovery(
-                page_request(flags, (flags & FLAG_PAGE_INDEXES != 0).then_some(indexes))?,
+                selection,
                 profile == 2,
                 &limits,
                 flags & FLAG_LAZY_RECOVER != 0,
@@ -1561,14 +2028,50 @@ pub(crate) unsafe extern "C" fn pdf_core_lazy_plan(
     }))
 }
 
+#[cfg(feature = "tools")]
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn pdf_core_lazy_book(handle: u32, start: u32, end: u32) -> *mut u8 {
+    finish(LAZY_DOCUMENTS.with(|documents| {
+        let all = documents.borrow();
+        let lazy = all
+            .iter()
+            .find(|(id, _)| *id == handle)
+            .map(|(_, document)| document)
+            .ok_or_else(|| Failure::invalid("invalid lazy handle"))?;
+        let limits = text_limits();
+        let payload = lazy.execute(&limits, |document, pages| {
+            encode_book(|write| {
+                book::write_opened(document, pages, widen(start)..widen(end), &limits, write)
+            })
+        })?;
+        lazy_payload(lazy, payload)
+    }))
+}
+
+#[cfg(feature = "tools")]
+fn lazy_payload(lazy: &Lazy, payload: Option<Writer>) -> Outcome<Writer> {
+    payload.map_or_else(
+        || {
+            if lazy.needs_ranges() {
+                bytes_result(&1_u32.to_le_bytes())
+            } else {
+                bytes_result(&[])
+            }
+        },
+        Ok,
+    )
+}
+
+#[cfg(feature = "tools")]
 fn lazy_limits(profile: u32) -> Limits {
     if profile == 2 {
         Limits::default()
     } else {
-        layout::text_limits()
+        text_limits()
     }
 }
 
+#[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn pdf_core_lazy_run(
     handle: u32,
@@ -1606,22 +2109,14 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
             3 => encode_diagnostics(&diagnostics::opened_diagnostics(document, pages, &limits)?),
             _ => Err(Failure::invalid("invalid lazy profile")),
         })?;
-        payload.map_or_else(
-            || {
-                if lazy.needs_ranges() {
-                    bytes_result(&1_u32.to_le_bytes())
-                } else {
-                    bytes_result(&[])
-                }
-            },
-            Ok,
-        )
+        lazy_payload(lazy, payload)
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "tools")]
     use crate::test_pdf::assert_exact;
     use crate::test_pdf::document;
     use crate::test_pdf::page;
@@ -1629,6 +2124,8 @@ mod tests {
     use core::iter;
     use signature_kit_pdf_core::failure::FailureCode;
     use signature_kit_pdf_core::inspection::{LinkInfo, PageInfo, PageText, TextItem};
+    #[cfg(not(feature = "tools"))]
+    use signature_kit_pdf_core::num::widen;
 
     const LINKS_PDF: &[u8] = include_bytes!("../../pdf/tests/fixtures/pdf/links.pdf");
 
@@ -1680,6 +2177,7 @@ mod tests {
 
     type Entry = unsafe extern "C" fn(*const u8, usize, u32, *const u32, usize) -> *mut u8;
 
+    #[cfg(feature = "tools")]
     struct DecodedCell {
         bbox: [f64; 4],
         col: u32,
@@ -1688,6 +2186,7 @@ mod tests {
         text: String,
     }
 
+    #[cfg(feature = "tools")]
     struct DecodedTable {
         bbox: [f64; 4],
         cells: Vec<DecodedCell>,
@@ -1905,10 +2404,12 @@ mod tests {
         unsafe { pdf_core_free(block.ptr, block.total) };
     }
 
+    #[cfg(feature = "tools")]
     fn call_text(bytes: &[u8], flags: u32, pages: &[u32]) -> Block {
         call_entry(pdf_core_text, bytes, flags, pages)
     }
 
+    #[cfg(feature = "tools")]
     fn call_tables(bytes: &[u8], flags: u32, pages: &[u32]) -> Block {
         call_entry(pdf_core_tables, bytes, flags, pages)
     }
@@ -1957,6 +2458,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tools")]
     fn decode_text(payload: &[u8]) -> Vec<String> {
         let word = |at: usize| {
             widen(u32::from_le_bytes([
@@ -1991,6 +2493,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "tools")]
     fn table_pdf() -> Vec<u8> {
         use crate::test_pdf::{grid, text};
         let mut pages = Vec::new();
@@ -2010,6 +2513,7 @@ mod tests {
         document(&pages, &[])
     }
 
+    #[cfg(feature = "tools")]
     fn decode_tables(payload: &[u8]) -> Vec<DecodedTable> {
         let word = |at: usize| {
             u32::from_le_bytes([
@@ -2069,6 +2573,7 @@ mod tests {
         out
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn tables_round_trip_every_field() {
         let block = call_tables(&table_pdf(), 0, &[]);
@@ -2087,6 +2592,7 @@ mod tests {
         release(&block);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn tables_honour_page_indexes_and_report_failures() {
         let pdf = table_pdf();
@@ -2107,6 +2613,7 @@ mod tests {
         release(&none);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_flags_select_markdown_and_running_header_dropping() {
         let pdf = table_pdf();
@@ -2131,6 +2638,7 @@ mod tests {
         release(&markdown);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn empty_tables_payload_is_header_only() {
         let payload = encode_tables(&[]).unwrap().payload();
@@ -2138,6 +2646,7 @@ mod tests {
         assert_eq!(payload.len() & 7, 0);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_returns_reading_order_pages() {
         let block = call_text(LINKS_PDF, 0, &[]);
@@ -2148,6 +2657,7 @@ mod tests {
         release(&block);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_honours_page_indexes() {
         let all = call_text(LINKS_PDF, 0, &[]);
@@ -2161,6 +2671,7 @@ mod tests {
         release(&missing);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_failures_carry_code_and_reason() {
         let block = call_text(b"not a pdf", 0, &[]);
@@ -2172,6 +2683,7 @@ mod tests {
         release(&empty);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn text_covers_rotated_pages() {
         let block = call_text(ROTATED_PDF, 0, &[]);
@@ -2244,6 +2756,7 @@ mod tests {
         release(&block);
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn create_writes_blank_pages_that_reopen() {
         let sizes = [595.0_f64, 842.0_f64, 200.5_f64, 100.0_f64];
@@ -2272,6 +2785,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn font_metrics_map_win_ansi_codes_to_unicode_and_widths() {
         let name = b"Helvetica-Bold";
@@ -2313,6 +2827,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn png_size_decodes_the_whole_image() {
         let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
@@ -2412,6 +2927,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tools")]
     /// # Safety
     ///
     /// Same contract as [`pdf_core_render`].
@@ -2426,14 +2942,17 @@ mod tests {
         unsafe { pdf_core_render(pdf_ptr, pdf_len, flags, pages_ptr, pages_len, 2.0) }
     }
 
+    #[cfg(feature = "tools")]
     fn read_u32(payload: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(payload[at..at.saturating_add(4)].try_into().unwrap())
     }
 
+    #[cfg(feature = "tools")]
     fn read_f64(payload: &[u8], at: usize) -> f64 {
         f64::from_le_bytes(payload[at..at.saturating_add(8)].try_into().unwrap())
     }
 
+    #[cfg(feature = "tools")]
     #[test]
     fn render_payload_carries_views_ops_and_blobs() {
         let bytes = document(

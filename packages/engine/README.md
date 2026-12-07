@@ -21,14 +21,14 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the option and inspection schemas.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
-- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` (and `pdfCoreBrowserModule`, the loader behind it): fetches `signature-kit.wasm` next to the module, compiles it with `WebAssembly.compileStreaming`, and falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
+- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates the tools engine `signature-kit.wasm` when the layer is built. `pdfCoreModuleLoaderBrowserLayer` starts `fetch` and `WebAssembly.compileStreaming` of the tools engine in the background. `workerModuleLoaderLayer` compiles the tools engine, and also the signing engine when that worker starts helpers. `@signature-kit/engine/wasm/signing-browser` is the signing engine `signature-kit-signing.wasm`: `signingWorkerModuleLoaderLayer` compiles it in the background and shares that module with signing helpers. None of these block the handshake, and instantiation stays on the first PDF operation. Every loader falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
 - `@signature-kit/engine/wasm/promise` — `loadPdfCoreBrowser()` and `createPdfCoreClient(module)`: the same operations as `PdfCore`, returning Promises.
 - `@signature-kit/engine/wasm/node` — `loadPdfCoreNode()`: reads `signature-kit.wasm` next to the module with `node:fs` and returns the Promise client.
 - `@signature-kit/engine/wasm/canvas` — browser painter for render display lists: `paintDisplayList`, `prepareDisplayListImages`, `renderDisplayListImage`, `displayListViewport`, and `displayListImageBlobs`. It uses Canvas 2D (`OffscreenCanvas`, `Path2D`, `createImageBitmap`), so it runs in windows and workers.
-- `@signature-kit/engine/signature-kit.wasm` — the compiled module for bundlers and custom loaders.
+- `@signature-kit/engine/signature-kit.wasm` — the tools engine for bundlers and custom loaders. `@signature-kit/engine/signature-kit-signing.wasm` is the signing engine.
 
-`WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once when the layer is built.
+`WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once. The browser worker loader starts that compile in the background at worker creation; instantiation stays on first use.
 
 ## Bundling
 
@@ -83,6 +83,46 @@ const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
 );
 ```
 
+Color fields accept a palette token or a `#rrggbb` hex string. Tokens are `ink`, `muted`, `paper`, `line`, `accent`, `tint`, and `white`. Pass `theme` on the compose options (it is document metadata, next to fonts) to remap those tokens and to set `fontFamily`. The built-in palette and `Plex Sans` stay in force when `theme` is omitted, and tokens are resolved once during encoding.
+
+`textDecoration` on a text style or span is `"underline"` or `"lineThrough"`. Each run is a filled rectangle taken from the font's `post` underline metrics or `OS/2` strikeout metrics, in that span's color, including across line wraps.
+
+A page `background` node is laid out on the full paper box, ignoring page margins, and painted before the header, body, and footer. `pageNumber` and `totalPages` work there the same way they do in a header.
+
+`rotate` on a view, text, image, or shape is clockwise degrees around that box's center. It changes painting only, so flow layout stays put; that is what places a diagonal watermark.
+
+`firstPage` overrides `margins`, `header`, `footer`, and `background` on page 1. Later pages, including content that breaks forward, use the page's own margins and bands.
+
+A style `margin` may be negative. A header box with `margin: [-top, -right, 0, -left]` and matching `padding` paints its background to the paper edges while its text stays inside the page margins, and the band grows with the text it holds.
+
+### Letterheads
+
+`@signature-kit/engine/letterheads` builds page furniture for a proposal on letterhead ("papel timbrado") from a `Brand`. The designs are `classic`, `topBand`, `sideStripe`, `minimal`, and `formal`. Each puts the full letterhead on page 1 and a slim header on later pages, and its footer carries the CNPJ, the address, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
+
+```ts
+import { compose, Paragraph } from "@signature-kit/engine/compose";
+import { Brand, letterhead, letterheadDocument } from "@signature-kit/engine/letterheads";
+import { Effect, Schema } from "effect";
+
+const pdf = Effect.gen(function* () {
+  const brand = yield* Schema.decodeUnknownEffect(Brand)({
+    name: "Axen Engenharia e Construções Ltda.",
+    cnpj: "11.222.333/0001-81",
+    address: "Av. Paulista, 1578, 12º andar — São Paulo/SP — CEP 01310-200",
+    contact: { phone: "+55 11 3456-7890", email: "licitacoes@axen.com.br" },
+    logo: { bytes: logoPng, width: 720, height: 200 },
+    colors: { primary: "#10344a", secondary: "#d66c26" },
+    tagline: "Obras públicas, saneamento e infraestrutura urbana",
+  });
+  const furniture = letterhead("topBand", brand);
+  return yield* compose(letterheadDocument(furniture, [Paragraph("Proposta de preços.")]), {
+    theme: furniture.theme,
+  });
+});
+```
+
+`Brand` validates the CNPJ check digits, including the alphanumeric format. `logo.width` and `logo.height` are the image's intrinsic pixel size. `letterhead` returns `{ page, theme }`: `Page(children, furniture.page)` uses it with a body you already built, and pass `theme` to `compose` so `colors.primary`, `secondary`, and `neutral` drive the palette tokens. Set `fontFamily` only together with the matching `fonts` on the compose options.
+
 The browser worker exposes the same operation as `LocalClient.composePdf({ document })`.
 It returns an immutable revision handle for inspection, rendering, export, and signing.
 For Vite production builds, set `worker.format` to `"es"` to keep the bundled fonts in their own lazy-loaded module.
@@ -96,7 +136,19 @@ import { loadPdfCoreNode } from "@signature-kit/engine/wasm/node";
 const core = await loadPdfCoreNode();
 const { pages } = await core.document(pdf);
 const chunk = await core.merge([{ pdf, pageIndexes: [0, 1] }]);
+const turned = await core.transform(pdf, [
+  { op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] },
+]);
+const pieces = await core.split(pdf, { kind: "everyPages", pages: 10 });
 ```
+
+`transform` applies page steps in order. `select` and `delete` take inclusive page ranges. `reorder` is a permutation of every page. `rotate` adds 90, 180, or 270 degrees to the rotation the page already has, including rotation inherited from a parent node. `crop` sets the CropBox to a rectangle in PDF user space and rejects a box outside the resolved MediaBox. `flatten` paints each non-signature widget's normal appearance into the page content and removes those fields. Empty signature fields remain available by default. `insertBlank` inserts a page at an index, with an explicit size or the neighbouring page's media box. `split` returns standalone documents for `everyPages`, explicit `ranges`, or `maxBytes`, each with `{ bytes, overBudget }`.
+
+`maxBytes` groups pages from an estimate, then measures the written file. For each page the estimate is the encoded length of every stream the page reaches (content, resources, fonts, images, and appearances) plus 48 bytes for each other reachable object. Filters are not decoded. An object shared by pages in the same output is counted once, on the first page that reaches it. Each output reserves 4096 bytes for the catalog, page tree, and cross-reference table. When a written output exceeds the budget, the group is rewritten into smaller documents until each one fits. A single page that is larger than the budget by itself is emitted alone and flagged with `overBudget`.
+
+Signed PDFs fail with `pdfCore.SIGNED_PDF`. Pass `invalidateSignatures: true` to allow the rewrite. The same option lets `flatten` remove signature widgets.
+
+Use `PdfEngine.transform(revision, steps, options?)` or `LocalClient.transformPdf(revision, steps, options?)` to get `{ revision }`. Use `PdfEngine.split(revision, plan, options?)` or `LocalClient.splitPdf(revision, plan, options?)` to get `{ revisions, overBudget }`. The outputs are immutable revision handles, and `overBudget` lists zero-based indexes into `revisions`. Release the returned handles when you no longer need them.
 
 In the browser use `loadPdfCoreBrowser()` from `@signature-kit/engine/wasm/promise`. Load the client once and reuse it. Each method has the same arguments and result as the `PdfCore` method of the same name, and rejects with the `PdfCoreError` (`error.code` is a `PdfCoreErrorCodeValue`). `effect` is installed as a dependency of this package; the app does not import it.
 
@@ -179,6 +231,75 @@ const prepared =
 
 The result contains the PDF, its four ByteRange numbers, SHA-256, and SHA-512 when requested. Embed the hex-encoded detached CMS at `contentsStart`, leaving any remaining zero padding in place through `contentsEnd` (exclusive). These offsets exclude the angle brackets. The default SubFilter is `ETSI.CAdES.detached`. `docMdp` can certify the first signature with permission 1, 2, or 3. Creating a field accepts `lock` with action `All`, `Include`, or `Exclude` and the applicable list of field names.
 
+### Vector signature badges
+
+Pass `appearance: { kind: "badge" }` to `PdfSignatures.prepare`, the browser
+client's `preparePdf`, or a batch template. The badge is composed into the
+widget appearance before hashing the ByteRange. Engine consumers provide
+`ComposeRuntime` alongside the signing layer. Browser workers load bundled
+compose assets on first use.
+
+```ts
+const preparation =
+  yield *
+  signatures.prepare(revision, {
+    session,
+    field: { kind: "create", name: "Approval", page: 0, rect: [36, 36, 256, 106] },
+    policy: "icpBrasilAdRbV11",
+    appearance: {
+      kind: "badge",
+      variant: "auto",
+      content: { organization: "Empresa Exemplo" },
+      theme: { accent: "#164A66" },
+    },
+  });
+```
+
+Auto selects full at 170 × 56 pt or larger and compact below that size. The
+minimum widget size is 18 × 10 pt. The default date is the preparation time in
+pt-BR at UTC+00:00, shown to the minute. The badge exposes only the middle six
+CPF digits (`***.123.456-**`) and formats CNPJ in full. `content` overrides
+the signer name, ID, organization, issuer, displayed time, legal copy, and
+verification label and URL. An optional `logo` accepts up to 256 KiB of PNG or
+JPEG bytes. The verification link needs a widget of at least 100 × 30 pt and a
+document whose certification permissions allow adding annotations.
+
+### Signature placement on arbitrary PDFs
+
+The high-level `PdfPrepare` RPC accepts exactly three field placements: the existing `existing`/`create` forms and `{ kind: "text" }`, which is resolved before preparation:
+
+```ts
+const preparation =
+  yield *
+  signatures.prepare(revision, {
+    session,
+    policy: "cades",
+    appearance: { kind: "visible" },
+    field: {
+      kind: "text",
+      name: "Approval",
+      text: "[[licitei-assinatura]]",
+      caseInsensitive: true,
+      accentInsensitive: true,
+      occurrence: { kind: "first" },
+      pageIndexes: [0],
+      position: "below",
+      offset: [0, 6],
+      size: { width: 160, height: 48 },
+      fallback: {
+        kind: "lastPageCorner",
+        corner: "bottomRight",
+        margin: 24,
+        size: { width: 160, height: 48 },
+      },
+    },
+  });
+```
+
+Text matching is whitespace-normalised, can cross text runs and line boundaries on one page, and searches only the selected pages. `occurrence` is `first` (default), `last`, `{ kind: "index", index }` using a one-based index, or `all`; since one preparation creates one widget, `all` succeeds only when the match is unique. `position` is viewer-relative (`below`, `above`, `right`, `left`, or `over`), so rotation and non-zero crop-box origins are translated back into PDF user space. Rectangles that intersect the visible page are clamped; a rectangle completely outside it fails.
+
+Resolution failures are typed `LocalError` codes: `placementNoMatch`, `placementAmbiguous`, and `placementRectOutsidePage`. Without a fallback these codes surface unchanged as batch `needsAttention` reasons. `lastPageCorner` is opt-in and applies only after the text search misses.
+
 `revisionChanges(pdf, fromRevisionEnd)` compares consecutive revisions after the supplied boundary. Each entry identifies its object, revision end, category, and whether the object was added, modified, or removed. `pageContentChanged` indicates a page content or resource change, including inherited resources. Entries with an unrecognized role are reported as `unknown`. A change to the document trailer uses the current catalog reference and the `catalogOther` category.
 
 ## Writing
@@ -214,6 +335,24 @@ PNG input is bounded to 16 MiB, 16 Mi pixels, 64 MiB of decoded scanlines and 4,
 `pngSize(png)` decodes a PNG with the same bounded decoder as the `png` edit operation and returns its `width` and `height`; it fails with `pdfCore.INVALID_OPTIONS` or `pdfCore.LIMIT_EXCEEDED` for anything that operation would reject, including animated PNG chunks and bytes after `IEND`.
 
 `merge(sources, options)` copies pages into a new document: each source may select `pageIndexes`; inherited boxes, rotation, and resources are materialized, references to pages that are not copied become `null`, and `dropWidgets` removes widget annotations. `deflate(bytes)` returns a zlib stream.
+
+## Optimizing PDFs
+
+`optimize(pdf, options)` performs a lossless full rewrite for size reduction. It decodes Flate and uncompressed streams once, recompresses them with the in-house zlib encoder only when the result is smaller, deduplicates byte-identical streams and objects by content hash, rewrites references, drops unreachable objects, and writes object streams plus a cross-reference stream. DCT, JPX, JBIG2, and CCITT image data is copied without re-encoding; JPEG recompression is not currently implemented.
+
+```ts
+const optimized =
+  yield *
+  core.optimize(pdf, {
+    jpegQuality: 75,
+    maxImageDpi: 150,
+    sanitize: { info: true, xmpMetadata: true, javascript: true },
+  });
+```
+
+`jpegQuality` (integer 1–100) enables recompression of supported 8-bit grayscale and YCbCr JPEGs. `maxImageDpi` downsamples eligible images when their placement matrix shows a higher effective resolution. For DPI-only resizing, the encoder estimates quality from the source quantization table and caps it at 85. JPEG replacements must be smaller than their source stream. Masked images and JPEGs with unsupported color transforms are preserved. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
+
+The result is `{ bytes, stats }`. Stats include input/output bytes, object and stream counts, recompressed byte totals, duplicate byte totals, image byte totals, and per-category sanitize counters. Signed PDFs fail with `pdfCore.SIGNED_PDF` because a full rewrite invalidates signatures; pass `invalidateSignatures: true` to permit that rewrite. Encrypted PDFs fail with `pdfCore.ENCRYPTED_PDF` rather than being corrupted.
 
 ## Rendering
 
@@ -372,6 +511,83 @@ A separate run isolates a subsequent change that stops the full-input page-tree 
 
 Each build warmed up once per file and workload. First-page results use seven timed calls per file, interleaved between builds. Whole-document results use one timed call per file after warm-up. All 60 first-page and whole-document outputs matched the baseline byte for byte.
 
+#### Books
+
+`PdfCore.book(pdf, range?)` converts a text-layer PDF into prose Markdown and returns
+`{ pages, nonemptyPages, markdown }`. Use zero-based, half-open ranges
+`{ start, end }`. Concatenate fragments in order with `join("")`. A fragment can
+start with the whitespace needed at its seam or finish inside a paragraph.
+The same range contract is available on a scoped `openLazy(source).book(range)`
+for immutable file, Blob or HTTP range sources. The Promise client exposes both
+operations as well.
+
+`PdfCore.bookPlan(pdf)` prepares a serialized `index` and one estimated byte cost
+per page. A coordinator can send the index alongside the same immutable PDF to
+workers and call `PdfCore.bookPlanned(pdf, index, range)`. Each worker reuses the
+indexed object offsets and page references. The index is specific to the source
+bytes and the current WASM build. Encrypted and repaired PDFs, direct page
+objects, and pages with inherited resources can require the ordinary `book` path.
+For sparse first-page extraction, `openLazy(source, { probeBytes: 1024 * 1024 })`
+can reduce round trips on books with densely packed objects.
+
+Book extraction preserves reading order, supports chapter and volume headings,
+and reflows prose across pages. It uses bounded page windows to infer typography
+and recurring page furniture. Use `text(pdf, { format: "markdown" })` for GFM
+table recognition and the general document-wide reflow heuristics. Both paths
+require a PDF text layer.
+
+Run the opt-in benchmark from the repository root after building the engine.
+It compares whole-document Markdown, eager and lazy WASM workers, release Rust,
+and Poppler. It reports process CPU time, wall time, phase timings, memory,
+page coverage and text counts. It prints hashes and counts without printing
+the extracted text.
+
+```sh
+cargo build --release -p signature-kit-pdf-core --example book
+SIGNATURE_KIT_BOOK_CORPUS=/path/to/local/pdfs bun packages/engine/bench/book.ts
+```
+
+Set `SIGNATURE_KIT_BOOK_TRIALS=9` for interleaved repetitions and minimum wall
+times. Set `SIGNATURE_KIT_BOOK_MODES` to a comma-separated subset of
+`poppler,poppler-layout,baseline,wasm,parallel,parallel-lazy,native` and
+`SIGNATURE_KIT_BOOK_WORKERS` to change the worker count. The baseline uses the
+general Markdown path. Set `SIGNATURE_KIT_BOOK_BASELINE_WASM` to compare a
+preserved pre-change build. Optionally pass specific filenames after the script
+path. Lazy worker results report how many workers needed full-file recovery.
+Set `SIGNATURE_KIT_BOOK_REQUIRE_LAZY=1` to require sparse reads. The benchmark
+skips when `SIGNATURE_KIT_BOOK_CORPUS` is unset.
+
+Use `parallel-control`, `parallel-planned`, `parallel-sliced`, `parallel-sliced-worker`,
+`parallel-weighted`, and `parallel-steal` to compare equal ranges, indexed workers,
+byte projection, projection with a short-lived planner, byte-weighted ranges, and
+a shared work queue. Sliced workers use the projection when it reduces input bytes
+and retry with the full input when they encounter an omitted dependency. The harness
+reports coordinator time, worker startup and completion times, and bytes copied into
+WASM. Set `SIGNATURE_KIT_BOOK_SHARED=0` to exercise the structured-clone path. Set
+`SIGNATURE_KIT_BOOK_PROBE_BYTES` to tune the sparse read probe and compare planning
+rounds with `parallel-lazy`.
+
+For the Chromium comparison, pass a local PDF path through
+`SIGNATURE_KIT_BENCH_NOVEL_PDF` and run the browser performance test. The book
+and viewer benchmarks read the same loopback route. Selecting shared-input modes
+enables cross-origin isolation. Set `SIGNATURE_KIT_BOOK_BROWSER_MODES=copy` for
+structured-clone tests without isolation. The book test runs nine interleaved
+trials by default and checks each result against the single-worker digest. Use
+`SIGNATURE_KIT_BOOK_BROWSER_MODES` to select a subset of `copy,shared,shared-control,planned,sliced,sliced-worker,weighted,steal`.
+
+```sh
+SIGNATURE_KIT_BENCH_NOVEL_PDF=/path/to/local/book.pdf bun x vitest run \
+  --no-file-parallelism --config tooling/vitest/browser-performance.config.ts \
+  packages/engine/__tests__/pdf/book.performance.browser.test.ts
+```
+
+For a native optimization, point `SIGNATURE_KIT_BOOK_NATIVE_BASELINE` at a
+preserved release binary. Set
+`SIGNATURE_KIT_BOOK_MODES=native-baseline,native-control,native` and
+`SIGNATURE_KIT_BOOK_TRIALS=9` to rotate two runs of that binary and one run
+of the candidate. The comparison checks identical output and compares the
+median paired CPU gain with the largest CPU difference between the controls.
+
 #### Markdown rendering
 
 A separate paired run compared whole-document Markdown before and after removing temporary renderer allocations. Each of the 30 procurement PDFs warmed up both builds and contributed five timed calls per build in alternating order. The median paired latency improved **2.35%**. The candidate was faster on 26 of 30 files. Across the corpus, p50 moved from 67.49 to 66.61 ms, p90 from 1.519 to 1.524 s, and the slowest file from 2.282 to 2.118 s. Output hashes matched on all 30 files. The optimized Wasm was 1,144,819 bytes.
@@ -489,7 +705,7 @@ Little-endian and unaligned: `magic` (`0x44455044`, "PDED"), `version` (`1`), `f
 
 All values are little-endian and unaligned. Integers are `u32` unless specified. A sized string or byte array is a byte length followed by data. Strings are UTF-8. Object references are number and generation, with zero number indicating an absent reference. Optional request data begins with a 0/1 presence word.
 
-- Preparation request (`0x52505350`, version 1) contains the field selector (0 existing, 1 create), name, page and four `f64` rectangle coordinates for create, contents capacity, SubFilter (0 CAdES, 1 PKCS#7), SHA-512 flag, DocMDP permission (0 absent), date, and optional reason, location, and contact. The lock word (0 absent, 1 All, 2 Include, 3 Exclude) precedes a counted list of field names when present. The optional appearance contains counted text lines (bold flag, `f64` size and two positions, color, text), optional border (width and color), and optional image (rectangle and PNG bytes). Colors use a component count and `f64` components.
+- Preparation request (`0x52505350`, version 1) contains the field selector (0 existing, 1 create), name, page and four `f64` rectangle coordinates for create, contents capacity, SubFilter (0 CAdES, 1 PKCS#7), SHA-512 flag, DocMDP permission (0 absent), date, and optional reason, location, and contact. The lock word (0 absent, 1 All, 2 Include, 3 Exclude) precedes a counted list of field names when present. The appearance selector is 0 for none, 1 for counted text lines with optional border and PNG, or 2 for a length-prefixed one-page compose PDF. Text lines store the bold flag, `f64` size and positions, color, and text. Colors use a component count and `f64` components.
 - Preparation result (`0x4F505350`, version 1) contains four ByteRange numbers, the two contents offsets, 32 raw SHA-256 bytes, sized SHA-512 bytes (zero length when absent), and the sized PDF.
 - Fields result (`0x46435350`, version 1) contains DocMDP, a counted list of revision ends, and a counted list of fields. Each field has name, reference, and flags (bits 0 signed, 1 signature details, 2 lock). Signature details contain an optional four-element `f64` ByteRange, revision end (zero absent), and SubFilter. The lock contains action and a counted list of names. Each counted widget has a reference, a page index (`0xFFFFFFFF` absent), and an optional four-element `f64` rectangle.
 - Changes result (`0x48435350`, version 1) contains a page-change flag and a count. Each 20-byte record has a reference, category (indices 0 through 9 in `PdfCoreRevisionChangeKindSchema` order), flags (bit 0 added, bit 1 removed), and revision end.
@@ -577,7 +793,7 @@ Fuzzing uses `cargo-fuzz` on nightly from `crates/pdf` (`cargo +nightly fuzz run
 - `lazy`: drives the range-request planner on the input bytes and asserts every planned range is in bounds, accepted, and that lazy text equals eager text whenever the lazy path answers.
 - `decoders`: filter chains and functions of a single indirect object, raw inflate, CCITT, PNG, CMaps, font programs, Type 1 glyphs, the RC4 and AES ciphers, the content lexer and the object parser.
 
-`bun run build` compiles the WASM crate for `wasm32-unknown-unknown` using the root toolchain pin and Rust `opt-level = 2` (the `build-wasm` Nx target), shrinks it with Binaryen `wasm-opt -O3`, and copies it to `dist/wasm/signature-kit.wasm`; it requires a Rust toolchain with that target installed. The size test caps the module at 1184 KiB. The [WASM optimization comparison](docs/signing-performance.md#wasm-optimization-comparison) records the size and runtime trade-offs.
+`bun run build` compiles the WASM crate for `wasm32-unknown-unknown` using the root toolchain pin and Rust `opt-level = 2` (the `build-wasm` Nx target), shrinks each module with Binaryen `wasm-opt -O3`, and copies the tools engine to `dist/wasm/signature-kit.wasm`, the signing engine to `dist/wasm/signature-kit-signing.wasm`, and compose to `dist/wasm/compose.wasm`. It requires a Rust toolchain with that target installed. The size test caps each PDF engine on its own. The [WASM optimization comparison](docs/signing-performance.md#wasm-optimization-comparison) records the size and runtime trade-offs.
 
 ## License
 

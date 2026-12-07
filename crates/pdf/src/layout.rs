@@ -1571,7 +1571,7 @@ fn separator(segments: &[Segment], before: &Block, after: &Block) -> &'static st
     }
 }
 
-fn running_key(text: &str) -> String {
+pub(crate) fn running_key(text: &str) -> String {
     let mut key = String::with_capacity(text.len());
     let mut digits = false;
     let mut space = false;
@@ -1669,6 +1669,27 @@ fn turn_rect(quarter: usize, rect: [f64; 4]) -> [f64; 4] {
     let (ax, ay) = turn(quarter, x0, y0);
     let (bx, by) = turn(quarter, x1, y1);
     [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)]
+}
+
+pub(crate) fn prose_layout(content: &PageContent, page: &Page, links: &[LinkInfo]) -> Vec<MdItem> {
+    let mode = Mode {
+        markdown: true,
+        aligned: false,
+        text: true,
+    };
+    let boxes: Vec<LinkRect> = links
+        .iter()
+        .enumerate()
+        .map(|(id, link)| (link.rect, id))
+        .collect();
+    page_layout(
+        content,
+        page.info.rotate,
+        Some(page.info.crop_box),
+        mode,
+        &boxes,
+    )
+    .md
 }
 
 fn page_layout(
@@ -1816,6 +1837,7 @@ fn single_page(
         reposition: Reposition::Split,
         structure: true,
         split_style: mode.markdown,
+        skip_rulings: false,
     };
     match extract_content(document, page, limits, capture, session) {
         Ok(content) => {
