@@ -1,8 +1,17 @@
-import { Command, Component, Head, Mount, Router, UiSchema } from "@effect/ui";
+import { Command, Head, Mount, Router, UiSchema } from "@effect/ui";
 import type { View } from "@effect/ui";
 import { Html, HtmlHead, HtmlSubscription } from "@effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
 import { Effect, Option, Schema, Stream } from "effect";
+import type { Scope } from "effect";
+import { Banner } from "./fluid/components/banner";
+import { Button } from "./fluid/components/button";
+import { CommandDialog } from "./fluid/components/command-menu/dialog";
+import { Dialog } from "./fluid/components/dialog";
+import { Dropdown } from "./fluid/components/dropdown";
+import { Textarea } from "./fluid/components/textarea";
+import { Tooltip } from "./fluid/components/tooltip";
+import { FluidHover } from "./hover";
 import { articles, blogTags, articleCrop, resolveArticle, tagSlug } from "./articles";
 import type { ArticleSection } from "./articles";
 import { groupReleases, releaseView } from "./changelog";
@@ -16,7 +25,6 @@ import {
   HomeCopyRequest,
   autoSignSection,
   brandMark,
-  copyToastView,
   githubLink,
   homeView,
   installPill,
@@ -26,12 +34,12 @@ import {
 import { HomeDemo } from "./home-demo";
 import { brand, groupIcon, icon } from "./icons";
 import type { IconName } from "./icons";
-import { mobileMenuView, navMenuView, NavMenuKind } from "./navbar";
+import { mobileMenuView, navMenuView } from "./navbar";
 import { pdfCorePath, pdfCoreTitle, pdfCoreView } from "./pdf-core-page";
 import { AppRoute, homePath, pagePath } from "./routes";
 import { siteOrigin } from "./site-origin";
 import { cx } from "./styles";
-import { LoadTheme, SaveTheme, Theme } from "./theme";
+import { ApplyTheme, LoadTheme, Theme } from "./theme";
 import { signingView } from "./signing-view";
 import { FaqIndex, toolLanding, toolPageAt, toolPages } from "./tool-pages";
 import { initialToolWidget, ToolsMount, toolView, ToolWidgetState } from "./tool-view";
@@ -61,12 +69,13 @@ export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
   ToggledTheme: {},
   ThemeLoaded: { theme: Theme },
-  ToggledNavMenu: { kind: NavMenuKind },
-  ClosedNavMenu: {},
+  PickedLink: { href: Schema.String },
+  Navigated: {},
   RequestedOverlay: { kind: OverlayKind },
   ClosedOverlay: {},
   ChangedQuery: { value: Schema.String },
   SubmittedSearch: {},
+  SelectedSearchResult: { value: Schema.String },
   RequestedHomeCopy: {},
   FinishedHomeCopy: { request: HomeCopyRequest, ok: Schema.Boolean },
   ExpiredHomeCopy: { request: HomeCopyRequest },
@@ -81,8 +90,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   RequestedPageMarkdown: { mode: PageCopyMode },
   CopiedPageMarkdown: { ok: Schema.Boolean, mode: PageCopyMode },
   OpenedPageTarget: {},
-  ToggledPageMenu: {},
-  ClosedPageMenu: {},
   SelectedPageMenu: { item: PageMenuItem },
   ChangedTools: { state: ToolWidgetState },
   ExpiredToast: { request: Schema.Int },
@@ -94,22 +101,21 @@ const FeedbackStatus = Schema.Literals(["idle", "sending", "success", "error"]);
 const Model = Schema.Struct({
   route: AppRoute,
   theme: Theme,
-  navOpen: Schema.NullOr(NavMenuKind),
   overlayOpen: Schema.Boolean,
   overlayKind: OverlayKind,
   query: Schema.String,
+  searchGeneration: Schema.Int,
   feedbackStatus: FeedbackStatus,
   homeCopied: Schema.Boolean,
   homeCopyRequest: HomeCopyRequest,
   toastVisible: Schema.Boolean,
+  toastOk: Schema.Boolean,
   toastText: Schema.String,
   toastRequest: Schema.Int,
   openFaq: Schema.NullOr(FaqIndex),
-  signerRequested: Schema.Boolean,
   homeDragOver: Schema.Boolean,
   tocActive: Schema.String,
   tools: ToolWidgetState,
-  pageMenuOpen: Schema.Boolean,
 });
 type Model = typeof Model.Type;
 
@@ -197,6 +203,14 @@ const DeliverDroppedPdfs = Command.make(
     ),
 );
 
+const followLink = (href: string) => {
+  const external = /^https?:/.test(href);
+  const route = external ? Option.none() : AppRoute.parse(href);
+  return Option.isSome(route)
+    ? Router.push(AppRoute, route.value).pipe(Command.map(() => AppMessage.Navigated()))
+    : OpenPageTarget.make({ url: href, external });
+};
+
 const ExpireToast = Command.make("ExpireToast", { args: { request: Schema.Int } }, ({ request }) =>
   Effect.sleep("1800 millis").pipe(Effect.as(AppMessage.ExpiredToast({ request }))),
 );
@@ -221,26 +235,18 @@ const TocSpyMount = Mount.makeStream("TocSpyMount", { args: {} }, (node: HTMLEle
   ),
 );
 
-const FocusOverlayMount = Mount.make("FocusOverlayMount", { args: {} }, (node: HTMLElement) =>
-  Effect.sync(() => {
-    const target = node.querySelector<HTMLElement>("[data-overlay-focus]") ?? node;
-    target.focus();
-    return Component.noop;
-  }),
-);
-
 const searchStyles = stylex.create({
   row: {
     display: "grid",
     gap: "2px",
     padding: "10px 12px",
     borderRadius: "10px",
+    position: "relative",
+    zIndex: 1,
     color: tokens.fg,
     textDecoration: "none",
-    backgroundColor: { default: "transparent", ":hover": tokens.bgSubtle },
     ":focus-visible": {
       outline: "none",
-      backgroundColor: tokens.bgSubtle,
       boxShadow: `inset 0 0 0 1px ${tokens.teal}`,
     },
   },
@@ -272,22 +278,10 @@ const searchStyles = stylex.create({
     backgroundColor: tokens.accentSoft,
     color: tokens.fg,
   },
-  menuPanel: {
-    position: "absolute",
-    zIndex: 40,
-    minWidth: "240px",
-    padding: "6px",
-    borderRadius: "12px",
-    backgroundColor: tokens.bgElevated,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.line,
-    boxShadow: "0 1px 2px rgba(13, 26, 32, 0.06), 0 28px 56px -18px rgba(13, 26, 32, 0.32)",
-  },
-  menuBackdrop: {
-    position: "fixed",
-    inset: 0,
-    zIndex: 39,
+  hit: {
+    display: "grid",
+    gap: "2px",
+    minWidth: 0,
   },
   themeToggle: {
     display: "inline-grid",
@@ -296,7 +290,7 @@ const searchStyles = stylex.create({
     height: "34px",
     borderWidth: 0,
     borderRadius: "999px",
-    backgroundColor: { default: "transparent", ":hover": "rgba(127, 127, 127, 0.14)" },
+    backgroundColor: { default: "transparent", ":hover": tokens.hover },
     color: "inherit",
     opacity: 0.82,
     cursor: "pointer",
@@ -372,6 +366,9 @@ const searchResultView = (
     );
 
 const searchResultsOf = (query: string) => searchDocs(query);
+
+const searchValue = (result: { href: string; heading: string }, index: number) =>
+  `${index}:${result.href}#${result.heading}`;
 
 const routeSearchQuery = (route: AppRoute): string =>
   route._tag === "Search" ? (route.search.q ?? "") : "";
@@ -449,7 +446,7 @@ const footerView = (
   h: Html.H<AppMessage>,
   currentRoute: string,
   homeCopied: boolean,
-): View.Input<AppMessage> =>
+): View.Input<AppMessage, Scope.Scope> =>
   h.footer
     .attr("class", cx("footer", shell.footer))
     .attr("id", "site-footer")
@@ -497,6 +494,8 @@ const footerView = (
             .key(`footer-${column.title}`)
             .attr("class", cx(shell.footerNav))
             .attr("aria-label", column.title)
+            .attr("style", "--hover: rgba(255, 255, 255, 0.1)")
+            .onMount(FluidHover({ items: "a" }))
             .children(
               h.h2.attr("class", cx(shell.footerTitle)).children(column.title),
               ...column.links.map((link) =>
@@ -522,17 +521,20 @@ const docsNavView = (h: Html.H<AppMessage>, currentRoute: string): View.Input<Ap
           h.h2
             .attr("class", cx(prose.navTitle, index === 0 && prose.navTitleFirst))
             .children(icon(h, groupIcon(group.title)), group.title),
-          h.ul.attr("class", cx(prose.navList)).children(
-            ...group.links.map((link) =>
-              h.li.key(link.href).children(
-                h.a
-                  .attr("class", cx(prose.navLink, link.href === currentRoute && prose.navLinkOn))
-                  .attr("href", link.href)
-                  .attr("aria-current", link.href === currentRoute ? "page" : undefined)
-                  .children(link.title),
+          h.ul
+            .attr("class", cx(prose.navList))
+            .onMount(FluidHover({ items: "a" }))
+            .children(
+              ...group.links.map((link) =>
+                h.li.key(link.href).children(
+                  h.a
+                    .attr("class", cx(prose.navLink, link.href === currentRoute && prose.navLinkOn))
+                    .attr("href", link.href)
+                    .attr("aria-current", link.href === currentRoute ? "page" : undefined)
+                    .children(link.title),
+                ),
               ),
             ),
-          ),
         ),
     ),
   );
@@ -636,44 +638,59 @@ const feedbackSection = (h: Html.H<AppMessage>, model: Model): View.Input<AppMes
               ["bad", "Não", "thumbsDown"],
             ] satisfies ReadonlyArray<readonly ["good" | "bad", string, IconName]>
           ).map(([opinion, label, glyph]) =>
-            h.span
-              .key(opinion)
-              .children(
-                h.button
-                  .attr("type", "button")
-                  .attr("class", cx(prose.feedbackButton))
-                  .on("click", AppMessage.SubmittedFeedback({ opinion }))
-                  .children(icon(h, glyph), label),
-              ),
+            h.span.key(opinion).children(
+              Button(h, {
+                children: label,
+                leadingIcon: icon(h, glyph),
+                variant: "secondary",
+                size: "compact",
+                disabled: model.feedbackStatus === "sending",
+                onPress: AppMessage.SubmittedFeedback({ opinion }),
+              }),
+            ),
           ),
         ),
       ),
-      h.textarea
-        .attr("id", "feedback-message")
-        .attr("class", cx(prose.feedbackInput))
-        .attr("data-feedback-message", "")
-        .attr("maxlength", "2000")
-        .attr("rows", "3")
-        .attr("placeholder", "Faltou algo ou encontrou um erro? Conte para nós.")
-        .attr("aria-label", "Comentário"),
+      Textarea(h, {
+        id: "feedback-message",
+        rows: 3,
+        maxLength: 2000,
+        placeholder: "Faltou algo ou encontrou um erro? Conte para nós.",
+        ariaLabel: "Comentário",
+      }).attr("data-feedback-message", ""),
       h.div.attr("class", cx(prose.feedbackFoot)).children(
-        h.p
-          .attr("class", cx(prose.feedbackStatus))
-          .attr("role", "status")
-          .children(
-            model.feedbackStatus === "success"
-              ? "Obrigado pelo feedback!"
-              : model.feedbackStatus === "error"
-                ? "Não foi possível enviar. Tente novamente."
-                : model.feedbackStatus === "sending"
-                  ? "Enviando…"
-                  : "",
-          ),
-        h.button
-          .attr("type", "button")
-          .attr("class", cx(prose.feedbackSend))
-          .on("click", AppMessage.SubmittedTextFeedback())
-          .children("Enviar comentário"),
+        h.div.attr("class", cx(prose.feedbackStatus)).children(
+          Banner(h, {
+            key: "feedback-status",
+            props: {
+              id: "feedback-status",
+              open: model.feedbackStatus !== "idle",
+              appear: true,
+              title:
+                model.feedbackStatus === "success"
+                  ? "Obrigado pelo feedback!"
+                  : model.feedbackStatus === "error"
+                    ? "Não foi possível enviar. Tente novamente."
+                    : "Enviando…",
+              status:
+                model.feedbackStatus === "success"
+                  ? "success"
+                  : model.feedbackStatus === "error"
+                    ? "error"
+                    : "info",
+              role: "status",
+              size: "compact",
+              actions: false,
+            },
+          }),
+        ),
+        Button(h, {
+          children: "Enviar comentário",
+          variant: "primary",
+          size: "compact",
+          disabled: model.feedbackStatus === "sending",
+          onPress: AppMessage.SubmittedTextFeedback(),
+        }),
       ),
     );
 
@@ -681,31 +698,28 @@ export const App = AppDef.make({
   init: ($) => ({
     route: $.props.route,
     theme: "light",
-    navOpen: null,
     overlayOpen: false,
     overlayKind: "menu",
     query: routeSearchQuery($.props.route),
+    searchGeneration: 0,
     feedbackStatus: "idle",
     homeCopied: false,
     homeCopyRequest: 0,
     toastVisible: false,
+    toastOk: true,
     toastText: "",
     toastRequest: 0,
     openFaq: null,
-    signerRequested: false,
     homeDragOver: false,
     tocActive: "",
     tools: initialToolWidget,
-    pageMenuOpen: false,
   }),
 
   update: {
     ChangedRoute: ($, { route }) =>
       $.evolve({
         route,
-        navOpen: null,
         overlayOpen: false,
-        pageMenuOpen: false,
         tocActive: "",
         feedbackStatus: "idle",
         openFaq: null,
@@ -715,21 +729,23 @@ export const App = AppDef.make({
 
     ToggledTheme: ($) =>
       $.evolve({ theme: (theme) => (theme === "light" ? "dark" : "light") }).run(
-        SaveTheme.make({ theme: $.model.theme === "light" ? "dark" : "light" }),
+        ApplyTheme.make({ theme: $.model.theme === "light" ? "dark" : "light" }),
       ),
 
     ThemeLoaded: ($, { theme }) => $.evolve({ theme }),
 
-    ToggledNavMenu: ($, { kind }) => $.evolve({ navOpen: (open) => (open === kind ? null : kind) }),
+    PickedLink: ($, { href }) => $.evolve({ overlayOpen: false }).run(followLink(href)),
 
-    ClosedNavMenu: ($) => $.evolve({ navOpen: null }),
+    Navigated: ($) => $,
 
     RequestedOverlay: ($, { kind }) =>
       $.evolve({
         overlayOpen: true,
         overlayKind: kind,
-        navOpen: null,
-        signerRequested: (requested) => requested || kind === "signer",
+        searchGeneration: (generation) =>
+          kind === "search" && !($.model.overlayOpen && $.model.overlayKind === "search")
+            ? generation + 1
+            : generation,
       }),
 
     ClosedOverlay: ($) => $.evolve({ overlayOpen: false }),
@@ -737,6 +753,15 @@ export const App = AppDef.make({
     ChangedQuery: ($, { value }) => $.evolve({ query: value.slice(0, 200) }),
 
     SubmittedSearch: ($) => $,
+
+    SelectedSearchResult: ($, { value }) => {
+      const result = searchResultsOf($.model.query).find(
+        (entry, index) => searchValue(entry, index) === value,
+      );
+      return result === undefined
+        ? $
+        : $.evolve({ overlayOpen: false }).run(followLink(result.href));
+    },
 
     RequestedHomeCopy: ($) =>
       $.evolve({ homeCopied: false, homeCopyRequest: (request) => request + 1 }).run(
@@ -753,6 +778,7 @@ export const App = AppDef.make({
       return $.evolve({
         homeCopied: ok,
         toastVisible: true,
+        toastOk: ok,
         toastText: ok ? "Comando copiado." : "Não foi possível copiar.",
         toastRequest,
       }).run(
@@ -790,7 +816,6 @@ export const App = AppDef.make({
         homeDragOver: false,
         overlayOpen: true,
         overlayKind: "signer",
-        signerRequested: true,
       });
       return opened.run(DeliverDroppedPdfs.make({ files }));
     },
@@ -806,6 +831,7 @@ export const App = AppDef.make({
       const toastRequest = $.model.toastRequest + 1;
       return $.evolve({
         toastVisible: true,
+        toastOk: ok,
         toastText: !ok
           ? "Não foi possível copiar."
           : mode === "prompt"
@@ -817,13 +843,9 @@ export const App = AppDef.make({
 
     OpenedPageTarget: ($) => $,
 
-    ToggledPageMenu: ($) => $.evolve({ pageMenuOpen: (open) => !open }),
-
-    ClosedPageMenu: ($) => $.evolve({ pageMenuOpen: false }),
-
     SelectedPageMenu: ($, { item }) => {
       const path = routePath($.model.route);
-      const closed = $.evolve({ pageMenuOpen: false });
+      const closed = $;
       if (item === "markdown") return closed.run(CopyPageMarkdown.make({ path, mode: "markdown" }));
       const targets: Record<
         Exclude<PageMenuItem, "markdown">,
@@ -849,14 +871,14 @@ export const App = AppDef.make({
 
   subscriptions: ({ model }) => [
     Router.subscription(AppRoute, model.route, (route) => AppMessage.ChangedRoute({ route })),
-    HtmlSubscription.shortcuts(
-      model.overlayOpen
-        ? [
-            { key: "k", mod: true, message: AppMessage.RequestedOverlay({ kind: "search" }) },
-            { key: "Escape", message: AppMessage.ClosedOverlay(), whileTyping: true },
-          ]
-        : [{ key: "k", mod: true, message: AppMessage.RequestedOverlay({ kind: "search" }) }],
-    ),
+    HtmlSubscription.shortcuts([
+      {
+        key: "k",
+        mod: true,
+        whileTyping: true,
+        message: AppMessage.RequestedOverlay({ kind: "search" }),
+      },
+    ]),
   ],
 
   head: ({ model }) => {
@@ -909,7 +931,7 @@ export const App = AppDef.make({
 
     const pageMenuLabel: Record<
       PageMenuItem,
-      { title: string; hint: string; glyph: View.Input<AppMessage> }
+      { title: string; hint: string; glyph: View.Content<AppMessage> }
     > = {
       markdown: {
         title: "Copiar Markdown",
@@ -948,66 +970,58 @@ export const App = AppDef.make({
       "llms",
     ];
 
+    const pageMenuItemOf = (value: string) => pageMenuItems.find((entry) => entry === value);
+
+    const pageMenuGroup: Record<PageMenuItem, string> = {
+      markdown: "page",
+      view: "page",
+      chatgpt: "ai",
+      claude: "ai",
+      perplexity: "ai",
+      llms: "agents",
+    };
+
     const pageActions = h.div.attr("class", cx(prose.pageActions)).children(
       h.button
         .attr("type", "button")
         .attr("class", cx(prose.pageAction, prose.pageActionMain))
         .on("click", AppMessage.RequestedPageMarkdown({ mode: "prompt" }))
         .children(icon(h, "sparkles"), "Copiar como prompt"),
-      h.div.attr("style", "position: relative; display: inline-flex;").children(
-        h.button
-          .attr("type", "button")
-          .attr("class", cx(prose.pageAction, prose.pageActionToggle))
-          .attr("aria-expanded", model.pageMenuOpen ? "true" : "false")
-          .attr("aria-haspopup", "true")
-          .attr("aria-label", "Mais formas de usar esta página com IA")
-          .on("click", AppMessage.ToggledPageMenu())
-          .children(icon(h, "chevron")),
-        ...(model.pageMenuOpen
-          ? [
-              h.div
-                .attr("class", cx(searchStyles.menuBackdrop))
-                .on("click", AppMessage.ClosedPageMenu()),
-              h.div
-                .attr("class", cx(prose.menu, searchStyles.menuPanel))
-                .attr("role", "menu")
+      Dropdown(h, {
+        key: "page-menu",
+        props: {
+          label: "Mais formas de usar esta página com IA",
+          placement: "bottom-end",
+          items: pageMenuItems.map((item) => ({
+            value: item,
+            label: pageMenuLabel[item].title,
+            group: pageMenuGroup[item],
+            groupLabel: pageMenuGroup[item] === "page" ? "Abrir com IA" : "",
+          })),
+        },
+        menuWidth: 260,
+        onPick: (value) => {
+          const item = pageMenuItemOf(value);
+          return item === undefined
+            ? AppMessage.OpenedPageTarget()
+            : AppMessage.SelectedPageMenu({ item });
+        },
+        itemIcon: (row) => {
+          const item = pageMenuItemOf(row.value);
+          return item === undefined ? undefined : pageMenuLabel[item].glyph;
+        },
+        trigger: (element) =>
+          Tooltip(h, {
+            element,
+            props: { content: "Mais opções", side: "bottom" },
+            trigger: (tooltipTrigger) =>
+              tooltipTrigger
+                .attr("type", "button")
+                .attr("class", cx(prose.pageAction, prose.pageActionToggle))
                 .attr("aria-label", "Mais formas de usar esta página com IA")
-                .children(
-                  h.p.attr("class", cx(prose.menuHeading)).children("Abrir com IA"),
-                  ...pageMenuItems.map((item, index) =>
-                    h.button
-                      .key(item)
-                      .attr("type", "button")
-                      .attr("class", cx(prose.menuItem))
-                      .attr("role", "menuitem")
-                      .on("click", AppMessage.SelectedPageMenu({ item }))
-                      .children(
-                        h.span
-                          .attr("class", cx(prose.menuRow))
-                          .children(
-                            h.span
-                              .attr("class", cx(prose.menuGlyph))
-                              .children(pageMenuLabel[item].glyph),
-                            h.span
-                              .attr("class", cx(prose.menuText))
-                              .children(
-                                h.span
-                                  .attr("class", cx(prose.menuTitle))
-                                  .children(pageMenuLabel[item].title),
-                                h.span
-                                  .attr("class", cx(prose.menuHint))
-                                  .children(pageMenuLabel[item].hint),
-                              ),
-                          ),
-                        ...(index === 1 || index === 4
-                          ? [h.span.attr("class", cx(prose.menuSeparator))]
-                          : []),
-                      ),
-                  ),
-                ),
-            ]
-          : []),
-      ),
+                .children(icon(h, "chevron")),
+          }),
+      }),
     );
 
     const banner = (input: {
@@ -1020,7 +1034,7 @@ export const App = AppDef.make({
       actions?: boolean;
       crop?: number;
       tags?: ReadonlyArray<string>;
-    }): View.Input<AppMessage> =>
+    }): View.Input<AppMessage, Scope.Scope> =>
       h.section
         .attr(
           "class",
@@ -1098,7 +1112,21 @@ export const App = AppDef.make({
             ),
         );
 
-    const toast = copyToastView(h, { visible: model.toastVisible, text: model.toastText });
+    const toast = h.div.attr("class", cx(shell.toast)).children(
+      Banner(h, {
+        key: "site-toast",
+        props: {
+          id: "site-toast",
+          open: model.toastVisible,
+          title: model.toastText === "" ? " " : model.toastText,
+          status: model.toastOk ? "success" : "error",
+          role: "status",
+          size: "compact",
+          actions: false,
+          className: "home-status",
+        },
+      }),
+    );
 
     const searchPageForm = h.form
       .attr("method", "get")
@@ -1123,27 +1151,6 @@ export const App = AppDef.make({
         h.button.attr("type", "submit").attr("class", cx(shell.primary)).children("Buscar"),
       );
 
-    const overlaySearchForm = h.form
-      .attr("method", "get")
-      .attr("action", pagePath("search"))
-      .attr("role", "search")
-      .attr("class", cx(overlayStyles.stack))
-      .on("submit", AppMessage.SubmittedSearch(), { preventDefault: "always" })
-      .children(
-        h.input
-          .attr("id", "overlay-search")
-          .attr("name", "q")
-          .attr("type", "text")
-          .value(model.query)
-          .on("input", ({ value }) => AppMessage.ChangedQuery({ value }))
-          .attr("class", cx("ph-no-capture", overlayStyles.search))
-          .attr("data-overlay-focus", "")
-          .attr("maxlength", "200")
-          .attr("aria-label", "Buscar")
-          .attr("placeholder", "Buscar na documentação")
-          .attr("enterkeyhint", "search"),
-      );
-
     const searchResultsList = () =>
       model.query.trim() === ""
         ? h.p.attr("class", cx(prose.searchEmpty)).children("Digite um termo para buscar.")
@@ -1152,8 +1159,8 @@ export const App = AppDef.make({
               .attr("class", cx(prose.searchEmpty))
               .children(`Nenhum resultado para “${model.query.trim()}”. Tente outro termo.`)
           : h.ul
-              .attr("class", cx(overlayStyles.links))
-              .attr("data-stagger", "")
+              .attr("class", cx(overlayStyles.links, "reveal-items"))
+              .onMount(FluidHover({ items: "a" }))
               .children(
                 ...results.map((result) =>
                   h.li
@@ -1162,29 +1169,7 @@ export const App = AppDef.make({
                 ),
               );
 
-    const overlayResultsList = (limit: number) =>
-      model.query.trim() === ""
-        ? h.p
-            .attr("class", cx(overlayStyles.hint))
-            .children("Digite para buscar guias e páginas de API.")
-        : results.length === 0
-          ? h.p
-              .attr("class", cx(overlayStyles.hint))
-              .children(`Nenhum resultado para “${model.query.trim()}”.`)
-          : h.ul
-              .attr("class", cx(overlayStyles.links))
-              .attr("data-stagger", "")
-              .children(
-                ...results
-                  .slice(0, limit)
-                  .map((result) =>
-                    h.li
-                      .key(`${result.href} ${result.heading}`)
-                      .children(searchResultView(h, result, model.query)),
-                  ),
-              );
-
-    const mainContent: ReadonlyArray<View.Input<AppMessage>> = derived.search
+    const mainContent: ReadonlyArray<View.Input<AppMessage, Scope.Scope>> = derived.search
       ? [
           banner({
             title: "Buscar na documentação",
@@ -1238,14 +1223,14 @@ export const App = AppDef.make({
         : derived.engine
           ? [
               h.div
-                .attr("class", cx("ph-no-capture"))
+                .attr("class", cx("ph-no-capture", "reveal-landing"))
                 .attr("data-analytics-sensitive", "true")
                 .children(pdfCoreView(h, toolWidget("pdfcore"))),
             ]
           : toolPage !== undefined
             ? [
                 h.div
-                  .attr("class", cx("ph-no-capture"))
+                  .attr("class", cx("ph-no-capture", "reveal-landing"))
                   .attr("data-analytics-sensitive", "true")
                   .children(
                     ...toolLanding(
@@ -1328,63 +1313,59 @@ export const App = AppDef.make({
                         narrow: true,
                       }),
                       h.section.attr("class", cx(prose.post)).children(
-                        h.ul
-                          .attr("class", cx(prose.postList))
-                          .attr("data-reveal", "")
-                          .attr("data-reveal-stagger", "")
-                          .children(
-                            ...articles("blog").map((entry, index) =>
-                              h.li.key(entry.href).children(
-                                h.a
-                                  .attr(
-                                    "class",
-                                    cx(prose.postRow, index === 0 && prose.postRowFeatured),
-                                  )
-                                  .attr("href", entry.href)
-                                  .children(
-                                    h.img
-                                      .attr("src", `${entry.href}.webp`)
-                                      .attr("alt", "")
-                                      .attr("width", "1200")
-                                      .attr("height", "630")
-                                      .attr("loading", index === 0 ? "eager" : "lazy")
-                                      .attr("decoding", "async")
-                                      .attr("class", cx(prose.postThumb)),
-                                    h.div
-                                      .attr("class", cx(prose.postRowText))
-                                      .children(
-                                        h.p
-                                          .attr("class", cx(prose.postMeta))
-                                          .children(
-                                            [
-                                              entry.date !== "" ? formatDate(entry.date) : "",
-                                              `${readingMinutes(entry.nodes)} min de leitura`,
-                                            ]
-                                              .filter((part) => part !== "")
-                                              .join(" · "),
+                        h.ul.attr("class", cx(prose.postList, "reveal-items")).children(
+                          ...articles("blog").map((entry, index) =>
+                            h.li.key(entry.href).children(
+                              h.a
+                                .attr(
+                                  "class",
+                                  cx(prose.postRow, index === 0 && prose.postRowFeatured),
+                                )
+                                .attr("href", entry.href)
+                                .children(
+                                  h.img
+                                    .attr("src", `${entry.href}.webp`)
+                                    .attr("alt", "")
+                                    .attr("width", "1200")
+                                    .attr("height", "630")
+                                    .attr("loading", index === 0 ? "eager" : "lazy")
+                                    .attr("decoding", "async")
+                                    .attr("class", cx(prose.postThumb)),
+                                  h.div
+                                    .attr("class", cx(prose.postRowText))
+                                    .children(
+                                      h.p
+                                        .attr("class", cx(prose.postMeta))
+                                        .children(
+                                          [
+                                            entry.date !== "" ? formatDate(entry.date) : "",
+                                            `${readingMinutes(entry.nodes)} min de leitura`,
+                                          ]
+                                            .filter((part) => part !== "")
+                                            .join(" · "),
+                                        ),
+                                      h.h2
+                                        .attr(
+                                          "class",
+                                          cx(
+                                            prose.postRowTitle,
+                                            index === 0 && prose.postRowTitleFeatured,
                                           ),
-                                        h.h2
-                                          .attr(
-                                            "class",
-                                            cx(
-                                              prose.postRowTitle,
-                                              index === 0 && prose.postRowTitleFeatured,
-                                            ),
-                                          )
-                                          .children(entry.title),
-                                        ...(entry.description !== undefined &&
-                                        entry.description !== ""
-                                          ? [
-                                              h.p
-                                                .attr("class", cx(prose.postRowDescription))
-                                                .children(entry.description),
-                                            ]
-                                          : []),
-                                      ),
-                                  ),
-                              ),
+                                        )
+                                        .children(entry.title),
+                                      ...(entry.description !== undefined &&
+                                      entry.description !== ""
+                                        ? [
+                                            h.p
+                                              .attr("class", cx(prose.postRowDescription))
+                                              .children(entry.description),
+                                          ]
+                                        : []),
+                                    ),
+                                ),
                             ),
                           ),
+                        ),
                       ),
                     ]
                 : derived.docs && docsContent !== undefined
@@ -1425,98 +1406,141 @@ export const App = AppDef.make({
                                   h.p
                                     .attr("class", cx(prose.tocTitle))
                                     .children(icon(h, "list"), "Nesta página"),
-                                  h.ul.attr("class", cx(prose.tocList)).children(
-                                    ...toc.map((entry) =>
-                                      h.li.key(entry.id).children(
-                                        h.a
-                                          .attr(
-                                            "class",
-                                            cx(
-                                              prose.tocLink,
-                                              model.tocActive === entry.id && prose.tocLinkOn,
-                                            ),
-                                          )
-                                          .attr("href", `#${entry.id}`)
-                                          .children(entry.title),
+                                  h.ul
+                                    .attr("class", cx(prose.tocList))
+                                    .onMount(FluidHover({ items: "a" }))
+                                    .children(
+                                      ...toc.map((entry) =>
+                                        h.li.key(entry.id).children(
+                                          h.a
+                                            .attr(
+                                              "class",
+                                              cx(
+                                                prose.tocLink,
+                                                model.tocActive === entry.id && prose.tocLinkOn,
+                                              ),
+                                            )
+                                            .attr("href", `#${entry.id}`)
+                                            .children(entry.title),
+                                        ),
                                       ),
                                     ),
-                                  ),
                                 ),
                             ]
                           : []),
                       ),
                     ]
-                  : homeView(h, {
-                      openSigner: AppMessage.RequestedOverlay({ kind: "signer" }),
-                      dragOver: model.homeDragOver,
-                      drag: (over) => AppMessage.ChangedHomeDrag({ over }),
-                      drop: (files) => AppMessage.DroppedHomeFiles({ files }),
-                    });
+                  : [
+                      h.div.attr("class", "reveal-landing").children(
+                        ...homeView(h, {
+                          openSigner: AppMessage.RequestedOverlay({ kind: "signer" }),
+                          dragOver: model.homeDragOver,
+                          drag: (over) => AppMessage.ChangedHomeDrag({ over }),
+                          drop: (files) => AppMessage.DroppedHomeFiles({ files }),
+                        }),
+                      ),
+                    ];
 
-    const overlayTitle = {
-      signer: "Assinar PDF",
-      menu: "Menu",
-      search: "Buscar",
-    }[model.overlayKind];
+    const searchItems = results.slice(0, 8).map((result, index) => ({
+      value: searchValue(result, index),
+      label: result.heading === "" ? result.title : result.heading,
+      description: result.excerpt,
+    }));
 
-    const overlayView = model.overlayOpen
-      ? h.div
-          .attr("class", cx(overlayStyles.root))
-          .attr("role", "dialog")
-          .attr("aria-modal", "true")
-          .attr("aria-label", overlayTitle)
-          .attr("data-overlay-panel", "")
-          .onMount(FocusOverlayMount({}).pipe(Mount.map(() => Component.noop)))
-          .children(
-            h.div.attr("class", cx(overlayStyles.backdrop)).on("click", AppMessage.ClosedOverlay()),
-            h.div
-              .attr(
-                "class",
-                cx(
-                  overlayStyles.panel,
-                  model.overlayKind === "menu" ? overlayStyles.sheet : overlayStyles.modal,
-                  model.overlayKind === "signer" && overlayStyles.signer,
-                ),
-              )
-              .children(
-                h.div
-                  .attr("class", cx(overlayStyles.head))
-                  .children(
-                    h.h2.attr("class", cx(overlayStyles.title)).children(overlayTitle),
-                    h.button
-                      .attr("type", "button")
-                      .attr("class", cx(overlayStyles.close))
-                      .attr("aria-label", "Fechar")
-                      .on("click", AppMessage.ClosedOverlay())
-                      .children("✕"),
-                  ),
-                h.div.attr("class", cx(overlayStyles.body)).children(
-                  h.div
-                    .attr("hidden", model.overlayKind === "signer" ? undefined : "")
-                    .children(signerPanel()),
-                  h.div.attr("hidden", model.overlayKind === "menu" ? undefined : "").children(
-                    mobileMenuView(h, {
-                      docs: derived.docs,
-                      currentRoute: derived.path,
-                      search: AppMessage.RequestedOverlay({ kind: "search" }),
-                      close: AppMessage.ClosedOverlay(),
-                    }),
-                  ),
-                  h.div
-                    .attr("hidden", model.overlayKind === "search" ? undefined : "")
+    const overlayView = [
+      Dialog(h, {
+        key: "signer-dialog",
+        open: model.overlayOpen && model.overlayKind === "signer",
+        onRequestOpen: AppMessage.RequestedOverlay({ kind: "signer" }),
+        onRequestClose: AppMessage.ClosedOverlay(),
+        title: "Assinar PDF",
+        hideTrigger: true,
+        width: "lg",
+        className: "max-h-[calc(100dvh-2rem)] overflow-y-auto",
+        content: () =>
+          h.div
+            .attr("data-overlay-panel", "")
+            .children(model.overlayKind === "signer" ? signerPanel() : null),
+      }),
+      Dialog(h, {
+        key: "menu-dialog",
+        open: model.overlayOpen && model.overlayKind === "menu",
+        onRequestOpen: AppMessage.RequestedOverlay({ kind: "menu" }),
+        onRequestClose: AppMessage.ClosedOverlay(),
+        title: "Menu",
+        hideTrigger: true,
+        className:
+          "left-auto right-0 top-0 h-dvh w-full max-w-[min(420px,100%)] translate-x-0 translate-y-0 rounded-none overflow-y-auto data-[closed]:translate-x-6 data-[starting-style]:translate-x-6 data-[ending-style]:translate-x-6 data-[closed]:scale-100 data-[starting-style]:scale-100 data-[ending-style]:scale-100",
+        content: () =>
+          h.div.attr("data-overlay-panel", "").children(
+            mobileMenuView(h, {
+              docs: derived.docs,
+              currentRoute: derived.path,
+              search: AppMessage.RequestedOverlay({ kind: "search" }),
+              close: AppMessage.ClosedOverlay(),
+            }),
+          ),
+      }),
+      CommandDialog(h, {
+        id: "site-search",
+        open: model.overlayOpen && model.overlayKind === "search",
+        generation: model.searchGeneration,
+        onRequestOpen: AppMessage.RequestedOverlay({ kind: "search" }),
+        onRequestClose: AppMessage.ClosedOverlay(),
+        title: "Buscar na documentação",
+        description: "Busque guias, conceitos e páginas da API.",
+        placeholder: "Buscar na documentação",
+        props: {
+          items: searchItems,
+          query: model.query,
+          filter: () => true,
+        },
+        onQueryChange: (value) => AppMessage.ChangedQuery({ value }),
+        onSelect: (value) => AppMessage.SelectedSearchResult({ value }),
+        empty:
+          model.query.trim() === ""
+            ? "Digite para buscar guias e páginas de API."
+            : `Nenhum resultado para “${model.query.trim()}”.`,
+        footer: {
+          hints: [
+            { label: "Navegar", keys: ["up", "down"] },
+            { label: "Abrir", keys: "enter" },
+            { label: "Fechar", keys: "esc" },
+          ],
+        },
+        renderItem: (item, index) => {
+          const result = results[index];
+          return result === undefined
+            ? h.span.children(item.label)
+            : h.span
+                .attr("class", cx(searchStyles.hit))
+                .children(
+                  h.span
+                    .attr("class", cx(searchStyles.section))
+                    .children(result.heading === "" ? "Página" : result.title),
+                  h.span
+                    .attr("class", cx(searchStyles.title))
                     .children(
-                      h.div
-                        .attr("class", cx(overlayStyles.stack))
-                        .children(overlaySearchForm, overlayResultsList(8)),
+                      ...marked(
+                        h,
+                        result.heading === "" ? result.title : result.heading,
+                        model.query,
+                      ),
                     ),
-                ),
-              ),
-          )
-      : null;
+                  ...(result.excerpt === ""
+                    ? []
+                    : [
+                        h.span
+                          .attr("class", cx(searchStyles.excerpt))
+                          .children(...marked(h, result.excerpt, model.query)),
+                      ]),
+                );
+        },
+      }),
+    ];
 
     return h.div
       .attr("class", cx("site", shell.site))
-      .attr("data-theme", model.theme)
       .onMount(LoadTheme({}).pipe(Mount.map((theme) => AppMessage.ThemeLoaded({ theme }))))
       .children(
         h.a
@@ -1542,24 +1566,18 @@ export const App = AppDef.make({
               .children(
                 navMenuView(h, {
                   kind: "docs",
-                  open: model.navOpen === "docs",
                   current: derived.docs,
-                  toggle: AppMessage.ToggledNavMenu({ kind: "docs" }),
-                  close: AppMessage.ClosedNavMenu(),
+                  pick: (href) => AppMessage.PickedLink({ href }),
                 }),
                 navMenuView(h, {
                   kind: "tools",
-                  open: model.navOpen === "tools",
                   current: signing,
-                  toggle: AppMessage.ToggledNavMenu({ kind: "tools" }),
-                  close: AppMessage.ClosedNavMenu(),
+                  pick: (href) => AppMessage.PickedLink({ href }),
                 }),
                 navMenuView(h, {
                   kind: "resources",
-                  open: model.navOpen === "resources",
                   current: derived.section !== undefined,
-                  toggle: AppMessage.ToggledNavMenu({ kind: "resources" }),
-                  close: AppMessage.ClosedNavMenu(),
+                  pick: (href) => AppMessage.PickedLink({ href }),
                 }),
               ),
             h.div.attr("class", cx(shell.headerEnd)).children(
@@ -1575,44 +1593,57 @@ export const App = AppDef.make({
                   preventDefault: "always",
                 })
                 .children("Buscar", h.kbd.attr("class", cx(shell.kbd)).children("⌘K")),
-              h.button
-                .attr("type", "button")
-                .attr("class", cx(searchStyles.themeToggle))
-                .attr(
-                  "aria-label",
-                  model.theme === "light" ? "Mudar para tema escuro" : "Mudar para tema claro",
-                )
-                .on("click", AppMessage.ToggledTheme())
-                .children(themeIcon(h, model.theme)),
+              Tooltip(h, {
+                key: "theme-tooltip",
+                props: {
+                  content: model.theme === "light" ? "Tema escuro" : "Tema claro",
+                  side: "bottom",
+                },
+                trigger: (element) =>
+                  element
+                    .attr("type", "button")
+                    .attr("class", cx(searchStyles.themeToggle))
+                    .attr("data-theme-toggle", "")
+                    .attr(
+                      "aria-label",
+                      model.theme === "light" ? "Mudar para tema escuro" : "Mudar para tema claro",
+                    )
+                    .on("click", AppMessage.ToggledTheme())
+                    .children(themeIcon(h, model.theme)),
+              }),
               githubLink(h, overlayHeader ? "light" : "dark"),
               h.a
                 .attr("class", cx(shell.primary, shell.primarySmall, shell.wideOnly))
                 .attr("href", pagePath("docs"))
                 .children("Começar"),
-              h.a
-                .attr(
-                  "class",
-                  cx(shell.iconButton, shell.compactOnly, overlayHeader && shell.iconLinkLight),
-                )
-                .attr("href", pagePath("search"))
-                .attr("data-overlay", "search")
-                .attr("aria-label", "Buscar")
-                .on("click", AppMessage.RequestedOverlay({ kind: "search" }), {
-                  preventDefault: "always",
-                })
-                .children(icon(h, "search")),
-              h.a
-                .attr(
-                  "class",
-                  cx(shell.iconButton, shell.compactOnly, overlayHeader && shell.iconLinkLight),
-                )
-                .attr("href", "#site-footer")
-                .attr("data-overlay", "menu")
-                .attr("aria-label", "Menu")
-                .on("click", AppMessage.RequestedOverlay({ kind: "menu" }), {
-                  preventDefault: "always",
-                })
-                .children(icon(h, "menu")),
+              h.span.attr("class", cx(shell.compactOnly)).children(
+                Tooltip(h, {
+                  key: "search-tooltip",
+                  props: { content: "Buscar", shortcut: "mod+k", side: "bottom" },
+                  trigger: (element) =>
+                    element
+                      .attr("type", "button")
+                      .attr("class", cx(shell.iconButton, overlayHeader && shell.iconLinkLight))
+                      .attr("data-overlay", "search")
+                      .attr("aria-haspopup", "dialog")
+                      .attr("aria-label", "Buscar")
+                      .on("click", AppMessage.RequestedOverlay({ kind: "search" }))
+                      .children(icon(h, "search")),
+                }),
+                Tooltip(h, {
+                  key: "menu-tooltip",
+                  props: { content: "Menu", side: "bottom" },
+                  trigger: (element) =>
+                    element
+                      .attr("type", "button")
+                      .attr("class", cx(shell.iconButton, overlayHeader && shell.iconLinkLight))
+                      .attr("data-overlay", "menu")
+                      .attr("aria-haspopup", "dialog")
+                      .attr("aria-label", "Menu")
+                      .on("click", AppMessage.RequestedOverlay({ kind: "menu" }))
+                      .children(icon(h, "menu")),
+                }),
+              ),
             ),
           ),
         h.main
@@ -1621,7 +1652,7 @@ export const App = AppDef.make({
           .children(...mainContent),
         footerView(h, derived.path, model.homeCopied),
         toast,
-        overlayView,
+        ...overlayView,
       );
   },
 });

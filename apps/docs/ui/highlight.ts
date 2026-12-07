@@ -1,7 +1,8 @@
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
-import { icon } from "./icons";
+import type { Scope } from "effect";
+import { CodeBlock } from "./fluid/components/code-block";
 import { prose } from "./styles/prose";
 import { tokens } from "./styles/tokens.stylex";
 import { cx } from "./styles";
@@ -10,7 +11,7 @@ const styles = stylex.create({
   keyword: { color: tokens.teal },
   string: { color: tokens.accent },
   comment: { color: tokens.faint, fontStyle: "italic" },
-  number: { color: tokens.ink },
+  number: { color: tokens.codeNumber },
 });
 
 type TokenKind = keyof typeof styles;
@@ -129,31 +130,31 @@ export const highlightCode = <Msg>(
       : h.span.attr("class", cx(styles[token.kind])).children(token.text),
   );
 
+export const codeKey = (source: string) => {
+  let hash = 5381;
+  for (let index = 0; index < source.length; index++)
+    hash = (Math.imul(hash, 33) ^ source.charCodeAt(index)) >>> 0;
+  return `code-${hash.toString(36)}`;
+};
+
 export const codeBlock = <Msg>(
   h: Html.H<Msg>,
-  input: { label: string; source: string; language: string },
-): View.Input<Msg> =>
+  input: { label: string; source: string; language: string; key?: string },
+): View.Input<Msg, Scope.Scope> =>
   h.div.attr("class", cx(prose.codeBlock)).children(
-    h.div.attr("class", cx(prose.codeHead)).children(
-      h.span.children(input.label),
-      h.button
-        .attr("class", cx(prose.codeCopy))
-        .attr("type", "button")
-        .attr("data-copy-code", "")
-        .attr("aria-label", "Copiar código")
-        .children(
-          h.span.attr("class", cx(prose.codeCopyIcon)).children(icon(h, "copy")),
-          h.span
-            .attr("class", cx(prose.codeCopyIcon, prose.codeCopyDone))
-            .children(icon(h, "check")),
-        ),
-    ),
-    h.pre
-      .attr("class", cx(prose.pre))
-      .attr("tabindex", "0")
-      .children(
-        h.code
-          .attr("class", cx(`language-${input.language}`, prose.blockCode))
-          .children(...highlightCode(h, input.source, input.language)),
-      ),
+    CodeBlock(h, {
+      key: input.key ?? codeKey(`${input.label}\n${input.source}`),
+      code: input.source,
+      language: input.language,
+      title: input.label === "" ? input.language : input.label,
+      children: [
+        h.pre
+          .attr("class", cx(prose.pre))
+          .children(
+            h.code
+              .attr("class", cx(`language-${input.language}`, prose.blockCode))
+              .children(...highlightCode(h, input.source, input.language)),
+          ),
+      ],
+    }),
   );

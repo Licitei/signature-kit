@@ -2,7 +2,9 @@ import { Command } from "@effect/ui";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
+import type { Scope } from "effect";
 import { captureDocsEvent } from "./analytics";
+import { Tooltip } from "./fluid/components/tooltip";
 import { codeBlock } from "./highlight";
 import { icon } from "./icons";
 import { pagePath } from "./routes";
@@ -42,27 +44,28 @@ export const CopyHome = Command.make(
 );
 
 export const signFreeCta = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>
-  h.section.attr("class", cx(landing.section)).children(
-    h.div
-      .attr("class", cx(landing.devCta))
-      .attr("data-reveal", "")
-      .children(
-        h.div
-          .attr("class", cx(landing.devCopy))
-          .children(
-            h.h2.attr("class", cx(landing.devTitle)).children("Precisa assinar no seu sistema?"),
-            h.p
-              .attr("class", cx(landing.devLead))
-              .children(
-                "Esta página usa o SignatureKit 2.0, uma biblioteca de código aberto para assinar PDFs com certificado A1.",
-              ),
-          ),
-        h.a
-          .attr("class", cx(shell.primary))
-          .attr("href", pagePath("docs"))
-          .children("Ver a documentação"),
-      ),
-  );
+  h.section
+    .attr("class", cx(landing.section))
+    .children(
+      h.div
+        .attr("class", cx(landing.devCta, "reveal-scroll"))
+        .children(
+          h.div
+            .attr("class", cx(landing.devCopy))
+            .children(
+              h.h2.attr("class", cx(landing.devTitle)).children("Precisa assinar no seu sistema?"),
+              h.p
+                .attr("class", cx(landing.devLead))
+                .children(
+                  "Esta página usa o SignatureKit 2.0, uma biblioteca de código aberto para assinar PDFs com certificado A1.",
+                ),
+            ),
+          h.a
+            .attr("class", cx(shell.primary))
+            .attr("href", pagePath("docs"))
+            .children("Ver a documentação"),
+        ),
+    );
 
 export const autoSignSection = <Msg>(h: Html.H<Msg>, demo: View.Input<Msg>): View.Input<Msg> =>
   h.section
@@ -70,8 +73,7 @@ export const autoSignSection = <Msg>(h: Html.H<Msg>, demo: View.Input<Msg>): Vie
     .attr("id", "auto-sign")
     .children(
       h.div
-        .attr("class", cx(landing.head))
-        .attr("data-reveal", "")
+        .attr("class", cx(landing.head, "reveal-scroll"))
         .children(
           h.h2
             .attr("class", cx(landing.sectionTitle))
@@ -204,7 +206,7 @@ const homeFacts: ReadonlyArray<{ term: string; body: string }> = [
 export const homeView = <Msg>(
   h: Html.H<Msg>,
   messages: HomeMessages<Msg>,
-): ReadonlyArray<View.Input<Msg>> => [
+): ReadonlyArray<View.Input<Msg, Scope.Scope>> => [
   h.section.attr("class", cx(landing.hero)).children(
     h.div
       .attr("class", cx(landing.heroCopy))
@@ -247,41 +249,36 @@ export const homeView = <Msg>(
   ),
   h.section.attr("class", cx(landing.block, landing.api)).children(
     h.div
-      .attr("class", cx(landing.apiCode))
-      .attr("data-reveal", "")
+      .attr("class", cx(landing.apiCode, "reveal-scroll"))
       .children(codeBlock(h, { label: "assinar.ts", source: homeSnippet, language: "ts" })),
-    h.div
-      .attr("class", cx(landing.apiCopy))
-      .attr("data-reveal", "")
-      .children(
-        h.h2.attr("class", cx(landing.blockTitle)).children("Prepare, confirme e exporte o PDF."),
-        h.p
-          .attr("class", cx(landing.blockLead))
-          .children(
-            "Abra o PDF e o certificado A1 em um worker dedicado. Prepare uma revisão com o campo de assinatura e confirme para exportar o documento assinado.",
-          ),
-        h.dl.attr("class", cx(landing.apiFacts)).children(
-          ...homeFacts.map((fact) =>
-            h.div
-              .key(fact.term)
-              .attr("class", cx(landing.apiFact))
-              .children(
-                h.dt.attr("class", cx(landing.apiTerm)).children(fact.term),
-                h.dd.attr("class", cx(landing.apiBody)).children(fact.body),
-              ),
-          ),
+    h.div.attr("class", cx(landing.apiCopy, "reveal-scroll")).children(
+      h.h2.attr("class", cx(landing.blockTitle)).children("Prepare, confirme e exporte o PDF."),
+      h.p
+        .attr("class", cx(landing.blockLead))
+        .children(
+          "Abra o PDF e o certificado A1 em um worker dedicado. Prepare uma revisão com o campo de assinatura e confirme para exportar o documento assinado.",
         ),
-        h.a
-          .attr("class", cx(landing.textLink))
-          .attr("href", pagePath("docs"))
-          .children("Ler a documentação →"),
+      h.dl.attr("class", cx(landing.apiFacts)).children(
+        ...homeFacts.map((fact) =>
+          h.div
+            .key(fact.term)
+            .attr("class", cx(landing.apiFact))
+            .children(
+              h.dt.attr("class", cx(landing.apiTerm)).children(fact.term),
+              h.dd.attr("class", cx(landing.apiBody)).children(fact.body),
+            ),
+        ),
       ),
+      h.a
+        .attr("class", cx(landing.textLink))
+        .attr("href", pagePath("docs"))
+        .children("Ler a documentação →"),
+    ),
   ),
   h.section.attr("class", cx(landing.block, landing.blockTight)).children(
     h.a
-      .attr("class", cx(landing.engine))
+      .attr("class", cx(landing.engine, "reveal-scroll"))
       .attr("href", pagePath("pdf-core"))
-      .attr("data-reveal", "")
       .children(
         h.span
           .attr("class", cx(landing.engineCopy))
@@ -312,8 +309,7 @@ export const homeView = <Msg>(
     .attr("id", "assinar")
     .children(
       h.div
-        .attr("class", cx(landing.blockHead))
-        .attr("data-reveal", "")
+        .attr("class", cx(landing.blockHead, "reveal-scroll"))
         .children(
           h.h2.attr("class", cx(landing.blockTitle)).children("Assine um PDF agora, com o seu A1."),
           h.p
@@ -321,8 +317,7 @@ export const homeView = <Msg>(
             .children("Grátis, sem cadastro. PDF, certificado e senha não saem do seu navegador."),
         ),
       h.a
-        .attr("class", cx(landing.drop, messages.dragOver && landing.dropOver))
-        .attr("data-reveal", "")
+        .attr("class", cx(landing.drop, messages.dragOver && landing.dropOver, "reveal-scroll"))
         .attr("href", signFreePath)
         .attr("data-overlay", "signer")
         .on("click", messages.openSigner, { preventDefault: "always" })
@@ -357,40 +352,29 @@ export const homeView = <Msg>(
 export const installPill = <Msg>(
   h: Html.H<Msg>,
   input: { copied: boolean; onCopy: Msg },
-): View.Input<Msg> =>
+): View.Input<Msg, Scope.Scope> =>
   h.div
     .attr("class", cx(landing.install))
     .attr("aria-label", "Dependências no checkout da v2")
     .children(
       h.span.attr("class", cx(landing.installMark)).attr("aria-hidden", "true").children("$"),
       h.code.attr("class", cx(landing.installText)).attr("tabindex", "0").children(installCommand),
-      h.button
-        .attr("type", "button")
-        .attr("class", cx("home-install", landing.installCopy))
-        .attr("aria-label", input.copied ? "Copiado" : `Copiar ${installCommand}`)
-        .on("click", input.onCopy)
-        .children(
-          h.span
-            .attr("class", cx(landing.installGlyph, input.copied && landing.installGlyphOff))
-            .children(copyIcon(h)),
-          h.span
-            .attr("class", cx(landing.installGlyph, !input.copied && landing.installGlyphOff))
-            .children(icon(h, "check")),
-        ),
+      Tooltip(h, {
+        key: "install-copy",
+        props: { content: input.copied ? "Copiado" : "Copiar comando", side: "top" },
+        trigger: (element) =>
+          element
+            .attr("type", "button")
+            .attr("class", cx("home-install", landing.installCopy))
+            .attr("aria-label", input.copied ? "Copiado" : `Copiar ${installCommand}`)
+            .on("click", input.onCopy)
+            .children(
+              h.span
+                .attr("class", cx(landing.installGlyph, input.copied && landing.installGlyphOff))
+                .children(copyIcon(h)),
+              h.span
+                .attr("class", cx(landing.installGlyph, !input.copied && landing.installGlyphOff))
+                .children(icon(h, "check")),
+            ),
+      }),
     );
-
-export const copyToastView = <Msg>(
-  h: Html.H<Msg>,
-  input: { visible: boolean; text: string },
-): View.Input<Msg> =>
-  input.visible
-    ? h.div
-        .attr("class", cx("home-toast"))
-        .attr("style", "position: fixed; bottom: 24px; right: 24px; z-index: 60;")
-        .children(
-          h.p
-            .attr("role", "status")
-            .attr("class", cx("home-status", landing.toast))
-            .children(input.text),
-        )
-    : null;

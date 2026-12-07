@@ -1,6 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
+import type { Scope } from "effect";
 import type { ContentNode, ReleaseCover } from "./content";
 import { renderContent } from "./render-content";
 import { brandMark } from "./home";
@@ -607,12 +608,11 @@ export const releaseView = <Msg>(
     formatDate: (value: string) => string;
     linkTitles: boolean;
   },
-): View.Input<Msg> =>
+): View.Input<Msg, Scope.Scope> =>
   h.article
     .key(input.release.id)
     .attr("class", cx(prose.release))
     .attr("id", input.release.id)
-    .attr("data-reveal", "")
     .children(
       h.div.attr("class", cx(prose.releaseMeta)).children(
         h.p
