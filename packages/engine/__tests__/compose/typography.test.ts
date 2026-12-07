@@ -28,7 +28,7 @@ const signing = pdfSignaturesLayer.pipe(
 const layer = Layer.mergeAll(files, signing, fontLibraryFileLayer.pipe(Layer.provide(NodeServices.layer)));
 const tools = ["qpdf", "pdfinfo", "pdftotext", "pdffonts", "pdfdetach", "pdfsig"];
 const available = tools.every(
-  (name) => spawnSync(name, [name === "qpdf" ? "--version" : "-v"]).status === 0,
+  (name) => spawnSync(name, [name === "qpdf" ? "--version" : "-v"]).error === undefined,
 );
 const run = (name: string, args: string[]) =>
   Effect.sync(() => {
@@ -71,7 +71,7 @@ it.effect.skipIf(!available)(
         expect(text).toContain("Sumário".toUpperCase());
         expect(text.indexOf("1. Preâmbulo")).toBeLessThan(text.indexOf("9. Das disposições gerais"));
         expect(text).toContain("compras@prefeitura.example.gov.br");
-        expect(text).toContain("https://compras.example.gov.br/pregao-12-2026");
+        expect(text.replace(/\s+/g, "")).toContain("https://compras.example.gov.br/pregao-12-2026");
         expect(text).toContain("12.345.678/0001-90");
         const raw = yield* run("pdftotext", ["-raw", file, "-"]);
         expect(raw).not.toMatch(/\d-\n\d/);

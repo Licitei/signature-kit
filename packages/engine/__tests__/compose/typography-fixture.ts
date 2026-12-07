@@ -112,7 +112,7 @@ const sectionText = <M>(h: H<M>, texts: readonly string[]) =>
 
 const metaRow = <M>(h: H<M>, label: string, value: string) =>
   h.row.style({ gap: 10, padding: [5, 0, 5, 0], borderBottomWidth: 0.5, borderColor: "line" }).children(
-    h.text.style({ ...caption, width: 120, color: "muted" }).children(label.toUpperCase()),
+    h.text.style({ ...caption, width: 150, color: "muted" }).children(label.toUpperCase()),
     h.text.style({ family: sans, fontSize: 9.4, grow: 1, color: "ink" }).children(value),
   );
 
@@ -156,7 +156,7 @@ const itemsTable = <M>(h: H<M>) => {
 };
 
 const signatureCard = <M>(h: H<M>, role: string, name: string, field: string) =>
-  h.view.style({ grow: 1, basis: 0, gap: 4 }).children(
+  h.view.style({ grow: 1, basis: 1, gap: 4 }).children(
     h.signature.name(field).style({ height: 58, borderBottomWidth: 0.8, borderColor: "ink" }),
     h.text.style({ family: sans, fontSize: 9, fontWeight: 600 }).children(name),
     h.text.style({ family: sans, fontSize: 7.6, color: "muted" }).children(role),
@@ -335,7 +335,7 @@ export const Edital = component({
           h.text
             .style(paragraph)
             .children(
-              "Os pedidos de esclarecimento devem ser enviados ao endereço compras@prefeitura.example.gov.br ou protocolados em https://compras.example.gov.br/pregao-12-2026, informando o CNPJ 12.345.678/0001-90 da interessada; consulte também a seção ",
+              "Os pedidos de esclarecimento podem ser protocolados em https://compras.example.gov.br/pregao-12-2026 ou enviados ao endereço eletrônico compras@prefeitura.example.gov.br, sempre informando o CNPJ 12.345.678/0001-90 da interessada; consulte também a seção ",
               h.span.href("#habilitacao").style({ color: "accent", textDecoration: "underline" }).children("5. Da habilitação"),
               ", na página ",
               h.pageRef.target("habilitacao"),
@@ -362,33 +362,35 @@ export const Edital = component({
             "São obrigações da contratante receber o objeto no prazo e nas condições estabelecidas, verificar minuciosamente a conformidade dos bens recebidos com as especificações, comunicar à contratada as imperfeições encontradas e efetuar o pagamento no prazo previsto.",
             "A fiscalização da execução será exercida por representante designado pela contratante, ao qual competirá dirimir as dúvidas que surgirem no curso da execução e dar ciência de tudo à autoridade competente, sem prejuízo da responsabilidade da contratada.",
           ]),
-          h.heading.id("aceite").level(1).style({ family: sans, color: "ink" }).children("Termo de aceite e assinaturas"),
-          h.text
-            .style(lead)
-            .children(
-              "As partes declaram que leram e concordam com todas as cláusulas deste instrumento. Os campos abaixo podem ser preenchidos no próprio arquivo antes da assinatura digital.",
-            ),
-          h.view.style({ gap: 8, margin: [6, 0, 14, 0], padding: [12, 14, 12, 14], background: "tint", borderRadius: 3 }).children(
-            h.row.style({ gap: 14 }).children(
-              h.view.style({ grow: 1, basis: 0, gap: 3 }).children(
-                h.text.style({ ...caption, color: "muted" }).children("REPRESENTANTE LEGAL"),
-                h.textField.name("representante").style({ height: 22 }),
+          h.view.style({ keepTogether: true }).children(
+            h.heading.id("aceite").level(1).style({ family: sans, color: "ink" }).children("Termo de aceite e assinaturas"),
+            h.text
+              .style(lead)
+              .children(
+                "As partes declaram que leram e concordam com todas as cláusulas deste instrumento. Os campos abaixo podem ser preenchidos no próprio arquivo antes da assinatura digital.",
               ),
-              h.view.style({ width: 160, gap: 3 }).children(
-                h.text.style({ ...caption, color: "muted" }).children("CNPJ DA CONTRATADA"),
-                h.textField.name("cnpj").value("12.345.678/0001-90").style({ height: 22 }),
+            h.view.style({ gap: 8, margin: [6, 0, 14, 0], padding: [12, 14, 12, 14], background: "tint", borderRadius: 3 }).children(
+              h.row.style({ gap: 14 }).children(
+                h.view.style({ grow: 1, basis: 1, gap: 3 }).children(
+                  h.text.style({ ...caption, color: "muted" }).children("REPRESENTANTE LEGAL"),
+                  h.textField.name("representante").style({ height: 22 }),
+                ),
+                h.view.style({ width: 160, gap: 3 }).children(
+                  h.text.style({ ...caption, color: "muted" }).children("CNPJ DA CONTRATADA"),
+                  h.textField.name("cnpj").value("12.345.678/0001-90").style({ height: 22 }),
+                ),
+              ),
+              h.row.style({ gap: 8, align: "center" }).children(
+                h.checkbox.name("declaracao").style({ width: 11, height: 11 }),
+                h.text
+                  .style({ family: sans, fontSize: 8.6, grow: 1, color: "ink" })
+                  .children("Declaro, sob as penas da lei, que as informações prestadas são verdadeiras."),
               ),
             ),
-            h.row.style({ gap: 8, align: "center" }).children(
-              h.checkbox.name("declaracao").style({ width: 11, height: 11 }),
-              h.text
-                .style({ family: sans, fontSize: 8.6, grow: 1, color: "ink" })
-                .children("Declaro, sob as penas da lei, que as informações prestadas são verdadeiras."),
+            h.row.style({ gap: 28, margin: [20, 0, 0, 0], keepTogether: true }).children(
+              signatureCard(h, "Contratante · Secretário Municipal de Administração", "Ana Beatriz Correia", "assinatura-contratante"),
+              signatureCard(h, "Contratada · Representante legal", "Carlos Eduardo Nogueira", "assinatura-contratada"),
             ),
-          ),
-          h.row.style({ gap: 28, margin: [20, 0, 0, 0], keepTogether: true }).children(
-            signatureCard(h, "Contratante · Secretário Municipal de Administração", "Ana Beatriz Correia", "assinatura-contratante"),
-            signatureCard(h, "Contratada · Representante legal", "Carlos Eduardo Nogueira", "assinatura-contratada"),
           ),
         ),
     ),
