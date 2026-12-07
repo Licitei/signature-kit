@@ -6,6 +6,7 @@ import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 const root = resolve(import.meta.dirname, "..");
 const distRoot = resolve(root, "dist-ui");
+// [allow-run: Node host script decodes the build manifest at startup]
 const manifest = await Effect.runPromise(
   Schema.decodeUnknownEffect(
     Schema.Struct({

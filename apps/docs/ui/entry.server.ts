@@ -158,6 +158,7 @@ export const renderPage = (url: string, assets: PageAssets) =>
       bodyAttributes: rendered.bodyAttributes,
       assets,
     });
+    // [allow-provide: server entry assembles the static router per request]
   }).pipe(Effect.provide(Router.static({ routes: AppRoute, url })));
 
 export const isKnownPath = (path: string): boolean => {

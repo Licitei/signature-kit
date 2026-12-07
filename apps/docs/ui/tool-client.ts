@@ -137,14 +137,14 @@ export type CertificateReport = typeof CertificateReport.Type;
 
 const dayMillis = 24 * 60 * 60 * 1000;
 
-export const readCertificateFile = (file: File, password: string) =>
+export const readCertificateFile = (file: File, password: Redacted.Redacted<string>) =>
   Effect.gen(function* () {
     const client = yield* LocalClient;
     const bytes = yield* fileBytes(file);
     const profile = yield* Effect.acquireUseRelease(
       client.openA1({
         pfx: Redacted.make(bytes),
-        password: Redacted.make(password),
+        password,
       }),
       (session) => Effect.succeed(session.profile),
       () => client.closeA1().pipe(Effect.ignore),

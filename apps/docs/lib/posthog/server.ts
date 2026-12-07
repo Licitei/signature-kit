@@ -13,6 +13,7 @@ export type AnalyticsProperty = string | number | boolean | null | undefined;
 export type AnalyticsProperties = Record<string, AnalyticsProperty>;
 
 export const PostHogConfig = Schema.Struct({
+  // [allow-string-secret: PostHog project tokens are public ingestion keys]
   token: Schema.String.check(Schema.isMinLength(1)),
   host: Schema.String,
 });
@@ -136,9 +137,11 @@ export const captureServerEvent = (
   layer = defaultServerAnalyticsLayer,
 ): Promise<void> => {
   if (layer === undefined) return Promise.resolve();
+  // [allow-run: Promise API for server routes that do not run Effect]
   return Effect.runPromise(
     captureServerEventEffect(event, request, properties).pipe(
       Effect.ignore,
+      // [allow-provide: analytics layer chosen at the server route boundary]
       Effect.provide(layer),
       Effect.orDie,
     ),
@@ -151,9 +154,11 @@ export const captureServerEventWithoutRequest = (
   layer = defaultServerAnalyticsLayer,
 ): Promise<void> => {
   if (layer === undefined) return Promise.resolve();
+  // [allow-run: Promise API for server routes that do not run Effect]
   return Effect.runPromise(
     captureServerEventWithoutRequestEffect(event, properties).pipe(
       Effect.ignore,
+      // [allow-provide: analytics layer chosen at the server route boundary]
       Effect.provide(layer),
       Effect.orDie,
     ),
