@@ -120,6 +120,12 @@ impl<'data> Face<'data> {
 
     #[inline]
     #[must_use]
+    pub fn starts_ligature(&self, tag: [u8; 4], glyph: u16) -> bool {
+        self.substitutions.starts_ligature(tag, glyph)
+    }
+
+    #[inline]
+    #[must_use]
     pub fn strikeout(&self) -> Rule {
         rule_from(self, *b"OS/2", 26, 28).unwrap_or(Rule {
             position: 300.0,

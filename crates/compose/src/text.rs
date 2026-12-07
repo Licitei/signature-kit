@@ -1,5 +1,6 @@
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
+use core::mem;
 use signature_kit_font::sfnt::Face;
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
@@ -14,6 +15,9 @@ use crate::spec::{
 const DOUBLE_HYPHEN_DEMERITS: f64 = 3_000.0_f64;
 const FINAL_HYPHEN_DEMERITS: f64 = 5_000.0_f64;
 const FITNESS_DEMERITS: f64 = 3_000.0_f64;
+const HEAD_NO: u8 = 1;
+const HEAD_UNKNOWN: u8 = 0;
+const HEAD_YES: u8 = 2;
 const HYPHEN_PENALTY: f64 = 50.0_f64;
 const LINE_PENALTY: f64 = 10.0_f64;
 const RUNT_DEMERITS: f64 = 4_000.0_f64;
@@ -67,6 +71,7 @@ pub(crate) struct Line {
 pub(crate) struct FontMetrics<'face, 'data> {
     face: &'face Face<'data>,
     glyphs: RefCell<HashMap<char, (u16, f64)>>,
+    heads: RefCell<Vec<u8>>,
     ligatures: Cell<Option<bool>>,
     pairs: RefCell<HashMap<(u16, u16), f64>>,
     substitutions: RefCell<HashMap<(u16, u8), u16>>,
@@ -120,6 +125,15 @@ struct Candidate {
     line: usize,
     position: usize,
     previous: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Breaks<'set> {
+    cuts: &'set [Cut],
+    hyphens: &'set [f64],
+    letters: &'set [Letter],
+    measure: &'set Measure,
+    totals: &'set Sums,
 }
 
 #[derive(Debug)]
@@ -212,10 +226,37 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
         Self {
             face,
             glyphs: RefCell::default(),
+            heads: RefCell::default(),
             ligatures: Cell::new(None),
             pairs: RefCell::default(),
             substitutions: RefCell::default(),
         }
+    }
+
+    fn starts_ligature(&self, glyph: u16) -> bool {
+        let available = self.ligatures.get().unwrap_or_else(|| {
+            let present = self.face.has_feature(*b"liga");
+            self.ligatures.set(Some(present));
+            present
+        });
+        if !available {
+            return false;
+        }
+        let slot = usize::from(glyph);
+        let mut heads = self.heads.borrow_mut();
+        match heads.get(slot) {
+            Some(&HEAD_YES) => return true,
+            Some(&HEAD_NO) => return false,
+            Some(_) | None => {}
+        }
+        let starts = self.face.starts_ligature(*b"liga", glyph);
+        if heads.len() <= slot {
+            heads.resize(slot.saturating_add(1), HEAD_UNKNOWN);
+        }
+        if let Some(state) = heads.get_mut(slot) {
+            *state = if starts { HEAD_YES } else { HEAD_NO };
+        }
+        starts
     }
 
     fn substitute(&self, glyph: u16, features: u8, case: Case) -> u16 {
@@ -338,7 +379,14 @@ impl Typesetter<'_, '_, '_> {
                 .skip(start)
                 .position(|piece| piece.opportunity == Opportunity::Glue)
                 .map_or(pieces.len(), |offset| start.saturating_add(offset));
-            if let Some(token) = pieces.get_mut(start..token_end) {
+            if let Some(token) = pieces.get_mut(start..token_end)
+                && (hyphens == Hyphens::Automatic
+                    || token
+                        .iter()
+                        .rev()
+                        .skip(1)
+                        .any(|piece| piece.opportunity == Opportunity::After))
+            {
                 let mut text = String::new();
                 for piece in token.iter() {
                     piece.symbol.push_text(&mut text);
@@ -422,6 +470,9 @@ impl Typesetter<'_, '_, '_> {
             return Ok(None);
         }
         let font = self.font(head.style)?;
+        if !font.starts_ligature(first) {
+            return Ok(None);
+        }
         let mut glyphs = [first, 0, 0, 0];
         let mut characters = ['\0'; 4];
         let mut length = 0_usize;
@@ -546,7 +597,16 @@ impl Typesetter<'_, '_, '_> {
                 }
             })
             .collect::<Outcome<_>>()?;
-        let cuts = if style.text_align == 3 {
+        let natural: f64 = letters
+            .iter()
+            .map(|letter| letter.advance + letter.kern)
+            .sum();
+        let cuts = if natural <= measure.first + 0.001_f64 {
+            vec![Cut {
+                end: letters.len(),
+                ending: Ending::Final,
+            }]
+        } else if style.text_align == 3 {
             optimal(letters, &hyphens, &measure)
                 .unwrap_or_else(|| greedy(letters, &hyphens, &measure))
         } else {
@@ -555,7 +615,10 @@ impl Typesetter<'_, '_, '_> {
         let mut lines = Vec::with_capacity(cuts.len());
         let mut start = 0_usize;
         for cut in cuts {
-            let mut line = Line::default();
+            let mut line = Line {
+                letters: Vec::with_capacity(cut.end.saturating_sub(start).saturating_add(1)),
+                ..Line::default()
+            };
             for letter in letters.get(start..cut.end).unwrap_or_default() {
                 if line.letters.is_empty() && letter.opportunity == Opportunity::Glue {
                     continue;
@@ -627,10 +690,13 @@ impl Typesetter<'_, '_, '_> {
                 }
             };
             let kern = letters.last().map_or(0.0_f64, |previous| {
-                if previous.style == piece.style
-                    && piece.style.features & FEATURE_NO_KERNING == 0
-                    && matches!(previous.symbol, Symbol::Character(_) | Symbol::Cluster(..))
+                if matches!(previous.symbol, Symbol::Character(_) | Symbol::Cluster(..))
                     && matches!(symbol, Symbol::Character(_) | Symbol::Cluster(..))
+                    && piece.style.features & FEATURE_NO_KERNING == 0
+                    && previous.style.face == piece.style.face
+                    && previous.style.size.to_bits() == piece.style.size.to_bits()
+                    && previous.style.features == piece.style.features
+                    && previous.style.rise.to_bits() == piece.style.rise.to_bits()
                 {
                     font.kern(previous.glyph, glyph) * size
                 } else {
@@ -665,7 +731,8 @@ pub(crate) fn glyph(face: &Face<'_>, character: char) -> Outcome<u16> {
 }
 
 fn pieces(runs: &[Run<'_>]) -> Vec<Vec<Piece>> {
-    let mut paragraphs = vec![Vec::new()];
+    let length: usize = runs.iter().map(|run| run.text.len()).sum();
+    let mut paragraphs = vec![Vec::with_capacity(length)];
     let mark = |list: &mut Vec<Vec<Piece>>, opportunity: Opportunity| {
         if let Some(last) = list.last_mut().and_then(|paragraph| paragraph.last_mut())
             && last.opportunity == Opportunity::None
@@ -991,17 +1058,26 @@ fn optimal(letters: &[Letter], hyphens: &[f64], measure: &Measure) -> Option<Vec
         &[
             (100.0_f64, Hyphenation::Forbidden),
             (200.0_f64, Hyphenation::Allowed),
-            (2_000.0_f64, Hyphenation::Allowed),
+            (f64::INFINITY, Hyphenation::Allowed),
         ]
     } else {
         &[
             (200.0_f64, Hyphenation::Forbidden),
-            (2_000.0_f64, Hyphenation::Forbidden),
+            (f64::INFINITY, Hyphenation::Forbidden),
         ]
     };
-    passes.iter().find_map(|&(tolerance, hyphenation)| {
-        breakpoints(letters, hyphens, measure, tolerance, hyphenation)
-    })
+    let totals = sums(letters);
+    let cuts = legal(letters);
+    let breaks = Breaks {
+        cuts: &cuts,
+        hyphens,
+        letters,
+        measure,
+        totals: &totals,
+    };
+    passes
+        .iter()
+        .find_map(|&(tolerance, hyphenation)| breakpoints(&breaks, tolerance, hyphenation))
 }
 
 fn adjustment(width: f64, stretch: f64, shrink: f64, limit: f64, ending: Ending) -> f64 {
@@ -1067,18 +1143,27 @@ fn trace(nodes: &[Candidate], active: &[usize], cuts: &[Cut]) -> Option<Vec<Cut>
     Some(chosen)
 }
 
-fn breakpoints(
-    letters: &[Letter],
-    hyphens: &[f64],
-    measure: &Measure,
-    tolerance: f64,
-    hyphenation: Hyphenation,
-) -> Option<Vec<Cut>> {
-    let totals = sums(letters);
-    let cuts: Vec<Cut> = legal(letters)
-        .into_iter()
-        .filter(|cut| hyphenation == Hyphenation::Allowed || cut.ending != Ending::Hyphen)
-        .collect();
+fn breakpoints(breaks: &Breaks<'_>, tolerance: f64, hyphenation: Hyphenation) -> Option<Vec<Cut>> {
+    let Breaks {
+        cuts: all,
+        hyphens,
+        letters,
+        measure,
+        totals,
+    } = *breaks;
+    let filtered: Vec<Cut>;
+    let cuts: &[Cut] = if hyphenation == Hyphenation::Allowed
+        || all.iter().all(|cut| cut.ending != Ending::Hyphen)
+    {
+        all
+    } else {
+        filtered = all
+            .iter()
+            .copied()
+            .filter(|cut| cut.ending != Ending::Hyphen)
+            .collect();
+        &filtered
+    };
     let mut nodes = vec![Candidate {
         demerits: 0.0_f64,
         fitness: 1,
@@ -1088,9 +1173,10 @@ fn breakpoints(
         previous: None,
     }];
     let mut active = vec![0_usize];
+    let mut keep: Vec<usize> = Vec::with_capacity(16);
     for (position, cut) in cuts.iter().enumerate() {
         let mut best: [Option<Candidate>; 4] = [None; 4];
-        let mut keep = Vec::with_capacity(active.len());
+        keep.clear();
         for &node_index in &active {
             let Some(node) = nodes.get(node_index).copied() else {
                 continue;
@@ -1110,7 +1196,7 @@ fn breakpoints(
             } else {
                 measure.rest
             };
-            let [mut width, stretch, shrink] = natural(letters, &totals, start, cut.end);
+            let [mut width, stretch, shrink] = natural(letters, totals, start, cut.end);
             if cut.ending == Ending::Hyphen {
                 width += hyphens
                     .get(cut.end.saturating_sub(1))
@@ -1150,7 +1236,7 @@ fn breakpoints(
                 });
             }
         }
-        active = keep;
+        mem::swap(&mut active, &mut keep);
         for candidate in best.into_iter().flatten() {
             active.push(nodes.len());
             nodes.push(candidate);
@@ -1159,7 +1245,7 @@ fn breakpoints(
             return None;
         }
     }
-    trace(&nodes, &active, &cuts)
+    trace(&nodes, &active, cuts)
 }
 
 pub(crate) fn rejoin<'line>(lines: impl Iterator<Item = &'line Line>) -> Vec<Letter> {

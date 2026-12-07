@@ -190,15 +190,11 @@ impl Writer<'_> {
         let style = letter.style;
         let em = 1_000.0_f64 / style.size;
         let natural_glyph = letter.advance - style.tracking;
-        let mut text = String::new();
         let (natural, intended) = match letter.symbol {
             Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen => {
-                if letter.symbol == Symbol::Hyphen {
-                    text.push_str(HYPHEN_TEXT);
-                } else {
-                    letter.symbol.push_text(&mut text);
-                }
-                push_glyph(out, hex, self.cid(style.face, &text, letter.glyph)?);
+                let mut buffer = [0_u8; 16];
+                let text = symbol_text(letter.symbol, &mut buffer);
+                push_glyph(out, hex, self.cid(style.face, text, letter.glyph)?);
                 let space = if letter.symbol == Symbol::Character(' ') {
                     line.stretch
                 } else {
@@ -748,6 +744,30 @@ fn push_glyph(out: &mut String, hex: &mut bool, cid: u16) {
         let digit = u32::from(cid.wrapping_shr(shift) & 0xF);
         out.push(char::from_digit(digit, 16).unwrap_or('0'));
     }
+}
+
+fn symbol_text(symbol: Symbol, buffer: &mut [u8; 16]) -> &str {
+    let mut used = 0_usize;
+    let mut put = |character: char| {
+        if let Some(slot) = buffer.get_mut(used..) {
+            used = used.saturating_add(character.encode_utf8(slot).len());
+        }
+    };
+    match symbol {
+        Symbol::Character(character) | Symbol::Leader(character) => put(character),
+        Symbol::Cluster(characters, length) => {
+            characters
+                .iter()
+                .take(usize::from(length))
+                .for_each(|&character| put(character));
+        }
+        Symbol::Hyphen => return HYPHEN_TEXT,
+        Symbol::Counter(_) | Symbol::Reference(_) => {}
+    }
+    buffer
+        .get(..used)
+        .and_then(|bytes| str::from_utf8(bytes).ok())
+        .unwrap_or_default()
 }
 
 fn close_glyphs(out: &mut String, hex: &mut bool) {

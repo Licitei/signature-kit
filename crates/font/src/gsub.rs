@@ -108,6 +108,20 @@ impl<'data> Substitutions<'data> {
         (current != glyph).then_some(current)
     }
 
+    pub(crate) fn starts_ligature(&self, tag: [u8; 4], glyph: u16) -> bool {
+        self.lookups(tag).any(|base| {
+            self.subtables(*base).is_some_and(|tables| {
+                tables.iter().any(|(kind, table)| {
+                    *kind == 4
+                        && relative(table, 0, 2)
+                            .and_then(|at| table.get(at..))
+                            .and_then(|cover| coverage(cover, glyph))
+                            .is_some()
+                })
+            })
+        })
+    }
+
     fn subtables(&self, base: usize) -> Option<Vec<(u16, &'data [u8])>> {
         let lookup = self.bytes.get(base..)?;
         let kind = read_u16(lookup, 0)?;
@@ -208,6 +222,21 @@ mod tests {
             Some((fi.1, fl.1, fi.0 != fl.0, none, face.has_feature(*b"liga")))
         };
         assert_eq!(check(), Some((2, 2, true, None, true)));
+    }
+
+    #[test]
+    fn only_ligature_heads_start_a_ligature() {
+        let check = || {
+            let face = Face::parse(SERIF)?;
+            let f = face.glyph('f')?;
+            let a = face.glyph('a')?;
+            Some((
+                face.starts_ligature(*b"liga", f),
+                face.starts_ligature(*b"liga", a),
+                face.starts_ligature(*b"smcp", f),
+            ))
+        };
+        assert_eq!(check(), Some((true, false, false)));
     }
 
     #[test]
