@@ -62,6 +62,59 @@ const contract = Effect.gen(function* () {
 - `firstPage` substitui margens, cabeçalho, rodapé e fundo na primeira página.
 - Uma `margin` pode ser negativa: um cabeçalho com margens negativas e `padding` equivalente pinta o fundo até a borda do papel e mantém o texto dentro das margens.
 
+## Gráficos vetoriais [#vector]
+
+`Drawing` desenha formas vetoriais dentro de uma caixa do layout. As coordenadas partem do canto superior esquerdo da caixa, em pontos, com o eixo Y para baixo. Com `viewBox`, o desenho escala para caber na caixa (`fit`: `"contain"`, `"cover"` ou `"stretch"`).
+
+```ts
+import {
+  Drawing,
+  EllipseShape,
+  GroupShape,
+  LinearGradient,
+  PathShape,
+  RectShape,
+  rotate,
+} from "@signature-kit/engine/compose";
+
+const mark = Drawing(
+  [
+    RectShape([0, 0], [240, 80], {
+      fill: LinearGradient([0, 0], [1, 0], [
+        { offset: 0, color: "#0b5275" },
+        { offset: 1, color: "#f66013" },
+      ]),
+    }, 12),
+    EllipseShape([40, 40], 22, { fill: "white", fillOpacity: 0.85 }),
+    GroupShape(
+      [
+        PathShape(
+          [
+            { kind: "move", to: [90, 60] },
+            { kind: "arc", radius: 30, to: [150, 60], sweep: true },
+          ],
+          { stroke: "white", strokeWidth: 3, lineCap: "round", dash: [8, 6] },
+        ),
+      ],
+      { transform: rotate(-8, [120, 40]), opacity: 0.9 },
+    ),
+  ],
+  { width: 240, height: 80 },
+);
+```
+
+- Formas: `PathShape` (segmentos `move`, `line`, `cubic`, `quadratic`, `arc` e `close`), `RectShape` (com raio de canto), `EllipseShape`, `LineShape` e `PolygonShape`.
+- Pintura: `fill` e `stroke` aceitam uma cor ou um gradiente. `LinearGradient` e `RadialGradient` viram shadings nativos do PDF, sem imagem. As coordenadas do gradiente são frações da caixa da forma; use `units: "user"` para coordenadas do desenho. Uma parada com `opacity` menor que 1 gera uma máscara suave.
+- Traço: `strokeWidth`, `dash`, `dashPhase`, `lineCap`, `lineJoin` e `miterLimit`.
+- Transparência: `fillOpacity`, `strokeOpacity`, `opacity` do grupo e `blend` (`multiply`, `screen`, `overlay`, `darken` e `lighten`).
+- `GroupShape` aplica `transform` (`translate`, `scale`, `rotate` e `multiply` montam a matriz), `clip` por forma e `opacity` aos filhos.
+- `Layer` empilha os filhos no mesmo ponto. Cada filho se posiciona com `margin`, então um `Layer` no `background` da página posiciona faixas, marcas d'água e ornamentos de forma absoluta, sangrando até a borda do papel.
+- `Clip` recorta os filhos do layout (texto, imagem, caixas) pela própria caixa arredondada (`borderRadius`) ou por um caminho.
+
+<Callout type="warn" title="Máscara suave no visualizador">
+  O visualizador do `@signature-kit/browser` ainda não compõe a máscara suave de um gradiente com paradas transparentes. O PDF abre corretamente em leitores como o Poppler e o pdf.js. Para um degradê que some no papel, termine o gradiente na cor do papel.
+</Callout>
+
 <Callout type="info" title="Papel timbrado">
   Para propostas e ofícios com a identidade da empresa, use os modelos prontos de [papel timbrado](/docs/pdf/letterheads).
 </Callout>

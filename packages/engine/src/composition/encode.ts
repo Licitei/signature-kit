@@ -8,9 +8,14 @@ import type {
   Inline,
   ListMarker,
   PathCommand,
+  PlotAxis,
+  PlotLabel,
+  PlotMark,
   Style,
   TextStyle,
 } from "./config.js";
+import { drawing, segments } from "./vector.js";
+import { color, noColor, Wire } from "./wire.js";
 
 const spacing = { xs: 4, sm: 8, md: 12, lg: 18, xl: 26, xxl: 40 };
 const sizes = { caption: 8, small: 9, body: 11, subtitle: 15, title: 24, display: 37 };
@@ -29,7 +34,12 @@ const justify = ["start", "center", "end", "space-between", "space-around"];
 const align = ["stretch", "start", "center", "end", "baseline"];
 const textAlign = ["left", "center", "right", "justify"];
 const controls = ["span", "hardBreak", "softBreak", "pageNumber", "totalPages"];
-const noColor = 0xffffffff;
+const symbologies = ["qr", "code128", "ean13", "itf"];
+const levels = ["L", "M", "Q", "H"];
+const hatches = ["none", "forward", "backward", "cross", "horizontal"];
+const ends = ["none", "top", "right", "bottom", "left"];
+const shapes = ["circle", "square", "diamond", "triangle"];
+const placements = ["above", "right", "center", "below", "left", "end", "cap", "tip", "middle"];
 const ordered = new Set(["decimal", "lowerAlpha", "upperAlpha", "lowerRoman", "upperRoman"]);
 const romans = [
   [1000, "m"],
@@ -87,61 +97,8 @@ export const listLabel = (marker: ListMarker, ordinal: number): string =>
   );
 const utf8 = new TextEncoder();
 
-class Wire {
-  private buffer = new Uint8Array(4096);
-  private view = new DataView(this.buffer.buffer);
-  private offset = 0;
-
-  private take(length: number): number {
-    const start = this.offset;
-    this.offset += length;
-    if (this.offset > this.buffer.length) {
-      const next = new Uint8Array(Math.max(this.offset, this.buffer.length * 2));
-      next.set(this.buffer);
-      this.buffer = next;
-      this.view = new DataView(next.buffer);
-    }
-    return start;
-  }
-
-  byte(value: number): void {
-    const offset = this.take(1);
-    this.view.setUint8(offset, value);
-  }
-
-  word(value: number): void {
-    const offset = this.take(4);
-    this.view.setUint32(offset, value, true);
-  }
-
-  number(value: number): void {
-    const offset = this.take(8);
-    this.view.setFloat64(offset, value, true);
-  }
-
-  bytes(value: Uint8Array): void {
-    const start = this.take(value.length);
-    this.buffer.set(value, start);
-  }
-
-  blob(value: Uint8Array): void {
-    this.word(value.length);
-    this.bytes(value);
-  }
-
-  text(value: string): void {
-    this.blob(utf8.encode(value));
-  }
-
-  finish(): Uint8Array {
-    return this.buffer.subarray(0, this.offset);
-  }
-}
-
 type Space = NonNullable<Style["gap"]>;
 const space = (value: Space): number => (typeof value === "number" ? value : spacing[value]);
-const color = (colors: ReadonlyMap<string, number>, value: NonNullable<Style["color"]>): number =>
-  value.startsWith("#") ? Number.parseInt(value.slice(1), 16) : (colors.get(value) ?? noColor);
 const dimension = (value: Style["width"]): number =>
   typeof value === "string" ? -Number.parseFloat(value) : (value ?? 0);
 const fontSize = (value: NonNullable<TextStyle["fontSize"]>): number =>
@@ -253,6 +210,7 @@ class Encoder {
   readonly wire = new Wire();
   readonly fonts: Uint8Array[] = [];
   readonly images: Uint8Array[] = [];
+  graphics = false;
   private readonly fontIndexes = new Map<string, number>();
   private readonly imageIndexes = new Map<Uint8Array, number>();
   private readonly catalog: ReadonlyMap<string, ComposeFont>;
@@ -384,6 +342,22 @@ class Encoder {
         wire.word(node.header.length);
         yield* this.children([...node.header, ...node.rows], appearance, depth + 1);
         return;
+      case "layer":
+        wire.byte(32);
+        style(wire, node.style, this.colors);
+        yield* this.children(node.children, appearance, depth + 1);
+        return;
+      case "clip":
+        wire.byte(33);
+        style(wire, node.style, this.colors);
+        segments(wire, node.path);
+        yield* this.children(node.children, appearance, depth + 1);
+        return;
+      case "drawing":
+        wire.byte(34);
+        style(wire, node.style, this.colors);
+        drawing(wire, node, this.colors);
+        return;
       case "link":
         wire.byte(7);
         style(wire, node.style, this.colors);
@@ -427,6 +401,158 @@ class Encoder {
         }
         return;
       }
+      case "svg":
+      case "code":
+      case "plot":
+        this.graphics = true;
+        wire.byte(20);
+        style(wire, node.style, this.colors);
+        wire.blob(yield* this.graphic(node, appearance));
+        return;
+    }
+  }
+
+  private *graphic(
+    node: Extract<ComposeNode, { readonly kind: "svg" | "code" | "plot" }>,
+    appearance: TextStyle,
+  ) {
+    const payload = new Wire();
+    switch (node.kind) {
+      case "svg":
+        payload.byte(0);
+        payload.bytes(utf8.encode(node.source));
+        break;
+      case "code":
+        payload.byte(1);
+        payload.byte(symbologies.indexOf(node.symbology));
+        payload.byte(levels.indexOf(node.errorCorrection ?? "M"));
+        payload.word(color(this.colors, node.color ?? appearance.color ?? "ink"));
+        payload.text(node.data);
+        break;
+      case "plot":
+        payload.byte(2);
+        payload.byte(node.polar ? 1 : 0);
+        payload.number(node.aspect);
+        payload.word(color(this.colors, node.surface ?? "white"));
+        payload.word(color(this.colors, node.grid ?? "line"));
+        yield* this.axis(payload, node.left, appearance);
+        yield* this.axis(payload, node.bottom, appearance);
+        payload.word(node.marks.length);
+        for (const mark of node.marks) this.mark(payload, mark);
+        payload.word(node.labels.length);
+        for (const label of node.labels) yield* this.label(payload, label, appearance);
+        break;
+    }
+    return payload.finish();
+  }
+
+  private *label(payload: Wire, label: PlotLabel, parent: TextStyle) {
+    for (const value of label.anchor) payload.number(value);
+    for (const value of label.bounds ?? [0, 0, 0, 0]) payload.number(value);
+    payload.byte(placements.indexOf(label.placement));
+    payload.word(label.insideColor === undefined ? noColor : color(this.colors, label.insideColor));
+    yield* this.plain(payload, label.text, {
+      ...parent,
+      color: "ink",
+      fontSize: "caption",
+      ...label.style,
+    });
+  }
+
+  private *axis(payload: Wire, axis: PlotAxis, parent: TextStyle) {
+    payload.byte(
+      (axis.grid === true ? 1 : 0) | (axis.band === true ? 4 : 0) | (axis.wrap === true ? 8 : 0),
+    );
+    payload.word(axis.ticks.length);
+    for (const tick of axis.ticks) {
+      payload.number(tick.position);
+      yield* this.plain(payload, tick.label, {
+        ...parent,
+        color: "muted",
+        fontSize: "caption",
+        ...axis.style,
+      });
+    }
+  }
+
+  private *plain(payload: Wire, text: string, appearance: TextStyle) {
+    const family = appearance.family ?? this.family;
+    const fontStyle = appearance.fontStyle ?? "normal";
+    const weight = appearance.fontWeight ?? 400;
+    const face = this.face({ family, style: fontStyle, weight });
+    if (face === undefined) {
+      return yield* new ComposeError({
+        code: "invalidFont",
+        reason: `Missing font face ${family} ${weight} ${fontStyle}`,
+      });
+    }
+    payload.word(face);
+    payload.number(fontSize(appearance.fontSize ?? "caption"));
+    payload.number(appearance.letterSpacing ?? 0);
+    payload.word(color(this.colors, appearance.color ?? "ink"));
+    payload.text(text);
+  }
+
+  private units(payload: Wire, values: readonly (readonly number[])[]): void {
+    payload.word(values.length);
+    for (const point of values) for (const value of point) payload.number(value);
+  }
+
+  private dash(payload: Wire, values: readonly number[] | undefined): void {
+    payload.word(values?.length ?? 0);
+    for (const value of values ?? []) payload.number(value);
+  }
+
+  private mark(payload: Wire, mark: PlotMark): void {
+    const { colors } = this;
+    switch (mark.kind) {
+      case "bar":
+        payload.byte(0);
+        for (const value of mark.bounds) payload.number(value);
+        payload.word(color(colors, mark.fill));
+        payload.byte(hatches.indexOf(mark.hatch ?? "none"));
+        payload.byte(ends.indexOf(mark.end ?? "none"));
+        payload.number(mark.thickness ?? 0);
+        return;
+      case "line":
+        payload.byte(1);
+        this.units(payload, mark.points);
+        payload.word(color(colors, mark.color));
+        payload.number(mark.width ?? 1.5);
+        this.dash(payload, mark.dash);
+        payload.byte(mark.smooth === true ? 1 : 0);
+        return;
+      case "area":
+        payload.byte(2);
+        this.units(payload, mark.upper);
+        this.units(payload, mark.lower);
+        payload.word(color(colors, mark.fill));
+        payload.number(mark.opacity ?? 0.12);
+        payload.byte(mark.smooth === true ? 1 : 0);
+        return;
+      case "dot":
+        payload.byte(3);
+        for (const value of mark.center) payload.number(value);
+        payload.number(mark.radius);
+        payload.word(color(colors, mark.fill));
+        payload.byte(shapes.indexOf(mark.shape ?? "circle"));
+        return;
+      case "rule":
+        payload.byte(4);
+        payload.byte(mark.orientation === "vertical" ? 1 : 0);
+        payload.number(mark.position);
+        payload.word(color(colors, mark.color));
+        payload.number(mark.width ?? 0.75);
+        this.dash(payload, mark.dash);
+        return;
+      case "wedge":
+        payload.byte(5);
+        payload.number(mark.start);
+        payload.number(mark.end);
+        payload.number(mark.inner ?? 0);
+        payload.word(color(colors, mark.fill));
+        payload.byte(hatches.indexOf(mark.hatch ?? "none"));
+        return;
     }
   }
 }
@@ -510,5 +636,5 @@ export const encodeComposition = Effect.fn(function* (
   result.word(encoder.images.length);
   for (let index = 0; index < assets.length; index++) result.word(0);
   result.bytes(wire.finish());
-  return { request: result.finish(), assets };
+  return { request: result.finish(), assets, graphics: encoder.graphics };
 });
