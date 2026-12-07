@@ -13,6 +13,7 @@ const Manifest = Schema.Struct({
   name: Schema.String,
   exports: Schema.Record(Schema.String, Schema.Unknown),
   peerDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  devDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 
 const run = (command: string, args: ReadonlyArray<string>, cwd: string) =>
@@ -81,7 +82,12 @@ const program = Effect.gen(function* () {
       root,
     );
     for (const [peer, range] of Object.entries(manifest.peerDependencies ?? {})) {
-      peers.push(`${peer}@${range}`);
+      const development = manifest.devDependencies?.[peer];
+      peers.push(
+        development?.startsWith("file:") === true
+          ? resolve(cwd, development.slice("file:".length))
+          : `${peer}@${range}`,
+      );
     }
     for (const key of keys) {
       specifiers.push(key === "." ? manifest.name : `${manifest.name}/${key.slice(2)}`);

@@ -50,6 +50,14 @@ Delivery order is fixed:
   the signing-only worker and signing helpers. Book extraction, render, JPEG
   recompression, transforms, and splitting are tools operations.
   The tools worker uses the separate `compose.wasm` module for letterheads.
+- Document generation has three layers. The compose IR (`compose`) is a Schema
+  contract that `crates/compose` lays out in `compose.wasm`. `rich-text`,
+  `fonts` and `letterheads` are UI-free helpers on that IR. `pdf-ui`,
+  `pdf-blocks` and `pdf-letterheads` are the Effect UI vocabulary, view
+  functions and letterhead designs. They lower a prerendered element tree to the
+  IR, and only they import `@effect/ui`. Bundled fonts beyond Plex Sans load
+  through the `FontLibrary` service when a document uses them. Neither layer
+  is part of the signing worker.
   The signing worker and its helpers use the signing module for badge composition
   and font subsetting.
   The signing worker compiles the signing module

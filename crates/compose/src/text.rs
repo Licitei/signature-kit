@@ -188,16 +188,24 @@ fn split_at(line: &mut Line, index: usize) -> Vec<Letter> {
     rest
 }
 
-fn finish(mut line: Line, style: &Style, width: f64, wrapped: bool, decorated: bool) -> Line {
+fn finish(
+    mut line: Line,
+    style: &Style,
+    width: f64,
+    indent: f64,
+    wrapped: bool,
+    decorated: bool,
+) -> Line {
     line.alignment = style.text_align;
     line.decorated = decorated;
     line.fitted = style.fit_single_line();
     let minimum = if line.fitted { 0.0_f64 } else { 11.0_f64 };
     line.height = line.size.max(minimum) * style.line_height;
-    let free = (width - line.width).max(0.0);
+    line.offset = indent;
+    let free = (width - indent - line.width).max(0.0);
     match style.text_align {
-        1 => line.offset = free * 0.5_f64,
-        2 => line.offset = free,
+        1 => line.offset += free * 0.5_f64,
+        2 => line.offset += free,
         3 if wrapped => {
             let spaces = line
                 .letters
@@ -258,8 +266,9 @@ pub(crate) fn lines(
     width: f64,
 ) -> Outcome<Vec<Rc<Line>>> {
     let decorated = runs.iter().any(|run| run.style.decoration() != 0);
-    let mut lines = Vec::new();
+    let mut lines: Vec<Rc<Line>> = Vec::new();
     let mut line = Line::default();
+    let indent = style.indent.clamp(0.0, width);
     if style.fit_single_line() {
         for token in tokens(runs) {
             match token {
@@ -270,9 +279,9 @@ pub(crate) fn lines(
                 }
             }
         }
-        let fitted = fit_line(line, fonts, width)?;
+        let fitted = fit_line(line, fonts, width - indent)?;
         return Ok(vec![Rc::new(finish(
-            fitted, style, width, false, decorated,
+            fitted, style, width, indent, false, decorated,
         ))]);
     }
     let mut edge = 0_usize;
@@ -280,10 +289,12 @@ pub(crate) fn lines(
         match token {
             Token::Break => {
                 drop(split_at(&mut line, usize::MAX));
+                let first = if lines.is_empty() { indent } else { 0.0_f64 };
                 lines.push(Rc::new(finish(
                     mem::take(&mut line),
                     style,
                     width,
+                    first,
                     false,
                     decorated,
                 )));
@@ -298,7 +309,8 @@ pub(crate) fn lines(
                 if matches!(symbol, Symbol::Character(' ' | '-' | '\u{2010}' | '/')) {
                     edge = line.letters.len();
                 }
-                if line.width > width && line.letters.len() > 1 {
+                let first = if lines.is_empty() { indent } else { 0.0_f64 };
+                if line.width > width - first && line.letters.len() > 1 {
                     if edge == 0 {
                         edge = line.letters.len().saturating_sub(1);
                     }
@@ -307,6 +319,7 @@ pub(crate) fn lines(
                         mem::take(&mut line),
                         style,
                         width,
+                        first,
                         true,
                         decorated,
                     )));
@@ -325,7 +338,8 @@ pub(crate) fn lines(
             .is_some_and(|run| run.kind == 1 || run.text.ends_with('\n'))
     {
         drop(split_at(&mut line, usize::MAX));
-        lines.push(Rc::new(finish(line, style, width, false, decorated)));
+        let first = if lines.is_empty() { indent } else { 0.0_f64 };
+        lines.push(Rc::new(finish(line, style, width, first, false, decorated)));
     }
     Ok(lines)
 }
@@ -359,7 +373,14 @@ pub(crate) fn reflow(
                 edge = line.letters.len().saturating_sub(1);
             }
             let rest = split_at(&mut line, edge);
-            lines.push(finish(mem::take(&mut line), style, width, true, decorated));
+            lines.push(finish(
+                mem::take(&mut line),
+                style,
+                width,
+                0.0,
+                true,
+                decorated,
+            ));
             edge = 0;
             for item in rest {
                 add_letter(&mut line, fonts, item.style, item.symbol)?;
@@ -368,7 +389,7 @@ pub(crate) fn reflow(
     }
     if !line.letters.is_empty() {
         drop(split_at(&mut line, usize::MAX));
-        lines.push(finish(line, style, width, false, decorated));
+        lines.push(finish(line, style, width, 0.0, false, decorated));
     }
     Ok(lines)
 }
@@ -382,6 +403,7 @@ mod tests {
         let style = TextStyle {
             color: 0,
             face: 0,
+            link: 0,
             size: 11.0,
             tracking: 0.0,
         };
