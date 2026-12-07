@@ -2,6 +2,7 @@ use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
+use crate::photo::{self, Photo};
 use crate::vector::{Drawing, Segment, drawing, segments};
 
 #[derive(Debug)]
@@ -10,6 +11,8 @@ pub(crate) struct Document<'data> {
     pub(crate) images: Vec<u32>,
     pub(crate) links: Vec<&'data str>,
     pub(crate) metadata: [&'data str; 3],
+    pub(crate) photo_nodes: Vec<Photo>,
+    pub(crate) photos: Vec<u32>,
     pub(crate) sections: Vec<Section<'data>>,
 }
 
@@ -48,6 +51,7 @@ pub(crate) enum Kind<'data> {
     Layer(Vec<Node<'data>>),
     Link(&'data str, Vec<Node<'data>>),
     List(f64, Vec<(Node<'data>, Node<'data>)>),
+    Photo(usize),
     Shape(Vec<PathCommand>),
     Table(usize, Vec<Node<'data>>),
     Text(Vec<Run<'data>>),
@@ -168,6 +172,7 @@ pub(crate) struct Reader<'data> {
     bytes: &'data [u8],
     links: Vec<&'data str>,
     nodes: usize,
+    photos: Vec<Photo>,
     shapes: usize,
 }
 
@@ -225,11 +230,15 @@ impl<'data> Reader<'data> {
         }
         let font_count = self.count(64)?;
         let image_count = self.count(256)?;
+        let photo_count = self.count(64)?;
         let fonts = repeat_with(|| self.word())
             .take(font_count)
             .collect::<Option<_>>()?;
         let images = repeat_with(|| self.word())
             .take(image_count)
+            .collect::<Option<_>>()?;
+        let photos = repeat_with(|| self.word())
+            .take(photo_count)
             .collect::<Option<_>>()?;
         let metadata = [self.string()?, self.string()?, self.string()?];
         let sections = {
@@ -242,6 +251,8 @@ impl<'data> Reader<'data> {
             images,
             links: mem::take(&mut self.links),
             metadata,
+            photo_nodes: mem::take(&mut self.photos),
+            photos,
             sections,
         })
     }
@@ -293,6 +304,7 @@ impl<'data> Reader<'data> {
             bytes,
             links: Vec::new(),
             nodes: 0,
+            photos: Vec::new(),
             shapes: 0,
         }
     }
@@ -329,6 +341,14 @@ impl<'data> Reader<'data> {
             32 => Kind::Layer(self.children(next)?),
             33 => Kind::Clip(segments(self)?, self.children(next)?),
             34 => Kind::Drawing(drawing(self)?),
+            36 => {
+                let parsed = photo::parse(self)?;
+                if self.photos.len() >= 256 {
+                    return None;
+                }
+                self.photos.push(parsed);
+                Kind::Photo(self.photos.len().saturating_sub(1))
+            }
             8 => {
                 let marker = self.number()?;
                 let count = self.count(10_000)?;

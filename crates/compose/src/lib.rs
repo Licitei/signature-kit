@@ -16,6 +16,8 @@ mod pdf;
 mod photo;
 #[cfg(feature = "photo")]
 mod photo_adjust;
+#[cfg(not(feature = "photo"))]
+mod photo_disabled;
 #[cfg(feature = "photo")]
 mod photo_exif;
 #[cfg(feature = "photo")]
@@ -25,6 +27,9 @@ mod text;
 mod vector;
 #[cfg(feature = "photo")]
 mod webp;
+
+#[cfg(not(feature = "photo"))]
+use photo_disabled as photo;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;
@@ -57,12 +62,31 @@ where
             images::Image::parse(bytes)
         })
         .collect::<Outcome<_>>()?;
+    let sources: Vec<_> = document
+        .photos
+        .iter()
+        .map(|&id| {
+            let bytes = asset(id).ok_or_else(|| Failure::request("Unregistered photo"))?;
+            photo::Source::probe(bytes)
+        })
+        .collect::<Outcome<_>>()?;
+    let photo_sizes: Vec<_> = document
+        .photo_nodes
+        .iter()
+        .map(|node| {
+            sources
+                .get(usize::try_from(node.source()).unwrap_or(usize::MAX))
+                .map(photo::Source::size)
+                .ok_or_else(|| Failure::request("Unknown photo"))
+        })
+        .collect::<Outcome<_>>()?;
     let sizes: Vec<_> = images.iter().map(|image| image.size).collect();
     let fonts: Vec<_> = faces.iter().map(text::FontMetrics::new).collect();
     let layout = layout::Layout {
         fonts: &fonts,
         images: &sizes,
         lines: RefCell::default(),
+        photos: &photo_sizes,
     };
     let mut pages = Vec::new();
     for section in &document.sections {
@@ -71,7 +95,17 @@ where
             return Err(Failure::limit("Too many composed pages"));
         }
     }
-    pdf::write(&pages, &faces, &images, &document.links, document.metadata)
+    pdf::write(
+        &pages,
+        &faces,
+        &images,
+        pdf::Photos {
+            nodes: &document.photo_nodes,
+            sources: &sources,
+        },
+        &document.links,
+        document.metadata,
+    )
 }
 
 #[cfg(feature = "photo")]

@@ -1,5 +1,5 @@
 import { Effect, Match } from "effect";
-import { ComposeError } from "./config.js";
+import { ComposeError, detectPhotoFormat } from "./config.js";
 import type {
   ComposeDocument,
   ComposeFont,
@@ -68,11 +68,10 @@ const alpha = (value: number): string => {
   }
   return out;
 };
-const startsWith = (bytes: Uint8Array, signature: readonly number[]) =>
-  signature.every((value, index) => bytes[index] === value);
-export const rasterImage = (bytes: Uint8Array): boolean =>
-  startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
-  startsWith(bytes, [0xff, 0xd8, 0xff]);
+export const rasterImage = (bytes: Uint8Array): boolean => {
+  const format = detectPhotoFormat(bytes);
+  return format === "png" || format === "jpeg";
+};
 export const listLabel = (marker: ListMarker, ordinal: number): string =>
   Match.value(marker).pipe(
     Match.when("disc", () => "\u2022"),
@@ -201,8 +200,10 @@ class Encoder {
   readonly wire = new Wire();
   readonly fonts: Uint8Array[] = [];
   readonly images: Uint8Array[] = [];
+  readonly photos: Uint8Array[] = [];
   private readonly fontIndexes = new Map<string, number>();
   private readonly imageIndexes = new Map<Uint8Array, number>();
+  private readonly photoIndexes = new Map<Uint8Array, number>();
   private readonly catalog: ReadonlyMap<string, ComposeFont>;
   private readonly colors: ReadonlyMap<string, number>;
   private readonly family: string;
@@ -272,6 +273,15 @@ class Encoder {
     return index;
   }
 
+  private photo(bytes: Uint8Array): number {
+    const prior = this.photoIndexes.get(bytes);
+    if (prior !== undefined) return prior;
+    const index = this.photos.length;
+    this.photos.push(bytes);
+    this.photoIndexes.set(bytes, index);
+    return index;
+  }
+
   private *children(nodes: readonly ComposeNode[], parent: TextStyle, depth: number) {
     this.wire.word(nodes.length);
     for (const node of nodes) yield* this.node(node, parent, depth);
@@ -301,8 +311,7 @@ class Encoder {
         if (!rasterImage(node.bytes)) {
           return yield* new ComposeError({
             code: "unsupportedImage",
-            reason:
-              "Images must be PNG or JPEG bytes; convert other formats at the application edge",
+            reason: "Images must be PNG or JPEG bytes; use a photo node for WebP and adjustments",
           });
         }
         wire.byte(2);
@@ -310,6 +319,42 @@ class Encoder {
         wire.word(this.image(node.bytes));
         wire.byte(node.fit === "cover" ? 1 : 0);
         return;
+      case "photo": {
+        wire.byte(36);
+        style(wire, node.style, this.colors);
+        wire.word(this.photo(node.source.bytes));
+        wire.byte(node.fit === "contain" ? 0 : 1);
+        wire.number(node.focus?.x ?? 0.5);
+        wire.number(node.focus?.y ?? 0.5);
+        wire.number(node.dpi ?? 200);
+        wire.byte(node.quality ?? 82);
+        const adjust = node.adjustments ?? {};
+        wire.number(adjust.exposure ?? 0);
+        wire.number(adjust.brightness ?? 0);
+        wire.number(adjust.contrast ?? 0);
+        wire.number(adjust.gamma ?? 1);
+        wire.number(adjust.levels?.black ?? 0);
+        wire.number(adjust.levels?.white ?? 1);
+        wire.number(adjust.saturation ?? 0);
+        wire.byte(adjust.grayscale === true ? 1 : 0);
+        wire.number(adjust.sharpen?.amount ?? 0);
+        wire.number(adjust.sharpen?.radius ?? 1);
+        wire.number(adjust.edges ?? 0);
+        wire.number(adjust.blur ?? 0);
+        wire.number(adjust.vignette?.amount ?? 0);
+        wire.number(adjust.vignette?.softness ?? 0.5);
+        wire.byte(adjust.posterize ?? 0);
+        const curve = adjust.curve ?? [];
+        wire.word(curve.length);
+        for (const point of curve) {
+          wire.number(point.x);
+          wire.number(point.y);
+        }
+        const tone = adjust.tone ?? [];
+        wire.word(tone.length);
+        for (const value of tone) wire.word(color(this.colors, value));
+        return;
+      }
       case "shape":
         wire.byte(3);
         style(wire, node.style, this.colors);
@@ -467,11 +512,15 @@ export const encodeComposition = Effect.fn(function* (
   if (encoder.images.length > 256) {
     return yield* new ComposeError({ code: "invalidDocument", reason: "Too many image assets" });
   }
+  if (encoder.photos.length > 64) {
+    return yield* new ComposeError({ code: "invalidDocument", reason: "Too many photo assets" });
+  }
   const result = new Wire();
   result.bytes(utf8.encode("SKC2"));
-  const assets = [...encoder.fonts, ...encoder.images];
+  const assets = [...encoder.fonts, ...encoder.images, ...encoder.photos];
   result.word(encoder.fonts.length);
   result.word(encoder.images.length);
+  result.word(encoder.photos.length);
   for (let index = 0; index < assets.length; index++) result.word(0);
   result.bytes(wire.finish());
   return { request: result.finish(), assets };

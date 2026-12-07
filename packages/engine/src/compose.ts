@@ -1,5 +1,10 @@
 import { Context, Effect, Schema, SchemaIssue } from "effect";
-import { ComposeError, ComposeOptionsSchema, DocumentSchema } from "./composition/config.js";
+import {
+  ComposeError,
+  ComposeOptionsSchema,
+  DocumentSchema,
+  detectPhotoFormat,
+} from "./composition/config.js";
 import type {
   ComposeDocument,
   ComposeFont,
@@ -12,6 +17,8 @@ import type {
   Matrix,
   PathCommand,
   PathSegment,
+  PhotoOptions,
+  PhotoSource,
   ShapePaint,
   Style,
   TextStyle,
@@ -26,6 +33,11 @@ export {
   FirstPageSchema,
   LinkUri,
   ListMarker,
+  PhotoAdjustments,
+  PhotoFocus,
+  PhotoFormat,
+  PhotoOptions,
+  PhotoSource,
   StyleSchema,
   TextDecoration,
   ThemeSchema,
@@ -48,6 +60,7 @@ export type {
   Theme,
   VectorShape,
 } from "./composition/config.js";
+export { detectPhotoFormat } from "./composition/config.js";
 export { listLabel, rasterImage } from "./composition/encode.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
@@ -116,6 +129,24 @@ export const Image = (
   style: Style = {},
   fit: "contain" | "cover" = "contain",
 ): ComposeNode => ({ kind: "image", bytes, fit, style });
+
+export const photoSource = (bytes: Uint8Array): Effect.Effect<PhotoSource, ComposeError> => {
+  const format = detectPhotoFormat(bytes);
+  return format === undefined
+    ? Effect.fail(
+        new ComposeError({
+          code: "unsupportedImage",
+          reason: "Photos must be JPEG, PNG or WebP bytes",
+        }),
+      )
+    : Effect.succeed({ bytes, format });
+};
+
+export const Photo = (
+  source: PhotoSource,
+  options: PhotoOptions = {},
+  style: Style = {},
+): ComposeNode => ({ kind: "photo", source, style, ...options });
 
 export const Path = (path: readonly PathCommand[], style: Style): ComposeNode => ({
   kind: "shape",

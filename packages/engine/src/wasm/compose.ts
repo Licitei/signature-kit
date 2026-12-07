@@ -72,7 +72,7 @@ const decodeExports = (instance: WebAssembly.Instance) =>
 const assetLimit = 64 * 1024 * 1024;
 const requestLimit = 128 * 1024 * 1024;
 const registryCapacity = 512;
-const assetIdOffset = 12;
+const assetIdOffset = 16;
 
 const make = (
   load: Effect.Effect<WebAssembly.Instance, ComposeError>,
