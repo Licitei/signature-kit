@@ -1,4 +1,4 @@
-import { Command, Head, Mount, Router, UiSchema } from "@effect/ui";
+import { Command, Component, Head, Mount, Router, UiSchema } from "@effect/ui";
 import type { View } from "@effect/ui";
 import { Html, HtmlHead, HtmlSubscription } from "@effect/ui/html";
 import * as stylex from "@stylexjs/stylex";

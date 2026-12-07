@@ -1,6 +1,9 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { ContentNode } from "./content";
-import { contentPaths, resolveContent } from "./content";
+import { parseContent } from "./content-compile";
 import { isKnownPath } from "./entry.server";
 import { prerenderPaths } from "./prerender";
 
@@ -19,14 +22,18 @@ const linkTargets = (nodes: ReadonlyArray<ContentNode>): ReadonlyArray<string> =
     ...("children" in node ? linkTargets(node.children) : []),
   ]);
 
+const contentRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "../content");
+
+const contentFiles = readdirSync(contentRoot, { recursive: true, encoding: "utf8" }).filter(
+  (file) => file.endsWith(".mdx"),
+);
+
 const internalLinks = () =>
-  contentPaths().flatMap((path) => {
-    const [section, ...parts] = path.split("/");
-    const page = resolveContent(section ?? "", parts.join("/"));
-    return linkTargets(page?.nodes ?? [])
+  contentFiles.flatMap((source) =>
+    linkTargets(parseContent(readFileSync(path.join(contentRoot, source), "utf8")).nodes)
       .filter((target) => target.startsWith("/") && !target.startsWith("//"))
-      .map((target) => ({ source: path, target: new URL(target, "https://example.com").pathname }));
-  });
+      .map((target) => ({ source, target: new URL(target, "https://example.com").pathname })),
+  );
 
 describe("content links", () => {
   it("finds internal links in the corpus", () => {
