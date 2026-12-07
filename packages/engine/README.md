@@ -93,6 +93,36 @@ A page `background` node is laid out on the full paper box, ignoring page margin
 
 `firstPage` overrides `margins`, `header`, `footer`, and `background` on page 1. Later pages, including content that breaks forward, use the page's own margins and bands.
 
+A style `margin` may be negative. A header box with `margin: [-top, -right, 0, -left]` and matching `padding` paints its background to the paper edges while its text stays inside the page margins, and the band grows with the text it holds.
+
+### Letterheads
+
+`@signature-kit/engine/letterheads` builds page furniture for a proposal on letterhead ("papel timbrado") from a `Brand`. The designs are `classic`, `topBand`, `sideStripe`, `minimal`, and `formal`. Each puts the full letterhead on page 1 and a slim header on later pages, and its footer carries the CNPJ, the address, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
+
+```ts
+import { compose, Paragraph } from "@signature-kit/engine/compose";
+import { Brand, letterhead, letterheadDocument } from "@signature-kit/engine/letterheads";
+import { Effect, Schema } from "effect";
+
+const pdf = Effect.gen(function* () {
+  const brand = yield* Schema.decodeUnknownEffect(Brand)({
+    name: "Axen Engenharia e Construções Ltda.",
+    cnpj: "11.222.333/0001-81",
+    address: "Av. Paulista, 1578, 12º andar — São Paulo/SP — CEP 01310-200",
+    contact: { phone: "+55 11 3456-7890", email: "licitacoes@axen.com.br" },
+    logo: { bytes: logoPng, width: 720, height: 200 },
+    colors: { primary: "#10344a", secondary: "#d66c26" },
+    tagline: "Obras públicas, saneamento e infraestrutura urbana",
+  });
+  const furniture = letterhead("topBand", brand);
+  return yield* compose(letterheadDocument(furniture, [Paragraph("Proposta de preços.")]), {
+    theme: furniture.theme,
+  });
+});
+```
+
+`Brand` validates the CNPJ check digits, including the alphanumeric format. `logo.width` and `logo.height` are the image's intrinsic pixel size. `letterhead` returns `{ page, theme }`: `Page(children, furniture.page)` uses it with a body you already built, and pass `theme` to `compose` so `colors.primary`, `secondary`, and `neutral` drive the palette tokens. Set `fontFamily` only together with the matching `fonts` on the compose options.
+
 The browser worker exposes the same operation as `LocalClient.composePdf({ document })`.
 It returns an immutable revision handle for inspection, rendering, export, and signing.
 For Vite production builds, set `worker.format` to `"es"` to keep the bundled fonts in their own lazy-loaded module.

@@ -88,6 +88,10 @@
       "types": "./dist/templates.d.ts",
       "import": "./dist/templates.js"
     },
+    "./letterheads": {
+      "types": "./dist/letterheads.d.ts",
+      "import": "./dist/letterheads.js"
+    },
     "./compose.wasm": "./dist/wasm/compose.wasm",
     "./batches": {
       "types": "./dist/batches.d.ts",
