@@ -1,7 +1,11 @@
 import { Component } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Schema } from "effect";
-import type { ContentMeta, ContentNode as CompiledNode, ReleaseCover as Cover } from "./content-compile";
+import type {
+  ContentMeta,
+  ContentNode as CompiledNode,
+  ReleaseCover as Cover,
+} from "./content-compile";
 import { pagePath } from "./routes";
 
 export type ContentNode = CompiledNode;
@@ -25,9 +29,7 @@ const Navigation = Schema.Struct({ title: Schema.String, pages: Schema.Array(Sch
 
 export const contentPaths = () => [
   ...new Set(
-    Object.keys(metas).map((path) =>
-      path.slice("../content/".length, -4).replace(/\.pt-BR$/, ""),
-    ),
+    Object.keys(metas).map((path) => path.slice("../content/".length, -4).replace(/\.pt-BR$/, "")),
   ),
 ];
 

@@ -1,7 +1,13 @@
 import { Mount, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Schema } from "effect";
-import { initialToolWidget, ToolsMount, toolView, ToolWidgetId, ToolWidgetState } from "./tool-view";
+import {
+  initialToolWidget,
+  ToolsMount,
+  toolView,
+  ToolWidgetId,
+  ToolWidgetState,
+} from "./tool-view";
 
 const ToolWidgetMessage = UiSchema.TaggedEnum({ Changed: { state: ToolWidgetState } });
 

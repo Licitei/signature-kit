@@ -50,7 +50,9 @@ const lazyFallback = <Msg>(h: Html.H<Msg>, result: { readonly _tag: "Initial" | 
   h.div
     .attr("aria-busy", result._tag === "Initial" ? "true" : "false")
     .children(
-      result._tag === "Failure" ? "Não foi possível carregar a ferramenta. Recarregue a página." : null,
+      result._tag === "Failure"
+        ? "Não foi possível carregar a ferramenta. Recarregue a página."
+        : null,
     );
 
 export const OverlayKind = Schema.Literals(["signer", "menu", "search"]);
@@ -848,7 +850,6 @@ export const App = AppDef.make({
       };
       return closed.run(OpenPageTarget.make(targets[item]));
     },
-
 
     ExpiredToast: ($, { request }) =>
       request === $.model.toastRequest ? $.evolve({ toastVisible: false }) : $,

@@ -190,7 +190,9 @@ const searchSections = (nodes: ContentNode[], description: string | undefined) =
 
 const withoutSourceData = (nodes: ContentNode[]): ContentNode[] =>
   JSON.parse(
-    JSON.stringify(nodes, (key, value) => (key === "position" || key === "data" ? undefined : value)),
+    JSON.stringify(nodes, (key, value) =>
+      key === "position" || key === "data" ? undefined : value,
+    ),
   );
 
 export const parseContent = (source: string) => {

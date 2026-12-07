@@ -13,15 +13,13 @@ export const contentBody = (nodes: ReadonlyArray<ContentNode>) =>
     init: () => ({}),
     update: ($) => $.model,
     view: (h) =>
-      h.div
-        .attr("style", "display: contents")
-        .children(
-          ...renderContent(
-            nodes.filter(
-              (node, index) =>
-                !(h.props.skipLeadingHeading && index === 0 && node.type === "heading"),
-            ),
-            h,
+      h.div.attr("style", "display: contents").children(
+        ...renderContent(
+          nodes.filter(
+            (node, index) =>
+              !(h.props.skipLeadingHeading && index === 0 && node.type === "heading"),
           ),
+          h,
         ),
+      ),
   });
