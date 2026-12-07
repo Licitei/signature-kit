@@ -1,18 +1,31 @@
 name: Set up workspace
-description: Installs Bun and dependencies and restores the cached SignatureKit WASM, building it only on a cache miss.
+description: Installs Node, Bun and dependencies from cache. With `wasm`, restores the cached SignatureKit WASM and prepares Rust only on a cache miss.
 
 inputs:
   wasm:
     description: Restore signature-kit.wasm from the content-addressed cache so `bun run build` skips the Rust build.
-    default: "true"
+    default: "false"
 
 runs:
   using: composite
   steps:
+    - name: Set up Node
+      uses: actions/setup-node@v6
+      with:
+        node-version: 24
+        package-manager-cache: false
+
     - name: Set up Bun
       uses: oven-sh/setup-bun@v2
       with:
         bun-version: 1.4.3
+
+    - name: Restore Bun install cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-install-${{ runner.os }}-
 
     - name: Install dependencies
       shell: bash
@@ -41,6 +54,6 @@ runs:
         targets: wasm32-unknown-unknown
 
     - name: Install the pinned Rust toolchain
-      if: inputs.wasm == 'true' && steps.wasm-cache.outputs.cache-hit != 'true'
+      if: inputs.wasm == 'true'
       shell: bash
       run: rustup toolchain install --no-self-update
