@@ -6,11 +6,13 @@
 use alloc::alloc::{alloc, dealloc, realloc};
 use core::alloc::Layout;
 #[cfg(feature = "tools")]
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
+use core::cell::RefCell;
 use core::mem;
 use core::ptr;
 use core::slice;
 use core::str::from_utf8;
+use std::collections::HashMap;
 
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::deflate::zlib_compress;
@@ -20,11 +22,11 @@ use signature_kit_pdf_core::document;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::document::PageRequest;
 use signature_kit_pdf_core::edit::signing::{
-    FieldLock, PreparedSignature, PreparedUpdate, SignatureField, SignatureFields,
-    add_document_timestamp, add_signature_fields, prepare_document_timestamp, prepare_signature,
-    prepare_signature_update, signature_fields,
+    FieldLock, PreparedUpdate, SignatureField, SignatureFields, add_document_timestamp,
+    add_signature_fields_in, prepare_document_timestamp, prepare_signature_parts,
+    prepare_signature_update_in, signature_fields_in,
 };
-use signature_kit_pdf_core::edit::validation::{add_validation_data, read_validation_data};
+use signature_kit_pdf_core::edit::validation::{add_validation_data, read_validation_data_in};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::edit::{DocumentInfo, FieldTarget, Slot, document_info, edit};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
@@ -48,8 +50,8 @@ use signature_kit_pdf_core::optimize::{
 use signature_kit_pdf_core::png;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::render::{self, RenderedPage};
-use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_changes};
-use signature_kit_pdf_core::revision::{Analysis, Report, analyze, revision_complete};
+use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_changes_in};
+use signature_kit_pdf_core::revision::{Analysis, DocumentRevisions, Report, revision_complete};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::table::Table;
 use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSearch, find_text};
@@ -177,6 +179,8 @@ const SPLIT_VERSION: u32 = 2;
 
 #[cfg(feature = "tools")]
 type MergeRequest<'data> = (Vec<&'data [u8]>, Vec<Option<Vec<u32>>>);
+
+type SigningRevisions = HashMap<(usize, usize), DocumentRevisions<'static>>;
 
 struct Writer {
     capacity: usize,
@@ -727,6 +731,44 @@ unsafe fn view<'data, T>(data: *const T, len: usize) -> Outcome<&'data [T]> {
     }
     // SAFETY: non-null, aligned, and valid for `len` elements by the caller contract.
     Ok(unsafe { slice::from_raw_parts(data, len) })
+}
+
+std::thread_local! {
+    static SIGNING_REVISIONS: RefCell<SigningRevisions> = RefCell::new(HashMap::new());
+}
+
+fn with_revision<T>(pdf: &[u8], use_revision: impl FnOnce(&DocumentRevisions<'_>) -> T) -> T {
+    SIGNING_REVISIONS.with_borrow(|revisions| {
+        if let Some(revision) = revisions.get(&(pdf.as_ptr().addr(), pdf.len())) {
+            return use_revision(revision);
+        }
+        use_revision(&DocumentRevisions::new(pdf))
+    })
+}
+
+/// # Safety
+///
+/// `pdf_ptr` must be a base allocation from `pdf_core_alloc`. Its first `pdf_len` bytes
+/// must remain initialized and immutable until `pdf_core_uncache_signing_revision` removes this range.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_cache_signing_revision(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+) {
+    if !pdf_ptr.is_null() && pdf_len != 0 {
+        // SAFETY: the caller keeps this exact prefix immutable until it is removed from the cache.
+        let pdf = unsafe { slice::from_raw_parts(pdf_ptr, pdf_len) };
+        SIGNING_REVISIONS.with_borrow_mut(|revisions| {
+            drop(revisions.insert((pdf_ptr.addr(), pdf_len), DocumentRevisions::new(pdf)));
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn pdf_core_uncache_signing_revision(pdf_ptr: *const u8, pdf_len: usize) {
+    SIGNING_REVISIONS.with_borrow_mut(|revisions| {
+        drop(revisions.remove(&(pdf_ptr.addr(), pdf_len)));
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -1300,8 +1342,15 @@ fn encode_signature_fields(report: &SignatureFields) -> Outcome<Writer> {
     out.done()
 }
 
-fn encode_preparation(result: &PreparedSignature) -> Outcome<Writer> {
-    let mut out = Writer::with_capacity(result.pdf.len().saturating_add(132));
+fn encode_preparation(
+    pdf: &[u8],
+    result: &PreparedUpdate,
+    sha256: &[u8; 32],
+    sha512: Option<&[u8]>,
+) -> Outcome<Writer> {
+    let pdf_len = pdf.len().saturating_add(result.appendix.len());
+    let digest = sha512.unwrap_or_default();
+    let mut out = Writer::with_capacity(pdf_len.saturating_add(72).saturating_add(digest.len()));
     out.u32(0x4f50_5350);
     out.u32(1);
     for offset in result.byte_range {
@@ -1309,9 +1358,11 @@ fn encode_preparation(result: &PreparedSignature) -> Outcome<Writer> {
     }
     out.u32(len32(result.contents_start)?);
     out.u32(len32(result.contents_end)?);
-    out.bytes(&result.sha256);
-    sized_bytes(&mut out, result.sha512.as_deref().unwrap_or_default())?;
-    sized_bytes(&mut out, &result.pdf)?;
+    out.bytes(sha256);
+    sized_bytes(&mut out, digest)?;
+    out.u32(len32(pdf_len)?);
+    out.bytes(pdf);
+    out.bytes(&result.appendix);
     out.done()
 }
 
@@ -1570,7 +1621,10 @@ pub(crate) unsafe extern "C" fn pdf_core_prepare_signature(
     // SAFETY: forwarded from this function's contract.
     let request = unsafe { view(request_ptr, request_len) };
     finish(pdf.and_then(|bytes| {
-        encode_preparation(&prepare_signature(bytes, request?, &Limits::default())?)
+        let (update, sha256, sha512) = with_revision(bytes, |revision| {
+            prepare_signature_parts(revision, request?, &Limits::default())
+        })?;
+        encode_preparation(bytes, &update, &sha256, sha512.as_deref())
     }))
 }
 
@@ -1589,11 +1643,13 @@ pub(crate) unsafe extern "C" fn pdf_core_prepare_signature_update(
     // SAFETY: forwarded from this function's contract.
     let request = unsafe { view(request_ptr, request_len) };
     finish(pdf.and_then(|bytes| {
-        encode_preparation_update(&prepare_signature_update(
-            bytes,
-            request?,
-            &Limits::default(),
-        )?)
+        with_revision(bytes, |revision| {
+            encode_preparation_update(&prepare_signature_update_in(
+                revision,
+                request?,
+                &Limits::default(),
+            )?)
+        })
     }))
 }
 
@@ -1612,7 +1668,13 @@ pub(crate) unsafe extern "C" fn pdf_core_add_signature_fields(
     // SAFETY: forwarded from this function's contract.
     let request = unsafe { view(request_ptr, request_len) };
     finish(pdf.and_then(|bytes| {
-        bytes_result(&add_signature_fields(bytes, request?, &Limits::default())?)
+        with_revision(bytes, |revision| {
+            bytes_result(&add_signature_fields_in(
+                revision,
+                request?,
+                &Limits::default(),
+            )?)
+        })
     }))
 }
 
@@ -1626,11 +1688,11 @@ pub(crate) unsafe extern "C" fn pdf_core_signature_fields(
 ) -> *mut u8 {
     // SAFETY: forwarded from this function's contract.
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
-    finish(
-        pdf.and_then(|bytes| {
-            encode_signature_fields(&signature_fields(bytes, &Limits::default())?)
-        }),
-    )
+    finish(pdf.and_then(|bytes| {
+        with_revision(bytes, |revision| {
+            encode_signature_fields(&signature_fields_in(revision, &Limits::default())?)
+        })
+    }))
 }
 
 /// # Safety
@@ -1645,11 +1707,13 @@ pub(crate) unsafe extern "C" fn pdf_core_revision_changes(
     // SAFETY: forwarded from this function's contract.
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     finish(pdf.and_then(|bytes| {
-        encode_revision_changes(&revision_changes(
-            bytes,
-            from_revision_end,
-            &Limits::default(),
-        )?)
+        with_revision(bytes, |revision| {
+            encode_revision_changes(&revision_changes_in(
+                revision,
+                from_revision_end,
+                &Limits::default(),
+            )?)
+        })
     }))
 }
 
@@ -1663,7 +1727,9 @@ pub(crate) unsafe extern "C" fn pdf_core_read_validation_data(
     // SAFETY: forwarded from the function's contract.
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     finish(pdf.and_then(|bytes| {
-        let evidence = read_validation_data(bytes, &Limits::default())?;
+        let evidence = with_revision(bytes, |revision| {
+            read_validation_data_in(revision, &Limits::default())
+        })?;
         let mut out = Writer::with_capacity(32);
         for list in evidence {
             out.u32(len32(list.len())?);
@@ -1829,7 +1895,9 @@ pub(crate) unsafe extern "C" fn pdf_core_signatures(
             2 => Analysis::Verification,
             _ => return Err(Failure::request("unknown signature analysis mode")),
         };
-        encode_signatures(&analyze(bytes, analysis))
+        with_revision(bytes, |revision| {
+            encode_signatures(&revision.analyze(analysis))
+        })
     }))
 }
 

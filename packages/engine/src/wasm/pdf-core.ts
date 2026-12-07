@@ -2027,6 +2027,17 @@ export const makePdfCore = (
       );
     });
 
+    const cacheSigningRevision = ({ pointer, length }: Allocation) => {
+      const open = core.pdf_core_cache_signing_revision;
+      const close = core.pdf_core_uncache_signing_revision;
+      return open === undefined || close === undefined
+        ? Effect.void
+        : Effect.acquireRelease(
+            Effect.sync(() => open(pointer, length)),
+            () => Effect.sync(() => close(pointer, length)),
+          );
+    };
+
     const openSigningDocument = Effect.fn(PdfCoreOperationValue.openSigningDocument)(function* (
       parts: ReadonlyArray<Uint8Array>,
       spareBytes = 0,
@@ -2058,6 +2069,7 @@ export const makePdfCore = (
         ),
       );
       const input = { pointer: allocation.pointer, length };
+      yield* cacheSigningRevision(input);
       const lock = yield* Semaphore.make(1);
       const closed = yield* Ref.make(false);
       yield* Effect.addFinalizer(() => lock.withPermit(Ref.set(closed, true)));
@@ -2123,13 +2135,18 @@ export const makePdfCore = (
                     appendix.byteLength,
                   ).set(appendix),
                 );
-                const length = input.length + appendix.byteLength;
-                const extended: SigningInput = () =>
-                  Effect.succeed({ pointer: input.pointer, length });
-                const result = yield* use({
+                const updated = {
+                  pointer: input.pointer,
+                  length: input.length + appendix.byteLength,
+                };
+                const extended: SigningInput = () => Effect.succeed(updated);
+                const check = use({
                   signatures: (analysis) => signatures(extended, analysis),
                   changes: (from) => revisionChanges(extended, from),
                 });
+                const result = yield* appendix.byteLength === 0
+                  ? check
+                  : Effect.scoped(cacheSigningRevision(updated).pipe(Effect.andThen(check)));
                 return Option.some(result);
               });
             }),

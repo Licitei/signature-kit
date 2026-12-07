@@ -589,6 +589,12 @@ export const PdfCoreExportsSchema = Schema.Struct({
     Schema.declare(isRenderFunction, { identifier: "pdf_core_render" }),
   ),
   pdf_core_signatures: Schema.declare(isSignaturesFunction, { identifier: "pdf_core_signatures" }),
+  pdf_core_cache_signing_revision: Schema.optional(
+    Schema.declare(isFreeFunction, { identifier: "pdf_core_cache_signing_revision" }),
+  ),
+  pdf_core_uncache_signing_revision: Schema.optional(
+    Schema.declare(isFreeFunction, { identifier: "pdf_core_uncache_signing_revision" }),
+  ),
   pdf_core_signature_fields: Schema.optional(
     Schema.declare(isBufferFunction, { identifier: "pdf_core_signature_fields" }),
   ),
