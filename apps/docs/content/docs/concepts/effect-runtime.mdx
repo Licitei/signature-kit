@@ -1,17 +1,50 @@
 ---
-title: Effect runtime
-description: "SignatureKit APIs return typed Effect values so runtime requirements and recoverable errors stay explicit."
+title: Runtime Effect
+description: "As APIs do SignatureKit retornam Effects tipados para que requisitos do runtime e erros recuperáveis fiquem explícitos."
 ---
 
-SignatureKit keeps recoverable technical failures in the typed Effect error channel. Mandatory invariants stay hard failures. Services are `Context.Service` + `Layer`, so internals do not hide `Effect.provide` deep inside library code.
+Toda API pública do SignatureKit retorna um `Effect.Effect`. O tipo mostra três coisas de uma vez: o valor de sucesso, os erros recuperáveis e os serviços de que a operação precisa. `client.composePdf(...)`, por exemplo, é um `Effect<RevisionRef, LocalError>`, e o código que usa `yield* LocalClient` passa a exigir `LocalClient` no ambiente.
 
-## Runtime requirements [#runtime-requirements]
+## Requisitos do runtime [#runtime-requirements]
 
-- Call sites can see required services in the Effect environment.
-- Secrets stay `Redacted` until an explicit import or transport boundary.
-- Tests can swap layers without mocking global state.
-- Runtime and schema failures carry stable structured facts.
+- Os serviços exigidos aparecem no ambiente do Effect, como `LocalClient`, `PdfCore` ou `ComposeRuntime`. Você os fornece com `Layer` na borda da aplicação.
+- Segredos ficam em `Redacted` até uma borda explícita de importação ou transporte. A senha do certificado e os bytes do `.pfx` chegam ao worker assim.
+- Testes trocam layers sem mockar estado global.
+- Falhas do runtime e de schema carregam fatos estruturados estáveis, como o `code` de `LocalError` e de `PdfCoreError`.
 
-<Callout type="info" title="Boundary rule">
-  Applications run Effects. Libraries return Effects. That is why docs examples put `Effect.runPromise` at event handlers, scripts, tests, or app boundaries.
+## Erros recuperáveis e defeitos [#errors]
+
+Falhas técnicas que você pode tratar ficam no canal de erro tipado. Use `Effect.catchTag` ou `Effect.match` para transformá-las em mensagens de interface:
+
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import { Effect } from "effect";
+
+const opened = Effect.gen(function* () {
+  const client = yield* LocalClient;
+  return yield* client.openA1({ pfx, password });
+}).pipe(
+  Effect.match({
+    onSuccess: (session) => ({ ok: true, holder: session.profile.subjectName }),
+    onFailure: (error) => ({ ok: false, code: error.code }),
+  }),
+);
+```
+
+Invariantes obrigatórios, como uma configuração ausente, continuam falhas duras: viram defeitos do Effect ou falhas de decodificação de schema, em vez de um valor padrão silencioso. O [catálogo de erros](/docs/reference/errors) lista todos os códigos.
+
+<Callout type="info" title="Regra de borda">
+  Aplicações executam Effects. Bibliotecas retornam Effects. Por isso os exemplos colocam `Effect.runPromise` em handlers, scripts, testes ou bordas da aplicação.
 </Callout>
+
+## Sem Effect [#promise]
+
+Para usar só o motor de PDF sem Effect, `@signature-kit/engine/wasm/promise` exporta `loadPdfCoreBrowser()` e `@signature-kit/engine/wasm/node` exporta `loadPdfCoreNode()`. Os dois retornam um cliente com as mesmas operações do `PdfCore`, em Promises que rejeitam com `PdfCoreError`:
+
+```ts
+import { loadPdfCoreNode } from "@signature-kit/engine/wasm/node";
+
+const core = await loadPdfCoreNode();
+const { pages } = await core.document(pdf);
+const pieces = await core.split(pdf, { kind: "everyPages", pages: 10 });
+```

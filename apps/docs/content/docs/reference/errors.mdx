@@ -1,0 +1,103 @@
+---
+title: Catálogo de erros
+description: "Códigos de LocalError e PdfCoreError, o que cada um significa e quando ele aparece."
+---
+
+O SignatureKit tem dois catálogos de erro. `LocalError` (`@signature-kit/engine/rpc`) cobre o runtime local: worker, documentos, sessões A1, assinatura e lotes. `PdfCoreError` (`@signature-kit/engine/wasm/config`) cobre o motor de PDF em WebAssembly. Os dois são `Schema.TaggedError` com um campo `code` estável, então você trata cada código sem comparar mensagens.
+
+```ts
+import { localErrorMessages } from "@signature-kit/engine/rpc";
+import { pdfCoreErrorMessages } from "@signature-kit/engine/wasm/config";
+
+const local = localErrorMessages.wrongPassword;
+const core = pdfCoreErrorMessages["pt-BR"]["pdfCore.SIGNED_PDF"];
+```
+
+`localErrorMessages` traz o texto padrão em inglês. `pdfCoreErrorMessages` traz `en-US` e `pt-BR`. Use o código para escolher o texto exibido na sua interface. Quando o worker não responde, `LocalError` também carrega `workerReason` (por exemplo `requestDeadline` ou `workerCreation`).
+
+## Runtime e documentos [#local-runtime]
+
+| Código | Significado |
+| --- | --- |
+| `staleHandle` | O handle pertence a outra instância do runtime. |
+| `unknownHandle` | O handle do documento não está mais disponível. |
+| `protocolMismatch` | As versões do protocolo da página e do worker não batem. |
+| `workerUnavailable` | O worker local não respondeu. Veja `workerReason`. |
+| `operationUnavailable` | Esta entrada do worker não inclui a operação, como compor no worker só de assinatura. |
+| `runtimeClosed` | O runtime local está fechado. |
+| `digestFailed` | Não foi possível calcular o resumo do documento. |
+| `pdfInspectFailed` | Não foi possível ler a geometria das páginas. |
+| `pdfOptimizeFailed` | Não foi possível otimizar o PDF. |
+| `pdfTransformFailed` | Não foi possível transformar as páginas. |
+| `pdfSplitFailed` | Não foi possível dividir o PDF. |
+| `pdfComposeFailed` | Não foi possível compor o PDF. |
+| `pdfRenderFailed` | Não foi possível renderizar a página. |
+| `invalidPageIndex` | O índice de página está fora do documento. |
+| `renderTooLarge` | A página passa do limite de pixels nesta escala. Tente uma escala menor. |
+| `canvasUnavailable` | Não foi possível desenhar os pixels no canvas. |
+
+## Certificado e sessão A1 [#a1]
+
+| Código | Significado |
+| --- | --- |
+| `invalidPkcs12` | Não foi possível ler o arquivo PKCS#12 (`.pfx` ou `.p12`). |
+| `wrongPassword` | A senha do PKCS#12 está incorreta. |
+| `sessionClosed` | A sessão A1 está fechada. |
+| `staleGeneration` | A sessão A1 mudou desde a preparação. |
+| `keyImportFailed` | Não foi possível importar a chave de assinatura no WebCrypto. |
+| `certificateExpired` | O certificado está vencido. |
+| `certificateNotYetValid` | O certificado ainda não é válido. |
+| `signFailed` | A operação de assinatura falhou. |
+
+## Assinatura de PDF [#pdf-signing]
+
+| Código | Significado |
+| --- | --- |
+| `pdfReadFailed` | Não foi possível ler os dados de assinatura do PDF. |
+| `pdfPrepareFailed` | Não foi possível preparar o PDF para assinatura. |
+| `validationDataFailed` | Não foi possível acrescentar os dados de validação. |
+| `documentTimestampFailed` | Não foi possível preparar o carimbo de tempo, ou o token não confere. |
+| `placementNoMatch` | O texto do posicionamento não foi encontrado. |
+| `placementAmbiguous` | O texto do posicionamento apareceu mais de uma vez. |
+| `placementRectOutsidePage` | O retângulo da assinatura fica fora da página visível. |
+| `fieldNotFound` | O campo de assinatura não foi encontrado. |
+| `fieldAmbiguous` | O campo ou o widget de assinatura é ambíguo. |
+| `fieldSigned` | O campo de assinatura já está assinado. |
+| `documentLocked` | A certificação do documento ou um bloqueio de campo impede a assinatura. |
+| `preparationUnknown` | A preparação não está mais disponível. |
+| `preparationStale` | A revisão do PDF não corresponde à revisão informada. |
+| `signatureTooLarge` | O CMS passa da capacidade reservada em `/Contents`. |
+| `selfVerificationFailed` | O PDF assinado falhou na verificação antes da exportação. |
+
+## Lotes [#batches]
+
+| Código | Significado |
+| --- | --- |
+| `batchUnknown` | O lote não está mais disponível. |
+| `batchTransition` | A transição pedida não é possível no estado atual do lote. |
+| `batchSelection` | A seleção não corresponde aos itens elegíveis. |
+| `itemExceedsBudget` | O item é maior que o orçamento total de bytes do lote. |
+| `batchBudgetFull` | O orçamento restante não comporta este item para revisão. |
+| `batchExecutionFailed` | O lote parou após uma falha inesperada de execução. |
+| `batchResumeUnavailable` | O worker não tem a retomada de lotes habilitada. |
+| `batchLocked` | Outro runtime detém o registro de retomada do lote. |
+| `batchStorageFailed` | Não foi possível ler ou gravar o registro de retomada. |
+| `batchStorageQuota` | A cota de armazenamento do navegador foi excedida. |
+| `batchStorageCorrupt` | O registro de retomada falhou na verificação de integridade. |
+| `batchResumeMismatch` | Os documentos ou o template não correspondem ao lote salvo. |
+
+## Motor de PDF [#pdf-core]
+
+| Código | Significado |
+| --- | --- |
+| `pdfCore.WASM_LOAD_FAILED` | Não foi possível carregar o módulo WebAssembly. |
+| `pdfCore.INVALID_PDF` | Documento PDF inválido. |
+| `pdfCore.ENCRYPTED_PDF` | O PDF exige senha de abertura, ou a operação não processa PDFs criptografados. |
+| `pdfCore.LIMIT_EXCEEDED` | O documento passa de um limite de processamento. |
+| `pdfCore.UNSUPPORTED_FEATURE` | O documento usa um recurso não suportado. |
+| `pdfCore.INVALID_OPTIONS` | Opções inválidas, incluindo operações de edição malformadas. |
+| `pdfCore.PAINT_FAILED` | Não foi possível desenhar a página: canvas, decodificação de imagem ou codificação da saída. |
+| `pdfCore.RANGE_READ_FAILED` | Não foi possível ler um intervalo de bytes da fonte. |
+| `pdfCore.DOCUMENT_CLOSED` | O documento está fechado. |
+| `pdfCore.DAMAGED_XREF` | A tabela de referências cruzadas está danificada e não aceita uma atualização incremental. |
+| `pdfCore.SIGNED_PDF` | O PDF tem assinaturas e a operação as invalidaria. |

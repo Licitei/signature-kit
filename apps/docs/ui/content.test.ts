@@ -64,10 +64,21 @@ const expectInvalid = async (source: string, message?: string) => {
 
 describe("Effect UI content", () => {
   it("resolves the pt-BR corpus and the navigation without a locale prefix", () => {
-    expect(resolveContent("docs", "")?.title).toBe("SignatureKit 2.0 está em reconstrução");
-    expect(resolveContent("docs", "index")?.title).toBe("SignatureKit 2.0 está em reconstrução");
-    const links = docsNavigation().flatMap((group) => group.links);
-    expect(links.some((link) => link.href === "/docs/compose")).toBe(true);
+    expect(resolveContent("docs", "")?.title).toBe("Introdução ao SignatureKit 2.0");
+    expect(resolveContent("docs", "index")?.title).toBe("Introdução ao SignatureKit 2.0");
+    const groups = docsNavigation();
+    expect(groups.map((group) => group.title)).toEqual([
+      "Visão geral",
+      "Comece aqui",
+      "Documentos PDF",
+      "Assinatura A1",
+      "Conceitos",
+      "Referência",
+    ]);
+    const links = groups.flatMap((group) => group.links);
+    expect(links).toHaveLength(12);
+    expect(links.some((link) => link.href === "/docs/pdf/compose")).toBe(true);
+    expect(links.some((link) => link.href === "/docs/signing/batch")).toBe(true);
     expect(links.every((link) => !/^\/(en-US|pt-BR)\//.test(link.href))).toBe(true);
     expect(resolveContent("docs", "missing")).toBeUndefined();
     expect(contentPaths().some((path) => path.endsWith(".pt-BR"))).toBe(false);
@@ -200,9 +211,10 @@ describe("Effect UI content", () => {
     const introduction = await Effect.runPromise(renderPage("/docs", assets));
     expect(introduction).toContain("SignatureKit 2.0 começa no navegador");
     expect(introduction).toContain('href="https://github.com/Licitei/signature-kit');
-    const compose = await Effect.runPromise(renderPage("/docs/compose", assets));
+    const compose = await Effect.runPromise(renderPage("/docs/pdf/compose", assets));
     expect(compose).toContain("Composição de PDF");
     expect(compose).toContain("worker local");
+    expect(compose).toContain("@signature-kit/engine/compose");
   }, 30_000);
 
   it("rejects malformed frontmatter and unsupported expressions", async () => {

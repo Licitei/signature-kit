@@ -41,14 +41,14 @@ describe("documentation search", () => {
   });
 
   it("finds titles and body text in the corpus without a locale prefix", () => {
-    expect(searchDocs("reconstrução").some((result) => result.href === "/docs")).toBe(true);
+    expect(searchDocs("introdução").some((result) => result.href === "/docs")).toBe(true);
     const accented = searchDocs("navegador");
     expect(accented.length).toBeGreaterThan(0);
     expect(accented.every((result) => result.href.startsWith("/docs"))).toBe(true);
     expect(searchDocs("CERTIFICADO")).toEqual(searchDocs("certificado"));
-    const unaccented = searchDocs("reconstrucao");
+    const unaccented = searchDocs("introducao");
     expect(unaccented.length).toBeGreaterThan(0);
-    expect(unaccented).toEqual(searchDocs("reconstrução"));
+    expect(unaccented).toEqual(searchDocs("introdução"));
   });
 
   it("bounds unsafe queries", () => {

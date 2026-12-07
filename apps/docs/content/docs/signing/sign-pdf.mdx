@@ -1,0 +1,55 @@
+---
+title: Assinar um PDF
+description: "Abra uma sessão A1, prepare a assinatura, revise a prévia e confirme a assinatura digital no worker."
+---
+
+A assinatura acontece em três etapas no worker: você abre uma sessão com o certificado A1, prepara a assinatura em uma revisão do documento e confirma depois que o signatário revisa a prévia. A chave privada é importada no WebCrypto como chave não extraível e nunca volta para a página.
+
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect, Redacted } from "effect";
+
+const sign = (revision: RevisionRef, pfx: Uint8Array, password: string) =>
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const session = yield* client.openA1({
+      pfx: Redacted.make(pfx),
+      password: Redacted.make(password),
+    });
+    const preparation = yield* client.preparePdf(revision, {
+      session,
+      field: { kind: "create", name: "Assinatura", page: 0, rect: [36, 36, 252, 92] },
+      appearance: { kind: "visible" },
+      policy: "icpBrasilAdRbV11",
+    });
+    const receipt = yield* client.confirmPdf(preparation.preparationId);
+    return yield* client.exportDocument(receipt.signedRevision.handle);
+  });
+```
+
+## Sessão A1 [#session]
+
+Passe os bytes do `.pfx` ou `.p12` e a senha para `openA1` como valores `Redacted`. A sessão retorna os metadados públicos do certificado: titular, tipo (`e-cpf`, `e-cnpj` ou outro), emissor, validade e impressão digital SHA-256. A classificação do titular lê os OIDs da ICP-Brasil no Subject Alternative Name do certificado. Cada nova abertura ou `closeA1()` invalida a sessão anterior.
+
+## Preparação [#prepare]
+
+`preparePdf(revision, options)` acrescenta uma atualização incremental e preserva todos os bytes originais, então assinaturas anteriores continuam válidas. Escolha o campo de assinatura de uma destas formas:
+
+- `{ kind: "existing", name }`: um campo de assinatura vazio que já existe no PDF.
+- `{ kind: "create", name, page, rect }`: um campo novo na página indicada (índice a partir de zero), com o retângulo `[esquerda, base, direita, topo]` em pontos do PDF.
+- `{ kind: "text", ... }`: um campo posicionado por um texto do documento. Veja [posicionamento por texto](/docs/signing/text-placement).
+
+A aparência pode ser `none` (assinatura invisível), `visible` (nome do titular, tipo e data, ou as linhas que você passar em `lines`) ou `badge`, o [selo de assinatura vetorial](/docs/signing/signature-badge). A política é `cades` (CAdES detached) ou `icpBrasilAdRbV11` (ICP-Brasil AD-RB, gravada com SubFilter `ETSI.CAdES.detached`).
+
+Use `previewRevision.handle` da preparação com `paintPage` para mostrar a prévia, e `pdfToCanvasRect` com o retângulo do `widget` para destacar onde a assinatura vai ficar.
+
+## Confirmação [#confirm]
+
+`confirmPdf(preparationId)` confere a sessão e a validade do certificado no momento da confirmação, incorpora o CMS destacado e verifica a nova revisão antes de devolver o recibo. Confirmar de novo devolve o mesmo recibo. Exporte o PDF assinado com `exportDocument(receipt.signedRevision.handle)`.
+
+`releasePdf(preparationId)` descarta a preparação ou o recibo guardado. Os handles do documento original, da prévia e do PDF assinado são liberados separadamente com `releaseDocument`.
+
+<Callout type="info" title="Assinatura digital e validade jurídica">
+  Com certificado ICP-Brasil, o resultado é uma assinatura digital qualificada nos termos da Lei 14.063/2020 e da MP 2.200-2/2001. Você pode conferir o arquivo no [verificador de assinatura](/verificar-assinatura-pdf).
+</Callout>
