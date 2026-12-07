@@ -11,6 +11,9 @@ categories = ["wasm"]
 rust-version = "1.92"
 publish = false
 
+[features]
+graphics = []
+
 [dependencies]
 signature-kit-font = { path = "../font" }
 signature-kit-pdf-core = { path = "../pdf" }

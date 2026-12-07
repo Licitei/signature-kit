@@ -125,7 +125,221 @@ const Close = Schema.Struct({ kind: Schema.Literal("close") });
 export const PathCommand = Schema.Union([Move, Curve, Close]);
 export type PathCommand = typeof PathCommand.Type;
 
+const Unit = Schema.Finite.check(Schema.isBetween({ minimum: -1000, maximum: 1000 }));
+const UnitPoint = Schema.Tuple([Unit, Unit]);
+const UnitBox = Schema.Tuple([Unit, Unit, Unit, Unit]);
+const Stroke = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 12 }));
+const Dash = Schema.Array(Measure).check(Schema.isMaxLength(8));
+export const Hatch = Schema.Literals(["none", "forward", "backward", "cross", "horizontal"]);
+export const PlotAxisSchema = Schema.Struct({
+  ticks: Schema.Array(Schema.Struct({ position: Unit, label: Schema.String })).check(
+    Schema.isMaxLength(512),
+  ),
+  grid: Schema.optional(Schema.Boolean),
+  band: Schema.optional(Schema.Boolean),
+  wrap: Schema.optional(Schema.Boolean),
+  style: Schema.optional(TextStyleSchema),
+});
+export type PlotAxis = typeof PlotAxisSchema.Type;
+export const PlotMarkSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("bar"),
+    bounds: UnitBox,
+    fill: Color,
+    hatch: Schema.optional(Hatch),
+    end: Schema.optional(Schema.Literals(["none", "top", "right", "bottom", "left"])),
+    thickness: Schema.optional(Measure),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("line"),
+    points: Schema.Array(UnitPoint),
+    color: Color,
+    width: Schema.optional(Stroke),
+    dash: Schema.optional(Dash),
+    smooth: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("area"),
+    upper: Schema.Array(UnitPoint),
+    lower: Schema.Array(UnitPoint),
+    fill: Color,
+    opacity: Schema.optional(Ratio),
+    smooth: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("dot"),
+    center: UnitPoint,
+    radius: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 48 })),
+    fill: Color,
+    shape: Schema.optional(Schema.Literals(["circle", "square", "diamond", "triangle"])),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("rule"),
+    orientation: Schema.Literals(["horizontal", "vertical"]),
+    position: Unit,
+    color: Color,
+    width: Schema.optional(Stroke),
+    dash: Schema.optional(Dash),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("wedge"),
+    start: Schema.Finite.check(Schema.isBetween({ minimum: -20, maximum: 20 })),
+    end: Schema.Finite.check(Schema.isBetween({ minimum: -20, maximum: 20 })),
+    inner: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 0.95 }))),
+    fill: Color,
+    hatch: Schema.optional(Hatch),
+  }),
+]);
+export type PlotMark = typeof PlotMarkSchema.Type;
+export const LabelPlacement = Schema.Literals([
+  "above",
+  "right",
+  "center",
+  "below",
+  "left",
+  "end",
+  "cap",
+  "tip",
+  "middle",
+]);
+export const PlotLabelSchema = Schema.Struct({
+  anchor: UnitPoint,
+  bounds: Schema.optional(UnitBox),
+  placement: LabelPlacement,
+  text: Printable,
+  style: Schema.optional(TextStyleSchema),
+  insideColor: Schema.optional(Color),
+});
+export type PlotLabel = typeof PlotLabelSchema.Type;
+export const Symbology = Schema.Literals(["qr", "code128", "ean13", "itf"]);
+export type Symbology = typeof Symbology.Type;
+export const ErrorCorrection = Schema.Literals(["L", "M", "Q", "H"]);
+export type ErrorCorrection = typeof ErrorCorrection.Type;
+const Coordinate = Schema.Finite.check(Schema.isBetween({ minimum: -14400, maximum: 14400 }));
+const VectorPoint = Schema.Tuple([Coordinate, Coordinate]);
+const Radii = Schema.Union([Measure, Schema.Tuple([Measure, Measure])]);
+export const PathSegment = Schema.Union([
+  Schema.Struct({ kind: Schema.Literals(["move", "line"]), to: VectorPoint }),
+  Schema.Struct({
+    kind: Schema.Literal("cubic"),
+    control1: VectorPoint,
+    control2: VectorPoint,
+    to: VectorPoint,
+  }),
+  Schema.Struct({ kind: Schema.Literal("quadratic"), control: VectorPoint, to: VectorPoint }),
+  Schema.Struct({
+    kind: Schema.Literal("arc"),
+    radius: Radii,
+    rotation: Schema.optional(
+      Schema.Finite.check(Schema.isBetween({ minimum: -360, maximum: 360 })),
+    ),
+    largeArc: Schema.optional(Schema.Boolean),
+    sweep: Schema.optional(Schema.Boolean),
+    to: VectorPoint,
+  }),
+  Schema.Struct({ kind: Schema.Literal("close") }),
+]);
+export type PathSegment = typeof PathSegment.Type;
+export const Matrix = Schema.Tuple([
+  Coordinate,
+  Coordinate,
+  Coordinate,
+  Coordinate,
+  Coordinate,
+  Coordinate,
+]);
+export type Matrix = typeof Matrix.Type;
+const GradientFields = {
+  stops: Schema.Array(
+    Schema.Struct({ offset: Ratio, color: Color, opacity: Schema.optional(Ratio) }),
+  ).check(Schema.isMinLength(2), Schema.isMaxLength(32)),
+  transform: Schema.optional(Matrix),
+  units: Schema.optional(Schema.Literals(["box", "user"])),
+};
+export const Gradient = Schema.Union([
+  Schema.Struct({
+    ...GradientFields,
+    kind: Schema.Literal("linear"),
+    from: VectorPoint,
+    to: VectorPoint,
+  }),
+  Schema.Struct({
+    ...GradientFields,
+    kind: Schema.Literal("radial"),
+    center: VectorPoint,
+    radius: Measure,
+    focus: Schema.optional(VectorPoint),
+    focusRadius: Schema.optional(Measure),
+  }),
+]);
+export type Gradient = typeof Gradient.Type;
+const Ink = Schema.Union([Color, Gradient]);
+export const BlendMode = Schema.Literals([
+  "normal",
+  "multiply",
+  "screen",
+  "overlay",
+  "darken",
+  "lighten",
+]);
+export const ShapePaint = Schema.Struct({
+  blend: Schema.optional(BlendMode),
+  dash: Schema.optional(Schema.Array(Measure).check(Schema.isMaxLength(16))),
+  dashPhase: Schema.optional(Coordinate),
+  fill: Schema.optional(Ink),
+  fillOpacity: Schema.optional(Ratio),
+  fillRule: Schema.optional(Schema.Literals(["nonzero", "evenodd"])),
+  lineCap: Schema.optional(Schema.Literals(["butt", "round", "square"])),
+  lineJoin: Schema.optional(Schema.Literals(["miter", "round", "bevel"])),
+  miterLimit: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+  stroke: Schema.optional(Ink),
+  strokeOpacity: Schema.optional(Ratio),
+  strokeWidth: Schema.optional(Measure),
+});
+export type ShapePaint = typeof ShapePaint.Type;
+const PaintField = { paint: ShapePaint };
+const Segments = Schema.Array(PathSegment).check(Schema.isMaxLength(100000));
+const Figure = Schema.Union([
+  Schema.Struct({ ...PaintField, kind: Schema.Literal("path"), segments: Segments }),
+  Schema.Struct({
+    ...PaintField,
+    kind: Schema.Literal("rect"),
+    origin: VectorPoint,
+    size: Schema.Tuple([Measure, Measure]),
+    radius: Schema.optional(Radii),
+  }),
+  Schema.Struct({
+    ...PaintField,
+    kind: Schema.Literal("ellipse"),
+    center: VectorPoint,
+    radius: Radii,
+  }),
+]);
+const GroupFields = {
+  kind: Schema.Literal("group"),
+  clip: Schema.optional(
+    Schema.Struct({
+      segments: Segments,
+      rule: Schema.optional(Schema.Literals(["nonzero", "evenodd"])),
+    }),
+  ),
+  opacity: Schema.optional(Ratio),
+  transform: Schema.optional(Matrix),
+};
+export type VectorShape =
+  | typeof Figure.Type
+  | (Schema.Struct.Type<typeof GroupFields> & { readonly children: readonly VectorShape[] });
+export const VectorShape = Schema.Union([
+  Figure,
+  Schema.Struct({
+    ...GroupFields,
+    children: Schema.Array(Schema.suspend((): Schema.Codec<VectorShape> => VectorShape)),
+  }),
+]);
+
 const StyleField = { style: StyleSchema };
+const LayerFields = { ...StyleField, kind: Schema.Literal("layer") };
+const ClipFields = { ...StyleField, kind: Schema.Literal("clip"), path: Segments };
 const ViewFields = { ...StyleField, kind: Schema.Literal("view") };
 const TableFields = { ...StyleField, kind: Schema.Literal("table") };
 const LinkFields = {
@@ -169,6 +383,38 @@ const Leaf = Schema.Union([
     name: Printable.check(Schema.isPattern(/^[^.]{1,160}$/)),
   }),
   Schema.Struct({ ...StyleField, kind: Schema.Literal("pageBreak") }),
+  Schema.Struct({
+    ...StyleField,
+    kind: Schema.Literal("svg"),
+    source: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2 * 1024 * 1024)),
+  }),
+  Schema.Struct({
+    ...StyleField,
+    kind: Schema.Literal("code"),
+    symbology: Symbology,
+    data: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+    errorCorrection: Schema.optional(ErrorCorrection),
+    color: Schema.optional(Color),
+  }),
+  Schema.Struct({
+    ...StyleField,
+    kind: Schema.Literal("plot"),
+    polar: Schema.Boolean,
+    aspect: Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 4 })),
+    surface: Schema.optional(Color),
+    grid: Schema.optional(Color),
+    left: PlotAxisSchema,
+    bottom: PlotAxisSchema,
+    marks: Schema.Array(PlotMarkSchema).check(Schema.isMaxLength(20000)),
+    labels: Schema.Array(PlotLabelSchema).check(Schema.isMaxLength(20000)),
+  }),
+  Schema.Struct({
+    ...StyleField,
+    kind: Schema.Literal("drawing"),
+    fit: Schema.optional(Schema.Literals(["contain", "cover", "stretch"])),
+    shapes: Schema.Array(VectorShape),
+    viewBox: Schema.optional(Schema.Tuple([Coordinate, Coordinate, Positive, Positive])),
+  }),
 ]);
 
 export type ComposeNode =
@@ -179,6 +425,8 @@ export type ComposeNode =
       readonly rows: readonly ComposeNode[];
     })
   | (Schema.Struct.Type<typeof LinkFields> & { readonly children: readonly ComposeNode[] })
+  | (Schema.Struct.Type<typeof LayerFields> & { readonly children: readonly ComposeNode[] })
+  | (Schema.Struct.Type<typeof ClipFields> & { readonly children: readonly ComposeNode[] })
   | (Schema.Struct.Type<typeof ListFields> & { readonly items: readonly ComposeNode[] });
 
 export const NodeSchema = Schema.Union([
@@ -194,6 +442,14 @@ export const NodeSchema = Schema.Union([
   }),
   Schema.Struct({
     ...LinkFields,
+    children: Schema.Array(Schema.suspend((): Schema.Codec<ComposeNode> => NodeSchema)),
+  }),
+  Schema.Struct({
+    ...LayerFields,
+    children: Schema.Array(Schema.suspend((): Schema.Codec<ComposeNode> => NodeSchema)),
+  }),
+  Schema.Struct({
+    ...ClipFields,
     children: Schema.Array(Schema.suspend((): Schema.Codec<ComposeNode> => NodeSchema)),
   }),
   Schema.Struct({

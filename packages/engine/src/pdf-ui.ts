@@ -6,10 +6,13 @@ import type {
   ComposeOptions,
   ListMarker,
   PathCommand,
+  PathSegment,
   Style,
   TextStyle,
+  VectorShape,
 } from "./compose.js";
 import { ComposeError } from "./composition/config.js";
+import type { ErrorCorrection, Symbology } from "./composition/config.js";
 import { withFonts } from "./fonts.js";
 
 export class PdfVoid<
@@ -109,6 +112,49 @@ export class ShapeElement<out Msg, out R = never> extends PdfVoid<Msg, R, "shape
   }
 }
 
+export class SvgElement<out Msg, out R = never> extends PdfVoid<Msg, R, "svg"> {
+  declare readonly "~With"?: SvgElement<Msg, R | this["~Add"]>;
+  source(value: string): this {
+    return this.prop("source", value);
+  }
+}
+
+export class CodeElement<out Msg, out R = never> extends PdfVoid<Msg, R, "code"> {
+  declare readonly "~With"?: CodeElement<Msg, R | this["~Add"]>;
+  symbology(value: Symbology): this {
+    return this.prop("symbology", value);
+  }
+  data(value: string): this {
+    return this.prop("data", value);
+  }
+  errorCorrection(value: ErrorCorrection): this {
+    return this.prop("errorCorrection", value);
+  }
+  color(value: NonNullable<Style["color"]>): this {
+    return this.prop("color", value);
+  }
+}
+
+export class ClipElement<out Msg, out R = never> extends PdfElement<Msg, R, "clip"> {
+  declare readonly "~With"?: ClipElement<Msg, R | this["~Add"]>;
+  path(value: ReadonlyArray<PathSegment>): this {
+    return this.prop("path", value);
+  }
+}
+
+export class DrawingElement<out Msg, out R = never> extends PdfVoid<Msg, R, "drawing"> {
+  declare readonly "~With"?: DrawingElement<Msg, R | this["~Add"]>;
+  shapes(value: ReadonlyArray<VectorShape>): this {
+    return this.prop("shapes", value);
+  }
+  viewBox(value: readonly [number, number, number, number]): this {
+    return this.prop("viewBox", value);
+  }
+  fit(value: "contain" | "cover" | "stretch"): this {
+    return this.prop("fit", value);
+  }
+}
+
 export class FragmentElement<out Msg, out R = never> extends PdfVoid<Msg, R, "fragment"> {
   declare readonly "~With"?: FragmentElement<Msg, R | this["~Add"]>;
   nodes(value: ReadonlyArray<ComposeNode>): this {
@@ -126,6 +172,7 @@ const Containers = Schema.Literals([
   "firstBackground",
   "view",
   "row",
+  "layer",
   "text",
   "thead",
   "table",
@@ -144,10 +191,14 @@ export type Tags<Msg> = {
   readonly link: View.Shorthand<LinkElement<Msg, never, "link">>;
   readonly span: View.Shorthand<LinkElement<Msg, never, "span">>;
   readonly list: View.Shorthand<ListElement<Msg>>;
+  readonly clip: View.Shorthand<ClipElement<Msg>>;
+  readonly drawing: DrawingElement<Msg>;
   readonly image: ImageElement<Msg>;
   readonly anchor: AnchorElement<Msg, never, "anchor">;
   readonly signature: AnchorElement<Msg, never, "signature">;
   readonly shape: ShapeElement<Msg>;
+  readonly svg: SvgElement<Msg>;
+  readonly code: CodeElement<Msg>;
   readonly fragment: FragmentElement<Msg>;
 };
 
@@ -173,6 +224,7 @@ const tags: Tags<never> = {
   firstBackground: container("firstBackground"),
   view: container("view"),
   row: container("row"),
+  layer: container("layer"),
   text: container("text"),
   thead: container("thead"),
   table: container("table"),
@@ -186,10 +238,14 @@ const tags: Tags<never> = {
   link: View.shorthand(new LinkElement("link")),
   span: View.shorthand(new LinkElement("span")),
   list: View.shorthand(new ListElement("list")),
+  clip: View.shorthand(new ClipElement("clip")),
+  drawing: new DrawingElement("drawing"),
   image: new ImageElement("image"),
   anchor: new AnchorElement("anchor"),
   signature: new AnchorElement("signature"),
   shape: new ShapeElement("shape"),
+  svg: new SvgElement("svg"),
+  code: new CodeElement("code"),
   fragment: new FragmentElement("fragment"),
 };
 
@@ -291,6 +347,23 @@ const lower = (
           style: { ...style, direction: "row" },
           children: yield* lowerAll(node.children),
         };
+      case "layer":
+        return { kind: "layer", style, children: yield* lowerAll(node.children) };
+      case "clip":
+        return {
+          kind: "clip",
+          style,
+          path: props.path ?? [],
+          children: yield* lowerAll(node.children),
+        };
+      case "drawing":
+        return {
+          kind: "drawing",
+          style,
+          shapes: props.shapes ?? [],
+          ...optional("viewBox", props.viewBox),
+          ...optional("fit", props.fit),
+        };
       case "text": {
         const runs: unknown[] = [];
         yield* inlines(node.children, {}, undefined, runs);
@@ -332,6 +405,17 @@ const lower = (
         return { kind: "image", style, bytes: props.src, fit: props.fit ?? "contain" };
       case "shape":
         return { kind: "shape", style, path: props.path ?? [] };
+      case "svg":
+        return { kind: "svg", style, source: props.source };
+      case "code":
+        return {
+          kind: "code",
+          style,
+          symbology: props.symbology,
+          data: props.data,
+          ...optional("errorCorrection", props.errorCorrection),
+          ...optional("color", props.color),
+        };
       case "rule":
         return { kind: "shape", style: { background: "line", height: 1, ...style }, path: [] };
       case "anchor":

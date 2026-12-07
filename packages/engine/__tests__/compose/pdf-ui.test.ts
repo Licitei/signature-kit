@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import {
   SignatureBlock,
 } from "../../dist/pdf-blocks.js";
 import type { ProposalItem } from "../../dist/pdf-blocks.js";
+import { EllipseShape, LinearGradient, RectShape } from "../../dist/compose.js";
 import { component, composeView, renderDocument } from "../../dist/pdf-ui.js";
 import type { H, PdfElement } from "../../dist/pdf-ui.js";
 
@@ -412,6 +414,56 @@ it.effect("renders a weekly agenda with linked events", () =>
       "https://exemplo.gov.br/pregao/2",
       "https://exemplo.gov.br/pregao/3",
     ]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.skipIf(!available)("lowers layers, clips and drawings to the vector nodes", () =>
+  Effect.gen(function* () {
+    const shapes = [
+      RectShape([0, 0], [100, 40], {
+        fill: LinearGradient(
+          [0, 0],
+          [100, 0],
+          [
+            { offset: 0, color: "#0b5275" },
+            { offset: 1, color: "#f66013" },
+          ],
+        ),
+      }),
+      EllipseShape([50, 20], [12, 12], { fill: "#ffffff", fillOpacity: 0.6 }),
+    ];
+    const Art = view((h) =>
+      h.page
+        .margins(48)
+        .children(
+          h.background(
+            h.layer(
+              h.drawing
+                .style({ width: 595, height: 120 })
+                .shapes(shapes)
+                .viewBox([0, 0, 100, 40])
+                .fit("stretch"),
+              h.clip
+                .style({ width: 80, height: 80, margin: [140, 0, 0, 48], borderRadius: 40 })
+                .children(h.view.style({ height: 80, background: "#0b5275" }).children()),
+            ),
+          ),
+          h.text("Conteúdo sobre a arte"),
+        ),
+    );
+    const document = yield* renderDocument(Art, {});
+    const [background] =
+      document.pages[0]?.background?.kind === "view" ? document.pages[0].background.children : [];
+    expect(background).toMatchObject({
+      kind: "layer",
+      children: [
+        { kind: "drawing", fit: "stretch", viewBox: [0, 0, 100, 40], shapes },
+        { kind: "clip", path: [], children: [{ kind: "view" }] },
+      ],
+    });
+    const pdf = yield* composeView(Art, {});
+    expect(yield* validate(pdf, 1)).toContain("Conteúdo sobre a arte");
+    expect(Buffer.from(pdf).toString("latin1")).toContain("/ShadingType 2");
   }).pipe(Effect.provide(layer)),
 );
 
