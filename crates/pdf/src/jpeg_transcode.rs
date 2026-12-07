@@ -6,7 +6,9 @@
     reason = "all stripe offsets are derived from validated JPEG frame geometry"
 )]
 
-use crate::jpeg_dct::{inverse, inverse_eighth, inverse_half, inverse_quarter};
+use crate::jpeg_dct::{
+    inverse, inverse_eighth, inverse_half, inverse_quarter, inverse_three_quarters,
+};
 use crate::jpeg_decode::{Block, Decoder, Plane, RowEvent};
 use crate::jpeg_encode::Encoder;
 use crate::jpeg_tables::LUMA_QUANT;
@@ -46,6 +48,7 @@ impl Stripe {
     fn block(&mut self, x: usize, y: usize, block: &Block, quant: &[u8; 64]) -> Option<()> {
         let samples = match self.block_side {
             8 => inverse(block, quant)?,
+            6 => inverse_three_quarters(block, quant)?,
             4 => inverse_half(block, quant)?,
             2 => inverse_quarter(block, quant)?,
             1 => inverse_eighth(block, quant)?,
@@ -71,18 +74,17 @@ impl Stripe {
     }
 
     fn new(source: Plane, target: Plane) -> Self {
-        let reduction = [8, 4, 2]
+        let block_side = [1, 2, 4, 6]
             .into_iter()
-            .find(|&factor| {
-                target.width <= source.width.div_ceil(factor)
-                    && target.height <= source.height.div_ceil(factor)
+            .find(|&side| {
+                target.width <= (source.width * side).div_ceil(8)
+                    && target.height <= (source.height * side).div_ceil(8)
             })
-            .unwrap_or(1);
-        let block_side = 8 / reduction;
+            .unwrap_or(8);
         let stride = source.width.div_ceil(source.horizontal * 8) * source.horizontal * block_side;
         let reduced = Plane {
-            width: source.width.div_ceil(reduction),
-            height: source.height.div_ceil(reduction),
+            width: (source.width * block_side).div_ceil(8),
+            height: (source.height * block_side).div_ceil(8),
             ..source
         };
         Self {
@@ -149,7 +151,11 @@ pub(crate) fn transcode(
         })
         .collect();
     let icc = decoder.icc().to_vec();
-    let mut encoder = Encoder::new(&targets, &icc, quality, bytes.len())?;
+    let mut encoder = if requested_quality.is_some() {
+        Encoder::new(&targets, &icc, quality, bytes.len())?
+    } else {
+        Encoder::standard(&targets, &icc, quality, bytes.len())?
+    };
     if input == output && luma.horizontal == factor && luma.vertical == factor {
         requantize(decoder, &targets, &mut encoder)?;
         return encoder.finish_optimized(&targets, &icc, quality, bytes.len());
@@ -201,7 +207,11 @@ pub(crate) fn transcode(
     if written != rows {
         return None;
     }
-    encoder.finish_optimized(&targets, &icc, quality, bytes.len())
+    if requested_quality.is_some() {
+        encoder.finish_optimized(&targets, &icc, quality, bytes.len())
+    } else {
+        encoder.finish()
+    }
 }
 
 fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> Option<()> {
@@ -401,13 +411,13 @@ mod tests {
         let Some(source) = oracle("cjpeg", &["-quality", "100"], &pgm) else {
             return;
         };
-        for (scale, factor) in [("1/2", 2), ("1/4", 4), ("1/8", 8)] {
+        for (scale, side) in [("3/4", 6), ("1/2", 4), ("1/4", 2), ("1/8", 1)] {
             let Some(reference) =
                 oracle("djpeg", &["-pnm", "-grayscale", "-scale", scale], &source)
             else {
                 return;
             };
-            let (width, height) = (WIDTH.div_ceil(factor), HEIGHT.div_ceil(factor));
+            let (width, height) = ((WIDTH * side).div_ceil(8), (HEIGHT * side).div_ceil(8));
             let header = format!("P5\n{width} {height}\n255\n");
             let pixels = reference.strip_prefix(header.as_bytes()).unwrap();
             let candidate =

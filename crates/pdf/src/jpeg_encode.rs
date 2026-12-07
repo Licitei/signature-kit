@@ -218,6 +218,22 @@ impl Encoder {
         Some(())
     }
 
+    pub(crate) fn standard(
+        planes: &[Plane],
+        icc: &[&[u8]],
+        quality: u32,
+        limit: usize,
+    ) -> Option<Self> {
+        Self::with_tables(
+            planes,
+            icc,
+            quality,
+            limit,
+            standard_tables(planes.len()),
+            false,
+        )
+    }
+
     fn with_tables(
         planes: &[Plane],
         icc: &[&[u8]],

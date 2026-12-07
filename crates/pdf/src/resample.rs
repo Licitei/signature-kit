@@ -6,17 +6,58 @@
     reason = "the integer area filter is bounded by 16-bit JPEG dimensions"
 )]
 
+const WEIGHT_BITS: u32 = 14;
+const WEIGHT_ONE: u32 = 1 << WEIGHT_BITS;
+const SAMPLE_BITS: u32 = 8;
+
+#[derive(Debug)]
+struct Blend {
+    indices: [usize; 3],
+    weights: [u32; 3],
+}
+
+impl Blend {
+    fn new(index: usize, width: u32, out_width: u32) -> Self {
+        let start = u32::try_from(index).unwrap_or_default() * width;
+        let first = start / out_width;
+        let offset = start % out_width;
+        let first_end = (out_width - offset).min(width);
+        let second_end = (first_end + out_width).min(width);
+        let left = weight(first_end, width);
+        let right = weight(second_end, width);
+        let first_index = usize::try_from(first).unwrap_or_default();
+        let last = usize::try_from(width - 1).unwrap_or_default();
+        Self {
+            indices: [
+                first_index,
+                (first_index + 1).min(last),
+                (first_index + 2).min(last),
+            ],
+            weights: [left, right - left, WEIGHT_ONE - right],
+        }
+    }
+
+    fn sample(&self, row: &[u8]) -> u32 {
+        let [left, middle, right] = self.indices;
+        let [a, b, c] = self.weights;
+        let sum = u32::from(row[left]) * a + u32::from(row[middle]) * b + u32::from(row[right]) * c;
+        let shift = WEIGHT_BITS - SAMPLE_BITS;
+        (sum + (1 << (shift - 1))) >> shift
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct AreaRows {
+    blends: Vec<Blend>,
     cursor: usize,
-    height: usize,
+    height: u32,
     horizontal: Vec<u32>,
-    out_height: usize,
+    out_height: u32,
     out_width: usize,
     ready: Vec<u8>,
-    row: usize,
+    row: u32,
     vertical: Vec<u32>,
-    width: usize,
+    width: u32,
 }
 
 impl AreaRows {
@@ -37,11 +78,21 @@ impl AreaRows {
     }
 
     pub(crate) fn new(width: usize, height: usize, out_width: usize, out_height: usize) -> Self {
+        let input = u32::try_from(width).unwrap_or_default();
+        let output = u32::try_from(out_width).unwrap_or_default();
+        let blends = if out_width < width && width <= 2 * out_width {
+            (0..out_width)
+                .map(|index| Blend::new(index, input, output))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
-            width,
-            height,
+            blends,
+            width: input,
+            height: u32::try_from(height).unwrap_or_default(),
             out_width,
-            out_height,
+            out_height: u32::try_from(out_height).unwrap_or_default(),
             horizontal: vec![0; out_width],
             vertical: vec![0; out_width],
             row: 0,
@@ -51,57 +102,77 @@ impl AreaRows {
     }
 
     pub(crate) fn push(&mut self, samples: &[u8]) {
-        if self.width == self.out_width && self.height == self.out_height {
+        let out_width = u32::try_from(self.out_width).unwrap_or_default();
+        if self.width == out_width && self.height == self.out_height {
             self.ready.extend_from_slice(samples);
             return;
         }
-        let out_width = u32::try_from(self.out_width).unwrap_or_default();
-        let out_height = u32::try_from(self.out_height).unwrap_or_default();
-        let width = u32::try_from(self.width).unwrap_or_default();
-        let height = u32::try_from(self.height).unwrap_or_default();
-        if self.width == self.out_width {
+        if self.width == out_width {
             for (value, sample) in self.horizontal.iter_mut().zip(samples) {
-                *value = u32::from(*sample) * 256;
+                *value = u32::from(*sample) << SAMPLE_BITS;
             }
+        } else if self.blends.is_empty() {
+            self.resize_wide(samples, out_width);
         } else {
-            let mut pos = 0;
-            let mut edge = out_width;
-            for value in &mut self.horizontal {
-                let mut remaining = width;
-                let mut sum = 0;
-                while remaining >= edge {
-                    sum += u32::from(samples[pos]) * edge;
-                    remaining -= edge;
-                    pos += 1;
-                    edge = out_width;
-                }
-                if remaining != 0 {
-                    sum += u32::from(samples[pos]) * remaining;
-                    edge -= remaining;
-                }
-                *value = ((sum << 8_i32) + (width >> 1_i32)) / width;
+            for (value, blend) in self.horizontal.iter_mut().zip(&self.blends) {
+                *value = blend.sample(samples);
             }
         }
 
-        let row = u32::try_from(self.row).unwrap_or_default();
-        let used = (row * out_height) % height;
-        let take = (height - used).min(out_height);
-        for (sum, sample) in self.vertical.iter_mut().zip(&self.horizontal) {
-            *sum += sample * take;
-        }
-        if used + take == height {
+        let used = (self.row * self.out_height) % self.height;
+        let end = (used + self.out_height).min(self.height);
+        let contribution = weight(end, self.height) - weight(used, self.height);
+        if end == self.height {
+            let remainder = weight(used + self.out_height - end, self.height);
+            let offset = self.ready.len();
+            self.ready.resize(offset + self.out_width, 0);
+            let rounding = 1 << (WEIGHT_BITS + SAMPLE_BITS - 1);
+            for ((sum, &sample), pixel) in self
+                .vertical
+                .iter_mut()
+                .zip(&self.horizontal)
+                .zip(&mut self.ready[offset..])
+            {
+                let value =
+                    (*sum + sample * contribution + rounding) >> (WEIGHT_BITS + SAMPLE_BITS);
+                *pixel = value.to_le_bytes()[0];
+                *sum = sample * remainder;
+            }
+        } else {
             for (sum, sample) in self.vertical.iter_mut().zip(&self.horizontal) {
-                let rounded = ((*sum + (height << 7_i32)) / height) >> 8_i32;
-                self.ready.push(u8::try_from(rounded).unwrap_or_default());
-                *sum = sample * (out_height - take);
+                *sum += sample * contribution;
             }
         }
         self.row += 1;
     }
 
+    fn resize_wide(&mut self, samples: &[u8], out_width: u32) {
+        let mut pos = 0;
+        let mut edge = out_width;
+        for value in &mut self.horizontal {
+            let mut remaining = self.width;
+            let mut sum = 0;
+            while remaining >= edge {
+                sum += u32::from(samples[pos]) * edge;
+                remaining -= edge;
+                pos += 1;
+                edge = out_width;
+            }
+            if remaining != 0 {
+                sum += u32::from(samples[pos]) * remaining;
+                edge -= remaining;
+            }
+            *value = ((sum << SAMPLE_BITS) + (self.width >> 1_i32)) / self.width;
+        }
+    }
+
     pub(crate) fn rows(&self) -> &[u8] {
         &self.ready[self.cursor..]
     }
+}
+
+const fn weight(amount: u32, total: u32) -> u32 {
+    ((amount << WEIGHT_BITS) + (total >> 1_i32)) / total
 }
 
 #[cfg(test)]

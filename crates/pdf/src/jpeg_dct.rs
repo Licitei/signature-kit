@@ -95,6 +95,10 @@ pub(crate) fn inverse(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
     inverse_box::<8>(block, quant)
 }
 
+pub(crate) fn inverse_three_quarters(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    inverse_box::<6>(block, quant)
+}
+
 pub(crate) fn inverse_half(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
     inverse_box::<4>(block, quant)
 }
@@ -161,20 +165,26 @@ fn inverse_axis<const SIDE: usize>(values: &[i32; 8], basis: &[[i32; 8]; SIDE]) 
 
 const fn box_weights<const SIDE: usize>() -> [[i32; 8]; SIDE] {
     let mut basis = [[0_i32; 8]; SIDE];
-    let step = 8 / SIDE;
-    let shift = step.trailing_zeros();
     let mut position = 0;
     while position < SIDE {
         let mut frequency = 0;
         while frequency < 8 {
-            let mut index = 0;
+            let left = position * 8;
+            let right = left + 8;
+            let mut index = left / SIDE;
             let mut weight = 0_i32;
-            while index < step {
-                weight += INVERSE[position * step + index][frequency];
+            while index * SIDE < right {
+                let start = index * SIDE;
+                let end = start + SIDE;
+                let inner_left = if left > start { left } else { start };
+                let inner_right = if right < end { right } else { end };
+                let coverage = [
+                    0_i32, 1_i32, 2_i32, 3_i32, 4_i32, 5_i32, 6_i32, 7_i32, 8_i32,
+                ][inner_right - inner_left];
+                weight += coverage * INVERSE[index][frequency];
                 index += 1;
             }
-            basis[position][frequency] =
-                ((weight.abs() + ((1_i32 << shift) >> 1_i32)) >> shift) * weight.signum();
+            basis[position][frequency] = ((weight.abs() + 4_i32) >> 3_i32) * weight.signum();
             frequency += 1;
         }
         position += 1;
