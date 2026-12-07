@@ -297,7 +297,10 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
           const options = yield* withFonts(document, {
             theme: brandTheme(brand.value),
             metadata: { title: "Papel timbrado" },
-          }).pipe(Effect.provideService(FontLibrary, library));
+          }).pipe(
+            // [allow-provide: docs tool hands its loaded font library to the composer]
+            Effect.provideService(FontLibrary, library),
+          );
           const revision = yield* client.composePdf({ document, options });
           const preview = yield* client
             .renderPage({ handle: revision.handle, pageIndex: 0, scale: 1.4 })
