@@ -166,6 +166,11 @@ const NAMED_COLORS: &[(&str, u32)] = &[
     ("yellow", 0x00ff_ff00),
     ("yellowgreen", 0x009a_cd32),
 ];
+const POW10: [f64; 23] = [
+    1e0_f64, 1e1_f64, 1e2_f64, 1e3_f64, 1e4_f64, 1e5_f64, 1e6_f64, 1e7_f64, 1e8_f64, 1e9_f64,
+    1e10_f64, 1e11_f64, 1e12_f64, 1e13_f64, 1e14_f64, 1e15_f64, 1e16_f64, 1e17_f64, 1e18_f64,
+    1e19_f64, 1e20_f64, 1e21_f64, 1e22_f64,
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SvgError {
@@ -1046,7 +1051,7 @@ impl<'src> Scanner<'src> {
                 self.position = mark;
             }
         }
-        let value: f64 = self.text.get(start..self.position)?.parse().ok()?;
+        let value = decimal(self.text.get(start..self.position)?)?;
         (value.is_finite() && value.abs() <= MAX_NUMBER).then_some(value)
     }
 
@@ -1423,23 +1428,25 @@ pub(crate) fn parse(source: &[u8]) -> Result<Vector, SvgError> {
         .attribute("viewBox")
         .and_then(view_box)
         .map_or(size, |[_, _, width, height]| [width, height]);
-    let mut rules = Vec::new();
+    let mut parsed = Vec::new();
     for element in elements.iter().filter(|element| element.name == "style") {
         for &chunk in &element.text {
-            stylesheet(chunk, &mut rules)?;
+            stylesheet(chunk, &mut parsed)?;
         }
     }
-    rules.sort_by_key(|rule| rule.selector.specificity());
-    let ids = elements
-        .iter()
-        .enumerate()
-        .rev()
-        .filter_map(|(index, element)| {
-            element
-                .attribute("id")
-                .map(|id| (id.trim().to_owned(), index))
-        })
-        .collect();
+    let mut levels: [Vec<Rule<'_>>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for rule in parsed {
+        if let Some(level) = levels.get_mut(usize::from(rule.selector.specificity())) {
+            level.push(rule);
+        }
+    }
+    let rules: Vec<Rule<'_>> = levels.into_iter().flatten().collect();
+    let mut ids = BTreeMap::new();
+    for (index, element) in elements.iter().enumerate() {
+        if let Some(id) = element.attribute("id") {
+            let _first: &mut usize = ids.entry(id.trim().to_owned()).or_insert(index);
+        }
+    }
     let document = Document {
         elements,
         ids,
@@ -1542,10 +1549,8 @@ fn apply_stroke(document: &Document<'_>, state: &mut State<'_>, name: &str, valu
             };
         }
         "stroke-miterlimit" => {
-            if let Some(limit) = value
-                .parse::<f64>()
-                .ok()
-                .filter(|limit| limit.is_finite() && *limit >= 1.0_f64)
+            if let Some(limit) =
+                decimal(value).filter(|limit| limit.is_finite() && *limit >= 1.0_f64)
             {
                 state.miter = limit;
             }
@@ -1637,8 +1642,8 @@ fn color(value: &str) -> Option<u32> {
 
 fn channel(text: &str) -> Option<u8> {
     let value = match text.strip_suffix('%') {
-        Some(percent) => percent.parse::<f64>().ok()? / 100.0_f64 * 255.0_f64,
-        None => text.parse::<f64>().ok()?,
+        Some(percent) => decimal(percent)? / 100.0_f64 * 255.0_f64,
+        None => decimal(text)?,
     };
     if !value.is_finite() {
         return None;
@@ -1705,6 +1710,78 @@ fn dashes(document: &Document<'_>, value: &str) -> Option<Vec<f64>> {
         list.extend_from_within(..);
     }
     Some(list)
+}
+
+fn decimal(text: &str) -> Option<f64> {
+    let bytes = text.trim().as_bytes();
+    let (negative, mut rest) = match bytes.split_first() {
+        Some((b'-', tail)) => (true, tail),
+        Some((b'+', tail)) => (false, tail),
+        _ => (false, bytes),
+    };
+    let mut mantissa = 0.0_f64;
+    let mut significant = 0_u32;
+    let mut scale = 0_i32;
+    let mut digits = 0_u32;
+    let mut fraction = false;
+    while let Some((&byte, tail)) = rest.split_first() {
+        match byte {
+            b'0'..=b'9' => {
+                digits = digits.saturating_add(1);
+                if significant < 17 {
+                    mantissa = mantissa * 10.0_f64 + f64::from(byte.wrapping_sub(b'0'));
+                    if mantissa > 0.0_f64 {
+                        significant = significant.saturating_add(1);
+                    }
+                    if fraction {
+                        scale = scale.saturating_sub(1);
+                    }
+                } else if !fraction {
+                    scale = scale.saturating_add(1);
+                }
+            }
+            b'.' if !fraction => fraction = true,
+            _ => break,
+        }
+        rest = tail;
+    }
+    if digits == 0 {
+        return None;
+    }
+    if let Some((b'e' | b'E', tail)) = rest.split_first() {
+        let (sign, mut remaining) = match tail.split_first() {
+            Some((b'-', after)) => (-1_i32, after),
+            Some((b'+', after)) => (1_i32, after),
+            _ => (1_i32, tail),
+        };
+        let mut exponent = 0_i32;
+        let mut seen = false;
+        while let Some((&byte @ b'0'..=b'9', after)) = remaining.split_first() {
+            exponent = exponent
+                .saturating_mul(10_i32)
+                .saturating_add(i32::from(byte.wrapping_sub(b'0')));
+            seen = true;
+            remaining = after;
+        }
+        if !seen {
+            return None;
+        }
+        rest = remaining;
+        scale = scale.saturating_add(sign.saturating_mul(exponent));
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    let power = POW10
+        .get(usize::try_from(scale.unsigned_abs()).ok()?)
+        .copied();
+    let magnitude = match power {
+        Some(factor) if scale >= 0_i32 => mantissa * factor,
+        Some(factor) => mantissa / factor,
+        None if scale < 0_i32 || mantissa == 0.0_f64 => 0.0_f64,
+        None => return None,
+    };
+    Some(if negative { -magnitude } else { magnitude })
 }
 
 fn decode(raw: &str) -> Result<Cow<'_, str>, SvgError> {
@@ -1988,8 +2065,8 @@ fn multiply(outer: [f64; 6], inner: [f64; 6]) -> [f64; 6] {
 
 fn opacity(value: &str) -> Option<f64> {
     let parsed = match value.strip_suffix('%') {
-        Some(percent) => percent.trim().parse::<f64>().ok()? / 100.0_f64,
-        None => value.parse::<f64>().ok()?,
+        Some(percent) => decimal(percent)? / 100.0_f64,
+        None => decimal(value)?,
     };
     parsed.is_finite().then(|| parsed.clamp(0.0_f64, 1.0_f64))
 }
@@ -2534,6 +2611,40 @@ mod tests {
         let tail = bytes.split_off(at.min(bytes.len()));
         bytes.extend_from_slice(chunk);
         bytes.extend(tail);
+    }
+
+    #[test]
+    fn decimals_match_the_standard_parser() {
+        for text in [
+            "0",
+            "-0",
+            "1",
+            "+2.5",
+            ".5",
+            "5.",
+            "-.25",
+            "12.75e2",
+            "3E-2",
+            "1e+3",
+            "0.000001",
+            "1234567.125",
+            "9.999999",
+            "0.1",
+            "0.2",
+            "0.3",
+            "17.000000000000000001",
+            "6e-30",
+        ] {
+            let expected: f64 = text.parse().unwrap_or(f64::NAN);
+            let parsed = decimal(text).unwrap_or(f64::NAN);
+            assert!(
+                (parsed - expected).abs() <= expected.abs() * 1e-15 + 1e-20,
+                "{text}: {parsed} != {expected}"
+            );
+        }
+        for text in ["", ".", "-", "1e", "1e+", "1.2.3", "1x", "e5", "1e99"] {
+            assert_eq!(decimal(text), None, "{text}");
+        }
     }
 
     #[test]

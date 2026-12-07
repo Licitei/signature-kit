@@ -35,12 +35,15 @@ fn segments(out: &mut String, path: &[Segment]) {
 }
 
 fn function(pdf: &mut Composition, gradient: &Gradient) -> u32 {
+    let mut floor = 0.0_f64;
     let mut stops: Vec<(f64, u32)> = gradient
         .stops
         .iter()
-        .map(|stop| (stop.offset.clamp(0.0_f64, 1.0_f64), stop.color))
+        .map(|stop| {
+            floor = stop.offset.clamp(0.0_f64, 1.0_f64).max(floor);
+            (floor, stop.color)
+        })
         .collect();
-    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     if stops.is_empty() {
         stops.push((0.0_f64, 0));
     }

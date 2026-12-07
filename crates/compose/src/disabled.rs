@@ -7,10 +7,16 @@ use crate::layout::Area;
 #[derive(Debug)]
 pub(crate) struct Graphic<'data>(Infallible, PhantomData<&'data ()>);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Vector(Infallible);
 
+pub(crate) type SharedVector = Vector;
+
 pub(crate) const fn form(_pdf: &mut Composition, vector: &Vector) -> u32 {
+    match vector.0 {}
+}
+
+pub(crate) const fn key(vector: &Vector) -> usize {
     match vector.0 {}
 }
 

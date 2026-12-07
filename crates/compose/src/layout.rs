@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::figure;
 use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
 use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
-use crate::vector::Vector;
+use crate::vector::SharedVector;
 
 pub(crate) const NO_COLOR: u32 = u32::MAX;
 
@@ -45,7 +45,7 @@ pub(crate) enum Paint<'doc> {
             reason = "graphics are laid out only when the graphics feature is enabled"
         )
     )]
-    Vector(Rc<Vector>),
+    Vector(SharedVector),
 }
 
 #[derive(Clone, Copy, Debug)]

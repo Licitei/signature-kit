@@ -1,6 +1,5 @@
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::rc::Rc;
 use core::fmt::{Result as FmtResult, Write as _};
 use core::mem;
 use std::collections::HashMap;
@@ -17,6 +16,7 @@ use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 use crate::spec::{PathCommand, TextStyle, link_allowed};
 use crate::text::{Letter, Line, Symbol, glyph};
+use crate::vector;
 
 #[derive(Clone, Copy)]
 enum AnchorKind {
@@ -41,7 +41,7 @@ struct Writer<'data> {
     links: &'data [&'data str],
     opacities: BTreeMap<u16, u32>,
     pdf: Composition,
-    vectors: BTreeMap<usize, (usize, u32)>,
+    vectors: Vec<(usize, u32)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -300,14 +300,14 @@ impl Writer<'_> {
                 }
             }
             Paint::Vector(vector) => {
-                let key = Rc::as_ptr(vector).addr();
+                let key = vector::key(vector);
                 let next = self.vectors.len();
-                let known = self.vectors.get(&key).map(|&(name, _)| name);
+                let known = self.vectors.iter().position(|&(seen, _)| seen == key);
                 let name = if let Some(name) = known {
                     name
                 } else {
                     let reference = forms::form(&mut self.pdf, vector);
-                    let _previous = self.vectors.insert(key, (next, reference));
+                    self.vectors.push((key, reference));
                     next
                 };
                 forms::place(out, page.height, area, vector, name);
@@ -783,7 +783,7 @@ pub(crate) fn write(
         links,
         opacities: BTreeMap::new(),
         pdf: Composition::default(),
-        vectors: BTreeMap::new(),
+        vectors: Vec::new(),
     };
     let root = writer.pdf.reserve();
     let parent = writer.pdf.reserve();
@@ -827,9 +827,7 @@ pub(crate) fn write(
             let _written: FmtResult = write!(xobjects, "/Im{image} {reference} 0 R ");
         }
     }
-    let mut vectors: Vec<(usize, u32)> = writer.vectors.values().copied().collect();
-    vectors.sort_unstable();
-    for (name, reference) in vectors {
+    for (name, &(_, reference)) in writer.vectors.iter().enumerate() {
         let _written: FmtResult = write!(xobjects, "/Vg{name} {reference} 0 R ");
     }
     let mut opacities = String::new();
@@ -933,7 +931,7 @@ mod tests {
             links: &[],
             opacities: BTreeMap::new(),
             pdf: Composition::default(),
-            vectors: BTreeMap::new(),
+            vectors: Vec::new(),
         };
         let mut contents = String::new();
         let mut annotations = Vec::new();

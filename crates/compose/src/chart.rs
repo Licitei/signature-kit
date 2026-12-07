@@ -947,11 +947,15 @@ const fn solid_path(segments: Vec<Segment>, fill: u32, alpha: f64) -> Op {
 }
 
 fn stack_ends(ends: Vec<(f64, Text)>, plot: Plot, height: f64) -> Vec<(f64, Text)> {
-    let mut stacked: Vec<(f64, Text)> = ends
-        .into_iter()
-        .map(|(up, text)| (plot.at([1.0_f64, up])[1], text))
-        .collect();
-    stacked.sort_by(|first, second| first.0.total_cmp(&second.0));
+    let mut stacked: Vec<(f64, Text)> = Vec::with_capacity(ends.len());
+    for (up, text) in ends {
+        let middle = plot.at([1.0_f64, up])[1];
+        let at = stacked
+            .iter()
+            .rposition(|(placed, _)| placed.total_cmp(&middle).is_le())
+            .map_or(0, |found| found.saturating_add(1));
+        stacked.insert(at, (middle, text));
+    }
     let mut floor = 0.0_f64;
     for (middle, text) in &mut stacked {
         let top = (*middle - text.height * 0.5_f64).max(floor);

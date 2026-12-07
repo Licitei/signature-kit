@@ -1,3 +1,5 @@
+use alloc::rc::Rc;
+
 pub(crate) const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,4 +69,10 @@ pub(crate) struct Vector {
     pub(crate) height: f64,
     pub(crate) ops: Vec<Op>,
     pub(crate) width: f64,
+}
+
+pub(crate) type SharedVector = Rc<Vector>;
+
+pub(crate) fn key(vector: &SharedVector) -> usize {
+    Rc::as_ptr(vector).addr()
 }
