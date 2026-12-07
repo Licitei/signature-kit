@@ -171,11 +171,11 @@ export class MarkElement<out Msg, out R = never> extends PdfVoid<Msg, R, "mark">
   }
 }
 
-export class FieldElement<
-  out Msg,
-  out R = never,
-  out Tag extends string = string,
-> extends PdfVoid<Msg, R, Tag> {
+export class FieldElement<out Msg, out R = never, out Tag extends string = string> extends PdfVoid<
+  Msg,
+  R,
+  Tag
+> {
   declare readonly "~With"?: FieldElement<Msg, R | this["~Add"], Tag>;
   name(value: string): this {
     return this.prop("name", value);
@@ -565,7 +565,10 @@ const lower = (
           kind: "field",
           fieldType: node.tag === "checkbox" ? "checkbox" : "text",
           name: props.name,
-          style: node.tag === "checkbox" ? { width: 12, height: 12, ...style } : { height: 22, ...style },
+          style:
+            node.tag === "checkbox"
+              ? { width: 12, height: 12, ...style }
+              : { height: 22, ...style },
           ...optional("value", props.value),
           ...optional("checked", props.checked),
           ...optional("multiline", props.multiline),

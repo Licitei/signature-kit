@@ -7,7 +7,13 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyIndependently } from "../../../../tooling/testing/verify-pdf.ts";
-import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  pdfEngineLayer,
+  webCryptoLayer,
+} from "../../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../../src/pdf-signatures.js";
 import { composeView } from "../../dist/pdf-ui.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
@@ -21,11 +27,15 @@ const files = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFile
 );
 const signing = pdfSignaturesLayer.pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer()),
+  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
   Layer.provideMerge(composeFileLayer.pipe(Layer.provide(NodeServices.layer))),
 );
-const layer = Layer.mergeAll(files, signing, fontLibraryFileLayer.pipe(Layer.provide(NodeServices.layer)));
+const layer = Layer.mergeAll(
+  files,
+  signing,
+  fontLibraryFileLayer.pipe(Layer.provide(NodeServices.layer)),
+);
 const tools = ["qpdf", "pdfinfo", "pdftotext", "pdffonts", "pdfdetach", "pdfsig"];
 const available = tools.every(
   (name) => spawnSync(name, [name === "qpdf" ? "--version" : "-v"]).error === undefined,
@@ -69,7 +79,9 @@ it.effect.skipIf(!available)(
         expect(attachments).toContain("planilha-de-precos.csv");
         const text = words(yield* run("pdftotext", [file, "-"]));
         expect(text).toContain("Sumário".toUpperCase());
-        expect(text.indexOf("1. Preâmbulo")).toBeLessThan(text.indexOf("9. Das disposições gerais"));
+        expect(text.indexOf("1. Preâmbulo")).toBeLessThan(
+          text.indexOf("9. Das disposições gerais"),
+        );
         expect(text).toContain("compras@prefeitura.example.gov.br");
         expect(text.replace(/\s+/g, "")).toContain("https://compras.example.gov.br/pregao-12-2026");
         expect(text).toContain("12.345.678/0001-90");
