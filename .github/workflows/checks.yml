@@ -294,6 +294,7 @@ jobs:
             --harness filters::proofs::png_reconstruction_matches_the_png_specification \
             --harness filters::proofs::packed_samples_round_trip_and_leave_neighbours_alone \
             --harness filters::proofs::ascii_hex_output_respects_its_budget \
+            --harness filters::proofs::run_length_output_respects_its_budget \
             --harness filters::proofs::ascii85_full_groups_decode_to_big_endian_words \
             --harness inflate::proofs::bit_reader_returns_bits_lsb_first_and_never_overreads
 
