@@ -13,6 +13,8 @@ use crate::function::Function;
 use crate::glyph::parse_type1;
 use crate::inflate::{inflate, inflate_prefix};
 use crate::inspection::{InspectOptions, Limits};
+use crate::jpeg_decode::Decoder;
+use crate::jpeg_transcode::transcode;
 use crate::layout::{self, TextOptions};
 use crate::lazy::{Lazy, Plan, Tuning};
 use crate::object::{Object, Resolver, Stream};
@@ -322,6 +324,42 @@ fn content(data: &[u8]) {
     }
 }
 
+fn jpeg(data: &[u8]) {
+    let Some((&[flags, quality, width_lo, width_hi, height_lo, height_hi], body)) =
+        data.split_first_chunk::<6>()
+    else {
+        return;
+    };
+    let transform = flags & 1 == 1;
+    let Some(decoder) = Decoder::new(body, transform) else {
+        return;
+    };
+    let input = (decoder.frame.width, decoder.frame.height);
+    let components = decoder.frame.planes().count();
+    drop(decoder);
+    let output = if flags & 2 == 2 {
+        (
+            usize::from(u16::from_le_bytes([width_lo, width_hi])),
+            usize::from(u16::from_le_bytes([height_lo, height_hi])),
+        )
+    } else {
+        (
+            input
+                .0
+                .saturating_mul(usize::from(width_lo).saturating_add(1))
+                .div_ceil(256),
+            input
+                .1
+                .saturating_mul(usize::from(height_lo).saturating_add(1))
+                .div_ceil(256),
+        )
+    };
+    let requested = (flags & 4 == 4).then_some(u32::from(quality));
+    drop(transcode(
+        body, components, input, output, requested, transform,
+    ));
+}
+
 #[inline]
 pub fn decoders(data: &[u8]) {
     let Some((&mode, rest)) = data.split_first() else {
@@ -340,6 +378,7 @@ pub fn decoders(data: &[u8]) {
         6 => drop(parse_type1(rest)),
         7 => ciphers(rest),
         8 => content(rest),
+        9 => jpeg(rest),
         _ => drop(Parser::new(rest, 0, 64, true).parse_object()),
     }
 }
