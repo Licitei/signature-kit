@@ -1,0 +1,161 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Exit, Layer, Schema } from "effect";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { compose, Document, Page, Text } from "../../dist/compose.js";
+import {
+  Barcode,
+  Chart,
+  ChartSpecSchema,
+  formatDate,
+  formatNumber,
+  QrCode,
+  Svg,
+} from "../../dist/graphics.js";
+import { composeFileLayer } from "../../dist/wasm/compose.js";
+import { companyLogo, graphicsReport } from "./graphics-report.js";
+
+const layer = composeFileLayer.pipe(Layer.provide(NodeServices.layer));
+const installed = (name: string, flag: string) => spawnSync(name, [flag]).status === 0;
+const poppler = installed("qpdf", "--version") && installed("pdftotext", "-v") && installed("pdftoppm", "-v");
+const zbar = installed("zbarimg", "--version");
+
+const run = (name: string, args: readonly string[]) => {
+  const result = spawnSync(name, args, { encoding: "utf8", timeout: 60000 });
+  expect(result.error).toBeUndefined();
+  return result;
+};
+
+const directory = Effect.acquireRelease(
+  Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-graphics-"))),
+  (path) => Effect.promise(() => rm(path, { recursive: true })),
+);
+
+const save = (pdf: Uint8Array) =>
+  Effect.gen(function* () {
+    const folder = yield* directory;
+    const file = join(folder, "document.pdf");
+    yield* Effect.promise(() => writeFile(file, pdf));
+    return { folder, file };
+  });
+
+describe("pt-BR formatting", () => {
+  it("formats currency, percentages, compact values and dates", () => {
+    expect(formatNumber(1234.5, { style: "currency" })).toBe("R$ 1.234,50");
+    expect(formatNumber(0.236, { style: "percent", fractionDigits: 1 })).toBe("23,6%");
+    expect(formatNumber(18_420_000, { style: "compact" })).toBe("18,4 mi");
+    expect(formatNumber(4.2, { fractionDigits: 1, suffix: " dias" })).toBe("4,2 dias");
+    expect(formatDate("2026-12-07")).toBe("07/12/2026");
+  });
+});
+
+describe("chart specs", () => {
+  it("rejects specs outside the schema", () => {
+    const decode = Schema.decodeUnknownExit(ChartSpecSchema);
+    expect(Exit.isFailure(decode({ type: "bar", categories: [], series: [] }))).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decode({ type: "pie", slices: [{ label: "A", value: 1 }], title: "Ok" }),
+      ),
+    ).toBe(true);
+  });
+
+  it("lowers a bar chart to nice ticks and labelled marks", () => {
+    const node = Chart({
+      type: "bar",
+      categories: ["A", "B", "C"],
+      series: [{ name: "Total", values: [12, 37, 21] }],
+    });
+    const json = JSON.stringify(node);
+    for (const tick of ["0", "10", "20", "30", "40"]) expect(json).toContain(`"label":"${tick}"`);
+    expect(json).toContain('"placement":"cap"');
+    expect(json.match(/"kind":"bar"/g)?.length).toBe(3);
+  });
+});
+
+describe("graphics rendering", () => {
+  it.effect.skipIf(!poppler)("renders the synthetic report with extractable labels", () =>
+    Effect.gen(function* () {
+      const pdf = yield* compose(graphicsReport());
+      expect(yield* compose(graphicsReport())).toEqual(pdf);
+      const { file } = yield* save(pdf);
+      expect(run("qpdf", ["--check", file]).status).toBe(0);
+      const text = run("pdftotext", ["-layout", file, "-"]).stdout;
+      for (const label of [
+        "Relatório de Licitações",
+        "Licitações disputadas",
+        "Pregão eletrônico",
+        "Vencidas",
+        "Resultado das disputas",
+        "R$ 18.420.000",
+        "jan 2026",
+        "Secretaria de Infraestrutura",
+        "Verifique a autenticidade",
+      ])
+        expect(text).toContain(label);
+    }).pipe(Effect.provide(layer), Effect.scoped),
+  );
+
+  it.effect.skipIf(!poppler || !zbar)("draws QR Code and barcodes an independent decoder reads", () =>
+    Effect.gen(function* () {
+      const url = "https://verifica.exemplo.com.br/v?id=ação-0148";
+      const document = Document(
+        Page([
+          QrCode(url, { errorCorrection: "Q", style: { width: 150 } }),
+          Text(" "),
+          Barcode("RL2026-0148-9F2C", { height: 50, style: { width: 260 } }),
+          Text(" "),
+          Barcode("400638133393", { symbology: "ean13", height: 60, style: { width: 200 } }),
+          Text(" "),
+          Barcode("23793381286008301234567890123456789012345678", {
+            symbology: "itf",
+            height: 50,
+            humanReadable: false,
+            style: { width: 400 },
+          }),
+        ]),
+      );
+      const { folder, file } = yield* save(yield* compose(document));
+      expect(run("pdftoppm", ["-r", "200", "-png", file, join(folder, "page")]).status).toBe(0);
+      const [image] = (yield* Effect.promise(() => readdir(folder))).filter((name) =>
+        name.endsWith(".png"),
+      );
+      const decoded = run("zbarimg", ["--raw", "-q", join(folder, image ?? "")]).stdout;
+      expect(decoded).toContain(url);
+      expect(decoded).toContain("RL2026-0148-9F2C");
+      expect(decoded).toContain("4006381333931");
+      expect(decoded).toContain("23793381286008301234567890123456789012345678");
+    }).pipe(Effect.provide(layer), Effect.scoped),
+  );
+
+  it.effect("keeps SVG logos vector and rejects SVG text with a typed failure", () =>
+    Effect.gen(function* () {
+      const pdf = yield* compose(Document(Page([Svg(companyLogo, { width: 220 })])));
+      const body = new TextDecoder("latin1").decode(pdf);
+      expect(body).toContain("/Subtype /Form");
+      expect(body).toContain("/ShadingType 2");
+      expect(body).not.toContain("/Subtype /Image");
+      const failure = yield* compose(
+        Document(Page([Svg('<svg viewBox="0 0 10 10"><text>oi</text></svg>')])),
+      ).pipe(Effect.flip);
+      expect(failure._tag).toBe("ComposeError");
+      expect(failure.reason).toContain("SVG");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("rejects payloads a barcode cannot carry", () =>
+    Effect.gen(function* () {
+      const failure = yield* compose(
+        Document(Page([Barcode("12345", { symbology: "ean13" })])),
+      ).pipe(Effect.flip);
+      expect(failure._tag).toBe("ComposeError");
+      const odd = yield* compose(Document(Page([Barcode("123", { symbology: "itf" })]))).pipe(
+        Effect.flip,
+      );
+      expect(odd._tag).toBe("ComposeError");
+    }).pipe(Effect.provide(layer)),
+  );
+});

@@ -105,6 +105,10 @@
       "types": "./dist/templates.d.ts",
       "import": "./dist/templates.js"
     },
+    "./graphics": {
+      "types": "./dist/graphics.d.ts",
+      "import": "./dist/graphics.js"
+    },
     "./letterheads": {
       "types": "./dist/letterheads.d.ts",
       "import": "./dist/letterheads.js"

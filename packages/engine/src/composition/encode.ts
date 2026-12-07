@@ -7,6 +7,9 @@ import type {
   ComposeOptions,
   Inline,
   PathCommand,
+  PlotAxis,
+  PlotLabel,
+  PlotMark,
   Style,
   TextStyle,
 } from "./config.js";
@@ -29,6 +32,12 @@ const align = ["stretch", "start", "center", "end", "baseline"];
 const textAlign = ["left", "center", "right", "justify"];
 const controls = ["span", "hardBreak", "softBreak", "pageNumber", "totalPages"];
 const noColor = 0xffffffff;
+const symbologies = ["qr", "code128", "ean13", "itf"];
+const levels = ["L", "M", "Q", "H"];
+const hatches = ["none", "forward", "backward", "cross", "horizontal"];
+const ends = ["none", "top", "right", "bottom", "left"];
+const shapes = ["circle", "square", "diamond", "triangle"];
+const placements = ["above", "right", "center", "below", "left", "end", "cap", "tip", "middle"];
 const utf8 = new TextEncoder();
 
 class Wire {
@@ -280,6 +289,157 @@ class Encoder {
         style(wire, node.style, this.colors);
         wire.text(node.uri);
         yield* this.children(node.children, appearance, depth + 1);
+        return;
+      case "svg":
+      case "code":
+      case "plot":
+        wire.byte(20);
+        style(wire, node.style, this.colors);
+        wire.blob(yield* this.graphic(node, appearance));
+        return;
+    }
+  }
+
+  private *graphic(
+    node: Extract<ComposeNode, { readonly kind: "svg" | "code" | "plot" }>,
+    appearance: TextStyle,
+  ) {
+    const payload = new Wire();
+    switch (node.kind) {
+      case "svg":
+        payload.byte(0);
+        payload.bytes(utf8.encode(node.source));
+        break;
+      case "code":
+        payload.byte(1);
+        payload.byte(symbologies.indexOf(node.symbology));
+        payload.byte(levels.indexOf(node.errorCorrection ?? "M"));
+        payload.word(color(this.colors, node.color ?? appearance.color ?? "ink"));
+        payload.text(node.data);
+        break;
+      case "plot":
+        payload.byte(2);
+        payload.byte(node.polar ? 1 : 0);
+        payload.number(node.aspect);
+        payload.word(color(this.colors, node.surface ?? "white"));
+        payload.word(color(this.colors, node.grid ?? "line"));
+        yield* this.axis(payload, node.left, appearance);
+        yield* this.axis(payload, node.bottom, appearance);
+        payload.word(node.marks.length);
+        for (const mark of node.marks) this.mark(payload, mark);
+        payload.word(node.labels.length);
+        for (const label of node.labels) yield* this.label(payload, label, appearance);
+        break;
+    }
+    return payload.finish();
+  }
+
+  private *label(payload: Wire, label: PlotLabel, parent: TextStyle) {
+    for (const value of label.anchor) payload.number(value);
+    for (const value of label.bounds ?? [0, 0, 0, 0]) payload.number(value);
+    payload.byte(placements.indexOf(label.placement));
+    payload.word(label.insideColor === undefined ? noColor : color(this.colors, label.insideColor));
+    yield* this.plain(payload, label.text, {
+      ...parent,
+      color: "ink",
+      fontSize: "caption",
+      ...label.style,
+    });
+  }
+
+  private *axis(payload: Wire, axis: PlotAxis, parent: TextStyle) {
+    payload.byte(
+      (axis.grid === true ? 1 : 0) | (axis.band === true ? 4 : 0) | (axis.wrap === true ? 8 : 0),
+    );
+    payload.word(axis.ticks.length);
+    for (const tick of axis.ticks) {
+      payload.number(tick.position);
+      yield* this.plain(payload, tick.label, {
+        ...parent,
+        color: "muted",
+        fontSize: "caption",
+        ...axis.style,
+      });
+    }
+  }
+
+  private *plain(payload: Wire, text: string, appearance: TextStyle) {
+    const family = appearance.family ?? this.family;
+    const fontStyle = appearance.fontStyle ?? "normal";
+    const weight = appearance.fontWeight ?? 400;
+    const face = this.face({ family, style: fontStyle, weight });
+    if (face === undefined) {
+      return yield* new ComposeError({
+        code: "invalidFont",
+        reason: `Missing font face ${family} ${weight} ${fontStyle}`,
+      });
+    }
+    payload.word(face);
+    payload.number(fontSize(appearance.fontSize ?? "caption"));
+    payload.number(appearance.letterSpacing ?? 0);
+    payload.word(color(this.colors, appearance.color ?? "ink"));
+    payload.text(text);
+  }
+
+  private units(payload: Wire, values: readonly (readonly number[])[]): void {
+    payload.word(values.length);
+    for (const point of values) for (const value of point) payload.number(value);
+  }
+
+  private dash(payload: Wire, values: readonly number[] | undefined): void {
+    payload.word(values?.length ?? 0);
+    for (const value of values ?? []) payload.number(value);
+  }
+
+  private mark(payload: Wire, mark: PlotMark): void {
+    const { colors } = this;
+    switch (mark.kind) {
+      case "bar":
+        payload.byte(0);
+        for (const value of mark.bounds) payload.number(value);
+        payload.word(color(colors, mark.fill));
+        payload.byte(hatches.indexOf(mark.hatch ?? "none"));
+        payload.byte(ends.indexOf(mark.end ?? "none"));
+        payload.number(mark.thickness ?? 0);
+        return;
+      case "line":
+        payload.byte(1);
+        this.units(payload, mark.points);
+        payload.word(color(colors, mark.color));
+        payload.number(mark.width ?? 1.5);
+        this.dash(payload, mark.dash);
+        payload.byte(mark.smooth === true ? 1 : 0);
+        return;
+      case "area":
+        payload.byte(2);
+        this.units(payload, mark.upper);
+        this.units(payload, mark.lower);
+        payload.word(color(colors, mark.fill));
+        payload.number(mark.opacity ?? 0.12);
+        payload.byte(mark.smooth === true ? 1 : 0);
+        return;
+      case "dot":
+        payload.byte(3);
+        for (const value of mark.center) payload.number(value);
+        payload.number(mark.radius);
+        payload.word(color(colors, mark.fill));
+        payload.byte(shapes.indexOf(mark.shape ?? "circle"));
+        return;
+      case "rule":
+        payload.byte(4);
+        payload.byte(mark.orientation === "vertical" ? 1 : 0);
+        payload.number(mark.position);
+        payload.word(color(colors, mark.color));
+        payload.number(mark.width ?? 0.75);
+        this.dash(payload, mark.dash);
+        return;
+      case "wedge":
+        payload.byte(5);
+        payload.number(mark.start);
+        payload.number(mark.end);
+        payload.number(mark.inner ?? 0);
+        payload.word(color(colors, mark.fill));
+        payload.byte(hatches.indexOf(mark.hatch ?? "none"));
         return;
     }
   }
