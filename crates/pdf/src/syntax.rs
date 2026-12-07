@@ -1102,6 +1102,20 @@ fn object_tail(data: &[u8], from: usize) -> usize {
 }
 
 #[inline(never)]
+pub(crate) fn parse_object_head(
+    data: &[u8],
+    offset: usize,
+    max_depth: usize,
+) -> Option<(ObjRef, Object, bool)> {
+    let (obj_ref, body) = parse_object_header(data, offset)?;
+    let mut parser = Parser::new(data, body, max_depth, true);
+    parser.skip_whitespace();
+    let object = parser.parse_object().ok()?;
+    let after = skip_whitespace_at(data, parser.position());
+    let stream = matches!(object, Object::Dict(_)) && keyword_at(data, after, b"stream");
+    (after.saturating_add(6) <= data.len()).then_some((obj_ref, object, stream))
+}
+
 pub(crate) fn parse_indirect_object(
     data: &[u8],
     offset: usize,
