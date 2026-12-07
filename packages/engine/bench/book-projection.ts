@@ -32,7 +32,9 @@ export function bookProjection(index: Uint8Array) {
   const owned = new Set(contentRefs);
   owned.delete(ABSENT);
   return (pdf: Uint8Array, range: PdfCoreBookRange) => {
-    const from = Math.floor(Math.max(0, range.start - window) / window) * window;
+    const previous = Math.floor(Math.max(0, range.start - 1) / window) * window;
+    const partial = range.start % window !== 0 && previous + window > pages;
+    const from = partial ? Math.max(0, previous - window) : previous;
     const through = Math.floor((range.end + window) / window) * window;
     const selected = new Set(contentRefs.slice(from, through));
     const segments: number[] = [];

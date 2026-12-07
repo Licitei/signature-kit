@@ -17,7 +17,7 @@ use crate::num::{sort_unstable_with, widen};
 use crate::object::{Dict, ObjRef, Object, Resolver as _};
 use crate::syntax::{
     find_bytes, is_regular, is_whitespace, keyword_at, parse_indirect_object, parse_object_header,
-    skip_whitespace_at,
+    read_unsigned, skip_whitespace_at,
 };
 
 const DIGIT_BITS: u32 = 11;
@@ -26,6 +26,26 @@ const DIGIT_MASK: usize = BUCKETS - 1;
 const MIN_SELECTIVE_BUDGET: usize = 2 * 1024 * 1024;
 const MIN_PROBE: usize = 128;
 const ROUND_SLACK: usize = 256;
+const XREF_ENTRY_BYTES: usize = 20;
+const TEXT_SKIPPED_KEYS: [&[u8]; 17] = [
+    b"BG",
+    b"BG2",
+    b"ColorSpace",
+    b"Group",
+    b"HT",
+    b"Metadata",
+    b"OPI",
+    b"Pattern",
+    b"PieceInfo",
+    b"Popup",
+    b"Properties",
+    b"SMask",
+    b"Shading",
+    b"TR",
+    b"TR2",
+    b"UCR",
+    b"UCR2",
+];
 
 #[derive(Debug)]
 #[expect(
@@ -276,6 +296,7 @@ struct Frontier {
     jobs: Vec<Job>,
     pages: Vec<(usize, Page)>,
     pending: Vec<ObjRef>,
+    render: bool,
     scanned: HashSet<u32>,
     selection: PageRequest<Vec<u32>>,
     visited: HashSet<u32>,
@@ -295,7 +316,7 @@ impl Frontier {
                 let before = sparse.misses();
                 let object = document.load_transient(reference)?;
                 if sparse.misses() == before {
-                    collect(&object, &mut self.pending);
+                    collect(&object, &mut self.pending, self.render);
                 } else {
                     retry.push(reference);
                 }
@@ -330,6 +351,15 @@ impl Frontier {
         parent: Rc<Object>,
     ) -> Outcome<Option<(ObjRef, Rc<Object>)>> {
         let before = sparse.misses();
+        if !self.render {
+            let subtype = document.stream_subtype(&Object::Ref(reference))?;
+            if sparse.misses() != before {
+                return Ok(Some((reference, parent)));
+            }
+            if subtype.as_deref() != Some(b"Form") {
+                return Ok(None);
+            }
+        }
         let object = document.load_transient(reference)?;
         if sparse.misses() != before {
             return Ok(Some((reference, parent)));
@@ -337,7 +367,7 @@ impl Frontier {
         if let Object::Stream(stream) = &*object
             && stream.dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Form")
         {
-            collect(&object, &mut self.pending);
+            collect(&object, &mut self.pending, self.render);
             self.jobs.push(Job {
                 parent,
                 source: Source::Form(object),
@@ -355,10 +385,10 @@ impl Frontier {
     ) -> Outcome<Self> {
         let mut pending = Vec::new();
         for (_, page) in &pages {
-            collect(&page.resources, &mut pending);
+            collect(&page.resources, &mut pending, render);
             for key in [b"Contents".as_slice(), b"Annots"] {
                 if let Some(value) = page.dict.get(key) {
-                    collect(value, &mut pending);
+                    collect(value, &mut pending, render);
                 }
             }
         }
@@ -366,13 +396,14 @@ impl Frontier {
             && let Some(catalog) = document.catalog()?
             && let Some(properties) = catalog.as_dict().and_then(|dict| dict.get(b"OCProperties"))
         {
-            collect(properties, &mut pending);
+            collect(properties, &mut pending, render);
         }
         let mut frontier = Self {
             jobs: Vec::new(),
             selection: selection.owned(),
             pages,
             pending,
+            render,
             scanned: HashSet::new(),
             visited: HashSet::new(),
             xobjects: Vec::new(),
@@ -682,6 +713,8 @@ impl Lazy {
                 let tail_bytes = size.saturating_sub(offset);
                 let current = if tail_bytes <= self.sparse.tuning.probe.saturating_mul(4) {
                     offset..size
+                } else if let Some(length) = classic_section_length(window) {
+                    offset..offset.saturating_add(length).min(size)
                 } else {
                     self.section_range(offset, window.len())
                 };
@@ -917,6 +950,21 @@ impl Lazy {
     }
 }
 
+fn classic_section_length(window: &[u8]) -> Option<usize> {
+    let mut at = skip_whitespace_at(window, 0);
+    if !keyword_at(window, at, b"xref") {
+        return None;
+    }
+    at = skip_whitespace_at(window, at.saturating_add(4));
+    let _: u64 = read_unsigned(window, &mut at)?;
+    at = skip_whitespace_at(window, at);
+    let count = usize::try_from(read_unsigned(window, &mut at)?).ok()?;
+    count
+        .checked_mul(XREF_ENTRY_BYTES)?
+        .checked_add(at)?
+        .checked_add(STARTXREF_PROBE)
+}
+
 fn radix_sort(values: &mut Vec<usize>) {
     let mut scratch = vec![0_usize; values.len()];
     let top = values.iter().copied().max().unwrap_or(0);
@@ -1019,13 +1067,14 @@ fn invoked_names(data: &[u8], mut visit: impl FnMut(&[u8])) {
     }
 }
 
-fn references(dict: &Dict, refs: &mut Vec<ObjRef>) {
+fn references(dict: &Dict, refs: &mut Vec<ObjRef>, render: bool) {
     let object_type = dict.get(b"Type").and_then(Object::as_name);
     if matches!(object_type, Some(b"Page" | b"Pages" | b"Catalog")) {
         return;
     }
-    let annotation = object_type == Some(b"Annot")
-        || dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Widget");
+    let subtype = dict.get(b"Subtype").and_then(Object::as_name);
+    let widget = subtype == Some(b"Widget");
+    let annotation = object_type == Some(b"Annot") || widget;
     for (key, value) in &dict.entries {
         if annotation && matches!(key.as_slice(), b"Parent" | b"P" | b"V") {
             continue;
@@ -1033,15 +1082,21 @@ fn references(dict: &Dict, refs: &mut Vec<ObjRef>) {
         if key == b"XObject" {
             continue;
         }
-        collect(value, refs);
+        if !render
+            && (TEXT_SKIPPED_KEYS.contains(&key.as_slice())
+                || annotation && !widget && key == b"AP")
+        {
+            continue;
+        }
+        collect(value, refs, render);
     }
 }
-fn collect(object: &Object, refs: &mut Vec<ObjRef>) {
+fn collect(object: &Object, refs: &mut Vec<ObjRef>, render: bool) {
     match object {
         Object::Ref(reference) => refs.push(*reference),
-        Object::Dict(dict) => references(dict, refs),
-        Object::Stream(stream) => references(&stream.dict, refs),
-        Object::Array(items) => items.iter().for_each(|item| collect(item, refs)),
+        Object::Dict(dict) => references(dict, refs, render),
+        Object::Stream(stream) => references(&stream.dict, refs, render),
+        Object::Array(items) => items.iter().for_each(|item| collect(item, refs, render)),
         Object::Null
         | Object::Bool(_)
         | Object::Integer(_)
@@ -1060,6 +1115,7 @@ mod tests {
     use crate::layout::{TextOptions, document_text, opened_text, text_limits};
     use crate::num::widen;
     use crate::test_pdf::{build, stream_object};
+    use core::ops::Range;
 
     #[test]
     fn out_of_order_feeds_merge_into_one_exact_segment() {
@@ -1531,5 +1587,186 @@ mod tests {
                 assert_eq!(lazy.full_bytes(), Some(bytes.as_slice()));
             }
         }
+    }
+
+    fn settle(
+        bytes: &[u8],
+        request: PageRequest<&[u32]>,
+        render: bool,
+        mut inspect: impl FnMut(&Range<usize>),
+    ) -> (Vec<String>, usize) {
+        let limits = text_limits();
+        let options = TextOptions {
+            drop_running: false,
+            markdown: false,
+            merge_across_pages: false,
+        };
+        let mut lazy = Lazy::new(
+            bytes.len(),
+            Tuning {
+                gap: 0,
+                probe: 128,
+                round_bytes: 1 << 20,
+            },
+        );
+        for round in 1..=256 {
+            match lazy.plan_with_recovery(request, render, &limits, false) {
+                Plan::Need(ranges) => {
+                    for range in ranges {
+                        inspect(&range);
+                        assert!(lazy.feed(range.start, &bytes[range.clone()]));
+                    }
+                }
+                Plan::Ready => {
+                    if let Some(pages) = lazy
+                        .execute(&limits, |opened, pages| {
+                            opened_text(opened, pages, &limits, options)
+                        })
+                        .unwrap()
+                    {
+                        assert_eq!(
+                            pages,
+                            document_text(bytes, request, &limits, options).unwrap()
+                        );
+                        return (pages, round);
+                    }
+                }
+                Plan::Full(_) | Plan::Fallback | Plan::Failed(_) => {
+                    panic!("lazy text needed a full read")
+                }
+            }
+        }
+        panic!("lazy plan did not settle");
+    }
+
+    fn payload_inside(bytes: &[u8], number: u32) -> usize {
+        let header = format!("{number} 0 obj\n");
+        let start = bytes
+            .windows(header.len())
+            .position(|window| window == header.as_bytes())
+            .unwrap();
+        let stream = bytes[start..]
+            .windows(7)
+            .position(|window| window == b"stream\n")
+            .unwrap();
+        start
+            .saturating_add(stream)
+            .saturating_add(7)
+            .saturating_add(16 * 1024)
+    }
+
+    #[test]
+    fn text_plans_read_image_headers_and_skip_paint_resources() {
+        let content = stream_object(
+            "",
+            "BT /F1 12 Tf 72 700 Td (Hello) Tj ET q 100 0 0 100 0 0 cm /Im0 Do Q /G0 gs",
+        );
+        let bytes = build(&[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (
+                2,
+                "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 612 792] >>".to_owned(),
+            ),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> /ColorSpace << /CS0 [/ICCBased 7 0 R] >> /ExtGState << /G0 8 0 R >> >> >>"
+                    .to_owned(),
+            ),
+            (4, content),
+            (
+                5,
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            ),
+            (
+                6,
+                stream_object(
+                    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+                    &"x".repeat(48 * 1024),
+                ),
+            ),
+            (7, stream_object("/N 1", &"y".repeat(48 * 1024))),
+            (
+                8,
+                "<< /Type /ExtGState /SMask << /S /Luminosity /G 9 0 R >> >>".to_owned(),
+            ),
+            (
+                9,
+                stream_object(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 1 1]",
+                    &format!("%{}", "z".repeat(48 * 1024)),
+                ),
+            ),
+        ]);
+        let skipped = [6, 7, 9].map(|number| payload_inside(&bytes, number));
+        let (pages, _) = settle(
+            &bytes,
+            PageRequest::Indexes(Some(&[0][..])),
+            false,
+            |range| {
+                for offset in skipped {
+                    assert!(!range.contains(&offset), "text plan read {range:?}");
+                }
+            },
+        );
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].contains("Hello"));
+        let mut image_read = false;
+        drop(settle(
+            &bytes,
+            PageRequest::Indexes(Some(&[0][..])),
+            true,
+            |range| {
+                image_read |= range.contains(&skipped[0]);
+            },
+        ));
+        assert!(image_read, "render plans still prefetch images");
+    }
+
+    #[test]
+    fn page_walks_request_sibling_pages_together() {
+        let total = 40_u32;
+        let kids: Vec<String> = (0..total)
+            .map(|index| format!("{} 0 R", 10 + 3 * index))
+            .collect();
+        let mut objects = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (
+                2,
+                format!(
+                    "<< /Type /Pages /Count {total} /Kids [{}] /MediaBox [0 0 612 792] >>",
+                    kids.join(" ")
+                ),
+            ),
+            (
+                5,
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            ),
+        ];
+        for index in 0..total {
+            let page = 10 + 3 * index;
+            objects.push((
+                page,
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources {} 0 R >>",
+                    page + 1,
+                    page + 2
+                ),
+            ));
+            objects.push((
+                page + 1,
+                stream_object(
+                    "",
+                    &format!(
+                        "BT /F1 12 Tf 72 700 Td (Page {index}) Tj ET\n%{}",
+                        "w".repeat(4096)
+                    ),
+                ),
+            ));
+            objects.push((page + 2, "<< /Font << /F1 5 0 R >> >>".to_owned()));
+        }
+        let bytes = build(&objects);
+        let (pages, rounds) = settle(&bytes, PageRequest::First(widen(total)), false, |_| {});
+        assert_eq!(pages.len(), 40);
+        assert!(rounds <= 12, "page walk took {rounds} rounds");
     }
 }
