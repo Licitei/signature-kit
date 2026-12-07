@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type * as ServerEntry from "./entry.server";
 import type { PageAssets } from "./entry.server";
+import { renderOgImage } from "./og-image";
 
 const docsRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const outRoot = path.join(docsRoot, "dist-ui");
@@ -52,6 +53,7 @@ const run = async () => {
 
   const serverEntry: typeof ServerEntry = await import(path.join(serverOut, "entry.server.js"));
   const { Effect } = await import("effect");
+  const ogBackground = await readFile(path.join(docsRoot, "public/landing/hero-chapada.webp"));
   const written: string[] = [];
   for (const routePath of serverEntry.prerenderPaths()) {
     // [allow-run: build script boundary — vite-built SSR bundle driven from node]
@@ -59,6 +61,19 @@ const run = async () => {
     const file = path.join(clientOut, ...routePath.split("/").filter(Boolean), "index.html");
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, html);
+    // [allow-run: build script boundary — Open Graph images rendered with a native canvas]
+    const ogImage = await Effect.runPromise(
+      renderOgImage(
+        {
+          title: serverEntry.titleFromHead(html) ?? "SignatureKit",
+          section: serverEntry.ogSection(routePath),
+        },
+        ogBackground,
+      ),
+    );
+    const ogFile = path.join(clientOut, ...serverEntry.ogImagePath(routePath).split("/"));
+    await mkdir(path.dirname(ogFile), { recursive: true });
+    await writeFile(ogFile, ogImage);
     written.push(routePath);
   }
   // [allow-run: build script boundary — feed artifacts written as static files]

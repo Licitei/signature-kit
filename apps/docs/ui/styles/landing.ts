@@ -162,7 +162,7 @@ export const landing = stylex.create({
     padding: "18px 20px 44px",
     borderWidth: "1px",
     borderStyle: "solid",
-    borderColor: { default: tokens.line, ":hover": "rgba(13, 26, 32, 0.22)" },
+    borderColor: { default: tokens.line, ":hover": tokens.lineStrong },
     borderRadius: "14px",
     backgroundColor: tokens.bgElevated,
     color: tokens.fg,
@@ -829,13 +829,5 @@ export const landing = stylex.create({
     color: "#ffffff",
     cursor: "pointer",
     ":focus-visible": { outline: "none", boxShadow: tokens.focus },
-  },
-  toast: {
-    margin: 0,
-    padding: "10px 14px",
-    borderRadius: "10px",
-    backgroundColor: tokens.fg,
-    color: tokens.bg,
-    fontSize: "0.875rem",
   },
 });

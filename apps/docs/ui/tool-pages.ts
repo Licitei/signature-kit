@@ -1989,165 +1989,141 @@ const stepItems = <Msg>(h: Html.H<Msg>, page: ToolPage) =>
   );
 
 const outcomeRail = <Msg>(h: Html.H<Msg>, page: ToolPage) => [
-  h.h3.attr("class", cx(landing.railHeading)).attr("data-reveal", "").children(page.outcomesTitle),
-  h.ul
-    .attr("class", cx(landing.rail, landing.railPlain))
-    .attr("data-reveal", "")
-    .attr("data-reveal-stagger", "")
-    .children(
-      page.outcomes.map((item) =>
-        h.li
-          .key(item.title)
-          .attr("class", cx(landing.railItem, landing.railItemPlain))
-          .children(
-            h.div.children(
-              h.h4.attr("class", cx(landing.cellTitle)).children(item.title),
-              h.p.attr("class", cx(landing.cellBody)).children(item.body),
-            ),
+  h.h3.attr("class", cx(landing.railHeading, "reveal-scroll")).children(page.outcomesTitle),
+  h.ul.attr("class", cx(landing.rail, landing.railPlain, "reveal-scroll")).children(
+    page.outcomes.map((item) =>
+      h.li
+        .key(item.title)
+        .attr("class", cx(landing.railItem, landing.railItemPlain))
+        .children(
+          h.div.children(
+            h.h4.attr("class", cx(landing.cellTitle)).children(item.title),
+            h.p.attr("class", cx(landing.cellBody)).children(item.body),
           ),
-      ),
+        ),
     ),
+  ),
 ];
 
 const stepsRail = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
-  h.section.attr("class", cx(landing.section)).children(
-    h.div
-      .attr("class", cx(landing.head))
-      .attr("data-reveal", "")
-      .children(
-        h.h2.attr("class", cx(landing.sectionTitle)).children(page.stepsTitle),
-        h.p.attr("class", cx(landing.lead)).children(page.stepsLead),
-      ),
-    h.ol
-      .attr("class", cx(landing.rail, page.steps.length === 3 && landing.railThree))
-      .attr("data-reveal", "")
-      .attr("data-reveal-stagger", "")
-      .children(...stepItems(h, page)),
-    ...outcomeRail(h, page),
-  );
+  h.section
+    .attr("class", cx(landing.section))
+    .children(
+      h.div
+        .attr("class", cx(landing.head, "reveal-scroll"))
+        .children(
+          h.h2.attr("class", cx(landing.sectionTitle)).children(page.stepsTitle),
+          h.p.attr("class", cx(landing.lead)).children(page.stepsLead),
+        ),
+      h.ol
+        .attr(
+          "class",
+          cx(landing.rail, page.steps.length === 3 && landing.railThree, "reveal-scroll"),
+        )
+        .children(...stepItems(h, page)),
+      ...outcomeRail(h, page),
+    );
 
 const stepsPath = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, landing.split)).children(
     h.div
-      .attr("class", cx(landing.head, pages.sticky))
-      .attr("data-reveal", "")
+      .attr("class", cx(landing.head, pages.sticky, "reveal-scroll"))
       .children(
         h.h2.attr("class", cx(landing.sectionTitle)).children(page.stepsTitle),
         h.p.attr("class", cx(landing.lead)).children(page.stepsLead),
       ),
-    h.ol
-      .attr("class", cx(pages.path))
-      .attr("data-reveal", "")
-      .attr("data-reveal-stagger", "")
-      .children(
-        page.steps.map((step, index) =>
-          h.li
-            .key(step.title)
-            .attr("class", cx(pages.pathItem))
-            .children(
-              h.span
-                .attr("class", cx(pages.pathNumber))
-                .attr("aria-hidden", "true")
-                .children(String(index + 1)),
-              h.div.children(
-                h.h3.attr("class", cx(landing.cellTitle)).children(step.title),
-                h.p.attr("class", cx(landing.cellBody)).children(step.body),
-              ),
+    h.ol.attr("class", cx(pages.path, "reveal-scroll")).children(
+      page.steps.map((step, index) =>
+        h.li
+          .key(step.title)
+          .attr("class", cx(pages.pathItem))
+          .children(
+            h.span
+              .attr("class", cx(pages.pathNumber))
+              .attr("aria-hidden", "true")
+              .children(String(index + 1)),
+            h.div.children(
+              h.h3.attr("class", cx(landing.cellTitle)).children(step.title),
+              h.p.attr("class", cx(landing.cellBody)).children(step.body),
             ),
-        ),
+          ),
       ),
+    ),
   );
 
 const outcomeGrid = <Msg>(h: Html.H<Msg>, page: ToolPage, mono: boolean): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, pages.tight)).children(
     h.div
-      .attr("class", cx(landing.head))
-      .attr("data-reveal", "")
+      .attr("class", cx(landing.head, "reveal-scroll"))
       .children(h.h2.attr("class", cx(landing.sectionTitle)).children(page.outcomesTitle)),
-    h.ul
-      .attr("class", cx(pages.tiles))
-      .attr("data-reveal", "")
-      .attr("data-reveal-stagger", "")
-      .children(
-        page.outcomes.map((item) =>
-          h.li
-            .key(item.title)
-            .attr("class", cx(pages.tile))
-            .children(
-              h.h3
-                .attr("class", cx(landing.cellTitle, mono && pages.tileMono))
-                .children(item.title),
-              h.p.attr("class", cx(landing.cellBody)).children(item.body),
-            ),
-        ),
+    h.ul.attr("class", cx(pages.tiles, "reveal-scroll")).children(
+      page.outcomes.map((item) =>
+        h.li
+          .key(item.title)
+          .attr("class", cx(pages.tile))
+          .children(
+            h.h3.attr("class", cx(landing.cellTitle, mono && pages.tileMono)).children(item.title),
+            h.p.attr("class", cx(landing.cellBody)).children(item.body),
+          ),
       ),
+    ),
   );
 
 const asideLevels = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section, landing.split)).children(
-    h.div
-      .attr("class", cx(landing.head))
-      .attr("data-reveal", "")
-      .children(
-        h.h2.attr("class", cx(landing.sectionTitle)).children(page.aside.title),
-        h.p.attr("class", cx(landing.lead)).children(page.aside.lead),
+    h.div.attr("class", cx(landing.head, "reveal-scroll")).children(
+      h.h2.attr("class", cx(landing.sectionTitle)).children(page.aside.title),
+      h.p.attr("class", cx(landing.lead)).children(page.aside.lead),
+      h.a
+        .attr("class", cx(landing.textLink))
+        .attr("href", page.aside.link.href)
+        .attr("target", external(page.aside.link.href) ? "_blank" : undefined)
+        .attr("rel", external(page.aside.link.href) ? "noopener" : undefined)
+        .children(page.aside.link.label),
+    ),
+    h.ol.attr("class", cx(landing.levels, "reveal-scroll")).children(
+      page.aside.items.map((item) =>
+        h.li
+          .key(item.title)
+          .attr("class", cx(landing.level, item.current && landing.levelCurrent))
+          .children(
+            h.strong.attr("class", cx(landing.levelHead)).children(item.title),
+            h.p.attr("class", cx(landing.cellBody)).children(item.body),
+          ),
+      ),
+    ),
+  );
+
+const asideLedger = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
+  h.section.attr("class", cx(landing.section)).children(
+    h.div.attr("class", cx(pages.ledger, "reveal-scroll")).children(
+      h.div.attr("class", cx(pages.ledgerHead)).children(
+        h.h2.attr("class", cx(pages.ledgerTitle)).children(page.aside.title),
+        h.p.attr("class", cx(pages.ledgerLead)).children(page.aside.lead),
         h.a
-          .attr("class", cx(landing.textLink))
+          .attr("class", cx(pages.ledgerLink))
           .attr("href", page.aside.link.href)
           .attr("target", external(page.aside.link.href) ? "_blank" : undefined)
           .attr("rel", external(page.aside.link.href) ? "noopener" : undefined)
           .children(page.aside.link.label),
       ),
-    h.ol
-      .attr("class", cx(landing.levels))
-      .attr("data-reveal", "")
-      .attr("data-reveal-stagger", "")
-      .children(
+      h.ul.attr("class", cx(pages.ledgerRows)).children(
         page.aside.items.map((item) =>
           h.li
             .key(item.title)
-            .attr("class", cx(landing.level, item.current && landing.levelCurrent))
+            .attr("class", cx(pages.ledgerRow))
             .children(
-              h.strong.attr("class", cx(landing.levelHead)).children(item.title),
-              h.p.attr("class", cx(landing.cellBody)).children(item.body),
+              h.span
+                .attr("class", cx(pages.ledgerMark, item.current && pages.ledgerMarkOn))
+                .children(icon(h, item.current ? "check" : "info")),
+              h.div.children(
+                h.strong.attr("class", cx(pages.ledgerItem)).children(item.title),
+                h.p.attr("class", cx(pages.ledgerBody)).children(item.body),
+              ),
             ),
         ),
       ),
-  );
-
-const asideLedger = <Msg>(h: Html.H<Msg>, page: ToolPage): View.Input<Msg> =>
-  h.section.attr("class", cx(landing.section)).children(
-    h.div
-      .attr("class", cx(pages.ledger))
-      .attr("data-reveal", "")
-      .children(
-        h.div.attr("class", cx(pages.ledgerHead)).children(
-          h.h2.attr("class", cx(pages.ledgerTitle)).children(page.aside.title),
-          h.p.attr("class", cx(pages.ledgerLead)).children(page.aside.lead),
-          h.a
-            .attr("class", cx(pages.ledgerLink))
-            .attr("href", page.aside.link.href)
-            .attr("target", external(page.aside.link.href) ? "_blank" : undefined)
-            .attr("rel", external(page.aside.link.href) ? "noopener" : undefined)
-            .children(page.aside.link.label),
-        ),
-        h.ul.attr("class", cx(pages.ledgerRows)).children(
-          page.aside.items.map((item) =>
-            h.li
-              .key(item.title)
-              .attr("class", cx(pages.ledgerRow))
-              .children(
-                h.span
-                  .attr("class", cx(pages.ledgerMark, item.current && pages.ledgerMarkOn))
-                  .children(icon(h, item.current ? "check" : "info")),
-                h.div.children(
-                  h.strong.attr("class", cx(pages.ledgerItem)).children(item.title),
-                  h.p.attr("class", cx(pages.ledgerBody)).children(item.body),
-                ),
-              ),
-          ),
-        ),
-      ),
+    ),
   );
 
 const faqItems = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>) =>
@@ -2195,36 +2171,38 @@ const faqItems = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>) =>
   });
 
 const faqSplit = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>): View.Input<Msg> =>
-  h.section.attr("class", cx(landing.section, landing.split)).children(
-    h.div
-      .attr("class", cx(landing.head))
-      .attr("data-reveal", "")
-      .children(
-        h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
-        h.p.attr("class", cx(landing.lead)).children(page.faqLead),
-        h.a
-          .attr("class", cx(landing.textLink))
-          .attr("href", page.faqLink.href)
-          .children(page.faqLink.label),
-      ),
-    h.div.children(...faqItems(h, page, faq)),
-  );
+  h.section
+    .attr("class", cx(landing.section, landing.split))
+    .children(
+      h.div
+        .attr("class", cx(landing.head, "reveal-scroll"))
+        .children(
+          h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
+          h.p.attr("class", cx(landing.lead)).children(page.faqLead),
+          h.a
+            .attr("class", cx(landing.textLink))
+            .attr("href", page.faqLink.href)
+            .children(page.faqLink.label),
+        ),
+      h.div.children(...faqItems(h, page, faq)),
+    );
 
 const faqColumn = <Msg>(h: Html.H<Msg>, page: ToolPage, faq: Faq<Msg>): View.Input<Msg> =>
-  h.section.attr("class", cx(landing.section, pages.narrow)).children(
-    h.div
-      .attr("class", cx(landing.head, pages.centered))
-      .attr("data-reveal", "")
-      .children(
-        h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
-        h.p.attr("class", cx(landing.lead)).children(page.faqLead),
-        h.a
-          .attr("class", cx(landing.textLink))
-          .attr("href", page.faqLink.href)
-          .children(page.faqLink.label),
-      ),
-    h.div.children(...faqItems(h, page, faq)),
-  );
+  h.section
+    .attr("class", cx(landing.section, pages.narrow))
+    .children(
+      h.div
+        .attr("class", cx(landing.head, pages.centered, "reveal-scroll"))
+        .children(
+          h.h2.attr("class", cx(landing.sectionTitle)).children("Perguntas frequentes"),
+          h.p.attr("class", cx(landing.lead)).children(page.faqLead),
+          h.a
+            .attr("class", cx(landing.textLink))
+            .attr("href", page.faqLink.href)
+            .children(page.faqLink.label),
+        ),
+      h.div.children(...faqItems(h, page, faq)),
+    );
 
 const relatedKind = (href: string) =>
   href.startsWith("/blog/") ? "Artigo" : href.startsWith("/docs/") ? "Documentação" : "Ferramenta";
@@ -2235,35 +2213,30 @@ export const relatedSection = <Msg>(
 ): View.Input<Msg> =>
   h.section.attr("class", cx(landing.section)).children(
     h.div
-      .attr("class", cx(landing.head))
-      .attr("data-reveal", "")
+      .attr("class", cx(landing.head, "reveal-scroll"))
       .children(h.h2.attr("class", cx(landing.sectionTitle)).children("Continue por aqui")),
-    h.ul
-      .attr("class", cx(landing.related))
-      .attr("data-reveal", "")
-      .attr("data-reveal-stagger", "")
-      .children(
-        links.map((link) =>
-          h.li.key(link.href).children(
-            h.a
-              .attr("class", cx(landing.relatedCard))
-              .attr("href", link.href)
-              .attr("target", external(link.href) ? "_blank" : undefined)
-              .attr("rel", external(link.href) ? "noopener" : undefined)
-              .children(
-                h.span
-                  .attr("class", cx(landing.relatedKind))
-                  .children(link.kind ?? relatedKind(link.href)),
-                h.strong.attr("class", cx(landing.relatedTitle)).children(link.label),
-                h.span.attr("class", cx(landing.cellBody)).children(link.hint),
-                h.span
-                  .attr("class", cx(landing.relatedArrow))
-                  .attr("aria-hidden", "true")
-                  .children("→"),
-              ),
-          ),
+    h.ul.attr("class", cx(landing.related, "reveal-scroll")).children(
+      links.map((link) =>
+        h.li.key(link.href).children(
+          h.a
+            .attr("class", cx(landing.relatedCard))
+            .attr("href", link.href)
+            .attr("target", external(link.href) ? "_blank" : undefined)
+            .attr("rel", external(link.href) ? "noopener" : undefined)
+            .children(
+              h.span
+                .attr("class", cx(landing.relatedKind))
+                .children(link.kind ?? relatedKind(link.href)),
+              h.strong.attr("class", cx(landing.relatedTitle)).children(link.label),
+              h.span.attr("class", cx(landing.cellBody)).children(link.hint),
+              h.span
+                .attr("class", cx(landing.relatedArrow))
+                .attr("aria-hidden", "true")
+                .children("→"),
+            ),
         ),
       ),
+    ),
   );
 
 const pageStrip = <Msg>(h: Html.H<Msg>): View.Input<Msg> =>

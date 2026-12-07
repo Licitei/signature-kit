@@ -1,10 +1,12 @@
 import { Component } from "@effect/ui";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
+import type { Scope } from "effect";
 import GithubSlugger from "github-slugger";
 import { toString } from "mdast-util-to-string";
 import type { ContentNode } from "./content";
 import { expressionText } from "./content";
+import { codeBlock, codeKey } from "./highlight";
 import { mermaidView } from "./mermaid";
 import { prose } from "./styles/prose";
 import { cx } from "./styles";
@@ -47,6 +49,13 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
           ? "Não foi possível carregar o exemplo interativo."
           : "Carregando o exemplo interativo…",
       );
+  const codeKeys = new Map<string, number>();
+  const nextCodeKey = (source: string) => {
+    const base = codeKey(source);
+    const seen = codeKeys.get(base) ?? 0;
+    codeKeys.set(base, seen + 1);
+    return seen === 0 ? base : `${base}-${seen}`;
+  };
   const isFlow = (node: ContentNode): boolean =>
     (node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement") &&
     (["Cards", "Steps", "Callout", ...embeds].includes(node.name ?? "") ||
@@ -85,7 +94,7 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
     }
   };
   validate(nodes, "root", false);
-  const render = (nodes: ContentNode[]): View.Input<Msg>[] =>
+  const render = (nodes: ContentNode[]): View.Input<Msg, Scope.Scope>[] =>
     nodes.flatMap((node) => {
       if (node.type === "paragraph") {
         const split = (
@@ -116,7 +125,7 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
           }
           return parts;
         };
-        return split(node.children ?? []).flatMap((part): View.Input<Msg>[] =>
+        return split(node.children ?? []).flatMap((part): View.Input<Msg, Scope.Scope>[] =>
           part.flow
             ? render(part.nodes)
             : part.nodes.length > 0
@@ -126,7 +135,7 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
       }
       return [renderNode(node)];
     });
-  const renderNode = (node: ContentNode): View.Input<Msg> => {
+  const renderNode = (node: ContentNode): View.Input<Msg, Scope.Scope> => {
     const children =
       node.type === "table" ||
       node.type === "heading" ||
@@ -180,16 +189,12 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
       case "code":
         return node.lang === "mermaid"
           ? mermaidView(h, node.value ?? "", node.meta)
-          : h.div.children(
-              node.meta != null && node.meta.length > 0 ? h.p.children(node.meta) : null,
-              h.pre
-                .attr("class", cx(prose.pre))
-                .children(
-                  h.code
-                    .attr("class", cx(`language-${node.lang ?? "text"}`, prose.blockCode))
-                    .children(node.value ?? ""),
-                ),
-            );
+          : codeBlock(h, {
+              label: node.meta != null && node.meta.length > 0 ? node.meta : (node.lang ?? "text"),
+              source: node.value ?? "",
+              language: node.lang ?? "text",
+              key: nextCodeKey(`${node.lang ?? ""}\n${node.value ?? ""}`),
+            });
       case "link":
         return h.a
           .attr("href", safeUrl(node.url))
@@ -278,7 +283,7 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
             const title = h.strong.children(attr("title") ?? "");
             const description = attr("description");
             const inline = node.type === "mdxJsxTextElement" && !isFlow(node);
-            const body: View.Input<Msg>[] = inline
+            const body: View.Input<Msg, Scope.Scope>[] = inline
               ? [
                   title,
                   ...(description !== undefined && description.length > 0

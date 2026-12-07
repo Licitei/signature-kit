@@ -102,7 +102,7 @@ const styles = stylex.create({
   },
 });
 
-export const icon = <Msg>(h: Html.H<Msg>, name: IconName): View.Input<Msg> =>
+export const icon = <Msg>(h: Html.H<Msg>, name: IconName): View.Content<Msg> =>
   h
     .el("svg")
     .attr("viewBox", "0 0 24 24")
@@ -115,7 +115,7 @@ const brandStyles = stylex.create({
   claude: { color: "#D97757" },
 });
 
-export const brand = <Msg>(h: Html.H<Msg>, name: BrandName): View.Input<Msg> =>
+export const brand = <Msg>(h: Html.H<Msg>, name: BrandName): View.Content<Msg> =>
   h
     .el("svg")
     .attr("viewBox", "0 0 24 24")
