@@ -35,6 +35,7 @@ export const documentShell = (page: {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>@layer theme, base, components, utilities;</style>
     ${page.assets.styles.map((href) => `<link rel="stylesheet" href="${href}" />`).join("\n    ")}
     ${page.assets.modulePreloads.map((href) => `<link rel="modulepreload" href="${href}" />`).join("\n    ")}
     ${page.head}

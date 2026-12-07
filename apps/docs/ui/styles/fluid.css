@@ -1,0 +1,5 @@
+@import "../fluid/tailwind.css";
+
+:root {
+  --fluid-accent: light-dark(#171717, #ededed);
+}

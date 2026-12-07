@@ -6,6 +6,7 @@ import { initDocsAnalytics } from "./analytics";
 import { installFeedbackSelection } from "./feedback";
 import { AppRoute } from "./routes";
 import "./styles/fonts";
+import "./styles/fluid.css";
 import "./styles/transitions.css";
 
 if (typeof window.requestIdleCallback === "function")

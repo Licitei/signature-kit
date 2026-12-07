@@ -1,11 +1,13 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import stylex from "@stylexjs/unplugin";
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 const docsRoot = path.dirname(fileURLToPath(import.meta.url));
 
 export const uiVitePlugins = () => [
+  tailwindcss(),
   stylex.vite({
     useCSSLayers: true,
     runtimeInjection: false,
@@ -16,7 +18,7 @@ export const uiVitePlugins = () => [
 
 export default defineConfig({
   worker: { format: "es" },
-  envPrefix: ["VITE_", "WAKU_PUBLIC_"],
+  envPrefix: ["VITE_"],
   define: {
     "process.env.VERCEL_PROJECT_PRODUCTION_URL": JSON.stringify(
       process.env.VERCEL_PROJECT_PRODUCTION_URL ?? "",
