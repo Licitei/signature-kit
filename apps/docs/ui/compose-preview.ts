@@ -54,6 +54,7 @@ export const ComposePreviewMount = Mount.make(
       return { ok: true };
     }).pipe(
       Effect.scoped,
+      // [allow-provide: preview mounts its own browser client worker]
       Effect.provide(
         localClientLayer(
           () => new Worker(new URL("./compose-worker.ts", import.meta.url), { type: "module" }),

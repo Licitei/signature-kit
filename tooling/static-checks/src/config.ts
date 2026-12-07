@@ -20,12 +20,24 @@ export const skippedSuffixes: readonly string[] = [".d.ts", ".tsbuildinfo", "REA
 
 export const packageToolingPathPattern = /(?:^|\/)packages\/[^/]+\/(?:scripts|bench)\//;
 
-export const roots = ["packages"];
+export const roots = ["packages", "apps/docs", "tooling"];
+
+export const docsPathPrefix = "apps/docs/";
+export const toolingPathPrefix = "tooling/";
 
 export const promiseBoundaryModules: readonly string[] = [
   "packages/engine/src/wasm/promise.ts",
   "packages/engine/src/wasm/node.ts",
 ];
+
+export const directiveScopes = {
+  run: [docsPathPrefix, ...promiseBoundaryModules],
+  provide: [docsPathPrefix],
+  "string-secret": [docsPathPrefix],
+} satisfies Record<string, readonly string[]>;
+export type DirectiveKind = keyof typeof directiveScopes;
+
+export const asn1InstanceofDebtModules: readonly string[] = ["asn1js", "pkijs"];
 
 export const nodeBoundaryModules: readonly string[] = ["packages/engine/src/wasm/node.ts"];
 

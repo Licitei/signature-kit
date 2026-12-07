@@ -18,7 +18,7 @@ import type {
   Theme,
   VarGroup,
 } from "@stylexjs/stylex/lib/types/StyleXTypes";
-import { Context, Effect, Fiber, Layer, Redacted, Result } from "effect";
+import { Context, Effect, Fiber, Layer, Redacted, Result, Schema } from "effect";
 import { captureDocsEvent } from "./analytics";
 import { shell } from "./styles/shell";
 import { describeError, unexpectedMessage } from "./tool-client";
@@ -108,7 +108,7 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
         const unbridgePfx = bridgeDrop(pfx);
         const unbridgePdf = bridgeDrop(pdf);
         const message = (error: unknown) =>
-          error instanceof LocalError ? describeError(error) : unexpectedMessage;
+          Schema.is(LocalError)(error) ? describeError(error) : unexpectedMessage;
         let closed = false;
         let controlsLocked = false;
         let cancelling = false;
@@ -313,8 +313,8 @@ export const SigningMount = Mount.make("SigningMount", { args: {} }, (element: H
         const run = <A, E>(effect: Effect.Effect<A, E, LocalClient>) => {
           const fiber = Effect.runForkWith(context)(effect); // [allow-run: DOM event handlers must launch effects outside Effect evaluation]
           fibers.add(fiber);
+          // [allow-run: DOM event handlers must launch effects outside Effect evaluation]
           Effect.runForkWith(context)(
-            // [allow-run: DOM event handlers must launch effects outside Effect evaluation]
             Fiber.await(fiber).pipe(Effect.map(() => fibers.delete(fiber))),
           );
           return fiber;

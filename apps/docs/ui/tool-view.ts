@@ -3,7 +3,7 @@ import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { localClientLayer } from "@signature-kit/browser/client";
 import type { LocalError } from "@signature-kit/engine/rpc";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Redacted, Schema, Stream } from "effect";
 import { Extraction, extractFirstPage } from "./pdf-core-extraction";
 import { shell } from "./styles/shell";
 import { tools } from "./styles/tools";
@@ -210,7 +210,7 @@ export const ToolsMount = Mount.makeStream(
                 return Stream.concat(
                   Stream.succeed<ToolWidgetState>({ fileName: file.name, phase: working }),
                   Stream.unwrap(
-                    readCertificateFile(file, secret).pipe(
+                    readCertificateFile(file, Redacted.make(secret)).pipe(
                       Effect.map((report) =>
                         Stream.succeed<ToolWidgetState>({
                           fileName: file.name,

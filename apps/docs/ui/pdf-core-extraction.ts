@@ -18,6 +18,7 @@ export const extractFirstPage = (file: File) =>
       (worker) => Effect.sync(() => worker.terminate()),
     );
     const worker = yield* WorkerPlatform.use((platform) => platform.spawn<unknown, File>(0)).pipe(
+      // [allow-provide: extraction spawns its own browser worker]
       Effect.provide(BrowserWorker.layer(() => native)),
     );
     const response = yield* Deferred.make<typeof ExtractionResponse.Type>();

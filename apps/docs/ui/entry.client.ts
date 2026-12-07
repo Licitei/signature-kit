@@ -40,6 +40,7 @@ const container = document.querySelector<HTMLElement>("[data-eui-app]");
 
 if (container !== null) {
   const Main = HtmlHydrate.hydrate(App, Router.props(AppRoute), container, state).pipe(
+    // [allow-provide: client entry assembles the browser router]
     Layer.provide(BrowserRouter.layer({ routes: AppRoute })),
   );
   Layer.launch(Main).pipe(Effect.runFork);

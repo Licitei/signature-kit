@@ -189,6 +189,7 @@ export const DemoMount = Mount.make("DemoMount", { args: {} }, (element: HTMLEle
               ),
             );
           }).pipe(
+            // [allow-provide: demo mounts its own browser client worker]
             Effect.provide(
               localClientLayer(
                 () =>
@@ -198,6 +199,7 @@ export const DemoMount = Mount.make("DemoMount", { args: {} }, (element: HTMLEle
           );
         }),
       );
+      // [allow-run: DOM mount launches the demo outside Effect evaluation]
       Effect.runPromiseExit(program, { signal }).then(
         (result) => {
           if (closed || current !== generation) return;

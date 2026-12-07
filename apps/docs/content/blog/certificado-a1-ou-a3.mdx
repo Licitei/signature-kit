@@ -62,9 +62,9 @@ Em contrapartida, o A3 em token ou cartão depende de driver e de acesso físico
 
 ## O que o SignatureKit usa
 
-O SignatureKit assina com A1. O arquivo `.pfx` é lido no navegador ou no servidor, e a chave privada fica no ambiente em que você a carregou. A página [Assinar PDF grátis](/assine-documentos-gratis) faz isso sem enviar o certificado a nenhum servidor.
+O SignatureKit assina com A1. Na versão 2.0, o arquivo `.pfx` é lido no navegador, dentro de um Web Worker, e a chave privada vira uma chave WebCrypto não exportável que não sai desse worker. O runtime de servidor vem depois. A página [Assinar PDF grátis](/assine-documentos-gratis) faz isso sem enviar o certificado a nenhum servidor.
 
-Se você tem um A1 e quer conferir o titular, o CPF ou CNPJ e a data de expiração, use o [leitor de certificado](/ler-certificado-pfx). Para integrar a assinatura ao seu sistema, comece pelo [guia de primeiro uso](/docs/get-started/quickstart).
+Se você tem um A1 e quer conferir o titular, o CPF ou CNPJ e a data de expiração, use o [leitor de certificado](/ler-certificado-pfx). Para integrar a assinatura ao seu sistema, comece pela [documentação do SignatureKit 2.0](/docs).
 
 <Cards>
   <Card title="Ler certificado A1" href="/ler-certificado-pfx">Veja titular, CPF ou CNPJ, emissor e validade do seu .pfx.</Card>
