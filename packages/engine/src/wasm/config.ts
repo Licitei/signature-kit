@@ -1116,6 +1116,13 @@ export const PdfCoreRevisionChangeKindSchema = Schema.Literals([
   "unknown",
   "formValue",
 ]);
+export const PdfCoreSigningChangeKindSchema = PdfCoreRevisionChangeKindSchema.pick([
+  "signature",
+  "signatureField",
+  "widgetAppearance",
+  "acroForm",
+]);
+export const isSigningChangeKind = Schema.is(PdfCoreSigningChangeKindSchema);
 const ValidationEntries = Schema.Array(
   Schema.Uint8Array.check(Schema.isMinLength(1), Schema.isMaxLength(16 * 1024 * 1024)),
 ).check(Schema.isMaxLength(1024));

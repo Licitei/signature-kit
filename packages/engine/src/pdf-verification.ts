@@ -10,6 +10,7 @@ import { dedicatedBytes, joinBytes, recordCopy } from "./bytes.js";
 import { digestByteRange, loadRevision } from "./revision-hash.js";
 import type { RevisionHash } from "./revision-hash.js";
 import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
+import { isSigningChangeKind } from "./wasm/config.js";
 import type { PdfCoreRevisionChanges } from "./wasm/config.js";
 import { Cache, Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { Documents, PdfEngine } from "./engine.js";
@@ -112,8 +113,6 @@ const reportChanges = ({ changes, pageContentChanged }: PdfCoreRevisionChanges) 
   };
 };
 
-const signingChanges = new Set(["signature", "signatureField", "widgetAppearance", "acroForm"]);
-
 const reportPolicy = (
   policy: PdfCoreRevisionChanges["policies"][number],
   { changes, pageContentChanged }: PdfCoreRevisionChanges,
@@ -140,7 +139,7 @@ const reportPolicy = (
     const preservation =
       change.change !== "removed" &&
       (kind === "dss" ||
-        ((kind === "docTimeStamp" || signingChanges.has(kind)) && timestampEnds.has(revisionEnd)));
+        ((kind === "docTimeStamp" || isSigningChangeKind(kind)) && timestampEnds.has(revisionEnd)));
     if (preservation) {
       permittedChanges.push(change);
       continue;
@@ -158,7 +157,7 @@ const reportPolicy = (
       (docMdp > 1 &&
         ((kind === "formValue" && change.change === "modified") ||
           (kind === "widgetAppearance" && fieldNames.length > 0 && change.change !== "removed") ||
-          (signingChanges.has(kind) &&
+          (isSigningChangeKind(kind) &&
             signingEnds.has(revisionEnd) &&
             change.change !== "removed") ||
           (docMdp === 3 && kind === "annotation")));
@@ -556,7 +555,7 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
         change === "removed" ||
         (kind !== "dss" &&
           !(kind === "docTimeStamp" && timestampEnds.has(revisionEnd)) &&
-          !(signingChanges.has(kind) && signedEnds.has(revisionEnd))),
+          !(isSigningChangeKind(kind) && signedEnds.has(revisionEnd))),
     ) ?? false;
   const mdpViolation = allSignatures.some(
     ({ mdp }) => mdp !== undefined && (mdp.pageContentViolation || mdp.violations.length > 0),

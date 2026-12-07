@@ -11,6 +11,7 @@ import { A1SessionBinding, LocalError, PdfPrepareOptionsSchema, PdfWidget } from
 import {
   PdfCorePrepareSignatureRequestSchema,
   PdfCorePreparedUpdateSchema,
+  isSigningChangeKind,
 } from "./wasm/config.js";
 import type {
   PdfCoreError,
@@ -179,8 +180,6 @@ export const prepareErrorCode = (reason: PdfCoreError["reason"]): LocalError["co
   }
 };
 
-const expectedChanges = new Set(["signature", "signatureField", "widgetAppearance", "acroForm"]);
-
 const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
   prepared: SignComputeInput["prepared"],
   sourceLength: number,
@@ -238,7 +237,7 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
     changes.changes.some(
       ({ kind, change }) =>
         change === "removed" ||
-        (!expectedChanges.has(kind) && !(kind === "annotation" && prepared.hasBadge === true)),
+        (!isSigningChangeKind(kind) && !(kind === "annotation" && prepared.hasBadge === true)),
     ) ||
     !changes.changes.some(
       ({ kind, change, revisionEnd }) =>
