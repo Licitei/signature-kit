@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Layer, Path, Result, Schema, Semaphore } from "effect";
+import { Duration, Effect, Exit, FileSystem, Layer, Path, Schema, Semaphore } from "effect";
 import { Base64 } from "effect/encoding";
 import { ComposeRuntime } from "../compose.js";
 import { ComposeError } from "../composition/config.js";
@@ -26,31 +26,28 @@ const WasmExports = Schema.Struct({
     (value): value is (id: number) => void => typeof value === "function",
   ),
 });
-const defaultFonts = Effect.gen(function* () {
-  const { bold, italic, medium, regular } = yield* Effect.tryPromise({
-    try: () => import("./compose-fonts.mjs"),
+const regular = {
+  weight: 400,
+  style: "normal",
+  url: new URL("./IBMPlexSans-Regular.ttf", import.meta.url),
+} satisfies Omit<ComposeFont, "family" | "bytes"> & { url: URL };
+const otherFonts = [
+  { weight: 500, style: "normal", url: new URL("./IBMPlexSans-Medium.ttf", import.meta.url) },
+  { weight: 700, style: "normal", url: new URL("./IBMPlexSans-Bold.ttf", import.meta.url) },
+  { weight: 400, style: "italic", url: new URL("./IBMPlexSans-Italic.otf", import.meta.url) },
+] satisfies ReadonlyArray<Omit<ComposeFont, "family" | "bytes"> & { url: URL }>;
+
+const fetchFont = (url: URL) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetch(url, { signal });
+      return response.ok
+        ? new Uint8Array(await response.arrayBuffer())
+        : Promise.reject(response.status);
+    },
     catch: () =>
-      new ComposeError({ code: "assetLoadFailed", reason: "Could not load the bundled fonts" }),
+      new ComposeError({ code: "assetLoadFailed", reason: "Could not load a bundled font" }),
   });
-  const sources = [
-    { weight: 400, style: "normal", source: regular },
-    { weight: 500, style: "normal", source: medium },
-    { weight: 700, style: "normal", source: bold },
-    { weight: 400, style: "italic", source: italic },
-  ] satisfies ReadonlyArray<Pick<ComposeFont, "weight" | "style"> & { source: string }>;
-  return yield* Effect.forEach(sources, ({ source, ...face }) =>
-    Result.match(Base64.decode(source), {
-      onSuccess: (bytes) => Effect.succeed({ ...face, family: "Plex Sans", bytes }),
-      onFailure: () =>
-        Effect.fail(
-          new ComposeError({
-            code: "assetLoadFailed",
-            reason: "The bundled font could not be decoded",
-          }),
-        ),
-    }),
-  );
-});
 
 const instantiate = (load: () => Promise<WebAssembly.Instance>) =>
   Effect.tryPromise({
@@ -77,20 +74,44 @@ const requestLimit = 128 * 1024 * 1024;
 const registryCapacity = 512;
 const assetIdOffset = 12;
 
-const make = (load: Effect.Effect<WebAssembly.Instance, ComposeError>) =>
+const make = (
+  load: Effect.Effect<WebAssembly.Instance, ComposeError>,
+  readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
+  mode: "file" | "browser" | "signing",
+) =>
   Layer.effect(
     ComposeRuntime,
     Effect.gen(function* () {
-      const fonts = yield* Effect.cached(defaultFonts);
-      const bundled = yield* Effect.cached(
-        fonts.pipe(Effect.map((faces) => new Set(faces.map(({ bytes }) => bytes)))),
+      const defaultBytes = new WeakSet<Uint8Array>();
+      const readFace = ({ url, ...face }: Omit<ComposeFont, "family" | "bytes"> & { url: URL }) =>
+        readFont(url).pipe(
+          Effect.map((bytes) => {
+            defaultBytes.add(bytes);
+            return { ...face, bytes, family: "Plex Sans" };
+          }),
+        );
+      const badgeFonts = yield* Effect.cachedWithTTL(
+        readFace(regular).pipe(Effect.map((face) => [face])),
+        (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
       );
+      if (mode !== "file") yield* badgeFonts.pipe(Effect.ignore, Effect.forkScoped);
+      const fonts =
+        mode === "signing"
+          ? badgeFonts
+          : yield* Effect.cached(
+              Effect.all([
+                badgeFonts,
+                Effect.forEach(otherFonts, readFace, { concurrency: "unbounded" }),
+              ]).pipe(Effect.map(([badge, others]) => [...badge, ...others])),
+            );
       const exports = yield* Effect.cached(load.pipe(Effect.flatMap(decodeExports)));
       const permit = yield* Semaphore.make(1);
       const registry = new Map<Uint8Array | string, { id: number; size: number }>();
       let resident = 0;
       return ComposeRuntime.of({
         fonts,
+        badgeFonts,
+        prewarmBadge: Effect.all([badgeFonts, exports], { concurrency: 2, discard: true }),
         render: Effect.fn(
           function* ({ request, assets }) {
             if (assets.some((asset) => asset.length === 0 || asset.length > assetLimit)) {
@@ -106,7 +127,6 @@ const make = (load: Effect.Effect<WebAssembly.Instance, ComposeError>) =>
                 reason: "Compose request and its assets exceed 128 MiB",
               });
             }
-            const defaultBytes = yield* bundled;
             const entries = assets.map((bytes) => ({
               key: defaultBytes.has(bytes) ? bytes : Base64.encode(sha256(bytes)),
               bytes,
@@ -240,6 +260,8 @@ export const composeBrowserLayer = make(
     catch: () =>
       new ComposeError({ code: "assetLoadFailed", reason: "Could not load compose.wasm" }),
   }).pipe(Effect.flatMap(instantiateBytes)),
+  fetchFont,
+  "browser",
 );
 
 export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, PdfCoreError>) =>
@@ -255,6 +277,8 @@ export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, P
       ),
       Effect.flatMap((module) => instantiate(() => WebAssembly.instantiate(module))),
     ),
+    fetchFont,
+    "signing",
   );
 
 export const composeFileLayer = Layer.unwrap(
@@ -271,6 +295,18 @@ export const composeFileLayer = Layer.unwrap(
         ),
         Effect.flatMap(instantiateBytes),
       ),
+      (font) =>
+        path.fromFileUrl(font).pipe(
+          Effect.flatMap(fs.readFile),
+          Effect.mapError(
+            () =>
+              new ComposeError({
+                code: "assetLoadFailed",
+                reason: "Could not read a bundled font",
+              }),
+          ),
+        ),
+      "file",
     );
   }),
 );
