@@ -147,6 +147,9 @@ it("starts helpers on the first batch without offloading a single signature", as
       expect(batch.signingWorkers).toBeGreaterThan(0);
       expect(batch.items.every(({ state }) => state === "ready")).toBe(true);
       expect((yield* helperRequests).length).toBeGreaterThan(0);
+      yield* client.confirmBatch(batch.batchId, yield* reviewedSelection(batch.items));
+      yield* client.batchEvents(batch.batchId).pipe(Stream.runDrain);
+      expect((yield* client.batchSnapshot(batch.batchId)).progress.signed).toBe(1);
       yield* client.releaseBatch(batch.batchId);
     }).pipe(Effect.provide(localClientLayer(createSigningWorker)));
   });
