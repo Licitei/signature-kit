@@ -29,15 +29,16 @@ export const promiseBoundaryModules: readonly string[] = [
 
 export const nodeBoundaryModules: readonly string[] = ["packages/engine/src/wasm/node.ts"];
 
-export const allowedRuntimeImports: Record<string, readonly string[]> = {
-  "packages/engine/src/wasm/compose.ts": ["./compose-fonts.mjs"],
-};
-
 export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/signing-pool.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/telemetry-otlp.ts": ["Resource.layer"],
   "packages/browser/src/worker-server.ts": ["pdfVerificationLayer", "composeBrowserLayer"],
+  "packages/browser/src/signing-helper-server.ts": [
+    "RpcServer.layerProtocolWorkerRunner",
+    "BrowserWorkerRunner.layer",
+    "Layer.succeed",
+  ],
   "packages/browser/src/signing-worker-server.ts": [
     "BrowserKeyValueStore.layerIndexedDb",
     "indexedDbWorkerLayer",
