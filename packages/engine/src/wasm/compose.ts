@@ -245,7 +245,14 @@ export const composeBrowserLayer = make(
 export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, PdfCoreError>) =>
   make(
     load.pipe(
-      Effect.mapError(({ reason }) => new ComposeError({ code: "assetLoadFailed", reason })),
+      Effect.mapError(
+        ({ reason, status }) =>
+          new ComposeError({
+            code: "assetLoadFailed",
+            reason: reason ?? "Could not load the signing module",
+            ...(status === undefined ? {} : { status }),
+          }),
+      ),
       Effect.flatMap((module) => instantiate(() => WebAssembly.instantiate(module))),
     ),
   );
