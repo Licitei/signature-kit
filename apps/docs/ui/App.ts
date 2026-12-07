@@ -34,8 +34,7 @@ import { cx } from "./styles";
 import { LoadTheme, SaveTheme, Theme } from "./theme";
 import { signingView } from "./signing-view";
 import { FaqIndex, toolLanding, toolPageAt, toolPages } from "./tool-pages";
-import { initialToolWidget, ToolsMount, toolView, ToolWidgetState } from "./tool-view";
-import type { ToolWidgetId } from "./tool-view";
+import { toolWidget } from "./tool-view";
 import { overlay as overlayStyles } from "./styles/overlay";
 import { prose } from "./styles/prose";
 import { shell } from "./styles/shell";
@@ -84,7 +83,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   ToggledPageMenu: {},
   ClosedPageMenu: {},
   SelectedPageMenu: { item: PageMenuItem },
-  ChangedTools: { state: ToolWidgetState },
   ExpiredToast: { request: Schema.Int },
 });
 export type AppMessage = typeof AppMessage.Type;
@@ -108,7 +106,6 @@ const Model = Schema.Struct({
   signerRequested: Schema.Boolean,
   homeDragOver: Schema.Boolean,
   tocActive: Schema.String,
-  tools: ToolWidgetState,
   pageMenuOpen: Schema.Boolean,
 });
 type Model = typeof Model.Type;
@@ -566,7 +563,13 @@ const derive = (route: AppRoute): Derived => {
     route._tag === "BatchTool" ||
     route._tag === "RubricTool" ||
     route._tag === "VerifyTool" ||
-    route._tag === "CertificateTool";
+    route._tag === "CertificateTool" ||
+    route._tag === "CompressTool" ||
+    route._tag === "SplitTool" ||
+    route._tag === "MarkdownTool" ||
+    route._tag === "LetterheadTool" ||
+    route._tag === "BadgeTool" ||
+    route._tag === "ImagesTool";
   return {
     path,
     home: route._tag === "Home",
@@ -695,7 +698,6 @@ export const App = AppDef.make({
     signerRequested: false,
     homeDragOver: false,
     tocActive: "",
-    tools: initialToolWidget,
     pageMenuOpen: false,
   }),
 
@@ -710,7 +712,6 @@ export const App = AppDef.make({
         feedbackStatus: "idle",
         openFaq: null,
         query: routeSearchQuery(route),
-        tools: initialToolWidget,
       }),
 
     ToggledTheme: ($) =>
@@ -841,8 +842,6 @@ export const App = AppDef.make({
       return closed.run(OpenPageTarget.make(targets[item]));
     },
 
-    ChangedTools: ($, { state }) => $.evolve({ tools: state }),
-
     ExpiredToast: ($, { request }) =>
       request === $.model.toastRequest ? $.evolve({ toastVisible: false }) : $,
   },
@@ -896,16 +895,6 @@ export const App = AppDef.make({
     const results = searchResultsOf(model.query);
 
     const signerPanel = (preset?: "lote" | "rubrica") => signingView(h, preset);
-
-    const toolWidget = (tool: ToolWidgetId) =>
-      toolView(
-        h,
-        model.tools,
-        tool,
-        h.div.onMount(
-          ToolsMount({ tool }).pipe(Mount.map((state) => AppMessage.ChangedTools({ state }))),
-        ),
-      );
 
     const pageMenuLabel: Record<
       PageMenuItem,
@@ -1240,7 +1229,7 @@ export const App = AppDef.make({
               h.div
                 .attr("class", cx("ph-no-capture"))
                 .attr("data-analytics-sensitive", "true")
-                .children(pdfCoreView(h, toolWidget("pdfcore"))),
+                .children(pdfCoreView(h, toolWidget(h, "pdfcore"))),
             ]
           : toolPage !== undefined
             ? [
@@ -1253,7 +1242,7 @@ export const App = AppDef.make({
                       toolPage,
                       toolPage.kind === "signer"
                         ? signerPanel(toolPage.preset)
-                        : toolWidget(toolPage.kind),
+                        : toolWidget(h, toolPage.kind),
                       {
                         open: model.openFaq === null ? Option.none() : Option.some(model.openFaq),
                         toggle: (index, open) => AppMessage.ToggledFaq({ index, open }),
