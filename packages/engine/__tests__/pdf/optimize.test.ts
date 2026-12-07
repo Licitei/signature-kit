@@ -124,6 +124,17 @@ describe("PdfCore.optimize", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect("rejects JPEG quality outside the integer range", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const pdf = duplicateImageFixture();
+      for (const jpegQuality of [0, 75.5, 101]) {
+        const rejected = yield* Effect.flip(core.optimize(pdf, { jpegQuality }));
+        expect(rejected.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("rejects encrypted PDFs with a typed error", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;

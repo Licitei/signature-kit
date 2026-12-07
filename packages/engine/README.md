@@ -21,14 +21,14 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the option and inspection schemas.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
-- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` (and `pdfCoreBrowserModule`, the loader behind it): fetches `signature-kit.wasm` next to the module, compiles it with `WebAssembly.compileStreaming`, and falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
+- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates `signature-kit.wasm` when the layer is built. `pdfCoreModuleLoaderBrowserLayer` starts `fetch` and `WebAssembly.compileStreaming` in the background as soon as the worker layer is built, without blocking the handshake, and leaves instantiation until the first PDF operation. Both fall back to `WebAssembly.compile` when the response is not served as `application/wasm`. The compiled module is shared with signing helpers.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
 - `@signature-kit/engine/wasm/promise` — `loadPdfCoreBrowser()` and `createPdfCoreClient(module)`: the same operations as `PdfCore`, returning Promises.
 - `@signature-kit/engine/wasm/node` — `loadPdfCoreNode()`: reads `signature-kit.wasm` next to the module with `node:fs` and returns the Promise client.
 - `@signature-kit/engine/wasm/canvas` — browser painter for render display lists: `paintDisplayList`, `prepareDisplayListImages`, `renderDisplayListImage`, `displayListViewport`, and `displayListImageBlobs`. It uses Canvas 2D (`OffscreenCanvas`, `Path2D`, `createImageBitmap`), so it runs in windows and workers.
 - `@signature-kit/engine/signature-kit.wasm` — the compiled module for bundlers and custom loaders.
 
-`WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once when the layer is built.
+`WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once. The browser worker loader starts that compile in the background at worker creation; instantiation stays on first use.
 
 ## Bundling
 
@@ -92,6 +92,36 @@ A page `background` node is laid out on the full paper box, ignoring page margin
 `rotate` on a view, text, image, or shape is clockwise degrees around that box's center. It changes painting only, so flow layout stays put; that is what places a diagonal watermark.
 
 `firstPage` overrides `margins`, `header`, `footer`, and `background` on page 1. Later pages, including content that breaks forward, use the page's own margins and bands.
+
+A style `margin` may be negative. A header box with `margin: [-top, -right, 0, -left]` and matching `padding` paints its background to the paper edges while its text stays inside the page margins, and the band grows with the text it holds.
+
+### Letterheads
+
+`@signature-kit/engine/letterheads` builds page furniture for a proposal on letterhead ("papel timbrado") from a `Brand`. The designs are `classic`, `topBand`, `sideStripe`, `minimal`, and `formal`. Each puts the full letterhead on page 1 and a slim header on later pages, and its footer carries the CNPJ, the address, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
+
+```ts
+import { compose, Paragraph } from "@signature-kit/engine/compose";
+import { Brand, letterhead, letterheadDocument } from "@signature-kit/engine/letterheads";
+import { Effect, Schema } from "effect";
+
+const pdf = Effect.gen(function* () {
+  const brand = yield* Schema.decodeUnknownEffect(Brand)({
+    name: "Axen Engenharia e Construções Ltda.",
+    cnpj: "11.222.333/0001-81",
+    address: "Av. Paulista, 1578, 12º andar — São Paulo/SP — CEP 01310-200",
+    contact: { phone: "+55 11 3456-7890", email: "licitacoes@axen.com.br" },
+    logo: { bytes: logoPng, width: 720, height: 200 },
+    colors: { primary: "#10344a", secondary: "#d66c26" },
+    tagline: "Obras públicas, saneamento e infraestrutura urbana",
+  });
+  const furniture = letterhead("topBand", brand);
+  return yield* compose(letterheadDocument(furniture, [Paragraph("Proposta de preços.")]), {
+    theme: furniture.theme,
+  });
+});
+```
+
+`Brand` validates the CNPJ check digits, including the alphanumeric format. `logo.width` and `logo.height` are the image's intrinsic pixel size. `letterhead` returns `{ page, theme }`: `Page(children, furniture.page)` uses it with a body you already built, and pass `theme` to `compose` so `colors.primary`, `secondary`, and `neutral` drive the palette tokens. Set `fontFamily` only together with the matching `fonts` on the compose options.
 
 The browser worker exposes the same operation as `LocalClient.composePdf({ document })`.
 It returns an immutable revision handle for inspection, rendering, export, and signing.
@@ -269,12 +299,13 @@ PNG input is bounded to 16 MiB, 16 Mi pixels, 64 MiB of decoded scanlines and 4,
 const optimized =
   yield *
   core.optimize(pdf, {
+    jpegQuality: 75,
     maxImageDpi: 150,
     sanitize: { info: true, xmpMetadata: true, javascript: true },
   });
 ```
 
-`maxImageDpi` additionally downsamples 8-bit DeviceGray/DeviceRGB images when their placement matrix shows a higher effective resolution; images whose placement cannot be determined are left unchanged. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
+`jpegQuality` (integer 1–100) enables recompression of supported 8-bit grayscale and YCbCr JPEGs. `maxImageDpi` downsamples eligible images when their placement matrix shows a higher effective resolution. For DPI-only resizing, the encoder estimates quality from the source quantization table and caps it at 85. JPEG replacements must be smaller than their source stream. Masked images and JPEGs with unsupported color transforms are preserved. The `sanitize` switches independently remove the Info dictionary, XMP metadata, PieceInfo, page thumbnails, document JavaScript/OpenAction JavaScript, and embedded files. Every switch is opt-in.
 
 The result is `{ bytes, stats }`. Stats include input/output bytes, object and stream counts, recompressed byte totals, duplicate byte totals, image byte totals, and per-category sanitize counters. Signed PDFs fail with `pdfCore.SIGNED_PDF` because a full rewrite invalidates signatures; pass `invalidateSignatures: true` to permit that rewrite. Encrypted PDFs fail with `pdfCore.ENCRYPTED_PDF` rather than being corrupted.
 

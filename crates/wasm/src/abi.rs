@@ -83,7 +83,7 @@ const ALL_PAGES: u32 = u32::MAX;
 const METRICS_MAGIC: u32 = 0x4d46_4450;
 const METRICS_VERSION: u32 = 1;
 const OPTIMIZE_REQUEST_MAGIC: u32 = 0x524f_4450;
-const OPTIMIZE_REQUEST_VERSION: u32 = 1;
+const OPTIMIZE_REQUEST_VERSION: u32 = 2;
 const OPTIMIZE_RESULT_MAGIC: u32 = 0x4f50_4450;
 const OPTIMIZE_RESULT_VERSION: u32 = 1;
 const OPTIMIZE_STATS_COUNT: usize = 24;
@@ -902,8 +902,8 @@ pub(crate) unsafe extern "C" fn pdf_core_page_diagnostics(
 }
 
 fn optimize_options(payload: &[u8]) -> Outcome<OptimizeOptions> {
-    if payload.len() != 16 {
-        return Err(Failure::request("optimize payload must be 16 bytes"));
+    if payload.len() != 20 {
+        return Err(Failure::request("optimize payload must be 20 bytes"));
     }
     let word = |at: usize| -> Outcome<u32> {
         payload
@@ -923,7 +923,13 @@ fn optimize_options(payload: &[u8]) -> Outcome<OptimizeOptions> {
         0 => None,
         value => Some(value),
     };
+    let jpeg_quality = match word(16)? {
+        0 => None,
+        value @ 1..=100 => Some(value),
+        _ => return Err(Failure::request("jpegQuality must be between 1 and 100")),
+    };
     Ok(OptimizeOptions {
+        jpeg_quality,
         invalidate_signatures: flags & OPTIMIZE_INVALIDATE_SIGNATURES != 0,
         max_image_dpi,
         sanitize: SanitizeOptions {

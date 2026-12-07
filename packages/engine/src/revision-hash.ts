@@ -83,11 +83,11 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
         let state = previous;
         for (const part of previous === undefined ? parts : parts.slice(parent?.partCount)) {
           for (let offset = 0; offset < part.byteLength; offset += checkpointChunkBytes) {
+            yield* Effect.yieldNow;
             const chunk = part.subarray(offset, offset + checkpointChunkBytes);
             state = yield* active
               .sha2(hash, state, chunk, undefined, false)
               .pipe(Effect.mapError(() => new LocalError({ code: "digestFailed" })));
-            if (chunk.byteLength === checkpointChunkBytes) yield* Effect.yieldNow;
           }
         }
         return state;
@@ -112,7 +112,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
   const checkpoint: CheckpointLookup = (hash, limit) => {
     if (limit < byteLength) return parent?.checkpoint(hash, limit) ?? Effect.undefined;
     if (active === undefined) return Effect.undefined;
-    return state(hash).pipe(
+    return ready(hash).pipe(
       Effect.map((value) =>
         value === undefined
           ? undefined
@@ -133,6 +133,7 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       if (active !== undefined) {
         const cached = yield* ready(hash);
         if (cached !== undefined) return yield* resume(hash, cached, active)(before, after);
+        return yield* webCryptoDigest(hash, joinParts([...parts, before, after]));
       }
       const resident = yield* native;
       if (Option.isSome(resident)) return resident.value;

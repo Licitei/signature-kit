@@ -640,6 +640,7 @@ export type PdfCoreOptimizeSanitize = (typeof PdfCoreOptimizeSanitizeSchema)["Ty
 
 export const PdfCoreOptimizeOptionsSchema = Schema.Struct({
   invalidateSignatures: Schema.optional(Schema.Boolean),
+  jpegQuality: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
   maxImageDpi: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2400 }))),
   sanitize: Schema.optional(PdfCoreOptimizeSanitizeSchema),
 });

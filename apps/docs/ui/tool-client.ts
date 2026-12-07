@@ -55,6 +55,7 @@ export const toolErrorMessages: Record<LocalErrorCode, string> = {
   placementAmbiguous:
     "O texto de referência aparece mais de uma vez. Escolha qual ocorrência usar.",
   placementRectOutsidePage: "A posição da assinatura fica fora da página.",
+  pdfOptimizeFailed: "Não foi possível otimizar o PDF.",
 };
 
 export const describeError = (error: LocalError): string => toolErrorMessages[error.code];

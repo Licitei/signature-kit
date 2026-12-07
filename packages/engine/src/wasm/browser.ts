@@ -46,7 +46,14 @@ export const pdfCoreModuleBrowserLayer: Layer.Layer<PdfCoreModule, PdfCoreError>
 
 export const pdfCoreModuleLoaderBrowserLayer: Layer.Layer<PdfCoreModuleLoader> = Layer.effect(
   PdfCoreModuleLoader,
-  Effect.cached(pdfCoreBrowserModule),
+  Effect.cached(pdfCoreBrowserModule).pipe(
+    Effect.tap((load) =>
+      Effect.gen(function* () {
+        const scope = yield* Effect.scope;
+        yield* load.pipe(Effect.ignore, Effect.forkIn(scope));
+      }),
+    ),
+  ),
 );
 
 export const pdfCoreBrowserLayer: Layer.Layer<PdfCore, PdfCoreError> = Layer.effect(
