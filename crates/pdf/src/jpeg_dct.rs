@@ -178,7 +178,9 @@ const fn box_weights<const SIDE: usize>() -> [[i32; 8]; SIDE] {
                 let end = start + SIDE;
                 let inner_left = if left > start { left } else { start };
                 let inner_right = if right < end { right } else { end };
-                let coverage = [0_i32, 1, 2, 3, 4, 5, 6, 7, 8][inner_right - inner_left];
+                let coverage = [
+                    0_i32, 1_i32, 2_i32, 3_i32, 4_i32, 5_i32, 6_i32, 7_i32, 8_i32,
+                ][inner_right - inner_left];
                 weight += coverage * INVERSE[index][frequency];
                 index += 1;
             }
