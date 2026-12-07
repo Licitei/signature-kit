@@ -1,11 +1,13 @@
 import { Effect, Match } from "effect";
 import { ComposeError } from "./config.js";
 import type {
+  ComposeAttachment,
   ComposeDocument,
   ComposeFont,
   ComposeNode,
   ComposeOptions,
   Inline,
+  Language,
   ListMarker,
   PathCommand,
   Style,
@@ -28,7 +30,28 @@ const palette = new Map(
 const justify = ["start", "center", "end", "space-between", "space-around"];
 const align = ["stretch", "start", "center", "end", "baseline"];
 const textAlign = ["left", "center", "right", "justify"];
-const controls = ["span", "hardBreak", "softBreak", "pageNumber", "totalPages"];
+const controls = [
+  "span",
+  "hardBreak",
+  "softBreak",
+  "pageNumber",
+  "totalPages",
+  "pageRef",
+  "leader",
+];
+const languages: Readonly<Record<Language, number>> = { "pt-BR": 1, "en-US": 2 };
+const numeric = {
+  "tabular-nums": 2,
+  "proportional-nums": 4,
+  "oldstyle-nums": 8,
+  "lining-nums": 16,
+};
+const features = (style: TextStyle): number =>
+  (style.fontVariantLigatures === "none" ? 1 : 0) |
+  (style.fontVariantNumeric ?? []).reduce((bits, value) => bits | numeric[value], 0) |
+  (style.fontVariantCaps === "small-caps" ? 32 : 0) |
+  (style.fontVariantCaps === "all-small-caps" ? 96 : 0) |
+  (style.fontKerning === "none" ? 128 : 0);
 const noColor = 0xffffffff;
 const ordered = new Set(["decimal", "lowerAlpha", "upperAlpha", "lowerRoman", "upperRoman"]);
 const romans = [
@@ -162,7 +185,8 @@ function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): v
   ];
   const sided = sides.some((side) => side !== undefined && side > 0);
   const indent = value.textIndent ?? 0;
-  const extended = sided || indent > 0;
+  const hyphens = value.hyphens === "auto";
+  const extended = sided || indent > 0 || hyphens;
   const flags =
     (value.direction === "row" ? 0 : 1) |
     (value.wrap === true ? 2 : 0) |
@@ -204,6 +228,7 @@ function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): v
   if (extended) {
     for (const side of sides) wire.number(side ?? 0);
     wire.number(indent);
+    wire.byte(hyphens ? 1 : 0);
   }
 }
 
@@ -255,14 +280,23 @@ class Encoder {
   readonly images: Uint8Array[] = [];
   private readonly fontIndexes = new Map<string, number>();
   private readonly imageIndexes = new Map<Uint8Array, number>();
+  readonly notes: ComposeNode[] = [];
+  readonly noteStyles: TextStyle[] = [];
   private readonly catalog: ReadonlyMap<string, ComposeFont>;
   private readonly colors: ReadonlyMap<string, number>;
   private readonly family: string;
+  private readonly language: Language | undefined;
 
-  constructor(fonts: readonly ComposeFont[], colors: ReadonlyMap<string, number>, family: string) {
+  constructor(
+    fonts: readonly ComposeFont[],
+    colors: ReadonlyMap<string, number>,
+    family: string,
+    language: Language | undefined,
+  ) {
     this.catalog = new Map(fonts.map((font) => [faceKey(font), font]));
     this.colors = colors;
     this.family = family;
+    this.language = language;
   }
 
   face(font: Pick<ComposeFont, "family" | "style" | "weight">): number | undefined {
@@ -284,8 +318,45 @@ class Encoder {
     return index;
   }
 
-  private *run(value: Inline, parent: TextStyle) {
+  private *footnote(
+    value: Extract<Inline, { readonly kind: "footnote" }>,
+    parent: TextStyle,
+  ): Effect.fn.Return<void, ComposeError> {
+    const number = this.notes.length + 1;
+    const size = fontSize(parent.fontSize ?? "body");
+    const marker: TextStyle = {
+      ...parent,
+      ...value.style,
+      fontSize: Math.max(4, size * 0.62),
+      baselineShift: size * 0.34,
+    };
+    this.notes.push({
+      kind: "text",
+      style: { hyphens: "auto", lineHeight: 1.28, textIndent: 0 },
+      runs: [
+        {
+          kind: "span",
+          text: `${number}`,
+          style: { fontSize: 5.4, baselineShift: 2.9, color: parent.color ?? "ink" },
+        },
+        "\u2002",
+        ...value.content,
+      ],
+    });
+    this.noteStyles.push({
+      ...(parent.family === undefined ? {} : { family: parent.family }),
+      ...(parent.lang === undefined ? {} : { lang: parent.lang }),
+      fontSize: 8.4,
+      color: "muted",
+    });
+    yield* this.run({ kind: "span", text: `${number}`, style: marker }, parent, number);
+  }
+
+  private *run(value: Inline, parent: TextStyle, note = 0): Effect.fn.Return<void, ComposeError> {
     const { wire } = this;
+    if (typeof value === "object" && value.kind === "footnote") {
+      return yield* this.footnote(value, parent);
+    }
     const appearance = typeof value === "string" ? parent : { ...parent, ...value.style };
     const family = appearance.family ?? this.family;
     const styleName = appearance.fontStyle ?? "normal";
@@ -305,14 +376,37 @@ class Encoder {
           ? 2
           : 0;
     const href = typeof value === "object" && value.kind === "span" ? value.href : undefined;
-    wire.byte(kind | (decoration === 0 ? 0 : 128) | (href === undefined ? 0 : 64));
+    const bits = features(appearance);
+    const lang = appearance.lang ?? this.language;
+    const language = lang === undefined ? 0 : languages[lang];
+    const rise = appearance.baselineShift ?? 0;
+    const extended = bits !== 0 || language !== 0 || rise !== 0 || note !== 0;
+    wire.byte(
+      kind | (extended ? 32 : 0) | (decoration === 0 ? 0 : 128) | (href === undefined ? 0 : 64),
+    );
     if (decoration !== 0) wire.byte(decoration);
     if (href !== undefined) wire.text(href);
+    if (extended) {
+      wire.byte(bits);
+      wire.byte(language);
+      wire.number(rise);
+      wire.word(note);
+    }
     wire.word(face);
     wire.number(fontSize(appearance.fontSize ?? "body"));
     wire.number(appearance.letterSpacing ?? 0);
     wire.word(color(this.colors, appearance.color ?? "ink"));
-    wire.text(typeof value === "string" ? value : value.kind === "span" ? value.text : "");
+    wire.text(
+      typeof value === "string"
+        ? value
+        : value.kind === "span"
+          ? value.text
+          : value.kind === "pageRef"
+            ? value.target
+            : value.kind === "leader"
+              ? (value.character ?? ".")
+              : "",
+    );
   }
 
   private image(bytes: Uint8Array): number {
@@ -390,6 +484,30 @@ class Encoder {
         wire.text(node.uri);
         yield* this.children(node.children, appearance, depth + 1);
         return;
+      case "columns":
+        wire.byte(48);
+        style(wire, node.style, this.colors);
+        wire.byte(node.count);
+        wire.number(space(node.columnGap ?? "lg"));
+        wire.byte(node.balance === false ? 0 : 1);
+        yield* this.children(node.children, appearance, depth + 1);
+        return;
+      case "mark":
+        wire.byte(49);
+        style(wire, node.style, this.colors);
+        wire.text(node.id);
+        wire.byte(node.level ?? 0);
+        wire.text(node.title ?? "");
+        return;
+      case "field":
+        wire.byte(50);
+        style(wire, node.style, this.colors);
+        wire.byte(node.fieldType === "checkbox" ? 1 : 0);
+        wire.byte((node.multiline === true ? 1 : 0) | (node.checked === true ? 2 : 0));
+        wire.text(node.name);
+        wire.text(node.value ?? "");
+        wire.number(node.fontSize ?? 10);
+        return;
       case "list": {
         wire.byte(8);
         style(wire, node.style, this.colors);
@@ -447,6 +565,37 @@ const themed = (theme: ComposeOptions["theme"]): ReadonlyMap<string, number> => 
   return next;
 };
 
+const extension = Effect.fnUntraced(function* (
+  encoder: Encoder,
+  metadata: NonNullable<ComposeOptions["metadata"]>,
+  attachments: readonly ComposeAttachment[],
+) {
+  const extended =
+    encoder.notes.length > 0 ||
+    attachments.length > 0 ||
+    metadata.subject !== undefined ||
+    metadata.keywords !== undefined ||
+    metadata.language !== undefined;
+  if (!extended) return;
+  const { wire } = encoder;
+  wire.bytes(utf8.encode("SKX1"));
+  wire.text(metadata.subject ?? "");
+  wire.text((metadata.keywords ?? []).join(", "));
+  wire.text(metadata.language ?? "");
+  wire.word(encoder.notes.length);
+  for (const [index, note] of encoder.notes.entries()) {
+    yield* encoder.node(note, encoder.noteStyles[index] ?? {}, 1);
+  }
+  wire.word(attachments.length);
+  for (const attachment of attachments) {
+    wire.blob(attachment.bytes);
+    wire.text(attachment.name);
+    wire.text(attachment.mediaType);
+    wire.text(attachment.description ?? "");
+    wire.text(attachment.modifiedAt ?? "");
+  }
+});
+
 export const encodeComposition = Effect.fn(function* (
   document: ComposeDocument,
   defaults: readonly ComposeFont[],
@@ -457,6 +606,7 @@ export const encodeComposition = Effect.fn(function* (
     [...defaults, ...(options.fonts ?? [])],
     themed(options.theme),
     family,
+    options.metadata?.language,
   );
   if (encoder.face({ family, weight: 400, style: "normal" }) === undefined) {
     return yield* new ComposeError({
@@ -500,6 +650,7 @@ export const encodeComposition = Effect.fn(function* (
       if (first.background !== undefined) yield* encoder.node(first.background, {}, 0);
     }
   }
+  yield* extension(encoder, options.metadata ?? {}, options.attachments ?? []);
   if (encoder.images.length > 256) {
     return yield* new ComposeError({ code: "invalidDocument", reason: "Too many image assets" });
   }
