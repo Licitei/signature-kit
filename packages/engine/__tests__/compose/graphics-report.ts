@@ -1,6 +1,8 @@
-import { Document, Page, PageNumber, Row, Stack, Table, Text, TotalPages } from "../../dist/compose.js";
-import type { ComposeDocument, ComposeNode } from "../../dist/compose.js";
-import { Barcode, Chart, KpiTile, QrCode, Svg } from "../../dist/graphics.js";
+import { Schema } from "effect";
+import type { KpiSpec } from "../../dist/graphics.js";
+import { Barcode, Chart, KpiTile, QrCode } from "../../dist/pdf-graphics.js";
+import { component } from "../../dist/pdf-ui.js";
+import type { H } from "../../dist/pdf-ui.js";
 
 export const companyLogo = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 48" width="220" height="48">
   <defs>
@@ -38,106 +40,119 @@ const months = [
   "2026-12-01",
 ];
 
-const tableRow = (cells: readonly string[], header: boolean): ComposeNode =>
-  Row(
-    cells.map((cell, index) =>
-      Text(cell, {
-        fontSize: header ? "caption" : "small",
-        fontWeight: header ? 700 : index === 1 ? 600 : 400,
-        color: header ? "muted" : "ink",
-        width: [62, 190, 86, 80, 76][index],
-        grow: index === 1 ? 1 : 0,
-        textAlign: index >= 3 ? "right" : "left",
-      }),
-    ),
-    {
+const rows = [
+  ["PE 041/2026", "Pavimentação de vias urbanas", "Pref. Rio Claro", "R$ 2,4 mi", "Vencida"],
+  ["CC 007/2026", "Reforma do bloco cirúrgico", "Hosp. Central", "R$ 1,1 mi", "Em recurso"],
+  ["PE 112/2026", "Manutenção predial preventiva", "UF Planalto", "R$ 860 mil", "Vencida"],
+  ["DE 019/2026", "Drenagem pluvial emergencial", "Saneamento", "R$ 430 mil", "Perdida"],
+  ["PE 087/2026", "Iluminação pública em LED", "SEINFRA", "R$ 3,9 mi", "Em andamento"],
+];
+const widths = [62, 190, 86, 80, 76];
+
+const tableRow = <M>(h: H<M>, cells: readonly string[], header: boolean) =>
+  h.row
+    .style({
       gap: 8,
       padding: [5, 0, 5, 0],
-      ...(header ? {} : { borderColor: "line", borderWidth: 0 }),
-    },
-  );
+      ...(header ? {} : { borderBottomWidth: 0.5, borderColor: "line" }),
+    })
+    .children(
+      ...cells.map((cell, index) =>
+        h.text
+          .style({
+            fontSize: header ? "caption" : "small",
+            fontWeight: header ? 700 : index === 1 ? 600 : 400,
+            color: header ? "muted" : "ink",
+            width: widths[index],
+            grow: index === 1 ? 1 : 0,
+            textAlign: index >= 3 ? "right" : "left",
+          })
+          .children(cell),
+      ),
+    );
 
-const heading = (title: string, caption: string): ComposeNode =>
-  Stack(
-    [
-      Text(title, { fontSize: 13, fontWeight: 700, color: "ink" }),
-      Text(caption, { fontSize: "small", color: "muted" }),
-    ],
-    { gap: 2 },
-  );
+const heading = <M>(h: H<M>, title: string, caption: string) =>
+  h.view
+    .style({ gap: 2 })
+    .children(
+      h.text.style({ fontSize: 13, fontWeight: 700, color: "ink" }).children(title),
+      h.text.style({ fontSize: "small", color: "muted" }).children(caption),
+    );
 
-const footer = Row(
-  [
-    Text("Relatório sintético · dados inventados para demonstração", {
-      fontSize: "caption",
-      color: "muted",
-      grow: 1,
+const bands = <M>(h: H<M>) => [
+  h.header.children(
+    h.row
+      .style({
+        align: "center",
+        gap: 12,
+        padding: [0, 0, 10, 0],
+        margin: [0, 0, 14, 0],
+        borderColor: "line",
+        borderBottomWidth: 0.75,
+      })
+      .children(
+        h.svg.source(companyLogo).style({ width: 150 }),
+        h.view
+          .style({ grow: 1, gap: 2 })
+          .children(
+            h.text
+              .style({ fontSize: 15, fontWeight: 700, textAlign: "right" })
+              .children("Relatório de Licitações"),
+            h.text
+              .style({ fontSize: "small", color: "muted", textAlign: "right" })
+              .children("Exercício 2026 · consolidado em 07/12/2026"),
+          ),
+      ),
+  ),
+  h.footer.children(
+    h.row
+      .style({ align: "center" })
+      .children(
+        h.text
+          .style({ fontSize: "caption", color: "muted", grow: 1 })
+          .children("Relatório sintético · dados inventados para demonstração"),
+        h.text
+          .style({ fontSize: "caption", color: "muted", textAlign: "right", width: 120 })
+          .children("Página ", h.pageNumber, " de ", h.totalPages),
+      ),
+  ),
+];
+
+const report = <M>(h: H<M>) => {
+  const kpi = (spec: KpiSpec) => KpiTile(h, spec, { basis: 1, grow: 1 });
+  const kpis = h.row.style({ gap: 10 }).children(
+    kpi({
+      label: "Licitações disputadas",
+      value: 148,
+      delta: 0.124,
+      trend: [8, 9, 11, 10, 12, 13, 12, 14, 13, 15, 16, 15],
     }),
-    Text(["Página ", PageNumber(), " de ", TotalPages()], {
-      fontSize: "caption",
-      color: "muted",
-      textAlign: "right",
-      width: 120,
+    kpi({
+      label: "Taxa de vitória",
+      value: 0.236,
+      format: { style: "percent", fractionDigits: 1 },
+      delta: 2.1,
+      deltaFormat: { style: "number", fractionDigits: 1, suffix: " p.p." },
+      trend: [0.18, 0.19, 0.2, 0.21, 0.2, 0.22, 0.23, 0.22, 0.24, 0.23, 0.25, 0.24],
     }),
-  ],
-  { align: "center" },
-);
-
-const header = Row(
-  [
-    Svg(companyLogo, { width: 150 }),
-    Stack(
-      [
-        Text("Relatório de Licitações", { fontSize: 15, fontWeight: 700, textAlign: "right" }),
-        Text("Exercício 2026 · consolidado em 07/12/2026", {
-          fontSize: "small",
-          color: "muted",
-          textAlign: "right",
-        }),
-      ],
-      { grow: 1, gap: 2 },
-    ),
-  ],
-  { align: "center", gap: 12, padding: [0, 0, 10, 0], margin: [0, 0, 14, 0], borderColor: "line" },
-);
-
-export const graphicsReport = (): ComposeDocument => {
-  const kpis = Row(
-    [
-      KpiTile({
-        label: "Licitações disputadas",
-        value: 148,
-        delta: 0.124,
-        trend: [8, 9, 11, 10, 12, 13, 12, 14, 13, 15, 16, 15],
-      }),
-      KpiTile({
-        label: "Taxa de vitória",
-        value: 0.236,
-        format: { style: "percent", fractionDigits: 1 },
-        delta: 0.021,
-        deltaFormat: { style: "number", fractionDigits: 1, suffix: " p.p." },
-        trend: [0.18, 0.19, 0.2, 0.21, 0.2, 0.22, 0.23, 0.22, 0.24, 0.23, 0.25, 0.24],
-      }),
-      KpiTile({
-        label: "Valor adjudicado",
-        value: 18_420_000,
-        format: { style: "currency", fractionDigits: 0 },
-        delta: 0.083,
-        trend: [1.1, 1.3, 1.2, 1.4, 1.5, 1.4, 1.6, 1.7, 1.5, 1.8, 1.9, 2.0],
-      }),
-      KpiTile({
-        label: "Prazo médio de proposta",
-        value: 4.2,
-        format: { fractionDigits: 1, suffix: " dias" },
-        delta: -0.6,
-        deltaFormat: { fractionDigits: 1, suffix: " dia" },
-        goodWhen: "down",
-        trend: [5.4, 5.2, 5.1, 5.0, 4.9, 4.8, 4.8, 4.6, 4.5, 4.4, 4.3, 4.2],
-      }),
-    ],
-    { gap: 10 },
+    kpi({
+      label: "Valor adjudicado",
+      value: 18_420_000,
+      format: { style: "currency", fractionDigits: 0 },
+      delta: 0.083,
+      trend: [1.1, 1.3, 1.2, 1.4, 1.5, 1.4, 1.6, 1.7, 1.5, 1.8, 1.9, 2.0],
+    }),
+    kpi({
+      label: "Prazo médio",
+      value: 4.2,
+      format: { fractionDigits: 1, suffix: " dias" },
+      delta: -0.6,
+      deltaFormat: { fractionDigits: 1, suffix: " dia" },
+      goodWhen: "down",
+      trend: [5.4, 5.2, 5.1, 5.0, 4.9, 4.8, 4.8, 4.6, 4.5, 4.4, 4.3, 4.2],
+    }),
   );
-  const line = Chart({
+  const line = Chart(h, {
     type: "area",
     title: "Valor adjudicado por mês",
     subtitle: "Contratos homologados em 2026, em reais",
@@ -159,13 +174,20 @@ export const graphicsReport = (): ComposeDocument => {
     smooth: true,
     valueFormat: { style: "currency" },
     targets: [{ value: 1_500_000, label: "Meta mensal de obras" }],
+    aspect: 0.36,
     source: "Fonte: portais de compras públicas (dados sintéticos).",
   });
-  const modalities = Chart({
+  const modalities = Chart(h, {
     type: "bar",
     title: "Propostas por modalidade",
     subtitle: "Quantidade de propostas enviadas",
-    categories: ["Pregão eletrônico", "Concorrência", "Dispensa eletrônica", "Credenciamento", "Leilão"],
+    categories: [
+      "Pregão eletrônico",
+      "Concorrência",
+      "Dispensa eletrônica",
+      "Credenciamento",
+      "Leilão",
+    ],
     series: [
       { name: "2025", values: [64, 22, 31, 9, 4] },
       { name: "2026", values: [79, 27, 26, 12, 4] },
@@ -173,7 +195,7 @@ export const graphicsReport = (): ComposeDocument => {
     labels: "all",
     aspect: 0.62,
   });
-  const agencies = Chart({
+  const agencies = Chart(h, {
     type: "bar",
     orientation: "horizontal",
     title: "Maiores órgãos por valor adjudicado",
@@ -187,7 +209,7 @@ export const graphicsReport = (): ComposeDocument => {
     series: [{ name: "Valor", values: [5_240_000, 3_910_000, 2_870_000, 1_960_000, 1_120_000] }],
     valueFormat: { style: "currency" },
   });
-  const outcomes = Chart({
+  const outcomes = Chart(h, {
     type: "donut",
     title: "Resultado das disputas",
     slices: [
@@ -198,7 +220,7 @@ export const graphicsReport = (): ComposeDocument => {
     ],
     center: { value: "148", caption: "disputas" },
   });
-  const quarters = Chart({
+  const quarters = Chart(h, {
     type: "bar",
     layout: "stacked",
     title: "Situação das propostas por trimestre",
@@ -211,7 +233,7 @@ export const graphicsReport = (): ComposeDocument => {
     patterns: true,
     aspect: 0.62,
   });
-  const discounts = Chart({
+  const discounts = Chart(h, {
     type: "scatter",
     title: "Desconto ofertado × concorrentes",
     subtitle: "Cada ponto é uma disputa vencida",
@@ -244,68 +266,83 @@ export const graphicsReport = (): ComposeDocument => {
     ],
     aspect: 0.62,
   });
-  const table = Table(
-    [tableRow(["Edital", "Objeto", "Órgão", "Estimado", "Resultado"], true)],
-    [
-      ["PE 041/2026", "Pavimentação de vias urbanas", "Pref. Rio Claro", "R$ 2,4 mi", "Vencida"],
-      ["CC 007/2026", "Reforma do bloco cirúrgico", "Hosp. Central", "R$ 1,1 mi", "Em recurso"],
-      ["PE 112/2026", "Manutenção predial preventiva", "UF Planalto", "R$ 860 mil", "Vencida"],
-      ["DE 019/2026", "Drenagem pluvial emergencial", "Saneamento", "R$ 430 mil", "Perdida"],
-      ["PE 087/2026", "Iluminação pública em LED", "SEINFRA", "R$ 3,9 mi", "Em andamento"],
-    ].map((cells) => tableRow(cells, false)),
-    { gap: 0 },
-  );
-  const verification = Row(
-    [
-      QrCode("https://verifica.exemplo.com.br/relatorio/2026-RL-0148?h=9f2c41ab", {
+  const verification = h.row
+    .style({
+      gap: 16,
+      align: "start",
+      padding: 12,
+      borderColor: "line",
+      borderWidth: 0.75,
+      borderRadius: 6,
+      keepTogether: true,
+    })
+    .children(
+      QrCode(h, "https://verifica.exemplo.com.br/relatorio/2026-RL-0148?h=9f2c41ab", {
         errorCorrection: "M",
         style: { width: 78 },
       }),
-      Stack(
-        [
-          Text("Verifique a autenticidade", { fontSize: "small", fontWeight: 700 }),
-          Text(
-            "Aponte a câmera para o QR Code ou acesse verifica.exemplo.com.br e informe o protocolo abaixo.",
-            { fontSize: "caption", color: "muted", lineHeight: 1.35 },
-          ),
-          Barcode("RL2026-0148-9F2C", { height: 26, style: { width: 170 } }),
-        ],
-        { gap: 5, grow: 1 },
-      ),
-      Stack(
-        [
-          Text("Boleto da taxa de inscrição", { fontSize: "small", fontWeight: 700 }),
-          Barcode("23793381286008301234567890123456789012345678", {
-            symbology: "itf",
-            height: 30,
-            humanReadable: false,
-            style: { width: 190 },
-          }),
-          Barcode("789100031550", { symbology: "ean13", height: 30, style: { width: 120 } }),
-        ],
-        { gap: 5, width: 200 },
-      ),
-    ],
-    { gap: 16, align: "start", padding: 12, borderColor: "line", borderWidth: 0.75, borderRadius: 6 },
-  );
-  return Document(
-    Page(
-      [Stack([kpis, line, Row([modalities, quarters], { gap: 22 })], { gap: 22 })],
-      { header, footer, margins: [36, 40, 34, 40] },
-    ),
-    Page(
-      [
-        Stack(
-          [
-            agencies,
-            Row([outcomes, discounts], { gap: 22, align: "start" }),
-            Stack([heading("Disputas recentes", "Últimos editais acompanhados"), table], { gap: 6 }),
-            verification,
-          ],
-          { gap: 22 },
+      h.view
+        .style({ gap: 5, grow: 1, basis: 1 })
+        .children(
+          h.text
+            .style({ fontSize: "small", fontWeight: 700 })
+            .children("Verifique a autenticidade"),
+          h.text
+            .style({ fontSize: "caption", color: "muted", lineHeight: 1.35 })
+            .children(
+              "Aponte a câmera para o QR Code ou acesse verifica.exemplo.com.br e informe o protocolo abaixo.",
+            ),
+          Barcode(h, "RL2026-0148-9F2C", { height: 26, style: { width: 170 } }),
         ),
-      ],
-      { header, footer, margins: [36, 40, 34, 40] },
-    ),
+      h.view.style({ gap: 5, width: 200 }).children(
+        h.text
+          .style({ fontSize: "small", fontWeight: 700 })
+          .children("Boleto da taxa de inscrição"),
+        Barcode(h, "23793381286008301234567890123456789012345678", {
+          symbology: "itf",
+          height: 30,
+          humanReadable: false,
+          style: { width: 190 },
+        }),
+        Barcode(h, "789100031550", { symbology: "ean13", height: 30, style: { width: 120 } }),
+      ),
+    );
+  const margins: readonly [number, number, number, number] = [36, 40, 34, 40];
+  return h.document(
+    h.page
+      .margins(margins)
+      .style({ gap: 22 })
+      .children(...bands(h), kpis, line, h.row.style({ gap: 22 }).children(modalities, quarters)),
+    h.page
+      .margins(margins)
+      .style({ gap: 22 })
+      .children(
+        ...bands(h),
+        agencies,
+        h.row.style({ gap: 22, align: "start" }).children(outcomes, discounts),
+        h.view
+          .style({ gap: 6 })
+          .children(
+            heading(h, "Disputas recentes", "Últimos editais acompanhados"),
+            h.table.children(
+              h.thead.children(
+                tableRow(h, ["Edital", "Objeto", "Órgão", "Estimado", "Resultado"], true),
+              ),
+              ...rows.map((cells) => tableRow(h, cells, false)),
+            ),
+          ),
+        verification,
+      ),
   );
 };
+
+export const GraphicsReport = component({
+  name: "GraphicsReport",
+  props: Schema.Struct({}),
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) => report(h),
+});

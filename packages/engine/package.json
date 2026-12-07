@@ -142,6 +142,10 @@
       "types": "./dist/pdf-blocks.d.ts",
       "import": "./dist/pdf-blocks.js"
     },
+    "./pdf-graphics": {
+      "types": "./dist/pdf-graphics.d.ts",
+      "import": "./dist/pdf-graphics.js"
+    },
     "./pdf-letterheads": {
       "types": "./dist/pdf-letterheads.d.ts",
       "import": "./dist/pdf-letterheads.js"

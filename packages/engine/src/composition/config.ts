@@ -212,7 +212,9 @@ export const PlotLabelSchema = Schema.Struct({
 });
 export type PlotLabel = typeof PlotLabelSchema.Type;
 export const Symbology = Schema.Literals(["qr", "code128", "ean13", "itf"]);
+export type Symbology = typeof Symbology.Type;
 export const ErrorCorrection = Schema.Literals(["L", "M", "Q", "H"]);
+export type ErrorCorrection = typeof ErrorCorrection.Type;
 
 const StyleField = { style: StyleSchema };
 const ViewFields = { ...StyleField, kind: Schema.Literal("view") };

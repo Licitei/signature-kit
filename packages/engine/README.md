@@ -16,6 +16,7 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 - `@signature-kit/engine/engine` — Effect services for documents, sessions and PDF operations.
 - `@signature-kit/engine/telemetry` — bounded tracing and telemetry summaries.
 - `@signature-kit/engine/compose` — typed component functions and the Effect composition API.
+- `@signature-kit/engine/graphics` — charts, sparklines, KPI tiles, SVG logos, QR Codes and bar codes as compose nodes.
 - `@signature-kit/engine/templates` — Portuguese contract, signature evidence report, and receipt examples.
 - `@signature-kit/engine/wasm/compose` — browser and file layers for `compose.wasm`. The runtime loads composition assets on the first compose request.
 
@@ -119,6 +120,18 @@ Unknown node types fall back to their children.
 `@signature-kit/engine/pdf-ui` is an [Effect UI](https://github.com/Effect-TS/ui) vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine. `@effect/ui` is an optional peer dependency; the other engine subpaths do not import it.
 
 `@signature-kit/engine/pdf-blocks` adds view functions for common documents: `DocumentHeader`, `SignatureBlock` (a signature field or an invisible anchor for v2 text placement), `ProposalItems` (repeated table header, totals and discount), and `CatalogGrid`.
+
+### Charts, SVG and codes
+
+`@signature-kit/engine/graphics` builds compose nodes for data graphics. Everything is drawn as PDF vectors: no raster images, and text stays selectable.
+
+- `Chart(spec)` takes a `ChartSpecSchema` value: `bar` (vertical or horizontal; grouped or stacked), `line` and `area` (multiple series, optional smoothing and target lines), `pie` and `donut`, or `scatter`. Scales are linear, band or time, with nice ticks. Numbers, `R$`, percentages and dates are formatted with `Intl` in `pt-BR` by default. The Rust layout measures every label: axis gutters fit the widest tick, band labels wrap at word boundaries, crowded ticks are thinned, and data labels that collide are dropped.
+- Colors follow a validated categorical order. A single series uses the theme `accent`. `palette: "monochrome"` and `patterns: true` add hatch patterns so that series stay distinct in black and white.
+- `Sparkline` and `KpiTile` cover dashboard rows. `Legend` is exported for custom layouts.
+- `Svg(source)` parses an SVG subset into a vector Form XObject. The subset covers paths, shapes, groups, `use`, transforms, linear and radial gradients, clip paths, opacity and CSS classes. Company logos stay vectors. Text, images, scripts, external references and oversized input are rejected with a typed `ComposeError`.
+- `QrCode(data, { errorCorrection })` writes QR Codes in byte, alphanumeric or numeric mode at levels L, M, Q and H. Non-ASCII text is marked with ECI UTF-8. `Barcode(data, { symbology })` writes Code 128, EAN-13 (it computes the check digit for the printed text) and ITF.
+
+`@signature-kit/engine/pdf-graphics` exposes the same components as Effect UI view functions (`Chart(h, spec)`, `KpiTile(h, spec)`, `Sparkline`, `QrCode`, `Barcode`). `pdf-ui` adds `h.svg.source(svg)` and `h.code.symbology(...).data(...)` leaf elements.
 
 ### Letterheads
 

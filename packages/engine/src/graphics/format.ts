@@ -20,10 +20,18 @@ const base = (format: NumberFormat, compact: boolean): Intl.NumberFormatOptions 
     Match.when("currency", (): Intl.NumberFormatOptions => ({
       style: "currency",
       currency: format.currency ?? "BRL",
-      ...(compact ? notation : { minimumFractionDigits: digits ?? 2, maximumFractionDigits: digits ?? 2 }),
+      ...(compact
+        ? notation
+        : { minimumFractionDigits: digits ?? 2, maximumFractionDigits: digits ?? 2 }),
     })),
-    Match.when("percent", (): Intl.NumberFormatOptions => ({ style: "percent", maximumFractionDigits: digits ?? 1 })),
-    Match.when("compact", (): Intl.NumberFormatOptions => ({ notation: "compact", maximumFractionDigits: digits ?? 1 })),
+    Match.when("percent", (): Intl.NumberFormatOptions => ({
+      style: "percent",
+      maximumFractionDigits: digits ?? 1,
+    })),
+    Match.when("compact", (): Intl.NumberFormatOptions => ({
+      notation: "compact",
+      maximumFractionDigits: digits ?? 1,
+    })),
     Match.when("number", (): Intl.NumberFormatOptions => notation),
     Match.exhaustive,
   );

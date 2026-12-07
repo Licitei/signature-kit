@@ -6,7 +6,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { compose } from "../dist/compose.js";
 import { composeFileLayer } from "../dist/wasm/compose.js";
-import { graphicsReport } from "../__tests__/compose/graphics-report.js";
+import { renderDocument } from "../dist/pdf-ui.js";
+import { GraphicsReport } from "../__tests__/compose/graphics-report.js";
 
 const trials = 15;
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -14,7 +15,7 @@ const output = process.argv[2] ?? join(homedir(), ".cache/ci-tmp/signaturekit-gr
 
 const summary = await Effect.runPromise(
   Effect.gen(function* () {
-    const document = graphicsReport();
+    const document = yield* renderDocument(GraphicsReport, {});
     const reference = yield* compose(document, { metadata: { title: "Relatório de Licitações" } });
     const digest = createHash("sha256").update(reference).digest("hex");
     const timings: number[] = [];

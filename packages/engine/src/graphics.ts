@@ -1,6 +1,14 @@
 import { Match } from "effect";
 import { Box, Row, Span, Stack, Text } from "./compose.js";
-import type { ComposeNode, PlotLabel, PlotMark, Style, TextStyle } from "./composition/config.js";
+import type {
+  ComposeNode,
+  ErrorCorrection,
+  PlotLabel,
+  PlotMark,
+  Style,
+  Symbology,
+  TextStyle,
+} from "./composition/config.js";
 import type { NumberFormat } from "./graphics/format.js";
 import { axisFormatter, dateValue, numberFormatter, timeLabel } from "./graphics/format.js";
 import type { LinearScale } from "./graphics/scales.js";
@@ -51,6 +59,12 @@ const monochromePalette: readonly Color[] = ["#26302f", "#6f7b7a", "#a9b3b2", "#
 const hatchOrder: readonly Hatch[] = ["none", "forward", "backward", "cross", "horizontal"];
 const grid: Color = "#e5eae8";
 const baseline: Color = "#a7b2b0";
+export const Svg = (source: string, style: Style = {}): ComposeNode => ({
+  kind: "svg",
+  source,
+  style,
+});
+
 const goodInk: Color = "#0b6b2a";
 const badInk: Color = "#b3261e";
 
@@ -102,15 +116,17 @@ export const Legend = (
 ): ComposeNode =>
   Row(
     entries.map(({ label, paint }) =>
-      Row([swatch(paint), Text(label, { fontSize: "caption", color: "muted" })], {
-        gap: 5,
-        align: "center",
-        width: "100%",
-        maxWidth: 220,
-        basis: 4 + label.length * 4.6 + 14,
-        grow: 0,
-        shrink: 0,
-      }),
+      Row(
+        [swatch(paint), Text(label, { fontSize: "caption", color: "muted", basis: 1, grow: 1 })],
+        {
+          gap: 5,
+          align: "center",
+          maxWidth: 220,
+          basis: 18 + label.length * 4.4,
+          grow: 0,
+          shrink: 0,
+        },
+      ),
     ),
     { wrap: true, gap: 12 },
   );
@@ -175,7 +191,12 @@ const barChart = (spec: BarChartSpec): ComposeNode => {
   const formatter = labelFormatter(format, extents);
   const mode = spec.labels ?? "auto";
   const labelEach = mode === "all" || (mode === "auto" && spec.series.length === 1 && count <= 16);
-  const place = (start: number, end: number, low: number, high: number): readonly [number, number, number, number] =>
+  const place = (
+    start: number,
+    end: number,
+    low: number,
+    high: number,
+  ): readonly [number, number, number, number] =>
     horizontal ? [low, 1 - end, high, 1 - start] : [start, low, end, high];
   const stacks = spec.categories.map((): [number, number] => [zero, zero]);
   spec.series.forEach((series, seriesIndex) => {
@@ -198,7 +219,11 @@ const barChart = (spec: BarChartSpec): ComposeNode => {
         !stacked ||
         spec.series
           .slice(seriesIndex + 1)
-          .every((next) => Math.sign(next.values[index] ?? 0) !== Math.sign(value) || (next.values[index] ?? 0) === 0);
+          .every(
+            (next) =>
+              Math.sign(next.values[index] ?? 0) !== Math.sign(value) ||
+              (next.values[index] ?? 0) === 0,
+          );
       const end = !outermost
         ? "none"
         : horizontal
@@ -261,7 +286,9 @@ const barChart = (spec: BarChartSpec): ComposeNode => {
     left: horizontal
       ? { ticks: categories, band: true, wrap: true, style: { color: "ink" } }
       : { ticks: values, grid: true },
-    bottom: horizontal ? { ticks: values, grid: true } : { ticks: categories, band: true, wrap: true },
+    bottom: horizontal
+      ? { ticks: values, grid: true }
+      : { ticks: categories, band: true, wrap: true },
     marks,
     labels,
     style: {},
@@ -298,7 +325,9 @@ const lineChart = (spec: LineChartSpec): ComposeNode => {
       return { base, top: base + value, value };
     }),
   );
-  const extents = layers.flatMap((layer) => layer.flatMap((point) => (point === undefined ? [] : [point.top, point.base])));
+  const extents = layers.flatMap((layer) =>
+    layer.flatMap((point) => (point === undefined ? [] : [point.top, point.base])),
+  );
   const targets = spec.targets ?? [];
   const scale = linearScale(
     [...extents, ...targets.map((target) => target.value)],
@@ -318,7 +347,12 @@ const lineChart = (spec: LineChartSpec): ComposeNode => {
         if (run !== undefined && run.length > 0) runs.push([]);
         return;
       }
-      run?.push({ u: across(index), top: scale.unit(point.top), base: scale.unit(point.base), value: point.value });
+      run?.push({
+        u: across(index),
+        top: scale.unit(point.top),
+        base: scale.unit(point.base),
+        value: point.value,
+      });
     });
     for (const run of runs) {
       if (run.length === 0) continue;
@@ -376,7 +410,13 @@ const lineChart = (spec: LineChartSpec): ComposeNode => {
       });
   }
   if (scale.domain[0] <= 0 && scale.domain[1] >= 0)
-    marks.push({ kind: "rule", orientation: "horizontal", position: scale.unit(0), color: baseline, width: 0.75 });
+    marks.push({
+      kind: "rule",
+      orientation: "horizontal",
+      position: scale.unit(0),
+      color: baseline,
+      width: 0.75,
+    });
   const bottom =
     spec.x.kind === "time"
       ? timeTicks(first, last, 6).map((tick, index) => ({
@@ -415,7 +455,14 @@ const pieChart = (spec: PieChartSpec): ComposeNode => {
     const sweep = total > 0 ? (slice.value / total) * Math.PI * 2 : 0;
     const paint = paintAt(paints, index);
     if (sweep > 0) {
-      marks.push({ kind: "wedge", start: angle, end: angle + sweep, inner, fill: paint.fill, hatch: paint.hatch });
+      marks.push({
+        kind: "wedge",
+        start: angle,
+        end: angle + sweep,
+        inner,
+        fill: paint.fill,
+        hatch: paint.hatch,
+      });
       const middle = angle + sweep / 2;
       const radius = (inner + 1) / 2;
       if ((spec.labels ?? "auto") !== "none")
@@ -455,13 +502,19 @@ const pieChart = (spec: PieChartSpec): ComposeNode => {
     labels,
     style: { width: "42%" },
   };
+  const valueWidth = 6 + Math.max(...spec.slices.map((slice) => value(slice.value).length)) * 4.8;
   const legend = Stack(
     spec.slices.map((slice, index) =>
       Row(
         [
           swatch(paintAt(paints, index)),
-          Text(slice.label, { fontSize: "small", color: "ink", grow: 1, shrink: 1, basis: 40 }),
-          Text(value(slice.value), { fontSize: "small", color: "muted", textAlign: "right", width: 70 }),
+          Text(slice.label, { fontSize: "small", color: "ink", grow: 1, shrink: 1, basis: 1 }),
+          Text(value(slice.value), {
+            fontSize: "small",
+            color: "muted",
+            textAlign: "right",
+            width: valueWidth,
+          }),
           Text(total > 0 ? percent(slice.value / total) : "–", {
             fontSize: "small",
             fontWeight: 600,
@@ -472,7 +525,7 @@ const pieChart = (spec: PieChartSpec): ComposeNode => {
         { gap: 6, align: "center" },
       ),
     ),
-    { gap: 5 },
+    { gap: 5, grow: 1, basis: 1 },
   );
   return frame({ ...spec, legend: false }, Row([plot, legend], { gap: 18, align: "center" }), []);
 };
@@ -486,17 +539,36 @@ const shapes: readonly NonNullable<Extract<PlotMark, { readonly kind: "dot" }>["
 const scatterChart = (spec: ScatterChartSpec): ComposeNode => {
   const paints = palette(spec, spec.series.length);
   const points = spec.series.flatMap((series) => series.points);
-  const xs = linearScale(points.map((point) => point.x), false, 5);
-  const ys = linearScale(points.map((point) => point.y), false, 5);
+  const xs = linearScale(
+    points.map((point) => point.x),
+    false,
+    5,
+  );
+  const ys = linearScale(
+    points.map((point) => point.y),
+    false,
+    5,
+  );
   const marks: PlotMark[] = [];
   const labels: PlotLabel[] = [];
   spec.series.forEach((series, index) => {
     const paint = paintAt(paints, index);
     for (const point of series.points) {
       const center: readonly [number, number] = [xs.unit(point.x), ys.unit(point.y)];
-      marks.push({ kind: "dot", center, radius: 3, fill: paint.fill, shape: shapes[index % shapes.length] ?? "circle" });
+      marks.push({
+        kind: "dot",
+        center,
+        radius: 3,
+        fill: paint.fill,
+        shape: shapes[index % shapes.length] ?? "circle",
+      });
       if (point.label !== undefined && (spec.labels ?? "auto") !== "none")
-        labels.push({ anchor: center, placement: "right", text: point.label, style: { color: "muted" } });
+        labels.push({
+          anchor: center,
+          placement: "right",
+          text: point.label,
+          style: { color: "muted" },
+        });
     }
   });
   const plot: ComposeNode = {
@@ -511,7 +583,8 @@ const scatterChart = (spec: ScatterChartSpec): ComposeNode => {
     style: {},
   };
   const axes: ComposeNode[] = [];
-  if (spec.yLabel !== undefined) axes.push(Text(spec.yLabel, { fontSize: "caption", color: "muted" }));
+  if (spec.yLabel !== undefined)
+    axes.push(Text(spec.yLabel, { fontSize: "caption", color: "muted" }));
   axes.push(plot);
   if (spec.xLabel !== undefined)
     axes.push(Text(spec.xLabel, { fontSize: "caption", color: "muted", textAlign: "right" }));
@@ -552,7 +625,12 @@ export const Sparkline = (spec: SparklineSpec, style: Style = {}): ComposeNode =
       smooth: true,
     });
   marks.push({ kind: "line", points, color, width: 1.25, smooth: true });
-  marks.push({ kind: "dot", center: points[points.length - 1] ?? [1, 0.5], radius: 2, fill: color });
+  marks.push({
+    kind: "dot",
+    center: points[points.length - 1] ?? [1, 0.5],
+    radius: 2,
+    fill: color,
+  });
   return {
     kind: "plot",
     polar: false,
@@ -566,26 +644,50 @@ export const Sparkline = (spec: SparklineSpec, style: Style = {}): ComposeNode =
 };
 
 export const KpiTile = (spec: KpiSpec, style: Style = {}): ComposeNode => {
-  const value = numberFormatter(spec.format ?? {})(spec.value);
+  const full = numberFormatter(spec.format ?? {})(spec.value);
+  const value = full.length > 10 ? numberFormatter(spec.format ?? {}, true)(spec.value) : full;
   const children: ComposeNode[] = [
     Text(spec.label, { fontSize: "caption", color: "muted", fontWeight: 600, letterSpacing: 0.2 }),
-    Text(value, { fontSize: 19, fontWeight: 700, color: "ink", lineHeight: 1.1 }),
+    Text(value, {
+      fontSize: 19,
+      fontWeight: 700,
+      color: "ink",
+      lineHeight: 1.1,
+      fitSingleLine: true,
+    }),
   ];
   if (spec.delta !== undefined) {
     const improving = (spec.goodWhen ?? "up") === "up" ? spec.delta >= 0 : spec.delta <= 0;
-    const arrow = spec.delta > 0 ? "▲" : spec.delta < 0 ? "▼" : "■";
-    const delta = numberFormatter(spec.deltaFormat ?? { style: "percent", fractionDigits: 1 })(Math.abs(spec.delta));
+    const ink = improving ? goodInk : badInk;
+    const shape =
+      spec.delta > 0 ? "M5 1.5 9 8.5H1z" : spec.delta < 0 ? "M1 1.5h8L5 8.5z" : "M1.5 3.5h7v3h-7z";
+    const delta = numberFormatter(spec.deltaFormat ?? { style: "percent", fractionDigits: 1 })(
+      Math.abs(spec.delta),
+    );
     children.push(
-      Text(
+      Row(
         [
-          Span(`${arrow} ${delta}`, { color: improving ? goodInk : badInk, fontWeight: 600 }),
-          Span(` ${spec.deltaCaption ?? "vs. período anterior"}`, { color: "muted" }),
+          Svg(
+            `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="${shape}" fill="${ink}"/></svg>`,
+            {
+              width: 7,
+              height: 7,
+            },
+          ),
+          Text(
+            [
+              Span(delta, { color: ink, fontWeight: 600 }),
+              Span(` ${spec.deltaCaption ?? "vs. anterior"}`, { color: "muted" }),
+            ],
+            { fontSize: "caption", grow: 1 },
+          ),
         ],
-        { fontSize: "caption" },
+        { gap: 4, align: "center" },
       ),
     );
   }
-  if (spec.trend !== undefined) children.push(Sparkline({ values: spec.trend, area: true }, { margin: [4, 0, 0, 0] }));
+  if (spec.trend !== undefined)
+    children.push(Sparkline({ values: spec.trend, area: true }, { margin: [4, 0, 0, 0] }));
   return Stack(children, {
     gap: 4,
     padding: [10, 12, 10, 12],
@@ -598,14 +700,13 @@ export const KpiTile = (spec: KpiSpec, style: Style = {}): ComposeNode => {
   });
 };
 
-export const QrCode = (
-  data: string,
-  options: {
-    readonly errorCorrection?: "L" | "M" | "Q" | "H";
-    readonly color?: Color;
-    readonly style?: Style;
-  } = {},
-): ComposeNode => ({
+export type QrCodeOptions = {
+  readonly errorCorrection?: ErrorCorrection;
+  readonly color?: Color;
+  readonly style?: Style;
+};
+
+export const QrCode = (data: string, options: QrCodeOptions = {}): ComposeNode => ({
   kind: "code",
   symbology: "qr",
   data,
@@ -616,21 +717,23 @@ export const QrCode = (
 
 const ean13Digits = (data: string): string => {
   if (!/^\d{12}$/.test(data)) return data;
-  const sum = [...data].reduce((total, digit, index) => total + Number(digit) * (index % 2 === 0 ? 1 : 3), 0);
+  const sum = [...data].reduce(
+    (total, digit, index) => total + Number(digit) * (index % 2 === 0 ? 1 : 3),
+    0,
+  );
   return `${data}${(10 - (sum % 10)) % 10}`;
 };
 
-export const Barcode = (
-  data: string,
-  options: {
-    readonly symbology?: "code128" | "ean13" | "itf";
-    readonly height?: number;
-    readonly humanReadable?: boolean;
-    readonly color?: Color;
-    readonly style?: Style;
-    readonly textStyle?: TextStyle;
-  } = {},
-): ComposeNode => {
+export type BarcodeOptions = {
+  readonly symbology?: Exclude<Symbology, "qr">;
+  readonly height?: number;
+  readonly humanReadable?: boolean;
+  readonly color?: Color;
+  readonly style?: Style;
+  readonly textStyle?: TextStyle;
+};
+
+export const Barcode = (data: string, options: BarcodeOptions = {}): ComposeNode => {
   const symbology = options.symbology ?? "code128";
   const code: ComposeNode = {
     kind: "code",
@@ -655,5 +758,3 @@ export const Barcode = (
     { gap: 2, width: 200, keepTogether: true, ...options.style },
   );
 };
-
-export const Svg = (source: string, style: Style = {}): ComposeNode => ({ kind: "svg", source, style });

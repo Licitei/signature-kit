@@ -5,7 +5,8 @@ export const tickStep = (start: number, stop: number, count: number): number => 
   if (!Number.isFinite(raw) || raw === 0) return 1;
   const power = 10 ** Math.floor(Math.log10(raw));
   const error = raw / power;
-  const factor = error >= Math.sqrt(50) ? 10 : error >= Math.sqrt(10) ? 5 : error >= Math.sqrt(2) ? 2 : 1;
+  const factor =
+    error >= Math.sqrt(50) ? 10 : error >= Math.sqrt(10) ? 5 : error >= Math.sqrt(2) ? 2 : 1;
   return factor * power;
 };
 
@@ -33,10 +34,11 @@ export const linearScale = (values: readonly number[], zero: boolean, count = 5)
   }
   const ticks: number[] = [];
   const total = Math.round((high - low) / step);
-  for (let index = 0; index <= total; index++) ticks.push(Number((low + index * step).toPrecision(12)));
+  for (let index = 0; index <= total; index++)
+    ticks.push(Number((low + index * step).toPrecision(12)));
   const span = high - low || 1;
   return { domain: [low, high], step, ticks, unit: (value) => (value - low) / span };
-}
+};
 
 export interface BandScale {
   readonly bandwidth: number;

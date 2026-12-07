@@ -16,11 +16,13 @@ import {
   Svg,
 } from "../../dist/graphics.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
-import { companyLogo, graphicsReport } from "./graphics-report.js";
+import { component, renderDocument } from "../../dist/pdf-ui.js";
+import { companyLogo, GraphicsReport } from "./graphics-report.js";
 
 const layer = composeFileLayer.pipe(Layer.provide(NodeServices.layer));
 const installed = (name: string, flag: string) => spawnSync(name, [flag]).status === 0;
-const poppler = installed("qpdf", "--version") && installed("pdftotext", "-v") && installed("pdftoppm", "-v");
+const poppler =
+  installed("qpdf", "--version") && installed("pdftotext", "-v") && installed("pdftoppm", "-v");
 const zbar = installed("zbarimg", "--version");
 
 const run = (name: string, args: readonly string[]) => {
@@ -57,9 +59,7 @@ describe("chart specs", () => {
     const decode = Schema.decodeUnknownExit(ChartSpecSchema);
     expect(Exit.isFailure(decode({ type: "bar", categories: [], series: [] }))).toBe(true);
     expect(
-      Exit.isSuccess(
-        decode({ type: "pie", slices: [{ label: "A", value: 1 }], title: "Ok" }),
-      ),
+      Exit.isSuccess(decode({ type: "pie", slices: [{ label: "A", value: 1 }], title: "Ok" })),
     ).toBe(true);
   });
 
@@ -79,8 +79,9 @@ describe("chart specs", () => {
 describe("graphics rendering", () => {
   it.effect.skipIf(!poppler)("renders the synthetic report with extractable labels", () =>
     Effect.gen(function* () {
-      const pdf = yield* compose(graphicsReport());
-      expect(yield* compose(graphicsReport())).toEqual(pdf);
+      const document = yield* renderDocument(GraphicsReport, {});
+      const pdf = yield* compose(document);
+      expect(yield* compose(document)).toEqual(pdf);
       const { file } = yield* save(pdf);
       expect(run("qpdf", ["--check", file]).status).toBe(0);
       const text = run("pdftotext", ["-layout", file, "-"]).stdout;
@@ -90,7 +91,7 @@ describe("graphics rendering", () => {
         "Pregão eletrônico",
         "Vencidas",
         "Resultado das disputas",
-        "R$ 18.420.000",
+        "R$ 18,4 mi",
         "jan 2026",
         "Secretaria de Infraestrutura",
         "Verifique a autenticidade",
@@ -99,36 +100,38 @@ describe("graphics rendering", () => {
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
 
-  it.effect.skipIf(!poppler || !zbar)("draws QR Code and barcodes an independent decoder reads", () =>
-    Effect.gen(function* () {
-      const url = "https://verifica.exemplo.com.br/v?id=ação-0148";
-      const document = Document(
-        Page([
-          QrCode(url, { errorCorrection: "Q", style: { width: 150 } }),
-          Text(" "),
-          Barcode("RL2026-0148-9F2C", { height: 50, style: { width: 260 } }),
-          Text(" "),
-          Barcode("400638133393", { symbology: "ean13", height: 60, style: { width: 200 } }),
-          Text(" "),
-          Barcode("23793381286008301234567890123456789012345678", {
-            symbology: "itf",
-            height: 50,
-            humanReadable: false,
-            style: { width: 400 },
-          }),
-        ]),
-      );
-      const { folder, file } = yield* save(yield* compose(document));
-      expect(run("pdftoppm", ["-r", "200", "-png", file, join(folder, "page")]).status).toBe(0);
-      const [image] = (yield* Effect.promise(() => readdir(folder))).filter((name) =>
-        name.endsWith(".png"),
-      );
-      const decoded = run("zbarimg", ["--raw", "-q", join(folder, image ?? "")]).stdout;
-      expect(decoded).toContain(url);
-      expect(decoded).toContain("RL2026-0148-9F2C");
-      expect(decoded).toContain("4006381333931");
-      expect(decoded).toContain("23793381286008301234567890123456789012345678");
-    }).pipe(Effect.provide(layer), Effect.scoped),
+  it.effect.skipIf(!poppler || !zbar)(
+    "draws QR Code and barcodes an independent decoder reads",
+    () =>
+      Effect.gen(function* () {
+        const url = "https://verifica.exemplo.com.br/v?id=ação-0148";
+        const document = Document(
+          Page([
+            QrCode(url, { errorCorrection: "Q", style: { width: 150 } }),
+            Text(" "),
+            Barcode("RL2026-0148-9F2C", { height: 50, style: { width: 260 } }),
+            Text(" "),
+            Barcode("400638133393", { symbology: "ean13", height: 60, style: { width: 200 } }),
+            Text(" "),
+            Barcode("23793381286008301234567890123456789012345678", {
+              symbology: "itf",
+              height: 50,
+              humanReadable: false,
+              style: { width: 400 },
+            }),
+          ]),
+        );
+        const { folder, file } = yield* save(yield* compose(document));
+        expect(run("pdftoppm", ["-r", "200", "-png", file, join(folder, "page")]).status).toBe(0);
+        const [image] = (yield* Effect.promise(() => readdir(folder))).filter((name) =>
+          name.endsWith(".png"),
+        );
+        const decoded = run("zbarimg", ["--raw", "-q", join(folder, image ?? "")]).stdout;
+        expect(decoded).toContain(url);
+        expect(decoded).toContain("RL2026-0148-9F2C");
+        expect(decoded).toContain("4006381333931");
+        expect(decoded).toContain("23793381286008301234567890123456789012345678");
+      }).pipe(Effect.provide(layer), Effect.scoped),
   );
 
   it.effect("keeps SVG logos vector and rejects SVG text with a typed failure", () =>
@@ -143,6 +146,35 @@ describe("graphics rendering", () => {
       ).pipe(Effect.flip);
       expect(failure._tag).toBe("ComposeError");
       expect(failure.reason).toContain("SVG");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("lowers the pdf-ui svg and code elements to graphic nodes", () =>
+    Effect.gen(function* () {
+      const Badge = component({
+        name: "Badge",
+        props: Schema.Struct({}),
+        model: Schema.Struct({}),
+        message: Schema.Never,
+      }).make({
+        init: () => ({}),
+        update: ($) => $.model,
+        view: (h) =>
+          h.document(
+            h.page.children(
+              h.svg.source(companyLogo).style({ width: 120 }),
+              h.code.symbology("qr").data("SK-0148").errorCorrection("H").style({ width: 80 }),
+            ),
+          ),
+      });
+      const document = yield* renderDocument(Badge, {});
+      const body = document.pages[0]?.body;
+      expect(body?.kind === "view" ? body.children.map((node) => node.kind) : []).toEqual([
+        "svg",
+        "code",
+      ]);
+      const pdf = yield* compose(document);
+      expect(new TextDecoder("latin1").decode(pdf)).toContain("/Subtype /Form");
     }).pipe(Effect.provide(layer)),
   );
 
