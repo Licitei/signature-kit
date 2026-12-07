@@ -262,6 +262,7 @@ class Encoder {
   readonly wire = new Wire();
   readonly fonts: Uint8Array[] = [];
   readonly images: Uint8Array[] = [];
+  graphics = false;
   private readonly fontIndexes = new Map<string, number>();
   private readonly imageIndexes = new Map<Uint8Array, number>();
   private readonly catalog: ReadonlyMap<string, ComposeFont>;
@@ -439,6 +440,7 @@ class Encoder {
       case "svg":
       case "code":
       case "plot":
+        this.graphics = true;
         wire.byte(20);
         style(wire, node.style, this.colors);
         wire.blob(yield* this.graphic(node, appearance));
@@ -670,5 +672,5 @@ export const encodeComposition = Effect.fn(function* (
   result.word(encoder.images.length);
   for (let index = 0; index < assets.length; index++) result.word(0);
   result.bytes(wire.finish());
-  return { request: result.finish(), assets };
+  return { request: result.finish(), assets, graphics: encoder.graphics };
 });

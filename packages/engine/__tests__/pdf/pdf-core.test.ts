@@ -20,8 +20,10 @@ import {
 
 const MAX_SIGNING_WASM_BYTES = 1_021_000;
 const MAX_TOOLS_WASM_BYTES = 1_637_000;
-const MAX_COMPOSE_WASM_BYTES = 551_100;
+const MAX_COMPOSE_WASM_BYTES = 323_700;
+const MAX_COMPOSE_GRAPHICS_WASM_BYTES = 499_200;
 const composeWasmUrl = new URL("../../dist/wasm/compose.wasm", import.meta.url);
+const composeGraphicsWasmUrl = new URL("../../dist/wasm/compose-graphics.wasm", import.meta.url);
 const signingWasmUrl = new URL("../../dist/wasm/signature-kit-signing.wasm", import.meta.url);
 const wasmUrl = new URL("../../dist/wasm/signature-kit.wasm", import.meta.url);
 const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
@@ -439,6 +441,9 @@ describe("PdfCore", () => {
       expect(signing.byteLength).toBeLessThanOrEqual(MAX_SIGNING_WASM_BYTES);
       const compose = yield* fileSystem.readFile(composeWasmUrl.pathname);
       expect(compose.byteLength).toBeLessThanOrEqual(MAX_COMPOSE_WASM_BYTES);
+      const graphics = yield* fileSystem.readFile(composeGraphicsWasmUrl.pathname);
+      expect(graphics.byteLength).toBeGreaterThan(compose.byteLength);
+      expect(graphics.byteLength).toBeLessThanOrEqual(MAX_COMPOSE_GRAPHICS_WASM_BYTES);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
