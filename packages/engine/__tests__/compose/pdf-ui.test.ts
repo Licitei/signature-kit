@@ -13,7 +13,8 @@ import {
 } from "../../dist/pdf-blocks.js";
 import type { ProposalItem } from "../../dist/pdf-blocks.js";
 import { component, composeView, renderDocument } from "../../dist/pdf-ui.js";
-import type { H } from "../../dist/pdf-ui.js";
+import type { H, PdfElement } from "../../dist/pdf-ui.js";
+
 import { richText } from "../../dist/rich-text.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
@@ -39,15 +40,18 @@ const directory = Effect.acquireRelease(
   (path) => Effect.promise(() => rm(path, { recursive: true })),
 );
 
-const view = <P extends Schema.Top>(
-  props: P,
-  render: (h: H<never>, props: P["Type"]) => ReturnType<H<never>["document"]>,
-) =>
-  component({ name: "Fixture", props, model: Schema.Struct({}) }).make({
-    init: () => ({}),
-    view: (h) => render(h, h.props),
-  });
 const Empty = Schema.Struct({});
+const view = (render: (h: H<never>) => PdfElement<never, never, "page" | "text">) =>
+  component({
+    name: "Fixture",
+    props: Empty,
+    model: Schema.Struct({}),
+    message: Schema.Never,
+  }).make({
+    init: () => ({}),
+    update: ($) => $.model,
+    view: (h) => h.document(render(h)),
+  });
 
 const validate = (pdf: Uint8Array, pages: number) =>
   Effect.gen(function* () {
@@ -77,42 +81,52 @@ const items = (count: number): ProposalItem[] =>
     unitPrice: 389.9 + index * 12.35,
   }));
 
-const Proposal = view(Schema.Struct({ count: Schema.Finite }), (h, { count }) =>
-  h.document(
-    h.page.margins(48).children(
-      h.footer(
-        h.text
-          .style({ fontSize: 7.5, textAlign: "right", color: "muted" })
-          .children(h.pageNumber, "/", h.totalPages),
+const Proposal = component({
+  name: "ProposalFixture",
+  props: Schema.Struct({ count: Schema.Finite }),
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) => {
+    const { count } = h.props;
+    return h.document(
+      h.page.margins(48).children(
+        h.footer(
+          h.text
+            .style({ fontSize: 7.5, textAlign: "right", color: "muted" })
+            .children(h.pageNumber, "/", h.totalPages),
+        ),
+        DocumentHeader(h, {
+          reference: "Pregão eletrônico 12/2026",
+          title: "Proposta de preços",
+          issuer: {
+            name: "Móveis Exemplo Ltda.",
+            logo: wideLogo,
+            details: ["CNPJ 11.222.333/0001-81"],
+          },
+          meta: [
+            { label: "Órgão", value: "Secretaria de Administração" },
+            { label: "Validade", value: "60 dias" },
+            { label: "Entrega", value: "30 dias corridos" },
+          ],
+        }),
+        ProposalItems(h, {
+          items: items(count),
+          discount: 150,
+          totalNote: "Valor global com desconto comercial aplicado",
+        }),
+        SignatureBlock(h, {
+          anchor: "assinatura-proponente",
+          name: "Maria Exemplo",
+          role: "Representante legal",
+          place: "Brasília, 7 de dezembro de 2026",
+        }),
       ),
-      DocumentHeader(h, {
-        reference: "Pregão eletrônico 12/2026",
-        title: "Proposta de preços",
-        issuer: {
-          name: "Móveis Exemplo Ltda.",
-          logo: wideLogo,
-          details: ["CNPJ 11.222.333/0001-81"],
-        },
-        meta: [
-          { label: "Órgão", value: "Secretaria de Administração" },
-          { label: "Validade", value: "60 dias" },
-          { label: "Entrega", value: "30 dias corridos" },
-        ],
-      }),
-      ProposalItems(h, {
-        items: items(count),
-        discount: 150,
-        totalNote: "Valor global com desconto comercial aplicado",
-      }),
-      SignatureBlock(h, {
-        anchor: "assinatura-proponente",
-        name: "Maria Exemplo",
-        role: "Representante legal",
-        place: "Brasília, 7 de dezembro de 2026",
-      }),
-    ),
-  ),
-);
+    );
+  },
+});
 
 it.effect.skipIf(!available)(
   "renders a multi-page proposal with repeated headers and a findable anchor",
@@ -154,20 +168,18 @@ it.effect("renders a three-page proposal fast", () =>
 
 it.effect.skipIf(!available)("renders a product catalog grid with images", () =>
   Effect.gen(function* () {
-    const Catalog = view(Empty, (h) =>
-      h.document(
-        h.page.margins(40).children(
-          DocumentHeader(h, { title: "Catálogo de produtos" }),
-          CatalogGrid(h, {
-            columns: 3,
-            entries: Array.from({ length: 11 }, (_, index) => ({
-              title: `Produto ${index + 1}`,
-              description: "Aço carbono, pintura epóxi",
-              caption: `Lote ${(index % 3) + 1}`,
-              image: (index % 2 === 0 ? squareLogo : wideLogo).bytes,
-            })),
-          }),
-        ),
+    const Catalog = view((h) =>
+      h.page.margins(40).children(
+        DocumentHeader(h, { title: "Catálogo de produtos" }),
+        CatalogGrid(h, {
+          columns: 3,
+          entries: Array.from({ length: 11 }, (_, index) => ({
+            title: `Produto ${index + 1}`,
+            description: "Aço carbono, pintura epóxi",
+            caption: `Lote ${(index % 3) + 1}`,
+            image: (index % 2 === 0 ? squareLogo : wideLogo).bytes,
+          })),
+        }),
       ),
     );
     const pdf = yield* composeView(Catalog, {});
@@ -182,35 +194,33 @@ it.effect.skipIf(!available)(
   "renders a one-page statement with indented justified paragraphs",
   () =>
     Effect.gen(function* () {
-      const Statement = view(Empty, (h) =>
-        h.document(
-          h.page.margins(72).children(
+      const Statement = view((h) =>
+        h.page.margins(72).children(
+          h.text
+            .style({
+              fontSize: 14,
+              fontWeight: 700,
+              textAlign: "center",
+              margin: [0, 0, 24, 0],
+            })
+            .children("Declaração de cumprimento de requisitos"),
+          ...[1, 2, 3].map((index) =>
             h.text
               .style({
-                fontSize: 14,
-                fontWeight: 700,
-                textAlign: "center",
-                margin: [0, 0, 24, 0],
+                textAlign: "justify",
+                textIndent: 40,
+                lineHeight: 1.6,
+                margin: [0, 0, 10, 0],
               })
-              .children("Declaração de cumprimento de requisitos"),
-            ...[1, 2, 3].map((index) =>
-              h.text
-                .style({
-                  textAlign: "justify",
-                  textIndent: 40,
-                  lineHeight: 1.6,
-                  margin: [0, 0, 10, 0],
-                })
-                .children(
-                  `Parágrafo ${index}: a licitante declara, sob as penas da lei, que cumpre plenamente os requisitos de habilitação e que as informações prestadas são verdadeiras.`,
-                ),
-            ),
-            SignatureBlock(h, {
-              anchor: "assinatura-declarante",
-              name: "João Exemplo",
-              field: true,
-            }),
+              .children(
+                `Parágrafo ${index}: a licitante declara, sob as penas da lei, que cumpre plenamente os requisitos de habilitação e que as informações prestadas são verdadeiras.`,
+              ),
           ),
+          SignatureBlock(h, {
+            anchor: "assinatura-declarante",
+            name: "João Exemplo",
+            field: true,
+          }),
         ),
       );
       const pdf = yield* composeView(Statement, {});
@@ -253,9 +263,7 @@ it.effect.skipIf(!available)(
           },
         ],
       });
-      const Legal = view(Empty, (h) =>
-        h.document(h.page.margins(64).children(h.fragment.nodes(nodes))),
-      );
+      const Legal = view((h) => h.page.margins(64).children(h.fragment.nodes(nodes)));
       const pdf = yield* composeView(Legal, {});
       const core = yield* PdfCore;
       const pages = yield* core.text(pdf, { dropRunningHeaders: false });
@@ -269,50 +277,48 @@ it.effect.skipIf(!available)(
   "renders a session report with KPI cards and a repeated table header",
   () =>
     Effect.gen(function* () {
-      const Report = view(Empty, (h) =>
-        h.document(
-          h.page
-            .size("A4")
-            .margins(40)
-            .children(
-              DocumentHeader(h, { reference: "Sessão pública", title: "Relatório da disputa" }),
-              h.row.style({ gap: 10, margin: [0, 0, 16, 0] }).children(
-                ...["Lances: 412", "Participantes: 18", "Economia: 23,4%"].map((label) =>
-                  h.view
-                    .style({
-                      basis: 1,
-                      grow: 1,
-                      padding: 10,
-                      background: "paper",
-                      borderRadius: 4,
-                    })
-                    .children(h.text.style({ fontWeight: 700 }).children(label)),
-                ),
-              ),
-              h.table.children(
-                h.thead(
-                  h.row
-                    .style({ background: "paper", padding: 4 })
-                    .children(
-                      h.text.style({ basis: 1, grow: 1, fontWeight: 700 }).children("Fornecedor"),
-                      h.text
-                        .style({ width: 120, textAlign: "right", fontWeight: 700 })
-                        .children("Lance"),
-                    ),
-                ),
-                ...Array.from({ length: 90 }, (_, index) =>
-                  h.row
-                    .style({ padding: 4, borderBottomWidth: 0.5, borderColor: "line" })
-                    .children(
-                      h.text.style({ basis: 1, grow: 1 }).children(`Fornecedor ${index + 1}`),
-                      h.text
-                        .style({ width: 120, textAlign: "right" })
-                        .children(`R$ ${1000 - index},00`),
-                    ),
-                ),
+      const Report = view((h) =>
+        h.page
+          .size("A4")
+          .margins(40)
+          .children(
+            DocumentHeader(h, { reference: "Sessão pública", title: "Relatório da disputa" }),
+            h.row.style({ gap: 10, margin: [0, 0, 16, 0] }).children(
+              ...["Lances: 412", "Participantes: 18", "Economia: 23,4%"].map((label) =>
+                h.view
+                  .style({
+                    basis: 1,
+                    grow: 1,
+                    padding: 10,
+                    background: "paper",
+                    borderRadius: 4,
+                  })
+                  .children(h.text.style({ fontWeight: 700 }).children(label)),
               ),
             ),
-        ),
+            h.table.children(
+              h.thead(
+                h.row
+                  .style({ background: "paper", padding: 4 })
+                  .children(
+                    h.text.style({ basis: 1, grow: 1, fontWeight: 700 }).children("Fornecedor"),
+                    h.text
+                      .style({ width: 120, textAlign: "right", fontWeight: 700 })
+                      .children("Lance"),
+                  ),
+              ),
+              ...Array.from({ length: 90 }, (_, index) =>
+                h.row
+                  .style({ padding: 4, borderBottomWidth: 0.5, borderColor: "line" })
+                  .children(
+                    h.text.style({ basis: 1, grow: 1 }).children(`Fornecedor ${index + 1}`),
+                    h.text
+                      .style({ width: 120, textAlign: "right" })
+                      .children(`R$ ${1000 - index},00`),
+                  ),
+              ),
+            ),
+          ),
       );
       const pdf = yield* composeView(Report, {});
       const core = yield* PdfCore;
@@ -327,44 +333,42 @@ it.effect.skipIf(!available)(
   "renders a contract with clauses, lists and two signature fields",
   () =>
     Effect.gen(function* () {
-      const Contract = view(Empty, (h) =>
-        h.document(
-          h.page.margins(56).children(
-            DocumentHeader(h, { title: "Contrato de licença de software" }),
-            ...Array.from({ length: 9 }, (_, index) =>
-              h.view
-                .style({ gap: 4, margin: [0, 0, 12, 0] })
-                .children(
-                  h.text
-                    .style({ fontWeight: 700, keepWithNext: true })
-                    .children(`Cláusula ${index + 1}ª`),
-                  h.text
-                    .style({ textAlign: "justify" })
-                    .children(
-                      "As partes ajustam as obrigações a seguir, que serão cumpridas de boa-fé durante toda a vigência deste instrumento, com observância da legislação aplicável.",
-                    ),
-                  h.list
-                    .marker("lowerAlpha")
-                    .children(
-                      h.item(h.text("disponibilizar o acesso à plataforma")),
-                      h.item(h.text("prestar suporte em dias úteis")),
-                    ),
-                ),
-            ),
-            h.row.style({ gap: 24 }).children(
-              h.view.style({ basis: 1, grow: 1 }).children(
-                SignatureBlock(h, {
-                  anchor: "contratante",
-                  name: "Contratante",
-                  field: true,
-                }),
+      const Contract = view((h) =>
+        h.page.margins(56).children(
+          DocumentHeader(h, { title: "Contrato de licença de software" }),
+          ...Array.from({ length: 9 }, (_, index) =>
+            h.view
+              .style({ gap: 4, margin: [0, 0, 12, 0] })
+              .children(
+                h.text
+                  .style({ fontWeight: 700, keepWithNext: true })
+                  .children(`Cláusula ${index + 1}ª`),
+                h.text
+                  .style({ textAlign: "justify" })
+                  .children(
+                    "As partes ajustam as obrigações a seguir, que serão cumpridas de boa-fé durante toda a vigência deste instrumento, com observância da legislação aplicável.",
+                  ),
+                h.list
+                  .marker("lowerAlpha")
+                  .children(
+                    h.item(h.text("disponibilizar o acesso à plataforma")),
+                    h.item(h.text("prestar suporte em dias úteis")),
+                  ),
               ),
-              h.view
-                .style({ basis: 1, grow: 1 })
-                .children(
-                  SignatureBlock(h, { anchor: "contratada", name: "Contratada", field: true }),
-                ),
+          ),
+          h.row.style({ gap: 24 }).children(
+            h.view.style({ basis: 1, grow: 1 }).children(
+              SignatureBlock(h, {
+                anchor: "contratante",
+                name: "Contratante",
+                field: true,
+              }),
             ),
+            h.view
+              .style({ basis: 1, grow: 1 })
+              .children(
+                SignatureBlock(h, { anchor: "contratada", name: "Contratada", field: true }),
+              ),
           ),
         ),
       );
@@ -380,27 +384,25 @@ it.effect.skipIf(!available)(
 
 it.effect("renders a weekly agenda with linked events", () =>
   Effect.gen(function* () {
-    const Agenda = view(Empty, (h) =>
-      h.document(
-        h.page
-          .margins(48)
-          .children(
-            DocumentHeader(h, { title: "Agenda da semana" }),
-            ...["Segunda", "Terça", "Quarta"].map((day, index) =>
-              h.view
-                .style({ margin: [0, 0, 10, 0] })
-                .children(
-                  h.text.style({ fontWeight: 700, keepWithNext: true }).children(day),
-                  h.text.children(
-                    "Sessão pública às 9h — ",
-                    h.link
-                      .href(`https://exemplo.gov.br/pregao/${index + 1}`)
-                      .children("abrir edital"),
-                  ),
+    const Agenda = view((h) =>
+      h.page
+        .margins(48)
+        .children(
+          DocumentHeader(h, { title: "Agenda da semana" }),
+          ...["Segunda", "Terça", "Quarta"].map((day, index) =>
+            h.view
+              .style({ margin: [0, 0, 10, 0] })
+              .children(
+                h.text.style({ fontWeight: 700, keepWithNext: true }).children(day),
+                h.text.children(
+                  "Sessão pública às 9h — ",
+                  h.link
+                    .href(`https://exemplo.gov.br/pregao/${index + 1}`)
+                    .children("abrir edital"),
                 ),
-            ),
+              ),
           ),
-      ),
+        ),
     );
     const pdf = yield* composeView(Agenda, {});
     const core = yield* PdfCore;
@@ -415,18 +417,14 @@ it.effect("renders a weekly agenda with linked events", () =>
 
 it.effect("rejects invalid nesting and content outside a page", () =>
   Effect.gen(function* () {
-    const Nested = view(Empty, (h) =>
-      h.document(h.page.children(h.text.children(h.view(h.text("dentro"))))),
-    );
+    const Nested = view((h) => h.page.children(h.text.children(h.view(h.text("dentro")))));
     const nested = yield* Effect.flip(renderDocument(Nested, {}));
     expect(nested).toMatchObject({ code: "invalidDocument" });
     expect(nested.reason).toContain("<view> cannot be placed inside text");
-    const Loose = view(Empty, (h) => h.document(h.text("solto")));
+    const Loose = view((h) => h.text("solto"));
     const loose = yield* Effect.flip(renderDocument(Loose, {}));
     expect(loose.reason).toContain("<text> must be inside a page");
-    const BadStyle = view(Empty, (h) =>
-      h.document(h.page.children(h.text.style({ fontSize: -4 }).children("x"))),
-    );
+    const BadStyle = view((h) => h.page.children(h.text.style({ fontSize: -4 }).children("x")));
     expect(yield* Effect.flip(renderDocument(BadStyle, {}))).toMatchObject({
       code: "invalidDocument",
     });

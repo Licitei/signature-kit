@@ -20,8 +20,10 @@ const Sample = component({
   name: "LetterheadBench",
   props: Schema.Struct({ design: LetterheadDesign, brand: Brand }),
   model: Schema.Struct({}),
+  message: Schema.Never,
 }).make({
   init: () => ({}),
+  update: ($) => $.model,
   view: (h) =>
     h.document(
       Letterhead(h, { design: h.props.design, brand: h.props.brand }).children(

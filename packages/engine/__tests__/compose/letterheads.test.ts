@@ -37,8 +37,10 @@ const Sample = component({
   name: "LetterheadSample",
   props: Schema.Struct({ design: LetterheadDesign, brand: Brand, pages: Schema.Finite }),
   model: Schema.Struct({}),
+  message: Schema.Never,
 }).make({
   init: () => ({}),
+  update: ($) => $.model,
   view: (h) =>
     h.document(
       Letterhead(h, { design: h.props.design, brand: h.props.brand }).children(

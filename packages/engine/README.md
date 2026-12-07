@@ -134,8 +134,10 @@ const Proposal = component({
   name: "Proposal",
   props: Schema.Struct({ brand: Brand }),
   model: Schema.Struct({}),
+  message: Schema.Never,
 }).make({
   init: () => ({}),
+  update: ($) => $.model,
   view: (h) =>
     h.document(
       Letterhead(h, { design: "topBand", brand: h.props.brand }).children(

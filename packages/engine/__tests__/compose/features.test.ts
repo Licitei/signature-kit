@@ -16,6 +16,7 @@ import {
   Stack,
   Text,
 } from "../../dist/compose.js";
+import type { ListMarker } from "../../dist/compose.js";
 import { withFonts } from "../../dist/fonts.js";
 import { richText } from "../../dist/rich-text.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
@@ -42,15 +43,27 @@ const program = (name: string, args: string[]) =>
 
 const firstX = (rects: Float64Array, offsets: Uint32Array, text: string, needle: string) => {
   const at = text.indexOf(needle);
-  const index = offsets.findLastIndex((offset) => offset <= at);
+  const index = Array.from(offsets).reduce(
+    (last, offset, position) => (offset <= at ? position : last),
+    -1,
+  );
   return rects[index * 5] ?? Number.NaN;
 };
 
 it("labels ordered and bulleted list markers", () => {
   expect(
-    ["disc", "dot", "dash", "decimal", "lowerAlpha", "upperAlpha", "lowerRoman", "upperRoman"].map(
-      (marker) => listLabel(marker, 4),
-    ),
+    (
+      [
+        "disc",
+        "dot",
+        "dash",
+        "decimal",
+        "lowerAlpha",
+        "upperAlpha",
+        "lowerRoman",
+        "upperRoman",
+      ] satisfies ListMarker[]
+    ).map((marker) => listLabel(marker, 4)),
   ).toEqual(["•", "·", "–", "4.", "d)", "D)", "iv.", "IV."]);
   expect(listLabel("lowerAlpha", 28)).toBe("ab)");
   expect(listLabel("none", 2)).toBe("");
