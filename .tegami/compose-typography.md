@@ -1,0 +1,8 @@
+---
+packages:
+  "@signature-kit/engine": minor
+---
+
+## Typography and document structure in composed PDFs
+
+Composed PDFs now hyphenate Portuguese and English with embedded Liang patterns (never inside URLs, e-mails, CPF, CNPJ or numbers) and justify paragraphs with Knuth–Plass optimal line breaking. Fonts apply GSUB ligatures, tabular, proportional, oldstyle and lining figures and small caps when the face has them, with ToUnicode mappings that keep extracted text correct. New nodes and inlines add balanced multi-column flow, footnotes on the page of their reference, automatic tables of contents with real page numbers, bookmarks, internal links, page references, AcroForm text and checkbox fields, embedded file attachments and subject, keywords and language metadata. The `pdf-ui` vocabulary gains `heading`, `toc`, `footnote`, `pageRef`, `leader`, `columns`, `mark`, `textField`, `checkbox` and `hyphen`.
