@@ -280,98 +280,90 @@ const phaseView = (h: Html.H<BatchDemoMessage>, model: BatchDemoModel) => {
   switch (phase._tag) {
     case "collecting":
     case "preparing":
-      return h.div
-        .class("flex flex-col gap-4")
-        .children(
-          Field(h, {
-            children: [
-              FieldLabel(h, { htmlFor: "batch-certificate", children: ["Certificado A1"] }),
-              Input(h, {
-                id: "batch-certificate",
-                type: "file",
-                accept: ".p12,.pfx",
-                disabled: phase._tag === "preparing",
-                onFiles: (files) => BatchDemoMessage.PickedCertificate({ file: files[0] ?? null }),
-              }),
-            ],
-          }),
-          Field(h, {
-            children: [
-              FieldLabel(h, { htmlFor: "batch-password", children: ["Senha do certificado"] }),
-              Input(h, {
-                id: "batch-password",
-                type: "password",
-                autoComplete: "off",
-                value: Redacted.value(model.password),
-                disabled: phase._tag === "preparing",
-                onInput: (value) =>
-                  BatchDemoMessage.UpdatedPassword({ password: Redacted.make(value) }),
-              }),
-            ],
-          }),
-          h.div.children(
-            Button(h, {
-              onPress: BatchDemoMessage.ClickedPrepare(),
-              disabled: model.certificate === null || Redacted.value(model.password) === "",
-              loading: phase._tag === "preparing",
-              children: "Preparar três contratos",
+      return h.div.class("flex flex-col gap-4").children(
+        Field(h, {
+          children: [
+            FieldLabel(h, { htmlFor: "batch-certificate", children: ["Certificado A1"] }),
+            Input(h, {
+              id: "batch-certificate",
+              type: "file",
+              accept: ".p12,.pfx",
+              disabled: phase._tag === "preparing",
+              onFiles: (files) => BatchDemoMessage.PickedCertificate({ file: files[0] ?? null }),
             }),
-          ),
-        );
+          ],
+        }),
+        Field(h, {
+          children: [
+            FieldLabel(h, { htmlFor: "batch-password", children: ["Senha do certificado"] }),
+            Input(h, {
+              id: "batch-password",
+              type: "password",
+              autoComplete: "off",
+              value: Redacted.value(model.password),
+              disabled: phase._tag === "preparing",
+              onInput: (value) =>
+                BatchDemoMessage.UpdatedPassword({ password: Redacted.make(value) }),
+            }),
+          ],
+        }),
+        h.div.children(
+          Button(h, {
+            onPress: BatchDemoMessage.ClickedPrepare(),
+            disabled: model.certificate === null || Redacted.value(model.password) === "",
+            loading: phase._tag === "preparing",
+            children: "Preparar três contratos",
+          }),
+        ),
+      );
     case "reviewing":
     case "signing":
-      return h.div
-        .class("flex flex-col gap-4")
-        .children(
-          h.p
-            .class("text-[13px] text-muted-foreground")
-            .children("Revise as prévias e marque os contratos que você quer assinar."),
-          itemsView(h, phase.items, {
-            selected: phase.selected,
-            disabled: phase._tag === "signing",
+      return h.div.class("flex flex-col gap-4").children(
+        h.p
+          .class("text-[13px] text-muted-foreground")
+          .children("Revise as prévias e marque os contratos que você quer assinar."),
+        itemsView(h, phase.items, {
+          selected: phase.selected,
+          disabled: phase._tag === "signing",
+        }),
+        h.div.children(
+          Button(h, {
+            onPress: BatchDemoMessage.ClickedSign(),
+            disabled: phase.selected.length === 0,
+            loading: phase._tag === "signing",
+            children: "Assinar selecionados",
           }),
-          h.div.children(
-            Button(h, {
-              onPress: BatchDemoMessage.ClickedSign(),
-              disabled: phase.selected.length === 0,
-              loading: phase._tag === "signing",
-              children: "Assinar selecionados",
-            }),
-          ),
-        );
+        ),
+      );
     case "finished":
-      return h.div
-        .class("flex flex-col gap-4")
-        .children(
-          h.p
-            .class("text-[13px] text-muted-foreground")
-            .attr("role", "status")
-            .children("Lote concluído. Baixe os PDFs assinados abaixo."),
-          itemsView(h, phase.items, undefined),
-          h.div.children(
-            Button(h, {
-              variant: "ghost",
-              onPress: BatchDemoMessage.ClickedRestart(),
-              children: "Assinar outro lote",
-            }),
-          ),
-        );
+      return h.div.class("flex flex-col gap-4").children(
+        h.p
+          .class("text-[13px] text-muted-foreground")
+          .attr("role", "status")
+          .children("Lote concluído. Baixe os PDFs assinados abaixo."),
+        itemsView(h, phase.items, undefined),
+        h.div.children(
+          Button(h, {
+            variant: "ghost",
+            onPress: BatchDemoMessage.ClickedRestart(),
+            children: "Assinar outro lote",
+          }),
+        ),
+      );
     case "failed":
-      return h.div
-        .class("flex flex-col gap-4")
-        .children(
-          h.p
-            .class("text-[13px] text-foreground")
-            .attr("role", "alert")
-            .children(failureCopy(phase.code), " (", h.code.children(phase.code), ")"),
-          h.div.children(
-            Button(h, {
-              variant: "secondary",
-              onPress: BatchDemoMessage.ClickedRestart(),
-              children: "Tentar de novo",
-            }),
-          ),
-        );
+      return h.div.class("flex flex-col gap-4").children(
+        h.p
+          .class("text-[13px] text-foreground")
+          .attr("role", "alert")
+          .children(failureCopy(phase.code), " (", h.code.children(phase.code), ")"),
+        h.div.children(
+          Button(h, {
+            variant: "secondary",
+            onPress: BatchDemoMessage.ClickedRestart(),
+            children: "Tentar de novo",
+          }),
+        ),
+      );
   }
 };
 
@@ -434,9 +426,7 @@ const BatchDemoView = BatchDemoDef.make({
           selected: phase.selected,
         }),
         notice: null,
-      }).run(
-        SignContractBatch.make({ batchId: phase.batchId, selection: [first, ...rest] }),
-      );
+      }).run(SignContractBatch.make({ batchId: phase.batchId, selection: [first, ...rest] }));
     },
     SucceededSignContractBatch: ($, { items }) => $.evolve({ phase: Finished.make({ items }) }),
     FailedSignContractBatch: ($, { code }) => $.evolve({ phase: Failed.make({ code }) }),
@@ -445,8 +435,7 @@ const BatchDemoView = BatchDemoDef.make({
     FailedDownloadSignedPdf: ($, { code }) => $.evolve({ notice: code }),
     FailedPaintBatchPreview: ($, { code }) => $.evolve({ notice: code }),
     ClickedRestart: ($) => $.evolve({ phase: Collecting.make({}), notice: null }),
-    FailedStartBatchWorker: ($) =>
-      $.evolve({ phase: Failed.make({ code: "workerUnavailable" }) }),
+    FailedStartBatchWorker: ($) => $.evolve({ phase: Failed.make({ code: "workerUnavailable" }) }),
   },
   view: (h, model) =>
     h.div
@@ -465,11 +454,9 @@ const BatchDemoView = BatchDemoDef.make({
 
 export const BatchDemo = Component.provide(
   BatchDemoView,
-  Layer.mergeAll(
-    PrepareContractBatch.layer,
-    SignContractBatch.layer,
-    DownloadSignedPdf.layer,
-  ).pipe(Layer.provideMerge(previewClientLayer())),
+  Layer.mergeAll(PrepareContractBatch.layer, SignContractBatch.layer, DownloadSignedPdf.layer).pipe(
+    Layer.provideMerge(previewClientLayer()),
+  ),
   {
     onFailure: () => BatchDemoMessage.FailedStartBatchWorker(),
     local: true,

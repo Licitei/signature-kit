@@ -60,10 +60,10 @@ export const ComposePreviewMessage = UiSchema.TaggedEnum({
 });
 export type ComposePreviewMessage = typeof ComposePreviewMessage.Type;
 
-class ComposeTemplatePdf extends Command.Service<ComposeTemplatePdf>()(
-  "docs/ComposeTemplatePdf",
-  { args: { template: ComposeTemplate }, success: ComposePreviewMessage },
-) {
+class ComposeTemplatePdf extends Command.Service<ComposeTemplatePdf>()("docs/ComposeTemplatePdf", {
+  args: { template: ComposeTemplate },
+  success: ComposePreviewMessage,
+}) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const client = yield* LocalClient;
@@ -131,18 +131,16 @@ const previewView = (h: Html.H<ComposePreviewMessage>, model: ComposePreviewMode
         .attr("role", "alert")
         .children("Não foi possível gerar a prévia (", h.code.children(preview.code), ").");
     case "composed":
-      return h.div
-        .class("grid gap-3 sm:grid-cols-2")
-        .children(
-          Array.from({ length: preview.pageCount }, (_, pageIndex) =>
-            h.canvas
-              .key(`${preview.handle}-${String(pageIndex)}`)
-              .class("h-auto w-full rounded-md border border-border bg-white")
-              .attr("role", "img")
-              .attr("aria-label", `Página ${String(pageIndex + 1)} de ${String(preview.pageCount)}`)
-              .onMount(PaintPreviewPage({ handle: preview.handle, pageIndex })),
-          ),
-        );
+      return h.div.class("grid gap-3 sm:grid-cols-2").children(
+        Array.from({ length: preview.pageCount }, (_, pageIndex) =>
+          h.canvas
+            .key(`${preview.handle}-${String(pageIndex)}`)
+            .class("h-auto w-full rounded-md border border-border bg-white")
+            .attr("role", "img")
+            .attr("aria-label", `Página ${String(pageIndex + 1)} de ${String(preview.pageCount)}`)
+            .onMount(PaintPreviewPage({ handle: preview.handle, pageIndex })),
+        ),
+      );
   }
 };
 
