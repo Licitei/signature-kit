@@ -6,6 +6,7 @@ import { userEvent } from "vitest/browser";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import imagesPdfUrl from "../../../crates/pdf/tests/fixtures/pdf/render/images.pdf?inline";
 import twoPagePdfUrl from "../../../crates/pdf/tests/fixtures/pdf/markdown-page-continue.pdf?inline";
+import samplePhotoUrl from "../public/photos/canteiro-de-obras.webp?inline";
 import { App } from "./App";
 import { AppRoute } from "./routes";
 
@@ -188,6 +189,111 @@ it("composes a letterhead preview and PDF from the brand form", async () => {
       expect(host.querySelector('[data-tool="letterhead"]')?.getAttribute("data-state")).toBe(
         "done",
       );
+    }),
+  );
+}, 55000);
+
+const letterheadDone = (host: HTMLElement, previous: string) =>
+  waitFor(host, () => {
+    const tool = host.querySelector('[data-tool="letterhead"]');
+    const preview = host.querySelector<HTMLImageElement>("[data-letterhead-preview]");
+    return tool?.getAttribute("data-state") === "done" &&
+      preview !== null &&
+      preview.src !== previous
+      ? preview.src
+      : undefined;
+  });
+
+const focusOf = (host: HTMLElement) =>
+  (host.querySelector("[data-photo-focus]")?.getAttribute("data-photo-focus") ?? "")
+    .split(",")
+    .map(Number);
+
+const jpegPhoto = Effect.promise(async () => {
+  const canvas = new OffscreenCanvas(320, 200);
+  const context = canvas.getContext("2d");
+  if (context === null) return expect.fail("Missing 2D context");
+  const gradient = context.createLinearGradient(0, 0, 320, 200);
+  gradient.addColorStop(0, "#0b5275");
+  gradient.addColorStop(1, "#f66013");
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 320, 200);
+  const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.9 });
+  return new File([blob], "obra.jpg", { type: "image/jpeg" });
+});
+
+it("rejects a letterhead photo that is not an image", async () => {
+  await scenario("/papel-timbrado", (host) =>
+    Effect.gen(function* () {
+      const first = yield* letterheadDone(host, "");
+      const input = yield* query<HTMLInputElement>(host, "#tool-letterhead-photo");
+      yield* choose(
+        input,
+        new File([new TextEncoder().encode("not a photo")], "foto.jpg", { type: "image/jpeg" }),
+      );
+      const problem = yield* query<HTMLElement>(host, "[data-tool-problem]");
+      expect(problem.textContent).toContain("Use uma foto em JPEG, PNG ou WebP.");
+      expect(host.querySelector("[data-photo-focus]")).toBeNull();
+      expect(host.querySelector<HTMLImageElement>("[data-letterhead-preview]")?.src).toBe(first);
+    }),
+  );
+}, 55000);
+
+it("composes a letterhead with a WebP photo and moves its focus", async () => {
+  await scenario("/papel-timbrado", (host) =>
+    Effect.gen(function* () {
+      const first = yield* letterheadDone(host, "");
+      const input = yield* query<HTMLInputElement>(host, "#tool-letterhead-photo");
+      const bytes = yield* load(samplePhotoUrl);
+      yield* choose(input, new File([new Uint8Array(bytes)], "obra.webp", { type: "image/webp" }));
+      const frame = yield* query<HTMLElement>(host, "[data-photo-focus]");
+      expect(focusOf(host)).toEqual([0.5, 0.5]);
+      expect(host.querySelector("#tool-letterhead-design")?.textContent).toContain("Fotografia");
+      const withPhoto = yield* letterheadDone(host, first);
+      const link = yield* query<HTMLAnchorElement>(host, '[data-download="papel-timbrado.pdf"]');
+      const download = yield* fetchBytes(link.href);
+      expect(header(download.bytes)).toBe("%PDF-");
+
+      const bounds = frame.getBoundingClientRect();
+      yield* Effect.promise(() =>
+        userEvent.click(frame, {
+          position: { x: Math.round(bounds.width * 0.25), y: Math.round(bounds.height * 0.75) },
+        }),
+      );
+      const [x = 0, y = 0] = yield* waitFor(host, () => {
+        const focus = focusOf(host);
+        return focus[0] !== 0.5 ? focus : undefined;
+      });
+      expect(x).toBeCloseTo(0.25, 1);
+      expect(y).toBeCloseTo(0.75, 1);
+      yield* Effect.promise(() => userEvent.keyboard("{ArrowRight}"));
+      const [moved = 0] = yield* waitFor(host, () => {
+        const focus = focusOf(host);
+        return focus[0] !== x ? focus : undefined;
+      });
+      expect(moved).toBeCloseTo(x + 0.05, 2);
+      const engraving = yield* query<HTMLElement>(host, '[data-photo-preset="engraving"]');
+      yield* click(engraving);
+      yield* query(host, '[data-photo-preset="engraving"][aria-pressed="true"]');
+      yield* letterheadDone(host, withPhoto);
+    }),
+  );
+}, 55000);
+
+it("composes a letterhead with a JPEG photo and removes it", async () => {
+  await scenario("/papel-timbrado", (host) =>
+    Effect.gen(function* () {
+      const first = yield* letterheadDone(host, "");
+      const input = yield* query<HTMLInputElement>(host, "#tool-letterhead-photo");
+      yield* choose(input, yield* jpegPhoto);
+      yield* query(host, "[data-photo-focus]");
+      const withPhoto = yield* letterheadDone(host, first);
+      expect(withPhoto).toMatch(/^blob:/);
+      const remove = yield* query<HTMLElement>(host, "[data-photo-remove]");
+      yield* click(remove);
+      yield* query(host, "[data-photo-sample]");
+      expect(host.querySelector("[data-photo-focus]")).toBeNull();
+      yield* letterheadDone(host, withPhoto);
     }),
   );
 }, 55000);
