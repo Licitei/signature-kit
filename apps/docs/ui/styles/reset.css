@@ -11,24 +11,24 @@ body {
 }
 
 html {
-  background: #fafafa;
-  color: #111111;
+  background: var(--sk-bg);
+  color: var(--sk-fg);
 }
 
 .error-catalog {
-  border: 1px solid rgba(13, 26, 32, 0.1);
+  border: 1px solid var(--sk-line);
   border-radius: 12px;
   overflow: hidden;
   gap: 0 !important;
   margin-block: 20px;
-  background: #ffffff;
+  background: var(--sk-bg-elevated);
 }
 .error-catalog > div {
   display: grid;
   grid-template-columns: minmax(0, 20rem) minmax(0, 1fr);
   gap: 16px;
   padding: 10px 14px;
-  border-bottom: 1px solid rgba(13, 26, 32, 0.08);
+  border-bottom: 1px solid var(--sk-line);
   font-size: 0.875rem;
   line-height: 1.5;
 }
@@ -36,8 +36,8 @@ html {
   border-bottom: 0;
 }
 .error-catalog > div:first-child {
-  background: #f1efe9;
-  color: #55606a;
+  background: var(--sk-bg-subtle);
+  color: var(--sk-muted);
   font-size: 0.75rem;
   font-weight: 600;
 }
@@ -46,7 +46,7 @@ html {
   overflow-wrap: anywhere;
 }
 .error-catalog > div > span {
-  color: #55606a;
+  color: var(--sk-muted);
 }
 @media (max-width: 640px) {
   .error-catalog > div {

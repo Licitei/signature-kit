@@ -13,6 +13,7 @@ import { feedResponse } from "./feeds-server";
 import { siteOrigin } from "./site-origin";
 import { toolPageAt, toolPages, toolPageStructuredData } from "./tool-pages";
 import { pdfCoreDescription, pdfCorePath, pdfCoreStructuredData } from "./pdf-core-page";
+import { themeBootScript } from "./theme";
 import geistFont from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
 import geistMonoFont from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url";
 
@@ -35,6 +36,7 @@ export const documentShell = (page: {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script>${themeBootScript}</script>
     <style>@layer theme, base, components, utilities;</style>
     ${page.assets.styles.map((href) => `<link rel="stylesheet" href="${href}" />`).join("\n    ")}
     ${page.assets.modulePreloads.map((href) => `<link rel="modulepreload" href="${href}" />`).join("\n    ")}
@@ -92,6 +94,22 @@ export const pageDescription = (path: string): string => {
   );
 };
 
+export const ogImagePath = (path: string): string => `${path === "/" ? "/index" : path}.webp`;
+
+export const ogImageSize = { width: 1200, height: 630 };
+
+export const ogSection = (path: string): string => {
+  if (path === "/") return "SignatureKit";
+  if (path === "/docs" || path.startsWith("/docs/")) return "Documentação";
+  if (path.startsWith("/blog/tags")) return "Blog · Tags";
+  if (path === "/blog" || path.startsWith("/blog/")) return "Blog";
+  if (path === "/changelog" || path.startsWith("/changelog/")) return "Changelog";
+  if (path === pdfCorePath) return "pdf-core";
+  if (toolPageAt(path) !== undefined) return "Ferramentas";
+  if (path === "/search") return "Busca";
+  return "SignatureKit";
+};
+
 export const metadataHead = (path: string, title: string): string => {
   const isArticle = articleAt(path) !== undefined;
   const description = pageDescription(path);
@@ -100,9 +118,14 @@ export const metadataHead = (path: string, title: string): string => {
     metaTag("og:type", isArticle ? "article" : "website", true),
     metaTag("og:locale", "pt_BR", true),
     metaTag("og:title", title, true),
-    metaTag("og:image", `${siteOrigin}${path === "/" ? "/index" : path}.webp`, true),
-    metaTag("twitter:card", "summary"),
+    metaTag("og:image", `${siteOrigin}${ogImagePath(path)}`, true),
+    metaTag("og:image:type", "image/webp", true),
+    metaTag("og:image:width", String(ogImageSize.width), true),
+    metaTag("og:image:height", String(ogImageSize.height), true),
+    metaTag("og:image:alt", title, true),
+    metaTag("twitter:card", "summary_large_image"),
     metaTag("twitter:title", title),
+    metaTag("twitter:image", `${siteOrigin}${ogImagePath(path)}`),
     ...(description !== ""
       ? [
           metaTag("description", description),
@@ -142,7 +165,7 @@ export const staticHead = (path: string): string => {
   return `<link rel="icon" type="image/svg+xml" href="/favicon.svg">${heroPreload}<link rel="preload" as="font" type="font/woff2" href="${geistFont}" crossorigin><link rel="preload" as="font" type="font/woff2" href="${geistMonoFont}" crossorigin>${agentTags}${markdownLink}<link rel="help" type="text/plain" href="/llms.txt"><script type="module" src="/webmcp.js"></script>`;
 };
 
-const titleFromHead = (head: string) => /<title>([^<]*)<\/title>/.exec(head)?.[1];
+export const titleFromHead = (head: string) => /<title[^>]*>([^<]*)<\/title>/.exec(head)?.[1];
 
 export const renderPage = (url: string, assets: PageAssets) =>
   Effect.gen(function* () {
