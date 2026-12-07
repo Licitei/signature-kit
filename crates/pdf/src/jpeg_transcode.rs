@@ -112,7 +112,13 @@ pub(crate) fn transcode(
     requested_quality: Option<u32>,
     color_transform: bool,
 ) -> Option<Vec<u8>> {
-    if bytes.len() < 1024 {
+    if bytes.len() < 1024
+        || output.0 == 0
+        || output.1 == 0
+        || output.0 > input.0
+        || output.1 > input.1
+        || requested_quality.is_some_and(|quality| !(1..=100).contains(&quality))
+    {
         return None;
     }
     let decoder = Decoder::new(bytes, color_transform)?;
@@ -425,6 +431,27 @@ mod tests {
             let decoded = decode_luma(&candidate).unwrap();
             let score = psnr(&decoded, pixels);
             assert!(score > 43.0_f64, "scale {scale}: {score:.2} dB");
+        }
+    }
+
+    #[test]
+    fn transcode_rejects_upscaling_empty_targets_and_out_of_range_quality() {
+        let source = encode(&samples(1), 90);
+        let input = (WIDTH, HEIGHT);
+        assert!(transcode(&source, 1, input, (WIDTH / 2, HEIGHT / 2), Some(75), true).is_some());
+        for (output, quality) in [
+            ((WIDTH + 1, HEIGHT), Some(75)),
+            ((WIDTH, HEIGHT * 4), None),
+            ((0, HEIGHT), Some(75)),
+            ((WIDTH, 0), None),
+            ((WIDTH / 2, HEIGHT / 2), Some(0)),
+            ((WIDTH / 2, HEIGHT / 2), Some(101)),
+            ((WIDTH / 2, HEIGHT / 2), Some(190)),
+        ] {
+            assert!(
+                transcode(&source, 1, input, output, quality, true).is_none(),
+                "{output:?} {quality:?}"
+            );
         }
     }
 
