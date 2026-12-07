@@ -31,9 +31,16 @@ import {
   ScopedCache,
   Semaphore,
 } from "effect";
+import { Digest, SecureRandom, Signature } from "effect/crypto";
 import * as Transferable from "effect/workers/Transferable";
-import { A1Hash, A1SigningProfile, a1Profile, importA1SigningKey } from "./a1-certificate.js";
-import { A1SessionInfo, LocalTelemetry, Handle, LocalError } from "./rpc.js";
+import {
+  A1Hash,
+  A1SigningProfile,
+  a1Profile,
+  importA1SigningKey,
+  signingKey,
+} from "./a1-certificate.js";
+import { A1SessionInfo, LocalTelemetry, Handle, LocalError, isDedicatedBuffer } from "./rpc.js";
 import type {
   A1OpenInput,
   A1SessionBinding,
@@ -47,17 +54,11 @@ import type {
   RevisionRef,
 } from "./rpc.js";
 import { withQueueTiming } from "./telemetry.js";
-import { copiedBytes, isArrayBufferBytes, recordCopy } from "./bytes.js";
-import { joinParts, loadRevision, makeRevisionHash, prefersCheckpoint } from "./revision-hash.js";
+import { copiedBytes, isArrayBufferBytes, joinBytes, recordCopy } from "./bytes.js";
+import { loadRevision, makeRevisionHash, prefersCheckpoint } from "./revision-hash.js";
 import type { RevisionHash } from "./revision-hash.js";
 
 const signingDigestSpareBytes = 128 * 1024;
-
-const cmsHash = {
-  "SHA-256": "sha256",
-  "SHA-384": "sha384",
-  "SHA-512": "sha512",
-} satisfies Record<A1Hash, "sha256" | "sha384" | "sha512">;
 
 type DetachedSigner = Effect.Success<ReturnType<typeof makeDetachedSigner>>;
 const storeRevision = Symbol();
@@ -124,9 +125,9 @@ export const SharedA1SessionSchema = Schema.Struct({
   hash: A1Hash,
   signatureBytes: Schema.Int.check(Schema.isGreaterThan(0)),
 });
-export type SharedA1Session = (typeof SharedA1SessionSchema)["Type"];
+type SharedA1Session = (typeof SharedA1SessionSchema)["Type"];
 
-export const RuntimeOptionsSchema = Schema.Struct({
+const RuntimeOptionsSchema = Schema.Struct({
   a1Hash: Schema.optional(A1Hash),
 });
 export type RuntimeOptions = (typeof RuntimeOptionsSchema)["Type"];
@@ -135,11 +136,6 @@ export class LocalRuntime extends Context.Service<
   LocalRuntime,
   { readonly instanceId: InstanceId }
 >()("@signature-kit/engine/LocalRuntime") {}
-
-const dedicatedBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
-  isArrayBufferBytes(bytes) &&
-  bytes.byteOffset === 0 &&
-  bytes.byteLength === bytes.buffer.byteLength;
 
 const materialize = (
   parts: ReadonlyArray<Uint8Array>,
@@ -150,7 +146,7 @@ const materialize = (
   const [part] = parts;
   return parts.length === 1 && part !== undefined && isArrayBufferBytes(part)
     ? { bytes: copiedBytes(part), kind: "documentCopy" }
-    : { bytes: joinParts(parts), kind: "documentJoin" };
+    : { bytes: joinBytes(parts), kind: "documentJoin" };
 };
 
 const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
@@ -158,6 +154,8 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
     Documents,
     Effect.gen(function* () {
       const prefix = `${instanceId}/`;
+      const random = yield* SecureRandom.SecureRandom;
+      const digest = yield* Digest.Digest;
       const core = Option.getOrUndefined(yield* Effect.serviceOption(PdfCore));
       const scope = yield* Effect.scope;
       const warm = yield* Semaphore.make(1);
@@ -178,10 +176,13 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
       const storeBatch = Effect.fnUntraced(function* (
         revisions: readonly [RevisionBytes, ...ReadonlyArray<RevisionBytes>],
       ) {
-        const entries = Arr.map(revisions, (revision) => ({
-          handle: Handle.make(`${prefix}${crypto.randomUUID()}`),
-          revision,
-        }));
+        const entries = yield* Effect.all(
+          Arr.map(revisions, (revision) =>
+            random
+              .uuidV4()
+              .pipe(Effect.map((id) => ({ handle: Handle.make(`${prefix}${id}`), revision }))),
+          ),
+        );
         const stored = yield* Ref.modify(documents, (current) => {
           if (current === undefined) return [false, current];
           const next = HashMap.mutate(current, (map) => {
@@ -215,7 +216,7 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
         [storeRevision]: Effect.fnUntraced(function* (source, appendix) {
           const parts = [...source.parts, new Uint8Array(appendix)];
           const byteLength = source.byteLength + appendix.byteLength;
-          const hash = yield* makeRevisionHash(core, parts, byteLength, source.hash);
+          const hash = yield* makeRevisionHash(core, digest, parts, byteLength, source.hash);
           return yield* store({ parts, byteLength, hash });
         }),
         [storeDocuments]: Effect.fnUntraced(function* (bytes) {
@@ -223,7 +224,7 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
             Effect.gen(function* () {
               const parts = [pdf];
               const byteLength = pdf.byteLength;
-              const hash = yield* makeRevisionHash(core, parts, byteLength);
+              const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
               return { parts, byteLength, hash };
             }),
           );
@@ -235,12 +236,12 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
             const warmCheckpoint =
               typeof options === "boolean" ? options : options.warmCheckpoint !== false;
             const transfer = typeof options === "boolean" ? false : options.transfer === true;
-            const owned = transfer && dedicatedBuffer(bytes);
+            const owned = transfer && isDedicatedBuffer(bytes);
             const stored = owned ? bytes : new Uint8Array(bytes);
             if (!owned) yield* recordCopy("documentCopy", stored.byteLength);
             const parts = [stored];
             const byteLength = stored.byteLength;
-            const hash = yield* makeRevisionHash(core, parts, byteLength);
+            const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
             const revision = yield* store({ parts, byteLength, hash });
             if (warmCheckpoint && hash.worthCheckpointing) {
               yield* warm
@@ -300,6 +301,7 @@ type SessionCertificate = {
 type ActiveSession = SessionCertificate & {
   readonly id: string;
   readonly key: CryptoKey;
+  readonly signingKey: Signature.PrivateKey<Signature.RsaPkcs1v15>;
 };
 
 type SessionState = {
@@ -335,6 +337,9 @@ const a1SessionsLayer = (hash: A1Hash) =>
           : Function.identity;
       const importKey = trace("local.crypto.importKey");
       const sign = trace("local.crypto.sign");
+      const random = yield* SecureRandom.SecureRandom;
+      const signature = yield* Signature.Signature;
+      const digest = yield* Digest.Digest;
       const state = yield* Ref.make<SessionState | undefined>({ generation: 0 });
       yield* Effect.addFinalizer(() => Ref.set(state, undefined));
 
@@ -359,16 +364,22 @@ const a1SessionsLayer = (hash: A1Hash) =>
       });
 
       const activate = (shared: SharedA1Session) =>
-        makeDetachedSigner({
-          certificateDer: shared.certificateDer,
-          chainDer: shared.chainDer,
-          hashAlgorithm: cmsHash[shared.hash],
+        Effect.all({
+          signer: makeDetachedSigner({
+            certificateDer: shared.certificateDer,
+            chainDer: shared.chainDer,
+            hashAlgorithm: shared.hash,
+          },
+          digest,
+          signature,
+          ).pipe(Effect.mapError(() => new LocalError({ code: "signFailed" }))),
+          signingKey: signingKey(shared.key, shared.hash),
         }).pipe(
-          Effect.mapError(() => new LocalError({ code: "signFailed" })),
-          Effect.map((signer): ActiveSession => ({
+          Effect.map(({ signer, signingKey }): ActiveSession => ({
             id: shared.sessionId,
             cms: Effect.succeed(signer),
             key: shared.key,
+            signingKey,
             hash: shared.hash,
             profile: {
               ...shared.profile,
@@ -391,12 +402,9 @@ const a1SessionsLayer = (hash: A1Hash) =>
             importKey,
             Effect.ensuring(Effect.sync(() => privateKey.fill(0))),
           );
-          const profile = yield* a1Profile(certificate);
-          const sessionId = crypto.randomUUID();
-          const { algorithm } = key;
-          if (!("modulusLength" in algorithm) || typeof algorithm.modulusLength !== "number") {
-            return yield* new LocalError({ code: "keyImportFailed" });
-          }
+          const profile = yield* a1Profile(certificate, digest);
+          const sessionId = yield* random.uuidV4();
+          const { modulusLength } = (yield* signingKey(key, hash)).algorithm;
           const active = yield* activate({
             sessionId,
             generation,
@@ -405,7 +413,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
             profile,
             certificateDer: certificate,
             chainDer: chain,
-            signatureBytes: Math.ceil(algorithm.modulusLength / 8),
+            signatureBytes: Math.ceil(modulusLength / 8),
           });
 
           const installed = yield* Ref.modify(state, (current) =>
@@ -460,13 +468,12 @@ const a1SessionsLayer = (hash: A1Hash) =>
         }),
         sign: Effect.fn("local.a1.sign")(function* (sessionId, generation, data) {
           yield* Effect.annotateCurrentSpan("byteLength", data.byteLength);
-          const { key } = yield* activeSession(sessionId, generation);
-          const signature = yield* Effect.tryPromise({
-            try: () => crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new Uint8Array(data)),
-            catch: () => new LocalError({ code: "signFailed" }),
-          }).pipe(sign);
+          const active = yield* activeSession(sessionId, generation);
+          const signed = yield* signature
+            .sign(active.signingKey, data)
+            .pipe(Effect.mapError(() => new LocalError({ code: "signFailed" })), sign);
           yield* activeSession(sessionId, generation);
-          return new Uint8Array(signature);
+          return new Uint8Array(signed);
         }),
       });
     }),
@@ -474,15 +481,22 @@ const a1SessionsLayer = (hash: A1Hash) =>
 
 export const localRuntimeLayer = (options: RuntimeOptions = {}) =>
   Layer.unwrap(
-    Effect.sync(() => {
-      const instanceId = crypto.randomUUID();
-      return Layer.mergeAll(
-        Layer.succeed(LocalRuntime, { instanceId }),
-        documentsLayer(instanceId, options.a1Hash ?? "SHA-256"),
-        a1SessionsLayer(options.a1Hash ?? "SHA-256"),
-      );
-    }),
+    SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
+      Effect.map((instanceId) =>
+        Layer.mergeAll(
+          Layer.succeed(LocalRuntime, { instanceId }),
+          documentsLayer(instanceId, options.a1Hash ?? "sha256"),
+          a1SessionsLayer(options.a1Hash ?? "sha256"),
+        ),
+      ),
+    ),
   );
+
+export const webCryptoLayer = Layer.mergeAll(
+  Digest.layerWebCrypto,
+  SecureRandom.layerWebCrypto,
+  Signature.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+);
 
 export type PdfRevision = {
   readonly [prefersCheckpoint]: boolean;
@@ -541,6 +555,7 @@ export const pdfEngineLayer = Layer.effectContext(
   Effect.gen(function* () {
     const documents = yield* Documents;
     const core = yield* PdfCore;
+    const digest = yield* Digest.Digest;
     const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
     const lock = withQueueTiming(yield* Semaphore.make(1), telemetry, "local.queue.pdf");
     const cache = yield* ScopedCache.makeWith({
@@ -550,7 +565,7 @@ export const pdfEngineLayer = Layer.effectContext(
         const { parts, byteLength } = source;
         const scope = yield* Effect.scope;
         const bytes = () =>
-          parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
+          parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
         const inspection = yield* Effect.cached(
           Effect.gen(function* () {
             const { pages } = yield* core
@@ -618,7 +633,7 @@ export const pdfEngineLayer = Layer.effectContext(
           get parts() {
             return parts.map((part) => part.slice());
           },
-          read: Effect.sync(() => joinParts(parts)),
+          read: Effect.sync(() => joinBytes(parts)),
           view,
           signing,
           fields,
@@ -658,7 +673,7 @@ export const pdfEngineLayer = Layer.effectContext(
               return yield* new LocalError({ code: "preparationStale" });
             }
             const bytes =
-              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
+              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
             const optimized = yield* core
               .optimize(bytes, options)
               .pipe(
@@ -667,7 +682,7 @@ export const pdfEngineLayer = Layer.effectContext(
                 ),
               );
             const optimizedParts = [optimized.bytes];
-            const hash = yield* makeRevisionHash(core, optimizedParts, optimized.bytes.byteLength);
+            const hash = yield* makeRevisionHash(core, digest, optimizedParts, optimized.bytes.byteLength);
             const stored = yield* documents[storeRevision](
               { parts: optimizedParts, byteLength: optimized.bytes.byteLength, hash },
               new Uint8Array(),
@@ -683,7 +698,7 @@ export const pdfEngineLayer = Layer.effectContext(
               return yield* new LocalError({ code: "preparationStale" });
             }
             const bytes =
-              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
+              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
             const transformed = yield* core
               .transform(bytes, steps, options)
               .pipe(
@@ -703,7 +718,7 @@ export const pdfEngineLayer = Layer.effectContext(
               return yield* new LocalError({ code: "preparationStale" });
             }
             const bytes =
-              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinParts(parts);
+              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
             const documentsOut = yield* core
               .split(bytes, plan, options)
               .pipe(

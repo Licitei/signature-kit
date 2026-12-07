@@ -17,6 +17,7 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import {
   DocumentOpenOptionsSchema,
+  isDedicatedBuffer,
   LocalTelemetry,
   LocalError,
   LocalRpcs,
@@ -55,11 +56,6 @@ import type {
   PreparationId,
   RevisionRef,
 } from "@signature-kit/engine/rpc";
-
-const isTransferableBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
-  bytes.byteOffset === 0 &&
-  bytes.byteLength === bytes.buffer.byteLength &&
-  Object.prototype.toString.call(bytes.buffer) === "[object ArrayBuffer]";
 
 export class LocalClient extends Context.Service<
   LocalClient,
@@ -143,7 +139,7 @@ export class LocalClient extends Context.Service<
   }
 >()("@signature-kit/browser/LocalClient") {}
 
-export const LocalClientOptionsSchema = Schema.Struct({
+const LocalClientOptionsSchema = Schema.Struct({
   requestTimeout: Schema.optional(Schema.Duration),
   prewarmOnIdle: Schema.optional(Schema.Boolean),
 });
@@ -254,7 +250,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
                       : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
                           Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
                         );
-                  const transfer = parsed?.transfer === true && isTransferableBuffer(bytes);
+                  const transfer = parsed?.transfer === true && isDedicatedBuffer(bytes);
                   return yield* rpc.DocumentsOpen({
                     bytes: transfer ? bytes : new Uint8Array(bytes),
                   });

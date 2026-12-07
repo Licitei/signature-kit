@@ -2,7 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   A1Sessions,
   Documents,
-  localRuntimeLayer,
+  localRuntimeLayer, webCryptoLayer,
   pdfEngineLayer,
 } from "../../packages/engine/dist/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../../packages/engine/dist/pdf-signatures.js";
@@ -129,7 +129,7 @@ await Effect.runPromise(
     Effect.provide(
       Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
         Layer.provideMerge(pdfEngineLayer),
-        Layer.provideMerge(localRuntimeLayer()),
+        Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
         Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
         Layer.provideMerge(TestClock.layer()),
       ),

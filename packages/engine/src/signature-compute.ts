@@ -1,4 +1,5 @@
 import { Context, Effect, Schema } from "effect";
+import { Digest } from "effect/crypto";
 import * as Transferable from "effect/workers/Transferable";
 import { recordCopy } from "./bytes.js";
 import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
@@ -250,7 +251,7 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
 export const makeLocalCompute = Effect.fn(function* (
   a1: Context.Service.Shape<typeof A1Sessions>,
   composeRuntime?: ComposeRuntimeService,
-): Effect.fn.Return<SignatureComputeService> {
+): Effect.fn.Return<SignatureComputeService, never, Digest.Digest> {
   const renderBadge = yield* makeSignatureBadge(composeRuntime);
   return {
     prepare: Effect.fnUntraced(function* ({ revision }, input) {

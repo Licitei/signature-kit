@@ -6,11 +6,11 @@ import { Cause, Context, Effect, Exit, Layer } from "effect";
 import { readFile } from "node:fs/promises";
 import { expect } from "vitest";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
-import { Documents, PdfEngine, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
+import { Documents, PdfEngine, localRuntimeLayer, webCryptoLayer, pdfEngineLayer } from "../src/engine.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 
 const layer = pdfEngineLayer.pipe(
-  Layer.provide(localRuntimeLayer()),
+  Layer.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
 );
 

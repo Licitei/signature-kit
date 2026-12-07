@@ -15,6 +15,7 @@ import {
   PdfCoreSignatureFieldsSchema,
   PdfCoreValidationDataSchema,
 } from "./wasm/config.js";
+import { Asn1ErrorCodeSchema } from "./asn1/asn1.js";
 import { BrazilianFieldsSchema } from "./certificates/config.js";
 import { Context, Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
@@ -185,6 +186,11 @@ export const DocumentOpenOptionsSchema = Schema.Struct({
   warmCheckpoint: Schema.optional(Schema.Boolean),
 });
 export type DocumentOpenOptions = typeof DocumentOpenOptionsSchema.Type;
+
+export const isDedicatedBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
+  bytes.byteOffset === 0 &&
+  bytes.byteLength === bytes.buffer.byteLength &&
+  Object.prototype.toString.call(bytes.buffer) === "[object ArrayBuffer]";
 
 export const A1Profile = Schema.Struct({
   holderKind: Schema.Literals(["e-cpf", "e-cnpj", "other"]),
@@ -666,6 +672,7 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
   {
     code: LocalErrorCode,
     pdfCode: Schema.optional(Schema.String),
+    asn1Code: Schema.optional(Asn1ErrorCodeSchema),
     workerReason: Schema.optional(WorkerUnavailableReason),
   },
 ) {

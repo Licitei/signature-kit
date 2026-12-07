@@ -13,6 +13,7 @@ import {
   PdfEngine,
   localRuntimeLayer,
   pdfEngineLayer,
+  webCryptoLayer,
 } from "@signature-kit/engine/engine";
 import { PdfSignatures, pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
 import {
@@ -184,6 +185,7 @@ export const localWorkerRuntime = <E>(
           Layer.provide(localRuntimeLayer()),
           Layer.provide(pdfCoreLazyModuleLayer),
           Layer.provide(moduleLoader),
+          Layer.provide(webCryptoLayer),
         ),
       ),
       Layer.provide(
@@ -220,6 +222,7 @@ export const signingHelperWorker = (bootstrap: unknown) =>
               Layer.provide(localRuntimeLayer()),
               Layer.provide(pdfCoreModuleLayer),
               Layer.provide(Layer.succeed(PdfCoreModule, module)),
+              Layer.provide(webCryptoLayer),
             ),
           ),
           Layer.provide(

@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { Digest } from "effect/crypto";
 import { readFile } from "node:fs/promises";
 import * as pki from "pkijs";
 import { evaluateRevocation } from "../../src/validation/revocation.js";
@@ -16,6 +17,7 @@ const fixture = (name: string) =>
 
 it.effect("validates OCSP and CRL signatures, authority, serial and validity", () =>
   Effect.gen(function* () {
+    const digest = yield* Digest.Digest;
     const [ca, signer, good, revoked, expired, wrong, crl] = yield* Effect.all([
       fixture("ca"),
       fixture("signer"),
@@ -33,30 +35,30 @@ it.effect("validates OCSP and CRL signatures, authority, serial and validity", (
     const at = new Date(basic.tbsResponseData.producedAt.getTime() + 60_000);
     const future = new Date(at.getTime() + 2 * 86_400_000);
 
-    expect(yield* evaluateRevocation({ ocsp: [good], crls: [] }, path, at)).toEqual({
+    expect(yield* evaluateRevocation({ ocsp: [good], crls: [] }, path, at, digest)).toEqual({
       kind: "verified",
       source: "ocsp",
       result: { status: "good" },
     });
-    expect(yield* evaluateRevocation({ ocsp: [good, revoked], crls: [] }, path, at)).toMatchObject({
+    expect(yield* evaluateRevocation({ ocsp: [good, revoked], crls: [] }, path, at, digest)).toMatchObject({
       kind: "verified",
       source: "ocsp",
       result: { status: "revoked", reason: 1 },
     });
-    expect(yield* evaluateRevocation({ ocsp: [], crls: [crl] }, path, at)).toMatchObject({
+    expect(yield* evaluateRevocation({ ocsp: [], crls: [crl] }, path, at, digest)).toMatchObject({
       kind: "verified",
       source: "crl",
       result: { status: "revoked", reason: 1 },
     });
-    expect(yield* evaluateRevocation({ ocsp: [expired], crls: [] }, path, future)).toMatchObject({
+    expect(yield* evaluateRevocation({ ocsp: [expired], crls: [] }, path, future, digest)).toMatchObject({
       kind: "embeddedEvidence",
       reasons: ["outsideValidity"],
     });
-    expect(yield* evaluateRevocation({ ocsp: [wrong], crls: [] }, path, at)).toMatchObject({
+    expect(yield* evaluateRevocation({ ocsp: [wrong], crls: [] }, path, at, digest)).toMatchObject({
       kind: "embeddedEvidence",
       reasons: ["unauthorizedResponder"],
     });
-    expect(yield* evaluateRevocation({ ocsp: [good], crls: [] }, [], at)).toMatchObject({
+    expect(yield* evaluateRevocation({ ocsp: [good], crls: [] }, [], at, digest)).toMatchObject({
       kind: "embeddedEvidence",
       reasons: ["untrustedIssuer"],
     });
@@ -64,9 +66,9 @@ it.effect("validates OCSP and CRL signatures, authority, serial and validity", (
     const signature = basic.signature.valueBlock.valueHexView;
     signature[0] = (signature[0] ?? 0) ^ 1;
     const forged = new Uint8Array(basic.toSchema().toBER(false));
-    expect(yield* evaluateRevocation({ ocsp: [forged], crls: [] }, path, at)).toMatchObject({
+    expect(yield* evaluateRevocation({ ocsp: [forged], crls: [] }, path, at, digest)).toMatchObject({
       kind: "embeddedEvidence",
       reasons: ["invalidSignature"],
     });
-  }),
+  }).pipe(Effect.provide(Digest.layerWebCrypto)),
 );

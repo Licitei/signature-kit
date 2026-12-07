@@ -1,23 +1,15 @@
 import { decode, encode, oidString } from "../asn1/asn1.js";
 import type { Asn1Error, Asn1Node } from "../asn1/asn1.js";
-import type { CryptoError } from "../crypto/config.js";
-import { derToPem } from "../crypto/pem.js";
-import { parsePkcs12 } from "../crypto/pkcs12.js";
 import {
   CertificateIssuerSchema,
   CertificateSubjectSchema,
   CertificateValiditySchema,
-  CertificateSchema,
   CertificateError,
   CertificateErrorCodeValue,
   CertificateOperationValue,
 } from "./config.js";
-import type { BrazilianFields, Certificate, CertificateValidity } from "./config.js";
-import type { Redacted } from "effect";
-import { Clock, Effect, Match, Schema } from "effect";
-
-export { CertificateSchema, CertificateError, certificateErrorMessages } from "./config.js";
-export type { Certificate, CertificateValidity } from "./config.js";
+import { Effect, Schema } from "effect";
+import { Hex } from "effect/encoding";
 
 const OID_COMMON_NAME = "2.5.4.3";
 const OID_COUNTRY = "2.5.4.6";
@@ -26,7 +18,6 @@ const OID_STATE = "2.5.4.8";
 const OID_ORGANIZATION = "2.5.4.10";
 const OID_ORGANIZATIONAL_UNIT = "2.5.4.11";
 const OID_SUBJECT_ALT_NAME = "2.5.29.17";
-const HEX_ALPHABET = "0123456789abcdef";
 
 const ICP_BRASIL_OID_LABELS: Record<string, string> = {
   "2.16.76.1.3.1": "CPF",
@@ -39,7 +30,7 @@ const ICP_BRASIL_OID_LABELS: Record<string, string> = {
   "2.16.76.1.3.8": "ICP-Brasil-OAB",
 };
 
-export const X509InfoSchema = Schema.Struct({
+const X509InfoSchema = Schema.Struct({
   serialNumber: Schema.NonEmptyString,
   subject: CertificateSubjectSchema,
   issuer: CertificateIssuerSchema,
@@ -48,257 +39,6 @@ export const X509InfoSchema = Schema.Struct({
   publicKeyDer: Schema.Uint8Array,
 });
 export type X509Info = (typeof X509InfoSchema)["Type"];
-
-const ArrayBufferViewSchema = Schema.declare<ArrayBufferView>((source): source is ArrayBufferView =>
-  ArrayBuffer.isView(source),
-);
-
-const ArrayBufferSchema = Schema.declare<ArrayBuffer>(
-  (source): source is ArrayBuffer =>
-    Object.prototype.toString.call(source) === "[object ArrayBuffer]",
-);
-
-export const CertificateSourceSchema = Schema.Union([
-  Schema.String,
-  ArrayBufferSchema,
-  ArrayBufferViewSchema,
-]);
-export type CertificateSource = (typeof CertificateSourceSchema)["Type"];
-
-export const parseCertificate = (
-  source: CertificateSource,
-  password: Redacted.Redacted<string>,
-): Effect.Effect<Certificate, CertificateError> =>
-  Effect.gen(function* () {
-    const validSource = yield* Schema.decodeUnknownEffect(CertificateSourceSchema)(source).pipe(
-      Effect.mapError(
-        (issue) =>
-          new CertificateError({
-            code: CertificateErrorCodeValue.invalidInput,
-            reason: "Invalid certificate source.",
-            operation: CertificateOperationValue.schemaDecode,
-            schemaName: "CertificateSource",
-            issueMessage: String(issue),
-          }),
-      ),
-    );
-    const pfx = certificateBytes(validSource);
-    yield* Effect.annotateCurrentSpan("signature_kit.pkcs12.bytes", pfx.length);
-    if (pfx.length === 0) {
-      return yield* new CertificateError({
-        code: CertificateErrorCodeValue.emptyFile,
-      });
-    }
-    if (!isLikelyPkcs12(pfx)) {
-      const detected = detectFileType(pfx);
-      return yield* new CertificateError({
-        code: CertificateErrorCodeValue.invalidFormat,
-        reason: `The file does not appear to be a PKCS#12 certificate${detected === null ? "" : ` (detected: ${detected})`}.`,
-      });
-    }
-
-    const pkcs12 = yield* parsePkcs12(pfx, password).pipe(
-      Effect.mapError(
-        (error) =>
-          new CertificateError({
-            code: cryptoErrorCode(error),
-            reason: error.reason ?? error.message,
-            operation: CertificateOperationValue.pkcs12Parse,
-          }),
-      ),
-    );
-    const certPem = derToPem(pkcs12.certificate, "CERTIFICATE");
-    const keyPem = derToPem(pkcs12.privateKey, "PRIVATE KEY");
-    const [x509, fingerprint] = yield* Effect.all(
-      [parseX509(pkcs12.certificate), digestSha256Hex(pkcs12.certificate)],
-      { concurrency: "unbounded" },
-    );
-
-    const validityInspection = yield* inspectCertificateValidity(x509.validity);
-    yield* Effect.annotateCurrentSpan({
-      "signature_kit.certificate_count": pkcs12.chain.length + 1,
-      "signature_kit.certificate.validity_status": validityInspection.status,
-    });
-    return yield* Schema.decodeUnknownEffect(CertificateSchema)({
-      serialNumber: x509.serialNumber,
-      subject: x509.subject,
-      issuer: x509.issuer,
-      validity: x509.validity,
-      fingerprint,
-      subjectAltName: x509.subjectAltName,
-      isValid: validityInspection.status === "valid",
-      brazilian: extractBrazilianFields(x509.subject.raw, x509.subjectAltName),
-      certPem,
-      certificateDer: pkcs12.certificate,
-      intermediateCertificates: pkcs12.chain,
-      publicKeyDer: x509.publicKeyDer,
-      privateKeyPem: keyPem,
-    }).pipe(
-      Effect.mapError(
-        (issue) =>
-          new CertificateError({
-            code: CertificateErrorCodeValue.x509ParseFailed,
-            reason: "Invalid parsed X.509 certificate.",
-            operation: CertificateOperationValue.schemaDecode,
-            schemaName: "Certificate",
-            issueMessage: String(issue),
-          }),
-      ),
-    );
-  }).pipe(Effect.withSpan("certificates.parseCertificate"));
-
-export const extractBrazilianFields = (
-  subjectRaw: string,
-  subjectAltName: string | null,
-): BrazilianFields => {
-  const cnpj =
-    extractCnpj(subjectRaw) ?? (subjectAltName === null ? null : extractCnpj(subjectAltName));
-  const cpf =
-    extractCpf(subjectRaw) ?? (subjectAltName === null ? null : extractCpf(subjectAltName));
-  return { cnpj, cpf };
-};
-
-export const CertificateValidityStatusSchema = Schema.Literals(["notYetValid", "valid", "expired"]);
-export type CertificateValidityStatus = (typeof CertificateValidityStatusSchema)["Type"];
-
-export const CertificateValidityInspectionSchema = Schema.Struct({
-  status: CertificateValidityStatusSchema,
-  evaluatedAt: Schema.Date,
-  remainingMillis: Schema.Finite,
-  daysUntilExpiry: Schema.Int,
-});
-export type CertificateValidityInspection = (typeof CertificateValidityInspectionSchema)["Type"];
-
-export const inspectCertificateValidity = Effect.fn(function* (validity: CertificateValidity) {
-  const valid = yield* Schema.decodeUnknownEffect(CertificateValiditySchema)(validity).pipe(
-    Effect.mapError(
-      (issue) =>
-        new CertificateError({
-          code: CertificateErrorCodeValue.invalidInput,
-          operation: CertificateOperationValue.schemaDecode,
-          schemaName: "CertificateValidity",
-          issueMessage: String(issue),
-          reason: "Invalid certificate validity interval.",
-        }),
-    ),
-  );
-  const notBefore = valid.notBefore.getTime();
-  const notAfter = valid.notAfter.getTime();
-  if (notBefore > notAfter) {
-    return yield* new CertificateError({
-      code: CertificateErrorCodeValue.invalidInput,
-      operation: CertificateOperationValue.schemaDecode,
-      schemaName: "CertificateValidity",
-      reason: "Certificate validity starts after its expiration.",
-    });
-  }
-  const now = yield* Clock.currentTimeMillis;
-  const status: CertificateValidityStatus = Match.value(now).pipe(
-    Match.when(
-      (time) => time < notBefore,
-      (): CertificateValidityStatus => "notYetValid",
-    ),
-    Match.when(
-      (time) => time > notAfter,
-      (): CertificateValidityStatus => "expired",
-    ),
-    Match.orElse((): CertificateValidityStatus => "valid"),
-  );
-  const remainingMillis = notAfter - now;
-  return {
-    status,
-    evaluatedAt: new Date(now),
-    remainingMillis,
-    daysUntilExpiry: Math.floor(remainingMillis / (1000 * 60 * 60 * 24)),
-  } satisfies CertificateValidityInspection;
-});
-
-export const isCertificateValid = (cert: Certificate): boolean =>
-  isValidityRangeCurrent(cert.validity);
-
-export const daysUntilExpiry = (cert: Certificate): number =>
-  Math.floor((cert.validity.notAfter.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-
-const certificateBytes = (source: CertificateSource): Uint8Array => {
-  if (typeof source === "string") {
-    const bytes = new Uint8Array(source.length);
-    for (let index = 0; index < source.length; index++) {
-      bytes[index] = source.charCodeAt(index) & 0xff;
-    }
-    return bytes;
-  }
-  if (ArrayBuffer.isView(source)) {
-    return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
-  }
-  return new Uint8Array(source);
-};
-
-const cryptoErrorCode = (error: CryptoError): CertificateError["code"] =>
-  Match.value(error.code).pipe(
-    Match.when("crypto.WRONG_PASSWORD", () => CertificateErrorCodeValue.wrongPassword),
-    Match.when(
-      "crypto.UNSUPPORTED_ALGORITHM",
-      () => CertificateErrorCodeValue.unsupportedAlgorithm,
-    ),
-    Match.when("crypto.NO_CERTIFICATE", () => CertificateErrorCodeValue.noCertificate),
-    Match.when("crypto.NO_PRIVATE_KEY", () => CertificateErrorCodeValue.noPrivateKey),
-    Match.when("crypto.INVALID_FORMAT", () => CertificateErrorCodeValue.invalidFormat),
-    Match.whenOr(
-      "crypto.DECODE_ERROR",
-      "crypto.CORRUPTED_FILE",
-      "crypto.CIPHER_ERROR",
-      () => CertificateErrorCodeValue.corruptedFile,
-    ),
-    Match.when("crypto.UNKNOWN", () => CertificateErrorCodeValue.unknown),
-    Match.exhaustive,
-  );
-
-const isValidityRangeCurrent = (validity: Certificate["validity"]): boolean => {
-  const now = Date.now();
-  return now >= validity.notBefore.getTime() && now <= validity.notAfter.getTime();
-};
-
-const toBufferSource = (data: Uint8Array): Uint8Array<ArrayBuffer> => {
-  const copy = new Uint8Array(data.byteLength);
-  copy.set(data);
-  return copy;
-};
-
-const digestSha256Hex = (data: Uint8Array): Effect.Effect<string, CertificateError> =>
-  Effect.tryPromise({
-    try: () => crypto.subtle.digest("SHA-256", toBufferSource(data)),
-    catch: () =>
-      new CertificateError({
-        code: CertificateErrorCodeValue.digestFailed,
-        operation: CertificateOperationValue.cryptoDigest,
-      }),
-  }).pipe(Effect.map((buffer) => bytesToHex(new Uint8Array(buffer))));
-
-const isLikelyPkcs12 = (data: Uint8Array): boolean => data.length >= 4 && data[0] === 0x30;
-
-const detectFileType = (data: Uint8Array): string | null => {
-  if (data.length < 4) return "file too small";
-  if (data[0] === 0x25 && data[1] === 0x50 && data[2] === 0x44 && data[3] === 0x46) return "PDF";
-  if (data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) return "PNG";
-  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "JPEG";
-  if (data[0] === 0x50 && data[1] === 0x4b && data[2] === 0x03 && data[3] === 0x04)
-    return "ZIP/Office";
-  if (data[0] === 0x2d && data[1] === 0x2d && data[2] === 0x2d && data[3] === 0x2d)
-    return "PEM text";
-  return null;
-};
-
-const extractCnpj = (raw: string): string | null => {
-  const cnpj = raw.match(/(?:^|[^A-Za-z0-9])(?:CNPJ|2\.16\.76\.1\.3\.3)\s*[:=]\s*([\d./-]+)/i);
-  const digits = cnpj?.[1]?.replace(/\D/g, "") ?? null;
-  return digits !== null && digits.length === 14 ? digits : null;
-};
-
-const extractCpf = (raw: string): string | null => {
-  const labelled = raw.match(/(?:^|[^A-Za-z0-9])CPF[:\s=]+([\d./-]+)(?=$|[,\s])/i);
-  const digits = labelled?.[1]?.replace(/\D/g, "") ?? null;
-  return digits !== null && digits.length === 11 ? digits : null;
-};
 
 const utf16BeDecoder = new TextDecoder("utf-16be");
 
@@ -331,14 +71,6 @@ const decodeDirectoryValue = (valueNode: Asn1Node): string => {
 };
 
 const decodeText = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
-const bytesToHex = (bytes: Uint8Array): string => {
-  let output = "";
-  for (const byte of bytes) {
-    output += HEX_ALPHABET[(byte >> 4) & 0x0f] ?? "";
-    output += HEX_ALPHABET[byte & 0x0f] ?? "";
-  }
-  return output;
-};
 
 const oidToShortName = (oid: string): string | null => {
   const map: Record<string, string> = {
@@ -711,7 +443,7 @@ export const parseX509 = (der: Uint8Array): Effect.Effect<X509Info, CertificateE
         operation: CertificateOperationValue.x509Parse,
       });
     }
-    const serialNumber = bytesToHex(serialNode.bytes);
+    const serialNumber = Hex.encode(serialNode.bytes);
 
     idx++;
 
@@ -816,8 +548,8 @@ export const parseX509 = (der: Uint8Array): Effect.Effect<X509Info, CertificateE
       error._tag === "Asn1Error"
         ? new CertificateError({
             code: CertificateErrorCodeValue.x509ParseFailed,
-            reason: error.reason ?? error.message,
             operation: CertificateOperationValue.x509Parse,
+            asn1Code: error.code,
           })
         : error,
     ),

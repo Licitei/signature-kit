@@ -34,6 +34,7 @@ export const allowedRuntimeImports: Record<string, readonly string[]> = {
 };
 
 export const allowedEffectProvideSites: Record<string, readonly string[]> = {
+  "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/signing-pool.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/telemetry-otlp.ts": ["Resource.layer"],
@@ -45,6 +46,7 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "Layer.succeed",
     "RpcServer.layerProtocolWorkerRunner",
     "BrowserWorkerRunner.layer",
+    "webCryptoLayer",
   ],
 };
 

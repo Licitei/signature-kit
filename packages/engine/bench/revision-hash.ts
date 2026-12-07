@@ -1,11 +1,12 @@
 import { Context, Effect, Layer, Redacted } from "effect";
 import type { Scope } from "effect";
 import { Hex } from "effect/encoding";
+import type { Digest, SecureRandom, Signature } from "effect/crypto";
 import {
   A1Sessions,
   Documents,
   PdfEngine,
-  localRuntimeLayer,
+  localRuntimeLayer, webCryptoLayer,
   pdfEngineLayer,
 } from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
@@ -66,7 +67,7 @@ const scenario = (
     const appended = new Uint8Array(2048).fill(7);
     const resume = timed(
       engine.withRevision(sent, (revision) =>
-        revision.digest("SHA-256", appended.subarray(0, 1024), appended.subarray(1024)),
+        revision.digest("sha256", appended.subarray(0, 1024), appended.subarray(1024)),
       ),
     );
     const open = Effect.gen(function* () {
@@ -114,10 +115,15 @@ export const measureRevisionHash = (pfx: Uint8Array, root: Uint8Array) =>
       Layer.provideMerge(pdfEngineLayer),
     );
     const checkpointedServices = yield* Layer.build(
-      services.pipe(Layer.provideMerge(Layer.provideMerge(localRuntimeLayer(), pdfCore))),
+      services.pipe(Layer.provideMerge(Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)), pdfCore))),
     );
-    const fullRuntime = yield* Layer.build(localRuntimeLayer()).pipe(
-      Effect.updateContext((context: Context.Context<Scope.Scope | PdfCore>) =>
+    const fullRuntime = yield* Layer.build(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))).pipe(
+      Effect.updateContext(
+        (
+          context: Context.Context<
+            Scope.Scope | PdfCore | Digest.Digest | SecureRandom.SecureRandom | Signature.Signature
+          >,
+        ) =>
         Context.omit(PdfCore)(context),
       ),
     );
@@ -139,7 +145,7 @@ export const measureRevisionHash = (pfx: Uint8Array, root: Uint8Array) =>
     const native = timed(
       Effect.promise(async () => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))),
     );
-    const wasm = timed(core.sha2("SHA-256", undefined, bytes));
+    const wasm = timed(core.sha2("sha256", undefined, bytes));
     const typescript = timed(Effect.sync(() => sha256(bytes)));
     const trials = new Map<string, number[]>();
     const record = (key: string, ms: number) => {

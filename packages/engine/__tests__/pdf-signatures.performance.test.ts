@@ -4,7 +4,7 @@ import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer, Redacted } from "effect";
 import { readFile } from "node:fs/promises";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
-import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
+import { A1Sessions, Documents, localRuntimeLayer, webCryptoLayer, pdfEngineLayer } from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { LocalTelemetry } from "@signature-kit/engine/rpc";
@@ -17,7 +17,7 @@ import {
 
 const layer = pdfSignaturesLayer.pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer()),
+  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
   Layer.provideMerge(localTelemetryLayer()),
 );

@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";
 import type { A1Hash } from "../a1-certificate.js";
+import { digestAlgorithm } from "../crypto/config.js";
 
 import {
   PdfCoreBookRangeSchema,
@@ -182,7 +183,7 @@ export type PdfCoreSigningSession = {
     reserve?: (appendixBytes: number, payloadBytes: number) => Effect.Effect<void, E>,
   ) => Effect.Effect<PdfCorePreparedUpdate, PdfCoreError | E>;
   readonly digestUpdate: (
-    hash: string,
+    hash: A1Hash,
     before: Uint8Array,
     after: Uint8Array,
   ) => Effect.Effect<Option.Option<Uint8Array>, PdfCoreError>;
@@ -2075,7 +2076,7 @@ export const makePdfCore = (
         );
 
       const resident: SigningInput = () => Effect.succeed(input);
-      const digestUpdate = (hash: string, before: Uint8Array, after: Uint8Array) =>
+      const digestUpdate = (hash: A1Hash, before: Uint8Array, after: Uint8Array) =>
         live(
           Effect.gen(function* () {
             const appendixBytes = before.byteLength + after.byteLength;
@@ -2092,7 +2093,7 @@ export const makePdfCore = (
               );
             });
             return yield* Effect.tryPromise({
-              try: () => crypto.subtle.digest(hash, bytes),
+              try: () => crypto.subtle.digest(digestAlgorithm(hash).name, bytes),
               catch: () =>
                 new PdfCoreError({
                   code: PdfCoreErrorCodeValue.invalidOptions,

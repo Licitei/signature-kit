@@ -2,7 +2,9 @@ import { decode, oidString } from "./asn1/asn1.js";
 import type { Asn1Node } from "./asn1/asn1.js";
 import { parseX509 } from "./certificates/certificate.js";
 import { Effect, Schema } from "effect";
+import { Digest, Signature, WebCrypto } from "effect/crypto";
 import { BrazilianFieldsSchema } from "./certificates/config.js";
+import { digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
 import { A1Profile, LocalError } from "./rpc.js";
 export const A1SigningProfile = Schema.Struct({
   ...A1Profile.fields,
@@ -11,16 +13,8 @@ export const A1SigningProfile = Schema.Struct({
 });
 export type A1SigningProfile = typeof A1SigningProfile.Type;
 
-export const A1Hash = Schema.Literals(["SHA-256", "SHA-384", "SHA-512"]);
+export const A1Hash = HashAlgorithmSchema.pick(["sha256", "sha384", "sha512"]);
 export type A1Hash = (typeof A1Hash)["Type"];
-
-export const sha256Hex = Effect.fn(function* (bytes: Uint8Array<ArrayBuffer>) {
-  const digest = yield* Effect.tryPromise({
-    try: () => crypto.subtle.digest("SHA-256", bytes),
-    catch: () => new LocalError({ code: "digestFailed" }),
-  });
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-});
 
 const isSequence = (
   node: Asn1Node | undefined,
@@ -84,11 +78,15 @@ export const icpBrasilIdentity = Effect.fn(function* (der: Uint8Array) {
   };
 });
 
-export const a1Profile = Effect.fn(function* (der: Uint8Array) {
+export const a1Profile = Effect.fn(function* (der: Uint8Array, digest: Digest.Digest["Service"]) {
   const [certificate, identity, fingerprintSha256] = yield* Effect.all([
-    parseX509(der).pipe(Effect.mapError(() => new LocalError({ code: "invalidPkcs12" }))),
-    icpBrasilIdentity(der).pipe(Effect.mapError(() => new LocalError({ code: "invalidPkcs12" }))),
-    sha256Hex(new Uint8Array(der)),
+    parseX509(der).pipe(
+      Effect.mapError(({ asn1Code }) => new LocalError({ code: "invalidPkcs12", asn1Code })),
+    ),
+    icpBrasilIdentity(der).pipe(
+      Effect.mapError(({ code }) => new LocalError({ code: "invalidPkcs12", asn1Code: code })),
+    ),
+    digest.digestHex(Digest.sha256, der),
   ]);
   return {
     holderKind: identity.holderKind,
@@ -102,14 +100,25 @@ export const a1Profile = Effect.fn(function* (der: Uint8Array) {
   } satisfies A1SigningProfile;
 });
 
+export const signingKey = (key: CryptoKey, hash: A1Hash) =>
+  Signature.privateKeyFromCryptoKey(
+    Signature.rsaPkcs1v15({ hash: digestAlgorithm(hash), modulusLength: 2048 }),
+    key,
+  ).pipe(Effect.mapError(() => new LocalError({ code: "keyImportFailed" })));
+
 export const importA1SigningKey = (pkcs8: Uint8Array, hash: A1Hash) =>
-  Effect.suspend(() => {
+  Effect.gen(function* () {
+    const crypto = yield* WebCrypto.WebCrypto;
     const owned = new Uint8Array(pkcs8);
-    return Effect.tryPromise({
+    return yield* Effect.tryPromise({
       try: () =>
-        crypto.subtle.importKey("pkcs8", owned, { name: "RSASSA-PKCS1-v1_5", hash }, false, [
-          "sign",
-        ]),
+        crypto.subtle.importKey(
+          "pkcs8",
+          owned,
+          { name: "RSASSA-PKCS1-v1_5", hash: digestAlgorithm(hash).name },
+          false,
+          ["sign"],
+        ),
       catch: () => new LocalError({ code: "keyImportFailed" }),
     }).pipe(Effect.uninterruptible, Effect.ensuring(Effect.sync(() => owned.fill(0))));
   });

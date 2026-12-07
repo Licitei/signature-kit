@@ -3,7 +3,8 @@ import { Effect, Option, Schema } from "effect";
 import * as pkijs from "pkijs";
 import { Hex } from "effect/encoding";
 import { A1Hash } from "../a1-certificate.js";
-import { dedicatedBytes, detachedContent, recordCopy } from "../bytes.js";
+import { dedicatedBytes, detachedContent, isUint8Array, recordCopy } from "../bytes.js";
+import { digestAlgorithm } from "../crypto/config.js";
 import { embeddedRevocation } from "../validation/revocation.js";
 import {
   VerifyDetachedSignedDataEvidenceInputSchema,
@@ -11,15 +12,13 @@ import {
   CmsErrorCodeValue,
   CmsOid,
   CmsOperationValue,
+  hashAlgorithmOid,
 } from "./config.js";
 import type {
   CmsVerifyResult,
   VerifyDetachedSignedDataEvidenceInput,
   VerifyDetachedSignedDataInput,
 } from "./config.js";
-
-const isUint8Array = (value: unknown): value is Uint8Array =>
-  Object.prototype.toString.call(value) === "[object Uint8Array]";
 
 const SignedDataVerifyErrorSchema = Schema.Struct({
   name: Schema.Literals(["SignedDataVerifyError"]),
@@ -43,7 +42,7 @@ const signerSerialHex = (signed: pkijs.SignedData): string | null => {
 export type DetachedContent = {
   readonly byteLength: number;
   readonly bytes: () => Uint8Array;
-  readonly digest: (hash: A1Hash) => Effect.Effect<Uint8Array<ArrayBuffer>, CmsError>;
+  readonly digest: (hash: A1Hash) => Effect.Effect<Uint8Array, CmsError>;
 };
 
 const verifyCmsWithDigest = (
@@ -63,7 +62,7 @@ const verifyCmsWithDigest = (
             input.buffer === data &&
             input.byteOffset === 0 &&
             input.byteLength === data.byteLength &&
-            name.toUpperCase() === hash
+            name.toUpperCase() === digestAlgorithm(hash).name
           ) {
             consumed = true;
             return Promise.resolve(digest);
@@ -212,15 +211,11 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     delete signed.ocsps;
   }
   const engine = pkijs.getCrypto(true);
-  const digestAlgorithm =
-    detached !== undefined && detached.byteLength > 0 && signer?.signedAttrs !== undefined
-      ? engine.getAlgorithmByOID(signer.digestAlgorithm.algorithmId)
-      : undefined;
-  const name =
-    digestAlgorithm !== undefined && "name" in digestAlgorithm ? digestAlgorithm.name : undefined;
   const hash =
-    typeof name === "string"
-      ? A1Hash.literals.find((hashName) => hashName === name.toUpperCase())
+    detached !== undefined && detached.byteLength > 0 && signer?.signedAttrs !== undefined
+      ? A1Hash.literals.find(
+          (candidate) => hashAlgorithmOid(candidate) === signer.digestAlgorithm.algorithmId,
+        )
       : undefined;
   const ranged = hash !== undefined || detached === undefined ? undefined : detached.bytes();
   if (ranged !== undefined) yield* recordCopy("byteRange", ranged.byteLength);
@@ -237,7 +232,7 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
       : new ArrayBuffer(1);
   const digestAdapter =
     detached !== undefined && hash !== undefined
-      ? verifyCmsWithDigest(engine, data, hash, (yield* detached.digest(hash)).buffer)
+      ? verifyCmsWithDigest(engine, data, hash, new Uint8Array(yield* detached.digest(hash)).buffer)
       : undefined;
   const verification = yield* Effect.promise(() =>
     signed.verify(
