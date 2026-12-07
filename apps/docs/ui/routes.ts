@@ -26,6 +26,12 @@ export const AppRoute = Route.union({
   RubricTool: Route.make("/rubricar-pdf"),
   VerifyTool: Route.make("/verificar-assinatura-pdf"),
   CertificateTool: Route.make("/ler-certificado-pfx"),
+  CompressTool: Route.make("/comprimir-pdf"),
+  SplitTool: Route.make("/dividir-pdf"),
+  MarkdownTool: Route.make("/pdf-para-markdown"),
+  LetterheadTool: Route.make("/papel-timbrado"),
+  BadgeTool: Route.make("/selo-de-assinatura"),
+  ImagesTool: Route.make("/pdf-para-jpg"),
   NotFound: Route.make("/*"),
 });
 
@@ -41,4 +47,10 @@ export const toolPaths: ReadonlyArray<string> = [
   AppRoute.RubricTool(),
   AppRoute.VerifyTool(),
   AppRoute.CertificateTool(),
+  AppRoute.CompressTool(),
+  AppRoute.SplitTool(),
+  AppRoute.MarkdownTool(),
+  AppRoute.LetterheadTool(),
+  AppRoute.BadgeTool(),
+  AppRoute.ImagesTool(),
 ].map((route) => AppRoute.printPath(route));

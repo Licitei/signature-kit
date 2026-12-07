@@ -1,0 +1,67 @@
+---
+title: Composição de PDF
+description: "Gere um PDF a partir de uma árvore de componentes tipados e veja o resultado renderizado no navegador."
+---
+
+A composição transforma uma árvore de componentes em PDF dentro do motor em WebAssembly, com a fonte IBM Plex Sans incluída no pacote. Escolha um modelo abaixo: o PDF é gerado e renderizado em um worker local, sem rede. Os exemplos usam dados fictícios.
+
+<ComposePreview />
+
+## Componha no Node ou no Bun [#compose]
+
+`@signature-kit/engine/compose` exporta funções de componente (`Document`, `Page`, `Stack`, `Row`, `Heading`, `Paragraph`, `Text`, `Table`, `Image`, `SignatureField` e outras) e a função `compose`, que precisa do serviço `ComposeRuntime`. No servidor, `composeFileLayer` lê o `compose.wasm` pelo `FileSystem` do Effect:
+
+```ts
+import { NodeServices } from "@effect/platform-node";
+import { compose, Document, Heading, Page, Paragraph, Stack } from "@signature-kit/engine/compose";
+import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
+import { Effect, Layer } from "effect";
+
+const report = Document(
+  Page([
+    Stack(
+      [
+        Heading("Relatório"),
+        Paragraph("Gerado localmente com a fonte IBM Plex Sans incluída no pacote."),
+      ],
+      { gap: "md" },
+    ),
+  ]),
+);
+
+const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
+  Effect.provide(composeFileLayer.pipe(Layer.provide(NodeServices.layer))),
+);
+```
+
+## Componha no navegador [#browser]
+
+No navegador, o worker faz a mesma operação com `LocalClient.composePdf({ document })`. O resultado é uma revisão imutável que você pode inspecionar, renderizar, exportar e assinar:
+
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import { contractTemplate } from "@signature-kit/engine/templates";
+import { Effect } from "effect";
+
+const contract = Effect.gen(function* () {
+  const client = yield* LocalClient;
+  const revision = yield* client.composePdf({ document: contractTemplate() });
+  const { pageCount } = yield* client.inspectPdf(revision.handle);
+  return { revision, pageCount };
+});
+```
+
+`@signature-kit/engine/templates` traz os três modelos desta página: `contractTemplate`, `evidenceReportTemplate` e `receiptTemplate`.
+
+## Estilo [#style]
+
+- Campos de cor aceitam um token da paleta (`ink`, `muted`, `paper`, `line`, `accent`, `tint` e `white`) ou um hexadecimal `#rrggbb`. Passe `theme` nas opções de `compose` para remapear os tokens e definir `fontFamily`.
+- `textDecoration` aceita `"underline"` ou `"lineThrough"`, desenhados com as métricas da própria fonte, inclusive quando a linha quebra.
+- Um nó `background` da página ocupa o papel inteiro, ignora as margens e é pintado antes do cabeçalho, do corpo e do rodapé. `pageNumber` e `totalPages` funcionam nele como no cabeçalho.
+- `rotate` gira a caixa em graus no sentido horário em torno do centro, sem mudar o fluxo do layout. É assim que você posiciona uma marca d'água diagonal.
+- `firstPage` substitui margens, cabeçalho, rodapé e fundo na primeira página.
+- Uma `margin` pode ser negativa: um cabeçalho com margens negativas e `padding` equivalente pinta o fundo até a borda do papel e mantém o texto dentro das margens.
+
+<Callout type="info" title="Papel timbrado">
+  Para propostas e ofícios com a identidade da empresa, use os modelos prontos de [papel timbrado](/docs/pdf/letterheads).
+</Callout>

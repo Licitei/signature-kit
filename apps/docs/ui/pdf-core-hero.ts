@@ -72,8 +72,9 @@ const mount = (canvas: HTMLCanvasElement) => {
   let time = 0;
 
   const draw = () => {
-    if (rim !== undefined)
-      paint(context, width, height, motion.matches ? motionDuration : time, rim);
+    if (rim === undefined) return;
+    paint(context, width, height, motion.matches ? motionDuration : time, rim);
+    if (canvas.dataset.painted !== "true") canvas.dataset.painted = "true";
   };
   const animate = (now: number) => {
     frame = 0;

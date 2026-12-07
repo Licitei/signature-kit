@@ -1,0 +1,37 @@
+---
+title: Selo de assinatura
+description: "Desenhe um selo vetorial com titular, documento, data e link de verificação na aparência da assinatura."
+---
+
+Passe `appearance: { kind: "badge" }` para `preparePdf`, para o template de um lote ou para `PdfSignatures.prepare` no motor. O selo é composto dentro da aparência do campo antes do cálculo do hash do ByteRange, então ele faz parte do conteúdo assinado. O worker do navegador carrega os recursos de composição do selo no primeiro uso.
+
+```ts
+const preparation = yield* client.preparePdf(revision, {
+  session,
+  field: { kind: "create", name: "Aprovação", page: 0, rect: [36, 36, 256, 106] },
+  policy: "icpBrasilAdRbV11",
+  appearance: {
+    kind: "badge",
+    variant: "auto",
+    content: { organization: "Empresa Exemplo" },
+    theme: { accent: "#164A66" },
+  },
+});
+```
+
+## Tamanhos [#variants]
+
+`variant: "auto"` escolhe o selo completo a partir de 170 × 56 pt e o compacto abaixo disso. O tamanho mínimo do campo é 18 × 10 pt. Você também pode fixar `"full"` ou `"compact"`.
+
+## Conteúdo [#content]
+
+- A data padrão é o horário da preparação, em pt-BR, no fuso UTC+00:00 e com precisão de minutos.
+- O CPF aparece mascarado, com apenas os seis dígitos do meio visíveis (`***.123.456-**`). O CNPJ aparece completo.
+- `content` substitui o nome do signatário, o documento, a organização, o emissor, o horário exibido, o texto legal e o rótulo e a URL de verificação.
+- `logo` aceita até 256 KiB de PNG ou JPEG.
+- O link de verificação precisa de um campo de pelo menos 100 × 30 pt e de um documento cujas permissões de certificação permitam acrescentar anotações.
+- `theme` remapeia as cores do selo com os mesmos tokens da [composição de PDF](/docs/pdf/compose).
+
+<Callout type="info" title="Selo não é a assinatura">
+  O selo é a representação visual. A assinatura digital está no CMS incorporado ao PDF, e é ele que um verificador confere.
+</Callout>

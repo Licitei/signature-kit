@@ -1,8 +1,32 @@
 ---
-title: SignatureKit 2.0 is being rebuilt
-description: "SignatureKit 2.0 starts with a local PDF runtime and A1 certificate sessions."
+title: Introdução ao SignatureKit 2.0
+description: "Gere, revise e assine PDFs com certificado A1 dentro do navegador, sem enviar o documento nem a chave privada a um servidor."
 ---
 
-SignatureKit 2.0 starts in the browser. A dedicated worker holds document revisions and imports A1 private keys into WebCrypto. PDF inspection and rendering work offline after the worker and WebAssembly asset load.
+O SignatureKit 2.0 começa no navegador. Um worker dedicado guarda as revisões dos documentos, roda o motor de PDF em WebAssembly e importa a chave privada do certificado A1 no WebCrypto como chave não extraível. A página conversa com esse worker por RPC tipado e nunca recebe a chave de volta.
 
-Read the [SignatureKit 2.0 architecture](https://github.com/Licitei/signature-kit/blob/8e5144e89db25b830d93f5065a8f9675548cf676/docs/v2/ARCHITECTURE.md) for the runtime contracts and delivery order.
+Depois que o worker e o WebAssembly carregam, inspecionar, renderizar, compor e assinar PDFs funciona sem rede. O runtime de servidor vem em seguida, e os provedores externos serão reconstruídos sobre os contratos da 2.0 por último.
+
+## Pacotes [#packages]
+
+| Pacote | O que entrega |
+| --- | --- |
+| `@signature-kit/engine` | Contrato RPC, serviços Effect de documentos, sessões A1 e operações de PDF, composição de PDF e o motor em WebAssembly. |
+| `@signature-kit/browser` | Worker do navegador, `LocalClient`, visualizador em canvas e exportação de telemetria. |
+
+## O que você consegue fazer [#capabilities]
+
+- Gerar PDFs a partir de uma árvore de componentes, com papel timbrado e selo de assinatura vetorial.
+- Inspecionar, renderizar, otimizar, dividir e transformar páginas de PDFs existentes.
+- Assinar com certificado A1 (`.pfx` ou `.p12`) nas políticas CAdES detached ou ICP-Brasil AD-RB (PAdES).
+- Posicionar a assinatura por um texto do documento, como `[[assinatura]]`, em PDFs que você não gerou.
+- Revisar e assinar lotes de documentos com uma única sessão A1.
+
+<Cards>
+  <Card title="Instalação" href="/docs/get-started/installation">Instale os pacotes e abra o primeiro documento no worker.</Card>
+  <Card title="Composição de PDF" href="/docs/pdf/compose">Gere um PDF a partir de componentes e veja a prévia ao vivo.</Card>
+  <Card title="Assinar um PDF" href="/docs/signing/sign-pdf">Prepare, revise e confirme uma assinatura digital com A1.</Card>
+  <Card title="Assinatura em lote" href="/docs/signing/batch">Assine vários contratos com uma sessão e revise antes de confirmar.</Card>
+</Cards>
+
+Consulte a [arquitetura do SignatureKit 2.0](https://github.com/Licitei/signature-kit/blob/8e5144e89db25b830d93f5065a8f9675548cf676/docs/v2/ARCHITECTURE.md) para conhecer os contratos do runtime e a ordem de entrega.

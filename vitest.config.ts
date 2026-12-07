@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { configDefaults, defineConfig } from "vitest/config";
+import { contentPlugin } from "./apps/docs/ui/content-plugin";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -17,6 +18,7 @@ const stylex = createRequire(new URL("./apps/docs/package.json", import.meta.url
 
 export default defineConfig({
   plugins: [
+    contentPlugin(),
     stylex.vite({
       useCSSLayers: true,
       runtimeInjection: false,
