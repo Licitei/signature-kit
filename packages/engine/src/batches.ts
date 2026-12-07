@@ -21,7 +21,12 @@ import { BatchPlan, BatchStorage } from "./batch-storage.js";
 import { A1Sessions, Documents } from "./engine.js";
 import { PdfSignatures } from "./pdf-signatures.js";
 import { SignaturePool, localComputeBytes } from "./signature-compute.js";
-import { BatchConfigSchema, BatchEventSchema, BatchPrepareInputSchema, LocalError } from "./rpc.js";
+import {
+  BatchConfigSchema,
+  BatchEventSchema,
+  BatchPrepareInputSchema,
+  LocalError,
+} from "./rpc-signing.js";
 import type {
   BatchConfig,
   BatchEvent,
@@ -33,7 +38,7 @@ import type {
   BatchState,
   PdfPreparation,
   RevisionRef,
-} from "./rpc.js";
+} from "./rpc-signing.js";
 
 export class Batches extends Context.Service<
   Batches,
