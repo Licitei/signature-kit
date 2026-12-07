@@ -322,6 +322,7 @@ const CompressView = CompressDef.make({
 export const CompressTool = Component.provide(
   CompressView,
   Layer.mergeAll(Warm.layer, KeepPdf.layer, Compress.layer).pipe(
+    // [allow-provide: docs tool component assembly]
     Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer]),
   ),
   { onFailure: () => Message.EngineFailed(), server: false, local: true },

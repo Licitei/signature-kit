@@ -372,6 +372,7 @@ const CertificateView = CertificateDef.make({
 export const CertificateTool = Component.provide(
   CertificateView,
   Layer.mergeAll(Warm.layer, KeepCertificate.layer, ReadCertificate.layer).pipe(
+    // [allow-provide: docs tool component assembly]
     Layer.provide([toolClientLayer, ChosenFiles.layer]),
   ),
   { onFailure: () => Message.EngineFailed(), server: false, local: true },

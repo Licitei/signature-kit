@@ -5,7 +5,13 @@ import { Effect, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
 import { compose, Document, Page, Span, Text } from "../dist/compose.js";
-import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { composeFileLayer } from "../dist/wasm/compose.js";
@@ -17,7 +23,7 @@ const wasm = Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
 );
 const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer()),
+  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
   Layer.provideMerge(wasm),
 );
 const password = Redacted.make("changeit");

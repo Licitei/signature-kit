@@ -469,6 +469,7 @@ const SplitView = SplitDef.make({
 export const SplitTool = Component.provide(
   SplitView,
   Layer.mergeAll(Warm.layer, OpenPdf.layer, Produce.layer).pipe(
+    // [allow-provide: docs tool component assembly]
     Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer]),
   ),
   { onFailure: () => Message.EngineFailed(), server: false, local: true },

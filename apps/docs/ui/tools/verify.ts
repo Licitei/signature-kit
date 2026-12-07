@@ -278,6 +278,7 @@ const VerifyView = VerifyDef.make({
 
 export const VerifyTool = Component.provide(
   VerifyView,
+  // [allow-provide: docs tool component assembly]
   Layer.mergeAll(Warm.layer, VerifyPdf.layer).pipe(Layer.provide(toolClientLayer)),
   { onFailure: () => Message.EngineFailed(), server: false },
 );

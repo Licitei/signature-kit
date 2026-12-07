@@ -1,66 +1,10 @@
 import type { LocalClient } from "@signature-kit/browser/client";
-import { LocalError } from "@signature-kit/engine/rpc";
-import type { LocalErrorCode, PdfSignatureVerification } from "@signature-kit/engine/rpc";
+import { LocalError, localErrorMessages } from "@signature-kit/engine/rpc";
+import type { PdfSignatureVerification } from "@signature-kit/engine/rpc";
 import { Effect, Redacted, Schema } from "effect";
 import { captureDocsEvent } from "./analytics";
 
-export const toolErrorMessages: Record<LocalErrorCode, string> = {
-  staleHandle: "O documento não está mais disponível. Recarregue a página.",
-  unknownHandle: "O documento não está mais disponível. Recarregue a página.",
-  pdfInspectFailed: "Não foi possível ler a estrutura do PDF.",
-  pdfComposeFailed: "Não foi possível compor o PDF.",
-  pdfRenderFailed: "Não foi possível renderizar a página do PDF.",
-  invalidPageIndex: "A página do PDF está fora do documento.",
-  renderTooLarge: "A página do PDF é grande demais para renderizar.",
-  canvasUnavailable: "Não foi possível desenhar a página no navegador.",
-  invalidPkcs12: "O arquivo não é um certificado PKCS#12 válido (.pfx ou .p12).",
-  wrongPassword: "Senha do certificado incorreta.",
-  sessionClosed: "A sessão do certificado foi encerrada. Carregue o certificado de novo.",
-  staleGeneration: "O certificado mudou. Carregue o certificado de novo.",
-  protocolMismatch: "A versão do assinador não confere. Recarregue a página.",
-  workerUnavailable:
-    "Não foi possível iniciar a ferramenta. Recarregue a página e tente novamente.",
-  operationUnavailable: "Esta operação não está disponível nesta página.",
-  runtimeClosed: "A ferramenta foi encerrada. Recarregue a página.",
-  digestFailed: "Não foi possível calcular o resumo do documento.",
-  keyImportFailed: "Não foi possível importar a chave do certificado.",
-  signFailed: "A assinatura falhou.",
-  pdfReadFailed: "Não foi possível ler os dados de assinatura do PDF.",
-  pdfPrepareFailed: "Não foi possível preparar o PDF para assinatura.",
-  validationDataFailed: "Não foi possível anexar os dados de validação ao PDF.",
-  documentTimestampFailed: "Não foi possível aplicar o carimbo do tempo ao documento.",
-  fieldNotFound: "O PDF não tem assinatura digital ou o campo de assinatura não foi encontrado.",
-  fieldAmbiguous: "O campo de assinatura do PDF é ambíguo.",
-  fieldSigned: "O campo de assinatura já está assinado.",
-  documentLocked: "O PDF está protegido contra novas assinaturas.",
-  preparationUnknown: "A preparação da assinatura expirou. Tente novamente.",
-  preparationStale: "O documento mudou depois da preparação. Tente novamente.",
-  certificateExpired: "O certificado está expirado.",
-  certificateNotYetValid: "O certificado ainda não está vigente.",
-  signatureTooLarge: "A assinatura não coube no espaço reservado do PDF.",
-  batchUnknown: "O lote não está mais disponível.",
-  batchTransition: "O lote não aceita essa operação agora.",
-  batchSelection: "A seleção não confere com os documentos do lote.",
-  itemExceedsBudget: "Um dos documentos é grande demais para o lote.",
-  batchBudgetFull: "O lote não tem espaço para todos os documentos.",
-  batchResumeUnavailable: "O lote não pode ser retomado nesta página.",
-  batchLocked: "O lote está em uso por outra aba.",
-  batchStorageFailed: "Não foi possível ler o lote salvo no navegador.",
-  batchStorageQuota: "O armazenamento do navegador está cheio.",
-  batchStorageCorrupt: "O lote salvo no navegador está corrompido.",
-  batchExecutionFailed: "O lote parou depois de uma falha inesperada.",
-  batchResumeMismatch: "Os documentos não conferem com o lote salvo.",
-  selfVerificationFailed: "O PDF assinado não passou na conferência interna.",
-  placementNoMatch: "O texto de referência da assinatura não foi encontrado no PDF.",
-  placementAmbiguous:
-    "O texto de referência aparece mais de uma vez. Escolha qual ocorrência usar.",
-  placementRectOutsidePage: "A posição da assinatura fica fora da página.",
-  pdfOptimizeFailed: "Não foi possível otimizar o PDF.",
-  pdfTransformFailed: "Não foi possível transformar as páginas do PDF.",
-  pdfSplitFailed: "Não foi possível dividir o PDF.",
-};
-
-export const describeError = (error: LocalError): string => toolErrorMessages[error.code];
+export const describeError = (error: LocalError): string => localErrorMessages["pt-BR"][error.code];
 
 export const unexpectedMessage =
   "Algo deu errado ao processar o arquivo. Recarregue a página e tente de novo.";

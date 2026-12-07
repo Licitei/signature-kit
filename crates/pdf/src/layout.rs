@@ -3315,7 +3315,7 @@ mod structure_tests {
             RunningContent::Drop,
         )
         .unwrap_err();
-        assert_eq!(missing.code, FailureCode::InvalidPdf);
+        assert_eq!(missing.code, FailureCode::PageOutOfRange);
     }
 
     #[test]

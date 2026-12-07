@@ -177,6 +177,7 @@ const PdfCoreView = PdfCoreDef.make({
 
 export const PdfCoreTool = Component.provide(
   PdfCoreView,
+  // [allow-provide: docs tool component assembly]
   Layer.mergeAll(Warm.layer, ExtractFirstPage.layer).pipe(Layer.provide(PdfCoreExtractor.layer)),
   { onFailure: () => Message.EngineFailed(), server: false },
 );

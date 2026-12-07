@@ -1,12 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { parsePkcs12 } from "../src/crypto/pkcs12.js";
-import { Effect, Redacted } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 import { createHash, verify, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { readSigningFixture } from "../../../tooling/testing/fixtures.ts";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
 import { importA1SigningKey } from "../src/a1-certificate.js";
-import { A1Sessions, Documents, localRuntimeLayer } from "../src/engine.js";
+import { A1Sessions, Documents, localRuntimeLayer, webCryptoLayer } from "../src/engine.js";
 
 const password = Redacted.make("changeit");
 const readSanFixture = (name: "ecpf" | "ecnpj") =>
@@ -41,7 +41,7 @@ describe("local documents", () => {
       expect(yield* Effect.flip(documents.export(revision.handle))).toMatchObject({
         code: "unknownHandle",
       });
-    }).pipe(Effect.provide(localRuntimeLayer())),
+    }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
   );
 
   it.effect("rejects foreign handles across runtime instances", () =>
@@ -52,8 +52,8 @@ describe("local documents", () => {
         const second = yield* Documents;
         expect(yield* Effect.flip(second.export(handle))).toMatchObject({ code: "staleHandle" });
         expect(yield* Effect.flip(second.release(handle))).toMatchObject({ code: "staleHandle" });
-      }).pipe(Effect.provide(localRuntimeLayer()));
-    }).pipe(Effect.provide(localRuntimeLayer())),
+      }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))));
+    }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
   );
 });
 
@@ -68,7 +68,7 @@ describe("local A1 sessions", () => {
       expect(
         yield* Effect.flip(a1.open({ pfx: Redacted.make(Uint8Array.of(0)), password })),
       ).toMatchObject({ code: "invalidPkcs12" });
-    }).pipe(Effect.provide(localRuntimeLayer())),
+    }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
   );
 
   it.effect("parses once per open, classifies SANs and records only allowed attributes", () =>
@@ -98,7 +98,7 @@ describe("local A1 sessions", () => {
           const third = yield* a1.open({ pfx: Redacted.make(new Uint8Array(other)), password });
           expect(third.generation).toBe(second.generation + 2);
           return { first, second, third, signature };
-        }).pipe(Effect.provide(localRuntimeLayer())),
+        }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
       );
       const { first, second, third, signature } = yield* exit;
       expect(first.profile.holderKind).toBe("e-cpf");
@@ -155,7 +155,7 @@ describe("local A1 sessions", () => {
     Effect.gen(function* () {
       const pfx = yield* readSigningFixture;
       const { privateKey } = yield* parsePkcs12(pfx, password);
-      const key = yield* importA1SigningKey(privateKey, "SHA-256").pipe(
+      const key = yield* importA1SigningKey(privateKey, "sha256").pipe(
         Effect.ensuring(Effect.sync(() => privateKey.fill(0))),
       );
       expect(key.extractable).toBe(false);
@@ -176,7 +176,7 @@ describe("local A1 sessions", () => {
         const a1 = yield* A1Sessions;
         const session = yield* a1.open({ pfx, password });
         return { a1, session };
-      }).pipe(Effect.provide(localRuntimeLayer()));
+      }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))));
       expect(
         yield* Effect.flip(a1.sign(session.sessionId, session.generation, Uint8Array.of(1))),
       ).toMatchObject({ code: "runtimeClosed" });

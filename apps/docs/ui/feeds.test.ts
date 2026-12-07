@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { DOMParser } from "@xmldom/xmldom";
@@ -120,7 +120,7 @@ describe("feeds", () => {
                   reply.end(await result.text());
                 };
                 handle().catch((error: unknown) =>
-                  reply.destroy(error instanceof Error ? error : undefined),
+                  reply.destroy(Predicate.isError(error) ? error : undefined),
                 );
               }),
             ),

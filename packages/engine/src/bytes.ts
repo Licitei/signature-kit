@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Option, Ref, Schema } from "effect";
+import { isDedicatedBuffer } from "./rpc-signing.js";
 
 export const CopyKind = Schema.Literals([
   "documentJoin",
@@ -47,10 +48,13 @@ export const recordCopy = (kind: CopyKind, bytes: number) =>
 
 const objectTag = (value: unknown) => Object.prototype.toString.call(value);
 
+export const isUint8Array = (value: unknown): value is Uint8Array =>
+  objectTag(value) === "[object Uint8Array]";
+
 export const isArrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
   objectTag(bytes.buffer) === "[object ArrayBuffer]";
 
-export const joinedBytes = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
+export const joinBytes = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
   const joined = new Uint8Array(parts.reduce((length, part) => length + part.byteLength, 0));
   let offset = 0;
   for (const part of parts) {
@@ -60,30 +64,15 @@ export const joinedBytes = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayB
   return joined;
 };
 
-export const sharedBytes = (parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
-  const [part] = parts;
-  return parts.length === 1 && part !== undefined && isArrayBufferBytes(part)
-    ? part
-    : joinedBytes(parts);
-};
-
-export const joinedCopyLength = (parts: ReadonlyArray<Uint8Array>): number => {
-  const [part] = parts;
-  return parts.length === 1 && part !== undefined && isArrayBufferBytes(part)
-    ? 0
-    : parts.reduce((length, piece) => length + piece.byteLength, 0);
-};
+export const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean =>
+  left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
 
 export const copiedBytes = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(bytes);
 
 export const dedicatedBytes = (
   bytes: Uint8Array,
 ): { readonly bytes: Uint8Array<ArrayBuffer>; readonly copied: boolean } =>
-  isArrayBufferBytes(bytes) &&
-  bytes.byteOffset === 0 &&
-  bytes.byteLength === bytes.buffer.byteLength
-    ? { bytes, copied: false }
-    : { bytes: copiedBytes(bytes), copied: true };
+  isDedicatedBuffer(bytes) ? { bytes, copied: false } : { bytes: copiedBytes(bytes), copied: true };
 
 export const detachedContent = (
   bytes: Uint8Array,

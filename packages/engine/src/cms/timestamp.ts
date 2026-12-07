@@ -1,18 +1,19 @@
 import * as asn1js from "asn1js";
 import { Effect, Option, Schema } from "effect";
 import * as pkijs from "pkijs";
+import { Digest, SecureRandom } from "effect/crypto";
+import { bytesEqual } from "../bytes.js";
+import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
+import type { HashAlgorithm } from "../crypto/config.js";
 import {
   CmsError,
   CmsErrorCodeValue,
-  CmsHashAlgorithmSchema,
   CmsOid,
   CmsOperationValue,
   hashAlgorithmOid,
   TimeoutMillisSchema,
 } from "./config.js";
-import { digest } from "./engine.js";
-import type { CmsHashAlgorithm } from "./config.js";
-import { EvidenceFetcher } from "../validation/fetcher.js";
+import { EvidenceFetcher } from "../validation/evidence-fetcher.js";
 
 const TSA_TST_INFO_CONTENT_TYPE = "1.2.840.113549.1.9.16.1.4";
 const TSA_EXTENDED_KEY_USAGE_OID = "2.5.29.37";
@@ -22,18 +23,8 @@ const TSA_KEY_USAGE_OID = "2.5.29.15";
 const diagnosticTimestampUrl = (url: string): string =>
   url.replace(/^([a-z][a-z\d+.-]*:\/\/)(?:[^/?#]*@)/i, "$1").replace(/[?#].*$/, "");
 
-const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean => {
-  if (left.byteLength !== right.byteLength) return false;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
-};
-
-type EssHashAlgorithm = "sha1" | "sha256" | "sha384" | "sha512";
-
 type EssCertIdV2Hash = {
-  readonly algorithm: EssHashAlgorithm;
+  readonly algorithm: HashAlgorithm;
   readonly hash: Uint8Array;
 };
 
@@ -47,22 +38,10 @@ const octetStringBytes = (value: unknown): Uint8Array | undefined => {
     : value.valueBlock.valueHexView;
 };
 
-const essHashAlgorithmFromOid = (oid: string): EssHashAlgorithm | undefined => {
-  switch (oid) {
-    case "1.3.14.3.2.26":
-      return "sha1";
-    case "2.16.840.1.101.3.4.2.1":
-      return "sha256";
-    case "2.16.840.1.101.3.4.2.2":
-      return "sha384";
-    case "2.16.840.1.101.3.4.2.3":
-      return "sha512";
-    default:
-      return undefined;
-  }
-};
+const essHashAlgorithmFromOid = (oid: string): HashAlgorithm | undefined =>
+  HashAlgorithmSchema.literals.find((hash) => hashAlgorithmOid(hash) === oid);
 
-const essHashAlgorithmIdentifier = (value: unknown): EssHashAlgorithm | undefined => {
+const essHashAlgorithmIdentifier = (value: unknown): HashAlgorithm | undefined => {
   const fields = sequenceChildren(value);
   if (fields === undefined || fields.length < 1 || fields.length > 2) return undefined;
   const algorithm = fields[0];
@@ -159,6 +138,7 @@ const isTimestampAuthorityCertificate = (certificate: pkijs.Certificate): boolea
 const signingCertificateMatches = (
   attribute: pkijs.Attribute,
   certificateDer: Uint8Array,
+  digest: Digest.Digest["Service"],
 ): Effect.Effect<boolean, CmsError> =>
   Effect.gen(function* () {
     const value = attribute.values[0];
@@ -172,44 +152,38 @@ const signingCertificateMatches = (
       const certId = sequenceChildren(certificateEntry);
       const hash = certId === undefined ? undefined : octetStringBytes(certId[0]);
       if (hash === undefined) return false;
-      const certificateHash = yield* digest("sha1", certificateDer);
+      const certificateHash = yield* digest.digest(Digest.sha1, certificateDer);
       return bytesEqual(hash, certificateHash);
     }
     const hash = essCertIdV2Hash(certificateEntry);
     if (hash === undefined) return false;
-    const certificateHash = yield* digest(hash.algorithm, certificateDer);
+    const certificateHash = yield* digest.digest(digestAlgorithm(hash.algorithm), certificateDer);
     return bytesEqual(hash.hash, certificateHash);
   });
 
-const timestampNonce = (): Effect.Effect<Uint8Array<ArrayBuffer>, CmsError> =>
-  Effect.try({
-    try: () => {
-      const bytes = crypto.getRandomValues(new Uint8Array(16));
-      bytes[0] = (bytes[0] ?? 0) & 0x7f;
-      return bytes;
-    },
-    catch: () =>
-      new CmsError({
-        code: CmsErrorCodeValue.timestampError,
-        reason: "Failed to generate the RFC 3161 timestamp nonce.",
-        operation: CmsOperationValue.timestamp,
-      }),
-  });
+const timestampNonce = SecureRandom.SecureRandom.use((random) => random.randomBytes(16)).pipe(
+  Effect.map((bytes) => {
+    const nonce = new Uint8Array(bytes);
+    nonce[0] = (nonce[0] ?? 0) & 0x7f;
+    return nonce;
+  }),
+);
 
-const RequestTimestampInputSchema = Schema.Struct({
-  data: Schema.Uint8Array,
+const TimestampImprintRequest = Schema.Struct({
+  imprint: Schema.Uint8Array,
   tsaUrl: Schema.NonEmptyString,
   trustedRoots: Schema.NonEmptyArray(Schema.Uint8Array),
-  hashAlgorithm: CmsHashAlgorithmSchema,
+  hashAlgorithm: HashAlgorithmSchema,
   timeoutMillis: Schema.optional(TimeoutMillisSchema),
 });
-type RequestTimestampInput = (typeof RequestTimestampInputSchema)["Type"];
+type TimestampImprintRequest = (typeof TimestampImprintRequest)["Type"];
 
 const validateTimestampToken = Effect.fn(function* (
   token: pkijs.ContentInfo,
   signed: pkijs.SignedData,
   tstInfo: pkijs.TSTInfo,
   trustedCerts: pkijs.Certificate[],
+  digest: Digest.Digest["Service"],
 ) {
   if (
     token.contentType !== pkijs.ContentInfo.SIGNED_DATA ||
@@ -289,6 +263,7 @@ const validateTimestampToken = Effect.fn(function* (
   const signingCertificateBound = yield* signingCertificateMatches(
     signingCertificateAttribute,
     signerCertificateDer,
+    digest,
   );
   if (!signingCertificateBound) {
     return yield* new CmsError({
@@ -301,10 +276,10 @@ const validateTimestampToken = Effect.fn(function* (
   return tstInfo.genTime;
 });
 
-type TimestampDigest = (hash: CmsHashAlgorithm) => Effect.Effect<Uint8Array, CmsError>;
+type TimestampDigest = (hash: HashAlgorithm) => Effect.Effect<Uint8Array, CmsError>;
 
 const verifyTimestampImprint = Effect.fn(function* (tstInfo: pkijs.TSTInfo, hash: TimestampDigest) {
-  const algorithm = CmsHashAlgorithmSchema.literals.find(
+  const algorithm = HashAlgorithmSchema.literals.find(
     (hash) => hashAlgorithmOid(hash) === tstInfo.messageImprint.hashAlgorithm.algorithmId,
   );
   if (algorithm === undefined)
@@ -364,6 +339,7 @@ export const verifyTimestampTokenImprint = Effect.fn(function* (
   hash: TimestampDigest,
   roots: readonly Uint8Array[],
   at: Date,
+  digest: Digest.Digest["Service"],
 ) {
   const { token, signed, tstInfo } = yield* decodeTimestampToken(der);
   if (roots.length === 0 || tstInfo.genTime > at)
@@ -383,23 +359,8 @@ export const verifyTimestampTokenImprint = Effect.fn(function* (
       }),
   });
   yield* verifyTimestampImprint(tstInfo, hash);
-  return yield* validateTimestampToken(token, signed, tstInfo, trustedCerts);
+  return yield* validateTimestampToken(token, signed, tstInfo, trustedCerts, digest);
 });
-
-export const verifyTimestampToken = (
-  der: Uint8Array,
-  data: Uint8Array,
-  roots: readonly Uint8Array[],
-  at: Date,
-) => verifyTimestampTokenImprint(der, (hash) => digest(hash, data), roots, at);
-
-const TimestampImprintRequest = RequestTimestampInputSchema.mapFields(
-  ({ data: _data, ...fields }) => ({
-    ...fields,
-    imprint: Schema.Uint8Array,
-  }),
-);
-type TimestampImprintRequest = (typeof TimestampImprintRequest)["Type"];
 
 export const requestTimestampForImprint = Effect.fn(CmsOperationValue.timestamp)(function* (
   input: TimestampImprintRequest,
@@ -414,8 +375,7 @@ export const requestTimestampForImprint = Effect.fn(CmsOperationValue.timestamp)
         }),
     ),
   );
-  const lengths = { sha1: 20, sha256: 32, sha384: 48, sha512: 64 };
-  if (valid.imprint.length !== lengths[valid.hashAlgorithm])
+  if (valid.imprint.length !== digestAlgorithm(valid.hashAlgorithm).outputLength)
     return yield* new CmsError({
       code: CmsErrorCodeValue.timestampError,
       reason: "The imprint length does not match its hash algorithm.",
@@ -430,7 +390,7 @@ export const requestTimestampForImprint = Effect.fn(CmsOperationValue.timestamp)
         operation: CmsOperationValue.timestamp,
       }),
   });
-  const random = yield* timestampNonce();
+  const random = yield* timestampNonce;
   const nonce = new asn1js.Integer({ valueHex: random.buffer }).convertToDER();
   const requestDer = yield* Effect.try({
     try: () =>
@@ -531,23 +491,6 @@ export const requestTimestampForImprint = Effect.fn(CmsOperationValue.timestamp)
       operation: CmsOperationValue.timestamp,
     });
   }
-  yield* validateTimestampToken(token, signed, tstInfo, trustedCerts);
+  yield* validateTimestampToken(token, signed, tstInfo, trustedCerts, yield* Digest.Digest);
   return der;
-});
-
-export const requestTimestamp = Effect.fn(function* (input: RequestTimestampInput) {
-  const { data, ...valid } = yield* Schema.decodeUnknownEffect(RequestTimestampInputSchema)(
-    input,
-  ).pipe(
-    Effect.mapError(
-      (issue) =>
-        new CmsError({
-          code: CmsErrorCodeValue.timestampError,
-          reason: `Invalid RFC 3161 timestamp input: ${String(issue)}`,
-          operation: CmsOperationValue.timestamp,
-        }),
-    ),
-  );
-  const imprint = yield* digest(valid.hashAlgorithm, data);
-  return yield* requestTimestampForImprint({ ...valid, imprint });
 });

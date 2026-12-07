@@ -3,7 +3,9 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
 import { RevocationReport } from "./validation/config.js";
-import { BrazilianFieldsSchema } from "./certificates/config.js";
+import { BrazilianFieldsSchema, CertificateErrorCodeSchema } from "./certificates/config.js";
+import { Asn1ErrorCodeSchema } from "./asn1/asn1.js";
+import { CmsErrorCodeSchema } from "./cms/config.js";
 import { ComposeOptionsSchema, DocumentSchema } from "./composition/config.js";
 import { A1Profile, Count, Handle, LocalError, PageIndex, RevisionRef } from "./rpc-signing.js";
 import {
@@ -127,6 +129,7 @@ const PdfSignatureVerification = Schema.Struct({
       holderKind: A1Profile.fields.holderKind,
     }),
   ),
+  signerError: Schema.optional(Schema.Union([CertificateErrorCodeSchema, Asn1ErrorCodeSchema])),
   claimedSigningTime: Schema.optional(Schema.Date),
   timestampEvidence: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("absent") }),
@@ -151,6 +154,7 @@ const PdfSignatureVerification = Schema.Struct({
     }),
   ),
   trust: Schema.Literals(["notEvaluated", "trusted", "untrusted"]),
+  trustError: Schema.optional(CmsErrorCodeSchema),
   revocation: RevocationReport,
   ltvLevel: Schema.optional(PdfLtvLevel),
 });
