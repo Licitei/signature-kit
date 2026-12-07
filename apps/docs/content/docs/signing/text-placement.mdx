@@ -1,0 +1,46 @@
+---
+title: Posicionamento por texto
+description: "Posicione o campo de assinatura junto a um texto do documento, como um marcador, em PDFs que você não gerou."
+---
+
+Quando o PDF vem de fora, você raramente sabe as coordenadas exatas do campo de assinatura. Com `field: { kind: "text" }`, o worker procura um texto no documento e cria o campo ao lado dele antes da preparação:
+
+```ts
+const preparation = yield* client.preparePdf(revision, {
+  session,
+  policy: "cades",
+  appearance: { kind: "visible" },
+  field: {
+    kind: "text",
+    name: "Aprovação",
+    text: "[[licitei-assinatura]]",
+    caseInsensitive: true,
+    accentInsensitive: true,
+    occurrence: { kind: "first" },
+    pageIndexes: [0],
+    position: "below",
+    offset: [0, 6],
+    size: { width: 160, height: 48 },
+    fallback: {
+      kind: "lastPageCorner",
+      corner: "bottomRight",
+      margin: 24,
+      size: { width: 160, height: 48 },
+    },
+  },
+});
+```
+
+## Como a busca funciona [#matching]
+
+- A comparação normaliza espaços e pode atravessar trechos de texto e quebras de linha dentro de uma mesma página.
+- Só as páginas de `pageIndexes` são pesquisadas. Sem a opção, todas as páginas entram na busca.
+- `occurrence` é `first` (padrão), `last`, `{ kind: "index", index }` com índice a partir de 1, ou `all`. Como cada preparação cria um único campo, `all` só funciona quando o texto aparece uma vez.
+- `position` é relativa ao que o leitor vê: `below`, `above`, `right`, `left` ou `over`. Rotação de página e CropBox com origem diferente de zero são convertidas de volta para o espaço do PDF.
+- Um retângulo que cruza a borda da página visível é ajustado para dentro dela. Um retângulo totalmente fora da página falha.
+
+## Quando o texto não aparece [#fallback]
+
+As falhas de posicionamento são códigos tipados de `LocalError`: `placementNoMatch`, `placementAmbiguous` e `placementRectOutsidePage`. Sem `fallback`, esses códigos aparecem como motivo do item em um [lote](/docs/signing/batch), para você revisar.
+
+`fallback: { kind: "lastPageCorner" }` é opcional e só entra em ação quando a busca não encontra o texto: o campo vai para o canto escolhido da última página, com a margem e o tamanho indicados.

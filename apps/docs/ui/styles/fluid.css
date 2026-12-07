@@ -1,0 +1,94 @@
+@import "../fluid/tailwind.css";
+
+:root {
+  --fluid-accent: light-dark(#171717, #ededed);
+  --font-sans: "Geist Variable", Geist, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+}
+
+:root,
+:root[data-theme="light"] {
+  --sk-scheme: light;
+  --sk-bg: #fafaf7;
+  --sk-bg-elevated: #ffffff;
+  --sk-bg-subtle: #f1efe9;
+  --sk-fg: #0d1a20;
+  --sk-muted: #55606a;
+  --sk-faint: #5f6b75;
+  --sk-line: rgba(13, 26, 32, 0.1);
+  --sk-line-strong: rgba(13, 26, 32, 0.24);
+  --sk-hover: rgba(13, 26, 32, 0.04);
+  --sk-accent: #c9460a;
+  --sk-accent-soft: #fff1e8;
+  --sk-teal: #0b5275;
+  --sk-teal-soft: #eef5f8;
+  --sk-ink: #0a3d58;
+  --sk-code-bg: #fdfcfa;
+  --sk-code-fg: #1d2a31;
+  --sk-code-number: #0a3d58;
+  --sk-shadow: 0 1px 2px rgba(13, 26, 32, 0.05), 0 20px 48px -24px rgba(13, 26, 32, 0.25);
+  --sk-popover-shadow: 0 1px 2px rgba(13, 26, 32, 0.06), 0 28px 56px -18px rgba(13, 26, 32, 0.32);
+  --sk-header: rgba(250, 250, 247, 0.96);
+  --sk-halo: #ffffff;
+  --sk-seal-shadow: rgba(0, 0, 0, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --sk-scheme: dark;
+    --sk-bg: #0a0a0a;
+    --sk-bg-elevated: #171717;
+    --sk-bg-subtle: #1f1f1f;
+    --sk-fg: #ededed;
+    --sk-muted: #a3a3a3;
+    --sk-faint: #8f8f8f;
+    --sk-line: rgba(255, 255, 255, 0.1);
+    --sk-line-strong: rgba(255, 255, 255, 0.24);
+    --sk-hover: rgba(255, 255, 255, 0.06);
+    --sk-accent-soft: rgba(255, 255, 255, 0.12);
+    --sk-teal: #d4d4d4;
+    --sk-teal-soft: #1f1f1f;
+    --sk-ink: #111111;
+    --sk-code-bg: #111111;
+    --sk-code-fg: #e5e5e5;
+    --sk-code-number: #d4d4d4;
+    --sk-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 20px 48px -24px rgba(0, 0, 0, 0.7);
+    --sk-popover-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 28px 56px -18px rgba(0, 0, 0, 0.8);
+    --sk-header: rgba(10, 10, 10, 0.92);
+    --sk-halo: #171717;
+    --sk-seal-shadow: rgba(0, 0, 0, 0.5);
+  }
+}
+
+:root[data-theme="dark"] {
+  --sk-scheme: dark;
+  --sk-bg: #0a0a0a;
+  --sk-bg-elevated: #171717;
+  --sk-bg-subtle: #1f1f1f;
+  --sk-fg: #ededed;
+  --sk-muted: #a3a3a3;
+  --sk-faint: #8f8f8f;
+  --sk-line: rgba(255, 255, 255, 0.1);
+  --sk-line-strong: rgba(255, 255, 255, 0.24);
+  --sk-hover: rgba(255, 255, 255, 0.06);
+  --sk-accent-soft: rgba(255, 255, 255, 0.12);
+  --sk-teal: #d4d4d4;
+  --sk-teal-soft: #1f1f1f;
+  --sk-ink: #111111;
+  --sk-code-bg: #111111;
+  --sk-code-fg: #e5e5e5;
+  --sk-code-number: #d4d4d4;
+  --sk-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 20px 48px -24px rgba(0, 0, 0, 0.7);
+  --sk-popover-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 28px 56px -18px rgba(0, 0, 0, 0.8);
+  --sk-header: rgba(10, 10, 10, 0.92);
+  --sk-halo: #171717;
+  --sk-seal-shadow: rgba(0, 0, 0, 0.5);
+}
+
+html,
+body {
+  min-height: 0;
+  background-color: var(--sk-bg);
+  color: var(--sk-fg);
+  font-family: var(--font-sans);
+}

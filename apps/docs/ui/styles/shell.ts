@@ -58,7 +58,7 @@ export const shell = stylex.create({
     gap: "2px",
     padding: "4px",
     borderRadius: "12px",
-    backgroundColor: "rgba(13, 26, 32, 0.04)",
+    backgroundColor: tokens.hover,
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.line,
@@ -103,7 +103,7 @@ export const shell = stylex.create({
     color: "inherit",
     fontSize: "0.8125rem",
     textDecoration: "none",
-    ":hover": { backgroundColor: "rgba(13, 26, 32, 0.04)" },
+    ":hover": { backgroundColor: tokens.hover },
     ":focus-visible": { outline: "none", boxShadow: tokens.focus },
   },
   searchButtonLight: {
@@ -125,6 +125,15 @@ export const shell = stylex.create({
   },
   compactOnly: {
     display: { default: "none", [compact]: "inline-flex" },
+    gap: "8px",
+  },
+  toast: {
+    position: "fixed",
+    right: "24px",
+    bottom: "24px",
+    zIndex: 60,
+    width: "min(360px, calc(100% - 48px))",
+    pointerEvents: "none",
   },
   iconButton: {
     display: "inline-flex",
@@ -136,10 +145,11 @@ export const shell = stylex.create({
     borderStyle: "solid",
     borderColor: tokens.line,
     borderRadius: "10px",
-    backgroundColor: "transparent",
+    backgroundColor: { default: "transparent", ":hover": tokens.hover },
     color: "inherit",
     cursor: "pointer",
     font: "inherit",
+    ":active": { transform: "scale(0.97)" },
     ":focus-visible": { outline: "none", boxShadow: tokens.focus },
   },
   iconLink: {
@@ -154,7 +164,7 @@ export const shell = stylex.create({
     borderRadius: "10px",
     color: "inherit",
     textDecoration: "none",
-    ":hover": { backgroundColor: "rgba(13, 26, 32, 0.04)" },
+    ":hover": { backgroundColor: tokens.hover },
     ":focus-visible": { outline: "none", boxShadow: tokens.focus },
   },
   iconLinkLight: {
@@ -293,6 +303,11 @@ export const shell = stylex.create({
     fontWeight: 500,
   },
   footerLink: {
+    position: "relative",
+    zIndex: 1,
+    marginInline: "-8px",
+    padding: "2px 8px",
+    borderRadius: "6px",
     color: { default: "rgba(255, 255, 255, 0.86)", ":hover": "#ffffff" },
     textDecoration: "none",
     fontSize: "0.9375rem",

@@ -81,7 +81,7 @@ const server = await createServer({
   configFile: false,
   appType: "custom",
   worker: { format: "es" },
-  envPrefix: ["VITE_", "WAKU_PUBLIC_"],
+  envPrefix: ["VITE_"],
   define: {
     "process.env.VERCEL_PROJECT_PRODUCTION_URL": JSON.stringify(
       process.env.VERCEL_PROJECT_PRODUCTION_URL ?? "",

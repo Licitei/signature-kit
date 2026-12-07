@@ -17,17 +17,6 @@
     navigation: none;
   }
 }
-[data-copy-code][data-copied] {
-  color: #0b5275;
-}
-[data-copy-code][data-copied] > span:first-child {
-  opacity: 0 !important;
-  transform: scale(0.6) !important;
-}
-[data-copy-code][data-copied] > span:last-child {
-  opacity: 1 !important;
-  transform: none !important;
-}
 @media (prefers-reduced-motion: no-preference) {
   [data-enter] > * {
     transition:
