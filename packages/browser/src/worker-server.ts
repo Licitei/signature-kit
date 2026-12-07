@@ -6,7 +6,7 @@ import { Documents, PdfEngine } from "@signature-kit/engine/engine";
 import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
 import { LocalRpcs, LocalError, LocalTelemetry, ToolsRpcs } from "@signature-kit/engine/rpc";
 import { withQueueTiming } from "@signature-kit/engine/telemetry";
-import { paintDisplayList, prepareDisplayListImages } from "@signature-kit/engine/wasm/canvas";
+import { paintDisplayList, prepareDisplayListImages } from "./canvas.js";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { localWorkerRuntime } from "./signing-worker-server.js";
@@ -23,7 +23,9 @@ const viewerHandlers = Effect.gen(function* () {
   return {
     PdfCompose: ({ document, options }) =>
       compose(document, options).pipe(
-        Effect.mapError(({ code }) => new LocalError({ code: "pdfComposeFailed", pdfCode: code })),
+        Effect.mapError(
+          ({ code }) => new LocalError({ code: "pdfComposeFailed", composeCode: code }),
+        ),
         Effect.flatMap(documents.open),
       ),
     PdfRenderPage: (input) =>
@@ -72,19 +74,15 @@ const viewerHandlersLayer = ToolsRpcs.toLayer(viewerHandlers).pipe(
   Layer.provide(pdfVerificationLayer),
 );
 
-export const localWorker = (
-  telemetry: boolean,
-  options: LocalWorkerOptions = {},
-  createSigningHelper?: () => Worker,
-) =>
+export const localWorker = (options: LocalWorkerOptions = {}) =>
   localWorkerRuntime(
     RpcServer.layer(LocalRpcs, {
       spanPrefix: "local.worker",
-      disableTracing: !telemetry,
+      disableTracing: options.tracing !== true,
     }).pipe(Layer.provide(viewerHandlersLayer)),
-    telemetry,
     options,
-    createSigningHelper,
-    workerModuleLoaderLayer(createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0),
+    workerModuleLoaderLayer(
+      options.createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0,
+    ),
     composeBrowserLayer,
   );

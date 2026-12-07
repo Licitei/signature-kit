@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { Deferred, Duration, Effect, Layer, Option, Tracer } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vitest";
-import { Documents, localRuntimeLayer } from "@signature-kit/engine/engine";
+import { Documents, localRuntimeLayer, webCryptoLayer } from "@signature-kit/engine/engine";
 import { LocalTelemetry } from "@signature-kit/engine/rpc";
 import { localTelemetryLayer } from "@signature-kit/engine/telemetry";
 import { LocalTelemetryExportError, localTelemetryExportLayer } from "../src/telemetry-otlp.js";
@@ -96,7 +96,7 @@ it.effect("runs the default engine without an installed telemetry tracer or buff
     expect(Option.isNone(yield* Effect.serviceOption(LocalTelemetry))).toBe(true);
     const documents = yield* Documents;
     expect((yield* documents.open(new Uint8Array([1, 2, 3]))).byteLength).toBe(3);
-  }).pipe(Effect.provide(localRuntimeLayer())),
+  }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
 );
 
 it.effect("keeps engine operations independent of timeouts and classified exporter failures", () =>
@@ -139,5 +139,12 @@ it.effect("keeps engine operations independent of timeouts and classified export
       "byteLength",
       1,
     ]);
-  }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(localTelemetryLayer())))),
+  }).pipe(
+    Effect.provide(
+      localRuntimeLayer().pipe(
+        Layer.provideMerge(webCryptoLayer),
+        Layer.provideMerge(localTelemetryLayer()),
+      ),
+    ),
+  ),
 );

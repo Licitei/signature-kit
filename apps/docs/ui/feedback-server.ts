@@ -20,7 +20,7 @@ const TextFeedback = Schema.Struct({
   message: BoundedText,
 });
 
-const feedbackPaths = ["/api/feedback/page", "/api/feedback/text"] as const;
+const feedbackPaths: ReadonlyArray<string> = ["/api/feedback/page", "/api/feedback/text"];
 export const isFeedbackPath = (path: string) =>
   feedbackPaths.some((feedbackPath) => feedbackPath === path);
 
@@ -100,17 +100,20 @@ export const feedbackResponse = (
 ): Effect.Effect<Response | undefined> => {
   if (analytics != null)
     return feedbackResponseWithAnalytics(request).pipe(
+      // [allow-provide: caller-supplied analytics service at the route boundary]
       Effect.provideService(ServerAnalytics, analytics),
     );
   if (analytics !== null && defaultServerAnalyticsLayer !== undefined) {
     const path = new URL(request.url).pathname;
     if (!isFeedbackPath(path)) return Effect.succeed(undefined);
     return feedbackResponseWithAnalytics(request).pipe(
+      // [allow-provide: default analytics layer at the route boundary]
       Effect.provide(defaultServerAnalyticsLayer),
       Effect.orDie,
     );
   }
   return feedbackResponseWithAnalytics(request).pipe(
+    // [allow-provide: unconfigured analytics service at the route boundary]
     Effect.provideService(
       ServerAnalytics,
       ServerAnalytics.of({

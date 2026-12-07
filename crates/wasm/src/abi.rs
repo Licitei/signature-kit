@@ -2690,7 +2690,7 @@ mod tests {
         assert_eq!(tables[0].page_index, 2);
         release(&picked);
         let missing = call_tables(&pdf, FLAG_PAGE_INDEXES, &[9]);
-        assert_eq!(missing.status, u32::from(FailureCode::InvalidPdf));
+        assert_eq!(missing.status, u32::from(FailureCode::PageOutOfRange));
         release(&missing);
         let broken = call_tables(b"not a pdf", 0, &[]);
         assert_ne!(broken.status, STATUS_OK);
@@ -2755,7 +2755,8 @@ mod tests {
         release(&all);
         release(&picked);
         let missing = call_text(LINKS_PDF, FLAG_PAGE_INDEXES, &[9]);
-        assert_eq!(missing.status, u32::from(FailureCode::InvalidPdf));
+        assert_eq!(missing.status, u32::from(FailureCode::PageOutOfRange));
+        assert_eq!(missing.status, 12);
         release(&missing);
     }
 
@@ -3086,7 +3087,7 @@ mod tests {
         );
         release(&block);
         let failed = call_entry(render_at_two, &bytes, FLAG_PAGE_INDEXES, &[7]);
-        assert_eq!(failed.status, u32::from(FailureCode::InvalidPdf));
+        assert_eq!(failed.status, u32::from(FailureCode::PageOutOfRange));
         release(&failed);
     }
 }

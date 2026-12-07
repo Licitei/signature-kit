@@ -7,7 +7,14 @@ import { Hex } from "effect/encoding";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { A1Hash } from "../src/a1-certificate.js";
-import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
+import { digestAlgorithm } from "../src/crypto/config.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { signingCorpus, signingOptions } from "../../../tooling/testing/pdf-signing-benchmark.js";
@@ -15,15 +22,15 @@ import { signingCorpus, signingOptions } from "../../../tooling/testing/pdf-sign
 const coreLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer()),
+  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
   Layer.provideMerge(coreLayer),
 );
 
 const vectors = {
-  "SHA-256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-  "SHA-384":
+  sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  sha384:
     "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
-  "SHA-512":
+  sha512:
     "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
 };
 
@@ -33,8 +40,8 @@ it.live.each(A1Hash.literals)("resumes %s at block and padding boundaries", (has
     const abc = new TextEncoder().encode("abc");
     expect(Hex.encode(yield* core.sha2(hash, undefined, abc))).toBe(vectors[hash]);
 
-    const block = hash === "SHA-256" ? 64 : 128;
-    const padding = block - (hash === "SHA-256" ? 8 : 16);
+    const block = hash === "sha256" ? 64 : 128;
+    const padding = block - (hash === "sha256" ? 8 : 16);
     const lengths = new Set([
       0,
       1,
@@ -50,14 +57,12 @@ it.live.each(A1Hash.literals)("resumes %s at block and padding boundaries", (has
     ]);
     for (const length of lengths) {
       const bytes = crypto.getRandomValues(new Uint8Array(length));
-      const expected = yield* Effect.promise(() => crypto.subtle.digest(hash, bytes));
-      const oracle = execFileSync(
-        "openssl",
-        ["dgst", `-${hash.toLowerCase().replace("-", "")}`, "-binary"],
-        {
-          input: bytes,
-        },
+      const expected = yield* Effect.promise(() =>
+        crypto.subtle.digest(digestAlgorithm(hash).name, bytes),
       );
+      const oracle = execFileSync("openssl", ["dgst", `-${hash}`, "-binary"], {
+        input: bytes,
+      });
       expect(Hex.encode(oracle)).toBe(Hex.encode(new Uint8Array(expected)));
       const middle = Math.floor(length / block) * block;
       for (const split of new Set([
@@ -80,7 +85,7 @@ it.live.each(A1Hash.literals)("resumes %s at block and padding boundaries", (has
       }
     }
     const checkpoint = yield* core.sha2(hash, undefined, abc, undefined, false);
-    const different = hash === "SHA-384" ? "SHA-512" : "SHA-384";
+    const different = hash === "sha384" ? "sha512" : "sha384";
     yield* Effect.flip(core.sha2(different, checkpoint, abc));
     yield* Effect.flip(core.sha2(hash, checkpoint.subarray(0, checkpoint.length - 1), abc));
   }).pipe(Effect.provide(coreLayer)),

@@ -12,24 +12,40 @@ export const checkedExtensions: Record<string, true> = {
 export const skippedSegments: Record<string, true> = {
   ".next": true,
   dist: true,
+  "dist-ui": true,
   node_modules: true,
   outputs: true,
   target: true,
 };
 export const skippedSuffixes: readonly string[] = [".d.ts", ".tsbuildinfo", "README.md"];
 
+export const vendoredPathPattern = /(?:^|\/)apps\/docs\/ui\/fluid\//;
+
 export const packageToolingPathPattern = /(?:^|\/)packages\/[^/]+\/(?:scripts|bench)\//;
 
-export const roots = ["packages"];
+export const roots = ["packages", "apps/docs", "tooling"];
+
+export const docsPathPrefix = "apps/docs/";
+export const toolingPathPrefix = "tooling/";
 
 export const promiseBoundaryModules: readonly string[] = [
   "packages/engine/src/wasm/promise.ts",
   "packages/engine/src/wasm/node.ts",
 ];
 
+export const directiveScopes = {
+  run: [docsPathPrefix, ...promiseBoundaryModules],
+  provide: [docsPathPrefix],
+  "string-secret": [docsPathPrefix],
+} satisfies Record<string, readonly string[]>;
+export type DirectiveKind = keyof typeof directiveScopes;
+
+export const asn1InstanceofDebtModules: readonly string[] = ["asn1js", "pkijs"];
+
 export const nodeBoundaryModules: readonly string[] = ["packages/engine/src/wasm/node.ts"];
 
 export const allowedEffectProvideSites: Record<string, readonly string[]> = {
+  "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/signing-pool.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/telemetry-otlp.ts": ["Resource.layer"],
@@ -38,6 +54,7 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "RpcServer.layerProtocolWorkerRunner",
     "BrowserWorkerRunner.layer",
     "Layer.succeed",
+    "webCryptoLayer",
   ],
   "packages/browser/src/signing-worker-server.ts": [
     "BrowserKeyValueStore.layerIndexedDb",
@@ -46,6 +63,7 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "Layer.succeed",
     "RpcServer.layerProtocolWorkerRunner",
     "BrowserWorkerRunner.layer",
+    "webCryptoLayer",
   ],
 };
 

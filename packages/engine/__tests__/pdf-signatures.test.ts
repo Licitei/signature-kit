@@ -9,7 +9,13 @@ import { TestClock } from "effect/testing";
 import { readFile, writeFile } from "node:fs/promises";
 import { verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
-import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { embedPreparedSignature } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
@@ -22,7 +28,7 @@ const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const signingLayer = (options?: Parameters<typeof localRuntimeLayer>[0]) =>
   Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
     Layer.provideMerge(pdfEngineLayer),
-    Layer.provideMerge(localRuntimeLayer(options)),
+    Layer.provideMerge(localRuntimeLayer(options).pipe(Layer.provideMerge(webCryptoLayer))),
     Layer.provideMerge(wasm),
     Layer.provideMerge(composeFileLayer.pipe(Layer.provide(NodeServices.layer))),
   );
@@ -385,6 +391,7 @@ describe("local PDF signatures", () => {
       const preparation = yield* pdf.prepare(source, { ...options(person), policy: "cades" });
       expect(yield* Effect.flip(pdf.confirm(preparation.preparationId))).toMatchObject({
         code: "selfVerificationFailed",
+        check: "cmsSignature",
       });
       yield* a1.adopt(genuine);
       const retried = yield* pdf.prepare(source, { ...options(person, "Retry"), policy: "cades" });
@@ -529,7 +536,7 @@ describe("local PDF signatures", () => {
     30_000,
   );
 
-  it.effect.each(["SHA-384", "SHA-512"] satisfies A1Hash[])(
+  it.effect.each(["sha384", "sha512"] satisfies A1Hash[])(
     "confirms and verifies a PDF with %s",
     (a1Hash) =>
       Effect.gen(function* () {

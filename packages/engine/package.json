@@ -87,9 +87,9 @@
       "types": "./dist/wasm/node.d.ts",
       "import": "./dist/wasm/node.js"
     },
-    "./wasm/canvas": {
-      "types": "./dist/wasm/canvas.d.ts",
-      "import": "./dist/wasm/canvas.js"
+    "./wasm/display-list": {
+      "types": "./dist/wasm/display-list.d.ts",
+      "import": "./dist/wasm/display-list.js"
     },
     "./signature-kit.wasm": "./dist/wasm/signature-kit.wasm",
     "./signature-kit-signing.wasm": "./dist/wasm/signature-kit-signing.wasm",

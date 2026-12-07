@@ -8,7 +8,7 @@ See the [2.0 architecture](docs/v2/ARCHITECTURE.md) for the prepare, preview, co
 
 | Package | Responsibility |
 | --- | --- |
-| [@signature-kit/engine](packages/engine/README.md) | Local RPC, document revisions, A1 sessions, codecs and Rust/WASM PDF operations |
+| [@signature-kit/engine](packages/engine/README.md) | Local RPC, document revisions, A1 sessions, certificate/CMS codecs and Rust/WASM PDF operations |
 | [@signature-kit/browser](packages/browser/README.md) | Browser worker, client, offline viewer and optional OTLP export |
 
 The Cargo workspace contains the PDF engine in `crates/pdf` and the C ABI in

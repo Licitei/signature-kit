@@ -1,13 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { encode } from "../../src/asn1/asn1";
 import { buildSignedAttributes } from "../../src/cms/attributes";
-import {
-  CmsHashAlgorithmValue,
-  CmsOid,
-  CmsVerifyResultSchema,
-  hashAlgorithmOid,
-  webCryptoHashName,
-} from "../../src/cms/config";
+import { CmsOid, CmsVerifyResultSchema, hashAlgorithmOid } from "../../src/cms/config";
+import { digestAlgorithm } from "../../src/crypto/config";
 import { Effect, Schema } from "effect";
 const containsBytes = (haystack: Uint8Array, needle: Uint8Array): boolean => {
   if (needle.length === 0) return true;
@@ -24,11 +19,10 @@ const containsBytes = (haystack: Uint8Array, needle: Uint8Array): boolean => {
 
 describe("CMS contracts", () => {
   it("maps digest catalogs to WebCrypto and ASN.1 OIDs", () => {
-    expect(CmsHashAlgorithmValue.sha1).toBe("sha1");
-    expect(webCryptoHashName("sha1")).toBe("SHA-1");
-    expect(webCryptoHashName("sha256")).toBe("SHA-256");
-    expect(webCryptoHashName("sha384")).toBe("SHA-384");
-    expect(webCryptoHashName("sha512")).toBe("SHA-512");
+    expect(digestAlgorithm("sha1").name).toBe("SHA-1");
+    expect(digestAlgorithm("sha256").name).toBe("SHA-256");
+    expect(digestAlgorithm("sha384").name).toBe("SHA-384");
+    expect(digestAlgorithm("sha512").name).toBe("SHA-512");
     expect(hashAlgorithmOid("sha1")).toBe("1.3.14.3.2.26");
     expect(hashAlgorithmOid("sha256")).toBe("2.16.840.1.101.3.4.2.1");
     expect(CmsOid.timeStampToken).toBe("1.2.840.113549.1.9.16.2.14");

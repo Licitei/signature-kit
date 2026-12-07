@@ -1,10 +1,10 @@
 import { Context, Effect, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";
 import type { A1Hash } from "../a1-certificate.js";
+import { digestAlgorithm } from "../crypto/config.js";
 import {
   PdfCoreError,
   PdfCoreErrorCodeValue,
-  PdfSigningExportsSchema,
   PdfCoreFindTextOptionsSchema,
   PdfCoreFindTextSchema,
   PdfCoreInspectionSchema,
@@ -23,8 +23,9 @@ import {
   PdfCoreSignatureFailureSchema,
   PdfCoreSignatureReportSchema,
 } from "./config.js";
+import { PdfSigningExportsSchema } from "./abi.js";
+import type { PdfSigningExports } from "./abi.js";
 import type {
-  PdfSigningExports,
   PdfCoreValidationData,
   PdfCoreFindText,
   PdfCoreFindTextOptions,
@@ -104,7 +105,7 @@ export type PdfCoreSigningSession = {
     reserve?: (appendixBytes: number, payloadBytes: number) => Effect.Effect<void, E>,
   ) => Effect.Effect<PdfCorePreparedUpdate, PdfCoreError | E>;
   readonly digestUpdate: (
-    hash: string,
+    hash: A1Hash,
     before: Uint8Array,
     after: Uint8Array,
   ) => Effect.Effect<Option.Option<Uint8Array>, PdfCoreError>;
@@ -206,6 +207,8 @@ const FIND_TEXT_MATCH_HEADER_BYTES = 16;
 export const STATUS_OK = 0;
 
 export const STATUS_LIMIT_EXCEEDED = 3;
+
+export const STATUS_PAGE_OUT_OF_RANGE = 12;
 
 const MAGIC = 0x4346_4450;
 
@@ -589,6 +592,66 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
             () =>
               new PdfCoreError({
                 code: PdfCoreErrorCodeValue.signedPdf,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            8,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.documentLocked,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            9,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.fieldAmbiguous,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            10,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.fieldNotFound,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            11,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.fieldSigned,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            STATUS_PAGE_OUT_OF_RANGE,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.pageOutOfRange,
+                operation,
+                status,
+                reason,
+              }),
+          ),
+          Match.when(
+            13,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.incompleteRevision,
                 operation,
                 status,
                 reason,
@@ -1345,7 +1408,7 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
         );
 
       const resident: SigningInput = () => Effect.succeed(input);
-      const digestUpdate = (hash: string, before: Uint8Array, after: Uint8Array) =>
+      const digestUpdate = (hash: A1Hash, before: Uint8Array, after: Uint8Array) =>
         live(
           Effect.gen(function* () {
             const appendixBytes = before.byteLength + after.byteLength;
@@ -1362,7 +1425,7 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
               );
             });
             return yield* Effect.tryPromise({
-              try: () => crypto.subtle.digest(hash, bytes),
+              try: () => crypto.subtle.digest(digestAlgorithm(hash).name, bytes),
               catch: () =>
                 new PdfCoreError({
                   code: PdfCoreErrorCodeValue.invalidOptions,

@@ -455,6 +455,7 @@ const BatchDemoView = BatchDemoDef.make({
 export const BatchDemo = Component.provide(
   BatchDemoView,
   Layer.mergeAll(PrepareContractBatch.layer, SignContractBatch.layer, DownloadSignedPdf.layer).pipe(
+    // [allow-provide: docs demo component assembly]
     Layer.provideMerge(previewClientLayer()),
   ),
   {

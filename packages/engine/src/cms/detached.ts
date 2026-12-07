@@ -1,4 +1,6 @@
 import { Effect, Schema } from "effect";
+import { Digest, Signature, WebCrypto } from "effect/crypto";
+import { digestAlgorithm } from "../crypto/config.js";
 import { decode, encode, oidNode, sequenceNode, setNode } from "../asn1/asn1.js";
 import type { Asn1Node } from "../asn1/asn1.js";
 import { buildSignedAttributes, compareDer } from "./attributes.js";
@@ -10,14 +12,10 @@ import {
   DetachedSignatureOptionsSchema,
   DetachedSignerOptionsSchema,
   hashAlgorithmOid,
-  webCryptoHashName,
 } from "./config.js";
 import type { DetachedSignatureOptions, DetachedSignerOptions } from "./config.js";
-import { digest } from "./engine.js";
 
 const rsaEncryption = "1.2.840.113549.1.1.1";
-const signatureAlgorithm = "RSASSA-PKCS1-v1_5";
-const digestLengths = { sha256: 32, sha384: 48, sha512: 64 };
 
 const tagged = (tag: number, values: readonly Uint8Array[]) => {
   const length = values.reduce((sum, value) => sum + value.byteLength, 0);
@@ -63,6 +61,8 @@ const signerFields = (certificate: Asn1Node) => {
 
 export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
   input: DetachedSignerOptions,
+  digest: Digest.Digest["Service"],
+  signatureService: Signature.Signature["Service"],
 ) {
   const options = yield* Schema.decodeUnknownEffect(DetachedSignerOptionsSchema)(input).pipe(
     Effect.mapError(
@@ -99,32 +99,30 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
     yield* oid(rsaEncryption).pipe(Effect.mapError(encodingError)),
     Uint8Array.of(5, 0),
   ]);
-  const key = yield* Effect.tryPromise({
+  const publicKeyError = () =>
+    new CmsError({
+      code: CmsErrorCodeValue.verifyError,
+      reason: "Failed to import the CMS signer RSA public key.",
+      operation: CmsOperationValue.verify,
+    });
+  const webCrypto = yield* WebCrypto.WebCrypto;
+  const cryptoKey = yield* Effect.tryPromise({
     try: () =>
-      crypto.subtle.importKey(
+      webCrypto.subtle.importKey(
         "spki",
         spki,
-        { name: signatureAlgorithm, hash: webCryptoHashName(hashAlgorithm) },
+        { name: "RSASSA-PKCS1-v1_5", hash: digestAlgorithm(hashAlgorithm).name },
         false,
         ["verify"],
       ),
-    catch: () =>
-      new CmsError({
-        code: CmsErrorCodeValue.verifyError,
-        reason: "Failed to import the CMS signer public key.",
-        operation: CmsOperationValue.verify,
-      }),
+    catch: publicKeyError,
   });
-  if (!("modulusLength" in key.algorithm) || typeof key.algorithm.modulusLength !== "number") {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.verifyError,
-      reason: "The CMS signer public key is not RSA.",
-      operation: CmsOperationValue.verify,
-    });
-  }
-
+  const key = yield* Signature.publicKeyFromCryptoKey(
+    Signature.rsaPkcs1v15({ hash: digestAlgorithm(hashAlgorithm), modulusLength: 2048 }),
+    cryptoKey,
+  ).pipe(Effect.mapError(publicKeyError));
   const signatureLength = Math.ceil(key.algorithm.modulusLength / 8);
-  const certificateSha256 = yield* digest("sha256", encodedSigner);
+  const certificateSha256 = yield* digest.digest(Digest.sha256, encodedSigner);
   const algorithm = tagged(0x30, [
     yield* oid(hashAlgorithmOid(hashAlgorithm)).pipe(Effect.mapError(encodingError)),
   ]);
@@ -140,7 +138,7 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
           }),
       ),
     );
-    if (options.messageDigest.byteLength !== digestLengths[hashAlgorithm]) {
+    if (options.messageDigest.byteLength !== digestAlgorithm(hashAlgorithm).outputLength) {
       return yield* new CmsError({
         code: CmsErrorCodeValue.signError,
         reason: "The message digest has the wrong length for the selected algorithm.",
@@ -207,21 +205,16 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
         )
           return false;
         const signature = cms.subarray(signatureOffset, template.length);
-        return yield* Effect.tryPromise({
-          try: () =>
-            crypto.subtle.verify(
-              signatureAlgorithm,
-              key,
-              new Uint8Array(signature),
-              signedAttributes,
-            ),
-          catch: () =>
-            new CmsError({
-              code: CmsErrorCodeValue.verifyError,
-              reason: "Failed to verify the CMS signed attributes.",
-              operation: CmsOperationValue.verify,
-            }),
-        });
+        return yield* signatureService.verify(key, signature, signedAttributes).pipe(
+          Effect.mapError(
+            () =>
+              new CmsError({
+                code: CmsErrorCodeValue.verifyError,
+                reason: "Failed to verify the CMS signed attributes.",
+                operation: CmsOperationValue.verify,
+              }),
+          ),
+        );
       }),
     };
   });
