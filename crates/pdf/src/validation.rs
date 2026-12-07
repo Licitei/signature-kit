@@ -3,7 +3,7 @@ use super::{
     Target, appendable, next_object_number, widen,
 };
 use crate::object::Resolver as _;
-use crate::revision::revision_index;
+use crate::revision::DocumentRevisions;
 use crate::write::incremental_update;
 
 const KEYS: [&[u8]; 3] = [b"Certs", b"OCSPs", b"CRLs"];
@@ -100,7 +100,16 @@ pub fn add_validation_data(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outco
     reason = "the WASM bindings document the DSS contract"
 )]
 pub fn read_validation_data(pdf: &[u8], limits: &Limits) -> Outcome<[Vec<Vec<u8>>; 3]> {
-    let index = revision_index(pdf)?;
+    read_validation_data_in(&DocumentRevisions::new(pdf), limits)
+}
+
+#[inline]
+#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
+pub fn read_validation_data_in(
+    revision: &DocumentRevisions<'_>,
+    limits: &Limits,
+) -> Outcome<[Vec<Vec<u8>>; 3]> {
+    let index = revision.index()?;
     let document = Document::open(index.current(), limits)?;
     let mut lists = [Vec::new(), Vec::new(), Vec::new()];
     let mut size = 0_usize;

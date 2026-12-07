@@ -1,5 +1,5 @@
 use crate::document::Document;
-use crate::jpeg_transcode::transcode;
+use crate::jpeg_transcode::{dct_scaled_size, transcode};
 use crate::num::f64_to_usize;
 use crate::object::{Dict, Object, Stream};
 use crate::optimize::integer_value;
@@ -43,9 +43,12 @@ pub(crate) fn jpeg_image(
     let width = usize::try_from(integer_value(document, dict, b"Width")?).ok()?;
     let height = usize::try_from(integer_value(document, dict, b"Height")?).ok()?;
     let output = match scale {
-        Some(factor) => (
-            f64_to_usize((f64::from(u32::try_from(width).ok()?) * factor).floor()).max(1),
-            f64_to_usize((f64::from(u32::try_from(height).ok()?) * factor).floor()).max(1),
+        Some(factor) => dct_scaled_size(
+            (width, height),
+            (
+                f64_to_usize((f64::from(u32::try_from(width).ok()?) * factor).floor()).max(1),
+                f64_to_usize((f64::from(u32::try_from(height).ok()?) * factor).floor()).max(1),
+            ),
         ),
         None => (width, height),
     };
