@@ -1,0 +1,245 @@
+import { Schema } from "effect";
+import * as Rpc from "effect/rpc/Rpc";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as Transferable from "effect/workers/Transferable";
+import { RevocationReport } from "./validation/config.js";
+import { BrazilianFieldsSchema } from "./certificates/config.js";
+import { ComposeOptionsSchema, DocumentSchema } from "./composition/config.js";
+import { A1Profile, Count, Handle, LocalError, PageIndex, RevisionRef } from "./rpc-signing.js";
+import {
+  PdfCorePrepareSignatureRequestSchema,
+  PdfCoreOptimizeOptionsSchema,
+  PdfCoreOptimizeStatsSchema,
+  PdfCoreSplitOptionsSchema,
+  PdfCoreSplitPlanSchema,
+  PdfCoreTransformOptionsSchema,
+  PdfCoreTransformStepsSchema,
+  PdfCoreRevisionChangesSchema,
+} from "./wasm/config.js";
+
+const PdfRotation = Schema.Literals([0, 90, 180, 270]);
+const PixelSize = Schema.Int.check(Schema.isGreaterThan(0));
+
+export const PdfOptimizeInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  options: Schema.optional(PdfCoreOptimizeOptionsSchema),
+});
+export type PdfOptimizeInput = (typeof PdfOptimizeInputSchema)["Type"];
+
+export const PdfOptimizeResultSchema = Schema.Struct({
+  revision: RevisionRef,
+  stats: PdfCoreOptimizeStatsSchema,
+});
+export type PdfOptimizeResult = (typeof PdfOptimizeResultSchema)["Type"];
+
+export const PdfTransformInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  steps: PdfCoreTransformStepsSchema,
+  options: Schema.optional(PdfCoreTransformOptionsSchema),
+});
+export type PdfTransformInput = (typeof PdfTransformInputSchema)["Type"];
+
+export const PdfTransformResultSchema = Schema.Struct({
+  revision: RevisionRef,
+});
+export type PdfTransformResult = (typeof PdfTransformResultSchema)["Type"];
+
+export const PdfSplitInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  plan: PdfCoreSplitPlanSchema,
+  options: Schema.optional(PdfCoreSplitOptionsSchema),
+});
+export type PdfSplitInput = (typeof PdfSplitInputSchema)["Type"];
+
+export const PdfSplitResultSchema = Schema.Struct({
+  revisions: Schema.NonEmptyArray(RevisionRef),
+  overBudget: Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export type PdfSplitResult = (typeof PdfSplitResultSchema)["Type"];
+
+export const PdfRenderInputSchema = Schema.Struct({
+  handle: Handle,
+  pageIndex: PageIndex,
+  scale: Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(64)),
+  rotation: Schema.optional(PdfRotation),
+});
+export type PdfRenderInput = (typeof PdfRenderInputSchema)["Type"];
+
+export const PdfViewport = Schema.Struct({
+  width: PixelSize,
+  height: PixelSize,
+  transform: Schema.Tuple([
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+  ]),
+});
+export type PdfViewport = (typeof PdfViewport)["Type"];
+
+const ImageBitmapSchema = Schema.declare(
+  (value): value is ImageBitmap =>
+    typeof value === "object" &&
+    value !== null &&
+    Object.prototype.toString.call(value) === "[object ImageBitmap]",
+);
+const TransferableImageBitmap = Transferable.schema(ImageBitmapSchema, (bitmap) => [bitmap]);
+
+export const PdfPageBitmap = Schema.Struct({
+  ...PdfViewport.fields,
+  bitmap: TransferableImageBitmap,
+});
+export type PdfPageBitmap = (typeof PdfPageBitmap)["Type"];
+
+export const PdfVerifyOptionsSchema = Schema.Struct({
+  trust: Schema.optional(Schema.Array(Schema.Uint8Array)),
+  tsaTrust: Schema.optional(Schema.Array(Schema.Uint8Array)),
+  at: Schema.optional(Schema.Date),
+});
+export type PdfVerifyOptions = (typeof PdfVerifyOptionsSchema)["Type"];
+
+const PdfReportedChanges = Schema.Struct({
+  recognised: PdfCoreRevisionChangesSchema.fields.changes,
+  unknown: PdfCoreRevisionChangesSchema.fields.changes,
+  recognisedObjectCount: Count,
+  unknownObjectCount: Count,
+  pageContentChanged: Schema.Boolean,
+});
+
+export const PdfLtvLevel = Schema.Literals(["B-B", "B-T", "B-LT", "B-LTA"]);
+export type PdfLtvLevel = (typeof PdfLtvLevel)["Type"];
+
+const PdfSignatureVerification = Schema.Struct({
+  fieldName: Schema.optional(Schema.String),
+  kind: Schema.Literals(["signature", "documentTimestamp"]),
+  integrity: Schema.Literals(["valid", "invalid", "unsupported"]),
+  coverage: Schema.Struct({
+    kind: Schema.Literals(["wholeFile", "partial", "invalid"]),
+    revisionEnd: Schema.optional(Count),
+    bytesAfter: Schema.optional(Count),
+  }),
+  signer: Schema.optional(
+    Schema.Struct({
+      commonName: Schema.NullOr(Schema.String),
+      brazilian: BrazilianFieldsSchema,
+      holderKind: A1Profile.fields.holderKind,
+    }),
+  ),
+  claimedSigningTime: Schema.optional(Schema.Date),
+  timestampEvidence: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("absent") }),
+    Schema.Struct({
+      kind: Schema.Literal("unverified"),
+      reason: Schema.Literals(["tsaTrustMissing", "invalidToken"]),
+    }),
+    Schema.Struct({ kind: Schema.Literal("verified"), genTime: Schema.Date }),
+  ]),
+  evaluationTime: Schema.Struct({
+    at: Schema.Date,
+    source: Schema.Literals(["clock", "caller", "signatureTimestamp", "documentTimestamp"]),
+  }),
+  changes: Schema.optional(PdfReportedChanges),
+  mdp: Schema.optional(
+    Schema.Struct({
+      docMdp: PdfCorePrepareSignatureRequestSchema.fields.docMdp,
+      fieldLocks: PdfCoreRevisionChangesSchema.fields.policies.value.fields.fieldLocks,
+      permittedChanges: PdfCoreRevisionChangesSchema.fields.changes,
+      violations: PdfCoreRevisionChangesSchema.fields.changes,
+      pageContentViolation: Schema.Boolean,
+    }),
+  ),
+  trust: Schema.Literals(["notEvaluated", "trusted", "untrusted"]),
+  revocation: RevocationReport,
+  ltvLevel: Schema.optional(PdfLtvLevel),
+});
+export type PdfSignatureVerification = (typeof PdfSignatureVerification)["Type"];
+const pdfSignatureVerificationCodec: Schema.Codec<PdfSignatureVerification> =
+  PdfSignatureVerification;
+export const PdfVerificationReport = Schema.Struct({
+  signatures: Schema.Array(pdfSignatureVerificationCodec),
+});
+export type PdfVerificationReport = (typeof PdfVerificationReport)["Type"];
+
+export const ComparisonReport = Schema.Struct({
+  sentPreserved: Schema.Boolean,
+  sentRevisionIndex: Schema.optional(Count),
+  signatures: Schema.Array(pdfSignatureVerificationCodec),
+  changes: Schema.optional(PdfReportedChanges),
+  verdict: Schema.Literals([
+    "signedAsExpected",
+    "differentDocument",
+    "integrityFailure",
+    "modifiedAfterSigning",
+    "unknownChanges",
+    "untrustedSignatures",
+    "noSignatures",
+  ]),
+  reasons: Schema.Array(
+    Schema.Literals([
+      "sentRevisionMissing",
+      "invalidSignature",
+      "pageContentChanged",
+      "unexpectedChange",
+      "mdpViolation",
+      "trailingUnparsedBytes",
+      "unknownObjects",
+      "untrustedSignature",
+      "revokedSignature",
+      "noNewSignatures",
+    ]),
+  ),
+});
+export type ComparisonReport = (typeof ComparisonReport)["Type"];
+
+export const exportComparisonReport = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.suspend(() => Schema.toCodecJson(ComparisonReport)),
+    { space: 2 },
+  ),
+);
+
+export const PdfComposeInputSchema = Schema.Struct({
+  document: DocumentSchema,
+  options: Schema.optional(ComposeOptionsSchema),
+});
+export type PdfComposeInput = typeof PdfComposeInputSchema.Type;
+
+export const ToolsRpcs = RpcGroup.make(
+  Rpc.make("PdfCompose", {
+    payload: PdfComposeInputSchema,
+    success: RevisionRef,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfOptimize", {
+    payload: PdfOptimizeInputSchema,
+    success: PdfOptimizeResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfTransform", {
+    payload: PdfTransformInputSchema,
+    success: PdfTransformResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfSplit", {
+    payload: PdfSplitInputSchema,
+    success: PdfSplitResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfRenderPage", {
+    payload: PdfRenderInputSchema,
+    success: PdfPageBitmap,
+    error: LocalError,
+  }),
+  Rpc.make("PdfVerify", {
+    payload: { revision: RevisionRef, options: PdfVerifyOptionsSchema },
+    success: PdfVerificationReport,
+    error: LocalError,
+  }),
+  Rpc.make("PdfCompare", {
+    payload: { sent: RevisionRef, returned: RevisionRef, options: PdfVerifyOptionsSchema },
+    success: ComparisonReport,
+    error: LocalError,
+  }),
+);

@@ -2,7 +2,7 @@ import { Effect, Layer, Option, Schema } from "effect";
 import type { KeyValueStoreError } from "effect/persistence/KeyValueStore";
 import { KeyValueStore, toSchemaStore } from "effect/persistence/KeyValueStore";
 import { BatchPlan, BatchStorage, StoredBatchItem } from "@signature-kit/engine/batch-storage";
-import { LocalError } from "@signature-kit/engine/rpc";
+import { LocalError } from "@signature-kit/engine/rpc-signing";
 
 export const batchDatabase = "signature-kit-batches";
 const prefix = (id: string) => `batch/${id}/`;
