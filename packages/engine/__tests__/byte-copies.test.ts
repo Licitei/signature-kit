@@ -57,7 +57,7 @@ it.effect("keeps an owned byte range in one ArrayBuffer through verification", (
   }).pipe(Effect.provide(byteCopiesLayer)),
 );
 
-it.effect("copies a signed document once per contiguous consumer and never twice for CMS", () =>
+const signAndCount = (transfer: boolean) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
     const documents = yield* Documents;
@@ -78,10 +78,12 @@ it.effect("copies a signed document once per contiguous consumer and never twice
         ),
       ),
     );
+    const expected = Array.from(source);
     const session = yield* a1.open({ pfx, password: Redacted.make("changeit") });
-    const revision = yield* documents.open(source);
+    const revision = yield* documents.open(source, { transfer });
+    const opened = yield* counts;
     const read = yield* documents.read(revision);
-    expect(Array.from(read)).toEqual(Array.from(source));
+    expect(Array.from(read)).toEqual(expected);
     expect(read.buffer).not.toBe(source.buffer);
     const preparation = yield* signatures.prepare(revision, {
       session,
@@ -93,13 +95,48 @@ it.effect("copies a signed document once per contiguous consumer and never twice
     yield* documents.export(receipt.signedRevision.handle);
     const report = yield* verification.verify(receipt.signedRevision);
     expect(report.signatures[0]?.integrity).toBe("valid");
-    expect(Object.fromEntries(yield* counts)).toEqual({
+    return { opened: Object.fromEntries(opened), signed: Object.fromEntries(yield* counts) };
+  }).pipe(Effect.provide(byteCopiesLayer), Effect.provide(signing));
+
+it.effect("copies a signed document once per contiguous consumer and never twice for CMS", () =>
+  Effect.gen(function* () {
+    const { opened, signed } = yield* signAndCount(false);
+    expect(opened.documentCopy).toBe(1);
+    expect(signed).toEqual({
       documentJoin: 1,
       documentCopy: 2,
       helperHandoff: 0,
       byteRange: 0,
       cmsContent: 1,
     });
+  }),
+);
+
+it.effect("takes ownership of a transferred document without copying it", () =>
+  Effect.gen(function* () {
+    const { opened, signed } = yield* signAndCount(true);
+    expect(opened.documentCopy).toBe(0);
+    expect(signed).toEqual({
+      documentJoin: 1,
+      documentCopy: 1,
+      helperHandoff: 0,
+      byteRange: 0,
+      cmsContent: 1,
+    });
+  }),
+);
+
+it.effect("copies a transferred view that does not own its whole buffer", () =>
+  Effect.gen(function* () {
+    const documents = yield* Documents;
+    const backing = Uint8Array.of(0, 1, 2, 3);
+    const view = backing.subarray(1);
+    const revision = yield* documents.open(view, { transfer: true, warmCheckpoint: false });
+    const owned = Uint8Array.of(4, 5, 6);
+    yield* documents.open(owned, { transfer: true, warmCheckpoint: false });
+    expect(Object.fromEntries(yield* counts).documentCopy).toBe(1);
+    view.fill(9);
+    expect(Array.from(yield* documents.export(revision.handle))).toEqual([1, 2, 3]);
   }).pipe(Effect.provide(byteCopiesLayer), Effect.provide(signing)),
 );
 
