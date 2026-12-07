@@ -143,10 +143,14 @@ jobs:
         run: bun run test:unit --shard=${{ matrix.shard }}/2
 
   performance:
-    name: Performance
+    name: Performance (${{ matrix.shard }}/2)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     steps:
       - name: Checkout
@@ -167,8 +171,12 @@ jobs:
           name: package-dist
           path: packages
 
-      - name: Run local performance tests
-        run: bun run test:performance
+      - name: Run Node performance tests
+        if: matrix.shard == 1
+        run: bun run test:performance:node
+
+      - name: Run browser performance tests
+        run: bun run test:performance:browser --shard=${{ matrix.shard }}/2
 
   browser:
     name: Browser integration (${{ matrix.suite }})
