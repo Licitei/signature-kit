@@ -463,7 +463,7 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
     }
     let document = Document::open(bytes, limits)?;
     let pages = document.pages()?;
-    let selected = select_pages(pages.len(), options.page_indexes.as_deref())?;
+    let mut selected = select_pages(pages.len(), options.page_indexes.as_deref())?;
     let page_count = u32::try_from(pages.len())
         .ok()
         .ok_or_else(|| Failure::limit("page index out of range"))?;
@@ -476,6 +476,10 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
     let mut session = Session::default();
     let mut matches = Vec::new();
     let mut prior = 0_usize;
+    let last = matches!(options.occurrence, FindOccurrence::Last);
+    if last {
+        selected.reverse();
+    }
     for position in selected {
         let Some(page) = pages.get(position) else {
             continue;
@@ -498,9 +502,6 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
             let page_index = u32::try_from(position)
                 .ok()
                 .ok_or_else(|| Failure::limit("page index out of range"))?;
-            if matches!(options.occurrence, FindOccurrence::Last) {
-                matches.clear();
-            }
             for quads in scanned.matches {
                 matches.push(TextMatch { page_index, quads });
                 if matches.len() > limits.max_items {
@@ -508,7 +509,7 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
                 }
             }
         }
-        if scanned.stop {
+        if scanned.stop || (last && !matches.is_empty()) {
             break;
         }
     }
@@ -591,6 +592,69 @@ mod tests {
         assert_eq!(second.matches[0].quads[0][1], 677.312_f64);
         let last = find(&bytes, "token", FindOccurrence::Last);
         assert_eq!(last.matches[0].quads[0][1], 657.312_f64);
+    }
+
+    #[test]
+    fn last_occurrence_comes_from_the_last_page_with_a_match() {
+        let bytes = document(
+            &[
+                page(text(50.0, 700.0, 12.0, "token one")),
+                page(
+                    [
+                        text(50.0, 700.0, 12.0, "token two"),
+                        text(50.0, 660.0, 12.0, "token three"),
+                    ]
+                    .concat(),
+                ),
+                page(text(50.0, 700.0, 12.0, "nothing here")),
+            ],
+            &[],
+        );
+        let last = find(&bytes, "token", FindOccurrence::Last);
+        assert_eq!(last.matches.len(), 1);
+        assert_eq!(last.matches[0].page_index, 1);
+        assert_eq!(last.matches[0].quads[0][1], 657.312_f64);
+        assert_eq!(
+            last.pages
+                .iter()
+                .map(|found| found.page_index)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        let first = find(&bytes, "token", FindOccurrence::First);
+        assert_eq!(first.matches[0].page_index, 0);
+        let third = find(&bytes, "token", FindOccurrence::Index(2));
+        assert_eq!(third.matches[0].page_index, 1);
+        assert_eq!(third.matches[0].quads[0][1], 657.312_f64);
+        assert_eq!(find(&bytes, "token", FindOccurrence::Index(3)).matches, []);
+        assert_eq!(find(&bytes, "token", FindOccurrence::All).matches.len(), 3);
+        assert_eq!(find(&bytes, "absent", FindOccurrence::Last).matches, []);
+    }
+
+    #[test]
+    fn last_occurrence_follows_the_requested_page_order() {
+        let bytes = document(
+            &[
+                page(text(50.0, 700.0, 12.0, "token first")),
+                page(text(50.0, 700.0, 12.0, "token second")),
+                page(text(50.0, 700.0, 12.0, "token third")),
+            ],
+            &[],
+        );
+        let found = find_text(
+            &bytes,
+            &FindTextOptions {
+                accent_insensitive: true,
+                case_insensitive: true,
+                occurrence: FindOccurrence::Last,
+                page_indexes: Some(alloc::vec![2, 0]),
+                query: "token".to_owned(),
+            },
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].page_index, 0);
     }
 
     #[test]
