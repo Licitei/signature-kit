@@ -16,6 +16,7 @@ import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.j
 import { badgeVariant, formatBadgeDocumentId } from "../src/signature-badge.js";
 import type { A1Hash } from "../src/a1-certificate.js";
 import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
+import type { PdfCoreEditOperation } from "../src/wasm/config.js";
 
 const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const signingLayer = (options?: Parameters<typeof localRuntimeLayer>[0]) =>
@@ -65,6 +66,31 @@ const saveBadge = (variant: "full" | "compact", pdf: Uint8Array) =>
     const dir = inject("badgeArtifactsDirectory");
     if (dir !== undefined) await writeFile(`${dir}/${variant}.pdf`, pdf);
   });
+
+const encoder = new TextEncoder();
+const shadowFixture = () => {
+  const stream = (commands: string) =>
+    `<< /Length ${commands.length} >>\nstream\n${commands}\nendstream`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] /Contents 4 0 R >>",
+    stream("q 0 0 0 rg 20 20 120 40 re f Q"),
+    stream("q 1 1 1 rg 0 0 320 400 re f Q"),
+    stream("q 1 0 0 rg 20 20 220 60 re f Q"),
+  ];
+  let pdf = "%PDF-1.7\n";
+  const xrefRows = objects.map((object, index) => {
+    const offset = pdf.length.toString().padStart(10, "0");
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return `${offset} 00000 n \n`;
+  });
+  const offset = pdf.length;
+  return encoder.encode(
+    pdf +
+      `xref\n0 7\n0000000000 65535 f \n${xrefRows.join("")}trailer\n<< /Root 1 0 R /Size 7 >>\nstartxref\n${offset}\n%%EOF\n`,
+  );
+};
 
 describe("local PDF signatures", () => {
   it.effect(
@@ -523,6 +549,177 @@ describe("local PDF signatures", () => {
         const signed = yield* documents.export(receipt.signedRevision.handle);
         yield* verifyIndependently(signed, 1);
       }).pipe(Effect.provide(signingLayer({ a1Hash }))),
+  );
+
+  it.effect("distinguishes permitted signing from incremental page changes", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(now.getTime());
+      const documents = yield* Documents;
+      const pdf = yield* PdfSignatures;
+      const verification = yield* PdfVerification;
+      const a1 = yield* A1Sessions;
+      const core = yield* PdfCore;
+      const session = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
+      const source = yield* documents.open(shadowFixture());
+      const prepared = yield* pdf.prepare(source, {
+        ...options(session, "Certification"),
+        appearance: { kind: "none" },
+        docMdp: 2,
+      });
+      const { signedRevision } = yield* pdf.confirm(prepared.preparationId);
+      const signed = yield* documents.export(signedRevision.handle);
+      const approval = yield* pdf.prepare(signedRevision, {
+        ...options(session, "Approval"),
+        appearance: { kind: "none" },
+      });
+      const cosigned = (yield* pdf.confirm(approval.preparationId)).signedRevision;
+      expect((yield* verification.verify(cosigned)).signatures[0]).toMatchObject({
+        integrity: "valid",
+        mdp: { violations: [], pageContentViolation: false },
+      });
+      expect((yield* verification.compare(source, cosigned)).verdict).toBe("signedAsExpected");
+
+      const changes: ReadonlyArray<PdfCoreEditOperation> = [
+        {
+          op: "setStream",
+          ref: { number: 4, generation: 0 },
+          dict: "<< >>",
+          data: encoder.encode("q 0 1 0 rg 20 20 120 40 re f Q"),
+          compress: false,
+        },
+        ...["[4 0 R 5 0 R]", "6 0 R", "[4 0 R 5 0 R 6 0 R]"].map(
+          (value) =>
+            ({
+              op: "set",
+              target: { base: { kind: "page", pageIndex: 0 } },
+              key: "Contents",
+              value,
+            }) satisfies PdfCoreEditOperation,
+        ),
+      ];
+      for (const change of changes) {
+        const updated = yield* core.edit(signed, [change], { mode: "incremental" });
+        const revision = yield* documents.open(updated);
+        expect((yield* verification.verify(revision)).signatures).toMatchObject([
+          {
+            integrity: "valid",
+            coverage: { kind: "partial" },
+            changes: { pageContentChanged: true },
+            mdp: { pageContentViolation: true },
+          },
+        ]);
+        const comparison = yield* verification.compare(source, revision);
+        expect(comparison.verdict).toBe("modifiedAfterSigning");
+        expect(comparison.reasons).toContain("pageContentChanged");
+        expect(comparison.reasons).toContain("mdpViolation");
+      }
+
+      const overlay: PdfCoreEditOperation = {
+        op: "append",
+        target: { base: { kind: "page", pageIndex: 0 } },
+        key: "Annots",
+        value: "<< /Type /Annot /Subtype /Square /Rect [0 0 320 400] /IC [1 1 1] /F 4 >>",
+      };
+      const overlaid = yield* documents.open(
+        yield* core.edit(signed, [overlay], { mode: "incremental" }),
+      );
+      expect((yield* verification.verify(overlaid)).signatures).toMatchObject([
+        { integrity: "valid", coverage: { kind: "partial" }, mdp: { violations: [{}] } },
+      ]);
+      const overlayComparison = yield* verification.compare(source, overlaid);
+      expect(overlayComparison.verdict).toBe("modifiedAfterSigning");
+      expect(overlayComparison.reasons).toContain("mdpViolation");
+
+      const approved = (yield* pdf.confirm(
+        (yield* pdf.prepare(source, {
+          ...options(session, "Approval"),
+          appearance: { kind: "none" },
+        })).preparationId,
+      )).signedRevision;
+      const approvedBytes = yield* documents.export(approved.handle);
+      for (const change of [...changes, overlay]) {
+        const revision = yield* documents.open(
+          yield* core.edit(approvedBytes, [change], { mode: "incremental" }),
+        );
+        expect((yield* verification.verify(revision)).signatures).toMatchObject([
+          { integrity: "valid", coverage: { kind: "partial" } },
+        ]);
+        const comparison = yield* verification.compare(source, revision);
+        expect(comparison.verdict).toBe("modifiedAfterSigning");
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps equal-length appends isolated in the same signing allocation", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const bytes = shadowFixture();
+      const signing = yield* core.openSigningDocument([bytes], 16_384);
+      const [first, other] = yield* Effect.forEach(["First", "Other"], (name) =>
+        signing.prepare({
+          field: { kind: "create", page: 0, name, rect: [0, 0, 0, 0] },
+          appearance: { kind: "none" },
+          date: "D:20270101000000Z",
+          contentsCapacity: 64,
+        }),
+      );
+      if (first === undefined || other === undefined) return yield* Effect.die("Expected appends.");
+      expect(first.appendix.byteLength).toBe(other.appendix.byteLength);
+      for (const [name, { appendix }] of [
+        ["First", first],
+        ["Other", other],
+        ["First", first],
+      ] satisfies ReadonlyArray<readonly [string, typeof first]>) {
+        const end = bytes.byteLength + appendix.byteLength;
+        const changes = yield* signing.withAppendix(appendix, ({ changes }) => changes(end));
+        expect(changes).toMatchObject({
+          _tag: "Some",
+          value: { policies: [{ fieldName: name }] },
+        });
+      }
+      expect((yield* signing.fields).fields).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(wasm)),
+  );
+
+  it.effect("rejects signature ranges that miss Contents or cover bytes twice", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(now.getTime());
+      const documents = yield* Documents;
+      const pdf = yield* PdfSignatures;
+      const verification = yield* PdfVerification;
+      const a1 = yield* A1Sessions;
+      const session = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
+      const source = yield* documents.open(shadowFixture());
+      const prepared = yield* pdf.prepare(source, {
+        ...options(session),
+        appearance: { kind: "none" },
+      });
+      const { signedRevision } = yield* pdf.confirm(prepared.preparationId);
+      const signed = yield* documents.export(signedRevision.handle);
+      const range = (yield* pdf.fields(signedRevision)).fields[0]?.signature?.byteRange;
+      const rangeStart = new TextDecoder("latin1").decode(signed).indexOf("/ByteRange [");
+      if (range === undefined || rangeStart < 0) return yield* Effect.die("Expected a ByteRange.");
+
+      const [, firstLength, secondStart, secondLength] = range;
+      for (const [first, second] of [
+        [firstLength + 1, secondStart],
+        [firstLength, firstLength - 1],
+      ]) {
+        if (first === undefined || second === undefined)
+          return yield* Effect.die("Missing offset.");
+        const malformed = signed.slice();
+        const values = [0, first, second, secondStart + secondLength - second];
+        malformed.set(
+          encoder.encode(values.map((value) => value.toString().padStart(10, "0")).join(" ")),
+          rangeStart + "/ByteRange [".length,
+        );
+        const revision = yield* documents.open(malformed);
+        expect((yield* verification.verify(revision)).signatures).toMatchObject([
+          { integrity: "invalid", coverage: { kind: "invalid" } },
+        ]);
+        expect((yield* verification.compare(source, revision)).verdict).toBe("integrityFailure");
+      }
+    }).pipe(Effect.provide(layer)),
   );
 
   it.effect("rejects oversize CMS and refuses a valid PDF certified with DocMDP P=1", () =>

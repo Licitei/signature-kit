@@ -2,6 +2,7 @@
 pub mod changes;
 
 use alloc::rc::Rc;
+use core::cell::OnceCell;
 use core::mem;
 use std::collections::{HashMap, HashSet};
 
@@ -1770,9 +1771,152 @@ impl Reachability<'_, '_> {
 }
 
 #[derive(Debug)]
+pub struct DocumentRevisions<'data> {
+    complete: OnceCell<Option<bool>>,
+    pdf: &'data [u8],
+    structure: OnceCell<Result<Structure, Reason>>,
+    trimmed: OnceCell<Outcome<Structure>>,
+    verification: OnceCell<Report>,
+}
+
+impl<'data> DocumentRevisions<'data> {
+    #[must_use]
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "release LTO chooses inlining across the internal Rust boundary"
+    )]
+    pub fn analyze(&self, analysis: Analysis) -> Report {
+        match analysis {
+            Analysis::Scan => {
+                let mut scanner = Scanner::new(self.pdf, Mode::Signatures, None);
+                let parsed = scanner.main_loop();
+                let mut scan = finish_signatures(scanner);
+                if parsed.is_err() {
+                    scan.flags.parse_failed = true;
+                    scan.dictionaries.clear();
+                }
+                Report {
+                    dictionaries: scan.dictionaries,
+                    failure: None,
+                    flags: scan.flags,
+                }
+            }
+            Analysis::Dictionaries => match dictionary_scan(self.pdf) {
+                Ok((scan, _)) if scan.flags.stream_failed || scan.flags.stream_uncertain => {
+                    Report {
+                        dictionaries: Vec::new(),
+                        failure: Some(Reason::StreamEnd),
+                        flags: scan.flags,
+                    }
+                }
+                Ok((scan, _)) => Report {
+                    dictionaries: scan.dictionaries,
+                    failure: None,
+                    flags: scan.flags,
+                },
+                Err(reason) => Report {
+                    dictionaries: Vec::new(),
+                    failure: Some(reason),
+                    flags: ScanFlags::default(),
+                },
+            },
+            Analysis::Verification => self.verification().clone(),
+        }
+    }
+
+    pub(crate) const fn bytes(&self) -> &'data [u8] {
+        self.pdf
+    }
+
+    pub(crate) fn complete(&self) -> bool {
+        self.complete
+            .get_or_init(|| complete_revision(self.pdf))
+            .is_some()
+    }
+
+    pub(crate) fn index(&self) -> Outcome<RevisionIndex<'_>> {
+        let full = self.structure.get().map_or_else(
+            || {
+                let (scan, revisions) = dictionary_scan(self.pdf)?;
+                self.structure(&scan, revisions.as_ref())
+            },
+            |result| result.as_ref().map_err(|reason| *reason),
+        );
+        let structure = match full.map_err(index_reason).and_then(|structure| {
+            validate_structure(structure)?;
+            Ok(structure)
+        }) {
+            Ok(structure) => structure,
+            Err(original) => {
+                let Some(end) = final_eof_end(self.pdf).filter(|end| *end < self.pdf.len()) else {
+                    return Err(original);
+                };
+                self.trimmed
+                    .get_or_init(|| {
+                        let prefix = self.pdf.get(..end).unwrap_or_default();
+                        let (scan, revisions) = dictionary_scan(prefix).map_err(index_reason)?;
+                        let structure = scan_structure(prefix, &scan, revisions.as_ref())
+                            .map_err(index_reason)?;
+                        validate_structure(&structure)?;
+                        Ok(structure)
+                    })
+                    .as_ref()
+                    .map_err(Clone::clone)?
+            }
+        };
+        Ok(RevisionIndex {
+            pdf: self.pdf,
+            structure,
+        })
+    }
+
+    #[must_use]
+    #[inline]
+    pub const fn new(pdf: &'data [u8]) -> Self {
+        Self {
+            pdf,
+            complete: OnceCell::new(),
+            structure: OnceCell::new(),
+            trimmed: OnceCell::new(),
+            verification: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn single_revision(&self) -> bool {
+        *self.complete.get_or_init(|| complete_revision(self.pdf)) == Some(true)
+    }
+
+    fn structure(
+        &self,
+        scan: &SignatureScan,
+        revisions: Option<&RevisionNumbers>,
+    ) -> Result<&Structure, Reason> {
+        self.structure
+            .get_or_init(|| scan_structure(self.pdf, scan, revisions))
+            .as_ref()
+            .map_err(|reason| *reason)
+    }
+
+    pub(crate) fn verification(&self) -> &Report {
+        self.verification.get_or_init(|| match verification(self) {
+            Ok((dictionaries, failure)) => Report {
+                dictionaries,
+                failure,
+                flags: ScanFlags::default(),
+            },
+            Err(reason) => Report {
+                dictionaries: Vec::new(),
+                failure: Some(reason),
+                flags: ScanFlags::default(),
+            },
+        })
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct RevisionIndex<'data> {
     pdf: &'data [u8],
-    structure: Structure,
+    structure: &'data Structure,
 }
 
 impl<'data> RevisionIndex<'data> {
@@ -1820,51 +1964,7 @@ pub(crate) fn contains_signature(pdf: &[u8]) -> bool {
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn analyze(pdf: &[u8], analysis: Analysis) -> Report {
-    match analysis {
-        Analysis::Scan => {
-            let mut scanner = Scanner::new(pdf, Mode::Signatures, None);
-            let parsed = scanner.main_loop();
-            let mut scan = finish_signatures(scanner);
-            if parsed.is_err() {
-                scan.flags.parse_failed = true;
-                scan.dictionaries.clear();
-            }
-            Report {
-                dictionaries: scan.dictionaries,
-                failure: None,
-                flags: scan.flags,
-            }
-        }
-        Analysis::Dictionaries => match dictionary_scan(pdf) {
-            Ok((scan, _)) if scan.flags.stream_failed || scan.flags.stream_uncertain => Report {
-                dictionaries: Vec::new(),
-                failure: Some(Reason::StreamEnd),
-                flags: scan.flags,
-            },
-            Ok((scan, _)) => Report {
-                dictionaries: scan.dictionaries,
-                failure: None,
-                flags: scan.flags,
-            },
-            Err(reason) => Report {
-                dictionaries: Vec::new(),
-                failure: Some(reason),
-                flags: ScanFlags::default(),
-            },
-        },
-        Analysis::Verification => match verification(pdf) {
-            Ok((dictionaries, failure)) => Report {
-                dictionaries,
-                failure,
-                flags: ScanFlags::default(),
-            },
-            Err(reason) => Report {
-                dictionaries: Vec::new(),
-                failure: Some(reason),
-                flags: ScanFlags::default(),
-            },
-        },
-    }
+    DocumentRevisions::new(pdf).analyze(analysis)
 }
 
 #[expect(
@@ -1880,67 +1980,82 @@ pub fn revision_complete(pdf: &[u8], end: usize) -> bool {
     if end == 0 || end > pdf.len() {
         return false;
     }
-    let Some(prefix) = pdf.get(..end) else {
-        return false;
-    };
+    pdf.get(..end).and_then(complete_revision).is_some()
+}
+
+fn complete_revision(prefix: &[u8]) -> Option<bool> {
     let index = NumberIndex::build(prefix);
     if index.failure.is_some() || index.first_offsets.len() > MAX_INDIRECT_VALUES {
-        return false;
+        return None;
     }
     let mut scanner = Scanner::new(prefix, Mode::Revisions, None);
     scanner.own = index.snapshot();
     if scanner.main_loop().is_err() {
-        return false;
+        return None;
     }
     let structure = finish_structure(scanner);
-    let Some(&terminal) = structure.terminals.last() else {
-        return false;
-    };
+    let &terminal = structure.terminals.last()?;
     let trailing_whitespace = prefix
         .get(terminal.eof_end..)
         .unwrap_or_default()
         .iter()
         .all(|&byte| is_whitespace(byte));
     if !trailing_whitespace || !structure.chain_complete(terminal) {
-        return false;
+        return None;
     }
-    Document::open(prefix, &Limits::default())
+    if !Document::open(prefix, &Limits::default())
         .and_then(|document| document.catalog())
         .is_ok_and(|catalog| catalog.is_some())
+    {
+        return None;
+    }
+    Some(
+        structure.terminals.len() == 1
+            && structure.sources.len() == 1
+            && terminal.end(prefix) == prefix.len(),
+    )
 }
 
-pub(crate) fn revision_index(pdf: &[u8]) -> Outcome<RevisionIndex<'_>> {
-    let parse = |input| scan_revision_index(input);
-    match parse(pdf) {
-        Ok(index) => Ok(index),
-        Err(original) => {
-            let Some(end) = final_eof_end(pdf).filter(|end| *end < pdf.len()) else {
-                return Err(original);
-            };
-            let mut trimmed = parse(pdf.get(..end).unwrap_or_default())?;
-            trimmed.pdf = pdf;
-            Ok(trimmed)
+fn scan_structure(
+    pdf: &[u8],
+    scan: &SignatureScan,
+    revisions: Option<&RevisionNumbers>,
+) -> Result<Structure, Reason> {
+    if scan.flags.stream_failed || scan.flags.stream_uncertain {
+        return Err(Reason::StreamEnd);
+    }
+    let mut scanner = Scanner::new(pdf, Mode::Revisions, revisions);
+    scanner.own.clone_from(&scan.numbers);
+    scanner
+        .main_loop()
+        .map_err(|_cause| Reason::RevisionStructure)?;
+    let mut structure = finish_structure(scanner);
+    hydrate(pdf, &mut structure)?;
+    Ok(structure)
+}
+
+fn index_reason(reason: Reason) -> Failure {
+    match reason {
+        Reason::StreamEnd => {
+            Failure::invalid("could not bound a stream when reading PDF revisions")
+        }
+        Reason::RevisionStructure => Failure::invalid("could not parse PDF revision structure"),
+        Reason::CrossReferenceStream => {
+            Failure::invalid(format!("could not read PDF cross-references: {reason:?}"))
+        }
+        Reason::DictionaryParse
+        | Reason::IndirectLengths
+        | Reason::InvalidByteRange
+        | Reason::LengthBudget
+        | Reason::ObjectStream
+        | Reason::RevisionLengths
+        | Reason::TraversalBudget => {
+            Failure::invalid(format!("could not parse PDF revisions: {reason:?}"))
         }
     }
 }
 
-fn scan_revision_index(pdf: &[u8]) -> Outcome<RevisionIndex<'_>> {
-    let (scan, revisions) = dictionary_scan(pdf)
-        .map_err(|reason| Failure::invalid(format!("could not parse PDF revisions: {reason:?}")))?;
-    if scan.flags.stream_failed || scan.flags.stream_uncertain {
-        return Err(Failure::invalid(
-            "could not bound a stream when reading PDF revisions",
-        ));
-    }
-    let mut scanner = Scanner::new(pdf, Mode::Revisions, revisions.as_ref());
-    scanner.own = scan.numbers;
-    scanner
-        .main_loop()
-        .map_err(|_cause| Failure::invalid("could not parse PDF revision structure"))?;
-    let mut structure = finish_structure(scanner);
-    hydrate(pdf, &mut structure).map_err(|reason| {
-        Failure::invalid(format!("could not read PDF cross-references: {reason:?}"))
-    })?;
+fn validate_structure(structure: &Structure) -> Outcome<()> {
     if structure.terminals.is_empty()
         || !structure
             .terminals
@@ -1949,7 +2064,7 @@ fn scan_revision_index(pdf: &[u8]) -> Outcome<RevisionIndex<'_>> {
     {
         return Err(Failure::invalid("incomplete PDF revision chain"));
     }
-    Ok(RevisionIndex { pdf, structure })
+    Ok(())
 }
 
 fn byte_range_values(value: &Value) -> Option<[f64; 4]> {
@@ -2582,7 +2697,10 @@ fn to_object(value: &Value) -> Option<Object> {
     })
 }
 
-fn verification(pdf: &[u8]) -> Result<(Vec<SignatureDictionary>, Option<Reason>), Reason> {
+fn verification(
+    document: &DocumentRevisions<'_>,
+) -> Result<(Vec<SignatureDictionary>, Option<Reason>), Reason> {
+    let pdf = document.pdf;
     let (scan, revisions) = dictionary_scan(pdf)?;
     if scan.flags.stream_failed || scan.flags.stream_uncertain {
         return Err(Reason::StreamEnd);
@@ -2593,25 +2711,19 @@ fn verification(pdf: &[u8]) -> Result<(Vec<SignatureDictionary>, Option<Reason>)
     if scan.dictionaries.is_empty() {
         return Ok((Vec::new(), None));
     }
-    let mut scanner = Scanner::new(pdf, Mode::Revisions, revisions.as_ref());
-    scanner.own.clone_from(&scan.numbers);
-    if scanner.main_loop().is_err() {
-        return Err(Reason::RevisionStructure);
-    }
-    let mut structure = finish_structure(scanner);
-    hydrate(pdf, &mut structure)?;
+    let structure = document.structure(&scan, revisions.as_ref())?;
     let Candidates {
         by_revision,
         final_terminal,
         invalid,
-    } = candidates_for(pdf, &structure, &scan);
+    } = candidates_for(pdf, structure, &scan);
     let definitions = scan.definitions.as_slice();
     let mut budget = MAX_REVISION_WORK;
     let mut reachable: Vec<SignatureDictionary> = Vec::new();
     for (terminal, mut dictionaries) in by_revision {
         let found = reachable_signatures(
             pdf,
-            &structure,
+            structure,
             terminal,
             definitions,
             revisions.as_ref(),
@@ -2633,7 +2745,7 @@ fn verification(pdf: &[u8]) -> Result<(Vec<SignatureDictionary>, Option<Reason>)
     {
         let found = reachable_signatures(
             pdf,
-            &structure,
+            structure,
             terminal,
             definitions,
             revisions.as_ref(),
@@ -3097,6 +3209,53 @@ mod tests {
             );
             prefix
         })
+    }
+
+    #[test]
+    fn single_revision_proof_requires_one_unambiguous_terminal_and_source() {
+        for encoding in ["plain", "scalar", "array", "predictor"] {
+            let pdf = xref_stream_pdf(encoding);
+            assert!(DocumentRevisions::new(&pdf).single_revision(), "{encoding}");
+        }
+        let RawSignature {
+            pdf, xref_offset, ..
+        } = raw_signature();
+        assert!(DocumentRevisions::new(&pdf).single_revision());
+        let mut two_terminals = pdf;
+        two_terminals.extend_from_slice(format!("\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes());
+        assert!(DocumentRevisions::new(&two_terminals).complete());
+        assert!(!DocumentRevisions::new(&two_terminals).single_revision());
+        let (source, _) = render_raw(
+            "Sig",
+            &padded([0, 0, 0, 0]),
+            "<< /FT /Sig /V 8 0 R >>",
+            &[(100, "(startxref\n12\n%%EOF)")],
+        );
+        assert!(DocumentRevisions::new(source.as_bytes()).single_revision());
+    }
+
+    #[test]
+    fn single_revision_proof_rejects_hidden_updates() {
+        let RawSignature { pdf, .. } = raw_signature();
+        let mut appended_objects = pdf;
+        appended_objects.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        assert!(!DocumentRevisions::new(&appended_objects).complete());
+        assert!(!DocumentRevisions::new(&appended_objects).single_revision());
+
+        let body = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n";
+        let first_xref = body.len();
+        let mut chained = format!(
+            "{body}xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \ntrailer\n<< /Root 1 0 R /Size 3 >>\n"
+        );
+        let update = chained.len();
+        chained.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang (pt) >>\nendobj\n");
+        let second_xref = chained.len();
+        write!(
+            chained,
+            "xref\n0 2\n0000000000 65535 f \n{update:010} 00000 n \ntrailer\n<< /Root 1 0 R /Size 3 /Prev {first_xref} >>\nstartxref\n{second_xref}\n%%EOF\n"
+        ).unwrap();
+        assert_eq!(chained.matches("startxref").count(), 1);
+        assert!(!DocumentRevisions::new(chained.as_bytes()).single_revision());
     }
 
     fn compressed_field_pdf(malformed: bool) -> Vec<u8> {
