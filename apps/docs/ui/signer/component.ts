@@ -351,39 +351,37 @@ const certificateView = SignerDef.fragment((h, model: SignerModel) =>
         onFiles: (files) => SignerMessage.ChoseCertificate({ files }),
       }),
       FieldLabel(h, { htmlFor: "signer-password", children: ["Senha do certificado"] }),
-      h.div
-        .attr("class", cx(signing.passwordRow))
-        .children(
-          h.div
-            .key(`password-${model.passwordField}`)
-            .attr("class", cx(signing.grow))
-            .children(
-              Input(h, {
-                id: "signer-password",
-                name: "password",
-                type: model.passwordVisible ? "text" : "password",
-                placeholder: "Senha do certificado",
-                autoComplete: "off",
-                disabled: locked(model),
-              }),
-            ),
-          Button(h, {
-            variant: "secondary",
-            children: model.passwordVisible ? "Ocultar" : "Mostrar",
-            active: model.passwordVisible,
-            onPress: SignerMessage.ToggledPassword(),
-          })
-            .attr("aria-label", model.passwordVisible ? "Ocultar senha" : "Mostrar senha")
-            .attr("aria-pressed", model.passwordVisible ? "true" : "false")
-            .attr("aria-controls", "signer-password"),
-          Button(h, {
-            type: "submit",
-            variant: "secondary",
-            children: "Carregar",
-            loading: model.certificateLoading,
-            disabled: locked(model),
-          }),
-        ),
+      h.div.attr("class", cx(signing.passwordRow)).children(
+        h.div
+          .key(`password-${model.passwordField}`)
+          .attr("class", cx(signing.grow))
+          .children(
+            Input(h, {
+              id: "signer-password",
+              name: "password",
+              type: model.passwordVisible ? "text" : "password",
+              placeholder: "Senha do certificado",
+              autoComplete: "off",
+              disabled: locked(model),
+            }),
+          ),
+        Button(h, {
+          variant: "secondary",
+          children: model.passwordVisible ? "Ocultar" : "Mostrar",
+          active: model.passwordVisible,
+          onPress: SignerMessage.ToggledPassword(),
+        })
+          .attr("aria-label", model.passwordVisible ? "Ocultar senha" : "Mostrar senha")
+          .attr("aria-pressed", model.passwordVisible ? "true" : "false")
+          .attr("aria-controls", "signer-password"),
+        Button(h, {
+          type: "submit",
+          variant: "secondary",
+          children: "Carregar",
+          loading: model.certificateLoading,
+          disabled: locked(model),
+        }),
+      ),
       model.signerName === null
         ? null
         : h.p
@@ -426,48 +424,44 @@ const documentsView = SignerDef.fragment((h, model: SignerModel) =>
 );
 
 const appearanceView = SignerDef.fragment((h, model: SignerModel) =>
-  h.div
-    .attr("class", cx(signing.card))
-    .children(
-      h.label
-        .attr("class", cx(signing.colorRow))
-        .children(
-          h.input
-            .attrs({ type: "color", "aria-label": "Cor do carimbo" })
-            .attr("class", cx(signing.color))
-            .disabled(locked(model))
-            .value(model.accent)
-            .on("change", ({ value }) => SignerMessage.ChangedAccent({ value })),
-          "Cor do carimbo",
-        ),
-      dropZone(h, model, {
-        id: "signer-logo",
-        target: "logo",
-        title: model.logoName ?? "Logo PNG",
-        label: "Logo PNG do carimbo",
-        hint: "Opcional, PNG de até 256 KB",
-        accept: "image/png,.png",
-        multiple: false,
-        glyph: "upload",
-        onFiles: (files) => SignerMessage.ChoseLogo({ files }),
-      }),
-      model.logoName === null
-        ? null
-        : h.div.attr("class", cx(signing.actions)).children(
-            Button(h, {
-              variant: "ghost",
-              size: "sm",
-              children: "Remover logo",
-              disabled: locked(model),
-              onPress: SignerMessage.RemovedLogo(),
-            }),
-          ),
-      h.p
-        .attr("class", cx(signing.hint))
-        .children(
-          "O carimbo mostra o signatário, a data, quem emitiu o certificado e o link de validação do ITI.",
-        ),
+  h.div.attr("class", cx(signing.card)).children(
+    h.label.attr("class", cx(signing.colorRow)).children(
+      h.input
+        .attrs({ type: "color", "aria-label": "Cor do carimbo" })
+        .attr("class", cx(signing.color))
+        .disabled(locked(model))
+        .value(model.accent)
+        .on("change", ({ value }) => SignerMessage.ChangedAccent({ value })),
+      "Cor do carimbo",
     ),
+    dropZone(h, model, {
+      id: "signer-logo",
+      target: "logo",
+      title: model.logoName ?? "Logo PNG",
+      label: "Logo PNG do carimbo",
+      hint: "Opcional, PNG de até 256 KB",
+      accept: "image/png,.png",
+      multiple: false,
+      glyph: "upload",
+      onFiles: (files) => SignerMessage.ChoseLogo({ files }),
+    }),
+    model.logoName === null
+      ? null
+      : h.div.attr("class", cx(signing.actions)).children(
+          Button(h, {
+            variant: "ghost",
+            size: "sm",
+            children: "Remover logo",
+            disabled: locked(model),
+            onPress: SignerMessage.RemovedLogo(),
+          }),
+        ),
+    h.p
+      .attr("class", cx(signing.hint))
+      .children(
+        "O carimbo mostra o signatário, a data, quem emitiu o certificado e o link de validação do ITI.",
+      ),
+  ),
 );
 
 const pageView = SignerDef.fragment((h, model: SignerModel, document: SignerDocument) => {
@@ -491,7 +485,9 @@ const pageView = SignerDef.fragment((h, model: SignerModel, document: SignerDocu
       "aria-disabled": locked(model) ? "true" : "false",
       "data-signer-page": String(page),
     })
-    .onMount(PlacementPointer({}).pipe(Mount.map(({ x, y }) => SignerMessage.PlacedSignature({ x, y }))))
+    .onMount(
+      PlacementPointer({}).pipe(Mount.map(({ x, y }) => SignerMessage.PlacedSignature({ x, y }))),
+    )
     .on("keydown", ({ key }) => placementKey(document, page, key), { preventDefault: true })
     .children(
       h.img
@@ -530,37 +526,35 @@ const placeView = SignerDef.fragment((h, model: SignerModel) => {
                     : "Envie um PDF e clique na página para posicionar a assinatura.",
                 )
             : [
-                h.div
-                  .attr("class", cx(signing.previewBar))
-                  .children(
-                    model.documents.length > 1
-                      ? Select(h, {
-                          key: "signer-document",
-                          props: {
-                            id: "signer-document",
-                            label: "Documento",
-                            items: model.documents.map((item) => ({
-                              value: item.id,
-                              label: item.name,
-                            })),
-                            value: document.id,
-                            disabled: locked(model),
-                            size: "compact",
-                          },
-                          onPick: (value) => SignerMessage.SelectedDocument({ value }),
-                        })
-                      : h.p.attr("class", cx(signing.previewLabel)).children(document.name),
-                    h.p
-                      .attr("class", cx(signing.previewLabel))
-                      .children(`Página ${model.page + 1} / ${document.boxes.length}`),
-                    Button(h, {
-                      variant: "ghost",
-                      size: "sm",
-                      children: "Remover documento",
-                      disabled: locked(model),
-                      onPress: SignerMessage.RemovedDocument(),
-                    }),
-                  ),
+                h.div.attr("class", cx(signing.previewBar)).children(
+                  model.documents.length > 1
+                    ? Select(h, {
+                        key: "signer-document",
+                        props: {
+                          id: "signer-document",
+                          label: "Documento",
+                          items: model.documents.map((item) => ({
+                            value: item.id,
+                            label: item.name,
+                          })),
+                          value: document.id,
+                          disabled: locked(model),
+                          size: "compact",
+                        },
+                        onPick: (value) => SignerMessage.SelectedDocument({ value }),
+                      })
+                    : h.p.attr("class", cx(signing.previewLabel)).children(document.name),
+                  h.p
+                    .attr("class", cx(signing.previewLabel))
+                    .children(`Página ${model.page + 1} / ${document.boxes.length}`),
+                  Button(h, {
+                    variant: "ghost",
+                    size: "sm",
+                    children: "Remover documento",
+                    disabled: locked(model),
+                    onPress: SignerMessage.RemovedDocument(),
+                  }),
+                ),
                 pageView(h, model, document),
               ],
         ),
@@ -577,9 +571,7 @@ const placeView = SignerDef.fragment((h, model: SignerModel) => {
           size: "sm",
           children: "Próxima página",
           disabled:
-            locked(model) ||
-            document === undefined ||
-            model.page >= document.boxes.length - 1,
+            locked(model) || document === undefined || model.page >= document.boxes.length - 1,
           onPress: SignerMessage.ShowedNextPage(),
         }),
         Button(h, {
@@ -618,7 +610,9 @@ const resultView = SignerDef.fragment((h, result: SignerResult) =>
       h.span
         .attr("class", cx(signing.resultState))
         .children(
-          result.error === null ? resultLabel[result.state] : `${resultLabel[result.state]}: ${result.error}`,
+          result.error === null
+            ? resultLabel[result.state]
+            : `${resultLabel[result.state]}: ${result.error}`,
         ),
     ),
 );
@@ -637,7 +631,7 @@ const signView = SignerDef.fragment((h, model: SignerModel) => {
         Button(h, {
           variant: "primary",
           children: lote ? "Assinar lote" : "Assinar",
-          leadingIcon: icon(h, "pen"),
+          leadingIcon: h.span.children(icon(h, "pen")),
           loading: model.phase === "signing",
           disabled: locked(model) || model.documentsLoading || model.certificateLoading,
           onPress: SignerMessage.RequestedSign(),
@@ -721,28 +715,32 @@ const signerView = SignerDef.view((h, model) => {
       "data-ph-no-capture": "",
       "data-analytics-sensitive": "",
       "data-signer": h.props.preset,
+      "data-signer-ready":
+        model.documents.length > 0 &&
+        !model.previewing &&
+        model.documents.every((document) => document.preview !== null)
+          ? "true"
+          : "false",
     })
     .children(
-      h.div
-        .attr("class", cx(signing.header))
-        .children(
-          h.props.preset === "lote"
-            ? null
-            : Tabs(h, {
-                key: "signer-mode",
-                label: "Modo de assinatura",
-                value: model.mode,
-                items: modeItems(h),
-                size: "compact",
-                onSelect: (value) => SignerMessage.SelectedMode({ mode: modeOf(value) }),
-              }),
-          h.p
-            .attr("class", cx(signing.privacy))
-            .children(
-              icon(h, "lock"),
-              "PDF, certificado e senha ficam no seu navegador. Nada é enviado.",
-            ),
-        ),
+      h.div.attr("class", cx(signing.header)).children(
+        h.props.preset === "lote"
+          ? null
+          : Tabs(h, {
+              key: "signer-mode",
+              label: "Modo de assinatura",
+              value: model.mode,
+              items: modeItems(h),
+              size: "compact",
+              onSelect: (value) => SignerMessage.SelectedMode({ mode: modeOf(value) }),
+            }),
+        h.p
+          .attr("class", cx(signing.privacy))
+          .children(
+            icon(h, "lock"),
+            "PDF, certificado e senha ficam no seu navegador. Nada é enviado.",
+          ),
+      ),
       h.div
         .attr("class", cx(signing.form, single && signing.formSingle))
         .children(
@@ -914,15 +912,18 @@ const SignerNoDeps = SignerDef.make({
       );
     },
     ChangedAccent: ($, { value }) => {
-      if (locked($.model) || !/^#[0-9a-fA-F]{6}$/.test(value) || value === $.model.accent)
-        return $;
+      if (locked($.model) || !/^#[0-9a-fA-F]{6}$/.test(value) || value === $.model.accent) return $;
       const plan = refresh({ ...$.model, accent: value }, $.props.preset, everyDocument);
       return $.set(plan.model).run(...plan.commands);
     },
     ChoseLogo: ($, { files: [file] }) =>
       file === undefined || locked($.model) ? $ : $.run(StageLogo.make({ file })),
     StagedLogo: ($, { name }) => {
-      const plan = refresh({ ...$.model, logoName: name, status: null }, $.props.preset, everyDocument);
+      const plan = refresh(
+        { ...$.model, logoName: name, status: null },
+        $.props.preset,
+        everyDocument,
+      );
       return $.set(plan.model).run(...plan.commands);
     },
     FailedLogo: ($, { reason }) => $.evolve({ status: failure(reason) }),
@@ -972,7 +973,9 @@ const SignerNoDeps = SignerDef.make({
       if (locked(model)) return $;
       if (model.session === null)
         return $.evolve({
-          status: failure("Carregue o certificado antes de assinar: escolha o arquivo, digite a senha e clique em Carregar."),
+          status: failure(
+            "Carregue o certificado antes de assinar: escolha o arquivo, digite a senha e clique em Carregar.",
+          ),
         }).run(track("pdf_signer_sign_blocked", { reason: "missing_certificate" }));
       if (model.documents.length === 0)
         return $.evolve({
@@ -1057,8 +1060,8 @@ const SignerNoDeps = SignerDef.make({
         session: null,
         documents: (documents) => documents.map((document) => ({ ...document, preview: null })),
         results: (results) =>
-          results.map(
-            (result): SignerResult => (settled(result) ? result : { ...result, state: "cancelled" }),
+          results.map((result): SignerResult =>
+            settled(result) ? result : { ...result, state: "cancelled" },
           ),
         status: info("Assinatura cancelada. Carregue o certificado de novo para assinar."),
       });
@@ -1079,11 +1082,11 @@ const SignerNoDeps = SignerDef.make({
         results: (results) =>
           results.map((result) => {
             const item = items.find((entry) => entry.id === result.id);
-            return item === undefined ? result : { ...result, state: item.state, error: item.error };
+            return item === undefined
+              ? result
+              : { ...result, state: item.state, error: item.error };
           }),
-      }).run(
-        WatchBatch.make({ batchId, round, group: $.model.signedGroup ?? `signed-${round}` }),
-      );
+      }).run(WatchBatch.make({ batchId, round, group: $.model.signedGroup ?? `signed-${round}` }));
     },
     FailedBatch: ($, { reason }) =>
       $.evolve({ phase: "editing", status: failure(reason) }).run(
@@ -1128,9 +1131,8 @@ const SignerNoDeps = SignerDef.make({
         phase: "signing",
         status: info("Tentando de novo os PDFs que falharam…"),
         results: (results) =>
-          results.map(
-            (result): SignerResult =>
-              result.state === "failed" ? { ...result, state: "queued", error: null } : result,
+          results.map((result): SignerResult =>
+            result.state === "failed" ? { ...result, state: "queued", error: null } : result,
           ),
       }).run(RetryBatch.make({ batchId, itemIds: failed.map((result) => result.id) }));
     },

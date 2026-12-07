@@ -21,10 +21,7 @@ export class SignerEngine extends Context.Service<
       group: string,
       handle: Handle,
       pageIndex: number,
-    ) => Effect.Effect<
-{ readonly image: string; readonly viewport: PdfViewport },
-      LocalError
-    >;
+    ) => Effect.Effect<{ readonly image: string; readonly viewport: PdfViewport }, LocalError>;
     readonly stageCertificate: (file: File) => Effect.Effect<void>;
     readonly certificate: Effect.Effect<Option.Option<File>>;
     readonly stageLogo: (logo: Option.Option<Uint8Array>) => Effect.Effect<void>;
@@ -110,7 +107,10 @@ export class SignerEngine extends Context.Service<
                 group,
                 entries.filter((entry) => !released.includes(entry.url)),
               );
-            return [[...groups.values()].flat().filter((entry) => released.includes(entry.url)), next];
+            return [
+              [...groups.values()].flat().filter((entry) => released.includes(entry.url)),
+              next,
+            ];
           }).pipe(Effect.flatMap(revokeAll)),
       });
     }),

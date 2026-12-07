@@ -13,7 +13,6 @@ import { captureDocsEvent } from "../analytics";
 import { describeError } from "../tool-client";
 import { SignerEngine } from "./engine";
 import {
-  BatchOutcome,
   Placement,
   SignerMessage,
   defaultPlacement,
@@ -21,17 +20,14 @@ import {
   maxLogoBytes,
   signatureFieldName,
 } from "./state";
-import type { BatchItemUpdate, ResultState, SignerDocument } from "./state";
+import type { BatchItemUpdate, BatchOutcome, ResultState, SignerDocument } from "./state";
 
 const unreadableFile = "Não foi possível ler o arquivo. Escolha de novo.";
 
 const failure = (error: LocalError | HtmlFiles.FileReadError) =>
   error._tag === "LocalError" ? describeError(error) : unreadableFile;
 
-const badge = (
-  accent: string,
-  logo: Option.Option<Uint8Array>,
-): PdfPrepareOptions["appearance"] =>
+const badge = (accent: string, logo: Option.Option<Uint8Array>): PdfPrepareOptions["appearance"] =>
   Option.match(logo, {
     onNone: () => ({ kind: "badge", theme: { accent } }),
     onSome: (bytes) => ({ kind: "badge", theme: { accent }, logo: bytes }),
@@ -39,7 +35,11 @@ const badge = (
 
 const policy = "icpBrasilAdRbV11";
 
-const SignerItem = Schema.Struct({ id: Schema.String, revision: RevisionRef, placement: Placement });
+const SignerItem = Schema.Struct({
+  id: Schema.String,
+  revision: RevisionRef,
+  placement: Placement,
+});
 
 const batchState: Record<BatchItem["state"], ResultState> = {
   pending: "pending",
@@ -202,9 +202,7 @@ export class CancelBatch extends Command.Service<CancelBatch>()("signer/CancelBa
     Effect.gen(function* () {
       const engine = yield* SignerEngine;
       return ({ batchId }) =>
-        engine
-          .use(LocalClient.use((client) => client.cancelBatch(batchId)))
-          .pipe(Effect.ignore);
+        engine.use(LocalClient.use((client) => client.cancelBatch(batchId))).pipe(Effect.ignore);
     }),
   );
 }
@@ -217,11 +215,13 @@ export class StageCertificate extends Command.Service<StageCertificate>()(
     Effect.gen(function* () {
       const engine = yield* SignerEngine;
       return ({ file }) =>
-        engine.stageCertificate(file).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => captureDocsEvent("pdf_signer_certificate_selected")),
-          ),
-        );
+        engine
+          .stageCertificate(file)
+          .pipe(
+            Effect.tap(() =>
+              Effect.sync(() => captureDocsEvent("pdf_signer_certificate_selected")),
+            ),
+          );
     }),
   );
 }
@@ -298,9 +298,7 @@ export class StageLogo extends Command.Service<StageLogo>()("signer/StageLogo", 
             return SignerMessage.FailedLogo({ reason: "Use um arquivo PNG de até 256 KB." });
           yield* engine.stageLogo(Option.some(bytes));
           return SignerMessage.StagedLogo({ name: file.name });
-        }).pipe(
-          Effect.catch(() => Effect.succeed(SignerMessage.FailedLogo({ reason: unreadableFile }))),
-        );
+        }).pipe(Effect.orElseSucceed(() => SignerMessage.FailedLogo({ reason: unreadableFile })));
     }),
   );
 }
@@ -519,15 +517,17 @@ export class WatchBatch extends Command.Service<WatchBatch>()("signer/WatchBatch
         engine.use(
           Effect.gen(function* () {
             const client = yield* LocalClient;
-            return yield* Effect.forEach(snapshot.items, (item): Effect.Effect<Outcome, LocalError> =>
-              item.state !== "signed" || item.receipt === undefined
-                ? Effect.succeed({ id: item.itemId, url: null, error: itemUpdate(item).error })
-                : client.exportDocument(item.receipt.signedRevision.handle).pipe(
-                    Effect.flatMap((bytes) =>
-                      engine.objectUrl(group, new Blob([bytes], { type: "application/pdf" })),
+            return yield* Effect.forEach(
+              snapshot.items,
+              (item): Effect.Effect<Outcome, LocalError> =>
+                item.state !== "signed" || item.receipt === undefined
+                  ? Effect.succeed({ id: item.itemId, url: null, error: itemUpdate(item).error })
+                  : client.exportDocument(item.receipt.signedRevision.handle).pipe(
+                      Effect.flatMap((bytes) =>
+                        engine.objectUrl(group, new Blob([bytes], { type: "application/pdf" })),
+                      ),
+                      Effect.map((url) => ({ id: item.itemId, url, error: null })),
                     ),
-                    Effect.map((url) => ({ id: item.itemId, url, error: null })),
-                  ),
             );
           }),
         );
@@ -540,7 +540,10 @@ export class WatchBatch extends Command.Service<WatchBatch>()("signer/WatchBatch
                   Stream.flatMap((event) =>
                     event._tag === "itemStateChanged"
                       ? Stream.succeed(
-                          SignerMessage.ChangedResult({ update: itemUpdate(event.item), url: null }),
+                          SignerMessage.ChangedResult({
+                            update: itemUpdate(event.item),
+                            url: null,
+                          }),
                         )
                       : event._tag === "snapshot"
                         ? Stream.fromIterable(
@@ -600,7 +603,9 @@ export class DownloadSigned extends Command.Service<DownloadSigned>()("signer/Do
         ).pipe(
           Effect.tap(() =>
             Effect.sync(() =>
-              captureDocsEvent("pdf_signer_signed_pdf_downloaded", { document_count: files.length }),
+              captureDocsEvent("pdf_signer_signed_pdf_downloaded", {
+                document_count: files.length,
+              }),
             ),
           ),
           Effect.ignore,
