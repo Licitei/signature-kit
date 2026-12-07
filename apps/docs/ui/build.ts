@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type * as ServerEntry from "./entry.server";
-import type { PageAssets } from "./entry.server";
+import type { BuildManifest, PageAssets } from "./entry.server";
 import { renderOgImage } from "./og-image";
 
 const docsRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -82,6 +82,7 @@ const run = async () => {
       ssr: path.join(docsRoot, "ui/entry.server.ts"),
       copyPublicDir: false,
     },
+    ssr: { noExternal: true },
   });
 
   const viteManifest: Record<string, ManifestChunk> = JSON.parse(
@@ -95,8 +96,7 @@ const run = async () => {
   const written: string[] = [];
   for (const routePath of serverEntry.prerenderPaths()) {
     const assetsForRoute = forRoute(serverEntry.routeModules(routePath));
-    // [allow-run: build script boundary — vite-built SSR bundle driven from node]
-    const html = await Effect.runPromise(serverEntry.renderPage(routePath, assetsForRoute));
+    const html = await serverEntry.renderPageHtml(routePath, assetsForRoute);
     const file = path.join(clientOut, ...routePath.split("/").filter(Boolean), "index.html");
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, html);
@@ -115,8 +115,7 @@ const run = async () => {
     await writeFile(ogFile, ogImage);
     written.push(routePath);
   }
-  // [allow-run: build script boundary — feed artifacts written as static files]
-  const artifacts = await Effect.runPromise(serverEntry.feedArtifacts());
+  const artifacts = await serverEntry.buildFeedArtifacts();
   for (const artifactEntry of artifacts) {
     const file = path.join(clientOut, ...artifactEntry.path.split("/").filter(Boolean));
     await mkdir(path.dirname(file), { recursive: true });
@@ -126,13 +125,11 @@ const run = async () => {
   await writeFile(
     path.join(serverOut, "ui.build.json"),
     JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 3,
       client: "client",
-      server: "server",
-      serverEntry: "entry.server.js",
       prerendered: written,
       assets,
-    }),
+    } satisfies BuildManifest),
   );
   console.log(`Prerendered ${written.length} pages`);
 };

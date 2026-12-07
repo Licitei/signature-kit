@@ -1,7 +1,7 @@
 import { Router } from "@effect/ui";
 import type { Renderer } from "@effect/ui";
 import { HtmlServer } from "@effect/ui/html";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { App } from "./App";
 import { AppRoute } from "./routes";
 import { agentMeta, agentResponse } from "./agents";
@@ -9,7 +9,7 @@ import { notFoundPage } from "./not-found";
 import { createArticleCatalog } from "./articles";
 import { contentPaths, resolveContent } from "./content";
 import { feedbackResponse } from "./feedback-server";
-import { feedResponse } from "./feeds-server";
+import { feedArtifacts, feedResponse } from "./feeds-server";
 import { siteOrigin } from "./site-origin";
 import { toolPageAt, toolPages, toolPageStructuredData } from "./tool-pages";
 import { pdfCoreDescription, pdfCorePath, pdfCoreStructuredData } from "./pdf-core-page";
@@ -274,5 +274,34 @@ export const routeModules = (path: string): ReadonlyArray<string> => {
 
 export const notFoundHtml = notFoundPage(geistFont);
 
+export const BuildManifest = Schema.Struct({
+  schemaVersion: Schema.Literal(3),
+  client: Schema.String,
+  prerendered: Schema.Array(Schema.String),
+  assets: PageAssets,
+});
+export type BuildManifest = typeof BuildManifest.Type;
+
+export const decodeBuildManifest = (input: unknown): Promise<BuildManifest> =>
+  // effect-boundary: the self-contained server bundle carries its own Effect runtime [allow-run: Bun host boundary]
+  Effect.runPromise(Schema.decodeUnknownEffect(BuildManifest)(input));
+
+export const serveRequest = (request: Request, assets: PageAssets): Promise<Response | undefined> =>
+  // effect-boundary: the self-contained server bundle carries its own Effect runtime [allow-run: Bun host boundary]
+  Effect.runPromise(handleServerRequest(request, assets));
+
+export const decodeRequestPath = (path: string): string | undefined =>
+  Option.getOrUndefined(
+    // [allow-run: Bun host boundary]
+    Effect.runSync(Effect.option(Effect.try(() => decodeURIComponent(path)))),
+  );
+
+export const renderPageHtml = (path: string, assets: PageAssets): Promise<string> =>
+  // effect-boundary: the self-contained server bundle carries its own Effect runtime [allow-run: build script boundary]
+  Effect.runPromise(renderPage(path, assets));
+
+export const buildFeedArtifacts = () =>
+  // effect-boundary: the self-contained server bundle carries its own Effect runtime [allow-run: build script boundary]
+  Effect.runPromise(feedArtifacts());
+
 export { prerenderPaths } from "./prerender";
-export { feedArtifacts } from "./feeds-server";
