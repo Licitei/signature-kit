@@ -1,31 +1,14 @@
-import { Effect, Schema } from "effect";
 import { realpath, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+import * as handler from "../dist-ui/server/entry.server.js";
 
 const root = resolve(import.meta.dirname, "..");
 const distRoot = resolve(root, "dist-ui");
-const manifest = await Effect.runPromise(
-  Schema.decodeUnknownEffect(
-    Schema.Struct({
-      schemaVersion: Schema.Literal(2),
-      client: Schema.String,
-      server: Schema.String,
-      serverEntry: Schema.String,
-      prerendered: Schema.Array(Schema.String),
-      assets: Schema.Struct({
-        scripts: Schema.Array(Schema.String),
-        styles: Schema.Array(Schema.String),
-        inlineStyles: Schema.Array(Schema.String),
-        modulePreloads: Schema.Array(Schema.String),
-      }),
-    }),
-  )(await Bun.file(resolve(distRoot, "server/ui.build.json")).json()),
+const manifest = await handler.decodeBuildManifest(
+  await Bun.file(resolve(distRoot, "server/ui.build.json")).json(),
 );
 const client = resolve(distRoot, manifest.client);
-const server = resolve(distRoot, manifest.server, manifest.serverEntry);
-const handler = await import(pathToFileURL(server).href);
 const prerendered = new Map(
   manifest.prerendered.map((path) => [
     path,
@@ -103,7 +86,7 @@ export const fetch = async (request) => {
     (agentPath === true || wantsMarkdown === true) &&
     (request.method === "GET" || request.method === "HEAD" || request.method === "QUERY")
   ) {
-    const handled = await Effect.runPromise(handler.handleServerRequest(request, assets));
+    const handled = await handler.serveRequest(request, assets);
     return handled !== undefined ? handled : notFound();
   }
   if (request.method === "GET" || request.method === "HEAD") {
@@ -170,7 +153,7 @@ export const fetch = async (request) => {
       );
     }
   }
-  const handled = await Effect.runPromise(handler.handleServerRequest(request, assets));
+  const handled = await handler.serveRequest(request, assets);
   if (handled !== undefined) return handled;
   if (request.method === "GET" || request.method === "HEAD") return notFound();
   return new Response(null, { status: 404 });
