@@ -1,14 +1,18 @@
 import { Effect, Layer, Option, Semaphore } from "effect";
+import type * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcServer from "effect/rpc/RpcServer";
 import { compose } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
 import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
-import { LocalError, LocalTelemetry } from "@signature-kit/engine/rpc";
+import { LocalRpcs, LocalError, LocalTelemetry, ToolsRpcs } from "@signature-kit/engine/rpc";
 import { withQueueTiming } from "@signature-kit/engine/telemetry";
 import { paintDisplayList, prepareDisplayListImages } from "@signature-kit/engine/wasm/canvas";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
-import { localHandlersLayer, localWorkerRuntime } from "./signing-worker-server.js";
-import type { LocalWorkerOptions, ViewerHandlers } from "./signing-worker-server.js";
+import { localWorkerRuntime } from "./signing-worker-server.js";
+import type { LocalWorkerOptions } from "./signing-worker-server.js";
+
+type ViewerHandlers = RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof ToolsRpcs>>;
 
 const viewerHandlers = Effect.gen(function* () {
   const documents = yield* Documents;
@@ -66,7 +70,7 @@ const viewerHandlers = Effect.gen(function* () {
   } satisfies ViewerHandlers;
 });
 
-const fullHandlersLayer = localHandlersLayer(viewerHandlers).pipe(
+const viewerHandlersLayer = ToolsRpcs.toLayer(viewerHandlers).pipe(
   Layer.provide(pdfVerificationLayer),
 );
 
@@ -76,7 +80,10 @@ export const localWorker = (
   createSigningHelper?: () => Worker,
 ) =>
   localWorkerRuntime(
-    fullHandlersLayer,
+    RpcServer.layer(LocalRpcs, {
+      spanPrefix: "local.worker",
+      disableTracing: !telemetry,
+    }).pipe(Layer.provide(viewerHandlersLayer)),
     telemetry,
     options,
     createSigningHelper,

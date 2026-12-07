@@ -1,8 +1,21 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { Digest } from "effect/crypto";
 import { readFile } from "node:fs/promises";
 import { checkTimestampSha256Imprint } from "../../src/cms/timestamp-imprint.js";
-import { verifyTimestampToken } from "../../src/cms/timestamp.js";
+import { verifyTimestampTokenImprint } from "../../src/cms/timestamp.js";
+import { digestAlgorithm } from "../../src/crypto/config.js";
+
+const verifyTimestampToken = (token: Uint8Array, data: Uint8Array, roots: Uint8Array[], at: Date) =>
+  Digest.Digest.use((digest) =>
+    verifyTimestampTokenImprint(
+      token,
+      (hash) => digest.digest(digestAlgorithm(hash), data),
+      roots,
+      at,
+      digest,
+    ),
+  ).pipe(Effect.provide(Digest.layerWebCrypto));
 
 const fixture = (name: string) =>
   Effect.promise(

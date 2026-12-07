@@ -17,6 +17,7 @@ const extract = (file: File) =>
       markdown,
       elapsed: performance.now() - start,
     } satisfies typeof Extraction.Type;
+    // [allow-provide: worker entry assembles the PDF core layer]
   }).pipe(Effect.provide(pdfCoreBrowserLayer), Effect.scoped);
 
 BrowserRuntime.runMain(
@@ -32,5 +33,6 @@ BrowserRuntime.runMain(
         }),
       ),
     );
+    // [allow-provide: worker entry assembles the worker runner]
   }).pipe(Effect.provide(BrowserWorkerRunner.layer)),
 );

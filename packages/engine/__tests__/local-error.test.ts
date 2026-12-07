@@ -5,7 +5,7 @@ import {
   LocalErrorCode,
   LocalErrorMessagesSchema,
   localErrorMessages,
-} from "../src/rpc.js";
+} from "../src/rpc-signing.js";
 
 describe("LocalError", () => {
   it.effect("ships a complete en-US and pt-BR message catalog", () =>

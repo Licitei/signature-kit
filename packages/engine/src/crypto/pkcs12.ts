@@ -8,13 +8,16 @@ import {
   oidString,
 } from "../asn1/asn1.js";
 import { Effect, Redacted } from "effect";
-import { CryptoError, CryptoErrorCodeValue, CryptoOperationValue } from "./config.js";
-import type { Pkcs12Result } from "./config.js";
-import { hmac } from "./primitives/hmac.js";
-import type { HmacHashAlgorithm } from "./primitives/hmac.js";
-import { sha1 } from "./primitives/sha1.js";
-import { sha256, sha256Iterate } from "./primitives/sha256.js";
-import { sha384, sha512 } from "./primitives/sha512.js";
+import {
+  CryptoError,
+  CryptoErrorCodeValue,
+  CryptoOperationValue,
+  digestAlgorithm,
+} from "./config.js";
+import type { HashAlgorithm, Pkcs12Result } from "./config.js";
+import { hashBytes, hmac } from "./primitives/hmac.js";
+import { sha1Iterate } from "./primitives/sha1.js";
+import { sha256Iterate } from "./primitives/sha256.js";
 import { aesCbcDecrypt } from "./primitives/aes.js";
 import { tripleDesCbcDecrypt } from "./primitives/des.js";
 import { rc2CbcDecrypt } from "./primitives/rc2.js";
@@ -131,19 +134,6 @@ const unwrapContextTag = (
   return decode(node.bytes);
 };
 
-const hashBytes = (algorithm: HmacHashAlgorithm, data: Uint8Array): Uint8Array => {
-  switch (algorithm) {
-    case "sha1":
-      return sha1(data);
-    case "sha256":
-      return sha256(data);
-    case "sha384":
-      return sha384(data);
-    case "sha512":
-      return sha512(data);
-  }
-};
-
 const toBmpString = (text: string): Uint8Array => {
   if (text.length === 0) return new Uint8Array([0x00, 0x00]);
   const result = new Uint8Array(text.length * 2 + 2);
@@ -164,8 +154,8 @@ const padToMultiple = (data: Uint8Array, blockSize: number): Uint8Array => {
   return padded;
 };
 
-const hashOutputLength = (algorithm: HmacHashAlgorithm): number =>
-  algorithm === "sha1" ? 20 : algorithm === "sha256" ? 32 : algorithm === "sha384" ? 48 : 64;
+const hashOutputLength = (algorithm: HashAlgorithm): number =>
+  digestAlgorithm(algorithm).outputLength;
 
 const consumeKdfWork = (
   budget: KdfBudget,
@@ -193,7 +183,7 @@ const pkcs12Kdf = (
   iterations: number,
   purpose: number,
   keyLen: number,
-  algorithm: HmacHashAlgorithm,
+  algorithm: HashAlgorithm,
   budget: KdfBudget,
 ): Effect.Effect<Uint8Array, CryptoError> =>
   Effect.gen(function* () {
@@ -231,6 +221,8 @@ const pkcs12Kdf = (
         const count = Math.min(remaining, KDF_YIELD_INTERVAL - hashesSinceYield);
         if (algorithm === "sha256") {
           A = sha256Iterate(A, count);
+        } else if (algorithm === "sha1") {
+          A = sha1Iterate(A, count);
         } else {
           for (let i = 0; i < count; i++) A = hashBytes(algorithm, A);
         }
@@ -262,15 +254,8 @@ const pkcs12Kdf = (
     return result;
   });
 
-const webCryptoHash = {
-  sha1: "SHA-1",
-  sha256: "SHA-256",
-  sha384: "SHA-384",
-  sha512: "SHA-512",
-} satisfies Record<HmacHashAlgorithm, string>;
-
 const pbkdf2Kdf = (
-  prf: HmacHashAlgorithm,
+  prf: HashAlgorithm,
   password: Uint8Array,
   salt: Uint8Array,
   iterations: number,
@@ -294,7 +279,12 @@ const pbkdf2Kdf = (
           ["deriveBits"],
         );
         const bits = await crypto.subtle.deriveBits(
-          { name: "PBKDF2", hash: webCryptoHash[prf], salt: new Uint8Array(salt), iterations },
+          {
+            name: "PBKDF2",
+            hash: digestAlgorithm(prf).name,
+            salt: new Uint8Array(salt),
+            iterations,
+          },
           key,
           keyLength * 8,
         );
@@ -309,7 +299,7 @@ const pbkdf2Kdf = (
     });
   });
 
-const macHashAlgorithm = (oid: string): Effect.Effect<HmacHashAlgorithm, CryptoError> => {
+const macHashAlgorithm = (oid: string): Effect.Effect<HashAlgorithm, CryptoError> => {
   if (oid === OID_SHA1) return Effect.succeed("sha1");
   if (oid === OID_SHA256) return Effect.succeed("sha256");
   if (oid === OID_SHA384) return Effect.succeed("sha384");
@@ -377,7 +367,7 @@ const verifyMac = (
     }
   }).pipe(Effect.withSpan("crypto.pkcs12.mac"));
 
-const pbkdf2HashAlgorithm = (oid: string): Effect.Effect<HmacHashAlgorithm, CryptoError> => {
+const pbkdf2HashAlgorithm = (oid: string): Effect.Effect<HashAlgorithm, CryptoError> => {
   if (oid === OID_HMAC_SHA1) return Effect.succeed("sha1");
   if (oid === OID_HMAC_SHA256) return Effect.succeed("sha256");
   if (oid === OID_HMAC_SHA384) return Effect.succeed("sha384");
@@ -445,7 +435,7 @@ const decryptPbes2 = (
       "PBKDF2",
     );
 
-    let prf: HmacHashAlgorithm = "sha1";
+    let prf: HashAlgorithm = "sha1";
     for (let i = 2; i < pbkdf2Params.length; i++) {
       const param = pbkdf2Params[i];
       if (
@@ -689,8 +679,9 @@ const validatePrivateKeyInfo = (pkcs8: Uint8Array): Effect.Effect<void, Pkcs12Er
         (error) =>
           new CryptoError({
             code: CryptoErrorCodeValue.corruptedFile,
-            reason: `Invalid decrypted PKCS#8: ${error.reason ?? error.message}`,
+            reason: "Invalid decrypted PKCS#8.",
             operation: CryptoOperationValue.pkcs12Decode,
+            asn1Code: error.code,
           }),
       ),
     );
@@ -1009,8 +1000,8 @@ export const parsePkcs12 = (
       error._tag === "Asn1Error"
         ? new CryptoError({
             code: CryptoErrorCodeValue.decodeError,
-            reason: error.reason ?? error.message,
             operation: CryptoOperationValue.pkcs12Decode,
+            asn1Code: error.code,
           })
         : error,
     ),

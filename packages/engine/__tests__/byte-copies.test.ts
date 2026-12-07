@@ -8,7 +8,13 @@ import { signingCorpus, signingOptions } from "../../../tooling/testing/pdf-sign
 import { ByteCopies, byteCopiesLayer, dedicatedBytes, detachedContent } from "../src/bytes.js";
 import { VerifyDetachedSignedDataInputSchema } from "../src/cms/config.js";
 import { verifyDetachedSignedData } from "../src/cms/verify.js";
-import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { signedBytes } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
@@ -22,7 +28,7 @@ const counts = Effect.gen(function* () {
 const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const signing = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer()),
+  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
   Layer.provideMerge(wasm),
 );
 

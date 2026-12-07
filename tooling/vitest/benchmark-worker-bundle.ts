@@ -1,4 +1,5 @@
-import { readFile, readdir, rm, stat } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { cp, readFile, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { build } from "vite";
 import type { Plugin } from "vite";
@@ -8,31 +9,98 @@ declare module "vitest" {
   export interface ProvidedContext {
     bundledWorkerUrl: string;
     bundledSigningWorkerUrl: string;
-    bundleSizes: string;
-    benchmarkWorkers: number;
+    probedSigningWorkerUrl: string;
+    baselineSigningWorkerUrl: string | undefined;
+    bundleSizes: Record<string, Record<string, number>>;
+    benchmarkLegacyPfxUrl: string;
+    benchmarkBaselineDirectory: string | undefined;
+    benchmarkSaveBaselineDirectory: string | undefined;
   }
 }
 
 const root = path.resolve(import.meta.dirname, "../..");
 const output = path.join(root, ".cache/bench-v2/worker-bundle");
 const base = "/__signature-kit-worker-bundle";
+const legacyPfxUrl = "/legacy.p12";
 
-export const benchmarkWorkerAssets = (): Plugin => ({
+const coldBootProbe = (): Plugin => ({
+  name: "signature-kit-cold-boot-probe",
+  resolveId: (id) => (id === "signature-kit-cold-boot-probe" ? "\0" + id : undefined),
+  load: (id) =>
+    id === "\0signature-kit-cold-boot-probe"
+      ? `
+    let hops = 0;
+    let timerWaitMs = 0;
+    export const probeTimeout = (callback, delay) => {
+      if (delay > 0) return setTimeout(callback, delay);
+      const scheduledAt = performance.now();
+      return setTimeout(() => {
+        hops += 1;
+        timerWaitMs += performance.now() - scheduledAt;
+        callback();
+      }, delay);
+    };
+    export const markEntry = () => {
+      const entryMs = performance.now();
+      self.addEventListener("message", (event) => {
+        if (event.data !== "signature-kit-cold-boot-probe") return;
+        event.stopImmediatePropagation();
+        event.ports[0].postMessage({ entryMs, timeOrigin: performance.timeOrigin, hops, timerWaitMs });
+      });
+    };
+  `
+      : undefined,
+  transform(code, id) {
+    if (id.endsWith("/effect/dist/Scheduler.js")) {
+      return (
+        'import { probeTimeout } from "signature-kit-cold-boot-probe";\n' +
+        code.replaceAll("setTimeout(", "probeTimeout(")
+      );
+    }
+    if (id.endsWith("/effect/dist/internal/effect.js")) {
+      return code.replace("return Date.now();", "return 1796644800000;");
+    }
+    if (!id.endsWith("/browser/dist/signing-worker.js")) return;
+    return (
+      'import { markEntry } from "signature-kit-cold-boot-probe";\n' +
+      code.replace("BrowserRuntime.runMain(", "markEntry();\nBrowserRuntime.runMain(")
+    );
+  },
+});
+
+export const benchmarkWorkerAssets = (baseline: string | undefined): Plugin => ({
   name: "signature-kit-benchmark-worker-assets",
   configureServer(server) {
     server.middlewares.use(base, (request, response, next) => {
       const { pathname } = new URL(request.url ?? "/", "http://127.0.0.1");
+      const legacyPfx = pathname === legacyPfxUrl;
       const asset =
-        /^\/(?:worker|signing-worker)\/(?:worker\.js|assets\/[\w.-]+\.(?:js|wasm))$/.test(pathname);
+        legacyPfx ||
+        /^\/(?:worker|signing-worker|signing-probe|baseline)\/(?:worker\.js|assets\/[\w.-]+\.(?:js|wasm|ttf|otf))$/.test(
+          pathname,
+        );
       if (!asset) {
         next();
         return;
       }
-      void readFile(path.join(output, pathname)).then(
+      const file =
+        pathname.startsWith("/baseline/") && baseline !== undefined
+          ? path.join(baseline, pathname.slice("/baseline/".length))
+          : path.join(output, pathname);
+      void readFile(file).then(
         (bytes) => {
+          const contentType = pathname.endsWith(".wasm")
+            ? "application/wasm"
+            : pathname.endsWith(".ttf")
+              ? "font/ttf"
+              : pathname.endsWith(".otf")
+                ? "font/otf"
+                : legacyPfx
+                  ? "application/x-pkcs12"
+                  : "text/javascript";
           response.writeHead(200, {
             "cache-control": "no-store",
-            "content-type": pathname.endsWith(".wasm") ? "application/wasm" : "text/javascript",
+            "content-type": contentType,
           });
           response.end(bytes);
         },
@@ -54,12 +122,13 @@ const files = async (directory: string): Promise<string[]> => {
   return nested.flat();
 };
 
-const bundle = async (entry: string) => {
-  const outDir = path.join(output, entry);
+const bundle = async (entry: string, directory = entry, plugins: Plugin[] = []) => {
+  const outDir = path.join(output, directory);
   await build({
     root,
     base: "./",
     configFile: false,
+    plugins,
     logLevel: "error",
     build: {
       outDir,
@@ -75,7 +144,7 @@ const bundle = async (entry: string) => {
     },
   });
   const sizes = await Promise.all(
-    (await files(outDir)).map(async (file) => [
+    (await files(outDir)).map(async (file): Promise<[string, number]> => [
       path.relative(outDir, file).replace(/-[\w-]{8}\./, "."),
       (await stat(file)).size,
     ]),
@@ -86,14 +155,59 @@ const bundle = async (entry: string) => {
 };
 
 export default async function setup(project: TestProject) {
+  const { benchmarkBaselineDirectory: baseline, benchmarkSaveBaselineDirectory: saveBaseline } =
+    project.getProvidedContext();
   await rm(output, { recursive: true, force: true });
-  const sizes = {
-    worker: await bundle("worker"),
-    "signing-worker": await bundle("signing-worker"),
-  };
-  project.provide("bundledWorkerUrl", `${base}/worker/worker.js`);
-  project.provide("bundledSigningWorkerUrl", `${base}/signing-worker/worker.js`);
-  project.provide("bundleSizes", JSON.stringify(sizes));
-  project.provide("benchmarkWorkers", Number(process.env.SIGNATURE_KIT_BENCH_WORKERS ?? "7"));
+  try {
+    const sizes = {
+      worker: await bundle("worker"),
+      "signing-worker": await bundle("signing-worker"),
+    };
+    await bundle("signing-worker", "signing-probe", [coldBootProbe()]);
+    if (saveBaseline !== undefined)
+      await cp(path.join(output, "signing-probe"), saveBaseline, { recursive: true });
+    project.provide(
+      "baselineSigningWorkerUrl",
+      baseline === undefined ? undefined : `${base}/baseline/worker.js`,
+    );
+    const pem = path.join(output, "legacy.pem");
+    try {
+      execFileSync("openssl", [
+        "pkcs12",
+        "-in",
+        path.join(root, "tooling/testing/fixtures/local/ecpf.p12"),
+        "-passin",
+        "pass:changeit",
+        "-noenc",
+        "-out",
+        pem,
+      ]);
+      execFileSync("openssl", [
+        "pkcs12",
+        "-export",
+        "-legacy",
+        "-in",
+        pem,
+        "-iter",
+        "2048",
+        "-macalg",
+        "sha1",
+        "-passout",
+        "pass:changeit",
+        "-out",
+        path.join(output, legacyPfxUrl),
+      ]);
+    } finally {
+      await rm(pem, { force: true });
+    }
+    project.provide("benchmarkLegacyPfxUrl", base + legacyPfxUrl);
+    project.provide("bundledWorkerUrl", `${base}/worker/worker.js`);
+    project.provide("bundledSigningWorkerUrl", `${base}/signing-worker/worker.js`);
+    project.provide("bundleSizes", sizes);
+    project.provide("probedSigningWorkerUrl", `${base}/signing-probe/worker.js`);
+  } catch (error) {
+    await rm(output, { recursive: true, force: true });
+    throw error;
+  }
   return () => rm(output, { recursive: true, force: true });
 }

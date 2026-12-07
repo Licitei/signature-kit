@@ -1,23 +1,24 @@
 import { prefersCheckpoint } from "./revision-hash.js";
-import type { A1Hash } from "./a1-certificate.js";
 import { checkTimestampSha256Imprint } from "./cms/timestamp-imprint.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import { MAX_PDF_CORE_SIGNATURE_CONTENTS } from "./wasm/config.js";
 import type { PdfCoreNewSignatureFields, PdfCoreSignatureFields } from "./wasm/config.js";
-import { Clock, Context, Effect, HashMap, Layer, Option, Ref, Schema, Semaphore } from "effect";
-import { sha256 } from "./crypto/primitives/sha256.js";
+import { Clock, Context, Effect, HashMap, Layer, Option, Ref, Semaphore } from "effect";
+import { Digest, SecureRandom } from "effect/crypto";
+import { Hex } from "effect/encoding";
+import { digestAlgorithm } from "./crypto/config.js";
 import { A1Sessions, Documents, PdfEngine } from "./engine.js";
 import type { PdfRevision } from "./engine.js";
-import { LocalError, PdfPrepareOptionsSchema, PreparationId } from "./rpc.js";
+import { LocalError, PreparationId } from "./rpc-signing.js";
 import type {
   PdfPreparation,
   PdfPrepareOptions,
   PdfValidationData,
   PdfReceipt,
   RevisionRef,
-} from "./rpc.js";
+} from "./rpc-signing.js";
 import { ComposeRuntime } from "./compose.js";
-import { makeLocalCompute, prepareErrorCode, SignaturePool } from "./signature-compute.js";
+import { makeLocalCompute, prepareErrorCode } from "./signature-compute.js";
 import { resolveSignaturePlacement } from "./signature-placement.js";
 import type { SignComputeInput, SignatureComputeService } from "./signature-compute.js";
 
@@ -43,10 +44,6 @@ const prewarmPdf = (): Uint8Array => {
   source += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
   return new TextEncoder().encode(source);
 };
-const digestLengths = { "SHA-256": 32, "SHA-384": 48, "SHA-512": 64 } satisfies Record<
-  A1Hash,
-  number
->;
 
 type PreparationAllocation = {
   readonly identity: symbol;
@@ -109,19 +106,18 @@ type Entry = {
   readonly state: Ref.Ref<Preparation | PdfReceipt | undefined>;
 };
 
-const hex = (bytes: Uint8Array) =>
-  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-const idDigest = (value: string): string => hex(sha256(new TextEncoder().encode(value)));
-
 export const pdfSignaturesLayer = Layer.effect(
   PdfSignatures,
   Effect.gen(function* () {
     const documents = yield* Documents;
     const a1 = yield* A1Sessions;
     const engine = yield* PdfEngine;
+    const digester = yield* Digest.Digest;
+    const random = yield* SecureRandom.SecureRandom;
+    const idDigest = (value: string) =>
+      digester.digestHex(Digest.sha256, new TextEncoder().encode(value));
     const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
     const local = yield* makeLocalCompute(a1, composeRuntime);
-    const pool = Option.getOrUndefined(yield* Effect.serviceOption(SignaturePool));
     const entries = yield* Ref.make<HashMap.HashMap<PreparationId, Entry> | undefined>(
       HashMap.empty(),
     );
@@ -149,7 +145,7 @@ export const pdfSignaturesLayer = Layer.effect(
         return yield* new LocalError({ code: "documentTimestampFailed" });
       }
       return yield* source.digest(
-        "SHA-256",
+        "sha256",
         appendix.subarray(0, firstLength - source.byteLength),
         appendix.subarray(secondStart - source.byteLength),
       );
@@ -205,10 +201,7 @@ export const pdfSignaturesLayer = Layer.effect(
             return yield* source.append(appendix);
           }),
         ),
-      prepare: Effect.fn("local.pdf.prepare")(function* (revision, input, allocation) {
-        const options = yield* Schema.decodeUnknownEffect(PdfPrepareOptionsSchema)(input).pipe(
-          Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
-        );
+      prepare: Effect.fn("local.pdf.prepare")(function* (revision, options, allocation) {
         const { session, field: requestedField, policy } = options;
         const certificate = yield* a1.certificate(session);
         const { profile } = certificate;
@@ -240,8 +233,8 @@ export const pdfSignaturesLayer = Layer.effect(
             const field = yield* resolveSignaturePlacement(source, requestedField);
             const resolvedOptions = { ...options, field };
             const sourceLength = source.byteLength;
-            const compute = allocation?.compute ?? pool ?? local;
-            const key = `${revision.handle}/${crypto.randomUUID()}`;
+            const compute = allocation?.compute ?? local;
+            const key = `${revision.handle}/${yield* random.uuidV4()}`;
             const { widget, prepared } = yield* compute
               .prepare(
                 { key, revision: source },
@@ -264,7 +257,7 @@ export const pdfSignaturesLayer = Layer.effect(
                     ? Effect.void
                     : allocation.reserve({
                         appendixBytes: appendix.byteLength,
-                        digestBytes: digestLengths[certificate.hash],
+                        digestBytes: digestAlgorithm(certificate.hash).outputLength,
                         previewBytes: sourceLength + appendix.byteLength,
                         preparedPayloadBytes: appendix.byteLength + PREPARED_HEADER_BYTES,
                         contentsCapacity,
@@ -290,7 +283,7 @@ export const pdfSignaturesLayer = Layer.effect(
                 appendix.subarray(0, firstLength - sourceLength),
                 appendix.subarray(secondStart - sourceLength),
               ));
-            if (digest.byteLength !== digestLengths[certificate.hash]) {
+            if (digest.byteLength !== digestAlgorithm(certificate.hash).outputLength) {
               return yield* new LocalError({ code: "pdfPrepareFailed" });
             }
             return yield* Effect.gen(function* () {
@@ -302,7 +295,7 @@ export const pdfSignaturesLayer = Layer.effect(
                 policy,
               };
               const preparationId = PreparationId.make(
-                idDigest(
+                yield* idDigest(
                   JSON.stringify([
                     binding.certificateFingerprint,
                     session.generation,
@@ -312,7 +305,7 @@ export const pdfSignaturesLayer = Layer.effect(
                     options.appearance.kind,
                     policy,
                     certificate.hash,
-                    hex(digest),
+                    Hex.encode(digest),
                     ...(allocation === undefined ? [] : [allocation.nonce]),
                   ]),
                 ),
@@ -400,7 +393,7 @@ export const pdfSignaturesLayer = Layer.effect(
               { session, policy, signedAt, digest, prepared },
             );
             const signedRevision = yield* preparation.source.append(signed);
-            const receiptId = idDigest(preparationId + signedRevision.handle);
+            const receiptId = yield* idDigest(preparationId + signedRevision.handle);
             yield* a1
               .validate(session)
               .pipe(
@@ -445,7 +438,7 @@ export const pdfSignaturesLayer = Layer.effect(
       }),
       prewarm: Effect.gen(function* () {
         if (composeRuntime !== undefined) {
-          yield* composeRuntime.fonts.pipe(
+          yield* (composeRuntime.prewarmBadge ?? composeRuntime.fonts).pipe(
             Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
           );
         }
@@ -467,7 +460,7 @@ export const pdfSignaturesLayer = Layer.effect(
                     defaultLines: ["Prewarm", "e-CPF", "2026-01-01"],
                     date: "D:20260101000000Z",
                     contentsCapacity: 4096,
-                    hash: "SHA-256",
+                    hash: "sha256",
                   },
                 );
                 const { appendix, digest } = prepared;

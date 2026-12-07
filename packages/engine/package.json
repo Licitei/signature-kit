@@ -4,7 +4,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Licitei/signature-kit.git"
+    "url": "git+https://github.com/Licitei/signature-kit.git"
   },
   "files": [
     "dist",
@@ -18,6 +18,14 @@
     "./rpc": {
       "types": "./dist/rpc.d.ts",
       "import": "./dist/rpc.js"
+    },
+    "./rpc-signing": {
+      "types": "./dist/rpc-signing.d.ts",
+      "import": "./dist/rpc-signing.js"
+    },
+    "./rpc-tools": {
+      "types": "./dist/rpc-tools.d.ts",
+      "import": "./dist/rpc-tools.js"
     },
     "./engine": {
       "types": "./dist/engine.d.ts",
@@ -58,6 +66,10 @@
     "./wasm/browser": {
       "types": "./dist/wasm/browser.d.ts",
       "import": "./dist/wasm/browser.js"
+    },
+    "./wasm/pdf-signing-core": {
+      "types": "./dist/wasm/pdf-signing-core.d.ts",
+      "import": "./dist/wasm/pdf-signing-core.js"
     },
     "./wasm/signing-browser": {
       "types": "./dist/wasm/signing-browser.d.ts",
@@ -123,6 +135,9 @@
     "binaryen": "130.0.0",
     "pdfjs-dist": "6.3.289"
   },
+  "engines": {
+    "node": ">=24"
+  },
   "nx": {
     "targets": {
       "build-wasm": {
@@ -152,7 +167,10 @@
           "{projectRoot}/dist/wasm/signature-kit.wasm",
           "{projectRoot}/dist/wasm/signature-kit-signing.wasm",
           "{projectRoot}/dist/wasm/compose.wasm",
-          "{projectRoot}/dist/wasm/compose-fonts.mjs",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Regular.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Medium.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Bold.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Italic.otf",
           "{projectRoot}/dist/wasm/IBM-Plex-OFL.txt"
         ],
         "options": {
@@ -186,13 +204,6 @@
           "{projectRoot}/assets/fonts/**/*",
           "{projectRoot}/scripts/build-compose-fonts.ts"
         ]
-      },
-      "npm-pack": {
-        "executor": "nx:run-commands",
-        "options": {
-          "command": "bun pm pack --dry-run",
-          "cwd": "{projectRoot}"
-        }
       },
       "npm-publish": {
         "executor": "nx:run-commands",

@@ -1,11 +1,7 @@
 import * as ts from "typescript";
 import type { Check, CheckContext } from "../model";
-import {
-  allowedEffectProvideSites,
-  allowedRuntimeImports,
-  nodeBoundaryModules,
-  promiseBoundaryModules,
-} from "../config";
+import { allowedEffectProvideSites, nodeBoundaryModules } from "../config";
+import { hasDirectiveFor } from "../directives";
 
 const librarySourcePathPattern =
   /^packages\/[^/]+\/src\/(?!__tests__\/).+\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
@@ -75,7 +71,7 @@ const getForbiddenEffectLines = (sourceFile: ts.SourceFile): ReadonlySet<number>
 const hasForbiddenEffectConstruct = (context: CheckContext): boolean =>
   getForbiddenEffectLines(context.sourceFile).has(context.lineNumber - 1);
 
-const getDynamicImportLines = (sourceFile: ts.SourceFile, path: string): ReadonlySet<number> => {
+const getDynamicImportLines = (sourceFile: ts.SourceFile): ReadonlySet<number> => {
   const cached = dynamicImportLines.get(sourceFile);
   if (cached !== undefined) {
     return cached;
@@ -89,7 +85,6 @@ const getDynamicImportLines = (sourceFile: ts.SourceFile, path: string): Readonl
       node.arguments.length === 1 &&
       argument !== undefined &&
       ts.isStringLiteral(argument) &&
-      !allowedRuntimeImports[path]?.includes(argument.text) &&
       /^(?:\.{1,2}\/|node:|effect(?:\/|$)|@effect\/|@signature-kit\/)/.test(argument.text)
     ) {
       lines.add(lineOf(sourceFile, node));
@@ -103,7 +98,7 @@ const getDynamicImportLines = (sourceFile: ts.SourceFile, path: string): Readonl
 
 const hasKnownDynamicImport = (context: CheckContext): boolean =>
   librarySourcePathPattern.test(context.path) &&
-  getDynamicImportLines(context.sourceFile, context.path).has(context.lineNumber - 1);
+  getDynamicImportLines(context.sourceFile).has(context.lineNumber - 1);
 
 const getDirectNodeImportLines = (sourceFile: ts.SourceFile): ReadonlySet<number> => {
   const cached = directNodeImportLines.get(sourceFile);
@@ -129,15 +124,8 @@ const hasDirectNodeOrPlatformImport = (context: CheckContext): boolean =>
   !nodeBoundaryModules.includes(context.path) &&
   getDirectNodeImportLines(context.sourceFile).has(context.lineNumber - 1);
 
-const hasLocalEffectRunBoundary = (context: CheckContext): boolean => {
-  if (!context.path.startsWith("apps/docs/") && !promiseBoundaryModules.includes(context.path)) {
-    return false;
-  }
-  const current = context.rawLine;
-  const previous = context.rawLines[context.lineNumber - 2] ?? "";
-  const boundaryPattern = /\/\/\s*effect-boundary:\s*\S[\s\S]*\[allow-run:\s*[^\]]+\]/;
-  return boundaryPattern.test(current) || boundaryPattern.test(previous);
-};
+const hasLocalEffectRunBoundary = (context: CheckContext): boolean =>
+  hasDirectiveFor(context.sourceFile, context.path, "run", context.lineNumber - 1);
 
 const effectMethodCallOnLine = (
   context: CheckContext,
@@ -177,6 +165,10 @@ const getNamedEffectEscapeLines = (sourceFile: ts.SourceFile): ReadonlySet<numbe
           "runPromise",
           "runFork",
           "runCallback",
+          "runSyncWith",
+          "runPromiseWith",
+          "runForkWith",
+          "runCallbackWith",
           "decodeUnknownSync",
           "decodeSync",
           "decodeUnknownPromise",
@@ -221,6 +213,12 @@ const hasEscapedEffectBoundary = (context: CheckContext): boolean =>
     "runPromiseExit",
     "runForkExit",
     "runCallbackExit",
+    "runSyncWith",
+    "runPromiseWith",
+    "runForkWith",
+    "runCallbackWith",
+    "runSyncExitWith",
+    "runPromiseExitWith",
   ]) ||
     effectMethodCallOnLine(context, "Schema", [
       "decodeSync",
@@ -236,11 +234,8 @@ const hasEscapedEffectBoundary = (context: CheckContext): boolean =>
 const hasLegacyEffectServiceApi = (line: string): boolean =>
   /\b(?:Context\.(?:Reference|Tag|GenericTag)|Effect\.(?:Tag|Service))\s*[<(]/.test(line);
 
-const hasLocalEffectBoundary = (context: CheckContext): boolean => {
-  const previous = context.rawLines[context.lineNumber - 2] ?? "";
-  const boundaryPattern = /\/\/\s*effect-boundary:\s*\S[\s\S]*\[allow-provide:\s*[^\]]+\]/;
-  return boundaryPattern.test(previous);
-};
+const hasLocalEffectBoundary = (context: CheckContext): boolean =>
+  hasDirectiveFor(context.sourceFile, context.path, "provide", context.lineNumber - 1);
 
 const hasEffectProvideCall = (context: CheckContext): boolean =>
   effectMethodCallOnLine(context, "Effect", [

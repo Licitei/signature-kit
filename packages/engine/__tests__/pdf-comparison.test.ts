@@ -8,7 +8,13 @@ import { readFile } from "node:fs/promises";
 import { existingField, signatories, trustAt } from "../../../tooling/testing/cosign.js";
 import { verifyIndependently } from "../../../tooling/testing/verify-pdf.js";
 import { recordSpans } from "../../../tooling/testing/tracing.js";
-import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { exportComparisonReport } from "../src/rpc.js";
@@ -17,7 +23,7 @@ import type { PdfCoreNewSignatureFields } from "../src/wasm/config.js";
 
 const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer()),
+  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
 );
 

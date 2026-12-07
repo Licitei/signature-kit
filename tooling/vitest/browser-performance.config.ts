@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import { configDefaults, defineConfig } from "vitest/config";
 import browser from "./browser.config.ts";
-import { sampleRuntimeMemory, writeBenchmark } from "./benchmark-command.ts";
+import { benchmarkWriter, sampleRuntimeMemory } from "./benchmark-command.ts";
 import { benchmarkWorkerAssets } from "./benchmark-worker-bundle.ts";
 
 declare module "vitest" {
@@ -9,15 +9,20 @@ declare module "vitest" {
     benchmarkNovelPdfUrl: string | undefined;
     bookBrowserModes: ReadonlyArray<string> | undefined;
     bookBrowserTrials: number;
+    benchmarkWorkers: number;
   }
 }
 
 const novelPdf = process.env.SIGNATURE_KIT_BENCH_NOVEL_PDF ?? "";
+const benchmarkLabel = process.env.SIGNATURE_KIT_BENCH_LABEL ?? "current";
+const benchmarkWorkers = Number(process.env.SIGNATURE_KIT_BENCH_WORKERS ?? "7");
+const benchmarkBaselineDirectory = process.env.SIGNATURE_KIT_BENCH_BASELINE;
+const benchmarkSaveBaselineDirectory = process.env.SIGNATURE_KIT_BENCH_SAVE_BASELINE;
 const novelPdfUrl = novelPdf.length > 0 ? "/__signature-kit-novel.pdf" : undefined;
 const bookBrowserModes = process.env.SIGNATURE_KIT_BOOK_BROWSER_MODES?.split(",");
 const isolate =
   novelPdfUrl !== undefined && (bookBrowserModes ?? ["shared"]).some((mode) => mode !== "copy");
-const plugins = [...(browser.plugins ?? []), benchmarkWorkerAssets()];
+const plugins = [...(browser.plugins ?? []), benchmarkWorkerAssets(benchmarkBaselineDirectory)];
 
 export default defineConfig({
   ...browser,
@@ -82,6 +87,9 @@ export default defineConfig({
       benchmarkNovelPdfUrl: novelPdfUrl,
       bookBrowserModes,
       bookBrowserTrials: Number(process.env.SIGNATURE_KIT_BOOK_BROWSER_TRIALS ?? 9),
+      benchmarkWorkers,
+      benchmarkBaselineDirectory,
+      benchmarkSaveBaselineDirectory,
     },
     include: ["packages/**/*.performance.browser.test.*"],
     exclude: configDefaults.exclude,
@@ -91,7 +99,11 @@ export default defineConfig({
     ],
     browser: {
       ...browser.test?.browser,
-      commands: { ...browser.test?.browser?.commands, sampleRuntimeMemory, writeBenchmark },
+      commands: {
+        ...browser.test?.browser?.commands,
+        sampleRuntimeMemory,
+        writeBenchmark: benchmarkWriter(benchmarkLabel),
+      },
     },
   },
 });

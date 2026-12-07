@@ -1,11 +1,11 @@
 import { Cache, Effect, Equal, Exit, Hash } from "effect";
+import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
-import { Image, Link, Row, Stack, Text, composeWithRuntime } from "./compose.js";
+import { Image, Link, Row, Stack, Text, composeSignatureBadge } from "./compose.js";
 import type { ComposeDocument, ComposeNode, ComposeRuntimeService } from "./compose.js";
-import { sha256 } from "./crypto/primitives/sha256.js";
-import { LocalError } from "./rpc.js";
+import { LocalError } from "./rpc-signing.js";
 import type { A1SigningProfile } from "./a1-certificate.js";
-import type { A1SessionBinding, PdfSignatureBadge, PdfWidget } from "./rpc.js";
+import type { A1SessionBinding, PdfSignatureBadge, PdfWidget } from "./rpc-signing.js";
 
 const legalBasis = "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)";
 const verificationLabel = "Verifique em validar.iti.gov.br";
@@ -73,6 +73,7 @@ class BadgeRender implements Equal.Equal {
 }
 
 export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeService | undefined) {
+  const digest = yield* Digest.Digest;
   const cache = yield* Cache.makeWith((entry: BadgeRender) => entry.pdf, {
     capacity: 32,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? "5 minutes" : 0),
@@ -123,7 +124,7 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
       label,
       url,
       badge.theme,
-      logo === undefined ? undefined : Base64.encode(sha256(logo)),
+      logo === undefined ? undefined : Base64.encode(yield* digest.digest(Digest.sha256, logo)),
     ]);
     if (binding?.sessionId !== session.sessionId || binding.generation !== session.generation) {
       yield* Cache.invalidateAll(cache);
@@ -164,7 +165,7 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
       const document: ComposeDocument = {
         pages: [{ size: [width, height], margins: 0, header: Stack([]), footer: Stack([]), body }],
       };
-      return composeWithRuntime(runtime, document, { theme: badge.theme }).pipe(
+      return composeSignatureBadge(runtime, document, { theme: badge.theme }).pipe(
         Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
       );
     });

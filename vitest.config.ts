@@ -4,6 +4,12 @@ import { fileURLToPath } from "node:url";
 
 import { configDefaults, defineConfig } from "vitest/config";
 
+declare module "vitest" {
+  interface ProvidedContext {
+    badgeArtifactsDirectory: string | undefined;
+  }
+}
+
 const root = path.dirname(fileURLToPath(import.meta.url));
 const stylex = createRequire(new URL("./apps/docs/package.json", import.meta.url))(
   "@stylexjs/unplugin",
@@ -28,6 +34,7 @@ export default defineConfig({
   },
   test: {
     teardownTimeout: 2000,
+    provide: { badgeArtifactsDirectory: process.env.SIGNATURE_KIT_BADGE_ARTIFACTS },
     exclude: [...configDefaults.exclude, "**/*.live.test.*"],
   },
 });

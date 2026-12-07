@@ -7,7 +7,6 @@ import { Effect, Option, Redacted, Result } from "effect";
 import { readSigningFixture } from "../../../../tooling/testing/fixtures";
 import { parsePkcs12 } from "../../src/crypto/pkcs12";
 import { hmac } from "../../src/crypto/primitives/hmac";
-import { pbkdf2 } from "../../src/crypto/primitives/pbkdf2";
 import { sha1 } from "../../src/crypto/primitives/sha1";
 
 const PASSWORD = Redacted.make("changeit");
@@ -435,7 +434,20 @@ const encryptPbes2 = (plaintext: Uint8Array): Effect.Effect<Pbes2Encryption> =>
       0x1e,
       0x1f,
     );
-    const key = pbkdf2("sha256", new TextEncoder().encode("changeit"), salt, 2, 16);
+    const passwordKey = yield* Effect.promise(() =>
+      webcrypto.subtle.importKey("raw", new TextEncoder().encode("changeit"), "PBKDF2", false, [
+        "deriveBits",
+      ]),
+    );
+    const key = new Uint8Array(
+      yield* Effect.promise(() =>
+        webcrypto.subtle.deriveBits(
+          { name: "PBKDF2", hash: "SHA-256", salt: toBufferSource(salt), iterations: 2 },
+          passwordKey,
+          128,
+        ),
+      ),
+    );
     const cryptoKey = yield* Effect.promise(() =>
       webcrypto.subtle.importKey("raw", toBufferSource(key), { name: "AES-CBC" }, false, [
         "encrypt",
@@ -733,24 +745,4 @@ describe("parsePkcs12 hardening", () => {
       if (Result.isFailure(outcome)) expect(outcome.failure.code).toBe("crypto.CORRUPTED_FILE");
     }),
   );
-
-  it("returns no PBKDF2 output for invalid iteration and length parameters", () => {
-    const password = new TextEncoder().encode("password");
-    const salt = Uint8Array.of(0x01, 0x02, 0x03);
-    for (const iterations of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(() => pbkdf2("sha256", password, salt, iterations, 16)).not.toThrow();
-      expect(pbkdf2("sha256", password, salt, iterations, 16)).toEqual(new Uint8Array(0));
-    }
-    for (const dkLen of [
-      -1,
-      0,
-      1.5,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      Number.MAX_SAFE_INTEGER,
-    ]) {
-      expect(() => pbkdf2("sha256", password, salt, 1, dkLen)).not.toThrow();
-      expect(pbkdf2("sha256", password, salt, 1, dkLen)).toEqual(new Uint8Array(0));
-    }
-  });
 });

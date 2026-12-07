@@ -6,9 +6,10 @@ import { FetchHttpClient } from "effect/http";
 import { evidenceFetcherHttpLayer } from "../../src/evidence-fetcher.js";
 
 import { CmsOperationValue } from "../../src/cms/config";
-import { inspectDetachedSignedData } from "../../src/cms/inspect";
-import { createDetachedSignedData } from "../../src/cms/sign";
+import { requestTimestampForImprint } from "../../src/cms/timestamp";
+import { inspectCms, signDetachedCms } from "../fixtures/detached-cms.js";
 import { verifyDetachedSignedData } from "../../src/cms/verify";
+import { webCryptoLayer } from "../../src/engine.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http";
 import { childSpans, recordSpans, spanNamed } from "../../../../tooling/testing/tracing.ts";
 
@@ -49,31 +50,19 @@ const selfSignedCertificate = Effect.promise(async () => {
 });
 
 describe("CMS tracing", () => {
-  it.effect("records sign, verify and inspect spans without signer identity", () =>
+  it.effect("records verify and inspect spans without signer identity", () =>
     Effect.gen(function* () {
       const signer = yield* selfSignedCertificate;
       const content = new TextEncoder().encode("detached CMS tracing content");
+      const cms = yield* signDetachedCms({ content, ...signer });
       const { exit, spans } = yield* recordSpans(
         Effect.gen(function* () {
-          const cms = yield* createDetachedSignedData({ content, ...signer });
           yield* verifyDetachedSignedData({ cms, content });
-          return yield* inspectDetachedSignedData({ cms });
+          return yield* inspectCms({ cms });
         }),
       );
       expect(Exit.isSuccess(exit)).toBe(true);
 
-      const sign = spanNamed(spans, CmsOperationValue.sign);
-      expect(sign?.attributes).toMatchObject({
-        "signature_kit.cms.content_bytes": content.byteLength,
-        "signature_kit.hash.algorithm": "sha256",
-        "signature_kit.cms.certificate_count": 1,
-        "signature_kit.timestamp.requested": false,
-      });
-      expect(sign?.attributes["signature_kit.cms.output_bytes"]).toBeGreaterThan(0);
-      expect(childSpans(spans, sign).map((span) => span.name)).toEqual([
-        "cms.digest",
-        "cms.signature",
-      ]);
       expect(spanNamed(spans, CmsOperationValue.verify)?.attributes).toMatchObject({
         "signature_kit.cms.valid": true,
         "signature_kit.cms.chain_checked": false,
@@ -93,15 +82,14 @@ describe("CMS tracing", () => {
         const signer = yield* selfSignedCertificate;
         const local = yield* localHttpServer(async () => ({ status: 503, body: "busy" }));
         const { exit, spans } = yield* recordSpans(
-          createDetachedSignedData({
-            content: new Uint8Array([1, 2, 3]),
-            ...signer,
-            timestamp: {
-              tsaUrl: `${local.baseUrl}/tsa?token=secret-token`,
-              trustedRoots: [signer.certificateDer],
-            },
+          requestTimestampForImprint({
+            imprint: new Uint8Array(32).fill(1),
+            hashAlgorithm: "sha256",
+            tsaUrl: `${local.baseUrl}/tsa?token=secret-token`,
+            trustedRoots: [signer.certificateDer],
           }).pipe(
             Effect.provide(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
+            Effect.provide(webCryptoLayer),
           ),
         );
         expect(Exit.isFailure(exit)).toBe(true);
@@ -114,7 +102,6 @@ describe("CMS tracing", () => {
           "http.response.status_code": 503,
           "server.address": new URL(local.baseUrl).hostname,
         });
-        expect(spanNamed(spans, CmsOperationValue.sign)?.status.code).toBe(2);
         expect(JSON.stringify(spans.map((span) => span.attributes))).not.toContain("secret-token");
       }),
     ),

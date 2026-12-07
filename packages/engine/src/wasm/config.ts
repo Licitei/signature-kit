@@ -584,7 +584,7 @@ const isSha2BlocksFunction = (
   inputLength: number,
 ) => number => typeof value === "function" && value.length === 4;
 
-export const PdfCoreExportsSchema = Schema.Struct({
+export const PdfSigningExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
   pdf_core_alloc: Schema.declare(isAllocFunction, { identifier: "pdf_core_alloc" }),
   pdf_core_free: Schema.declare(isFreeFunction, { identifier: "pdf_core_free" }),
@@ -592,27 +592,8 @@ export const PdfCoreExportsSchema = Schema.Struct({
     identifier: "pdf_core_sha2",
   }),
   pdf_core_inspect: Schema.declare(isInspectFunction, { identifier: "pdf_core_inspect" }),
-  pdf_core_text: Schema.optional(Schema.declare(isTextFunction, { identifier: "pdf_core_text" })),
-  pdf_core_book: Schema.optional(Schema.declare(isBookFunction, { identifier: "pdf_core_book" })),
-  pdf_core_book_plan: Schema.optional(
-    Schema.declare(isBufferFunction, { identifier: "pdf_core_book_plan" }),
-  ),
-  pdf_core_book_planned: Schema.optional(
-    Schema.declare(isBookPlannedFunction, { identifier: "pdf_core_book_planned" }),
-  ),
   pdf_core_find_text: Schema.optional(
     Schema.declare(isFindTextFunction, { identifier: "pdf_core_find_text" }),
-  ),
-  pdf_core_tables: Schema.optional(
-    Schema.declare(isTextFunction, { identifier: "pdf_core_tables" }),
-  ),
-  pdf_core_page_diagnostics: Schema.optional(
-    Schema.declare(isTextFunction, {
-      identifier: "pdf_core_page_diagnostics",
-    }),
-  ),
-  pdf_core_render: Schema.optional(
-    Schema.declare(isRenderFunction, { identifier: "pdf_core_render" }),
   ),
   pdf_core_signatures: Schema.declare(isSignaturesFunction, { identifier: "pdf_core_signatures" }),
   pdf_core_signature_fields: Schema.optional(
@@ -645,6 +626,30 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_revision_complete: Schema.declare(isSignaturesFunction, {
     identifier: "pdf_core_revision_complete",
   }),
+});
+export type PdfSigningExports = typeof PdfSigningExportsSchema.Type;
+
+export const PdfCoreExportsSchema = Schema.Struct({
+  ...PdfSigningExportsSchema.fields,
+  pdf_core_text: Schema.optional(Schema.declare(isTextFunction, { identifier: "pdf_core_text" })),
+  pdf_core_book: Schema.optional(Schema.declare(isBookFunction, { identifier: "pdf_core_book" })),
+  pdf_core_book_plan: Schema.optional(
+    Schema.declare(isBufferFunction, { identifier: "pdf_core_book_plan" }),
+  ),
+  pdf_core_book_planned: Schema.optional(
+    Schema.declare(isBookPlannedFunction, { identifier: "pdf_core_book_planned" }),
+  ),
+  pdf_core_tables: Schema.optional(
+    Schema.declare(isTextFunction, { identifier: "pdf_core_tables" }),
+  ),
+  pdf_core_page_diagnostics: Schema.optional(
+    Schema.declare(isTextFunction, {
+      identifier: "pdf_core_page_diagnostics",
+    }),
+  ),
+  pdf_core_render: Schema.optional(
+    Schema.declare(isRenderFunction, { identifier: "pdf_core_render" }),
+  ),
   pdf_core_document: Schema.optional(
     Schema.declare(isDocumentFunction, { identifier: "pdf_core_document" }),
   ),
@@ -1142,6 +1147,13 @@ export const PdfCoreRevisionChangeKindSchema = Schema.Literals([
   "unknown",
   "formValue",
 ]);
+export const PdfCoreSigningChangeKindSchema = PdfCoreRevisionChangeKindSchema.pick([
+  "signature",
+  "signatureField",
+  "widgetAppearance",
+  "acroForm",
+]);
+export const isSigningChangeKind = Schema.is(PdfCoreSigningChangeKindSchema);
 const ValidationEntries = Schema.Array(
   Schema.Uint8Array.check(Schema.isMinLength(1), Schema.isMaxLength(16 * 1024 * 1024)),
 ).check(Schema.isMaxLength(1024));
