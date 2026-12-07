@@ -1,4 +1,4 @@
-import { LocalClient } from "@signature-kit/browser/client";
+import type { LocalClient } from "@signature-kit/browser/client";
 import { LocalError } from "@signature-kit/engine/rpc";
 import type { LocalErrorCode, PdfSignatureVerification } from "@signature-kit/engine/rpc";
 import { Effect, Redacted, Schema } from "effect";
@@ -102,9 +102,8 @@ const signatureRow = (signature: PdfSignatureVerification, index: number): PdfSi
   format: signature.ltvLevel ?? null,
 });
 
-export const verifyPdfFile = (file: File) =>
+export const verifyPdfFile = (client: LocalClient["Service"], file: File) =>
   Effect.gen(function* () {
-    const client = yield* LocalClient;
     const bytes = yield* fileBytes(file);
     const rows = yield* Effect.acquireUseRelease(
       client.openDocument(bytes),
@@ -137,14 +136,17 @@ export type CertificateReport = typeof CertificateReport.Type;
 
 const dayMillis = 24 * 60 * 60 * 1000;
 
-export const readCertificateFile = (file: File, password: string) =>
+export const readCertificateFile = (
+  client: LocalClient["Service"],
+  file: File,
+  password: Redacted.Redacted<string>,
+) =>
   Effect.gen(function* () {
-    const client = yield* LocalClient;
     const bytes = yield* fileBytes(file);
     const profile = yield* Effect.acquireUseRelease(
       client.openA1({
         pfx: Redacted.make(bytes),
-        password: Redacted.make(password),
+        password,
       }),
       (session) => Effect.succeed(session.profile),
       () => client.closeA1().pipe(Effect.ignore),

@@ -22,7 +22,16 @@ describe("tool pages", () => {
       "rubricar-pdf",
       "verificar-assinatura-pdf",
       "ler-certificado-pfx",
+      "comprimir-pdf",
+      "dividir-pdf",
+      "pdf-para-markdown",
+      "papel-timbrado",
+      "selo-de-assinatura",
+      "pdf-para-jpg",
     ]);
+    expect(new Set(toolPages.map((page) => page.path)).size).toBe(toolPages.length);
+    expect(new Set(toolPages.map((page) => page.title)).size).toBe(toolPages.length);
+    expect(new Set(toolPages.map((page) => page.description)).size).toBe(toolPages.length);
     const paths = prerenderPaths();
     for (const page of toolPages) {
       const path = `/${page.path}`;
@@ -72,6 +81,27 @@ describe("tool pages", () => {
     const certificate = await render("/ler-certificado-pfx");
     expect(certificate).toContain('data-tool="certificate"');
     expect(certificate).toContain('id="tool-certificate-password"');
+    expect(certificate).toMatch(
+      /aria-pressed="false"[^>]*data-password-toggle|data-password-toggle[^>]*aria-pressed="false"/,
+    );
+    expect(certificate).toContain("Mostrar senha");
+    const widgets = [
+      ["/comprimir-pdf", "compress", "tool-compress-pdf"],
+      ["/dividir-pdf", "split", "tool-split-pdf"],
+      ["/pdf-para-markdown", "markdown", "tool-markdown-pdf"],
+      ["/papel-timbrado", "letterhead", "tool-letterhead-design"],
+      ["/selo-de-assinatura", "badge", "tool-badge-variant"],
+      ["/pdf-para-jpg", "jpg", "tool-images-pdf"],
+    ];
+    for (const [path, tool, control] of widgets) {
+      const html = await render(path);
+      expect(html, path).toContain(`data-tool="${tool}"`);
+      expect(html, path).toContain(`id="${control}"`);
+    }
+    const badge = await render("/selo-de-assinatura");
+    expect(badge).toContain("prévia visual, sem assinatura");
+    for (const path of ["/comprimir-pdf", "/dividir-pdf"])
+      expect(await render(path), path).toContain("não altera PDFs assinados");
     const rubric = await render("/rubricar-pdf");
     expect(rubric).toContain('data-signer="rubrica"');
     expect(rubric).toContain("Posição e carimbo");

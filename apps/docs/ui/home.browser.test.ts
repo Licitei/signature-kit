@@ -99,6 +99,28 @@ const verify = (signed: Uint8Array) =>
     }).pipe(Effect.provide(localClientLayer(() => worker)));
   });
 
+const observe = <A>(root: HTMLElement, read: () => A | undefined) =>
+  Effect.callback<A>((resume) => {
+    const observer = new MutationObserver(() => {
+      const value = read();
+      if (value === undefined) return;
+      observer.disconnect();
+      resume(Effect.succeed(value));
+    });
+    const value = read();
+    if (value !== undefined) {
+      resume(Effect.succeed(value));
+      return;
+    }
+    observer.observe(root, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    return Effect.sync(() => observer.disconnect());
+  });
+
 const openSigner = (host: HTMLElement) =>
   Effect.gen(function* () {
     yield* Effect.promise(() =>
@@ -246,59 +268,65 @@ it("paints the PDF core hero and extracts the first page in a browser worker", a
     Effect.scoped(
       Effect.gen(function* () {
         const host = yield* mount("/pdf-core");
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => {
-              const canvas = host.querySelector<HTMLCanvasElement>("[data-pdf-core-hero]");
-              if (canvas === null || canvas.width === 0 || canvas.height === 0) return false;
-              const context = canvas.getContext("2d");
-              if (context === null) return false;
-              return context
-                .getImageData(0, 0, canvas.width, canvas.height)
-                .data.some((byte, index) => index % 4 === 3 && byte !== 0);
-            })
-            .toBe(true),
+        const canvas = yield* observe(
+          host,
+          () =>
+            host.querySelector<HTMLCanvasElement>("[data-pdf-core-hero][data-painted=true]") ??
+            undefined,
         );
-        const input = host.querySelector<HTMLInputElement>("#tool-pdfcore-pdf");
+        expect(canvas.width).toBeGreaterThan(0);
+        expect(
+          canvas
+            .getContext("2d")
+            ?.getImageData(0, 0, canvas.width, canvas.height)
+            .data.some((byte, index) => index % 4 === 3 && byte !== 0),
+        ).toBe(true);
+
+        const tool = yield* observe(
+          host,
+          () =>
+            host.querySelector<HTMLElement>('[data-tool="pdfcore"][data-engine="ready"]') ??
+            undefined,
+        );
+        const input = tool.querySelector<HTMLInputElement>("#tool-pdfcore-pdf");
         if (input === null) return expect.fail("Missing PDF core file input");
 
-        const selectFile = (file: File) => {
+        const extract = (file: File, done: (tool: HTMLElement) => string | undefined) => {
           const selection = new DataTransfer();
           selection.items.add(file);
           input.files = selection.files;
           input.dispatchEvent(new Event("change", { bubbles: true }));
+          return observe(host, () => {
+            const current = host.querySelector<HTMLElement>('[data-tool="pdfcore"]');
+            return current === null ? undefined : done(current);
+          });
         };
 
-        selectFile(new File(["Invalid file"], "invalid.pdf", { type: "application/pdf" }));
-        yield* Effect.promise(() =>
-          expect
-            .poll(
-              () => host.querySelector('[data-tool="pdfcore"] [data-tool-problem]')?.textContent,
-              {
-                timeout: 10000,
-              },
-            )
-            .toContain("Não foi possível extrair texto deste PDF."),
+        const problem = yield* extract(
+          new File(["Invalid file"], "invalid.pdf", { type: "application/pdf" }),
+          (tool) =>
+            tool.dataset.state === "failed"
+              ? (tool.querySelector("[data-tool-problem]")?.textContent ?? undefined)
+              : undefined,
         );
+        expect(problem).toContain("Não foi possível extrair texto deste PDF.");
+
+        const markdown = (expected: string) => (tool: HTMLElement) => {
+          const text = tool.querySelector("[data-pdf-core-markdown]")?.textContent ?? "";
+          return tool.dataset.state === "done" && text.includes(expected) ? text : undefined;
+        };
 
         const imageOnly = yield* Effect.promise(() => load(imageOnlyPdfUrl));
-        selectFile(new File([new Uint8Array(imageOnly)], "image.pdf", { type: "application/pdf" }));
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => host.querySelector("[data-pdf-core-markdown]")?.textContent, {
-              timeout: 10000,
-            })
-            .toBe("A primeira página não contém texto selecionável."),
+        const empty = yield* extract(
+          new File([new Uint8Array(imageOnly)], "image.pdf", { type: "application/pdf" }),
+          markdown("A primeira página não contém texto selecionável."),
         );
+        expect(empty).toBe("A primeira página não contém texto selecionável.");
 
         const bytes = yield* Effect.promise(() => load(pdfUrl));
-        selectFile(new File([new Uint8Array(bytes)], "fixture.pdf", { type: "application/pdf" }));
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => host.querySelector("[data-pdf-core-markdown]")?.textContent, {
-              timeout: 10000,
-            })
-            .toContain("Ação, coração, situação e à margem do edital."),
+        yield* extract(
+          new File([new Uint8Array(bytes)], "fixture.pdf", { type: "application/pdf" }),
+          markdown("Ação, coração, situação e à margem do edital."),
         );
       }),
     ).pipe(Effect.timeout("25 seconds")),

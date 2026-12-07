@@ -13,6 +13,8 @@ import type {
   VarGroup,
 } from "@stylexjs/stylex/lib/types/StyleXTypes";
 import { cx } from "./styles";
+import type { IconName as NavIconName } from "./icons";
+import type { ToolWidgetId } from "./tool-view";
 
 type StyleArg = StyleXArray<
   | null
@@ -573,6 +575,24 @@ const iconPaths = {
   ],
   upload: ["M12 15V4", "M7 9l5-5 5 5", "M5 20h14"],
   lock: ["M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
+  eye: ["M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"],
+  eyeOff: [
+    "M3 3l18 18",
+    "M10.6 6.1A9.7 9.7 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-3.2 3.8",
+    "M6.6 6.6C3.8 8.4 2 12 2 12s4 7 10 7a9.5 9.5 0 0 0 5.4-1.6",
+    "M9.9 9.9a3 3 0 0 0 4.2 4.2",
+  ],
+  compress: ["M4 9h16", "M4 15h16", "M12 3v4l-2-2", "M12 7l2-2", "M12 21v-4l-2 2", "M12 17l2 2"],
+  scissors: [
+    "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+    "M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+    "M8.1 7.9L20 20",
+    "M8.1 16.1L20 4",
+  ],
+  image: ["M4 5h16v14H4z", "M4 16l5-5 4 4 3-3 4 4", "M15 9h.01"],
+  stamp: ["M9 4h6l-1 7h-4z", "M5 15h14v3H5z", "M7 21h10", "M8 11h8v4H8z"],
+  letter: ["M5 3h14v18H5z", "M5 7h14", "M8 11h8", "M8 14h8", "M8 17h5"],
+  markdown: ["M3 6h18v12H3z", "M6 15V9l2.5 3L11 9v6", "M15 9v6", "M13 13l2 2 2-2"],
   terminal: ["M4 17l6-5-6-5", "M12 19h8"],
   menu: ["M4 7h16", "M4 12h16", "M4 17h16"],
   search: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z", "M20 20l-4-4"],
@@ -601,7 +621,7 @@ const iconStyles = stylex.create({
   },
 });
 
-export const icon = <Msg>(h: Html.H<Msg>, name: IconName): View.Input<Msg> =>
+export const icon = <Msg>(h: Html.H<Msg>, name: IconName) =>
   h
     .el("svg")
     .attr("viewBox", "0 0 24 24")
@@ -616,7 +636,7 @@ export type ToolPageLink = {
   readonly kind?: string;
 };
 
-export type ToolId = "verify" | "certificate" | "pdfcore";
+export type ToolId = ToolWidgetId;
 
 export type ToolPage = {
   readonly path: string;
@@ -627,7 +647,7 @@ export type ToolPage = {
   readonly title: string;
   readonly description: string;
   readonly social: string;
-  readonly nav: { readonly label: string; readonly hint: string; readonly glyph: IconName };
+  readonly nav: { readonly label: string; readonly hint: string; readonly glyph: NavIconName };
   readonly eyebrow: string;
   readonly heading: string;
   readonly lead: string;
@@ -1267,12 +1287,625 @@ const certificatePage: ToolPage = {
   },
 };
 
+const pdfTools = {
+  compress: {
+    label: "Comprimir PDF",
+    hint: "Reduza imagens e remova objetos repetidos.",
+    href: "/comprimir-pdf",
+  },
+  split: {
+    label: "Dividir e organizar PDF",
+    hint: "Separe, gire, reordene e remova páginas.",
+    href: "/dividir-pdf",
+  },
+  markdown: {
+    label: "PDF para Markdown",
+    hint: "O texto do documento inteiro em Markdown.",
+    href: "/pdf-para-markdown",
+  },
+  letterhead: {
+    label: "Papel timbrado em PDF",
+    hint: "Cabeçalho e rodapé com os dados da empresa.",
+    href: "/papel-timbrado",
+  },
+  badge: {
+    label: "Selo de assinatura",
+    hint: "Prévia do selo visual que acompanha a assinatura.",
+    href: "/selo-de-assinatura",
+  },
+  images: {
+    label: "PDF para JPG",
+    hint: "Cada página vira uma imagem JPG ou PNG.",
+    href: "/pdf-para-jpg",
+  },
+} satisfies Record<string, ToolPageLink>;
+
+const engine = {
+  pdfCore: {
+    label: "pdf-core, o motor de PDF",
+    hint: "Extração, renderização e escrita de PDF em Rust e WebAssembly.",
+    href: "/pdf-core",
+  },
+  rust: {
+    label: "Por que escrevemos um motor de PDF em Rust",
+    hint: "Os motivos e os números por trás do pdf-core.",
+    href: "/blog/por-que-escrevemos-um-motor-de-pdf-em-rust",
+  },
+  compose: {
+    label: "Composição de PDF",
+    hint: "Gere documentos com cabeçalho, rodapé e timbre pela biblioteca.",
+    href: "/docs/compose",
+  },
+} satisfies Record<string, ToolPageLink>;
+
+const localAside = (done: string, not: string) => ({
+  title: "Processamento local",
+  lead: "Esta ferramenta roda no seu navegador, com o mesmo motor da biblioteca SignatureKit. O arquivo não é enviado a nenhum servidor e some quando você fecha a aba.",
+  link: { label: "Conhecer o pdf-core →", href: engine.pdfCore.href },
+  items: [
+    { title: "O que esta ferramenta faz", body: done, current: true },
+    { title: "O que ela não faz", body: not, current: false },
+    {
+      title: "PDFs assinados",
+      body: "Um PDF com assinatura digital não é alterado. Qualquer mudança no arquivo invalidaria a assinatura.",
+      current: false,
+    },
+  ],
+});
+
+const compressPage: ToolPage = {
+  path: "comprimir-pdf",
+  tone: "light",
+  kind: "compress",
+  anchor: "comprimir",
+  title: "Comprimir PDF online, grátis e sem upload",
+  description:
+    "Reduza o tamanho de um PDF no navegador: escolha a qualidade e a resolução das imagens e baixe o arquivo menor. O PDF não sai do seu dispositivo.",
+  social: "Comprimir PDF",
+  nav: { label: pdfTools.compress.label, hint: pdfTools.compress.hint, glyph: "compress" },
+  eyebrow: "Compressor de PDF",
+  heading: "Deixe o seu PDF menor sem enviá-lo para ninguém.",
+  lead: "Escolha a qualidade das imagens e a resolução máxima. A ferramenta recomprime as imagens, une objetos repetidos e mostra o tamanho antes e depois.",
+  facts: [
+    { glyph: "lock", text: "O PDF não sai do seu dispositivo" },
+    { glyph: "sliders", text: "Qualidade JPEG e resolução ajustáveis" },
+    { glyph: "check", text: "Tamanho antes e depois, com o que mudou" },
+  ],
+  stepsTitle: "Como comprimir um PDF",
+  stepsLead: "Sem cadastro e sem limite de arquivos.",
+  steps: [
+    {
+      title: "Escolha o PDF",
+      body: "Arraste o arquivo ou clique para escolher. A compressão começa com as opções recomendadas.",
+    },
+    {
+      title: "Ajuste a qualidade",
+      body: "Diminua a qualidade JPEG ou a resolução máxima para um arquivo menor, ou aumente para preservar detalhes.",
+    },
+    {
+      title: "Compare os tamanhos",
+      body: "Veja o tamanho antes e depois, quantas imagens foram reduzidas e quantos objetos repetidos foram unidos.",
+    },
+    { title: "Baixe o resultado", body: "Salve o PDF comprimido. O original continua intacto." },
+  ],
+  outcomesTitle: "O que a compressão faz",
+  outcomes: [
+    {
+      title: "Imagens menores",
+      body: "Imagens acima da resolução escolhida são reduzidas e recomprimidas em JPEG.",
+    },
+    {
+      title: "Objetos repetidos",
+      body: "Fontes e imagens idênticas passam a ser gravadas uma única vez.",
+    },
+    {
+      title: "Fluxos recomprimidos",
+      body: "Conteúdo de página e dados internos são comprimidos de novo quando isso reduz o arquivo.",
+    },
+    {
+      title: "Texto preservado",
+      body: "O texto continua selecionável e pesquisável. Só as imagens perdem qualidade.",
+    },
+  ],
+  aside: localAside(
+    "Recomprime imagens, une objetos duplicados e regrava o PDF de forma mais compacta.",
+    "Não faz OCR, não converte texto em imagem e não remove páginas. PDFs que já são compactos podem não diminuir.",
+  ),
+  faqLead: "Quer comprimir PDFs dentro do seu sistema? A biblioteca expõe a mesma função.",
+  faqLink: { label: "Ver a documentação →", href: docs.overview.href },
+  faqs: [
+    {
+      question: "O PDF é enviado para algum servidor?",
+      answer:
+        "Não. O arquivo é lido e comprimido na memória do seu navegador, pelo motor do SignatureKit compilado para WebAssembly.",
+    },
+    {
+      question: "Por que o meu PDF quase não diminuiu?",
+      answer:
+        "A maior parte do tamanho de um PDF costuma vir das imagens. Se o arquivo tem poucas imagens ou elas já estão em baixa resolução, sobra pouco para reduzir.",
+    },
+    {
+      question: "O texto perde qualidade?",
+      answer: "Não. Texto e vetores não mudam. Apenas as imagens são reduzidas e recomprimidas.",
+    },
+    {
+      question: "Posso comprimir um PDF assinado digitalmente?",
+      answer:
+        "Não. Qualquer alteração no arquivo invalida a assinatura digital, por isso a ferramenta não altera PDFs assinados. Comprima antes de assinar.",
+    },
+    {
+      question: "Qual resolução devo escolher?",
+      answer:
+        "150 DPI é um bom equilíbrio para leitura na tela e impressão comum. Use 96 ou 72 DPI para o menor arquivo possível e 300 DPI para impressão de qualidade.",
+    },
+  ],
+  related: [pdfTools.split, pdfTools.images, engine.pdfCore, tool.sign],
+  app: {
+    name: "Compressor de PDF do SignatureKit",
+    howTo: "Como comprimir um PDF no navegador",
+    totalTime: "PT1M",
+  },
+};
+
+const splitPage: ToolPage = {
+  path: "dividir-pdf",
+  tone: "light",
+  kind: "split",
+  anchor: "dividir",
+  title: "Dividir PDF online: separar, girar e remover páginas",
+  description:
+    "Divida um PDF em vários arquivos, extraia páginas, gire, reordene ou remova páginas no navegador. O arquivo não é enviado a nenhum servidor.",
+  social: "Dividir e organizar PDF",
+  nav: { label: pdfTools.split.label, hint: pdfTools.split.hint, glyph: "scissors" },
+  eyebrow: "Divisor de PDF",
+  heading: "Separe, gire e reorganize as páginas de um PDF.",
+  lead: "Veja as miniaturas das páginas e escolha quais manter, em que ordem e em que rotação. Depois, baixe um PDF único ou divida em vários arquivos.",
+  facts: [
+    { glyph: "lock", text: "O PDF não sai do seu dispositivo" },
+    { glyph: "scissors", text: "Divide a cada N páginas" },
+    { glyph: "check", text: "Gira, remove e reordena com miniaturas" },
+  ],
+  stepsTitle: "Como dividir um PDF",
+  stepsLead: "Sem cadastro e sem marca-d'água.",
+  steps: [
+    {
+      title: "Escolha o PDF",
+      body: "As miniaturas das páginas aparecem logo depois de abrir o arquivo.",
+    },
+    {
+      title: "Organize as páginas",
+      body: "Gire, remova ou mude a ordem de cada página pelos botões abaixo da miniatura.",
+    },
+    {
+      title: "Escolha o resultado",
+      body: "Gere um PDF com as páginas mantidas ou divida o documento em arquivos com o número de páginas que você quiser.",
+    },
+    { title: "Baixe os arquivos", body: "Cada parte tem o seu próprio botão de download." },
+  ],
+  outcomesTitle: "O que você pode fazer",
+  outcomes: [
+    {
+      title: "Extrair páginas",
+      body: "Remova as páginas que não interessam e baixe só as que ficaram.",
+    },
+    {
+      title: "Dividir em partes",
+      body: "Separe o documento em arquivos de uma, duas ou quantas páginas precisar.",
+    },
+    {
+      title: "Girar páginas",
+      body: "Corrija páginas digitalizadas de lado ou de cabeça para baixo.",
+    },
+    { title: "Reordenar", body: "Mude a posição de cada página antes de gerar o arquivo." },
+  ],
+  aside: localAside(
+    "Seleciona, gira, reordena e divide as páginas, mantendo o conteúdo de cada uma como está.",
+    "Não junta PDFs diferentes, não edita o conteúdo das páginas e mostra miniaturas só das 60 primeiras páginas.",
+  ),
+  faqLead: "Precisa dividir PDFs no seu sistema? A biblioteca expõe as mesmas operações.",
+  faqLink: { label: "Ver a documentação →", href: docs.overview.href },
+  faqs: [
+    {
+      question: "O PDF é enviado para algum servidor?",
+      answer: "Não. As páginas são lidas, desenhadas e regravadas no seu navegador.",
+    },
+    {
+      question: "A qualidade das páginas muda?",
+      answer:
+        "Não. As páginas são copiadas como estão, sem conversão em imagem. O texto continua selecionável.",
+    },
+    {
+      question: "Posso dividir um PDF assinado digitalmente?",
+      answer:
+        "Não. Separar ou girar páginas muda o arquivo e invalidaria a assinatura, por isso a ferramenta não altera PDFs assinados.",
+    },
+    {
+      question: "Como extraio uma única página?",
+      answer:
+        "Remova todas as outras páginas e gere o PDF, ou divida o documento a cada uma página e baixe só a parte que interessa.",
+    },
+    {
+      question: "Dá para juntar vários PDFs em um?",
+      answer: "Ainda não. Esta ferramenta trabalha com um PDF por vez.",
+    },
+  ],
+  related: [pdfTools.compress, pdfTools.images, pdfTools.markdown, engine.pdfCore],
+  app: {
+    name: "Divisor de PDF do SignatureKit",
+    howTo: "Como dividir e organizar as páginas de um PDF",
+    totalTime: "PT2M",
+  },
+};
+
+const markdownPage: ToolPage = {
+  path: "pdf-para-markdown",
+  tone: "light",
+  kind: "markdown",
+  anchor: "converter",
+  title: "Converter PDF em Markdown online, grátis",
+  description:
+    "Extraia o texto de todas as páginas de um PDF em Markdown, com títulos, listas e parágrafos. Copie ou baixe o .md. Tudo roda no seu navegador.",
+  social: "PDF para Markdown",
+  nav: { label: pdfTools.markdown.label, hint: pdfTools.markdown.hint, glyph: "markdown" },
+  eyebrow: "Conversor de PDF para Markdown",
+  heading: "Transforme um PDF em Markdown.",
+  lead: "O pdf-core lê o texto em ordem de leitura, reconhece títulos, listas e parágrafos e devolve Markdown pronto para colar em documentação, wikis ou prompts de IA.",
+  facts: [
+    { glyph: "lock", text: "O PDF não sai do seu dispositivo" },
+    { glyph: "file", text: "Todas as páginas, em ordem de leitura" },
+    { glyph: "copy", text: "Copie ou baixe o arquivo .md" },
+  ],
+  stepsTitle: "Como converter PDF em Markdown",
+  stepsLead: "Sem cadastro e sem limite de páginas.",
+  steps: [
+    { title: "Escolha o PDF", body: "Arraste o arquivo ou clique para escolher." },
+    {
+      title: "Aguarde a extração",
+      body: "O texto de cada página é extraído no navegador. As páginas são separadas por uma linha horizontal.",
+    },
+    {
+      title: "Copie ou baixe",
+      body: "Copie o Markdown com um clique ou baixe o arquivo .md com o mesmo nome do PDF.",
+    },
+  ],
+  outcomesTitle: "O que a conversão entrega",
+  outcomes: [
+    { title: "Títulos", body: "Trechos em fonte maior viram títulos em Markdown." },
+    { title: "Listas", body: "Itens com marcadores ou números viram listas." },
+    {
+      title: "Parágrafos inteiros",
+      body: "Linhas quebradas no meio da frase são reunidas no mesmo parágrafo.",
+    },
+    {
+      title: "Ordem de leitura",
+      body: "Documentos em colunas são lidos coluna por coluna, não linha por linha.",
+    },
+  ],
+  aside: localAside(
+    "Extrai o texto selecionável de todas as páginas e o organiza em Markdown.",
+    "Não faz OCR: PDFs escaneados, só com imagens, não têm texto para extrair. Tabelas complexas podem perder a estrutura.",
+  ),
+  faqLead: "Quer extrair texto de PDFs no seu sistema? A biblioteca expõe a mesma extração.",
+  faqLink: { label: "Conhecer o pdf-core →", href: engine.pdfCore.href },
+  faqs: [
+    {
+      question: "O PDF é enviado para algum servidor?",
+      answer:
+        "Não. A extração roda em um Web Worker no seu navegador, com o pdf-core compilado para WebAssembly.",
+    },
+    {
+      question: "Funciona com PDF escaneado?",
+      answer:
+        "Não. Um PDF escaneado é uma imagem de cada página, sem texto selecionável. Nesse caso a ferramenta mostra quantas páginas ficaram sem texto.",
+    },
+    {
+      question: "Por que usar Markdown?",
+      answer:
+        "Markdown preserva a estrutura do texto, como títulos e listas, em um formato simples que editores, wikis e modelos de IA leem bem.",
+    },
+    {
+      question: "Imagens e tabelas entram no Markdown?",
+      answer:
+        "Imagens não. Tabelas simples saem como texto em linhas. A ferramenta foca no texto do documento.",
+    },
+  ],
+  related: [engine.pdfCore, engine.rust, pdfTools.split, pdfTools.images],
+  app: {
+    name: "Conversor de PDF para Markdown do SignatureKit",
+    howTo: "Como converter um PDF em Markdown",
+    totalTime: "PT1M",
+  },
+};
+
+const letterheadPage: ToolPage = {
+  path: "papel-timbrado",
+  tone: "light",
+  kind: "letterhead",
+  anchor: "criar",
+  title: "Papel timbrado em PDF: gerador online e grátis",
+  description:
+    "Crie papel timbrado em PDF com nome, CNPJ, endereço, contatos, cor e logo da empresa. Escolha entre cinco modelos e baixe o PDF. Sem cadastro.",
+  social: "Papel timbrado em PDF",
+  nav: { label: pdfTools.letterhead.label, hint: pdfTools.letterhead.hint, glyph: "letter" },
+  eyebrow: "Gerador de papel timbrado",
+  heading: "Crie o papel timbrado da sua empresa em PDF.",
+  lead: "Preencha os dados da empresa, escolha um modelo e uma cor, envie o logo e veja a prévia na hora. O PDF é gerado no seu navegador.",
+  facts: [
+    { glyph: "lock", text: "Dados e logo ficam no seu dispositivo" },
+    { glyph: "letter", text: "Cinco modelos de cabeçalho e rodapé" },
+    { glyph: "check", text: "Prévia ao vivo da primeira página" },
+  ],
+  stepsTitle: "Como criar o papel timbrado",
+  stepsLead: "Leva menos de um minuto.",
+  steps: [
+    {
+      title: "Preencha os dados",
+      body: "Nome da empresa, CNPJ, endereço e os contatos que devem aparecer no timbre.",
+    },
+    {
+      title: "Escolha o modelo e a cor",
+      body: "Clássico, faixa no topo, faixa lateral, minimalista ou formal, na cor da sua marca.",
+    },
+    {
+      title: "Envie o logo",
+      body: "Um arquivo PNG ou JPEG. Ele é ajustado ao espaço do cabeçalho.",
+    },
+    {
+      title: "Baixe o PDF",
+      body: "O PDF de exemplo traz o timbre em todas as páginas, com numeração.",
+    },
+  ],
+  outcomesTitle: "O que vai no timbre",
+  outcomes: [
+    { title: "Identificação", body: "Nome da empresa e CNPJ em todas as páginas." },
+    { title: "Contatos", body: "Endereço, telefone, e-mail e site." },
+    { title: "Marca", body: "Logo, cor principal e um slogan opcional." },
+    { title: "Numeração", body: "Página atual e total de páginas em cada folha." },
+  ],
+  aside: {
+    title: "Do modelo ao seu sistema",
+    lead: "O timbre desta página é composto pelas mesmas funções públicas da biblioteca SignatureKit. No seu sistema, você gera propostas, contratos e relatórios com o mesmo cabeçalho e rodapé.",
+    link: { label: "Ver a composição de PDF →", href: engine.compose.href },
+    items: [
+      {
+        title: "O que esta ferramenta faz",
+        body: "Gera um PDF de exemplo com o timbre aplicado, pronto para conferir e baixar.",
+        current: true,
+      },
+      {
+        title: "O que ela não faz",
+        body: "Não aplica o timbre em um PDF que você já tem e não gera arquivo do Word.",
+        current: false,
+      },
+      {
+        title: "CNPJ validado",
+        body: "O CNPJ precisa ter dígitos verificadores corretos, inclusive no novo formato alfanumérico.",
+        current: false,
+      },
+    ],
+  },
+  faqLead: "Quer gerar documentos com timbre no seu sistema? A biblioteca compõe o PDF.",
+  faqLink: { label: "Ver a composição de PDF →", href: engine.compose.href },
+  faqs: [
+    {
+      question: "Os dados da empresa são enviados para algum servidor?",
+      answer: "Não. O PDF é composto no seu navegador. Nada do que você digita sai do dispositivo.",
+    },
+    {
+      question: "Posso usar o PDF gerado como modelo no Word?",
+      answer:
+        "O resultado é um PDF. Para escrever sobre ele, use um editor de PDF ou gere os documentos pela biblioteca, que aplica o timbre automaticamente.",
+    },
+    {
+      question: "Que formato de logo devo usar?",
+      answer: "PNG ou JPEG. PNG com fundo transparente fica melhor nos modelos com faixa colorida.",
+    },
+    {
+      question: "Por que o CNPJ é recusado?",
+      answer:
+        "A ferramenta confere os dígitos verificadores. Digite o CNPJ completo no formato 00.000.000/0000-00.",
+    },
+  ],
+  related: [engine.compose, pdfTools.badge, tool.sign, pdfTools.compress],
+  app: {
+    name: "Gerador de papel timbrado do SignatureKit",
+    howTo: "Como criar papel timbrado em PDF",
+    totalTime: "PT2M",
+  },
+};
+
+const badgePage: ToolPage = {
+  path: "selo-de-assinatura",
+  tone: "light",
+  kind: "badge",
+  anchor: "selo",
+  title: "Selo de assinatura digital: prévia e personalização",
+  description:
+    "Veja como fica o selo visual da assinatura digital no PDF: formato, cores, logo, signatário e data. Prévia visual, sem assinatura e sem certificado.",
+  social: "Selo de assinatura",
+  nav: { label: pdfTools.badge.label, hint: pdfTools.badge.hint, glyph: "stamp" },
+  eyebrow: "Prévia do selo de assinatura",
+  heading: "Veja como o selo da assinatura aparece no PDF.",
+  lead: "O selo é a parte visível de uma assinatura digital: signatário, documento, data e onde verificar. Ajuste o formato, as cores e o logo e veja a prévia visual, sem assinatura, em uma página de exemplo.",
+  facts: [
+    { glyph: "lock", text: "Prévia visual, sem assinatura e sem certificado" },
+    { glyph: "stamp", text: "Formato completo ou compacto" },
+    { glyph: "check", text: "Cores e logo da sua marca" },
+  ],
+  stepsTitle: "Como personalizar o selo",
+  stepsLead: "A prévia muda a cada ajuste.",
+  steps: [
+    {
+      title: "Escolha o formato",
+      body: "O completo traz todas as linhas. O compacto cabe em espaços menores, como rodapés.",
+    },
+    {
+      title: "Preencha os dados",
+      body: "Nome do signatário, CPF ou CNPJ, autoridade certificadora e data. O CPF aparece mascarado.",
+    },
+    { title: "Ajuste cores e logo", body: "Use a cor de destaque e o logo da sua marca." },
+    {
+      title: "Assine de verdade",
+      body: "Para aplicar o selo com uma assinatura digital, use a página de assinatura com o seu certificado A1.",
+    },
+  ],
+  outcomesTitle: "O que o selo mostra",
+  outcomes: [
+    { title: "Signatário", body: "Nome do titular do certificado, em destaque." },
+    {
+      title: "Documento",
+      body: "CPF mascarado ou CNPJ completo, e a organização quando houver.",
+    },
+    {
+      title: "Data e emissor",
+      body: "Quando foi assinado e qual autoridade emitiu o certificado.",
+    },
+    {
+      title: "Onde verificar",
+      body: "A base legal e o link para o Validar do ITI, o verificador oficial.",
+    },
+  ],
+  aside: {
+    title: "Selo não é assinatura",
+    lead: "O selo é só a aparência. O que dá validade jurídica é a assinatura digital embutida no PDF com um certificado ICP-Brasil. Esta página mostra uma prévia visual, sem assinatura.",
+    link: { label: "Assinar um PDF com certificado A1 →", href: tool.sign.href },
+    items: [
+      {
+        title: "O que esta ferramenta faz",
+        body: "Desenha o selo em uma página de exemplo para você conferir layout, cores e logo.",
+        current: true,
+      },
+      {
+        title: "O que ela não faz",
+        body: "Não assina o PDF, não usa certificado e não gera um documento com validade jurídica.",
+        current: false,
+      },
+      {
+        title: "Na assinatura real",
+        body: "Os dados do selo vêm do certificado A1 usado para assinar, e a data vem do momento da assinatura.",
+        current: false,
+      },
+    ],
+  },
+  faqLead: "Quer assinar PDFs com selo no seu sistema? A biblioteca desenha o selo ao assinar.",
+  faqLink: { label: "Ver a documentação →", href: docs.overview.href },
+  faqs: [
+    {
+      question: "O PDF de prévia tem assinatura digital?",
+      answer:
+        "Não. É uma prévia visual, sem assinatura e sem certificado. Para assinar, use a página de assinatura com o seu certificado A1.",
+    },
+    {
+      question: "Por que o CPF aparece mascarado?",
+      answer:
+        "Para proteger o signatário, o selo mostra só os dígitos do meio do CPF. O CNPJ, que é público, aparece completo.",
+    },
+    {
+      question: "Posso pôr o logo da empresa no selo?",
+      answer: "Sim. Use um PNG ou JPEG de até 256 KB.",
+    },
+    {
+      question: "Qual formato escolher?",
+      answer:
+        "O completo, de 220 por 70 pontos, para assinaturas em destaque. O compacto, de 155 por 48 pontos, para rodapés e campos pequenos.",
+    },
+  ],
+  related: [tool.sign, tool.verify, pdfTools.letterhead, blog.niveis],
+  app: {
+    name: "Prévia de selo de assinatura do SignatureKit",
+    howTo: "Como personalizar o selo visual de uma assinatura digital",
+    totalTime: "PT1M",
+  },
+};
+
+const imagesPage: ToolPage = {
+  path: "pdf-para-jpg",
+  tone: "light",
+  kind: "jpg",
+  anchor: "converter",
+  title: "Converter PDF em JPG online, grátis e sem upload",
+  description:
+    "Transforme as páginas de um PDF em imagens JPG ou PNG, na resolução que você escolher. A conversão acontece no navegador, sem enviar o arquivo.",
+  social: "PDF para JPG",
+  nav: { label: pdfTools.images.label, hint: pdfTools.images.hint, glyph: "image" },
+  eyebrow: "Conversor de PDF para imagem",
+  heading: "Converta as páginas de um PDF em imagens.",
+  lead: "Escolha o formato, a resolução e as páginas. Cada página vira uma imagem JPG ou PNG que você baixa separadamente.",
+  facts: [
+    { glyph: "lock", text: "O PDF não sai do seu dispositivo" },
+    { glyph: "image", text: "JPG ou PNG, de 72 a 300 DPI" },
+    { glyph: "check", text: "Todas as páginas ou só as que você escolher" },
+  ],
+  stepsTitle: "Como converter PDF em JPG",
+  stepsLead: "Sem cadastro e sem marca-d'água.",
+  steps: [
+    { title: "Escolha o PDF", body: "Arraste o arquivo ou clique para escolher." },
+    {
+      title: "Defina formato e resolução",
+      body: "JPG para arquivos menores, PNG para texto nítido. 150 DPI serve para a tela, 300 DPI para impressão.",
+    },
+    {
+      title: "Escolha as páginas",
+      body: "Deixe em branco para converter todas ou informe intervalos, como 1-3, 5.",
+    },
+    { title: "Baixe as imagens", body: "Cada página tem o seu botão de download." },
+  ],
+  outcomesTitle: "O que a conversão entrega",
+  outcomes: [
+    { title: "Uma imagem por página", body: "Com o nome do PDF e o número da página." },
+    {
+      title: "Resolução escolhida",
+      body: "As dimensões em pixels aparecem ao lado de cada imagem.",
+    },
+    { title: "Fundo branco", body: "Páginas sem fundo ganham fundo branco no JPG." },
+    { title: "Qualidade ajustável", body: "Controle a compressão do JPG antes de converter." },
+  ],
+  aside: localAside(
+    "Desenha cada página com o motor do SignatureKit e salva como imagem.",
+    "Não compacta as imagens em um .zip: cada página é baixada separadamente.",
+  ),
+  faqLead: "Precisa renderizar páginas de PDF no seu sistema? A biblioteca faz o mesmo.",
+  faqLink: { label: "Conhecer o pdf-core →", href: engine.pdfCore.href },
+  faqs: [
+    {
+      question: "O PDF é enviado para algum servidor?",
+      answer: "Não. As páginas são desenhadas no seu navegador e as imagens nunca saem dele.",
+    },
+    {
+      question: "JPG ou PNG?",
+      answer:
+        "JPG gera arquivos menores e serve bem para fotos e páginas digitalizadas. PNG mantém texto e linhas nítidos, com arquivos maiores.",
+    },
+    {
+      question: "Qual resolução devo usar?",
+      answer:
+        "150 DPI para ver na tela e compartilhar. 300 DPI para imprimir. Resoluções altas geram imagens grandes em páginas grandes.",
+    },
+    {
+      question: "Dá para baixar tudo em um .zip?",
+      answer: "Ainda não. Cada imagem tem o seu próprio botão de download.",
+    },
+  ],
+  related: [pdfTools.compress, pdfTools.split, pdfTools.markdown, engine.pdfCore],
+  app: {
+    name: "Conversor de PDF para JPG do SignatureKit",
+    howTo: "Como converter as páginas de um PDF em imagens JPG",
+    totalTime: "PT1M",
+  },
+};
+
 export const toolPages: ReadonlyArray<ToolPage> = [
   signFreePage,
   batchPage,
   rubricPage,
   verifyPage,
   certificatePage,
+  compressPage,
+  splitPage,
+  markdownPage,
+  letterheadPage,
+  badgePage,
+  imagesPage,
 ];
 
 export const toolPageAt = (route: string) => toolPages.find((page) => `/${page.path}` === route);
@@ -1696,7 +2329,7 @@ export const toolLanding = <Msg>(
         h.h1.attr("class", cx(landing.signTitle, light && pages.titleLight)).children(page.heading),
         h.p.attr("class", cx(landing.signLead, light && pages.leadLight)).children(page.lead),
       );
-  if (page.kind === "verify")
+  if (page.kind !== "signer" && page.kind !== "certificate")
     return [
       h.section
         .attr("class", cx(pages.lightHero))
