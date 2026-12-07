@@ -3,11 +3,7 @@ import type { A1Hash } from "./a1-certificate.js";
 import { checkTimestampSha256Imprint } from "./cms/timestamp-imprint.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import { MAX_PDF_CORE_SIGNATURE_CONTENTS } from "./wasm/config.js";
-import type {
-  PdfCoreNewSignatureFields,
-  PdfCorePreparedUpdate,
-  PdfCoreSignatureFields,
-} from "./wasm/config.js";
+import type { PdfCoreNewSignatureFields, PdfCoreSignatureFields } from "./wasm/config.js";
 import { Clock, Context, Effect, HashMap, Layer, Option, Ref, Schema, Semaphore } from "effect";
 import { sha256 } from "./crypto/primitives/sha256.js";
 import { A1Sessions, Documents, PdfEngine } from "./engine.js";
@@ -21,16 +17,18 @@ import type {
   PdfReceipt,
   RevisionRef,
 } from "./rpc.js";
+import { ComposeRuntime } from "./compose.js";
 import { makeLocalCompute, prepareErrorCode, SignaturePool } from "./signature-compute.js";
 import { resolveSignaturePlacement } from "./signature-placement.js";
-import type { SignatureComputeService } from "./signature-compute.js";
+import type { SignComputeInput, SignatureComputeService } from "./signature-compute.js";
 
 const PREPARED_HEADER_BYTES = 36;
 const PREWARM_SESSION = "00000000-0000-4000-8000-000000000000";
-const digestLengths = { "SHA-256": 32, "SHA-384": 48, "SHA-512": 64 } satisfies Record<
-  A1Hash,
-  number
->;
+const digestLengths = {
+  "SHA-256": 32,
+  "SHA-384": 48,
+  "SHA-512": 64,
+} satisfies Record<A1Hash, number>;
 
 type PreparationAllocation = {
   readonly identity: symbol;
@@ -83,7 +81,7 @@ type Preparation = {
   readonly key: string;
   readonly source: PdfRevision;
   readonly compute: SignatureComputeService;
-  readonly prepared: PdfCorePreparedUpdate;
+  readonly prepared: SignComputeInput["prepared"];
   readonly digest: Uint8Array;
 };
 
@@ -104,7 +102,8 @@ export const pdfSignaturesLayer = Layer.effect(
     const a1 = yield* A1Sessions;
     const engine = yield* PdfEngine;
     const core = yield* PdfCore;
-    const local = makeLocalCompute(a1);
+    const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
+    const local = yield* makeLocalCompute(a1, composeRuntime);
     const pool = Option.getOrUndefined(yield* Effect.serviceOption(SignaturePool));
     const entries = yield* Ref.make<HashMap.HashMap<PreparationId, Entry> | undefined>(
       HashMap.empty(),
@@ -227,7 +226,7 @@ export const pdfSignaturesLayer = Layer.effect(
             const sourceLength = source.byteLength;
             const compute = allocation?.compute ?? pool ?? local;
             const key = `${revision.handle}/${crypto.randomUUID()}`;
-            const { widget, appearance, prepared } = yield* compute
+            const { widget, prepared } = yield* compute
               .prepare(
                 { key, revision: source },
                 {
@@ -238,6 +237,7 @@ export const pdfSignaturesLayer = Layer.effect(
                     now.toISOString().slice(0, 10),
                   ],
                   date: "D:" + now.toISOString().slice(0, 19).replace(/[-:T]/g, "") + "Z",
+                  ...(options.appearance.kind === "badge" ? { profile, signedAt: now } : {}),
                   contentsCapacity,
                   hash: source[prefersCheckpoint] ? undefined : certificate.hash,
                 },
@@ -293,7 +293,7 @@ export const pdfSignaturesLayer = Layer.effect(
                     field.kind === "create"
                       ? [field.kind, field.name, field.page, field.rect]
                       : [field.kind, field.name],
-                    appearance,
+                    options.appearance.kind,
                     policy,
                     certificate.hash,
                     hex(digest),

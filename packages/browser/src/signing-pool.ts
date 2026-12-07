@@ -14,6 +14,7 @@ import {
 import * as RpcClient from "effect/rpc/RpcClient";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { A1Sessions } from "@signature-kit/engine/engine";
+import { ComposeRuntime } from "@signature-kit/engine/compose";
 import type { A1SessionBinding } from "@signature-kit/engine/rpc";
 import {
   SignaturePool,
@@ -76,7 +77,8 @@ export const signingPoolLayer = (
       );
       const a1 = yield* A1Sessions;
       const loadModule = yield* PdfCoreModuleLoader;
-      const local = makeLocalCompute(a1);
+      const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
+      const local = yield* makeLocalCompute(a1, composeRuntime);
       const scope = yield* Effect.scope;
       const started = yield* Deferred.make<ReadonlyArray<Helper>>();
       const scheduler = yield* Ref.make<Scheduler>({

@@ -198,7 +198,7 @@ impl<'data> Entropy<'data> {
     fn fill(&mut self, width: u32) {
         if self.count < width
             && let Some((chunk, remaining)) = self.data.split_first_chunk::<4>()
-            && !chunk.contains(&255)
+            && !has_stuffed_byte(*chunk)
         {
             self.register = (self.register << 32_u32) | u64::from(u32::from_be_bytes(*chunk));
             self.data = remaining;
@@ -853,4 +853,9 @@ fn segment<'data>(data: &mut &'data [u8]) -> Option<&'data [u8]> {
     let (body, rest) = tail.split_at_checked(length)?;
     *data = rest;
     Some(body)
+}
+
+const fn has_stuffed_byte(chunk: [u8; 4]) -> bool {
+    let inverted = !u32::from_be_bytes(chunk);
+    inverted.wrapping_sub(0x0101_0101) & !inverted & 0x8080_8080 != 0
 }

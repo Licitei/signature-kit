@@ -17,7 +17,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
 import type { Effect } from "effect";
-import { ComposeOptionsSchema, DocumentSchema } from "./composition/config.js";
+import { ComposeOptionsSchema, DocumentSchema, ThemeSchema } from "./composition/config.js";
 
 export const RpcMethod = Schema.Literals([
   "Hello",
@@ -153,7 +153,7 @@ export class LocalTelemetry extends Context.Service<
   }
 >()("@signature-kit/engine/LocalTelemetry") {}
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -270,12 +270,44 @@ export const PreparationId = Sha256.pipe(Schema.brand("LocalPdfPreparationId"));
 export type PreparationId = (typeof PreparationId)["Type"];
 
 const PdfSigningPolicy = Schema.Literals(["cades", "icpBrasilAdRbV11"]);
+const BadgeText = Schema.NonEmptyString.check(Schema.isMaxLength(256));
+
+export const PdfSignatureBadgeContentSchema = Schema.Struct({
+  signerName: Schema.optional(BadgeText),
+  documentId: Schema.optional(
+    Schema.String.check(
+      Schema.isPattern(
+        /^(?:\d{11}|\d{3}\.\d{3}\.\d{3}-\d{2}|\d{14}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})$/,
+      ),
+    ),
+  ),
+  organization: Schema.optional(BadgeText),
+  issuerName: Schema.optional(BadgeText),
+  signingTime: Schema.optional(Schema.Date),
+  legalBasis: Schema.optional(BadgeText),
+  verificationLabel: Schema.optional(BadgeText),
+  verificationUrl: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\/[^\s]+$/))),
+});
+export type PdfSignatureBadgeContent = (typeof PdfSignatureBadgeContentSchema)["Type"];
+
+export const PdfSignatureBadgeSchema = Schema.Struct({
+  kind: Schema.Literal("badge"),
+  variant: Schema.optional(Schema.Literals(["auto", "full", "compact"])),
+  content: Schema.optional(PdfSignatureBadgeContentSchema),
+  theme: Schema.optional(ThemeSchema.mapFields(({ fontFamily: _fontFamily, ...colors }) => colors)),
+  logo: Schema.optional(
+    Schema.Uint8Array.check(Schema.isMinLength(1), Schema.isMaxLength(256 * 1024)),
+  ),
+});
+export type PdfSignatureBadge = (typeof PdfSignatureBadgeSchema)["Type"];
+
 const PdfAppearance = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("none") }),
   Schema.Struct({
     kind: Schema.Literal("visible"),
     lines: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(12))),
   }),
+  PdfSignatureBadgeSchema,
 ]);
 
 export type PdfSignatureFields = (typeof PdfCoreSignatureFieldsSchema)["Type"];

@@ -28,6 +28,7 @@ import {
 } from "@signature-kit/engine/signing-helper";
 import { localTelemetryLayer, TelemetryOptionsSchema } from "@signature-kit/engine/telemetry";
 import { pdfCoreModuleLoaderBrowserLayer } from "@signature-kit/engine/wasm/browser";
+import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import {
   PdfCoreModule,
   pdfCoreLazyModuleLayer,
@@ -161,6 +162,7 @@ export const localWorkerRuntime = <E>(
           Layer.provide(options.resumeBatches === true ? resumeLayer : Layer.empty),
           Layer.provide(pool ?? Layer.empty),
           Layer.provide(pdfSignaturesLayer),
+          Layer.provide(composeBrowserLayer),
           Layer.provide(pdfEngineLayer),
           Layer.provide(localRuntimeLayer()),
           Layer.provide(pdfCoreLazyModuleLayer),
@@ -196,9 +198,11 @@ export const signingHelperWorker = (bootstrap: unknown) =>
           Layer.provide(
             signingHelperHandlersLayer.pipe(
               Layer.provide(pdfSignaturesLayer),
+              Layer.provide(composeBrowserLayer),
               Layer.provide(pdfEngineLayer),
               Layer.provide(localRuntimeLayer()),
               Layer.provide(pdfCoreModuleLayer),
+              Layer.provide(composeBrowserLayer),
               Layer.provide(Layer.succeed(PdfCoreModule, module)),
             ),
           ),

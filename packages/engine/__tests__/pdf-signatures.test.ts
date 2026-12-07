@@ -1,16 +1,18 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Clock, Effect, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
 import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
 import { embedPreparedSignature } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
+import { badgeVariant, formatBadgeDocumentId } from "../src/signature-badge.js";
 import type { A1Hash } from "../src/a1-certificate.js";
 import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
 
@@ -20,6 +22,7 @@ const signingLayer = (options?: Parameters<typeof localRuntimeLayer>[0]) =>
     Layer.provideMerge(pdfEngineLayer),
     Layer.provideMerge(localRuntimeLayer(options)),
     Layer.provideMerge(wasm),
+    Layer.provideMerge(composeFileLayer.pipe(Layer.provide(NodeServices.layer))),
   );
 const layer = signingLayer();
 const password = Redacted.make("changeit");
@@ -56,7 +59,144 @@ const fingerprint = (bytes: Uint8Array) =>
     ).join(""),
   );
 
+const saveBadge = (variant: "full" | "compact", pdf: Uint8Array) =>
+  Effect.promise(async () => {
+    const dir = process.env.SIGNATURE_KIT_BADGE_ARTIFACTS;
+    if (dir !== undefined) await writeFile(`${dir}/${variant}.pdf`, pdf);
+  });
+
 describe("local PDF signatures", () => {
+  it.effect(
+    "embeds a vector ICP-Brasil badge with masked identity, text, and verification link",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(now.getTime());
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const verification = yield* PdfVerification;
+        const a1 = yield* A1Sessions;
+        const core = yield* PdfCore;
+        const session = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
+        const source = yield* documents.open(yield* readPdfFixture());
+        const preparation = yield* pdf.prepare(source, {
+          ...options(session),
+          field: { kind: "create", name: "Badge", page: 0, rect: [32, 28, 252, 98] },
+          appearance: { kind: "badge" },
+        });
+        const receipt = yield* pdf.confirm(preparation.preparationId);
+        const signed = yield* documents.export(receipt.signedRevision.handle);
+        const report = yield* verification.verify(receipt.signedRevision);
+        expect(report.signatures).toMatchObject([
+          { integrity: "valid", coverage: { kind: "wholeFile" } },
+        ]);
+        yield* saveBadge("full", signed);
+        const [sourceDisplay] = yield* core.renderPages(yield* readPdfFixture(), {
+          pageIndexes: [0],
+          scale: 1,
+        });
+        const [display] = yield* core.renderPages(signed, { pageIndexes: [0], scale: 1 });
+        expect(display?.ops.byteLength).toBeGreaterThan(sourceDisplay?.ops.byteLength ?? Infinity);
+        const preview = yield* documents.export(preparation.previewRevision.handle);
+        const inspection = yield* core.inspect(preview, { text: true, links: true });
+        const [text] = inspection.text;
+        expect(text?.text).toContain(session.profile.subjectName);
+        const row =
+          text?.offsets.findIndex((start, index) =>
+            text.text.slice(start, text.offsets[index + 1]).includes(session.profile.subjectName),
+          ) ?? -1;
+        expect(row).toBeGreaterThanOrEqual(0);
+        expect(text?.rects[row * 5]).toBeGreaterThanOrEqual(32);
+        expect(text?.rects[row * 5 + 1]).toBeGreaterThanOrEqual(28);
+        expect(text?.rects[row * 5 + 2]).toBeLessThanOrEqual(252);
+        expect(text?.rects[row * 5 + 3]).toBeLessThanOrEqual(98);
+        const { profile } = yield* a1.certificate(session);
+        const cpf = profile.brazilian.cpf;
+        expect(cpf).not.toBeNull();
+        expect(inspection.text[0]?.text).toContain(formatBadgeDocumentId(cpf ?? ""));
+        expect(inspection.text[0]?.text).not.toContain(cpf ?? "");
+        expect(inspection.text[0]?.text).toContain(
+          "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)",
+        );
+        const link = inspection.links.find(({ uri }) => uri === "https://validar.iti.gov.br");
+        expect(link?.rect[0]).toBeGreaterThanOrEqual(32);
+        expect(link?.rect[1]).toBeGreaterThanOrEqual(28);
+        expect(link?.rect[2]).toBeLessThanOrEqual(252);
+        expect(link?.rect[3]).toBeLessThanOrEqual(98);
+        yield* verifyIndependently(signed, 1);
+
+        const withField = yield* pdf.addFields(receipt.signedRevision, [
+          { name: "BadgeAgain", page: 0, rect: [280, 28, 500, 98] },
+        ]);
+        const prior = yield* documents.export(withField.handle);
+        yield* TestClock.adjust("1 minute");
+        const second = yield* pdf.prepare(withField, {
+          ...options(session),
+          field: { kind: "existing", name: "BadgeAgain" },
+          appearance: {
+            kind: "badge",
+            content: { signerName: "Márcia Gonçalves" },
+            theme: { accent: "#224177" },
+          },
+        });
+        const secondReceipt = yield* pdf.confirm(second.preparationId);
+        const cosigned = yield* documents.export(secondReceipt.signedRevision.handle);
+        const raw = new TextDecoder().decode(cosigned);
+        expect(raw.match(/\/FontFile2\b/g)).toHaveLength(1);
+        expect(new TextDecoder().decode(cosigned.subarray(prior.length))).not.toContain(
+          "/FontFile2",
+        );
+        expect(raw.match(/\/SKBadge true\b/g)).toHaveLength(2);
+        expect((yield* verification.verify(secondReceipt.signedRevision)).signatures).toHaveLength(
+          2,
+        );
+        yield* verifyIndependently(cosigned, 2);
+      }).pipe(Effect.provide(layer)),
+    30_000,
+  );
+
+  it.effect(
+    "embeds the compact badge variant selected by a small rectangle",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(now.getTime());
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const a1 = yield* A1Sessions;
+        const core = yield* PdfCore;
+        const session = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
+        const source = yield* documents.open(yield* readPdfFixture());
+        const preparation = yield* pdf.prepare(source, {
+          ...options(session),
+          field: {
+            kind: "text",
+            name: "CompactBadge",
+            text: "Declaração de habilitação",
+            position: "below",
+            offset: [0, 200],
+            size: { width: 160, height: 36 },
+          },
+          appearance: {
+            kind: "badge",
+            content: {
+              signerName:
+                "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+            },
+          },
+        });
+        const receipt = yield* pdf.confirm(preparation.preparationId);
+        const signed = yield* documents.export(receipt.signedRevision.handle);
+        yield* saveBadge("compact", signed);
+        yield* verifyIndependently(signed, 1);
+        const inspection = yield* core.inspect(signed, { text: true, links: true });
+        expect(inspection.text[0]?.text).toContain("…");
+        expect(inspection.text[0]?.text).toContain("Assinatura digital qualificada ICP-Brasil");
+        expect(inspection.links.map((link) => link.uri)).toContain("https://validar.iti.gov.br");
+        const [display] = yield* core.renderPages(signed, { pageIndexes: [0], scale: 1 });
+        expect(display?.ops.byteLength).toBeGreaterThan(0);
+      }).pipe(Effect.provide(layer)),
+    30_000,
+  );
+
   it.effect(
     "binds the exact preview, confirms concurrently once, exports, and retains the receipt",
     () =>
@@ -434,4 +574,18 @@ describe("local PDF signatures", () => {
       expect(yield* Clock.currentTimeMillis).toBe(now.getTime());
     }).pipe(Effect.provide(layer)),
   );
+});
+
+describe("signature badge copy", () => {
+  it("masks CPF by exposing only the middle six digits and formats CNPJ in full", () => {
+    expect(formatBadgeDocumentId("00012345600")).toBe("***.123.456-**");
+    expect(formatBadgeDocumentId("12345678000190")).toBe("12.345.678/0001-90");
+  });
+
+  it("selects compact badges for small rectangles", () => {
+    expect(badgeVariant("auto", 220, 70)).toBe("full");
+    expect(badgeVariant("auto", 160, 70)).toBe("compact");
+    expect(badgeVariant("auto", 220, 48)).toBe("compact");
+    expect(badgeVariant("full", 100, 30)).toBe("full");
+  });
 });

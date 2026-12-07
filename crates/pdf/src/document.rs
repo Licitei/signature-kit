@@ -1150,7 +1150,7 @@ impl<'data> Document<'data> {
         self.adopt_catalog(&scan.catalogs, &compressed)
     }
 
-    fn rect(&self, object: &Object) -> Outcome<Option<[f64; 4]>> {
+    pub(crate) fn rect(&self, object: &Object) -> Outcome<Option<[f64; 4]>> {
         let Some(resolved) = lenient(self.follow(object))? else {
             return Ok(None);
         };

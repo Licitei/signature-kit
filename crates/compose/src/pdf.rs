@@ -21,6 +21,7 @@ struct Writer<'data> {
     adjustments: HashMap<u64, String>,
     faces: &'data [Face<'data>],
     fields: BTreeMap<String, u32>,
+    fitted_faces: BTreeSet<usize>,
     glyphs: Vec<GlyphSet>,
     images: &'data [Image<'data>],
     opacities: BTreeMap<u16, u32>,
@@ -120,7 +121,12 @@ impl Writer<'_> {
         let minor = char::from(b'A'.saturating_add(
             u8::try_from(index.checked_rem(26).unwrap_or_default()).unwrap_or_default(),
         ));
-        let base = format!("SKAA{major}{minor}+SignatureKit{index}");
+        let base = if self.fitted_faces.contains(&index) {
+            let tag = String::from_utf8_lossy(&glyphs.subset_tag(face)).into_owned();
+            format!("{tag}+SignatureKit{index}")
+        } else {
+            format!("SKAA{major}{minor}+SignatureKit{index}")
+        };
         let subset = glyphs
             .subset(face, &base)
             .ok_or_else(|| Failure::request("Font cannot be subset"))?;
@@ -273,6 +279,23 @@ impl Writer<'_> {
         area: Area,
         line: &Line,
     ) -> Outcome<()> {
+        if line.fitted {
+            for letter in &line.letters {
+                if self.fitted_faces.insert(letter.style.face) {
+                    let face = self
+                        .faces
+                        .get(letter.style.face)
+                        .ok_or_else(|| Failure::request("Unknown font face"))?;
+                    for character in (' '..='~').chain(
+                        "\u{00c0}\u{00c1}\u{00c2}\u{00c3}\u{00c7}\u{00c9}\u{00ca}\u{00cd}\u{00d3}\u{00d4}\u{00d5}\u{00da}\u{00dc}\u{00e0}\u{00e1}\u{00e2}\u{00e3}\u{00e7}\u{00e9}\u{00ea}\u{00ed}\u{00f3}\u{00f4}\u{00f5}\u{00fa}\u{00fc}\u{00b7}\u{2026}".chars()
+                    ) {
+                        if let Some(gid) = face.glyph(character) {
+                            let _cid = self.cid(letter.style.face, character, gid)?;
+                        }
+                    }
+                }
+            }
+        }
         let y = page.height - area.y - line.baseline();
         let mut previous: Option<TextStyle> = None;
         let mut hex = false;
@@ -655,6 +678,7 @@ pub(crate) fn write(
     let mut writer = Writer {
         adjustments: HashMap::new(),
         faces,
+        fitted_faces: BTreeSet::new(),
         fields: BTreeMap::new(),
         glyphs: faces.iter().map(|_| GlyphSet::default()).collect(),
         images,
@@ -740,7 +764,7 @@ mod tests {
         reason = "paint fixture coordinates stay next to the assertion they describe"
     )]
 
-    use alloc::collections::BTreeMap;
+    use alloc::collections::{BTreeMap, BTreeSet};
     use core::cell::RefCell;
     use core::slice;
     use std::collections::HashMap;
@@ -795,6 +819,7 @@ mod tests {
         let mut writer = Writer {
             adjustments: HashMap::new(),
             faces: slice::from_ref(face),
+            fitted_faces: BTreeSet::new(),
             fields: BTreeMap::new(),
             glyphs: vec![GlyphSet::default()],
             images,

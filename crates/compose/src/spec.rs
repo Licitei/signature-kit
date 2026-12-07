@@ -158,6 +158,10 @@ impl Style {
     pub(crate) const fn column(&self) -> bool {
         self.flags & 1 != 0
     }
+    pub(crate) const fn fit_single_line(&self) -> bool {
+        self.flags & 32 != 0
+    }
+
     pub(crate) const fn keep(&self) -> bool {
         self.flags & 4 != 0
     }

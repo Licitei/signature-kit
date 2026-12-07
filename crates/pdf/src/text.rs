@@ -1,11 +1,13 @@
 use crate::diagnostics::PageScan;
 use crate::display::{Matrix, multiply};
+use crate::edit::form_import::badge_form;
 use crate::num::f64_to_i64;
 use crate::num::widen;
 use alloc::rc::Rc;
 use core::mem;
 use core::ops::Range;
 use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
 
 use crate::document::{Document, Page, Transient};
 use crate::failure::{Failure, FailureCode, Outcome};
@@ -1835,6 +1837,76 @@ pub(crate) fn scan_page(
     extract_page(document, page, limits, capture, session, Some(scan)).map(drop)
 }
 
+fn append_badges(
+    document: &Document<'_>,
+    page: &Page,
+    content: &mut Vec<u8>,
+) -> Outcome<Option<Page>> {
+    let Some(annots) = page
+        .dict
+        .get(b"Annots")
+        .and_then(|value| document.follow(value).ok())
+    else {
+        return Ok(None);
+    };
+    let Some(items) = annots.as_array() else {
+        return Ok(None);
+    };
+    let mut badges = items
+        .iter()
+        .filter_map(|value| {
+            let annotation = document.follow(value).ok()?;
+            let dict = annotation.as_dict()?;
+            if dict.get(b"Subtype").and_then(Object::as_name) != Some(b"Widget")
+                || dict.get(b"F").and_then(Object::as_integer).unwrap_or(0) & (2 | 32) != 0
+            {
+                return None;
+            }
+            let reference = badge_form(document, dict)?;
+            let form = document.load(reference).ok()?;
+            let [x, y, right, top] = document.rect(dict.get(b"Rect")?).ok()??;
+            let [left, bottom, form_right, form_top] =
+                document.rect(form.as_dict()?.get(b"BBox")?).ok()??;
+            if form_right <= left || form_top <= bottom || right <= x || top <= y {
+                return None;
+            }
+            let sx = (right - x) / (form_right - left);
+            let sy = (top - y) / (form_top - bottom);
+            Some((reference, [sx, sy, x - left * sx, y - bottom * sy]))
+        })
+        .peekable();
+    if badges.peek().is_none() {
+        return Ok(None);
+    }
+    let mut resources = page.resources.as_dict().cloned().unwrap_or_default();
+    let mut xobjects = resources
+        .get(b"XObject")
+        .and_then(|value| document.follow(value).ok())
+        .and_then(|value| value.as_dict().cloned())
+        .unwrap_or_default();
+    let mut suffix = 0_usize;
+    for (reference, [sx, sy, x, y]) in badges {
+        let name = loop {
+            let candidate = format!("SKBadge{suffix}");
+            suffix = suffix.saturating_add(1);
+            if xobjects.get(candidate.as_bytes()).is_none() {
+                break candidate;
+            }
+        };
+        xobjects.insert(name.as_bytes(), Object::Ref(reference));
+        writeln!(
+            content,
+            "\nq {sx:.8} 0 0 {sy:.8} {x:.8} {y:.8} cm /{name} Do Q"
+        )
+        .map_err(|_| Failure::invalid("cannot place badge appearance"))?;
+    }
+    resources.insert(b"XObject", Object::Dict(xobjects));
+    let mut updated = page.clone();
+    updated.resources = Rc::new(Object::Dict(resources));
+    updated.resources_ref = None;
+    Ok(Some(updated))
+}
+
 fn extract_page(
     document: &Document<'_>,
     page: &Page,
@@ -1843,8 +1915,21 @@ fn extract_page(
     session: &mut Session,
     scan: Option<&mut PageScan>,
 ) -> Outcome<PageContent> {
-    let content = document.content(page)?;
-    interpret_content(document, page, limits, capture, session, scan, &content)
+    let mut content = document.content(page)?;
+    let updated = if scan.is_none() {
+        append_badges(document, page, &mut content)?
+    } else {
+        None
+    };
+    interpret_content(
+        document,
+        updated.as_ref().unwrap_or(page),
+        limits,
+        capture,
+        session,
+        scan,
+        &content,
+    )
 }
 
 pub(crate) fn interpret_content(
