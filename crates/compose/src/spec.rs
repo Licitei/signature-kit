@@ -1,11 +1,12 @@
 use core::hash::{Hash, Hasher};
-use core::{iter::repeat_with, str};
+use core::{iter::repeat_with, mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
 #[derive(Debug)]
 pub(crate) struct Document<'data> {
     pub(crate) fonts: Vec<u32>,
     pub(crate) images: Vec<u32>,
+    pub(crate) links: Vec<&'data str>,
     pub(crate) metadata: [&'data str; 3],
     pub(crate) sections: Vec<Section<'data>>,
 }
@@ -41,6 +42,7 @@ pub(crate) enum Kind<'data> {
     Break,
     Image(u32, bool),
     Link(&'data str, Vec<Node<'data>>),
+    List(f64, Vec<(Node<'data>, Node<'data>)>),
     Shape(Vec<PathCommand>),
     Table(usize, Vec<Node<'data>>),
     Text(Vec<Run<'data>>),
@@ -59,6 +61,7 @@ pub(crate) enum PathCommand {
 pub(crate) struct TextStyle {
     pub(crate) color: u32,
     pub(crate) face: usize,
+    pub(crate) link: u32,
     pub(crate) size: f64,
     pub(crate) tracking: f64,
 }
@@ -83,11 +86,13 @@ impl Hash for TextStyle {
         let Self {
             color,
             face,
+            link,
             size,
             tracking,
         } = *self;
         color.hash(state);
         face.hash(state);
+        link.hash(state);
         size.to_bits().hash(state);
         tracking.to_bits().hash(state);
     }
@@ -98,17 +103,20 @@ impl PartialEq for TextStyle {
         let Self {
             color,
             face,
+            link,
             size,
             tracking,
         } = *self;
         let Self {
             color: other_color,
             face: other_face,
+            link: other_link,
             size: other_size,
             tracking: other_tracking,
         } = *other;
         color == other_color
             && face == other_face
+            && link == other_link
             && size.to_bits() == other_size.to_bits()
             && tracking.to_bits() == other_tracking.to_bits()
     }
@@ -132,6 +140,7 @@ pub(crate) struct Style {
     pub(crate) gap: f64,
     pub(crate) grow: f64,
     pub(crate) height: f64,
+    pub(crate) indent: f64,
     pub(crate) justify: u8,
     pub(crate) line_height: f64,
     pub(crate) margin: [f64; 4],
@@ -144,6 +153,7 @@ pub(crate) struct Style {
     pub(crate) radius: f64,
     pub(crate) rotate: f64,
     pub(crate) shrink: f64,
+    pub(crate) sides: [f64; 4],
     pub(crate) text_align: u8,
     pub(crate) width: f64,
 }
@@ -151,6 +161,7 @@ pub(crate) struct Style {
 #[derive(Debug)]
 struct Reader<'data> {
     bytes: &'data [u8],
+    links: Vec<&'data str>,
     nodes: usize,
 }
 
@@ -164,6 +175,12 @@ impl Style {
 
     pub(crate) const fn keep(&self) -> bool {
         self.flags & 4 != 0
+    }
+    pub(crate) const fn keep_with_next(&self) -> bool {
+        self.flags & 128 != 0
+    }
+    pub(crate) fn sided(&self) -> bool {
+        self.sides.iter().any(|side| *side > 0.0_f64)
     }
     pub(crate) const fn widow(&self) -> bool {
         self.flags & 8 != 0
@@ -217,6 +234,7 @@ impl<'data> Reader<'data> {
         (!sections.is_empty() && self.bytes.is_empty()).then_some(Document {
             fonts,
             images,
+            links: mem::take(&mut self.links),
             metadata,
             sections,
         })
@@ -293,6 +311,16 @@ impl<'data> Reader<'data> {
             5 => Kind::Break,
             6 => Kind::Table(self.count(128)?, self.children(next)?),
             7 => Kind::Link(self.string()?, self.children(next)?),
+            8 => {
+                let marker = self.number()?;
+                let count = self.count(10_000)?;
+                Kind::List(
+                    marker,
+                    repeat_with(|| Some((self.node(next)?, self.node(next)?)))
+                        .take(count)
+                        .collect::<Option<_>>()?,
+                )
+            }
             _ => return None,
         };
         Some(Node { kind, style })
@@ -326,7 +354,7 @@ impl<'data> Reader<'data> {
 
     fn run(&mut self) -> Option<Run<'data>> {
         let packed = self.byte()?;
-        let kind = packed & 0x7f;
+        let kind = packed & 0x3f;
         if kind > 4 {
             return None;
         }
@@ -339,6 +367,16 @@ impl<'data> Reader<'data> {
             }
             value
         };
+        let link = if packed & 0x40 == 0 {
+            0
+        } else {
+            let uri = self.string()?;
+            if !link_allowed(uri) {
+                return None;
+            }
+            self.links.push(uri);
+            u32::try_from(self.links.len()).ok()?
+        };
         let face = self.count(63)?;
         let size = self.number()?;
         let tracking = self.number()?;
@@ -348,6 +386,7 @@ impl<'data> Reader<'data> {
             style: TextStyle {
                 color: color | (u32::from(decoration) << 24_i32),
                 face,
+                link,
                 size,
                 tracking,
             },
@@ -424,6 +463,16 @@ impl<'data> Reader<'data> {
                 }
                 value
             },
+            sides: if flags & 64 == 0 {
+                [0.0; 4]
+            } else {
+                let sides = self.edges()?;
+                if sides.iter().any(|side| *side < 0.0_f64) {
+                    return None;
+                }
+                sides
+            },
+            indent: if flags & 64 == 0 { 0.0 } else { self.number()? },
         })
     }
 
@@ -438,8 +487,19 @@ impl<'data> Reader<'data> {
     }
 }
 
+pub(crate) fn link_allowed(uri: &str) -> bool {
+    ["https://", "http://", "mailto:", "tel:"]
+        .iter()
+        .any(|prefix| uri.starts_with(prefix))
+        && !uri.chars().any(char::is_control)
+}
+
 pub(crate) fn parse(bytes: &[u8]) -> Outcome<Document<'_>> {
-    Reader { bytes, nodes: 0 }
-        .document()
-        .ok_or_else(|| Failure::request("Invalid compose request"))
+    Reader {
+        bytes,
+        links: Vec::new(),
+        nodes: 0,
+    }
+    .document()
+    .ok_or_else(|| Failure::request("Invalid compose request"))
 }
