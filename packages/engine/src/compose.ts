@@ -6,10 +6,15 @@ import type {
   ComposeNode,
   ComposeOptions,
   ComposePage,
+  Gradient,
   Inline,
+  Matrix,
   PathCommand,
+  PathSegment,
+  ShapePaint,
   Style,
   TextStyle,
+  VectorShape,
 } from "./composition/config.js";
 import { encodeComposition } from "./composition/encode.js";
 
@@ -29,11 +34,16 @@ export type {
   ComposeOptions,
   ComposePage,
   FirstPage,
+  Gradient,
   Inline,
+  Matrix,
   PathCommand,
+  PathSegment,
+  ShapePaint,
   Style,
   TextStyle,
   Theme,
+  VectorShape,
 } from "./composition/config.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
@@ -141,6 +151,114 @@ export const SignatureField = (name: string, style: Style = {}): ComposeNode => 
 
 export const Rubric = (name: string, style: Style = {}): ComposeNode =>
   Anchor(name, { height: 22, ...style });
+
+export const Layer = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
+  kind: "layer",
+  style,
+  children,
+});
+
+export const Clip = (
+  children: readonly ComposeNode[],
+  style: Style = {},
+  path: readonly PathSegment[] = [],
+): ComposeNode => ({ kind: "clip", style, path, children });
+
+type DrawingFrame = Pick<Extract<ComposeNode, { kind: "drawing" }>, "fit" | "viewBox">;
+
+export const Drawing = (
+  shapes: readonly VectorShape[],
+  style: Style = {},
+  frame: DrawingFrame = {},
+): ComposeNode => ({ kind: "drawing", style, shapes, ...frame });
+
+type Radii = number | readonly [number, number];
+
+export const PathShape = (segments: readonly PathSegment[], paint: ShapePaint): VectorShape => ({
+  kind: "path",
+  segments,
+  paint,
+});
+
+export const RectShape = (
+  origin: readonly [number, number],
+  size: readonly [number, number],
+  paint: ShapePaint,
+  radius: Radii = 0,
+): VectorShape => ({ kind: "rect", origin, size, radius, paint });
+
+export const EllipseShape = (
+  center: readonly [number, number],
+  radius: Radii,
+  paint: ShapePaint,
+): VectorShape => ({ kind: "ellipse", center, radius, paint });
+
+export const LineShape = (
+  from: readonly [number, number],
+  to: readonly [number, number],
+  paint: ShapePaint,
+): VectorShape =>
+  PathShape(
+    [
+      { kind: "move", to: from },
+      { kind: "line", to },
+    ],
+    paint,
+  );
+
+export const PolygonShape = (
+  points: readonly (readonly [number, number])[],
+  paint: ShapePaint,
+): VectorShape =>
+  PathShape(
+    [
+      ...points.map((to, index): PathSegment => ({ kind: index === 0 ? "move" : "line", to })),
+      { kind: "close" },
+    ],
+    paint,
+  );
+
+type GroupOptions = Omit<Extract<VectorShape, { kind: "group" }>, "children" | "kind">;
+
+export const GroupShape = (
+  children: readonly VectorShape[],
+  options: GroupOptions = {},
+): VectorShape => ({ kind: "group", children, ...options });
+
+type GradientStops = Gradient["stops"];
+type GradientOptions = Pick<Gradient, "transform" | "units">;
+
+export const LinearGradient = (
+  from: readonly [number, number],
+  to: readonly [number, number],
+  stops: GradientStops,
+  options: GradientOptions = {},
+): Gradient => ({ kind: "linear", from, to, stops, ...options });
+
+export const RadialGradient = (
+  center: readonly [number, number],
+  radius: number,
+  stops: GradientStops,
+  options: GradientOptions & { focus?: readonly [number, number]; focusRadius?: number } = {},
+): Gradient => ({ kind: "radial", center, radius, stops, ...options });
+
+export const translate = (x: number, y: number): Matrix => [1, 0, 0, 1, x, y];
+export const scale = (x: number, y: number = x): Matrix => [x, 0, 0, y, 0, 0];
+export const rotate = (degrees: number, center: readonly [number, number] = [0, 0]): Matrix => {
+  const angle = (degrees * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const [x, y] = center;
+  return [cos, sin, -sin, cos, x - cos * x + sin * y, y - sin * x - cos * y];
+};
+export const multiply = (first: Matrix, then: Matrix): Matrix => [
+  first[0] * then[0] + first[1] * then[2],
+  first[0] * then[1] + first[1] * then[3],
+  first[2] * then[0] + first[3] * then[2],
+  first[2] * then[1] + first[3] * then[3],
+  first[4] * then[0] + first[5] * then[2] + then[4],
+  first[4] * then[1] + first[5] * then[3] + then[5],
+];
 
 export const PageBreak = (): ComposeNode => ({ kind: "pageBreak", style: {} });
 

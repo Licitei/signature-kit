@@ -2,6 +2,8 @@ use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
+use crate::vector::{Drawing, Segment, drawing, segments};
+
 #[derive(Debug)]
 pub(crate) struct Document<'data> {
     pub(crate) fonts: Vec<u32>,
@@ -39,7 +41,10 @@ pub(crate) struct Node<'data> {
 pub(crate) enum Kind<'data> {
     Anchor(&'data str, bool),
     Break,
+    Clip(Vec<Segment>, Vec<Node<'data>>),
+    Drawing(Drawing),
     Image(u32, bool),
+    Layer(Vec<Node<'data>>),
     Link(&'data str, Vec<Node<'data>>),
     Shape(Vec<PathCommand>),
     Table(usize, Vec<Node<'data>>),
@@ -149,9 +154,10 @@ pub(crate) struct Style {
 }
 
 #[derive(Debug)]
-struct Reader<'data> {
+pub(crate) struct Reader<'data> {
     bytes: &'data [u8],
     nodes: usize,
+    shapes: usize,
 }
 
 impl Style {
@@ -179,7 +185,7 @@ impl<'data> Reader<'data> {
         self.take(length)
     }
 
-    fn byte(&mut self) -> Option<u8> {
+    pub(crate) fn byte(&mut self) -> Option<u8> {
         self.take(1)?.first().copied()
     }
 
@@ -191,7 +197,7 @@ impl<'data> Reader<'data> {
         .collect()
     }
 
-    fn count(&mut self, maximum: usize) -> Option<usize> {
+    pub(crate) fn count(&mut self, maximum: usize) -> Option<usize> {
         let count = usize::try_from(self.word()?).ok()?;
         (count <= maximum).then_some(count)
     }
@@ -264,6 +270,14 @@ impl<'data> Reader<'data> {
         })
     }
 
+    pub(crate) const fn new(bytes: &'data [u8]) -> Self {
+        Self {
+            bytes,
+            nodes: 0,
+            shapes: 0,
+        }
+    }
+
     fn node(&mut self, depth: usize) -> Option<Node<'data>> {
         self.nodes = self.nodes.checked_add(1)?;
         if depth > 48 || self.nodes > 50_000 {
@@ -293,12 +307,15 @@ impl<'data> Reader<'data> {
             5 => Kind::Break,
             6 => Kind::Table(self.count(128)?, self.children(next)?),
             7 => Kind::Link(self.string()?, self.children(next)?),
+            32 => Kind::Layer(self.children(next)?),
+            33 => Kind::Clip(segments(self)?, self.children(next)?),
+            34 => Kind::Drawing(drawing(self)?),
             _ => return None,
         };
         Some(Node { kind, style })
     }
 
-    fn number(&mut self) -> Option<f64> {
+    pub(crate) fn number(&mut self) -> Option<f64> {
         let value = f64::from_le_bytes(self.take(8)?.try_into().ok()?);
         (value.is_finite() && value.abs() <= 14400.0).then_some(value)
     }
@@ -386,6 +403,11 @@ impl<'data> Reader<'data> {
         })
     }
 
+    pub(crate) fn shape(&mut self, count: usize) -> Option<()> {
+        self.shapes = self.shapes.checked_add(count)?;
+        (self.shapes <= 400_000).then_some(())
+    }
+
     fn string(&mut self) -> Option<&'data str> {
         str::from_utf8(self.blob()?).ok()
     }
@@ -433,13 +455,13 @@ impl<'data> Reader<'data> {
         Some(head)
     }
 
-    fn word(&mut self) -> Option<u32> {
+    pub(crate) fn word(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Outcome<Document<'_>> {
-    Reader { bytes, nodes: 0 }
+    Reader::new(bytes)
         .document()
         .ok_or_else(|| Failure::request("Invalid compose request"))
 }

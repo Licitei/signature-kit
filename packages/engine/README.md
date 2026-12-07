@@ -95,6 +95,20 @@ A page `background` node is laid out on the full paper box, ignoring page margin
 
 A style `margin` may be negative. A header box with `margin: [-top, -right, 0, -left]` and matching `padding` paints its background to the paper edges while its text stays inside the page margins, and the band grows with the text it holds.
 
+### Vector graphics
+
+`Drawing(shapes, style, { viewBox, fit })` paints vector shapes inside a layout box. Coordinates start at the box's top-left corner, in points, with Y pointing down. A `viewBox` scales the drawing into the box (`fit` is `contain`, `cover`, or `stretch`).
+
+- Shapes: `PathShape` (`move`, `line`, `cubic`, `quadratic`, `arc`, and `close` segments), `RectShape` with a corner radius, `EllipseShape`, `LineShape`, and `PolygonShape`.
+- Paint: `fill` and `stroke` take a color or a gradient. `LinearGradient` and `RadialGradient` are written as native PDF shadings (axial and radial, with a stitched function for the stops), never as images. Gradient coordinates are fractions of the shape's bounding box unless `units` is `"user"`. A stop with `opacity` below 1 adds a luminosity soft mask.
+- Stroke: `strokeWidth`, `dash`, `dashPhase`, `lineCap`, `lineJoin`, and `miterLimit`.
+- Transparency: `fillOpacity`, `strokeOpacity`, group `opacity`, and `blend` (`multiply`, `screen`, `overlay`, `darken`, `lighten`). Group opacity multiplies into each child; it is not an isolated transparency group.
+- `GroupShape` applies `transform`, `clip`, and `opacity` to its children. `translate`, `scale`, `rotate`, and `multiply` build the matrix.
+- `Layer` stacks its children at the same origin. Each child positions itself with `margin`, so a `Layer` in a page `background` places bands, watermarks, and ornaments absolutely, out to the paper edge, on every page or only on the first through `firstPage.background`.
+- `Clip` clips layout children (text, images, boxes) to its rounded box (`borderRadius`) or to a path.
+
+The viewer in `@signature-kit/browser` paints shadings, patterns, opacity, blend modes, and clips. It does not composite ExtGState soft masks yet, so a gradient with transparent stops looks opaque there; Poppler and pdf.js render it.
+
 ### Letterheads
 
 `@signature-kit/engine/letterheads` builds page furniture for a proposal on letterhead ("papel timbrado") from a `Brand`. The designs are `classic`, `topBand`, `sideStripe`, `minimal`, and `formal`. Each puts the full letterhead on page 1 and a slim header on later pages, and its footer carries the CNPJ, the address, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
