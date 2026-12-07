@@ -599,6 +599,7 @@ const visit = (value: unknown, found: Entry[]): void => {
     for (const item of value) visit(item, found);
     return;
   }
+  if (!Predicate.isReadonlyObject(value)) return;
   const node = record(value);
   if (
     node.kind === "mark" &&
