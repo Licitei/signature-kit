@@ -119,6 +119,7 @@ export const LocalWorkerOptionsSchema = Schema.Struct({
   batchConfig: Schema.optional(BatchConfigSchema),
   resumeBatches: Schema.optional(Schema.Boolean),
   signingWorkers: Schema.optional(SigningPoolSizeSchema),
+  signingHelperTimeout: Schema.optional(Schema.Duration),
   telemetry: Schema.optional(TelemetryOptionsSchema),
   tracing: Schema.optional(Schema.Boolean),
 });
@@ -151,7 +152,12 @@ export const localWorkerRuntime = <E, R, Services>(
   const pool =
     createSigningHelper === undefined || helpers === 0
       ? undefined
-      : signingPoolLayer(helpers, createSigningHelper, batchConfig.byteBudget);
+      : signingPoolLayer(
+          helpers,
+          createSigningHelper,
+          batchConfig.byteBudget,
+          options.signingHelperTimeout,
+        );
   return Layer.launch(
     server.pipe(
       Layer.provide(signingHandlersLayer),
