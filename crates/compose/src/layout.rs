@@ -70,6 +70,7 @@ pub(crate) struct RunKey {
 
 #[derive(Debug, Eq, Hash, PartialEq)]
 pub(crate) struct LineKey {
+    fit_single_line: bool,
     line_height: u64,
     runs: Vec<RunKey>,
     text_align: u8,
@@ -1404,6 +1405,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         requested,
     );
     LineKey {
+        fit_single_line: style.fit_single_line(),
         line_height: line_height.to_bits(),
         runs: runs
             .iter()

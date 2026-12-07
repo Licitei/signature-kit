@@ -506,15 +506,30 @@ fn annotation_changes(
     if !items.starts_with(old_items) {
         return Ok(ChangeKind::Unknown);
     }
-    let mut kind = None;
+    let mut annotation = false;
+    let mut signature_field = false;
     for item in items.get(old_items.len()..).unwrap_or_default() {
-        let found = annotation_kind(item, new)?;
-        if kind.is_some_and(|previous| previous != found) {
-            return Ok(ChangeKind::Unknown);
+        match annotation_kind(item, new)? {
+            ChangeKind::Annotation => annotation = true,
+            ChangeKind::SignatureField => signature_field = true,
+            ChangeKind::AcroForm
+            | ChangeKind::CatalogOther
+            | ChangeKind::DocTimeStamp
+            | ChangeKind::Dss
+            | ChangeKind::FormValue
+            | ChangeKind::PageContent
+            | ChangeKind::Signature
+            | ChangeKind::Unknown
+            | ChangeKind::WidgetAppearance => return Ok(ChangeKind::Unknown),
         }
-        kind = Some(found);
     }
-    Ok(kind.unwrap_or(ChangeKind::Unknown))
+    if annotation {
+        return Ok(ChangeKind::Annotation);
+    }
+    if signature_field {
+        return Ok(ChangeKind::SignatureField);
+    }
+    Ok(ChangeKind::Unknown)
 }
 
 fn classify(
