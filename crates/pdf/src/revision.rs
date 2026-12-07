@@ -15,7 +15,7 @@ use crate::inflate::inflate;
 use crate::inspection::Limits;
 use crate::num::{f64_to_i64, sort_total, u64_to_f64};
 use crate::object::{Dict, Object};
-use crate::syntax::{find_bytes, hex_value};
+use crate::syntax::hex_value;
 
 const MAX_REVISIONS: usize = 128;
 const MAX_SIGNATURE_DICTIONARIES: usize = 1024;
@@ -1774,7 +1774,6 @@ impl Reachability<'_, '_> {
 pub struct DocumentRevisions<'data> {
     complete: OnceCell<Option<bool>>,
     pdf: &'data [u8],
-    single: OnceCell<bool>,
     structure: OnceCell<Result<Structure, Reason>>,
     trimmed: OnceCell<Outcome<Structure>>,
     verification: OnceCell<Report>,
@@ -1879,22 +1878,12 @@ impl<'data> DocumentRevisions<'data> {
             complete: OnceCell::new(),
             structure: OnceCell::new(),
             trimmed: OnceCell::new(),
-            single: OnceCell::new(),
             verification: OnceCell::new(),
         }
     }
 
     pub(crate) fn single_revision(&self) -> bool {
-        *self.single.get_or_init(|| {
-            *self.complete.get_or_init(|| complete_revision(self.pdf)) == Some(true)
-                && [b"startxref".as_slice(), b"%%EOF"]
-                    .into_iter()
-                    .all(|marker| {
-                        find_bytes(self.pdf, 0, marker).is_some_and(|first| {
-                            find_bytes(self.pdf, first.saturating_add(1), marker).is_none()
-                        })
-                    })
-        })
+        *self.complete.get_or_init(|| complete_revision(self.pdf)) == Some(true)
     }
 
     fn structure(
@@ -3242,8 +3231,7 @@ mod tests {
             "<< /FT /Sig /V 8 0 R >>",
             &[(100, "(startxref\n12\n%%EOF)")],
         );
-        assert!(DocumentRevisions::new(source.as_bytes()).complete());
-        assert!(!DocumentRevisions::new(source.as_bytes()).single_revision());
+        assert!(DocumentRevisions::new(source.as_bytes()).single_revision());
     }
 
     #[test]
