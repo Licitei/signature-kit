@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
+import type { PdfCoreTransformSteps } from "../../dist/wasm/config.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 
@@ -197,12 +198,13 @@ describe("pdf page toolbox", () => {
       expect(yield* core.text(deleted)).toEqual(["Beta", "Gamma"]);
       const reordered = yield* core.transform(source, [{ op: "reorder", order: [2, 0, 1] }]);
       expect(yield* core.text(reordered)).toEqual(["Gamma", "Alpha", "Beta"]);
-      for (const order of [
-        [0, 1],
-        [0, 0, 2],
-        [0, 1, 3],
-      ]) {
-        const rejected = yield* Effect.flip(core.transform(source, [{ op: "reorder", order }]));
+      const invalidReorders: PdfCoreTransformSteps = [
+        { op: "reorder", order: [0, 1] },
+        { op: "reorder", order: [0, 0, 2] },
+        { op: "reorder", order: [0, 1, 3] },
+      ];
+      for (const step of invalidReorders) {
+        const rejected = yield* Effect.flip(core.transform(source, [step]));
         expect(rejected.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
       }
       const reorderedText = new TextDecoder().decode(reordered);
