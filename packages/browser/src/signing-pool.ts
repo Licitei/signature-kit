@@ -1,9 +1,10 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import {
   Context,
-  Deferred,
+  Exit,
   Duration,
   Effect,
+  Fiber,
   Layer,
   Option,
   Ref,
@@ -15,7 +16,8 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { A1Sessions } from "@signature-kit/engine/engine";
 import { ComposeRuntime } from "@signature-kit/engine/compose";
-import type { A1SessionBinding } from "@signature-kit/engine/rpc";
+import { LocalError } from "@signature-kit/engine/rpc-signing";
+import type { A1SessionBinding } from "@signature-kit/engine/rpc-signing";
 import {
   SignaturePool,
   computePlacement,
@@ -24,7 +26,7 @@ import {
   makeLocalCompute,
 } from "@signature-kit/engine/signature-compute";
 import { SigningHelperRpcs } from "@signature-kit/engine/signing-helper";
-import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
+import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
 
 export const SigningPoolSizeSchema = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 64 }),
@@ -49,13 +51,12 @@ type Scheduler = {
   readonly lost: ReadonlySet<Helper>;
 };
 
-const helperLayer = (createWorker: () => Worker, module: WebAssembly.Module) =>
+const helperLayer = (worker: Worker, module: WebAssembly.Module) =>
   Layer.effect(HelperClient, RpcClient.make(SigningHelperRpcs, { disableTracing: true })).pipe(
     Layer.provide(
       RpcClient.layerProtocolWorker({ size: 1, concurrency: 64 }).pipe(
         Layer.provide(
           BrowserWorker.layer(() => {
-            const worker = createWorker();
             worker.postMessage(module);
             return worker;
           }),
@@ -80,29 +81,40 @@ export const signingPoolLayer = (
       const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
       const local = yield* makeLocalCompute(a1, composeRuntime);
       const scope = yield* Effect.scope;
-      const started = yield* Deferred.make<ReadonlyArray<Helper>>();
       const scheduler = yield* Ref.make<Scheduler>({
         helpers: [],
         inFlight: new Map(),
         lost: new Set(),
       });
       const startOne = Effect.gen(function* () {
-        const module = yield* loadModule;
-        const context = yield* Layer.build(helperLayer(createWorker, module));
-        const client = Context.get(context, HelperClient);
-        yield* client.HelperReady(undefined);
-        return {
-          client,
-          adopted: yield* Ref.make<string | undefined>(undefined),
-          adoptLock: yield* Semaphore.make(1),
-        } satisfies Helper;
-      }).pipe(
-        Effect.timeoutOption(HELPER_START_TIMEOUT),
-        Effect.catchTag("PdfCoreError", () => Effect.succeed(Option.none<Helper>())),
-        Effect.catchTag("RpcClientError", () => Effect.succeed(Option.none<Helper>())),
-        Scope.provide(scope),
-      );
-      yield* Effect.forEach(
+        const helperScope = yield* Scope.fork(scope);
+        return yield* Effect.gen(function* () {
+          const module = yield* loadModule;
+          const worker = yield* Effect.try({
+            try: createWorker,
+            catch: () =>
+              new LocalError({ code: "workerUnavailable", workerReason: "workerCreation" }),
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => worker.terminate()));
+          const context = yield* Layer.build(helperLayer(worker, module));
+          const client = Context.get(context, HelperClient);
+          yield* client.HelperReady(undefined);
+          return {
+            client,
+            adopted: yield* Ref.make<string | undefined>(undefined),
+            adoptLock: yield* Semaphore.make(1),
+          } satisfies Helper;
+        }).pipe(
+          Scope.provide(helperScope),
+          Effect.timeoutOption(HELPER_START_TIMEOUT),
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit) && Option.isSome(exit.value)
+              ? Effect.void
+              : Scope.close(helperScope, exit),
+          ),
+        );
+      }).pipe(Effect.orElseSucceed(() => Option.none<Helper>()));
+      const start = Effect.forEach(
         Array.from({ length: count }),
         () =>
           startOne.pipe(
@@ -118,9 +130,11 @@ export const signingPoolLayer = (
         { concurrency: "unbounded", discard: true },
       ).pipe(
         Effect.andThen(Ref.get(scheduler)),
-        Effect.flatMap(({ helpers }) => Deferred.succeed(started, helpers)),
+        Effect.map(({ helpers }) => helpers),
         Effect.forkIn(scope),
       );
+      const startOnce = yield* Effect.cached(start);
+      const started = startOnce.pipe(Effect.flatMap(Fiber.join));
       const affinity = yield* Ref.make(new Map<string, Helper>());
       const held = yield* Ref.make(new Map<string, number>());
       const retained = yield* Ref.make(0);
@@ -205,8 +219,8 @@ export const signingPoolLayer = (
 
       return SignaturePool.of({
         size: count,
-        available: Deferred.await(started).pipe(Effect.map((all) => all.length)),
-        prewarm: Deferred.await(started).pipe(
+        available: started.pipe(Effect.map((all) => all.length)),
+        prewarm: started.pipe(
           Effect.flatMap((all) =>
             Effect.forEach(
               all,

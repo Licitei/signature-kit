@@ -9,6 +9,7 @@ const temporaryRoots: string[] = [];
 const writeWorkspace = async (files: {
   readonly abi: string;
   readonly decoder: string;
+  readonly signingDecoder?: string;
   readonly readme: string;
 }): Promise<string> => {
   const root = await mkdtemp(join(tmpdir(), "signature-kit-pdf-core-abi-"));
@@ -19,6 +20,10 @@ const writeWorkspace = async (files: {
   await writeFile(join(root, "crates/wasm/src/abi.rs"), files.abi);
   await writeFile(join(root, "crates/pdf/src/edit.rs"), "const EDIT_VERSION: u32 = 1;\n");
   await writeFile(join(root, "packages/engine/src/wasm/pdf-core.ts"), files.decoder);
+  await writeFile(
+    join(root, "packages/engine/src/wasm/pdf-signing-core.ts"),
+    files.signingDecoder ?? signingDecoder,
+  );
   await writeFile(join(root, "packages/engine/README.md"), files.readme);
   return root;
 };
@@ -31,10 +36,10 @@ const abi = [
   "",
 ].join("\n");
 
-const decoder = [
+const decoder = "const EDIT_VERSION = 1;\n";
+const signingDecoder = [
   "const FLAG_TEXT = 1;",
   "const FLAG_RUNS = 32;",
-  "const EDIT_VERSION = 1;",
   "const MAGIC = 0x4346_4450;",
   "const VERSION = 3;",
   "",
@@ -74,7 +79,10 @@ describe("pdf-core ABI lockstep", () => {
   });
 
   it.each([
-    ["a decoder value that differs", { decoder: decoder.replace("VERSION = 3", "VERSION = 2") }],
+    [
+      "a signing decoder value that differs",
+      { signingDecoder: signingDecoder.replace("VERSION = 3", "VERSION = 2") },
+    ],
     ["a renamed Rust constant", { abi: abi.replace("FLAG_RUNS", "FLAG_SPLIT_RUNS") }],
     [
       "a constant read from edit.rs",

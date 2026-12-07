@@ -19,6 +19,14 @@
       "types": "./dist/rpc.d.ts",
       "import": "./dist/rpc.js"
     },
+    "./rpc-signing": {
+      "types": "./dist/rpc-signing.d.ts",
+      "import": "./dist/rpc-signing.js"
+    },
+    "./rpc-tools": {
+      "types": "./dist/rpc-tools.d.ts",
+      "import": "./dist/rpc-tools.js"
+    },
     "./engine": {
       "types": "./dist/engine.d.ts",
       "import": "./dist/engine.js"
@@ -58,6 +66,10 @@
     "./wasm/browser": {
       "types": "./dist/wasm/browser.d.ts",
       "import": "./dist/wasm/browser.js"
+    },
+    "./wasm/pdf-signing-core": {
+      "types": "./dist/wasm/pdf-signing-core.d.ts",
+      "import": "./dist/wasm/pdf-signing-core.js"
     },
     "./wasm/signing-browser": {
       "types": "./dist/wasm/signing-browser.d.ts",
@@ -116,7 +128,7 @@
   "dependencies": {
     "@typeonce/effect-machine": "0.47.1",
     "asn1js": "3.1.0",
-    "effect": "4.1.6",
+    "effect": "4.2.1",
     "pkijs": "3.4.3"
   },
   "devDependencies": {
@@ -152,7 +164,10 @@
           "{projectRoot}/dist/wasm/signature-kit.wasm",
           "{projectRoot}/dist/wasm/signature-kit-signing.wasm",
           "{projectRoot}/dist/wasm/compose.wasm",
-          "{projectRoot}/dist/wasm/compose-fonts.mjs",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Regular.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Medium.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Bold.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Italic.otf",
           "{projectRoot}/dist/wasm/IBM-Plex-OFL.txt"
         ],
         "options": {

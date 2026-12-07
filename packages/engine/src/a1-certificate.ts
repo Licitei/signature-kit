@@ -3,7 +3,7 @@ import type { Asn1Node } from "./asn1/asn1.js";
 import { parseX509 } from "./certificates/certificate.js";
 import { Effect, Schema } from "effect";
 import { BrazilianFieldsSchema } from "./certificates/config.js";
-import { A1Profile, LocalError } from "./rpc.js";
+import { A1Profile, LocalError } from "./rpc-signing.js";
 export const A1SigningProfile = Schema.Struct({
   ...A1Profile.fields,
   organization: Schema.NullOr(Schema.String),
