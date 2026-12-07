@@ -15,7 +15,7 @@ const base: InlineConfig = {
   configFile: false,
   logLevel: "warn",
   worker: { format: "es" },
-  envPrefix: ["VITE_", "WAKU_PUBLIC_"],
+  envPrefix: ["VITE_"],
 };
 
 const run = async () => {

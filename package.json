@@ -33,9 +33,9 @@
     "check:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --locked",
     "check:konsistent": "konsistent validate && konsistent check",
     "lint": "oxlint -c tooling/oxc/base.json packages tooling scripts vitest.config.ts --deny-warnings",
-    "lint:docs": "oxlint -c tooling/oxc/base.json apps/docs/ui apps/docs/lib --deny-warnings",
-    "format": "oxfmt -c tooling/oxc/oxfmt.json --write packages tooling scripts .github package.json nx.json tsconfig.json tsconfig.test.json konsistent.json apps/docs/package.json apps/docs/tsconfig.json apps/docs/vitest.browser.config.ts apps/docs/ui/vite.config.ts apps/docs/ui apps/docs/lib apps/docs/__tests__ '!**/.cache/**' '!**/node_modules/**' '!**/dist/**' '!**/*.d.ts' '!**/*.tsbuildinfo' '!tooling/testing/fixtures/**'",
-    "format:check": "oxfmt -c tooling/oxc/oxfmt.json --check packages tooling scripts .github package.json nx.json tsconfig.json tsconfig.test.json konsistent.json apps/docs/package.json apps/docs/tsconfig.json apps/docs/vitest.browser.config.ts apps/docs/ui/vite.config.ts apps/docs/ui apps/docs/lib apps/docs/__tests__ '!**/.cache/**' '!**/node_modules/**' '!**/dist/**' '!**/*.d.ts' '!**/*.tsbuildinfo' '!tooling/testing/fixtures/**'",
+    "lint:docs": "oxlint -c tooling/oxc/base.json apps/docs/ui apps/docs/lib --ignore-pattern 'apps/docs/ui/fluid/**' --deny-warnings",
+    "format": "oxfmt -c tooling/oxc/oxfmt.json --write packages tooling scripts .github package.json nx.json tsconfig.json tsconfig.test.json konsistent.json apps/docs/package.json apps/docs/tsconfig.json apps/docs/vitest.browser.config.ts apps/docs/ui/vite.config.ts apps/docs/ui apps/docs/lib apps/docs/__tests__ '!**/.cache/**' '!**/node_modules/**' '!**/dist/**' '!**/*.d.ts' '!**/*.tsbuildinfo' '!tooling/testing/fixtures/**' '!apps/docs/ui/fluid/**'",
+    "format:check": "oxfmt -c tooling/oxc/oxfmt.json --check packages tooling scripts .github package.json nx.json tsconfig.json tsconfig.test.json konsistent.json apps/docs/package.json apps/docs/tsconfig.json apps/docs/vitest.browser.config.ts apps/docs/ui/vite.config.ts apps/docs/ui apps/docs/lib apps/docs/__tests__ '!**/.cache/**' '!**/node_modules/**' '!**/dist/**' '!**/*.d.ts' '!**/*.tsbuildinfo' '!tooling/testing/fixtures/**' '!apps/docs/ui/fluid/**'",
     "check:static": "bun run check:declarative-errors && bun run lint && bun run lint:docs && bun run format:check",
     "check:ts": "bun run check:nx && bun run check:konsistent && bun run check:static && bun run typecheck && bun run typecheck:test && bun run typecheck:docs",
     "check": "bun run check:rust && bun run check:ts",
@@ -76,7 +76,7 @@
     "yaml": "2.9.1"
   },
   "overrides": {
-    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c8278e18",
+    "@effect/ui": "file:apps/docs/vendor/effect-ui-9a74c8278e18.tgz",
     "esbuild": "0.28.2",
     "postcss": "8.5.31"
   },
