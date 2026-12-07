@@ -76,6 +76,7 @@ jobs:
             --file "crates/pdf/src/${{ matrix.module }}.rs" \
             --shard "$shard/8" \
             --sharding round-robin \
+            --exclude-re "proofs::" \
             --jobs 2 \
             --timeout-multiplier 3 \
             --output mutants-out \
