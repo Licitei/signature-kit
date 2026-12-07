@@ -1,6 +1,15 @@
 import type { View } from "@effect/ui";
-import type { Style, TextStyle } from "./compose.js";
-import { brandHeading, contactLinks, fitLogo, initials, legalLine } from "./letterheads.js";
+import type { DitherArt, GlyphArt, Style, TextStyle, VectorShape } from "./compose.js";
+import {
+  brandHeading,
+  brandPrimary,
+  contactLinks,
+  contrastRatio,
+  fitLogo,
+  initials,
+  legalLine,
+  mixColor,
+} from "./letterheads.js";
 import type { Brand, BrandLogo } from "./letterheads.js";
 import type { H } from "./pdf-ui.js";
 
@@ -120,3 +129,189 @@ export type Frame<M> = {
   readonly firstMargins?: readonly [number, number, number, number];
   readonly bands: ReadonlyArray<View.Content<M>>;
 };
+
+export const WIDE = 595.28;
+export const TALL = 841.89;
+export const BLACK = "#000000";
+export const SIDE = 56;
+export const INNER = WIDE - SIDE * 2;
+export const EDGE = 16;
+export const FULL = WIDE - EDGE * 2;
+export const PAGE = TALL - EDGE * 2;
+
+export type Artwork = {
+  readonly photo?: Uint8Array | undefined;
+  readonly highlights?: Uint8Array | undefined;
+};
+
+export const at = (x: number, y: number, width: number, height: number): Style => ({
+  width,
+  height,
+  margin: [y, 0, 0, x],
+});
+
+export const put = (x: number, y: number, width: number): Style => ({ width, margin: [y, 0, 0, x] });
+
+export const Art = <M>(h: H<M>, box: Style, art: DitherArt) => h.dither.style(box).art(art);
+
+export const Mosaic = <M>(h: H<M>, box: Style, art: GlyphArt) => h.glyphs.style(box).art(art);
+
+export const Lines = <M>(h: H<M>, box: Style, shapes: ReadonlyArray<VectorShape>) =>
+  h.drawing.style(box).shapes(shapes);
+
+export const strong = (color: string) =>
+  contrastRatio(color, WHITE) >= 4.5
+    ? color
+    : mixColor(color, BLACK, contrastRatio(color, WHITE) >= 2.4 ? 0.45 : 0.62);
+
+export const inks = (brand: Brand) => {
+  const primary = strong(brandPrimary(brand));
+  return {
+    primary,
+    deep: mixColor(primary, BLACK, 0.42),
+    night: mixColor(primary, BLACK, 0.82),
+    soft: mixColor(primary, WHITE, 0.55),
+    pale: mixColor(primary, WHITE, 0.86),
+    second: brand.colors?.secondary ?? "#f0642d",
+  };
+};
+
+export const brief = (name: string) => {
+  const stops = new Set(["e", "de", "da", "do", "das", "dos", "em", "&"]);
+  const words: string[] = [];
+  for (const word of name.split(/\s+/)) {
+    if (words.length > 0 && [...words, word].join(" ").length > 17) break;
+    words.push(word);
+  }
+  while (words.length > 1 && stops.has((words.at(-1) ?? "").toLocaleLowerCase("pt-BR")))
+    words.pop();
+  return words.join(" ").replace(/[.,;]+$/, "");
+};
+
+export const Title = <M>(h: H<M>, brand: Brand, size: number, width: number, style: Style = {}) => {
+  const { length } = brand.name;
+  return h.text
+    .style({
+      family: brandHeading(brand),
+      fontWeight: 700,
+      lineHeight: 1.06,
+      color: "ink",
+      width,
+      ...(length <= 48
+        ? { fontSize: size, fitSingleLine: true, fitMinScale: 0.3 }
+        : { fontSize: Math.min(size * 0.62, Math.max(11.5, (width * 2.1) / (0.54 * length))) }),
+      ...style,
+    })
+    .children(brand.name);
+};
+
+export const Plate = <M>(h: H<M>, brand: Brand, x: number, y: number, width: number, height: number) =>
+  brand.logo === undefined
+    ? undefined
+    : h.view
+        .style({ ...at(x, y, width, height), justify: "center", align: "end" })
+        .children(Logo(h, brand.logo, width, height));
+
+export const Foot = <M>(h: H<M>, brand: Brand, style: Style = {}, rule: Style = {}) =>
+  h.footer
+    .style({ margin: [14, 0, 0, 0], ...style })
+    .children(Hairline(h, { margin: [0, 0, 8, 0], ...rule }), Footer(h, brand));
+
+export const NarrowFoot = <M>(h: H<M>, brand: Brand, style: Style = {}, rule: Style = {}) =>
+  h.footer
+    .style({ margin: [14, 0, 0, 0], gap: 1, ...style })
+    .children(
+      Hairline(h, { margin: [0, 0, 7, 0], ...rule }),
+      Legal(h, brand),
+      Address(h, brand),
+      Contacts(h, brand),
+      PageOf(h, { textAlign: "right", margin: [-10, 0, 0, 0] }),
+    );
+
+export const Meta = <M>(h: H<M>, brand: Brand, style: Style = {}, text: Style = {}) =>
+  h.row
+    .style({ gap: 14, align: "start", ...style })
+    .children(
+      h.view
+        .style({ basis: 1, grow: 1, gap: 1.5 })
+        .children(
+          Cnpj(h, brand, { color: "ink", fontWeight: 600, ...text }),
+          Address(h, brand, text),
+        ),
+      h.view
+        .style({ basis: 1, grow: 1, gap: 1.5 })
+        .children(...ContactLines(h, brand, { textAlign: "right", ...text })),
+    );
+
+export const photoSource = (photo: Uint8Array): DitherArt["source"] => ({
+  kind: "image",
+  bytes: photo,
+  fit: "cover",
+});
+
+export const MONO = { family: "Plex Mono" } satisfies Style;
+
+export const flat = <M>(h: H<M>, box: Style, color: string, cell: number) =>
+  Art(h, box, {
+    source: { kind: "linear" },
+    palette: [color, WHITE],
+    method: "bayer2",
+    cell,
+    contrast: -1,
+    knockout: true,
+  });
+
+
+export const MetaCell = <M>(
+  h: H<M>,
+  label: string,
+  value: View.Content<M> | undefined,
+  style: Style = {},
+) =>
+  h.view
+    .style({
+      basis: 1,
+      grow: 1,
+      borderColor: "ink",
+      borderWidth: 0.5,
+      padding: [4, 6, 5, 6],
+      margin: [0, -0.5, -0.5, 0],
+      gap: 1.5,
+      ...style,
+    })
+    .children(
+      h.text
+        .style({ ...MONO, fontSize: 5.6, fontWeight: 700, letterSpacing: 1.1, color: "muted" })
+        .children(label),
+      value,
+    );
+
+export const MetaValue = <M>(h: H<M>, text: string | undefined, style: Style = {}) =>
+  h.text
+    .style({ ...MONO, fontSize: 7.8, color: "ink", fitSingleLine: true, fitMinScale: 0.5, ...style })
+    .children(text ?? "-");
+
+export const LabelTag = <M>(
+  h: H<M>,
+  label: string,
+  value: string | undefined,
+  color: string,
+  text: Style = {},
+) =>
+  value === undefined
+    ? undefined
+    : h.row.style({ gap: 6, align: "center" }).children(
+        h.view
+          .style({ background: color, padding: [1.5, 4, 1.5, 4], shrink: 0 })
+          .children(
+            h.text
+              .style({ ...MONO, fontSize: 5.8, fontWeight: 700, letterSpacing: 1, color: WHITE })
+              .children(label),
+          ),
+        h.text
+          .style({ ...MONO, fontSize: 7.4, color: "ink", basis: 1, grow: 1, ...text })
+          .children(value),
+      );
+
+export const Caption = <M>(h: H<M>, style: Style = {}) =>
+  h.text.style({ ...MONO, fontSize: 7, color: "muted", letterSpacing: 0.3, ...style });

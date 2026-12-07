@@ -57,12 +57,21 @@ export type {
 } from "./composition/config.js";
 export { listLabel, rasterImage } from "./composition/encode.js";
 export {
+  CellGrid,
   ContourLines,
   DotGrid,
+  FeedHoles,
   fractalNoise,
   GridLines,
   HalftoneDots,
   LineField,
+  Misregister,
+  noiseProfile,
+  PixelGrid,
+  RuleLine,
+  Ruler,
+  StepBlocks,
+  WindowFrame,
 } from "./composition/patterns.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });

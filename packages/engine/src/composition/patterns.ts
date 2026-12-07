@@ -341,3 +341,294 @@ export const HalftoneDots = (options: HalftoneInput): VectorShape[] => {
         ],
   );
 };
+
+type PixelGridInput = {
+  readonly columns: number;
+  readonly rows: number;
+  readonly pitch: number;
+  readonly color: string;
+  readonly lit: (column: number, row: number) => boolean;
+  readonly size?: number;
+  readonly shape?: "dot" | "square";
+};
+
+export const PixelGrid = (options: PixelGridInput): VectorShape[] => {
+  const { columns, rows, pitch } = options;
+  const size = options.size ?? pitch * 0.78;
+  const square = options.shape === "square";
+  const lead = square ? (pitch - size) * 0.5 : pitch * 0.5;
+  const segments: PathSegment[] = [];
+  for (let row = 0; row < rows; row += 1) {
+    let start = -1;
+    for (let column = 0; column <= columns; column += 1) {
+      const on = column < columns && options.lit(column, row);
+      if (on && start < 0) start = column;
+      if (!on && start >= 0) {
+        const y = (row + 0.5) * pitch;
+        const reach = square ? size - lead : 0.02 - lead;
+        segments.push(...rule(start * pitch + lead, y, (column - 1) * pitch + lead + reach, y));
+        start = -1;
+      }
+    }
+  }
+  return segments.length === 0
+    ? []
+    : [
+        {
+          kind: "path",
+          segments,
+          paint: square
+            ? { stroke: options.color, strokeWidth: size, dash: [size, pitch - size] }
+            : { stroke: options.color, strokeWidth: size, dash: [0.01, pitch], lineCap: "round" },
+        },
+      ];
+};
+
+type NoiseProfileInput = {
+  readonly count: number;
+  readonly levels: number;
+  readonly seed?: number;
+  readonly lift?: number;
+  readonly reach?: number;
+  readonly swing?: number;
+};
+
+export const noiseProfile = (options: NoiseProfileInput): number[] => {
+  const seed = options.seed ?? 1;
+  return Array.from({ length: options.count }, (_, index) => {
+    const wave = fractalNoise(index / (options.reach ?? 24), seed * 3.7, seed, 4) - 0.5;
+    const level = (options.lift ?? 0.5) + wave * (options.swing ?? 1.7);
+    return Math.round(options.levels * Math.min(1, Math.max(0, level)));
+  });
+};
+
+type CellGridInput = {
+  readonly columns: number;
+  readonly rows: number;
+  readonly size: number;
+  readonly gap: number;
+  readonly stroke: string;
+  readonly width?: number;
+  readonly lit?: ReadonlyArray<{ readonly cell: number; readonly fill: string }>;
+};
+
+export const CellGrid = (options: CellGridInput): VectorShape[] => {
+  const step = options.size + options.gap;
+  const width = options.width ?? 0.5;
+  const fills = new Map((options.lit ?? []).map(({ cell, fill }) => [cell, fill]));
+  return Array.from({ length: options.columns * options.rows }, (_, cell): VectorShape => {
+    const fill = fills.get(cell);
+    return {
+      kind: "rect",
+      origin: [
+        (cell % options.columns) * step + width * 0.5,
+        Math.floor(cell / options.columns) * step + width * 0.5,
+      ],
+      size: [options.size, options.size],
+      paint: fill === undefined ? { stroke: options.stroke, strokeWidth: width } : { fill },
+    };
+  });
+};
+
+type StepBlocksInput = {
+  readonly steps: readonly number[];
+  readonly unit: number;
+  readonly fills: readonly string[];
+  readonly corner?: "topRight" | "topLeft" | "bottomRight" | "bottomLeft";
+  readonly skip?: (column: number, row: number) => boolean;
+};
+
+export const StepBlocks = (options: StepBlocksInput): VectorShape[] => {
+  const { steps, unit, fills } = options;
+  const corner = options.corner ?? "topRight";
+  const widest = Math.max(0, ...steps);
+  const right = corner === "topRight" || corner === "bottomRight";
+  const bottom = corner === "bottomRight" || corner === "bottomLeft";
+  return steps.flatMap((count, row) =>
+    Array.from({ length: count }, (_, column): VectorShape[] => {
+      const fill = fills[(row + column * 2) % Math.max(1, fills.length)];
+      return fill === undefined || options.skip?.(column, row) === true
+        ? []
+        : [
+            {
+              kind: "rect",
+              origin: [
+                (right ? widest - column - 1 : column) * unit,
+                (bottom ? steps.length - row - 1 : row) * unit,
+              ],
+              size: [unit, unit],
+              paint: { fill },
+            },
+          ];
+    }).flat(),
+  );
+};
+
+type WindowFrameInput = {
+  readonly size: Size;
+  readonly bar: number;
+  readonly color: string;
+  readonly paper?: string;
+  readonly status?: number;
+  readonly scroll?: number;
+  readonly stripes?: number;
+  readonly width?: number;
+};
+
+export const WindowFrame = (options: WindowFrameInput): VectorShape[] => {
+  const [wide, tall] = options.size;
+  const { bar, color } = options;
+  const width = options.width ?? 1;
+  const paper = options.paper ?? "#ffffff";
+  const status = options.status ?? 0;
+  const scroll = options.scroll ?? 0;
+  const stripes = options.stripes ?? 6;
+  const box = bar * 0.46;
+  const inset = (bar - box) * 0.5;
+  const gap = (bar - 8) / Math.max(1, stripes - 1);
+  const paint: ShapePaint = { stroke: color, strokeWidth: width };
+  return [
+    {
+      kind: "rect",
+      origin: [width * 0.5, width * 0.5],
+      size: [wide - width, tall - width],
+      paint,
+    },
+    {
+      kind: "path",
+      paint,
+      segments: [
+        ...Array.from({ length: stripes }, (_, line) =>
+          rule(inset * 2 + box + 4, 4 + line * gap, wide - 8, 4 + line * gap),
+        ).flat(),
+        ...rule(0, bar, wide, bar),
+        ...(status > 0 ? rule(0, tall - status, wide, tall - status) : []),
+        ...(scroll > 0 ? rule(wide - scroll, bar, wide - scroll, tall - status) : []),
+      ],
+    },
+    {
+      kind: "rect",
+      origin: [inset + 2, inset],
+      size: [box, box],
+      paint: { ...paint, fill: paper },
+    },
+    ...(scroll > 0
+      ? [
+          {
+            kind: "rect",
+            origin: [wide - scroll + 2.5, bar + (tall - bar - status) * 0.08],
+            size: [scroll - 5, (tall - bar - status) * 0.12],
+            paint: { ...paint, fill: paper },
+          } satisfies VectorShape,
+        ]
+      : []),
+  ];
+};
+
+type FeedHolesInput = {
+  readonly size: Size;
+  readonly strip: number;
+  readonly color: string;
+  readonly spacing?: number;
+  readonly radius?: number;
+  readonly width?: number;
+};
+
+export const FeedHoles = (options: FeedHolesInput): VectorShape[] => {
+  const [wide, tall] = options.size;
+  const { strip, color } = options;
+  const spacing = options.spacing ?? 36;
+  const width = options.width ?? 0.5;
+  const count = Math.max(0, Math.floor((tall - spacing) / spacing) + 1);
+  return [
+    {
+      kind: "path",
+      paint: { stroke: color, strokeWidth: width, dash: [3, 2.2] },
+      segments: [...rule(strip, 0, strip, tall), ...rule(wide - strip, 0, wide - strip, tall)],
+    },
+    ...Array.from({ length: count }, (_, hole) =>
+      [strip * 0.5, wide - strip * 0.5].map(
+        (x): VectorShape => ({
+          kind: "ellipse",
+          center: [x, spacing * 0.5 + hole * spacing],
+          radius: options.radius ?? 5.6,
+          paint: { stroke: color, strokeWidth: width },
+        }),
+      ),
+    ).flat(),
+  ];
+};
+
+type RulerInput = {
+  readonly length: number;
+  readonly color: string;
+  readonly unit?: number;
+  readonly width?: number;
+  readonly vertical?: boolean;
+};
+
+export const Ruler = (options: RulerInput): VectorShape[] => {
+  const unit = options.unit ?? 8.504;
+  const mark = (along: number, across: number): PathSegment[] =>
+    options.vertical === true ? rule(0, along, across, along) : rule(along, 0, along, across);
+  return [
+    {
+      kind: "path",
+      paint: { stroke: options.color, strokeWidth: options.width ?? 0.4 },
+      segments: [
+        ...mark(0, 0).slice(0, 1),
+        options.vertical === true
+          ? { kind: "line", to: [0, options.length] }
+          : { kind: "line", to: [options.length, 0] },
+        ...Array.from({ length: Math.floor(options.length / unit) + 1 }, (_, tick) =>
+          mark(tick * unit, tick % 10 === 0 ? 12 : tick % 5 === 0 ? 8 : 4),
+        ).flat(),
+      ],
+    },
+  ];
+};
+
+type RuleInput = {
+  readonly length: number;
+  readonly color: string;
+  readonly weight?: number;
+  readonly style?: "solid" | "dashed" | "dotted";
+  readonly pitch?: number;
+};
+
+export const RuleLine = (options: RuleInput): VectorShape[] => {
+  const weight = options.weight ?? 0.6;
+  const pitch = options.pitch ?? (options.style === "dotted" ? weight * 1.5 : 7);
+  return [
+    {
+      kind: "path",
+      segments: rule(0, weight, options.length, weight),
+      paint: {
+        stroke: options.color,
+        strokeWidth: weight,
+        ...(options.style === "dotted" ? { dash: [0.01, pitch], lineCap: "round" } : {}),
+        ...(options.style === "dashed" ? { dash: [pitch * 0.57, pitch * 0.43] } : {}),
+      },
+    },
+  ];
+};
+
+type MisregisterInput = {
+  readonly size: Size;
+  readonly colors: readonly [string, string];
+  readonly offset?: readonly [number, number];
+};
+
+export const Misregister = (options: MisregisterInput): VectorShape[] => {
+  const [under, over] = options.colors;
+  const [dx, dy] = options.offset ?? [1.7, 1.7];
+  return [
+    { kind: "rect", origin: [dx, dy], size: [...options.size], paint: { fill: under } },
+    {
+      kind: "rect",
+      origin: [0, 0],
+      size: [...options.size],
+      paint: { fill: over, blend: "multiply" },
+    },
+  ];
+};

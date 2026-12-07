@@ -32,7 +32,7 @@ import {
   Running,
   Footer,
 } from "./pdf-letterhead-parts.js";
-import { ArtDesign, artFrame } from "./pdf-letterhead-art.js";
+import { ArtDesign, artFrame } from "./letterheads/catalog.js";
 import type { Frame } from "./pdf-letterhead-parts.js";
 import type { H } from "./pdf-ui.js";
 
