@@ -95,33 +95,68 @@ A page `background` node is laid out on the full paper box, ignoring page margin
 
 A style `margin` may be negative. A header box with `margin: [-top, -right, 0, -left]` and matching `padding` paints its background to the paper edges while its text stays inside the page margins, and the band grows with the text it holds.
 
+Lists (`List(items, { marker, start })`, markers `disc`, `dot`, `dash`, `decimal`, `lowerAlpha`, `upperAlpha`, `lowerRoman`, `upperRoman`, `none`) keep each marker on its item's first line across page breaks. `borderTopWidth`, `borderRightWidth`, `borderBottomWidth`, and `borderLeftWidth` paint single edges. `textIndent` moves only the first line of a paragraph. `keepWithNext` moves a block to the next page together with the first lines of its next sibling. `keepTogether` moves a block whole when it fits on a fresh page and otherwise lets it break. A vertical `margin` on a splitting column, list, or table is collapsed at page breaks. `InlineLink(text, href)` and span `href` accept `https:`, `http:`, `mailto:`, and `tel:` URIs and write one link annotation per line. Images must be PNG or JPEG bytes; other formats fail with `unsupportedImage`, so decode WebP at the application edge.
+
+### Fonts
+
+Plex Sans is built in. `@signature-kit/engine/fonts` adds `Plex Serif`, `Plex Mono`, and `Geist` through the `FontLibrary` service: `withFonts(document, options)` walks the document, picks the nearest bundled weight and style for every face it uses, and loads only those faces. `fontLibraryFileLayer` and `fontLibraryBrowserLayer` from `@signature-kit/engine/wasm/fonts` provide the service. Every face is subset on embedding.
+
+### Rich text
+
+`richText(json, options)` from `@signature-kit/engine/rich-text` decodes Tiptap/ProseMirror JSON and returns compose nodes. It supports:
+
+- headings, paragraphs (with alignment) and hard breaks
+- bullet, ordered and task lists
+- blockquotes, code blocks and horizontal rules
+- tables, with a repeated header row when the first row only has header cells
+- images, resolved from the `options.images` map
+- the marks `bold`, `italic`, `underline`, `strike`, `code`, `textStyle` color and `link`
+
+Unknown node types fall back to their children.
+
+### Documents in Effect UI
+
+`@signature-kit/engine/pdf-ui` is an [Effect UI](https://github.com/Effect-TS/ui) vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine. `@effect/ui` is an optional peer dependency; the other engine subpaths do not import it.
+
+`@signature-kit/engine/pdf-blocks` adds view functions for common documents: `DocumentHeader`, `SignatureBlock` (a signature field or an invisible anchor for v2 text placement), `ProposalItems` (repeated table header, totals and discount), and `CatalogGrid`.
+
 ### Letterheads
 
-`@signature-kit/engine/letterheads` builds page furniture for a proposal on letterhead ("papel timbrado") from a `Brand`. The designs are `classic`, `topBand`, `sideStripe`, `minimal`, and `formal`. Each puts the full letterhead on page 1 and a slim header on later pages, and its footer carries the CNPJ, the address, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
+`@signature-kit/engine/pdf-letterheads` turns a `Brand` into letterhead ("papel timbrado") page furniture. The designs are `classic`, `topBand`, `sideStripe`, `minimal`, `formal`, `editorial`, `ledger`, `corner`, and `institutional`. Each puts the full letterhead on page 1 and a slim header on later pages. Its footer carries the legal name, the CNPJ, the address, contacts as `tel:`/`mailto:`/`https:` links, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
 
 ```ts
-import { compose, Paragraph } from "@signature-kit/engine/compose";
-import { Brand, letterhead, letterheadDocument } from "@signature-kit/engine/letterheads";
+import { brandTheme, Brand } from "@signature-kit/engine/letterheads";
+import { Letterhead } from "@signature-kit/engine/pdf-letterheads";
+import { component, composeView } from "@signature-kit/engine/pdf-ui";
 import { Effect, Schema } from "effect";
+
+const Proposal = component({
+  name: "Proposal",
+  props: Schema.Struct({ brand: Brand }),
+  model: Schema.Struct({}),
+}).make({
+  init: () => ({}),
+  view: (h) =>
+    h.document(
+      Letterhead(h, { design: "topBand", brand: h.props.brand }).children(
+        h.text("Proposta de preços."),
+      ),
+    ),
+});
 
 const pdf = Effect.gen(function* () {
   const brand = yield* Schema.decodeUnknownEffect(Brand)({
     name: "Axen Engenharia e Construções Ltda.",
     cnpj: "11.222.333/0001-81",
-    address: "Av. Paulista, 1578, 12º andar — São Paulo/SP — CEP 01310-200",
     contact: { phone: "+55 11 3456-7890", email: "licitacoes@axen.com.br" },
-    logo: { bytes: logoPng, width: 720, height: 200 },
-    colors: { primary: "#10344a", secondary: "#d66c26" },
-    tagline: "Obras públicas, saneamento e infraestrutura urbana",
+    colors: { primary: "#10344a" },
+    typography: { heading: "Plex Serif" },
   });
-  const furniture = letterhead("topBand", brand);
-  return yield* compose(letterheadDocument(furniture, [Paragraph("Proposta de preços.")]), {
-    theme: furniture.theme,
-  });
+  return yield* composeView(Proposal, { brand }, { theme: brandTheme(brand) });
 });
 ```
 
-`Brand` validates the CNPJ check digits, including the alphanumeric format. `logo.width` and `logo.height` are the image's intrinsic pixel size. `letterhead` returns `{ page, theme }`: `Page(children, furniture.page)` uses it with a body you already built, and pass `theme` to `compose` so `colors.primary`, `secondary`, and `neutral` drive the palette tokens. Set `fontFamily` only together with the matching `fonts` on the compose options.
+`Brand` requires only `name`. It validates the CNPJ check digits, including the alphanumeric format. `logo.width` and `logo.height` are the image's intrinsic pixel size. `brandTheme(brand)` maps `colors.primary`, `secondary`, and `neutral` to the palette tokens and `typography.body` to the document font. The letterheads set `typography.heading` on the company name. Provide `FontLibrary` (`fontLibraryFileLayer` or `fontLibraryBrowserLayer`) next to the compose runtime.
 
 The browser worker exposes the same operation as `LocalClient.composePdf({ document })`.
 It returns an immutable revision handle for inspection, rendering, export, and signing.

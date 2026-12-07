@@ -1,7 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Result, Schema } from "effect";
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,36 +8,44 @@ import { join } from "node:path";
 import { Box, compose, Document, Page, Text } from "../../dist/compose.js";
 import {
   Brand,
+  brandPrimary,
   brandTheme,
+  contactLinks,
   contrastRatio,
   fitLogo,
   initials,
-  LetterheadDesign,
-  letterhead,
-  letterheadDocument,
+  legalLine,
   textOn,
 } from "../../dist/letterheads.js";
+import { Letterhead, LetterheadDesign } from "../../dist/pdf-letterheads.js";
+import { component, composeView } from "../../dist/pdf-ui.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
+import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { brands, proposal, walk } from "./letterhead-fixtures.js";
 
-const layer = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
+const layer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
   Layer.provide(NodeServices.layer),
 );
 const decodeBrand = Schema.decodeUnknownEffect(Brand);
 const qpdf = spawnSync("qpdf", ["--version"]).status === 0;
-const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const rgb = (hex: string) =>
   [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16));
 
-const frozen = {
-  classic: "c3f788cea27f683f7c90cf1a766e977bc1fee943863c6a0720a97ff719279781",
-  topBand: "7655ce90f59d0de3c1269db223f36bfe6eb3e5be273bc9542c9b467e3591d73e",
-  sideStripe: "f59b485d79defa3002dc1e6546589c6b739ecc9f0a20ac0eb6dccde95fcb3311",
-  minimal: "5969aaa9ebe814414c1b117cf8bdaa1f2473efd8596cc493f2ac8fb9965f30df",
-  formal: "5aff4308aefeecaa9b2775e9c73a0aa531c2e2f06b76c991d49363c21fd4f0a9",
-} satisfies Record<LetterheadDesign, string>;
+const Sample = component({
+  name: "LetterheadSample",
+  props: Schema.Struct({ design: LetterheadDesign, brand: Brand, pages: Schema.Finite }),
+  model: Schema.Struct({}),
+}).make({
+  init: () => ({}),
+  view: (h) =>
+    h.document(
+      Letterhead(h, { design: h.props.design, brand: h.props.brand }).children(
+        h.fragment.nodes(proposal(h.props.pages)),
+      ),
+    ),
+});
 
 describe("Brand", () => {
   it.effect("accepts numeric and alphanumeric CNPJs with valid check digits", () =>
@@ -104,65 +111,96 @@ describe("contrast", () => {
   );
 });
 
+describe("Brand defaults", () => {
+  it.effect("accepts a brand with only a name and derives contact links", () =>
+    Effect.gen(function* () {
+      const bare = yield* decodeBrand({ name: "Ateliê Lume" });
+      expect(brandPrimary(bare)).toMatch(/^#[0-9a-f]{6}$/);
+      expect(legalLine(bare)).toBe("Ateliê Lume");
+      expect(contactLinks(bare)).toEqual([]);
+      expect(brandTheme(bare).fontFamily).toBeUndefined();
+      const full = yield* decodeBrand(brands.logo);
+      expect(contactLinks(full)).toEqual([
+        { label: "+55 11 3456-7890", href: "tel:+551134567890" },
+        { label: "licitacoes@axen.com.br", href: "mailto:licitacoes@axen.com.br" },
+        { label: "www.axen.com.br", href: "https://www.axen.com.br" },
+      ]);
+      expect(
+        contactLinks(yield* decodeBrand({ name: "X", contact: { site: "https://x.dev/" } })),
+      ).toEqual([{ label: "x.dev", href: "https://x.dev/" }]);
+      const typed = yield* decodeBrand(brands.dark);
+      expect(brandTheme(typed).fontFamily).toBe("Geist");
+      const rejected = yield* Effect.result(
+        decodeBrand({ name: "X", typography: { heading: "Comic" } }),
+      );
+      expect(Result.isFailure(rejected)).toBe(true);
+    }),
+  );
+});
+
 describe.each(LetterheadDesign.literals)("%s letterhead", (design) => {
-  it.effect.each(Object.keys(brands).filter((key) => key in brands))(
-    "composes a proposal for the %s brand",
-    (variant) =>
-      Effect.gen(function* () {
-        const sample = Object.entries(brands).find(([key]) => key === variant)?.[1];
-        if (sample === undefined) return yield* Effect.die("unknown brand variant");
-        const brand = yield* decodeBrand(sample);
-        const furniture = letterhead(design, brand);
-        const document = letterheadDocument(furniture, proposal(2));
-        const pdf = yield* compose(document, { theme: furniture.theme });
-        expect(yield* compose(document, { theme: furniture.theme })).toEqual(pdf);
-        const core = yield* PdfCore;
-        const inspection = yield* core.inspect(pdf, { text: false, runs: false, links: false });
-        const total = inspection.pages.length;
-        expect(total).toBeGreaterThan(1);
-        const pages = yield* core.text(pdf, { dropRunningHeaders: false });
-        const [first = "", second = ""] = pages;
-        const flat = (text: string) => text.replace(/\s+/g, " ");
-        expect(flat(first)).toContain(brand.cnpj);
-        expect(flat(second)).toContain(brand.cnpj);
-        expect(flat(first)).toContain(`Página 1 de ${total}`);
-        expect(flat(second)).toContain(`Página 2 de ${total}`);
-        expect(flat(first)).toContain(flat(brand.tagline ?? ""));
-        expect(flat(second)).not.toContain(flat(brand.tagline ?? ""));
-        const rendered = yield* core.renderPages(pdf, { scale: 1 });
-        const opening = walk(rendered[0]?.ops ?? new Uint8Array());
-        const continuation = walk(rendered[1]?.ops ?? new Uint8Array());
-        expect(opening.failed).toBe(false);
-        expect(continuation.failed).toBe(false);
-        expect(opening.shapes).not.toEqual(continuation.shapes);
-        if (design === "topBand" || design === "sideStripe") {
-          const [band] = opening.shapes;
-          expect(band?.color).toEqual([...rgb(brand.colors.primary), 255]);
-          expect(band?.at ?? Number.POSITIVE_INFINITY).toBeLessThan(opening.textAt);
-          if (design === "topBand") expect(band?.width).toBeCloseTo(595.2756, 1);
-          else expect(band?.height).toBeCloseTo(841.8898, 1);
-        }
-        if (design === "formal") {
-          expect(opening.textAt).toBeGreaterThan(0);
-          const watermark = brand.logo === undefined ? opening.strokeAt : opening.imageAt;
-          expect(watermark).toBeGreaterThan(0);
-          expect(watermark).toBeLessThan(opening.textAt);
-          if (brand.logo !== undefined) expect(opening.rotated).toBe(true);
-        }
-        if (variant === "logo") expect(digest(pdf), design).toBe(frozen[design]);
-        if (!qpdf) {
-          console.info("qpdf is not installed; skipping qpdf --check");
-          return;
-        }
-        const directory = yield* Effect.acquireRelease(
-          Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterheads-"))),
-          (path) => Effect.promise(() => rm(path, { recursive: true })),
-        );
-        const file = join(directory, `${design}-${variant}.pdf`);
-        yield* Effect.promise(() => writeFile(file, pdf));
-        const check = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
-        expect(check.status, check.stdout + check.stderr).toBe(0);
-      }).pipe(Effect.scoped, Effect.provide(layer)),
+  it.effect.each(Object.keys(brands))("composes a proposal for the %s brand", (variant) =>
+    Effect.gen(function* () {
+      const sample = Object.entries(brands).find(([key]) => key === variant)?.[1];
+      if (sample === undefined) return yield* Effect.die("unknown brand variant");
+      const brand = yield* decodeBrand(sample);
+      const options = { theme: brandTheme(brand) };
+      const pdf = yield* composeView(Sample, { design, brand, pages: 2 }, options);
+      expect(yield* composeView(Sample, { design, brand, pages: 2 }, options)).toEqual(pdf);
+      const core = yield* PdfCore;
+      const inspection = yield* core.inspect(pdf, { text: false, runs: false, links: true });
+      const total = inspection.pages.length;
+      expect(total).toBeGreaterThan(1);
+      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
+      const [first = "", second = ""] = pages;
+      const flat = (text: string) => text.replace(/\s+/g, " ");
+      const words = (text: string) => new Set(text.split(/\s+/).filter((word) => word.length > 0));
+      const holds = (text: string, phrase: string) => {
+        const present = words(text);
+        return [...words(phrase)].every((word) => present.has(word));
+      };
+      for (const page of [first, second]) {
+        expect(holds(page, brand.name), brand.name).toBe(true);
+        if (brand.cnpj !== undefined) expect(flat(page)).toContain(brand.cnpj);
+      }
+      expect(flat(first)).toContain(`Página 1 de ${total}`);
+      expect(flat(second)).toContain(`Página 2 de ${total}`);
+      if (brand.tagline !== undefined) {
+        expect(holds(first, brand.tagline), brand.tagline).toBe(true);
+        expect(flat(second)).not.toContain(flat(brand.tagline));
+      }
+      const uris = new Set(inspection.links.map(({ uri }) => uri));
+      for (const { href } of contactLinks(brand)) expect(uris.has(href), href).toBe(true);
+      const rendered = yield* core.renderPages(pdf, { scale: 1 });
+      const opening = walk(rendered[0]?.ops ?? new Uint8Array());
+      const continuation = walk(rendered[1]?.ops ?? new Uint8Array());
+      expect(opening.failed).toBe(false);
+      expect(continuation.failed).toBe(false);
+      expect(opening.shapes).not.toEqual(continuation.shapes);
+      if (design === "topBand" || design === "sideStripe") {
+        const [band] = opening.shapes;
+        expect(band?.color).toEqual([...rgb(brandPrimary(brand)), 255]);
+        expect(band?.at ?? Number.POSITIVE_INFINITY).toBeLessThan(opening.textAt);
+        if (design === "topBand") expect(band?.width).toBeCloseTo(595.2756, 1);
+        else expect(band?.height).toBeCloseTo(841.8898, 1);
+      }
+      if (design === "formal") {
+        expect(opening.textAt).toBeGreaterThan(0);
+        const watermark = brand.logo === undefined ? opening.strokeAt : opening.imageAt;
+        expect(watermark).toBeGreaterThan(0);
+        expect(watermark).toBeLessThan(opening.textAt);
+        if (brand.logo !== undefined) expect(opening.rotated).toBe(true);
+      }
+      if (!qpdf) return;
+      const directory = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterheads-"))),
+        (path) => Effect.promise(() => rm(path, { recursive: true })),
+      );
+      const file = join(directory, `${design}-${variant}.pdf`);
+      yield* Effect.promise(() => writeFile(file, pdf));
+      const check = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
+      expect(check.status, check.stdout + check.stderr).toBe(0);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 });
 

@@ -129,6 +129,18 @@
     "./rich-text": {
       "types": "./dist/rich-text.d.ts",
       "import": "./dist/rich-text.js"
+    },
+    "./pdf-ui": {
+      "types": "./dist/pdf-ui.d.ts",
+      "import": "./dist/pdf-ui.js"
+    },
+    "./pdf-blocks": {
+      "types": "./dist/pdf-blocks.d.ts",
+      "import": "./dist/pdf-blocks.js"
+    },
+    "./pdf-letterheads": {
+      "types": "./dist/pdf-letterheads.d.ts",
+      "import": "./dist/pdf-letterheads.js"
     }
   },
   "publishConfig": {
@@ -144,8 +156,17 @@
     "pkijs": "3.4.3"
   },
   "devDependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c8278e18",
     "binaryen": "130.0.0",
     "pdfjs-dist": "6.3.289"
+  },
+  "peerDependencies": {
+    "@effect/ui": "*"
+  },
+  "peerDependenciesMeta": {
+    "@effect/ui": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=24"

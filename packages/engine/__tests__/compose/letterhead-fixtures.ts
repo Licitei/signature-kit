@@ -189,6 +189,7 @@ export const brands = {
     tagline: "Obras públicas, saneamento e infraestrutura urbana",
     logo: wideLogo,
     colors: { primary: "#10344a", secondary: "#d66c26" },
+    typography: { heading: "Plex Serif" },
   },
   noLogo: {
     ...base,
@@ -209,6 +210,7 @@ export const brands = {
     name: "Nordeste Tecnologia em Saúde S.A.",
     tagline: "Equipamentos hospitalares e manutenção clínica",
     colors: { primary: "#0b1320", secondary: "#c9a227", neutral: "#4c5561" },
+    typography: { heading: "Geist", body: "Geist" },
   },
   light: {
     ...base,
@@ -217,7 +219,39 @@ export const brands = {
     logo: wideLogo,
     colors: { primary: "#f6c445", secondary: "#2b6cb0" },
   },
+  nameOnly: { name: "Ateliê Lume Arquitetura" },
 } satisfies Record<string, Brand>;
+
+export const declaration = (): readonly ComposeNode[] => [
+  Stack(
+    [
+      Heading("Declaração de inexistência de fato impeditivo", {
+        fontSize: 15,
+        textAlign: "center",
+        margin: [0, 0, 18, 0],
+      }),
+      ...[
+        "A empresa acima qualificada, por intermédio de seu representante legal, declara, sob as penas da lei, que até a presente data inexistem fatos impeditivos para sua habilitação no presente processo licitatório, ciente da obrigatoriedade de declarar ocorrências posteriores.",
+        "Declara, ainda, que não emprega menor de dezoito anos em trabalho noturno, perigoso ou insalubre e não emprega menor de dezesseis anos, salvo na condição de aprendiz, a partir de quatorze anos, nos termos do art. 7º, XXXIII, da Constituição Federal.",
+        "Por ser expressão da verdade, firma a presente declaração para que produza seus efeitos legais.",
+      ].map((body) => Paragraph(body, { textAlign: "justify", textIndent: 36, lineHeight: 1.6 })),
+      KeepTogether(
+        [
+          Text("São Paulo, 30 de novembro de 2026", {
+            color: "muted",
+            fontSize: 9.5,
+            textAlign: "center",
+          }),
+          SignatureField("assinatura-declarante", { height: 46, width: 240 }),
+          Rule({ width: 240, background: "muted", height: 0.6 }),
+          Text("Representante legal", { fontSize: 9, color: "muted", textAlign: "center" }),
+        ],
+        { gap: 6, margin: [28, 0, 0, 0], align: "center" },
+      ),
+    ],
+    { gap: 10 },
+  ),
+];
 
 const clause = (number: string, title: string, body: string): ComposeNode =>
   KeepTogether(

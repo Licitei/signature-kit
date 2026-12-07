@@ -1,0 +1,443 @@
+import { Component, Renderer, View } from "@effect/ui";
+import { Effect, Predicate, Schema, SchemaIssue } from "effect";
+import { composeDecoded, DocumentSchema } from "./compose.js";
+import type {
+  ComposeNode,
+  ComposeOptions,
+  ListMarker,
+  PathCommand,
+  Style,
+  TextStyle,
+} from "./compose.js";
+import { ComposeError } from "./composition/config.js";
+import { withFonts } from "./fonts.js";
+
+export class PdfVoid<
+  out Msg,
+  out R = never,
+  out Tag extends string = string,
+> extends View.ElementBuilder<Msg, R, Record<string, unknown>, unknown, Tag> {
+  declare readonly "~With"?: PdfVoid<Msg, R | this["~Add"], Tag>;
+  style(value: Style): this {
+    return this.prop("style", value);
+  }
+}
+
+export class PdfElement<out Msg, out R = never, out Tag extends string = string> extends PdfVoid<
+  Msg,
+  R,
+  Tag
+> {
+  declare readonly "~With"?: PdfElement<Msg, R | this["~Add"], Tag>;
+  children<This, const C extends ReadonlyArray<View.Input<Msg, unknown>>>(
+    this: This,
+    ...inputs: C
+  ): View.WithRequirements<This, View.Requirements<C[number]>>;
+  children(...inputs: ReadonlyArray<View.Input<Msg, unknown>>): unknown {
+    return View.withContent(this, inputs);
+  }
+}
+
+type Edges = NonNullable<Style["padding"]>;
+type PageSize = "A4" | "Letter" | readonly [number, number];
+
+export class PageElement<out Msg, out R = never> extends PdfElement<Msg, R, "page"> {
+  declare readonly "~With"?: PageElement<Msg, R | this["~Add"]>;
+  size(value: PageSize): this {
+    return this.prop("size", value);
+  }
+  margins(value: Edges): this {
+    return this.prop("margins", value);
+  }
+  firstMargins(value: Edges): this {
+    return this.prop("firstMargins", value);
+  }
+}
+
+export class LinkElement<
+  out Msg,
+  out R = never,
+  out Tag extends string = string,
+> extends PdfElement<Msg, R, Tag> {
+  declare readonly "~With"?: LinkElement<Msg, R | this["~Add"], Tag>;
+  href(value: string): this {
+    return this.prop("href", value);
+  }
+}
+
+export class ListElement<out Msg, out R = never> extends PdfElement<Msg, R, "list"> {
+  declare readonly "~With"?: ListElement<Msg, R | this["~Add"]>;
+  marker(value: ListMarker): this {
+    return this.prop("marker", value);
+  }
+  start(value: number): this {
+    return this.prop("start", value);
+  }
+  markerWidth(value: number): this {
+    return this.prop("markerWidth", value);
+  }
+  markerStyle(value: TextStyle): this {
+    return this.prop("markerStyle", value);
+  }
+}
+
+export class ImageElement<out Msg, out R = never> extends PdfVoid<Msg, R, "image"> {
+  declare readonly "~With"?: ImageElement<Msg, R | this["~Add"]>;
+  src(value: Uint8Array): this {
+    return this.prop("src", value);
+  }
+  fit(value: "contain" | "cover"): this {
+    return this.prop("fit", value);
+  }
+}
+
+export class AnchorElement<out Msg, out R = never, out Tag extends string = string> extends PdfVoid<
+  Msg,
+  R,
+  Tag
+> {
+  declare readonly "~With"?: AnchorElement<Msg, R | this["~Add"], Tag>;
+  name(value: string): this {
+    return this.prop("name", value);
+  }
+}
+
+export class ShapeElement<out Msg, out R = never> extends PdfVoid<Msg, R, "shape"> {
+  declare readonly "~With"?: ShapeElement<Msg, R | this["~Add"]>;
+  path(value: ReadonlyArray<PathCommand>): this {
+    return this.prop("path", value);
+  }
+}
+
+export class FragmentElement<out Msg, out R = never> extends PdfVoid<Msg, R, "fragment"> {
+  declare readonly "~With"?: FragmentElement<Msg, R | this["~Add"]>;
+  nodes(value: ReadonlyArray<ComposeNode>): this {
+    return this.prop("nodes", value);
+  }
+}
+
+const Containers = Schema.Literals([
+  "document",
+  "header",
+  "footer",
+  "firstHeader",
+  "firstFooter",
+  "background",
+  "firstBackground",
+  "view",
+  "row",
+  "text",
+  "thead",
+  "table",
+  "item",
+]);
+type Container = typeof Containers.Type;
+const Voids = Schema.Literals(["rule", "pageBreak", "pageNumber", "totalPages", "br"]);
+type Void = typeof Voids.Type;
+
+export type Tags<Msg> = {
+  readonly [K in Container]: View.Shorthand<PdfElement<Msg, never, K>>;
+} & {
+  readonly [K in Void]: PdfVoid<Msg, never, K>;
+} & {
+  readonly page: View.Shorthand<PageElement<Msg>>;
+  readonly link: View.Shorthand<LinkElement<Msg, never, "link">>;
+  readonly span: View.Shorthand<LinkElement<Msg, never, "span">>;
+  readonly list: View.Shorthand<ListElement<Msg>>;
+  readonly image: ImageElement<Msg>;
+  readonly anchor: AnchorElement<Msg, never, "anchor">;
+  readonly signature: AnchorElement<Msg, never, "signature">;
+  readonly shape: ShapeElement<Msg>;
+  readonly fragment: FragmentElement<Msg>;
+};
+
+export interface Elements extends View.Elements {
+  readonly Tags: Tags<this["Msg"]>;
+  readonly Host: never;
+}
+
+export type H<Msg> = View.WithTags<Msg, unknown, Elements>;
+
+export const name = "pdf";
+
+const container = <K extends Container>(tag: K) =>
+  View.shorthand(new PdfElement<never, never, K>(tag));
+
+const tags: Tags<never> = {
+  document: container("document"),
+  header: container("header"),
+  footer: container("footer"),
+  firstHeader: container("firstHeader"),
+  firstFooter: container("firstFooter"),
+  background: container("background"),
+  firstBackground: container("firstBackground"),
+  view: container("view"),
+  row: container("row"),
+  text: container("text"),
+  thead: container("thead"),
+  table: container("table"),
+  item: container("item"),
+  rule: new PdfVoid("rule"),
+  pageBreak: new PdfVoid("pageBreak"),
+  pageNumber: new PdfVoid("pageNumber"),
+  totalPages: new PdfVoid("totalPages"),
+  br: new PdfVoid("br"),
+  page: View.shorthand(new PageElement("page")),
+  link: View.shorthand(new LinkElement("link")),
+  span: View.shorthand(new LinkElement("span")),
+  list: View.shorthand(new ListElement("list")),
+  image: new ImageElement("image"),
+  anchor: new AnchorElement("anchor"),
+  signature: new AnchorElement("signature"),
+  shape: new ShapeElement("shape"),
+  fragment: new FragmentElement("fragment"),
+};
+
+export const vocabulary: View.Vocabulary<Elements> = { name, tags };
+
+export const component: Component.Define<Elements> = Component.withElements(vocabulary);
+
+type Tree = Renderer.ServerNode;
+type Record_ = Readonly<Record<string, unknown>>;
+
+const record = (value: unknown): Record_ => (Predicate.isReadonlyObject(value) ? value : {});
+
+const flatten = (nodes: ReadonlyArray<Tree>): Tree[] =>
+  nodes.flatMap((node) => (node._tag === "Range" ? flatten(node.children) : [node]));
+
+const invalid = (reason: string) => new ComposeError({ code: "invalidDocument", reason });
+
+const optional = (key: string, value: unknown) => (value === undefined ? {} : { [key]: value });
+
+const stack = (style: unknown, children: ReadonlyArray<unknown>) => ({
+  kind: "view",
+  style: { ...record(style), direction: "column" },
+  children,
+});
+
+const inlineControls: Readonly<Record<string, string>> = {
+  pageNumber: "pageNumber",
+  totalPages: "totalPages",
+  br: "hardBreak",
+};
+
+const inlines = (
+  nodes: ReadonlyArray<Tree>,
+  style: Record_,
+  href: unknown,
+  out: unknown[],
+): Effect.Effect<void, ComposeError> =>
+  Effect.gen(function* () {
+    for (const node of flatten(nodes)) {
+      if (node._tag === "Text") {
+        if (node.text.length === 0) continue;
+        out.push(
+          Object.keys(style).length === 0 && href === undefined
+            ? node.text
+            : { kind: "span", text: node.text, style, ...optional("href", href) },
+        );
+        continue;
+      }
+      if (node._tag !== "Element") continue;
+      const control = inlineControls[node.tag];
+      if (control !== undefined) {
+        out.push({ kind: control, style: { ...style, ...record(node.props.style) } });
+        continue;
+      }
+      if (node.tag !== "span" && node.tag !== "link") {
+        return yield* invalid(`<${node.tag}> cannot be placed inside text`);
+      }
+      yield* inlines(
+        node.children,
+        { ...style, ...record(node.props.style) },
+        node.props.href ?? href,
+        out,
+      );
+    }
+  });
+
+const lowerAll = (nodes: ReadonlyArray<Tree>): Effect.Effect<unknown[], ComposeError> =>
+  Effect.gen(function* () {
+    const out: unknown[] = [];
+    for (const node of flatten(nodes)) {
+      if (node._tag === "Text") {
+        if (node.text.trim().length > 0) out.push({ kind: "text", style: {}, runs: [node.text] });
+        continue;
+      }
+      if (node._tag !== "Element") continue;
+      if (node.tag === "fragment") {
+        const nodes: unknown = node.props.nodes;
+        if (Array.isArray(nodes)) out.push(...nodes);
+        continue;
+      }
+      out.push(yield* lower(node));
+    }
+    return out;
+  });
+
+const lower = (
+  node: Extract<Tree, { readonly _tag: "Element" }>,
+): Effect.Effect<unknown, ComposeError> =>
+  Effect.gen(function* () {
+    const { props } = node;
+    const style = record(props.style);
+    switch (node.tag) {
+      case "view":
+      case "item":
+        return stack(style, yield* lowerAll(node.children));
+      case "row":
+        return {
+          kind: "view",
+          style: { ...style, direction: "row" },
+          children: yield* lowerAll(node.children),
+        };
+      case "text": {
+        const runs: unknown[] = [];
+        yield* inlines(node.children, {}, undefined, runs);
+        return { kind: "text", style, runs };
+      }
+      case "link":
+        return {
+          kind: "link",
+          uri: props.href,
+          style,
+          children: yield* lowerAll(node.children),
+        };
+      case "table": {
+        const header: unknown[] = [];
+        const rows: unknown[] = [];
+        for (const child of flatten(node.children)) {
+          if (child._tag !== "Element") continue;
+          if (child.tag === "thead") header.push(...(yield* lowerAll(child.children)));
+          else rows.push(yield* lower(child));
+        }
+        return { kind: "table", style, header, rows };
+      }
+      case "list": {
+        const items: unknown[] = [];
+        for (const child of flatten(node.children)) {
+          if (child._tag === "Element") items.push(yield* lower(child));
+        }
+        return {
+          kind: "list",
+          style,
+          marker: props.marker ?? "disc",
+          items,
+          ...optional("start", props.start),
+          ...optional("markerWidth", props.markerWidth),
+          ...optional("markerStyle", props.markerStyle),
+        };
+      }
+      case "image":
+        return { kind: "image", style, bytes: props.src, fit: props.fit ?? "contain" };
+      case "shape":
+        return { kind: "shape", style, path: props.path ?? [] };
+      case "rule":
+        return { kind: "shape", style: { background: "line", height: 1, ...style }, path: [] };
+      case "anchor":
+      case "signature":
+        return {
+          kind: "anchor",
+          name: props.name,
+          field: node.tag === "signature",
+          style: node.tag === "signature" ? { height: 48, ...style } : style,
+        };
+      case "pageBreak":
+        return { kind: "pageBreak", style: {} };
+      default:
+        return yield* invalid(`<${node.tag}> is not a block element`);
+    }
+  });
+
+const section = (
+  page: Extract<Tree, { readonly _tag: "Element" }>,
+): Effect.Effect<unknown, ComposeError> =>
+  Effect.gen(function* () {
+    const bands: Record<string, unknown> = {};
+    const body: Tree[] = [];
+    for (const child of flatten(page.children)) {
+      if (
+        child._tag === "Element" &&
+        [
+          "header",
+          "footer",
+          "firstHeader",
+          "firstFooter",
+          "background",
+          "firstBackground",
+        ].includes(child.tag)
+      ) {
+        bands[child.tag] = stack(child.props.style, yield* lowerAll(child.children));
+      } else body.push(child);
+    }
+    const first = {
+      ...optional("header", bands.firstHeader),
+      ...optional("footer", bands.firstFooter),
+      ...optional("background", bands.firstBackground),
+      ...optional("margins", page.props.firstMargins),
+    };
+    return {
+      size: page.props.size ?? "A4",
+      margins: page.props.margins ?? 52,
+      header: bands.header ?? stack({}, []),
+      footer: bands.footer ?? stack({}, []),
+      body: stack(page.props.style, yield* lowerAll(body)),
+      ...optional("background", bands.background),
+      ...(Object.keys(first).length === 0 ? {} : { firstPage: first }),
+    };
+  });
+
+const formatIssue = SchemaIssue.makeFormatterDefault();
+
+export const lowerTree = Effect.fn("lowerTree")(function* (nodes: ReadonlyArray<Tree>) {
+  const pages: unknown[] = [];
+  const roots = flatten(nodes).flatMap((node) =>
+    node._tag === "Element" && node.tag === "document" ? flatten(node.children) : [node],
+  );
+  for (const node of roots) {
+    if (node._tag !== "Element") continue;
+    if (node.tag !== "page") return yield* invalid(`<${node.tag}> must be inside a page`);
+    pages.push(yield* section(node));
+  }
+  return yield* Schema.decodeUnknownEffect(DocumentSchema, { onExcessProperty: "error" })({
+    pages,
+  }).pipe(Effect.mapError(({ issue }) => invalid(formatIssue(issue))));
+});
+
+export const renderDocument = Effect.fn("renderDocument")(function* <
+  Name extends string,
+  Props,
+  Model,
+  Msg,
+  Events,
+  R,
+>(
+  view: Component.Members<Name, Props, Model, Msg, Events, R, Elements, unknown>,
+  props: Component.PropsInput<Props>,
+) {
+  const rendered = yield* Renderer.prerender(view, props, { elements: [name], budget: "0 millis" });
+  const [failure] = rendered.failures;
+  if (failure !== undefined) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: `The document view failed at ${failure.path} in ${failure.in}`,
+    });
+  }
+  return yield* lowerTree(rendered.nodes);
+});
+
+export const composeView = Effect.fn("composeView")(function* <
+  Name extends string,
+  Props,
+  Model,
+  Msg,
+  Events,
+  R,
+>(
+  view: Component.Members<Name, Props, Model, Msg, Events, R, Elements, unknown>,
+  props: Component.PropsInput<Props>,
+  options: ComposeOptions = {},
+) {
+  const document = yield* renderDocument(view, props);
+  return yield* composeDecoded(document, yield* withFonts(document, options));
+});
