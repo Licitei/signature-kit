@@ -21,6 +21,7 @@ signing = ["pdf-abi", "compose"]
 tools = ["pdf-abi"]
 pdf = ["tools"]
 compose = ["dep:signature-kit-compose"]
+graphics = ["compose", "signature-kit-compose/graphics"]
 
 [dependencies]
 signature-kit-compose = { path = "../compose", optional = true }
