@@ -4,7 +4,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Licitei/signature-kit.git"
+    "url": "git+https://github.com/Licitei/signature-kit.git"
   },
   "files": [
     "dist",
@@ -89,13 +89,6 @@
   },
   "nx": {
     "targets": {
-      "npm-pack": {
-        "executor": "nx:run-commands",
-        "options": {
-          "command": "bun pm pack --dry-run",
-          "cwd": "{projectRoot}"
-        }
-      },
       "npm-publish": {
         "executor": "nx:run-commands",
         "options": {

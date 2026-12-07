@@ -1,7 +1,7 @@
 import { defineBrowserCommand } from "@vitest/browser-playwright";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import type { CDPSession } from "playwright";
 
 declare module "vitest/browser" {
@@ -78,62 +78,72 @@ const workerHeap = (session: CDPSession, sessionId: string, id: number) =>
   });
 
 export const sampleRuntimeMemory = defineBrowserCommand(
-  async ({ page }, options?: { readonly collectGarbage?: boolean }) => {
-    const pageSession = await page.context().newCDPSession(page);
-    const browser = page.context().browser();
-    const session = browser === null ? undefined : await browser.newBrowserCDPSession();
-    const collect = options?.collectGarbage === true;
-    try {
-      if (collect) await pageSession.send("HeapProfiler.collectGarbage");
-      await pageSession.send("Performance.enable");
-      const { metrics } = await pageSession.send("Performance.getMetrics");
-      const pageHeapBytes = metrics.find(({ name }) => name === "JSHeapUsedSize")?.value ?? 0;
-      if (session === undefined) {
-        return {
-          pageHeapBytes,
-          workerHeapBytes: 0,
-          workerBackingBytes: 0,
-          workers: 0,
-          perWorker: [],
-        };
-      }
-      const { targetInfos } = await session.send("Target.getTargets");
-      const workers = targetInfos.filter(({ type }) => type === "worker");
-      const usages = await Promise.all(
-        workers.map(async ({ targetId }, index) => {
-          const { sessionId } = await session.send("Target.attachToTarget", {
-            targetId,
-            flatten: false,
-          });
-          if (collect) await collectWorkerGarbage(session, sessionId, -(index + 1));
-          const usage = await workerHeap(session, sessionId, index + 1);
-          await session.send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
-          return usage;
+  ({ page }, options?: { readonly collectGarbage?: boolean }) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const collect = options?.collectGarbage === true;
+          const pageSession = yield* Effect.acquireRelease(
+            Effect.promise(() => page.context().newCDPSession(page)),
+            (session) => Effect.promise(() => session.detach()),
+          );
+          if (collect) yield* Effect.promise(() => pageSession.send("HeapProfiler.collectGarbage"));
+          yield* Effect.promise(() => pageSession.send("Performance.enable"));
+          const { metrics } = yield* Effect.promise(() =>
+            pageSession.send("Performance.getMetrics"),
+          );
+          const pageHeapBytes = metrics.find(({ name }) => name === "JSHeapUsedSize")?.value ?? 0;
+          const browser = page.context().browser();
+          if (browser === null) {
+            return {
+              pageHeapBytes,
+              workerHeapBytes: 0,
+              workerBackingBytes: 0,
+              workers: 0,
+              perWorker: [],
+            };
+          }
+          const session = yield* Effect.acquireRelease(
+            Effect.promise(() => browser.newBrowserCDPSession()),
+            (session) => Effect.promise(() => session.detach()),
+          );
+          const { targetInfos } = yield* Effect.promise(() => session.send("Target.getTargets"));
+          const workers = targetInfos.filter(({ type }) => type === "worker");
+          const usages = yield* Effect.promise(() =>
+            Promise.all(
+              workers.map(async ({ targetId }, index) => {
+                const { sessionId } = await session.send("Target.attachToTarget", {
+                  targetId,
+                  flatten: false,
+                });
+                if (collect) await collectWorkerGarbage(session, sessionId, -(index + 1));
+                const usage = await workerHeap(session, sessionId, index + 1);
+                await session.send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
+                return usage;
+              }),
+            ),
+          );
+          return {
+            pageHeapBytes,
+            workerHeapBytes: usages.reduce((sum, { used }) => sum + used, 0),
+            workerBackingBytes: usages.reduce((sum, { backing }) => sum + backing, 0),
+            workers: workers.length,
+            perWorker: workers.map(({ url }, index) => ({
+              url,
+              heapBytes: usages[index]?.used ?? 0,
+              backingBytes: usages[index]?.backing ?? 0,
+            })),
+          };
         }),
-      );
-      return {
-        pageHeapBytes,
-        workerHeapBytes: usages.reduce((sum, { used }) => sum + used, 0),
-        workerBackingBytes: usages.reduce((sum, { backing }) => sum + backing, 0),
-        workers: workers.length,
-        perWorker: workers.map(({ url }, index) => ({
-          url,
-          heapBytes: usages[index]?.used ?? 0,
-          backingBytes: usages[index]?.backing ?? 0,
-        })),
-      };
-    } finally {
-      await pageSession.detach();
-      await session?.detach();
-    }
-  },
+      ),
+    ),
 );
 
-export const writeBenchmark = defineBrowserCommand(async (_context, name: string, json: string) => {
-  const directory = path.resolve(".cache/bench-v2");
-  await mkdir(directory, { recursive: true });
-  const label = process.env.SIGNATURE_KIT_BENCH_LABEL ?? "current";
-  const file = path.join(directory, `${name}-${label}.json`.replace(/[^a-z0-9.-]/gi, "-"));
-  await writeFile(file, json);
-  return file;
-});
+export const benchmarkWriter = (label: string) =>
+  defineBrowserCommand(async (_context, name: string, json: string) => {
+    const directory = path.resolve(".cache/bench-v2");
+    await mkdir(directory, { recursive: true });
+    const file = path.join(directory, `${name}-${label}.json`.replace(/[^a-z0-9.-]/gi, "-"));
+    await writeFile(file, json);
+    return file;
+  });
