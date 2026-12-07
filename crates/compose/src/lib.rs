@@ -12,9 +12,19 @@ mod draw;
 mod images;
 mod layout;
 mod pdf;
+#[cfg(feature = "photo")]
+mod photo;
+#[cfg(feature = "photo")]
+mod photo_adjust;
+#[cfg(feature = "photo")]
+mod photo_exif;
+#[cfg(feature = "photo")]
+mod photo_icc;
 mod spec;
 mod text;
 mod vector;
+#[cfg(feature = "photo")]
+mod webp;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;
@@ -62,4 +72,14 @@ where
         }
     }
     pdf::write(&pages, &faces, &images, &document.links, document.metadata)
+}
+
+#[cfg(feature = "photo")]
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "the fuzz target only asserts that hostile photos never panic"
+)]
+#[inline]
+pub fn decode_photo_for_fuzzing(bytes: &[u8]) -> Outcome<[u32; 2]> {
+    photo::decode_for_fuzzing(bytes)
 }
