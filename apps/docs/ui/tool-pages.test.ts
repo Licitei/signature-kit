@@ -98,6 +98,12 @@ describe("tool pages", () => {
       expect(html, path).toContain(`data-tool="${tool}"`);
       expect(html, path).toContain(`id="${control}"`);
     }
+    const letterhead = await render("/papel-timbrado");
+    expect(letterhead).toContain('id="tool-letterhead-photo"');
+    expect(letterhead).toContain('accept="image/jpeg,image/png,image/webp"');
+    expect(letterhead).toContain("A foto fica no seu navegador.");
+    expect(letterhead).toContain("Usar foto de exemplo");
+    expect(letterhead).not.toContain("data-photo-focus");
     const badge = await render("/selo-de-assinatura");
     expect(badge).toContain("prévia visual, sem assinatura");
     for (const path of ["/comprimir-pdf", "/dividir-pdf"])
