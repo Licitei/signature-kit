@@ -25,6 +25,10 @@ mod text;
 mod vector;
 #[cfg(feature = "photo")]
 mod webp;
+#[cfg(feature = "photo")]
+mod webp_lossless;
+#[cfg(feature = "photo")]
+mod webp_lossy;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;
