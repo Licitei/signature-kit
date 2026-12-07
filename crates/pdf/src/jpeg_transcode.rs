@@ -91,7 +91,13 @@ impl Stripe {
             block_side,
             data: vec![0; stride * source.vertical * block_side],
             source: reduced,
-            output: AreaRows::new(reduced.width, reduced.height, target.width, target.height),
+            output: AreaRows::new(
+                reduced.width,
+                reduced.height,
+                target.width,
+                target.height,
+                1,
+            ),
             stride,
             target,
         }

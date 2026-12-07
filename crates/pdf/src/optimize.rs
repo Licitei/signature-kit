@@ -9,9 +9,10 @@ use crate::display::multiply;
 use crate::document::Document;
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
-use crate::num::{f64_to_i64, f64_to_usize, usize_to_f64};
+use crate::num::f64_to_i64;
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::optimize_jpeg::{JpegImage, jpeg_image};
+use crate::resample::AreaRows;
 use crate::revision::contains_signature;
 use crate::syntax::{ContentLexer, Operand};
 use crate::write::{Body, Changes, Packing, rewrite};
@@ -1052,6 +1053,8 @@ fn downsample_image(
     if integer_value(document, &stream.dict, b"BitsPerComponent") != Some(8)
         || width == 0
         || height == 0
+        || u16::try_from(width).is_err()
+        || u16::try_from(height).is_err()
     {
         return Ok(None);
     }
@@ -1112,31 +1115,6 @@ fn downsample_image(
     }))
 }
 
-fn axis_weights(input: usize, output: usize) -> Vec<Vec<(usize, f64)>> {
-    let scale = usize_to_f64(input) / usize_to_f64(output);
-    let mut axes = Vec::with_capacity(output);
-    for index in 0..output {
-        let start = usize_to_f64(index) * scale;
-        let end = usize_to_f64(index.saturating_add(1)) * scale;
-        let first = start.floor().max(0.0_f64);
-        let last = end.ceil().min(usize_to_f64(input));
-        let mut weights = Vec::new();
-        let mut sample = f64_to_usize(first);
-        let stop = f64_to_usize(last).min(input);
-        while sample < stop {
-            let left = usize_to_f64(sample);
-            let right = left + 1.0_f64;
-            let overlap = end.min(right) - start.max(left);
-            if overlap > 0.0_f64 {
-                weights.push((sample, overlap / scale));
-            }
-            sample = sample.saturating_add(1);
-        }
-        axes.push(weights);
-    }
-    axes
-}
-
 fn resize_area(
     input: &[u8],
     width: usize,
@@ -1145,48 +1123,15 @@ fn resize_area(
     out_width: usize,
     out_height: usize,
 ) -> Vec<u8> {
-    let horizontal = axis_weights(width, out_width);
-    let vertical = axis_weights(height, out_height);
-    let mut output = vec![
-        0_u8;
+    let mut area = AreaRows::new(width, height, out_width, out_height, components);
+    let mut output = Vec::with_capacity(
         out_width
             .saturating_mul(out_height)
-            .saturating_mul(components)
-    ];
-    for (row, y_weights) in vertical.iter().enumerate() {
-        let mut sums = vec![0.0_f64; out_width.saturating_mul(components)];
-        for (source_row, y_weight) in y_weights {
-            let row_start = source_row.saturating_mul(width).saturating_mul(components);
-            let row_end = row_start.saturating_add(width.saturating_mul(components));
-            let Some(samples) = input.get(row_start..row_end) else {
-                continue;
-            };
-            for (column, x_weights) in horizontal.iter().enumerate() {
-                for (source_column, x_weight) in x_weights {
-                    let weight = x_weight * y_weight;
-                    let source = source_column.saturating_mul(components);
-                    let target = column.saturating_mul(components);
-                    for channel in 0..components {
-                        if let (Some(sample), Some(sum)) = (
-                            samples.get(source.saturating_add(channel)),
-                            sums.get_mut(target.saturating_add(channel)),
-                        ) {
-                            *sum += f64::from(*sample) * weight;
-                        }
-                    }
-                }
-            }
-        }
-        for (column, sum) in sums.iter().enumerate() {
-            let target = row
-                .saturating_mul(out_width)
-                .saturating_mul(components)
-                .saturating_add(column);
-            if let Some(byte) = output.get_mut(target) {
-                *byte =
-                    u8::try_from(f64_to_i64(sum.round().clamp(0.0_f64, 255.0_f64))).unwrap_or(0);
-            }
-        }
+            .saturating_mul(components),
+    );
+    for row in input.chunks_exact(width.saturating_mul(components).max(1)) {
+        area.push(row);
+        area.drain_into(&mut output);
     }
     output
 }
