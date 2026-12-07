@@ -3,6 +3,7 @@ use crate::num::{f64_to_i64, f64_to_usize};
 use crate::syntax::is_whitespace;
 use crate::text::Session;
 use crate::text::{Capture, Reposition, extract_content};
+use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use core::cell::{Cell, Ref, RefCell};
 use core::fmt;
@@ -16,12 +17,13 @@ use crate::inspection::{InspectOptions, Inspection, Limits, LinkInfo, PageInfo, 
 use crate::lazy::Sparse;
 use crate::object::{Dict, ObjRef, Object, Resolver, Stream};
 use crate::syntax::{
-    IndirectObject, Parser, find_bytes, keyword_at, parse_indirect_object, parse_object_header,
-    read_unsigned, skip_whitespace_at,
+    IndirectObject, Parser, find_bytes, keyword_at, parse_indirect_object, parse_object_head,
+    parse_object_header, read_unsigned, skip_whitespace_at,
 };
 
 const EXACT_APPEND_BYTES: usize = 1 << 20;
 const HEADER_PROBE: usize = 1024;
+const HEAD_PROBE: usize = 4096;
 pub(crate) const STARTXREF_PROBE: usize = 4096;
 pub(crate) const MAX_SECTIONS: usize = 4096;
 const MAX_REF_CHAIN: usize = 32;
@@ -1422,6 +1424,98 @@ impl<'data> Document<'data> {
         find_startxref(self.bytes)
     }
 
+    pub(crate) fn stream_subtype(&self, object: &Object) -> Outcome<Option<Vec<u8>>> {
+        let subtype = |found: &Object| {
+            found.as_stream().map(|stream| {
+                stream
+                    .dict
+                    .get(b"Subtype")
+                    .and_then(Object::as_name)
+                    .unwrap_or_default()
+                    .to_vec()
+            })
+        };
+        let Object::Ref(reference) = object else {
+            return Ok(subtype(object));
+        };
+        let cached = self
+            .cache()
+            .objects
+            .borrow()
+            .get(widen(reference.number))
+            .and_then(Clone::clone);
+        if let Some(hit) = cached {
+            return Ok(subtype(&hit));
+        }
+        let Entry::Offset(offset) = self.entry(reference.number) else {
+            return Ok(lenient(self.follow_transient(object))?.and_then(|found| subtype(&found)));
+        };
+        let start = offset.saturating_add(self.shift.get());
+        let (window, ceiling) = self.sparse.as_ref().map_or_else(
+            || {
+                (
+                    self.bytes.get(start..).unwrap_or_default(),
+                    self.bytes.len(),
+                )
+            },
+            |sparse| sparse.source.object(start),
+        );
+        if let Some((found, head, stream)) = parse_object_head(window, 0, self.limits.max_nesting)
+            && found.number == reference.number
+        {
+            return Ok(stream.then(|| head.as_dict()).flatten().map(|dict| {
+                dict.get(b"Subtype")
+                    .and_then(Object::as_name)
+                    .unwrap_or_default()
+                    .to_vec()
+            }));
+        }
+        let end = start.saturating_add(window.len());
+        if let Some(sparse) = &self.sparse
+            && end < ceiling
+        {
+            sparse
+                .source
+                .request(end, ceiling.min(end.saturating_add(HEAD_PROBE)));
+            return Ok(None);
+        }
+        Ok(lenient(self.follow_transient(object))?.and_then(|found| subtype(&found)))
+    }
+
+    fn touch_pages(&self, stack: &[(Object, Inherited)], budget: usize) -> Outcome<()> {
+        let mut queue: VecDeque<Object> =
+            stack.iter().rev().map(|(node, _)| node.clone()).collect();
+        let mut touched = 0_usize;
+        while touched < budget
+            && let Some(node) = queue.pop_front()
+        {
+            touched = touched.saturating_add(1);
+            let Some(resolved) = lenient(self.follow_transient(&node))? else {
+                continue;
+            };
+            let Some(dict) = resolved.as_dict() else {
+                continue;
+            };
+            match dict.get(b"Kids") {
+                Some(kids) if !name_is(dict, b"Type", b"Page") => {
+                    if let Some(items) = lenient(self.follow_transient(kids))?
+                        && let Some(array) = items.as_array()
+                    {
+                        queue.extend(array.iter().cloned());
+                    }
+                }
+                _ => {
+                    for key in [b"Resources".as_slice(), b"MediaBox", b"CropBox"] {
+                        if let Some(value @ Object::Ref(_)) = dict.get(key) {
+                            drop(lenient(self.follow(value))?);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn trailer(&self) -> Dict {
         self.trailer.borrow().clone()
     }
@@ -1528,7 +1622,10 @@ impl<'data> Document<'data> {
             let Some(resolved) = lenient(self.follow_transient(&node))? else {
                 continue;
             };
-            if stop_after.is_some() && self.waiting() {
+            if let Some(limit) = stop_after
+                && self.waiting()
+            {
+                self.touch_pages(&stack, limit.saturating_sub(count))?;
                 break;
             }
             let Some(dict) = resolved.as_dict() else {
@@ -1544,7 +1641,10 @@ impl<'data> Document<'data> {
                 }
                 _ => None,
             };
-            if stop_after.is_some() && self.waiting() {
+            if let Some(limit) = stop_after
+                && self.waiting()
+            {
+                self.touch_pages(&stack, limit.saturating_sub(count))?;
                 break;
             }
             if let Some(items) = kids.as_deref().and_then(Object::as_array) {

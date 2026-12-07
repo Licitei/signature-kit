@@ -1,7 +1,7 @@
 import { makeDetachedSigner } from "./cms/detached.js";
 import { CryptoErrorCodeValue } from "./crypto/config.js";
 import { parsePkcs12 } from "./crypto/pkcs12.js";
-import { displayListViewport } from "./wasm/canvas.js";
+import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type {
   PdfCoreDisplayList,

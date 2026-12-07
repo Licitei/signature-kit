@@ -4,7 +4,7 @@ import * as pki from "pkijs";
 import { TimeoutMillisSchema } from "./cms/config.js";
 import { EvidenceFetchError } from "./validation/config.js";
 import type { EvidenceOperation } from "./validation/config.js";
-import { EvidenceFetcher } from "./validation/fetcher.js";
+import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
 
 export { EvidenceFetcher, EvidenceFetchError };
 export { requestTimestampForImprint } from "./cms/timestamp.js";

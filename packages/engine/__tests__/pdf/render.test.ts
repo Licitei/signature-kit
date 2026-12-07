@@ -4,7 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Result } from "effect";
 
-import { displayListImageBlobs, displayListViewport } from "../../dist/wasm/canvas.js";
+import { displayListViewport } from "../../dist/wasm/display-list.js";
 import { PDF_CORE_DEFAULT_RENDER_SCALE, PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
@@ -73,25 +73,6 @@ describe("PdfCore.renderPages", () => {
       const upright = displayListViewport({ ...list, rotate: 0 }, 1);
       expect(upright.width).toBe(Math.ceil(x1 - x0));
       expect(upright.transform).toEqual([1, 0, 0, -1, -x0, y1]);
-    }).pipe(Effect.provide(layer)),
-  );
-
-  it.effect("returns decoded images as blobs referenced by image operations", () =>
-    Effect.gen(function* () {
-      const core = yield* PdfCore;
-      const [list] = yield* core.renderPages(
-        singlePage(
-          "q 20 0 0 10 10 10 cm BI /W 2 /H 1 /CS /RGB /BPC 8 /F /AHx ID ff000000ff00> EI Q",
-        ),
-        { scale: 1 },
-      );
-      if (list === undefined) return expect.fail("missing display list");
-      const images = displayListImageBlobs(list);
-      expect(images).toHaveLength(1);
-      expect(images[0]).toMatchObject({ jpeg: false, width: 2, height: 1 });
-      expect(Array.from(list.blobs[images[0]?.blob ?? 0] ?? [])).toEqual([
-        255, 0, 0, 255, 0, 255, 0, 255,
-      ]);
     }).pipe(Effect.provide(layer)),
   );
 

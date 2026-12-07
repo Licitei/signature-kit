@@ -7,6 +7,7 @@ import { Hex } from "effect/encoding";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { A1Hash } from "../src/a1-certificate.js";
+import { digestAlgorithm } from "../src/crypto/config.js";
 import {
   A1Sessions,
   Documents,
@@ -56,14 +57,12 @@ it.live.each(A1Hash.literals)("resumes %s at block and padding boundaries", (has
     ]);
     for (const length of lengths) {
       const bytes = crypto.getRandomValues(new Uint8Array(length));
-      const expected = yield* Effect.promise(() => crypto.subtle.digest(hash, bytes));
-      const oracle = execFileSync(
-        "openssl",
-        ["dgst", `-${hash.toLowerCase().replace("-", "")}`, "-binary"],
-        {
-          input: bytes,
-        },
+      const expected = yield* Effect.promise(() =>
+        crypto.subtle.digest(digestAlgorithm(hash).name, bytes),
       );
+      const oracle = execFileSync("openssl", ["dgst", `-${hash}`, "-binary"], {
+        input: bytes,
+      });
       expect(Hex.encode(oracle)).toBe(Hex.encode(new Uint8Array(expected)));
       const middle = Math.floor(length / block) * block;
       for (const split of new Set([
