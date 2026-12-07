@@ -1,13 +1,23 @@
+#[cfg(feature = "graphics")]
 use alloc::rc::Rc;
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
+#[cfg(feature = "graphics")]
 use crate::chart;
+#[cfg(feature = "graphics")]
 use crate::codes::{self, Level, Matrix};
-use crate::graphic::{Code, Graphic, Symbology};
-use crate::layout::{Area, Item, Layout, Paint};
+use crate::graphic::Graphic;
+#[cfg(feature = "graphics")]
+use crate::graphic::{Code, Symbology};
+#[cfg(feature = "graphics")]
+use crate::layout::{Area, Paint};
+use crate::layout::{Item, Layout};
+#[cfg(feature = "graphics")]
 use crate::svg;
+#[cfg(feature = "graphics")]
 use crate::vector::{Fill, Op, Segment, Vector};
 
+#[cfg(feature = "graphics")]
 pub(crate) fn layout<'doc>(
     layout: &Layout<'_, '_>,
     graphic: &'doc Graphic<'doc>,
@@ -35,6 +45,7 @@ pub(crate) fn layout<'doc>(
     }
 }
 
+#[cfg(feature = "graphics")]
 fn vector_block<'doc>(width: f64, height: f64, vector: Vector) -> (f64, Vec<Item<'doc>>) {
     (
         height,
@@ -51,6 +62,7 @@ fn vector_block<'doc>(width: f64, height: f64, vector: Vector) -> (f64, Vec<Item
     )
 }
 
+#[cfg(feature = "graphics")]
 fn rectangle(segments: &mut Vec<Segment>, x: f64, y: f64, width: f64, height: f64) {
     segments.extend([
         Segment::Move([x, y]),
@@ -61,6 +73,7 @@ fn rectangle(segments: &mut Vec<Segment>, x: f64, y: f64, width: f64, height: f6
     ]);
 }
 
+#[cfg(feature = "graphics")]
 const fn solid(color: u32, segments: Vec<Segment>) -> Op {
     Op::Path {
         even_odd: false,
@@ -72,10 +85,12 @@ const fn solid(color: u32, segments: Vec<Segment>) -> Op {
     }
 }
 
+#[cfg(feature = "graphics")]
 fn count(value: usize) -> f64 {
     f64::from(u32::try_from(value).unwrap_or(u32::MAX))
 }
 
+#[cfg(feature = "graphics")]
 fn matrix_vector(matrix: &Matrix, side: f64, color: u32) -> Vector {
     let module = side / count(matrix.size).max(1.0_f64);
     let mut segments = Vec::new();
@@ -107,6 +122,7 @@ fn matrix_vector(matrix: &Matrix, side: f64, color: u32) -> Vector {
     }
 }
 
+#[cfg(feature = "graphics")]
 fn bars_vector(widths: &[u8], width: f64, height: f64, color: u32) -> Vector {
     let total: u32 = widths.iter().map(|&value| u32::from(value)).sum();
     let module = width / f64::from(total.max(1));
@@ -130,6 +146,7 @@ fn bars_vector(widths: &[u8], width: f64, height: f64, color: u32) -> Vector {
     }
 }
 
+#[cfg(feature = "graphics")]
 fn code_block<'doc>(code: &Code<'_>, width: f64, fixed: f64) -> Outcome<(f64, Vec<Item<'doc>>)> {
     let failure = |error: codes::CodeError| Failure::request(error.message());
     if code.symbology == Symbology::Qr {
@@ -166,5 +183,17 @@ fn code_block<'doc>(code: &Code<'_>, width: f64, fixed: f64) -> Outcome<(f64, Ve
         width,
         height,
         bars_vector(&widths, width, height, code.color),
+    ))
+}
+
+#[cfg(not(feature = "graphics"))]
+pub(crate) fn layout<'doc>(
+    _layout: &Layout<'_, '_>,
+    _graphic: &'doc Graphic<'doc>,
+    _width: f64,
+    _fixed: f64,
+) -> Outcome<(f64, Vec<Item<'doc>>)> {
+    Err(Failure::request(
+        "Charts, SVG and codes are not part of this engine build".to_owned(),
     ))
 }

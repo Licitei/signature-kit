@@ -38,6 +38,13 @@ pub(crate) enum Paint<'doc> {
     Link(&'doc str),
     Shape(Decoration, &'doc [PathCommand]),
     Text(Rc<Line>),
+    #[cfg_attr(
+        not(feature = "graphics"),
+        expect(
+            dead_code,
+            reason = "graphics are laid out only when the graphics feature is enabled"
+        )
+    )]
     Vector(Rc<Vector>),
 }
 

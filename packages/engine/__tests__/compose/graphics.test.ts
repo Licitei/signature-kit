@@ -88,7 +88,7 @@ describe("graphics rendering", () => {
       for (const label of [
         "Relatório de Licitações",
         "Licitações disputadas",
-        "Pregão eletrônico",
+        "Concorrência",
         "Vencidas",
         "Resultado das disputas",
         "R$ 18,4 mi",
