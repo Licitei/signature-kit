@@ -8,6 +8,7 @@ import { playwright } from "@vitest/browser-playwright";
 const docsRoot = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  cacheDir: "node_modules/.vite/signature-kit-docs-browser",
   assetsInclude: ["**/*.p12"],
   plugins: [
     stylex.vite({

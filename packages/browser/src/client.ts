@@ -153,12 +153,15 @@ const withDeadline =
   (duration: Duration.Input) =>
   <A>(effect: Effect.Effect<A, LocalError | RpcClientError>): Effect.Effect<A, LocalError> =>
     effect.pipe(
-      Effect.catchTag("RpcClientError", () =>
-        Effect.fail(new LocalError({ code: "workerUnavailable" })),
+      Effect.catchTag("RpcClientError", ({ reason }) =>
+        Effect.fail(new LocalError({ code: "workerUnavailable", workerReason: reason._tag })),
       ),
       Effect.timeoutOrElse({
         duration,
-        orElse: () => Effect.fail(new LocalError({ code: "workerUnavailable" })),
+        orElse: () =>
+          Effect.fail(
+            new LocalError({ code: "workerUnavailable", workerReason: "requestDeadline" }),
+          ),
       }),
     );
 
@@ -168,7 +171,8 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
       const worker = yield* Effect.acquireRelease(
         Effect.try({
           try: createWorker,
-          catch: () => new LocalError({ code: "workerUnavailable" }),
+          catch: () =>
+            new LocalError({ code: "workerUnavailable", workerReason: "workerCreation" }),
         }),
         (worker) => Effect.sync(() => worker.terminate()),
       );
@@ -307,12 +311,20 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
                 admit.pipe(
                   Effect.as(
                     rpc.BatchEvents({ batchId }).pipe(
-                      Stream.catchTag("RpcClientError", () =>
-                        Stream.fail(new LocalError({ code: "workerUnavailable" })),
+                      Stream.catchTag("RpcClientError", ({ reason }) =>
+                        Stream.fail(
+                          new LocalError({ code: "workerUnavailable", workerReason: reason._tag }),
+                        ),
                       ),
                       Stream.timeoutOrElse({
                         duration: options.requestTimeout ?? "30 seconds",
-                        orElse: () => Stream.fail(new LocalError({ code: "workerUnavailable" })),
+                        orElse: () =>
+                          Stream.fail(
+                            new LocalError({
+                              code: "workerUnavailable",
+                              workerReason: "requestDeadline",
+                            }),
+                          ),
                       }),
                       Stream.interruptWhen(Deferred.await(closingSignal)),
                       Stream.ensuring(settle),
@@ -329,10 +341,12 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
         Layer.provide(
           RpcClient.layerProtocolWorker({ size: 1, concurrency: 16 }).pipe(
             Layer.provide(BrowserWorker.layer(() => worker)),
-            Layer.catchTag("WorkerError", () =>
+            Layer.catchTag("WorkerError", ({ reason }) =>
               Layer.effect(
                 RpcClient.Protocol,
-                Effect.fail(new LocalError({ code: "workerUnavailable" })),
+                Effect.fail(
+                  new LocalError({ code: "workerUnavailable", workerReason: reason._tag }),
+                ),
               ),
             ),
           ),
