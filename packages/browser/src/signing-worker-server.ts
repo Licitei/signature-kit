@@ -12,6 +12,7 @@ import {
   LocalRuntime,
   PdfEngine,
   localRuntimeLayer,
+  webCryptoLayer,
   pdfEngineLayer,
 } from "@signature-kit/engine/engine";
 import { PdfSignatures, pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
@@ -119,8 +120,11 @@ export const LocalWorkerOptionsSchema = Schema.Struct({
   resumeBatches: Schema.optional(Schema.Boolean),
   signingWorkers: Schema.optional(SigningPoolSizeSchema),
   telemetry: Schema.optional(TelemetryOptionsSchema),
+  tracing: Schema.optional(Schema.Boolean),
 });
-export type LocalWorkerOptions = (typeof LocalWorkerOptionsSchema)["Type"];
+export type LocalWorkerOptions = (typeof LocalWorkerOptionsSchema)["Type"] & {
+  readonly createSigningHelper?: () => Worker;
+};
 
 const defaultBatchConfig = (concurrency: number) => ({
   concurrency,
@@ -133,12 +137,11 @@ const signingComposeLayer = Layer.unwrap(Effect.map(SigningModuleLoader, compose
 
 export const localWorkerRuntime = <E, R, Services>(
   server: Layer.Layer<never, E, R>,
-  telemetry: boolean,
   options: LocalWorkerOptions,
-  createSigningHelper: (() => Worker) | undefined,
   moduleLoader: Layer.Layer<SigningPdfCore | SigningModuleLoader | Services>,
   composeLayer: Layer.Layer<ComposeRuntime, never, SigningModuleLoader> = signingComposeLayer,
 ) => {
+  const { createSigningHelper } = options;
   const helpers = createSigningHelper === undefined ? 0 : (options.signingWorkers ?? 0);
   const batchConfig =
     options.batchConfig ??
@@ -160,11 +163,12 @@ export const localWorkerRuntime = <E, R, Services>(
       Layer.provide(pdfEngineLayer),
       Layer.provide(localRuntimeLayer()),
       Layer.provide(moduleLoader),
+      Layer.provide(webCryptoLayer),
       Layer.provide(
         RpcServer.layerProtocolWorkerRunner.pipe(Layer.provide(BrowserWorkerRunner.layer)),
       ),
       Layer.provide(
-        telemetry
+        options.tracing === true
           ? localTelemetryLayer(options.telemetry)
           : Layer.succeed(References.TracerEnabled, false),
       ),
@@ -172,18 +176,12 @@ export const localWorkerRuntime = <E, R, Services>(
   );
 };
 
-export const signingWorker = (
-  telemetry: boolean,
-  options: LocalWorkerOptions = {},
-  createSigningHelper?: () => Worker,
-) =>
+export const signingWorker = (options: LocalWorkerOptions = {}) =>
   localWorkerRuntime(
     RpcServer.layer(signingWorkerRpcs, {
       spanPrefix: "local.worker",
-      disableTracing: !telemetry,
+      disableTracing: options.tracing !== true,
     }).pipe(Layer.provide(unavailableHandlersLayer)),
-    telemetry,
     options,
-    createSigningHelper,
     signingWorkerModuleLoaderLayer,
   );

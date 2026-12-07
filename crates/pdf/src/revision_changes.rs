@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use super::{DocumentRevisions, Entry, MAX_REVISION_WORK, RevisionIndex, SourceKind, Terminal};
 use crate::document::{Document, Page};
 use crate::edit::signing::{RevisionField, SignaturePolicy, revision_fields, signature_policies};
-use crate::failure::{Failure, Outcome};
+use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
 use crate::object::{Dict, ObjRef, Object};
 
@@ -731,7 +731,10 @@ pub fn revision_changes_in(
         .structure
         .terminal_for_range(pdf, from)
         .ok_or_else(|| {
-            Failure::request("fromRevisionEnd does not identify a complete PDF revision")
+            Failure::new(
+                FailureCode::IncompleteRevision,
+                "fromRevisionEnd does not identify a complete PDF revision",
+            )
         })?;
     let from_revision_index = index
         .structure
@@ -782,7 +785,6 @@ pub fn revision_changes_in(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::failure::FailureCode;
     use crate::syntax::{Grammar, Parser};
     use crate::test_pdf::{build, document, page};
     use crate::write::{Body, Changes, incremental};
@@ -933,7 +935,7 @@ mod tests {
         );
         assert_eq!(
             revision_changes(&third, 100, &limits).unwrap_err().code,
-            FailureCode::InvalidRequest
+            FailureCode::IncompleteRevision
         );
         assert_eq!(
             revision_changes(&third, third.len(), &limits)

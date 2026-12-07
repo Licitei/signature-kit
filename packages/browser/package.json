@@ -24,6 +24,10 @@
       "types": "./dist/client.d.ts",
       "import": "./dist/client.js"
     },
+    "./canvas": {
+      "types": "./dist/canvas.d.ts",
+      "import": "./dist/canvas.js"
+    },
     "./viewer": {
       "types": "./dist/viewer.d.ts",
       "import": "./dist/viewer.js"
@@ -40,7 +44,7 @@
       "types": "./dist/telemetry-otlp.d.ts",
       "import": "./dist/telemetry-otlp.js"
     },
-    "./worker-runtime": {
+    "./worker-server": {
       "types": "./dist/worker-server.d.ts",
       "import": "./dist/worker-server.js"
     },
@@ -48,7 +52,7 @@
       "types": "./dist/signing-worker.d.ts",
       "import": "./dist/signing-worker.js"
     },
-    "./signing-worker-runtime": {
+    "./signing-worker-server": {
       "types": "./dist/signing-worker-server.d.ts",
       "import": "./dist/signing-worker-server.js"
     }

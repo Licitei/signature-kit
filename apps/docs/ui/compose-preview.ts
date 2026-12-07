@@ -206,6 +206,7 @@ const ComposePreviewView = ComposePreviewDef.make({
 export const ComposePreview = Component.provide(
   ComposePreviewView,
   Layer.mergeAll(ComposeTemplatePdf.layer, ReleasePreviewDocument.layer).pipe(
+    // [allow-provide: docs demo component assembly]
     Layer.provideMerge(previewClientLayer()),
   ),
   {

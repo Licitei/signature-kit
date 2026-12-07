@@ -7,5 +7,8 @@ const helper =
     : new URL("../src/signing-helper.ts", import.meta.url);
 
 BrowserRuntime.runMain(
-  localWorker(false, { signingWorkers: 3 }, () => new Worker(helper, { type: "module" })),
+  localWorker({
+    signingWorkers: 3,
+    createSigningHelper: () => new Worker(helper, { type: "module" }),
+  }),
 );

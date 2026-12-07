@@ -1,8 +1,9 @@
 import { Schema } from "effect";
+import { Hex } from "effect/encoding";
 import type { Theme } from "./compose.js";
 import { FontFamily } from "./fonts.js";
 
-const Hex = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
+const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
 const cnpjValue = (character: string) => character.charCodeAt(0) - 48;
 const cnpjDigit = (characters: readonly string[]) => {
   const total = characters.reduce(
@@ -40,9 +41,9 @@ export const BrandContact = Schema.Struct({
   site: Schema.optional(Schema.NonEmptyString),
 });
 export const BrandColors = Schema.Struct({
-  primary: Schema.optional(Hex),
-  secondary: Schema.optional(Hex),
-  neutral: Schema.optional(Hex),
+  primary: Schema.optional(HexColor),
+  secondary: Schema.optional(HexColor),
+  neutral: Schema.optional(HexColor),
 });
 export const BrandTypography = Schema.Struct({
   heading: Schema.optional(FontFamily),
@@ -81,13 +82,11 @@ export const contrastRatio = (first: string, second: string) => {
 };
 export const mixColor = (from: string, to: string, amount: number) => {
   const target = channels(to);
-  return `#${channels(from)
-    .map((value, index) =>
-      Math.round(value + ((target[index] ?? value) - value) * amount)
-        .toString(16)
-        .padStart(2, "0"),
-    )
-    .join("")}`;
+  return `#${Hex.encode(
+    Uint8Array.from(channels(from), (value, index) =>
+      Math.round(value + ((target[index] ?? value) - value) * amount),
+    ),
+  )}`;
 };
 const legible = (color: string, background: string, minimum: number) => {
   const toward = relativeLuminance(background) > 0.18 ? BLACK : WHITE;

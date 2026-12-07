@@ -11,7 +11,6 @@ import {
   PdfCoreEditOptionsSchema,
   PdfCoreError,
   PdfCoreErrorCodeValue,
-  PdfCoreExportsSchema,
   PdfCoreFieldNameFailureSchema,
   PdfCoreMergeOptionsSchema,
   PdfCoreMergeSourcesSchema,
@@ -36,6 +35,7 @@ import {
   PdfCoreTextSchema,
   PdfCoreWinAnsiFontSchema,
 } from "./config.js";
+import { PdfCoreExportsSchema } from "./abi.js";
 import type {
   PdfCoreBook,
   PdfCoreBookPlan,
@@ -84,6 +84,7 @@ import {
   RESULT_HEADER_BYTES,
   STATUS_LIMIT_EXCEEDED,
   STATUS_OK,
+  STATUS_PAGE_OUT_OF_RANGE,
   align8,
   utf8,
   utf8Encoder,
@@ -1828,7 +1829,11 @@ export const makePdfCore = (
             );
             const view = new DataView(result.memory, result.pointer, result.length);
             const resultStatus = view.getUint32(4, true);
-            if (resultStatus === STATUS_INVALID_PDF || resultStatus === STATUS_LIMIT_EXCEEDED) {
+            if (
+              resultStatus === STATUS_INVALID_PDF ||
+              resultStatus === STATUS_LIMIT_EXCEEDED ||
+              resultStatus === STATUS_PAGE_OUT_OF_RANGE
+            ) {
               return yield* failStatus(operation, result);
             }
             if (resultStatus !== STATUS_OK) {

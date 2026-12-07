@@ -43,4 +43,4 @@ Exporte as prévias e as revisões assinadas com `exportDocument`. `releaseBatch
 
 O worker padrão assina os itens em `min(4, navigator.hardwareConcurrency - 1)` workers auxiliares. Os auxiliares recebem do worker principal a `CryptoKey` não extraível da sessão e o módulo de assinatura já compilado, então o `.pfx` é lido uma única vez. O worker reserva bytes por lote para os documentos, as prévias e as saídas assinadas, e recusa itens que não cabem no orçamento com `itemExceedsBudget` ou `batchBudgetFull`.
 
-Para retomar um lote depois de recarregar a página, crie um worker próprio com `localWorker(false, { resumeBatches: true })` de `@signature-kit/browser/worker-runtime` e passe um UUID estável em `resumeId`.
+Para retomar um lote depois de recarregar a página, crie um worker próprio com `localWorker({ resumeBatches: true })` de `@signature-kit/browser/worker-server` e passe um UUID estável em `resumeId`.

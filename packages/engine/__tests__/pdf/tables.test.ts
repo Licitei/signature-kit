@@ -392,7 +392,7 @@ describe("PdfCore.tables", () => {
       const second = yield* core.tables(document, { pageIndexes: [1] });
       expect(second.map((table) => table.pageIndex)).toEqual([1]);
       const outOfRange = yield* Effect.flip(core.tables(document, { pageIndexes: [7] }));
-      expect(outOfRange.code).toBe(PdfCoreErrorCodeValue.invalidPdf);
+      expect(outOfRange.code).toBe(PdfCoreErrorCodeValue.pageOutOfRange);
       expect(outOfRange.operation).toBe("pdfCore.tables");
       const invalid = yield* Effect.flip(core.tables(document, { pageIndexes: [-1] }));
       expect(invalid.code).toBe(PdfCoreErrorCodeValue.invalidOptions);

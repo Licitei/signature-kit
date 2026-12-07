@@ -25,10 +25,10 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
 - No `runSync` / `runPromise` / `runFork` / `Schema.decodeUnknownSync` in library internals.
 - Effect-boundary escape comments use `[allow-run: <reason>]`,
   `[allow-provide: <reason>]`, or `[allow-string-secret: <reason>]`; the reason
-  is required, and these directive comments are allowed only under
-  `apps/docs/`. The library exceptions are the
-  Promise entry points for apps without Effect (`promiseBoundaryModules` in
-  `tooling/static-checks/src/config.ts`).
+  is required, and the comment sits on the same line as the escape or on the
+  line directly above it. These directives are allowed only under `apps/docs/`;
+  the library exceptions are the Promise entry points for apps without Effect
+  (`directiveScopes` in `tooling/static-checks/src/config.ts`).
 - Do not add explanatory comments to code. Keep only machine-required directive
   comments (`[allow-*]`, TypeScript references, generated-file pragmas).
 - Use static imports for modules known at author time. Dynamic import is only for
@@ -53,14 +53,18 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
 - Errors are native Effect errors: branded `Schema.TaggedError` with a literal code
   catalog (`Schema.Literals([...])`) in the package `config.ts`.
 - Construct the tagged error at the exact decision point.
-- Do not create ad-hoc error/factory helpers like `makeProviderError`,
+- Do not create ad-hoc error/factory helpers like `makeCmsError`,
   `parseFailure`, `responseShapeFailure`, or any `*Error`/`*Failure`/`*Fault` name
   outside the `TaggedError` definition.
 - Do not `throw` (no `throw new Error`, no re-throw), use library-level `try/catch/`
   `finally`, or build runtime error wrapper classes. Promise/IO adaptation uses
   `Effect.tryPromise` / `Effect.try` with an inline declarative `catch` that
   constructs a tagged error.
-- Do not use `instanceof` for error/cause classification. At SDK boundaries,
+- Do not use `instanceof` in library code, and never for error/cause
+  classification. The only library exception is node classes imported from
+  `asn1js`/`pkijs` (`asn1InstanceofDebtModules`), debt that ends when the
+  Rust DER/X.509/CMS codecs replace them. Do not launder an upstream error as
+  `x.reason ?? x.message`; carry its typed code. At SDK boundaries,
   construct a tagged error with the exact operation, a stable human reason,
   known protocol facts (HTTP `status`, schema issue fields), and no generic
   unknown-cause metadata wrapper. If the cause has no real contract, let it be
@@ -85,13 +89,11 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
 - Schema decode failures are mapped where the schema is decoded. Do not add
   shared `decodeRemoteShape` / `decodeRemoteOptions`-style wrappers that hide the
   decision point; use inline `Schema.decodeUnknownEffect(...).pipe(Effect.mapError(...))`
-  at the provider, resource, or public API boundary.
+  at the resource or public API boundary.
 - Default error-message catalogs are source-of-truth data next to the
   `TaggedError`, backed by Schema-derived entry types. Apps resolve
   localized display copy by code from these catalogs.
-- HTTP errors must never serialize secrets. If an upstream forces credentials into
-  a URL query string, carry the real transport URL separately from a redacted
-  diagnostic URL and use only the diagnostic URL in the tagged error reason.
+- HTTP errors (TSA, OCSP, CRL, policy fetches) must never serialize secrets.
 
 ## Schema and type rules
 
@@ -122,10 +124,10 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
   Push typing down to the wrapper so consumers only ever see tagged errors.
 - Effect 4 renamed `Either` → `Result`: use `Effect.result` + `Result.isSuccess/`
   `isFailure`, not `Effect.either` / `effect/Either` (removed).
-- Use `Effect.fn(function* (args) { ... })` for service and provider methods so
+- Use `Effect.fn(function* (args) { ... })` for service methods so
   argument inference is preserved. Reserve `Effect.fnUntraced` for deliberately
   untraced leaf helpers, not lifecycle methods.
-- Do not wrap pure hooks in generator functions. If a provider hook only returns
+- Do not wrap pure functions in generators. If a function only returns
   `Effect.succeed(...)`, write a plain function; reserve `Effect.fn(function* ...)`
   for bodies that actually `yield*`.
 - Use `Match.value(x).pipe(Match.when(...), Match.exhaustive)` for total
@@ -134,14 +136,14 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
   default. Add `{ concurrency }` when calls are independent, preserve order only
   when the upstream protocol requires it, and add `discard: true` when the result
   array is intentionally unused.
-- Use `Stream` for paginated or unbounded sequences (`Stream.paginate` +
-  `Stream.runCollect` for provider list endpoints). Use `Sink` when a stream
+- Use `Stream` for paginated or unbounded sequences. Use `Sink` when a stream
   should be folded, counted, validated, or written without retaining every item.
 - Use `Cache` for overlapping expensive lookups and Effect batching (`Request` /
   `Resolver`) for N+1 service/API reads. Keep both behind a service/layer seam;
-  do not hand-roll mutable maps at call sites. A small per-adapter closure cache is
-  acceptable only when the adapter constructor must remain pure and introducing a
-  layer would force `runSync`.
+  do not hand-roll mutable maps at call sites.
+- Prefer `effect/crypto` (`Digest`, `Signature`, `KeyFormat`, `SecureRandom`),
+  `effect/encoding` (`Hex`, `Base64`) and `Clock` over raw `crypto.subtle`,
+  `crypto.randomUUID`, hand-rolled encoders, or `Date.now()`.
 - Use `Ref` only for cross-fiber mutable state owned by a service/layer. Pure
   builder/config data stays immutable values.
 - Long-lived resources live in `Layer.scoped` with `Effect.acquireRelease`;
@@ -166,15 +168,20 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
 
 ## SignatureKit 2.0
 
-The local browser runtime comes first, followed by the server runtime. External
-providers are rebuilt last on 2.0 contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
+SignatureKit 2.0 has no 1.x API compatibility. The local browser runtime comes
+first, followed by a server runtime; remote signing providers come last, on 2.0
+contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
 
 ## Layers
 
-- `crates/pdf` owns Rust PDF operations and fixtures. `crates/wasm` owns the C
-  ABI and assembles the enabled Rust engines into `signature-kit.wasm`.
+- Rust crates have no external runtime dependencies. `crates/pdf` owns PDF parsing,
+  rendering, editing, optimization and fixtures. `crates/compose` owns paginated
+  PDF composition and `crates/font` shared OpenType parsing and embedding.
+  `crates/wasm` owns the C ABI and assembles the enabled engines (features
+  `tools`, `signing`, `compose`) into `signature-kit.wasm`,
+  `signature-kit-signing.wasm` and `compose.wasm`.
 - `packages/engine` owns the RPC contract, document revisions, A1 sessions,
-  telemetry, codecs, and WASM bindings. Private signing keys stay inside the
+  batches, telemetry, certificate/CMS codecs, and WASM bindings. Private signing keys stay inside the
   worker as non-extractable WebCrypto keys.
 - `packages/browser` owns the Web Worker, client, and viewer. The worker uses
   public engine subpaths. Page-side client modules import the engine RPC
@@ -182,8 +189,10 @@ providers are rebuilt last on 2.0 contracts. See [the architecture](docs/v2/ARCH
 - Package exports point at real modules in `dist/`, built by `tsc`. Keep
   workspace dependencies, TypeScript references, and source aliases aligned.
   Imports used exclusively in tests belong in `devDependencies`.
-- Keep tests with their behavior. Docs assemble public capabilities using
-  Foldkit and the app's existing UI primitives.
+- `apps/docs` is the site (docs, blog and browser tools). It renders with
+  `@effect/ui` components from the Effect UI registry and assembles only public
+  package capabilities.
+- Keep tests with their behavior.
 
 ## Packages
 
@@ -191,6 +200,9 @@ providers are rebuilt last on 2.0 contracts. See [the architecture](docs/v2/ARCH
 | --- | --- | --- |
 | `packages/engine` | `@signature-kit/engine` | RPC contract, engine services, codecs and WASM bindings |
 | `packages/browser` | `@signature-kit/browser` | Browser worker, client, viewer and OTLP export |
+
+The Rust crates (`crates/pdf`, `crates/compose`, `crates/font`, `crates/wasm`) and
+`apps/docs` are not published to npm.
 
 ## Validation
 
@@ -203,11 +215,12 @@ providers are rebuilt last on 2.0 contracts. See [the architecture](docs/v2/ARCH
     structural conventions: source dependency-direction imports, no barrel-only
     source modules, required package files, and source-level dependency boundaries.
   - `bun run check:declarative-errors` owns content-level bans and manifest/
-    workspace checks that `konsistent` cannot express.
+    workspace checks that `konsistent` cannot express. It scans `packages`,
+    `apps/docs` and `tooling`.
   - no `runSync`/`runPromise`/`runFork` in library internals
   - no `as` casts (`as Foo`/`as any`/`as unknown as`/`as const`)
   - no inline import-type annotations or unnecessary dynamic imports
-  - no `throw`, `instanceof`, or library `try/catch`
+  - no `throw`, `instanceof`, library `try/catch`, or `x.reason ?? x.message`
   - no legacy Effect service APIs
   - no manual config/data contracts when `Schema` can derive the type
   - no ambient `NODE_ENV` behavior selection
@@ -229,8 +242,8 @@ providers are rebuilt last on 2.0 contracts. See [the architecture](docs/v2/ARCH
   lifecycles. Acquisition failure, assertion failure, and interruption must release
   resources. Do not share mutable test resources across test cases.
 - Suite discovery includes all tests in its owning directories. Never enumerate
-  individual browser files in release/CI commands. Local suites must not activate
-  live provider writes from ambient developer configuration; live suites have
+  individual browser files in release/CI commands. Local suites must not reach
+  live services (TSA, OCSP, CRL, corpora) from ambient developer configuration; live suites have
   explicit commands and fail when required credentials are missing.
 - Verify cancellation, cleanup, malformed input, isolation, and real pagination
   boundaries where relevant. Static gates assert architecture; behavior tests do

@@ -10,6 +10,7 @@ use crate::spec::{
     Balance, Columns, Field, Hyphens, Kind, Mark, Node, PathCommand, Run, Section, Style, TextStyle,
 };
 use crate::text::{FontMetrics, Letter, Line, Typesetter, rejoin};
+use crate::vector::{Drawing, Segment};
 
 pub(crate) const NO_COLOR: u32 = u32::MAX;
 const NOTE_GAP: f64 = 3.0_f64;
@@ -39,6 +40,8 @@ enum Widows {
 #[derive(Clone, Debug)]
 pub(crate) enum Paint<'doc> {
     Anchor(&'doc str, bool),
+    Clip(&'doc [Segment], f64, Vec<Item<'doc>>),
+    Drawing(&'doc Drawing),
     Field(&'doc Field<'doc>),
     Group(f64, Vec<Item<'doc>>),
     Image(u32, bool),
@@ -231,6 +234,10 @@ impl<'faces> Layout<'faces, '_> {
         }
         for item in &mut box_block.items {
             item.opacity *= style.opacity;
+        }
+        if let Kind::Clip(segments, _) = &node.kind {
+            let children = mem::take(&mut box_block.items);
+            box_block.item(Paint::Clip(segments, style.radius, children));
         }
         if style.rotate.abs() > f64::EPSILON && !box_block.items.is_empty() {
             let children = mem::take(&mut box_block.items);
@@ -514,7 +521,7 @@ impl<'faces> Layout<'faces, '_> {
     ) -> Outcome<Block<'doc>> {
         let style = &node.style;
         match &node.kind {
-            Kind::View(children) | Kind::Link(_, children) => {
+            Kind::View(children) | Kind::Link(_, children) | Kind::Clip(_, children) => {
                 if style.column() {
                     self.column(children, style, width, height, fixed)
                 } else {
@@ -616,6 +623,18 @@ impl<'faces> Layout<'faces, '_> {
                 Ok(Block::painted(width, field_height, Paint::Field(field)))
             }
             Kind::Columns(columns) => self.columns_block(columns, width, height),
+            Kind::Drawing(drawing) => {
+                let natural = drawing
+                    .view
+                    .map_or(1.0_f64, |[_, _, wide, tall]| width * tall / wide);
+                let drawing_height = if fixed > 0.0_f64 { fixed } else { natural };
+                Ok(Block::painted(
+                    width,
+                    drawing_height,
+                    Paint::Drawing(drawing),
+                ))
+            }
+            Kind::Layer(children) => self.layer(children, width, height, fixed),
             Kind::Break => Err(Failure::request(
                 "Page breaks must be inside a flowing stack",
             )),
@@ -674,7 +693,10 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Image(_, _)
             | Kind::Shape(_)
             | Kind::Anchor(_, _)
+            | Kind::Clip(_, _)
+            | Kind::Drawing(_)
             | Kind::Field(_)
+            | Kind::Layer(_)
             | Kind::Mark(_)
             | Kind::Table(_, _)
             | Kind::List(_, _)
@@ -862,7 +884,10 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Image(_, _)
             | Kind::Shape(_)
             | Kind::Anchor(_, _)
+            | Kind::Clip(_, _)
+            | Kind::Drawing(_)
             | Kind::Field(_)
+            | Kind::Layer(_)
             | Kind::Mark(_)
             | Kind::Table(_, _)
             | Kind::List(_, _)
@@ -907,6 +932,29 @@ impl<'faces> Layout<'faces, '_> {
         })
     }
 
+    fn layer<'doc>(
+        &self,
+        children: &'doc [Node<'doc>],
+        width: f64,
+        height: f64,
+        fixed: f64,
+    ) -> Outcome<Block<'doc>> {
+        let room = if fixed > 0.0_f64 { fixed } else { height };
+        let mut block = Block {
+            width,
+            height: fixed,
+            items: Vec::new(),
+        };
+        for child in children {
+            let layer = self.block(child, width, room, BlockWidth::Styled, None)?;
+            if fixed <= 0.0_f64 {
+                block.height = block.height.max(layer.height);
+            }
+            block.add(layer, 0.0_f64, 0.0_f64);
+        }
+        Ok(block)
+    }
+
     fn lead<'doc>(&self, node: &'doc Node<'doc>, width: f64, capacity: f64) -> Outcome<f64> {
         match &node.kind {
             Kind::View(children) if plain_column(&node.style) => children
@@ -938,6 +986,9 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Anchor(_, _)
             | Kind::Field(_)
             | Kind::Table(_, _)
+            | Kind::Clip(_, _)
+            | Kind::Drawing(_)
+            | Kind::Layer(_)
             | Kind::Link(_, _) => {
                 let block = self.block(node, width, capacity, BlockWidth::Styled, None)?;
                 if splits(&block) && !node.style.keep() {
@@ -1729,11 +1780,12 @@ impl<'doc> Flow<'doc> {
 fn item_baseline(item: &Item<'_>) -> Option<f64> {
     match &item.paint {
         Paint::Text(line) => Some(item.area.y + line.baseline()),
-        Paint::Group(_, children) => children
+        Paint::Group(_, children) | Paint::Clip(_, _, children) => children
             .iter()
             .find_map(item_baseline)
             .map(|offset| item.area.y + offset),
         Paint::Anchor(..)
+        | Paint::Drawing(_)
         | Paint::Field(_)
         | Paint::Image(..)
         | Paint::Link(_)
@@ -1751,12 +1803,13 @@ fn collect_notes(item: &Item<'_>, ids: &mut Vec<u32>) {
                 }
             }
         }
-        Paint::Group(_, children) => {
+        Paint::Group(_, children) | Paint::Clip(_, _, children) => {
             for child in children {
                 collect_notes(child, ids);
             }
         }
         Paint::Anchor(..)
+        | Paint::Drawing(_)
         | Paint::Field(_)
         | Paint::Image(..)
         | Paint::Link(_)
@@ -1856,6 +1909,8 @@ fn letters_of(items: &[Item<'_>]) -> Vec<Letter> {
     rejoin(items.iter().filter_map(|item| match &item.paint {
         Paint::Text(line) => Some(line.as_ref()),
         Paint::Anchor(..)
+        | Paint::Clip(..)
+        | Paint::Drawing(_)
         | Paint::Field(_)
         | Paint::Group(..)
         | Paint::Image(..)
@@ -2248,6 +2303,8 @@ mod tests {
                         fill.fill,
                     )),
                     Paint::Anchor(..)
+                    | Paint::Clip(..)
+                    | Paint::Drawing(_)
                     | Paint::Field(_)
                     | Paint::Mark(_)
                     | Paint::Group(..)
@@ -2256,6 +2313,8 @@ mod tests {
                     | Paint::Text(_) => None,
                 }),
                 Paint::Anchor(..)
+                | Paint::Clip(..)
+                | Paint::Drawing(_)
                 | Paint::Field(_)
                 | Paint::Image(..)
                 | Paint::Link(_)
@@ -2369,6 +2428,8 @@ mod tests {
             .find_map(|item| match &item.paint {
                 Paint::Group(degrees, children) => Some((item.area, *degrees, children)),
                 Paint::Anchor(..)
+                | Paint::Clip(..)
+                | Paint::Drawing(_)
                 | Paint::Field(_)
                 | Paint::Mark(_)
                 | Paint::Image(..)

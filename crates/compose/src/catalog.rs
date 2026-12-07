@@ -79,12 +79,13 @@ fn visit<'doc>(
             level: mark.level,
             title: mark.title,
         }),
-        Paint::Group(_, children) => {
+        Paint::Group(_, children) | Paint::Clip(_, _, children) => {
             for child in children {
                 visit(child, page, height, [x, y], hits);
             }
         }
         Paint::Anchor(..)
+        | Paint::Drawing(_)
         | Paint::Field(_)
         | Paint::Image(..)
         | Paint::Link(_)

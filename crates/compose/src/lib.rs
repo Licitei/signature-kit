@@ -9,12 +9,14 @@
 extern crate alloc;
 
 mod catalog;
+mod draw;
 mod hyphen;
 mod images;
 mod layout;
 mod pdf;
 mod spec;
 mod text;
+mod vector;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;

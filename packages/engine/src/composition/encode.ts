@@ -13,6 +13,8 @@ import type {
   Style,
   TextStyle,
 } from "./config.js";
+import { drawing, segments } from "./vector.js";
+import { color, noColor, Wire } from "./wire.js";
 
 const spacing = { xs: 4, sm: 8, md: 12, lg: 18, xl: 26, xxl: 40 };
 const sizes = { caption: 8, small: 9, body: 11, subtitle: 15, title: 24, display: 37 };
@@ -52,7 +54,6 @@ const features = (style: TextStyle): number =>
   (style.fontVariantCaps === "small-caps" ? 32 : 0) |
   (style.fontVariantCaps === "all-small-caps" ? 96 : 0) |
   (style.fontKerning === "none" ? 128 : 0);
-const noColor = 0xffffffff;
 const ordered = new Set(["decimal", "lowerAlpha", "upperAlpha", "lowerRoman", "upperRoman"]);
 const romans = [
   [1000, "m"],
@@ -110,61 +111,8 @@ export const listLabel = (marker: ListMarker, ordinal: number): string =>
   );
 const utf8 = new TextEncoder();
 
-class Wire {
-  private buffer = new Uint8Array(4096);
-  private view = new DataView(this.buffer.buffer);
-  private offset = 0;
-
-  private take(length: number): number {
-    const start = this.offset;
-    this.offset += length;
-    if (this.offset > this.buffer.length) {
-      const next = new Uint8Array(Math.max(this.offset, this.buffer.length * 2));
-      next.set(this.buffer);
-      this.buffer = next;
-      this.view = new DataView(next.buffer);
-    }
-    return start;
-  }
-
-  byte(value: number): void {
-    const offset = this.take(1);
-    this.view.setUint8(offset, value);
-  }
-
-  word(value: number): void {
-    const offset = this.take(4);
-    this.view.setUint32(offset, value, true);
-  }
-
-  number(value: number): void {
-    const offset = this.take(8);
-    this.view.setFloat64(offset, value, true);
-  }
-
-  bytes(value: Uint8Array): void {
-    const start = this.take(value.length);
-    this.buffer.set(value, start);
-  }
-
-  blob(value: Uint8Array): void {
-    this.word(value.length);
-    this.bytes(value);
-  }
-
-  text(value: string): void {
-    this.blob(utf8.encode(value));
-  }
-
-  finish(): Uint8Array {
-    return this.buffer.subarray(0, this.offset);
-  }
-}
-
 type Space = NonNullable<Style["gap"]>;
 const space = (value: Space): number => (typeof value === "number" ? value : spacing[value]);
-const color = (colors: ReadonlyMap<string, number>, value: NonNullable<Style["color"]>): number =>
-  value.startsWith("#") ? Number.parseInt(value.slice(1), 16) : (colors.get(value) ?? noColor);
 const dimension = (value: Style["width"]): number =>
   typeof value === "string" ? -Number.parseFloat(value) : (value ?? 0);
 const fontSize = (value: NonNullable<TextStyle["fontSize"]>): number =>
@@ -477,6 +425,22 @@ class Encoder {
         style(wire, node.style, this.colors);
         wire.word(node.header.length);
         yield* this.children([...node.header, ...node.rows], appearance, depth + 1);
+        return;
+      case "layer":
+        wire.byte(32);
+        style(wire, node.style, this.colors);
+        yield* this.children(node.children, appearance, depth + 1);
+        return;
+      case "clip":
+        wire.byte(33);
+        style(wire, node.style, this.colors);
+        segments(wire, node.path);
+        yield* this.children(node.children, appearance, depth + 1);
+        return;
+      case "drawing":
+        wire.byte(34);
+        style(wire, node.style, this.colors);
+        drawing(wire, node, this.colors);
         return;
       case "link":
         wire.byte(7);

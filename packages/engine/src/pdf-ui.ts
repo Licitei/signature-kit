@@ -6,8 +6,10 @@ import type {
   ComposeOptions,
   ListMarker,
   PathCommand,
+  PathSegment,
   Style,
   TextStyle,
+  VectorShape,
 } from "./compose.js";
 import { ComposeError } from "./composition/config.js";
 import { withFonts } from "./fonts.js";
@@ -192,6 +194,26 @@ export class FieldElement<
   }
 }
 
+export class ClipElement<out Msg, out R = never> extends PdfElement<Msg, R, "clip"> {
+  declare readonly "~With"?: ClipElement<Msg, R | this["~Add"]>;
+  path(value: ReadonlyArray<PathSegment>): this {
+    return this.prop("path", value);
+  }
+}
+
+export class DrawingElement<out Msg, out R = never> extends PdfVoid<Msg, R, "drawing"> {
+  declare readonly "~With"?: DrawingElement<Msg, R | this["~Add"]>;
+  shapes(value: ReadonlyArray<VectorShape>): this {
+    return this.prop("shapes", value);
+  }
+  viewBox(value: readonly [number, number, number, number]): this {
+    return this.prop("viewBox", value);
+  }
+  fit(value: "contain" | "cover" | "stretch"): this {
+    return this.prop("fit", value);
+  }
+}
+
 export class FragmentElement<out Msg, out R = never> extends PdfVoid<Msg, R, "fragment"> {
   declare readonly "~With"?: FragmentElement<Msg, R | this["~Add"]>;
   nodes(value: ReadonlyArray<ComposeNode>): this {
@@ -209,6 +231,7 @@ const Containers = Schema.Literals([
   "firstBackground",
   "view",
   "row",
+  "layer",
   "text",
   "thead",
   "table",
@@ -228,6 +251,8 @@ export type Tags<Msg> = {
   readonly link: View.Shorthand<LinkElement<Msg, never, "link">>;
   readonly span: View.Shorthand<LinkElement<Msg, never, "span">>;
   readonly list: View.Shorthand<ListElement<Msg>>;
+  readonly clip: View.Shorthand<ClipElement<Msg>>;
+  readonly drawing: DrawingElement<Msg>;
   readonly image: ImageElement<Msg>;
   readonly anchor: AnchorElement<Msg, never, "anchor">;
   readonly signature: AnchorElement<Msg, never, "signature">;
@@ -265,6 +290,7 @@ const tags: Tags<never> = {
   firstBackground: container("firstBackground"),
   view: container("view"),
   row: container("row"),
+  layer: container("layer"),
   text: container("text"),
   thead: container("thead"),
   table: container("table"),
@@ -280,6 +306,8 @@ const tags: Tags<never> = {
   link: View.shorthand(new LinkElement("link")),
   span: View.shorthand(new LinkElement("span")),
   list: View.shorthand(new ListElement("list")),
+  clip: View.shorthand(new ClipElement("clip")),
+  drawing: new DrawingElement("drawing"),
   image: new ImageElement("image"),
   anchor: new AnchorElement("anchor"),
   signature: new AnchorElement("signature"),
@@ -418,6 +446,23 @@ const lower = (
           kind: "view",
           style: { ...style, direction: "row" },
           children: yield* lowerAll(node.children),
+        };
+      case "layer":
+        return { kind: "layer", style, children: yield* lowerAll(node.children) };
+      case "clip":
+        return {
+          kind: "clip",
+          style,
+          path: props.path ?? [],
+          children: yield* lowerAll(node.children),
+        };
+      case "drawing":
+        return {
+          kind: "drawing",
+          style,
+          shapes: props.shapes ?? [],
+          ...optional("viewBox", props.viewBox),
+          ...optional("fit", props.fit),
         };
       case "text": {
         const runs: unknown[] = [];

@@ -1,17 +1,16 @@
 import * as asn1 from "asn1js";
 import { Effect, Result } from "effect";
 import * as pki from "pkijs";
-import { CmsHashAlgorithmSchema, hashAlgorithmOid } from "../cms/config.js";
-import { digest } from "../cms/engine.js";
+import { Digest } from "effect/crypto";
+import { bytesEqual } from "../bytes.js";
+import { hashAlgorithmOid } from "../cms/config.js";
+import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
 import { RevocationError } from "./config.js";
 import type { RevocationReason, RevocationReport, RevocationVerdict } from "./config.js";
 
 const ocspType = "1.3.6.1.5.5.7.48.1.1";
 const ocspSigning = "1.3.6.1.5.5.7.3.9";
 const archivalType = "1.2.840.113583.1.1.8";
-
-const sameBytes = (a: Uint8Array, b: Uint8Array) =>
-  a.length === b.length && a.every((byte, i) => byte === b[i]);
 
 const dateInWindow = (at: Date, start: Date, end: Date | undefined) =>
   end !== undefined && start.getTime() <= at.getTime() && at.getTime() <= end.getTime();
@@ -67,6 +66,7 @@ const verifyOcsp = Effect.fn(function* (
   signer: pki.Certificate,
   issuer: pki.Certificate,
   at: Date,
+  digest: Digest.Digest["Service"],
 ): Effect.fn.Return<typeof RevocationVerdict.Type, RevocationError> {
   const response = yield* Effect.try({
     try: () => {
@@ -100,17 +100,23 @@ const verifyOcsp = Effect.fn(function* (
   for (const single of responses) {
     const id = single.certID;
     if (!id.serialNumber.isEqual(signer.serialNumber)) continue;
-    const algorithm = CmsHashAlgorithmSchema.literals.find(
+    const algorithm = HashAlgorithmSchema.literals.find(
       (hash) => hashAlgorithmOid(hash) === id.hashAlgorithm.algorithmId,
     );
     if (algorithm === undefined) continue;
     const hashes = yield* Effect.all([
-      digest(algorithm, new Uint8Array(signer.issuer.toSchema().toBER(false))),
-      digest(algorithm, issuer.subjectPublicKeyInfo.subjectPublicKey.valueBlock.valueHexView),
-    ]).pipe(Effect.mapError(() => new RevocationError({ code: "unsupportedScope" })));
+      digest.digest(
+        digestAlgorithm(algorithm),
+        new Uint8Array(signer.issuer.toSchema().toBER(false)),
+      ),
+      digest.digest(
+        digestAlgorithm(algorithm),
+        issuer.subjectPublicKeyInfo.subjectPublicKey.valueBlock.valueHexView,
+      ),
+    ]);
     if (
-      sameBytes(hashes[0], id.issuerNameHash.valueBlock.valueHexView) &&
-      sameBytes(hashes[1], id.issuerKeyHash.valueBlock.valueHexView)
+      bytesEqual(hashes[0], id.issuerNameHash.valueBlock.valueHexView) &&
+      bytesEqual(hashes[1], id.issuerKeyHash.valueBlock.valueHexView)
     )
       matching.push(single);
   }
@@ -132,16 +138,14 @@ const verifyOcsp = Effect.fn(function* (
     const key = candidate.subjectPublicKeyInfo;
     const keyHash =
       responderID instanceof asn1.OctetString
-        ? yield* digest("sha1", key.subjectPublicKey.valueBlock.valueHexView).pipe(
-            Effect.mapError(() => new RevocationError({ code: "unsupportedScope" })),
-          )
+        ? yield* digest.digest(Digest.sha1, key.subjectPublicKey.valueBlock.valueHexView)
         : undefined;
     const matches =
       responderID instanceof pki.RelativeDistinguishedNames
         ? candidate.subject.isEqual(responderID)
         : responderID instanceof asn1.OctetString &&
           keyHash !== undefined &&
-          sameBytes(keyHash, responderID.valueBlock.valueHexView);
+          bytesEqual(keyHash, responderID.valueBlock.valueHexView);
     if (
       !matches ||
       !dateInWindow(producedAt, candidate.notBefore.value, candidate.notAfter.value) ||
@@ -159,7 +163,7 @@ const verifyOcsp = Effect.fn(function* (
       const delegated = yield* Effect.tryPromise({
         try: () => candidate.verify(issuer),
         catch: () => new RevocationError({ code: "unauthorizedResponder" }),
-      }).pipe(Effect.orElseSucceed(() => false));
+      });
       if (!delegated) continue;
     }
     authorizedResponder = true;
@@ -174,7 +178,7 @@ const verifyOcsp = Effect.fn(function* (
             response.signatureAlgorithm,
           ),
       catch: () => new RevocationError({ code: "invalidSignature" }),
-    }).pipe(Effect.orElseSucceed(() => false));
+    });
     if (authentic) break;
   }
   if (!authentic)
@@ -283,6 +287,7 @@ export const evaluateRevocation = Effect.fn(function* (
   evidence: ReturnType<typeof embeddedRevocation>,
   path: readonly pki.Certificate[],
   at: Date,
+  digest: Digest.Digest["Service"],
 ): Effect.fn.Return<RevocationReport> {
   const { ocsp, crls } = evidence;
   if (ocsp.length + crls.length === 0) return { kind: "notChecked" };
@@ -302,7 +307,7 @@ export const evaluateRevocation = Effect.fn(function* (
     ["crl", crls, verifyCrl],
   ] satisfies ReadonlyArray<readonly ["ocsp" | "crl", Uint8Array[], typeof verifyOcsp]>) {
     for (const entry of entries) {
-      const verdict = yield* Effect.result(verify(entry, signer, issuer, at));
+      const verdict = yield* Effect.result(verify(entry, signer, issuer, at, digest));
       if (Result.isFailure(verdict)) reasons.add(verdict.failure.code);
       else {
         const result = verdict.success;

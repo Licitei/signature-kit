@@ -1,4 +1,18 @@
-import { Schema } from "effect";
+import { Match, Schema } from "effect";
+import { Digest } from "effect/crypto";
+import { Asn1ErrorCodeSchema } from "../asn1/asn1.js";
+
+export const HashAlgorithmSchema = Schema.Literals(["sha1", "sha256", "sha384", "sha512"]);
+export type HashAlgorithm = (typeof HashAlgorithmSchema)["Type"];
+
+export const digestAlgorithm = (algorithm: HashAlgorithm): Digest.Algorithm =>
+  Match.value(algorithm).pipe(
+    Match.when("sha1", () => Digest.sha1),
+    Match.when("sha256", () => Digest.sha256),
+    Match.when("sha384", () => Digest.sha384),
+    Match.when("sha512", () => Digest.sha512),
+    Match.exhaustive,
+  );
 
 export const CryptoErrorCodeSchema = Schema.Literals([
   "crypto.DECODE_ERROR",
@@ -25,8 +39,6 @@ export const CryptoErrorCodeValue = {
 } satisfies Record<string, CryptoErrorCode>;
 
 export const CryptoOperationSchema = Schema.Literals([
-  "base64.decode",
-  "pem.decode",
   "pkcs12.decode",
   "pkcs12.mac",
   "pkcs12.decrypt",
@@ -36,8 +48,6 @@ export const CryptoOperationSchema = Schema.Literals([
 ]);
 export type CryptoOperation = (typeof CryptoOperationSchema)["Type"];
 export const CryptoOperationValue = {
-  base64Decode: "base64.decode",
-  pemDecode: "pem.decode",
   pkcs12Decode: "pkcs12.decode",
   pkcs12Mac: "pkcs12.mac",
   pkcs12Decrypt: "pkcs12.decrypt",
@@ -98,6 +108,7 @@ export class CryptoError extends Schema.TaggedError<
   code: CryptoErrorCodeSchema,
   reason: Schema.optional(Schema.String),
   operation: Schema.optional(CryptoOperationSchema),
+  asn1Code: Schema.optional(Asn1ErrorCodeSchema),
 }) {
   get message(): string {
     const defaultMessage = cryptoErrorMessages["en-US"][this.code];

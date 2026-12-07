@@ -210,6 +210,7 @@ const MarkdownView = MarkdownDef.make({
 export const MarkdownTool = Component.provide(
   MarkdownView,
   Layer.mergeAll(Warm.layer, ExtractDocument.layer).pipe(
+    // [allow-provide: docs tool component assembly]
     Layer.provide([PdfCoreExtractor.layer, ObjectUrls.layer]),
   ),
   { onFailure: () => Message.EngineFailed(), server: false, local: true },

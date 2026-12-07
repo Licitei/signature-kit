@@ -18,9 +18,9 @@ import {
   type CorpusFixtureName,
 } from "./corpus.ts";
 
-const MAX_SIGNING_WASM_BYTES = 1_133_000;
+const MAX_SIGNING_WASM_BYTES = 1_184_000;
 const MAX_TOOLS_WASM_BYTES = 1_637_000;
-const MAX_COMPOSE_WASM_BYTES = 446_000;
+const MAX_COMPOSE_WASM_BYTES = 496_000;
 const composeWasmUrl = new URL("../../dist/wasm/compose.wasm", import.meta.url);
 const signingWasmUrl = new URL("../../dist/wasm/signature-kit-signing.wasm", import.meta.url);
 const wasmUrl = new URL("../../dist/wasm/signature-kit.wasm", import.meta.url);

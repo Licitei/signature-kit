@@ -104,12 +104,8 @@ export const fetch = async (request) => {
       }
     }
 
-    let decoded;
-    try {
-      decoded = decodeURIComponent(path);
-    } catch {
-      return new Response(null, { status: 400 });
-    }
+    const decoded = handler.decodeRequestPath(path);
+    if (typeof decoded !== "string") return new Response(null, { status: 400 });
     const segments = decoded.split("/");
     if (
       segments.some(

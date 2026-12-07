@@ -1,4 +1,7 @@
 import { Match, Schema } from "effect";
+import { Asn1ErrorCodeSchema } from "../asn1/asn1.js";
+import { HashAlgorithmSchema } from "../crypto/config.js";
+import type { HashAlgorithm } from "../crypto/config.js";
 
 export const CmsErrorCodeSchema = Schema.Literals([
   "cms.ENCODE_ERROR",
@@ -94,25 +97,7 @@ export const CmsOperationValue = {
   policy: "cms.policy",
 } satisfies Record<string, CmsOperation>;
 
-export const CmsHashAlgorithmSchema = Schema.Literals(["sha256", "sha1", "sha384", "sha512"]);
-export type CmsHashAlgorithm = (typeof CmsHashAlgorithmSchema)["Type"];
-export const CmsHashAlgorithmValue = {
-  sha256: "sha256",
-  sha1: "sha1",
-  sha384: "sha384",
-  sha512: "sha512",
-} satisfies Record<string, CmsHashAlgorithm>;
-
-export const webCryptoHashName = (algorithm: CmsHashAlgorithm): string =>
-  Match.value(algorithm).pipe(
-    Match.when("sha256", () => "SHA-256"),
-    Match.when("sha1", () => "SHA-1"),
-    Match.when("sha384", () => "SHA-384"),
-    Match.when("sha512", () => "SHA-512"),
-    Match.exhaustive,
-  );
-
-export const hashAlgorithmOid = (algorithm: CmsHashAlgorithm): string =>
+export const hashAlgorithmOid = (algorithm: HashAlgorithm): string =>
   Match.value(algorithm).pipe(
     Match.when("sha256", () => "2.16.840.1.101.3.4.2.1"),
     Match.when("sha1", () => "1.3.14.3.2.26"),
@@ -132,21 +117,10 @@ export const CmsOid = {
   timeStampToken: "1.2.840.113549.1.9.16.2.14",
 };
 
-const isCryptoKey = (value: unknown): value is CryptoKey =>
-  value !== null &&
-  typeof value === "object" &&
-  typeof Reflect.get(value, "type") === "string" &&
-  typeof Reflect.get(value, "extractable") === "boolean" &&
-  Array.isArray(Reflect.get(value, "usages"));
-
-const CryptoKeySchema = Schema.declare<CryptoKey>(isCryptoKey, {
-  identifier: "CryptoKey",
-});
-
 export const IcpBrasilPolicySchema = Schema.Struct({
   policyOid: Schema.NonEmptyString,
   policyHash: Schema.Uint8Array,
-  policyHashAlgorithm: CmsHashAlgorithmSchema,
+  policyHashAlgorithm: HashAlgorithmSchema,
   policyUri: Schema.NonEmptyString,
 });
 export type IcpBrasilPolicy = (typeof IcpBrasilPolicySchema)["Type"];
@@ -157,29 +131,10 @@ export const TimeoutMillisSchema = Schema.Int.pipe(
 );
 export type TimeoutMillis = (typeof TimeoutMillisSchema)["Type"];
 
-export const TimestampOptionsSchema = Schema.Struct({
-  tsaUrl: Schema.NonEmptyString,
-  trustedRoots: Schema.NonEmptyArray(Schema.Uint8Array),
-  hashAlgorithm: Schema.optional(CmsHashAlgorithmSchema),
-  timeoutMillis: Schema.optional(TimeoutMillisSchema),
-});
-export type TimestampOptions = (typeof TimestampOptionsSchema)["Type"];
-
-export const CreateDetachedSignedDataInputSchema = Schema.Struct({
-  content: Schema.Uint8Array,
-  signingKey: CryptoKeySchema,
-  certificateDer: Schema.Uint8Array,
-  chainDer: Schema.optional(Schema.Array(Schema.Uint8Array)),
-  hashAlgorithm: Schema.optional(CmsHashAlgorithmSchema),
-  icpBrasil: Schema.optional(IcpBrasilPolicySchema),
-  timestamp: Schema.optional(TimestampOptionsSchema),
-});
-export type CreateDetachedSignedDataInput = (typeof CreateDetachedSignedDataInputSchema)["Type"];
-
 export const DetachedSignerOptionsSchema = Schema.Struct({
   certificateDer: Schema.Uint8Array,
   chainDer: Schema.Array(Schema.Uint8Array),
-  hashAlgorithm: Schema.Literals(["sha256", "sha384", "sha512"]),
+  hashAlgorithm: HashAlgorithmSchema.pick(["sha256", "sha384", "sha512"]),
 });
 export type DetachedSignerOptions = (typeof DetachedSignerOptionsSchema)["Type"];
 
@@ -223,6 +178,7 @@ export class CmsError extends Schema.TaggedError<CmsError, { readonly brand: uni
     code: CmsErrorCodeSchema,
     reason: Schema.optional(Schema.String),
     operation: Schema.optional(CmsOperationSchema),
+    asn1Code: Schema.optional(Asn1ErrorCodeSchema),
   },
 ) {
   get message(): string {

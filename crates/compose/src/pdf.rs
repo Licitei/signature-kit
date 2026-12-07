@@ -12,6 +12,7 @@ use signature_kit_pdf_core::{
 };
 
 use crate::catalog::{self, Destination};
+use crate::draw::{Canvas, IDENTITY, Matrix, Resources, State, clip, concat};
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 use crate::spec::{
@@ -44,12 +45,15 @@ struct Writer<'data> {
     form_font: Option<u32>,
     glyphs: Vec<GlyphSet>,
     images: &'data [Image<'data>],
+    inherited: f64,
     language: u8,
     links: &'data [&'data str],
+    matrix: Matrix,
     opacities: BTreeMap<u16, u32>,
     pages: Vec<u32>,
     pdf: Composition,
     references: &'data [&'data str],
+    resources: Resources,
 }
 
 #[derive(Debug, Default)]
@@ -392,8 +396,13 @@ impl Writer<'_> {
         area.x += origin_x;
         area.y += origin_y;
         out.push_str("q\n");
-        if item.opacity < 1.0_f64 {
-            let opacity = format!("{:.0}", item.opacity * 1_000.0_f64)
+        let visible = item.opacity * self.inherited;
+        let nested = matches!(
+            item.paint,
+            Paint::Clip(..) | Paint::Drawing(_) | Paint::Group(..)
+        );
+        if visible < 1.0_f64 && !nested {
+            let opacity = format!("{:.0}", visible * 1_000.0_f64)
                 .parse::<u16>()
                 .unwrap_or_default();
             if let Entry::Vacant(entry) = self.opacities.entry(opacity) {
@@ -407,10 +416,51 @@ impl Writer<'_> {
         }
         match &item.paint {
             Paint::Group(degrees, children) => {
-                spin(out, page.height, area, *degrees);
+                let (matrix, inherited) = (self.matrix, self.inherited);
+                if let Some(turn) = spin(out, page.height, area, *degrees) {
+                    self.matrix = concat(turn, matrix);
+                }
+                self.inherited = visible;
                 for child in children {
                     self.item(out, page, child, area.x, area.y, annotations)?;
                 }
+                self.matrix = matrix;
+                self.inherited = inherited;
+            }
+            Paint::Clip(segments, radius, children) => {
+                if segments.is_empty() {
+                    let lower = page.height - area.y - area.height;
+                    let round = radius.min(area.width * 0.5_f64).min(area.height * 0.5_f64);
+                    if round > 0.0_f64 {
+                        rounded(out, area.x, lower, area.width, area.height, round);
+                    } else {
+                        let _written: FmtResult = writeln!(
+                            out,
+                            "{:.4} {lower:.4} {:.4} {:.4} re",
+                            area.x, area.width, area.height
+                        );
+                    }
+                    out.push_str("W n\n");
+                } else {
+                    clip(out, page.height, area, segments);
+                }
+                let inherited = self.inherited;
+                self.inherited = visible;
+                for child in children {
+                    self.item(out, page, child, area.x, area.y, annotations)?;
+                }
+                self.inherited = inherited;
+            }
+            Paint::Drawing(drawing) => {
+                Canvas {
+                    matrix: self.matrix,
+                    opacity: visible,
+                    out,
+                    pdf: &mut self.pdf,
+                    resources: &mut self.resources,
+                    state: State::default(),
+                }
+                .drawing(page.height, area, drawing);
             }
             Paint::Shape(fill, commands) => {
                 paint_shape(out, page.height, area, *fill, commands);
@@ -701,12 +751,13 @@ fn note_images(item: &Item<'_>, used: &mut BTreeSet<u32>) {
         Paint::Image(index, _) => {
             let _used: bool = used.insert(*index);
         }
-        Paint::Group(_, children) => {
+        Paint::Group(_, children) | Paint::Clip(_, _, children) => {
             for child in children {
                 note_images(child, used);
             }
         }
         Paint::Anchor(..)
+        | Paint::Drawing(_)
         | Paint::Field(_)
         | Paint::Link(_)
         | Paint::Mark(_)
@@ -817,10 +868,10 @@ fn same_rule(left: TextStyle, right: TextStyle) -> bool {
         && (left.size - right.size).abs() < 0.001_f64
 }
 
-fn spin(out: &mut String, page_height: f64, area: Area, degrees: f64) {
+fn spin(out: &mut String, page_height: f64, area: Area, degrees: f64) -> Option<Matrix> {
     let angle = degrees.rem_euclid(360.0_f64);
     if !(0.001_f64..=359.999_f64).contains(&angle) {
-        return;
+        return None;
     }
     let (sin, cos) = angle.to_radians().sin_cos();
     let (a, b, c, d) = (cos, -sin, sin, cos);
@@ -829,6 +880,7 @@ fn spin(out: &mut String, page_height: f64, area: Area, degrees: f64) {
     let e = px - a * px - c * py;
     let f = py - b * px - d * py;
     let _written: FmtResult = writeln!(out, "{a:.4} {b:.4} {c:.4} {d:.4} {e:.4} {f:.4} cm");
+    Some([a, b, c, d, e, f])
 }
 
 fn rgb(color: u32) -> [f64; 3] {
@@ -1028,12 +1080,15 @@ pub(crate) fn write(
         form_font: None,
         glyphs: faces.iter().map(|_| GlyphSet::default()).collect(),
         images,
+        inherited: 1.0,
         language,
         links: &document.links,
+        matrix: IDENTITY,
         opacities: BTreeMap::new(),
         pages: Vec::new(),
         pdf: Composition::default(),
         references: &document.references,
+        resources: Resources::default(),
     };
     let root = writer.pdf.reserve();
     let parent = writer.pdf.reserve();
@@ -1177,9 +1232,10 @@ fn write_resources(
     for (opacity, reference) in &writer.opacities {
         let _written: FmtResult = write!(opacities, "/GS{opacity} {reference} 0 R ");
     }
+    let [states, patterns] = writer.resources.entries();
     writer.pdf.set(
         resources,
-        format!("<< /Font << {fonts} >> /XObject << {xobjects} >> /ExtGState << {opacities} >> >>"),
+        format!("<< /Font << {fonts} >> /XObject << {xobjects} >> /ExtGState << {opacities}{states} >>{patterns} >>"),
     );
     Ok(())
 }
@@ -1202,6 +1258,7 @@ mod tests {
 
     use super::{PageContext, Writer};
     use crate::catalog::Destination;
+    use crate::draw::{IDENTITY, Resources};
     use crate::hyphen::Hyphenator;
     use crate::layout::{Layout, NO_COLOR, Page};
     use crate::spec::{
@@ -1258,12 +1315,15 @@ mod tests {
             form_font: None,
             glyphs: vec![GlyphSet::default()],
             images: &[],
+            inherited: 1.0,
             language: 0,
             links: &[],
+            matrix: IDENTITY,
             opacities: BTreeMap::new(),
             pages: vec![1, 2],
             pdf: Composition::default(),
             references: &[],
+            resources: Resources::default(),
         }
     }
 

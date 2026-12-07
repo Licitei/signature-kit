@@ -6,7 +6,13 @@ import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
 import { startBatchMachine } from "../src/batch-machine.js";
 import { Batches, batchesLayer } from "../src/batches.js";
-import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer } from "../src/engine.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  webCryptoLayer,
+  pdfEngineLayer,
+} from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import type { BatchItem, BatchPrepareInput, BatchSelection } from "../src/rpc.js";
 
@@ -87,7 +93,7 @@ it.effect(
         );
         const layer = base().pipe(
           Layer.provideMerge(instrumentedA1),
-          Layer.provide(localRuntimeLayer()),
+          Layer.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
           Layer.provide(wasm),
         );
 
@@ -200,7 +206,12 @@ it.effect(
       expect(retried.items[1]).toMatchObject({ state: "needsAttention" });
       expect((yield* batches.release(id)).progress.retainedBytes).toBe(0);
     }).pipe(
-      Effect.provide(base().pipe(Layer.provideMerge(localRuntimeLayer()), Layer.provide(wasm))),
+      Effect.provide(
+        base().pipe(
+          Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+          Layer.provide(wasm),
+        ),
+      ),
     ),
 );
 
@@ -219,7 +230,7 @@ it.effect("classifies an oversized source immediately without reserving bytes", 
   }).pipe(
     Effect.provide(
       base({ ...config, byteBudget: 1 }).pipe(
-        Layer.provideMerge(localRuntimeLayer()),
+        Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
         Layer.provide(wasm),
       ),
     ),
@@ -231,7 +242,7 @@ it.effect(
   () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const runtime = localRuntimeLayer();
+        const runtime = localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer));
         const docLayer = runtime.pipe(Layer.provideMerge(wasm));
         const shared = yield* Layer.build(docLayer);
         const input = yield* prepareInput.pipe(Effect.provide(shared));
@@ -299,7 +310,10 @@ it.effect(
 it.effect("marks a text placement miss as needsAttention with its typed reason", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const layer = base().pipe(Layer.provideMerge(localRuntimeLayer()), Layer.provide(wasm));
+      const layer = base().pipe(
+        Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+        Layer.provide(wasm),
+      );
       yield* Effect.gen(function* () {
         const batches = yield* Batches;
         const input = yield* prepareInput;

@@ -4,7 +4,7 @@ import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./co
 
 const headerBytes = 9;
 const algorithms = {
-  "SHA-256": {
+  sha256: {
     wide: 0,
     tag: 1,
     block: 64,
@@ -15,7 +15,7 @@ const algorithms = {
       0x5be0cd19,
     ],
   },
-  "SHA-384": {
+  sha384: {
     wide: 1,
     tag: 2,
     block: 128,
@@ -27,7 +27,7 @@ const algorithms = {
       0x47b5481d, 0xbefa4fa4,
     ],
   },
-  "SHA-512": {
+  sha512: {
     wide: 1,
     tag: 3,
     block: 128,

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 import { readFile } from "node:fs/promises";
-import { parseCertificate } from "../../src/certificates/certificate.js";
+import { Digest } from "effect/crypto";
+import { a1Profile } from "../../src/a1-certificate.js";
+import { parseX509 } from "../../src/certificates/certificate.js";
+import { parsePkcs12 } from "../../src/crypto/pkcs12.js";
 import { Effect, Redacted } from "effect";
 
 const testPassword = Redacted.make("test1234");
@@ -32,13 +35,17 @@ describe("certificate parsing performance", () => {
           { pfx: fermat, password: lacunaPassword },
           { pfx: wayne, password: lacunaPassword },
         ]) {
-          const certificate = yield* parseCertificate(fixture.pfx, fixture.password);
+          const { certificate } = yield* parsePkcs12(fixture.pfx, fixture.password);
+          const [x509, profile] = yield* Effect.all([
+            parseX509(certificate),
+            Digest.Digest.use((digest) => a1Profile(certificate, digest)),
+          ]);
           parsedCount += 1;
-          sawCpf = sawCpf || certificate.brazilian.cpf !== null;
-          sawCnpj = sawCnpj || certificate.brazilian.cnpj !== null;
-          expect(certificate.fingerprint).toHaveLength(64);
-          expect(certificate.certificateDer.byteLength).toBeGreaterThan(0);
-          expect(certificate.publicKeyDer.byteLength).toBeGreaterThan(0);
+          sawCpf = sawCpf || profile.brazilian.cpf !== null;
+          sawCnpj = sawCnpj || profile.brazilian.cnpj !== null;
+          expect(profile.fingerprintSha256).toHaveLength(64);
+          expect(certificate.byteLength).toBeGreaterThan(0);
+          expect(x509.publicKeyDer.byteLength).toBeGreaterThan(0);
         }
       }
       const elapsedMillis = performance.now() - startedAt;
@@ -48,6 +55,6 @@ describe("certificate parsing performance", () => {
       expect(sawCpf).toBe(true);
       expect(sawCnpj).toBe(true);
       expect(elapsedMillis).toBeLessThan(10_000);
-    }),
+    }).pipe(Effect.provide(Digest.layerWebCrypto)),
   );
 });
