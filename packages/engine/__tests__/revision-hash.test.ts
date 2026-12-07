@@ -104,8 +104,8 @@ it.live("binds comparison checkpoints to the exact immutable sent prefix", () =>
     );
     expect(yield* documents.digest(sent)).toBe(expected);
     bytes[offset] = 9;
-    const parts = yield* documents.readParts(sent);
-    if (parts[0] !== undefined) parts[0][offset] = 9;
+    const exported = yield* documents.read(sent);
+    exported[offset] = 9;
     expect((yield* documents.read(sent))[offset]).toBe(32);
 
     const pfx = yield* Effect.promise(() =>

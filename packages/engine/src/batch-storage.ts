@@ -1,7 +1,7 @@
 import { Context, Schema } from "effect";
 import type { Effect, Scope } from "effect";
-import { BatchDocument, BatchItem, BatchTemplate, Sha256 } from "./rpc.js";
-import type { LocalError } from "./rpc.js";
+import { BatchDocument, BatchItem, BatchTemplate, Sha256 } from "./rpc-signing.js";
+import type { LocalError } from "./rpc-signing.js";
 
 export const BatchPlan = Schema.Struct({
   version: Schema.Literal(1),

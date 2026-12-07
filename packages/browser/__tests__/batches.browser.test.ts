@@ -233,7 +233,7 @@ const signOffline = (helpers: "started" | "missing") =>
     ),
   );
 
-it("signs a batch of 50 offline on signing helpers started at worker boot", async () => {
+it("signs a batch of 50 offline on signing helpers started by explicit prewarm", async () => {
   await Effect.runPromise(signOffline("started"));
 }, 120_000);
 

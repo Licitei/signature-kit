@@ -5,7 +5,7 @@ import { Effect, Schema } from "effect";
 import { Digest, Signature, WebCrypto } from "effect/crypto";
 import { BrazilianFieldsSchema } from "./certificates/config.js";
 import { digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
-import { A1Profile, LocalError } from "./rpc.js";
+import { A1Profile, LocalError } from "./rpc-signing.js";
 export const A1SigningProfile = Schema.Struct({
   ...A1Profile.fields,
   organization: Schema.NullOr(Schema.String),

@@ -3,22 +3,22 @@ import { checkTimestampSha256Imprint } from "./cms/timestamp-imprint.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import { MAX_PDF_CORE_SIGNATURE_CONTENTS } from "./wasm/config.js";
 import type { PdfCoreNewSignatureFields, PdfCoreSignatureFields } from "./wasm/config.js";
-import { Clock, Context, Effect, HashMap, Layer, Option, Ref, Schema, Semaphore } from "effect";
+import { Clock, Context, Effect, HashMap, Layer, Option, Ref, Semaphore } from "effect";
 import { Digest, SecureRandom } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { digestAlgorithm } from "./crypto/config.js";
 import { A1Sessions, Documents, PdfEngine } from "./engine.js";
 import type { PdfRevision } from "./engine.js";
-import { LocalError, PdfPrepareOptionsSchema, PreparationId } from "./rpc.js";
+import { LocalError, PreparationId } from "./rpc-signing.js";
 import type {
   PdfPreparation,
   PdfPrepareOptions,
   PdfValidationData,
   PdfReceipt,
   RevisionRef,
-} from "./rpc.js";
+} from "./rpc-signing.js";
 import { ComposeRuntime } from "./compose.js";
-import { makeLocalCompute, prepareErrorCode, SignaturePool } from "./signature-compute.js";
+import { makeLocalCompute, prepareErrorCode } from "./signature-compute.js";
 import { resolveSignaturePlacement } from "./signature-placement.js";
 import type { SignComputeInput, SignatureComputeService } from "./signature-compute.js";
 
@@ -119,7 +119,6 @@ export const pdfSignaturesLayer = Layer.effect(
       digester.digestHex(Digest.sha256, new TextEncoder().encode(value));
     const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
     const local = yield* makeLocalCompute(a1, composeRuntime);
-    const pool = Option.getOrUndefined(yield* Effect.serviceOption(SignaturePool));
     const entries = yield* Ref.make<HashMap.HashMap<PreparationId, Entry> | undefined>(
       HashMap.empty(),
     );
@@ -204,10 +203,7 @@ export const pdfSignaturesLayer = Layer.effect(
             return yield* source.append(appendix);
           }),
         ),
-      prepare: Effect.fn("local.pdf.prepare")(function* (revision, input, allocation) {
-        const options = yield* Schema.decodeUnknownEffect(PdfPrepareOptionsSchema)(input).pipe(
-          Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
-        );
+      prepare: Effect.fn("local.pdf.prepare")(function* (revision, options, allocation) {
         const { session, field: requestedField, policy } = options;
         const certificate = yield* a1.certificate(session);
         const { profile } = certificate;
@@ -239,7 +235,7 @@ export const pdfSignaturesLayer = Layer.effect(
             const field = yield* resolveSignaturePlacement(source, requestedField);
             const resolvedOptions = { ...options, field };
             const sourceLength = source.byteLength;
-            const compute = allocation?.compute ?? pool ?? local;
+            const compute = allocation?.compute ?? local;
             const key = `${revision.handle}/${yield* random.uuidV4()}`;
             const { widget, prepared } = yield* compute
               .prepare(
@@ -444,7 +440,7 @@ export const pdfSignaturesLayer = Layer.effect(
       }),
       prewarm: Effect.gen(function* () {
         if (composeRuntime !== undefined) {
-          yield* composeRuntime.fonts.pipe(
+          yield* (composeRuntime.prewarmBadge ?? composeRuntime.fonts).pipe(
             Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
           );
         }

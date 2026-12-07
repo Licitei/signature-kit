@@ -1,7 +1,7 @@
 import { MAX_PDF_CORE_SIGNATURE_CONTENTS } from "./wasm/config.js";
 import type { PdfCorePreparedSignature, PdfCoreSignatureDictionary } from "./wasm/config.js";
 import { Effect } from "effect";
-import { LocalError } from "./rpc.js";
+import { LocalError } from "./rpc-signing.js";
 
 export const signedBytes = (pdf: Uint8Array, range: PdfCorePreparedSignature["byteRange"]) => {
   const [start, firstLength, secondStart, secondLength] = range;

@@ -5,6 +5,7 @@ import { displayListViewport } from "./wasm/canvas.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type {
   PdfCoreDisplayList,
+  PdfCoreError,
   PdfCoreOptimizeOptions,
   PdfCoreOptimizeResult,
   PdfCoreSignatureFields,
@@ -13,8 +14,17 @@ import type {
   PdfCoreTransformOptions,
   PdfCoreTransformSteps,
 } from "./wasm/config.js";
-import { PdfCore, pdfCoreBytesSource } from "./wasm/pdf-core.js";
-import type { PdfCoreSigningSession, PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
+import type { PdfCoreService } from "./wasm/pdf-core.js";
+import {
+  PdfCore,
+  PdfCoreLoader,
+  SigningPdfCore,
+  pdfCoreBytesSource,
+} from "./wasm/pdf-signing-core.js";
+import type {
+  PdfCoreSigningSession,
+  PdfCoreSigningVerificationSession,
+} from "./wasm/pdf-signing-core.js";
 import {
   Array as Arr,
   Context,
@@ -40,7 +50,7 @@ import {
   importA1SigningKey,
   signingKey,
 } from "./a1-certificate.js";
-import { A1SessionInfo, LocalTelemetry, Handle, LocalError, isDedicatedBuffer } from "./rpc.js";
+import { A1SessionInfo, LocalTelemetry, Handle, LocalError, isDedicatedBuffer } from "./rpc-signing.js";
 import type {
   A1OpenInput,
   A1SessionBinding,
@@ -86,9 +96,6 @@ export class Documents extends Context.Service<
     readonly [loadRevision]: (handle: Handle) => Effect.Effect<RevisionBytes, LocalError>;
     readonly retain: (revision: RevisionRef) => Effect.Effect<RevisionRef, LocalError>;
     readonly read: (revision: RevisionRef) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
-    readonly readParts: (
-      revision: RevisionRef,
-    ) => Effect.Effect<ReadonlyArray<Uint8Array>, LocalError>;
     readonly validate: (revision: RevisionRef) => Effect.Effect<void, LocalError>;
     readonly digest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
     readonly export: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
@@ -156,7 +163,10 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
       const prefix = `${instanceId}/`;
       const random = yield* SecureRandom.SecureRandom;
       const digest = yield* Digest.Digest;
-      const core = Option.getOrUndefined(yield* Effect.serviceOption(PdfCore));
+      const directCore = Option.getOrUndefined(yield* Effect.serviceOption(PdfCore));
+      const core =
+        Option.getOrUndefined(yield* Effect.serviceOption(SigningPdfCore)) ??
+        (directCore === undefined ? undefined : Effect.succeed(directCore));
       const scope = yield* Effect.scope;
       const warm = yield* Semaphore.make(1);
       const documents = yield* Ref.make<HashMap.HashMap<Handle, RevisionBytes> | undefined>(
@@ -267,8 +277,6 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
               );
             }),
           ),
-        readParts: (revision) =>
-          readRevision(revision).pipe(Effect.map(({ parts }) => parts.map((part) => part.slice()))),
         validate: (revision) => readRevision(revision).pipe(Effect.asVoid),
         digest: (revision) =>
           readRevision(revision).pipe(Effect.flatMap(({ hash }) => hash.digest)),
@@ -502,7 +510,6 @@ export type PdfRevision = {
   readonly [prefersCheckpoint]: boolean;
   readonly read: Effect.Effect<Uint8Array<ArrayBuffer>>;
   readonly byteLength: number;
-  readonly parts: ReadonlyArray<Uint8Array>;
   readonly digest: (
     hash: A1Hash,
     before: Uint8Array,
@@ -554,8 +561,15 @@ export class PdfEngine extends Context.Service<
 export const pdfEngineLayer = Layer.effectContext(
   Effect.gen(function* () {
     const documents = yield* Documents;
-    const core = yield* PdfCore;
     const digest = yield* Digest.Digest;
+    const directCore = Option.getOrUndefined(yield* Effect.serviceOption(PdfCore));
+    const tools =
+      Option.getOrUndefined(yield* Effect.serviceOption(PdfCoreLoader)) ??
+      (directCore === undefined ? undefined : Effect.succeed(directCore));
+    const core = Option.getOrUndefined(yield* Effect.serviceOption(SigningPdfCore)) ?? tools;
+    if (core === undefined) return yield* Effect.die("Missing the PDF signing core");
+    const useTools: Effect.Effect<PdfCoreService, LocalError | PdfCoreError> =
+      tools ?? Effect.fail(new LocalError({ code: "operationUnavailable" }));
     const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
     const lock = withQueueTiming(yield* Semaphore.make(1), telemetry, "local.queue.pdf");
     const cache = yield* ScopedCache.makeWith({
@@ -567,28 +581,31 @@ export const pdfEngineLayer = Layer.effectContext(
         const bytes = () =>
           parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
         const inspection = yield* Effect.cached(
-          Effect.gen(function* () {
-            const { pages } = yield* core
-              .inspect(bytes(), { links: false, text: false })
-              .pipe(
-                Effect.mapError(
-                  ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
-                ),
-              );
-            return { pageCount: pages.length, pages };
-          }),
+          core.pipe(
+            Effect.flatMap((backend) => backend.inspect(bytes(), { links: false, text: false })),
+            Effect.map(({ pages }) => ({ pageCount: pages.length, pages })),
+            Effect.mapError(
+              ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
+            ),
+          ),
         );
         const pdf = yield* Effect.cached(
-          core.openLazy(pdfCoreBytesSource(bytes())).pipe(
-            Effect.mapError(
-              ({ code }) => new LocalError({ code: "pdfRenderFailed", pdfCode: code }),
+          useTools.pipe(
+            Effect.flatMap((backend) => backend.openLazy(pdfCoreBytesSource(bytes()))),
+            Effect.mapError((error) =>
+              error._tag === "LocalError"
+                ? error
+                : new LocalError({ code: "pdfRenderFailed", pdfCode: error.code }),
             ),
             Scope.provide(scope),
           ),
         );
         const view = { inspection, pdf };
         const signing = yield* Effect.cached(
-          core.openSigningDocument(parts, signingDigestSpareBytes).pipe(
+          core.pipe(
+            Effect.flatMap((backend) =>
+              backend.openSigningDocument(parts, signingDigestSpareBytes),
+            ),
             Scope.provide(scope),
             Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
           ),
@@ -613,7 +630,8 @@ export const pdfEngineLayer = Layer.effectContext(
         const append: PdfRevision["append"] = (appendix) =>
           documents[storeRevision](source, appendix);
         const check: PdfRevision["check"] = (appendix, validate) => {
-          const fallback = core.openSigningDocument([...parts, appendix]).pipe(
+          const fallback = core.pipe(
+            Effect.flatMap((backend) => backend.openSigningDocument([...parts, appendix])),
             Effect.mapError(() => new LocalError({ code: "selfVerificationFailed" })),
             Effect.flatMap(validate),
             Effect.scoped,
@@ -630,9 +648,6 @@ export const pdfEngineLayer = Layer.effectContext(
         return {
           [prefersCheckpoint]: source.hash.worthCheckpointing,
           byteLength,
-          get parts() {
-            return parts.map((part) => part.slice());
-          },
           read: Effect.sync(() => joinBytes(parts)),
           view,
           signing,
@@ -674,7 +689,12 @@ export const pdfEngineLayer = Layer.effectContext(
             }
             const bytes =
               parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
-            const optimized = yield* core
+            const backend = yield* useTools.pipe(
+              Effect.catchTag("PdfCoreError", ({ code }) =>
+                Effect.fail(new LocalError({ code: "pdfOptimizeFailed", pdfCode: code })),
+              ),
+            );
+            const optimized = yield* backend
               .optimize(bytes, options)
               .pipe(
                 Effect.mapError(
@@ -699,7 +719,12 @@ export const pdfEngineLayer = Layer.effectContext(
             }
             const bytes =
               parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
-            const transformed = yield* core
+            const backend = yield* useTools.pipe(
+              Effect.catchTag("PdfCoreError", ({ code }) =>
+                Effect.fail(new LocalError({ code: "pdfTransformFailed", pdfCode: code })),
+              ),
+            );
+            const transformed = yield* backend
               .transform(bytes, steps, options)
               .pipe(
                 Effect.mapError(
@@ -719,7 +744,12 @@ export const pdfEngineLayer = Layer.effectContext(
             }
             const bytes =
               parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
-            const documentsOut = yield* core
+            const backend = yield* useTools.pipe(
+              Effect.catchTag("PdfCoreError", ({ code }) =>
+                Effect.fail(new LocalError({ code: "pdfSplitFailed", pdfCode: code })),
+              ),
+            );
+            const documentsOut = yield* backend
               .split(bytes, plan, options)
               .pipe(
                 Effect.mapError(

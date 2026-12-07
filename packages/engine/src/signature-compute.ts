@@ -7,7 +7,7 @@ import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import type { CmsError } from "./cms/config.js";
 import type { A1Sessions, PdfRevision } from "./engine.js";
 import { decodeSignatureContents, embedPreparedSignature } from "./pdf-contents.js";
-import { A1SessionBinding, LocalError, PdfPrepareOptionsSchema, PdfWidget } from "./rpc.js";
+import { A1SessionBinding, LocalError, PdfPrepareOptionsSchema, PdfWidget } from "./rpc-signing.js";
 import {
   PdfCorePrepareSignatureRequestSchema,
   PdfCorePreparedUpdateSchema,

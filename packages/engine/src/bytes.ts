@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option, Ref, Schema } from "effect";
-import { isDedicatedBuffer } from "./rpc.js";
+import { isDedicatedBuffer } from "./rpc-signing.js";
 
 export const CopyKind = Schema.Literals([
   "documentJoin",

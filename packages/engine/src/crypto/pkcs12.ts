@@ -11,7 +11,7 @@ import { Effect, Redacted } from "effect";
 import { CryptoError, CryptoErrorCodeValue, CryptoOperationValue, digestAlgorithm } from "./config.js";
 import type { HashAlgorithm, Pkcs12Result } from "./config.js";
 import { hashBytes, hmac } from "./primitives/hmac.js";
-import { sha1 } from "./primitives/sha1.js";
+import { sha1, sha1Iterate } from "./primitives/sha1.js";
 import { sha256, sha256Iterate } from "./primitives/sha256.js";
 import { sha384, sha512 } from "./primitives/sha512.js";
 import { aesCbcDecrypt } from "./primitives/aes.js";
@@ -217,6 +217,8 @@ const pkcs12Kdf = (
         const count = Math.min(remaining, KDF_YIELD_INTERVAL - hashesSinceYield);
         if (algorithm === "sha256") {
           A = sha256Iterate(A, count);
+        } else if (algorithm === "sha1") {
+          A = sha1Iterate(A, count);
         } else {
           for (let i = 0; i < count; i++) A = hashBytes(algorithm, A);
         }

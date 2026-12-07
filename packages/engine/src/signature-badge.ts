@@ -1,11 +1,11 @@
 import { Cache, Effect, Equal, Exit, Hash } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
-import { Image, Link, Row, Stack, Text, composeWithRuntime } from "./compose.js";
+import { Image, Link, Row, Stack, Text, composeSignatureBadge } from "./compose.js";
 import type { ComposeDocument, ComposeNode, ComposeRuntimeService } from "./compose.js";
-import { LocalError } from "./rpc.js";
+import { LocalError } from "./rpc-signing.js";
 import type { A1SigningProfile } from "./a1-certificate.js";
-import type { A1SessionBinding, PdfSignatureBadge, PdfWidget } from "./rpc.js";
+import type { A1SessionBinding, PdfSignatureBadge, PdfWidget } from "./rpc-signing.js";
 
 const legalBasis = "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)";
 const verificationLabel = "Verifique em validar.iti.gov.br";
@@ -165,7 +165,7 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
       const document: ComposeDocument = {
         pages: [{ size: [width, height], margins: 0, header: Stack([]), footer: Stack([]), body }],
       };
-      return composeWithRuntime(runtime, document, { theme: badge.theme }).pipe(
+      return composeSignatureBadge(runtime, document, { theme: badge.theme }).pipe(
         Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
       );
     });
