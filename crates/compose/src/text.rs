@@ -330,7 +330,7 @@ impl Typesetter<'_, '_, '_> {
         })
     }
 
-    fn hyphenate(&self, pieces: &mut [Piece]) {
+    fn hyphenate(&self, pieces: &mut [Piece], hyphens: Hyphens) {
         let mut start = 0_usize;
         while start < pieces.len() {
             let token_end = pieces
@@ -339,20 +339,33 @@ impl Typesetter<'_, '_, '_> {
                 .position(|piece| piece.opportunity == Opportunity::Glue)
                 .map_or(pieces.len(), |offset| start.saturating_add(offset));
             if let Some(token) = pieces.get_mut(start..token_end) {
-                self.hyphenate_token(token);
+                let mut text = String::new();
+                for piece in token.iter() {
+                    piece.symbol.push_text(&mut text);
+                }
+                if protected(&text) {
+                    let path = text.find("://").map(|at| {
+                        text.get(..at.saturating_add(3))
+                            .map_or(0, |scheme| scheme.chars().count())
+                    });
+                    if let Some((_, interior)) = token.split_last_mut() {
+                        for (position, piece) in interior.iter_mut().enumerate() {
+                            let slash = piece.symbol == Symbol::Character('/')
+                                && path.is_some_and(|first| position >= first);
+                            if piece.opportunity == Opportunity::After && !slash {
+                                piece.opportunity = Opportunity::None;
+                            }
+                        }
+                    }
+                } else if hyphens == Hyphens::Automatic {
+                    self.hyphenate_token(token);
+                }
             }
             start = token_end.saturating_add(1);
         }
     }
 
     fn hyphenate_token(&self, token: &mut [Piece]) {
-        let mut text = String::new();
-        for piece in token.iter() {
-            piece.symbol.push_text(&mut text);
-        }
-        if protected(&text) {
-            return;
-        }
         let mut index = 0_usize;
         while index < token.len() {
             let Some(first) = token.get(index) else {
@@ -484,9 +497,7 @@ impl Typesetter<'_, '_, '_> {
         }
         let mut lines = Vec::new();
         for mut paragraph in paragraphs {
-            if style.hyphens == Hyphens::Automatic {
-                self.hyphenate(&mut paragraph);
-            }
+            self.hyphenate(&mut paragraph, style.hyphens);
             let letters = self.shape(&paragraph)?;
             let first = if lines.is_empty() { indent } else { 0.0_f64 };
             let built = self.set(&letters, style, width, first, decoration)?;
@@ -1197,6 +1208,45 @@ mod tests {
         assert_eq!(
             first.get(2).map(|piece| piece.opportunity),
             Some(Opportunity::Hyphen)
+        );
+    }
+
+    #[test]
+    fn protected_tokens_lose_their_interior_breaks() {
+        let runs = [Run {
+            kind: 0,
+            reference: 0,
+            style: style(),
+            text: "em https://compras.example.gov.br/pregao-12, guarda-chuva",
+        }];
+        let hyphenator = Hyphenator::new();
+        let typesetter = Typesetter {
+            fonts: &[],
+            hyphenator: &hyphenator,
+        };
+        let mut paragraph = pieces(&runs).into_iter().next().expect("paragraph");
+        typesetter.hyphenate(&mut paragraph, Hyphens::Manual);
+        let after: String = paragraph
+            .iter()
+            .filter(|piece| piece.opportunity == Opportunity::After)
+            .filter_map(|piece| match piece.symbol {
+                Symbol::Character(character) => Some(character),
+                Symbol::Cluster(..)
+                | Symbol::Counter(_)
+                | Symbol::Hyphen
+                | Symbol::Leader(_)
+                | Symbol::Reference(_) => None,
+            })
+            .collect();
+        assert_eq!(after, "/-");
+        let dash = paragraph
+            .iter()
+            .rposition(|piece| piece.symbol == Symbol::Character('-'))
+            .expect("compound dash");
+        assert!(
+            paragraph
+                .get(dash)
+                .is_some_and(|piece| piece.opportunity == Opportunity::After)
         );
     }
 }

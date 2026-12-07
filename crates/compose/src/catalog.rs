@@ -42,7 +42,7 @@ struct Entry {
 pub(crate) fn explicit(pages: &[u32], destination: Destination) -> String {
     let page = pages.get(destination.page).copied().unwrap_or_default();
     format!(
-        "[{page} 0 R /XYZ {:.4} {:.4} null]",
+        "[{page} 0 R /XYZ {:.0} {:.0} null]",
         destination.x, destination.y
     )
 }
