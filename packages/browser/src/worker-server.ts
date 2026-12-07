@@ -58,6 +58,7 @@ const viewerHandlers = Effect.gen(function* () {
       ),
     PdfVerify: ({ revision, options }) => verification.verify(revision, options),
     PdfCompare: ({ sent, returned, options }) => verification.compare(sent, returned, options),
+    PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
   } satisfies ViewerHandlers;
 });
 

@@ -176,8 +176,8 @@ production bundle is about half the size of `@signature-kit/browser/worker` (531
 against 964 KB minified, before compression, in the repository benchmark) and boots
 sooner. It answers the same `LocalRpcs` protocol: documents, inspection, A1 sessions,
 signature fields, preparation, confirmation, batches and telemetry work as in the full
-worker, while `composePdf`, `renderPage`, `verifyPdf` and `comparePdf` fail with
-`operationUnavailable`.
+worker. The signing-only worker returns `operationUnavailable` for `composePdf`,
+`renderPage`, `optimizePdf`, `verifyPdf` and `comparePdf`.
 
 ```ts
 import SigningWorker from "@signature-kit/browser/signing-worker?worker";

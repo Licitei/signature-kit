@@ -39,7 +39,7 @@ import { SigningPoolSizeSchema, signingPoolLayer } from "./signing-pool.js";
 
 export type ViewerHandlers = Pick<
   RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof LocalRpcs>>,
-  "PdfCompose" | "PdfRenderPage" | "PdfVerify" | "PdfCompare"
+  "PdfCompose" | "PdfRenderPage" | "PdfVerify" | "PdfCompare" | "PdfOptimize"
 >;
 
 export const localHandlersLayer = <E, R>(viewer: Effect.Effect<ViewerHandlers, E, R>) =>
@@ -66,7 +66,6 @@ export const localHandlersLayer = <E, R>(viewer: Effect.Effect<ViewerHandlers, E
         DocumentsDigest: ({ revision }) => documents.digest(revision),
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
-        PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
         A1Open: a1.open,
         A1Close: a1.close,
         PdfSignatureFields: ({ revision }) => signatures.fields(revision),
@@ -101,6 +100,7 @@ const signingOnlyHandlersLayer = localHandlersLayer(
   Effect.succeed({
     PdfCompose: unavailable,
     PdfRenderPage: unavailable,
+    PdfOptimize: unavailable,
     PdfVerify: unavailable,
     PdfCompare: unavailable,
   }),
