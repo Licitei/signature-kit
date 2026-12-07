@@ -73,6 +73,7 @@ const facesOf = (
     case "image":
     case "shape":
     case "drawing":
+    case "dither":
     case "anchor":
     case "pageBreak":
       return;

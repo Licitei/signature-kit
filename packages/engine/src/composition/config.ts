@@ -277,6 +277,64 @@ const ListFields = {
   markerWidth: Schema.optional(Positive),
   markerStyle: Schema.optional(TextStyleSchema),
 };
+const Seed = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffffffff }));
+const Degrees = Schema.Finite.check(Schema.isBetween({ minimum: -360, maximum: 360 }));
+export const DitherSource = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("image"),
+    bytes: Schema.Uint8Array,
+    fit: Schema.optional(Schema.Literals(["contain", "cover"])),
+  }),
+  Schema.Struct({ kind: Schema.Literal("linear"), angle: Schema.optional(Degrees) }),
+  Schema.Struct({
+    kind: Schema.Literal("radial"),
+    center: Schema.optional(Schema.Tuple([Ratio, Ratio])),
+    radius: Schema.optional(Positive),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("noise"),
+    seed: Schema.optional(Seed),
+    scale: Schema.optional(Positive),
+    octaves: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }))),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("ridges"),
+    seed: Schema.optional(Seed),
+    layers: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8 }))),
+    horizon: Schema.optional(Ratio),
+    relief: Schema.optional(Ratio),
+    mesa: Schema.optional(Ratio),
+    sky: Schema.optional(Ratio),
+    light: Schema.optional(Ratio),
+  }),
+]);
+export type DitherSource = typeof DitherSource.Type;
+export const DitherMethod = Schema.Literals([
+  "bayer2",
+  "bayer4",
+  "bayer8",
+  "blueNoise",
+  "floydSteinberg",
+  "atkinson",
+  "halftoneDots",
+  "halftoneLines",
+]);
+export type DitherMethod = typeof DitherMethod.Type;
+const DitherFields = {
+  source: DitherSource,
+  palette: Schema.Array(Color).check(Schema.isMinLength(2), Schema.isMaxLength(16)),
+  method: Schema.optional(DitherMethod),
+  cell: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 200 }))),
+  angle: Schema.optional(Degrees),
+  period: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 2, maximum: 400 }))),
+  brightness: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 1 }))),
+  contrast: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 4 }))),
+  gamma: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 10 }))),
+  fade: Schema.optional(Schema.Struct({ angle: Schema.optional(Degrees), from: Ratio, to: Ratio })),
+  knockout: Schema.optional(Schema.Boolean),
+};
+export const DitherArt = Schema.Struct(DitherFields);
+export type DitherArt = typeof DitherArt.Type;
 const Leaf = Schema.Union([
   Schema.Struct({ ...StyleField, kind: Schema.Literal("text"), runs: Schema.Array(Inline) }),
   Schema.Struct({
@@ -300,6 +358,7 @@ const Leaf = Schema.Union([
     shapes: Schema.Array(VectorShape),
     viewBox: Schema.optional(Schema.Tuple([Coordinate, Coordinate, Positive, Positive])),
   }),
+  Schema.Struct({ ...StyleField, ...DitherFields, kind: Schema.Literal("dither") }),
 ]);
 
 export type ComposeNode =

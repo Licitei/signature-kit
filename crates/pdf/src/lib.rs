@@ -34,6 +34,7 @@ pub mod inspection;
 mod jpeg_dct;
 mod jpeg_decode;
 mod jpeg_encode;
+pub mod jpeg_gray;
 mod jpeg_huffman;
 mod jpeg_tables;
 mod jpeg_transcode;

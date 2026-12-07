@@ -11,6 +11,7 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
+use crate::dither::Dither;
 use crate::draw::{Canvas, IDENTITY, Matrix, Resources, State, clip, concat};
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
@@ -32,6 +33,8 @@ enum ImageFit {
 #[derive(Debug)]
 struct Writer<'data> {
     adjustments: HashMap<u64, String>,
+    artwork: String,
+    dithers: HashMap<String, (u32, [f64; 2])>,
     faces: &'data [Face<'data>],
     fields: BTreeMap<String, u32>,
     fitted_faces: BTreeSet<usize>,
@@ -129,6 +132,46 @@ impl Writer<'_> {
             width += advance * style.size / 1_000.0_f64;
         }
         Ok(width)
+    }
+
+    fn dither(
+        &mut self,
+        out: &mut String,
+        height: f64,
+        area: Area,
+        dither: &Dither,
+    ) -> Outcome<()> {
+        let key = dither.key(area.width, area.height);
+        let (reference, [wide, tall]) = if let Some(known) = self.dithers.get(&key) {
+            *known
+        } else {
+            let raster = dither.raster(area.width, area.height, self.images)?;
+            let reference = raster.write(&mut self.pdf, dither);
+            let entry = (reference, raster.size(dither.cell));
+            let _name: FmtResult = write!(self.artwork, "/D{reference} {reference} 0 R ");
+            let _known: Option<(u32, [f64; 2])> = self.dithers.insert(key, entry);
+            entry
+        };
+        let lower = height - area.y - area.height;
+        let base = height - area.y - tall;
+        let _clip: FmtResult = writeln!(
+            out,
+            "{:.4} {lower:.4} {:.4} {:.4} re W n",
+            area.x, area.width, area.height
+        );
+        if dither.stencil() {
+            let color = dither.palette.first().copied().unwrap_or_default();
+            let [_, red, green, blue] = color
+                .to_be_bytes()
+                .map(|value| f64::from(value) / 255.0_f64);
+            let _fill: FmtResult = writeln!(out, "{red:.4} {green:.4} {blue:.4} rg");
+        }
+        let _image: FmtResult = writeln!(
+            out,
+            "{wide:.4} 0 0 {tall:.4} {:.4} {base:.4} cm /D{reference} Do",
+            area.x
+        );
+        Ok(())
     }
 
     fn font(&mut self, index: usize, face: &Face<'_>, glyphs: &GlyphSet) -> Outcome<u32> {
@@ -298,6 +341,7 @@ impl Writer<'_> {
                 }
                 self.inherited = inherited;
             }
+            Paint::Dither(dither) => self.dither(out, page.height, area, dither)?,
             Paint::Drawing(drawing) => {
                 Canvas {
                     matrix: self.matrix,
@@ -529,6 +573,7 @@ fn note_images(item: &Item<'_>, used: &mut BTreeSet<u32>) {
             }
         }
         Paint::Anchor(..)
+        | Paint::Dither(_)
         | Paint::Drawing(_)
         | Paint::Link(_)
         | Paint::Shape(..)
@@ -810,6 +855,8 @@ pub(crate) fn write(
 ) -> Outcome<Vec<u8>> {
     let mut writer = Writer {
         adjustments: HashMap::new(),
+        artwork: String::new(),
+        dithers: HashMap::new(),
         faces,
         fitted_faces: BTreeSet::new(),
         fields: BTreeMap::new(),
@@ -869,9 +916,10 @@ pub(crate) fn write(
         let _written: FmtResult = write!(opacities, "/GS{opacity} {reference} 0 R ");
     }
     let [states, patterns] = writer.resources.entries();
+    let artwork = mem::take(&mut writer.artwork);
     writer.pdf.set(
         resources,
-        format!("<< /Font << {fonts} >> /XObject << {xobjects} >> /ExtGState << {opacities}{states} >>{patterns} >>"),
+        format!("<< /Font << {fonts} >> /XObject << {xobjects}{artwork} >> /ExtGState << {opacities}{states} >>{patterns} >>"),
     );
     let count = kids.len();
     let page_refs = references(&kids);
@@ -959,6 +1007,8 @@ mod tests {
         let images: &[Image<'_>] = &[];
         let mut writer = Writer {
             adjustments: HashMap::new(),
+            artwork: String::new(),
+            dithers: HashMap::new(),
             faces: slice::from_ref(face),
             fitted_faces: BTreeSet::new(),
             fields: BTreeMap::new(),

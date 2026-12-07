@@ -3,6 +3,7 @@ use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
+use crate::dither::Dither;
 use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
 use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
 use crate::vector::{Drawing, Segment};
@@ -33,6 +34,7 @@ enum Widows {
 pub(crate) enum Paint<'doc> {
     Anchor(&'doc str, bool),
     Clip(&'doc [Segment], f64, Vec<Item<'doc>>),
+    Dither(&'doc Dither),
     Drawing(&'doc Drawing),
     Group(f64, Vec<Item<'doc>>),
     Image(u32, bool),
@@ -152,6 +154,16 @@ impl<'doc> Block<'doc> {
 }
 
 impl Layout<'_, '_> {
+    fn art(paint: Paint<'_>, width: f64, fixed: f64, natural: f64) -> Block<'_> {
+        let mut block = Block {
+            width,
+            height: if fixed > 0.0_f64 { fixed } else { natural },
+            items: Vec::new(),
+        };
+        block.item(paint);
+        block
+    }
+
     fn block<'doc>(
         &self,
         node: &'doc Node<'doc>,
@@ -470,18 +482,20 @@ impl Layout<'_, '_> {
                 block.item(Paint::Image(*index, *cover));
                 Ok(block)
             }
-            Kind::Drawing(drawing) => {
-                let natural = drawing
+            Kind::Dither(dither) => Ok(Self::art(
+                Paint::Dither(dither),
+                width,
+                fixed,
+                width * 0.25_f64,
+            )),
+            Kind::Drawing(drawing) => Ok(Self::art(
+                Paint::Drawing(drawing),
+                width,
+                fixed,
+                drawing
                     .view
-                    .map_or(1.0_f64, |[_, _, wide, tall]| width * tall / wide);
-                let mut block = Block {
-                    width,
-                    height: if fixed > 0.0_f64 { fixed } else { natural },
-                    items: Vec::new(),
-                };
-                block.item(Paint::Drawing(drawing));
-                Ok(block)
-            }
+                    .map_or(1.0_f64, |[_, _, wide, tall]| width * tall / wide),
+            )),
             Kind::Layer(children) => self.layer(children, width, height, fixed),
             Kind::Break => Err(Failure::request(
                 "Page breaks must be inside a flowing stack",
@@ -539,6 +553,7 @@ impl Layout<'_, '_> {
             | Kind::Shape(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
+            | Kind::Dither(_)
             | Kind::Drawing(_)
             | Kind::Layer(_)
             | Kind::Table(_, _)
@@ -672,6 +687,7 @@ impl Layout<'_, '_> {
             | Kind::Shape(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
+            | Kind::Dither(_)
             | Kind::Drawing(_)
             | Kind::Layer(_)
             | Kind::Table(_, _)
@@ -768,6 +784,7 @@ impl Layout<'_, '_> {
             | Kind::Anchor(_, _)
             | Kind::Table(_, _)
             | Kind::Clip(_, _)
+            | Kind::Dither(_)
             | Kind::Drawing(_)
             | Kind::Layer(_)
             | Kind::Link(_, _) => {
@@ -1403,6 +1420,7 @@ fn item_baseline(item: &Item<'_>) -> Option<f64> {
             .find_map(item_baseline)
             .map(|offset| item.area.y + offset),
         Paint::Anchor(..)
+        | Paint::Dither(_)
         | Paint::Drawing(_)
         | Paint::Image(..)
         | Paint::Link(_)
@@ -1898,6 +1916,7 @@ mod tests {
                     )),
                     Paint::Anchor(..)
                     | Paint::Clip(..)
+                    | Paint::Dither(_)
                     | Paint::Drawing(_)
                     | Paint::Group(..)
                     | Paint::Image(..)
@@ -1906,6 +1925,7 @@ mod tests {
                 }),
                 Paint::Anchor(..)
                 | Paint::Clip(..)
+                | Paint::Dither(_)
                 | Paint::Drawing(_)
                 | Paint::Image(..)
                 | Paint::Link(_)
@@ -2013,6 +2033,7 @@ mod tests {
                 Paint::Group(degrees, children) => Some((item.area, *degrees, children)),
                 Paint::Anchor(..)
                 | Paint::Clip(..)
+                | Paint::Dither(_)
                 | Paint::Drawing(_)
                 | Paint::Image(..)
                 | Paint::Link(_)

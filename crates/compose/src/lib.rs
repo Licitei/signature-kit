@@ -8,9 +8,12 @@
 
 extern crate alloc;
 
+mod blue;
+mod dither;
 mod draw;
 mod images;
 mod layout;
+mod noise;
 mod pdf;
 mod spec;
 mod text;

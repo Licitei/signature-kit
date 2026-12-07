@@ -4,6 +4,7 @@ import { composeDecoded, DocumentSchema } from "./compose.js";
 import type {
   ComposeNode,
   ComposeOptions,
+  DitherArt,
   ListMarker,
   PathCommand,
   PathSegment,
@@ -131,6 +132,13 @@ export class DrawingElement<out Msg, out R = never> extends PdfVoid<Msg, R, "dra
   }
 }
 
+export class DitherElement<out Msg, out R = never> extends PdfVoid<Msg, R, "dither"> {
+  declare readonly "~With"?: DitherElement<Msg, R | this["~Add"]>;
+  art(value: DitherArt): this {
+    return this.prop("art", value);
+  }
+}
+
 export class FragmentElement<out Msg, out R = never> extends PdfVoid<Msg, R, "fragment"> {
   declare readonly "~With"?: FragmentElement<Msg, R | this["~Add"]>;
   nodes(value: ReadonlyArray<ComposeNode>): this {
@@ -169,6 +177,7 @@ export type Tags<Msg> = {
   readonly list: View.Shorthand<ListElement<Msg>>;
   readonly clip: View.Shorthand<ClipElement<Msg>>;
   readonly drawing: DrawingElement<Msg>;
+  readonly dither: DitherElement<Msg>;
   readonly image: ImageElement<Msg>;
   readonly anchor: AnchorElement<Msg, never, "anchor">;
   readonly signature: AnchorElement<Msg, never, "signature">;
@@ -214,6 +223,7 @@ const tags: Tags<never> = {
   list: View.shorthand(new ListElement("list")),
   clip: View.shorthand(new ClipElement("clip")),
   drawing: new DrawingElement("drawing"),
+  dither: new DitherElement("dither"),
   image: new ImageElement("image"),
   anchor: new AnchorElement("anchor"),
   signature: new AnchorElement("signature"),
@@ -336,6 +346,8 @@ const lower = (
           ...optional("viewBox", props.viewBox),
           ...optional("fit", props.fit),
         };
+      case "dither":
+        return { kind: "dither", style, ...record(props.art) };
       case "text": {
         const runs: unknown[] = [];
         yield* inlines(node.children, {}, undefined, runs);

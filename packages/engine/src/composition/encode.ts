@@ -1,5 +1,5 @@
 import { Effect, Match } from "effect";
-import { ComposeError } from "./config.js";
+import { ComposeError, DitherMethod } from "./config.js";
 import type {
   ComposeDocument,
   ComposeFont,
@@ -348,6 +348,69 @@ class Encoder {
         style(wire, node.style, this.colors);
         drawing(wire, node, this.colors);
         return;
+      case "dither": {
+        const { source } = node;
+        if (source.kind === "image" && !rasterImage(source.bytes)) {
+          return yield* new ComposeError({
+            code: "unsupportedImage",
+            reason:
+              "Dither sources must be PNG or JPEG bytes; convert other formats at the application edge",
+          });
+        }
+        wire.byte(35);
+        style(wire, node.style, this.colors);
+        switch (source.kind) {
+          case "image":
+            wire.byte(0);
+            wire.word(this.image(source.bytes));
+            wire.byte(source.fit === "contain" ? 0 : 1);
+            break;
+          case "linear":
+            wire.byte(1);
+            wire.number(source.angle ?? 90);
+            break;
+          case "radial":
+            wire.byte(2);
+            wire.number(source.center?.[0] ?? 0.5);
+            wire.number(source.center?.[1] ?? 0.5);
+            wire.number(source.radius ?? 0.5);
+            break;
+          case "noise":
+            wire.byte(3);
+            wire.word(source.seed ?? 1);
+            wire.number(source.scale ?? 48);
+            wire.byte(source.octaves ?? 4);
+            break;
+          case "ridges":
+            wire.byte(4);
+            wire.word(source.seed ?? 1);
+            wire.byte(source.layers ?? 4);
+            wire.number(source.horizon ?? 0.42);
+            wire.number(source.relief ?? 0.6);
+            wire.number(source.mesa ?? 0.7);
+            wire.number(source.sky ?? 0.84);
+            wire.number(source.light ?? 0.5);
+            break;
+        }
+        wire.byte(DitherMethod.literals.indexOf(node.method ?? "blueNoise"));
+        wire.number(node.cell ?? 1.5);
+        wire.number(node.angle ?? 45);
+        wire.number(node.period ?? 6);
+        wire.number(node.brightness ?? 0);
+        wire.number(node.contrast ?? 0);
+        wire.number(node.gamma ?? 1);
+        if (node.fade === undefined) wire.byte(0);
+        else {
+          wire.byte(1);
+          wire.number(node.fade.angle ?? 90);
+          wire.number(node.fade.from);
+          wire.number(node.fade.to);
+        }
+        wire.byte(node.knockout === true ? 1 : 0);
+        wire.word(node.palette.length);
+        for (const entry of node.palette) wire.word(color(this.colors, entry) & 0xffffff);
+        return;
+      }
       case "link":
         wire.byte(7);
         style(wire, node.style, this.colors);

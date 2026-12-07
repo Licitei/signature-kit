@@ -2,6 +2,7 @@ use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
+use crate::dither::{Dither, parse as dither};
 use crate::vector::{Drawing, Segment, drawing, segments};
 
 #[derive(Debug)]
@@ -43,6 +44,7 @@ pub(crate) enum Kind<'data> {
     Anchor(&'data str, bool),
     Break,
     Clip(Vec<Segment>, Vec<Node<'data>>),
+    Dither(Box<Dither>),
     Drawing(Drawing),
     Image(u32, bool),
     Layer(Vec<Node<'data>>),
@@ -329,6 +331,7 @@ impl<'data> Reader<'data> {
             32 => Kind::Layer(self.children(next)?),
             33 => Kind::Clip(segments(self)?, self.children(next)?),
             34 => Kind::Drawing(drawing(self)?),
+            35 => Kind::Dither(Box::new(dither(self)?)),
             8 => {
                 let marker = self.number()?;
                 let count = self.count(10_000)?;

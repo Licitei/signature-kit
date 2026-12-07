@@ -4,6 +4,7 @@ import type {
   ComposeDocument,
   ComposeFont,
   ComposeNode,
+  DitherArt,
   ComposeOptions,
   ComposePage,
   Gradient,
@@ -33,6 +34,9 @@ export {
 export type {
   ComposeDocument,
   ComposeFont,
+  DitherArt,
+  DitherMethod,
+  DitherSource,
   ComposeNode,
   ComposeOptions,
   ComposePage,
@@ -49,6 +53,14 @@ export type {
   VectorShape,
 } from "./composition/config.js";
 export { listLabel, rasterImage } from "./composition/encode.js";
+export {
+  ContourLines,
+  DotGrid,
+  fractalNoise,
+  GridLines,
+  HalftoneDots,
+  LineField,
+} from "./composition/patterns.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
 
@@ -200,6 +212,12 @@ export const Drawing = (
   style: Style = {},
   frame: DrawingFrame = {},
 ): ComposeNode => ({ kind: "drawing", style, shapes, ...frame });
+
+export const Dither = (art: DitherArt, style: Style = {}): ComposeNode => ({
+  kind: "dither",
+  style,
+  ...art,
+});
 
 type Radii = number | readonly [number, number];
 
