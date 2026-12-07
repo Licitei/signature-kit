@@ -698,7 +698,7 @@ const tool = {
   },
   rubric: {
     label: "Rubricar PDF",
-    hint: "Rubrica em cada página e assinatura digital.",
+    hint: "Carimbo visível e assinatura digital.",
     href: "/rubricar-pdf",
   },
   verify: {
@@ -806,8 +806,8 @@ export const signFreePage: ToolPage = {
       body: "Confira a assinatura no Validar do ITI ou no Adobe Acrobat Reader, sem depender do SignatureKit.",
     },
     {
-      title: "Carimbo visível e rubricas",
-      body: "No modo Completa, posicione o carimbo na página certa e rubrique as demais.",
+      title: "Carimbo visível",
+      body: "No modo Completa, posicione o carimbo na página certa e ajuste a cor e o logo.",
     },
     {
       title: "Lote de até 100 PDFs",
@@ -832,7 +832,7 @@ export const signFreePage: ToolPage = {
     {
       question: "Dá para escolher onde a assinatura aparece?",
       answer:
-        "Sim. Clique na página para posicionar a assinatura. No modo Completa você também ajusta a aparência do carimbo e pode rubricar as demais páginas.",
+        "Sim. Clique na página para posicionar a assinatura. No modo Completa você também ajusta a cor e o logo do carimbo.",
     },
   ],
   related: [tool.verify, tool.batch, tool.rubric, blog.niveis],
@@ -944,19 +944,19 @@ const rubricPage: ToolPage = {
   anchor: "assinar",
   title: "Rubricar PDF online com certificado A1, grátis",
   description:
-    "Rubrique as páginas de um PDF e assine com certificado digital A1, no padrão PAdES. Grátis, sem cadastro e sem enviar o arquivo a servidores.",
+    "Assine PDF com certificado A1 e carimbo visível na página que você escolher, no padrão PAdES. Grátis, sem cadastro e sem enviar o arquivo a servidores.",
   social: "Rubricar PDF",
   nav: { label: tool.rubric.label, hint: tool.rubric.hint, glyph: "signature" },
   eyebrow: "Rubrica e assinatura de PDF",
-  heading: "Rubrique e assine PDF com certificado A1.",
-  lead: "Marque as páginas com a sua rubrica e aplique a assinatura digital na página que você escolher. O PDF, o certificado e a senha ficam no seu navegador.",
+  heading: "Assine PDF com carimbo visível e certificado A1.",
+  lead: "Aplique a assinatura digital com carimbo visível na página que você escolher. A rubrica nas demais páginas ainda não está disponível nesta ferramenta. O PDF, o certificado e a senha ficam no seu navegador.",
   facts: [
-    { glyph: "signature", text: "Rubrica em todas as páginas, menos a da assinatura" },
+    { glyph: "signature", text: "Carimbo visível na página que você escolher" },
     { glyph: "lock", text: "O PDF, o certificado e a senha não saem do seu dispositivo" },
     { glyph: "check", text: "Uma assinatura PAdES cobre o documento inteiro" },
   ],
   stepsTitle: "Como rubricar um PDF",
-  stepsLead: "A opção de rubrica já vem ligada no formulário desta página.",
+  stepsLead: "O modo Completa já vem aberto, com a aparência do carimbo.",
   steps: [
     {
       title: "Carregue o certificado A1",
@@ -965,30 +965,30 @@ const rubricPage: ToolPage = {
     { title: "Escolha o PDF", body: "O arquivo é lido no navegador, sem upload." },
     {
       title: "Posicione a assinatura",
-      body: "Clique na página onde o carimbo da assinatura deve ficar. As outras recebem a rubrica.",
+      body: "Clique na página onde o carimbo da assinatura deve ficar.",
     },
     {
       title: "Assine e baixe",
-      body: "A página aplica as rubricas, assina o documento e libera o download.",
+      body: "A página assina o documento e libera o download.",
     },
   ],
-  outcomesTitle: "Como a rubrica funciona",
+  outcomesTitle: "Como o carimbo funciona",
   outcomes: [
     {
-      title: "Rubrica com o seu nome",
-      body: "Gerada a partir do nome do certificado ou de um texto que você digita.",
+      title: "Carimbo com o seu nome",
+      body: "Mostra o signatário, a data e quem emitiu o certificado, lidos do seu A1.",
     },
     {
-      title: "Todas as páginas marcadas",
-      body: "A página da assinatura recebe o carimbo completo e as demais recebem a rubrica.",
+      title: "Rubrica por página ainda não disponível",
+      body: "Por enquanto, só a página escolhida recebe o carimbo. As demais páginas não são marcadas.",
     },
     {
       title: "Assinatura digital única",
-      body: "A assinatura PAdES é aplicada depois das rubricas e protege o arquivo inteiro.",
+      body: "A assinatura PAdES protege o arquivo inteiro.",
     },
     {
       title: "Carimbo ajustável",
-      body: "Defina título, cor, logo e quais dados do signatário aparecem.",
+      body: "Defina a cor e o logo do carimbo.",
     },
   ],
   aside: {
@@ -1019,12 +1019,11 @@ const rubricPage: ToolPage = {
     {
       question: "Em quais páginas a rubrica aparece?",
       answer:
-        "Em todas, menos na página que recebe o carimbo completo da assinatura. Um PDF de uma página recebe só o carimbo.",
+        "Esta ferramenta ainda não aplica rubrica nas demais páginas. O carimbo aparece só na página que você escolher.",
     },
     {
-      question: "Posso escolher o texto da rubrica?",
-      answer:
-        "Sim. Use o nome do certificado ou digite um texto, em Aparência do carimbo, no modo Completa.",
+      question: "Posso personalizar o carimbo?",
+      answer: "Sim. Em Aparência do carimbo, no modo Completa, escolha a cor e envie um logo PNG.",
     },
     signerFaqs.server,
     signerFaqs.legal,

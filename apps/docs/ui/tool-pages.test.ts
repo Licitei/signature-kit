@@ -73,11 +73,14 @@ describe("tool pages", () => {
     expect(certificate).toContain('data-tool="certificate"');
     expect(certificate).toContain('id="tool-certificate-password"');
     const rubric = await render("/rubricar-pdf");
-    expect(rubric).toContain('data-signing-mode="completa"');
-    expect(rubric).toMatch(/<button[^>]*data-rubric[\s>]/);
-    expect(rubric).toMatch(/aria-checked="true"/);
+    expect(rubric).toContain('data-signer="rubrica"');
+    expect(rubric).toContain("Posição e carimbo");
+    expect(rubric).toContain("Cor do carimbo");
+    expect(rubric).not.toContain("Texto da rubrica");
+    expect(rubric).toContain("A rubrica nas demais páginas ainda não está disponível");
     const batch = await render("/assinar-pdf-em-lote");
-    expect(batch).toContain('data-signing-mode="rapida"');
+    expect(batch).toContain('data-signer="lote"');
+    expect(batch).toContain("Assinar lote");
   }, 120_000);
 
   it("publishes the pdf-core showcase with source-code structured data", async () => {
