@@ -32,7 +32,7 @@ import { AppRoute, homePath, pagePath } from "./routes";
 import { siteOrigin } from "./site-origin";
 import { cx } from "./styles";
 import { LoadTheme, SaveTheme, Theme } from "./theme";
-import { signingView } from "./signing-view";
+import { Signer } from "./signer/component";
 import { FaqIndex, toolLanding, toolPageAt, toolPages } from "./tool-pages";
 import { initialToolWidget, ToolsMount, toolView, ToolWidgetState } from "./tool-view";
 import type { ToolWidgetId } from "./tool-view";
@@ -76,7 +76,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   FinishedFeedback: { ok: Schema.Boolean },
   ChangedHomeDrag: { over: Schema.Boolean },
   DroppedHomeFiles: { files: Schema.Array(Schema.instanceOf(File)) },
-  DeliveredDroppedPdfs: { ok: Schema.Boolean },
   MovedToc: { id: Schema.String },
   RequestedPageMarkdown: { mode: PageCopyMode },
   CopiedPageMarkdown: { ok: Schema.Boolean, mode: PageCopyMode },
@@ -105,7 +104,8 @@ const Model = Schema.Struct({
   toastText: Schema.String,
   toastRequest: Schema.Int,
   openFaq: Schema.NullOr(FaqIndex),
-  signerRequested: Schema.Boolean,
+  droppedPdfs: Schema.Array(Schema.instanceOf(File)),
+  signerDrop: Schema.Int,
   homeDragOver: Schema.Boolean,
   tocActive: Schema.String,
   tools: ToolWidgetState,
@@ -168,32 +168,6 @@ const SubmitTextFeedbackCommand = Command.make(
     submitTextFeedbackEffect(route).pipe(
       Effect.map((ok) => AppMessage.FinishedFeedback({ ok })),
       Effect.catchDefect(() => Effect.succeed(AppMessage.FinishedFeedback({ ok: false }))),
-    ),
-);
-
-const DeliverDroppedPdfs = Command.make(
-  "DeliverDroppedPdfs",
-  { args: { files: Schema.Array(Schema.instanceOf(File)) } },
-  ({ files }) =>
-    Effect.gen(function* () {
-      for (let attempt = 0; attempt < 50; attempt++) {
-        if (document.querySelector("[data-signing-ready]") !== null) break;
-        yield* Effect.sleep("100 millis");
-      }
-      const input = document.querySelector<HTMLInputElement>(
-        "[data-overlay-panel] input[name=pdf]",
-      );
-      if (input === null) return AppMessage.DeliveredDroppedPdfs({ ok: false });
-      const transfer = new DataTransfer();
-      for (const file of files)
-        if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))
-          transfer.items.add(file);
-      if (transfer.files.length === 0) return AppMessage.DeliveredDroppedPdfs({ ok: false });
-      input.files = transfer.files;
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-      return AppMessage.DeliveredDroppedPdfs({ ok: true });
-    }).pipe(
-      Effect.catchDefect(() => Effect.succeed(AppMessage.DeliveredDroppedPdfs({ ok: false }))),
     ),
 );
 
@@ -692,7 +666,8 @@ export const App = AppDef.make({
     toastText: "",
     toastRequest: 0,
     openFaq: null,
-    signerRequested: false,
+    droppedPdfs: [],
+    signerDrop: 0,
     homeDragOver: false,
     tocActive: "",
     tools: initialToolWidget,
@@ -729,7 +704,6 @@ export const App = AppDef.make({
         overlayOpen: true,
         overlayKind: kind,
         navOpen: null,
-        signerRequested: (requested) => requested || kind === "signer",
       }),
 
     ClosedOverlay: ($) => $.evolve({ overlayOpen: false }),
@@ -785,17 +759,14 @@ export const App = AppDef.make({
 
     ChangedHomeDrag: ($, { over }) => $.evolve({ homeDragOver: over }),
 
-    DroppedHomeFiles: ($, { files }) => {
-      const opened = $.evolve({
+    DroppedHomeFiles: ($, { files }) =>
+      $.evolve({
         homeDragOver: false,
         overlayOpen: true,
         overlayKind: "signer",
-        signerRequested: true,
-      });
-      return opened.run(DeliverDroppedPdfs.make({ files }));
-    },
-
-    DeliveredDroppedPdfs: ($) => $,
+        droppedPdfs: files,
+        signerDrop: (drop) => drop + 1,
+      }),
 
     MovedToc: ($, { id }) => $.evolve({ tocActive: id }),
 
@@ -895,7 +866,8 @@ export const App = AppDef.make({
     const toc = docsContent !== undefined ? tableOfContents(docsContent.nodes) : [];
     const results = searchResultsOf(model.query);
 
-    const signerPanel = (preset?: "lote" | "rubrica") => signingView(h, preset);
+    const signerPanel = (preset?: "lote" | "rubrica") =>
+      Signer(h, { key: "page", props: { preset: preset ?? "rapida", files: [] } });
 
     const toolWidget = (tool: ToolWidgetId) =>
       toolView(
@@ -1491,9 +1463,12 @@ export const App = AppDef.make({
                       .children("✕"),
                   ),
                 h.div.attr("class", cx(overlayStyles.body)).children(
-                  h.div
-                    .attr("hidden", model.overlayKind === "signer" ? undefined : "")
-                    .children(signerPanel()),
+                  model.overlayKind === "signer"
+                    ? Signer(h, {
+                        key: `overlay-${model.signerDrop}`,
+                        props: { preset: "rapida", files: model.droppedPdfs },
+                      })
+                    : null,
                   h.div.attr("hidden", model.overlayKind === "menu" ? undefined : "").children(
                     mobileMenuView(h, {
                       docs: derived.docs,
