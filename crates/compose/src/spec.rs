@@ -4,11 +4,74 @@ use signature_kit_pdf_core::failure::{Failure, Outcome};
 
 #[derive(Debug)]
 pub(crate) struct Document<'data> {
+    pub(crate) extension: Extension<'data>,
     pub(crate) fonts: Vec<u32>,
     pub(crate) images: Vec<u32>,
     pub(crate) links: Vec<&'data str>,
     pub(crate) metadata: [&'data str; 3],
+    pub(crate) references: Vec<&'data str>,
     pub(crate) sections: Vec<Section<'data>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Extension<'data> {
+    pub(crate) attachments: Vec<Attachment<'data>>,
+    pub(crate) keywords: &'data str,
+    pub(crate) language: &'data str,
+    pub(crate) notes: Vec<Node<'data>>,
+    pub(crate) subject: &'data str,
+}
+
+#[derive(Debug)]
+pub(crate) struct Attachment<'data> {
+    pub(crate) bytes: &'data [u8],
+    pub(crate) description: &'data str,
+    pub(crate) media_type: &'data str,
+    pub(crate) modified: &'data str,
+    pub(crate) name: &'data str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Balance {
+    Balanced,
+    Filled,
+}
+
+#[derive(Debug)]
+pub(crate) struct Columns<'data> {
+    pub(crate) balance: Balance,
+    pub(crate) children: Vec<Node<'data>>,
+    pub(crate) count: usize,
+    pub(crate) gap: f64,
+}
+
+#[derive(Debug)]
+pub(crate) struct Mark<'data> {
+    pub(crate) id: &'data str,
+    pub(crate) level: u8,
+    pub(crate) title: &'data str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FieldKind {
+    Checkbox,
+    Text,
+}
+
+#[derive(Debug)]
+pub(crate) struct Field<'data> {
+    pub(crate) checked: bool,
+    pub(crate) kind: FieldKind,
+    pub(crate) lines: Lines,
+    pub(crate) name: &'data str,
+    pub(crate) size: f64,
+    pub(crate) value: &'data str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Lines {
+    Multiple,
+    Single,
 }
 
 #[derive(Debug)]
@@ -40,9 +103,12 @@ pub(crate) struct Node<'data> {
 pub(crate) enum Kind<'data> {
     Anchor(&'data str, bool),
     Break,
+    Columns(Columns<'data>),
+    Field(Field<'data>),
     Image(u32, bool),
     Link(&'data str, Vec<Node<'data>>),
     List(f64, Vec<(Node<'data>, Node<'data>)>),
+    Mark(Mark<'data>),
     Shape(Vec<PathCommand>),
     Table(usize, Vec<Node<'data>>),
     Text(Vec<Run<'data>>),
@@ -57,14 +123,30 @@ pub(crate) enum PathCommand {
     Move([f64; 2]),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TextStyle {
     pub(crate) color: u32,
     pub(crate) face: usize,
+    pub(crate) features: u8,
+    pub(crate) language: u8,
     pub(crate) link: u32,
+    pub(crate) note: u32,
+    pub(crate) rise: f64,
     pub(crate) size: f64,
     pub(crate) tracking: f64,
 }
+
+pub(crate) const FEATURE_NO_LIGATURES: u8 = 1;
+pub(crate) const FEATURE_TABULAR: u8 = 2;
+pub(crate) const FEATURE_PROPORTIONAL: u8 = 4;
+pub(crate) const FEATURE_OLDSTYLE: u8 = 8;
+pub(crate) const FEATURE_LINING: u8 = 16;
+pub(crate) const FEATURE_SMALL_CAPS: u8 = 32;
+pub(crate) const FEATURE_CAPITALS_TO_SMALL_CAPS: u8 = 64;
+pub(crate) const FEATURE_NO_KERNING: u8 = 128;
+
+pub(crate) const LANGUAGE_PORTUGUESE: u8 = 1;
+pub(crate) const LANGUAGE_ENGLISH: u8 = 2;
 
 impl TextStyle {
     pub(crate) const fn decoration(self) -> u8 {
@@ -86,13 +168,21 @@ impl Hash for TextStyle {
         let Self {
             color,
             face,
+            features,
+            language,
             link,
+            note,
+            rise,
             size,
             tracking,
         } = *self;
         color.hash(state);
         face.hash(state);
+        features.hash(state);
+        language.hash(state);
         link.hash(state);
+        note.hash(state);
+        rise.to_bits().hash(state);
         size.to_bits().hash(state);
         tracking.to_bits().hash(state);
     }
@@ -103,20 +193,32 @@ impl PartialEq for TextStyle {
         let Self {
             color,
             face,
+            features,
+            language,
             link,
+            note,
+            rise,
             size,
             tracking,
         } = *self;
         let Self {
             color: other_color,
             face: other_face,
+            features: other_features,
+            language: other_language,
             link: other_link,
+            note: other_note,
+            rise: other_rise,
             size: other_size,
             tracking: other_tracking,
         } = *other;
         color == other_color
             && face == other_face
+            && features == other_features
+            && language == other_language
             && link == other_link
+            && note == other_note
+            && rise.to_bits() == other_rise.to_bits()
             && size.to_bits() == other_size.to_bits()
             && tracking.to_bits() == other_tracking.to_bits()
     }
@@ -125,6 +227,7 @@ impl PartialEq for TextStyle {
 #[derive(Debug)]
 pub(crate) struct Run<'data> {
     pub(crate) kind: u8,
+    pub(crate) reference: u32,
     pub(crate) style: TextStyle,
     pub(crate) text: &'data str,
 }
@@ -140,6 +243,7 @@ pub(crate) struct Style {
     pub(crate) gap: f64,
     pub(crate) grow: f64,
     pub(crate) height: f64,
+    pub(crate) hyphens: Hyphens,
     pub(crate) indent: f64,
     pub(crate) justify: u8,
     pub(crate) line_height: f64,
@@ -158,11 +262,19 @@ pub(crate) struct Style {
     pub(crate) width: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub(crate) enum Hyphens {
+    Automatic,
+    #[default]
+    Manual,
+}
+
 #[derive(Debug)]
 struct Reader<'data> {
     bytes: &'data [u8],
     links: Vec<&'data str>,
     nodes: usize,
+    references: Vec<&'data str>,
 }
 
 impl Style {
@@ -231,11 +343,18 @@ impl<'data> Reader<'data> {
             repeat_with(|| self.section()).take(count)
         }
         .collect::<Option<Vec<_>>>()?;
+        let extension = if self.bytes.is_empty() {
+            Extension::default()
+        } else {
+            self.extension()?
+        };
         (!sections.is_empty() && self.bytes.is_empty()).then_some(Document {
+            extension,
             fonts,
             images,
             links: mem::take(&mut self.links),
             metadata,
+            references: mem::take(&mut self.references),
             sections,
         })
     }
@@ -247,6 +366,53 @@ impl<'data> Reader<'data> {
             self.number()?,
             self.number()?,
         ])
+    }
+
+    fn extension(&mut self) -> Option<Extension<'data>> {
+        if self.take(4)? != b"SKX1" {
+            return None;
+        }
+        let subject = self.string()?;
+        let keywords = self.string()?;
+        let language = self.string()?;
+        if language.len() > 35
+            || !language
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return None;
+        }
+        let notes = self.children(1)?;
+        let attachments = {
+            let count = self.count(64)?;
+            repeat_with(|| {
+                Some(Attachment {
+                    bytes: self.blob()?,
+                    name: self.string()?,
+                    media_type: self.string()?,
+                    description: self.string()?,
+                    modified: self.string()?,
+                })
+            })
+            .take(count)
+        }
+        .collect::<Option<Vec<_>>>()?;
+        if attachments.iter().any(|attachment| {
+            attachment.name.is_empty()
+                || attachment.name.chars().any(char::is_control)
+                || !attachment.media_type.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'+' | b'-')
+                })
+        }) {
+            return None;
+        }
+        Some(Extension {
+            attachments,
+            keywords,
+            language,
+            notes,
+            subject,
+        })
     }
 
     fn first(&mut self) -> Option<First<'data>> {
@@ -321,6 +487,62 @@ impl<'data> Reader<'data> {
                         .collect::<Option<_>>()?,
                 )
             }
+            48 => {
+                let count = usize::from(self.byte()?);
+                if !(1..=6).contains(&count) {
+                    return None;
+                }
+                let gap = self.number()?;
+                let balance = match self.byte()? {
+                    0 => Balance::Filled,
+                    1 => Balance::Balanced,
+                    _ => return None,
+                };
+                Kind::Columns(Columns {
+                    balance,
+                    children: self.children(next)?,
+                    count,
+                    gap,
+                })
+            }
+            49 => {
+                let id = self.string()?;
+                let level = self.byte()?;
+                let title = self.string()?;
+                if !reference_allowed(id) || level > 6 {
+                    return None;
+                }
+                Kind::Mark(Mark { id, level, title })
+            }
+            50 => {
+                let kind = match self.byte()? {
+                    0 => FieldKind::Text,
+                    1 => FieldKind::Checkbox,
+                    _ => return None,
+                };
+                let flags = self.byte()?;
+                if flags & !0b11 != 0 {
+                    return None;
+                }
+                let name = self.string()?;
+                let value = self.string()?;
+                let size = self.number()?;
+                if name.is_empty() || name.contains('.') || name.chars().any(char::is_control) {
+                    return None;
+                }
+                Kind::Field(Field {
+                    checked: flags & 2 != 0,
+                    kind,
+                    lines: if flags & 1 == 0 {
+                        Lines::Single
+                    } else {
+                        Lines::Multiple
+                    },
+                    name,
+                    size,
+                    value,
+                })
+            }
             _ => return None,
         };
         Some(Node { kind, style })
@@ -354,8 +576,8 @@ impl<'data> Reader<'data> {
 
     fn run(&mut self) -> Option<Run<'data>> {
         let packed = self.byte()?;
-        let kind = packed & 0x3f;
-        if kind > 4 {
+        let kind = packed & 0x1f;
+        if kind > 6 {
             return None;
         }
         let decoration = if packed & 0x80 == 0 {
@@ -377,20 +599,46 @@ impl<'data> Reader<'data> {
             self.links.push(uri);
             u32::try_from(self.links.len()).ok()?
         };
+        let (features, language, rise, note) = if packed & 0x20 == 0 {
+            (0, 0, 0.0_f64, 0)
+        } else {
+            (self.byte()?, self.byte()?, self.number()?, self.word()?)
+        };
+        if language > LANGUAGE_ENGLISH.saturating_add(1) {
+            return None;
+        }
         let face = self.count(63)?;
         let size = self.number()?;
         let tracking = self.number()?;
         let color = self.word()? & 0x00ff_ffff;
+        let text = self.string()?;
+        let reference = if kind == 5 {
+            if !reference_allowed(text) {
+                return None;
+            }
+            self.references.push(text);
+            u32::try_from(self.references.len()).ok()?
+        } else {
+            0
+        };
+        if kind == 6 && text.chars().count() != 1 {
+            return None;
+        }
         Some(Run {
             kind,
+            reference,
             style: TextStyle {
                 color: color | (u32::from(decoration) << 24_i32),
                 face,
+                features,
+                language,
                 link,
+                note,
+                rise,
                 size,
                 tracking,
             },
-            text: self.string()?,
+            text,
         })
     }
 
@@ -473,6 +721,15 @@ impl<'data> Reader<'data> {
                 sides
             },
             indent: if flags & 64 == 0 { 0.0 } else { self.number()? },
+            hyphens: if flags & 64 == 0 {
+                Hyphens::Manual
+            } else {
+                match self.byte()? {
+                    0 => Hyphens::Manual,
+                    1 => Hyphens::Automatic,
+                    _ => return None,
+                }
+            },
         })
     }
 
@@ -488,10 +745,22 @@ impl<'data> Reader<'data> {
 }
 
 pub(crate) fn link_allowed(uri: &str) -> bool {
-    ["https://", "http://", "mailto:", "tel:"]
-        .iter()
-        .any(|prefix| uri.starts_with(prefix))
-        && !uri.chars().any(char::is_control)
+    uri.strip_prefix('#').map_or_else(
+        || {
+            ["https://", "http://", "mailto:", "tel:"]
+                .iter()
+                .any(|prefix| uri.starts_with(prefix))
+                && !uri.chars().any(char::is_control)
+        },
+        reference_allowed,
+    )
+}
+
+pub(crate) fn reference_allowed(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Outcome<Document<'_>> {
@@ -499,6 +768,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Outcome<Document<'_>> {
         bytes,
         links: Vec::new(),
         nodes: 0,
+        references: Vec::new(),
     }
     .document()
     .ok_or_else(|| Failure::request("Invalid compose request"))

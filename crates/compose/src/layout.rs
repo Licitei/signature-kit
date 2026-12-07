@@ -3,10 +3,16 @@ use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
-use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
-use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
+use crate::hyphen::Hyphenator;
+use crate::spec::{
+    Balance, Columns, Field, Hyphens, Kind, Mark, Node, PathCommand, Run, Section, Style, TextStyle,
+};
+use crate::text::{FontMetrics, Letter, Line, Typesetter, rejoin};
 
 pub(crate) const NO_COLOR: u32 = u32::MAX;
+const NOTE_GAP: f64 = 3.0_f64;
+const NOTE_RULE: u32 = 0x00a8_b4b1;
+const NOTE_SEPARATOR: f64 = 14.0_f64;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Area {
@@ -19,9 +25,11 @@ pub(crate) struct Area {
 #[derive(Clone, Debug)]
 pub(crate) enum Paint<'doc> {
     Anchor(&'doc str, bool),
+    Field(&'doc Field<'doc>),
     Group(f64, Vec<Item<'doc>>),
     Image(u32, bool),
     Link(&'doc str),
+    Mark(&'doc Mark<'doc>),
     Shape(Decoration, &'doc [PathCommand]),
     Text(Rc<Line>),
 }
@@ -57,8 +65,10 @@ pub(crate) struct Page<'doc> {
 #[derive(Debug)]
 pub(crate) struct Layout<'faces, 'data> {
     pub(crate) fonts: &'faces [FontMetrics<'faces, 'data>],
+    pub(crate) hyphenator: Hyphenator,
     pub(crate) images: &'faces [[u32; 2]],
     pub(crate) lines: RefCell<HashMap<LineKey, Rc<[Rc<Line>]>>>,
+    pub(crate) notes: &'faces [Node<'faces>],
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
@@ -71,6 +81,7 @@ pub(crate) struct RunKey {
 #[derive(Debug, Eq, Hash, PartialEq)]
 pub(crate) struct LineKey {
     fit_single_line: bool,
+    hyphens: Hyphens,
     indent: u64,
     line_height: u64,
     runs: Vec<RunKey>,
@@ -83,10 +94,16 @@ struct Flow<'doc> {
     body: Block<'doc>,
     capacity: f64,
     framed: bool,
+    full: f64,
     indent: f64,
+    limits: Vec<f64>,
     marker: Option<Block<'doc>>,
+    note_nodes: &'doc [Node<'doc>],
+    notes: Rc<[Block<'doc>]>,
+    notes_height: f64,
     origin: [f64; 2],
     origins: Vec<[f64; 2]>,
+    page_notes: Vec<u32>,
     pages: Vec<Block<'doc>>,
     pending_gap: f64,
     rest_capacity: f64,
@@ -136,7 +153,7 @@ impl<'doc> Block<'doc> {
     }
 }
 
-impl Layout<'_, '_> {
+impl<'faces> Layout<'faces, '_> {
     fn block<'doc>(
         &self,
         node: &'doc Node<'doc>,
@@ -220,7 +237,7 @@ impl Layout<'_, '_> {
             width: inner,
             ..Block::default()
         };
-        for line in reflow(self.fonts, letters, style, inner)? {
+        for line in self.typesetter().reflow(letters, style, inner)? {
             let line_height = line.height;
             content.items.push(Item {
                 area: Area {
@@ -348,6 +365,51 @@ impl Layout<'_, '_> {
         Ok(result)
     }
 
+    fn columns_block<'doc>(
+        &self,
+        columns: &'doc Columns<'doc>,
+        width: f64,
+        height: f64,
+    ) -> Outcome<Block<'doc>> {
+        let inner = column_width(columns, width);
+        let total = self
+            .column_pieces(columns, inner, height.max(1.0_f64))?
+            .iter()
+            .map(|piece| piece.height)
+            .sum::<f64>();
+        let mut limit = total / f64::from(u32::try_from(columns.count).unwrap_or(1));
+        let mut pieces = self.column_pieces(columns, inner, limit)?;
+        let mut tries = 0_u8;
+        while pieces.len() > columns.count && tries < 40 {
+            limit += (total * 0.02_f64).max(1.0_f64);
+            pieces = self.column_pieces(columns, inner, limit)?;
+            tries = tries.saturating_add(1);
+        }
+        let mut result = Block {
+            width,
+            ..Block::default()
+        };
+        let mut x = 0.0_f64;
+        for piece in pieces {
+            result.height = result.height.max(piece.height);
+            result.add(piece, x, 0.0_f64);
+            x += inner + columns.gap;
+        }
+        Ok(result)
+    }
+
+    fn column_pieces<'doc>(
+        &self,
+        columns: &'doc Columns<'doc>,
+        width: f64,
+        limit: f64,
+    ) -> Outcome<Vec<Block<'doc>>> {
+        let mut sub = Flow::unframed(width, limit.max(1.0_f64));
+        self.flow_children(&columns.children, 0.0_f64, &mut sub)?;
+        sub.next()?;
+        Ok(sub.pages)
+    }
+
     fn content<'doc>(
         &self,
         node: &'doc Node<'doc>,
@@ -447,6 +509,26 @@ impl Layout<'_, '_> {
                 block.item(Paint::Image(*index, *cover));
                 Ok(block)
             }
+            Kind::Mark(mark) => {
+                let mut block = Block {
+                    width,
+                    height: 0.0_f64,
+                    items: Vec::new(),
+                };
+                block.item(Paint::Mark(mark));
+                Ok(block)
+            }
+            Kind::Field(field) => {
+                let natural = field.size * 1.9_f64;
+                let mut block = Block {
+                    width,
+                    height: if fixed > 0.0_f64 { fixed } else { natural },
+                    items: Vec::new(),
+                };
+                block.item(Paint::Field(field));
+                Ok(block)
+            }
+            Kind::Columns(columns) => self.columns_block(columns, width, height),
             Kind::Break => Err(Failure::request(
                 "Page breaks must be inside a flowing stack",
             )),
@@ -496,10 +578,15 @@ impl Layout<'_, '_> {
                 })
             }
             Kind::Text(_) => self.flow_text(node, flow),
+            Kind::Columns(columns) => {
+                spaced(&node.style, flow, |inner| self.flow_columns(columns, inner))
+            }
             Kind::View(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
             | Kind::Anchor(_, _)
+            | Kind::Field(_)
+            | Kind::Mark(_)
             | Kind::Table(_, _)
             | Kind::List(_, _)
             | Kind::Link(_, _) => {
@@ -540,6 +627,114 @@ impl Layout<'_, '_> {
                 }
             }
             self.flow_body(child, flow)?;
+        }
+        Ok(())
+    }
+
+    fn flow_columns<'doc>(
+        &self,
+        columns: &'doc Columns<'doc>,
+        flow: &mut Flow<'doc>,
+    ) -> Outcome<()> {
+        let width = flow.width();
+        let inner = column_width(columns, width);
+        let count = columns.count;
+        if flow.available() < 36.0_f64 && flow.body.height > 0.0_f64 {
+            flow.next()?;
+        }
+        let first = flow.available().max(0.0_f64);
+        let full = flow.capacity;
+        let notes = if flow.note_nodes.is_empty() {
+            Rc::from(Vec::new())
+        } else {
+            self.note_blocks(flow.note_nodes, inner)?
+        };
+        let fill = |limits: Vec<f64>| -> Outcome<Vec<Block<'doc>>> {
+            let mut sub = Flow::unframed(inner, limits.first().copied().unwrap_or(full));
+            sub.full = full;
+            sub.limits = limits;
+            sub.note_nodes = flow.note_nodes;
+            sub.notes = Rc::clone(&notes);
+            self.flow_children(&columns.children, 0.0_f64, &mut sub)?;
+            sub.next()?;
+            Ok(sub.pages)
+        };
+        let limits = |last: Option<f64>, sets: usize| -> Vec<f64> {
+            let mut values = Vec::new();
+            for set in 0..sets {
+                let height = if set == 0 { first } else { full };
+                let height = if set.saturating_add(1) == sets {
+                    last.unwrap_or(height).min(height)
+                } else {
+                    height
+                };
+                values.extend(core::iter::repeat_n(height, count));
+            }
+            values
+        };
+        let mut pieces = fill(limits(None, 1000))?;
+        if pieces.iter().all(|piece| piece.items.is_empty()) {
+            return Ok(());
+        }
+        while pieces.last().is_some_and(|piece| piece.items.is_empty()) {
+            let _empty: Option<Block<'doc>> = pieces.pop();
+        }
+        let sets = pieces.len().div_ceil(count).max(1);
+        if columns.balance == Balance::Balanced {
+            let tail = pieces
+                .iter()
+                .skip(sets.saturating_sub(1).saturating_mul(count))
+                .map(|piece| piece.height)
+                .sum::<f64>();
+            let ceiling = if sets == 1 { first } else { full };
+            let mut low = (tail / f64::from(u32::try_from(count).unwrap_or(1))).min(ceiling);
+            let mut high = ceiling;
+            let mut best: Option<Vec<Block<'doc>>> = None;
+            for _ in 0_u8..14 {
+                let middle = (low + high) * 0.5_f64;
+                let Ok(attempt) = fill(limits(Some(middle), sets)) else {
+                    low = middle;
+                    continue;
+                };
+                let used = attempt
+                    .iter()
+                    .rposition(|piece| !piece.items.is_empty())
+                    .map_or(0, |last| last.saturating_add(1));
+                if used <= sets.saturating_mul(count) {
+                    high = middle;
+                    best = Some(attempt);
+                } else {
+                    low = middle;
+                }
+                if high - low < 0.5_f64 {
+                    break;
+                }
+            }
+            if let Some(balanced) = best {
+                pieces = balanced;
+                while pieces.last().is_some_and(|piece| piece.items.is_empty()) {
+                    let _empty: Option<Block<'doc>> = pieces.pop();
+                }
+            }
+        }
+        for (set, chunk) in pieces.chunks(count).enumerate() {
+            if set > 0 {
+                flow.next()?;
+            }
+            let mut row = Block {
+                width,
+                ..Block::default()
+            };
+            let mut x = 0.0_f64;
+            for piece in chunk {
+                row.height = row.height.max(piece.height);
+                row.add(cloned_items(piece), x, 0.0_f64);
+                x += inner + columns.gap;
+            }
+            if row.height > flow.available() + 0.001_f64 && flow.body.height > 0.0_f64 {
+                flow.next()?;
+            }
+            flow.place_unchecked(row);
         }
         Ok(())
     }
@@ -620,11 +815,16 @@ impl Layout<'_, '_> {
                 })
             }
             Kind::Text(_) if !node.style.keep() => self.text_variable(node, flow),
+            Kind::Columns(columns) => {
+                spaced(&node.style, flow, |inner| self.flow_columns(columns, inner))
+            }
             Kind::View(_)
             | Kind::Text(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
             | Kind::Anchor(_, _)
+            | Kind::Field(_)
+            | Kind::Mark(_)
             | Kind::Table(_, _)
             | Kind::List(_, _)
             | Kind::Link(_, _) => self.place_variable(node, flow),
@@ -688,12 +888,16 @@ impl Layout<'_, '_> {
             Kind::List(marker, items) => items.first().map_or(Ok(0.0), |(_, body)| {
                 self.lead(body, (width - marker).max(0.0), capacity)
             }),
-            Kind::Break => Ok(0.0),
+            Kind::Break | Kind::Mark(_) => Ok(0.0),
+            Kind::Columns(columns) => columns.children.first().map_or(Ok(0.0), |first| {
+                self.lead(first, column_width(columns, width), capacity)
+            }),
             Kind::View(_)
             | Kind::Text(_)
             | Kind::Image(_, _)
             | Kind::Shape(_)
             | Kind::Anchor(_, _)
+            | Kind::Field(_)
             | Kind::Table(_, _)
             | Kind::Link(_, _) => {
                 let block = self.block(node, width, capacity, false, None)?;
@@ -885,7 +1089,22 @@ impl Layout<'_, '_> {
         Ok(())
     }
 
-    pub(crate) fn section<'doc>(&self, section: &'doc Section<'doc>) -> Outcome<Vec<Page<'doc>>> {
+    fn note_blocks<'doc>(
+        &self,
+        nodes: &'doc [Node<'doc>],
+        width: f64,
+    ) -> Outcome<Rc<[Block<'doc>]>> {
+        let blocks: Vec<_> = nodes
+            .iter()
+            .map(|node| self.block(node, width, 14_400.0_f64, false, None))
+            .collect::<Outcome<_>>()?;
+        Ok(Rc::from(blocks))
+    }
+
+    pub(crate) fn section<'doc>(&self, section: &'doc Section<'doc>) -> Outcome<Vec<Page<'doc>>>
+    where
+        'faces: 'doc,
+    {
         if section.background.is_none() && section.first.is_none() {
             self.section_uniform(section)
         } else {
@@ -893,7 +1112,10 @@ impl Layout<'_, '_> {
         }
     }
 
-    fn section_framed<'doc>(&self, section: &'doc Section<'doc>) -> Outcome<Vec<Page<'doc>>> {
+    fn section_framed<'doc>(&self, section: &'doc Section<'doc>) -> Outcome<Vec<Page<'doc>>>
+    where
+        'faces: 'doc,
+    {
         let first = self.opening(section)?;
         let rest = match &section.first {
             Some(_) => Some(self.frame(
@@ -915,10 +1137,16 @@ impl Layout<'_, '_> {
             },
             capacity: first.capacity,
             framed: true,
+            full: rest.as_ref().map_or(first.capacity, |frame| frame.capacity),
             indent: 0.0,
+            limits: Vec::new(),
             marker: None,
+            note_nodes: self.notes,
+            notes: self.note_blocks(self.notes, first.width)?,
+            notes_height: 0.0,
             origin: [first.left, first.top + first.header.height],
             origins: Vec::new(),
+            page_notes: Vec::new(),
             pages: Vec::new(),
             pending_gap: 0.0,
             rest_capacity: rest.as_ref().map_or(first.capacity, |frame| frame.capacity),
@@ -956,7 +1184,10 @@ impl Layout<'_, '_> {
             .collect())
     }
 
-    fn section_uniform<'doc>(&self, section: &'doc Section<'doc>) -> Outcome<Vec<Page<'doc>>> {
+    fn section_uniform<'doc>(&self, section: &'doc Section<'doc>) -> Outcome<Vec<Page<'doc>>>
+    where
+        'faces: 'doc,
+    {
         let [page_width, height] = section.size;
         let [top, right, bottom, left] = section.margins;
         let width = page_width - left - right;
@@ -977,10 +1208,16 @@ impl Layout<'_, '_> {
             },
             capacity,
             framed: false,
+            full: capacity,
             indent: 0.0,
+            limits: Vec::new(),
             marker: None,
+            note_nodes: self.notes,
+            notes: self.note_blocks(self.notes, width)?,
+            notes_height: 0.0,
             origin: [0.0_f64, 0.0_f64],
             origins: Vec::new(),
+            page_notes: Vec::new(),
             pages: Vec::new(),
             pending_gap: 0.0,
             rest_capacity: 0.0,
@@ -1080,7 +1317,7 @@ impl Layout<'_, '_> {
         if let Some(cached) = self.lines.borrow().get(&key) {
             return Ok(Rc::clone(cached));
         }
-        let shaped = Rc::from(shape_lines(self.fonts, runs, style, width)?);
+        let shaped = Rc::from(self.typesetter().lines(runs, style, width)?);
         let mut cache = self.lines.borrow_mut();
         if cache.len() < 4_096 {
             let _previous = cache.insert(key, Rc::clone(&shaped));
@@ -1124,6 +1361,13 @@ impl Layout<'_, '_> {
         }
     }
 
+    fn typesetter(&self) -> Typesetter<'_, '_, '_> {
+        Typesetter {
+            fonts: self.fonts,
+            hyphenator: &self.hyphenator,
+        }
+    }
+
     fn wrapped_columns<'doc>(
         &self,
         children: &'doc [Node<'doc>],
@@ -1164,13 +1408,53 @@ impl Layout<'_, '_> {
 
 impl<'doc> Flow<'doc> {
     fn available(&self) -> f64 {
-        self.capacity - self.body.height - self.pending_gap
+        self.capacity - self.body.height - self.pending_gap - self.notes_height
+    }
+
+    fn commit_notes(&mut self, items: &[Item<'doc>]) {
+        let (ids, extra) = self.notes_needed(items, &[]);
+        self.page_notes.extend(ids);
+        self.notes_height += extra;
+    }
+
+    fn flush_notes(&mut self) {
+        if self.page_notes.is_empty() {
+            return;
+        }
+        let mut y = self.capacity - self.notes_height + NOTE_SEPARATOR - NOTE_GAP;
+        let rule = Block {
+            width: (self.body.width * 0.28_f64).min(140.0_f64),
+            height: 0.6_f64,
+            items: Vec::new(),
+        };
+        let mut separator = rule;
+        separator.item(Paint::Shape(
+            Decoration {
+                fill: NOTE_RULE,
+                radius: 0.0_f64,
+                stroke: NO_COLOR,
+                thickness: 0.0_f64,
+            },
+            &[],
+        ));
+        self.body
+            .add(separator, 0.0_f64, y - NOTE_SEPARATOR + NOTE_GAP + 4.0_f64);
+        for id in mem::take(&mut self.page_notes) {
+            let index = usize::try_from(id).unwrap_or(usize::MAX).saturating_sub(1);
+            if let Some(note) = self.notes.get(index) {
+                let height = note.height;
+                self.body.add(cloned_items(note), 0.0_f64, y);
+                y += height + NOTE_GAP;
+            }
+        }
+        self.notes_height = 0.0_f64;
     }
 
     fn next(&mut self) -> Outcome<()> {
         if self.pages.len() >= 1000 {
             return Err(Failure::limit("Too many composed pages"));
         }
+        self.flush_notes();
         if self.framed {
             self.origins.push(self.origin);
         }
@@ -1190,18 +1474,69 @@ impl<'doc> Flow<'doc> {
         };
         self.pages.push(mem::replace(&mut self.body, next));
         self.pending_gap = 0.0_f64;
+        if let Some(&limit) = self.limits.get(self.pages.len()) {
+            self.capacity = limit;
+        } else if !self.limits.is_empty() {
+            self.capacity = self.full;
+        }
         Ok(())
     }
 
+    fn notes_needed(&self, items: &[Item<'doc>], seen: &[u32]) -> (Vec<u32>, f64) {
+        let mut ids = Vec::new();
+        if self.notes.is_empty() {
+            return (ids, 0.0_f64);
+        }
+        for item in items {
+            collect_notes(item, &mut ids);
+        }
+        ids.retain(|id| !self.page_notes.contains(id) && !seen.contains(id));
+        ids.dedup();
+        let mut extra = 0.0_f64;
+        for id in &ids {
+            let index = usize::try_from(*id).unwrap_or(usize::MAX).saturating_sub(1);
+            if let Some(note) = self.notes.get(index) {
+                extra += note.height + NOTE_GAP;
+            }
+        }
+        if !ids.is_empty() && self.page_notes.is_empty() && seen.is_empty() {
+            extra += NOTE_SEPARATOR;
+        }
+        (ids, extra)
+    }
+
     fn place(&mut self, block: Block<'doc>) -> Outcome<()> {
-        if block.height > self.capacity + 0.001_f64 {
-            return Err(Failure::request(
-                "A non-splittable block exceeds the page body",
-            ));
+        let mut attempts = 0_u16;
+        loop {
+            let (_, extra) = self.notes_needed(&block.items, &[]);
+            let needed = block.height + extra;
+            if needed <= self.available() + 0.001_f64 {
+                break;
+            }
+            let roomier = self
+                .limits
+                .get(self.pages.len().saturating_add(1))
+                .copied()
+                .unwrap_or(self.full)
+                > self.capacity + 0.001_f64;
+            if (self.body.height > 0.0_f64 || roomier) && attempts < 2_000 {
+                self.next()?;
+                attempts = attempts.saturating_add(1);
+                continue;
+            }
+            if block.height > self.capacity + 0.001_f64 {
+                return Err(Failure::request(
+                    "A non-splittable block exceeds the page body",
+                ));
+            }
+            break;
         }
-        if block.height > self.available() + 0.001_f64 {
-            self.next()?;
-        }
+        self.place_unchecked(block);
+        Ok(())
+    }
+
+    fn place_unchecked(&mut self, block: Block<'doc>) {
+        self.commit_notes(&block.items);
         let y = self.body.height + self.pending_gap;
         if let Some(sign) = self.marker.take() {
             let offset = marker_offset(&sign, &block);
@@ -1211,7 +1546,6 @@ impl<'doc> Flow<'doc> {
         self.body.height = y + block.height;
         self.body.add(block, self.indent, y);
         self.pending_gap = 0.0_f64;
-        Ok(())
     }
 
     fn table(&mut self, head: Block<'doc>, rows: Vec<Block<'doc>>, gap: f64) -> Outcome<()> {
@@ -1261,6 +1595,8 @@ impl<'doc> Flow<'doc> {
         while let Some(head) = items.first() {
             let available = self.available() - top;
             let end = head.area.y;
+            let mut seen = Vec::new();
+            let mut extra = 0.0_f64;
             let fit = items
                 .iter()
                 .take_while(|item| {
@@ -1269,7 +1605,10 @@ impl<'doc> Flow<'doc> {
                     } else {
                         0.0_f64
                     };
-                    item.area.y + item.area.height - end + tail <= available + 0.001_f64
+                    let (ids, more) = self.notes_needed(core::slice::from_ref(*item), &seen);
+                    extra += more;
+                    seen.extend(ids);
+                    item.area.y + item.area.height - end + tail + extra <= available + 0.001_f64
                 })
                 .count();
             let adjusted = if widow && items.len().saturating_sub(fit) == 1 && fit > 2 {
@@ -1311,6 +1650,34 @@ impl<'doc> Flow<'doc> {
         Ok(())
     }
 
+    fn unframed(width: f64, capacity: f64) -> Self {
+        Self {
+            body: Block {
+                width,
+                ..Block::default()
+            },
+            capacity,
+            framed: false,
+            full: capacity,
+            indent: 0.0,
+            limits: Vec::new(),
+            marker: None,
+            note_nodes: &[],
+            notes: Rc::from(Vec::new()),
+            notes_height: 0.0,
+            origin: [0.0_f64, 0.0_f64],
+            origins: Vec::new(),
+            page_notes: Vec::new(),
+            pages: Vec::new(),
+            pending_gap: 0.0,
+            rest_capacity: 0.0,
+            rest_origin: [0.0_f64, 0.0_f64],
+            rest_width: 0.0,
+            switch_frame: false,
+            variable_width: false,
+        }
+    }
+
     fn width(&self) -> f64 {
         (self.body.width - self.indent).max(0.0)
     }
@@ -1323,8 +1690,41 @@ fn item_baseline(item: &Item<'_>) -> Option<f64> {
             .iter()
             .find_map(item_baseline)
             .map(|offset| item.area.y + offset),
-        Paint::Anchor(..) | Paint::Image(..) | Paint::Link(_) | Paint::Shape(..) => None,
+        Paint::Anchor(..)
+        | Paint::Field(_)
+        | Paint::Image(..)
+        | Paint::Link(_)
+        | Paint::Mark(_)
+        | Paint::Shape(..) => None,
     }
+}
+
+fn collect_notes(item: &Item<'_>, ids: &mut Vec<u32>) {
+    match &item.paint {
+        Paint::Text(line) => {
+            for letter in &line.letters {
+                if letter.style.note != 0 && !ids.contains(&letter.style.note) {
+                    ids.push(letter.style.note);
+                }
+            }
+        }
+        Paint::Group(_, children) => {
+            for child in children {
+                collect_notes(child, ids);
+            }
+        }
+        Paint::Anchor(..)
+        | Paint::Field(_)
+        | Paint::Image(..)
+        | Paint::Link(_)
+        | Paint::Mark(_)
+        | Paint::Shape(..) => {}
+    }
+}
+
+fn column_width(columns: &Columns<'_>, width: f64) -> f64 {
+    let count = f64::from(u32::try_from(columns.count).unwrap_or(1));
+    ((width - columns.gap * (count - 1.0_f64)) / count).max(1.0_f64)
 }
 
 fn assemble_page<'doc>(
@@ -1400,13 +1800,16 @@ fn frames_differ(first: &Frame<'_>, rest: &Frame<'_>) -> bool {
 }
 
 fn letters_of(items: &[Item<'_>]) -> Vec<Letter> {
-    let mut letters = Vec::new();
-    for item in items {
-        if let Paint::Text(line) = &item.paint {
-            letters.extend(line.letters.iter().copied());
-        }
-    }
-    letters
+    rejoin(items.iter().filter_map(|item| match &item.paint {
+        Paint::Text(line) => Some(line.as_ref()),
+        Paint::Anchor(..)
+        | Paint::Field(_)
+        | Paint::Group(..)
+        | Paint::Image(..)
+        | Paint::Link(_)
+        | Paint::Mark(_)
+        | Paint::Shape(..) => None,
+    }))
 }
 
 fn place_text_prefix<'doc>(
@@ -1623,6 +2026,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         gap,
         grow,
         height,
+        hyphens: _,
         indent,
         justify,
         line_height,
@@ -1670,6 +2074,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
     );
     LineKey {
         fit_single_line: style.fit_single_line(),
+        hyphens: style.hyphens,
         indent: indent.to_bits(),
         line_height: line_height.to_bits(),
         runs: runs
@@ -1702,22 +2107,7 @@ mod tests {
         let (offset, gap) = distribute(3, 20.0, 3, 5.0);
         assert!((offset - 0.0).abs() < f64::EPSILON);
         assert!((gap - 15.0).abs() < f64::EPSILON);
-        let mut flow = Flow {
-            body: Block::default(),
-            capacity: 44.0,
-            framed: false,
-            indent: 0.0,
-            marker: None,
-            origin: [0.0_f64, 0.0_f64],
-            origins: Vec::new(),
-            pages: Vec::new(),
-            pending_gap: 0.0,
-            rest_capacity: 0.0,
-            rest_origin: [0.0_f64, 0.0_f64],
-            rest_width: 0.0,
-            switch_frame: false,
-            variable_width: false,
-        };
+        let mut flow = Flow::unframed(0.0, 44.0);
         let first = flow.place(Block {
             height: 30.0,
             ..Block::default()
@@ -1742,6 +2132,7 @@ mod tests {
             gap: 0.0,
             grow: 0.0,
             height: 0.0,
+            hyphens: Hyphens::Manual,
             indent: 0.0,
             justify: 0,
             line_height: 1.24,
@@ -1804,12 +2195,19 @@ mod tests {
                         fill.fill,
                     )),
                     Paint::Anchor(..)
+                    | Paint::Field(_)
+                    | Paint::Mark(_)
                     | Paint::Group(..)
                     | Paint::Image(..)
                     | Paint::Link(_)
                     | Paint::Text(_) => None,
                 }),
-                Paint::Anchor(..) | Paint::Image(..) | Paint::Link(_) | Paint::Text(_) => None,
+                Paint::Anchor(..)
+                | Paint::Field(_)
+                | Paint::Image(..)
+                | Paint::Link(_)
+                | Paint::Mark(_)
+                | Paint::Text(_) => None,
             })
             .collect()
     }
@@ -1820,8 +2218,10 @@ mod tests {
         document.background = Some(band(30.0, 0x0011_2233));
         let pages = Layout {
             fonts: &[],
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
         }
         .section(&document)
         .expect("layout");
@@ -1855,8 +2255,10 @@ mod tests {
         });
         let pages = Layout {
             fonts: &[],
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
         }
         .section(&document)
         .expect("layout");
@@ -1891,8 +2293,10 @@ mod tests {
         plain.background = 0xabc;
         let layout = Layout {
             fonts: &[],
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
         };
         let turned_section = section(Node {
             kind: Kind::View(Vec::new()),
@@ -1912,6 +2316,8 @@ mod tests {
             .find_map(|item| match &item.paint {
                 Paint::Group(degrees, children) => Some((item.area, *degrees, children)),
                 Paint::Anchor(..)
+                | Paint::Field(_)
+                | Paint::Mark(_)
                 | Paint::Image(..)
                 | Paint::Link(_)
                 | Paint::Shape(..)
@@ -1941,12 +2347,14 @@ mod tests {
         Node {
             kind: Kind::Text(vec![Run {
                 kind: 0,
+                reference: 0,
                 style: TextStyle {
                     color: 0,
                     face: 0,
                     link: 0,
                     size: 10.0,
                     tracking: 0.0,
+                    ..TextStyle::default()
                 },
                 text,
             }]),
@@ -1968,8 +2376,10 @@ mod tests {
         let metrics = [FontMetrics::new(&face)];
         let layout = Layout {
             fonts: &metrics,
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
         };
         let mut indented = style();
         indented.indent = 24.0;
@@ -1996,8 +2406,10 @@ mod tests {
         });
         let pages = Layout {
             fonts: &[],
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
         }
         .section(&document)
         .expect("layout");
@@ -2019,8 +2431,10 @@ mod tests {
         let metrics = [FontMetrics::new(&face)];
         let layout = Layout {
             fonts: &metrics,
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
         };
         let items = repeat_with(|| {
             (
@@ -2090,8 +2504,10 @@ mod tests {
         let document = section(body);
         let pages = Layout {
             fonts: &[],
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
         }
         .section(&document)
         .expect("layout");
@@ -2115,8 +2531,10 @@ mod tests {
         });
         let pages = Layout {
             fonts: &[],
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
         }
         .section(&document)
         .expect("an oversized kept block still lays out");
@@ -2141,8 +2559,10 @@ mod tests {
         });
         let pages = Layout {
             fonts: &[],
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
         }
         .section(&document)
         .expect("a margined column splits");

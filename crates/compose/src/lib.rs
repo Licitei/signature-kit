@@ -8,6 +8,8 @@
 
 extern crate alloc;
 
+mod catalog;
+mod hyphen;
 mod images;
 mod layout;
 mod pdf;
@@ -49,8 +51,10 @@ where
     let fonts: Vec<_> = faces.iter().map(text::FontMetrics::new).collect();
     let layout = layout::Layout {
         fonts: &fonts,
+        hyphenator: hyphen::Hyphenator::new(),
         images: &sizes,
         lines: RefCell::default(),
+        notes: &document.extension.notes,
     };
     let mut pages = Vec::new();
     for section in &document.sections {
@@ -59,5 +63,5 @@ where
             return Err(Failure::limit("Too many composed pages"));
         }
     }
-    pdf::write(&pages, &faces, &images, &document.links, document.metadata)
+    pdf::write(&pages, &faces, &images, &document)
 }
