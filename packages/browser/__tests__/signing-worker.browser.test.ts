@@ -18,7 +18,7 @@ const anchoredPdf = () => {
   return pdfObjects([
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>",
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
@@ -51,6 +51,14 @@ it("signs documents and batches with vector badges offline on the signing-only w
     expect(yield* Effect.flip(client.optimizePdf(source))).toMatchObject({
       code: "operationUnavailable",
     });
+    expect(
+      yield* Effect.flip(
+        client.transformPdf(source, [{ op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] }]),
+      ),
+    ).toMatchObject({ code: "operationUnavailable" });
+    expect(
+      yield* Effect.flip(client.splitPdf(source, { kind: "maxBytes", maxBytes: 1024 })),
+    ).toMatchObject({ code: "operationUnavailable" });
     expect((yield* client.inspectPdf(source.handle)).pageCount).toBe(2);
     const preparation = yield* client.preparePdf(source, {
       session,

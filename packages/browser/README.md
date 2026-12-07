@@ -173,10 +173,10 @@ Chromium worker measurements and WASM copy breakdown.
 `@signature-kit/browser/signing-worker` is a separate worker entry for pages that only
 sign. It compiles `signature-kit-signing.wasm` in the background and shares the
 module with its signing helpers. The module composes vector signature badges and
-subsets their fonts. It answers the same `LocalRpcs` protocol: documents, inspection, A1 sessions,
-signature fields, preparation, confirmation, batches and telemetry work as in the full
-worker. The signing-only worker returns `operationUnavailable` for `composePdf`,
-`renderPage`, `optimizePdf`, `verifyPdf` and `comparePdf`.
+subsets their fonts. The same `LocalRpcs` protocol covers documents, inspection,
+A1 sessions, signature fields, preparation, confirmation, batches, and telemetry.
+The signing-only worker returns `operationUnavailable` for `composePdf`,
+`renderPage`, `optimizePdf`, `transformPdf`, `splitPdf`, `verifyPdf`, and `comparePdf`.
 
 ```ts
 import SigningWorker from "@signature-kit/browser/signing-worker?worker";

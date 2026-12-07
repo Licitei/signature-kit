@@ -1,6 +1,6 @@
 use alloc::rc::Rc;
 use core::mem;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::deflate::zlib_compress;
 use crate::document::{Document, Page};
@@ -158,8 +158,13 @@ impl Composition {
 
     #[inline]
     pub fn set(&mut self, number: u32, body: String) {
+        self.set_bytes(number, body.into_bytes());
+    }
+
+    #[inline]
+    pub fn set_bytes(&mut self, number: u32, body: Vec<u8>) {
         if let Some(slot) = self.objects.get_mut(widen(number).saturating_sub(1)) {
-            *slot = body.into_bytes();
+            *slot = body;
         }
     }
 
@@ -435,6 +440,8 @@ impl Graph {
 struct MergeOutput<'data> {
     bodies: Vec<Option<Object>>,
     datas: Vec<Option<&'data [u8]>>,
+    owned: Vec<Vec<u8>>,
+    owned_at: Vec<Option<usize>>,
 }
 
 impl<'data> MergeOutput<'data> {
@@ -456,9 +463,16 @@ impl<'data> MergeOutput<'data> {
                 continue;
             }
             let data = if let Object::Stream(stream) = object {
+                let owned = self
+                    .owned_at
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .and_then(|owned_index| self.owned.get(owned_index).map(Vec::as_slice));
                 stream
                     .decrypted
                     .as_deref()
+                    .or(owned)
                     .or_else(|| self.datas.get(index).copied().flatten())
                     .unwrap_or_default()
             } else {
@@ -489,6 +503,8 @@ impl<'data> MergeOutput<'data> {
         catalog_number: u32,
         kids: Vec<Object>,
         layout: Packing,
+        outlines: Option<u32>,
+        form: Option<u32>,
     ) -> Vec<u8> {
         let mut pages_dict = Dict::default();
         pages_dict.insert(b"Type", Object::Name(b"Pages".to_vec()));
@@ -507,6 +523,24 @@ impl<'data> MergeOutput<'data> {
                 generation: 0,
             }),
         );
+        if let Some(number) = outlines {
+            catalog.insert(
+                b"Outlines",
+                Object::Ref(ObjRef {
+                    number,
+                    generation: 0,
+                }),
+            );
+        }
+        if let Some(number) = form {
+            catalog.insert(
+                b"AcroForm",
+                Object::Ref(ObjRef {
+                    number,
+                    generation: 0,
+                }),
+            );
+        }
         self.set(catalog_number, Object::Dict(catalog), None);
         let mut trailer = Dict::default();
         trailer.insert(
@@ -522,6 +556,7 @@ impl<'data> MergeOutput<'data> {
     fn reserve(&mut self) -> u32 {
         self.bodies.push(None);
         self.datas.push(None);
+        self.owned_at.push(None);
         u32::try_from(self.bodies.len()).unwrap_or(u32::MAX)
     }
 
@@ -533,6 +568,16 @@ impl<'data> MergeOutput<'data> {
         if let Some(slot) = self.datas.get_mut(index) {
             *slot = data;
         }
+    }
+
+    fn set_owned(&mut self, number: u32, object: Object, bytes: Vec<u8>) {
+        let owned_index = self.owned.len();
+        self.owned.push(bytes);
+        let index = widen_index(number).saturating_sub(1);
+        if let Some(owned) = self.owned_at.get_mut(index) {
+            *owned = Some(owned_index);
+        }
+        self.set(number, object, None);
     }
 }
 
@@ -640,6 +685,19 @@ impl RefValue for Option<&Object> {
     }
 }
 
+pub(crate) struct CopiedPage {
+    pub dict: Dict,
+    pub source: Option<u32>,
+    pub streams: Vec<Vec<u8>>,
+}
+
+pub(crate) struct OutlinePiece {
+    pub children: Vec<Self>,
+    pub dest_page: Option<u32>,
+    pub dest_tail: Vec<Object>,
+    pub title: Object,
+}
+
 #[expect(
     clippy::missing_errors_doc,
     reason = "the TypeScript bindings document the public error contract"
@@ -655,6 +713,8 @@ pub fn create(sizes: &[[f64; 2]]) -> Outcome<Vec<u8>> {
     let mut output = MergeOutput {
         bodies: Vec::new(),
         datas: Vec::new(),
+        owned: Vec::new(),
+        owned_at: Vec::new(),
     };
     let pages_number = output.reserve();
     let catalog_number = output.reserve();
@@ -682,7 +742,14 @@ pub fn create(sizes: &[[f64; 2]]) -> Outcome<Vec<u8>> {
             generation: 0,
         }));
     }
-    Ok(output.finish(pages_number, catalog_number, kids, Packing::Classic))
+    Ok(output.finish(
+        pages_number,
+        catalog_number,
+        kids,
+        Packing::Classic,
+        None,
+        None,
+    ))
 }
 
 pub(crate) fn incremental(document: &Document<'_>, changed: &Changes) -> Outcome<Vec<u8>> {
@@ -830,6 +897,8 @@ pub fn merge(
     let mut output = MergeOutput {
         bodies: Vec::new(),
         datas: Vec::new(),
+        owned: Vec::new(),
+        owned_at: Vec::new(),
     };
     let pages_number = output.reserve();
     let catalog_number = output.reserve();
@@ -869,7 +938,209 @@ pub fn merge(
         }
         copier.drain(&mut output)?;
     }
-    Ok(output.finish(pages_number, catalog_number, kids, layout))
+    Ok(output.finish(pages_number, catalog_number, kids, layout, None, None))
+}
+
+pub(crate) fn assemble_document(
+    document: &Document<'_>,
+    pages: &[CopiedPage],
+    outlines: &[OutlinePiece],
+    widgets: &[u32],
+) -> Outcome<Vec<u8>> {
+    let mut output = MergeOutput {
+        bodies: Vec::new(),
+        datas: Vec::new(),
+        owned: Vec::new(),
+        owned_at: Vec::new(),
+    };
+    let pages_number = output.reserve();
+    let catalog_number = output.reserve();
+    let mut copier = Copier {
+        document,
+        map: HashMap::new(),
+        page_numbers: HashMap::new(),
+        queue: Vec::new(),
+    };
+    let mut numbers = Vec::with_capacity(pages.len());
+    for page in pages {
+        let number = output.reserve();
+        if let Some(source) = page.source
+            && !copier.page_numbers.contains_key(&source)
+        {
+            let _: Option<u32> = copier.page_numbers.insert(source, number);
+        }
+        numbers.push(number);
+    }
+    let mut kids = Vec::with_capacity(pages.len());
+    for (page, number) in pages.iter().zip(numbers) {
+        let mut dict = copier.copy_dict(&page.dict, &mut output)?;
+        for bytes in &page.streams {
+            let stream_number = output.reserve();
+            output.set_owned(
+                stream_number,
+                Object::Stream(Stream {
+                    data: 0..0,
+                    decrypted: None,
+                    dict: Dict::default(),
+                }),
+                bytes.clone(),
+            );
+            push_contents(&mut dict, ref_object(stream_number));
+        }
+        dict.insert(b"Parent", ref_object(pages_number));
+        output.set(number, Object::Dict(dict), None);
+        kids.push(ref_object(number));
+    }
+    let outline_number = write_outline_root(outlines, &copier.page_numbers, &mut output);
+    let form_number = write_form_fields(widgets, &mut copier, &mut output)?;
+    copier.drain(&mut output)?;
+    Ok(output.finish(
+        pages_number,
+        catalog_number,
+        kids,
+        Packing::Classic,
+        outline_number,
+        form_number,
+    ))
+}
+
+fn outline_count(nodes: &[OutlinePiece]) -> i64 {
+    nodes.iter().fold(0_i64, |total, node| {
+        total
+            .saturating_add(1)
+            .saturating_add(outline_count(&node.children))
+    })
+}
+
+fn outline_entry(
+    node: &OutlinePiece,
+    parent: u32,
+    index: usize,
+    numbers: &[u32],
+    children: &[u32],
+    pages: &HashMap<u32, u32>,
+) -> Dict {
+    let mut dict = Dict::default();
+    dict.insert(b"Title", node.title.clone());
+    dict.insert(b"Parent", ref_object(parent));
+    if let Some(source) = node.dest_page
+        && let Some(&mapped) = pages.get(&source)
+    {
+        let mut items = vec![ref_object(mapped)];
+        items.extend(node.dest_tail.iter().cloned());
+        dict.insert(b"Dest", Object::Array(items));
+    }
+    if let (Some(&first), Some(&last)) = (children.first(), children.last()) {
+        dict.insert(b"First", ref_object(first));
+        dict.insert(b"Last", ref_object(last));
+        dict.insert(b"Count", Object::Integer(outline_count(&node.children)));
+    }
+    if let Some(number) = index
+        .checked_sub(1)
+        .and_then(|slot| numbers.get(slot).copied())
+    {
+        dict.insert(b"Prev", ref_object(number));
+    }
+    if let Some(number) = numbers.get(index.saturating_add(1)).copied() {
+        dict.insert(b"Next", ref_object(number));
+    }
+    dict
+}
+
+fn place_outlines(
+    nodes: &[OutlinePiece],
+    parent: u32,
+    pages: &HashMap<u32, u32>,
+    output: &mut MergeOutput<'_>,
+) -> Vec<u32> {
+    let mut numbers = Vec::with_capacity(nodes.len());
+    for _ in nodes {
+        numbers.push(output.reserve());
+    }
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(number) = numbers.get(index).copied() else {
+            continue;
+        };
+        let children = place_outlines(&node.children, number, pages, output);
+        output.set(
+            number,
+            Object::Dict(outline_entry(
+                node, parent, index, &numbers, &children, pages,
+            )),
+            None,
+        );
+    }
+    numbers
+}
+
+fn push_contents(dict: &mut Dict, extra: Object) {
+    match dict.get(b"Contents").cloned() {
+        Some(Object::Array(mut items)) => {
+            items.push(extra);
+            dict.insert(b"Contents", Object::Array(items));
+        }
+        Some(existing) => dict.insert(b"Contents", Object::Array(vec![existing, extra])),
+        None => dict.insert(b"Contents", extra),
+    }
+}
+
+const fn ref_object(number: u32) -> Object {
+    Object::Ref(ObjRef {
+        generation: 0,
+        number,
+    })
+}
+
+fn write_form_fields(
+    widgets: &[u32],
+    copier: &mut Copier<'_, '_>,
+    output: &mut MergeOutput<'_>,
+) -> Outcome<Option<u32>> {
+    let mut seen = HashSet::new();
+    let mut fields = Vec::new();
+    for number in widgets {
+        if !seen.insert(*number) {
+            continue;
+        }
+        if let Object::Ref(reference) = copier.reference(
+            ObjRef {
+                generation: 0,
+                number: *number,
+            },
+            output,
+        )? {
+            fields.push(Object::Ref(reference));
+        }
+    }
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let number = output.reserve();
+    let mut dict = Dict::default();
+    dict.insert(b"Fields", Object::Array(fields));
+    output.set(number, Object::Dict(dict), None);
+    Ok(Some(number))
+}
+
+fn write_outline_root(
+    outlines: &[OutlinePiece],
+    pages: &HashMap<u32, u32>,
+    output: &mut MergeOutput<'_>,
+) -> Option<u32> {
+    if outlines.is_empty() {
+        return None;
+    }
+    let root = output.reserve();
+    let children = place_outlines(outlines, root, pages, output);
+    let mut dict = Dict::default();
+    dict.insert(b"Type", Object::Name(b"Outlines".to_vec()));
+    if let (Some(&first), Some(&last)) = (children.first(), children.last()) {
+        dict.insert(b"First", ref_object(first));
+        dict.insert(b"Last", ref_object(last));
+    }
+    dict.insert(b"Count", Object::Integer(outline_count(outlines)));
+    output.set(root, Object::Dict(dict), None);
+    Some(root)
 }
 
 pub(crate) fn serialize(out: &mut Vec<u8>, object: &Object, map: &Remap<'_>) {

@@ -32,6 +32,10 @@ import type {
   PdfNewSignatureFields,
   PdfOptimizeInput,
   PdfOptimizeResult,
+  PdfSplitInput,
+  PdfSplitResult,
+  PdfTransformInput,
+  PdfTransformResult,
   PdfPageBitmap,
   PdfRenderInput,
   PdfPreparation,
@@ -60,6 +64,16 @@ export class LocalClient extends Context.Service<
       revision: RevisionRef,
       options?: PdfOptimizeInput["options"],
     ) => Effect.Effect<PdfOptimizeResult, LocalError>;
+    readonly transformPdf: (
+      revision: RevisionRef,
+      steps: PdfTransformInput["steps"],
+      options?: PdfTransformInput["options"],
+    ) => Effect.Effect<PdfTransformResult, LocalError>;
+    readonly splitPdf: (
+      revision: RevisionRef,
+      plan: PdfSplitInput["plan"],
+      options?: PdfSplitInput["options"],
+    ) => Effect.Effect<PdfSplitResult, LocalError>;
     readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
     readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly collectTelemetry: () => Effect.Effect<void, LocalError>;
@@ -220,6 +234,10 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             composePdf: (input) => call(() => rpc.PdfCompose(input)),
             inspectPdf: (handle) => call(() => rpc.PdfInspect({ handle })),
             optimizePdf: (revision, options) => call(() => rpc.PdfOptimize({ revision, options })),
+            transformPdf: (revision, steps, options) =>
+              call(() => rpc.PdfTransform({ revision, steps, options })),
+            splitPdf: (revision, plan, options) =>
+              call(() => rpc.PdfSplit({ revision, plan, options })),
             renderPage: (input) => call(() => rpc.PdfRenderPage(input)),
             openA1: ({ pfx, password }) =>
               call(() =>

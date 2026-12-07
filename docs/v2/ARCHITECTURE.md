@@ -44,10 +44,11 @@ Delivery order is fixed:
   engine (inspect, findText, sha2, signature fields, preparation, revision changes
   and completion, signature appearance and badge composition, DSS, DocTimeStamp,
   and validation data).
-  The Cargo workspace builds both from the `crates/wasm` cdylib: `tools` (the default, and the `pdf`
-  alias) and `signing`. `crates/pdf` is an rlib. A new ABI operation goes in the
-  signing engine only when the signing-only worker or a signing helper calls it;
-  book, render, JPEG recompression, and PDF editing are tools operations.
+  The Cargo workspace builds both from the `crates/wasm` cdylib using the `tools`
+  and `signing` features. `tools` is the default and has a `pdf` alias.
+  `crates/pdf` is an rlib. The signing engine exposes the operations needed by
+  the signing-only worker and signing helpers. Book extraction, render, JPEG
+  recompression, transforms, and splitting are tools operations.
   The tools worker uses the separate `compose.wasm` module for letterheads.
   The signing worker and its helpers use the signing module for badge composition
   and font subsetting.
@@ -57,8 +58,8 @@ Delivery order is fixed:
   receive the signing module. Compilation does not block the handshake.
 - `@signature-kit/browser/worker` assembles the worker RPC server from the public
   engine subpaths. `@signature-kit/browser/signing-worker` assembles the same
-  protocol. Standalone composition, canvas rendering, optimization and verification
-  report `operationUnavailable` on that worker.
+  protocol. Standalone composition, canvas rendering, optimization, transforms,
+  splitting, and verification report `operationUnavailable` on that worker.
   Verification lives in its own `PdfVerification` service, and the CMS signer is
   built on the in-house ASN.1 module, so the signing graph does not include PKI.js. `/client` provides the page-side client layer and `/viewer`
   paints pages and transforms between PDF user space and canvas pixels.

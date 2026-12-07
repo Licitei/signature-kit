@@ -59,6 +59,8 @@ const viewerHandlers = Effect.gen(function* () {
     PdfVerify: ({ revision, options }) => verification.verify(revision, options),
     PdfCompare: ({ sent, returned, options }) => verification.compare(sent, returned, options),
     PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
+    PdfTransform: ({ revision, steps, options }) => pdf.transform(revision, steps, options),
+    PdfSplit: ({ revision, plan, options }) => pdf.split(revision, plan, options),
   } satisfies ViewerHandlers;
 });
 

@@ -22,6 +22,10 @@ import {
   PdfCoreMergeOptionsSchema,
   PdfCoreMergeSourcesSchema,
   PdfCoreOptimizeOptionsSchema,
+  PdfCoreSplitOptionsSchema,
+  PdfCoreSplitPlanSchema,
+  PdfCoreTransformOptionsSchema,
+  PdfCoreTransformStepsSchema,
   PdfCoreOperationValue,
   PDF_CORE_MAX_LAZY_BYTES,
   PdfCoreLazyOptionsSchema,
@@ -71,6 +75,12 @@ import type {
   PdfCoreLazyStats,
   PdfCoreMergeOptions,
   PdfCoreMergeSources,
+  PdfCoreSplitDocuments,
+  PdfCoreSplitOptions,
+  PdfCoreSplitPlan,
+  PdfCoreTransformOptions,
+  PdfCoreTransformStep,
+  PdfCoreTransformSteps,
   PdfCoreObjectRef,
   PdfCoreOperation,
   PdfCoreOptimizeOptions,
@@ -262,6 +272,16 @@ export type PdfCoreService = {
     sources: PdfCoreMergeSources,
     options?: PdfCoreMergeOptions,
   ) => Effect.Effect<Uint8Array, PdfCoreError>;
+  readonly transform: (
+    pdf: Uint8Array,
+    steps: PdfCoreTransformSteps,
+    options?: PdfCoreTransformOptions,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError>;
+  readonly split: (
+    pdf: Uint8Array,
+    plan: PdfCoreSplitPlan,
+    options?: PdfCoreSplitOptions,
+  ) => Effect.Effect<PdfCoreSplitDocuments, PdfCoreError>;
   readonly deflate: (data: Uint8Array) => Effect.Effect<Uint8Array, PdfCoreError>;
   readonly create: (options: PdfCoreCreateOptions) => Effect.Effect<Uint8Array, PdfCoreError>;
   readonly fontMetrics: (
@@ -542,6 +562,104 @@ const lazyProfiles = {
   [PdfCoreOperationValue.book]: 4,
 };
 
+const SPLIT_MAGIC = 0x5453_4450;
+const SPLIT_VERSION = 2;
+
+const writeRanges = (
+  writer: PayloadWriter,
+  ranges: ReadonlyArray<{ readonly end: number; readonly start: number }>,
+) => {
+  writer.u32(ranges.length);
+  for (const range of ranges) {
+    writer.u32(range.start);
+    writer.u32(range.end);
+  }
+};
+
+const writeStep = (writer: PayloadWriter, step: PdfCoreTransformStep) => {
+  Match.value(step).pipe(
+    Match.when({ op: "crop" }, (value) => {
+      writer.u32(5);
+      for (const edge of value.rectangle) writer.f64(edge);
+      writeRanges(writer, value.pages);
+    }),
+    Match.when({ op: "delete" }, (value) => {
+      writer.u32(2);
+      writeRanges(writer, value.ranges);
+    }),
+    Match.when({ op: "flatten" }, () => {
+      writer.u32(6);
+    }),
+    Match.when({ op: "insertBlank" }, (value) => {
+      writer.u32(7);
+      writer.u32(value.at);
+      const size = value.size;
+      writer.u32(size === undefined ? 0 : 1);
+      if (size !== undefined) {
+        writer.f64(size.width);
+        writer.f64(size.height);
+      }
+    }),
+    Match.when({ op: "reorder" }, (value) => {
+      writer.u32(3);
+      writer.u32(value.order.length);
+      for (const index of value.order) writer.u32(index);
+    }),
+    Match.when({ op: "rotate" }, (value) => {
+      writer.u32(4);
+      writer.u32(value.degrees);
+      writeRanges(writer, value.pages);
+    }),
+    Match.when({ op: "select" }, (value) => {
+      writer.u32(1);
+      writeRanges(writer, value.ranges);
+    }),
+    Match.exhaustive,
+  );
+};
+
+const writeSplitPlan = (writer: PayloadWriter, plan: PdfCoreSplitPlan) => {
+  Match.value(plan).pipe(
+    Match.when({ kind: "everyPages" }, (value) => {
+      writer.u32(1);
+      writer.u32(value.pages);
+    }),
+    Match.when({ kind: "maxBytes" }, (value) => {
+      writer.u32(3);
+      writer.u64(value.maxBytes);
+    }),
+    Match.when({ kind: "ranges" }, (value) => {
+      writer.u32(2);
+      writeRanges(writer, value.ranges);
+    }),
+    Match.exhaustive,
+  );
+};
+
+const splitParts = (bytes: Uint8Array): PdfCoreSplitDocuments | undefined => {
+  if (bytes.byteLength < 12) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0, true) !== SPLIT_MAGIC || view.getUint32(4, true) !== SPLIT_VERSION) {
+    return undefined;
+  }
+  const count = view.getUint32(8, true);
+  const parts: Array<PdfCoreSplitDocuments[number]> = [];
+  let offset = 12;
+  for (let index = 0; index < count; index += 1) {
+    if (offset + 8 > bytes.byteLength) return undefined;
+    const length = view.getUint32(offset, true);
+    offset += 4;
+    const end = offset + length;
+    if (end + 4 > bytes.byteLength) return undefined;
+    const overBudget = view.getUint32(end, true);
+    if (overBudget > 1) return undefined;
+    parts.push({ bytes: bytes.slice(offset, end), overBudget: overBudget === 1 });
+    offset = end + 4;
+  }
+  const [first, ...rest] = parts;
+  return offset === bytes.byteLength && first !== undefined ? [first, ...rest] : undefined;
+};
+
 export const makePdfCore = (
   module: WebAssembly.Module,
 ): Effect.Effect<PdfCoreService, PdfCoreError> =>
@@ -731,7 +849,7 @@ export const makePdfCore = (
       operation: PdfCoreOperation,
       block: ResultBlock,
       reserve?: (view: Uint8Array) => Effect.Effect<void, E>,
-    ): Effect.Effect<Uint8Array, PdfCoreError | E> => {
+    ): Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError | E> => {
       if (
         new DataView(block.memory, block.pointer, block.length).getUint32(4, true) !== STATUS_OK
       ) {
@@ -2409,6 +2527,99 @@ export const makePdfCore = (
       return merged;
     });
 
+    const transform = Effect.fn(PdfCoreOperationValue.transform)(function* (
+      pdf: Uint8Array,
+      rawSteps: PdfCoreTransformSteps,
+      rawOptions: PdfCoreTransformOptions = {},
+    ) {
+      const operation = PdfCoreOperationValue.transform;
+      const steps = yield* Schema.decodeUnknownEffect(PdfCoreTransformStepsSchema)(rawSteps).pipe(
+        Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.transformSteps)),
+      );
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreTransformOptionsSchema)(
+        rawOptions,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.transformOptions)));
+      const writer = payloadWriter();
+      writer.u32(options.invalidateSignatures === true ? 1 : 0);
+      writer.u32(steps.length);
+      for (const step of steps) writeStep(writer, step);
+      const payload = writer.finish();
+      yield* Effect.annotateCurrentSpan({
+        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.transform_steps": steps.length,
+      });
+      const transformEntry = yield* requireExport(
+        operation,
+        core.pdf_core_transform,
+        "The PDF core does not include page transforms.",
+      );
+      const transformed = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const ops = yield* copyIn(operation, payload);
+          const block = yield* resultBlock(operation, () =>
+            transformEntry(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
+          );
+          return yield* payloadBytes(operation, block);
+        }),
+      );
+      yield* Effect.annotateCurrentSpan("signature_kit.pdf.output_bytes", transformed.byteLength);
+      return transformed;
+    });
+
+    const split = Effect.fn(PdfCoreOperationValue.split)(function* (
+      pdf: Uint8Array,
+      rawPlan: PdfCoreSplitPlan,
+      rawOptions: PdfCoreSplitOptions = {},
+    ) {
+      const operation = PdfCoreOperationValue.split;
+      const plan = yield* Schema.decodeUnknownEffect(PdfCoreSplitPlanSchema)(rawPlan).pipe(
+        Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.splitPlan)),
+      );
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreSplitOptionsSchema)(rawOptions).pipe(
+        Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.splitOptions)),
+      );
+      const writer = payloadWriter();
+      writer.u32(options.invalidateSignatures === true ? 1 : 0);
+      writeSplitPlan(writer, plan);
+      const payload = writer.finish();
+      yield* Effect.annotateCurrentSpan({
+        "signature_kit.pdf.bytes": pdf.byteLength,
+        "signature_kit.pdf.split_kind": plan.kind,
+      });
+      const splitEntry = yield* requireExport(
+        operation,
+        core.pdf_core_split,
+        "The PDF core does not include document splitting.",
+      );
+      const parts = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const ops = yield* copyIn(operation, payload);
+          const block = yield* resultBlock(operation, () =>
+            splitEntry(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
+          );
+          const header = new DataView(block.memory, block.pointer, RESULT_HEADER_BYTES);
+          if (header.getUint32(4, true) !== STATUS_OK) {
+            return yield* failStatus(operation, block);
+          }
+          const decoded = splitParts(
+            new Uint8Array(
+              block.memory,
+              block.pointer + RESULT_HEADER_BYTES,
+              block.length - RESULT_HEADER_BYTES,
+            ),
+          );
+          if (decoded === undefined) {
+            return yield* Effect.die("The PDF core returned an invalid split bundle.");
+          }
+          return decoded;
+        }),
+      );
+      yield* Effect.annotateCurrentSpan("signature_kit.pdf.split_documents", parts.length);
+      return parts;
+    });
+
     const deflate = Effect.fn(PdfCoreOperationValue.deflate)(function* (data: Uint8Array) {
       const operation = PdfCoreOperationValue.deflate;
       const deflateEntry = yield* requireExport(
@@ -3102,6 +3313,8 @@ export const makePdfCore = (
       edit,
       optimize,
       merge,
+      transform,
+      split,
       deflate,
       create,
       fontMetrics,
@@ -3150,6 +3363,8 @@ export const makeLazyPdfCore = (
       edit: (pdf, operations, options) => use((core) => core.edit(pdf, operations, options)),
       optimize: (pdf, options) => use((core) => core.optimize(pdf, options)),
       merge: (sources, options) => use((core) => core.merge(sources, options)),
+      transform: (pdf, steps, options) => use((core) => core.transform(pdf, steps, options)),
+      split: (pdf, plan, options) => use((core) => core.split(pdf, plan, options)),
       deflate: (data) => use((core) => core.deflate(data)),
       create: (options) => use((core) => core.create(options)),
       fontMetrics: (baseFont) => use((core) => core.fontMetrics(baseFont)),

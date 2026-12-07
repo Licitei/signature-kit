@@ -1810,6 +1810,10 @@ impl Terminal {
     }
 }
 
+pub(crate) fn contains_signature(pdf: &[u8]) -> bool {
+    !analyze(pdf, Analysis::Dictionaries).dictionaries.is_empty()
+}
+
 #[must_use]
 #[expect(
     clippy::missing_inline_in_public_items,

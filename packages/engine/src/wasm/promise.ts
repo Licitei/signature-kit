@@ -102,6 +102,8 @@ const toClient = (core: PdfCoreService): PdfCoreClient => ({
   edit: (...args) => run(core.edit(...args)),
   optimize: (...args) => run(core.optimize(...args)),
   merge: (...args) => run(core.merge(...args)),
+  transform: (...args) => run(core.transform(...args)),
+  split: (...args) => run(core.split(...args)),
   deflate: (...args) => run(core.deflate(...args)),
   create: (...args) => run(core.create(...args)),
   fontMetrics: (...args) => run(core.fontMetrics(...args)),

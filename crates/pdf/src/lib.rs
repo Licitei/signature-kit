@@ -55,6 +55,7 @@ mod syntax;
 pub mod table;
 mod text;
 pub mod text_find;
+pub mod transform;
 pub mod write;
 
 #[cfg(test)]

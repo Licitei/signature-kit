@@ -54,6 +54,8 @@ use signature_kit_pdf_core::revision::{Analysis, Report, analyze, revision_compl
 use signature_kit_pdf_core::table::Table;
 use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSearch, find_text};
 #[cfg(feature = "tools")]
+use signature_kit_pdf_core::transform::{SplitDocument, from_payload, split_payload};
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::write::{Packing, create, merge};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::{book, book_index};
@@ -168,6 +170,10 @@ const FIND_TEXT_MATCH_HEADER_LEN: usize = 16;
 const FIND_CASE_INSENSITIVE: u32 = 1;
 const FIND_ACCENT_INSENSITIVE: u32 = 2;
 const FIND_OCCURRENCE_SHIFT: u32 = 8;
+#[cfg(feature = "tools")]
+const SPLIT_MAGIC: u32 = 0x5453_4450;
+#[cfg(feature = "tools")]
+const SPLIT_VERSION: u32 = 2;
 
 #[cfg(feature = "tools")]
 type MergeRequest<'data> = (Vec<&'data [u8]>, Vec<Option<Vec<u32>>>);
@@ -1066,6 +1072,22 @@ fn bytes_result(bytes: &[u8]) -> Outcome<Writer> {
 }
 
 #[cfg(feature = "tools")]
+fn encode_split(parts: &[SplitDocument]) -> Outcome<Writer> {
+    let payload = parts.iter().fold(12_usize, |total, part| {
+        total.saturating_add(8).saturating_add(part.bytes.len())
+    });
+    let mut out = Writer::with_capacity(payload);
+    out.u32(SPLIT_MAGIC);
+    out.u32(SPLIT_VERSION);
+    out.u32(len32(parts.len())?);
+    for part in parts {
+        sized_bytes(&mut out, &part.bytes)?;
+        out.u32(u32::from(part.over_budget));
+    }
+    out.done()
+}
+
+#[cfg(feature = "tools")]
 fn encode_document(info: &DocumentInfo) -> Outcome<Writer> {
     let (name_flags, failure, name): (u32, u32, &[u8]) = match &info.field_name {
         None => (0, 0, &[]),
@@ -1737,6 +1759,42 @@ pub(crate) unsafe extern "C" fn pdf_core_merge(
         )?;
         bytes_result(&output)
     }))
+}
+
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[cfg(feature = "tools")]
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_split(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| encode_split(&split_payload(bytes, payload?, &Limits::default())?)))
+}
+
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[cfg(feature = "tools")]
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_transform(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| bytes_result(&from_payload(bytes, payload?, &Limits::default())?)))
 }
 
 /// # Safety
