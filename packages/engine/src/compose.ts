@@ -151,6 +151,8 @@ export class ComposeRuntime extends Context.Service<
   ComposeRuntime,
   {
     readonly fonts: Effect.Effect<readonly ComposeFont[], ComposeError>;
+    readonly badgeFonts?: Effect.Effect<readonly ComposeFont[], ComposeError>;
+    readonly prewarmBadge?: Effect.Effect<void, ComposeError>;
     readonly render: (
       input: Effect.Success<ReturnType<typeof encodeComposition>>,
     ) => Effect.Effect<Uint8Array, ComposeError>;
@@ -180,10 +182,24 @@ export const composeWithRuntime = Effect.fn(function* (
       ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
     ),
   );
-  const fonts = yield* runtime.fonts;
-  const input = yield* encodeComposition(tree, fonts, settings);
+  return yield* renderComposition(runtime, tree, settings, runtime.fonts);
+});
+
+const renderComposition = Effect.fnUntraced(function* (
+  runtime: ComposeRuntimeService,
+  document: ComposeDocument,
+  options: ComposeOptions,
+  fonts: ComposeRuntimeService["fonts"],
+) {
+  const input = yield* encodeComposition(document, yield* fonts, options);
   return yield* runtime.render(input);
 });
+
+export const composeSignatureBadge = (
+  runtime: ComposeRuntimeService,
+  document: ComposeDocument,
+  options: Pick<ComposeOptions, "theme">,
+) => renderComposition(runtime, document, options, runtime.badgeFonts ?? runtime.fonts);
 
 export const compose = Effect.fn(function* (
   document: ComposeDocument,

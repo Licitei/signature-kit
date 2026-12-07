@@ -28,6 +28,8 @@
       "@signature-kit/engine/wasm/compose": ["../../packages/engine/src/wasm/compose.ts"],
       "@signature-kit/engine/templates": ["../../packages/engine/src/templates.ts"],
       "@signature-kit/engine/letterheads": ["../../packages/engine/src/letterheads.ts"],
+      "@signature-kit/engine/rpc-signing": ["../../packages/engine/src/rpc-signing.ts"],
+      "@signature-kit/engine/rpc-tools": ["../../packages/engine/src/rpc-tools.ts"],
       "@signature-kit/engine/rpc": ["../../packages/engine/src/rpc.ts"],
       "@signature-kit/engine/engine": ["../../packages/engine/src/engine.ts"],
       "@signature-kit/engine/pdf-signatures": ["../../packages/engine/src/pdf-signatures.ts"],
@@ -41,6 +43,9 @@
       "@signature-kit/engine/wasm/config": ["../../packages/engine/src/wasm/config.ts"],
       "@signature-kit/engine/wasm/pdf-core": ["../../packages/engine/src/wasm/pdf-core.ts"],
       "@signature-kit/engine/wasm/browser": ["../../packages/engine/src/wasm/browser.ts"],
+      "@signature-kit/engine/wasm/pdf-signing-core": [
+        "../../packages/engine/src/wasm/pdf-signing-core.ts"
+      ],
       "@signature-kit/engine/wasm/signing-browser": [
         "../../packages/engine/src/wasm/signing-browser.ts"
       ],

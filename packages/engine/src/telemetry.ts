@@ -9,7 +9,7 @@ import {
   RpcMethod,
   TelemetryBatch,
   TelemetrySpan,
-} from "./rpc.js";
+} from "./rpc-signing.js";
 
 const MAX_BYTES = 2 * 1024 * 1024;
 export const TelemetryOptionsSchema = Schema.Struct({
@@ -19,31 +19,19 @@ export const TelemetryOptionsSchema = Schema.Struct({
 export type TelemetryOptions = (typeof TelemetryOptionsSchema)["Type"];
 
 type SpanAttribute = (typeof Attribute)["Type"];
-const attributeValidators = new Map<string, (entry: unknown) => boolean>();
-for (const member of Attribute.members) {
-  const [key] = member.elements;
-  const validate = Schema.is(member);
-  for (const name of "literals" in key ? key.literals : [key.literal]) {
-    attributeValidators.set(name, validate);
-  }
-}
-
-const isAttribute = (entry: readonly [string, unknown]): entry is SpanAttribute =>
-  attributeValidators.get(entry[0])?.(entry) ?? false;
-const isSpan = Schema.is(TelemetrySpan);
-
 class BufferedSpan extends Tracer.NativeSpan {
   private droppedAttributes = 0;
 
   constructor(
     options: Parameters<Tracer.Tracer["span"]>[0],
+    private readonly isAttribute: (entry: readonly [string, unknown]) => entry is SpanAttribute,
     private readonly record: (span: unknown, droppedAttributes: number) => void,
   ) {
     super(options);
   }
 
   override attribute(key: string, value: unknown) {
-    if (isAttribute([key, value])) super.attribute(key, value);
+    if (this.isAttribute([key, value])) super.attribute(key, value);
     else this.droppedAttributes += 1;
   }
 
@@ -55,7 +43,7 @@ class BufferedSpan extends Tracer.NativeSpan {
     if (this.status._tag === "Ended") return;
     super.end(endTime, Exit.void);
     if (!this.sampled || this.name === "local.worker.TelemetryDrain") return;
-    const attributes = [...this.attributes].filter(isAttribute);
+    const attributes = [...this.attributes].filter(this.isAttribute);
     const dropped = this.droppedAttributes + this.attributes.size - attributes.length;
     this.record(
       {
@@ -87,6 +75,18 @@ export const localTelemetryLayer = (options: TelemetryOptions = {}) =>
       const { maxSpans = 512, maxBytes = 256 * 1024 } = yield* Schema.decodeUnknownEffect(
         TelemetryOptionsSchema,
       )(options).pipe(Effect.orDie);
+      const attributeValidators = new Map<string, (entry: unknown) => boolean>();
+      for (const member of Attribute.members) {
+        const [key] = member.elements;
+        const validate = Schema.is(member);
+        for (const name of "literals" in key ? key.literals : [key.literal]) {
+          attributeValidators.set(name, validate);
+        }
+      }
+
+      const isAttribute = (entry: readonly [string, unknown]): entry is SpanAttribute =>
+        attributeValidators.get(entry[0])?.(entry) ?? false;
+      const isSpan = Schema.is(TelemetrySpan);
       const entries = Array.from<Entry | undefined>({ length: maxSpans });
       let head = 0;
       let size = 0;
@@ -162,7 +162,7 @@ export const localTelemetryLayer = (options: TelemetryOptions = {}) =>
           Tracer.Tracer,
           Tracer.make({
             span: (options) =>
-              new BufferedSpan(options, (span, dropped) => {
+              new BufferedSpan(options, isAttribute, (span, dropped) => {
                 droppedAttributes += dropped;
                 if (isSpan(span)) push(span);
                 else droppedSpans += 1;
