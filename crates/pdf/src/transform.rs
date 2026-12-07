@@ -120,6 +120,12 @@ pub struct SplitDocument {
     pub over_budget: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Signatures {
+    Invalidate,
+    Preserve,
+}
+
 enum Anchor {
     External,
     Page(u32),
@@ -227,10 +233,11 @@ pub fn transform(
     limits: &Limits,
 ) -> Outcome<Vec<u8>> {
     let document = Document::open(bytes, limits)?;
-    ensure_writable(&document, options.invalidate_signatures)?;
+    let signatures = signature_policy(*options);
+    ensure_writable(&document, signatures)?;
     let mut leaves = initial_leaves(&document)?;
     for step in steps {
-        leaves = apply_step(&document, leaves, step, options.invalidate_signatures)?;
+        leaves = apply_step(&document, leaves, step, signatures)?;
     }
     if leaves.is_empty() {
         return Err(Failure::request("transform produced no pages"));
@@ -254,7 +261,7 @@ pub fn split(
     limits: &Limits,
 ) -> Outcome<Vec<SplitDocument>> {
     let document = Document::open(bytes, limits)?;
-    ensure_writable(&document, options.invalidate_signatures)?;
+    ensure_writable(&document, signature_policy(*options))?;
     let leaves = initial_leaves(&document)?;
     let groups = groups_for(&document, &leaves, plan)?;
     let budget = match plan {
@@ -446,12 +453,12 @@ fn apply_step(
     document: &Document<'_>,
     mut leaves: Vec<Leaf>,
     step: &Step,
-    invalidate_signatures: bool,
+    signatures: Signatures,
 ) -> Outcome<Vec<Leaf>> {
     match step {
         Step::Crop { pages, rectangle } => apply_crop(&mut leaves, pages, *rectangle)?,
         Step::Delete { ranges } => return apply_delete(leaves, ranges),
-        Step::Flatten => flatten_all(document, &mut leaves, invalidate_signatures)?,
+        Step::Flatten => flatten_all(document, &mut leaves, signatures)?,
         Step::InsertBlank { at, size } => return apply_insert(leaves, *at, *size),
         Step::Reorder { order } => return apply_reorder(leaves, order),
         Step::Rotate { degrees, pages } => apply_rotate(&mut leaves, pages, *degrees)?,
@@ -645,8 +652,8 @@ fn emit(document: &Document<'_>, leaves: &[Leaf]) -> Outcome<Vec<u8>> {
     write::assemble_document(document, &pages, &outline_pieces(document, &kept)?, &fields)
 }
 
-fn ensure_writable(document: &Document<'_>, invalidate: bool) -> Outcome<()> {
-    if invalidate || !contains_signature(document.bytes()) {
+fn ensure_writable(document: &Document<'_>, signatures: Signatures) -> Outcome<()> {
+    if matches!(signatures, Signatures::Invalidate) || !contains_signature(document.bytes()) {
         Ok(())
     } else {
         Err(Failure::new(
@@ -773,19 +780,15 @@ fn filter_annots(
 fn flatten_all(
     document: &Document<'_>,
     leaves: &mut [Leaf],
-    invalidate_signatures: bool,
+    signatures: Signatures,
 ) -> Outcome<()> {
     for leaf in leaves {
-        flatten_leaf(document, leaf, invalidate_signatures)?;
+        flatten_leaf(document, leaf, signatures)?;
     }
     Ok(())
 }
 
-fn flatten_leaf(
-    document: &Document<'_>,
-    leaf: &mut Leaf,
-    invalidate_signatures: bool,
-) -> Outcome<()> {
+fn flatten_leaf(document: &Document<'_>, leaf: &mut Leaf, signatures: Signatures) -> Outcome<()> {
     let Some(page) = leaf.source.as_mut() else {
         return Ok(());
     };
@@ -812,7 +815,7 @@ fn flatten_leaf(
             kept_items.push(Object::Ref(reference));
             continue;
         }
-        if field_is_signature(document, dict, 0)? && !invalidate_signatures {
+        if field_is_signature(document, dict, 0)? && matches!(signatures, Signatures::Preserve) {
             kept_items.push(Object::Ref(reference));
             continue;
         }
@@ -1504,6 +1507,14 @@ fn shared_cost(
     Ok(sizes.into_iter().collect())
 }
 
+const fn signature_policy(options: Options) -> Signatures {
+    if options.invalidate_signatures {
+        Signatures::Invalidate
+    } else {
+        Signatures::Preserve
+    }
+}
+
 fn emit_split(
     document: &Document<'_>,
     leaves: &[Leaf],
@@ -1671,7 +1682,7 @@ mod tests {
     use std::path::Path;
     use std::time::Instant;
 
-    use super::{Options, PageRange, SplitPlan, Step, from_payload, split, transform};
+    use super::{Options, PageRange, Signatures, SplitPlan, Step, from_payload, split, transform};
     use crate::deflate::zlib_compress;
     use crate::document::{Document, PageRequest, inspect};
     use crate::failure::FailureCode;
@@ -1697,9 +1708,9 @@ mod tests {
         .pages
     }
 
-    fn options(invalidate: bool) -> Options {
+    fn options(signatures: Signatures) -> Options {
         Options {
-            invalidate_signatures: invalidate,
+            invalidate_signatures: matches!(signatures, Signatures::Invalidate),
         }
     }
 
@@ -2260,8 +2271,13 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(split_failure.code, FailureCode::SignedPdf);
-        let allowed =
-            transform(SIGNED, &[], &options(true), &Limits::default()).expect("invalidate");
+        let allowed = transform(
+            SIGNED,
+            &[],
+            &options(Signatures::Invalidate),
+            &Limits::default(),
+        )
+        .expect("invalidate");
         let _reopened = Document::open(&allowed, &Limits::default()).unwrap();
     }
 

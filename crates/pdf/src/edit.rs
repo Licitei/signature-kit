@@ -19,7 +19,7 @@ use crate::num::{f64_to_i64, sort_total, widen};
 use crate::object::{Dict, ObjRef, Object, Stream};
 use crate::png::{self, Image};
 use crate::revision::{DocumentRevisions, revision_complete};
-use crate::syntax::{Parser, skip_whitespace_at};
+use crate::syntax::{Grammar, Parser, skip_whitespace_at};
 use crate::write::{Body, Changes, Packing, incremental, rewrite};
 
 const EDIT_MAGIC: u32 = 0x4445_4450;
@@ -70,6 +70,30 @@ const STANDARD_FONTS: [&[u8]; 14] = [
     b"Symbol",
     b"ZapfDingbats",
 ];
+
+#[derive(Clone, Copy)]
+enum ArrayEdit {
+    Append,
+    Remove,
+}
+
+#[derive(Clone, Copy)]
+enum Compression {
+    Flate,
+    Raw,
+}
+
+#[derive(Clone, Copy)]
+enum DictEdit {
+    Remove,
+    Set,
+}
+
+#[derive(Clone, Copy)]
+enum MissingPath {
+    Create,
+    Stop,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
@@ -296,17 +320,21 @@ impl Store<'_, '_> {
             },
             _ => Vec::new(),
         };
-        let compress = flags & CONTENT_COMPRESS != 0;
+        let compression = if flags & CONTENT_COMPRESS == 0 {
+            Compression::Raw
+        } else {
+            Compression::Flate
+        };
         let mut payload: Vec<u8> = Vec::with_capacity(data.len().saturating_add(4));
         if let Some(opener) = wrap
             && !items.is_empty()
         {
-            self.set_stream(opener, Dict::default(), b"q\n".to_vec(), false);
+            self.set_stream(opener, Dict::default(), b"q\n".to_vec(), Compression::Raw);
             items.insert(0, Object::Ref(opener));
             payload.extend_from_slice(b"\nQ\n");
         }
         payload.extend_from_slice(data);
-        self.set_stream(content, Dict::default(), payload, compress);
+        self.set_stream(content, Dict::default(), payload, compression);
         let value = if items.is_empty() {
             Object::Ref(content)
         } else {
@@ -330,13 +358,17 @@ impl Store<'_, '_> {
                     return Err(Failure::request("stream dictionary expected"));
                 };
                 let data = reader.bytes()?.to_vec();
-                let compress = reader.u32()? & STREAM_COMPRESS != 0;
-                self.set_stream(reference, dict, data, compress);
+                let compression = if reader.u32()? & STREAM_COMPRESS == 0 {
+                    Compression::Raw
+                } else {
+                    Compression::Flate
+                };
+                self.set_stream(reference, dict, data, compression);
             }
-            OP_DICT_SET => self.dict_edit(reader, true)?,
-            OP_DICT_REMOVE => self.dict_edit(reader, false)?,
-            OP_ARRAY_APPEND => self.array_edit(reader, true)?,
-            OP_ARRAY_REMOVE => self.array_edit(reader, false)?,
+            OP_DICT_SET => self.dict_edit(reader, DictEdit::Set)?,
+            OP_DICT_REMOVE => self.dict_edit(reader, DictEdit::Remove)?,
+            OP_ARRAY_APPEND => self.array_edit(reader, ArrayEdit::Append)?,
+            OP_ARRAY_REMOVE => self.array_edit(reader, ArrayEdit::Remove)?,
             OP_FLAGS_OR => self.flags_or(reader)?,
             OP_APPEND_CONTENT => self.append_content(reader)?,
             OP_PAGE_RESOURCE => self.page_resource(reader)?,
@@ -362,11 +394,11 @@ impl Store<'_, '_> {
         Ok(())
     }
 
-    fn array_edit(&mut self, reader: &mut Reader<'_>, append: bool) -> Outcome<()> {
+    fn array_edit(&mut self, reader: &mut Reader<'_>, edit: ArrayEdit) -> Outcome<()> {
         let target = reader.target()?;
         let key = reader.bytes()?.to_vec();
         let value = parse_value(reader.bytes()?)?;
-        self.edit_array(&target, &key, value, append)
+        self.edit_array(&target, &key, value, edit)
     }
 
     fn dict_at(&mut self, root: ObjRef, path: &[Step]) -> Outcome<&mut Dict> {
@@ -375,20 +407,18 @@ impl Store<'_, '_> {
         dict_of(container)
     }
 
-    fn dict_edit(&mut self, reader: &mut Reader<'_>, set: bool) -> Outcome<()> {
+    fn dict_edit(&mut self, reader: &mut Reader<'_>, edit: DictEdit) -> Outcome<()> {
         let target = reader.target()?;
         let key = reader.bytes()?.to_vec();
-        let value = if set {
-            Some(parse_value(reader.bytes()?)?)
-        } else {
-            None
+        let (value, missing) = match edit {
+            DictEdit::Set => (Some(parse_value(reader.bytes()?)?), MissingPath::Create),
+            DictEdit::Remove => (None, MissingPath::Stop),
         };
-        let (root, inner) = self.locate(&target, set)?;
+        let (root, inner) = self.locate(&target, missing)?;
         let Some(container) = navigate_mut(self.object_mut(root)?, &inner) else {
-            return if set {
-                Err(Failure::request("edit target does not exist"))
-            } else {
-                Ok(())
+            return match edit {
+                DictEdit::Set => Err(Failure::request("edit target does not exist")),
+                DictEdit::Remove => Ok(()),
             };
         };
         let dict = dict_of(container)?;
@@ -406,24 +436,28 @@ impl Store<'_, '_> {
         target: &Target,
         key: &[u8],
         value: Object,
-        append: bool,
+        edit: ArrayEdit,
     ) -> Outcome<()> {
-        let (root, inner) = self.locate(target, append)?;
+        let missing = match edit {
+            ArrayEdit::Append => MissingPath::Create,
+            ArrayEdit::Remove => MissingPath::Stop,
+        };
+        let (root, inner) = self.locate(target, missing)?;
         let current = { self.dict_at(root, &inner)?.get(key).cloned() };
         match current {
             Some(Object::Ref(reference)) => {
                 let Object::Array(items) = self.object_mut(reference)? else {
                     return Err(Failure::request("edit target is not an array"));
                 };
-                apply_array(items, value, append);
+                apply_array(items, value, edit);
             }
             Some(Object::Array(_)) => {
                 if let Some(Object::Array(items)) = dict_entry_mut(self.dict_at(root, &inner)?, key)
                 {
-                    apply_array(items, value, append);
+                    apply_array(items, value, edit);
                 }
             }
-            None if append => {
+            None if matches!(edit, ArrayEdit::Append) => {
                 self.dict_at(root, &inner)?
                     .insert(key, Object::Array(vec![value]));
             }
@@ -437,7 +471,7 @@ impl Store<'_, '_> {
         let target = reader.target()?;
         let key = reader.bytes()?.to_vec();
         let bits = reader.u32()?;
-        let (root, inner) = self.locate(&target, true)?;
+        let (root, inner) = self.locate(&target, MissingPath::Create)?;
         let current = { self.dict_at(root, &inner)?.get(&key).cloned() };
         let resolved = match current {
             Some(Object::Ref(reference)) => self.peek_value(reference, &[])?,
@@ -473,7 +507,7 @@ impl Store<'_, '_> {
         self.store_image(reference, mask, image)
     }
 
-    fn locate(&mut self, target: &Target, create: bool) -> Outcome<(ObjRef, Vec<Step>)> {
+    fn locate(&mut self, target: &Target, missing: MissingPath) -> Outcome<(ObjRef, Vec<Step>)> {
         let mut root = match target.base {
             Base::Catalog => self.root_ref()?,
             Base::Object(reference) => reference,
@@ -492,7 +526,7 @@ impl Store<'_, '_> {
                     let Step::Key(key) = step else {
                         return Err(Failure::request("edit path index is out of range"));
                     };
-                    if !create {
+                    if matches!(missing, MissingPath::Stop) {
                         return Ok((root, inner));
                     }
                     let parent = inner
@@ -556,7 +590,7 @@ impl Store<'_, '_> {
             base: Base::Page(index),
             path: vec![Step::Key(b"Resources".to_vec()), Step::Key(category)],
         };
-        let (root, inner) = self.locate(&target, true)?;
+        let (root, inner) = self.locate(&target, MissingPath::Create)?;
         let resources = self.dict_at(root, &inner)?;
         match resources.get(&name) {
             Some(existing) if *existing != value => Err(Failure::request(
@@ -609,14 +643,21 @@ impl Store<'_, '_> {
         );
     }
 
-    fn set_stream(&mut self, reference: ObjRef, dict: Dict, data: Vec<u8>, compress: bool) {
+    fn set_stream(
+        &mut self,
+        reference: ObjRef,
+        dict: Dict,
+        data: Vec<u8>,
+        compression: Compression,
+    ) {
         let mut stream_dict = dict;
-        let payload = if compress && stream_dict.get(b"Filter").is_none() {
-            stream_dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
-            zlib_compress(&data)
-        } else {
-            data
-        };
+        let payload =
+            if matches!(compression, Compression::Flate) && stream_dict.get(b"Filter").is_none() {
+                stream_dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
+                zlib_compress(&data)
+            } else {
+                data
+            };
         self.set_body(
             reference,
             Object::Stream(Stream {
@@ -703,12 +744,12 @@ impl Store<'_, '_> {
                 mask_ref,
                 image_dict(width, height, b"DeviceGray"),
                 mask,
-                true,
+                Compression::Flate,
             );
             dict.insert(b"SMask", Object::Ref(mask_ref));
-            self.set_stream(reference, dict, color, true);
+            self.set_stream(reference, dict, color, Compression::Flate);
         } else {
-            self.set_stream(reference, dict, samples, true);
+            self.set_stream(reference, dict, samples, Compression::Flate);
         }
         Ok(())
     }
@@ -858,11 +899,10 @@ fn annotation_items(document: &Document<'_>, page: &Page) -> Outcome<Option<Vec<
     Ok(document.follow(annots)?.as_array().map(<[Object]>::to_vec))
 }
 
-fn apply_array(items: &mut Vec<Object>, value: Object, append: bool) {
-    if append {
-        items.push(value);
-    } else {
-        items.retain(|item| *item != value);
+fn apply_array(items: &mut Vec<Object>, value: Object, edit: ArrayEdit) {
+    match edit {
+        ArrayEdit::Append => items.push(value),
+        ArrayEdit::Remove => items.retain(|item| *item != value),
     }
 }
 
@@ -1164,7 +1204,7 @@ fn page_annotations(
 }
 
 fn parse_value(syntax: &[u8]) -> Outcome<Object> {
-    let mut parser = Parser::new(syntax, 0, MAX_SYNTAX_NESTING, true);
+    let mut parser = Parser::new(syntax, 0, MAX_SYNTAX_NESTING, Grammar::Object);
     let object = parser
         .parse_object()
         .map_err(|failure| Failure::request(failure.reason))?;
@@ -1278,7 +1318,7 @@ mod tests {
     use crate::object::Resolver;
     use crate::revision::{Analysis, analyze};
     use crate::test_pdf::{build, document, page, stream_object, text};
-    use crate::write::merge;
+    use crate::write::{Widgets, merge};
 
     #[derive(Default)]
     struct Ops {
@@ -2040,7 +2080,7 @@ mod tests {
         let merged = merge(
             &[&first, &second],
             &[Some(vec![0]), None],
-            true,
+            Widgets::Drop,
             Packing::Classic,
             &limits(),
         )
@@ -2075,7 +2115,7 @@ mod tests {
         let packed = merge(
             &[&second],
             &[Some(vec![1])],
-            false,
+            Widgets::Keep,
             Packing::ObjectStreams,
             &limits(),
         )

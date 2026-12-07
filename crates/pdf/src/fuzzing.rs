@@ -13,17 +13,17 @@ use crate::function::Function;
 use crate::glyph::parse_type1;
 use crate::inflate::{inflate, inflate_prefix};
 use crate::inspection::{InspectOptions, Limits};
-use crate::jpeg_decode::Decoder;
+use crate::jpeg_decode::{ColorTransform, Decoder};
 use crate::jpeg_transcode::transcode;
 use crate::layout::{self, TextOptions};
-use crate::lazy::{Lazy, Plan, Tuning};
+use crate::lazy::{Lazy, Plan, Purpose, Recovery, Tuning};
 use crate::object::{Object, Resolver, Stream};
-use crate::pdf_cipher::{aes_cbc, rc4};
+use crate::pdf_cipher::{Direction, aes_cbc, rc4};
 use crate::png;
 use crate::render;
 use crate::revision::{Analysis, analyze, revision_complete};
-use crate::syntax::{ContentLexer, Parser, find_bytes, parse_indirect_object};
-use crate::write::{Packing, merge};
+use crate::syntax::{ContentLexer, Grammar, Parser, find_bytes, parse_indirect_object};
+use crate::write::{Packing, Widgets, merge};
 
 const EDIT_MAGIC: u32 = 0x4445_4450;
 const EDIT_VERSION: u32 = 1;
@@ -101,8 +101,16 @@ pub fn tables(data: &[u8]) {
         data,
         PageRequest::Indexes(None),
         &layout::text_limits(),
-        bits & 1 == 1,
-        bits & 2 == 2,
+        if bits & 1 == 1 {
+            layout::TableMerge::AcrossPages
+        } else {
+            layout::TableMerge::PerPage
+        },
+        if bits & 2 == 2 {
+            layout::RunningContent::Drop
+        } else {
+            layout::RunningContent::Keep
+        },
     ));
 }
 
@@ -164,7 +172,11 @@ pub fn edit_and_merge(data: &[u8]) {
     if let Ok(output) = merge(
         &[data, data],
         &selections,
-        bits & 16 == 16,
+        if bits & 16 == 16 {
+            Widgets::Drop
+        } else {
+            Widgets::Keep
+        },
         packing,
         &Limits::default(),
     ) {
@@ -194,32 +206,31 @@ fn lazy_matches_eager(data: &[u8]) {
         .round_cap()
         .saturating_add(data.len().div_ceil(4096))
         .saturating_add(8);
-    let settled =
-        (0..bound).any(
-            |_| match lazy.plan_with_recovery(request, false, &limits, false) {
-                Plan::Need(ranges) | Plan::Full(ranges) if !ranges.is_empty() => {
-                    for range in ranges {
-                        let slice = data.get(range.clone());
-                        assert!(slice.is_some(), "lazy planned an out-of-bounds range");
-                        let fed = slice.is_some_and(|bytes| lazy.feed(range.start, bytes));
-                        assert!(fed, "lazy rejected its own planned range");
-                    }
-                    false
+    let settled = (0..bound).any(|_| {
+        match lazy.plan_with_recovery(request, Purpose::Text, &limits, Recovery::Lazy) {
+            Plan::Need(ranges) | Plan::Full(ranges) if !ranges.is_empty() => {
+                for range in ranges {
+                    let slice = data.get(range.clone());
+                    assert!(slice.is_some(), "lazy planned an out-of-bounds range");
+                    let fed = slice.is_some_and(|bytes| lazy.feed(range.start, bytes));
+                    assert!(fed, "lazy rejected its own planned range");
                 }
-                Plan::Ready => match lazy.execute(&limits, |opened, pages| {
-                    layout::opened_text(opened, pages, &limits, options)
-                }) {
-                    Ok(Some(pages)) => {
-                        let eager = layout::document_text(data, request, &limits, options);
-                        assert_eq!(eager.ok(), Some(pages), "lazy text differs from eager text");
-                        true
-                    }
-                    Ok(None) => false,
-                    Err(_) => true,
-                },
-                Plan::Need(_) | Plan::Full(_) | Plan::Failed(_) | Plan::Fallback => true,
+                false
+            }
+            Plan::Ready => match lazy.execute(&limits, |opened, pages| {
+                layout::opened_text(opened, pages, &limits, options)
+            }) {
+                Ok(Some(pages)) => {
+                    let eager = layout::document_text(data, request, &limits, options);
+                    assert_eq!(eager.ok(), Some(pages), "lazy text differs from eager text");
+                    true
+                }
+                Ok(None) => false,
+                Err(_) => true,
             },
-        );
+            Plan::Need(_) | Plan::Full(_) | Plan::Failed(_) | Plan::Fallback => true,
+        }
+    });
     assert!(settled, "lazy planner did not settle within its round cap");
 }
 
@@ -262,7 +273,14 @@ fn font_program(data: &[u8]) {
     }
     for code in 0..=u8::MAX {
         let _: Option<&[u8]> = program.builtin_name(code);
-        let _: Option<u16> = program.code_to_gid(u32::from(code), code & 1 == 1);
+        let _: Option<u16> = program.code_to_gid(
+            u32::from(code),
+            if code & 1 == 1 {
+                crate::fontprog::CharacterSet::Symbolic
+            } else {
+                crate::fontprog::CharacterSet::StandardLatin
+            },
+        );
     }
 }
 
@@ -308,7 +326,7 @@ fn ciphers(data: &[u8]) {
     let mut stream = body.to_vec();
     rc4(&mut stream, key);
     let mut blocks = body.to_vec();
-    let _: Option<()> = aes_cbc(&mut blocks, key, *key, true);
+    let _: Option<()> = aes_cbc(&mut blocks, key, *key, Direction::Decrypt);
 }
 
 fn content(data: &[u8]) {
@@ -330,7 +348,11 @@ fn jpeg(data: &[u8]) {
     else {
         return;
     };
-    let transform = flags & 1 == 1;
+    let transform = if flags & 1 == 1 {
+        ColorTransform::YCbCr
+    } else {
+        ColorTransform::Untransformed
+    };
     let Some(decoder) = Decoder::new(body, transform) else {
         return;
     };
@@ -379,6 +401,6 @@ pub fn decoders(data: &[u8]) {
         7 => ciphers(rest),
         8 => content(rest),
         9 => jpeg(rest),
-        _ => drop(Parser::new(rest, 0, 64, true).parse_object()),
+        _ => drop(Parser::new(rest, 0, 64, Grammar::Object).parse_object()),
     }
 }

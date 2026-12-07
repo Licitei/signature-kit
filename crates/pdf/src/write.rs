@@ -43,6 +43,16 @@ pub enum Packing {
     ObjectStreams,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the internal ABI shares these variants with the WASM crate"
+)]
+pub enum Widgets {
+    Drop,
+    Keep,
+}
+
 type Fetch<'call> = dyn Fn(ObjRef) -> Outcome<Option<Rc<Body>>> + 'call;
 type Remap<'call> = dyn Fn(ObjRef) -> Object + 'call;
 type XrefRow = (u32, u16, XrefEntry);
@@ -52,6 +62,12 @@ struct Written {
     base: usize,
     entries: Vec<(u32, u16, XrefEntry)>,
     out: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum XrefForm {
+    Stream,
+    Table,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +162,7 @@ impl Composition {
                 }),
             );
         }
-        written.xref(&trailer, None, false, 0);
+        written.xref(&trailer, None, XrefForm::Table, 0);
         written.out
     }
 
@@ -213,7 +229,7 @@ impl Written {
         self.base.saturating_add(self.out.len())
     }
 
-    fn xref(&mut self, trailer: &Dict, previous: Option<usize>, as_stream: bool, number: u32) {
+    fn xref(&mut self, trailer: &Dict, previous: Option<usize>, form: XrefForm, number: u32) {
         let start = self.offset();
         let mut dict = trailer.clone();
         match previous {
@@ -223,7 +239,7 @@ impl Written {
             ),
             None => self.entries.push((0, u16::MAX, XrefEntry::Free)),
         }
-        if as_stream {
+        if form == XrefForm::Stream {
             self.entries.push((number, 0, XrefEntry::Offset(start)));
         }
         let mut order: Vec<[u64; 4]> = self
@@ -254,10 +270,9 @@ impl Written {
             .and_then(|value| u32::try_from(value).ok())
             .unwrap_or(0);
         dict.insert(b"Size", Object::Integer(i64::from(size.max(current))));
-        if as_stream {
-            self.xref_stream(dict, number, start);
-        } else {
-            self.xref_table(&dict);
+        match form {
+            XrefForm::Stream => self.xref_stream(dict, number, start),
+            XrefForm::Table => self.xref_table(&dict),
         }
         self.out.extend_from_slice(b"startxref\n");
         push_unsigned(&mut self.out, u64::try_from(start).unwrap_or(0));
@@ -404,12 +419,7 @@ impl Graph {
             b"ID",
             Object::Array(vec![Object::String(digest.clone()), Object::String(digest)]),
         );
-        written.xref(
-            &final_trailer,
-            None,
-            layout == Packing::ObjectStreams,
-            xref_number,
-        );
+        written.xref(&final_trailer, None, xref_form(layout), xref_number);
         Ok(written.out)
     }
 
@@ -488,12 +498,7 @@ impl<'data> MergeOutput<'data> {
             b"ID",
             Object::Array(vec![Object::String(digest.clone()), Object::String(digest)]),
         );
-        written.xref(
-            &final_trailer,
-            None,
-            layout == Packing::ObjectStreams,
-            xref_number,
-        );
+        written.xref(&final_trailer, None, xref_form(layout), xref_number);
         written.out
     }
 
@@ -770,9 +775,14 @@ pub(crate) fn incremental_update(
     let previous = document
         .startxref()
         .ok_or_else(|| Failure::invalid("missing startxref for incremental update"))?;
-    let previous_is_stream = !original
+    let previous_form = if original
         .get(previous..)
-        .is_some_and(|rest| rest.starts_with(b"xref"));
+        .is_some_and(|rest| rest.starts_with(b"xref"))
+    {
+        XrefForm::Table
+    } else {
+        XrefForm::Stream
+    };
     let appended: usize = changed
         .0
         .iter()
@@ -829,7 +839,7 @@ pub(crate) fn incremental_update(
             Object::Array(vec![first.clone(), Object::String(digest)]),
         );
     }
-    written.xref(&trailer, Some(previous), previous_is_stream, size);
+    written.xref(&trailer, Some(previous), previous_form, size);
     Ok((written.out, tracked_offset))
 }
 
@@ -890,7 +900,7 @@ pub(crate) fn rewrite(
 pub fn merge(
     sources: &[&[u8]],
     selections: &[Option<Vec<u32>>],
-    drop_widgets: bool,
+    widgets: Widgets,
     layout: Packing,
     limits: &Limits,
 ) -> Outcome<Vec<u8>> {
@@ -921,7 +931,7 @@ pub fn merge(
             planned.push(number);
         }
         for (page, number) in pages.iter().zip(planned) {
-            let dict = flatten_page(&document, page, drop_widgets)?;
+            let dict = flatten_page(&document, page, widgets)?;
             let mut page_dict = copier.copy_dict(&dict, &mut output)?;
             page_dict.insert(
                 b"Parent",
@@ -1238,7 +1248,7 @@ fn fingerprint(bytes: &[u8], salt: usize) -> Vec<u8> {
     digest
 }
 
-fn flatten_page(document: &Document<'_>, page: &Page, drop_widgets: bool) -> Outcome<Dict> {
+fn flatten_page(document: &Document<'_>, page: &Page, widgets: Widgets) -> Outcome<Dict> {
     let mut dict = page.dict.clone();
     dict.entries.retain(|(key, _)| key.as_slice() != b"Parent");
     if dict.get(b"MediaBox").is_none() {
@@ -1253,7 +1263,9 @@ fn flatten_page(document: &Document<'_>, page: &Page, drop_widgets: bool) -> Out
     if dict.get(b"Resources").is_none() {
         dict.insert(b"Resources", page.resources_for_write());
     }
-    if drop_widgets && let Some(annots) = dict.get(b"Annots").cloned() {
+    if widgets == Widgets::Drop
+        && let Some(annots) = dict.get(b"Annots").cloned()
+    {
         let resolved = document.follow(&annots)?;
         let mut kept: Vec<Object> = Vec::new();
         for item in resolved.as_array().unwrap_or_default() {
@@ -1533,6 +1545,13 @@ fn stream_bytes<'out>(document: &'out Document<'_>, body: &'out Body) -> Outcome
 fn token(out: &mut Vec<u8>, text: &[u8]) {
     separate(out);
     out.extend_from_slice(text);
+}
+
+const fn xref_form(layout: Packing) -> XrefForm {
+    match layout {
+        Packing::Classic => XrefForm::Table,
+        Packing::ObjectStreams => XrefForm::Stream,
+    }
 }
 
 fn widen_index(value: u32) -> usize {

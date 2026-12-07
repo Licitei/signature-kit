@@ -116,6 +116,12 @@ impl<'data> Iterator for Lexer<'data> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum CidMapping {
+    Cid,
+    Notdef,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum RangeDest {
     Incrementing(Box<[u32]>),
@@ -352,7 +358,7 @@ impl<'data> CMapParser<'data> {
         }
     }
 
-    fn cid_chars(&mut self, notdef: bool) {
+    fn cid_chars(&mut self, mapping: CidMapping) {
         while let Some(Token::Hex(source)) = self.lexer.next() {
             let Some(Token::Int(cid)) = self.lexer.next() else {
                 break;
@@ -367,12 +373,12 @@ impl<'data> CMapParser<'data> {
                     high: code,
                     cid: cid_u32,
                 };
-                self.push_cid(notdef, range);
+                self.push_cid(mapping, range);
             }
         }
     }
 
-    fn cid_ranges(&mut self, notdef: bool) {
+    fn cid_ranges(&mut self, mapping: CidMapping) {
         while let Some(Token::Hex(low)) = self.lexer.next() {
             let (Some(Token::Hex(high)), Some(Token::Int(cid))) =
                 (self.lexer.next(), self.lexer.next())
@@ -392,7 +398,7 @@ impl<'data> CMapParser<'data> {
                     high: end,
                     cid: inner_cid,
                 };
-                self.push_cid(notdef, range);
+                self.push_cid(mapping, range);
             }
         }
     }
@@ -449,10 +455,10 @@ impl<'data> CMapParser<'data> {
                 Token::Keyword(b"begincodespacerange") => self.codespace_ranges(),
                 Token::Keyword(b"beginbfchar") => self.bf_chars(),
                 Token::Keyword(b"beginbfrange") => self.bf_ranges(),
-                Token::Keyword(b"begincidchar") => self.cid_chars(false),
-                Token::Keyword(b"beginnotdefchar") => self.cid_chars(true),
-                Token::Keyword(b"begincidrange") => self.cid_ranges(false),
-                Token::Keyword(b"beginnotdefrange") => self.cid_ranges(true),
+                Token::Keyword(b"begincidchar") => self.cid_chars(CidMapping::Cid),
+                Token::Keyword(b"beginnotdefchar") => self.cid_chars(CidMapping::Notdef),
+                Token::Keyword(b"begincidrange") => self.cid_ranges(CidMapping::Cid),
+                Token::Keyword(b"beginnotdefrange") => self.cid_ranges(CidMapping::Notdef),
                 Token::Hex(_)
                 | Token::Int(_)
                 | Token::Keyword(_)
@@ -466,11 +472,10 @@ impl<'data> CMapParser<'data> {
         self.out
     }
 
-    fn push_cid(&mut self, notdef: bool, range: CidRange) {
-        if notdef {
-            self.out.notdef.push(range);
-        } else {
-            self.out.cid_ranges.push(range);
+    fn push_cid(&mut self, mapping: CidMapping, range: CidRange) {
+        match mapping {
+            CidMapping::Cid => self.out.cid_ranges.push(range),
+            CidMapping::Notdef => self.out.notdef.push(range),
         }
     }
 
@@ -489,6 +494,12 @@ enum Kind {
     Identity,
     Ucs2,
     Utf16,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WritingMode {
+    Horizontal,
+    Vertical,
 }
 
 #[derive(Clone, Debug)]
@@ -536,8 +547,8 @@ impl CMap {
         &self.codespace
     }
 
-    pub(crate) const fn identity(vertical: bool) -> Self {
-        Self::with_kind(Kind::Identity, vertical)
+    pub(crate) const fn identity(mode: WritingMode) -> Self {
+        Self::with_kind(Kind::Identity, mode)
     }
 
     pub(crate) fn is_empty_table(&self) -> bool {
@@ -575,11 +586,11 @@ impl CMap {
     }
 
     pub(crate) fn predefined(name: &[u8]) -> Option<Self> {
-        let vertical = match name {
-            b"Identity-H" => return Some(Self::identity(false)),
-            b"Identity-V" => return Some(Self::identity(true)),
-            _ if name.ends_with(b"-V") => true,
-            _ if name.ends_with(b"-H") => false,
+        let mode = match name {
+            b"Identity-H" => return Some(Self::identity(WritingMode::Horizontal)),
+            b"Identity-V" => return Some(Self::identity(WritingMode::Vertical)),
+            _ if name.ends_with(b"-V") => WritingMode::Vertical,
+            _ if name.ends_with(b"-H") => WritingMode::Horizontal,
             _ => return None,
         };
         if !name.starts_with(b"Uni") {
@@ -587,9 +598,9 @@ impl CMap {
         }
         let contains = |needle: &[u8]| name.windows(needle.len()).any(|window| window == needle);
         if contains(b"UCS2") {
-            Some(Self::with_kind(Kind::Ucs2, vertical))
+            Some(Self::with_kind(Kind::Ucs2, mode))
         } else if contains(b"UTF16") {
-            Some(Self::with_kind(Kind::Utf16, vertical))
+            Some(Self::with_kind(Kind::Utf16, mode))
         } else {
             None
         }
@@ -660,14 +671,14 @@ impl CMap {
             .or_else(|| find_range(&self.notdef, length_u8, code).map(|range| range.cid))
     }
 
-    const fn with_kind(kind: Kind, vertical: bool) -> Self {
+    const fn with_kind(kind: Kind, mode: WritingMode) -> Self {
         Self {
             kind,
             codespace: Vec::new(),
             cid_ranges: Vec::new(),
             notdef: Vec::new(),
             parent: None,
-            vertical,
+            vertical: matches!(mode, WritingMode::Vertical),
         }
     }
 
@@ -687,8 +698,8 @@ impl CMap {
         self
     }
 
-    pub(crate) const fn with_vertical(mut self, vertical: bool) -> Self {
-        self.vertical = vertical;
+    pub(crate) const fn with_writing_mode(mut self, mode: WritingMode) -> Self {
+        self.vertical = matches!(mode, WritingMode::Vertical);
         self
     }
 }
@@ -1054,7 +1065,7 @@ mod tests {
 
     #[test]
     fn parent_depth_is_bounded() {
-        let mut cmap = CMap::identity(false);
+        let mut cmap = CMap::identity(WritingMode::Horizontal);
         for _ in 0_i32..16_i32 {
             cmap = CMap::parse(b"", &limits()).cmap.with_parent(cmap);
         }

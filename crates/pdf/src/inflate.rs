@@ -41,6 +41,13 @@ const FAST_SIZE: usize = 1 << FAST_BITS;
 
 const FAST_MASK: u64 = (1 << FAST_BITS) - 1;
 const MAX_SYMBOLS: usize = 288;
+
+#[derive(Clone, Copy)]
+enum OutputLimit {
+    Reject,
+    Truncate,
+}
+
 struct Huffman {
     counts: [u16; MAX_BITS + 1],
     fast: [u32; FAST_SIZE],
@@ -229,8 +236,8 @@ impl Huffman {
     }
 }
 
-fn partial_or_err(err: Failure, out: &[u8], truncate: bool) -> Outcome<Vec<u8>> {
-    if err.code == FailureCode::LimitExceeded && !truncate {
+fn partial_or_err(err: Failure, out: &[u8], limit: OutputLimit) -> Outcome<Vec<u8>> {
+    if err.code == FailureCode::LimitExceeded && matches!(limit, OutputLimit::Reject) {
         return Err(err);
     }
     if out.is_empty() {
@@ -509,11 +516,11 @@ fn skip_zlib_header(data: &[u8]) -> usize {
 }
 
 pub(crate) fn inflate(data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
-    inflate_with(data, max_output, false)
+    inflate_with(data, max_output, OutputLimit::Reject)
 }
 
 pub(crate) fn inflate_prefix(data: &[u8], len: usize) -> Outcome<Vec<u8>> {
-    inflate_with(data, len, true)
+    inflate_with(data, len, OutputLimit::Truncate)
 }
 
 fn presize(out: &mut Vec<u8>, consumed: usize, total: usize, max: usize) {
@@ -539,8 +546,8 @@ fn presize(out: &mut Vec<u8>, consumed: usize, total: usize, max: usize) {
     }
 }
 
-fn inflate_with(data: &[u8], max_output: usize, truncate: bool) -> Outcome<Vec<u8>> {
-    let mut out = inflate_unsized(data, max_output, truncate)?;
+fn inflate_with(data: &[u8], max_output: usize, limit: OutputLimit) -> Outcome<Vec<u8>> {
+    let mut out = inflate_unsized(data, max_output, limit)?;
     if out.len() >= SLACK_FROM_BYTES {
         out.shrink_to(out.len().saturating_add(TAIL_SLACK));
     } else {
@@ -549,7 +556,7 @@ fn inflate_with(data: &[u8], max_output: usize, truncate: bool) -> Outcome<Vec<u
     Ok(out)
 }
 
-fn inflate_unsized(data: &[u8], max_output: usize, truncate: bool) -> Outcome<Vec<u8>> {
+fn inflate_unsized(data: &[u8], max_output: usize, limit: OutputLimit) -> Outcome<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len().saturating_mul(4).min(max_output));
     let skip = skip_zlib_header(data);
     let payload = data.get(skip..).map_or(data, |slice| slice);
@@ -579,12 +586,12 @@ fn inflate_unsized(data: &[u8], max_output: usize, truncate: bool) -> Outcome<Ve
                     return partial_or_err(
                         Failure::invalid("stored block len mismatch"),
                         &out,
-                        truncate,
+                        limit,
                     );
                 }
                 let len = widen(len_bits);
                 if let Err(err) = bits.copy_stored_bytes(&mut out, len, max_output) {
-                    return partial_or_err(err, &out, truncate);
+                    return partial_or_err(err, &out, limit);
                 }
             }
             1 => {
@@ -592,12 +599,12 @@ fn inflate_unsized(data: &[u8], max_output: usize, truncate: bool) -> Outcome<Ve
                     fixed = Some(fixed_trees()?);
                 }
                 let Some((lit, dist)) = &fixed else {
-                    return partial_or_err(Failure::invalid("fixed huffman trees"), &out, truncate);
+                    return partial_or_err(Failure::invalid("fixed huffman trees"), &out, limit);
                 };
                 match inflate_block(&mut bits, &mut out, max_output, lit, dist) {
                     Ok(true) => {}
                     Ok(false) => return Ok(out),
-                    Err(err) => return partial_or_err(err, &out, truncate),
+                    Err(err) => return partial_or_err(err, &out, limit),
                 }
             }
             2 => {
@@ -606,15 +613,11 @@ fn inflate_unsized(data: &[u8], max_output: usize, truncate: bool) -> Outcome<Ve
                 match inflate_block(&mut bits, &mut out, max_output, lit, dist) {
                     Ok(true) => {}
                     Ok(false) => return Ok(out),
-                    Err(err) => return partial_or_err(err, &out, truncate),
+                    Err(err) => return partial_or_err(err, &out, limit),
                 }
             }
             _ => {
-                return partial_or_err(
-                    Failure::invalid("invalid deflate block type"),
-                    &out,
-                    truncate,
-                );
+                return partial_or_err(Failure::invalid("invalid deflate block type"), &out, limit);
             }
         }
     }
@@ -804,6 +807,11 @@ mod tests {
         ];
         let out = inflate(&data, 1024).expect("inflate");
         assert_eq!(out, b"hello world");
+        assert_eq!(inflate(&data, 11).unwrap(), b"hello world");
+        assert_eq!(
+            inflate(&data, 10).unwrap_err().code,
+            FailureCode::LimitExceeded
+        );
     }
 }
 

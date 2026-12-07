@@ -15,6 +15,18 @@ const UNSENT: u8 = 255;
 pub(crate) type Block = [i16; 64];
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum ColorTransform {
+    Untransformed,
+    YCbCr,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Coding {
+    Progressive,
+    Sequential,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Plane {
     pub(crate) height: usize,
     pub(crate) horizontal: usize,
@@ -40,7 +52,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    fn parse(data: &[u8], progressive: bool) -> Option<Self> {
+    fn parse(data: &[u8], coding: Coding) -> Option<Self> {
         let [
             8,
             height_hi,
@@ -102,7 +114,7 @@ impl Frame {
             width,
             mcu_columns: width.div_ceil(luma.horizontal * 8),
             mcu_rows: height.div_ceil(luma.vertical * 8),
-            progressive,
+            progressive: matches!(coding, Coding::Progressive),
         })
     }
 
@@ -405,7 +417,7 @@ impl<'data, 'tables> ScanState<'data, 'tables> {
         band: &mut [i16],
         table: &Huffman,
         low: u8,
-        progressive: bool,
+        coding: Coding,
     ) -> Option<()> {
         if self.eob > 0 {
             self.eob -= 1;
@@ -419,7 +431,7 @@ impl<'data, 'tables> ScanState<'data, 'tables> {
             match size {
                 0 if run == 15 => pos += 16,
                 0 => {
-                    if progressive {
+                    if matches!(coding, Coding::Progressive) {
                         self.eob = (1_u32 << run) + self.bits.take(u32::from(symbol >> 4_i32))? - 1;
                     } else if run != 0 {
                         return None;
@@ -480,7 +492,7 @@ impl<'data, 'tables> ScanState<'data, 'tables> {
         block: &mut Block,
         selector: &Selector,
         scan: &Scan,
-        progressive: bool,
+        coding: Coding,
     ) -> Option<()> {
         if scan.first == 0 {
             self.dc(block, selector, scan)?;
@@ -490,7 +502,7 @@ impl<'data, 'tables> ScanState<'data, 'tables> {
             let band = block.get_mut(first..=scan.last)?;
             let huffman = self.tables.ac[selector.ac].as_ref()?;
             if scan.high == 0 {
-                self.ac_first(band, huffman, scan.low, progressive)?;
+                self.ac_first(band, huffman, scan.low, coding)?;
             } else {
                 self.ac_refine(band, huffman, scan.low)?;
             }
@@ -633,7 +645,12 @@ impl<'data> Decoder<'data> {
                         for y in 0..component.plane.vertical {
                             for x in 0..component.plane.horizontal {
                                 let mut block = [0; 64];
-                                state.block(&mut block, selector, &self.scan, false)?;
+                                state.block(
+                                    &mut block,
+                                    selector,
+                                    &self.scan,
+                                    Coding::Sequential,
+                                )?;
                                 event(RowEvent::Block {
                                     index: selector.index,
                                     x: col * component.plane.horizontal + x,
@@ -713,7 +730,7 @@ impl<'data> Decoder<'data> {
         self.tables.quant[self.frame.components.first()?.quant].as_ref()
     }
 
-    pub(crate) fn new(bytes: &'data [u8], color_transform: bool) -> Option<Self> {
+    pub(crate) fn new(bytes: &'data [u8], transform: ColorTransform) -> Option<Self> {
         let mut data = bytes.strip_prefix(&[255, 216])?;
         let mut frame = None;
         let mut tables = Tables::default();
@@ -721,7 +738,14 @@ impl<'data> Decoder<'data> {
             let code = marker(&mut data)?;
             let body = segment(&mut data)?;
             match code {
-                0xc0..=0xc2 if frame.is_none() => frame = Some(Frame::parse(body, code == 0xc2)?),
+                0xc0..=0xc2 if frame.is_none() => {
+                    let coding = if code == 0xc2 {
+                        Coding::Progressive
+                    } else {
+                        Coding::Sequential
+                    };
+                    frame = Some(Frame::parse(body, coding)?);
+                }
                 0xda => {
                     let image = frame?;
                     let scan = Scan::parse(body, &image)?;
@@ -732,7 +756,8 @@ impl<'data> Decoder<'data> {
                         tables,
                     };
                     return (decoder.compatible_color()
-                        && (color_transform || decoder.frame.components.len() == 1))
+                        && (matches!(transform, ColorTransform::YCbCr)
+                            || decoder.frame.components.len() == 1))
                         .then_some(decoder);
                 }
                 _ => tables.segment(code, body)?,
@@ -757,6 +782,11 @@ impl<'data> Decoder<'data> {
         } else {
             (self.frame.mcu_columns, self.frame.mcu_rows)
         };
+        let coding = if self.frame.progressive {
+            Coding::Progressive
+        } else {
+            Coding::Sequential
+        };
         let mut state = ScanState::new(self.data, &self.tables);
         for row in 0..rows {
             for col in 0..cols {
@@ -772,12 +802,7 @@ impl<'data> Decoder<'data> {
                     for y in 0..vertical {
                         for x in 0..horizontal {
                             let offset = (row * vertical + y) * grid.stride + col * horizontal + x;
-                            state.block(
-                                &mut grid.blocks[offset],
-                                selector,
-                                scan,
-                                self.frame.progressive,
-                            )?;
+                            state.block(&mut grid.blocks[offset], selector, scan, coding)?;
                         }
                     }
                 }
@@ -931,7 +956,7 @@ mod tests {
     }
 
     fn decode_planes(bytes: &[u8]) -> Option<Vec<(Plane, Vec<u8>)>> {
-        let decoder = Decoder::new(bytes, true)?;
+        let decoder = Decoder::new(bytes, ColorTransform::YCbCr)?;
         let mut planes: Vec<(Plane, Vec<u8>)> = decoder
             .frame
             .planes()
@@ -1046,12 +1071,15 @@ mod tests {
                 body[1..3].copy_from_slice(&height.to_be_bytes());
                 body[3..5].copy_from_slice(&width.to_be_bytes());
             });
-            assert!(Decoder::new(&patched, true).is_none(), "{width}x{height}");
+            assert!(
+                Decoder::new(&patched, ColorTransform::YCbCr).is_none(),
+                "{width}x{height}"
+            );
         }
         let patched = with_segment(source, 0xc2, |body| {
             body[1..5].copy_from_slice(&[0x27, 0x10, 0x27, 0x10]);
         });
-        let decoder = Decoder::new(&patched, true).unwrap();
+        let decoder = Decoder::new(&patched, ColorTransform::YCbCr).unwrap();
         assert_eq!(
             (decoder.frame.width, decoder.frame.height),
             (10_000, 10_000)
@@ -1081,7 +1109,7 @@ mod tests {
         let missing_table = with_segment(baseline, 0xda, |body| body[2] = 0x33);
         assert!(decode_planes(&missing_table).is_none());
         let wrong_component = with_segment(baseline, 0xda, |body| body[1] = 9);
-        assert!(Decoder::new(&wrong_component, true).is_none());
+        assert!(Decoder::new(&wrong_component, ColorTransform::YCbCr).is_none());
         let restart_removed = with_segment(FIXTURES[2].jpeg, 0xdd, |body| body[1] = 0);
         assert!(decode_planes(&restart_removed).is_none());
     }
@@ -1111,7 +1139,7 @@ mod tests {
                 };
                 drop(decode_planes(&corrupted));
                 corrupted.resize(corrupted.len().max(1024), 0);
-                let Some(decoder) = Decoder::new(&corrupted, true) else {
+                let Some(decoder) = Decoder::new(&corrupted, ColorTransform::YCbCr) else {
                     continue;
                 };
                 let input = (decoder.frame.width, decoder.frame.height);
@@ -1127,7 +1155,7 @@ mod tests {
                     input,
                     output,
                     Some(60),
-                    true,
+                    ColorTransform::YCbCr,
                 ));
             }
         }
