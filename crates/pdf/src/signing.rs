@@ -2,6 +2,7 @@ use alloc::rc::Rc;
 use core::fmt::Write as _;
 use std::collections::{HashMap, HashSet};
 
+use super::form_import::{badge_form, import_form};
 use super::{
     Base, Changes, Dict, Document, Failure, Limits, MAX_ANNOTATIONS, MAX_FIELD_CHARACTERS,
     MAX_FIELD_DEPTH, MAX_FIELD_NAME, MAX_FIELD_NODES, MAX_SIGNATURE_CONTENTS, ObjRef, Object,
@@ -156,6 +157,11 @@ struct FieldContext<'field> {
     value: Option<&'field Object>,
 }
 
+struct WrittenAppearance {
+    form: ObjRef,
+    links: Vec<super::form_import::ImportedLink>,
+}
+
 #[derive(Debug)]
 enum Selection<'data> {
     Create(NewField<'data>),
@@ -187,6 +193,7 @@ struct Appearance<'data> {
     border: Option<Border>,
     image: Option<Image<'data>>,
     lines: Vec<Line<'data>>,
+    vector: Option<&'data [u8]>,
 }
 
 #[derive(Debug)]
@@ -597,8 +604,18 @@ fn read_color(reader: &mut Reader<'_>) -> Outcome<Color> {
 }
 
 fn read_appearance<'data>(reader: &mut Reader<'data>) -> Outcome<Option<Appearance<'data>>> {
-    if !reader.flag()? {
-        return Ok(None);
+    match reader.u32()? {
+        0 => return Ok(None),
+        1 => (),
+        2 => {
+            return Ok(Some(Appearance {
+                border: None,
+                image: None,
+                lines: Vec::new(),
+                vector: Some(reader.bytes()?),
+            }));
+        }
+        _ => return Err(Failure::request("unknown signature appearance")),
     }
     let count = reader.u32()?;
     if count > MAX_APPEARANCE_LINES {
@@ -645,6 +662,7 @@ fn read_appearance<'data>(reader: &mut Reader<'data>) -> Outcome<Option<Appearan
         border,
         image,
         lines,
+        vector: None,
     }))
 }
 
@@ -1106,6 +1124,8 @@ fn write_widget(
     widget: &Widget,
     appearance: Option<&Appearance<'_>>,
     tree: &FieldTree<'_, '_>,
+    limits: &Limits,
+    allow_links: bool,
 ) -> Outcome<()> {
     let reference = widget
         .reference
@@ -1114,12 +1134,15 @@ fn write_widget(
         .page
         .ok_or_else(|| Failure::request("signature widget has no page"))?;
     let page_ref = store.page_ref(page)?;
+    let mut imported_links = Vec::new();
     let normal = match appearance {
         Some(spec) => {
             let rect = widget
                 .rect
                 .ok_or_else(|| Failure::request("signature widget has no rectangle"))?;
-            Some(write_appearance(store, objects, dimensions(rect)?, spec)?)
+            let imported = write_appearance(store, objects, rect, spec, limits, tree)?;
+            imported_links = imported.links;
+            Some(imported.form)
         }
         None => None,
     };
@@ -1140,19 +1163,80 @@ fn write_widget(
             true,
         )?;
     }
+    for link in imported_links.into_iter().filter(|_| allow_links) {
+        let link_reference = objects.reserve()?;
+        let uri = Object::String(link.uri.into_bytes());
+        store.set_body(
+            link_reference,
+            Object::Dict(dictionary([
+                (b"Type", name(b"Annot")),
+                (b"Subtype", name(b"Link")),
+                (b"Rect", rect_object(link.rect)),
+                (
+                    b"Border",
+                    Object::Array(vec![
+                        Object::Integer(0),
+                        Object::Integer(0),
+                        Object::Integer(0),
+                    ]),
+                ),
+                (b"F", Object::Integer(4)),
+                (
+                    b"A",
+                    Object::Dict(dictionary([(b"S", name(b"URI")), (b"URI", uri)])),
+                ),
+            ])),
+            None,
+        );
+        store.edit_array(
+            &Target {
+                base: Base::Page(page),
+                path: Vec::new(),
+            },
+            b"Annots",
+            Object::Ref(link_reference),
+            true,
+        )?;
+    }
     Ok(())
 }
 
 fn write_appearance(
     store: &mut Store<'_, '_>,
     objects: &mut Objects,
-    [width, height]: [f64; 2],
+    rect: [f64; 4],
     spec: &Appearance<'_>,
-) -> Outcome<ObjRef> {
+    limits: &Limits,
+    tree: &FieldTree<'_, '_>,
+) -> Outcome<WrittenAppearance> {
+    let [width, height] = dimensions(rect)?;
     if width <= 0.0_f64 || height <= 0.0_f64 {
         return Err(Failure::request(
             "visible signatures need a positive rectangle",
         ));
+    }
+    if let Some(vector) = spec.vector {
+        let previous: Vec<_> = tree
+            .fields
+            .iter()
+            .flat_map(|field| &field.widgets)
+            .filter_map(|widget| {
+                let object = tree.document.load(widget.reference?).ok()?;
+                badge_form(tree.document, object.as_dict()?)
+            })
+            .collect();
+        let imported = import_form(
+            vector,
+            store,
+            &mut || objects.reserve(),
+            rect,
+            &previous,
+            limits,
+        )?;
+        return Ok(WrittenAppearance {
+            form: imported.form,
+            links: imported.links,
+        });
     }
     let mut resources = Dict::default();
     let mut contents = Vec::new();
@@ -1222,7 +1306,10 @@ fn write_appearance(
         (b"Resources", Object::Dict(resources)),
     ]);
     store.set_stream(form, dict, contents, false);
-    Ok(form)
+    Ok(WrittenAppearance {
+        form,
+        links: Vec::new(),
+    })
 }
 
 fn write_lines(
@@ -1485,7 +1572,15 @@ pub fn add_signature_fields(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outc
         selected_names.push(field.name);
         let lock = read_lock(&mut reader)?;
         let widget = create_field(&mut store, &field, lock.as_ref(), objects.reserve()?)?;
-        write_widget(&mut store, &mut objects, &widget, None, &tree)?;
+        write_widget(
+            &mut store,
+            &mut objects,
+            &widget,
+            None,
+            &tree,
+            limits,
+            false,
+        )?;
     }
     if reader.pos != payload.len() {
         return Err(Failure::request(
@@ -1552,6 +1647,8 @@ fn prepare_update(pdf: &[u8], request: &Request<'_>, limits: &Limits) -> Outcome
             widget,
             request.appearance.as_ref(),
             &tree,
+            limits,
+            permission != Some(2),
         )?;
     }
     dict_of(store.object_mut(field)?)?.insert(b"V", Object::Ref(signature));

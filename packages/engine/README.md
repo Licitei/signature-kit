@@ -189,6 +189,39 @@ const prepared =
 
 The result contains the PDF, its four ByteRange numbers, SHA-256, and SHA-512 when requested. Embed the hex-encoded detached CMS at `contentsStart`, leaving any remaining zero padding in place through `contentsEnd` (exclusive). These offsets exclude the angle brackets. The default SubFilter is `ETSI.CAdES.detached`. `docMdp` can certify the first signature with permission 1, 2, or 3. Creating a field accepts `lock` with action `All`, `Include`, or `Exclude` and the applicable list of field names.
 
+### Vector signature badges
+
+Pass `appearance: { kind: "badge" }` to `PdfSignatures.prepare`, the browser
+client's `preparePdf`, or a batch template. The badge is composed into the
+widget appearance before hashing the ByteRange. Engine consumers provide
+`ComposeRuntime` alongside the signing layer. Browser workers load bundled
+compose assets on first use.
+
+```ts
+const preparation =
+  yield *
+  signatures.prepare(revision, {
+    session,
+    field: { kind: "create", name: "Approval", page: 0, rect: [36, 36, 256, 106] },
+    policy: "icpBrasilAdRbV11",
+    appearance: {
+      kind: "badge",
+      variant: "auto",
+      content: { organization: "Empresa Exemplo" },
+      theme: { accent: "#164A66" },
+    },
+  });
+```
+
+Auto selects full at 170 × 56 pt or larger and compact below that size. The
+minimum widget size is 18 × 10 pt. The default date is the preparation time in
+pt-BR at UTC+00:00, shown to the minute. The badge exposes only the middle six
+CPF digits (`***.123.456-**`) and formats CNPJ in full. `content` overrides
+the signer name, ID, organization, issuer, displayed time, legal copy, and
+verification label and URL. An optional `logo` accepts up to 256 KiB of PNG or
+JPEG bytes. The verification link needs a widget of at least 100 × 30 pt and a
+document whose certification permissions allow adding annotations.
+
 ### Signature placement on arbitrary PDFs
 
 The high-level `PdfPrepare` RPC accepts exactly three field placements: the existing `existing`/`create` forms and `{ kind: "text" }`, which is resolved before preparation:
@@ -630,7 +663,7 @@ Little-endian and unaligned: `magic` (`0x44455044`, "PDED"), `version` (`1`), `f
 
 All values are little-endian and unaligned. Integers are `u32` unless specified. A sized string or byte array is a byte length followed by data. Strings are UTF-8. Object references are number and generation, with zero number indicating an absent reference. Optional request data begins with a 0/1 presence word.
 
-- Preparation request (`0x52505350`, version 1) contains the field selector (0 existing, 1 create), name, page and four `f64` rectangle coordinates for create, contents capacity, SubFilter (0 CAdES, 1 PKCS#7), SHA-512 flag, DocMDP permission (0 absent), date, and optional reason, location, and contact. The lock word (0 absent, 1 All, 2 Include, 3 Exclude) precedes a counted list of field names when present. The optional appearance contains counted text lines (bold flag, `f64` size and two positions, color, text), optional border (width and color), and optional image (rectangle and PNG bytes). Colors use a component count and `f64` components.
+- Preparation request (`0x52505350`, version 1) contains the field selector (0 existing, 1 create), name, page and four `f64` rectangle coordinates for create, contents capacity, SubFilter (0 CAdES, 1 PKCS#7), SHA-512 flag, DocMDP permission (0 absent), date, and optional reason, location, and contact. The lock word (0 absent, 1 All, 2 Include, 3 Exclude) precedes a counted list of field names when present. The appearance selector is 0 for none, 1 for counted text lines with optional border and PNG, or 2 for a length-prefixed one-page compose PDF. Text lines store the bold flag, `f64` size and positions, color, and text. Colors use a component count and `f64` components.
 - Preparation result (`0x4F505350`, version 1) contains four ByteRange numbers, the two contents offsets, 32 raw SHA-256 bytes, sized SHA-512 bytes (zero length when absent), and the sized PDF.
 - Fields result (`0x46435350`, version 1) contains DocMDP, a counted list of revision ends, and a counted list of fields. Each field has name, reference, and flags (bits 0 signed, 1 signature details, 2 lock). Signature details contain an optional four-element `f64` ByteRange, revision end (zero absent), and SubFilter. The lock contains action and a counted list of names. Each counted widget has a reference, a page index (`0xFFFFFFFF` absent), and an optional four-element `f64` rectangle.
 - Changes result (`0x48435350`, version 1) contains a page-change flag and a count. Each 20-byte record has a reference, category (indices 0 through 9 in `PdfCoreRevisionChangeKindSchema` order), flags (bit 0 added, bit 1 removed), and revision end.

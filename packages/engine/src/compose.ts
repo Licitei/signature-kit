@@ -159,7 +159,10 @@ export class ComposeRuntime extends Context.Service<
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
-export const compose = Effect.fn(function* (
+export type ComposeRuntimeService = Context.Service.Shape<typeof ComposeRuntime>;
+
+export const composeWithRuntime = Effect.fn(function* (
+  runtime: ComposeRuntimeService,
   document: ComposeDocument,
   options: ComposeOptions = {},
 ) {
@@ -177,8 +180,15 @@ export const compose = Effect.fn(function* (
       ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
     ),
   );
-  const runtime = yield* ComposeRuntime;
   const fonts = yield* runtime.fonts;
   const input = yield* encodeComposition(tree, fonts, settings);
   return yield* runtime.render(input);
+});
+
+export const compose = Effect.fn(function* (
+  document: ComposeDocument,
+  options: ComposeOptions = {},
+) {
+  const runtime = yield* ComposeRuntime;
+  return yield* composeWithRuntime(runtime, document, options);
 });
