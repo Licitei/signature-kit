@@ -2758,6 +2758,53 @@ mod tests {
     }
 
     #[test]
+    fn xref_stream_index_starting_at_object_zero_is_read_without_repair() {
+        let file = object_stream_pdf(XrefLayout::Stream);
+        let bytes = replace(&file.bytes, b"/W [1 4 1]", b"/W [1 4 1] /Index [0 7]");
+        let document = open(&bytes);
+        assert!(!document.was_repaired());
+        let pages = document.pages().unwrap();
+        assert_eq!(document.content(&pages[0]).unwrap(), b"BT (Hi) Tj ET");
+    }
+
+    #[test]
+    fn repair_prefers_the_later_definition_of_an_object() {
+        let objects = |late_page: &str| {
+            let mut header = String::new();
+            write!(header, "3 0 ").unwrap();
+            let mut bytes = b"%PDF-1.5\n".to_vec();
+            for (number, body) in [
+                (1_u32, CATALOG),
+                (2, PAGES),
+                (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>"),
+            ] {
+                bytes.extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
+            }
+            bytes.extend_from_slice(
+                format!(
+                    "5 0 obj\n{}\nendobj\n",
+                    stream_object(
+                        &format!("/Type /ObjStm /N 1 /First {}", header.len()),
+                        &format!("{header}{late_page}\n")
+                    )
+                )
+                .as_bytes(),
+            );
+            bytes.extend_from_slice(b"trailer\n<< /Root 1 0 R /Size 6 >>\n%%EOF\n");
+            bytes
+        };
+        let bytes = objects("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>");
+        let document = open(&bytes);
+        assert!(document.was_repaired());
+        let pages = document.pages().unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_exact(
+            &pages[0].info.media_box,
+            &[0.0_f64, 0.0_f64, 300.0_f64, 200.0_f64],
+        );
+    }
+
+    #[test]
     fn wrong_offsets_trigger_repair() {
         let bytes = build_classic(&basic_objects(), "", 7).bytes;
         let document = open(&bytes);

@@ -560,6 +560,75 @@ mod tests {
     }
 
     #[test]
+    fn folds_latin_letters_to_their_ascii_base() {
+        let folded: String = normalized_pattern(
+            "\u{e0}\u{e6}\u{e7}\u{f0}\u{e8}\u{ec}\u{f1}\u{f2}\u{153}\u{df}\u{f9}\u{fd} \u{c0}\u{c6}\u{c7}\u{d0}\u{c9}\u{cc}\u{d1}\u{d8}\u{d9}\u{dd} \u{d7}",
+            Case::Sensitive,
+            Accents::Insensitive,
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(folded, "aaecdeinooessuy AAECDEINOUY \u{d7}");
+        let insensitive: String =
+            normalized_pattern("\u{c9}\u{c0}", Case::Insensitive, Accents::Insensitive)
+                .into_iter()
+                .collect();
+        assert_eq!(insensitive, "ea");
+        let sensitive: String = normalized_pattern("\u{c9}", Case::Sensitive, Accents::Sensitive)
+            .into_iter()
+            .collect();
+        assert_eq!(sensitive, "\u{c9}");
+    }
+
+    #[test]
+    fn separation_follows_gaps_and_line_centres() {
+        let item = |rect: [f64; 4]| TextItem {
+            font_size: 50.0_f64,
+            rect,
+            style: 0,
+            text: "word".to_owned(),
+        };
+        let previous = item([100.0_f64, 0.0_f64, 150.0_f64, 10.0_f64]);
+        let separated_from = |rect| separated(&previous, &item(rect));
+        assert!(!separated_from([150.0_f64, 0.0_f64, 200.0_f64, 10.0_f64]));
+        assert!(!separated_from([156.0_f64, 0.0_f64, 200.0_f64, 10.0_f64]));
+        assert!(separated_from([156.5_f64, 0.0_f64, 200.0_f64, 10.0_f64]));
+        assert!(separated_from([40.0_f64, 0.0_f64, 90.0_f64, 10.0_f64]));
+        assert!(!separated_from([150.0_f64, 5.0_f64, 200.0_f64, 15.0_f64]));
+        assert!(separated_from([150.0_f64, 5.5_f64, 200.0_f64, 15.5_f64]));
+        assert!(separated_from([150.0_f64, -5.5_f64, 200.0_f64, 4.5_f64]));
+        assert!(!separated_from([150.0_f64, 2.0_f64, 200.0_f64, 8.0_f64]));
+    }
+
+    #[test]
+    fn interpolation_splits_runs_along_their_major_axis() {
+        assert_eq!(
+            interpolation_rect([0.0_f64, 0.0_f64, 100.0_f64, 10.0_f64], 1, 3, 4),
+            [25.0_f64, 0.0_f64, 75.0_f64, 10.0_f64]
+        );
+        assert_eq!(
+            interpolation_rect([0.0_f64, 0.0_f64, 10.0_f64, 100.0_f64], 1, 3, 4),
+            [0.0_f64, 25.0_f64, 10.0_f64, 75.0_f64]
+        );
+        assert_eq!(
+            interpolation_rect([0.0_f64, 0.0_f64, 100.0_f64, 10.0_f64], 2, 9, 4),
+            [50.0_f64, 0.0_f64, 100.0_f64, 10.0_f64]
+        );
+        assert_eq!(
+            interpolation_rect([1.0_f64, 2.0_f64, 3.0_f64, 4.0_f64], 0, 1, 0),
+            [1.0_f64, 2.0_f64, 3.0_f64, 4.0_f64]
+        );
+    }
+
+    #[test]
+    fn kmp_table_records_the_longest_proper_border() {
+        let table = |pattern: &str| kmp_table(&pattern.chars().collect::<Vec<_>>());
+        assert_eq!(table("abab"), [0, 0, 1, 2]);
+        assert_eq!(table("aabaaab"), [0, 1, 0, 1, 2, 2, 3]);
+        assert_eq!(table("abcd"), [0, 0, 0, 0]);
+    }
+
+    #[test]
     fn matches_across_runs_and_lines() {
         let content = [
             "BT /F1 12 Tf 1 0 0 1 50 700 Tm [(Assin) 0 (atura)] TJ ET\n".to_owned(),

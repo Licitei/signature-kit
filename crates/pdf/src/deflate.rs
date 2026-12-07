@@ -977,6 +977,71 @@ mod tests {
         assert!(kraft <= 1.0_f64 + 1e-12_f64, "{kraft}");
     }
 
+    fn golden_inputs() -> Vec<Vec<u8>> {
+        let operators: Vec<u8> = (0..4_000_u32)
+            .flat_map(|index| {
+                format!(
+                    "BT /F1 10 Tf 1 0 0 1 {} {} Tm (line {}) Tj ET\n",
+                    index.rem_euclid(600),
+                    index.rem_euclid(800),
+                    index.rem_euclid(100)
+                )
+                .into_bytes()
+            })
+            .collect();
+        let mut rng = XorShift(0x0bad_cafe);
+        let mut mixed = Vec::new();
+        for index in 0..3_000_u32 {
+            if index.is_multiple_of(5) {
+                let run = usize::try_from(rng.next().rem_euclid(60)).unwrap();
+                mixed.extend(iter::repeat_with(|| rng.next().to_le_bytes()[2]).take(run));
+            } else {
+                mixed
+                    .extend_from_slice(format!("{index} 0 obj << /Kids [] >> endobj\n").as_bytes());
+            }
+        }
+        let noise: Vec<u8> = iter::repeat_with(|| rng.next().to_le_bytes()[3])
+            .take(70_001)
+            .collect();
+        let mut stored_then_text = noise[..0xFFFF].to_vec();
+        stored_then_text.extend_from_slice(&operators[..2_000]);
+        vec![
+            operators,
+            mixed,
+            noise,
+            stored_then_text,
+            vec![7_u8; 300_000],
+            b"abcabcabcabcabcabcabcabcabcabc".to_vec(),
+        ]
+    }
+
+    #[test]
+    fn compressed_sizes_match_the_reference_encoder_output() {
+        let sizes: Vec<(usize, usize)> = golden_inputs()
+            .iter()
+            .map(|data| {
+                let fast = round_trip(data);
+                let best = zlib_compress_best(data);
+                assert_eq!(
+                    inflate(&best, data.len().saturating_add(16)).unwrap(),
+                    *data
+                );
+                (fast.len(), best.len())
+            })
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![
+                (21_852, 13_019),
+                (26_259, 26_193),
+                (70_022, 70_022),
+                (66_024, 66_019),
+                (314, 314),
+                (12, 12),
+            ]
+        );
+    }
+
     #[test]
     fn adler_matches_reference_values() {
         assert_eq!(adler32(b""), 1);

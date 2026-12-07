@@ -807,6 +807,11 @@ mod tests {
         ];
         let out = inflate(&data, 1024).expect("inflate");
         assert_eq!(out, b"hello world");
+        assert_eq!(inflate(&data, 11).unwrap(), b"hello world");
+        assert_eq!(
+            inflate(&data, 10).unwrap_err().code,
+            FailureCode::LimitExceeded
+        );
     }
 }
 

@@ -1010,6 +1010,70 @@ mod tests {
     }
 
     #[test]
+    fn output_exactly_at_the_limit_is_accepted() {
+        let at_limit = |dict: &Dict, data: &[u8], expected: &[u8]| {
+            assert_eq!(
+                decode_stream(dict, data, expected.len(), None).unwrap(),
+                expected
+            );
+            assert_eq!(
+                decode_stream(dict, data, expected.len() - 1, None)
+                    .unwrap_err()
+                    .code,
+                FailureCode::LimitExceeded
+            );
+        };
+        at_limit(&Dict::default(), b"plain", b"plain");
+        at_limit(
+            &dict_filter(b"DCTDecode", None),
+            b"\xff\xd8jpeg",
+            b"\xff\xd8jpeg",
+        );
+        at_limit(&dict_filter(b"ASCII85Decode", None), b"z~>", &[0, 0, 0, 0]);
+        at_limit(
+            &dict_filter(b"LZWDecode", None),
+            LZW_EARLY_CHANGE,
+            LZW_PLAIN,
+        );
+        let mut parms = Dict::default();
+        parms.insert(b"Predictor", Object::Integer(11));
+        parms.insert(b"Colors", Object::Integer(1));
+        parms.insert(b"BitsPerComponent", Object::Integer(8));
+        parms.insert(b"Columns", Object::Integer(2));
+        let mut png = dict_filter(b"FlateDecode", Some(Object::Dict(parms)));
+        let stored = [
+            0x78_u8, 0x01, 0x01, 0x03, 0x00, 0xfc, 0xff, 0x01, 0x01, 0x02, 0x00, 0x0a, 0x00, 0x05,
+        ];
+        assert_eq!(decode_stream(&png, &stored, 1024, None).unwrap(), [1, 3]);
+        let mut unsupported = Dict::default();
+        unsupported.insert(b"Predictor", Object::Integer(3));
+        png.insert(b"DecodeParms", Object::Dict(unsupported));
+        assert_eq!(
+            decode_stream(&png, &stored, 1024, None).unwrap_err().code,
+            FailureCode::UnsupportedFeature
+        );
+    }
+
+    #[test]
+    fn crypt_filter_passes_only_the_identity_handler() {
+        let crypt = |name: &[u8]| {
+            let mut parms = Dict::default();
+            parms.insert(b"Name", Object::Name(name.to_vec()));
+            decode_stream(
+                &dict_filter(b"Crypt", Some(Object::Dict(parms))),
+                b"bytes",
+                1024,
+                None,
+            )
+        };
+        assert_eq!(crypt(b"Identity").unwrap(), b"bytes");
+        assert_eq!(
+            crypt(b"StdCF").unwrap_err().code,
+            FailureCode::UnsupportedFeature
+        );
+    }
+
+    #[test]
     fn corruption_loop_no_panic() {
         let dict = dict_filter(b"FlateDecode", None);
         let seed = [0x78_u8, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9];

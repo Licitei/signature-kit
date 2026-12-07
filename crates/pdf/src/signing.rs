@@ -2078,6 +2078,108 @@ mod tests {
         payload
     }
 
+    #[test]
+    fn signature_dates_follow_the_pdf_date_grammar() {
+        for valid in [
+            "D:2026",
+            "D:202611",
+            "D:20261125155500",
+            "D:20261125155500Z",
+            "D:20261231235959-03'00'",
+            "D:20260101000000+23'59'",
+        ] {
+            assert!(pdf_date(valid), "{valid}");
+        }
+        for invalid in [
+            "20261125",
+            "D:202",
+            "D:2026112515550012",
+            "D:20261325",
+            "D:20261100",
+            "D:2026113124",
+            "D:202611251560",
+            "D:20261125155960",
+            "D:20261125155500+24'00'",
+            "D:20261125155500+03'60'",
+            "D:20261125155500+0a'00'",
+            "D:20261125155500X",
+        ] {
+            assert!(!pdf_date(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn request_decoding_bounds_capacity_and_permission() {
+        let decoded = |payload: &[u8]| Request::decode(payload).map(|request| request.capacity);
+        let base = request("Sig", FieldSelection::Existing, 3, Digest::Sha256);
+        assert_eq!(decoded(&base).unwrap(), 64);
+        assert_eq!(
+            decoded(&request("Sig", FieldSelection::Existing, 4, Digest::Sha256))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidRequest
+        );
+        let capacity_at = 16 + "Sig".len();
+        let with_capacity = |capacity: u32| {
+            let mut payload = base.clone();
+            payload[capacity_at..capacity_at + 4].copy_from_slice(&capacity.to_le_bytes());
+            payload
+        };
+        assert_eq!(
+            decoded(&with_capacity(MAX_SIGNATURE_CONTENTS)).unwrap(),
+            MAX_SIGNATURE_CONTENTS
+        );
+        assert_eq!(
+            decoded(&with_capacity(MAX_SIGNATURE_CONTENTS + 1))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidRequest
+        );
+        assert_eq!(
+            decoded(&with_capacity(0)).unwrap_err().code,
+            FailureCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn field_locks_require_fields_unless_they_lock_everything() {
+        let lock = |action: u32, fields: &[&str]| {
+            let mut payload = Vec::new();
+            number(&mut payload, action);
+            number(&mut payload, u32::try_from(fields.len()).unwrap());
+            for field in fields {
+                string(&mut payload, field.as_bytes());
+            }
+            read_lock(&mut Reader {
+                data: &payload,
+                pos: 0,
+            })
+            .map(|found| found.map(|lock| (lock.action, lock.fields)))
+        };
+        assert_eq!(lock(0, &[]).unwrap(), None);
+        assert_eq!(
+            lock(1, &[]).unwrap(),
+            Some((Some("All".to_owned()), Vec::new()))
+        );
+        assert_eq!(
+            lock(1, &["A"]).unwrap_err().code,
+            FailureCode::InvalidRequest
+        );
+        assert_eq!(lock(2, &[]).unwrap_err().code, FailureCode::InvalidRequest);
+        assert_eq!(
+            lock(2, &["A"]).unwrap(),
+            Some((Some("Include".to_owned()), vec!["A".to_owned()]))
+        );
+        assert_eq!(
+            lock(3, &["B"]).unwrap(),
+            Some((Some("Exclude".to_owned()), vec!["B".to_owned()]))
+        );
+        assert_eq!(
+            lock(4, &["A"]).unwrap_err().code,
+            FailureCode::InvalidRequest
+        );
+    }
+
     fn fill_contents(prepared: &mut PreparedSignature) {
         let contents = &mut prepared.pdf[prepared.contents_start..prepared.contents_end];
         contents[..10].copy_from_slice(b"3003020101");

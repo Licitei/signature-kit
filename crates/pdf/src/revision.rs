@@ -2970,7 +2970,9 @@ fn xref_stream_entries(pdf: &[u8], stream: &XrefStream) -> Option<Entries> {
 mod tests {
     use super::*;
     use crate::deflate::zlib_compress;
+    use crate::filters::decode_stream;
     use core::fmt::Write as _;
+    use core::iter;
 
     const FAKE_BYTE_RANGE: &str = "/ByteRange [0 0 0 0]";
 
@@ -3251,6 +3253,93 @@ mod tests {
             &[(100, "(startxref\n12\n%%EOF)")],
         );
         assert!(DocumentRevisions::new(source.as_bytes()).single_revision());
+    }
+
+    #[test]
+    fn xref_predictors_match_the_stream_filter_decoder() {
+        let mut seed = 0x2545_f491_u32;
+        let mut next = || {
+            seed ^= seed << 13_i32;
+            seed ^= seed >> 17_i32;
+            seed ^= seed << 5_i32;
+            seed.to_le_bytes()[0]
+        };
+        for bits in [1_usize, 2, 4, 8, 16] {
+            for colors in 1_usize..=3 {
+                for columns in 1_usize..=5 {
+                    let predictor = |kind| Predictor {
+                        bits,
+                        colors,
+                        columns,
+                        kind,
+                    };
+                    let row_bytes = predictor(2).row_bytes().unwrap();
+                    let expected = row_bytes.saturating_mul(3);
+                    let tiff: Vec<u8> = iter::repeat_with(&mut next).take(expected).collect();
+                    let mut png = Vec::new();
+                    for _ in 0_i32..3_i32 {
+                        png.push(next().rem_euclid(5));
+                        png.extend(iter::repeat_with(&mut next).take(row_bytes));
+                    }
+                    for (kind, input) in [(2_usize, &tiff), (15, &png)] {
+                        let mut parms = Dict::default();
+                        for (key, value) in [
+                            (&b"Predictor"[..], kind),
+                            (b"Colors", colors),
+                            (b"BitsPerComponent", bits),
+                            (b"Columns", columns),
+                        ] {
+                            parms.insert(key, Object::Integer(i64::try_from(value).unwrap()));
+                        }
+                        let mut dict = Dict::default();
+                        dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
+                        dict.insert(b"DecodeParms", Object::Dict(parms));
+                        let reference =
+                            decode_stream(&dict, &zlib_compress(input), 1 << 20_i32, None).unwrap();
+                        assert_eq!(
+                            decode_predictor(input, expected, predictor(kind)),
+                            Some(reference),
+                            "kind {kind} bits {bits} colors {colors} columns {columns}"
+                        );
+                    }
+                    let mut mixed = png.clone();
+                    mixed[0] = 1;
+                    assert_eq!(decode_predictor(&mixed, expected, predictor(12)), None);
+                    mixed[0] = 2;
+                    let mut uniform = mixed.clone();
+                    for row in 0..3_usize {
+                        uniform[row * (row_bytes + 1)] = 2;
+                    }
+                    assert!(decode_predictor(&uniform, expected, predictor(12)).is_some());
+                    assert_eq!(
+                        decode_predictor(&tiff, expected, predictor(1)),
+                        Some(tiff.clone())
+                    );
+                    assert_eq!(decode_predictor(&tiff[1..], expected, predictor(2)), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stream_keywords_accept_carriage_return_line_ends() {
+        let pdf = xref_stream_pdf("plain");
+        for eol in [&b"\r\n"[..], b"\r", b"\n"] {
+            let mut marker = b">>\nstream".to_vec();
+            marker.extend_from_slice(eol);
+            let at = pdf
+                .windows(b">>\nstream\n".len())
+                .rposition(|window| window == b">>\nstream\n")
+                .unwrap();
+            let mut edited = pdf[..at].to_vec();
+            edited.extend_from_slice(&marker);
+            edited.extend_from_slice(&pdf[at.saturating_add(b">>\nstream\n".len())..]);
+            assert!(
+                DocumentRevisions::new(&edited).complete(),
+                "{}",
+                String::from_utf8_lossy(eol).escape_debug()
+            );
+        }
     }
 
     #[test]
