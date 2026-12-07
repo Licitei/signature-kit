@@ -105,7 +105,7 @@ export const fetch = async (request) => {
     }
 
     const decoded = handler.decodeRequestPath(path);
-    if (decoded === undefined) return new Response(null, { status: 400 });
+    if (typeof decoded !== "string") return new Response(null, { status: 400 });
     const segments = decoded.split("/");
     if (
       segments.some(
