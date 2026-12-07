@@ -8,6 +8,7 @@ import type {
   ComposePage,
   Gradient,
   Inline,
+  ListMarker,
   Matrix,
   PathCommand,
   PathSegment,
@@ -23,6 +24,8 @@ export {
   ComposeOptionsSchema,
   DocumentSchema,
   FirstPageSchema,
+  LinkUri,
+  ListMarker,
   StyleSchema,
   TextDecoration,
   ThemeSchema,
@@ -45,6 +48,7 @@ export type {
   Theme,
   VectorShape,
 } from "./composition/config.js";
+export { listLabel, rasterImage } from "./composition/encode.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
 
@@ -77,6 +81,12 @@ export const Span = (text: string, style: TextStyle = {}): Inline => ({
   kind: "span",
   text,
   style,
+});
+export const InlineLink = (text: string, href: string, style: TextStyle = {}): Inline => ({
+  kind: "span",
+  text,
+  style,
+  href,
 });
 export const SoftBreak = (): Inline => ({ kind: "softBreak" });
 export const HardBreak = (): Inline => ({ kind: "hardBreak" });
@@ -134,6 +144,25 @@ export const Link = (
   children: readonly ComposeNode[],
   style: Style = {},
 ): ComposeNode => ({ kind: "link", uri, children, style });
+
+export const List = (
+  items: readonly ComposeNode[],
+  options: {
+    readonly marker?: ListMarker;
+    readonly start?: number;
+    readonly markerWidth?: number;
+    readonly markerStyle?: TextStyle;
+    readonly style?: Style;
+  } = {},
+): ComposeNode => ({
+  kind: "list",
+  marker: options.marker ?? "disc",
+  items,
+  style: options.style ?? {},
+  ...(options.start === undefined ? {} : { start: options.start }),
+  ...(options.markerWidth === undefined ? {} : { markerWidth: options.markerWidth }),
+  ...(options.markerStyle === undefined ? {} : { markerStyle: options.markerStyle }),
+});
 
 export const Anchor = (name: string, style: Style = {}): ComposeNode => ({
   kind: "anchor",
@@ -318,6 +347,21 @@ export const composeSignatureBadge = (
   document: ComposeDocument,
   options: Pick<ComposeOptions, "theme">,
 ) => renderComposition(runtime, document, options, runtime.badgeFonts ?? runtime.fonts);
+
+export const composeDecoded = Effect.fn("composeDecoded")(function* (
+  document: ComposeDocument,
+  options: ComposeOptions = {},
+) {
+  const runtime = yield* ComposeRuntime;
+  const settings = yield* Schema.decodeUnknownEffect(ComposeOptionsSchema, {
+    onExcessProperty: "error",
+  })(options).pipe(
+    Effect.mapError(
+      ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
+    ),
+  );
+  return yield* renderComposition(runtime, document, settings, runtime.fonts);
+});
 
 export const compose = Effect.fn(function* (
   document: ComposeDocument,

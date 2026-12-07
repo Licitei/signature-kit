@@ -1,0 +1,113 @@
+import { Context, Effect, Schema } from "effect";
+import type {
+  ComposeDocument,
+  ComposeFont,
+  ComposeNode,
+  ComposeOptions,
+  TextStyle,
+} from "./compose.js";
+import type { ComposeError } from "./composition/config.js";
+import { nearestFace } from "./composition/encode.js";
+
+export const FontFamily = Schema.Literals(["Plex Sans", "Plex Serif", "Plex Mono", "Geist"]);
+export type FontFamily = typeof FontFamily.Type;
+
+export const FontFace = Schema.Struct({
+  family: FontFamily,
+  weight: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 900 })),
+  style: Schema.Literals(["normal", "italic"]),
+});
+export type FontFace = typeof FontFace.Type;
+
+export class FontLibrary extends Context.Service<
+  FontLibrary,
+  {
+    readonly faces: ReadonlyArray<FontFace>;
+    readonly load: (face: FontFace) => Effect.Effect<ComposeFont, ComposeError>;
+  }
+>()("@signature-kit/engine/FontLibrary") {}
+
+type Wanted = {
+  readonly family: string;
+  readonly weight: number;
+  readonly style: "normal" | "italic";
+};
+
+const facesOf = (
+  node: ComposeNode,
+  parent: TextStyle,
+  found: Map<string, Wanted>,
+  family: string,
+): void => {
+  const appearance: TextStyle = { ...parent, ...node.style };
+  const note = (style: TextStyle) => {
+    const face: Wanted = {
+      family: style.family ?? family,
+      weight: style.fontWeight ?? 400,
+      style: style.fontStyle ?? "normal",
+    };
+    found.set(`${face.family}/${face.style}/${face.weight}`, face);
+  };
+  switch (node.kind) {
+    case "text":
+      for (const run of node.runs) {
+        if (typeof run === "string") note(appearance);
+        else if (run.kind === "span") note({ ...appearance, ...run.style });
+        else if (run.kind === "pageNumber" || run.kind === "totalPages")
+          note({ ...appearance, ...run.style });
+      }
+      return;
+    case "view":
+    case "link":
+      for (const child of node.children) facesOf(child, appearance, found, family);
+      return;
+    case "table":
+      for (const child of [...node.header, ...node.rows]) facesOf(child, appearance, found, family);
+      return;
+    case "list":
+      note({ ...appearance, ...node.markerStyle });
+      for (const child of node.items) facesOf(child, appearance, found, family);
+      return;
+    case "image":
+    case "shape":
+    case "anchor":
+    case "pageBreak":
+      return;
+  }
+};
+
+export const fontsFor = Effect.fn("fontsFor")(function* (
+  document: ComposeDocument,
+  options: Pick<ComposeOptions, "theme"> = {},
+) {
+  const library = yield* FontLibrary;
+  const family = options.theme?.fontFamily ?? "Plex Sans";
+  const found = new Map<string, Wanted>();
+  for (const page of document.pages) {
+    const roots = [
+      page.header,
+      page.footer,
+      page.body,
+      page.background,
+      page.firstPage?.header,
+      page.firstPage?.footer,
+      page.firstPage?.background,
+    ];
+    for (const root of roots) if (root !== undefined) facesOf(root, {}, found, family);
+  }
+  const wanted = new Map<string, FontFace>();
+  for (const face of found.values()) {
+    if (face.family === "Plex Sans") continue;
+    const match = nearestFace(library.faces, face);
+    if (match !== undefined) wanted.set(`${match.family}/${match.style}/${match.weight}`, match);
+  }
+  return yield* Effect.forEach(wanted.values(), library.load, { concurrency: "unbounded" });
+});
+
+export const withFonts = Effect.fn("withFonts")(function* (
+  document: ComposeDocument,
+  options: ComposeOptions = {},
+) {
+  const fonts = yield* fontsFor(document, options);
+  return { ...options, fonts: [...fonts, ...(options.fonts ?? [])] } satisfies ComposeOptions;
+});

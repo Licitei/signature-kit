@@ -1,14 +1,12 @@
 import { Command, Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
-import { Heading, Paragraph, Text } from "@signature-kit/engine/compose";
-import {
-  Brand,
-  Cnpj,
-  LetterheadDesign,
-  letterhead,
-  letterheadDocument,
-} from "@signature-kit/engine/letterheads";
+import { FontFamily, FontLibrary, withFonts } from "@signature-kit/engine/fonts";
+import { Brand, brandTheme, Cnpj } from "@signature-kit/engine/letterheads";
+import { DocumentHeader, ProposalItems, SignatureBlock } from "@signature-kit/engine/pdf-blocks";
+import { Letterhead, LetterheadDesign } from "@signature-kit/engine/pdf-letterheads";
+import { component as pdfComponent, renderDocument } from "@signature-kit/engine/pdf-ui";
+import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { LocalError } from "@signature-kit/engine/rpc";
 import { Effect, Layer, Option, Schema } from "effect";
 import { Field, FieldLabel } from "../fluid/components/field";
@@ -37,6 +35,7 @@ const BrandForm = Schema.Struct({
   email: Schema.String,
   site: Schema.String,
   color: Schema.String,
+  secondary: Schema.String,
   tagline: Schema.String,
 });
 type BrandForm = typeof BrandForm.Type;
@@ -48,15 +47,27 @@ const BrandField = Schema.Literals([
   "email",
   "site",
   "color",
+  "secondary",
   "tagline",
 ]);
 type BrandField = typeof BrandField.Type;
+const Sample = Schema.Literals(["proposal", "declaration"]);
+type Sample = typeof Sample.Type;
+const Settings = Schema.Struct({
+  design: LetterheadDesign,
+  heading: FontFamily,
+  body: FontFamily,
+  sample: Sample,
+});
+type Settings = typeof Settings.Type;
+const SettingField = Schema.Literals(["design", "heading", "body", "sample"]);
+type SettingField = typeof SettingField.Type;
 
 const Message = UiSchema.TaggedEnum({
   Warmed: { ok: Schema.Boolean },
   EngineFailed: {},
   ChangedField: { field: BrandField, value: Schema.String },
-  ChangedDesign: { value: Schema.String },
+  ChangedSetting: { setting: SettingField, value: Schema.String },
   ChoseLogo: { files: Schema.Array(Schema.instanceOf(File)) },
   ChangedDrag: { over: Schema.Boolean },
   Rendered: { preview: Schema.String, pdf: Schema.String },
@@ -67,7 +78,7 @@ const Model = Schema.Struct({
   engine: EngineState,
   state: ToolState,
   form: BrandForm,
-  design: LetterheadDesign,
+  settings: Settings,
   logo: Schema.NullOr(Schema.String),
   over: Schema.Boolean,
   preview: Schema.NullOr(Schema.String),
@@ -81,22 +92,115 @@ const designs: ReadonlyArray<{ readonly value: LetterheadDesign; readonly label:
   { value: "sideStripe", label: "Faixa lateral" },
   { value: "minimal", label: "Minimalista" },
   { value: "formal", label: "Formal" },
+  { value: "editorial", label: "Editorial" },
+  { value: "ledger", label: "Grade" },
+  { value: "corner", label: "Canto" },
+  { value: "institutional", label: "Institucional" },
+];
+
+const fonts: ReadonlyArray<{ readonly value: FontFamily; readonly label: string }> = [
+  { value: "Plex Sans", label: "IBM Plex Sans" },
+  { value: "Plex Serif", label: "IBM Plex Serif" },
+  { value: "Geist", label: "Geist" },
+];
+
+const samples: ReadonlyArray<{ readonly value: Sample; readonly label: string }> = [
+  { value: "proposal", label: "Proposta de preços" },
+  { value: "declaration", label: "Declaração" },
+];
+
+const choices: Readonly<
+  Record<SettingField, ReadonlyArray<{ readonly value: string; readonly label: string }>>
+> = { design: designs, heading: fonts, body: fonts, sample: samples };
+
+const settingLabels: ReadonlyArray<{ readonly setting: SettingField; readonly label: string }> = [
+  { setting: "design", label: "Modelo" },
+  { setting: "sample", label: "Documento de exemplo" },
+  { setting: "heading", label: "Fonte do nome" },
+  { setting: "body", label: "Fonte do texto" },
 ];
 
 const logoSlot = "logo";
 
-const sampleBody = [
-  Heading("Proposta comercial"),
-  Text("Prezados,", { margin: [0, 0, 8, 0] }),
-  Paragraph(
-    "Este é um exemplo de documento com o seu papel timbrado. O cabeçalho e o rodapé se repetem em todas as páginas, com o nome da empresa, o CNPJ, o endereço e os contatos que você informou.",
-    { textAlign: "justify" },
-  ),
-  Paragraph(
-    "Substitua este texto pelo conteúdo do seu documento. Para gerar documentos com este timbre no seu sistema, use a biblioteca SignatureKit, que compõe o PDF com as mesmas funções.",
-    { textAlign: "justify" },
-  ),
-];
+const SampleDocument = pdfComponent({
+  name: "LetterheadSample",
+  props: Schema.Struct({ design: LetterheadDesign, brand: Brand, sample: Sample }),
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) => {
+    const { design, brand, sample } = h.props;
+    const paragraph = (text: string) =>
+      h.text.style({ textAlign: "justify", lineHeight: 1.55, margin: [0, 0, 8, 0] }).children(text);
+    return h.document(
+      Letterhead(h, { design, brand }).children(
+        ...(sample === "proposal"
+          ? [
+              DocumentHeader(h, {
+                reference: "Pregão eletrônico nº 90.014/2026",
+                title: "Proposta de preços",
+                summary:
+                  "Apresentamos nossa proposta para o fornecimento descrito abaixo, nos termos do edital e de seus anexos.",
+              }),
+              ProposalItems(h, {
+                items: [
+                  {
+                    description: "Cadeira giratória com apoio lombar",
+                    unit: "UN",
+                    quantity: 40,
+                    unitPrice: 689.9,
+                  },
+                  {
+                    description: "Mesa de trabalho 140 × 70 cm",
+                    unit: "UN",
+                    quantity: 20,
+                    unitPrice: 1245,
+                  },
+                  {
+                    description: "Armário alto com duas portas",
+                    unit: "UN",
+                    quantity: 8,
+                    unitPrice: 1890.5,
+                  },
+                  {
+                    description: "Montagem e instalação",
+                    unit: "SV",
+                    quantity: 1,
+                    unitPrice: 3200,
+                  },
+                ],
+              }),
+              paragraph(
+                "Validade da proposta: 60 dias. Prazo de entrega: 30 dias corridos após o recebimento da nota de empenho.",
+              ),
+            ]
+          : [
+              h.text
+                .style({
+                  fontSize: 14,
+                  fontWeight: 700,
+                  textAlign: "center",
+                  margin: [0, 0, 18, 0],
+                })
+                .children("Declaração de inexistência de fato impeditivo"),
+              paragraph(
+                "A empresa acima qualificada declara, sob as penas da lei, que até a presente data inexistem fatos impeditivos para sua habilitação no presente processo licitatório, ciente da obrigatoriedade de declarar ocorrências posteriores.",
+              ),
+              paragraph(
+                "Por ser expressão da verdade, firma a presente declaração para que produza seus efeitos legais.",
+              ),
+            ]),
+        SignatureBlock(h, {
+          anchor: "assinatura",
+          name: "Representante legal",
+          place: "Local e data",
+        }),
+      ),
+    );
+  },
+});
 
 const optional = (value: string) => (value.trim() === "" ? undefined : value.trim());
 
@@ -141,7 +245,7 @@ const logoOf = (file: File) =>
 class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterhead/Render", {
   args: {
     form: BrandForm,
-    design: LetterheadDesign,
+    settings: Settings,
     previous: Schema.Array(Schema.String),
   },
   success: Message,
@@ -152,15 +256,18 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
       const client = yield* LocalClient;
       const files = yield* ChosenFiles;
       const urls = yield* ObjectUrls;
-      return ({ form, design, previous }) =>
+      const library = yield* FontLibrary;
+      return ({ form, settings, previous }) =>
         Effect.gen(function* () {
           yield* Effect.sleep("200 millis");
-          const cnpj = yield* Schema.decodeUnknownEffect(Cnpj)(form.cnpj.trim()).pipe(
-            Effect.option,
-          );
+          const cnpjText = form.cnpj.trim();
+          const cnpj =
+            cnpjText === ""
+              ? Option.some(undefined)
+              : yield* Schema.decodeUnknownEffect(Cnpj)(cnpjText).pipe(Effect.option);
           if (Option.isNone(cnpj))
             return Message.Failed({
-              message: "Digite um CNPJ válido no formato 00.000.000/0000-00.",
+              message: "Digite um CNPJ válido no formato 00.000.000/0000-00 ou deixe em branco.",
             });
           const logoFile = yield* files.get(logoSlot);
           const logo = Option.isSome(logoFile)
@@ -169,25 +276,29 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
           const brand = yield* Schema.decodeUnknownEffect(Brand)({
             name: form.name.trim(),
             cnpj: cnpj.value,
-            address: form.address.trim(),
+            address: optional(form.address),
             contact: {
               phone: optional(form.phone),
               email: optional(form.email),
               site: optional(form.site),
             },
-            colors: { primary: form.color },
+            colors: { primary: form.color, secondary: form.secondary },
+            typography: { heading: settings.heading, body: settings.body },
             tagline: optional(form.tagline),
             logo: Option.getOrUndefined(logo),
           }).pipe(Effect.option);
           if (Option.isNone(brand))
-            return Message.Failed({
-              message: "Preencha o nome da empresa, o CNPJ e o endereço.",
-            });
-          const furniture = letterhead(design, brand.value);
-          const revision = yield* client.composePdf({
-            document: letterheadDocument(furniture, sampleBody),
-            options: { theme: furniture.theme },
+            return Message.Failed({ message: "Preencha o nome da empresa." });
+          const document = yield* renderDocument(SampleDocument, {
+            design: settings.design,
+            brand: brand.value,
+            sample: settings.sample,
           });
+          const options = yield* withFonts(document, {
+            theme: brandTheme(brand.value),
+            metadata: { title: "Papel timbrado" },
+          }).pipe(Effect.provideService(FontLibrary, library));
+          const revision = yield* client.composePdf({ document, options });
           const preview = yield* client
             .renderPage({ handle: revision.handle, pageIndex: 0, scale: 1.4 })
             .pipe(
@@ -201,6 +312,14 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
             pdf: yield* urls.make(pdfBlob(bytes)),
           });
         }).pipe(
+          Effect.catchTag("ComposeError", () =>
+            Effect.succeed(
+              Message.Failed({
+                message:
+                  "Não foi possível montar o documento com esses dados. Revise o logo e os campos.",
+              }),
+            ),
+          ),
           Effect.catch((error: LocalError) =>
             Effect.succeed(Message.Failed({ message: describeError(error) })),
           ),
@@ -218,7 +337,15 @@ const initialForm: BrandForm = {
   email: "contato@exemplo.com.br",
   site: "exemplo.com.br",
   color: "#1f2937",
+  secondary: "#b45309",
   tagline: "",
+};
+
+const initialSettings: Settings = {
+  design: "topBand",
+  heading: "Plex Sans",
+  body: "Plex Sans",
+  sample: "proposal",
 };
 
 const fields: ReadonlyArray<{
@@ -227,11 +354,11 @@ const fields: ReadonlyArray<{
   readonly type: string;
 }> = [
   { field: "name", label: "Nome da empresa", type: "text" },
-  { field: "cnpj", label: "CNPJ", type: "text" },
-  { field: "address", label: "Endereço", type: "text" },
-  { field: "phone", label: "Telefone", type: "tel" },
-  { field: "email", label: "E-mail", type: "email" },
-  { field: "site", label: "Site", type: "text" },
+  { field: "cnpj", label: "CNPJ (opcional)", type: "text" },
+  { field: "address", label: "Endereço (opcional)", type: "text" },
+  { field: "phone", label: "Telefone (opcional)", type: "tel" },
+  { field: "email", label: "E-mail (opcional)", type: "email" },
+  { field: "site", label: "Site (opcional)", type: "text" },
   { field: "tagline", label: "Slogan (opcional)", type: "text" },
 ];
 
@@ -251,7 +378,7 @@ const LetterheadView = LetterheadDef.make({
       engine: "starting",
       state: "working",
       form: initialForm,
-      design: "topBand",
+      settings: initialSettings,
       logo: null,
       over: false,
       preview: null,
@@ -259,7 +386,7 @@ const LetterheadView = LetterheadDef.make({
       problem: null,
     }).run(
       Warm.make(),
-      RenderLetterhead.make({ form: initialForm, design: "topBand", previous: [] }),
+      RenderLetterhead.make({ form: initialForm, settings: initialSettings, previous: [] }),
     ),
   update: {
     Warmed: ($, { ok }) => $.evolve({ engine: ok ? "ready" : "failed" }),
@@ -273,13 +400,16 @@ const LetterheadView = LetterheadDef.make({
     ChangedField: ($, { field, value }) => {
       const form = { ...$.model.form, [field]: value };
       return $.evolve({ form, state: "working" }).run(
-        RenderLetterhead.make({ form, design: $.model.design, previous: previousOf($.model) }),
+        RenderLetterhead.make({ form, settings: $.model.settings, previous: previousOf($.model) }),
       );
     },
-    ChangedDesign: ($, { value }) => {
-      const design = designs.find((entry) => entry.value === value)?.value ?? $.model.design;
-      return $.evolve({ design, state: "working" }).run(
-        RenderLetterhead.make({ form: $.model.form, design, previous: previousOf($.model) }),
+    ChangedSetting: ($, { setting, value }) => {
+      const settings = Schema.decodeUnknownOption(Settings)({
+        ...$.model.settings,
+        [setting]: value,
+      }).pipe(Option.getOrElse(() => $.model.settings));
+      return $.evolve({ settings, state: "working" }).run(
+        RenderLetterhead.make({ form: $.model.form, settings, previous: previousOf($.model) }),
       );
     },
     ChoseLogo: ($, { files }) => {
@@ -295,7 +425,7 @@ const LetterheadView = LetterheadDef.make({
         KeepLogo.make({ file }),
         RenderLetterhead.make({
           form: $.model.form,
-          design: $.model.design,
+          settings: $.model.settings,
           previous: previousOf($.model),
         }),
       );
@@ -315,16 +445,18 @@ const LetterheadView = LetterheadDef.make({
         privacyNote(h, "Os dados e o logo ficam no seu navegador. Nada é enviado."),
         h.div.attr("class", cx(kit.split)).children(
           h.div.attr("class", cx(kit.controls)).children(
-            Select(h, {
-              key: "design",
-              props: {
-                id: "tool-letterhead-design",
-                label: "Modelo",
-                value: model.design,
-                items: designs,
-              },
-              onPick: (value) => Message.ChangedDesign({ value }),
-            }),
+            ...settingLabels.map(({ setting, label }) =>
+              Select(h, {
+                key: setting,
+                props: {
+                  id: `tool-letterhead-${setting}`,
+                  label,
+                  value: model.settings[setting],
+                  items: choices[setting],
+                },
+                onPick: (value) => Message.ChangedSetting({ setting, value }),
+              }),
+            ),
             ...fields.map(({ field, label, type }) =>
               Field(h, {
                 children: [
@@ -346,6 +478,15 @@ const LetterheadView = LetterheadDef.make({
                 .value(model.form.color)
                 .on("input", ({ value }) => Message.ChangedField({ field: "color", value })),
               "Cor principal",
+            ),
+            h.label.attr("class", cx(kit.colorRow)).children(
+              h.input
+                .attr("type", "color")
+                .attr("id", "tool-letterhead-secondary")
+                .attr("class", cx(kit.color))
+                .value(model.form.secondary)
+                .on("input", ({ value }) => Message.ChangedField({ field: "secondary", value })),
+              "Cor de apoio",
             ),
             fileDrop(h, {
               id: "tool-letterhead-logo",
@@ -389,7 +530,7 @@ const LetterheadView = LetterheadDef.make({
 export const LetterheadTool = Component.provide(
   LetterheadView,
   Layer.mergeAll(Warm.layer, KeepLogo.layer, RenderLetterhead.layer).pipe(
-    Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer]),
+    Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer, fontLibraryBrowserLayer]),
   ),
   { onFailure: () => Message.EngineFailed(), server: false, local: true },
 );

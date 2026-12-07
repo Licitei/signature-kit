@@ -9,6 +9,18 @@ await Promise.all(
     "IBMPlexSans-Medium.ttf",
     "IBMPlexSans-Bold.ttf",
     "IBMPlexSans-Italic.otf",
+    "IBMPlexSerif-Regular.ttf",
+    "IBMPlexSerif-Medium.ttf",
+    "IBMPlexSerif-SemiBold.ttf",
+    "IBMPlexSerif-Bold.ttf",
+    "IBMPlexSerif-Italic.ttf",
+    "IBMPlexMono-Regular.ttf",
+    "IBMPlexMono-Bold.ttf",
+    "Geist-Regular.ttf",
+    "Geist-Medium.ttf",
+    "Geist-SemiBold.ttf",
+    "Geist-Bold.ttf",
+    "Geist-Italic.ttf",
   ].map((name) =>
     copyFile(new URL(`../assets/fonts/${name}`, import.meta.url), new URL(name, out)),
   ),
@@ -16,4 +28,8 @@ await Promise.all(
 await copyFile(
   new URL("../assets/fonts/OFL.txt", import.meta.url),
   new URL("IBM-Plex-OFL.txt", out),
+);
+await copyFile(
+  new URL("../assets/fonts/Geist-OFL.txt", import.meta.url),
+  new URL("Geist-OFL.txt", out),
 );

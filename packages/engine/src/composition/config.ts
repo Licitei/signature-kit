@@ -47,6 +47,7 @@ const FontStyle = Schema.Literals(["normal", "italic"]);
 const Weight = Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 900 }));
 export const TextDecoration = Schema.Literals(["underline", "lineThrough"]);
 const Hex = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
+export const LinkUri = Printable.check(Schema.isPattern(/^(https?:\/\/|mailto:|tel:).+$/));
 
 export const TextStyleSchema = Schema.Struct({
   color: Schema.optional(Color),
@@ -66,8 +67,12 @@ export const StyleSchema = Schema.Struct({
   align: Schema.optional(Schema.Literals(["stretch", "start", "center", "end", "baseline"])),
   background: Schema.optional(Color),
   basis: Schema.optional(Dimension),
+  borderBottomWidth: Schema.optional(Measure),
   borderColor: Schema.optional(Color),
+  borderLeftWidth: Schema.optional(Measure),
   borderRadius: Schema.optional(Measure),
+  borderRightWidth: Schema.optional(Measure),
+  borderTopWidth: Schema.optional(Measure),
   borderWidth: Schema.optional(Measure),
   direction: Schema.optional(Schema.Literals(["column", "row"])),
   gap: Schema.optional(Space),
@@ -77,6 +82,7 @@ export const StyleSchema = Schema.Struct({
     Schema.Literals(["start", "center", "end", "space-between", "space-around"]),
   ),
   keepTogether: Schema.optional(Schema.Boolean),
+  keepWithNext: Schema.optional(Schema.Boolean),
   lineHeight: Schema.optional(Positive.check(Schema.isLessThanOrEqualTo(10))),
   margin: Schema.optional(MarginEdges),
   maxHeight: Schema.optional(Dimension),
@@ -88,6 +94,7 @@ export const StyleSchema = Schema.Struct({
   rotate: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -360, maximum: 360 }))),
   shrink: Schema.optional(Factor),
   textAlign: Schema.optional(Schema.Literals(["left", "center", "right", "justify"])),
+  textIndent: Schema.optional(Measure),
   widowsOrphans: Schema.optional(Schema.Boolean),
   width: Schema.optional(Dimension),
   wrap: Schema.optional(Schema.Boolean),
@@ -99,6 +106,7 @@ const Span = Schema.Struct({
   kind: Schema.Literal("span"),
   text: Schema.String,
   style: TextStyleSchema,
+  href: Schema.optional(LinkUri),
 });
 const Control = Schema.Struct({
   kind: Schema.Literals(["hardBreak", "softBreak", "pageNumber", "totalPages"]),
@@ -247,7 +255,27 @@ const TableFields = { ...StyleField, kind: Schema.Literal("table") };
 const LinkFields = {
   ...StyleField,
   kind: Schema.Literal("link"),
-  uri: Printable.check(Schema.isPattern(/^(https?:\/\/|mailto:).+$/)),
+  uri: LinkUri,
+};
+export const ListMarker = Schema.Literals([
+  "disc",
+  "dot",
+  "dash",
+  "decimal",
+  "lowerAlpha",
+  "upperAlpha",
+  "lowerRoman",
+  "upperRoman",
+  "none",
+]);
+export type ListMarker = typeof ListMarker.Type;
+const ListFields = {
+  ...StyleField,
+  kind: Schema.Literal("list"),
+  marker: ListMarker,
+  start: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 }))),
+  markerWidth: Schema.optional(Positive),
+  markerStyle: Schema.optional(TextStyleSchema),
 };
 const Leaf = Schema.Union([
   Schema.Struct({ ...StyleField, kind: Schema.Literal("text"), runs: Schema.Array(Inline) }),
@@ -283,7 +311,8 @@ export type ComposeNode =
     })
   | (Schema.Struct.Type<typeof LinkFields> & { readonly children: readonly ComposeNode[] })
   | (Schema.Struct.Type<typeof LayerFields> & { readonly children: readonly ComposeNode[] })
-  | (Schema.Struct.Type<typeof ClipFields> & { readonly children: readonly ComposeNode[] });
+  | (Schema.Struct.Type<typeof ClipFields> & { readonly children: readonly ComposeNode[] })
+  | (Schema.Struct.Type<typeof ListFields> & { readonly items: readonly ComposeNode[] });
 
 export const NodeSchema = Schema.Union([
   Leaf,
@@ -307,6 +336,10 @@ export const NodeSchema = Schema.Union([
   Schema.Struct({
     ...ClipFields,
     children: Schema.Array(Schema.suspend((): Schema.Codec<ComposeNode> => NodeSchema)),
+  }),
+  Schema.Struct({
+    ...ListFields,
+    items: Schema.Array(Schema.suspend((): Schema.Codec<ComposeNode> => NodeSchema)),
   }),
 ]);
 
@@ -375,6 +408,7 @@ export class ComposeError extends Schema.TaggedError<
     "assetLoadFailed",
     "wasmFailed",
     "composeFailed",
+    "unsupportedImage",
   ]),
   reason: Schema.String,
   status: Schema.optional(Schema.Int),
