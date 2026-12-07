@@ -1,6 +1,6 @@
 # @signature-kit/engine
 
-SignatureKit’s RPC contract and engine services for document revisions, A1 sessions and PDF operations. Internal TypeScript modules implement ASN.1, PKCS#12, CMS and X.509 codecs. The in-house PDF engine is compiled to WebAssembly. It inspects page geometry, link annotations, and positioned text, renders pages, analyzes signature revisions, and writes PDFs (incremental updates, full rewrites, page merges) without any third-party PDF library. The Rust PDF crate lives in `crates/pdf`. TypeScript calls it through the C ABI in `crates/wasm`.
+SignatureKit’s RPC contract and engine services for document revisions, A1 sessions and PDF operations. Internal TypeScript modules implement the ASN.1 DER, PKCS#12 and X.509 parsers and the detached CMS signer; CMS inspection and verification, RFC 3161 timestamp tokens and OCSP/CRL revocation evidence still parse through `asn1js` and `pkijs` until in-house codecs replace them. The in-house PDF engine is compiled to WebAssembly. It inspects page geometry, link annotations, and positioned text, renders pages, analyzes signature revisions, and writes PDFs (incremental updates, full rewrites, page merges) without any third-party PDF library. The Rust PDF crate lives in `crates/pdf`. TypeScript calls it through the C ABI in `crates/wasm`.
 
 ## Install
 
@@ -338,7 +338,7 @@ PNG input is bounded to 16 MiB, 16 Mi pixels, 64 MiB of decoded scanlines and 4,
 
 ## Optimizing PDFs
 
-`optimize(pdf, options)` performs a lossless full rewrite for size reduction. It decodes Flate and uncompressed streams once, recompresses them with the in-house zlib encoder only when the result is smaller, deduplicates byte-identical streams and objects by content hash, rewrites references, drops unreachable objects, and writes object streams plus a cross-reference stream. DCT, JPX, JBIG2, and CCITT image data is copied without re-encoding; JPEG recompression is not currently implemented.
+`optimize(pdf, options)` performs a full rewrite for size reduction. It is lossless unless `jpegQuality` or `maxImageDpi` is set. It decodes Flate and uncompressed streams once, recompresses them with the in-house zlib encoder only when the result is smaller, deduplicates byte-identical streams and objects by content hash, rewrites references, drops unreachable objects, and writes object streams plus a cross-reference stream. JPX, JBIG2, and CCITT image data is always copied without re-encoding. DCT (JPEG) data is copied as well unless `jpegQuality` or `maxImageDpi` selects it for transcoding or downsampling, as described below.
 
 ```ts
 const optimized =
