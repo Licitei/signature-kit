@@ -101,6 +101,14 @@
       "types": "./dist/wasm/compose.d.ts",
       "import": "./dist/wasm/compose.js"
     },
+    "./fonts": {
+      "types": "./dist/fonts.d.ts",
+      "import": "./dist/fonts.js"
+    },
+    "./wasm/fonts": {
+      "types": "./dist/wasm/fonts.d.ts",
+      "import": "./dist/wasm/fonts.js"
+    },
     "./templates": {
       "types": "./dist/templates.d.ts",
       "import": "./dist/templates.js"
@@ -117,6 +125,10 @@
     "./batch-storage": {
       "types": "./dist/batch-storage.d.ts",
       "import": "./dist/batch-storage.js"
+    },
+    "./rich-text": {
+      "types": "./dist/rich-text.d.ts",
+      "import": "./dist/rich-text.js"
     }
   },
   "publishConfig": {
@@ -171,7 +183,20 @@
           "{projectRoot}/dist/wasm/IBMPlexSans-Medium.ttf",
           "{projectRoot}/dist/wasm/IBMPlexSans-Bold.ttf",
           "{projectRoot}/dist/wasm/IBMPlexSans-Italic.otf",
-          "{projectRoot}/dist/wasm/IBM-Plex-OFL.txt"
+          "{projectRoot}/dist/wasm/IBMPlexSerif-Regular.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSerif-Medium.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSerif-SemiBold.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSerif-Bold.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSerif-Italic.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexMono-Regular.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexMono-Bold.ttf",
+          "{projectRoot}/dist/wasm/Geist-Regular.ttf",
+          "{projectRoot}/dist/wasm/Geist-Medium.ttf",
+          "{projectRoot}/dist/wasm/Geist-SemiBold.ttf",
+          "{projectRoot}/dist/wasm/Geist-Bold.ttf",
+          "{projectRoot}/dist/wasm/Geist-Italic.ttf",
+          "{projectRoot}/dist/wasm/IBM-Plex-OFL.txt",
+          "{projectRoot}/dist/wasm/Geist-OFL.txt"
         ],
         "options": {
           "command": "bash crates/wasm/scripts/build-wasm-cached.sh",
