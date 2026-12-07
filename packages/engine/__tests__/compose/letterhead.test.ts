@@ -40,12 +40,12 @@ const stable = {
     sha256: "4ecfa6055b38a9eec265c6c54c2d3b5f4ec12523cf35d8f0f6376b441458b0b8",
   },
   report: {
-    bytes: 38637,
-    sha256: "e31cedb0b690615a9ad2eb1828af458411ae71a04bd1396e3ff578096d426ca9",
+    bytes: 38877,
+    sha256: "492b64f85d7865f8e5811273f0ea94f3ba9e0696c57b4792e5f2bdf8c2c0df03",
   },
   receipt: {
-    bytes: 37396,
-    sha256: "8faceb104ea54c1451fd0441efe6160b76a28d67fdc614792498808b1b9fe037",
+    bytes: 37534,
+    sha256: "b69cdd94a9d284fef77bf5ea27fa404b63c8365160e2cac977e14d3e6b1d4fe0",
   },
 };
 
