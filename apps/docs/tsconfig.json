@@ -4,11 +4,11 @@
     "lib": ["dom", "dom.iterable", "esnext"],
     "types": ["vite/client"],
     "allowJs": true,
-    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "strict": true,
     "forceConsistentCasingInFileNames": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "module": "esnext",
     "moduleResolution": "bundler",
@@ -17,6 +17,12 @@
     "jsx": "react-jsx",
     "incremental": true,
     "tsBuildInfoFile": ".cache/typecheck.tsbuildinfo",
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "allowedExperimentalApis": ["@effect/ui", "@effect/ui-kit"]
+      }
+    ],
     "paths": {
       "@/*": ["./*"]
     }

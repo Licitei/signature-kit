@@ -22,7 +22,6 @@ where
     value.into() as usize
 }
 
-/// Decimal digits for `value` without pulling in `core::fmt`.
 pub(crate) fn fold_char(ch: char) -> char {
     if ch.is_ascii() {
         return ch.to_ascii_lowercase();
@@ -38,25 +37,6 @@ pub(crate) fn fold_char(ch: char) -> char {
 
 pub(crate) fn fold_string(text: &str) -> String {
     text.chars().map(fold_char).collect()
-}
-
-pub(crate) fn unsigned_decimal(value: u64) -> String {
-    use core::str;
-    let mut digits = [b'0'; 20];
-    let mut cursor = digits.len();
-    let mut remaining = value;
-    loop {
-        cursor = cursor.saturating_sub(1);
-        if let Some(slot) = digits.get_mut(cursor) {
-            *slot = b'0'.saturating_add(u8::try_from(remaining.rem_euclid(10)).unwrap_or(0));
-        }
-        remaining = remaining.checked_div(10).unwrap_or(0);
-        if remaining == 0 {
-            break;
-        }
-    }
-    str::from_utf8(digits.get(cursor..).unwrap_or_default())
-        .map_or_else(|_| String::from("0"), String::from)
 }
 
 #[expect(

@@ -1,5 +1,5 @@
 ---
-title: Runtime updates and signature inspection
+title: Atualizações de runtime e inspeção de assinaturas
 date: 2026-11-06T17:46:39.022Z
 packages:
   "@signature-kit/signatures":
@@ -34,19 +34,29 @@ packages:
     version: 0.2.3
   "@signature-kit/iti":
     version: 0.1.1
+cover:
+  kind: states
+  caption: Polling cancelável até o estado final
+  states: [draft, sent, completed]
+  code: "waitForClicksignSignatureRequest(options, id, Duration.seconds(2))"
 ---
 
-## Runtime updates and signature inspection
+## Atualizações de runtime e inspeção de assinaturas
 
-Update to stable Effect 4 and current compatible dependencies. Error classes use the native branded Schema.TaggedError constructor. Use TypeScript 7 for builds and checks with the official TypeScript 6 API compatibility alias. Upgrade direct ASN.1 dependencies to v4, interchange SDK values through DER, and encode timestamp requests with the native RFC 3161 schema. Packages do not require a consumer ASN.1 override.
+Atualizamos para o Effect 4 estável e para as versões compatíveis mais recentes das dependências. As classes de erro usam o construtor nativo de `Schema.TaggedError` com brand. Builds e checagens usam o TypeScript 7, com o alias oficial de compatibilidade da API do TypeScript 6. As dependências diretas de ASN.1 foram para a v4, os valores trocados com os SDKs passam por DER e as requisições de carimbo do tempo usam o schema nativo da RFC 3161. Quem consome os pacotes não precisa mais de override de ASN.1.
 
-Add per-signature PDF verification, certificate-validity inspection through the Effect clock, and cancellable polling for final request states in all five remote signers. Applications control polling deadlines and retry policy; a terminal request is not necessarily completed.
+### Inspeção de assinaturas
 
+Adicionamos verificação de PDF por assinatura, inspeção da validade do certificado pelo relógio do Effect e polling cancelável até o estado final das solicitações nos cinco assinadores remotos. A aplicação controla os prazos de polling e a política de retry. Uma solicitação em estado final não está necessariamente concluída.
 
-Update the documentation runtime, use the loading task for PDF.js cleanup, and fix dynamic Node routes by forwarding Request.duplex in the Hono adapter. Keep the app and Fumapress on a single Waku runtime.
+Números de domínio não finitos agora são rejeitados, os métodos de assinatura XML são validados antes da verificação com WebCrypto e falhas inesperadas de SDK continuam como defeitos. As checagens de lint nativas do Effect e de acessibilidade ficaram mais rígidas.
 
-Reject non-finite domain numbers, validate XML signature methods before WebCrypto verification, and preserve unexpected SDK failures as defects. Strengthen native Effect and accessibility lint checks.
+### Carimbos e prévia de PDF
 
-Add branded PDF stamps with proportional PNG logos and handwriting, theme/title controls, and a PDF-rendered preview. Run browser PDF preparation and preview rendering through native Effect worker RPC with scoped termination and typed validation failures. Preserve caller buffers and signing dates across the worker boundary.
+Adicionamos carimbos de PDF com marca, logos PNG proporcionais e texto manuscrito, controles de tema e título e uma prévia renderizada do PDF. A preparação do PDF no navegador e a renderização da prévia rodam por worker RPC nativo do Effect, com encerramento por escopo e falhas de validação tipadas. Os buffers recebidos e as datas de assinatura são preservados na fronteira do worker.
 
-Fix structured batch stamp option conflicts, reject badges without usable drawing space, and prevent premeasured text from wrapping into adjacent rows. Restore signer interaction after React StrictMode mount replay and register localized Fumapress demo routes through the framework's native locale option. Add real worker, StrictMode, PDF text-stream, cropped/rotated page, cancellation, and invalid-image regressions.
+Corrigimos conflitos de opções de carimbo estruturado em lote, passamos a rejeitar badges sem espaço útil de desenho e impedimos que texto pré-medido invada as linhas vizinhas. O assinador volta a responder após a remontagem do React StrictMode. Novos testes de regressão cobrem worker real, StrictMode, text streams de PDF, páginas recortadas ou rotacionadas, cancelamento e imagens inválidas.
+
+### Documentação
+
+Atualizamos o runtime da documentação, passamos a usar a loading task para liberar o PDF.js e corrigimos rotas dinâmicas no Node repassando `Request.duplex` no adaptador do Hono. O app e o Fumapress rodam em um único runtime Waku, e as rotas de demonstração localizadas do Fumapress são registradas pela opção nativa de locale do framework.

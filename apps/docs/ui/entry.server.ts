@@ -1,0 +1,213 @@
+import { Router } from "@effect/ui";
+import type { Renderer } from "@effect/ui";
+import { HtmlServer } from "@effect/ui/html";
+import { Effect } from "effect";
+import { App } from "./App";
+import { AppRoute } from "./routes";
+import { agentMeta, agentResponse } from "./agents";
+import { notFoundPage } from "./not-found";
+import { createArticleCatalog } from "./articles";
+import { contentPaths, resolveContent } from "./content";
+import { feedbackResponse } from "./feedback-server";
+import { feedResponse } from "./feeds-server";
+import { siteOrigin } from "./site-origin";
+import { toolPageAt, toolPages, toolPageStructuredData } from "./tool-pages";
+import { pdfCoreDescription, pdfCorePath, pdfCoreStructuredData } from "./pdf-core-page";
+import geistFont from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
+import geistMonoFont from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url";
+
+export interface PageAssets {
+  readonly scripts: ReadonlyArray<string>;
+  readonly styles: ReadonlyArray<string>;
+  readonly modulePreloads: ReadonlyArray<string>;
+}
+
+export const documentShell = (page: {
+  readonly html: string;
+  readonly head: string;
+  readonly state: Renderer.State;
+  readonly htmlAttributes: string;
+  readonly bodyAttributes: string;
+  readonly assets: PageAssets;
+  readonly containerAttributes?: string;
+}) => `<!doctype html>
+<html ${page.htmlAttributes}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    ${page.assets.styles.map((href) => `<link rel="stylesheet" href="${href}" />`).join("\n    ")}
+    ${page.assets.modulePreloads.map((href) => `<link rel="modulepreload" href="${href}" />`).join("\n    ")}
+    ${page.head}
+  </head>
+  <body ${page.bodyAttributes}>
+    <div data-eui-app${page.containerAttributes ?? ""}>${page.html}</div>
+    <script type="application/json" id="eui-state">${HtmlServer.serializeState(page.state)}</script>
+    ${page.assets.scripts.map((src) => `<script type="module" src="${src}"></script>`).join("\n    ")}
+  </body>
+</html>`;
+
+const catalog = createArticleCatalog({ paths: contentPaths, resolve: resolveContent });
+
+const escapeAttribute = (value: string) =>
+  value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+
+const metaTag = (key: string, value: string, property = false) =>
+  `<meta ${property ? "property" : "name"}="${key}" content="${escapeAttribute(value)}">`;
+
+const articleAt = (path: string) => {
+  const articleMatch = /^\/(blog|changelog)\/([^/]+)$/.exec(path);
+  if (articleMatch === null) return undefined;
+  const section = articleMatch[1] === "blog" ? "blog" : "changelog";
+  const slug =
+    catalog.articles(section).find((entry) => encodeURIComponent(entry.slug) === articleMatch[2])
+      ?.slug ?? "";
+  if (slug === "tags") return undefined;
+  return resolveContent(section, slug);
+};
+
+export const pageDescription = (path: string): string => {
+  const article = articleAt(path);
+  const docs =
+    path === "/docs" || path.startsWith("/docs/")
+      ? resolveContent("docs", path.slice(6))
+      : undefined;
+  const tagPath = path === "/blog/tags" || path.startsWith("/blog/tags/");
+  return (
+    article?.description ??
+    docs?.description ??
+    (tagPath
+      ? "Explore os artigos por assunto."
+      : path === "/blog"
+        ? "Artigos sobre assinatura digital no Brasil, TypeScript e Effect."
+        : path === "/changelog"
+          ? "Notas de versão dos pacotes do SignatureKit."
+          : path === pdfCorePath
+            ? pdfCoreDescription
+            : toolPageAt(path) !== undefined
+              ? (toolPageAt(path)?.description ?? "")
+              : path === "/search"
+                ? "Busque na documentação do SignatureKit."
+                : "Assine PDFs com certificado ICP-Brasil no navegador. O SignatureKit 2.0 é de código aberto e roda localmente.")
+  );
+};
+
+export const metadataHead = (path: string, title: string): string => {
+  const isArticle = articleAt(path) !== undefined;
+  const description = pageDescription(path);
+  return [
+    metaTag("og:site_name", "SignatureKit", true),
+    metaTag("og:type", isArticle ? "article" : "website", true),
+    metaTag("og:locale", "pt_BR", true),
+    metaTag("og:title", title, true),
+    metaTag("og:image", `${siteOrigin}${path === "/" ? "/index" : path}.webp`, true),
+    metaTag("twitter:card", "summary"),
+    metaTag("twitter:title", title),
+    ...(description !== ""
+      ? [
+          metaTag("description", description),
+          metaTag("og:description", description, true),
+          metaTag("twitter:description", description),
+        ]
+      : []),
+    ...(path === "/search" ? [metaTag("robots", "noindex")] : []),
+  ].join("");
+};
+
+export const structuredDataHead = (path: string): string => {
+  const toolPage = toolPageAt(path);
+  const structuredData =
+    path === pdfCorePath
+      ? pdfCoreStructuredData(siteOrigin)
+      : toolPage === undefined
+        ? undefined
+        : toolPageStructuredData(toolPage, siteOrigin);
+  return structuredData === undefined
+    ? ""
+    : `<script type="application/ld+json">${JSON.stringify(structuredData).replaceAll("<", "\\u003c")}</script>`;
+};
+
+export const staticHead = (path: string): string => {
+  const agentTags = Object.entries(agentMeta)
+    .map(([key, value]) => `<meta name="agent:${key}" content="${escapeAttribute(value)}">`)
+    .join("");
+  const markdownLink =
+    path === "/docs" || path.startsWith("/docs/")
+      ? `<link rel="alternate" type="text/markdown" href="${path}.md">`
+      : "";
+  const lightPage = toolPages.find((page) => `/${page.path}` === path)?.tone === "light";
+  const heroPreload = lightPage
+    ? ""
+    : '<link rel="preload" as="image" href="/landing/hero-chapada.webp" fetchpriority="high">';
+  return `<link rel="icon" type="image/svg+xml" href="/favicon.svg">${heroPreload}<link rel="preload" as="font" type="font/woff2" href="${geistFont}" crossorigin><link rel="preload" as="font" type="font/woff2" href="${geistMonoFont}" crossorigin>${agentTags}${markdownLink}<link rel="help" type="text/plain" href="/llms.txt"><script type="module" src="/webmcp.js"></script>`;
+};
+
+const titleFromHead = (head: string) => /<title>([^<]*)<\/title>/.exec(head)?.[1];
+
+export const renderPage = (url: string, assets: PageAssets) =>
+  Effect.gen(function* () {
+    const rendered = yield* HtmlServer.renderToHtml(App, Router.props(AppRoute), {
+      static: true,
+    });
+    const path = new URL(url, siteOrigin).pathname;
+    const title = titleFromHead(rendered.head) ?? "SignatureKit";
+    return documentShell({
+      html: rendered.html,
+      head: `${rendered.head}${metadataHead(path, title)}${structuredDataHead(path)}${staticHead(path)}`,
+      state: rendered.state,
+      htmlAttributes: rendered.htmlAttributes,
+      bodyAttributes: rendered.bodyAttributes,
+      assets,
+    });
+  }).pipe(Effect.provide(Router.static({ routes: AppRoute, url })));
+
+export const isKnownPath = (path: string): boolean => {
+  if (path === "/" || path === "/search") return true;
+  if (path === pdfCorePath) return true;
+  if (toolPageAt(path) !== undefined) return true;
+  if (path === "/docs" || path.startsWith("/docs/"))
+    return resolveContent("docs", path.slice(6)) !== undefined;
+  if (path === "/blog" || path === "/changelog") return true;
+  if (path === "/blog/tags") return true;
+  if (path.startsWith("/blog/tags/"))
+    return catalog.blogTags().some((tag) => encodeURIComponent(tag.slug) === path.slice(11));
+  const section = path.startsWith("/blog/")
+    ? "blog"
+    : path.startsWith("/changelog/")
+      ? "changelog"
+      : undefined;
+  if (section !== undefined)
+    return catalog
+      .articles(section)
+      .some((entry) => `/${section}/${encodeURIComponent(entry.slug)}` === path);
+  return false;
+};
+
+export const handleServerRequest = (
+  request: Request,
+  assets: PageAssets,
+): Effect.Effect<Response | undefined> =>
+  Effect.gen(function* () {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const agent = yield* agentResponse(request);
+    if (agent !== undefined) return agent;
+    const feedback = yield* feedbackResponse(request);
+    if (feedback !== undefined) return feedback;
+    const feed = yield* feedResponse(request);
+    if (feed !== undefined) return feed;
+    if ((request.method === "GET" || request.method === "HEAD") && isKnownPath(path)) {
+      const html = yield* renderPage(path, assets);
+      return new Response(request.method === "HEAD" ? null : html, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=86400",
+        },
+      });
+    }
+    return undefined;
+  });
+
+export const notFoundHtml = notFoundPage(geistFont);
+
+export { prerenderPaths } from "./prerender";
+export { feedArtifacts } from "./feeds-server";
