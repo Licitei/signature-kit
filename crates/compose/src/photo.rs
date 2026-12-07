@@ -27,9 +27,12 @@ impl Format {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "constructed by the decoders that land in the following commits"
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "constructed by the decoders that land in the following commits"
+    )
 )]
 pub(crate) enum Layout {
     Gray,
@@ -62,10 +65,6 @@ pub(crate) struct Raster {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "constructed by the decoders that land in the following commits"
-)]
 pub(crate) enum Orientation {
     FlipHorizontal,
     FlipVertical,
