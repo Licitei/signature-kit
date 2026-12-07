@@ -17,8 +17,8 @@ use crate::inspection::{InspectOptions, Inspection, Limits, LinkInfo, PageInfo, 
 use crate::lazy::Sparse;
 use crate::object::{Dict, ObjRef, Object, Resolver, Stream};
 use crate::syntax::{
-    IndirectObject, Parser, find_bytes, keyword_at, parse_indirect_object, parse_object_head,
-    parse_object_header, read_unsigned, skip_whitespace_at,
+    Grammar, IndirectObject, Parser, find_bytes, keyword_at, parse_indirect_object,
+    parse_object_head, parse_object_header, read_unsigned, skip_whitespace_at,
 };
 
 const EXACT_APPEND_BYTES: usize = 1 << 20;
@@ -50,6 +50,12 @@ pub(crate) enum Entry {
     Unset,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Extent {
+    Complete,
+    Partial,
+}
+
 #[derive(Debug)]
 struct ObjectStream {
     data: Vec<u8>,
@@ -62,6 +68,18 @@ pub(crate) struct Section {
     pub entries: Vec<(u32, Entry)>,
     pub hybrid: Option<usize>,
     pub trailer: Dict,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PendingReads {
+    Abort,
+    Continue,
+}
+
+#[derive(Clone, Copy)]
+enum Retention {
+    Retain,
+    Transient,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -353,21 +371,21 @@ impl<'data> Document<'data> {
     }
 
     pub(crate) fn follow(&self, object: &Object) -> Outcome<Rc<Object>> {
-        self.follow_with(object, true)
+        self.follow_with(object, Retention::Retain)
     }
 
     pub(crate) fn follow_transient(&self, object: &Object) -> Outcome<Rc<Object>> {
-        self.follow_with(object, false)
+        self.follow_with(object, Retention::Transient)
     }
 
-    fn follow_with(&self, object: &Object, retain: bool) -> Outcome<Rc<Object>> {
+    fn follow_with(&self, object: &Object, retention: Retention) -> Outcome<Rc<Object>> {
         let Object::Ref(first) = object else {
             return Ok(Rc::new(object.clone()));
         };
-        let mut current = self.load_with(*first, retain)?;
+        let mut current = self.load_with(*first, retention)?;
         for _ in 0..MAX_REF_CHAIN {
             if let &Object::Ref(next) = &*current {
-                current = self.load_with(next, retain)?;
+                current = self.load_with(next, retention)?;
             } else {
                 return Ok(current);
             }
@@ -490,7 +508,7 @@ impl<'data> Document<'data> {
     }
 
     pub(crate) fn load(&self, reference: ObjRef) -> Outcome<Rc<Object>> {
-        self.load_with(reference, true)
+        self.load_with(reference, Retention::Retain)
     }
 
     fn load_at(&self, number: u32, offset: usize) -> Outcome<Object> {
@@ -540,14 +558,20 @@ impl<'data> Document<'data> {
             .first
             .checked_add(relative)
             .ok_or_else(|| Failure::invalid("object stream offset overflow"))?;
-        Parser::new(&object_stream.data, start, self.limits.max_nesting, true).parse_object()
+        Parser::new(
+            &object_stream.data,
+            start,
+            self.limits.max_nesting,
+            Grammar::Object,
+        )
+        .parse_object()
     }
 
     pub(crate) fn load_transient(&self, reference: ObjRef) -> Outcome<Rc<Object>> {
-        self.load_with(reference, false)
+        self.load_with(reference, Retention::Transient)
     }
 
-    fn load_with(&self, reference: ObjRef, retain: bool) -> Outcome<Rc<Object>> {
+    fn load_with(&self, reference: ObjRef, retention: Retention) -> Outcome<Rc<Object>> {
         let index = widen(reference.number);
         let cache = &self.cache().objects;
         if let Some(hit) = cache.borrow().get(index).and_then(Clone::clone) {
@@ -575,7 +599,9 @@ impl<'data> Document<'data> {
         match loaded {
             Ok(object) => {
                 let shared_object = Rc::new(object);
-                if retain && let Some(slot) = cache.borrow_mut().get_mut(index) {
+                if matches!(retention, Retention::Retain)
+                    && let Some(slot) = cache.borrow_mut().get_mut(index)
+                {
                     *slot = Some(Rc::clone(&shared_object));
                 }
                 Ok(shared_object)
@@ -590,7 +616,7 @@ impl<'data> Document<'data> {
             }
             Err(_) => {
                 self.rebuild()?;
-                self.load_with(reference, retain)
+                self.load_with(reference, retention)
             }
         }
     }
@@ -922,7 +948,7 @@ impl<'data> Document<'data> {
             .map_or(0, |sparse| sparse.source.misses())
     }
 
-    fn read_classic_section(&self, start: usize, complete: bool) -> Outcome<Section> {
+    fn read_classic_section(&self, start: usize, extent: Extent) -> Outcome<Section> {
         let data = self.bytes;
         let mut pos = start;
         let mut entries: Vec<(u32, Entry)> = Vec::new();
@@ -970,11 +996,11 @@ impl<'data> Document<'data> {
                 entries.push((number, entry));
             }
         }
-        let mut parser = Parser::new(data, pos, self.limits.max_nesting, true);
+        let mut parser = Parser::new(data, pos, self.limits.max_nesting, Grammar::Object);
         let Object::Dict(trailer) = parser.parse_object()? else {
             return Err(Failure::invalid("trailer is not a dictionary"));
         };
-        if !complete && parser.position() >= data.len() {
+        if matches!(extent, Extent::Partial) && parser.position() >= data.len() {
             return Err(Failure::invalid("incomplete xref trailer"));
         }
         let hybrid = trailer
@@ -999,15 +1025,15 @@ impl<'data> Document<'data> {
             if keyword_at(self.bytes, pos, b"xref")
                 || parse_object_header(self.bytes, pos).is_some()
             {
-                return self.section_at(pos, true);
+                return self.section_at(pos, Extent::Complete);
             }
         }
         Err(Failure::invalid("cross-reference section not found"))
     }
 
-    fn read_stream_section(&self, pos: usize, complete: bool) -> Outcome<Section> {
+    fn read_stream_section(&self, pos: usize, extent: Extent) -> Outcome<Section> {
         let parsed = parse_indirect_object(self.bytes, pos, self.limits.max_nesting, &|_| None)?;
-        if !complete
+        if matches!(extent, Extent::Partial)
             && (parsed.end >= self.bytes.len() || !object_terminated(self.bytes, parsed.end))
         {
             return Err(Failure::invalid("incomplete xref stream"));
@@ -1015,7 +1041,7 @@ impl<'data> Document<'data> {
         let Object::Stream(stream) = parsed.object else {
             return Err(Failure::invalid("xref stream expected"));
         };
-        if !complete
+        if matches!(extent, Extent::Partial)
             && stream
                 .dict
                 .get(b"Length")
@@ -1322,7 +1348,7 @@ impl<'data> Document<'data> {
                 self.scan_object(&mut scan, at, pos, bound)
                     .unwrap_or_else(|| at.saturating_add(3))
             } else if keyword_at(data, at, b"trailer") {
-                let mut parser = Parser::new(data, at.saturating_add(7), nesting, true);
+                let mut parser = Parser::new(data, at.saturating_add(7), nesting, Grammar::Object);
                 if let Ok(Object::Dict(dict)) = parser.parse_object() {
                     scan.trailers.push(dict);
                     parser.position().max(at.saturating_add(7))
@@ -1336,20 +1362,20 @@ impl<'data> Document<'data> {
         scan
     }
 
-    fn section_at(&self, pos: usize, complete: bool) -> Outcome<Section> {
+    fn section_at(&self, pos: usize, extent: Extent) -> Outcome<Section> {
         if keyword_at(self.bytes, pos, b"xref") {
-            self.read_classic_section(pos.saturating_add(4), complete)
+            self.read_classic_section(pos.saturating_add(4), extent)
         } else {
-            self.read_stream_section(pos, complete)
+            self.read_stream_section(pos, extent)
         }
     }
 
     pub(crate) fn section_window(
         bytes: &'data [u8],
         limits: &Limits,
-        complete: bool,
+        extent: Extent,
     ) -> Outcome<Section> {
-        Self::new(bytes, limits).section_at(skip_whitespace_at(bytes, 0), complete)
+        Self::new(bytes, limits).section_at(skip_whitespace_at(bytes, 0), extent)
     }
 
     pub(crate) fn selected_page_entries(
@@ -1389,11 +1415,11 @@ impl<'data> Document<'data> {
         trailer: &'data Dict,
         cache: &'data DocumentCache,
         limits: &Limits,
-        abort: bool,
+        pending: PendingReads,
     ) -> Outcome<Self> {
         let mut document = Self::new(&[], limits);
         document.sparse = Some(SparseDocument {
-            abort,
+            abort: matches!(pending, PendingReads::Abort),
             cache,
             source,
             table,
@@ -2121,7 +2147,7 @@ pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outco
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lazy::{Lazy, Plan, Tuning};
+    use crate::lazy::{Lazy, Plan, Purpose, Tuning};
     use crate::test_pdf::assert_exact;
     use core::fmt::Write as _;
     use core::hint::black_box;
@@ -2143,6 +2169,12 @@ mod tests {
         content: usize,
         object_stream: usize,
         xref_stream: usize,
+    }
+
+    #[derive(Clone, Copy)]
+    enum XrefLayout {
+        Hybrid,
+        Stream,
     }
 
     struct XorShift(u64);
@@ -2335,7 +2367,7 @@ mod tests {
         for _ in 0_i32..512_i32 {
             match lazy.plan(
                 PageRequest::Indexes(Some(&indexes)),
-                false,
+                Purpose::Text,
                 &Limits::default(),
             ) {
                 Plan::Ready => {
@@ -2522,7 +2554,7 @@ mod tests {
         value.to_be_bytes()[8_usize.saturating_sub(width)..].to_vec()
     }
 
-    fn object_stream_pdf(hybrid: bool) -> ObjStmFile {
+    fn object_stream_pdf(layout: XrefLayout) -> ObjStmFile {
         let compressed = [(1_u32, CATALOG), (2, PAGES), (3, PAGE)];
         let mut header = String::new();
         let mut bodies = String::new();
@@ -2555,7 +2587,7 @@ mod tests {
             sink.extend(be(second, 4));
             sink.extend(be(third, 1));
         };
-        if hybrid {
+        if matches!(layout, XrefLayout::Hybrid) {
             row(&mut rows, 2, 5, 0);
             row(&mut rows, 2, 5, 1);
             row(&mut rows, 2, 5, 2);
@@ -2614,7 +2646,7 @@ mod tests {
 
     #[test]
     fn opens_xref_stream_with_object_stream() {
-        let file = object_stream_pdf(false);
+        let file = object_stream_pdf(XrefLayout::Stream);
         let document = open(&file.bytes);
         assert!(!document.was_repaired());
         let pages = document.pages().unwrap();
@@ -2629,7 +2661,7 @@ mod tests {
 
     #[test]
     fn opens_hybrid_xref_stream() {
-        let file = object_stream_pdf(true);
+        let file = object_stream_pdf(XrefLayout::Hybrid);
         let document = open(&file.bytes);
         assert!(!document.was_repaired());
         let pages = document.pages().unwrap();
@@ -2639,7 +2671,7 @@ mod tests {
 
     #[test]
     fn repairs_xref_stream_without_startxref() {
-        let file = object_stream_pdf(false);
+        let file = object_stream_pdf(XrefLayout::Stream);
         let cut = find_bytes(&file.bytes, 0, b"startxref").unwrap();
         let bytes = file.bytes[..cut].to_vec();
         let document = open(&bytes);
@@ -2723,6 +2755,53 @@ mod tests {
         let document_2 = open(&missing);
         assert!(document_2.was_repaired());
         assert_eq!(document_2.pages().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn xref_stream_index_starting_at_object_zero_is_read_without_repair() {
+        let file = object_stream_pdf(XrefLayout::Stream);
+        let bytes = replace(&file.bytes, b"/W [1 4 1]", b"/W [1 4 1] /Index [0 7]");
+        let document = open(&bytes);
+        assert!(!document.was_repaired());
+        let pages = document.pages().unwrap();
+        assert_eq!(document.content(&pages[0]).unwrap(), b"BT (Hi) Tj ET");
+    }
+
+    #[test]
+    fn repair_prefers_the_later_definition_of_an_object() {
+        let objects = |late_page: &str| {
+            let mut header = String::new();
+            write!(header, "3 0 ").unwrap();
+            let mut bytes = b"%PDF-1.5\n".to_vec();
+            for (number, body) in [
+                (1_u32, CATALOG),
+                (2, PAGES),
+                (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>"),
+            ] {
+                bytes.extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
+            }
+            bytes.extend_from_slice(
+                format!(
+                    "5 0 obj\n{}\nendobj\n",
+                    stream_object(
+                        &format!("/Type /ObjStm /N 1 /First {}", header.len()),
+                        &format!("{header}{late_page}\n")
+                    )
+                )
+                .as_bytes(),
+            );
+            bytes.extend_from_slice(b"trailer\n<< /Root 1 0 R /Size 6 >>\n%%EOF\n");
+            bytes
+        };
+        let bytes = objects("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>");
+        let document = open(&bytes);
+        assert!(document.was_repaired());
+        let pages = document.pages().unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_exact(
+            &pages[0].info.media_box,
+            &[0.0_f64, 0.0_f64, 300.0_f64, 200.0_f64],
+        );
     }
 
     #[test]
@@ -3292,7 +3371,11 @@ mod tests {
             },
         );
         for _ in 0_i32..64_i32 {
-            match lazy.plan(PageRequest::Indexes(Some(&[0])), false, &Limits::default()) {
+            match lazy.plan(
+                PageRequest::Indexes(Some(&[0])),
+                Purpose::Text,
+                &Limits::default(),
+            ) {
                 Plan::Ready => return Some(lazy),
                 Plan::Failed(_) | Plan::Fallback | Plan::Full(_) => return None,
                 Plan::Need(ranges) => {
@@ -3324,8 +3407,8 @@ mod tests {
             lazy_contents(&plan_first(&classic).unwrap()),
             expected_content
         );
-        for hybrid in [false, true] {
-            let file = object_stream_pdf(hybrid);
+        for layout in [XrefLayout::Stream, XrefLayout::Hybrid] {
+            let file = object_stream_pdf(layout);
             assert_eq!(
                 lazy_contents(&plan_first(&file.bytes).unwrap()),
                 b"BT (Hi) Tj ET"
@@ -3472,8 +3555,8 @@ mod tests {
     fn mutated_inputs_never_panic_and_stay_bounded() {
         let seeds = [
             basic_pdf(),
-            object_stream_pdf(false).bytes,
-            object_stream_pdf(true).bytes,
+            object_stream_pdf(XrefLayout::Stream).bytes,
+            object_stream_pdf(XrefLayout::Hybrid).bytes,
             build_classic(&link_objects("/Annots [4 0 R 5 0 R]"), "", 0).bytes,
         ];
         let limits = Limits {

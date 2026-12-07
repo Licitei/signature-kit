@@ -316,6 +316,12 @@ pub(crate) struct GlyphMetrics {
     pub y_min: i16,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CharacterSet {
+    StandardLatin,
+    Symbolic,
+}
+
 enum Outlines {
     Cff(Box<CffFont>),
     None,
@@ -397,7 +403,8 @@ impl FontProgram {
             .copied()
     }
 
-    pub(crate) fn code_to_gid(&self, code: u32, symbolic: bool) -> Option<u16> {
+    pub(crate) fn code_to_gid(&self, code: u32, charset: CharacterSet) -> Option<u16> {
+        let symbolic = matches!(charset, CharacterSet::Symbolic);
         let lookup = |platform: u16, encoding: u16, query: u32| {
             self.cmaps
                 .iter()
@@ -1286,6 +1293,24 @@ pub(crate) mod tests {
     use crate::cff::tests::{Layout, build as build_cff};
     use core::hint::black_box;
 
+    #[derive(Clone, Copy)]
+    enum ArgumentSize {
+        Byte,
+        Word,
+    }
+
+    #[derive(Clone, Copy)]
+    enum LocaFormat {
+        Long,
+        Short,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum LookupForm {
+        Direct,
+        Extension,
+    }
+
     fn be16(value: u16) -> Vec<u8> {
         value.to_be_bytes().to_vec()
     }
@@ -1430,14 +1455,17 @@ pub(crate) mod tests {
         out
     }
 
-    fn head(long_loca: bool) -> Vec<u8> {
+    fn head(loca: LocaFormat) -> Vec<u8> {
         let mut out = vec![0_u8; 54];
-        out[51] = u8::from(long_loca);
+        out[51] = match loca {
+            LocaFormat::Long => 1,
+            LocaFormat::Short => 0,
+        };
         out
     }
 
     pub(crate) fn ligature_gsub(
-        extension: bool,
+        form: LookupForm,
         first: u16,
         rest: &[u16],
         ligature: u16,
@@ -1459,15 +1487,16 @@ pub(crate) mod tests {
         sub.extend(be16(8));
         sub.extend(&set);
         sub.extend(&coverage);
-        let kind = if extension {
-            let mut wrapped = be16(1);
-            wrapped.extend(be16(4));
-            wrapped.extend(be32(8));
-            wrapped.extend(&sub);
-            sub = wrapped;
-            7
-        } else {
-            4_u16
+        let kind = match form {
+            LookupForm::Direct => 4_u16,
+            LookupForm::Extension => {
+                let mut wrapped = be16(1);
+                wrapped.extend(be16(4));
+                wrapped.extend(be32(8));
+                wrapped.extend(&sub);
+                sub = wrapped;
+                7
+            }
         };
         let mut lookup = be16(kind);
         lookup.extend(be16(0));
@@ -1491,12 +1520,12 @@ pub(crate) mod tests {
         out
     }
 
-    fn composite_glyph(parts: &[(u16, i16)], words: bool) -> Vec<u8> {
+    fn composite_glyph(parts: &[(u16, i16)], arguments: ArgumentSize) -> Vec<u8> {
         let mut out = be16(0xFFFF);
         out.extend([0_u8; 8]);
         for (index, (component, dx)) in parts.iter().enumerate() {
             let mut flags = 0x0002_u16;
-            if words {
+            if matches!(arguments, ArgumentSize::Word) {
                 flags |= 0x0001;
             }
             if index.saturating_add(1) < parts.len() {
@@ -1504,12 +1533,15 @@ pub(crate) mod tests {
             }
             out.extend(be16(flags));
             out.extend(be16(*component));
-            if words {
-                out.extend(be16((*dx).cast_unsigned()));
-                out.extend(be16(0));
-            } else {
-                out.push(i8::try_from(*dx).unwrap().cast_unsigned());
-                out.push(0);
+            match arguments {
+                ArgumentSize::Byte => {
+                    out.push(i8::try_from(*dx).unwrap().cast_unsigned());
+                    out.push(0);
+                }
+                ArgumentSize::Word => {
+                    out.extend(be16((*dx).cast_unsigned()));
+                    out.extend(be16(0));
+                }
             }
         }
         out
@@ -1559,10 +1591,19 @@ pub(crate) mod tests {
             ],
         );
         let program = parse_font_program(font).expect("program");
-        assert_eq!(program.code_to_gid(0x41, false), Some(1));
-        assert_eq!(program.code_to_gid(0x43, false), Some(3));
-        assert_eq!(program.code_to_gid(0x44, false), None);
-        assert_eq!(program.code_to_gid(0x61, false), Some(9));
+        assert_eq!(
+            program.code_to_gid(0x41, CharacterSet::StandardLatin),
+            Some(1)
+        );
+        assert_eq!(
+            program.code_to_gid(0x43, CharacterSet::StandardLatin),
+            Some(3)
+        );
+        assert_eq!(program.code_to_gid(0x44, CharacterSet::StandardLatin), None);
+        assert_eq!(
+            program.code_to_gid(0x61, CharacterSet::StandardLatin),
+            Some(9)
+        );
         assert_eq!(program.glyph_count(), 40);
         assert_eq!(program.gid_text(2), Some(vec![0x42]));
         assert_eq!(program.gid_text(31), Some(vec![0x1F601]));
@@ -1606,8 +1647,14 @@ pub(crate) mod tests {
             &[(b"cmap", cmap_table(&[(3, 1, table)])), (b"maxp", maxp(10))],
         );
         let program = parse_font_program(font).expect("program");
-        assert_eq!(program.code_to_gid(0x41, false), Some(7));
-        assert_eq!(program.code_to_gid(0x42, false), Some(8));
+        assert_eq!(
+            program.code_to_gid(0x41, CharacterSet::StandardLatin),
+            Some(7)
+        );
+        assert_eq!(
+            program.code_to_gid(0x42, CharacterSet::StandardLatin),
+            Some(8)
+        );
         assert_eq!(program.gid_text(8), Some(vec![0x42]));
     }
 
@@ -1624,10 +1671,10 @@ pub(crate) mod tests {
             ],
         );
         let program = parse_font_program(font).expect("program");
-        assert_eq!(program.code_to_gid(0x20, true), Some(1));
-        assert_eq!(program.code_to_gid(0x21, true), Some(2));
-        assert_eq!(program.code_to_gid(0x30, true), None);
-        assert_eq!(program.code_to_gid(0xF021, true), Some(2));
+        assert_eq!(program.code_to_gid(0x20, CharacterSet::Symbolic), Some(1));
+        assert_eq!(program.code_to_gid(0x21, CharacterSet::Symbolic), Some(2));
+        assert_eq!(program.code_to_gid(0x30, CharacterSet::Symbolic), None);
+        assert_eq!(program.code_to_gid(0xF021, CharacterSet::Symbolic), Some(2));
         let mac = sfnt(
             SFNT_TRUETYPE,
             &[
@@ -1636,8 +1683,11 @@ pub(crate) mod tests {
             ],
         );
         let program_2 = parse_font_program(mac).expect("mac");
-        assert_eq!(program_2.code_to_gid(0x8E, true), Some(5));
-        assert_eq!(program_2.code_to_gid(0x8E, false), Some(5));
+        assert_eq!(program_2.code_to_gid(0x8E, CharacterSet::Symbolic), Some(5));
+        assert_eq!(
+            program_2.code_to_gid(0x8E, CharacterSet::StandardLatin),
+            Some(5)
+        );
         assert_eq!(program_2.gid_text(5), None);
     }
 
@@ -1685,7 +1735,7 @@ pub(crate) mod tests {
 
     #[test]
     fn gsub_ligature_lookup_and_extension_recover_components() {
-        for extension in [false, true] {
+        for extension in [LookupForm::Direct, LookupForm::Extension] {
             let font = sfnt(
                 SFNT_TRUETYPE,
                 &[
@@ -1701,7 +1751,7 @@ pub(crate) mod tests {
             assert_eq!(
                 program.gid_parts(9),
                 Some(vec![5, 6]),
-                "extension={extension}"
+                "extension={extension:?}"
             );
             assert_eq!(program.gid_text(5), Some(vec![0x74]));
             assert_eq!(program.gid_text(6), Some(vec![0x69]));
@@ -1711,7 +1761,7 @@ pub(crate) mod tests {
 
     #[test]
     fn composite_glyph_parts_sorted_by_offset() {
-        for words in [false, true] {
+        for words in [ArgumentSize::Byte, ArgumentSize::Word] {
             let glyphs = vec![
                 simple_glyph(0),
                 simple_glyph(1),
@@ -1722,7 +1772,7 @@ pub(crate) mod tests {
             let font = sfnt(
                 SFNT_TRUETYPE,
                 &[
-                    (b"head", head(true)),
+                    (b"head", head(LocaFormat::Long)),
                     (b"maxp", maxp(4)),
                     (b"loca", loca),
                     (b"glyf", glyf),
@@ -1740,7 +1790,7 @@ pub(crate) mod tests {
         let glyphs = vec![
             simple_glyph(0),
             simple_glyph(1),
-            composite_glyph(&[(1, 0), (0, 10)], false),
+            composite_glyph(&[(1, 0), (0, 10)], ArgumentSize::Byte),
         ];
         let (glyf, loca_long) = glyf_and_loca(&glyphs);
         let mut loca = Vec::new();
@@ -1751,7 +1801,7 @@ pub(crate) mod tests {
         let font = sfnt(
             SFNT_TRUETYPE,
             &[
-                (b"head", head(false)),
+                (b"head", head(LocaFormat::Short)),
                 (b"maxp", maxp(3)),
                 (b"loca", loca),
                 (b"glyf", glyf),
@@ -1873,7 +1923,7 @@ pub(crate) mod tests {
         let glyphs = vec![
             simple_glyph(0),
             simple_glyph(1),
-            composite_glyph(&[(1, 0), (0, 10)], false),
+            composite_glyph(&[(1, 0), (0, 10)], ArgumentSize::Byte),
         ];
         let (glyf, loca) = glyf_and_loca(&glyphs);
         let truetype = sfnt(
@@ -1889,8 +1939,8 @@ pub(crate) mod tests {
                     ]),
                 ),
                 (b"post", post2(&[".notdef", "t_i", "A"])),
-                (b"GSUB", ligature_gsub(true, 1, &[2], 2)),
-                (b"head", head(true)),
+                (b"GSUB", ligature_gsub(LookupForm::Extension, 1, &[2], 2)),
+                (b"head", head(LocaFormat::Long)),
                 (b"maxp", maxp(3)),
                 (b"loca", loca),
                 (b"glyf", glyf),
@@ -1919,8 +1969,8 @@ pub(crate) mod tests {
             let _: Option<&[u8]> = black_box(program.glyph_name(gid));
         }
         for code in [0_u32, 0x41, 0x61, 0xF041, 0xFFFF, 0x1F600] {
-            let _: Option<u16> = black_box(program.code_to_gid(code, true));
-            let _: Option<u16> = black_box(program.code_to_gid(code, false));
+            let _: Option<u16> = black_box(program.code_to_gid(code, CharacterSet::Symbolic));
+            let _: Option<u16> = black_box(program.code_to_gid(code, CharacterSet::StandardLatin));
         }
         for cid in [0_u32, 1, 700, 70000] {
             let _: Option<u16> = black_box(program.cid_to_gid(cid));

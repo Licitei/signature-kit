@@ -521,6 +521,22 @@ mod tests {
     }
 
     #[test]
+    fn full_windows_keep_lines_that_were_furniture_only_in_an_earlier_window() {
+        let total = 2 * WINDOW;
+        let pages: Vec<_> = (0..total)
+            .map(|index| {
+                let mut content = sheet(index, total);
+                if index < WINDOW || index == WINDOW + 72 {
+                    content.push_str(&text(72.0, 28.0, 8.0, "Margin note"));
+                }
+                page(content)
+            })
+            .collect();
+        let (whole, _) = markdown(&document(&pages, &[]), None);
+        assert_eq!(whole.matches("Margin note").count(), 1, "{whole}");
+    }
+
+    #[test]
     fn ranges_extract_only_the_windows_they_need() {
         let total = 300;
         let bytes = book(total);

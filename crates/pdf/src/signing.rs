@@ -13,7 +13,7 @@ use super::{
 use crate::failure::FailureCode;
 use crate::font_tables::win_ansi_unicode;
 use crate::num::f64_to_i64;
-use crate::pdf_hash::{sha256_parts, sha512_parts};
+use crate::pdf_hash::{Sha512Variant, sha256_parts, sha512_parts};
 use crate::png;
 use crate::revision::{DocumentRevisions, RevisionIndex};
 use crate::syntax::find_bytes;
@@ -224,6 +224,36 @@ enum Color {
     Rgb([f64; 3]),
 }
 
+#[derive(Clone, Copy)]
+enum Certification {
+    Certified,
+    Uncertified,
+}
+
+#[derive(Clone, Copy)]
+enum LinkImport {
+    Drop,
+    Keep,
+}
+
+#[derive(Clone, Copy)]
+enum PageIndex {
+    Build,
+    Skip,
+}
+
+#[derive(Clone, Copy)]
+enum Paint {
+    Fill,
+    Stroke,
+}
+
+#[derive(Clone, Copy)]
+enum UpdateKind {
+    AddFields,
+    Sign,
+}
+
 struct Objects(u32);
 
 impl Objects {
@@ -304,7 +334,7 @@ impl<'data> Request<'data> {
 }
 
 impl<'doc, 'data> FieldTree<'doc, 'data> {
-    fn read(document: &'doc Document<'data>, pages: bool) -> Outcome<Self> {
+    fn read(document: &'doc Document<'data>, pages: PageIndex) -> Outcome<Self> {
         let mut tree = Self {
             annotations: HashMap::new(),
             document,
@@ -314,7 +344,7 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
             work: 0,
             characters: 0,
         };
-        if pages {
+        if matches!(pages, PageIndex::Build) {
             tree.read_pages()?;
         }
         let catalog = document
@@ -472,15 +502,21 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
 }
 
 impl Color {
-    fn write(&self, contents: &mut Vec<u8>, stroke: bool) {
+    fn write(&self, contents: &mut Vec<u8>, paint: Paint) {
         let operator: &[u8] = match self {
             Self::Gray(gray) => {
                 operands(contents, &[*gray]);
-                if stroke { b" G\n" } else { b" g\n" }
+                match paint {
+                    Paint::Fill => b" g\n",
+                    Paint::Stroke => b" G\n",
+                }
             }
             Self::Rgb(rgb) => {
                 operands(contents, rgb);
-                if stroke { b" RG\n" } else { b" rg\n" }
+                match paint {
+                    Paint::Fill => b" rg\n",
+                    Paint::Stroke => b" RG\n",
+                }
             }
         };
         contents.extend_from_slice(operator);
@@ -687,7 +723,7 @@ fn named(document: &Document<'_>, dict: &Dict, key: &[u8], name: &[u8]) -> Outco
     Ok(resolved(document, dict, key)?.is_some_and(|value| value.as_name() == Some(name)))
 }
 
-fn doc_mdp(document: &Document<'_>) -> Outcome<(bool, Option<u32>)> {
+fn doc_mdp(document: &Document<'_>) -> Outcome<(Certification, Option<u32>)> {
     let catalog = document
         .catalog()?
         .ok_or_else(|| Failure::invalid("missing catalog"))?;
@@ -695,13 +731,16 @@ fn doc_mdp(document: &Document<'_>) -> Outcome<(bool, Option<u32>)> {
         .as_dict()
         .ok_or_else(|| Failure::invalid("invalid catalog"))?;
     let Some(perms) = resolved(document, catalog_dict, b"Perms")? else {
-        return Ok((false, None));
+        return Ok((Certification::Uncertified, None));
     };
     let Some(doc_mdp_entry) = perms.as_dict().and_then(|dict| dict.get(b"DocMDP")) else {
-        return Ok((false, None));
+        return Ok((Certification::Uncertified, None));
     };
     let signature = document.follow(doc_mdp_entry)?;
-    Ok((true, doc_mdp_permission(document, &signature)?))
+    Ok((
+        Certification::Certified,
+        doc_mdp_permission(document, &signature)?,
+    ))
 }
 
 fn doc_mdp_permission(document: &Document<'_>, signature: &Object) -> Outcome<Option<u32>> {
@@ -801,12 +840,12 @@ fn field_locked(
 fn check_historical_transforms(
     revision: &DocumentRevisions<'_>,
     tree: &FieldTree<'_, '_>,
-    certified: bool,
+    certification: Certification,
     names: &[&str],
-    adding_fields: bool,
+    update: UpdateKind,
     limits: &Limits,
 ) -> Outcome<()> {
-    if !certified
+    if matches!(certification, Certification::Uncertified)
         && !tree
             .fields
             .iter()
@@ -837,14 +876,20 @@ fn check_historical_transforms(
             .get(..end)
             .ok_or_else(|| Failure::invalid("invalid signed revision end"))?;
         let document = Document::open(bytes, limits)?;
-        let (signed_certified, permission) = doc_mdp(&document)?;
-        if signed_certified && (adding_fields || !matches!(permission, Some(2 | 3))) {
+        let (signed_certification, permission) = doc_mdp(&document)?;
+        if matches!(signed_certification, Certification::Certified)
+            && (matches!(update, UpdateKind::AddFields) || !matches!(permission, Some(2 | 3)))
+        {
             return Err(Failure::new(
                 FailureCode::DocumentLocked,
                 "DocMDP forbids signing this document",
             ));
         }
-        if field_locked(&document, &FieldTree::read(&document, false)?, names)? {
+        if field_locked(
+            &document,
+            &FieldTree::read(&document, PageIndex::Skip)?,
+            names,
+        )? {
             return Err(Failure::new(
                 FailureCode::DocumentLocked,
                 "FieldMDP forbids changing the selected field",
@@ -917,7 +962,7 @@ pub fn signature_fields_in(
 ) -> Outcome<SignatureFields> {
     let index = revision.index()?;
     let document = Document::open(index.current(), limits)?;
-    let tree = FieldTree::read(&document, true)?;
+    let tree = FieldTree::read(&document, PageIndex::Build)?;
     let (_, permission) = doc_mdp(&document)?;
     let mut fields = Vec::new();
     for field in tree.fields.into_iter().filter(|field| field.signature) {
@@ -1086,7 +1131,12 @@ fn create_field(
         base: Base::Catalog,
         path: vec![Step::Key(b"AcroForm".to_vec())],
     };
-    store.edit_array(&target, b"Fields", Object::Ref(reference), true)?;
+    store.edit_array(
+        &target,
+        b"Fields",
+        Object::Ref(reference),
+        super::ArrayEdit::Append,
+    )?;
     Ok(widget_for_page(field.page, field.rect, reference))
 }
 
@@ -1161,7 +1211,7 @@ fn write_widget(
     appearance: Option<&Appearance<'_>>,
     tree: &FieldTree<'_, '_>,
     limits: &Limits,
-    allow_links: bool,
+    links: LinkImport,
 ) -> Outcome<()> {
     let reference = widget
         .reference
@@ -1196,10 +1246,13 @@ fn write_widget(
             },
             b"Annots",
             Object::Ref(reference),
-            true,
+            super::ArrayEdit::Append,
         )?;
     }
-    for link in imported_links.into_iter().filter(|_| allow_links) {
+    for link in imported_links
+        .into_iter()
+        .filter(|_| matches!(links, LinkImport::Keep))
+    {
         let link_reference = objects.reserve()?;
         let uri = Object::String(link.uri.into_bytes());
         store.set_body(
@@ -1231,7 +1284,7 @@ fn write_widget(
             },
             b"Annots",
             Object::Ref(link_reference),
-            true,
+            super::ArrayEdit::Append,
         )?;
     }
     Ok(())
@@ -1316,7 +1369,7 @@ fn write_appearance(
                 "signature border is wider than the appearance",
             ));
         }
-        border.color.write(&mut contents, true);
+        border.color.write(&mut contents, Paint::Stroke);
         operands(&mut contents, &[border.width]);
         contents.extend_from_slice(b" w ");
         operands(
@@ -1341,7 +1394,7 @@ fn write_appearance(
         (b"BBox", rect_object([0.0_f64, 0.0_f64, width, height])),
         (b"Resources", Object::Dict(resources)),
     ]);
-    store.set_stream(form, dict, contents, false);
+    store.set_stream(form, dict, contents, super::Compression::Raw);
     Ok(WrittenAppearance {
         form,
         links: Vec::new(),
@@ -1390,7 +1443,7 @@ fn write_lines(
             })
             .collect::<Option<Vec<u8>>>()
             .ok_or_else(|| Failure::request("signature text is outside WinAnsiEncoding"))?;
-        line.color.write(contents, false);
+        line.color.write(contents, Paint::Fill);
         contents.extend_from_slice(if line.bold { b"BT /FB " } else { b"BT /FR " });
         operands(contents, &[line.size]);
         contents.extend_from_slice(b" Tf ");
@@ -1412,9 +1465,9 @@ fn ensure_first_signature(
     revision: &DocumentRevisions<'_>,
     document: &Document<'_>,
     tree: &FieldTree<'_, '_>,
-    certified: bool,
+    certification: Certification,
 ) -> Outcome<()> {
-    if certified
+    if matches!(certification, Certification::Certified)
         || tree
             .fields
             .iter()
@@ -1453,7 +1506,7 @@ pub(crate) fn signature_policies(
         .and_then(Object::as_dict)
         .and_then(|dict| dict.get(b"DocMDP"));
     let mut policies = Vec::new();
-    for field in FieldTree::read(document, false)?.fields {
+    for field in FieldTree::read(document, PageIndex::Skip)?.fields {
         let Some(value) = field.value.filter(|_| field.signature && field.terminal) else {
             continue;
         };
@@ -1495,7 +1548,7 @@ pub(crate) fn signature_policies(
 }
 
 pub(crate) fn revision_fields(document: &Document<'_>) -> Outcome<Vec<RevisionField>> {
-    Ok(FieldTree::read(document, false)?
+    Ok(FieldTree::read(document, PageIndex::Skip)?
         .fields
         .into_iter()
         .map(|field| {
@@ -1558,7 +1611,9 @@ pub fn prepare_signature_parts(
         update.appendix.get(second_tail..).unwrap_or_default(),
     ];
     let sha256 = sha256_parts(&parts);
-    let sha512 = request.sha512.then(|| sha512_parts(&parts, false));
+    let sha512 = request
+        .sha512
+        .then(|| sha512_parts(&parts, Sha512Variant::Sha512));
     Ok((update, sha256, sha512))
 }
 
@@ -1617,14 +1672,14 @@ pub fn add_signature_fields_in(
         return Err(Failure::request("no signature fields supplied"));
     }
     let document = appendable_revision(revision, limits)?;
-    let (certified, _) = doc_mdp(&document)?;
-    if certified {
+    let (certification, _) = doc_mdp(&document)?;
+    if matches!(certification, Certification::Certified) {
         return Err(Failure::new(
             FailureCode::DocumentLocked,
             "DocMDP forbids creating signature fields",
         ));
     }
-    let tree = FieldTree::read(&document, true)?;
+    let tree = FieldTree::read(&document, PageIndex::Build)?;
     let mut names = Vec::with_capacity(tree.fields.len().saturating_add(count));
     for field in &tree.fields {
         let name = field.name.as_str();
@@ -1662,7 +1717,7 @@ pub fn add_signature_fields_in(
             None,
             &tree,
             limits,
-            false,
+            LinkImport::Drop,
         )?;
     }
     if reader.pos != payload.len() {
@@ -1676,7 +1731,14 @@ pub fn add_signature_fields_in(
             "FieldMDP forbids changing the selected field",
         ));
     }
-    check_historical_transforms(revision, &tree, certified, &selected_names, true, limits)?;
+    check_historical_transforms(
+        revision,
+        &tree,
+        certification,
+        &selected_names,
+        UpdateKind::AddFields,
+        limits,
+    )?;
     incremental_update(&document, &store.changed, pdf, None).map(|(appendix, _)| appendix)
 }
 
@@ -1687,8 +1749,8 @@ fn prepare_update(
 ) -> Outcome<PreparedUpdate> {
     let pdf = revision.bytes();
     let document = appendable_revision(revision, limits)?;
-    let (certified, permission) = doc_mdp(&document)?;
-    if certified && !matches!(permission, Some(2 | 3)) {
+    let (certification, permission) = doc_mdp(&document)?;
+    if matches!(certification, Certification::Certified) && !matches!(permission, Some(2 | 3)) {
         return Err(Failure::new(
             FailureCode::DocumentLocked,
             "DocMDP forbids signing this document",
@@ -1696,10 +1758,13 @@ fn prepare_update(
     }
     let tree = FieldTree::read(
         &document,
-        matches!(request.selection, Selection::Existing(_)),
+        match request.selection {
+            Selection::Create(_) => PageIndex::Skip,
+            Selection::Existing(_) => PageIndex::Build,
+        },
     )?;
     if request.certification != 0 {
-        ensure_first_signature(revision, &document, &tree, certified)?;
+        ensure_first_signature(revision, &document, &tree, certification)?;
     }
     let title = match &request.selection {
         Selection::Create(field) => field.name,
@@ -1711,7 +1776,14 @@ fn prepare_update(
             "FieldMDP forbids changing the selected field",
         ));
     }
-    check_historical_transforms(revision, &tree, certified, &[title], false, limits)?;
+    check_historical_transforms(
+        revision,
+        &tree,
+        certification,
+        &[title],
+        UpdateKind::Sign,
+        limits,
+    )?;
     let lock = match &request.selection {
         Selection::Create(_) => request.lock.clone(),
         Selection::Existing(_) => tree
@@ -1741,7 +1813,11 @@ fn prepare_update(
             request.appearance.as_ref(),
             &tree,
             limits,
-            permission != Some(2),
+            if permission == Some(2) {
+                LinkImport::Drop
+            } else {
+                LinkImport::Keep
+            },
         )?;
     }
     dict_of(store.object_mut(field)?)?.insert(b"V", Object::Ref(signature));
@@ -1750,7 +1826,7 @@ fn prepare_update(
         base: Base::Catalog,
         path: vec![Step::Key(b"AcroForm".to_vec())],
     };
-    let (form_root, form_path) = store.locate(&target, true)?;
+    let (form_root, form_path) = store.locate(&target, super::MissingPath::Create)?;
     store
         .dict_at(form_root, &form_path)?
         .insert(b"SigFlags", Object::Integer(3));
@@ -1759,7 +1835,7 @@ fn prepare_update(
             base: Base::Catalog,
             path: vec![Step::Key(b"Perms".to_vec())],
         };
-        let (perms_root, perms_path) = store.locate(&perms, true)?;
+        let (perms_root, perms_path) = store.locate(&perms, super::MissingPath::Create)?;
         store
             .dict_at(perms_root, &perms_path)?
             .insert(b"DocMDP", Object::Ref(signature));
@@ -1781,7 +1857,7 @@ fn prepare_update(
 )]
 pub fn prepare_document_timestamp(pdf: &[u8], limits: &Limits) -> Outcome<PreparedUpdate> {
     let document = appendable(pdf, limits)?;
-    let tree = FieldTree::read(&document, false)?;
+    let tree = FieldTree::read(&document, PageIndex::Skip)?;
     let mut objects = Objects(next_object_number(&document));
     let signature = objects.reserve()?;
     let field = objects.reserve()?;
@@ -1817,14 +1893,19 @@ pub fn prepare_document_timestamp(pdf: &[u8], limits: &Limits) -> Outcome<Prepar
         },
         b"Annots",
         Object::Ref(field),
-        true,
+        super::ArrayEdit::Append,
     )?;
     let target = Target {
         base: Base::Catalog,
         path: vec![Step::Key(b"AcroForm".to_vec())],
     };
-    store.edit_array(&target, b"Fields", Object::Ref(field), true)?;
-    let (form_root, form_path) = store.locate(&target, false)?;
+    store.edit_array(
+        &target,
+        b"Fields",
+        Object::Ref(field),
+        super::ArrayEdit::Append,
+    )?;
+    let (form_root, form_path) = store.locate(&target, super::MissingPath::Stop)?;
     store
         .dict_at(form_root, &form_path)?
         .insert(b"SigFlags", Object::Integer(3));
@@ -1935,8 +2016,29 @@ mod tests {
     use crate::test_pdf::build;
     use crate::write::{Body, incremental};
 
-    fn fixture(namesake: bool) -> Vec<u8> {
-        let second_title = if namesake { "Group.Child" } else { "Second" };
+    #[derive(Clone, Copy)]
+    enum Digest {
+        Sha256,
+        Sha512,
+    }
+
+    #[derive(Clone, Copy)]
+    enum FieldSelection {
+        Create,
+        Existing,
+    }
+
+    #[derive(Clone, Copy)]
+    enum SecondTitle {
+        Distinct,
+        Namesake,
+    }
+
+    fn fixture(second: SecondTitle) -> Vec<u8> {
+        let second_title = match second {
+            SecondTitle::Distinct => "Second",
+            SecondTitle::Namesake => "Group.Child",
+        };
         build(&[
             (
                 1,
@@ -1973,7 +2075,8 @@ mod tests {
         payload.extend_from_slice(value);
     }
 
-    fn request(title: &str, create: bool, permission: u32, sha512: bool) -> Vec<u8> {
+    fn request(title: &str, selection: FieldSelection, permission: u32, digest: Digest) -> Vec<u8> {
+        let create = matches!(selection, FieldSelection::Create);
         let mut payload = Vec::new();
         for value in [REQUEST_MAGIC, 1, u32::from(create)] {
             number(&mut payload, value);
@@ -1985,7 +2088,12 @@ mod tests {
                 payload.extend_from_slice(&0.0_f64.to_le_bytes());
             }
         }
-        for value in [64, 0, u32::from(sha512), permission] {
+        for value in [
+            64,
+            0,
+            u32::from(matches!(digest, Digest::Sha512)),
+            permission,
+        ] {
             number(&mut payload, value);
         }
         string(&mut payload, b"D:20261125155500Z");
@@ -1993,6 +2101,108 @@ mod tests {
             number(&mut payload, 0);
         }
         payload
+    }
+
+    #[test]
+    fn signature_dates_follow_the_pdf_date_grammar() {
+        for valid in [
+            "D:2026",
+            "D:202611",
+            "D:20261125155500",
+            "D:20261125155500Z",
+            "D:20261231235959-03'00'",
+            "D:20260101000000+23'59'",
+        ] {
+            assert!(pdf_date(valid), "{valid}");
+        }
+        for invalid in [
+            "20261125",
+            "D:202",
+            "D:2026112515550012",
+            "D:20261325",
+            "D:20261100",
+            "D:2026113124",
+            "D:202611251560",
+            "D:20261125155960",
+            "D:20261125155500+24'00'",
+            "D:20261125155500+03'60'",
+            "D:20261125155500+0a'00'",
+            "D:20261125155500X",
+        ] {
+            assert!(!pdf_date(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn request_decoding_bounds_capacity_and_permission() {
+        let decoded = |payload: &[u8]| Request::decode(payload).map(|request| request.capacity);
+        let base = request("Sig", FieldSelection::Existing, 3, Digest::Sha256);
+        assert_eq!(decoded(&base).unwrap(), 64);
+        assert_eq!(
+            decoded(&request("Sig", FieldSelection::Existing, 4, Digest::Sha256))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidRequest
+        );
+        let capacity_at = 16 + "Sig".len();
+        let with_capacity = |capacity: u32| {
+            let mut payload = base.clone();
+            payload[capacity_at..capacity_at + 4].copy_from_slice(&capacity.to_le_bytes());
+            payload
+        };
+        assert_eq!(
+            decoded(&with_capacity(MAX_SIGNATURE_CONTENTS)).unwrap(),
+            MAX_SIGNATURE_CONTENTS
+        );
+        assert_eq!(
+            decoded(&with_capacity(MAX_SIGNATURE_CONTENTS + 1))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidRequest
+        );
+        assert_eq!(
+            decoded(&with_capacity(0)).unwrap_err().code,
+            FailureCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn field_locks_require_fields_unless_they_lock_everything() {
+        let lock = |action: u32, fields: &[&str]| {
+            let mut payload = Vec::new();
+            number(&mut payload, action);
+            number(&mut payload, u32::try_from(fields.len()).unwrap());
+            for field in fields {
+                string(&mut payload, field.as_bytes());
+            }
+            read_lock(&mut Reader {
+                data: &payload,
+                pos: 0,
+            })
+            .map(|found| found.map(|lock| (lock.action, lock.fields)))
+        };
+        assert_eq!(lock(0, &[]).unwrap(), None);
+        assert_eq!(
+            lock(1, &[]).unwrap(),
+            Some((Some("All".to_owned()), Vec::new()))
+        );
+        assert_eq!(
+            lock(1, &["A"]).unwrap_err().code,
+            FailureCode::InvalidRequest
+        );
+        assert_eq!(lock(2, &[]).unwrap_err().code, FailureCode::InvalidRequest);
+        assert_eq!(
+            lock(2, &["A"]).unwrap(),
+            Some((Some("Include".to_owned()), vec!["A".to_owned()]))
+        );
+        assert_eq!(
+            lock(3, &["B"]).unwrap(),
+            Some((Some("Exclude".to_owned()), vec!["B".to_owned()]))
+        );
+        assert_eq!(
+            lock(4, &["A"]).unwrap_err().code,
+            FailureCode::InvalidRequest
+        );
     }
 
     fn fill_contents(prepared: &mut PreparedSignature) {
@@ -2013,7 +2223,7 @@ mod tests {
 
     #[test]
     fn signs_inherited_field_by_fully_qualified_name_without_modifying_other_widget() {
-        let pdf = fixture(false);
+        let pdf = fixture(SecondTitle::Distinct);
         let limits = Limits::default();
         let report = signature_fields(&pdf, &limits).unwrap();
         let child = report
@@ -2025,14 +2235,17 @@ mod tests {
         assert_eq!(child.widgets.first().unwrap().reference.unwrap().number, 7);
         assert_eq!(child.widgets.first().unwrap().page, Some(0));
         assert!(report.fields.iter().any(|field| field.name == "Second"));
-        let payload = request("Group.Child", false, 0, true);
+        let payload = request("Group.Child", FieldSelection::Existing, 0, Digest::Sha512);
         let mut prepared = prepare_signature(&pdf, &payload, &limits).unwrap();
         assert!(prepared.pdf.starts_with(&pdf));
         let [_, first_length, second, _] = prepared.byte_range;
         let mut covered = prepared.pdf[..first_length].to_vec();
         covered.extend_from_slice(&prepared.pdf[second..]);
         assert_eq!(prepared.sha256, sha256(&covered));
-        assert_eq!(prepared.sha512, Some(sha512(&covered, false)));
+        assert_eq!(
+            prepared.sha512,
+            Some(sha512(&covered, Sha512Variant::Sha512))
+        );
         fill_contents(&mut prepared);
         let signed = signature_fields(&prepared.pdf, &limits).unwrap();
         assert_eq!(signed.revisions, [pdf.len(), prepared.pdf.len()]);
@@ -2061,21 +2274,37 @@ mod tests {
 
     #[test]
     fn rejects_certification_after_signing_and_doc_mdp_with_no_changes() {
-        let pdf = fixture(false);
+        let pdf = fixture(SecondTitle::Distinct);
         let limits = Limits::default();
-        let mut prepared =
-            prepare_signature(&pdf, &request("Group.Child", false, 1, false), &limits).unwrap();
+        let mut prepared = prepare_signature(
+            &pdf,
+            &request("Group.Child", FieldSelection::Existing, 1, Digest::Sha256),
+            &limits,
+        )
+        .unwrap();
         fill_contents(&mut prepared);
         let fields = signature_fields(&prepared.pdf, &limits).unwrap();
         assert_eq!(fields.doc_mdp, Some(1));
-        let blocked =
-            prepare_signature(&prepared.pdf, &request("Second", false, 0, false), &limits)
-                .unwrap_err();
+        let blocked = prepare_signature(
+            &prepared.pdf,
+            &request("Second", FieldSelection::Existing, 0, Digest::Sha256),
+            &limits,
+        )
+        .unwrap_err();
         assert_eq!(blocked.code, FailureCode::DocumentLocked);
         assert_eq!(blocked.reason, "DocMDP forbids signing this document");
-        let signed = prepare_signature(&pdf, &request("Second", false, 0, false), &limits).unwrap();
-        let second =
-            prepare_signature(&signed.pdf, &request("Third", true, 2, false), &limits).unwrap_err();
+        let signed = prepare_signature(
+            &pdf,
+            &request("Second", FieldSelection::Existing, 0, Digest::Sha256),
+            &limits,
+        )
+        .unwrap();
+        let second = prepare_signature(
+            &signed.pdf,
+            &request("Third", FieldSelection::Create, 2, Digest::Sha256),
+            &limits,
+        )
+        .unwrap_err();
         assert_eq!(
             second.reason,
             "DocMDP certification must be the first signature"
@@ -2131,9 +2360,12 @@ mod tests {
                 .fields
                 .is_empty()
         );
-        let denied =
-            prepare_signature_update_in(&revision, &request("Next", true, 0, false), &limits)
-                .unwrap_err();
+        let denied = prepare_signature_update_in(
+            &revision,
+            &request("Next", FieldSelection::Create, 0, Digest::Sha256),
+            &limits,
+        )
+        .unwrap_err();
         assert_eq!(denied.reason, "DocMDP forbids signing this document");
     }
 
@@ -2176,9 +2408,12 @@ mod tests {
                 Some(Reason::InvalidByteRange),
                 "{catalog}"
             );
-            let denied =
-                prepare_signature_update_in(&revision, &request("Next", true, 0, false), &limits)
-                    .unwrap_err();
+            let denied = prepare_signature_update_in(
+                &revision,
+                &request("Next", FieldSelection::Create, 0, Digest::Sha256),
+                &limits,
+            )
+            .unwrap_err();
             assert_eq!(
                 denied.reason, "could not verify existing signature revisions",
                 "{catalog}"
@@ -2190,7 +2425,12 @@ mod tests {
     fn appends_invisible_co_signature_to_xref_stream_pdf_with_trailing_garbage() {
         let pdf = include_bytes!("../tests/fixtures/pdf/object-streams.pdf");
         let limits = Limits::default();
-        let mut first = prepare_signature(pdf, &request("First", true, 0, false), &limits).unwrap();
+        let mut first = prepare_signature(
+            pdf,
+            &request("First", FieldSelection::Create, 0, Digest::Sha256),
+            &limits,
+        )
+        .unwrap();
         assert!(first.pdf.starts_with(pdf));
         fill_contents(&mut first);
         let first_range = first.byte_range;
@@ -2210,8 +2450,12 @@ mod tests {
         first
             .pdf
             .extend_from_slice(&b"trailing garbage".repeat(320));
-        let mut second =
-            prepare_signature(&first.pdf, &request("Second", true, 0, false), &limits).unwrap();
+        let mut second = prepare_signature(
+            &first.pdf,
+            &request("Second", FieldSelection::Create, 0, Digest::Sha256),
+            &limits,
+        )
+        .unwrap();
         assert!(second.pdf.starts_with(&first.pdf));
         fill_contents(&mut second);
         let report = analyze(&second.pdf, Analysis::Verification);
@@ -2234,42 +2478,43 @@ mod tests {
 
     #[test]
     fn rejects_bad_selectors_and_malformed_requests() {
-        let pdf = fixture(false);
+        let pdf = fixture(SecondTitle::Distinct);
         let limits = Limits::default();
-        for (title, create, code, reason) in [
+        for (title, selection, code, reason) in [
             (
                 "Missing",
-                false,
+                FieldSelection::Existing,
                 FailureCode::FieldNotFound,
                 "signature field is missing",
             ),
             (
                 "Second",
-                true,
+                FieldSelection::Create,
                 FailureCode::FieldAmbiguous,
                 "signature field name already exists",
             ),
             (
                 "Group",
-                false,
+                FieldSelection::Existing,
                 FailureCode::FieldNotFound,
                 "selected field is not a terminal signature field",
             ),
         ] {
             let fault =
-                prepare_signature(&pdf, &request(title, create, 0, false), &limits).unwrap_err();
+                prepare_signature(&pdf, &request(title, selection, 0, Digest::Sha256), &limits)
+                    .unwrap_err();
             assert_eq!(fault.code, code);
             assert_eq!(fault.reason, reason);
         }
         let ambiguous = prepare_signature(
-            &fixture(true),
-            &request("Group.Child", false, 0, false),
+            &fixture(SecondTitle::Namesake),
+            &request("Group.Child", FieldSelection::Existing, 0, Digest::Sha256),
             &limits,
         )
         .unwrap_err();
         assert_eq!(ambiguous.code, FailureCode::FieldAmbiguous);
         assert_eq!(ambiguous.reason, "signature field name is ambiguous");
-        let mut payload = request("Second", false, 0, false);
+        let mut payload = request("Second", FieldSelection::Existing, 0, Digest::Sha256);
         assert!(payload.pop().is_some());
         assert_eq!(
             prepare_signature(&pdf, &payload, &limits).unwrap_err().code,

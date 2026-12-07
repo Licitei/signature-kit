@@ -234,6 +234,12 @@ enum Mode {
     Signatures,
 }
 
+#[derive(Clone, Copy)]
+enum ParentField {
+    Signature,
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Thrown;
 
@@ -1716,7 +1722,7 @@ impl Reachability<'_, '_> {
     fn visit(
         &mut self,
         value: Option<&Value>,
-        inherited: bool,
+        parent: ParentField,
         depth: usize,
     ) -> Result<(), Reason> {
         let Some(found) = value else {
@@ -1744,12 +1750,14 @@ impl Reachability<'_, '_> {
         let is_signature = match field.get(b"FT") {
             Some(kind) if kind.is_name(b"Sig") => true,
             Some(_) => false,
-            None if inherited => true,
-            None => self.inherits_signature(
-                field.get(b"Parent"),
-                &KeySet::default(),
-                depth.saturating_add(1),
-            )?,
+            None => match parent {
+                ParentField::Signature => true,
+                ParentField::Unknown => self.inherits_signature(
+                    field.get(b"Parent"),
+                    &KeySet::default(),
+                    depth.saturating_add(1),
+                )?,
+            },
         };
         if is_signature
             && let Some(Value::Ref(signature)) = field.get(b"V")
@@ -1762,8 +1770,13 @@ impl Reachability<'_, '_> {
             None => None,
         };
         if let Some(items) = kids.as_deref().and_then(Value::as_array) {
+            let kid_parent = if is_signature {
+                ParentField::Signature
+            } else {
+                ParentField::Unknown
+            };
             for kid in items {
-                self.visit(Some(kid), is_signature, depth.saturating_add(1))?;
+                self.visit(Some(kid), kid_parent, depth.saturating_add(1))?;
             }
         }
         Ok(())
@@ -2815,7 +2828,7 @@ fn reachable_signatures(
         visited: KeySet::default(),
     };
     for field in list.as_array().unwrap_or_default() {
-        walk.visit(Some(field), false, 0)?;
+        walk.visit(Some(field), ParentField::Unknown, 0)?;
     }
     for dictionary in dictionaries {
         let key = Key {
@@ -2957,9 +2970,17 @@ fn xref_stream_entries(pdf: &[u8], stream: &XrefStream) -> Option<Entries> {
 mod tests {
     use super::*;
     use crate::deflate::zlib_compress;
+    use crate::filters::decode_stream;
     use core::fmt::Write as _;
+    use core::iter;
 
     const FAKE_BYTE_RANGE: &str = "/ByteRange [0 0 0 0]";
+
+    #[derive(Clone, Copy)]
+    enum Fixture {
+        Malformed,
+        Valid,
+    }
 
     struct RawSignature {
         byte_range_text: String,
@@ -3235,6 +3256,93 @@ mod tests {
     }
 
     #[test]
+    fn xref_predictors_match_the_stream_filter_decoder() {
+        let mut seed = 0x2545_f491_u32;
+        let mut next = || {
+            seed ^= seed << 13_i32;
+            seed ^= seed >> 17_i32;
+            seed ^= seed << 5_i32;
+            seed.to_le_bytes()[0]
+        };
+        for bits in [1_usize, 2, 4, 8, 16] {
+            for colors in 1_usize..=3 {
+                for columns in 1_usize..=5 {
+                    let predictor = |kind| Predictor {
+                        bits,
+                        colors,
+                        columns,
+                        kind,
+                    };
+                    let row_bytes = predictor(2).row_bytes().unwrap();
+                    let expected = row_bytes.saturating_mul(3);
+                    let tiff: Vec<u8> = iter::repeat_with(&mut next).take(expected).collect();
+                    let mut png = Vec::new();
+                    for _ in 0_i32..3_i32 {
+                        png.push(next().rem_euclid(5));
+                        png.extend(iter::repeat_with(&mut next).take(row_bytes));
+                    }
+                    for (kind, input) in [(2_usize, &tiff), (15, &png)] {
+                        let mut parms = Dict::default();
+                        for (key, value) in [
+                            (&b"Predictor"[..], kind),
+                            (b"Colors", colors),
+                            (b"BitsPerComponent", bits),
+                            (b"Columns", columns),
+                        ] {
+                            parms.insert(key, Object::Integer(i64::try_from(value).unwrap()));
+                        }
+                        let mut dict = Dict::default();
+                        dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
+                        dict.insert(b"DecodeParms", Object::Dict(parms));
+                        let reference =
+                            decode_stream(&dict, &zlib_compress(input), 1 << 20_i32, None).unwrap();
+                        assert_eq!(
+                            decode_predictor(input, expected, predictor(kind)),
+                            Some(reference),
+                            "kind {kind} bits {bits} colors {colors} columns {columns}"
+                        );
+                    }
+                    let mut mixed = png.clone();
+                    mixed[0] = 1;
+                    assert_eq!(decode_predictor(&mixed, expected, predictor(12)), None);
+                    mixed[0] = 2;
+                    let mut uniform = mixed.clone();
+                    for row in 0..3_usize {
+                        uniform[row * (row_bytes + 1)] = 2;
+                    }
+                    assert!(decode_predictor(&uniform, expected, predictor(12)).is_some());
+                    assert_eq!(
+                        decode_predictor(&tiff, expected, predictor(1)),
+                        Some(tiff.clone())
+                    );
+                    assert_eq!(decode_predictor(&tiff[1..], expected, predictor(2)), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stream_keywords_accept_carriage_return_line_ends() {
+        let pdf = xref_stream_pdf("plain");
+        for eol in [&b"\r\n"[..], b"\r", b"\n"] {
+            let mut marker = b">>\nstream".to_vec();
+            marker.extend_from_slice(eol);
+            let at = pdf
+                .windows(b">>\nstream\n".len())
+                .rposition(|window| window == b">>\nstream\n")
+                .unwrap();
+            let mut edited = pdf[..at].to_vec();
+            edited.extend_from_slice(&marker);
+            edited.extend_from_slice(&pdf[at.saturating_add(b">>\nstream\n".len())..]);
+            assert!(
+                DocumentRevisions::new(&edited).complete(),
+                "{}",
+                String::from_utf8_lossy(eol).escape_debug()
+            );
+        }
+    }
+
+    #[test]
     fn single_revision_proof_rejects_hidden_updates() {
         let RawSignature { pdf, .. } = raw_signature();
         let mut appended_objects = pdf;
@@ -3258,7 +3366,7 @@ mod tests {
         assert!(!DocumentRevisions::new(chained.as_bytes()).single_revision());
     }
 
-    fn compressed_field_pdf(malformed: bool) -> Vec<u8> {
+    fn compressed_field_pdf(fixture: Fixture) -> Vec<u8> {
         let field = "<< /FT /Sig /V 8 0 R >>";
         let index = format!("6 0 9 {} ", field.len().saturating_add(1));
         let object_stream =
@@ -3293,7 +3401,14 @@ mod tests {
             for (number, offset) in &offsets {
                 rows[*number] = entry(1, *offset, 0);
             }
-            rows[6] = entry(2, 10, if malformed { 2 } else { 0 });
+            rows[6] = entry(
+                2,
+                10,
+                match fixture {
+                    Fixture::Malformed => 2,
+                    Fixture::Valid => 0,
+                },
+            );
             rows[9] = entry(2, 10, 1);
             rows[11] = entry(1, xref_offset, 0);
             out.extend_from_slice(
@@ -3309,7 +3424,7 @@ mod tests {
         })
     }
 
-    fn hybrid_pdf(malformed: bool) -> Vec<u8> {
+    fn hybrid_pdf(fixture: Fixture) -> Vec<u8> {
         with_byte_range(|byte_range_text| {
             let objects: Vec<(u32, String)> = vec![
                 (
@@ -3350,7 +3465,7 @@ mod tests {
                     row(3),
                     row(4),
                     row(8),
-                    stream_offset.saturating_add(usize::from(malformed))
+                    stream_offset.saturating_add(usize::from(matches!(fixture, Fixture::Malformed)))
                 )
                 .as_bytes(),
             );
@@ -3469,23 +3584,23 @@ mod tests {
 
     #[test]
     fn resolves_compressed_signature_fields_and_sub_filter() {
-        let report = verify(&compressed_field_pdf(false));
+        let report = verify(&compressed_field_pdf(Fixture::Valid));
         assert_eq!(report.failure, None);
         assert_eq!(regular(&report), 1);
         assert_eq!(
             report.dictionaries[0].sub_filter.as_deref(),
             Some("Example/SubFilter")
         );
-        let malformed = verify(&compressed_field_pdf(true));
+        let malformed = verify(&compressed_field_pdf(Fixture::Malformed));
         assert_eq!(malformed.failure, Some(Reason::ObjectStream));
     }
 
     #[test]
     fn merges_hybrid_supplemental_xref_streams() {
-        let report = verify(&hybrid_pdf(false));
+        let report = verify(&hybrid_pdf(Fixture::Valid));
         assert_eq!(report.failure, None);
         assert_eq!(regular(&report), 1);
-        assert!(verify(&hybrid_pdf(true)).failure.is_some());
+        assert!(verify(&hybrid_pdf(Fixture::Malformed)).failure.is_some());
     }
 
     #[test]

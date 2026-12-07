@@ -90,6 +90,12 @@ pub struct RevisionChanges {
     pub policies: Vec<SignaturePolicy>,
 }
 
+#[derive(Clone, Copy)]
+enum FieldKind {
+    Other,
+    Signature,
+}
+
 struct Graph<'doc, 'data> {
     document: &'doc Document<'data>,
     field_names: HashMap<ObjRef, Vec<String>>,
@@ -302,16 +308,14 @@ impl Pair<'_, '_> {
         }
         let kind = match &newer {
             Some(object) => {
-                let signature_field = self.old.signature_fields.contains(&object_ref)
-                    || self.new.signature_fields.contains(&object_ref);
-                classify(
-                    older.as_deref(),
-                    object,
-                    roles,
-                    signature_field,
-                    &self.old,
-                    &self.new,
-                )?
+                let field = if self.old.signature_fields.contains(&object_ref)
+                    || self.new.signature_fields.contains(&object_ref)
+                {
+                    FieldKind::Signature
+                } else {
+                    FieldKind::Other
+                };
+                classify(older.as_deref(), object, roles, field, &self.old, &self.new)?
             }
             None => ChangeKind::Unknown,
         };
@@ -536,7 +540,7 @@ fn classify(
     before: Option<&Object>,
     after: &Object,
     roles: u16,
-    signature_field: bool,
+    field: FieldKind,
     old: &Graph<'_, '_>,
     new: &Graph<'_, '_>,
 ) -> Outcome<ChangeKind> {
@@ -572,7 +576,7 @@ fn classify(
         }
     }
     if matches!(roles, FIELD | FIELD_WIDGET)
-        && !signature_field
+        && matches!(field, FieldKind::Other)
         && before.is_some()
         && recognized(&keys, &[b"V", b"AS", b"AP", b"I", b"TI"])
     {
@@ -606,7 +610,7 @@ fn classify(
     {
         return Ok(kind);
     }
-    Ok(classify_role(dict, &keys, roles, signature_field))
+    Ok(classify_role(dict, &keys, roles, field))
 }
 
 fn classify_catalog(before: Option<&Dict>, after: &Dict, keys: &[&[u8]]) -> ChangeKind {
@@ -654,10 +658,10 @@ fn valid_permissions(before: Option<&Dict>, after: &Dict) -> bool {
     })
 }
 
-fn classify_role(dict: &Dict, keys: &[&[u8]], roles: u16, signature_field: bool) -> ChangeKind {
+fn classify_role(dict: &Dict, keys: &[&[u8]], roles: u16, field: FieldKind) -> ChangeKind {
     match roles {
         FIELD | FIELD_WIDGET
-            if signature_field
+            if matches!(field, FieldKind::Signature)
                 && recognized(
                     keys,
                     &[
@@ -781,7 +785,7 @@ pub fn revision_changes_in(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::Parser;
+    use crate::syntax::{Grammar, Parser};
     use crate::test_pdf::{build, document, page};
     use crate::write::{Body, Changes, incremental};
 
@@ -829,7 +833,7 @@ mod tests {
                 "<< /Type /Annot /Subtype /Text /Rect [10 10 20 20] /Contents (Note) >>",
             ),
         ] {
-            let object = Parser::new(syntax.as_bytes(), 0, 32, true)
+            let object = Parser::new(syntax.as_bytes(), 0, 32, Grammar::Object)
                 .parse_object()
                 .unwrap();
             updates.insert(

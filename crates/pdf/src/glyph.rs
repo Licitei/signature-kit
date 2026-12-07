@@ -786,6 +786,12 @@ mod tests {
     use super::*;
     use crate::display::{VERB_CLOSE, VERB_LINE, VERB_MOVE, VERB_QUAD};
 
+    #[derive(Clone, Copy)]
+    enum EexecEncoding {
+        Binary,
+        Hex,
+    }
+
     const fn unlimited() -> usize {
         usize::MAX
     }
@@ -928,7 +934,7 @@ mod tests {
             .collect()
     }
 
-    fn type1_font(hex: bool) -> Vec<u8> {
+    fn type1_font(encoding: EexecEncoding) -> Vec<u8> {
         let charstring = |body: &[u8]| {
             let mut plain = vec![1_u8, 2, 3, 4];
             plain.extend_from_slice(body);
@@ -953,20 +959,21 @@ mod tests {
         plain.extend_from_slice(&private);
         let cipher = encrypt(&plain, EEXEC_KEY);
         let mut font = b"%!PS-AdobeFont-1.0: Test\n/FontMatrix [0.002 0 0 0.002 0 0] readonly def\ncurrentfile eexec\r\n".to_vec();
-        if hex {
-            for byte in cipher {
-                font.extend_from_slice(format!("{byte:02x}").as_bytes());
+        match encoding {
+            EexecEncoding::Binary => font.extend_from_slice(&cipher),
+            EexecEncoding::Hex => {
+                for byte in cipher {
+                    font.extend_from_slice(format!("{byte:02x}").as_bytes());
+                }
             }
-        } else {
-            font.extend_from_slice(&cipher);
         }
         font
     }
 
     #[test]
     fn type1_charstrings_decrypt_call_subrs_and_draw() {
-        for hex in [false, true] {
-            let glyphs = parse_type1(&type1_font(hex)).unwrap();
+        for encoding in [EexecEncoding::Binary, EexecEncoding::Hex] {
+            let glyphs = parse_type1(&type1_font(encoding)).unwrap();
             assert_eq!(
                 glyphs.matrix(),
                 Some([0.002_f64, 0.0_f64, 0.0_f64, 0.002_f64, 0.0_f64, 0.0_f64])
@@ -993,7 +1000,7 @@ mod tests {
     #[test]
     fn hostile_type1_programs_are_rejected_or_bounded() {
         assert!(parse_type1(b"%!PS no eexec here").is_none());
-        let mut truncated = type1_font(false);
+        let mut truncated = type1_font(EexecEncoding::Binary);
         truncated.truncate(truncated.len() >> 1_u32);
         let _parsed = parse_type1(&truncated);
         let looping = Type1Glyphs {

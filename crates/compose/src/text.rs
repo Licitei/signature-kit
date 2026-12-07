@@ -6,6 +6,18 @@ use std::collections::HashMap;
 
 use crate::spec::{Run, Style, TextStyle};
 
+#[derive(Clone, Copy)]
+enum LineDecoration {
+    Decorated,
+    Plain,
+}
+
+#[derive(Clone, Copy)]
+enum LineEnd {
+    Break,
+    Wrap,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Symbol {
     Character(char),
@@ -193,11 +205,11 @@ fn finish(
     style: &Style,
     width: f64,
     indent: f64,
-    wrapped: bool,
-    decorated: bool,
+    end: LineEnd,
+    decoration: LineDecoration,
 ) -> Line {
     line.alignment = style.text_align;
-    line.decorated = decorated;
+    line.decorated = matches!(decoration, LineDecoration::Decorated);
     line.fitted = style.fit_single_line();
     let minimum = if line.fitted { 0.0_f64 } else { 11.0_f64 };
     line.height = line.size.max(minimum) * style.line_height;
@@ -206,7 +218,7 @@ fn finish(
     match style.text_align {
         1 => line.offset += free * 0.5_f64,
         2 => line.offset += free,
-        3 if wrapped => {
+        3 if matches!(end, LineEnd::Wrap) => {
             let spaces = line
                 .letters
                 .iter()
@@ -265,7 +277,11 @@ pub(crate) fn lines(
     style: &Style,
     width: f64,
 ) -> Outcome<Vec<Rc<Line>>> {
-    let decorated = runs.iter().any(|run| run.style.decoration() != 0);
+    let decoration = if runs.iter().any(|run| run.style.decoration() != 0) {
+        LineDecoration::Decorated
+    } else {
+        LineDecoration::Plain
+    };
     let mut lines: Vec<Rc<Line>> = Vec::new();
     let mut line = Line::default();
     let indent = style.indent.clamp(0.0, width);
@@ -281,7 +297,12 @@ pub(crate) fn lines(
         }
         let fitted = fit_line(line, fonts, width - indent)?;
         return Ok(vec![Rc::new(finish(
-            fitted, style, width, indent, false, decorated,
+            fitted,
+            style,
+            width,
+            indent,
+            LineEnd::Break,
+            decoration,
         ))]);
     }
     let mut edge = 0_usize;
@@ -295,8 +316,8 @@ pub(crate) fn lines(
                     style,
                     width,
                     first,
-                    false,
-                    decorated,
+                    LineEnd::Break,
+                    decoration,
                 )));
                 edge = 0;
             }
@@ -320,8 +341,8 @@ pub(crate) fn lines(
                         style,
                         width,
                         first,
-                        true,
-                        decorated,
+                        LineEnd::Wrap,
+                        decoration,
                     )));
                     edge = 0;
                     for letter in rest {
@@ -339,7 +360,14 @@ pub(crate) fn lines(
     {
         drop(split_at(&mut line, usize::MAX));
         let first = if lines.is_empty() { indent } else { 0.0_f64 };
-        lines.push(Rc::new(finish(line, style, width, first, false, decorated)));
+        lines.push(Rc::new(finish(
+            line,
+            style,
+            width,
+            first,
+            LineEnd::Break,
+            decoration,
+        )));
     }
     Ok(lines)
 }
@@ -353,7 +381,11 @@ pub(crate) fn reflow(
     if letters.is_empty() {
         return Ok(Vec::new());
     }
-    let decorated = letters.iter().any(|letter| letter.style.decoration() != 0);
+    let decoration = if letters.iter().any(|letter| letter.style.decoration() != 0) {
+        LineDecoration::Decorated
+    } else {
+        LineDecoration::Plain
+    };
     let mut lines = Vec::new();
     let mut line = Line::default();
     let mut edge = 0_usize;
@@ -378,8 +410,8 @@ pub(crate) fn reflow(
                 style,
                 width,
                 0.0,
-                true,
-                decorated,
+                LineEnd::Wrap,
+                decoration,
             ));
             edge = 0;
             for item in rest {
@@ -389,7 +421,7 @@ pub(crate) fn reflow(
     }
     if !line.letters.is_empty() {
         drop(split_at(&mut line, usize::MAX));
-        lines.push(finish(line, style, width, 0.0, false, decorated));
+        lines.push(finish(line, style, width, 0.0, LineEnd::Break, decoration));
     }
     Ok(lines)
 }

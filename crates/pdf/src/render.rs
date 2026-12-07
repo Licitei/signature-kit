@@ -2,7 +2,7 @@ use crate::color::ColorSpace;
 use crate::display::{
     DisplayList, Gradient, ImageRef, Matrix, NO_BLOB, OP_BLEND, OP_CLIP, OP_FILL, OP_FILL_GRADIENT,
     OP_LINE_CAP, OP_LINE_JOIN, OP_LINE_WIDTH, OP_MITER, OP_RESTORE, OP_SAVE, OP_SHADE, OP_STROKE,
-    OP_STROKE_GRADIENT, OP_TEXT_CLIP, PathData, multiply,
+    OP_STROKE_GRADIENT, OP_TEXT_CLIP, PaintOp, PathData, Visibility, multiply,
 };
 use crate::document::{Document, Page, PageRequest, borrow_pages};
 use crate::failure::{Failure, Outcome};
@@ -96,6 +96,18 @@ enum Face {
     Fallback(u32),
     Outline,
     Type3(Box<Type3>),
+}
+
+#[derive(Clone, Copy)]
+enum Interpolation {
+    Nearest,
+    Smooth,
+}
+
+#[derive(Clone, Copy)]
+enum Stroking {
+    Stroked,
+    Unstroked,
 }
 
 struct Type3 {
@@ -221,11 +233,12 @@ impl Marked {
         }
     }
 
-    fn push(&mut self, hidden: bool) {
+    fn push(&mut self, visibility: Visibility) {
         if self.stack.len() >= MAX_MARKED_CONTENT {
             self.overflow = self.overflow.saturating_add(1);
             return;
         }
+        let hidden = matches!(visibility, Visibility::Hidden);
         self.stack.push(hidden);
         if hidden {
             self.hidden = self.hidden.saturating_add(1);
@@ -439,7 +452,7 @@ impl GState {
 }
 
 impl Renderer<'_, '_> {
-    fn add_image(&mut self, decoded: Decoded, interpolate: bool) -> ImageRef {
+    fn add_image(&mut self, decoded: Decoded, interpolate: Interpolation) -> ImageRef {
         let Decoded {
             image,
             mask: mask_pixels,
@@ -460,7 +473,7 @@ impl Renderer<'_, '_> {
         ImageRef {
             blob: self.list.blob(raster.pixels),
             height: raster.height,
-            interpolate,
+            interpolate: matches!(interpolate, Interpolation::Smooth),
             jpeg,
             mask,
             mask_height,
@@ -785,7 +798,11 @@ impl Renderer<'_, '_> {
         state: &GState,
     ) {
         let fill = opaque(rgb_of(state.fill.color));
-        let interpolate = dict_flag(dict, b"Interpolate");
+        let interpolate = if dict_flag(dict, b"Interpolate") {
+            Interpolation::Smooth
+        } else {
+            Interpolation::Nearest
+        };
         let [a, b, c, d, _, _] = state.ctm;
         let device = (
             (a * a + b * b).sqrt() * self.scale,
@@ -853,7 +870,7 @@ impl Renderer<'_, '_> {
             let mut path = PathData::default();
             path.rect(0.0, 0.0, 1.0, 1.0);
             self.list.path(&path);
-            self.list.color(false, PLACEHOLDER);
+            self.list.color(PaintOp::Fill, PLACEHOLDER);
             self.emitted.fill = Some(PLACEHOLDER);
             self.emitted.fill_gradient = None;
             self.list.op_u8(OP_FILL, RULE_NONZERO);
@@ -1137,26 +1154,28 @@ impl Renderer<'_, '_> {
         path: &mut PathData,
         state: &GState,
         fill: Option<u8>,
-        stroke: bool,
+        stroke: Stroking,
         clip: Option<u8>,
-        visible: bool,
+        visibility: Visibility,
     ) {
         if path.is_empty() {
             return;
         }
+        let visible = matches!(visibility, Visibility::Visible);
         let fill_visible = visible && fill.is_some() && !state.fill_space.is_invisible();
-        let stroke_visible = visible && stroke && !state.stroke_space.is_invisible();
+        let stroke_visible =
+            visible && matches!(stroke, Stroking::Stroked) && !state.stroke_space.is_invisible();
         if fill_visible || stroke_visible || clip.is_some() {
             self.sync_transform(&state.ctm);
             self.list.path(path);
             if let Some(rule) = fill
                 && fill_visible
             {
-                self.sync_paint(state, false);
+                self.sync_paint(state, PaintOp::Fill);
                 self.list.op_u8(OP_FILL, rule);
             }
             if stroke_visible {
-                self.sync_paint(state, true);
+                self.sync_paint(state, PaintOp::Stroke);
                 self.sync_line(state);
                 self.list.op(OP_STROKE);
             }
@@ -1340,7 +1359,11 @@ impl Renderer<'_, '_> {
             if !self.count_operator() {
                 break;
             }
-            let visible = marked.hidden == 0;
+            let visible = if marked.hidden == 0 {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            };
             match code {
                 b"q" => {
                     if stack.len() >= MAX_STATE_STACK {
@@ -1423,14 +1446,22 @@ impl Renderer<'_, '_> {
                         b"f*" | b"B*" | b"b*" => Some(RULE_EVENODD),
                         _ => None,
                     };
-                    let stroke = matches!(code, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
+                    let stroke = if matches!(code, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*") {
+                        Stroking::Stroked
+                    } else {
+                        Stroking::Unstroked
+                    };
                     let rule = clip.take();
                     self.paint_path(&mut path, state, fill, stroke, rule, visible);
                     path.clear();
                 }
-                b"BMC" => marked.push(false),
+                b"BMC" => marked.push(Visibility::Visible),
                 b"BDC" => {
-                    let hide = self.marked_hidden(&operands, frame);
+                    let hide = if self.marked_hidden(&operands, frame) {
+                        Visibility::Hidden
+                    } else {
+                        Visibility::Visible
+                    };
                     marked.push(hide);
                 }
                 b"EMC" => marked.pop(),
@@ -1582,18 +1613,22 @@ impl Renderer<'_, '_> {
                     }
                 }
                 b"Do" => {
-                    if visible && let Some(name) = operands.last().and_then(Operand::as_name) {
+                    if matches!(visible, Visibility::Visible)
+                        && let Some(name) = operands.last().and_then(Operand::as_name)
+                    {
                         self.xobject(name, frame, state, depth)?;
                     }
                 }
                 b"sh" => {
-                    if visible && let Some(name) = operands.last().and_then(Operand::as_name) {
+                    if matches!(visible, Visibility::Visible)
+                        && let Some(name) = operands.last().and_then(Operand::as_name)
+                    {
                         self.shade(name, frame, state);
                     }
                 }
                 b"EI" => {
                     if let Some((dict, image_data)) = lexer.take_inline_image()
-                        && visible
+                        && matches!(visible, Visibility::Visible)
                     {
                         self.inline_image(dict, image_data, frame, state);
                     }
@@ -1658,7 +1693,7 @@ impl Renderer<'_, '_> {
         state: &GState,
         text: &mut TextState,
         depth: usize,
-        visible: bool,
+        visibility: Visibility,
     ) -> Outcome<()> {
         let Some(font) = state.font.clone() else {
             return Ok(());
@@ -1683,7 +1718,10 @@ impl Renderer<'_, '_> {
             0.0_f64,
             state.rise,
         ];
-        let modes = if visible { Self::glyph_modes(state) } else { 0 };
+        let modes = match visibility {
+            Visibility::Hidden => 0,
+            Visibility::Visible => Self::glyph_modes(state),
+        };
         if modes & GLYPH_CLIP != 0 {
             text.clip = true;
         }
@@ -1694,10 +1732,10 @@ impl Renderer<'_, '_> {
         }
         if modes != 0 && !matches!(font.face, Face::Fallback(_)) {
             if modes & GLYPH_FILL != 0 {
-                self.sync_paint(state, false);
+                self.sync_paint(state, PaintOp::Fill);
             }
             if modes & GLYPH_STROKE != 0 {
-                self.sync_paint(state, true);
+                self.sync_paint(state, PaintOp::Stroke);
                 self.sync_line(state);
             }
         }
@@ -1788,11 +1826,11 @@ impl Renderer<'_, '_> {
             self.sync_transform(&state.ctm);
             let mut text_flags = u8::try_from(flags).unwrap_or(0);
             if modes & GLYPH_FILL != 0 {
-                self.sync_paint(state, false);
+                self.sync_paint(state, PaintOp::Fill);
                 text_flags |= FALLBACK_FILL;
             }
             if modes & GLYPH_STROKE != 0 {
-                self.sync_paint(state, true);
+                self.sync_paint(state, PaintOp::Stroke);
                 self.sync_line(state);
                 text_flags |= FALLBACK_STROKE;
             }
@@ -1853,57 +1891,51 @@ impl Renderer<'_, '_> {
         }
     }
 
-    fn sync_paint(&mut self, state: &GState, stroke: bool) {
+    fn sync_paint(&mut self, state: &GState, op: PaintOp) {
         if self.emitted.blend != Some(state.blend) {
             self.list.op_u8(OP_BLEND, state.blend);
             self.emitted.blend = Some(state.blend);
         }
-        let (paint, alpha) = if stroke {
-            (&state.stroke, state.stroke_alpha)
-        } else {
-            (&state.fill, state.fill_alpha)
+        let (paint, alpha) = match op {
+            PaintOp::Fill => (&state.fill, state.fill_alpha),
+            PaintOp::Stroke => (&state.stroke, state.stroke_alpha),
         };
         if let Some(gradient) = &paint.gradient {
-            let slot = if stroke {
-                &mut self.emitted.stroke_gradient
-            } else {
-                &mut self.emitted.fill_gradient
+            let slot = match op {
+                PaintOp::Fill => &mut self.emitted.fill_gradient,
+                PaintOp::Stroke => &mut self.emitted.stroke_gradient,
             };
             if !slot
                 .as_ref()
                 .is_some_and(|current| Rc::ptr_eq(current, gradient))
             {
                 *slot = Some(Rc::clone(gradient));
-                let code = if stroke {
-                    OP_STROKE_GRADIENT
-                } else {
-                    OP_FILL_GRADIENT
+                let code = match op {
+                    PaintOp::Fill => OP_FILL_GRADIENT,
+                    PaintOp::Stroke => OP_STROKE_GRADIENT,
                 };
                 self.list
                     .gradient(code, &gradient.as_gradient(), Some(&gradient.matrix));
             }
-            if stroke {
-                self.emitted.stroke = None;
-            } else {
-                self.emitted.fill = None;
+            match op {
+                PaintOp::Fill => self.emitted.fill = None,
+                PaintOp::Stroke => self.emitted.stroke = None,
             }
             return;
         }
         let [red, green, blue, _] = paint.color;
         let rgba = [red, green, blue, unit_to_u8(alpha)];
-        let slot = if stroke {
-            &mut self.emitted.stroke
-        } else {
-            &mut self.emitted.fill
+        let slot = match op {
+            PaintOp::Fill => &mut self.emitted.fill,
+            PaintOp::Stroke => &mut self.emitted.stroke,
         };
         if *slot != Some(rgba) {
             *slot = Some(rgba);
-            self.list.color(stroke, rgba);
+            self.list.color(op, rgba);
         }
-        if stroke {
-            self.emitted.stroke_gradient = None;
-        } else {
-            self.emitted.fill_gradient = None;
+        match op {
+            PaintOp::Fill => self.emitted.fill_gradient = None,
+            PaintOp::Stroke => self.emitted.stroke_gradient = None,
         }
     }
 

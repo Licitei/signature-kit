@@ -49,6 +49,18 @@ const CODE_LENGTH_ORDER: [u8; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 
+#[derive(Clone, Copy)]
+enum BlockFinality {
+    Final,
+    Intermediate,
+}
+
+#[derive(Clone, Copy)]
+enum Matching {
+    Greedy,
+    Lazy,
+}
+
 struct BitWriter {
     buffer: u64,
     count: u32,
@@ -284,8 +296,8 @@ impl<'data> Block<'data> {
         total
     }
 
-    fn write(&self, writer: &mut BitWriter, last: bool, fixed: &(Code, Code)) {
-        let final_bit = u32::from(last);
+    fn write(&self, writer: &mut BitWriter, finality: BlockFinality, fixed: &(Code, Code)) {
+        let final_bit = u32::from(matches!(finality, BlockFinality::Final));
         let literal = Code::from_lengths(huffman_lengths(&self.literal_freq, MAX_CODE_BITS));
         let mut distance_lengths = huffman_lengths(&self.distance_freq, MAX_CODE_BITS);
         if distance_lengths.iter().all(|&length| length == 0)
@@ -309,7 +321,7 @@ impl<'data> Block<'data> {
                     .saturating_mul(40),
             );
         if stored_bits <= dynamic_bits.min(fixed_bits) {
-            write_stored(writer, self.raw, last);
+            write_stored(writer, self.raw, finality);
         } else if fixed_bits <= dynamic_bits {
             writer.put(final_bit | 2, 3);
             self.write_tokens(writer, &fixed.0, &fixed.1);
@@ -718,7 +730,8 @@ fn used_prefix(lengths: &[u8], minimum: usize) -> usize {
     used.max(minimum)
 }
 
-fn write_stored(writer: &mut BitWriter, raw: &[u8], last: bool) {
+fn write_stored(writer: &mut BitWriter, raw: &[u8], finality: BlockFinality) {
+    let last = matches!(finality, BlockFinality::Final);
     let mut chunks = raw.chunks(MAX_STORED).peekable();
     if chunks.peek().is_none() {
         writer.put(u32::from(last), 3);
@@ -743,7 +756,7 @@ fn write_stored(writer: &mut BitWriter, raw: &[u8], last: bool) {
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
-    zlib_compress_with(data, FAST_MAX_CHAIN, false)
+    zlib_compress_with(data, FAST_MAX_CHAIN, Matching::Greedy)
 }
 
 #[must_use]
@@ -752,10 +765,10 @@ pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn zlib_compress_best(data: &[u8]) -> Vec<u8> {
-    zlib_compress_with(data, BEST_MAX_CHAIN, true)
+    zlib_compress_with(data, BEST_MAX_CHAIN, Matching::Lazy)
 }
 
-fn zlib_compress_with(data: &[u8], max_chain: usize, lazy: bool) -> Vec<u8> {
+fn zlib_compress_with(data: &[u8], max_chain: usize, matching: Matching) -> Vec<u8> {
     let mut writer = BitWriter {
         buffer: 0,
         count: 0,
@@ -778,7 +791,7 @@ fn zlib_compress_with(data: &[u8], max_chain: usize, lazy: bool) -> Vec<u8> {
             let (length, distance) = pending
                 .take()
                 .unwrap_or_else(|| matcher.longest(data, position, max_chain));
-            if lazy {
+            if matches!(matching, Matching::Lazy) {
                 matcher.insert(data, position);
                 if length < MIN_MATCH {
                     tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
@@ -811,7 +824,12 @@ fn zlib_compress_with(data: &[u8], max_chain: usize, lazy: bool) -> Vec<u8> {
         }
         let last = position >= data.len();
         let block = Block::new(data.get(block_start..position).unwrap_or_default(), &tokens);
-        block.write(&mut writer, last, &fixed);
+        let finality = if last {
+            BlockFinality::Final
+        } else {
+            BlockFinality::Intermediate
+        };
+        block.write(&mut writer, finality, &fixed);
         emitted_final = last;
     }
     writer.align();
@@ -957,6 +975,71 @@ mod tests {
             .map(|&length| 1.0_f64 / f64::from(1_u32 << length))
             .sum();
         assert!(kraft <= 1.0_f64 + 1e-12_f64, "{kraft}");
+    }
+
+    fn golden_inputs() -> Vec<Vec<u8>> {
+        let operators: Vec<u8> = (0..4_000_u32)
+            .flat_map(|index| {
+                format!(
+                    "BT /F1 10 Tf 1 0 0 1 {} {} Tm (line {}) Tj ET\n",
+                    index.rem_euclid(600),
+                    index.rem_euclid(800),
+                    index.rem_euclid(100)
+                )
+                .into_bytes()
+            })
+            .collect();
+        let mut rng = XorShift(0x0bad_cafe);
+        let mut mixed = Vec::new();
+        for index in 0..3_000_u32 {
+            if index.is_multiple_of(5) {
+                let run = usize::try_from(rng.next().rem_euclid(60)).unwrap();
+                mixed.extend(iter::repeat_with(|| rng.next().to_le_bytes()[2]).take(run));
+            } else {
+                mixed
+                    .extend_from_slice(format!("{index} 0 obj << /Kids [] >> endobj\n").as_bytes());
+            }
+        }
+        let noise: Vec<u8> = iter::repeat_with(|| rng.next().to_le_bytes()[3])
+            .take(70_001)
+            .collect();
+        let mut stored_then_text = noise[..0xFFFF].to_vec();
+        stored_then_text.extend_from_slice(&operators[..2_000]);
+        vec![
+            operators,
+            mixed,
+            noise,
+            stored_then_text,
+            vec![7_u8; 300_000],
+            b"abcabcabcabcabcabcabcabcabcabc".to_vec(),
+        ]
+    }
+
+    #[test]
+    fn compressed_sizes_match_the_reference_encoder_output() {
+        let sizes: Vec<(usize, usize)> = golden_inputs()
+            .iter()
+            .map(|data| {
+                let fast = round_trip(data);
+                let best = zlib_compress_best(data);
+                assert_eq!(
+                    inflate(&best, data.len().saturating_add(16)).unwrap(),
+                    *data
+                );
+                (fast.len(), best.len())
+            })
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![
+                (21_852, 13_019),
+                (26_259, 26_193),
+                (70_022, 70_022),
+                (66_024, 66_019),
+                (314, 314),
+                (12, 12),
+            ]
+        );
     }
 
     #[test]
