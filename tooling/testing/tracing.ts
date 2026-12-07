@@ -20,7 +20,7 @@ export const recordSpans = <A, E, R>(
       Effect.provide(
         NodeSdk.layer(() => ({
           resource: { serviceName: "signature-kit-test" },
-          spanProcessor: new SimpleSpanProcessor(exporter),
+          spanProcessor: new SimpleSpanProcessor({ exporter }),
         })),
       ),
     );
