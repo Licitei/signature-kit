@@ -16,6 +16,7 @@ crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+signature-kit-crypto = { path = "../crypto" }
 signature-kit-font = { path = "../font" }
 
 [dev-dependencies]

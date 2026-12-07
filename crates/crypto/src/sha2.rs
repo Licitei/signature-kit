@@ -1,3 +1,6 @@
+use crate::block::{Blocks, padded};
+use crate::secret::wipe;
+
 macro_rules! sha2 {
     ($name:ident, $compress:ident, $blocks:ident, $word:ty, $length:ty, $block:literal, $size:literal, $state_size:literal, $rounds:literal,
      $constants:ident, [$s0a:expr, $s0b:expr, $s0c:expr], [$s1a:expr, $s1b:expr, $s1c:expr],
@@ -125,79 +128,6 @@ macro_rules! sha2 {
         }
     };
 }
-
-const MD5_CONSTANTS: [u32; 64] = [
-    0xd76a_a478,
-    0xe8c7_b756,
-    0x2420_70db,
-    0xc1bd_ceee,
-    0xf57c_0faf,
-    0x4787_c62a,
-    0xa830_4613,
-    0xfd46_9501,
-    0x6980_98d8,
-    0x8b44_f7af,
-    0xffff_5bb1,
-    0x895c_d7be,
-    0x6b90_1122,
-    0xfd98_7193,
-    0xa679_438e,
-    0x49b4_0821,
-    0xf61e_2562,
-    0xc040_b340,
-    0x265e_5a51,
-    0xe9b6_c7aa,
-    0xd62f_105d,
-    0x0244_1453,
-    0xd8a1_e681,
-    0xe7d3_fbc8,
-    0x21e1_cde6,
-    0xc337_07d6,
-    0xf4d5_0d87,
-    0x455a_14ed,
-    0xa9e3_e905,
-    0xfcef_a3f8,
-    0x676f_02d9,
-    0x8d2a_4c8a,
-    0xfffa_3942,
-    0x8771_f681,
-    0x6d9d_6122,
-    0xfde5_380c,
-    0xa4be_ea44,
-    0x4bde_cfa9,
-    0xf6bb_4b60,
-    0xbebf_bc70,
-    0x289b_7ec6,
-    0xeaa1_27fa,
-    0xd4ef_3085,
-    0x0488_1d05,
-    0xd9d4_d039,
-    0xe6db_99e5,
-    0x1fa2_7cf8,
-    0xc4ac_5665,
-    0xf429_2244,
-    0x432a_ff97,
-    0xab94_23a7,
-    0xfc93_a039,
-    0x655b_59c3,
-    0x8f0c_cc92,
-    0xffef_f47d,
-    0x8584_5dd1,
-    0x6fa8_7e4f,
-    0xfe2c_e6e0,
-    0xa301_4314,
-    0x4e08_11a1,
-    0xf753_7e82,
-    0xbd3a_f235,
-    0x2ad7_d2bb,
-    0xeb86_d391,
-];
-
-const MD5_SHIFTS: [u32; 64] = [
-    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
-    14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
-    21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-];
 
 const SHA256_CONSTANTS: [u32; 64] = [
     0x428a_2f98,
@@ -382,56 +312,90 @@ const SHA512_INITIAL: [u64; 8] = [
     0x5be0_cd19_137e_2179,
 ];
 
-#[derive(Clone, Copy)]
-pub(crate) enum Sha512Variant {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sha512Variant {
     Sha384,
     Sha512,
 }
 
-fn padded(data: &[u8], block: usize, length: &[u8]) -> Vec<u8> {
-    let end = data.len().saturating_add(1).saturating_add(length.len());
-    let zeros = end.wrapping_neg() & block.saturating_sub(1);
-    let mut input = Vec::with_capacity(end.saturating_add(zeros));
-    input.extend_from_slice(data);
-    input.push(0x80);
-    input.resize(input.len().saturating_add(zeros), 0);
-    input.extend_from_slice(length);
-    input
+#[derive(Clone, Debug)]
+pub(crate) struct Sha256 {
+    blocks: Blocks<64>,
+    state: [u32; 8],
 }
 
-pub(crate) fn md5(data: &[u8]) -> [u8; 16] {
-    let bits = u64::try_from(data.len()).unwrap_or(0).wrapping_mul(8);
-    let mut hash = [0x6745_2301_u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
-    for block in padded(data, 64, &bits.to_le_bytes()).as_chunks::<64>().0 {
-        let mut words = [0_u32; 16];
-        for (word, chunk) in words.iter_mut().zip(block.as_chunks::<4>().0) {
-            *word = u32::from_le_bytes(*chunk);
+impl Sha256 {
+    pub(crate) fn finish(&mut self, out: &mut [u8]) {
+        let bits = self.blocks.length().wrapping_mul(8).to_be_bytes();
+        let state = &mut self.state;
+        self.blocks
+            .finish(bits.get(8..).unwrap_or_default(), |block| {
+                sha256_compress(state, block);
+            });
+        for (slot, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *slot = word.to_be_bytes();
         }
-        let [mut a, mut b, mut c, mut d] = hash;
-        for (index, (&constant, &shift)) in MD5_CONSTANTS.iter().zip(&MD5_SHIFTS).enumerate() {
-            let (value, position) = match index {
-                0..=15 => ((b & c) | (!b & d), index),
-                16..=31 => ((d & b) | (!d & c), index.wrapping_mul(5).wrapping_add(1)),
-                32..=47 => (b ^ c ^ d, index.wrapping_mul(3).wrapping_add(5)),
-                _ => (c ^ (b | !d), index.wrapping_mul(7)),
-            };
-            let next = a
-                .wrapping_add(value)
-                .wrapping_add(constant)
-                .wrapping_add(words.get(position & 15).copied().unwrap_or_default())
-                .rotate_left(shift)
-                .wrapping_add(b);
-            [a, b, c, d] = [d, next, b, c];
-        }
-        for (slot, word) in hash.iter_mut().zip([a, b, c, d]) {
-            *slot = slot.wrapping_add(word);
+        self.state.fill(0);
+    }
+
+    pub(crate) const fn new() -> Self {
+        Self {
+            blocks: Blocks::new(),
+            state: SHA256_INITIAL,
         }
     }
-    let mut out = [0_u8; 16];
-    for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(hash) {
-        bytes.copy_from_slice(&word.to_le_bytes());
+
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        let state = &mut self.state;
+        self.blocks
+            .update(data, |block| sha256_compress(state, block));
     }
-    out
+
+    pub(crate) fn wipe(&mut self) {
+        self.blocks.wipe();
+        self.state.fill(0);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Sha512 {
+    blocks: Blocks<128>,
+    state: [u64; 8],
+}
+
+impl Sha512 {
+    pub(crate) fn finish(&mut self, out: &mut [u8]) {
+        let bits = self.blocks.length().wrapping_mul(8).to_be_bytes();
+        let state = &mut self.state;
+        self.blocks
+            .finish(&bits, |block| sha512_compress(state, block));
+        for (slot, word) in out.as_chunks_mut::<8>().0.iter_mut().zip(self.state) {
+            *slot = word.to_be_bytes();
+        }
+        self.state.fill(0);
+    }
+
+    pub(crate) const fn new(variant: Sha512Variant) -> Self {
+        Self {
+            blocks: Blocks::new(),
+            state: match variant {
+                Sha512Variant::Sha384 => SHA384_INITIAL,
+                Sha512Variant::Sha512 => SHA512_INITIAL,
+            },
+        }
+    }
+
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        let state = &mut self.state;
+        self.blocks
+            .update(data, |block| sha512_compress(state, block));
+    }
+
+    pub(crate) fn wipe(&mut self) {
+        self.blocks.wipe();
+        self.state.fill(0);
+    }
 }
 
 sha2!(
@@ -467,12 +431,18 @@ sha2!(
     [14, 18, 41_u32]
 );
 
-pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "an inline hint on the PDF encryption and signing paths grows the fat-LTO signing wasm"
+)]
+#[must_use]
+pub fn sha256(data: &[u8]) -> [u8; 32] {
     sha256_parts(&[data])
 }
 
 #[inline(never)]
-pub(crate) fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
+#[must_use]
+pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     let words = sha256_words(parts, SHA256_INITIAL);
     let mut digest = [0_u8; 32];
     for (slot, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(words) {
@@ -481,12 +451,18 @@ pub(crate) fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     digest
 }
 
-pub(crate) fn sha512(data: &[u8], variant: Sha512Variant) -> Vec<u8> {
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "an inline hint on the PDF encryption and signing paths grows the fat-LTO signing wasm"
+)]
+#[must_use]
+pub fn sha512(data: &[u8], variant: Sha512Variant) -> Vec<u8> {
     sha512_parts(&[data], variant)
 }
 
 #[inline(never)]
-pub(crate) fn sha512_parts(parts: &[&[u8]], variant: Sha512Variant) -> Vec<u8> {
+#[must_use]
+pub fn sha512_parts(parts: &[&[u8]], variant: Sha512Variant) -> Vec<u8> {
     let (initial, words) = match variant {
         Sha512Variant::Sha384 => (SHA384_INITIAL, 6),
         Sha512Variant::Sha512 => (SHA512_INITIAL, 8),
@@ -496,4 +472,125 @@ pub(crate) fn sha512_parts(parts: &[&[u8]], variant: Sha512Variant) -> Vec<u8> {
         .take(words)
         .flat_map(u64::to_be_bytes)
         .collect()
+}
+
+pub(crate) fn sha256_iterate(digest: &mut [u8], count: u64) {
+    let mut block = [0_u8; 64];
+    if let Some(slot) = block.get_mut(..32) {
+        slot.copy_from_slice(digest.get(..32).unwrap_or(&[0; 32]));
+    }
+    if let Some(slot) = block.get_mut(32) {
+        *slot = 0x80;
+    }
+    if let Some(slot) = block.last_chunk_mut::<2>() {
+        *slot = 256_u16.to_be_bytes();
+    }
+    for _ in 0..count {
+        let mut state = SHA256_INITIAL;
+        sha256_compress(&mut state, &block);
+        for (slot, word) in block.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+            *slot = word.to_be_bytes();
+        }
+    }
+    for (slot, &byte) in digest.iter_mut().zip(&block) {
+        *slot = byte;
+    }
+    wipe(&mut block);
+}
+
+pub(crate) fn sha512_iterate(digest: &mut [u8], variant: Sha512Variant, count: u64) {
+    let (initial, size, bits) = match variant {
+        Sha512Variant::Sha384 => (SHA384_INITIAL, 48_usize, 384_u16),
+        Sha512Variant::Sha512 => (SHA512_INITIAL, 64, 512),
+    };
+    let mut block = [0_u8; 128];
+    for (slot, &byte) in block.iter_mut().zip(digest.iter()).take(size) {
+        *slot = byte;
+    }
+    if let Some(slot) = block.get_mut(size) {
+        *slot = 0x80;
+    }
+    if let Some(slot) = block.last_chunk_mut::<2>() {
+        *slot = bits.to_be_bytes();
+    }
+    let words = size.checked_div(8).unwrap_or_default();
+    for _ in 0..count {
+        let mut state = initial;
+        sha512_compress(&mut state, &block);
+        for (slot, word) in block
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(state)
+            .take(words)
+        {
+            *slot = word.to_be_bytes();
+        }
+    }
+    for (slot, &byte) in digest.iter_mut().zip(&block).take(size) {
+        *slot = byte;
+    }
+    wipe(&mut block);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Sha512Variant, sha256, sha256_blocks, sha512, sha512_blocks};
+    use crate::test_support::hex;
+
+    const TWO_BLOCK_256: &[u8] = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    const TWO_BLOCK_512: &[u8] = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
+
+    #[test]
+    fn fips_180_sha256_vectors() {
+        assert_eq!(
+            hex(&sha256(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            hex(&sha256(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hex(&sha256(TWO_BLOCK_256)),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn fips_180_sha384_vectors() {
+        assert_eq!(
+            hex(&sha512(b"abc", Sha512Variant::Sha384)),
+            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+        );
+        assert_eq!(
+            hex(&sha512(b"", Sha512Variant::Sha384)),
+            "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"
+        );
+        assert_eq!(
+            hex(&sha512(TWO_BLOCK_512, Sha512Variant::Sha384)),
+            "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039"
+        );
+    }
+
+    #[test]
+    fn fips_180_sha512_vectors() {
+        assert_eq!(
+            hex(&sha512(b"abc", Sha512Variant::Sha512)),
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        );
+        assert_eq!(
+            hex(&sha512(TWO_BLOCK_512, Sha512Variant::Sha512)),
+            "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"
+        );
+    }
+
+    #[test]
+    fn block_state_rejects_partial_input() {
+        let mut state = [0_u8; 32];
+        assert!(!sha256_blocks(&mut state, &[0; 63]));
+        let mut wide = [0_u8; 64];
+        assert!(!sha512_blocks(&mut wide, &[0; 127]));
+        assert!(sha512_blocks(&mut wide, &[]));
+    }
 }

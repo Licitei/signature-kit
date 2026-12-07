@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/compose", "crates/font", "crates/pdf", "crates/wasm"]
-exclude = ["crates/pdf/fuzz"]
+members = ["crates/cms", "crates/compose", "crates/crypto", "crates/der", "crates/font", "crates/pdf", "crates/wasm", "crates/x509"]
+exclude = ["crates/cms/fuzz", "crates/pdf/fuzz"]
 resolver = "3"
 
 [profile.release]

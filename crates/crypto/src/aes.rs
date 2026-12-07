@@ -1,4 +1,6 @@
-use core::array;
+use crate::error::{Error, ErrorCode};
+use crate::padding::unpad_secret;
+use crate::secret::{SecretBytes, wipe};
 
 const BLOCK: usize = 16;
 
@@ -40,34 +42,75 @@ const SBOX: [u8; 256] = [
     0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
 ];
 
-#[derive(Clone, Copy)]
-pub(crate) enum Direction {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Direction {
     Decrypt,
     Encrypt,
 }
 
-pub(crate) fn aes_cbc(
-    data: &mut [u8],
-    key: &[u8],
-    mut iv: [u8; BLOCK],
-    direction: Direction,
-) -> Option<()> {
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "an inline hint on the PDF encryption and signing paths grows the fat-LTO signing wasm"
+)]
+pub fn aes_cbc(data: &mut [u8], key: &[u8], iv: [u8; BLOCK], direction: Direction) -> Option<()> {
     if !data.len().is_multiple_of(BLOCK) {
         return None;
     }
-    let keys = expand_key(key)?;
+    let mut keys = expand_key(key)?;
+    let outcome = cbc(data, &keys, iv, direction);
+    wipe(keys.as_flattened_mut());
+    outcome
+}
+
+/// # Errors
+///
+/// Returns [`ErrorCode::CipherError`] when the key is not 16, 24 or 32 bytes,
+/// the IV is not 16 bytes, the ciphertext is not a multiple of 16 bytes, or the
+/// PKCS#7 padding is invalid.
+#[inline]
+pub fn aes_cbc_decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<SecretBytes, Error> {
+    if !matches!(key.len(), 16 | 24 | 32) {
+        return Err(Error::new(
+            ErrorCode::CipherError,
+            "AES: invalid key length",
+        ));
+    }
+    let initial = <[u8; BLOCK]>::try_from(iv)
+        .map_err(|_error| Error::new(ErrorCode::CipherError, "AES-CBC: IV must be 16 bytes"))?;
+    if !ciphertext.len().is_multiple_of(BLOCK) {
+        return Err(Error::new(
+            ErrorCode::CipherError,
+            "AES-CBC: ciphertext must be multiple of 16 bytes",
+        ));
+    }
+    let mut plaintext = SecretBytes::from_vec(ciphertext.to_vec());
+    aes_cbc(plaintext.expose_mut(), key, initial, Direction::Decrypt).ok_or(Error::new(
+        ErrorCode::CipherError,
+        "AES: invalid key length",
+    ))?;
+    unpad_secret(&mut plaintext, BLOCK)?;
+    Ok(plaintext)
+}
+
+fn cbc(
+    data: &mut [u8],
+    keys: &[[u8; BLOCK]],
+    mut iv: [u8; BLOCK],
+    direction: Direction,
+) -> Option<()> {
     for chunk in data.as_chunks_mut::<BLOCK>().0 {
         let mut state = *chunk;
         match direction {
             Direction::Decrypt => {
                 let ciphertext = state;
-                decrypt_block(&mut state, &keys)?;
+                decrypt_block(&mut state, keys)?;
                 xor(&mut state, &iv);
                 iv = ciphertext;
             }
             Direction::Encrypt => {
                 xor(&mut state, &iv);
-                encrypt_block(&mut state, &keys)?;
+                encrypt_block(&mut state, keys)?;
                 iv = state;
             }
         }
@@ -111,6 +154,7 @@ fn encrypt_block(state: &mut [u8; BLOCK], keys: &[[u8; BLOCK]]) -> Option<()> {
 fn expand_key(key: &[u8]) -> Option<Vec<[u8; BLOCK]>> {
     let (period, count) = match key.len() {
         16 => (4_usize, 44_usize),
+        24 => (6, 52),
         32 => (8, 60),
         _ => return None,
     };
@@ -119,7 +163,7 @@ fn expand_key(key: &[u8]) -> Option<Vec<[u8; BLOCK]>> {
     let mut rcon = 1_u8;
     for index in period..count {
         let mut word = *words.last()?;
-        let phase = index & period.saturating_sub(1);
+        let phase = index.checked_rem(period)?;
         if phase == 0 {
             word.rotate_left(1);
             substitute(&mut word, &SBOX);
@@ -131,7 +175,9 @@ fn expand_key(key: &[u8]) -> Option<Vec<[u8; BLOCK]>> {
         xor(&mut word, words.get(index.saturating_sub(period))?);
         words.push(word);
     }
-    Some(words.as_flattened().as_chunks::<BLOCK>().0.to_vec())
+    let keys = words.as_flattened().as_chunks::<BLOCK>().0.to_vec();
+    wipe(words.as_flattened_mut());
+    Some(keys)
 }
 
 fn mix_columns(state: &mut [u8; BLOCK], direction: Direction) {
@@ -150,30 +196,6 @@ fn mix_columns(state: &mut [u8; BLOCK], direction: Direction) {
         *b ^= all ^ xtime(*b ^ *c);
         *c ^= all ^ xtime(*c ^ *d);
         *d ^= all ^ xtime(*d ^ first);
-    }
-}
-
-pub(crate) fn rc4(data: &mut [u8], key: &[u8]) {
-    let mut state: [u8; 256] = array::from_fn(|index| u8::try_from(index).unwrap_or(0));
-    let mut right = 0_u8;
-    for (left, &byte) in (0_u8..=u8::MAX).zip(key.iter().cycle()) {
-        right = right
-            .wrapping_add(state.get(usize::from(left)).copied().unwrap_or_default())
-            .wrapping_add(byte);
-        state.swap(usize::from(left), usize::from(right));
-    }
-    right = 0;
-    let mut left = 0_u8;
-    for byte in data {
-        left = left.wrapping_add(1);
-        right = right.wrapping_add(state.get(usize::from(left)).copied().unwrap_or_default());
-        state.swap(usize::from(left), usize::from(right));
-        let index = state
-            .get(usize::from(left))
-            .copied()
-            .unwrap_or_default()
-            .wrapping_add(state.get(usize::from(right)).copied().unwrap_or_default());
-        *byte ^= state.get(usize::from(index)).copied().unwrap_or_default();
     }
 }
 
@@ -203,4 +225,64 @@ fn xor(state: &mut [u8], mask: &[u8]) {
 
 const fn xtime(byte: u8) -> u8 {
     (byte << 1_i32) ^ if byte & 0x80 == 0 { 0 } else { 0x1b }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Direction, aes_cbc, aes_cbc_decrypt};
+    use crate::error::ErrorCode;
+    use crate::test_support::{hex, unhex};
+
+    const IV: &str = "000102030405060708090a0b0c0d0e0f";
+    const PLAINTEXT: &str = "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51";
+
+    #[test]
+    fn sp_800_38a_cbc_vectors() {
+        let cases = [
+            (
+                "2b7e151628aed2a6abf7158809cf4f3c",
+                "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2",
+            ),
+            (
+                "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b",
+                "4f021db243bc633d7178183a9fa071e8b4d9ada9ad7dedf4e5e738763f69145a",
+            ),
+            (
+                "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4",
+                "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d",
+            ),
+        ];
+        let iv: [u8; 16] = unhex(IV).try_into().unwrap();
+        for (key_hex, ciphertext) in cases {
+            let key = unhex(key_hex);
+            let mut data = unhex(ciphertext);
+            aes_cbc(&mut data, &key, iv, Direction::Decrypt).unwrap();
+            assert_eq!(hex(&data), PLAINTEXT);
+            aes_cbc(&mut data, &key, iv, Direction::Encrypt).unwrap();
+            assert_eq!(hex(&data), ciphertext);
+        }
+    }
+
+    #[test]
+    fn decrypt_unpads_and_validates() {
+        let key = unhex("2b7e151628aed2a6abf7158809cf4f3c");
+        let iv: [u8; 16] = unhex(IV).try_into().unwrap();
+        let mut data =
+            b"exactly fifteen\x01abc\x0d\x0d\x0d\x0d\x0d\x0d\x0d\x0d\x0d\x0d\x0d\x0d\x0d".to_vec();
+        aes_cbc(&mut data, &key, iv, Direction::Encrypt).unwrap();
+        let plaintext = aes_cbc_decrypt(&key, &iv, &data).unwrap();
+        assert_eq!(plaintext.expose(), b"exactly fifteen\x01abc");
+        let cases: [(&[u8], &[u8], &[u8]); 4] = [
+            (&[0; 15], &[0; 16], &[0; 16]),
+            (&key, &[0; 15], &[0; 16]),
+            (&key, &[0; 16], &[0; 15]),
+            (&key, &[0; 16], &[0; 16]),
+        ];
+        for (bad_key, bad_iv, ciphertext) in cases {
+            let error = aes_cbc_decrypt(bad_key, bad_iv, ciphertext).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::CipherError);
+        }
+        assert!(aes_cbc(&mut [0; 15], &key, iv, Direction::Decrypt).is_none());
+        assert!(aes_cbc(&mut [0; 16], &[0; 20], iv, Direction::Decrypt).is_none());
+    }
 }
