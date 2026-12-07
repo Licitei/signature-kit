@@ -1,43 +1,24 @@
-import { Effect, Layer } from "effect";
+import { Context, Effect, Layer } from "effect";
 
-import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
-import { PdfCore, PdfCoreModule, PdfCoreModuleLoader, makePdfCore } from "./pdf-core.js";
+import type { PdfCoreError } from "./config.js";
+import {
+  PdfCore,
+  PdfCoreModule,
+  PdfCoreModuleLoader,
+  SigningModuleLoader,
+  makePdfCore,
+} from "./pdf-core.js";
+import {
+  backgroundLoader,
+  compileBrowserModule,
+  signingPdfCoreBrowserModule,
+} from "./signing-browser.js";
 
-const WASM_CONTENT_TYPE = "application/wasm";
+const toolsWasm = new URL("./signature-kit.wasm", import.meta.url);
 
-export const pdfCoreBrowserModule: Effect.Effect<WebAssembly.Module, PdfCoreError> = Effect.gen(
-  function* () {
-    const response = yield* Effect.tryPromise({
-      try: (signal) => fetch(new URL("./signature-kit.wasm", import.meta.url), { signal }),
-      catch: () =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.wasmLoadFailed,
-          operation: PdfCoreOperationValue.load,
-          reason: "The PDF core WebAssembly module could not be fetched.",
-        }),
-    });
-    if (!response.ok) {
-      return yield* new PdfCoreError({
-        code: PdfCoreErrorCodeValue.wasmLoadFailed,
-        operation: PdfCoreOperationValue.load,
-        status: response.status,
-        reason: "The PDF core WebAssembly module request failed.",
-      });
-    }
-    return yield* Effect.tryPromise({
-      try: async () =>
-        response.headers.get("content-type") === WASM_CONTENT_TYPE
-          ? WebAssembly.compileStreaming(response)
-          : WebAssembly.compile(await response.arrayBuffer()),
-      catch: () =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.wasmLoadFailed,
-          operation: PdfCoreOperationValue.load,
-          reason: "The PDF core WebAssembly module could not be compiled.",
-        }),
-    });
-  },
-).pipe(Effect.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }));
+export const pdfCoreBrowserModule = compileBrowserModule(toolsWasm);
+
+export { signingPdfCoreBrowserModule } from "./signing-browser.js";
 
 export const pdfCoreModuleBrowserLayer: Layer.Layer<PdfCoreModule, PdfCoreError> = Layer.effect(
   PdfCoreModule,
@@ -46,15 +27,32 @@ export const pdfCoreModuleBrowserLayer: Layer.Layer<PdfCoreModule, PdfCoreError>
 
 export const pdfCoreModuleLoaderBrowserLayer: Layer.Layer<PdfCoreModuleLoader> = Layer.effect(
   PdfCoreModuleLoader,
-  Effect.cached(pdfCoreBrowserModule).pipe(
-    Effect.tap((load) =>
-      Effect.gen(function* () {
-        const scope = yield* Effect.scope;
-        yield* load.pipe(Effect.ignore, Effect.forkIn(scope));
-      }),
-    ),
-  ),
+  backgroundLoader(pdfCoreBrowserModule),
 );
+
+export const toolsWorkerModuleLoaderLayer: Layer.Layer<PdfCoreModuleLoader | SigningModuleLoader> =
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const tools = yield* backgroundLoader(pdfCoreBrowserModule);
+      const signing = yield* backgroundLoader(signingPdfCoreBrowserModule);
+      return Context.make(PdfCoreModuleLoader, tools).pipe(
+        Context.add(SigningModuleLoader, signing),
+      );
+    }),
+  );
+
+export const workerModuleLoaderLayer = (
+  signingHelpers: boolean,
+): Layer.Layer<PdfCoreModuleLoader | SigningModuleLoader> =>
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const tools = yield* backgroundLoader(pdfCoreBrowserModule);
+      const signing = signingHelpers ? yield* backgroundLoader(signingPdfCoreBrowserModule) : tools;
+      return Context.make(PdfCoreModuleLoader, tools).pipe(
+        Context.add(SigningModuleLoader, signing),
+      );
+    }),
+  );
 
 export const pdfCoreBrowserLayer: Layer.Layer<PdfCore, PdfCoreError> = Layer.effect(
   PdfCore,

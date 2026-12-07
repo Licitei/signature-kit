@@ -31,8 +31,9 @@ Pass PFX bytes and passwords to `openA1` as `Redacted` values. A successful open
 ## Offline PDF viewer
 
 Host the Vite-built worker and its emitted WASM asset with your application. The
-worker loads the bundled `signature-kit.wasm` before the handshake completes and
-then starts its signing helpers in the background. Once `prewarm()` resolves,
+worker loads the bundled tools engine `signature-kit.wasm` before the handshake
+completes and starts its signing helpers with `signature-kit-signing.wasm` in the
+background. Once `prewarm()` resolves,
 opening, inspecting, rendering, signing and releasing local documents need no
 network access.
 
@@ -170,13 +171,12 @@ Chromium worker measurements and WASM copy breakdown.
 ## Signing-only worker
 
 `@signature-kit/browser/signing-worker` is a separate worker entry for pages that only
-sign. Its module graph has no composition, canvas rendering or verification code, so a
-production bundle is about half the size of `@signature-kit/browser/worker` (531 KB
-against 964 KB minified, before compression, in the repository benchmark) and boots
-sooner. It answers the same `LocalRpcs` protocol: documents, inspection, A1 sessions,
-signature fields, preparation, confirmation, batches and telemetry work as in the full
-worker, while `composePdf`, `renderPage`, `verifyPdf` and `comparePdf` fail with
-`operationUnavailable`.
+sign. It compiles `signature-kit-signing.wasm` in the background and shares the
+module with its signing helpers. The module composes vector signature badges and
+subsets their fonts. The same `LocalRpcs` protocol covers documents, inspection,
+A1 sessions, signature fields, preparation, confirmation, batches, and telemetry.
+The signing-only worker returns `operationUnavailable` for `composePdf`,
+`renderPage`, `optimizePdf`, `transformPdf`, `splitPdf`, `verifyPdf`, and `comparePdf`.
 
 ```ts
 import SigningWorker from "@signature-kit/browser/signing-worker?worker";
@@ -213,8 +213,9 @@ lifetimes.
 The shipped worker signs batch items on `min(4, navigator.hardwareConcurrency - 1)`
 helper workers; the Chromium benchmark stopped improving past four. Helpers receive
 the session's non-extractable `CryptoKey` and certificate chain from the runtime
-worker, so the PFX is parsed once, and the runtime worker's compiled
-`WebAssembly.Module`, so `signature-kit.wasm` is fetched and compiled once. The
+worker, so the PFX is parsed once, and the compiled signing
+`WebAssembly.Module`, so `signature-kit-signing.wasm` is fetched and compiled once
+and shared with every helper. The
 runtime worker keeps handles, digests, receipts, admission, the byte budget and
 events. A custom entry sets the count with the Schema-checked `signingWorkers`
 option (0–64) and passes the helper factory as the third argument of `localWorker`,

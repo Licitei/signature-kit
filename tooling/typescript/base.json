@@ -41,6 +41,9 @@
       "@signature-kit/engine/wasm/config": ["../../packages/engine/src/wasm/config.ts"],
       "@signature-kit/engine/wasm/pdf-core": ["../../packages/engine/src/wasm/pdf-core.ts"],
       "@signature-kit/engine/wasm/browser": ["../../packages/engine/src/wasm/browser.ts"],
+      "@signature-kit/engine/wasm/signing-browser": [
+        "../../packages/engine/src/wasm/signing-browser.ts"
+      ],
       "@signature-kit/engine/wasm/file": ["../../packages/engine/src/wasm/file.ts"],
       "@signature-kit/engine/wasm/promise": ["../../packages/engine/src/wasm/promise.ts"],
       "@signature-kit/engine/wasm/node": ["../../packages/engine/src/wasm/node.ts"],

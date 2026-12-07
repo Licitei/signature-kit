@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { configDefaults, defineConfig } from "vitest/config";
 import browser from "./browser.config.ts";
 import { sampleRuntimeMemory, writeBenchmark } from "./benchmark-command.ts";
+import { benchmarkWorkerAssets } from "./benchmark-worker-bundle.ts";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -16,9 +17,11 @@ const novelPdfUrl = novelPdf.length > 0 ? "/__signature-kit-novel.pdf" : undefin
 const bookBrowserModes = process.env.SIGNATURE_KIT_BOOK_BROWSER_MODES?.split(",");
 const isolate =
   novelPdfUrl !== undefined && (bookBrowserModes ?? ["shared"]).some((mode) => mode !== "copy");
+const plugins = [...(browser.plugins ?? []), benchmarkWorkerAssets()];
 
 export default defineConfig({
   ...browser,
+  plugins,
   ...(isolate
     ? {
         server: {
@@ -35,7 +38,7 @@ export default defineConfig({
     ? {}
     : {
         plugins: [
-          ...(browser.plugins ?? []),
+          ...plugins,
           {
             name: "signature-kit-benchmark-novel",
             configureServer(server) {

@@ -4,6 +4,7 @@ import { ComposeRuntime } from "../compose.js";
 import { ComposeError } from "../composition/config.js";
 import type { ComposeFont } from "../composition/config.js";
 import { sha256 } from "../crypto/primitives/sha256.js";
+import type { PdfCoreError } from "./config.js";
 
 const wasm = new URL("./compose.wasm", import.meta.url);
 const Allocate = Schema.declare(
@@ -51,28 +52,32 @@ const defaultFonts = Effect.gen(function* () {
   );
 });
 
-const instantiate = Effect.fn(function* (
-  load: Effect.Effect<ArrayBuffer | Uint8Array<ArrayBuffer>, ComposeError>,
-) {
-  const bytes = yield* load;
-  const { instance } = yield* Effect.tryPromise({
-    try: () => WebAssembly.instantiate(bytes),
+const instantiate = (load: () => Promise<WebAssembly.Instance>) =>
+  Effect.tryPromise({
+    try: load,
     catch: () =>
-      new ComposeError({ code: "assetLoadFailed", reason: "Could not instantiate compose.wasm" }),
+      new ComposeError({
+        code: "assetLoadFailed",
+        reason: "Could not instantiate the compose engine",
+      }),
   });
-  return yield* Schema.decodeUnknownEffect(WasmExports)(instance.exports).pipe(
+
+const instantiateBytes = (bytes: ArrayBuffer | Uint8Array<ArrayBuffer>) =>
+  instantiate(() => WebAssembly.instantiate(bytes).then(({ instance }) => instance));
+
+const decodeExports = (instance: WebAssembly.Instance) =>
+  Schema.decodeUnknownEffect(WasmExports)(instance.exports).pipe(
     Effect.mapError(
-      () => new ComposeError({ code: "assetLoadFailed", reason: "Invalid compose.wasm exports" }),
+      () => new ComposeError({ code: "assetLoadFailed", reason: "Invalid compose engine exports" }),
     ),
   );
-});
 
 const assetLimit = 64 * 1024 * 1024;
 const requestLimit = 128 * 1024 * 1024;
 const registryCapacity = 512;
 const assetIdOffset = 12;
 
-const make = (load: Effect.Effect<ArrayBuffer | Uint8Array<ArrayBuffer>, ComposeError>) =>
+const make = (load: Effect.Effect<WebAssembly.Instance, ComposeError>) =>
   Layer.effect(
     ComposeRuntime,
     Effect.gen(function* () {
@@ -80,7 +85,7 @@ const make = (load: Effect.Effect<ArrayBuffer | Uint8Array<ArrayBuffer>, Compose
       const bundled = yield* Effect.cached(
         fonts.pipe(Effect.map((faces) => new Set(faces.map(({ bytes }) => bytes)))),
       );
-      const exports = yield* Effect.cached(instantiate(load));
+      const exports = yield* Effect.cached(load.pipe(Effect.flatMap(decodeExports)));
       const permit = yield* Semaphore.make(1);
       const registry = new Map<Uint8Array | string, { id: number; size: number }>();
       let resident = 0;
@@ -234,8 +239,23 @@ export const composeBrowserLayer = make(
     },
     catch: () =>
       new ComposeError({ code: "assetLoadFailed", reason: "Could not load compose.wasm" }),
-  }),
+  }).pipe(Effect.flatMap(instantiateBytes)),
 );
+
+export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, PdfCoreError>) =>
+  make(
+    load.pipe(
+      Effect.mapError(
+        ({ reason, status }) =>
+          new ComposeError({
+            code: "assetLoadFailed",
+            reason: reason ?? "Could not load the signing module",
+            ...(status === undefined ? {} : { status }),
+          }),
+      ),
+      Effect.flatMap((module) => instantiate(() => WebAssembly.instantiate(module))),
+    ),
+  );
 
 export const composeFileLayer = Layer.unwrap(
   Effect.gen(function* () {
@@ -249,6 +269,7 @@ export const composeFileLayer = Layer.unwrap(
           () =>
             new ComposeError({ code: "assetLoadFailed", reason: "Could not read compose.wasm" }),
         ),
+        Effect.flatMap(instantiateBytes),
       ),
     );
   }),

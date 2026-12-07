@@ -8,7 +8,6 @@ import { Clock, Context, Effect, HashMap, Layer, Option, Ref, Schema, Semaphore 
 import { sha256 } from "./crypto/primitives/sha256.js";
 import { A1Sessions, Documents, PdfEngine } from "./engine.js";
 import type { PdfRevision } from "./engine.js";
-import { PdfCore } from "./wasm/pdf-core.js";
 import { LocalError, PdfPrepareOptionsSchema, PreparationId } from "./rpc.js";
 import type {
   PdfPreparation,
@@ -24,11 +23,30 @@ import type { SignComputeInput, SignatureComputeService } from "./signature-comp
 
 const PREPARED_HEADER_BYTES = 36;
 const PREWARM_SESSION = "00000000-0000-4000-8000-000000000000";
-const digestLengths = {
-  "SHA-256": 32,
-  "SHA-384": 48,
-  "SHA-512": 64,
-} satisfies Record<A1Hash, number>;
+const prewarmPdf = (): Uint8Array => {
+  const content = "q";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 1 /Kids [4 0 R] >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 120] /Contents 3 0 R /Resources << >> >>",
+  ];
+  let source = "%PDF-1.7\n";
+  const offsets = objects.map((object, index) => {
+    const offset = source.length;
+    source += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return String(offset).padStart(10, "0");
+  });
+  const xref = source.length;
+  source += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  source += offsets.map((offset) => `${offset} 00000 n \n`).join("");
+  source += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(source);
+};
+const digestLengths = { "SHA-256": 32, "SHA-384": 48, "SHA-512": 64 } satisfies Record<
+  A1Hash,
+  number
+>;
 
 type PreparationAllocation = {
   readonly identity: symbol;
@@ -101,7 +119,6 @@ export const pdfSignaturesLayer = Layer.effect(
     const documents = yield* Documents;
     const a1 = yield* A1Sessions;
     const engine = yield* PdfEngine;
-    const core = yield* PdfCore;
     const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
     const local = yield* makeLocalCompute(a1, composeRuntime);
     const pool = Option.getOrUndefined(yield* Effect.serviceOption(SignaturePool));
@@ -428,9 +445,12 @@ export const pdfSignaturesLayer = Layer.effect(
         );
       }),
       prewarm: Effect.gen(function* () {
-        const pdf = yield* core
-          .create({ pages: [{ width: 240, height: 120 }] })
-          .pipe(Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })));
+        if (composeRuntime !== undefined) {
+          yield* composeRuntime.fonts.pipe(
+            Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
+          );
+        }
+        const pdf = prewarmPdf();
         yield* Effect.acquireUseRelease(
           documents.open(pdf),
           (revision) =>

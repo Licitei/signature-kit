@@ -15,8 +15,11 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["pdf"]
-pdf = ["dep:signature-kit-pdf-core"]
+default = ["tools"]
+pdf-abi = ["dep:signature-kit-pdf-core"]
+signing = ["pdf-abi", "compose"]
+tools = ["pdf-abi"]
+pdf = ["tools"]
 compose = ["dep:signature-kit-compose"]
 
 [dependencies]

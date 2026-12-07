@@ -21,12 +21,12 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the option and inspection schemas.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
-- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates `signature-kit.wasm` when the layer is built. `pdfCoreModuleLoaderBrowserLayer` starts `fetch` and `WebAssembly.compileStreaming` in the background as soon as the worker layer is built, without blocking the handshake, and leaves instantiation until the first PDF operation. Both fall back to `WebAssembly.compile` when the response is not served as `application/wasm`. The compiled module is shared with signing helpers.
+- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates the tools engine `signature-kit.wasm` when the layer is built. `pdfCoreModuleLoaderBrowserLayer` starts `fetch` and `WebAssembly.compileStreaming` of the tools engine in the background. `workerModuleLoaderLayer` compiles the tools engine, and also the signing engine when that worker starts helpers. `@signature-kit/engine/wasm/signing-browser` is the signing engine `signature-kit-signing.wasm`: `signingWorkerModuleLoaderLayer` compiles it in the background and shares that module with signing helpers. None of these block the handshake, and instantiation stays on the first PDF operation. Every loader falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
 - `@signature-kit/engine/wasm/promise` — `loadPdfCoreBrowser()` and `createPdfCoreClient(module)`: the same operations as `PdfCore`, returning Promises.
 - `@signature-kit/engine/wasm/node` — `loadPdfCoreNode()`: reads `signature-kit.wasm` next to the module with `node:fs` and returns the Promise client.
 - `@signature-kit/engine/wasm/canvas` — browser painter for render display lists: `paintDisplayList`, `prepareDisplayListImages`, `renderDisplayListImage`, `displayListViewport`, and `displayListImageBlobs`. It uses Canvas 2D (`OffscreenCanvas`, `Path2D`, `createImageBitmap`), so it runs in windows and workers.
-- `@signature-kit/engine/signature-kit.wasm` — the compiled module for bundlers and custom loaders.
+- `@signature-kit/engine/signature-kit.wasm` — the tools engine for bundlers and custom loaders. `@signature-kit/engine/signature-kit-signing.wasm` is the signing engine.
 
 `WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once. The browser worker loader starts that compile in the background at worker creation; instantiation stays on first use.
 
@@ -793,7 +793,7 @@ Fuzzing uses `cargo-fuzz` on nightly from `crates/pdf` (`cargo +nightly fuzz run
 - `lazy`: drives the range-request planner on the input bytes and asserts every planned range is in bounds, accepted, and that lazy text equals eager text whenever the lazy path answers.
 - `decoders`: filter chains and functions of a single indirect object, raw inflate, CCITT, PNG, CMaps, font programs, Type 1 glyphs, the RC4 and AES ciphers, the content lexer and the object parser.
 
-`bun run build` compiles the WASM crate for `wasm32-unknown-unknown` using the root toolchain pin and Rust `opt-level = 2` (the `build-wasm` Nx target), shrinks it with Binaryen `wasm-opt -O3`, and copies it to `dist/wasm/signature-kit.wasm`; it requires a Rust toolchain with that target installed. The size test caps the module at 1184 KiB. The [WASM optimization comparison](docs/signing-performance.md#wasm-optimization-comparison) records the size and runtime trade-offs.
+`bun run build` compiles the WASM crate for `wasm32-unknown-unknown` using the root toolchain pin and Rust `opt-level = 2` (the `build-wasm` Nx target), shrinks each module with Binaryen `wasm-opt -O3`, and copies the tools engine to `dist/wasm/signature-kit.wasm`, the signing engine to `dist/wasm/signature-kit-signing.wasm`, and compose to `dist/wasm/compose.wasm`. It requires a Rust toolchain with that target installed. The size test caps each PDF engine on its own. The [WASM optimization comparison](docs/signing-performance.md#wasm-optimization-comparison) records the size and runtime trade-offs.
 
 ## License
 

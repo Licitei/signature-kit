@@ -5,6 +5,7 @@ import type * as Rpc from "effect/rpc/Rpc";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { Batches, batchesLayer } from "@signature-kit/engine/batches";
+import type { ComposeRuntime } from "@signature-kit/engine/compose";
 import {
   A1Sessions,
   Documents,
@@ -27,19 +28,27 @@ import {
   signingHelperHandlersLayer,
 } from "@signature-kit/engine/signing-helper";
 import { localTelemetryLayer, TelemetryOptionsSchema } from "@signature-kit/engine/telemetry";
-import { pdfCoreModuleLoaderBrowserLayer } from "@signature-kit/engine/wasm/browser";
-import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
+import { composeFromModuleLayer } from "@signature-kit/engine/wasm/compose";
+import { signingWorkerModuleLoaderLayer } from "@signature-kit/engine/wasm/signing-browser";
 import {
   PdfCoreModule,
+  SigningModuleLoader,
   pdfCoreLazyModuleLayer,
   pdfCoreModuleLayer,
 } from "@signature-kit/engine/wasm/pdf-core";
+import type { PdfCoreModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
 import { batchDatabase, indexedDbBatchStorageLayer } from "./batch-storage.js";
 import { SigningPoolSizeSchema, signingPoolLayer } from "./signing-pool.js";
 
 export type ViewerHandlers = Pick<
   RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof LocalRpcs>>,
-  "PdfCompose" | "PdfRenderPage" | "PdfVerify" | "PdfCompare"
+  | "PdfCompose"
+  | "PdfRenderPage"
+  | "PdfVerify"
+  | "PdfCompare"
+  | "PdfOptimize"
+  | "PdfTransform"
+  | "PdfSplit"
 >;
 
 export const localHandlersLayer = <E, R>(viewer: Effect.Effect<ViewerHandlers, E, R>) =>
@@ -66,9 +75,6 @@ export const localHandlersLayer = <E, R>(viewer: Effect.Effect<ViewerHandlers, E
         DocumentsDigest: ({ revision }) => documents.digest(revision),
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
-        PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
-        PdfTransform: ({ revision, steps, options }) => pdf.transform(revision, steps, options),
-        PdfSplit: ({ revision, plan, options }) => pdf.split(revision, plan, options),
         A1Open: a1.open,
         A1Close: a1.close,
         PdfSignatureFields: ({ revision }) => signatures.fields(revision),
@@ -103,6 +109,9 @@ const signingOnlyHandlersLayer = localHandlersLayer(
   Effect.succeed({
     PdfCompose: unavailable,
     PdfRenderPage: unavailable,
+    PdfOptimize: unavailable,
+    PdfTransform: unavailable,
+    PdfSplit: unavailable,
     PdfVerify: unavailable,
     PdfCompare: unavailable,
   }),
@@ -133,15 +142,21 @@ const defaultBatchConfig = (concurrency: number) => ({
   eventCapacity: 128,
 });
 
+const signingComposeLayer = Layer.unwrap(Effect.map(SigningModuleLoader, composeFromModuleLayer));
+
 export const localWorkerRuntime = <E>(
   handlers: Layer.Layer<
     Rpc.ToHandler<RpcGroup.Rpcs<typeof LocalRpcs>>,
     E,
-    LocalRuntime | Documents | A1Sessions | PdfEngine | PdfSignatures | Batches
+    LocalRuntime | Documents | A1Sessions | PdfEngine | PdfSignatures | Batches | ComposeRuntime
   >,
   telemetry: boolean,
   options: LocalWorkerOptions,
   createSigningHelper?: () => Worker,
+  moduleLoader: Layer.Layer<
+    PdfCoreModuleLoader | SigningModuleLoader
+  > = signingWorkerModuleLoaderLayer,
+  composeLayer: Layer.Layer<ComposeRuntime, never, SigningModuleLoader> = signingComposeLayer,
 ) => {
   const helpers = createSigningHelper === undefined ? 0 : (options.signingWorkers ?? 0);
   const batchConfig =
@@ -164,11 +179,11 @@ export const localWorkerRuntime = <E>(
           Layer.provide(options.resumeBatches === true ? resumeLayer : Layer.empty),
           Layer.provide(pool ?? Layer.empty),
           Layer.provide(pdfSignaturesLayer),
-          Layer.provide(composeBrowserLayer),
+          Layer.provide(composeLayer),
           Layer.provide(pdfEngineLayer),
           Layer.provide(localRuntimeLayer()),
           Layer.provide(pdfCoreLazyModuleLayer),
-          Layer.provide(pdfCoreModuleLoaderBrowserLayer),
+          Layer.provide(moduleLoader),
         ),
       ),
       Layer.provide(
@@ -200,11 +215,10 @@ export const signingHelperWorker = (bootstrap: unknown) =>
           Layer.provide(
             signingHelperHandlersLayer.pipe(
               Layer.provide(pdfSignaturesLayer),
-              Layer.provide(composeBrowserLayer),
+              Layer.provide(composeFromModuleLayer(Effect.succeed(module))),
               Layer.provide(pdfEngineLayer),
               Layer.provide(localRuntimeLayer()),
               Layer.provide(pdfCoreModuleLayer),
-              Layer.provide(composeBrowserLayer),
               Layer.provide(Layer.succeed(PdfCoreModule, module)),
             ),
           ),

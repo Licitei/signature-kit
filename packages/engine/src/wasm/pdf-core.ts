@@ -307,6 +307,11 @@ export class PdfCoreModuleLoader extends Context.Service<
   Effect.Effect<WebAssembly.Module, PdfCoreError>
 >()("@signature-kit/engine/PdfCoreModuleLoader") {}
 
+export class SigningModuleLoader extends Context.Service<
+  SigningModuleLoader,
+  Effect.Effect<WebAssembly.Module, PdfCoreError>
+>()("@signature-kit/engine/SigningModuleLoader") {}
+
 const FLAG_TEXT = 1;
 const FLAG_LINKS = 2;
 const FLAG_PAGE_INDEXES = 4;
@@ -685,6 +690,20 @@ export const makePdfCore = (
       "signature_kit.wasm.memory_bytes",
       core.memory.buffer.byteLength,
     );
+    const requireExport = <A>(
+      operation: PdfCoreOperation,
+      entry: A | undefined,
+      reason: string,
+    ): Effect.Effect<A, PdfCoreError> =>
+      entry === undefined
+        ? Effect.fail(
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.unsupportedFeature,
+              operation,
+              reason,
+            }),
+          )
+        : Effect.succeed(entry);
     const exclusive = yield* Semaphore.make(1);
 
     const allocate = (
@@ -1303,9 +1322,14 @@ export const makePdfCore = (
         "signature_kit.pdf.output_format": options.format ?? "text",
         "signature_kit.pdf.merge_across_pages": options.mergeAcrossPages === true,
       });
-      const pages = yield* read(
+      const textEntry = yield* requireExport(
         PdfCoreOperationValue.text,
         core.pdf_core_text,
+        "The PDF core does not include text extraction.",
+      );
+      const pages = yield* read(
+        PdfCoreOperationValue.text,
+        textEntry,
         flags,
         pageIndexes,
         decodeTextBlock,
@@ -1565,9 +1589,14 @@ export const makePdfCore = (
         "signature_kit.pdf.merge_across_pages",
         options.mergeAcrossPages === true,
       );
-      const tables = yield* read(
+      const tablesEntry = yield* requireExport(
         PdfCoreOperationValue.tables,
         core.pdf_core_tables,
+        "The PDF core does not include table extraction.",
+      );
+      const tables = yield* read(
+        PdfCoreOperationValue.tables,
+        tablesEntry,
         flags,
         pageIndexes,
         decodeTablesBlock,
@@ -2263,6 +2292,11 @@ export const makePdfCore = (
       rawOptions: PdfCoreDocumentOptions = {},
     ) {
       const operation = PdfCoreOperationValue.document;
+      const documentEntry = yield* requireExport(
+        operation,
+        core.pdf_core_document,
+        "The PDF core does not include document inspection.",
+      );
       const options = yield* Schema.decodeUnknownEffect(PdfCoreDocumentOptionsSchema)(
         rawOptions,
       ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.documentOptions)));
@@ -2279,7 +2313,7 @@ export const makePdfCore = (
           new Uint32Array(core.memory.buffer, pages.pointer, pageIndexes.length).set(pageIndexes);
           const prefixInput = yield* copyIn(operation, prefix);
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_document(
+            documentEntry(
               input.pointer,
               pdf.byteLength,
               options.annotationPages === undefined ? 0 : FLAG_PAGE_INDEXES,
@@ -2327,12 +2361,17 @@ export const makePdfCore = (
         "signature_kit.pdf.edit_operations": operations.length,
         "signature_kit.pdf.edit_mode": options.mode ?? "auto",
       });
+      const editEntry = yield* requireExport(
+        operation,
+        core.pdf_core_edit,
+        "The PDF core does not include document editing.",
+      );
       const edited = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, pdf);
           const ops = yield* copyIn(operation, payload);
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_edit(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
+            editEntry(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -2369,17 +2408,17 @@ export const makePdfCore = (
         "signature_kit.pdf.bytes": pdf.byteLength,
         "signature_kit.pdf.optimize_flags": flags,
       });
+      const optimizeEntry = yield* requireExport(
+        operation,
+        core.pdf_core_optimize,
+        "The PDF core does not include optimization.",
+      );
       const optimized = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, pdf);
           const requestInput = yield* copyIn(operation, request);
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_optimize(
-              input.pointer,
-              pdf.byteLength,
-              requestInput.pointer,
-              request.byteLength,
-            ),
+            optimizeEntry(input.pointer, pdf.byteLength, requestInput.pointer, request.byteLength),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -2463,6 +2502,11 @@ export const makePdfCore = (
         "signature_kit.pdf.sources": sources.length,
         "signature_kit.pdf.bytes": total,
       });
+      const mergeEntry = yield* requireExport(
+        operation,
+        core.pdf_core_merge,
+        "The PDF core does not include document merging.",
+      );
       const merged = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* allocate(operation, total);
@@ -2474,7 +2518,7 @@ export const makePdfCore = (
             offset += source.pdf.byteLength;
           }
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_merge(input.pointer, total, flags),
+            mergeEntry(input.pointer, total, flags),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -2504,12 +2548,17 @@ export const makePdfCore = (
         "signature_kit.pdf.bytes": pdf.byteLength,
         "signature_kit.pdf.transform_steps": steps.length,
       });
+      const transformEntry = yield* requireExport(
+        operation,
+        core.pdf_core_transform,
+        "The PDF core does not include page transforms.",
+      );
       const transformed = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, pdf);
           const ops = yield* copyIn(operation, payload);
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_transform(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
+            transformEntry(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -2538,12 +2587,17 @@ export const makePdfCore = (
         "signature_kit.pdf.bytes": pdf.byteLength,
         "signature_kit.pdf.split_kind": plan.kind,
       });
+      const splitEntry = yield* requireExport(
+        operation,
+        core.pdf_core_split,
+        "The PDF core does not include document splitting.",
+      );
       const parts = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, pdf);
           const ops = yield* copyIn(operation, payload);
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_split(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
+            splitEntry(input.pointer, pdf.byteLength, ops.pointer, payload.byteLength),
           );
           const header = new DataView(block.memory, block.pointer, RESULT_HEADER_BYTES);
           if (header.getUint32(4, true) !== STATUS_OK) {
@@ -2568,11 +2622,16 @@ export const makePdfCore = (
 
     const deflate = Effect.fn(PdfCoreOperationValue.deflate)(function* (data: Uint8Array) {
       const operation = PdfCoreOperationValue.deflate;
+      const deflateEntry = yield* requireExport(
+        operation,
+        core.pdf_core_deflate,
+        "The PDF core does not include raw deflate.",
+      );
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, data);
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_deflate(input.pointer, data.byteLength),
+            deflateEntry(input.pointer, data.byteLength),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -2586,6 +2645,11 @@ export const makePdfCore = (
       const options = yield* Schema.decodeUnknownEffect(PdfCoreCreateOptionsSchema)(
         rawOptions,
       ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.createOptions)));
+      const createEntry = yield* requireExport(
+        operation,
+        core.pdf_core_create,
+        "The PDF core does not include document creation.",
+      );
       const sizes = Float64Array.from(options.pages.flatMap((page) => [page.width, page.height]));
       yield* Effect.annotateCurrentSpan("signature_kit.pdf.page_count", options.pages.length);
       return yield* Effect.scoped(
@@ -2593,7 +2657,7 @@ export const makePdfCore = (
           const input = yield* allocate(operation, sizes.byteLength);
           new Float64Array(core.memory.buffer, input.pointer, sizes.length).set(sizes);
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_create(input.pointer, sizes.length),
+            createEntry(input.pointer, sizes.length),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -2607,12 +2671,17 @@ export const makePdfCore = (
       const baseFont = yield* Schema.decodeUnknownEffect(PdfCoreWinAnsiFontSchema)(
         rawBaseFont,
       ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.fontName)));
+      const metricsEntry = yield* requireExport(
+        operation,
+        core.pdf_core_font_metrics,
+        "The PDF core does not include standard font metrics.",
+      );
       const name = utf8Encoder.encode(baseFont);
       const payload = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, name);
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_font_metrics(input.pointer, name.byteLength),
+            metricsEntry(input.pointer, name.byteLength),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -2640,11 +2709,16 @@ export const makePdfCore = (
 
     const pngSize = Effect.fn(PdfCoreOperationValue.pngSize)(function* (png: Uint8Array) {
       const operation = PdfCoreOperationValue.pngSize;
+      const pngEntry = yield* requireExport(
+        operation,
+        core.pdf_core_png_size,
+        "The PDF core does not include PNG measurement.",
+      );
       const payload = yield* Effect.scoped(
         Effect.gen(function* () {
           const input = yield* copyIn(operation, png);
           const block = yield* resultBlock(operation, () =>
-            core.pdf_core_png_size(input.pointer, png.byteLength),
+            pngEntry(input.pointer, png.byteLength),
           );
           return yield* payloadBytes(operation, block);
         }),
@@ -2743,9 +2817,14 @@ export const makePdfCore = (
       ).pipe(
         Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.pageDiagnosticsOptions)),
       );
-      return yield* read(
+      const diagnosticsEntry = yield* requireExport(
         operation,
         core.pdf_core_page_diagnostics,
+        "The PDF core does not include page diagnostics.",
+      );
+      return yield* read(
+        operation,
+        diagnosticsEntry,
         options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES,
         options.pageIndexes ?? [],
         (block) =>
@@ -2814,10 +2893,15 @@ export const makePdfCore = (
       const scale = options.scale ?? PDF_CORE_DEFAULT_RENDER_SCALE;
       const pageIndexes = options.pageIndexes ?? [];
       const flags = options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES;
+      const renderEntry = yield* requireExport(
+        PdfCoreOperationValue.render,
+        core.pdf_core_render,
+        "The PDF core does not include page rendering.",
+      );
       const displayLists = yield* read(
         PdfCoreOperationValue.render,
         (pdfPointer, pdfLength, entryFlags, pagesPointer, pagesLength) =>
-          core.pdf_core_render(pdfPointer, pdfLength, entryFlags, pagesPointer, pagesLength, scale),
+          renderEntry(pdfPointer, pdfLength, entryFlags, pagesPointer, pagesLength, scale),
         flags,
         pageIndexes,
         decodeRenderBlock(scale),
@@ -2837,6 +2921,41 @@ export const makePdfCore = (
       options?: PdfCoreLazyOptions,
     ) {
       const operation = PdfCoreOperationValue.openLazy;
+      const lazyOpen = yield* requireExport(
+        operation,
+        core.pdf_core_lazy_open,
+        "The PDF core does not include lazy documents.",
+      );
+      const lazyClose = yield* requireExport(
+        operation,
+        core.pdf_core_lazy_close,
+        "The PDF core does not include lazy documents.",
+      );
+      const lazyFeed = yield* requireExport(
+        operation,
+        core.pdf_core_lazy_feed,
+        "The PDF core does not include lazy documents.",
+      );
+      const lazyPlan = yield* requireExport(
+        operation,
+        core.pdf_core_lazy_plan,
+        "The PDF core does not include lazy documents.",
+      );
+      const lazyTrim = yield* requireExport(
+        operation,
+        core.pdf_core_lazy_trim,
+        "The PDF core does not include lazy documents.",
+      );
+      const lazyFullBytes = yield* requireExport(
+        operation,
+        core.pdf_core_lazy_full_bytes,
+        "The PDF core does not include lazy documents.",
+      );
+      const lazyRun = yield* requireExport(
+        operation,
+        core.pdf_core_lazy_run,
+        "The PDF core does not include lazy documents.",
+      );
       const size = yield* Schema.decodeUnknownEffect(PdfCoreRangeSizeSchema)(source.size).pipe(
         Effect.mapError(invalidOptions(operation)),
       );
@@ -2866,7 +2985,7 @@ export const makePdfCore = (
       const handle = yield* Effect.acquireRelease(
         Effect.suspend(() => {
           const opened =
-            core.pdf_core_lazy_open(
+            lazyOpen(
               size,
               tuning.probeBytes ?? 64 * 1024,
               tuning.gapBytes ?? 32 * 1024,
@@ -2884,7 +3003,7 @@ export const makePdfCore = (
         }),
         (opened) =>
           Ref.update(state, (current) => ({ ...current, closed: true, cachedBytes: 0 })).pipe(
-            Effect.andThen(Effect.sync(() => core.pdf_core_lazy_close(opened))),
+            Effect.andThen(Effect.sync(() => lazyClose(opened))),
           ),
       );
 
@@ -2944,7 +3063,7 @@ export const makePdfCore = (
                 Effect.gen(function* () {
                   const input = yield* copyIn(PdfCoreOperationValue.readRange, bytes);
                   yield* ensureOpen;
-                  if (core.pdf_core_lazy_feed(handle, offset, input.pointer, length) !== 1) {
+                  if (lazyFeed(handle, offset, input.pointer, length) !== 1) {
                     return yield* Effect.die("The PDF core rejected its own planned byte range.");
                   }
                 }),
@@ -2965,7 +3084,7 @@ export const makePdfCore = (
             const result = yield* resultBlock(
               operation,
               () =>
-                core.pdf_core_lazy_plan(
+                lazyPlan(
                   handle,
                   flags,
                   pages.pointer,
@@ -3022,7 +3141,7 @@ export const makePdfCore = (
         if (Ref.getUnsafe(state).closed) {
           return Effect.void;
         }
-        const cachedBytes = core.pdf_core_lazy_trim(handle, maxCachedBytes) >>> 0;
+        const cachedBytes = lazyTrim(handle, maxCachedBytes) >>> 0;
         return Ref.update(state, (current) =>
           current.closed ? current : { ...current, cachedBytes },
         );
@@ -3096,7 +3215,7 @@ export const makePdfCore = (
                 const decoded = yield* Effect.scoped(
                   Effect.gen(function* () {
                     yield* ensureOpen;
-                    const pointer = fallback ? core.pdf_core_lazy_full_bytes(handle) >>> 0 : 0;
+                    const pointer = fallback ? lazyFullBytes(handle) >>> 0 : 0;
                     if (fallback && pointer === 0) {
                       return yield* Effect.die("The PDF core did not retain its recovered input.");
                     }
@@ -3105,8 +3224,7 @@ export const makePdfCore = (
                       () =>
                         fallback
                           ? entry(pointer, size, readFlags, pages.pointer, selection.length)
-                          : (runLazy?.(handle) ??
-                            core.pdf_core_lazy_run(handle, profile, readFlags, scale ?? 1)),
+                          : (runLazy?.(handle) ?? lazyRun(handle, profile, readFlags, scale ?? 1)),
                       closed,
                     );
                     const view = new DataView(result.memory, result.pointer, result.length);

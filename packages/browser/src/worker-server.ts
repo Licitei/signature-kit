@@ -5,6 +5,7 @@ import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf
 import { LocalError, LocalTelemetry } from "@signature-kit/engine/rpc";
 import { withQueueTiming } from "@signature-kit/engine/telemetry";
 import { paintDisplayList, prepareDisplayListImages } from "@signature-kit/engine/wasm/canvas";
+import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { localHandlersLayer, localWorkerRuntime } from "./signing-worker-server.js";
 import type { LocalWorkerOptions, ViewerHandlers } from "./signing-worker-server.js";
@@ -57,16 +58,26 @@ const viewerHandlers = Effect.gen(function* () {
       ),
     PdfVerify: ({ revision, options }) => verification.verify(revision, options),
     PdfCompare: ({ sent, returned, options }) => verification.compare(sent, returned, options),
+    PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
+    PdfTransform: ({ revision, steps, options }) => pdf.transform(revision, steps, options),
+    PdfSplit: ({ revision, plan, options }) => pdf.split(revision, plan, options),
   } satisfies ViewerHandlers;
 });
 
 const fullHandlersLayer = localHandlersLayer(viewerHandlers).pipe(
   Layer.provide(pdfVerificationLayer),
-  Layer.provide(composeBrowserLayer),
 );
 
 export const localWorker = (
   telemetry: boolean,
   options: LocalWorkerOptions = {},
   createSigningHelper?: () => Worker,
-) => localWorkerRuntime(fullHandlersLayer, telemetry, options, createSigningHelper);
+) =>
+  localWorkerRuntime(
+    fullHandlersLayer,
+    telemetry,
+    options,
+    createSigningHelper,
+    workerModuleLoaderLayer(createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0),
+    composeBrowserLayer,
+  );

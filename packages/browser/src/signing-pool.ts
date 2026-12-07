@@ -24,7 +24,7 @@ import {
   makeLocalCompute,
 } from "@signature-kit/engine/signature-compute";
 import { SigningHelperRpcs } from "@signature-kit/engine/signing-helper";
-import { PdfCoreModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
+import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-core";
 
 export const SigningPoolSizeSchema = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 64 }),
@@ -76,7 +76,7 @@ export const signingPoolLayer = (
         Effect.orDie,
       );
       const a1 = yield* A1Sessions;
-      const loadModule = yield* PdfCoreModuleLoader;
+      const loadModule = yield* SigningModuleLoader;
       const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
       const local = yield* makeLocalCompute(a1, composeRuntime);
       const scope = yield* Effect.scope;
