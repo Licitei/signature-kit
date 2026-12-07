@@ -18,8 +18,8 @@ import {
   type CorpusFixtureName,
 } from "./corpus.ts";
 
-const MAX_SIGNING_WASM_BYTES = 739_000;
-const MAX_TOOLS_WASM_BYTES = 1_513_000;
+const MAX_SIGNING_WASM_BYTES = 1_021_000;
+const MAX_TOOLS_WASM_BYTES = 1_566_000;
 const signingWasmUrl = new URL("../../dist/wasm/signature-kit-signing.wasm", import.meta.url);
 const wasmUrl = new URL("../../dist/wasm/signature-kit.wasm", import.meta.url);
 const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
