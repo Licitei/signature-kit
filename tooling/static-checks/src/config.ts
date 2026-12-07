@@ -19,6 +19,8 @@ export const skippedSegments: Record<string, true> = {
 };
 export const skippedSuffixes: readonly string[] = [".d.ts", ".tsbuildinfo", "README.md"];
 
+export const vendoredPathPattern = /(?:^|\/)apps\/docs\/ui\/fluid\//;
+
 export const packageToolingPathPattern = /(?:^|\/)packages\/[^/]+\/(?:scripts|bench)\//;
 
 export const roots = ["packages", "apps/docs", "tooling"];

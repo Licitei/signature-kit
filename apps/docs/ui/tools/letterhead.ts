@@ -389,6 +389,7 @@ const LetterheadView = LetterheadDef.make({
 export const LetterheadTool = Component.provide(
   LetterheadView,
   Layer.mergeAll(Warm.layer, KeepLogo.layer, RenderLetterhead.layer).pipe(
+    // [allow-provide: docs tool component assembly]
     Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer]),
   ),
   { onFailure: () => Message.EngineFailed(), server: false, local: true },

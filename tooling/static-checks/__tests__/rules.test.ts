@@ -669,6 +669,13 @@ const CredentialsSchema = Schema.Struct({
     }
   });
 
+  it("skips the vendored docs component library but keeps docs sources", () => {
+    expect(shouldSkip("apps/docs/ui/fluid/components/button/index.ts")).toBe(true);
+    expect(shouldSkip("/repo/apps/docs/ui/fluid/lib/cn.ts")).toBe(true);
+    expect(shouldSkip("apps/docs/ui/tools/badge.ts")).toBe(false);
+    expect(shouldSkip("apps/docs/ui/fluid-demo.ts")).toBe(false);
+  });
+
   it("runs fixtures through the declarative entry point", async () => {
     const root = await mkdtemp(join(tmpdir(), "signature-kit-static-"));
     const file = join(root, "packages/example/src/index.ts");

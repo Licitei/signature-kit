@@ -35,10 +35,10 @@ O `viewport` retornado mapeia o espaço do PDF para o canvas. `pdfToCanvasRect` 
 
 ## Display lists [#display-lists]
 
-Fora do worker, `PdfCore.renderPages(pdf, { pageIndexes, scale })` devolve listas de desenho compactas, e `@signature-kit/engine/wasm/canvas` as pinta com Canvas 2D. Assim a decodificação de JPEG e a rasterização com anti-aliasing ficam no navegador, e o módulo WebAssembly continua pequeno:
+Fora do worker, `PdfCore.renderPages(pdf, { pageIndexes, scale })` devolve listas de desenho compactas, e `@signature-kit/browser/canvas` as pinta com Canvas 2D. Assim a decodificação de JPEG e a rasterização com anti-aliasing ficam no navegador, e o módulo WebAssembly continua pequeno:
 
 ```ts
-import { renderDisplayListImage } from "@signature-kit/engine/wasm/canvas";
+import { renderDisplayListImage } from "@signature-kit/browser/canvas";
 
 const lists = yield* core.renderPages(pdf, { pageIndexes: [0], scale: 150 / 72 });
 const thumbnail = yield* renderDisplayListImage(lists[0]);

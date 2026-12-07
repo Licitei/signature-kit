@@ -54,7 +54,10 @@ export class PdfCoreExtractor extends Context.Service<
       );
       const worker = yield* WorkerPlatform.use((platform) =>
         platform.spawn<unknown, ExtractionRequest>(0),
-      ).pipe(Effect.provide(BrowserWorker.layer(() => native)));
+      ).pipe(
+        // [allow-provide: docs page spawns its own extraction worker]
+        Effect.provide(BrowserWorker.layer(() => native)),
+      );
       const responses = yield* Queue.unbounded<ExtractionResponse>();
       const running = yield* worker
         .run((message) =>

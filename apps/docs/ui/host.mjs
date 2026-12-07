@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { realpath, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -104,6 +104,7 @@ export const fetch = async (request) => {
     (agentPath === true || wantsMarkdown === true) &&
     (request.method === "GET" || request.method === "HEAD" || request.method === "QUERY")
   ) {
+    // [allow-run: docs HTTP server request boundary]
     const handled = await Effect.runPromise(handler.handleServerRequest(request, assets));
     return handled !== undefined ? handled : notFound();
   }
@@ -122,12 +123,10 @@ export const fetch = async (request) => {
       }
     }
 
-    let decoded;
-    try {
-      decoded = decodeURIComponent(path);
-    } catch {
-      return new Response(null, { status: 400 });
-    }
+    // [allow-run: docs HTTP server request boundary]
+    const decodedPath = Effect.runSync(Effect.option(Effect.try(() => decodeURIComponent(path))));
+    if (Option.isNone(decodedPath)) return new Response(null, { status: 400 });
+    const decoded = decodedPath.value;
     const segments = decoded.split("/");
     if (
       segments.some(
@@ -171,6 +170,7 @@ export const fetch = async (request) => {
       );
     }
   }
+  // [allow-run: docs HTTP server request boundary]
   const handled = await Effect.runPromise(handler.handleServerRequest(request, assets));
   if (handled !== undefined) return handled;
   if (request.method === "GET" || request.method === "HEAD") return notFound();
