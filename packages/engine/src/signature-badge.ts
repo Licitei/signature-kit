@@ -101,7 +101,8 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
     const issuer = copy(content?.issuerName ?? profile.issuerName);
     const time = `${signingTime.format(content?.signingTime ?? preparedAt)} (UTC+00:00)`;
     const basis = copy(
-      content?.legalBasis ?? (profile.holderKind === "other" ? "Assinatura digital" : legalBasis),
+      content?.legalBasis ??
+        (profile.holderKind === "other" ? "Assinatura eletrônica" : legalBasis),
     );
     const label = copy(content?.verificationLabel ?? verificationLabel);
     const url = content?.verificationUrl ?? verificationUrl;
