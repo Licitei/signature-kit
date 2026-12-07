@@ -1,3 +1,4 @@
+import { Component } from "@effect/ui";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import GithubSlugger from "github-slugger";
@@ -21,11 +22,34 @@ const safeUrl = (url: string | undefined) => {
     : "";
 };
 
+const ComposePreview = Component.lazy("ComposePreview", () =>
+  import("./compose-preview").then((module) => module.ComposePreview),
+);
+const BatchDemo = Component.lazy("BatchDemo", () =>
+  import("./batch-demo").then((module) => module.BatchDemo),
+);
+const embeds = ["ComposePreview", "BatchDemo"];
+
 export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
   const slugger = new GithubSlugger();
+  const embedCount = new Map<string, number>();
+  const embedKey = (name: string) => {
+    const count = embedCount.get(name) ?? 0;
+    embedCount.set(name, count + 1);
+    return String(count);
+  };
+  const embedFallback = (result: { readonly _tag: string }) =>
+    h.p
+      .attr("class", cx(prose.p))
+      .attr("role", "status")
+      .children(
+        result._tag === "Failure"
+          ? "Não foi possível carregar o exemplo interativo."
+          : "Carregando o exemplo interativo…",
+      );
   const isFlow = (node: ContentNode): boolean =>
     (node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement") &&
-    (["Cards", "Steps", "Callout"].includes(node.name ?? "") ||
+    (["Cards", "Steps", "Callout", ...embeds].includes(node.name ?? "") ||
       (node.name === "Card" && (node.children ?? []).some(containsFlow)));
   const containsFlow = (node: ContentNode): boolean =>
     isFlow(node) || ("children" in node && node.children.some(containsFlow));
@@ -34,6 +58,12 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
       const component = node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement";
       if (component && node.name === "Step" && parent !== "Steps")
         throw new Error("Step requires Steps as its parent");
+      if (
+        component &&
+        embeds.includes(node.name ?? "") &&
+        (node.attributes.length > 0 || node.children.length > 0)
+      )
+        throw new Error(`${node.name ?? "fragment"} takes no attributes or children`);
       if (
         parent === "Steps" &&
         node.type !== "paragraph" &&
@@ -299,6 +329,18 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
                 (attr("title")?.length ?? 0) > 0 ? h.h3.children(attr("title") ?? "") : null,
                 ...children,
               );
+          case "ComposePreview":
+            return ComposePreview(h, {
+              key: embedKey("ComposePreview"),
+              props: {},
+              fallback: embedFallback,
+            });
+          case "BatchDemo":
+            return BatchDemo(h, {
+              key: embedKey("BatchDemo"),
+              props: {},
+              fallback: embedFallback,
+            });
           case null:
           default:
             throw new Error(`Unsupported MDX component: ${node.name ?? "fragment"}`);
