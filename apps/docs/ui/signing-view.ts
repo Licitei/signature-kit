@@ -195,7 +195,7 @@ export const signingView = <Msg>(h: Html.H<Msg>, preset?: SigningPreset): View.I
         .attr("type", "button")
         .attr("role", "switch")
         .attr("id", id)
-        .attr("aria-checked", String(checked))
+        .attr("aria-checked", checked ? "true" : "false")
         .attr("aria-labelledby", `${id}-label`)
         .attr(data, "")
         .attr("class", cx(signing.switchButton, checked && signing.switchOn))
@@ -279,7 +279,7 @@ export const signingView = <Msg>(h: Html.H<Msg>, preset?: SigningPreset): View.I
               .attr("type", "button")
               .attr("role", "tab")
               .attr("id", `signing-mode-tab-${index}`)
-              .attr("aria-selected", String(value === mode))
+              .attr("aria-selected", value === mode ? "true" : "false")
               .attr("aria-controls", `signing-mode-panel-${index}`)
               .attr("tabindex", value === mode ? "0" : "-1")
               .attr("data-signing-mode-option", value)
@@ -365,7 +365,7 @@ export const signingView = <Msg>(h: Html.H<Msg>, preset?: SigningPreset): View.I
                   h.div.attr("class", cx(signing.appearance)).children(
                     h.button
                       .attr("type", "button")
-                      .attr("aria-expanded", String(appearance))
+                      .attr("aria-expanded", appearance ? "true" : "false")
                       .attr("aria-controls", "signing-appearance-panel")
                       .attr("class", cx(signing.appearanceButton))
                       .children(
@@ -416,7 +416,7 @@ export const signingView = <Msg>(h: Html.H<Msg>, preset?: SigningPreset): View.I
                               h.button
                                 .attr("type", "button")
                                 .attr("role", "radio")
-                                .attr("aria-checked", String(value === "certificate"))
+                                .attr("aria-checked", value === "certificate" ? "true" : "false")
                                 .attr("data-rubric-source", value)
                                 .attr(
                                   "class",
