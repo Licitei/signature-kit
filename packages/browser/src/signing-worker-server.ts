@@ -70,7 +70,7 @@ export const localHandlersLayer = <E, R>(viewer: Effect.Effect<ViewerHandlers, E
           return { instanceId, version: PROTOCOL_VERSION, telemetry: telemetry !== undefined };
         }),
         Prewarm: () => signatures.prewarm.pipe(Effect.andThen(pool?.prewarm ?? Effect.void)),
-        DocumentsOpen: ({ bytes }) => documents.open(bytes),
+        DocumentsOpen: ({ bytes }) => documents.open(bytes, { transfer: true }),
         DocumentsExport: ({ handle }) => documents.export(handle),
         DocumentsDigest: ({ revision }) => documents.digest(revision),
         DocumentsRelease: ({ handle }) => documents.release(handle),
@@ -159,10 +159,15 @@ export const localWorkerRuntime = <E>(
   composeLayer: Layer.Layer<ComposeRuntime, never, SigningModuleLoader> = signingComposeLayer,
 ) => {
   const helpers = createSigningHelper === undefined ? 0 : (options.signingWorkers ?? 0);
+  const batchConfig =
+    options.batchConfig ??
+    defaultBatchConfig(
+      createSigningHelper === undefined || helpers === 0 ? 2 : Math.min(64, helpers * 2),
+    );
   const pool =
     createSigningHelper === undefined || helpers === 0
       ? undefined
-      : signingPoolLayer(helpers, createSigningHelper);
+      : signingPoolLayer(helpers, createSigningHelper, batchConfig.byteBudget);
   return Layer.launch(
     RpcServer.layer(LocalRpcs, {
       spanPrefix: "local.worker",
@@ -170,12 +175,7 @@ export const localWorkerRuntime = <E>(
     }).pipe(
       Layer.provide(
         handlers.pipe(
-          Layer.provide(
-            batchesLayer(
-              options.batchConfig ??
-                defaultBatchConfig(pool === undefined ? 2 : Math.min(64, helpers * 2)),
-            ),
-          ),
+          Layer.provide(batchesLayer(batchConfig)),
           Layer.provide(options.resumeBatches === true ? resumeLayer : Layer.empty),
           Layer.provide(pool ?? Layer.empty),
           Layer.provide(pdfSignaturesLayer),

@@ -37,6 +37,7 @@ import { A1SessionInfo, LocalTelemetry, Handle, LocalError } from "./rpc.js";
 import type {
   A1OpenInput,
   A1SessionBinding,
+  DocumentOpenOptions,
   InstanceId,
   PdfInspection,
   PdfRenderInput,
@@ -46,6 +47,7 @@ import type {
   RevisionRef,
 } from "./rpc.js";
 import { withQueueTiming } from "./telemetry.js";
+import { copiedBytes, isArrayBufferBytes, recordCopy } from "./bytes.js";
 import { joinParts, loadRevision, makeRevisionHash, prefersCheckpoint } from "./revision-hash.js";
 import type { RevisionHash } from "./revision-hash.js";
 
@@ -71,7 +73,7 @@ export class Documents extends Context.Service<
   {
     readonly open: (
       bytes: Uint8Array,
-      warmCheckpoint?: boolean,
+      options?: boolean | DocumentOpenOptions,
     ) => Effect.Effect<RevisionRef, LocalError>;
     readonly [storeRevision]: (
       source: RevisionBytes,
@@ -133,6 +135,23 @@ export class LocalRuntime extends Context.Service<
   LocalRuntime,
   { readonly instanceId: InstanceId }
 >()("@signature-kit/engine/LocalRuntime") {}
+
+const dedicatedBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
+  isArrayBufferBytes(bytes) &&
+  bytes.byteOffset === 0 &&
+  bytes.byteLength === bytes.buffer.byteLength;
+
+const materialize = (
+  parts: ReadonlyArray<Uint8Array>,
+): {
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly kind: "documentCopy" | "documentJoin";
+} => {
+  const [part] = parts;
+  return parts.length === 1 && part !== undefined && isArrayBufferBytes(part)
+    ? { bytes: copiedBytes(part), kind: "documentCopy" }
+    : { bytes: joinParts(parts), kind: "documentJoin" };
+};
 
 const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
   Layer.effect(
@@ -212,9 +231,15 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
         }),
         [loadRevision]: load,
         open: Effect.fn(
-          function* (bytes, warmCheckpoint = true) {
-            const parts = [new Uint8Array(bytes)];
-            const byteLength = bytes.byteLength;
+          function* (bytes, options: boolean | DocumentOpenOptions = true) {
+            const warmCheckpoint =
+              typeof options === "boolean" ? options : options.warmCheckpoint !== false;
+            const transfer = typeof options === "boolean" ? false : options.transfer === true;
+            const owned = transfer && dedicatedBuffer(bytes);
+            const stored = owned ? bytes : new Uint8Array(bytes);
+            if (!owned) yield* recordCopy("documentCopy", stored.byteLength);
+            const parts = [stored];
+            const byteLength = stored.byteLength;
             const hash = yield* makeRevisionHash(core, parts, byteLength);
             const revision = yield* store({ parts, byteLength, hash });
             if (warmCheckpoint && hash.worthCheckpointing) {
@@ -233,7 +258,14 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
         ),
         retain: (revision) => readRevision(revision).pipe(Effect.flatMap(store)),
         read: (revision) =>
-          readRevision(revision).pipe(Effect.map(({ parts }) => joinParts(parts))),
+          readRevision(revision).pipe(
+            Effect.flatMap(({ parts }) => {
+              const materialized = materialize(parts);
+              return recordCopy(materialized.kind, materialized.bytes.byteLength).pipe(
+                Effect.as(materialized.bytes),
+              );
+            }),
+          ),
         readParts: (revision) =>
           readRevision(revision).pipe(Effect.map(({ parts }) => parts.map((part) => part.slice()))),
         validate: (revision) => readRevision(revision).pipe(Effect.asVoid),
@@ -242,7 +274,9 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
         export: Effect.fn("local.documents.export")(function* (handle) {
           const { parts, byteLength } = yield* load(handle);
           yield* Effect.annotateCurrentSpan("byteLength", byteLength);
-          return joinParts(parts);
+          const materialized = materialize(parts);
+          if (materialized.kind !== undefined) yield* recordCopy(materialized.kind, byteLength);
+          return materialized.bytes;
         }),
         release: Effect.fn("local.documents.release")(function* (handle) {
           if (!handle.startsWith(prefix)) return yield* new LocalError({ code: "staleHandle" });

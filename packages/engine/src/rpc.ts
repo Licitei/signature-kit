@@ -180,6 +180,12 @@ export const RevisionRef = Schema.Struct({
 });
 export type RevisionRef = (typeof RevisionRef)["Type"];
 
+export const DocumentOpenOptionsSchema = Schema.Struct({
+  transfer: Schema.optional(Schema.Boolean),
+  warmCheckpoint: Schema.optional(Schema.Boolean),
+});
+export type DocumentOpenOptions = typeof DocumentOpenOptionsSchema.Type;
+
 export const A1Profile = Schema.Struct({
   holderKind: Schema.Literals(["e-cpf", "e-cnpj", "other"]),
   subjectName: Schema.String,

@@ -1,5 +1,6 @@
 import { Context, Effect, Schema } from "effect";
 import * as Transferable from "effect/workers/Transferable";
+import { recordCopy } from "./bytes.js";
 import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import type { CmsError } from "./cms/config.js";
@@ -18,6 +19,14 @@ import type {
 import type { PdfCoreSigningVerificationSession } from "./wasm/pdf-core.js";
 import type { ComposeRuntimeService } from "./compose.js";
 import { makeSignatureBadge } from "./signature-badge.js";
+
+export const localComputeBytes = 1024 * 1024;
+export const helperByteBudget = 64 * 1024 * 1024;
+
+export const computePlacement = (byteLength: number) =>
+  byteLength >= localComputeBytes ? "local" : "helper";
+
+export const noteHelperHandoff = (byteLength: number) => recordCopy("helperHandoff", byteLength);
 
 export const ResolvedPdfPrepareOptionsSchema = Schema.Struct({
   ...PdfPrepareOptionsSchema.fields,

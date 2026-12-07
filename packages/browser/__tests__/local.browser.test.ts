@@ -40,6 +40,17 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
           const bytes = Uint8Array.of(1, 2, 3);
           const revision = yield* client.openDocument(bytes.subarray(1));
           expect(bytes).toEqual(Uint8Array.of(1, 2, 3));
+          const kept = Uint8Array.of(4, 5, 6);
+          const keptRevision = yield* client.openDocument(kept);
+          expect(kept.byteLength).toBe(3);
+          yield* client.releaseDocument(keptRevision.handle);
+          const moved = Uint8Array.of(7, 8, 9);
+          const movedRevision = yield* client.openDocument(moved, { transfer: true });
+          expect(moved.byteLength).toBe(0);
+          expect(yield* client.exportDocument(movedRevision.handle)).toEqual(
+            Uint8Array.of(7, 8, 9),
+          );
+          yield* client.releaseDocument(movedRevision.handle);
           const exported = yield* client.exportDocument(revision.handle);
           expect(exported).toEqual(Uint8Array.of(2, 3));
           exported.fill(0);

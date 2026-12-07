@@ -3,6 +3,7 @@ import { Effect, Option, Schema } from "effect";
 import * as pkijs from "pkijs";
 import { Hex } from "effect/encoding";
 import { A1Hash } from "../a1-certificate.js";
+import { dedicatedBytes, detachedContent, recordCopy } from "../bytes.js";
 import { embeddedRevocation } from "../validation/revocation.js";
 import {
   VerifyDetachedSignedDataEvidenceInputSchema,
@@ -95,8 +96,11 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     ),
   );
 
+  const cms = detachedContent(valid.cms);
+  const content = detachedContent(valid.content);
+  yield* recordCopy("cmsContent", content.copied ? valid.content.byteLength : 0);
   const contentInfo = yield* Effect.try({
-    try: () => pkijs.ContentInfo.fromBER(new Uint8Array(valid.cms).buffer),
+    try: () => pkijs.ContentInfo.fromBER(cms.buffer),
     catch: () =>
       new CmsError({
         code: CmsErrorCodeValue.decodeError,
@@ -218,9 +222,18 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     typeof name === "string"
       ? A1Hash.literals.find((hashName) => hashName === name.toUpperCase())
       : undefined;
+  const ranged = hash !== undefined || detached === undefined ? undefined : detached.bytes();
+  if (ranged !== undefined) yield* recordCopy("byteRange", ranged.byteLength);
+  const ownedRange = ranged === undefined ? undefined : dedicatedBytes(ranged);
+  if (ownedRange?.copied === true && ranged !== undefined) {
+    yield* recordCopy("cmsContent", ranged.byteLength);
+  }
+  const rangedContent = ownedRange === undefined ? undefined : detachedContent(ownedRange.bytes);
   const data =
     hash === undefined
-      ? new Uint8Array(detached?.bytes() ?? valid.content).buffer
+      ? rangedContent === undefined
+        ? content.buffer
+        : rangedContent.buffer
       : new ArrayBuffer(1);
   const digestAdapter =
     detached !== undefined && hash !== undefined

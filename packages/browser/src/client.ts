@@ -15,9 +15,16 @@ import {
 import type { Duration } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
-import { LocalTelemetry, LocalError, LocalRpcs, PROTOCOL_VERSION } from "@signature-kit/engine/rpc";
+import {
+  DocumentOpenOptionsSchema,
+  LocalTelemetry,
+  LocalError,
+  LocalRpcs,
+  PROTOCOL_VERSION,
+} from "@signature-kit/engine/rpc";
 import type {
   A1OpenInput,
+  DocumentOpenOptions,
   BatchEvent,
   BatchItemIds,
   BatchPrepareInput,
@@ -49,12 +56,20 @@ import type {
   RevisionRef,
 } from "@signature-kit/engine/rpc";
 
+const isTransferableBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
+  bytes.byteOffset === 0 &&
+  bytes.byteLength === bytes.buffer.byteLength &&
+  Object.prototype.toString.call(bytes.buffer) === "[object ArrayBuffer]";
+
 export class LocalClient extends Context.Service<
   LocalClient,
   {
     readonly instanceId: InstanceId;
     readonly prewarm: () => Effect.Effect<void, LocalError>;
-    readonly openDocument: (bytes: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
+    readonly openDocument: (
+      bytes: Uint8Array,
+      options?: DocumentOpenOptions,
+    ) => Effect.Effect<RevisionRef, LocalError>;
     readonly documentDigest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
     readonly exportDocument: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
     readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
@@ -226,8 +241,21 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
           return LocalClient.of({
             instanceId,
             prewarm: () => call(() => rpc.Prewarm(undefined)),
-            openDocument: (bytes) =>
-              call(() => rpc.DocumentsOpen({ bytes: new Uint8Array(bytes) })),
+            openDocument: (bytes, options) =>
+              call(() =>
+                Effect.gen(function* () {
+                  const parsed =
+                    options === undefined
+                      ? undefined
+                      : yield* Schema.decodeUnknownEffect(DocumentOpenOptionsSchema)(options).pipe(
+                          Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
+                        );
+                  const transfer = parsed?.transfer === true && isTransferableBuffer(bytes);
+                  return yield* rpc.DocumentsOpen({
+                    bytes: transfer ? bytes : new Uint8Array(bytes),
+                  });
+                }),
+              ),
             documentDigest: (revision) => call(() => rpc.DocumentsDigest({ revision })),
             exportDocument: (handle) => call(() => rpc.DocumentsExport({ handle })),
             releaseDocument: (handle) => call(() => rpc.DocumentsRelease({ handle })),
