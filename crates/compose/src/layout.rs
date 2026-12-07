@@ -731,7 +731,7 @@ impl Layout<'_, '_> {
             items: Vec::new(),
         };
         for child in children {
-            let layer = self.block(child, width, room, false, None)?;
+            let layer = self.block(child, width, room, BlockWidth::Styled, None)?;
             if fixed <= 0.0_f64 {
                 block.height = block.height.max(layer.height);
             }

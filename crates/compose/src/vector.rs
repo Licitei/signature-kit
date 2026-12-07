@@ -66,6 +66,12 @@ pub(crate) enum Source {
     Solid(u32),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spread {
+    Linear,
+    Radial,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Stop {
     pub(crate) color: u32,
@@ -111,7 +117,8 @@ pub(crate) fn drawing(reader: &mut Reader<'_>) -> Option<Drawing> {
     })
 }
 
-fn gradient(reader: &mut Reader<'_>, radial: bool) -> Option<Gradient> {
+fn gradient(reader: &mut Reader<'_>, spread: Spread) -> Option<Gradient> {
+    let radial = spread == Spread::Radial;
     let flags = reader.byte()?;
     if flags > 3 {
         return None;
@@ -299,8 +306,8 @@ fn shapes(reader: &mut Reader<'_>, depth: usize) -> Option<Vec<Shape>> {
 fn tint(reader: &mut Reader<'_>) -> Option<Tint> {
     let source = match reader.byte()? {
         0 => Source::Solid(reader.word()? & 0x00ff_ffff),
-        1 => Source::Gradient(Box::new(gradient(reader, false)?)),
-        2 => Source::Gradient(Box::new(gradient(reader, true)?)),
+        1 => Source::Gradient(Box::new(gradient(reader, Spread::Linear)?)),
+        2 => Source::Gradient(Box::new(gradient(reader, Spread::Radial)?)),
         _ => return None,
     };
     Some(Tint {

@@ -26,11 +26,23 @@ pub(crate) struct Canvas<'out> {
     pub(crate) state: State,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Channel {
+    Alpha,
+    Color,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Resources {
     patterns: BTreeMap<String, usize>,
     shadings: BTreeMap<String, u32>,
     states: BTreeMap<String, usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Fill,
+    Stroke,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -50,7 +62,8 @@ pub(crate) struct Trace {
 }
 
 impl Canvas<'_> {
-    fn color(&mut self, tint: &Tint, bounds: [f64; 4], stroking: bool) -> String {
+    fn color(&mut self, tint: &Tint, bounds: [f64; 4], stage: Stage) -> String {
+        let stroking = stage == Stage::Stroke;
         match &tint.source {
             Source::Solid(color) => {
                 let mut op = String::new();
@@ -62,7 +75,7 @@ impl Canvas<'_> {
             }
             Source::Gradient(gradient) => {
                 let local = gradient_matrix(gradient, bounds);
-                let shading = self.resources.shading(self.pdf, gradient, false);
+                let shading = self.resources.shading(self.pdf, gradient, Channel::Color);
                 let mut body =
                     format!("<< /Type /Pattern /PatternType 2 /Shading {shading} 0 R /Matrix [");
                 for value in concat(local, self.matrix) {
@@ -181,7 +194,7 @@ impl Canvas<'_> {
     }
 
     fn mask(&mut self, gradient: &Gradient, bounds: [f64; 4], pad: f64) -> u32 {
-        let shading = self.resources.shading(self.pdf, gradient, true);
+        let shading = self.resources.shading(self.pdf, gradient, Channel::Alpha);
         let mut content = String::new();
         for value in gradient_matrix(gradient, bounds) {
             precise(&mut content, value);
@@ -202,14 +215,14 @@ impl Canvas<'_> {
     fn pass(&mut self, paint: &Paint, trace: &Trace, fill: Option<&Tint>, stroke: Option<&Stroke>) {
         self.graphics(fill, stroke, paint, trace);
         if let Some(tint) = fill {
-            let op = self.color(tint, trace.bounds, false);
+            let op = self.color(tint, trace.bounds, Stage::Fill);
             if op != self.state.fill {
                 self.out.push_str(&op);
                 self.state.fill = op;
             }
         }
         if let Some(line) = stroke {
-            let op = self.color(&line.tint, trace.bounds, true);
+            let op = self.color(&line.tint, trace.bounds, Stage::Stroke);
             if op != self.state.stroke {
                 self.out.push_str(&op);
                 self.state.stroke = op;
@@ -317,7 +330,8 @@ impl Resources {
         index
     }
 
-    fn shading(&mut self, pdf: &mut Composition, gradient: &Gradient, alpha: bool) -> u32 {
+    fn shading(&mut self, pdf: &mut Composition, gradient: &Gradient, channel: Channel) -> u32 {
+        let alpha = channel == Channel::Alpha;
         let [first, second, third, fourth, fifth, sixth] = gradient.coords;
         let mut body = String::from("<< /ShadingType ");
         body.push_str(if gradient.radial { "3" } else { "2" });
@@ -336,7 +350,7 @@ impl Resources {
             }
         }
         body.push_str("] /Function ");
-        ramp(&mut body, &gradient.stops, alpha);
+        ramp(&mut body, &gradient.stops, channel);
         body.push_str(" /Extend [true true] >>");
         if let Some(reference) = self.shadings.get(&body) {
             return *reference;
@@ -606,14 +620,15 @@ fn precise(out: &mut String, value: f64) {
     out.push(' ');
 }
 
-fn ramp(out: &mut String, stops: &[Stop], alpha: bool) {
+fn ramp(out: &mut String, stops: &[Stop], channel: Channel) {
+    let alpha = channel == Channel::Alpha;
     let sample = |stop: &Stop| {
         let mut text = String::new();
         if alpha {
             number(&mut text, stop.opacity);
         } else {
-            for channel in rgb(stop.color) {
-                number(&mut text, channel);
+            for level in rgb(stop.color) {
+                number(&mut text, level);
             }
         }
         text
@@ -707,7 +722,7 @@ mod tests {
 
     use signature_kit_pdf_core::write::Composition;
 
-    use super::{Canvas, IDENTITY, Resources, State, Trace, concat, number, ramp};
+    use super::{Canvas, Channel, IDENTITY, Resources, State, Trace, concat, number, ramp};
     use crate::layout::Area;
     use crate::vector::{
         Drawing, Gradient, Group, Paint, Segment, Shape, Source, Stop, Stroke, Tint,
@@ -853,7 +868,7 @@ mod tests {
         ramp(
             &mut two,
             &[stop(0.0, 0x00ff_0000, 1.0), stop(1.0, 0x0000_00ff, 1.0)],
-            false,
+            Channel::Color,
         );
         assert_eq!(
             two,
@@ -868,13 +883,17 @@ mod tests {
                 stop(0.5, 0x00ff_ffff, 1.0),
                 stop(0.75, 0x00ff_ffff, 1.0),
             ],
-            false,
+            Channel::Color,
         );
         assert!(hard.contains("/Bounds [0.25 0.5 0.75 ]"), "{hard}");
         assert_eq!(hard.matches("/FunctionType 2").count(), 4, "{hard}");
         assert!(!hard.contains("/C0 [0 0 0 ] /C1 [1 1 1 ]"), "{hard}");
         let mut alpha = String::new();
-        ramp(&mut alpha, &[stop(0.0, 0, 1.0), stop(1.0, 0, 0.0)], true);
+        ramp(
+            &mut alpha,
+            &[stop(0.0, 0, 1.0), stop(1.0, 0, 0.0)],
+            Channel::Alpha,
+        );
         assert!(alpha.contains("/C0 [1 ] /C1 [0 ]"), "{alpha}");
     }
 
