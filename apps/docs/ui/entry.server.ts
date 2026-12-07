@@ -1,7 +1,7 @@
 import { Router } from "@effect/ui";
 import type { Renderer } from "@effect/ui";
 import { HtmlServer } from "@effect/ui/html";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { App } from "./App";
 import { AppRoute } from "./routes";
 import { agentMeta, agentResponse } from "./agents";
@@ -16,11 +16,42 @@ import { pdfCoreDescription, pdfCorePath, pdfCoreStructuredData } from "./pdf-co
 import geistFont from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
 import geistMonoFont from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url";
 
-export interface PageAssets {
-  readonly scripts: ReadonlyArray<string>;
-  readonly styles: ReadonlyArray<string>;
-  readonly modulePreloads: ReadonlyArray<string>;
-}
+export const PageAssets = Schema.Struct({
+  scripts: Schema.Array(Schema.String),
+  styles: Schema.Array(Schema.String),
+  inlineStyles: Schema.optional(Schema.Array(Schema.String)),
+  modulePreloads: Schema.Array(Schema.String),
+});
+export type PageAssets = typeof PageAssets.Type;
+
+const intentLoader = (src: string) =>
+  [
+    `const entry = ${JSON.stringify(src)};`,
+    `const intents = ["pointermove", "pointerdown", "touchstart", "keydown", "wheel", "scroll", "focusin", "dragenter"];`,
+    `let loading;`,
+    `let ready = false;`,
+    `const hydrate = () => {`,
+    `  if (loading !== undefined) return loading;`,
+    `  for (const name of intents) removeEventListener(name, hydrate, true);`,
+    `  loading = import(entry).then(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))).then(() => { ready = true; });`,
+    `  return loading;`,
+    `};`,
+    `for (const name of intents) addEventListener(name, hydrate, { capture: true, passive: true });`,
+    `const scheduleIdle = () => {`,
+    `  if (typeof requestIdleCallback === "function") requestIdleCallback(() => hydrate(), { timeout: 2000 });`,
+    `  else setTimeout(() => hydrate(), 1200);`,
+    `};`,
+    `if (document.readyState === "complete") scheduleIdle();`,
+    `else addEventListener("load", scheduleIdle, { once: true });`,
+    `addEventListener("click", (event) => {`,
+    `  if (ready) return;`,
+    `  const target = typeof event.target?.closest === "function" ? event.target.closest("button, [data-overlay], [aria-haspopup]") : null;`,
+    `  if (target === null) return;`,
+    `  event.preventDefault();`,
+    `  event.stopPropagation();`,
+    `  hydrate().then(() => target.click());`,
+    `}, true);`,
+  ].join("\n");
 
 export const documentShell = (page: {
   readonly html: string;
@@ -37,13 +68,14 @@ export const documentShell = (page: {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <style>@layer theme, base, components, utilities;</style>
     ${page.assets.styles.map((href) => `<link rel="stylesheet" href="${href}" />`).join("\n    ")}
+    ${(page.assets.inlineStyles ?? []).map((css) => `<style>${css.replaceAll("</style", "<\\/style")}</style>`).join("\n    ")}
     ${page.assets.modulePreloads.map((href) => `<link rel="modulepreload" href="${href}" />`).join("\n    ")}
     ${page.head}
   </head>
   <body ${page.bodyAttributes}>
     <div data-eui-app${page.containerAttributes ?? ""}>${page.html}</div>
     <script type="application/json" id="eui-state">${HtmlServer.serializeState(page.state)}</script>
-    ${page.assets.scripts.map((src) => `<script type="module" src="${src}"></script>`).join("\n    ")}
+    ${page.assets.scripts.map((src) => `<script type="module">${intentLoader(src)}</script>`).join("\n    ")}
   </body>
 </html>`;
 
@@ -139,7 +171,7 @@ export const staticHead = (path: string): string => {
   const heroPreload = lightPage
     ? ""
     : '<link rel="preload" as="image" href="/landing/hero-chapada.webp" fetchpriority="high">';
-  return `<link rel="icon" type="image/svg+xml" href="/favicon.svg">${heroPreload}<link rel="preload" as="font" type="font/woff2" href="${geistFont}" crossorigin><link rel="preload" as="font" type="font/woff2" href="${geistMonoFont}" crossorigin>${agentTags}${markdownLink}<link rel="help" type="text/plain" href="/llms.txt"><script type="module" src="/webmcp.js"></script>`;
+  return `<link rel="icon" type="image/svg+xml" href="/favicon.svg">${heroPreload}<link rel="preload" as="font" type="font/woff2" href="${geistFont}" crossorigin><link rel="preload" as="font" type="font/woff2" href="${geistMonoFont}" crossorigin>${agentTags}${markdownLink}<link rel="help" type="text/plain" href="/llms.txt"><script type="module">addEventListener("load", () => setTimeout(() => import("/webmcp.js")), { once: true });</script>`;
 };
 
 const titleFromHead = (head: string) => /<title>([^<]*)<\/title>/.exec(head)?.[1];
@@ -207,6 +239,13 @@ export const handleServerRequest = (
     }
     return undefined;
   });
+
+export const routeModules = (path: string): ReadonlyArray<string> => {
+  const toolPage = toolPageAt(path);
+  if (toolPage?.kind === "signer") return ["ui/signer-panel.ts"];
+  if (toolPage !== undefined || path === pdfCorePath) return ["ui/tool-widget.ts"];
+  return [];
+};
 
 export const notFoundHtml = notFoundPage(geistFont);
 

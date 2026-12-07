@@ -6,9 +6,8 @@ import { Effect, Option, Schema, Stream } from "effect";
 import { articles, blogTags, articleCrop, resolveArticle, tagSlug } from "./articles";
 import type { ArticleSection } from "./articles";
 import { groupReleases, releaseView } from "./changelog";
-import { docsNavigation, readingMinutes, resolveContent, tableOfContents } from "./content";
+import { contentView, docsNavigation, resolveContent } from "./content";
 import { submitFeedbackEffect, submitTextFeedbackEffect } from "./feedback";
-import { renderContent } from "./render-content";
 import { searchDocs } from "./search";
 import {
   CopyHome,
@@ -32,14 +31,27 @@ import { AppRoute, homePath, pagePath } from "./routes";
 import { siteOrigin } from "./site-origin";
 import { cx } from "./styles";
 import { LoadTheme, SaveTheme, Theme } from "./theme";
-import { signingView } from "./signing-view";
 import { FaqIndex, toolLanding, toolPageAt, toolPages } from "./tool-pages";
-import { initialToolWidget, ToolsMount, toolView, ToolWidgetState } from "./tool-view";
 import type { ToolWidgetId } from "./tool-view";
 import { overlay as overlayStyles } from "./styles/overlay";
 import { prose } from "./styles/prose";
 import { shell } from "./styles/shell";
 import { tokens } from "./styles/tokens.stylex";
+
+const SignerPanel = Component.lazy("SignerPanel", () =>
+  import("./signer-panel").then((module) => module.SignerPanel),
+);
+
+const ToolWidget = Component.lazy("ToolWidget", () =>
+  import("./tool-widget").then((module) => module.ToolWidget),
+);
+
+const lazyFallback = <Msg>(h: Html.H<Msg>, result: { readonly _tag: "Initial" | "Failure" }) =>
+  h.div
+    .attr("aria-busy", result._tag === "Initial" ? "true" : "false")
+    .children(
+      result._tag === "Failure" ? "Não foi possível carregar a ferramenta. Recarregue a página." : null,
+    );
 
 export const OverlayKind = Schema.Literals(["signer", "menu", "search"]);
 export type OverlayKind = typeof OverlayKind.Type;
@@ -84,7 +96,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   ToggledPageMenu: {},
   ClosedPageMenu: {},
   SelectedPageMenu: { item: PageMenuItem },
-  ChangedTools: { state: ToolWidgetState },
   ExpiredToast: { request: Schema.Int },
 });
 export type AppMessage = typeof AppMessage.Type;
@@ -108,7 +119,6 @@ const Model = Schema.Struct({
   signerRequested: Schema.Boolean,
   homeDragOver: Schema.Boolean,
   tocActive: Schema.String,
-  tools: ToolWidgetState,
   pageMenuOpen: Schema.Boolean,
 });
 type Model = typeof Model.Type;
@@ -695,7 +705,6 @@ export const App = AppDef.make({
     signerRequested: false,
     homeDragOver: false,
     tocActive: "",
-    tools: initialToolWidget,
     pageMenuOpen: false,
   }),
 
@@ -710,7 +719,6 @@ export const App = AppDef.make({
         feedbackStatus: "idle",
         openFaq: null,
         query: routeSearchQuery(route),
-        tools: initialToolWidget,
       }),
 
     ToggledTheme: ($) =>
@@ -841,7 +849,6 @@ export const App = AppDef.make({
       return closed.run(OpenPageTarget.make(targets[item]));
     },
 
-    ChangedTools: ($, { state }) => $.evolve({ tools: state }),
 
     ExpiredToast: ($, { request }) =>
       request === $.model.toastRequest ? $.evolve({ toastVisible: false }) : $,
@@ -892,20 +899,22 @@ export const App = AppDef.make({
       ? docsNavigation().find((group) => group.links.some((link) => link.href === derived.path))
           ?.title
       : undefined;
-    const toc = docsContent !== undefined ? tableOfContents(docsContent.nodes) : [];
+    const toc = docsContent?.toc ?? [];
     const results = searchResultsOf(model.query);
 
-    const signerPanel = (preset?: "lote" | "rubrica") => signingView(h, preset);
+    const signerPanel = (preset?: "lote" | "rubrica") =>
+      SignerPanel(h, {
+        key: preset ?? "rapida",
+        props: { preset: preset ?? "rapida" },
+        fallback: (result) => lazyFallback(h, result),
+      });
 
     const toolWidget = (tool: ToolWidgetId) =>
-      toolView(
-        h,
-        model.tools,
-        tool,
-        h.div.onMount(
-          ToolsMount({ tool }).pipe(Mount.map((state) => AppMessage.ChangedTools({ state }))),
-        ),
-      );
+      ToolWidget(h, {
+        key: tool,
+        props: { tool },
+        fallback: (result) => lazyFallback(h, result),
+      });
 
     const pageMenuLabel: Record<
       PageMenuItem,
@@ -1290,6 +1299,8 @@ export const App = AppDef.make({
                         release,
                         formatDate,
                         linkTitles: article === undefined,
+                        body: (slug) =>
+                          contentView(h, "changelog", slug, { skipLeadingHeading: true }),
                       }),
                     ),
                   ),
@@ -1304,7 +1315,7 @@ export const App = AppDef.make({
                         meta: [
                           article.author ?? "",
                           article.date !== "" ? formatDate(article.date) : "",
-                          `${readingMinutes(article.nodes)} min de leitura`,
+                          `${article.readingMinutes} min de leitura`,
                         ]
                           .filter((part) => part !== "")
                           .join(" · "),
@@ -1317,7 +1328,7 @@ export const App = AppDef.make({
                         .children(
                           h.div
                             .attr("class", cx("docs-content", prose.postBody))
-                            .children(...renderContent(article.nodes, h)),
+                            .children(contentView(h, "blog", derived.articleSlug ?? "")),
                         ),
                     ]
                   : [
@@ -1358,7 +1369,7 @@ export const App = AppDef.make({
                                           .children(
                                             [
                                               entry.date !== "" ? formatDate(entry.date) : "",
-                                              `${readingMinutes(entry.nodes)} min de leitura`,
+                                              `${entry.readingMinutes} min de leitura`,
                                             ]
                                               .filter((part) => part !== "")
                                               .join(" · "),
@@ -1407,7 +1418,7 @@ export const App = AppDef.make({
                           .children(
                             h.div
                               .attr("data-feedback-content", "")
-                              .children(...renderContent(docsContent.nodes, h)),
+                              .children(contentView(h, "docs", derived.docsSlug)),
                             feedbackSection(h, model),
                           ),
                         ...(toc.length > 1

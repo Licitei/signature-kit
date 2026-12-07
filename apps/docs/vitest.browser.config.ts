@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import stylex from "@stylexjs/unplugin";
 import { defineConfig } from "vitest/config";
 import { playwright } from "@vitest/browser-playwright";
+import { contentPlugin } from "./ui/content-plugin";
 
 const docsRoot = path.dirname(fileURLToPath(import.meta.url));
 
@@ -11,6 +12,7 @@ export default defineConfig({
   cacheDir: "node_modules/.vite/signature-kit-docs-browser",
   assetsInclude: ["**/*.p12"],
   plugins: [
+    contentPlugin(),
     stylex.vite({
       useCSSLayers: true,
       runtimeInjection: false,

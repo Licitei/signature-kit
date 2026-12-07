@@ -1,9 +1,6 @@
 import { pagePath } from "./routes";
 import { Schema } from "effect";
-import GithubSlugger from "github-slugger";
-import { toString } from "mdast-util-to-string";
-import { contentPaths, expressionText, resolveContent } from "./content";
-import type { ContentNode } from "./content";
+import { contentPaths, resolveContent } from "./content";
 
 export const SearchQuery = Schema.String.check(Schema.isMaxLength(200));
 export const SearchResult = Schema.Struct({
@@ -46,61 +43,10 @@ export const searchDocs = (
     const base = pagePath(
       `docs${slug === "index" ? "" : `/${slug.split("/").map(encodeURIComponent).join("/")}`}`,
     );
-    const slugger = new GithubSlugger();
-    const sections: { heading: string; href: string; text: string }[] = [
-      { heading: "", href: base, text: page.description ?? "" },
-    ];
-    const visit = (nodes: ContentNode[]) => {
-      for (const node of nodes) {
-        if (node.type === "heading") {
-          const children = [...(node.children ?? [])];
-          const last = children.at(-1);
-          const marker =
-            last?.type === "text" ? last.value?.match(/\s*\[#([^\]\s]+)\]\s*$/) : undefined;
-          if (marker !== null && marker !== undefined && last?.type === "text")
-            children[children.length - 1] = { ...last, value: last.value?.slice(0, marker.index) };
-          const heading = children
-            .map(function visible(node): string {
-              if (node.type === "mdxTextExpression") return expressionText(node);
-              if ("children" in node) return node.children.map(visible).join("");
-              return toString(node);
-            })
-            .join("");
-          let id = marker?.[1];
-          if (id !== undefined) {
-            const original = id;
-            let suffix = 0;
-            while (Object.hasOwn(slugger.occurrences, id)) id = `${original}-${++suffix}`;
-            slugger.occurrences[id] = 0;
-          } else id = slugger.slug(toString({ type: "root", children }));
-          sections.push({ heading, href: `${base}#${encodeURIComponent(id)}`, text: "" });
-        } else if (
-          (node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement") &&
-          (node.name === "Step" || node.name === "Card" || node.name === "Callout")
-        ) {
-          const attr = (name: string) => {
-            const entry = node.attributes.find(
-              (entry) => entry.type === "mdxJsxAttribute" && entry.name === name,
-            );
-            const value = entry?.type === "mdxJsxAttribute" ? entry.value : undefined;
-            return typeof value === "string" ? value : "";
-          };
-          const section = sections.at(-1);
-          if (node.name === "Step" && attr("title").length > 0 && section !== undefined)
-            sections.push({ heading: attr("title"), href: section.href, text: "" });
-          else if (section !== undefined)
-            section.text += ` ${attr("title")} ${node.name === "Card" ? attr("description") : ""}`;
-          visit(node.children);
-        } else if (node.type === "mdxTextExpression" || node.type === "mdxFlowExpression") {
-          const section = sections.at(-1);
-          if (section !== undefined) section.text += ` ${expressionText(node)}`;
-        } else if (node.type === "text" || node.type === "inlineCode" || node.type === "code") {
-          const section = sections.at(-1);
-          if (section !== undefined) section.text += ` ${node.value ?? ""}`;
-        } else if ("children" in node) visit(node.children);
-      }
-    };
-    visit(page.nodes);
+    const sections = page.sections.map((section) => ({
+      ...section,
+      href: section.id === "" ? base : `${base}#${encodeURIComponent(section.id)}`,
+    }));
     for (const section of sections) {
       const title = normalize(page.title);
       const heading = normalize(section.heading);

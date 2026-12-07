@@ -3,10 +3,12 @@ import { fileURLToPath } from "node:url";
 import stylex from "@stylexjs/unplugin";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
+import { contentPlugin } from "./content-plugin";
 
 const docsRoot = path.dirname(fileURLToPath(import.meta.url));
 
 export const uiVitePlugins = () => [
+  contentPlugin(),
   tailwindcss(),
   stylex.vite({
     useCSSLayers: true,
