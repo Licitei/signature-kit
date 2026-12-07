@@ -189,18 +189,14 @@ it("opens the search overlay from the home page", async () => {
         trigger.click();
         yield* Effect.promise(() =>
           expect
-            .poll(() => host.querySelector("[data-overlay-panel]") !== null, {
-              timeout: 10000,
-            })
+            .poll(
+              () =>
+                host.querySelector('[data-slot="command-menu"] input[role="combobox"]') !== null,
+              { timeout: 10000 },
+            )
             .toBe(true),
         );
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => host.querySelector("[data-overlay-panel] input[name=q]") !== null, {
-              timeout: 10000,
-            })
-            .toBe(true),
-        );
+        expect(host.querySelector("input[name=pfx]")).toBeNull();
       }),
     ).pipe(Effect.timeout("20 seconds")),
   );

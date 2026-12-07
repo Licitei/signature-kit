@@ -20,11 +20,6 @@ const registerFonts = Effect.sync(() => {
       require.resolve("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2"),
       "Geist",
     );
-  if (!GlobalFonts.has("Geist Mono"))
-    GlobalFonts.registerFromPath(
-      require.resolve("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2"),
-      "Geist Mono",
-    );
 });
 
 const wrapLines = (
@@ -113,7 +108,7 @@ export const renderOgImage = (card: OgCard, background: Uint8Array) =>
     context.fillText("SignatureKit", 148, 96);
 
     context.fillStyle = "rgba(255, 255, 255, 0.7)";
-    context.font = "500 26px Geist Mono";
+    context.font = "500 26px Geist";
     context.textBaseline = "alphabetic";
     context.fillText(card.section, 80, 300);
 

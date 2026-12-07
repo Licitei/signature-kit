@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  documentShell,
   metadataHead,
   ogImagePath,
   ogSection,
@@ -12,6 +13,7 @@ import {
   titleFromHead,
 } from "./entry.server";
 import { ogImageHeight, ogImageWidth, renderOgImage } from "./og-image";
+import { themeBootScript } from "./theme";
 
 const background = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -54,5 +56,20 @@ describe("Open Graph images", () => {
     );
     expect(ogImagePath("/")).toBe("/index.webp");
     expect(ogImagePath("/blog/post")).toBe("/blog/post.webp");
+  });
+
+  it("boots the theme in the head before any stylesheet", () => {
+    const html = documentShell({
+      html: "",
+      head: "",
+      state: {},
+      htmlAttributes: 'lang="pt-BR"',
+      bodyAttributes: "",
+      assets: { scripts: ["/app.js"], styles: ["/app.css"], modulePreloads: [] },
+    });
+    const script = html.indexOf(`<script>${themeBootScript}</script>`);
+    expect(script).toBeGreaterThan(html.indexOf("<head>"));
+    expect(script).toBeLessThan(html.indexOf('<link rel="stylesheet"'));
+    expect(script).toBeLessThan(html.indexOf("@layer theme"));
   });
 });
