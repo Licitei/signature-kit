@@ -806,7 +806,9 @@ pub(crate) fn write(
             let _written: FmtResult = write!(xobjects, "/Im{image} {reference} 0 R ");
         }
     }
-    for (name, reference) in writer.vectors.values() {
+    let mut vectors: Vec<(usize, u32)> = writer.vectors.values().copied().collect();
+    vectors.sort_unstable();
+    for (name, reference) in vectors {
         let _written: FmtResult = write!(xobjects, "/Vg{name} {reference} 0 R ");
     }
     let mut opacities = String::new();

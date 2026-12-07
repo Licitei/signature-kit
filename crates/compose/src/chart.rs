@@ -245,11 +245,11 @@ impl Measure<'_, '_, '_> {
 
     fn gutters(&self, chart: &Chart<'_>, width: f64) -> Outcome<Gutters> {
         let left_wrap = if chart.left.wrap() {
-            width * 0.32_f64
+            (width * 0.32_f64).max(self.widest_word(&chart.left)? + 0.5_f64)
         } else {
             OPEN
         };
-        let left = self.texts(&chart.left, left_wrap)?;
+        let left = self.texts(&chart.left, left_wrap, 1.0_f64)?;
         let mut ends = Vec::new();
         for label in chart.labels.iter().filter(|label| label.placement == 5) {
             ends.push((label.anchor[1], self.measure(&label.run, OPEN)?));
@@ -271,12 +271,19 @@ impl Measure<'_, '_, '_> {
             })
             .fold(1.0_f64, f64::min)
             * plot_width;
-        let bottom_wrap = if chart.bottom.wrap() {
-            (step - 4.0_f64).max(24.0_f64)
+        let (bottom_wrap, scale) = if chart.bottom.wrap() {
+            let room = (step - 4.0_f64).max(24.0_f64);
+            let widest = self.widest_word(&chart.bottom)?;
+            let scale = if widest > room {
+                (room / widest).max(0.75_f64)
+            } else {
+                1.0_f64
+            };
+            (room.max(widest * scale + 0.5_f64), scale)
         } else {
-            OPEN
+            (OPEN, 1.0_f64)
         };
-        let bottom = self.texts(&chart.bottom, bottom_wrap)?;
+        let bottom = self.texts(&chart.bottom, bottom_wrap, scale)?;
         let stride = thinning(&bottom, left_width, plot_width);
         Ok(Gutters {
             bottom,
@@ -415,11 +422,35 @@ impl Measure<'_, '_, '_> {
         )
     }
 
-    fn texts(&self, axis: &Axis<'_>, wrap: f64) -> Outcome<Vec<(f64, Text)>> {
+    fn texts(&self, axis: &Axis<'_>, wrap: f64, scale: f64) -> Outcome<Vec<(f64, Text)>> {
         axis.ticks
             .iter()
-            .map(|tick| Ok((tick.position, self.measure(&tick.label, wrap)?)))
+            .map(|tick| {
+                let mut style = tick.label.style;
+                style.size *= scale;
+                let run = Run {
+                    kind: tick.label.kind,
+                    style,
+                    text: tick.label.text,
+                };
+                Ok((tick.position, self.measure(&run, wrap)?))
+            })
             .collect()
+    }
+
+    fn widest_word(&self, axis: &Axis<'_>) -> Outcome<f64> {
+        let mut widest = 0.0_f64;
+        for tick in &axis.ticks {
+            for word in tick.label.text.split_whitespace() {
+                let run = Run {
+                    kind: tick.label.kind,
+                    style: tick.label.style,
+                    text: word,
+                };
+                widest = widest.max(self.measure(&run, OPEN)?.width);
+            }
+        }
+        Ok(widest)
     }
 }
 
