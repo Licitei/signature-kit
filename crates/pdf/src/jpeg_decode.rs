@@ -6,6 +6,8 @@
     reason = "JPEG geometry and table indices are bounded by the frame and scan parsers"
 )]
 
+const LOOKAHEAD: u32 = 10;
+const LOOKUP_SIZE: usize = 1 << LOOKAHEAD;
 const MAX_PROGRESSIVE_BLOCKS: usize = (48 << 20) / size_of::<Block>();
 const MAX_SAMPLES: usize = 100_000_000;
 const UNSENT: u8 = 255;
@@ -112,7 +114,7 @@ impl Frame {
 #[derive(Debug)]
 struct Huffman {
     counts: [u8; 16],
-    fast: [u16; 256],
+    fast: [u16; LOOKUP_SIZE],
     first: [u32; 16],
     offset: [usize; 16],
     values: Vec<u8>,
@@ -120,7 +122,7 @@ struct Huffman {
 
 impl Huffman {
     fn parse(counts: [u8; 16], values: &[u8]) -> Option<Self> {
-        let mut fast = [0; 256];
+        let mut fast = [0; LOOKUP_SIZE];
         let mut first = [0; 16];
         let mut offset = [0; 16];
         let mut index = 0;
@@ -134,9 +136,10 @@ impl Huffman {
             first[length_index] = code;
             offset[length_index] = index;
             for symbol in values.get(index..index + usize::from(count))? {
-                if length <= 8 {
-                    let start = usize::try_from(code).ok()? << (8 - length);
-                    let stop = start + (1 << (8 - length));
+                if length <= usize::try_from(LOOKAHEAD).ok()? {
+                    let remaining = LOOKUP_SIZE.ilog2() - u32::try_from(length).ok()?;
+                    let start = usize::try_from(code).ok()? << remaining;
+                    let stop = start + (1 << remaining);
                     fast[start..stop]
                         .fill((u16::try_from(length).ok()? << 8_i32) | u16::from(*symbol));
                 }
@@ -155,19 +158,24 @@ impl Huffman {
     }
 
     fn symbol(&self, bits: &mut Entropy<'_>) -> Option<u8> {
-        bits.fill(8);
-        if bits.count >= 8 {
-            let code = self.fast[usize::try_from(bits.peek(8)).ok()?];
+        bits.fill(LOOKAHEAD);
+        let mut prefix = 0;
+        let start = if bits.count >= LOOKAHEAD {
+            prefix = bits.peek(LOOKAHEAD);
+            let code = self.fast[usize::try_from(prefix).ok()?];
             let size = u32::from(code >> 8_i32);
             if size != 0 {
                 bits.count -= size;
-                return u8::try_from(code & 255).ok();
+                return Some(code.to_le_bytes()[0]);
             }
-        }
-        let mut code = 0;
-        for (index, first) in self.first.iter().copied().enumerate() {
-            code = (code << 1_i32) | bits.take(1)?;
-            let diff = code.wrapping_sub(first);
+            bits.count -= LOOKAHEAD;
+            usize::try_from(LOOKAHEAD).ok()?
+        } else {
+            0
+        };
+        for (index, first) in self.first.iter().copied().enumerate().skip(start) {
+            prefix = (prefix << 1_i32) | bits.take(1)?;
+            let diff = prefix.wrapping_sub(first);
             if diff < u32::from(self.counts[index]) {
                 return self
                     .values
@@ -183,11 +191,20 @@ impl Huffman {
 struct Entropy<'data> {
     count: u32,
     data: &'data [u8],
-    register: u32,
+    register: u64,
 }
 
 impl<'data> Entropy<'data> {
     fn fill(&mut self, width: u32) {
+        if self.count < width
+            && let Some((chunk, remaining)) = self.data.split_first_chunk::<4>()
+            && !chunk.contains(&255)
+        {
+            self.register = (self.register << 32_u32) | u64::from(u32::from_be_bytes(*chunk));
+            self.data = remaining;
+            self.count += 32;
+            return;
+        }
         while self.count < width {
             let Some((&byte, tail)) = self.data.split_first() else {
                 break;
@@ -200,7 +217,7 @@ impl<'data> Entropy<'data> {
             } else {
                 tail
             };
-            self.register = (self.register << 8_i32) | u32::from(byte);
+            self.register = (self.register << 8_i32) | u64::from(byte);
             self.count += 8;
         }
     }
@@ -222,7 +239,8 @@ impl<'data> Entropy<'data> {
     }
 
     const fn peek(&self, width: u32) -> u32 {
-        (self.register >> (self.count - width)) & ((1 << width) - 1)
+        let [low0, low1, low2, low3, ..] = (self.register >> (self.count - width)).to_le_bytes();
+        u32::from_le_bytes([low0, low1, low2, low3]) & ((1 << width) - 1)
     }
 
     fn signed(&mut self, width: u8) -> Option<i16> {
@@ -770,6 +788,45 @@ impl<'data> Decoder<'data> {
         }
         self.data = state.bits.data;
         Some(())
+    }
+    pub(crate) fn repack_baseline(
+        &self,
+        mut emit: impl FnMut(usize, bool, u8, u32, u32) -> Option<()>,
+    ) -> Option<()> {
+        if self.frame.progressive
+            || self.tables.restart != 0
+            || self.scan.components.len() != self.frame.components.len()
+        {
+            return None;
+        }
+        let mut bits = Entropy::new(self.data);
+        for _ in 0..self.frame.mcu_rows * self.frame.mcu_columns {
+            for selector in &self.scan.components {
+                let plane = self.frame.components[selector.index].plane;
+                let dc = self.tables.dc[selector.dc].as_ref()?;
+                let ac = self.tables.ac[selector.ac].as_ref()?;
+                for _ in 0..plane.horizontal * plane.vertical {
+                    let size = dc.symbol(&mut bits)?;
+                    if size > 11 {
+                        return None;
+                    }
+                    let width = u32::from(size);
+                    emit(selector.index, false, size, bits.take(width)?, width)?;
+                    let mut left = 63_usize;
+                    while left > 0 {
+                        let symbol = ac.symbol(&mut bits)?;
+                        let ac_width = u32::from(symbol & 15);
+                        let value = bits.take(ac_width)?;
+                        emit(selector.index, true, symbol, value, ac_width)?;
+                        if symbol == 0 {
+                            break;
+                        }
+                        left = left.checked_sub(usize::from(symbol >> 4_u32) + 1)?;
+                    }
+                }
+            }
+        }
+        (bits.marker()? == 0xd9).then_some(())
     }
 }
 

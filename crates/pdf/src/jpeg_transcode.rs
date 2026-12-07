@@ -6,14 +6,35 @@
     reason = "all stripe offsets are derived from validated JPEG frame geometry"
 )]
 
-use crate::jpeg_dct::inverse;
+use crate::jpeg_dct::{inverse, inverse_eighth, inverse_half, inverse_quarter};
 use crate::jpeg_decode::{Block, Decoder, Plane, RowEvent};
 use crate::jpeg_encode::Encoder;
 use crate::jpeg_tables::LUMA_QUANT;
 use crate::resample::AreaRows;
 
+#[derive(Debug, Default)]
+struct RequantizationSample {
+    after: usize,
+    before: usize,
+    finished: bool,
+}
+
+impl RequantizationSample {
+    const fn negligible_gain(&self) -> bool {
+        self.before >= 4096 && self.after * 100 >= self.before * 99
+    }
+
+    fn observe(&mut self, input: &Block, output: &Block) {
+        if !self.finished {
+            self.before += ac_cost(input);
+            self.after += ac_cost(output);
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Stripe {
+    block_side: usize,
     data: Vec<u8>,
     output: AreaRows,
     source: Plane,
@@ -22,18 +43,26 @@ struct Stripe {
 }
 
 impl Stripe {
-    fn block(&mut self, x: usize, y: usize, samples: &[u8; 64]) -> Option<()> {
-        for (row, pixels) in samples.as_chunks::<8>().0.iter().enumerate() {
-            let offset = (y * 8 + row) * self.stride + x * 8;
+    fn block(&mut self, x: usize, y: usize, block: &Block, quant: &[u8; 64]) -> Option<()> {
+        let samples = match self.block_side {
+            8 => inverse(block, quant)?,
+            4 => inverse_half(block, quant)?,
+            2 => inverse_quarter(block, quant)?,
+            1 => inverse_eighth(block, quant)?,
+            _ => return None,
+        };
+        let side = self.block_side;
+        for (row, pixels) in samples.chunks_exact(side).take(side).enumerate() {
+            let offset = (y * side + row) * self.stride + x * side;
             self.data
-                .get_mut(offset..offset + 8)?
+                .get_mut(offset..offset + side)?
                 .copy_from_slice(pixels);
         }
         Some(())
     }
 
     fn end(&mut self, index: usize) {
-        let height = self.source.vertical * 8;
+        let height = self.source.vertical * self.block_side;
         let count = (self.source.height - index * height).min(height);
         self.output.compact();
         for row in self.data.chunks_exact(self.stride).take(count) {
@@ -42,13 +71,27 @@ impl Stripe {
     }
 
     fn new(source: Plane, target: Plane) -> Self {
-        let stride = source.width.div_ceil(source.horizontal * 8) * source.horizontal * 8;
+        let reduction = [8, 4, 2]
+            .into_iter()
+            .find(|&factor| {
+                target.width <= source.width.div_ceil(factor)
+                    && target.height <= source.height.div_ceil(factor)
+            })
+            .unwrap_or(1);
+        let block_side = 8 / reduction;
+        let stride = source.width.div_ceil(source.horizontal * 8) * source.horizontal * block_side;
+        let reduced = Plane {
+            width: source.width.div_ceil(reduction),
+            height: source.height.div_ceil(reduction),
+            ..source
+        };
         Self {
-            data: vec![0; stride * source.vertical * 8],
-            source,
-            target,
-            output: AreaRows::new(source.width, source.height, target.width, target.height),
+            block_side,
+            data: vec![0; stride * source.vertical * block_side],
+            source: reduced,
+            output: AreaRows::new(reduced.width, reduced.height, target.width, target.height),
             stride,
+            target,
         }
     }
 
@@ -67,14 +110,24 @@ pub(crate) fn transcode(
     requested_quality: Option<u32>,
     color_transform: bool,
 ) -> Option<Vec<u8>> {
+    if bytes.len() < 1024 {
+        return None;
+    }
     let decoder = Decoder::new(bytes, color_transform)?;
     if (decoder.frame.width, decoder.frame.height) != input
         || decoder.frame.planes().count() != components
     {
         return None;
     }
-    let quality =
-        requested_quality.unwrap_or_else(|| decoder.luma_quant().map_or(85, source_quality));
+    let estimated_quality = decoder.luma_quant().map(source_quality);
+    if input == output
+        && requested_quality
+            .zip(estimated_quality)
+            .is_some_and(|(requested, existing)| requested >= existing)
+    {
+        return None;
+    }
+    let quality = requested_quality.unwrap_or_else(|| estimated_quality.unwrap_or(85).min(85));
     let luma = decoder.frame.planes().next()?;
     let factor = if luma.horizontal == 2 || luma.vertical == 2 {
         2
@@ -118,7 +171,7 @@ pub(crate) fn transcode(
                 block,
                 quant,
             } => {
-                stripes[index].block(x, y, &inverse(block, quant)?)?;
+                stripes[index].block(x, y, block, quant)?;
             }
             RowEvent::End(index) => {
                 for stripe in &mut stripes {
@@ -153,6 +206,7 @@ pub(crate) fn transcode(
 
 fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> Option<()> {
     let columns = encoder.columns();
+    let mut sample = RequantizationSample::default();
     let mut blocks: Vec<Vec<Block>> = planes
         .iter()
         .map(|plane| vec![[0; 64]; columns * plane.horizontal * plane.vertical])
@@ -167,9 +221,17 @@ fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> 
                 quant,
             } => {
                 let stride = columns * planes[index].horizontal;
-                blocks[index][y * stride + x] = encoder.requantize(index, block, quant);
+                let adjusted = encoder.requantize(index, block, quant);
+                sample.observe(block, &adjusted);
+                blocks[index][y * stride + x] = adjusted;
             }
-            RowEvent::End(_) => {
+            RowEvent::End(row) => {
+                if row == 3 {
+                    if sample.negligible_gain() {
+                        return None;
+                    }
+                    sample.finished = true;
+                }
                 for col in 0..columns {
                     for (index, plane) in planes.iter().enumerate() {
                         for y in 0..plane.vertical {
@@ -186,6 +248,16 @@ fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> 
     })
 }
 
+fn ac_cost(block: &Block) -> usize {
+    block[1..]
+        .iter()
+        .filter(|&&coefficient| coefficient != 0)
+        .map(|coefficient| {
+            usize::try_from(coefficient.unsigned_abs().ilog2()).unwrap_or_default() + 3
+        })
+        .sum()
+}
+
 fn source_quality(quant: &[u8; 64]) -> u32 {
     let sum: u32 = quant.iter().take(16).copied().map(u32::from).sum();
     let baseline: u32 = LUMA_QUANT.iter().take(16).copied().map(u32::from).sum();
@@ -195,7 +267,7 @@ fn source_quality(quant: &[u8; 64]) -> u32 {
     } else {
         (200 - scale) / 2
     };
-    quality.clamp(1, 85)
+    quality.clamp(1, 100)
 }
 
 #[cfg(test)]
@@ -319,6 +391,31 @@ mod tests {
             assert!(output.status.success(), "{tool}: {:?}", output.status);
             Some(output.stdout)
         })
+    }
+
+    #[test]
+    fn reduced_idct_agrees_with_djpeg_on_odd_dimensions() {
+        let samples = samples(0);
+        let mut pgm = format!("P5\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
+        pgm.extend_from_slice(&samples);
+        let Some(source) = oracle("cjpeg", &["-quality", "100"], &pgm) else {
+            return;
+        };
+        for (scale, factor) in [("1/2", 2), ("1/4", 4), ("1/8", 8)] {
+            let Some(reference) =
+                oracle("djpeg", &["-pnm", "-grayscale", "-scale", scale], &source)
+            else {
+                return;
+            };
+            let (width, height) = (WIDTH.div_ceil(factor), HEIGHT.div_ceil(factor));
+            let header = format!("P5\n{width} {height}\n255\n");
+            let pixels = reference.strip_prefix(header.as_bytes()).unwrap();
+            let candidate =
+                transcode(&source, 1, (WIDTH, HEIGHT), (width, height), Some(95), true).unwrap();
+            let decoded = decode_luma(&candidate).unwrap();
+            let score = psnr(&decoded, pixels);
+            assert!(score > 43.0_f64, "scale {scale}: {score:.2} dB");
+        }
     }
 
     #[test]

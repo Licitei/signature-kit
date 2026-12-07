@@ -30,6 +30,24 @@ const FORWARD_SCALE: [i32; 64] = [
     4799, 2446, 4520, 6270, 5906, 5315, 4520, 3552, 2446, 1247,
 ];
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Divisor {
+    reciprocal: u32,
+    step: u32,
+}
+
+impl Divisor {
+    fn quantize(self, value: i32, minimum: i32) -> i16 {
+        let numerator = (value.unsigned_abs() << 5_u32) + (self.step >> 1_u32);
+        let product = u64::from(numerator) * u64::from(self.reciprocal);
+        let estimate = u32::try_from(product >> 32_u32).unwrap_or_default();
+        let rounded = estimate - u32::from(estimate * self.step > numerator);
+        let signed = i32::try_from(rounded).unwrap_or_default() * value.signum();
+        i16::try_from(signed.clamp(minimum, 1023)).unwrap_or_default()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn inverse(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
     let mut natural = [0_i32; 64];
     for ((&index, &coefficient), &step) in ZIGZAG.iter().zip(block).zip(quant) {
@@ -63,6 +81,7 @@ pub(crate) fn inverse(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
     Some(output)
 }
 
+#[cfg(target_arch = "wasm32")]
 fn dot(values: &[i32; 8], weights: &[i32; 8]) -> i32 {
     values
         .iter()
@@ -71,17 +90,121 @@ fn dot(values: &[i32; 8], weights: &[i32; 8]) -> i32 {
         .sum()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn inverse(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    inverse_box::<8>(block, quant)
+}
+
+pub(crate) fn inverse_half(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    inverse_box::<4>(block, quant)
+}
+
+pub(crate) fn inverse_quarter(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    inverse_box::<2>(block, quant)
+}
+
+pub(crate) fn inverse_eighth(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    inverse_box::<1>(block, quant)
+}
+
+fn inverse_box<const SIDE: usize>(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
+    let dc = i32::from(block[0]) * i32::from(quant[0]);
+    if !(-0x8000_i32..=0x7fff_i32).contains(&dc) {
+        return None;
+    }
+    if SIDE == 1 || block[1..].iter().all(|&value| value == 0) {
+        return Some([sample((dc + 4) >> 3); 64]);
+    }
+    let mut natural = [0_i32; 64];
+    natural[0] = dc;
+    for ((&index, &coefficient), &step) in ZIGZAG[1..].iter().zip(&block[1..]).zip(&quant[1..]) {
+        if coefficient != 0 {
+            let value = i32::from(coefficient) * i32::from(step);
+            if !(-0x8000_i32..=0x7fff_i32).contains(&value) {
+                return None;
+            }
+            natural[index] = value;
+        }
+    }
+    let weights = const { box_weights::<SIDE>() };
+    let mut horizontal = [[0_i32; SIDE]; 8];
+    for (row, values) in horizontal.iter_mut().zip(natural.as_chunks::<8>().0) {
+        *row = inverse_axis(values, &weights);
+    }
+    let mut output = [0; 64];
+    for x in 0..SIDE {
+        let vertical = inverse_axis(&horizontal.map(|row| row[x]), &weights);
+        for (y, value) in vertical.into_iter().enumerate() {
+            output[y * SIDE + x] = sample(value);
+        }
+    }
+    Some(output)
+}
+
+fn inverse_axis<const SIDE: usize>(values: &[i32; 8], basis: &[[i32; 8]; SIDE]) -> [i32; SIDE] {
+    let &[dc, one, two, three, four, five, six, seven] = values;
+    let dc_term = dc * 1_448_i32;
+    if values[1..].iter().all(|&value| value == 0_i32) {
+        return [(dc_term + 2_048_i32) >> 12_i32; SIDE];
+    }
+    let mut output = [0_i32; SIDE];
+    for (position, &[_, first, second, third, fourth, fifth, sixth, seventh]) in
+        basis.iter().take(SIDE / 2).enumerate()
+    {
+        let even = dc_term + two * second + four * fourth + six * sixth;
+        let odd = one * first + three * third + five * fifth + seven * seventh;
+        output[position] = (even + odd + 2_048_i32) >> 12_i32;
+        output[SIDE - 1 - position] = (even - odd + 2_048_i32) >> 12_i32;
+    }
+    output
+}
+
+const fn box_weights<const SIDE: usize>() -> [[i32; 8]; SIDE] {
+    let mut basis = [[0_i32; 8]; SIDE];
+    let step = 8 / SIDE;
+    let shift = step.trailing_zeros();
+    let mut position = 0;
+    while position < SIDE {
+        let mut frequency = 0;
+        while frequency < 8 {
+            let mut index = 0;
+            let mut weight = 0_i32;
+            while index < step {
+                weight += INVERSE[position * step + index][frequency];
+                index += 1;
+            }
+            basis[position][frequency] =
+                ((weight.abs() + ((1_i32 << shift) >> 1_i32)) >> shift) * weight.signum();
+            frequency += 1;
+        }
+        position += 1;
+    }
+    basis
+}
+
 fn sample(value: i32) -> u8 {
     u8::try_from((value + 128).clamp(0, 255)).unwrap_or_default()
 }
 
-pub(crate) fn divisors(quant: &[u8; 64]) -> [i32; 64] {
+pub(crate) fn divisors(quant: &[u8; 64]) -> [Divisor; 64] {
     array::from_fn(|index| {
-        (i32::from(quant[index]) * FORWARD_SCALE[ZIGZAG[index]] * 8_i32 + 32_i32) >> 6_i32
+        let scaled =
+            (i32::from(quant[index]) * FORWARD_SCALE[ZIGZAG[index]] * 8_i32 + 32_i32) >> 6_i32;
+        let step = u32::try_from(scaled).unwrap_or(1);
+        Divisor {
+            reciprocal: u32::MAX / step + 1,
+            step,
+        }
     })
 }
 
-pub(crate) fn forward(samples: &[u8; 64], divisors: &[i32; 64]) -> Block {
+pub(crate) fn forward(samples: &[u8; 64], divisors: &[Divisor; 64]) -> Block {
+    let first = samples[0];
+    if samples[1..].iter().all(|&value| value == first) {
+        let mut block = [0; 64];
+        block[0] = divisors[0].quantize((i32::from(first) - 128_i32) << 9_u32, -1024);
+        return block;
+    }
     let mut transformed = [[0_i32; 8]; 8];
     for (row, samples_row) in transformed.iter_mut().zip(samples.as_chunks::<8>().0) {
         *row = butterfly(samples_row.map(|value| (i32::from(value) - 128_i32) << 3_i32));
@@ -97,10 +220,11 @@ pub(crate) fn forward(samples: &[u8; 64], divisors: &[i32; 64]) -> Block {
     }
     array::from_fn(|index| {
         let value = natural[ZIGZAG[index]];
-        let divisor = divisors[index];
-        let rounded = (((value.abs() << 5_i32) + (divisor >> 1_i32)) / divisor) * value.signum();
+        if value == 0_i32 {
+            return 0;
+        }
         let minimum = if index == 0 { -1_024_i32 } else { -1_023_i32 };
-        i16::try_from(rounded.clamp(minimum, 1_023_i32)).unwrap_or_default()
+        divisors[index].quantize(value, minimum)
     })
 }
 
