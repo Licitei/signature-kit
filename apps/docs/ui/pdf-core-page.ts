@@ -1,5 +1,6 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
+import type { Scope } from "effect";
 import { codeBlock } from "./highlight";
 import { icon } from "./icons";
 import type { IconName } from "./icons";
@@ -31,35 +32,30 @@ const relatedKind = (href: string) =>
 const relatedSection = <Msg>(h: Html.H<Msg>, links: ReadonlyArray<ToolPageLink>) =>
   h.section.attr("class", cx(landing.section)).children(
     h.div
-      .attr("class", cx(landing.head))
-      .attr("data-reveal", "")
+      .attr("class", cx(landing.head, "reveal-scroll"))
       .children(h.h2.attr("class", cx(landing.sectionTitle)).children("Continue por aqui")),
-    h.ul
-      .attr("class", cx(landing.related))
-      .attr("data-reveal", "")
-      .attr("data-reveal-stagger", "")
-      .children(
-        ...links.map((link) =>
-          h.li.key(link.href).children(
-            h.a
-              .attr("class", cx(landing.relatedCard))
-              .attr("href", link.href)
-              .attr("target", link.href.startsWith("http") ? "_blank" : undefined)
-              .attr("rel", link.href.startsWith("http") ? "noopener" : undefined)
-              .children(
-                h.span
-                  .attr("class", cx(landing.relatedKind))
-                  .children(link.kind ?? relatedKind(link.href)),
-                h.strong.attr("class", cx(landing.relatedTitle)).children(link.label),
-                h.span.attr("class", cx(landing.cellBody)).children(link.hint),
-                h.span
-                  .attr("class", cx(landing.relatedArrow))
-                  .attr("aria-hidden", "true")
-                  .children("→"),
-              ),
-          ),
+    h.ul.attr("class", cx(landing.related, "reveal-scroll")).children(
+      ...links.map((link) =>
+        h.li.key(link.href).children(
+          h.a
+            .attr("class", cx(landing.relatedCard))
+            .attr("href", link.href)
+            .attr("target", link.href.startsWith("http") ? "_blank" : undefined)
+            .attr("rel", link.href.startsWith("http") ? "noopener" : undefined)
+            .children(
+              h.span
+                .attr("class", cx(landing.relatedKind))
+                .children(link.kind ?? relatedKind(link.href)),
+              h.strong.attr("class", cx(landing.relatedTitle)).children(link.label),
+              h.span.attr("class", cx(landing.cellBody)).children(link.hint),
+              h.span
+                .attr("class", cx(landing.relatedArrow))
+                .attr("aria-hidden", "true")
+                .children("→"),
+            ),
         ),
       ),
+    ),
   );
 
 const metrics: ReadonlyArray<{
@@ -210,7 +206,10 @@ export const pdfCoreStructuredData = (origin: string) => ({
 
 const largest = Math.max(...engines.map((engine) => engine.perPage));
 
-export const pdfCoreView = <Msg>(h: Html.H<Msg>, demo: View.Input<Msg>): View.Input<Msg> => [
+export const pdfCoreView = <Msg>(
+  h: Html.H<Msg>,
+  demo: View.Input<Msg>,
+): View.Input<Msg, Scope.Scope> => [
   h.section.attr("class", cx(landing.signHero, pages.engineHero)).children(
     h.canvas
       .attr("class", cx(pages.engineCanvas))
@@ -278,27 +277,27 @@ export const pdfCoreView = <Msg>(h: Html.H<Msg>, demo: View.Input<Msg>): View.In
     .attr("class", cx(pages.engineBand))
     .attr("id", "demo")
     .children(
-      h.div.attr("class", cx(pages.engineSection)).children(
-        h.div
-          .attr("class", cx(landing.head))
-          .attr("data-reveal", "")
-          .children(
-            h.h2
-              .attr("class", cx(landing.sectionTitle, pages.onDark))
-              .children("Teste com um PDF seu"),
-            h.p
-              .attr("class", cx(landing.lead, pages.onDarkMuted))
-              .children(
-                "O WebAssembly só é carregado quando você escolhe um arquivo. O PDF fica no seu navegador e o tempo exibido é o da extração no seu dispositivo.",
-              ),
-          ),
-        h.div.attr("data-reveal", "").children(demo),
-      ),
+      h.div
+        .attr("class", cx(pages.engineSection))
+        .children(
+          h.div
+            .attr("class", cx(landing.head, "reveal-scroll"))
+            .children(
+              h.h2
+                .attr("class", cx(landing.sectionTitle, pages.onDark))
+                .children("Teste com um PDF seu"),
+              h.p
+                .attr("class", cx(landing.lead, pages.onDarkMuted, "reveal-scroll"))
+                .children(
+                  "O WebAssembly só é carregado quando você escolhe um arquivo. O PDF fica no seu navegador e o tempo exibido é o da extração no seu dispositivo.",
+                ),
+            ),
+          h.div.children(demo),
+        ),
     ),
   h.section.attr("class", cx(landing.section)).children(
     h.div
-      .attr("class", cx(landing.head))
-      .attr("data-reveal", "")
+      .attr("class", cx(landing.head, "reveal-scroll"))
       .children(
         h.h2.attr("class", cx(landing.sectionTitle)).children("Comparação em editais de licitação"),
         h.p
@@ -307,79 +306,72 @@ export const pdfCoreView = <Msg>(h: Html.H<Msg>, demo: View.Input<Msg>): View.In
             "Milissegundos por página para converter o documento inteiro em Markdown. Barras menores são melhores.",
           ),
       ),
-    h.ol
-      .attr("class", cx(pages.bars))
-      .attr("data-reveal", "")
-      .children(
-        ...engines.map((engine) =>
-          h.li
-            .key(`${engine.name}-${engine.detail}`)
-            .attr("class", cx(pages.barRow))
-            .children(
-              h.span
-                .attr("class", cx(pages.barName))
-                .children(
-                  engine.name,
-                  h.span.attr("class", cx(pages.barDetail)).children(` ${engine.detail}`),
-                ),
-              h.span.attr("class", cx(pages.barTrack)).children(
-                h.span
-                  .attr("class", cx(pages.bar, engine.own && pages.barOwn))
-                  .style({ width: `${((engine.perPage / largest) * 100).toFixed(2)}%` })
-                  .attr("data-grow", ""),
+    h.ol.attr("class", cx(pages.bars, "reveal-scroll")).children(
+      ...engines.map((engine) =>
+        h.li
+          .key(`${engine.name}-${engine.detail}`)
+          .attr("class", cx(pages.barRow))
+          .children(
+            h.span
+              .attr("class", cx(pages.barName))
+              .children(
+                engine.name,
+                h.span.attr("class", cx(pages.barDetail)).children(` ${engine.detail}`),
               ),
+            h.span.attr("class", cx(pages.barTrack)).children(
               h.span
-                .attr("class", cx(pages.barValue))
-                .children(
-                  `${engine.perPage.toLocaleString("pt-BR", { minimumFractionDigits: 2 })} ms`,
-                ),
+                .attr("class", cx(pages.bar, engine.own && pages.barOwn))
+                .style({ width: `${((engine.perPage / largest) * 100).toFixed(2)}%` })
+                .attr("data-grow", ""),
             ),
-        ),
-      ),
-    h.div
-      .attr("class", cx(pages.tableWrap))
-      .attr("data-reveal", "")
-      .children(
-        h.table.attr("class", cx(pages.table)).children(
-          h.thead.children(
-            h.tr.children(
-              ...[
-                "Motor",
-                "Primeira página, p50 / p90",
-                "Documento inteiro, p50 / p90",
-                "ms por página",
-                "Evidências encontradas",
-                "Falhas",
-              ].map((label) =>
-                h.th.key(label).attr("scope", "col").attr("class", cx(pages.th)).children(label),
+            h.span
+              .attr("class", cx(pages.barValue))
+              .children(
+                `${engine.perPage.toLocaleString("pt-BR", { minimumFractionDigits: 2 })} ms`,
               ),
-            ),
           ),
-          h.tbody.children(
-            ...engines.map((engine) =>
-              h.tr
-                .key(`${engine.name}-${engine.detail}`)
-                .attr("class", cx(engine.own && pages.rowOwn))
-                .children(
-                  h.th
-                    .attr("scope", "row")
-                    .attr("class", cx(pages.td, pages.tdName))
-                    .children(`${engine.name} (${engine.detail})`),
-                  h.td.attr("class", cx(pages.td)).children(engine.first),
-                  h.td.attr("class", cx(pages.td)).children(engine.whole),
-                  h.td
-                    .attr("class", cx(pages.td))
-                    .children(engine.perPage.toLocaleString("pt-BR", { minimumFractionDigits: 2 })),
-                  h.td.attr("class", cx(pages.td)).children(engine.evidence),
-                  h.td.attr("class", cx(pages.td)).children(engine.failures),
-                ),
+      ),
+    ),
+    h.div.attr("class", cx(pages.tableWrap, "reveal-scroll")).children(
+      h.table.attr("class", cx(pages.table)).children(
+        h.thead.children(
+          h.tr.children(
+            ...[
+              "Motor",
+              "Primeira página, p50 / p90",
+              "Documento inteiro, p50 / p90",
+              "ms por página",
+              "Evidências encontradas",
+              "Falhas",
+            ].map((label) =>
+              h.th.key(label).attr("scope", "col").attr("class", cx(pages.th)).children(label),
             ),
           ),
         ),
+        h.tbody.children(
+          ...engines.map((engine) =>
+            h.tr
+              .key(`${engine.name}-${engine.detail}`)
+              .attr("class", cx(engine.own && pages.rowOwn))
+              .children(
+                h.th
+                  .attr("scope", "row")
+                  .attr("class", cx(pages.td, pages.tdName))
+                  .children(`${engine.name} (${engine.detail})`),
+                h.td.attr("class", cx(pages.td)).children(engine.first),
+                h.td.attr("class", cx(pages.td)).children(engine.whole),
+                h.td
+                  .attr("class", cx(pages.td))
+                  .children(engine.perPage.toLocaleString("pt-BR", { minimumFractionDigits: 2 })),
+                h.td.attr("class", cx(pages.td)).children(engine.evidence),
+                h.td.attr("class", cx(pages.td)).children(engine.failures),
+              ),
+          ),
+        ),
       ),
+    ),
     h.div
-      .attr("class", cx(pages.method))
-      .attr("data-reveal", "")
+      .attr("class", cx(pages.method, "reveal-scroll"))
       .children(
         h.h3.attr("class", cx(landing.cellTitle)).children("Como foi medido"),
         h.p
@@ -400,8 +392,7 @@ export const pdfCoreView = <Msg>(h: Html.H<Msg>, demo: View.Input<Msg>): View.In
   ),
   h.section.attr("class", cx(landing.section, pages.tight)).children(
     h.div
-      .attr("class", cx(landing.head))
-      .attr("data-reveal", "")
+      .attr("class", cx(landing.head, "reveal-scroll"))
       .children(
         h.h2.attr("class", cx(landing.sectionTitle)).children("O que o pdf-core faz"),
         h.p
@@ -410,43 +401,39 @@ export const pdfCoreView = <Msg>(h: Html.H<Msg>, demo: View.Input<Msg>): View.In
             "Um único módulo WebAssembly lê, desenha e escreve PDF, com a mesma API no Node, no Bun e no navegador.",
           ),
       ),
-    h.ul
-      .attr("class", cx(pages.features))
-      .attr("data-reveal", "")
-      .attr("data-reveal-stagger", "")
-      .children(
-        ...capabilities.map((item) =>
-          h.li
-            .key(item.title)
-            .attr("class", cx(pages.feature))
-            .children(
-              h.span.attr("class", cx(pages.featureIcon)).children(icon(h, item.glyph)),
-              h.h3.attr("class", cx(landing.cellTitle)).children(item.title),
-              h.p.attr("class", cx(landing.cellBody)).children(item.body),
-            ),
-        ),
-      ),
-  ),
-  h.section.attr("class", cx(landing.section)).children(
-    h.div
-      .attr("class", cx(landing.head))
-      .attr("data-reveal", "")
-      .children(
-        h.h2.attr("class", cx(landing.sectionTitle)).children("Com Promises ou com Effect"),
-        h.p
-          .attr("class", cx(landing.lead))
+    h.ul.attr("class", cx(pages.features, "reveal-scroll")).children(
+      ...capabilities.map((item) =>
+        h.li
+          .key(item.title)
+          .attr("class", cx(pages.feature))
           .children(
-            "O cliente com Promises atende apps sem Effect. O serviço PdfCore entra em programas Effect como qualquer outra dependência.",
+            h.span.attr("class", cx(pages.featureIcon)).children(icon(h, item.glyph)),
+            h.h3.attr("class", cx(landing.cellTitle)).children(item.title),
+            h.p.attr("class", cx(landing.cellBody)).children(item.body),
           ),
       ),
-    h.div
-      .attr("class", cx(pages.snippets))
-      .attr("data-reveal", "")
-      .children(
-        codeBlock(h, { label: "navegador.ts", source: promiseSnippet, language: "ts" }),
-        codeBlock(h, { label: "servidor.ts", source: effectSnippet, language: "ts" }),
-      ),
+    ),
   ),
+  h.section
+    .attr("class", cx(landing.section))
+    .children(
+      h.div
+        .attr("class", cx(landing.head, "reveal-scroll"))
+        .children(
+          h.h2.attr("class", cx(landing.sectionTitle)).children("Com Promises ou com Effect"),
+          h.p
+            .attr("class", cx(landing.lead))
+            .children(
+              "O cliente com Promises atende apps sem Effect. O serviço PdfCore entra em programas Effect como qualquer outra dependência.",
+            ),
+        ),
+      h.div
+        .attr("class", cx(pages.snippets, "reveal-scroll"))
+        .children(
+          codeBlock(h, { label: "navegador.ts", source: promiseSnippet, language: "ts" }),
+          codeBlock(h, { label: "servidor.ts", source: effectSnippet, language: "ts" }),
+        ),
+    ),
   relatedSection(h, [
     {
       kind: "Código",

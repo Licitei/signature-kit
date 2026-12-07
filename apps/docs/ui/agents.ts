@@ -1,9 +1,15 @@
 import { toolPages } from "./tool-pages";
 import { Effect } from "effect";
 import { pagePath } from "./routes";
-import { contentPaths, contentSource, docsNavigation, resolveContent } from "./content";
+import { contentPaths, contentSourcePath, docsNavigation, resolveContent } from "./content";
 import { searchDocs } from "./search";
 import { siteOrigin } from "./site-origin";
+
+const sources = import.meta.glob<string>("../content/docs/**/*.mdx", {
+  eager: true,
+  query: "?raw",
+  import: "default",
+});
 
 const attribute = (source: string, name: string) =>
   new RegExp(`${name}="([^"]*)"`).exec(source)?.[1] ?? "";
@@ -66,7 +72,7 @@ const dedent = (markdown: string) => {
 };
 
 export const pageMarkdown = (slug: string) => {
-  const source = contentSource("docs", slug);
+  const source: string | undefined = sources[contentSourcePath("docs", slug)];
   const page = resolveContent("docs", slug);
   if (source === undefined || page === undefined) return undefined;
   const url = `${siteOrigin}${pagePath(slug === "" || slug === "index" ? "docs" : `docs/${slug}`)}`;

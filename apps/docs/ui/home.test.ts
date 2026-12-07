@@ -40,9 +40,9 @@ describe("Effect UI home", () => {
       "Precisa de cadastro?",
       "Funciona com certificado A3 (token, cartão ou nuvem)?",
       'id="assinar"',
-      'name="pfx"',
     ])
       expect(html).toContain(text);
+    expect(html).toMatch(/aria-busy="true"|id="signer-certificate"/);
     const match = /<script type="application\/ld\+json">([^<]+)<\/script>/.exec(html);
     if (match?.[1] === undefined) return expect.fail("Missing JSON-LD");
     const data: unknown = JSON.parse(match[1]);

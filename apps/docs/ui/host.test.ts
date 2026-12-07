@@ -130,7 +130,9 @@ test("serves the Effect UI build over HTTP", async () => {
             );
             const generated = await readFile(new URL("dist-ui/client/index.html", root), "utf8");
             await writeFile(join(fixture, "dist-ui/client/index.html"), `${generated}${marker}`);
-            const assets = [...generated.matchAll(/(?:src|href)="(\/assets\/[^"]+\.js)"/g)];
+            const assets = [
+              ...generated.matchAll(/(?:src="|href="|const entry = ")(\/assets\/[^"]+\.js)"/g),
+            ];
             expect(assets.length).toBeGreaterThan(0);
             for (const [, asset = ""] of assets)
               await copyFile(
@@ -148,7 +150,11 @@ test("serves the Effect UI build over HTTP", async () => {
             const response = await request(new URL("/", origin));
             const html = await response.text();
             expect(response.status).toBe(200);
-            expect(html).toContain(marker);
+            expect(html).toBe(
+              `${await readFile(new URL("dist-ui/client/index.html", root), "utf8")}${marker}`,
+            );
+            expect(html).toContain("<style>");
+            expect(html).not.toContain('rel="stylesheet"');
             expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
             expect(response.headers.get("cache-control")).toBe(
               "public, max-age=0, s-maxage=300, stale-while-revalidate=86400",
@@ -236,6 +242,9 @@ test("serves the Effect UI build over HTTP", async () => {
           expect(fallbackHtml).toContain("Assinatura digital com certificado A1");
           expect(fallbackHtml).toContain("data-eui-app");
           expect(fallbackHtml).not.toContain(marker);
+          expect(fallbackHtml).toContain("<style>");
+          expect(fallbackHtml).not.toContain('rel="stylesheet"');
+          expect(fallbackHtml).toMatch(/const entry = "\/assets\/[^"]+\.js";/);
           const retiredRoute = await request(new URL("/en-US/docs?q=a", origin));
           expect(retiredRoute.status).toBe(404);
         }).pipe(Effect.timeout(20000));

@@ -1,0 +1,1174 @@
+import { Command, Component, Mount } from "@effect/ui";
+import { Html } from "@effect/ui/html";
+import { Layer, Redacted, Stream } from "effect";
+import { Accordion, toggleExpanded } from "../fluid/components/accordion";
+import { Banner } from "../fluid/components/banner";
+import { Button } from "../fluid/components/button";
+import { FieldLabel } from "../fluid/components/field";
+import { Input } from "../fluid/components/input";
+import { Select } from "../fluid/components/select";
+import { Tabs } from "../fluid/components/tabs";
+import { icon } from "../icons";
+import type { IconName } from "../icons";
+import { cx } from "../styles";
+import { signing } from "../styles/signing";
+import {
+  CancelBatch,
+  DownloadSigned,
+  OpenCertificate,
+  OpenDocuments,
+  PrepareBatch,
+  PreparePreview,
+  ReleaseDocuments,
+  RetryBatch,
+  RevokeUrls,
+  SignDocuments,
+  StageCertificate,
+  StageLogo,
+  TrackSigner,
+  WatchBatch,
+  signerCommandsLayer,
+} from "./commands";
+import { SignerEngine } from "./engine";
+import {
+  SignerMessage,
+  SignerModel,
+  SignerProps,
+  defaultAccent,
+  defaultPlacement,
+  isPdf,
+  markerStyle,
+  maxDocuments,
+  placeAt,
+  placementFraction,
+} from "./state";
+import type {
+  DropTarget,
+  ResultState,
+  SignerDocument,
+  SignerMode,
+  SignerPreset,
+  SignerResult,
+  Status,
+} from "./state";
+
+const PlacementPointer = Mount.makeStream(
+  "SignerPlacementPointer",
+  { args: {} },
+  (node: HTMLElement) =>
+    Stream.fromEventListener<MouseEvent>(node, "click").pipe(
+      Stream.map((event) => {
+        const bounds = node.getBoundingClientRect();
+        return {
+          x: (event.clientX - bounds.left) / bounds.width,
+          y: (event.clientY - bounds.top) / bounds.height,
+        };
+      }),
+    ),
+);
+
+type SignerCommand =
+  | ReturnType<typeof TrackSigner.make>
+  | ReturnType<typeof OpenDocuments.make>
+  | ReturnType<typeof ReleaseDocuments.make>
+  | ReturnType<typeof RevokeUrls.make>
+  | ReturnType<typeof PreparePreview.make>;
+
+type Plan = { readonly model: SignerModel; readonly commands: ReadonlyArray<SignerCommand> };
+
+const track = (event: string, properties: Record<string, number | string> = {}) =>
+  TrackSigner.make({ event, properties });
+
+const info = (text: string): Status => ({ tone: "info", text });
+const failure = (text: string): Status => ({ tone: "error", text });
+
+const locked = (model: SignerModel) => model.phase === "signing" || model.phase === "cancelling";
+
+const clearPreviews = (
+  model: SignerModel,
+  matches: (document: SignerDocument) => boolean,
+): Plan => {
+  const cleared = model.documents.filter(
+    (document) => document.preview !== null && matches(document),
+  );
+  return {
+    model: {
+      ...model,
+      documents: model.documents.map((document) =>
+        matches(document) ? { ...document, preview: null } : document,
+      ),
+    },
+    commands:
+      cleared.length === 0
+        ? []
+        : [
+            ReleaseDocuments.make({
+              revisions: [],
+              preparations: cleared.flatMap((document) =>
+                document.preview === null ? [] : [document.preview.preparationId],
+              ),
+            }),
+            RevokeUrls.make({
+              groups: [],
+              urls: cleared.flatMap((document) =>
+                document.preview === null ? [] : [document.preview.image],
+              ),
+            }),
+          ],
+  };
+};
+
+const preview = (plan: Plan, preset: SignerPreset): Plan => {
+  const { model } = plan;
+  const generation = model.generation + 1;
+  const pending = model.documents.flatMap((document) =>
+    document.preview === null && document.placement !== null
+      ? [{ id: document.id, revision: document.revision, placement: document.placement }]
+      : [],
+  );
+  if (preset === "lote" || model.session === null || pending.length === 0)
+    return { model: { ...model, generation, previewing: false }, commands: plan.commands };
+  const group = `preview-${generation}`;
+  return {
+    model: { ...model, generation, previewing: true },
+    commands: [
+      ...plan.commands,
+      PreparePreview.make({
+        generation,
+        group,
+        session: model.session,
+        accent: model.accent,
+        documents: pending,
+      }),
+    ],
+  };
+};
+
+const refresh = (
+  model: SignerModel,
+  preset: SignerPreset,
+  matches: (document: SignerDocument) => boolean,
+) => preview(clearPreviews(model, matches), preset);
+
+const everyDocument = () => true;
+
+const withPlacement = (
+  model: SignerModel,
+  index: number,
+  placement: SignerDocument["placement"],
+): SignerModel => ({
+  ...model,
+  documents: model.documents.map((document, position) =>
+    position === index ? { ...document, placement } : document,
+  ),
+});
+
+const selectedDocument = (model: SignerModel) => model.documents[model.selected];
+
+const resultsOf = (documents: ReadonlyArray<SignerDocument>): ReadonlyArray<SignerResult> =>
+  documents.map((document) => ({
+    id: document.id,
+    name: document.name,
+    state: "pending",
+    url: null,
+    error: null,
+  }));
+
+const settled = (result: SignerResult) =>
+  result.state === "signed" || result.state === "failed" || result.state === "cancelled";
+
+const resultLabel: Record<ResultState, string> = {
+  pending: "Na fila",
+  ready: "Pronto",
+  queued: "Na fila",
+  signing: "Assinando…",
+  signed: "Assinado",
+  failed: "Falhou",
+  cancelled: "Cancelado",
+};
+
+const initialModel = (preset: SignerPreset): SignerModel => ({
+  mode: preset === "rubrica" ? "completa" : "rapida",
+  certificateName: null,
+  certificateLoading: false,
+  session: null,
+  signerName: null,
+  passwordVisible: false,
+  passwordField: 0,
+  documents: [],
+  documentsLoading: false,
+  pagesGroup: null,
+  selected: 0,
+  page: 0,
+  accent: defaultAccent,
+  logoName: null,
+  expanded: preset === "rubrica" ? ["appearance"] : [],
+  generation: 0,
+  previewing: false,
+  phase: "editing",
+  results: [],
+  signedGroup: null,
+  batchId: null,
+  batchRound: 0,
+  dragTarget: null,
+  status: null,
+});
+
+const chooseDocuments = (
+  model: SignerModel,
+  preset: SignerPreset,
+  chosen: ReadonlyArray<File>,
+): Plan => {
+  const files = chosen.filter(isPdf);
+  if (files.length === 0)
+    return { model: { ...model, status: failure("Escolha arquivos PDF.") }, commands: [] };
+  if (files.length > maxDocuments)
+    return {
+      model: { ...model, status: failure(`Escolha no máximo ${maxDocuments} PDFs por vez.`) },
+      commands: [],
+    };
+  const generation = model.generation + 1;
+  const group = `pages-${generation}`;
+  return {
+    model: {
+      ...model,
+      generation,
+      documents: [],
+      documentsLoading: true,
+      pagesGroup: group,
+      selected: 0,
+      page: 0,
+      previewing: false,
+      results: [],
+      phase: "editing",
+      status: info(files.length === 1 ? "Carregando o PDF…" : `Carregando ${files.length} PDFs…`),
+    },
+    commands: [
+      ReleaseDocuments.make({
+        revisions: model.documents.map((document) => document.revision),
+        preparations: model.documents.flatMap((document) =>
+          document.preview === null ? [] : [document.preview.preparationId],
+        ),
+      }),
+      RevokeUrls.make({
+        groups: model.pagesGroup === null ? [] : [model.pagesGroup],
+        urls: model.documents.flatMap((document) =>
+          document.preview === null ? [] : [document.preview.image],
+        ),
+      }),
+      OpenDocuments.make({ files, render: preset !== "lote", group }),
+    ],
+  };
+};
+
+const SignerDef = Html.component({
+  name: "Signer",
+  props: SignerProps,
+  model: SignerModel,
+  message: SignerMessage,
+});
+
+const modeItems = (h: Html.H<SignerMessage>) => [
+  { value: "rapida", label: "Rápida", icon: h.span.children(icon(h, "zap")) },
+  { value: "completa", label: "Completa", icon: h.span.children(icon(h, "sliders")) },
+];
+
+const modeOf = (value: string): SignerMode => (value === "completa" ? "completa" : "rapida");
+
+const dropZone = (
+  h: Html.H<SignerMessage>,
+  model: SignerModel,
+  options: {
+    readonly id: string;
+    readonly target: DropTarget;
+    readonly title: string;
+    readonly label: string;
+    readonly hint: string;
+    readonly accept: string;
+    readonly multiple: boolean;
+    readonly glyph: IconName;
+    readonly onFiles: (files: ReadonlyArray<File>) => SignerMessage;
+  },
+) =>
+  h.label
+    .attr("class", cx(signing.drop, model.dragTarget === options.target && signing.dropOver))
+    .dropTarget({ accepts: ["Files"] })
+    .on("dragenter", SignerMessage.ChangedDrag({ target: options.target }))
+    .on("dragleave", SignerMessage.ChangedDrag({ target: null }))
+    .on("drop", ({ files }) => SignerMessage.DroppedFiles({ target: options.target, files }))
+    .children(
+      h.span.attr("class", cx(signing.dropGlyph)).children(icon(h, options.glyph)),
+      h.span
+        .attr("class", cx(signing.dropText))
+        .children(
+          h.strong.attr("class", cx(signing.dropTitle)).children(options.title),
+          h.span.attr("class", cx(signing.dropHint)).children(options.hint),
+        ),
+      h.span.attr("class", cx(signing.dropAction)).attr("aria-hidden", "true").children("Escolher"),
+      h.input
+        .attrs({
+          id: options.id,
+          type: "file",
+          accept: options.accept,
+          multiple: options.multiple ? "" : undefined,
+          "aria-label": options.label,
+        })
+        .attr("class", cx(signing.fileInput))
+        .disabled(locked(model))
+        .value("")
+        .on("change", ({ files }) => options.onFiles(files)),
+    );
+
+const placementKey = (document: SignerDocument, page: number, key: string) => {
+  const { x, y } = placementFraction(document, page);
+  const step = 0.02;
+  if (key === "Enter" || key === " ") return SignerMessage.PlacedSignature({ x, y });
+  if (key === "ArrowLeft") return SignerMessage.PlacedSignature({ x: x - step, y });
+  if (key === "ArrowRight") return SignerMessage.PlacedSignature({ x: x + step, y });
+  if (key === "ArrowUp") return SignerMessage.PlacedSignature({ x, y: y - step });
+  if (key === "ArrowDown") return SignerMessage.PlacedSignature({ x, y: y + step });
+  return undefined;
+};
+
+const certificateView = SignerDef.fragment((h, model: SignerModel) =>
+  h.form
+    .attr("class", cx(signing.card, signing.areaCertificate))
+    .attr("aria-label", "Certificado")
+    .on("submit", ({ fields }) =>
+      SignerMessage.SubmittedCertificate({ password: Redacted.make(fields.password ?? "") }),
+    )
+    .children(
+      h.h3.attr("class", cx(signing.legend)).children("Certificado"),
+      dropZone(h, model, {
+        id: "signer-certificate",
+        target: "certificate",
+        title: model.certificateName ?? "Certificado A1",
+        label: "Certificado A1 (.pfx ou .p12)",
+        hint: ".pfx ou .p12",
+        accept: ".pfx,.p12,application/x-pkcs12",
+        multiple: false,
+        glyph: "key",
+        onFiles: (files) => SignerMessage.ChoseCertificate({ files }),
+      }),
+      FieldLabel(h, { htmlFor: "signer-password", children: ["Senha do certificado"] }),
+      h.div.attr("class", cx(signing.passwordRow)).children(
+        h.div
+          .key(`password-${model.passwordField}`)
+          .attr("class", cx(signing.grow))
+          .children(
+            Input(h, {
+              id: "signer-password",
+              name: "password",
+              type: model.passwordVisible ? "text" : "password",
+              placeholder: "Senha do certificado",
+              autoComplete: "off",
+              disabled: locked(model),
+            }),
+          ),
+        Button(h, {
+          variant: "secondary",
+          children: model.passwordVisible ? "Ocultar" : "Mostrar",
+          active: model.passwordVisible,
+          onPress: SignerMessage.ToggledPassword(),
+        })
+          .attr("aria-label", model.passwordVisible ? "Ocultar senha" : "Mostrar senha")
+          .attr("aria-pressed", model.passwordVisible ? "true" : "false")
+          .attr("aria-controls", "signer-password"),
+        Button(h, {
+          type: "submit",
+          variant: "secondary",
+          children: "Carregar",
+          loading: model.certificateLoading,
+          disabled: locked(model),
+        }),
+      ),
+      model.signerName === null
+        ? null
+        : h.p
+            .attr("class", cx(signing.hint))
+            .attr("data-signer-identity", "")
+            .children(`Certificado de ${model.signerName}`),
+    ),
+);
+
+const documentsView = SignerDef.fragment((h, model: SignerModel) =>
+  h.section
+    .attr("class", cx(signing.card, signing.areaDocument))
+    .attr("aria-label", "Documentos")
+    .children(
+      h.h3.attr("class", cx(signing.legend)).children("Documentos"),
+      dropZone(h, model, {
+        id: "signer-documents",
+        target: "documents",
+        title:
+          model.documents.length === 0
+            ? "PDFs para assinar"
+            : model.documents.length === 1
+              ? (model.documents[0]?.name ?? "1 PDF")
+              : `${model.documents.length} PDFs`,
+        label: "PDFs para assinar",
+        hint: `Arraste ou escolha até ${maxDocuments} PDFs`,
+        accept: "application/pdf,.pdf",
+        multiple: true,
+        glyph: "upload",
+        onFiles: (files) => SignerMessage.ChoseDocuments({ files }),
+      }),
+      h.props.preset === "lote" && model.documents.length > 0
+        ? h.p
+            .attr("class", cx(signing.hint))
+            .children(
+              "A assinatura vai no rodapé da última página de cada PDF, ou no campo de assinatura vazio quando o PDF já tem um.",
+            )
+        : null,
+    ),
+);
+
+const appearanceView = SignerDef.fragment((h, model: SignerModel) =>
+  h.div.attr("class", cx(signing.card)).children(
+    h.label.attr("class", cx(signing.colorRow)).children(
+      h.input
+        .attrs({ type: "color", "aria-label": "Cor do carimbo" })
+        .attr("class", cx(signing.color))
+        .disabled(locked(model))
+        .value(model.accent)
+        .on("change", ({ value }) => SignerMessage.ChangedAccent({ value })),
+      "Cor do carimbo",
+    ),
+    dropZone(h, model, {
+      id: "signer-logo",
+      target: "logo",
+      title: model.logoName ?? "Logo PNG",
+      label: "Logo PNG do carimbo",
+      hint: "Opcional, PNG de até 256 KB",
+      accept: "image/png,.png",
+      multiple: false,
+      glyph: "upload",
+      onFiles: (files) => SignerMessage.ChoseLogo({ files }),
+    }),
+    model.logoName === null
+      ? null
+      : h.div.attr("class", cx(signing.actions)).children(
+          Button(h, {
+            variant: "ghost",
+            size: "sm",
+            children: "Remover logo",
+            disabled: locked(model),
+            onPress: SignerMessage.RemovedLogo(),
+          }),
+        ),
+    h.p
+      .attr("class", cx(signing.hint))
+      .children(
+        "O carimbo mostra o signatário, a data, quem emitiu o certificado e o link de validação do ITI.",
+      ),
+  ),
+);
+
+const pageView = SignerDef.fragment((h, model: SignerModel, document: SignerDocument) => {
+  const page = model.page;
+  const view = document.pages[page];
+  const box = document.boxes[page];
+  if (view === undefined || box === undefined) return null;
+  const image =
+    document.preview !== null && document.preview.page === page
+      ? document.preview.image
+      : view.image;
+  const placement =
+    document.placement !== null && document.placement.page === page ? document.placement : null;
+  const label = `Página ${page + 1} de ${document.boxes.length}`;
+  return h.div
+    .attr("class", cx(signing.documentPage, locked(model) && signing.documentLocked))
+    .attrs({
+      role: "button",
+      tabindex: "0",
+      "aria-label": `Posicionar assinatura, ${label}. Use Enter ou Espaço para posicionar e as setas para mover.`,
+      "aria-disabled": locked(model) ? "true" : "false",
+      "data-signer-page": String(page),
+    })
+    .onMount(
+      PlacementPointer({}).pipe(Mount.map(({ x, y }) => SignerMessage.PlacedSignature({ x, y }))),
+    )
+    .on("keydown", ({ key }) => placementKey(document, page, key), { preventDefault: true })
+    .children(
+      h.img
+        .attrs({ src: image, alt: `${document.name}, ${label}` })
+        .attr("class", cx(signing.pageImage)),
+      placement === null
+        ? null
+        : h.div
+            .attrs({ "data-signer-marker": "", "aria-hidden": "true" })
+            .attr("class", cx(signing.rectangle))
+            .style(markerStyle(box, placement.rect)),
+    );
+});
+
+const placeView = SignerDef.fragment((h, model: SignerModel) => {
+  const document = selectedDocument(model);
+  const ready =
+    model.documents.length > 0 &&
+    model.documents.every((item) => item.preview !== null) &&
+    !model.previewing;
+  return h.section
+    .attr("class", cx(signing.card, signing.areaPlace))
+    .attr("aria-label", "Posição e carimbo")
+    .children(
+      h.h3.attr("class", cx(signing.legend)).children("Posição e carimbo"),
+      h.div
+        .attr("class", cx(signing.stage))
+        .attr("data-signer-preview", ready ? "ready" : "pending")
+        .children(
+          document === undefined
+            ? h.p
+                .attr("class", cx(signing.hint))
+                .children(
+                  model.documentsLoading
+                    ? "Carregando as páginas…"
+                    : "Envie um PDF e clique na página para posicionar a assinatura.",
+                )
+            : [
+                h.div.attr("class", cx(signing.previewBar)).children(
+                  model.documents.length > 1
+                    ? Select(h, {
+                        key: "signer-document",
+                        props: {
+                          id: "signer-document",
+                          label: "Documento",
+                          items: model.documents.map((item) => ({
+                            value: item.id,
+                            label: item.name,
+                          })),
+                          value: document.id,
+                          disabled: locked(model),
+                          size: "compact",
+                        },
+                        onPick: (value) => SignerMessage.SelectedDocument({ value }),
+                      })
+                    : h.p.attr("class", cx(signing.previewLabel)).children(document.name),
+                  h.p
+                    .attr("class", cx(signing.previewLabel))
+                    .children(`Página ${model.page + 1} / ${document.boxes.length}`),
+                  Button(h, {
+                    variant: "ghost",
+                    size: "sm",
+                    children: "Remover documento",
+                    disabled: locked(model),
+                    onPress: SignerMessage.RemovedDocument(),
+                  }),
+                ),
+                pageView(h, model, document),
+              ],
+        ),
+      h.div.attr("class", cx(signing.actions)).children(
+        Button(h, {
+          variant: "secondary",
+          size: "sm",
+          children: "Página anterior",
+          disabled: locked(model) || document === undefined || model.page === 0,
+          onPress: SignerMessage.ShowedPreviousPage(),
+        }),
+        Button(h, {
+          variant: "secondary",
+          size: "sm",
+          children: "Próxima página",
+          disabled:
+            locked(model) || document === undefined || model.page >= document.boxes.length - 1,
+          onPress: SignerMessage.ShowedNextPage(),
+        }),
+        Button(h, {
+          variant: "secondary",
+          size: "sm",
+          children: "Posicionar automaticamente",
+          disabled: locked(model) || document === undefined,
+          onPress: SignerMessage.PlacedAutomatically(),
+        }),
+      ),
+      Accordion(h, {
+        id: "signer-appearance",
+        items: [{ value: "appearance", label: "Aparência do carimbo" }],
+        type: "single",
+        collapsible: true,
+        expanded: model.expanded,
+        onPress: (value) => SignerMessage.ToggledAppearance({ value }),
+        renderContent: () => h.div.children(appearanceView(h, model)),
+      }),
+    );
+});
+
+const resultView = SignerDef.fragment((h, result: SignerResult) =>
+  h.li
+    .key(result.id)
+    .attr("class", cx(signing.result))
+    .attr("data-signer-result", result.state)
+    .children(
+      result.url === null
+        ? h.span.attr("class", cx(signing.resultName)).children(result.name)
+        : h.a
+            .attrs({ href: result.url, download: `assinado-${result.name}` })
+            .attr("class", cx(signing.download, signing.resultName))
+            .on("click", SignerMessage.ClickedDownload())
+            .children(`assinado-${result.name}`),
+      h.span
+        .attr("class", cx(signing.resultState))
+        .children(
+          result.error === null
+            ? resultLabel[result.state]
+            : `${resultLabel[result.state]}: ${result.error}`,
+        ),
+    ),
+);
+
+const signView = SignerDef.fragment((h, model: SignerModel) => {
+  const lote = h.props.preset === "lote";
+  const total = model.results.length;
+  const done = model.results.filter(settled).length;
+  const failed = model.results.filter((result) => result.state === "failed").length;
+  const signed = model.results.filter((result) => result.url !== null).length;
+  return h.section
+    .attr("class", cx(signing.card, signing.areaSign))
+    .attr("aria-label", "Assinar")
+    .children(
+      h.div.attr("class", cx(signing.actions)).children(
+        Button(h, {
+          variant: "primary",
+          children: lote ? "Assinar lote" : "Assinar",
+          leadingIcon: h.span.children(icon(h, "pen")),
+          loading: model.phase === "signing",
+          disabled: locked(model) || model.documentsLoading || model.certificateLoading,
+          onPress: SignerMessage.RequestedSign(),
+        }),
+        locked(model)
+          ? Button(h, {
+              variant: "ghost",
+              children: "Cancelar",
+              disabled: model.phase === "cancelling",
+              onPress: SignerMessage.RequestedCancel(),
+            })
+          : null,
+      ),
+      total === 0
+        ? null
+        : h.div
+            .attrs({
+              role: "progressbar",
+              "aria-label": "Progresso da assinatura",
+              "aria-valuemin": "0",
+              "aria-valuemax": String(total),
+              "aria-valuenow": String(done),
+              "aria-valuetext": `${done} de ${total}`,
+            })
+            .attr("class", cx(signing.progress))
+            .children(
+              h.div
+                .attr("class", cx(signing.progressBar))
+                .style({ width: `${(done / total) * 100}%` }),
+            ),
+      Banner(h, {
+        key: "signer-status",
+        props: {
+          id: "signer-status",
+          open: model.status !== null,
+          title: model.status?.text ?? "",
+          status:
+            model.status?.tone === "error"
+              ? "error"
+              : model.status?.tone === "success"
+                ? "success"
+                : "info",
+          role: model.status?.tone === "error" ? "alert" : "status",
+          actions: false,
+          size: "compact",
+        },
+      }),
+      total === 0
+        ? null
+        : h.ul
+            .attr("class", cx(signing.results))
+            .attr("aria-label", "Documentos assinados")
+            .children(model.results.map((result) => resultView(h, result))),
+      h.div.attr("class", cx(signing.actions)).children(
+        lote && model.phase === "finished" && failed > 0
+          ? Button(h, {
+              variant: "secondary",
+              size: "sm",
+              children: "Tentar de novo os que falharam",
+              onPress: SignerMessage.RequestedRetry(),
+            })
+          : null,
+        signed > 1
+          ? Button(h, {
+              variant: "secondary",
+              size: "sm",
+              children: "Baixar todos",
+              disabled: locked(model),
+              onPress: SignerMessage.RequestedDownloadAll(),
+            })
+          : null,
+      ),
+    );
+});
+
+const signerView = SignerDef.view((h, model) => {
+  const single = h.props.preset === "lote" || model.mode === "rapida";
+  return h.section
+    .attr("class", cx("docs-content", signing.page))
+    .attrs({
+      "data-ph-no-capture": "",
+      "data-analytics-sensitive": "",
+      "data-signer": h.props.preset,
+      "data-signer-ready":
+        model.documents.length > 0 &&
+        !model.previewing &&
+        model.documents.every((document) => document.preview !== null)
+          ? "true"
+          : "false",
+    })
+    .children(
+      h.div.attr("class", cx(signing.header)).children(
+        h.props.preset === "lote"
+          ? null
+          : Tabs(h, {
+              key: "signer-mode",
+              label: "Modo de assinatura",
+              value: model.mode,
+              items: modeItems(h),
+              size: "compact",
+              onSelect: (value) => SignerMessage.SelectedMode({ mode: modeOf(value) }),
+            }),
+        h.p
+          .attr("class", cx(signing.privacy))
+          .children(
+            icon(h, "lock"),
+            "PDF, certificado e senha ficam no seu navegador. Nada é enviado.",
+          ),
+      ),
+      h.div
+        .attr("class", cx(signing.form, single && signing.formSingle))
+        .children(
+          certificateView(h, model),
+          documentsView(h, model),
+          single ? null : placeView(h, model),
+          signView(h, model),
+        ),
+    );
+});
+
+const SignerNoDeps = SignerDef.make({
+  init: ($) => {
+    const model = initialModel($.props.preset);
+    if ($.props.files.length === 0) return $.set(model);
+    const plan = chooseDocuments(model, $.props.preset, $.props.files);
+    return $.set(plan.model).run(...plan.commands);
+  },
+  update: {
+    SelectedMode: ($, { mode }) => (locked($.model) ? $ : $.evolve({ mode })),
+    ChoseCertificate: ($, { files: [file] }) => {
+      if (file === undefined || locked($.model)) return $;
+      const plan = clearPreviews(
+        { ...$.model, certificateName: file.name, session: null, signerName: null, status: null },
+        everyDocument,
+      );
+      return $.set(plan.model).run(...plan.commands, StageCertificate.make({ file }));
+    },
+    SubmittedCertificate: ($, { password }) => {
+      if (locked($.model)) return $;
+      if ($.model.certificateName === null)
+        return $.evolve({
+          status: failure("Escolha o arquivo do certificado A1 (.pfx ou .p12)."),
+        });
+      if (Redacted.value(password).length === 0)
+        return $.evolve({ status: failure("Digite a senha do certificado.") });
+      return $.evolve({
+        certificateLoading: true,
+        status: info("Carregando o certificado…"),
+      }).run(OpenCertificate.make({ password }));
+    },
+    ToggledPassword: ($) => $.evolve({ passwordVisible: (visible) => !visible }),
+    LoadedCertificate: ($, { session, signerName }) => {
+      const plan = refresh(
+        {
+          ...$.model,
+          session,
+          signerName,
+          certificateLoading: false,
+          passwordVisible: false,
+          passwordField: $.model.passwordField + 1,
+          status: { tone: "success", text: "Certificado carregado." },
+        },
+        $.props.preset,
+        everyDocument,
+      );
+      return $.set(plan.model).run(...plan.commands);
+    },
+    FailedCertificate: ($, { reason }) =>
+      $.evolve({ certificateLoading: false, status: failure(reason) }),
+    ChoseDocuments: ($, { files }) => {
+      if (locked($.model)) return $;
+      const plan = chooseDocuments($.model, $.props.preset, files);
+      return $.set(plan.model).run(...plan.commands);
+    },
+    LoadedDocuments: ($, { group, documents }) => {
+      if (group !== $.model.pagesGroup)
+        return $.run(
+          RevokeUrls.make({ groups: [group], urls: [] }),
+          ReleaseDocuments.make({
+            revisions: documents.map((document) => document.revision),
+            preparations: [],
+          }),
+        );
+      const plan = preview(
+        {
+          model: {
+            ...$.model,
+            documents,
+            documentsLoading: false,
+            selected: 0,
+            page: documents[0]?.placement?.page ?? 0,
+            status: null,
+          },
+          commands: [],
+        },
+        $.props.preset,
+      );
+      return $.set(plan.model).run(...plan.commands);
+    },
+    FailedDocuments: ($, { group, reason }) =>
+      group === $.model.pagesGroup
+        ? $.evolve({ documentsLoading: false, pagesGroup: null, status: failure(reason) })
+        : $,
+    SelectedDocument: ($, { value }) => {
+      const selected = $.model.documents.findIndex((document) => document.id === value);
+      if (selected < 0) return $;
+      return $.evolve({
+        selected,
+        page: $.model.documents[selected]?.placement?.page ?? 0,
+      });
+    },
+    RemovedDocument: ($) => {
+      const document = selectedDocument($.model);
+      if (document === undefined || locked($.model)) return $;
+      const documents = $.model.documents.filter((item) => item.id !== document.id);
+      const selected = Math.min($.model.selected, Math.max(0, documents.length - 1));
+      return $.evolve({
+        documents,
+        selected,
+        page: documents[selected]?.placement?.page ?? 0,
+        results: [],
+      }).run(
+        ReleaseDocuments.make({
+          revisions: [document.revision],
+          preparations: document.preview === null ? [] : [document.preview.preparationId],
+        }),
+        track("pdf_signer_document_removed", { remaining_count: documents.length }),
+      );
+    },
+    ShowedPreviousPage: ($) => $.evolve({ page: (page) => Math.max(0, page - 1) }),
+    ShowedNextPage: ($) => {
+      const document = selectedDocument($.model);
+      return document === undefined
+        ? $
+        : $.evolve({ page: (page) => Math.min(document.boxes.length - 1, page + 1) });
+    },
+    PlacedSignature: ($, { x, y }) => {
+      const document = selectedDocument($.model);
+      if (document === undefined || locked($.model)) return $;
+      const placement = placeAt(
+        document,
+        $.model.page,
+        Math.min(1, Math.max(0, x)),
+        Math.min(1, Math.max(0, y)),
+      );
+      if (placement === null) return $;
+      const placed = withPlacement($.model, $.model.selected, placement);
+      const plan = refresh(placed, $.props.preset, (item) => item.id === document.id);
+      return $.set({ ...plan.model, results: [] }).run(
+        ...plan.commands,
+        track("pdf_signer_signature_placed", {
+          document_count: placed.documents.length,
+          placed_count: placed.documents.filter((item) => item.placement !== null).length,
+        }),
+      );
+    },
+    PlacedAutomatically: ($) => {
+      if (locked($.model) || $.model.documents.length === 0) return $;
+      const placed: SignerModel = {
+        ...$.model,
+        documents: $.model.documents.map((document) => ({
+          ...document,
+          placement: defaultPlacement(document.boxes),
+        })),
+      };
+      const plan = refresh(placed, $.props.preset, everyDocument);
+      return $.set({
+        ...plan.model,
+        page: selectedDocument(placed)?.placement?.page ?? 0,
+        results: [],
+      }).run(
+        ...plan.commands,
+        track("pdf_signer_auto_place_started", { document_count: placed.documents.length }),
+        track("pdf_signer_auto_place_completed", {
+          placed_count: placed.documents.filter((document) => document.placement !== null).length,
+          total_count: placed.documents.length,
+        }),
+      );
+    },
+    ChangedAccent: ($, { value }) => {
+      if (locked($.model) || !/^#[0-9a-fA-F]{6}$/.test(value) || value === $.model.accent) return $;
+      const plan = refresh({ ...$.model, accent: value }, $.props.preset, everyDocument);
+      return $.set(plan.model).run(...plan.commands);
+    },
+    ChoseLogo: ($, { files: [file] }) =>
+      file === undefined || locked($.model) ? $ : $.run(StageLogo.make({ file })),
+    StagedLogo: ($, { name }) => {
+      const plan = refresh(
+        { ...$.model, logoName: name, status: null },
+        $.props.preset,
+        everyDocument,
+      );
+      return $.set(plan.model).run(...plan.commands);
+    },
+    FailedLogo: ($, { reason }) => $.evolve({ status: failure(reason) }),
+    RemovedLogo: ($) => (locked($.model) ? $ : $.run(StageLogo.make({ file: null }))),
+    ClearedLogo: ($) => {
+      const plan = refresh({ ...$.model, logoName: null }, $.props.preset, everyDocument);
+      return $.set(plan.model).run(...plan.commands);
+    },
+    ToggledAppearance: ($, { value }) =>
+      $.evolve({
+        expanded: (expanded) =>
+          toggleExpanded(expanded, value, {
+            items: [{ value: "appearance", label: "Aparência do carimbo" }],
+            type: "single",
+            collapsible: true,
+          }),
+      }),
+    PreparedPreview: ($, { generation, group, previews }) => {
+      if (generation !== $.model.generation)
+        return $.run(
+          RevokeUrls.make({ groups: [group], urls: [] }),
+          ReleaseDocuments.make({
+            revisions: [],
+            preparations: previews.map((item) => item.preparationId),
+          }),
+        );
+      return $.evolve({
+        previewing: false,
+        documents: (documents) =>
+          documents.map((document) => {
+            const prepared = previews.find((item) => item.id === document.id);
+            return prepared === undefined ? document : { ...document, preview: prepared };
+          }),
+        status: info(
+          $.model.documents.length === 1
+            ? "Prévia pronta. Confira o carimbo e clique em Assinar."
+            : "Prévias prontas. Confira o carimbo e clique em Assinar.",
+        ),
+      });
+    },
+    FailedPreview: ($, { generation, reason }) =>
+      generation === $.model.generation
+        ? $.evolve({ previewing: false, status: failure(reason) })
+        : $,
+    RequestedSign: ($) => {
+      const model = $.model;
+      if (locked(model)) return $;
+      if (model.session === null)
+        return $.evolve({
+          status: failure(
+            "Carregue o certificado antes de assinar: escolha o arquivo, digite a senha e clique em Carregar.",
+          ),
+        }).run(track("pdf_signer_sign_blocked", { reason: "missing_certificate" }));
+      if (model.documents.length === 0)
+        return $.evolve({
+          status: failure(`Adicione de 1 a ${maxDocuments} PDFs.`),
+        }).run(track("pdf_signer_sign_blocked", { reason: "no_documents" }));
+      const placed = model.documents.flatMap((document) =>
+        document.placement === null
+          ? []
+          : [{ id: document.id, revision: document.revision, placement: document.placement }],
+      );
+      if (placed.length !== model.documents.length)
+        return $.evolve({
+          status: failure("Posicione a assinatura em cada documento."),
+        }).run(track("pdf_signer_sign_blocked", { reason: "no_signature_placement" }));
+      const signedGroup = `signed-${model.generation + 1}`;
+      const revoke = RevokeUrls.make({
+        groups: model.signedGroup === null ? [] : [model.signedGroup],
+        urls: [],
+      });
+      const started = track("pdf_signer_sign_started", { document_count: placed.length });
+      const phase: SignerModel["phase"] = "signing";
+      const signing = {
+        generation: model.generation + 1,
+        signedGroup,
+        phase,
+        results: resultsOf(model.documents),
+        status: info(placed.length === 1 ? "Assinando o documento…" : "Assinando os documentos…"),
+      };
+      if ($.props.preset === "lote")
+        return $.evolve({ ...signing, batchId: null }).run(
+          revoke,
+          started,
+          PrepareBatch.make({ session: model.session, accent: model.accent, documents: placed }),
+        );
+      const prepared = model.documents.flatMap((document) =>
+        document.preview === null
+          ? []
+          : [{ id: document.id, preparationId: document.preview.preparationId }],
+      );
+      if (prepared.length !== model.documents.length)
+        return $.evolve({ status: info("Aguarde a prévia da assinatura.") }).run(
+          track("pdf_signer_sign_blocked", { reason: "preview_pending" }),
+        );
+      return $.evolve(signing).run(
+        revoke,
+        started,
+        SignDocuments.make({ group: signedGroup, documents: prepared }),
+      );
+    },
+    ChangedResult: ($, { update, url }) =>
+      $.evolve({
+        results: (results) =>
+          results.map((result) =>
+            result.id === update.id
+              ? { ...result, state: update.state, error: update.error, url: url ?? result.url }
+              : result,
+          ),
+      }),
+    FinishedSigning: ($) => {
+      const failed = $.model.results.filter((result) => result.state !== "signed").length;
+      const signed = $.model.results.length - failed;
+      return $.evolve({
+        phase: "finished",
+        session: null,
+        documents: (documents) => documents.map((document) => ({ ...document, preview: null })),
+        status:
+          failed === 0
+            ? { tone: "success", text: "Assinatura concluída. Baixe os PDFs assinados abaixo." }
+            : failure("Alguns PDFs não puderam ser assinados. Veja o motivo de cada um na lista."),
+      }).run(
+        track("pdf_signer_sign_completed", {
+          attempted_count: $.model.results.length,
+          failed_count: failed,
+          signed_count: signed,
+        }),
+      );
+    },
+    RequestedCancel: ($) => {
+      if ($.model.phase !== "signing") return $;
+      const cancelled = $.evolve({
+        phase: "editing",
+        session: null,
+        documents: (documents) => documents.map((document) => ({ ...document, preview: null })),
+        results: (results) =>
+          results.map((result): SignerResult =>
+            settled(result) ? result : { ...result, state: "cancelled" },
+          ),
+        status: info("Assinatura cancelada. Carregue o certificado de novo para assinar."),
+      });
+      return $.props.preset === "lote"
+        ? cancelled.run(
+            Command.interrupt(PrepareBatch),
+            Command.interrupt(WatchBatch),
+            ...($.model.batchId === null ? [] : [CancelBatch.make({ batchId: $.model.batchId })]),
+          )
+        : cancelled.run(Command.interrupt(SignDocuments));
+    },
+    PreparedBatch: ($, { batchId, items }) => {
+      if ($.model.phase !== "signing") return $;
+      const round = $.model.batchRound + 1;
+      return $.evolve({
+        batchId,
+        batchRound: round,
+        results: (results) =>
+          results.map((result) => {
+            const item = items.find((entry) => entry.id === result.id);
+            return item === undefined
+              ? result
+              : { ...result, state: item.state, error: item.error };
+          }),
+      }).run(WatchBatch.make({ batchId, round, group: $.model.signedGroup ?? `signed-${round}` }));
+    },
+    FailedBatch: ($, { reason }) =>
+      $.evolve({ phase: "editing", status: failure(reason) }).run(
+        track("pdf_signer_sign_completed", {
+          attempted_count: $.model.results.length,
+          failed_count: $.model.results.length,
+          signed_count: 0,
+        }),
+      ),
+    FinishedBatch: ($, { outcomes, failed }) => {
+      const results = $.model.results.map((result): SignerResult => {
+        const outcome = outcomes.find((item) => item.id === result.id);
+        return outcome === undefined
+          ? result
+          : {
+              ...result,
+              state: outcome.url === null ? "failed" : "signed",
+              url: outcome.url ?? result.url,
+              error: outcome.error,
+            };
+      });
+      const signed = results.filter((result) => result.url !== null).length;
+      return $.evolve({
+        phase: "finished",
+        results,
+        status: failed
+          ? failure("Alguns PDFs não puderam ser assinados. Tente de novo os que falharam.")
+          : { tone: "success", text: "Lote assinado. Baixe os PDFs assinados abaixo." },
+      }).run(
+        track("pdf_signer_sign_completed", {
+          attempted_count: results.length,
+          failed_count: results.length - signed,
+          signed_count: signed,
+        }),
+      );
+    },
+    RequestedRetry: ($) => {
+      const batchId = $.model.batchId;
+      const failed = $.model.results.filter((result) => result.state === "failed");
+      if (batchId === null || failed.length === 0 || locked($.model)) return $;
+      return $.evolve({
+        phase: "signing",
+        status: info("Tentando de novo os PDFs que falharam…"),
+        results: (results) =>
+          results.map((result): SignerResult =>
+            result.state === "failed" ? { ...result, state: "queued", error: null } : result,
+          ),
+      }).run(RetryBatch.make({ batchId, itemIds: failed.map((result) => result.id) }));
+    },
+    RequestedDownloadAll: ($) =>
+      $.run(
+        DownloadSigned.make({
+          files: $.model.results.flatMap((result) =>
+            result.url === null ? [] : [{ url: result.url, name: `assinado-${result.name}` }],
+          ),
+        }),
+      ),
+    ClickedDownload: ($) => $.run(track("pdf_signer_signed_pdf_downloaded", { document_count: 1 })),
+    ChangedDrag: ($, { target }) => $.evolve({ dragTarget: target }),
+    DroppedFiles: ($, { target, files }) => {
+      const cleared = { ...$.model, dragTarget: null };
+      if (locked(cleared)) return $.set(cleared);
+      if (target === "documents") {
+        const plan = chooseDocuments(cleared, $.props.preset, files);
+        return $.set(plan.model).run(...plan.commands);
+      }
+      const [file] = files;
+      if (file === undefined) return $.set(cleared);
+      if (target === "logo") return $.set(cleared).run(StageLogo.make({ file }));
+      const plan = clearPreviews(
+        { ...cleared, certificateName: file.name, session: null, signerName: null, status: null },
+        everyDocument,
+      );
+      return $.set(plan.model).run(...plan.commands, StageCertificate.make({ file }));
+    },
+  },
+  view: signerView,
+});
+
+export const Signer = Component.provide(
+  SignerNoDeps,
+  // effect-boundary: each signer instance owns its worker and object URLs [allow-provide: signer instance layer]
+  signerCommandsLayer.pipe(Layer.provideMerge(SignerEngine.layer)),
+  { local: true, server: false },
+);

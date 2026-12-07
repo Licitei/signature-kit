@@ -33,6 +33,94 @@ const mount = (url: string) =>
     return host;
   });
 
+const choose = (input: HTMLInputElement | null, files: ReadonlyArray<File>) => {
+  if (input === null) return expect.fail("Missing file input");
+  const transfer = new DataTransfer();
+  for (const file of files) transfer.items.add(file);
+  input.files = transfer.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+};
+
+const waitFor = <A>(read: () => A, timeout = 60000) =>
+  Effect.promise(() => expect.poll(read, { timeout }).toBeTruthy());
+
+const loadCertificate = (panel: HTMLElement, pfx: Uint8Array) =>
+  Effect.gen(function* () {
+    choose(panel.querySelector<HTMLInputElement>("#signer-certificate"), [
+      new File([new Uint8Array(pfx)], "certificate.p12"),
+    ]);
+    const password = panel.querySelector<HTMLInputElement>("#signer-password");
+    const form = panel.querySelector<HTMLFormElement>('form[aria-label="Certificado"]');
+    if (password === null || form === null) return expect.fail("Missing certificate form");
+    password.value = "changeit";
+    form.requestSubmit();
+    yield* waitFor(() => panel.querySelector("[data-signer-identity]")?.textContent ?? "", 30000);
+  });
+
+const chooseDocument = (panel: HTMLElement, pdf: Uint8Array) =>
+  Effect.sync(() =>
+    choose(panel.querySelector<HTMLInputElement>("#signer-documents"), [
+      new File([new Uint8Array(pdf)], "document.pdf", { type: "application/pdf" }),
+    ]),
+  );
+
+const waitReady = (panel: HTMLElement) =>
+  Effect.promise(() =>
+    expect.poll(() => panel.dataset.signerReady, { timeout: 60000 }).toBe("true"),
+  );
+
+const signWithSigner = (panel: HTMLElement, pfx: Uint8Array, pdf: Uint8Array) =>
+  Effect.gen(function* () {
+    yield* loadCertificate(panel, pfx);
+    yield* chooseDocument(panel, pdf);
+    yield* waitReady(panel);
+    const sign = Array.from(
+      panel.querySelectorAll<HTMLButtonElement>('section[aria-label="Assinar"] button'),
+    ).find((button) => button.textContent?.includes("Assinar"));
+    if (sign === undefined) return expect.fail("Missing sign button");
+    yield* Effect.promise(() => userEvent.click(sign));
+    yield* waitFor(
+      () => panel.querySelector<HTMLAnchorElement>("[data-signer-result] a[download]")?.href ?? "",
+    );
+  });
+
+const signedBytes = (link: HTMLAnchorElement) =>
+  Effect.promise(async () => new Uint8Array(await (await fetch(link.href)).arrayBuffer()));
+
+const verify = (signed: Uint8Array) =>
+  Effect.gen(function* () {
+    const worker = yield* Effect.acquireRelease(Effect.sync(createWorker), (created) =>
+      Effect.sync(() => created.terminate()),
+    );
+    return yield* Effect.gen(function* () {
+      const client = yield* LocalClient;
+      const revision = yield* client.openDocument(signed);
+      return yield* client.verifyPdf(revision);
+    }).pipe(Effect.provide(localClientLayer(() => worker)));
+  });
+
+const observe = <A>(root: HTMLElement, read: () => A | undefined) =>
+  Effect.callback<A>((resume) => {
+    const observer = new MutationObserver(() => {
+      const value = read();
+      if (value === undefined) return;
+      observer.disconnect();
+      resume(Effect.succeed(value));
+    });
+    const value = read();
+    if (value !== undefined) {
+      resume(Effect.succeed(value));
+      return;
+    }
+    observer.observe(root, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    return Effect.sync(() => observer.disconnect());
+  });
+
 const openSigner = (host: HTMLElement) =>
   Effect.gen(function* () {
     yield* Effect.promise(() =>
@@ -84,86 +172,18 @@ it("signs a PDF from the home and exposes a verifiable download", async () => {
         yield* openSigner(host);
         yield* Effect.promise(() =>
           expect
-            .poll(() => host.querySelector("[data-overlay-panel] [data-signing-ready]"), {
+            .poll(() => host.querySelector("[data-overlay-panel] [data-signer]"), {
               timeout: 30000,
             })
             .not.toBeNull(),
         );
-        const form = host.querySelector<HTMLFormElement>("[data-overlay-panel] form");
-        const certificate = host.querySelector<HTMLInputElement>("[data-overlay-panel] [name=pfx]");
-        const documentInput = host.querySelector<HTMLInputElement>(
-          "[data-overlay-panel] [name=pdf]",
-        );
-        const password = host.querySelector<HTMLInputElement>(
-          "[data-overlay-panel] [name=password]",
-        );
-        if (form === null || certificate === null || documentInput === null || password === null)
-          return expect.fail("Missing signer controls");
-        const certificates = new DataTransfer();
-        certificates.items.add(new File([new Uint8Array(pfx)], "certificate.p12"));
-        certificate.files = certificates.files;
-        certificate.dispatchEvent(new Event("change", { bubbles: true }));
-        const documents = new DataTransfer();
-        documents.items.add(
-          new File([new Uint8Array(pdf)], "document.pdf", { type: "application/pdf" }),
-        );
-        documentInput.files = documents.files;
-        documentInput.dispatchEvent(new Event("change", { bubbles: true }));
-        password.value = "changeit";
-        password.dispatchEvent(new Event("input", { bubbles: true }));
-        const loadIdentity = host.querySelector<HTMLButtonElement>(
-          "[data-overlay-panel] [data-load-identity]",
-        );
-        if (loadIdentity === null) return expect.fail("Missing identity control");
-        loadIdentity.click();
-        yield* Effect.promise(() =>
-          expect
-            .poll(
-              () => host.querySelector("[data-overlay-panel] [data-identity]")?.textContent ?? "",
-              {
-                timeout: 30000,
-              },
-            )
-            .not.toBe(""),
-        );
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => host.querySelector("[data-overlay-panel] .signing-rectangle"), {
-              timeout: 30000,
-            })
-            .not.toBeNull(),
-        );
-        yield* Effect.promise(() =>
-          expect
-            .poll(
-              () =>
-                host.querySelector<HTMLElement>("[data-overlay-panel] [data-preview]")?.dataset
-                  .visualReady,
-              { timeout: 60000 },
-            )
-            .toBe("true"),
-        );
-        form.requestSubmit();
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => host.querySelector<HTMLAnchorElement>("[data-downloads] a")?.href, {
-              timeout: 60000,
-            })
-            .toMatch(/^blob:/),
-        );
-        const link = host.querySelector<HTMLAnchorElement>("[data-downloads] a");
+        const panel = host.querySelector<HTMLElement>("[data-overlay-panel] [data-signer]");
+        if (panel === null) return expect.fail("Missing signer");
+        yield* signWithSigner(panel, pfx, pdf);
+        const link = panel.querySelector<HTMLAnchorElement>("[data-signer-result] a[download]");
         if (link === null) return expect.fail("Missing signed download");
         expect(link.download).toBe("assinado-document.pdf");
-        const signed = yield* Effect.promise(
-          async () => new Uint8Array(await (await fetch(link.href)).arrayBuffer()),
-        );
-        const worker = createWorker();
-        yield* Effect.addFinalizer(() => Effect.sync(() => worker.terminate()));
-        const verification = yield* Effect.gen(function* () {
-          const client = yield* LocalClient;
-          const revision = yield* client.openDocument(signed);
-          return yield* client.verifyPdf(revision);
-        }).pipe(Effect.provide(localClientLayer(() => worker)));
+        const verification = yield* verify(yield* signedBytes(link));
         expect(verification.signatures.length).toBeGreaterThan(0);
         expect(verification.signatures.at(-1)?.integrity).toBe("valid");
         expect(verification.signatures.at(-1)?.coverage.kind).toBe("wholeFile");
@@ -189,18 +209,14 @@ it("opens the search overlay from the home page", async () => {
         trigger.click();
         yield* Effect.promise(() =>
           expect
-            .poll(() => host.querySelector("[data-overlay-panel]") !== null, {
-              timeout: 10000,
-            })
+            .poll(
+              () =>
+                host.querySelector('[data-slot="command-menu"] input[role="combobox"]') !== null,
+              { timeout: 10000 },
+            )
             .toBe(true),
         );
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => host.querySelector("[data-overlay-panel] input[name=q]") !== null, {
-              timeout: 10000,
-            })
-            .toBe(true),
-        );
+        expect(host.querySelector("input[name=pfx]")).toBeNull();
       }),
     ).pipe(Effect.timeout("20 seconds")),
   );
@@ -248,61 +264,211 @@ it("paints the PDF core hero and extracts the first page in a browser worker", a
     Effect.scoped(
       Effect.gen(function* () {
         const host = yield* mount("/pdf-core");
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => {
-              const canvas = host.querySelector<HTMLCanvasElement>("[data-pdf-core-hero]");
-              if (canvas === null || canvas.width === 0 || canvas.height === 0) return false;
-              const context = canvas.getContext("2d");
-              if (context === null) return false;
-              return context
-                .getImageData(0, 0, canvas.width, canvas.height)
-                .data.some((byte, index) => index % 4 === 3 && byte !== 0);
-            })
-            .toBe(true),
+        const canvas = yield* observe(
+          host,
+          () =>
+            host.querySelector<HTMLCanvasElement>("[data-pdf-core-hero][data-painted=true]") ??
+            undefined,
         );
-        const input = host.querySelector<HTMLInputElement>("#tool-pdfcore-pdf");
+        expect(canvas.width).toBeGreaterThan(0);
+        expect(
+          canvas
+            .getContext("2d")
+            ?.getImageData(0, 0, canvas.width, canvas.height)
+            .data.some((byte, index) => index % 4 === 3 && byte !== 0),
+        ).toBe(true);
+
+        const tool = yield* observe(
+          host,
+          () =>
+            host.querySelector<HTMLElement>('[data-tool="pdfcore"][data-engine="ready"]') ??
+            undefined,
+        );
+        const input = tool.querySelector<HTMLInputElement>("#tool-pdfcore-pdf");
         if (input === null) return expect.fail("Missing PDF core file input");
 
-        const selectFile = (file: File) => {
+        const extract = (file: File, done: (tool: HTMLElement) => string | undefined) => {
           const selection = new DataTransfer();
           selection.items.add(file);
           input.files = selection.files;
           input.dispatchEvent(new Event("change", { bubbles: true }));
+          return observe(host, () => {
+            const current = host.querySelector<HTMLElement>('[data-tool="pdfcore"]');
+            return current === null ? undefined : done(current);
+          });
         };
 
-        selectFile(new File(["Invalid file"], "invalid.pdf", { type: "application/pdf" }));
-        yield* Effect.promise(() =>
-          expect
-            .poll(
-              () => host.querySelector('[data-tool="pdfcore"] [data-tool-problem]')?.textContent,
-              {
-                timeout: 10000,
-              },
-            )
-            .toContain("Não foi possível extrair texto deste PDF."),
+        const problem = yield* extract(
+          new File(["Invalid file"], "invalid.pdf", { type: "application/pdf" }),
+          (tool) =>
+            tool.dataset.state === "failed"
+              ? (tool.querySelector("[data-tool-problem]")?.textContent ?? undefined)
+              : undefined,
         );
+        expect(problem).toContain("Não foi possível extrair texto deste PDF.");
+
+        const markdown = (expected: string) => (tool: HTMLElement) => {
+          const text = tool.querySelector("[data-pdf-core-markdown]")?.textContent ?? "";
+          return tool.dataset.state === "done" && text.includes(expected) ? text : undefined;
+        };
 
         const imageOnly = yield* Effect.promise(() => load(imageOnlyPdfUrl));
-        selectFile(new File([new Uint8Array(imageOnly)], "image.pdf", { type: "application/pdf" }));
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => host.querySelector("[data-pdf-core-markdown]")?.textContent, {
-              timeout: 10000,
-            })
-            .toBe("A primeira página não contém texto selecionável."),
+        const empty = yield* extract(
+          new File([new Uint8Array(imageOnly)], "image.pdf", { type: "application/pdf" }),
+          markdown("A primeira página não contém texto selecionável."),
         );
+        expect(empty).toBe("A primeira página não contém texto selecionável.");
 
         const bytes = yield* Effect.promise(() => load(pdfUrl));
-        selectFile(new File([new Uint8Array(bytes)], "fixture.pdf", { type: "application/pdf" }));
-        yield* Effect.promise(() =>
-          expect
-            .poll(() => host.querySelector("[data-pdf-core-markdown]")?.textContent, {
-              timeout: 10000,
-            })
-            .toContain("Ação, coração, situação e à margem do edital."),
+        yield* extract(
+          new File([new Uint8Array(bytes)], "fixture.pdf", { type: "application/pdf" }),
+          markdown("Ação, coração, situação e à margem do edital."),
         );
       }),
     ).pipe(Effect.timeout("25 seconds")),
   );
 }, 30000);
+
+const icpBrasilAdRbPolicyOid = "0608604c0107010b0101";
+
+const logoPng = () =>
+  Effect.promise(async () => {
+    const canvas = new OffscreenCanvas(16, 16);
+    const context = canvas.getContext("2d");
+    if (context === null) return expect.fail("Missing canvas context");
+    context.fillStyle = "#c2410c";
+    context.fillRect(0, 0, 16, 16);
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    return new File([blob], "logo.png", { type: "image/png" });
+  });
+
+const previewBytes = (panel: HTMLElement) =>
+  Effect.gen(function* () {
+    const source = panel.querySelector<HTMLImageElement>("[data-signer-page] img")?.src;
+    if (source === undefined) return expect.fail("Missing page preview");
+    const bytes = yield* Effect.promise(
+      async () => new Uint8Array(await (await fetch(source)).arrayBuffer()),
+    );
+    return { source, bytes };
+  });
+
+const nextPreview = (panel: HTMLElement, previous: string) =>
+  Effect.gen(function* () {
+    yield* Effect.promise(() =>
+      expect
+        .poll(
+          () =>
+            panel.dataset.signerReady === "true" &&
+            panel.querySelector<HTMLImageElement>("[data-signer-page] img")?.src !== previous,
+          { timeout: 60000 },
+        )
+        .toBe(true),
+    );
+    return yield* previewBytes(panel);
+  });
+
+const sameBytes = (left: Uint8Array, right: Uint8Array) =>
+  left.length === right.length && left.every((byte, index) => byte === right[index]);
+
+const signButton = (panel: HTMLElement, label: string) =>
+  Array.from(
+    panel.querySelectorAll<HTMLButtonElement>('section[aria-label="Assinar"] button'),
+  ).find((button) => button.textContent?.trim().endsWith(label));
+
+it("signs with the ICP-Brasil AD-RB policy and applies the badge colour and logo", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const host = yield* mount("/rubricar-pdf");
+        const [pfx, pdf] = yield* Effect.promise(() => Promise.all([load(ecpfUrl), load(pdfUrl)]));
+        yield* waitFor(() => host.querySelector('[data-signer="rubrica"]'), 30000);
+        const panel = host.querySelector<HTMLElement>('[data-signer="rubrica"]');
+        if (panel === null) return expect.fail("Missing signer");
+        yield* loadCertificate(panel, pfx);
+        yield* chooseDocument(panel, pdf);
+        yield* waitReady(panel);
+        const initial = yield* previewBytes(panel);
+        const color = panel.querySelector<HTMLInputElement>('input[type="color"]');
+        if (color === null) return expect.fail("Missing colour control");
+        color.value = "#c2410c";
+        color.dispatchEvent(new Event("change", { bubbles: true }));
+        const coloured = yield* nextPreview(panel, initial.source);
+        expect(sameBytes(coloured.bytes, initial.bytes)).toBe(false);
+        choose(panel.querySelector<HTMLInputElement>("#signer-logo"), [yield* logoPng()]);
+        const branded = yield* nextPreview(panel, coloured.source);
+        expect(sameBytes(branded.bytes, coloured.bytes)).toBe(false);
+        const sign = signButton(panel, "Assinar");
+        if (sign === undefined) return expect.fail("Missing sign button");
+        yield* Effect.promise(() => userEvent.click(sign));
+        yield* waitFor(
+          () =>
+            panel.querySelector<HTMLAnchorElement>("[data-signer-result] a[download]")?.href ?? "",
+        );
+        const link = panel.querySelector<HTMLAnchorElement>("[data-signer-result] a[download]");
+        if (link === null) return expect.fail("Missing signed download");
+        const signed = yield* signedBytes(link);
+        expect(new TextDecoder("latin1").decode(signed).toLowerCase()).toContain(
+          icpBrasilAdRbPolicyOid,
+        );
+        const verification = yield* verify(signed);
+        expect(verification.signatures.at(-1)?.integrity).toBe("valid");
+        expect(verification.signatures.at(-1)?.coverage.kind).toBe("wholeFile");
+      }),
+    ).pipe(Effect.timeout("170 seconds")),
+  );
+}, 175000);
+
+it("signs a batch of PDFs and verifies every download", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const host = yield* mount("/assinar-pdf-em-lote");
+        const [pfx, pdf] = yield* Effect.promise(() => Promise.all([load(ecpfUrl), load(pdfUrl)]));
+        yield* waitFor(() => host.querySelector('[data-signer="lote"]'), 30000);
+        const panel = host.querySelector<HTMLElement>('[data-signer="lote"]');
+        if (panel === null) return expect.fail("Missing signer");
+        yield* loadCertificate(panel, pfx);
+        choose(panel.querySelector<HTMLInputElement>("#signer-documents"), [
+          new File([new Uint8Array(pdf)], "primeiro.pdf", { type: "application/pdf" }),
+          new File([new Uint8Array(pdf)], "segundo.pdf", { type: "application/pdf" }),
+        ]);
+        yield* waitFor(
+          () =>
+            panel
+              .querySelector('section[aria-label="Documentos"]')
+              ?.textContent?.includes("2 PDFs") ?? false,
+          30000,
+        );
+        const sign = signButton(panel, "Assinar lote");
+        if (sign === undefined) return expect.fail("Missing batch button");
+        yield* Effect.promise(() => userEvent.click(sign));
+        yield* Effect.promise(() =>
+          expect
+            .poll(() => panel.querySelectorAll("[data-signer-result] a[download]").length, {
+              timeout: 120000,
+            })
+            .toBe(2),
+        );
+        expect(panel.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(
+          "2",
+        );
+        const links = Array.from(
+          panel.querySelectorAll<HTMLAnchorElement>("[data-signer-result] a[download]"),
+        );
+        expect(links.map((link) => link.download)).toEqual([
+          "assinado-primeiro.pdf",
+          "assinado-segundo.pdf",
+        ]);
+        for (const link of links) {
+          const verification = yield* verify(yield* signedBytes(link));
+          expect(verification.signatures.at(-1)?.integrity).toBe("valid");
+        }
+        expect(
+          Array.from(panel.querySelectorAll("button")).some((button) =>
+            button.textContent?.includes("Baixar todos"),
+          ),
+        ).toBe(true);
+      }),
+    ).pipe(Effect.timeout("170 seconds")),
+  );
+}, 175000);
