@@ -130,11 +130,14 @@ it("keeps no worker memory after successive batch-200 releases", async () => {
     });
     yield* runBatch(batchCount, session);
     const baseline = yield* settledMemory;
-    const trials = [];
-    for (let trial = 0; trial < trialCount; trial += 1) {
-      const run = yield* runBatch(batchCount, session);
-      trials.push({ trial, ...run, settled: yield* settledMemory });
-    }
+    const trials = yield* Effect.forEach(
+      Array.from({ length: trialCount }, (_, trial) => trial),
+      (trial) =>
+        Effect.gen(function* () {
+          const run = yield* runBatch(batchCount, session);
+          return { trial, ...run, settled: yield* settledMemory };
+        }),
+    );
     const series = (pick: (row: (typeof trials)[number]) => number) => trials.map(pick);
     return {
       batchCount,
