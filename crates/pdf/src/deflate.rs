@@ -770,11 +770,14 @@ fn zlib_compress_with(data: &[u8], max_chain: usize, lazy: bool) -> Vec<u8> {
     let mut tokens: Vec<u32> = Vec::with_capacity(BLOCK_TOKENS.saturating_add(MAX_MATCH));
     let mut position = 0_usize;
     let mut emitted_final = false;
+    let mut pending = None;
     while position < data.len() || !emitted_final {
         let block_start = position;
         tokens.clear();
         while position < data.len() && tokens.len() < BLOCK_TOKENS {
-            let (length, distance) = matcher.longest(data, position, max_chain);
+            let (length, distance) = pending
+                .take()
+                .unwrap_or_else(|| matcher.longest(data, position, max_chain));
             if lazy {
                 matcher.insert(data, position);
                 if length < MIN_MATCH {
@@ -782,11 +785,14 @@ fn zlib_compress_with(data: &[u8], max_chain: usize, lazy: bool) -> Vec<u8> {
                     position = position.saturating_add(1);
                     continue;
                 }
-                let (next_length, _) = matcher.longest(data, position.saturating_add(1), max_chain);
-                if next_length > length {
-                    tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
-                    position = position.saturating_add(1);
-                    continue;
+                if length < NICE_MATCH {
+                    let next = matcher.longest(data, position.saturating_add(1), max_chain);
+                    if next.0 > length {
+                        tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
+                        position = position.saturating_add(1);
+                        pending = Some(next);
+                        continue;
+                    }
                 }
                 tokens.push(match_token(length, distance));
                 matcher.insert_run(data, position.saturating_add(1), length.saturating_sub(1));

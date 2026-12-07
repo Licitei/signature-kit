@@ -91,7 +91,13 @@ impl Stripe {
             block_side,
             data: vec![0; stride * source.vertical * block_side],
             source: reduced,
-            output: AreaRows::new(reduced.width, reduced.height, target.width, target.height),
+            output: AreaRows::new(
+                reduced.width,
+                reduced.height,
+                target.width,
+                target.height,
+                1,
+            ),
             stride,
             target,
         }
@@ -112,7 +118,13 @@ pub(crate) fn transcode(
     requested_quality: Option<u32>,
     color_transform: bool,
 ) -> Option<Vec<u8>> {
-    if bytes.len() < 1024 {
+    if bytes.len() < 1024
+        || output.0 == 0
+        || output.1 == 0
+        || output.0 > input.0
+        || output.1 > input.1
+        || requested_quality.is_some_and(|quality| !(1..=100).contains(&quality))
+    {
         return None;
     }
     let decoder = Decoder::new(bytes, color_transform)?;
@@ -212,6 +224,15 @@ pub(crate) fn transcode(
     } else {
         encoder.finish()
     }
+}
+
+pub(crate) fn dct_scaled_size(input: (usize, usize), target: (usize, usize)) -> (usize, usize) {
+    [1, 2, 4, 6, 8]
+        .into_iter()
+        .map(|side| ((input.0 * side).div_ceil(8), (input.1 * side).div_ceil(8)))
+        .find(|&(width, height)| target.0 <= width && target.1 <= height)
+        .filter(|&(width, height)| width * 50 <= target.0 * 51 && height * 50 <= target.1 * 51)
+        .unwrap_or(target)
 }
 
 fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> Option<()> {
@@ -426,6 +447,76 @@ mod tests {
             let score = psnr(&decoded, pixels);
             assert!(score > 43.0_f64, "scale {scale}: {score:.2} dB");
         }
+    }
+
+    #[test]
+    fn transcode_rejects_upscaling_empty_targets_and_out_of_range_quality() {
+        let source = encode(&samples(1), 90);
+        let input = (WIDTH, HEIGHT);
+        assert!(transcode(&source, 1, input, (WIDTH / 2, HEIGHT / 2), Some(75), true).is_some());
+        for (output, quality) in [
+            ((WIDTH + 1, HEIGHT), Some(75)),
+            ((WIDTH, HEIGHT * 4), None),
+            ((0, HEIGHT), Some(75)),
+            ((WIDTH, 0), None),
+            ((WIDTH / 2, HEIGHT / 2), Some(0)),
+            ((WIDTH / 2, HEIGHT / 2), Some(101)),
+            ((WIDTH / 2, HEIGHT / 2), Some(190)),
+        ] {
+            assert!(
+                transcode(&source, 1, input, output, quality, true).is_none(),
+                "{output:?} {quality:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn targets_close_to_a_reduced_idct_size_snap_to_it() {
+        assert_eq!(dct_scaled_size((1656, 2372), (1240, 1777)), (1242, 1779));
+        assert_eq!(dct_scaled_size((1654, 2329), (826, 1163)), (827, 1165));
+        assert_eq!(dct_scaled_size((1656, 2372), (1654, 2369)), (1656, 2372));
+        assert_eq!(dct_scaled_size((1656, 2372), (1100, 1600)), (1100, 1600));
+        assert_eq!(dct_scaled_size((1000, 1000), (1, 1)), (1, 1));
+    }
+
+    #[test]
+    fn optimized_huffman_tables_preserve_every_coefficient() {
+        let (width, height) = (WIDTH * 3, HEIGHT * 3);
+        let plane = Plane {
+            height,
+            horizontal: 1,
+            vertical: 1,
+            width,
+        };
+        let pixels: Vec<u8> = (0..width * height)
+            .map(|index| {
+                let (x, y) = (index % width, index / width);
+                u8::try_from((x * x / 90 + y * y / 70 + x * y / 130) % 256).unwrap()
+            })
+            .collect();
+        let mut encoder = Encoder::new(&[plane], &[], 100, usize::MAX).unwrap();
+        for rows in pixels.chunks(width * 8) {
+            encoder.row(&[plane], &[rows]).unwrap();
+        }
+        let source = encoder.finish().unwrap();
+        let size = (width, height);
+        let standard = transcode(&source, 1, size, size, None, true).unwrap();
+        let optimized = transcode(&source, 1, size, size, Some(85), true).unwrap();
+        assert!(optimized.len() < standard.len());
+        let coefficients = |bytes: &[u8]| {
+            let mut blocks = Vec::new();
+            Decoder::new(bytes, true)
+                .unwrap()
+                .decode(|event| {
+                    if let RowEvent::Block { block, .. } = event {
+                        blocks.push(*block);
+                    }
+                    Some(())
+                })
+                .unwrap();
+            blocks
+        };
+        assert_eq!(coefficients(&standard), coefficients(&optimized));
     }
 
     #[test]

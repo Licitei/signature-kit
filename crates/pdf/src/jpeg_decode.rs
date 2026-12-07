@@ -859,3 +859,277 @@ const fn has_stuffed_byte(chunk: [u8; 4]) -> bool {
     let inverted = !u32::from_be_bytes(chunk);
     inverted.wrapping_sub(0x0101_0101) & !inverted & 0x8080_8080 != 0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jpeg_dct::inverse;
+    use crate::jpeg_transcode::transcode;
+
+    const FIXTURES: [Fixture; 7] = [
+        Fixture {
+            name: "gray baseline",
+            jpeg: include_bytes!("../tests/fixtures/jpeg/gray_baseline.jpg"),
+            luma: include_bytes!("../tests/fixtures/jpeg/gray_baseline.pgm"),
+            sampling: (1, 1),
+            components: 1,
+        },
+        Fixture {
+            name: "gray progressive",
+            jpeg: include_bytes!("../tests/fixtures/jpeg/gray_progressive.jpg"),
+            luma: include_bytes!("../tests/fixtures/jpeg/gray_progressive.pgm"),
+            sampling: (1, 1),
+            components: 1,
+        },
+        Fixture {
+            name: "gray restart",
+            jpeg: include_bytes!("../tests/fixtures/jpeg/gray_restart.jpg"),
+            luma: include_bytes!("../tests/fixtures/jpeg/gray_restart.pgm"),
+            sampling: (1, 1),
+            components: 1,
+        },
+        Fixture {
+            name: "color 4:4:4",
+            jpeg: include_bytes!("../tests/fixtures/jpeg/color_444.jpg"),
+            luma: include_bytes!("../tests/fixtures/jpeg/color_444.pgm"),
+            sampling: (1, 1),
+            components: 3,
+        },
+        Fixture {
+            name: "color 4:2:2",
+            jpeg: include_bytes!("../tests/fixtures/jpeg/color_422.jpg"),
+            luma: include_bytes!("../tests/fixtures/jpeg/color_422.pgm"),
+            sampling: (2, 1),
+            components: 3,
+        },
+        Fixture {
+            name: "color 4:2:0",
+            jpeg: include_bytes!("../tests/fixtures/jpeg/color_420.jpg"),
+            luma: include_bytes!("../tests/fixtures/jpeg/color_420.pgm"),
+            sampling: (2, 2),
+            components: 3,
+        },
+        Fixture {
+            name: "color 4:2:0 progressive restart",
+            jpeg: include_bytes!("../tests/fixtures/jpeg/color_420_progressive_restart.jpg"),
+            luma: include_bytes!("../tests/fixtures/jpeg/color_420_progressive_restart.pgm"),
+            sampling: (2, 2),
+            components: 3,
+        },
+    ];
+    const HEIGHT: usize = 31;
+    const WIDTH: usize = 45;
+
+    type Edit = fn(&mut Vec<u8>);
+
+    struct Fixture {
+        components: usize,
+        jpeg: &'static [u8],
+        luma: &'static [u8],
+        name: &'static str,
+        sampling: (usize, usize),
+    }
+
+    fn decode_planes(bytes: &[u8]) -> Option<Vec<(Plane, Vec<u8>)>> {
+        let decoder = Decoder::new(bytes, true)?;
+        let mut planes: Vec<(Plane, Vec<u8>)> = decoder
+            .frame
+            .planes()
+            .map(|plane| (plane, vec![0; plane.width * plane.height]))
+            .collect();
+        let mut row = 0;
+        decoder.decode(|event| {
+            match event {
+                RowEvent::Block {
+                    block,
+                    index,
+                    quant,
+                    x,
+                    y,
+                } => {
+                    let (plane, samples) = planes.get_mut(index)?;
+                    let pixels = inverse(block, quant)?;
+                    for (dy, line) in pixels.as_chunks::<8>().0.iter().enumerate() {
+                        for (dx, &value) in line.iter().enumerate() {
+                            let (px, py) = (x * 8 + dx, (row * plane.vertical + y) * 8 + dy);
+                            if px < plane.width && py < plane.height {
+                                samples[py * plane.width + px] = value;
+                            }
+                        }
+                    }
+                }
+                RowEvent::End(index) => row = index + 1,
+            }
+            Some(())
+        })?;
+        Some(planes)
+    }
+
+    fn psnr(left: &[u8], right: &[u8]) -> f64 {
+        assert_eq!(left.len(), right.len());
+        let squared: f64 = left
+            .iter()
+            .zip(right)
+            .map(|(&a, &b)| {
+                let delta = f64::from(a) - f64::from(b);
+                delta * delta
+            })
+            .sum();
+        if squared == 0.0_f64 {
+            return f64::INFINITY;
+        }
+        (65_025.0_f64 * f64::from(u32::try_from(left.len()).unwrap()) / squared).log10() * 10.0_f64
+    }
+
+    fn with_segment(jpeg: &[u8], marker: u8, edit: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+        let mut output = jpeg[..2].to_vec();
+        let mut data = &jpeg[2..];
+        loop {
+            let code = super::marker(&mut data).unwrap();
+            let body = segment(&mut data).unwrap();
+            let mut changed = body.to_vec();
+            if code == marker {
+                edit(&mut changed);
+            }
+            output.extend_from_slice(&[255, code]);
+            output.extend_from_slice(&u16::try_from(changed.len() + 2).unwrap().to_be_bytes());
+            output.extend_from_slice(&changed);
+            if code == 0xda {
+                output.extend_from_slice(data);
+                return output;
+            }
+        }
+    }
+
+    #[test]
+    fn baseline_progressive_restart_and_subsampled_luma_match_libjpeg() {
+        for fixture in &FIXTURES {
+            let planes = decode_planes(fixture.jpeg).unwrap();
+            assert_eq!(planes.len(), fixture.components, "{}", fixture.name);
+            let (luma, samples) = &planes[0];
+            assert_eq!((luma.width, luma.height), (WIDTH, HEIGHT));
+            assert_eq!((luma.horizontal, luma.vertical), fixture.sampling);
+            let reference = fixture.luma.strip_prefix(b"P5\n45 31\n255\n").unwrap();
+            let score = psnr(samples, reference);
+            assert!(score > 45.0_f64, "{}: {score:.2} dB", fixture.name);
+            for (chroma, _) in &planes[1..] {
+                assert_eq!(chroma.width, WIDTH.div_ceil(fixture.sampling.0));
+                assert_eq!(chroma.height, HEIGHT.div_ceil(fixture.sampling.1));
+                assert_eq!((chroma.horizontal, chroma.vertical), (1, 1));
+            }
+        }
+    }
+
+    #[test]
+    fn every_truncation_is_rejected() {
+        for fixture in &FIXTURES {
+            for length in 0..fixture.jpeg.len() {
+                assert!(
+                    decode_planes(&fixture.jpeg[..length]).is_none(),
+                    "{} truncated to {length}",
+                    fixture.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn absurd_dimensions_are_rejected_before_allocation() {
+        let source = FIXTURES[1].jpeg;
+        for (width, height) in [
+            (0_u16, 31_u16),
+            (45, 0),
+            (u16::MAX, u16::MAX),
+            (20_000, 5_001),
+        ] {
+            let patched = with_segment(source, 0xc2, |body| {
+                body[1..3].copy_from_slice(&height.to_be_bytes());
+                body[3..5].copy_from_slice(&width.to_be_bytes());
+            });
+            assert!(Decoder::new(&patched, true).is_none(), "{width}x{height}");
+        }
+        let patched = with_segment(source, 0xc2, |body| {
+            body[1..5].copy_from_slice(&[0x27, 0x10, 0x27, 0x10]);
+        });
+        let decoder = Decoder::new(&patched, true).unwrap();
+        assert_eq!(
+            (decoder.frame.width, decoder.frame.height),
+            (10_000, 10_000)
+        );
+        assert!(decoder.decode(|_| Some(())).is_none());
+    }
+
+    #[test]
+    fn invalid_tables_and_frames_are_rejected() {
+        let baseline = FIXTURES[0].jpeg;
+        let color = FIXTURES[5].jpeg;
+        let cases: [(&[u8], u8, Edit); 9] = [
+            (baseline, 0xdb, |body| body[5] = 0),
+            (baseline, 0xdb, |body| body[0] = 0x10),
+            (baseline, 0xdb, |body| body.truncate(40)),
+            (baseline, 0xc4, |body| body[0] = 0x20),
+            (baseline, 0xc4, |body| body[1..17].fill(255)),
+            (baseline, 0xc4, |body| body.truncate(20)),
+            (baseline, 0xc0, |body| body[0] = 12),
+            (color, 0xc0, |body| body[7] = 0x31),
+            (color, 0xc0, |body| body[10] = 0x22),
+        ];
+        for (index, (source, marker, edit)) in cases.into_iter().enumerate() {
+            let patched = with_segment(source, marker, edit);
+            assert!(decode_planes(&patched).is_none(), "case {index}");
+        }
+        let missing_table = with_segment(baseline, 0xda, |body| body[2] = 0x33);
+        assert!(decode_planes(&missing_table).is_none());
+        let wrong_component = with_segment(baseline, 0xda, |body| body[1] = 9);
+        assert!(Decoder::new(&wrong_component, true).is_none());
+        let restart_removed = with_segment(FIXTURES[2].jpeg, 0xdd, |body| body[1] = 0);
+        assert!(decode_planes(&restart_removed).is_none());
+    }
+
+    #[test]
+    fn restart_markers_must_arrive_in_sequence() {
+        let source = FIXTURES[2].jpeg;
+        let at = source
+            .windows(2)
+            .position(|pair| pair == [255, 0xd1])
+            .unwrap();
+        let mut swapped = source.to_vec();
+        swapped[at + 1] = 0xd3;
+        assert!(decode_planes(&swapped).is_none());
+    }
+
+    #[test]
+    fn single_byte_corruption_never_panics() {
+        for fixture in &FIXTURES {
+            let header = fixture.jpeg.len() - fixture.jpeg.len() / 2;
+            for offset in (2..header).chain((header..fixture.jpeg.len()).step_by(3)) {
+                let mut corrupted = fixture.jpeg.to_vec();
+                corrupted[offset] = if offset % 2 == 0 {
+                    0xff
+                } else {
+                    corrupted[offset] ^ 1
+                };
+                drop(decode_planes(&corrupted));
+                corrupted.resize(corrupted.len().max(1024), 0);
+                let Some(decoder) = Decoder::new(&corrupted, true) else {
+                    continue;
+                };
+                let input = (decoder.frame.width, decoder.frame.height);
+                let output = match offset % 3 {
+                    0 => input,
+                    1 => (input.0.div_ceil(2), input.1.div_ceil(3)),
+                    _ => (1, 1),
+                };
+                let components = decoder.frame.planes().count();
+                drop(transcode(
+                    &corrupted,
+                    components,
+                    input,
+                    output,
+                    Some(60),
+                    true,
+                ));
+            }
+        }
+    }
+}

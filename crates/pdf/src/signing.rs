@@ -6,16 +6,16 @@ use super::form_import::{badge_form, import_form};
 use super::{
     Base, Changes, Dict, Document, Failure, Limits, MAX_ANNOTATIONS, MAX_FIELD_CHARACTERS,
     MAX_FIELD_DEPTH, MAX_FIELD_NAME, MAX_FIELD_NODES, MAX_SIGNATURE_CONTENTS, ObjRef, Object,
-    Outcome, Reader, Step, Store, Target, annotation_items, appendable, decode_text_string,
-    dict_of, field_title, field_type, next_object_number, qualify, rect_tuple, standard_font,
-    widen,
+    Outcome, Reader, Step, Store, Target, annotation_items, appendable, appendable_revision,
+    decode_text_string, dict_of, field_title, field_type, next_object_number, qualify, rect_tuple,
+    standard_font, widen,
 };
 use crate::failure::FailureCode;
 use crate::font_tables::win_ansi_unicode;
 use crate::num::f64_to_i64;
 use crate::pdf_hash::{sha256_parts, sha512_parts};
 use crate::png;
-use crate::revision::{Analysis, RevisionIndex, analyze, revision_index};
+use crate::revision::{DocumentRevisions, RevisionIndex};
 use crate::syntax::find_bytes;
 use crate::write::{incremental_update, number_object, rect_object, serialize};
 
@@ -799,19 +799,31 @@ fn field_locked(
 
 #[inline(never)]
 fn check_historical_transforms(
-    pdf: &[u8],
+    revision: &DocumentRevisions<'_>,
+    tree: &FieldTree<'_, '_>,
+    certified: bool,
     names: &[&str],
     adding_fields: bool,
     limits: &Limits,
 ) -> Outcome<()> {
-    let report = analyze(pdf, Analysis::Verification);
+    if !certified
+        && !tree
+            .fields
+            .iter()
+            .any(|field| field.signature && field.value.is_some())
+        && revision.single_revision()
+    {
+        return Ok(());
+    }
+    let pdf = revision.bytes();
+    let report = revision.verification();
     if report.failure.is_some() {
         return Err(Failure::request(
             "could not verify existing signature revisions",
         ));
     }
     let mut checked = Vec::new();
-    for signature in report.dictionaries {
+    for signature in &report.dictionaries {
         let Some([_, _, offset, length]) = signature.byte_range_values else {
             continue;
         };
@@ -825,8 +837,8 @@ fn check_historical_transforms(
             .get(..end)
             .ok_or_else(|| Failure::invalid("invalid signed revision end"))?;
         let document = Document::open(bytes, limits)?;
-        let (certified, permission) = doc_mdp(&document)?;
-        if certified && (adding_fields || !matches!(permission, Some(2 | 3))) {
+        let (signed_certified, permission) = doc_mdp(&document)?;
+        if signed_certified && (adding_fields || !matches!(permission, Some(2 | 3))) {
             return Err(Failure::new(
                 FailureCode::DocumentLocked,
                 "DocMDP forbids signing this document",
@@ -894,7 +906,16 @@ fn signature_value(
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn signature_fields(pdf: &[u8], limits: &Limits) -> Outcome<SignatureFields> {
-    let index = revision_index(pdf)?;
+    signature_fields_in(&DocumentRevisions::new(pdf), limits)
+}
+
+#[inline]
+#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
+pub fn signature_fields_in(
+    revision: &DocumentRevisions<'_>,
+    limits: &Limits,
+) -> Outcome<SignatureFields> {
+    let index = revision.index()?;
     let document = Document::open(index.current(), limits)?;
     let tree = FieldTree::read(&document, true)?;
     let (_, permission) = doc_mdp(&document)?;
@@ -1388,6 +1409,7 @@ fn operands(contents: &mut Vec<u8>, numbers: &[f64]) {
 }
 
 fn ensure_first_signature(
+    revision: &DocumentRevisions<'_>,
     document: &Document<'_>,
     tree: &FieldTree<'_, '_>,
     certified: bool,
@@ -1402,7 +1424,13 @@ fn ensure_first_signature(
             "DocMDP certification must be the first signature",
         ));
     }
-    let report = analyze(document.bytes(), Analysis::Verification);
+    let trimmed;
+    let report = if document.bytes().len() == revision.bytes().len() {
+        revision.verification()
+    } else {
+        trimmed = DocumentRevisions::new(document.bytes());
+        trimmed.verification()
+    };
     if report.failure.is_some() || !report.dictionaries.is_empty() {
         return Err(Failure::request(
             "DocMDP certification requires a document without previous signatures",
@@ -1496,18 +1524,8 @@ pub fn prepare_signature(
     payload: &[u8],
     limits: &Limits,
 ) -> Outcome<PreparedSignature> {
-    let request = Request::decode(payload)?;
-    let update = prepare_update(pdf, &request, limits)?;
-    let [_, first, second, _] = update.byte_range;
-    let first_tail = first.saturating_sub(pdf.len());
-    let second_tail = second.saturating_sub(pdf.len());
-    let parts = [
-        pdf,
-        update.appendix.get(..first_tail).unwrap_or_default(),
-        update.appendix.get(second_tail..).unwrap_or_default(),
-    ];
-    let sha256 = sha256_parts(&parts);
-    let sha512 = request.sha512.then(|| sha512_parts(&parts, false));
+    let (update, sha256, sha512) =
+        prepare_signature_parts(&DocumentRevisions::new(pdf), payload, limits)?;
     let mut bytes = Vec::with_capacity(pdf.len().saturating_add(update.appendix.len()));
     bytes.extend_from_slice(pdf);
     bytes.extend_from_slice(&update.appendix);
@@ -1519,6 +1537,29 @@ pub fn prepare_signature(
         sha256,
         sha512,
     })
+}
+
+#[inline]
+#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
+pub fn prepare_signature_parts(
+    revision: &DocumentRevisions<'_>,
+    payload: &[u8],
+    limits: &Limits,
+) -> Outcome<(PreparedUpdate, [u8; 32], Option<Vec<u8>>)> {
+    let pdf = revision.bytes();
+    let request = Request::decode(payload)?;
+    let update = prepare_update(revision, &request, limits)?;
+    let [_, first, second, _] = update.byte_range;
+    let first_tail = first.saturating_sub(pdf.len());
+    let second_tail = second.saturating_sub(pdf.len());
+    let parts = [
+        pdf,
+        update.appendix.get(..first_tail).unwrap_or_default(),
+        update.appendix.get(second_tail..).unwrap_or_default(),
+    ];
+    let sha256 = sha256_parts(&parts);
+    let sha512 = request.sha512.then(|| sha512_parts(&parts, false));
+    Ok((update, sha256, sha512))
 }
 
 #[expect(
@@ -1534,7 +1575,17 @@ pub fn prepare_signature_update(
     payload: &[u8],
     limits: &Limits,
 ) -> Outcome<PreparedUpdate> {
-    prepare_update(pdf, &Request::decode(payload)?, limits)
+    prepare_signature_update_in(&DocumentRevisions::new(pdf), payload, limits)
+}
+
+#[inline]
+#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
+pub fn prepare_signature_update_in(
+    revision: &DocumentRevisions<'_>,
+    payload: &[u8],
+    limits: &Limits,
+) -> Outcome<PreparedUpdate> {
+    prepare_update(revision, &Request::decode(payload)?, limits)
 }
 
 #[expect(
@@ -1546,6 +1597,17 @@ pub fn prepare_signature_update(
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn add_signature_fields(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
+    add_signature_fields_in(&DocumentRevisions::new(pdf), payload, limits)
+}
+
+#[inline]
+#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
+pub fn add_signature_fields_in(
+    revision: &DocumentRevisions<'_>,
+    payload: &[u8],
+    limits: &Limits,
+) -> Outcome<Vec<u8>> {
+    let pdf = revision.bytes();
     let mut reader = Reader {
         data: payload,
         pos: 0,
@@ -1554,7 +1616,7 @@ pub fn add_signature_fields(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outc
     if count == 0 {
         return Err(Failure::request("no signature fields supplied"));
     }
-    let document = appendable(pdf, limits)?;
+    let document = appendable_revision(revision, limits)?;
     let (certified, _) = doc_mdp(&document)?;
     if certified {
         return Err(Failure::new(
@@ -1614,12 +1676,17 @@ pub fn add_signature_fields(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outc
             "FieldMDP forbids changing the selected field",
         ));
     }
-    check_historical_transforms(pdf, &selected_names, true, limits)?;
+    check_historical_transforms(revision, &tree, certified, &selected_names, true, limits)?;
     incremental_update(&document, &store.changed, pdf, None).map(|(appendix, _)| appendix)
 }
 
-fn prepare_update(pdf: &[u8], request: &Request<'_>, limits: &Limits) -> Outcome<PreparedUpdate> {
-    let document = appendable(pdf, limits)?;
+fn prepare_update(
+    revision: &DocumentRevisions<'_>,
+    request: &Request<'_>,
+    limits: &Limits,
+) -> Outcome<PreparedUpdate> {
+    let pdf = revision.bytes();
+    let document = appendable_revision(revision, limits)?;
     let (certified, permission) = doc_mdp(&document)?;
     if certified && !matches!(permission, Some(2 | 3)) {
         return Err(Failure::new(
@@ -1632,7 +1699,7 @@ fn prepare_update(pdf: &[u8], request: &Request<'_>, limits: &Limits) -> Outcome
         matches!(request.selection, Selection::Existing(_)),
     )?;
     if request.certification != 0 {
-        ensure_first_signature(&document, &tree, certified)?;
+        ensure_first_signature(revision, &document, &tree, certified)?;
     }
     let title = match &request.selection {
         Selection::Create(field) => field.name,
@@ -1644,7 +1711,7 @@ fn prepare_update(pdf: &[u8], request: &Request<'_>, limits: &Limits) -> Outcome
             "FieldMDP forbids changing the selected field",
         ));
     }
-    check_historical_transforms(pdf, &[title], false, limits)?;
+    check_historical_transforms(revision, &tree, certified, &[title], false, limits)?;
     let lock = match &request.selection {
         Selection::Create(_) => request.lock.clone(),
         Selection::Existing(_) => tree
@@ -1864,7 +1931,9 @@ mod tests {
     use super::*;
     use crate::num::u64_to_f64;
     use crate::pdf_hash::{sha256, sha512};
+    use crate::revision::{Analysis, Reason, analyze};
     use crate::test_pdf::build;
+    use crate::write::{Body, incremental};
 
     fn fixture(namesake: bool) -> Vec<u8> {
         let second_title = if namesake { "Group.Child" } else { "Second" };
@@ -2011,6 +2080,110 @@ mod tests {
             second.reason,
             "DocMDP certification must be the first signature"
         );
+    }
+
+    #[test]
+    fn refuses_to_sign_when_a_later_revision_hides_escaped_certification() {
+        let limits = Limits::default();
+        let mut pdf = build(&[
+            (1, "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /Perms << /DocMDP 6 0 R >> >>".to_owned()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] >>".to_owned()),
+            (4, "<< /Fields [5 0 R] >>".to_owned()),
+            (5, "<< /FT /Sig /T (Certification) /V 6 0 R >>".to_owned()),
+            (6, "<< /Type /Sig /Byte#52ange [0000000000 0000000000 0000000000 0000000000] /Cont#65nts <3003020101> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >>".to_owned()),
+        ]);
+        let contents = find_bytes(&pdf, 0, b"<3003020101>").unwrap();
+        let end = contents + 12;
+        let start = find_bytes(&pdf, 0, b"[0000000000").unwrap();
+        let range = format!(
+            "[0000000000 {contents:010} {end:010} {:010}]",
+            pdf.len() - end
+        );
+        pdf[start..start + range.len()].copy_from_slice(range.as_bytes());
+        assert_eq!(analyze(&pdf, Analysis::Verification).dictionaries.len(), 1);
+        let document = Document::open(&pdf, &limits).unwrap();
+        let mut changes = Changes::default();
+        let mut root = Dict::default();
+        root.insert(b"Type", name(b"Catalog"));
+        root.insert(
+            b"Pages",
+            Object::Ref(ObjRef {
+                number: 2,
+                generation: 0,
+            }),
+        );
+        changes.insert(
+            1,
+            Body {
+                data: None,
+                generation: 0,
+                object: Object::Dict(root),
+            },
+        );
+        let hidden = incremental(&document, &changes).unwrap();
+        let revision = DocumentRevisions::new(&hidden);
+        assert!(revision.complete());
+        assert!(!revision.single_revision());
+        assert!(
+            signature_fields_in(&revision, &limits)
+                .unwrap()
+                .fields
+                .is_empty()
+        );
+        let denied =
+            prepare_signature_update_in(&revision, &request("Next", true, 0, false), &limits)
+                .unwrap_err();
+        assert_eq!(denied.reason, "DocMDP forbids signing this document");
+    }
+
+    fn single_revision_with_wrapped_signature(catalog: &str, field: &str) -> Vec<u8> {
+        let mut pdf = build(&[
+            (1, catalog.to_owned()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] >>".to_owned()),
+            (4, "<< /Fields [5 0 R] >>".to_owned()),
+            (5, field.to_owned()),
+            (6, "<< /Type /Sig /Byte#52ange [0000000000 0000000000 0000000000 0000000000] /Cont#65nts <3003020101> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 2 >> >>] >>".to_owned()),
+            (7, "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [0 0 0 0] /V 6 0 R >>".to_owned()),
+        ]);
+        let contents = find_bytes(&pdf, 0, b"<3003020101>").unwrap();
+        let end = contents.saturating_add(12);
+        let start = find_bytes(&pdf, 0, b"[0000000000").unwrap();
+        let range = format!("[0000000000 {contents:010} {end:010} 0000000001]");
+        pdf[start..start.saturating_add(range.len())].copy_from_slice(range.as_bytes());
+        pdf
+    }
+
+    #[test]
+    fn single_revision_skip_still_rejects_reachable_wrapped_signatures() {
+        let limits = Limits::default();
+        for (catalog, field) in [
+            (
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+                "<< /FT /Sig /T (Existing) /V 6 0 R >>",
+            ),
+            (
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+                "<< /FT /Sig /T (Existing) /Kids [7 0 R] >>",
+            ),
+        ] {
+            let pdf = single_revision_with_wrapped_signature(catalog, field);
+            let revision = DocumentRevisions::new(&pdf);
+            assert!(revision.single_revision(), "{catalog}");
+            assert_eq!(
+                analyze(&pdf, Analysis::Verification).failure,
+                Some(Reason::InvalidByteRange),
+                "{catalog}"
+            );
+            let denied =
+                prepare_signature_update_in(&revision, &request("Next", true, 0, false), &limits)
+                    .unwrap_err();
+            assert_eq!(
+                denied.reason, "could not verify existing signature revisions",
+                "{catalog}"
+            );
+        }
     }
 
     #[test]

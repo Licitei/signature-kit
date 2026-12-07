@@ -1,7 +1,7 @@
 use alloc::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 
-use super::{Entry, MAX_REVISION_WORK, RevisionIndex, SourceKind, Terminal, revision_index};
+use super::{DocumentRevisions, Entry, MAX_REVISION_WORK, RevisionIndex, SourceKind, Terminal};
 use crate::document::{Document, Page};
 use crate::edit::signing::{RevisionField, SignaturePolicy, revision_fields, signature_policies};
 use crate::failure::{Failure, FailureCode, Outcome};
@@ -711,7 +711,18 @@ fn page_dependencies_changed(old: &[Page], new: &[Page]) -> bool {
     reason = "the internal ABI retains the existing PDF operation names"
 )]
 pub fn revision_changes(pdf: &[u8], from: usize, limits: &Limits) -> Outcome<RevisionChanges> {
-    let index = revision_index(pdf)?;
+    revision_changes_in(&DocumentRevisions::new(pdf), from, limits)
+}
+
+#[inline]
+#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
+pub fn revision_changes_in(
+    revision: &DocumentRevisions<'_>,
+    from: usize,
+    limits: &Limits,
+) -> Outcome<RevisionChanges> {
+    let pdf = revision.bytes();
+    let index = revision.index()?;
     let terminal = index
         .structure
         .terminal_for_range(pdf, from)
