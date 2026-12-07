@@ -151,7 +151,11 @@ pub(crate) fn transcode(
         })
         .collect();
     let icc = decoder.icc().to_vec();
-    let mut encoder = Encoder::new(&targets, &icc, quality, bytes.len())?;
+    let mut encoder = if requested_quality.is_some() {
+        Encoder::new(&targets, &icc, quality, bytes.len())?
+    } else {
+        Encoder::standard(&targets, &icc, quality, bytes.len())?
+    };
     if input == output && luma.horizontal == factor && luma.vertical == factor {
         requantize(decoder, &targets, &mut encoder)?;
         return encoder.finish_optimized(&targets, &icc, quality, bytes.len());
@@ -203,7 +207,11 @@ pub(crate) fn transcode(
     if written != rows {
         return None;
     }
-    encoder.finish_optimized(&targets, &icc, quality, bytes.len())
+    if requested_quality.is_some() {
+        encoder.finish_optimized(&targets, &icc, quality, bytes.len())
+    } else {
+        encoder.finish()
+    }
 }
 
 fn requantize(decoder: Decoder<'_>, planes: &[Plane], encoder: &mut Encoder) -> Option<()> {
