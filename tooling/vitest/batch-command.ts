@@ -12,18 +12,23 @@ declare module "vitest/browser" {
   }
 }
 
-export const sampleBatchPageHeap = defineBrowserCommand(async ({ page }) => {
-  const session = await page.context().newCDPSession(page);
-  try {
-    await session.send("Performance.enable");
-    const { metrics } = await session.send("Performance.getMetrics");
-    const heap = metrics.find(({ name }) => name === "JSHeapUsedSize");
-    assert.ok(heap !== undefined, "Chromium did not report page JS heap usage.");
-    return heap.value;
-  } finally {
-    await session.detach();
-  }
-});
+export const sampleBatchPageHeap = defineBrowserCommand(({ page }) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* Effect.acquireRelease(
+          Effect.promise(() => page.context().newCDPSession(page)),
+          (session) => Effect.promise(() => session.detach()),
+        );
+        yield* Effect.promise(() => session.send("Performance.enable"));
+        const { metrics } = yield* Effect.promise(() => session.send("Performance.getMetrics"));
+        const heap = metrics.find(({ name }) => name === "JSHeapUsedSize");
+        assert.ok(heap !== undefined, "Chromium did not report page JS heap usage.");
+        return heap.value;
+      }),
+    ),
+  ),
+);
 
 export const runBatchResume = defineBrowserCommand(({ page }) =>
   Effect.runPromise(

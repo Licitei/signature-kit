@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,7 +10,6 @@ import { createReleaseProject, runReleaseCli } from "./tegami.mts";
 
 const temporaryRoots: string[] = [];
 const originalCi = process.env.CI;
-const originalFetch = globalThis.fetch;
 
 const createTempWorkspace = async (): Promise<string> => {
   const root = await mkdtemp(join(tmpdir(), "signature-kit-tegami-"));
@@ -45,9 +45,35 @@ const writeChangelog = async (root: string): Promise<void> => {
     '---\npackages:\n  "@fixture/package": patch\n---\n\n## Fixed release\n\nRelease fixture.\n',
   );
 };
+const missingPackagesRegistry = (root: string) =>
+  Effect.gen(function* () {
+    const requests: string[] = [];
+    const server = yield* Effect.acquireRelease(
+      Effect.callback<ReturnType<typeof createServer>>((resume) => {
+        const server = createServer((request, response) => {
+          requests.push(request.url ?? "");
+          response.writeHead(404).end();
+        });
+        server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
+      }),
+      (server) =>
+        Effect.callback<void>((resume) => {
+          server.close(() => resume(Effect.void));
+          server.closeAllConnections();
+        }),
+    );
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      return yield* Effect.die("The registry server has no TCP address.");
+    }
+    yield* Effect.promise(() =>
+      writeFile(join(root, ".npmrc"), `registry=http://127.0.0.1:${address.port}/\n`),
+    );
+    return requests;
+  });
+
 const resetProcessState = (): void => {
   process.exitCode = undefined;
-  globalThis.fetch = originalFetch;
   if (originalCi === undefined) {
     delete process.env.CI;
   } else {
@@ -107,11 +133,16 @@ describe("Tegami release guards", () => {
   it("rejects replacing a pending lock", async () => {
     const root = await createTempWorkspace();
     await writeChangelog(root);
-    const project = createReleaseProject(root);
-    await (await project.draft()).apply();
-    globalThis.fetch = async () => new Response(null, { status: 404 });
-
-    await runReleaseCli(project, ["version"]);
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* missingPackagesRegistry(root);
+          const project = createReleaseProject(root);
+          yield* Effect.promise(async () => (await project.draft()).apply());
+          yield* Effect.promise(() => runReleaseCli(project, ["version"]));
+        }),
+      ),
+    );
 
     expect(process.exitCode).toBe(1);
   });
@@ -119,15 +150,23 @@ describe("Tegami release guards", () => {
   it("validates a generated plan before the publish command", async () => {
     const root = await createTempWorkspace();
     await writeChangelog(root);
-    const project = createReleaseProject(root);
-    await (await project.draft()).apply();
-    globalThis.fetch = async () => new Response(null, { status: 404 });
-
     delete process.env.CI;
-    await runReleaseCli(project, ["publish", "--dry-run"]);
+    const { status, requests } = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const requests = yield* missingPackagesRegistry(root);
+          const project = createReleaseProject(root);
+          yield* Effect.promise(async () => (await project.draft()).apply());
+          yield* Effect.promise(() => runReleaseCli(project, ["publish", "--dry-run"]));
+          const { status } = yield* Effect.promise(() => project.getPublishStatus());
+          return { status, requests };
+        }),
+      ),
+    );
 
     expect(process.exitCode).toBeUndefined();
-    expect((await project.getPublishStatus()).status).toBe("pending");
+    expect(requests).toContain(`/${encodeURIComponent("@fixture/package")}`);
+    expect(status).toBe("pending");
   });
 
   it("keeps the parseable workflow gates ordered before real publish", async () => {

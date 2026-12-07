@@ -12,8 +12,9 @@ declare module "vitest" {
     probedSigningWorkerUrl: string;
     baselineSigningWorkerUrl: string | undefined;
     bundleSizes: Record<string, Record<string, number>>;
-    benchmarkWorkers: number;
     benchmarkLegacyPfxUrl: string;
+    benchmarkBaselineDirectory: string | undefined;
+    benchmarkSaveBaselineDirectory: string | undefined;
   }
 }
 
@@ -21,8 +22,6 @@ const root = path.resolve(import.meta.dirname, "../..");
 const output = path.join(root, ".cache/bench-v2/worker-bundle");
 const base = "/__signature-kit-worker-bundle";
 const legacyPfxUrl = "/legacy.p12";
-const baseline = process.env.SIGNATURE_KIT_BENCH_BASELINE;
-const saveBaseline = process.env.SIGNATURE_KIT_BENCH_SAVE_BASELINE;
 
 const coldBootProbe = (): Plugin => ({
   name: "signature-kit-cold-boot-probe",
@@ -69,7 +68,7 @@ const coldBootProbe = (): Plugin => ({
   },
 });
 
-export const benchmarkWorkerAssets = (): Plugin => ({
+export const benchmarkWorkerAssets = (baseline: string | undefined): Plugin => ({
   name: "signature-kit-benchmark-worker-assets",
   configureServer(server) {
     server.middlewares.use(base, (request, response, next) => {
@@ -156,6 +155,8 @@ const bundle = async (entry: string, directory = entry, plugins: Plugin[] = []) 
 };
 
 export default async function setup(project: TestProject) {
+  const { benchmarkBaselineDirectory: baseline, benchmarkSaveBaselineDirectory: saveBaseline } =
+    project.getProvidedContext();
   await rm(output, { recursive: true, force: true });
   try {
     const sizes = {
@@ -204,7 +205,6 @@ export default async function setup(project: TestProject) {
     project.provide("bundledSigningWorkerUrl", `${base}/signing-worker/worker.js`);
     project.provide("bundleSizes", sizes);
     project.provide("probedSigningWorkerUrl", `${base}/signing-probe/worker.js`);
-    project.provide("benchmarkWorkers", Number(process.env.SIGNATURE_KIT_BENCH_WORKERS ?? "7"));
   } catch (error) {
     await rm(output, { recursive: true, force: true });
     throw error;

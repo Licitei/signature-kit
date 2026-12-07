@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { inject } from "vitest";
 import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
@@ -61,7 +62,7 @@ const fingerprint = (bytes: Uint8Array) =>
 
 const saveBadge = (variant: "full" | "compact", pdf: Uint8Array) =>
   Effect.promise(async () => {
-    const dir = process.env.SIGNATURE_KIT_BADGE_ARTIFACTS;
+    const dir = inject("badgeArtifactsDirectory");
     if (dir !== undefined) await writeFile(`${dir}/${variant}.pdf`, pdf);
   });
 
