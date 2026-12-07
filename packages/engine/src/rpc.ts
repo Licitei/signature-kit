@@ -6,6 +6,10 @@ import {
   PdfCorePrepareSignatureRequestSchema,
   PdfCoreOptimizeOptionsSchema,
   PdfCoreOptimizeStatsSchema,
+  PdfCoreSplitOptionsSchema,
+  PdfCoreSplitPlanSchema,
+  PdfCoreTransformOptionsSchema,
+  PdfCoreTransformStepsSchema,
   PdfCoreTextOccurrenceSchema,
   PdfCoreRevisionChangesSchema,
   PdfCoreSignatureFieldsSchema,
@@ -28,6 +32,8 @@ export const RpcMethod = Schema.Literals([
   "DocumentsRelease",
   "PdfInspect",
   "PdfOptimize",
+  "PdfTransform",
+  "PdfSplit",
   "PdfCompose",
   "PdfRenderPage",
   "A1Open",
@@ -62,6 +68,8 @@ const SpanName = Schema.Union([
     "local.pdf.open",
     "local.pdf.inspect",
     "local.pdf.optimize",
+    "local.pdf.transform",
+    "local.pdf.split",
     "local.pdf.renderPage",
     "local.pdf.prepare",
     "local.pdf.prewarm",
@@ -217,6 +225,31 @@ export const PdfOptimizeResultSchema = Schema.Struct({
   stats: PdfCoreOptimizeStatsSchema,
 });
 export type PdfOptimizeResult = (typeof PdfOptimizeResultSchema)["Type"];
+
+export const PdfTransformInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  steps: PdfCoreTransformStepsSchema,
+  options: Schema.optional(PdfCoreTransformOptionsSchema),
+});
+export type PdfTransformInput = (typeof PdfTransformInputSchema)["Type"];
+
+export const PdfTransformResultSchema = Schema.Struct({
+  revision: RevisionRef,
+});
+export type PdfTransformResult = (typeof PdfTransformResultSchema)["Type"];
+
+export const PdfSplitInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  plan: PdfCoreSplitPlanSchema,
+  options: Schema.optional(PdfCoreSplitOptionsSchema),
+});
+export type PdfSplitInput = (typeof PdfSplitInputSchema)["Type"];
+
+export const PdfSplitResultSchema = Schema.Struct({
+  revisions: Schema.NonEmptyArray(RevisionRef),
+  overBudget: Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export type PdfSplitResult = (typeof PdfSplitResultSchema)["Type"];
 
 export const PdfRenderInputSchema = Schema.Struct({
   handle: Handle,
@@ -501,6 +534,8 @@ export const LocalErrorCode = Schema.Literals([
   "unknownHandle",
   "pdfInspectFailed",
   "pdfOptimizeFailed",
+  "pdfTransformFailed",
+  "pdfSplitFailed",
   "pdfComposeFailed",
   "pdfRenderFailed",
   "invalidPageIndex",
@@ -555,6 +590,8 @@ export const localErrorMessages = {
   pdfComposeFailed: "The PDF could not be composed.",
   pdfInspectFailed: "The PDF page geometry could not be read.",
   pdfOptimizeFailed: "The PDF could not be optimized.",
+  pdfTransformFailed: "The PDF pages could not be transformed.",
+  pdfSplitFailed: "The PDF could not be split.",
   pdfRenderFailed: "The PDF page could not be rendered.",
   invalidPageIndex: "The PDF page index is outside the document.",
   renderTooLarge: "The PDF page exceeds the raster size limit at this scale.",
@@ -758,6 +795,16 @@ export const LocalRpcs = RpcGroup.make(
   Rpc.make("PdfOptimize", {
     payload: PdfOptimizeInputSchema,
     success: PdfOptimizeResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfTransform", {
+    payload: PdfTransformInputSchema,
+    success: PdfTransformResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfSplit", {
+    payload: PdfSplitInputSchema,
+    success: PdfSplitResultSchema,
     error: LocalError,
   }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
   Rpc.make("PdfRenderPage", {

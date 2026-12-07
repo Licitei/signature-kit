@@ -136,7 +136,19 @@ import { loadPdfCoreNode } from "@signature-kit/engine/wasm/node";
 const core = await loadPdfCoreNode();
 const { pages } = await core.document(pdf);
 const chunk = await core.merge([{ pdf, pageIndexes: [0, 1] }]);
+const turned = await core.transform(pdf, [
+  { op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] },
+]);
+const pieces = await core.split(pdf, { kind: "everyPages", pages: 10 });
 ```
+
+`transform` applies page steps in order. `select` and `delete` take inclusive page ranges. `reorder` is a permutation of every page. `rotate` adds 90, 180, or 270 degrees to the rotation the page already has, including rotation inherited from a parent node. `crop` sets the CropBox to a rectangle in PDF user space and rejects a box outside the resolved MediaBox. `flatten` paints each non-signature widget's normal appearance into the page content and removes those fields. Empty signature fields remain available by default. `insertBlank` inserts a page at an index, with an explicit size or the neighbouring page's media box. `split` returns standalone documents for `everyPages`, explicit `ranges`, or `maxBytes`, each with `{ bytes, overBudget }`.
+
+`maxBytes` groups pages from an estimate, then measures the written file. For each page the estimate is the encoded length of every stream the page reaches (content, resources, fonts, images, and appearances) plus 48 bytes for each other reachable object. Filters are not decoded. An object shared by pages in the same output is counted once, on the first page that reaches it. Each output reserves 4096 bytes for the catalog, page tree, and cross-reference table. When a written output exceeds the budget, the group is rewritten into smaller documents until each one fits. A single page that is larger than the budget by itself is emitted alone and flagged with `overBudget`.
+
+Signed PDFs fail with `pdfCore.SIGNED_PDF`. Pass `invalidateSignatures: true` to allow the rewrite. The same option lets `flatten` remove signature widgets.
+
+Use `PdfEngine.transform(revision, steps, options?)` or `LocalClient.transformPdf(revision, steps, options?)` to get `{ revision }`. Use `PdfEngine.split(revision, plan, options?)` or `LocalClient.splitPdf(revision, plan, options?)` to get `{ revisions, overBudget }`. The outputs are immutable revision handles, and `overBudget` lists zero-based indexes into `revisions`. Release the returned handles when you no longer need them.
 
 In the browser use `loadPdfCoreBrowser()` from `@signature-kit/engine/wasm/promise`. Load the client once and reuse it. Each method has the same arguments and result as the `PdfCore` method of the same name, and rejects with the `PdfCoreError` (`error.code` is a `PdfCoreErrorCodeValue`). `effect` is installed as a dependency of this package; the app does not import it.
 
