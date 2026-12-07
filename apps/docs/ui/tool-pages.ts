@@ -681,7 +681,7 @@ const docs = {
   batch: {
     label: "Assinatura em lote",
     hint: "Preparação e confirmação de vários PDFs no runtime local.",
-    href: "/docs/batch",
+    href: "/docs/signing/batch",
   },
 } satisfies Record<string, ToolPageLink>;
 

@@ -1,0 +1,47 @@
+---
+title: Renderizar páginas
+description: "Transforme páginas de PDF em imagens no worker e desenhe-as em um canvas, sem pdf.js."
+---
+
+O motor renderiza páginas no próprio worker e devolve os pixels para a página. No navegador, `paintPage` de `@signature-kit/browser/viewer` pede a renderização e desenha o resultado em um `HTMLCanvasElement` ou `OffscreenCanvas`:
+
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import { paintPage, pdfToCanvasRect } from "@signature-kit/browser/viewer";
+import { Effect } from "effect";
+
+const preview = (pdf: Uint8Array, canvas: HTMLCanvasElement) =>
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const { handle } = yield* Effect.acquireRelease(client.openDocument(pdf), ({ handle }) =>
+      client.releaseDocument(handle).pipe(Effect.ignore),
+    );
+    const { pageCount, pages } = yield* client.inspectPdf(handle);
+    const viewport = yield* paintPage(canvas, { handle, pageIndex: 0, scale: 1.5, rotation: 90 });
+    const widgetPixels = pdfToCanvasRect(viewport, [40, 30, 100, 65]);
+    return { pageCount, pages, widgetPixels };
+  }).pipe(Effect.scoped);
+```
+
+## Coordenadas [#coordinates]
+
+Os índices de página começam em zero. A inspeção informa a MediaBox e a CropBox no espaço do PDF e a rotação própria de cada página. `scale` é a quantidade de pixels do canvas por unidade do PDF, e `rotation` soma quartos de volta no sentido horário à rotação da página.
+
+O `viewport` retornado mapeia o espaço do PDF para o canvas. `pdfToCanvasRect` converte um retângulo `[x0, y0, x1, y1]` do PDF para pixels, e `canvasToPdfRect` faz o caminho inverso. Se você escalar o canvas com CSS, aplique essa escala à parte ao posicionar HTML sobre ele.
+
+## Pixels diretos [#pixels]
+
+`LocalClient.renderPage({ handle, pageIndex, scale })` também está disponível. Ele retorna a largura, a altura, a matriz do viewport e um `ImageBitmap` com fundo branco opaco. Uma imagem pode ter até 8.192 pixels de lado e 16.777.216 pixels no total; acima disso, a chamada falha com `renderTooLarge` e você pode tentar de novo em uma escala menor.
+
+## Display lists [#display-lists]
+
+Fora do worker, `PdfCore.renderPages(pdf, { pageIndexes, scale })` devolve listas de desenho compactas, e `@signature-kit/engine/wasm/canvas` as pinta com Canvas 2D. Assim a decodificação de JPEG e a rasterização com anti-aliasing ficam no navegador, e o módulo WebAssembly continua pequeno:
+
+```ts
+import { renderDisplayListImage } from "@signature-kit/engine/wasm/canvas";
+
+const lists = yield* core.renderPages(pdf, { pageIndexes: [0], scale: 150 / 72 });
+const thumbnail = yield* renderDisplayListImage(lists[0]);
+```
+
+`renderDisplayListImage` pinta em um `OffscreenCanvas` com fundo branco e gera um `Blob` PNG por padrão (ou JPEG e WebP com `quality`). O renderizador cobre caminhos, recortes, todos os espaços de cor do PDF, Form XObjects, imagens, sombreamentos axiais e radiais, fontes TrueType, CFF, OpenType, Type 1 e Type 3 incorporadas e as aparências das anotações. Imagens JPX e JBIG2 aparecem como um retângulo cinza neutro.

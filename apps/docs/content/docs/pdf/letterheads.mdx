@@ -1,0 +1,43 @@
+---
+title: Papel timbrado
+description: "Monte propostas em papel timbrado a partir dos dados da empresa, com cinco modelos prontos."
+---
+
+`@signature-kit/engine/letterheads` gera o cabeçalho, o rodapé e o tema de um documento em papel timbrado a partir de um `Brand`. Os modelos são `classic`, `topBand`, `sideStripe`, `minimal` e `formal`.
+
+Cada modelo coloca o timbre completo na primeira página e um cabeçalho reduzido nas seguintes. O rodapé traz o CNPJ, o endereço e "Página X de Y". O logo mantém a proporção dentro de uma caixa fixa; sem logo, o modelo desenha uma marca com as iniciais da empresa. O texto sobre a faixa de cor é branco ou na cor de tinta, o que atingir contraste WCAG AA (4,5:1) com a cor da faixa.
+
+```ts
+import { compose, Paragraph } from "@signature-kit/engine/compose";
+import { Brand, letterhead, letterheadDocument } from "@signature-kit/engine/letterheads";
+import { Effect, Schema } from "effect";
+
+declare const logoPng: Uint8Array;
+
+const pdf = Effect.gen(function* () {
+  const brand = yield* Schema.decodeUnknownEffect(Brand)({
+    name: "Axen Engenharia e Construções Ltda.",
+    cnpj: "11.222.333/0001-81",
+    address: "Av. Paulista, 1578, 12º andar — São Paulo/SP — CEP 01310-200",
+    contact: { phone: "+55 11 3456-7890", email: "licitacoes@axen.com.br" },
+    logo: { bytes: logoPng, width: 720, height: 200 },
+    colors: { primary: "#10344a", secondary: "#d66c26" },
+    tagline: "Obras públicas, saneamento e infraestrutura urbana",
+  });
+  const furniture = letterhead("topBand", brand);
+  return yield* compose(letterheadDocument(furniture, [Paragraph("Proposta de preços.")]), {
+    theme: furniture.theme,
+  });
+});
+```
+
+## Dados da empresa [#brand]
+
+- `Brand` valida os dígitos verificadores do CNPJ, inclusive no formato alfanumérico.
+- `logo.width` e `logo.height` são o tamanho intrínseco da imagem em pixels.
+- `colors.primary`, `secondary` e `neutral` alimentam os tokens da paleta quando você passa `furniture.theme` para `compose`.
+- Defina `fontFamily` apenas junto com as `fonts` correspondentes nas opções de `compose`.
+
+## Corpo próprio [#body]
+
+`letterhead` retorna `{ page, theme }`. Se você já montou o corpo, use `Page(children, furniture.page)` diretamente em vez de `letterheadDocument`. No navegador, passe o documento resultante para `LocalClient.composePdf({ document })`, como na [composição de PDF](/docs/pdf/compose).
