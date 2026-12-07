@@ -4,7 +4,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Licitei/signature-kit.git"
+    "url": "git+https://github.com/Licitei/signature-kit.git"
   },
   "files": [
     "dist",
@@ -135,6 +135,9 @@
     "binaryen": "130.0.0",
     "pdfjs-dist": "6.3.289"
   },
+  "engines": {
+    "node": ">=24"
+  },
   "nx": {
     "targets": {
       "build-wasm": {
@@ -201,13 +204,6 @@
           "{projectRoot}/assets/fonts/**/*",
           "{projectRoot}/scripts/build-compose-fonts.ts"
         ]
-      },
-      "npm-pack": {
-        "executor": "nx:run-commands",
-        "options": {
-          "command": "bun pm pack --dry-run",
-          "cwd": "{projectRoot}"
-        }
       },
       "npm-publish": {
         "executor": "nx:run-commands",

@@ -941,3 +941,9 @@ it("compares vector badge and text-only signing in paired Chromium trials", asyn
   console.info(json);
   await commands.writeBenchmark("signing-badge", json);
 }, 900_000);
+
+it("keeps the tools worker JavaScript within budget", () => {
+  const worker = inject("bundleSizes").worker?.["worker.js"] ?? 0;
+  expect(worker, "tools worker entry bytes").toBeGreaterThan(0);
+  expect(worker, "tools worker entry bytes").toBeLessThanOrEqual(1_096_300);
+});
