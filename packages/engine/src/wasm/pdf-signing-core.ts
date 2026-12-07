@@ -5,7 +5,6 @@ import { digestAlgorithm } from "../crypto/config.js";
 import {
   PdfCoreError,
   PdfCoreErrorCodeValue,
-  PdfSigningExportsSchema,
   PdfCoreFindTextOptionsSchema,
   PdfCoreFindTextSchema,
   PdfCoreInspectionSchema,
@@ -24,8 +23,9 @@ import {
   PdfCoreSignatureFailureSchema,
   PdfCoreSignatureReportSchema,
 } from "./config.js";
+import { PdfSigningExportsSchema } from "./abi.js";
+import type { PdfSigningExports } from "./abi.js";
 import type {
-  PdfSigningExports,
   PdfCoreValidationData,
   PdfCoreFindText,
   PdfCoreFindTextOptions,

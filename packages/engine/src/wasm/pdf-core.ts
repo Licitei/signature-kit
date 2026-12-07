@@ -11,7 +11,6 @@ import {
   PdfCoreEditOptionsSchema,
   PdfCoreError,
   PdfCoreErrorCodeValue,
-  PdfCoreExportsSchema,
   PdfCoreFieldNameFailureSchema,
   PdfCoreMergeOptionsSchema,
   PdfCoreMergeSourcesSchema,
@@ -36,6 +35,7 @@ import {
   PdfCoreTextSchema,
   PdfCoreWinAnsiFontSchema,
 } from "./config.js";
+import { PdfCoreExportsSchema } from "./abi.js";
 import type {
   PdfCoreBook,
   PdfCoreBookPlan,
