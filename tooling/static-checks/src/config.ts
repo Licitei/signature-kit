@@ -12,6 +12,7 @@ export const checkedExtensions: Record<string, true> = {
 export const skippedSegments: Record<string, true> = {
   ".next": true,
   dist: true,
+  "dist-ui": true,
   node_modules: true,
   outputs: true,
   target: true,
