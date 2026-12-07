@@ -2,8 +2,7 @@ import * as stylex from "@stylexjs/stylex";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import type { Scope } from "effect";
-import type { ContentNode, ReleaseCover } from "./content";
-import { renderContent } from "./render-content";
+import type { ReleaseCover } from "./content";
 import { brandMark } from "./home";
 import { prose } from "./styles/prose";
 import { cx } from "./styles";
@@ -14,7 +13,6 @@ type ChangelogEntry = {
   readonly href: string;
   readonly title: string;
   readonly date: string;
-  readonly nodes: ContentNode[];
   readonly packages?: { readonly [name: string]: { readonly version: string } } | undefined;
   readonly cover?: ReleaseCover | undefined;
 };
@@ -607,6 +605,7 @@ export const releaseView = <Msg>(
     release: ReturnType<typeof groupReleases<ChangelogEntry>>[number];
     formatDate: (value: string) => string;
     linkTitles: boolean;
+    body: (slug: string) => View.Input<Msg>;
   },
 ): View.Input<Msg, Scope.Scope> =>
   h.article
@@ -674,14 +673,7 @@ export const releaseView = <Msg>(
                         .children(entry.title)
                     : entry.title,
                 ),
-              h.div.attr("class", cx(prose.releaseBody)).children(
-                ...renderContent(
-                  entry.nodes.filter(
-                    (node, nodeIndex) => !(nodeIndex === 0 && node.type === "heading"),
-                  ),
-                  h,
-                ),
-              ),
+              h.div.attr("class", cx(prose.releaseBody)).children(input.body(entry.slug)),
             ),
         ),
       ),

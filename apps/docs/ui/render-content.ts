@@ -2,10 +2,7 @@ import { Component } from "@effect/ui";
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import type { Scope } from "effect";
-import GithubSlugger from "github-slugger";
-import { toString } from "mdast-util-to-string";
 import type { ContentNode } from "./content";
-import { expressionText } from "./content";
 import { codeBlock, codeKey } from "./highlight";
 import { mermaidView } from "./mermaid";
 import { prose } from "./styles/prose";
@@ -33,7 +30,6 @@ const BatchDemo = Component.lazy("BatchDemo", () =>
 const embeds = ["ComposePreview", "BatchDemo"];
 
 export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
-  const slugger = new GithubSlugger();
   const embedCount = new Map<string, number>();
   const embedKey = (name: string) => {
     const count = embedCount.get(name) ?? 0;
@@ -162,13 +158,7 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
             ...last,
             value: last.value?.slice(0, marker.index),
           };
-        let id = marker?.[1];
-        if (id !== undefined) {
-          const base = id;
-          let suffix = 0;
-          while (Object.hasOwn(slugger.occurrences, id)) id = `${base}-${++suffix}`;
-          slugger.occurrences[id] = 0;
-        } else id = slugger.slug(toString({ type: "root", children: headingChildren }));
+        const id = marker?.[1];
         const heading = render(headingChildren);
         const style =
           node.depth === 1 ? cx(prose.h1) : node.depth === 2 ? cx(prose.h2) : cx(prose.h3);
@@ -352,9 +342,7 @@ export const renderContent = <Msg>(nodes: ContentNode[], h: Html.H<Msg>) => {
         }
       }
       case "mdxTextExpression":
-      case "mdxFlowExpression": {
-        return expressionText(node);
-      }
+      case "mdxFlowExpression":
       case "definition":
       case "footnoteDefinition":
       case "footnoteReference":

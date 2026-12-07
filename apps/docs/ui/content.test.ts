@@ -2,13 +2,8 @@ import { describe, expect, it } from "vitest";
 import { Effect, Schema } from "effect";
 import { UiSchema } from "@effect/ui";
 import { Html, HtmlServer } from "@effect/ui/html";
-import {
-  contentPaths,
-  docsNavigation,
-  parseContent,
-  resolveContent,
-  tableOfContents,
-} from "./content";
+import { contentPaths, docsNavigation, resolveContent } from "./content";
+import { parseContent } from "./content-compile";
 import { renderContent } from "./render-content";
 import { handleServerRequest, renderPage } from "./entry.server";
 
@@ -184,7 +179,7 @@ describe("Effect UI content", () => {
   it("builds a table of contents whose ids match the rendered heading anchors", async () => {
     const source =
       "---\ntitle: Toc\n---\n\n## Same\n\n### Nested only\n\n## First [#same]\n\n## Same\n\n<Callout>\n\n## Inside callout\n\n</Callout>\n\n## Último [#Mixed.ID]";
-    const toc = tableOfContents(parseContent(source).nodes);
+    const toc = parseContent(source).toc;
     expect(toc).toEqual([
       { id: "same", title: "Same" },
       { id: "same-1", title: "First" },
@@ -229,7 +224,9 @@ describe("Effect UI content", () => {
     expect(parseContent("---\ntitle: Docs without a date\n---\n").title).toBe(
       "Docs without a date",
     );
-    await expectInvalid("---\ntitle: Example\n---\n\n{danger()}", "Unsupported MDX expression");
+    expect(() => parseContent("---\ntitle: Example\n---\n\n{danger()}")).toThrow(
+      "Unsupported MDX expression",
+    );
     await expectInvalid(
       "---\ntitle: Example\n---\n\n<Card title={danger()} />",
       "Unsupported attributes on Card",

@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect";
 import { UiSchema } from "@effect/ui";
 import { Html, HtmlServer } from "@effect/ui/html";
 import { searchDocs } from "./search";
-import { parseContent } from "./content";
+import { parseContent } from "./content-compile";
 import { renderContent } from "./render-content";
 import { renderPage } from "./entry.server";
 

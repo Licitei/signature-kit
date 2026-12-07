@@ -15,9 +15,8 @@ import { FluidHover } from "./hover";
 import { articles, blogTags, articleCrop, resolveArticle, tagSlug } from "./articles";
 import type { ArticleSection } from "./articles";
 import { groupReleases, releaseView } from "./changelog";
-import { docsNavigation, readingMinutes, resolveContent, tableOfContents } from "./content";
+import { contentView, docsNavigation, resolveContent } from "./content";
 import { submitFeedbackEffect, submitTextFeedbackEffect } from "./feedback";
-import { renderContent } from "./render-content";
 import { searchDocs } from "./search";
 import {
   CopyHome,
@@ -40,13 +39,25 @@ import { AppRoute, homePath, pagePath } from "./routes";
 import { siteOrigin } from "./site-origin";
 import { cx } from "./styles";
 import { ApplyTheme, LoadTheme, Theme } from "./theme";
-import { Signer } from "./signer/component";
 import { FaqIndex, toolLanding, toolPageAt, toolPages } from "./tool-pages";
 import { toolWidget } from "./tool-view";
 import { overlay as overlayStyles } from "./styles/overlay";
 import { prose } from "./styles/prose";
 import { shell } from "./styles/shell";
 import { tokens } from "./styles/tokens.stylex";
+
+const SignerPanel = Component.lazy("SignerPanel", () =>
+  import("./signer/component").then((module) => module.Signer),
+);
+
+const lazyFallback = <Msg>(h: Html.H<Msg>, result: { readonly _tag: "Initial" | "Failure" }) =>
+  h.div
+    .attr("aria-busy", result._tag === "Initial" ? "true" : "false")
+    .children(
+      result._tag === "Failure"
+        ? "Não foi possível carregar a ferramenta. Recarregue a página."
+        : null,
+    );
 
 export const OverlayKind = Schema.Literals(["signer", "menu", "search"]);
 export type OverlayKind = typeof OverlayKind.Type;
@@ -888,11 +899,15 @@ export const App = AppDef.make({
       ? docsNavigation().find((group) => group.links.some((link) => link.href === derived.path))
           ?.title
       : undefined;
-    const toc = docsContent !== undefined ? tableOfContents(docsContent.nodes) : [];
+    const toc = docsContent?.toc ?? [];
     const results = searchResultsOf(model.query);
 
     const signerPanel = (preset?: "lote" | "rubrica") =>
-      Signer(h, { key: "page", props: { preset: preset ?? "rapida", files: [] } });
+      SignerPanel(h, {
+        key: preset ?? "rapida",
+        props: { preset: preset ?? "rapida", files: [] },
+        fallback: (result) => lazyFallback(h, result),
+      });
 
     const pageMenuLabel: Record<
       PageMenuItem,
@@ -1240,6 +1255,8 @@ export const App = AppDef.make({
                         release,
                         formatDate,
                         linkTitles: article === undefined,
+                        body: (slug) =>
+                          contentView(h, "changelog", slug, { skipLeadingHeading: true }),
                       }),
                     ),
                   ),
@@ -1254,7 +1271,7 @@ export const App = AppDef.make({
                         meta: [
                           article.author ?? "",
                           article.date !== "" ? formatDate(article.date) : "",
-                          `${readingMinutes(article.nodes)} min de leitura`,
+                          `${article.readingMinutes} min de leitura`,
                         ]
                           .filter((part) => part !== "")
                           .join(" · "),
@@ -1267,7 +1284,7 @@ export const App = AppDef.make({
                         .children(
                           h.div
                             .attr("class", cx("docs-content", prose.postBody))
-                            .children(...renderContent(article.nodes, h)),
+                            .children(contentView(h, "blog", derived.articleSlug ?? "")),
                         ),
                     ]
                   : [
@@ -1304,7 +1321,7 @@ export const App = AppDef.make({
                                         .children(
                                           [
                                             entry.date !== "" ? formatDate(entry.date) : "",
-                                            `${readingMinutes(entry.nodes)} min de leitura`,
+                                            `${entry.readingMinutes} min de leitura`,
                                           ]
                                             .filter((part) => part !== "")
                                             .join(" · "),
@@ -1353,7 +1370,7 @@ export const App = AppDef.make({
                           .children(
                             h.div
                               .attr("data-feedback-content", "")
-                              .children(...renderContent(docsContent.nodes, h)),
+                              .children(contentView(h, "docs", derived.docsSlug)),
                             feedbackSection(h, model),
                           ),
                         ...(toc.length > 1
@@ -1425,9 +1442,10 @@ export const App = AppDef.make({
         content: () =>
           h.div.attr("data-overlay-panel", "").children(
             model.overlayKind === "signer"
-              ? Signer(h, {
+              ? SignerPanel(h, {
                   key: `overlay-${model.signerDrop}`,
                   props: { preset: "rapida", files: model.droppedPdfs },
+                  fallback: (result) => lazyFallback(h, result),
                 })
               : null,
           ),
