@@ -550,11 +550,19 @@ fn data_codewords(data: &[u8], level: Level) -> Result<(usize, Vec<u8>), CodeErr
     }
     let mode = Mode::detect(data);
     let payload = payload(data, mode)?;
+    let mut header = Vec::with_capacity(12);
+    if !data.is_ascii() {
+        append(&mut header, 0b0111, 4);
+        append(&mut header, 26, 8);
+    }
     for version in 1..=40_usize {
         let count_bits = mode.count_bits(version);
         let (_, _, capacity) = block_layout(version, level).ok_or(CodeError::TooLong)?;
         let available = capacity.wrapping_mul(8);
-        let used = count_bits.wrapping_add(4).wrapping_add(payload.len());
+        let used = count_bits
+            .wrapping_add(4)
+            .wrapping_add(header.len())
+            .wrapping_add(payload.len());
         if data
             .len()
             .checked_shr(u32::try_from(count_bits).unwrap_or(u32::MAX))
@@ -564,6 +572,7 @@ fn data_codewords(data: &[u8], level: Level) -> Result<(usize, Vec<u8>), CodeErr
             continue;
         }
         let mut bits = Vec::with_capacity(available);
+        bits.extend(&header);
         append(&mut bits, mode.indicator(), 4);
         append(
             &mut bits,
@@ -979,6 +988,16 @@ mod tests {
             [0xA5, 0x24, 0xD4, 0xC1, 0xED, 0x36, 0xC7, 0x87, 0x2C, 0x55]
         );
         assert_eq!(qr(b"01234567", Level::Medium).expect("qr").size, 21);
+    }
+
+    #[test]
+    fn non_ascii_bytes_are_prefixed_with_a_utf8_eci() {
+        let (_, data) = data_codewords("a\u{e7}\u{e3}o".as_bytes(), Level::Low).expect("eci");
+        assert_eq!(data[..5], [0x71, 0xA4, 0x06, 0x61, 0xC3]);
+        let (_, ascii) = data_codewords(b"a", Level::Low).expect("ascii");
+        assert_eq!(ascii[..3], [0x40, 0x16, 0x10]);
+        assert_eq!(qr(&vec![0xC3; 2952], Level::Low).expect("fits").size, 177);
+        assert_eq!(qr(&vec![0xC3; 2953], Level::Low), Err(CodeError::TooLong));
     }
 
     #[test]

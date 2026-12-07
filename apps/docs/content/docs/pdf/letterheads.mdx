@@ -1,43 +1,77 @@
 ---
 title: Papel timbrado
-description: "Monte propostas em papel timbrado a partir dos dados da empresa, com cinco modelos prontos."
+description: "Monte propostas e declarações em papel timbrado com componentes Effect UI e nove modelos prontos."
 ---
 
-`@signature-kit/engine/letterheads` gera o cabeçalho, o rodapé e o tema de um documento em papel timbrado a partir de um `Brand`. Os modelos são `classic`, `topBand`, `sideStripe`, `minimal` e `formal`.
+Os documentos são componentes [Effect UI](https://github.com/Effect-TS/ui). `@signature-kit/engine/pdf-ui` oferece os elementos do PDF: `document`, `page`, `header`, `footer`, `view`, `row`, `text`, `span`, `link`, `list`, `table`, `image`, `pageNumber`, `totalPages` e `signature`. `composeView` renderiza o componente, valida a árvore com Schema e compõe o PDF no motor WASM, com as fontes que o documento usa.
 
-Cada modelo coloca o timbre completo na primeira página e um cabeçalho reduzido nas seguintes. O rodapé traz o CNPJ, o endereço e "Página X de Y". O logo mantém a proporção dentro de uma caixa fixa; sem logo, o modelo desenha uma marca com as iniciais da empresa. O texto sobre a faixa de cor é branco ou na cor de tinta, o que atingir contraste WCAG AA (4,5:1) com a cor da faixa.
+`@signature-kit/engine/pdf-letterheads` aplica o papel timbrado a partir de um `Brand`. Há nove modelos:
+
+- `classic`
+- `topBand`
+- `sideStripe`
+- `minimal`
+- `formal`
+- `editorial`
+- `ledger`
+- `corner`
+- `institutional`
 
 ```ts
-import { compose, Paragraph } from "@signature-kit/engine/compose";
-import { Brand, letterhead, letterheadDocument } from "@signature-kit/engine/letterheads";
+import { Brand, brandTheme } from "@signature-kit/engine/letterheads";
+import { Letterhead } from "@signature-kit/engine/pdf-letterheads";
+import { component, composeView } from "@signature-kit/engine/pdf-ui";
 import { Effect, Schema } from "effect";
 
-declare const logoPng: Uint8Array;
+const Proposal = component({
+  name: "Proposal",
+  props: Schema.Struct({ brand: Brand }),
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    h.document(
+      Letterhead(h, { design: "editorial", brand: h.props.brand }).children(
+        h.text.style({ fontSize: 18, fontWeight: 700 }).children("Proposta de preços"),
+        h.text.children("Apresentamos nossa proposta nos termos do edital."),
+      ),
+    ),
+});
 
 const pdf = Effect.gen(function* () {
   const brand = yield* Schema.decodeUnknownEffect(Brand)({
     name: "Axen Engenharia e Construções Ltda.",
     cnpj: "11.222.333/0001-81",
-    address: "Av. Paulista, 1578, 12º andar — São Paulo/SP — CEP 01310-200",
     contact: { phone: "+55 11 3456-7890", email: "licitacoes@axen.com.br" },
-    logo: { bytes: logoPng, width: 720, height: 200 },
-    colors: { primary: "#10344a", secondary: "#d66c26" },
-    tagline: "Obras públicas, saneamento e infraestrutura urbana",
+    colors: { primary: "#10344a" },
+    typography: { heading: "Plex Serif" },
   });
-  const furniture = letterhead("topBand", brand);
-  return yield* compose(letterheadDocument(furniture, [Paragraph("Proposta de preços.")]), {
-    theme: furniture.theme,
-  });
+  return yield* composeView(Proposal, { brand }, { theme: brandTheme(brand) });
 });
 ```
 
+Cada modelo coloca o timbre completo na primeira página e um cabeçalho reduzido nas seguintes. O rodapé traz a razão social, o CNPJ, o endereço, "Página X de Y" e os contatos, que viram links `tel:`, `mailto:` e `https:` no PDF. O logo mantém a proporção dentro de uma caixa fixa; sem logo, o modelo desenha uma marca com as iniciais da empresa. O texto sobre uma faixa de cor é branco ou na cor de tinta, o que atingir contraste WCAG AA (4,5:1) com a faixa.
+
 ## Dados da empresa [#brand]
 
+- Só `name` é obrigatório. Os demais campos são opcionais e têm padrões.
 - `Brand` valida os dígitos verificadores do CNPJ, inclusive no formato alfanumérico.
-- `logo.width` e `logo.height` são o tamanho intrínseco da imagem em pixels.
-- `colors.primary`, `secondary` e `neutral` alimentam os tokens da paleta quando você passa `furniture.theme` para `compose`.
-- Defina `fontFamily` apenas junto com as `fonts` correspondentes nas opções de `compose`.
+- `logo.width` e `logo.height` são o tamanho intrínseco da imagem em pixels. Use PNG ou JPEG; converta WebP antes, no seu aplicativo.
+- `colors.primary`, `secondary` e `neutral` alimentam os tokens da paleta quando você passa `brandTheme(brand)` em `theme`.
+- `typography.heading` e `typography.body` escolhem entre `Plex Sans`, `Plex Serif`, `Plex Mono` e `Geist`.
+- As fontes vêm do serviço `FontLibrary`; forneça `fontLibraryFileLayer` ou `fontLibraryBrowserLayer` (de `@signature-kit/engine/wasm/fonts`). Só as faces usadas são carregadas e embutidas em subconjunto.
 
-## Corpo próprio [#body]
+## Blocos prontos [#blocks]
 
-`letterhead` retorna `{ page, theme }`. Se você já montou o corpo, use `Page(children, furniture.page)` diretamente em vez de `letterheadDocument`. No navegador, passe o documento resultante para `LocalClient.composePdf({ document })`, como na [composição de PDF](/docs/pdf/compose).
+`@signature-kit/engine/pdf-blocks` traz funções de visão para os documentos mais comuns:
+
+- `DocumentHeader`: título, referência e uma grade de metadados.
+- `ProposalItems`: tabela de itens com cabeçalho repetido a cada página, subtotal, desconto e valor global.
+- `CatalogGrid`: cartões com imagem em colunas.
+- `SignatureBlock`: linha de assinatura com um campo de assinatura ou uma âncora invisível, que a assinatura v2 encontra por texto.
+
+Para conteúdo de um editor Tiptap, converta o JSON com `richText` de `@signature-kit/engine/rich-text` e insira o resultado com `h.fragment.nodes(nodes)`.
+
+No navegador, `renderDocument(component, props)` devolve o documento validado. Passe-o para `LocalClient.composePdf({ document, options })`, como na [composição de PDF](/docs/pdf/compose), para compor no worker.

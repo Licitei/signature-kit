@@ -668,6 +668,7 @@ const fn label_style(text_align: u8) -> Style {
         gap: 0.0_f64,
         grow: 0.0_f64,
         height: 0.0_f64,
+        indent: 0.0_f64,
         justify: 0,
         line_height: 1.2_f64,
         margin: [0.0_f64; 4],
@@ -680,6 +681,7 @@ const fn label_style(text_align: u8) -> Style {
         radius: 0.0_f64,
         rotate: 0.0_f64,
         shrink: 1.0_f64,
+        sides: [0.0_f64; 4],
         text_align,
         width: 0.0_f64,
     }

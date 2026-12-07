@@ -299,6 +299,7 @@ impl<'data> Cursor<'data> {
             style: TextStyle {
                 color,
                 face,
+                link: 0,
                 size,
                 tracking,
             },

@@ -66,5 +66,5 @@ where
             return Err(Failure::limit("Too many composed pages"));
         }
     }
-    pdf::write(&pages, &faces, &images, document.metadata)
+    pdf::write(&pages, &faces, &images, &document.links, document.metadata)
 }

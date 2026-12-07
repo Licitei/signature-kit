@@ -15,7 +15,7 @@ use signature_kit_pdf_core::{
 use crate::forms;
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
-use crate::spec::{PathCommand, TextStyle};
+use crate::spec::{PathCommand, TextStyle, link_allowed};
 use crate::text::{Letter, Line, Symbol, glyph};
 
 #[derive(Debug)]
@@ -26,6 +26,7 @@ struct Writer<'data> {
     fitted_faces: BTreeSet<usize>,
     glyphs: Vec<GlyphSet>,
     images: &'data [Image<'data>],
+    links: &'data [&'data str],
     opacities: BTreeMap<u16, u32>,
     pdf: Composition,
     vectors: BTreeMap<usize, (usize, u32)>,
@@ -166,6 +167,56 @@ impl Writer<'_> {
         Ok(self.pdf.add(format!("<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{descendant} 0 R] /ToUnicode {cmap} 0 R >>")))
     }
 
+    fn inline_links(
+        &mut self,
+        page: PageContext,
+        area: Area,
+        line: &Line,
+        annotations: &mut Vec<u32>,
+    ) -> Outcome<()> {
+        let current = page.number.to_string();
+        let total = page.total.to_string();
+        let mut reduction = 0.0_f64;
+        for letter in &line.letters {
+            if let Symbol::Counter(kind) = letter.symbol {
+                let text = if kind == 3 { &current } else { &total };
+                reduction += letter.advance - self.counter_width(letter.style, text)?;
+            }
+        }
+        let mut x = line_origin(area.x, line, reduction);
+        let mut spans: Vec<(u32, f64, f64)> = Vec::new();
+        for letter in &line.letters {
+            let at = x;
+            x = pen_after(self, line, letter, x, &current, &total)?;
+            let target = letter.style.link;
+            if target == 0 {
+                continue;
+            }
+            match spans.last_mut() {
+                Some((previous, _, end)) if *previous == target && (*end - at).abs() < 0.5_f64 => {
+                    *end = x;
+                }
+                Some(_) | None => spans.push((target, at, x)),
+            }
+        }
+        for (target, from, to) in spans {
+            let uri = usize::try_from(target)
+                .ok()
+                .and_then(|index| index.checked_sub(1))
+                .and_then(|index| self.links.get(index))
+                .copied()
+                .ok_or_else(|| Failure::request("Unknown inline link"))?;
+            let rect = Area {
+                x: from,
+                y: area.y,
+                width: to - from,
+                height: line.height,
+            };
+            annotations.push(self.link(page.height, rect, uri));
+        }
+        Ok(())
+    }
+
     fn item(
         &mut self,
         out: &mut String,
@@ -210,23 +261,22 @@ impl Writer<'_> {
                 paint_image(out, page.height, area, *index, *cover, image.size);
             }
             Paint::Link(uri) => {
-                if !["https://", "http://", "mailto:"]
-                    .iter()
-                    .any(|prefix| uri.starts_with(prefix))
-                    || uri.chars().any(char::is_control)
-                {
+                if !link_allowed(uri) {
                     return Err(Failure::request("Unsupported link URI"));
                 }
-                let rect = pdf_rect(page.height, area);
-                let encoded = literal_bytes(uri);
-                annotations.push(self.pdf.add(format!("<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>")));
+                annotations.push(self.link(page.height, area, uri));
             }
             Paint::Anchor(name, field) => {
                 if let Some(annotation) = self.anchor(out, page, area, name, *field)? {
                     annotations.push(annotation);
                 }
             }
-            Paint::Text(line) => self.text(out, page, area, line)?,
+            Paint::Text(line) => {
+                self.text(out, page, area, line)?;
+                if line.letters.iter().any(|letter| letter.style.link != 0) {
+                    self.inline_links(page, area, line, annotations)?;
+                }
+            }
             Paint::Vector(vector) => {
                 let key = Rc::as_ptr(vector).addr();
                 let next = self.vectors.len();
@@ -243,6 +293,12 @@ impl Writer<'_> {
         }
         out.push_str("Q\n");
         Ok(())
+    }
+
+    fn link(&mut self, height: f64, area: Area, uri: &str) -> u32 {
+        let rect = pdf_rect(height, area);
+        let encoded = literal_bytes(uri);
+        self.pdf.add(format!("<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>"))
     }
 
     fn paint_rules(
@@ -693,6 +749,7 @@ pub(crate) fn write(
     pages: &[Page<'_>],
     faces: &[Face<'_>],
     images: &[Image<'_>],
+    links: &[&str],
     metadata: [&str; 3],
 ) -> Outcome<Vec<u8>> {
     let mut writer = Writer {
@@ -702,6 +759,7 @@ pub(crate) fn write(
         fields: BTreeMap::new(),
         glyphs: faces.iter().map(|_| GlyphSet::default()).collect(),
         images,
+        links,
         opacities: BTreeMap::new(),
         pdf: Composition::default(),
         vectors: BTreeMap::new(),
@@ -821,6 +879,7 @@ mod tests {
             gap: 0.0,
             grow: 0.0,
             height: 0.0,
+            indent: 0.0,
             justify: 0,
             line_height: 1.2,
             margin: [0.0; 4],
@@ -833,6 +892,7 @@ mod tests {
             radius: 0.0,
             rotate: 0.0,
             shrink: 1.0,
+            sides: [0.0; 4],
             text_align: 0,
             width: 120.0,
         }
@@ -847,6 +907,7 @@ mod tests {
             fields: BTreeMap::new(),
             glyphs: vec![GlyphSet::default()],
             images,
+            links: &[],
             opacities: BTreeMap::new(),
             pdf: Composition::default(),
             vectors: BTreeMap::new(),
@@ -901,6 +962,7 @@ mod tests {
                 style: TextStyle {
                     color,
                     face: 0,
+                    link: 0,
                     size: 11.0,
                     tracking: 0.0,
                 },
@@ -941,6 +1003,7 @@ mod tests {
                     style: TextStyle {
                         color: 0x0114_2127,
                         face: 0,
+                        link: 0,
                         size: 11.0,
                         tracking: 0.0,
                     },
@@ -951,6 +1014,7 @@ mod tests {
                     style: TextStyle {
                         color: 0x0254_666a,
                         face: 0,
+                        link: 0,
                         size: 11.0,
                         tracking: 0.0,
                     },
