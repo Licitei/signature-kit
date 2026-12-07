@@ -1,11 +1,25 @@
 ---
 title: Papel timbrado
-description: "Monte propostas e declarações em papel timbrado com componentes Effect UI e nove modelos prontos."
+description: "Monte propostas e declarações em papel timbrado com componentes Effect UI e vinte modelos prontos."
 ---
 
 Os documentos são componentes [Effect UI](https://github.com/Effect-TS/ui). `@signature-kit/engine/pdf-ui` oferece os elementos do PDF: `document`, `page`, `header`, `footer`, `view`, `row`, `text`, `span`, `link`, `list`, `table`, `image`, `pageNumber`, `totalPages` e `signature`. `composeView` renderiza o componente, valida a árvore com Schema e compõe o PDF no motor WASM, com as fontes que o documento usa.
 
-`@signature-kit/engine/pdf-letterheads` aplica o papel timbrado a partir de um `Brand`. Há nove modelos:
+`@signature-kit/engine/pdf-letterheads` aplica o papel timbrado a partir de um `Brand`. Há vinte modelos. Os onze primeiros usam pontilhado, meios-tons e padrões vetoriais do motor:
+
+- `meridian`
+- `chapada` (aceita `artwork`, uma imagem PNG ou JPEG que substitui a paisagem gerada)
+- `horizon`
+- `halftone`
+- `swiss`
+- `masthead`
+- `chancery`
+- `monochrome`
+- `topography`
+- `grain`
+- `blueprint`
+
+Os demais são compostos apenas de texto e faixas:
 
 - `classic`
 - `topBand`

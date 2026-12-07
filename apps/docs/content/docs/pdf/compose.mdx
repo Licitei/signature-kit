@@ -118,3 +118,60 @@ const mark = Drawing(
 <Callout type="info" title="Papel timbrado">
   Para propostas e ofícios com a identidade da empresa, use os modelos prontos de [papel timbrado](/docs/pdf/letterheads).
 </Callout>
+
+## Dither e meios-tons [#dither]
+
+`Dither` transforma uma fonte de tons em uma imagem de poucas cores, desenhada em células de tamanho fixo em pontos. O resultado é um XObject indexado de 1, 2 ou 4 bits com Flate, então uma faixa de página inteira ocupa poucos kilobytes.
+
+```ts
+import { Dither } from "@signature-kit/engine/compose";
+
+const band = Dither(
+  {
+    source: { kind: "ridges", seed: 7, layers: 4, sky: 0.26, light: 1 },
+    palette: ["#071c26", "#0b5275", "#f66013", "#ffffff"],
+    method: "blueNoise",
+    cell: 1.3,
+    fade: { from: 0.6, to: 0.98 },
+  },
+  { height: 142 },
+);
+```
+
+- `source`: `image` (bytes PNG ou JPEG, convertidos para luminância, com `fit` `"cover"` ou `"contain"`), `linear` (ângulo em graus), `radial`, `noise` (ruído fractal) ou `ridges` (serras e chapadas geradas).
+- `method`: `bayer2`, `bayer4`, `bayer8`, `blueNoise`, `floydSteinberg`, `atkinson`, `halftoneDots` ou `halftoneLines`. Os meios-tons usam `angle` e `period` (em células).
+- `palette`: de 2 a 16 cores, da mais escura para a mais clara. O tom 0 usa a primeira cor e o tom 1 usa a última.
+- `cell`: lado de cada célula em pontos. Valores maiores deixam o pontilhado visível na impressão.
+- `brightness`, `contrast` e `gamma` ajustam o tom antes do pontilhado.
+- `fade` dissolve a arte na última cor da paleta ao longo de um ângulo.
+- `knockout` deixa a última cor transparente. Com duas cores o resultado é uma máscara de 1 bit.
+
+<Callout type="info">
+  Alguns leitores suavizam imagens ampliadas menos de quatro vezes. Na tela o pontilhado pode parecer levemente borrado em zoom baixo. No arquivo e na impressão as células são exatas.
+</Callout>
+
+## Padrões vetoriais [#patterns]
+
+`DotGrid`, `LineField`, `GridLines`, `ContourLines` e `HalftoneDots` geram formas para um `Drawing`. Não há imagem no PDF.
+
+```ts
+import { ContourLines, DotGrid, Drawing, HalftoneDots } from "@signature-kit/engine/compose";
+
+const dots = Drawing(DotGrid({ size: [595, 120], spacing: 10, radius: 0.8, color: "#9db4c0" }), {
+  height: 120,
+});
+const relief = Drawing(ContourLines({ size: [300, 220], color: "#7fa3b5", levels: 12 }), {
+  width: 300,
+  height: 220,
+});
+const corner = Drawing(
+  HalftoneDots({
+    size: [260, 200],
+    spacing: 8,
+    angle: 30,
+    color: "#10344a",
+    tone: (x, y) => Math.max(0, 1 - Math.hypot(1 - x, y)),
+  }),
+  { width: 260, height: 200 },
+);
+```

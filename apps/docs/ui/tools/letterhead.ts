@@ -86,7 +86,22 @@ const Model = Schema.Struct({
   problem: Schema.NullOr(Schema.String),
 });
 
+const artDesigns: ReadonlyArray<{ readonly value: LetterheadDesign; readonly label: string }> = [
+  { value: "meridian", label: "Meridiano" },
+  { value: "chapada", label: "Chapada" },
+  { value: "horizon", label: "Horizonte" },
+  { value: "halftone", label: "Retícula" },
+  { value: "swiss", label: "Suíço" },
+  { value: "masthead", label: "Cabeçalho de jornal" },
+  { value: "chancery", label: "Jurídico" },
+  { value: "monochrome", label: "Monocromático" },
+  { value: "topography", label: "Topografia" },
+  { value: "grain", label: "Granulado" },
+  { value: "blueprint", label: "Prancha técnica" },
+];
+
 const designs: ReadonlyArray<{ readonly value: LetterheadDesign; readonly label: string }> = [
+  ...artDesigns,
   { value: "classic", label: "Clássico" },
   { value: "topBand", label: "Faixa no topo" },
   { value: "sideStripe", label: "Faixa lateral" },
@@ -342,7 +357,7 @@ const initialForm: BrandForm = {
 };
 
 const initialSettings: Settings = {
-  design: "topBand",
+  design: "meridian",
   heading: "Plex Sans",
   body: "Plex Sans",
   sample: "proposal",
@@ -443,6 +458,32 @@ const LetterheadView = LetterheadDef.make({
       .children(
         h.h2.attr("class", cx(kit.heading)).children("Criar papel timbrado em PDF"),
         privacyNote(h, "Os dados e o logo ficam no seu navegador. Nada é enviado."),
+        h.div
+          .attr("class", cx(kit.gallery))
+          .attr("data-letterhead-gallery", "")
+          .children(
+            ...artDesigns.map(({ value, label }) =>
+              h.button
+                .attr("type", "button")
+                .attr(
+                  "class",
+                  cx(kit.galleryItem, model.settings.design === value && kit.galleryItemActive),
+                )
+                .attr("aria-pressed", model.settings.design === value ? "true" : "false")
+                .on("click", Message.ChangedSetting({ setting: "design", value }))
+                .children(
+                  h.img
+                    .attr("class", cx(kit.galleryImage))
+                    .attr("src", `/letterheads/${value}.png`)
+                    .attr("width", "280")
+                    .attr("height", "396")
+                    .attr("loading", "lazy")
+                    .attr("alt", `Modelo ${label}`),
+                  label,
+                )
+                .key(value),
+            ),
+          ),
         h.div.attr("class", cx(kit.split)).children(
           h.div.attr("class", cx(kit.controls)).children(
             ...settingLabels.map(({ setting, label }) =>

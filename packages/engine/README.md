@@ -111,6 +111,12 @@ The viewer in `@signature-kit/browser` paints shadings, patterns, opacity, blend
 
 Lists (`List(items, { marker, start })`, markers `disc`, `dot`, `dash`, `decimal`, `lowerAlpha`, `upperAlpha`, `lowerRoman`, `upperRoman`, `none`) keep each marker on its item's first line across page breaks. `borderTopWidth`, `borderRightWidth`, `borderBottomWidth`, and `borderLeftWidth` paint single edges. `textIndent` moves only the first line of a paragraph. `keepWithNext` moves a block to the next page together with the first lines of its next sibling. `keepTogether` moves a block whole when it fits on a fresh page and otherwise lets it break. A vertical `margin` on a splitting column, list, or table is collapsed at page breaks. `InlineLink(text, href)` and span `href` accept `https:`, `http:`, `mailto:`, and `tel:` URIs and write one link annotation per line. Images must be PNG or JPEG bytes; other formats fail with `unsupportedImage`, so decode WebP at the application edge.
 
+### Dither and generated patterns
+
+`Dither(art, style)` turns a tone source into an image of 2 to 16 palette colours drawn in fixed-size cells. Sources are `image` (PNG or JPEG bytes, read as luminance), `linear`, `radial`, `noise`, and `ridges` (a generated mesa landscape). Methods are `bayer2`, `bayer4`, `bayer8`, `blueNoise`, `floydSteinberg`, `atkinson`, `halftoneDots`, and `halftoneLines`. `cell` is the cell side in points, `fade` dissolves the art into the last palette colour, and `knockout` makes that colour transparent. The PDF stores a 1, 2, or 4-bit indexed image (a 1-bit stencil mask for a two-colour knockout), so a full-width band costs a few kilobytes. Viewers that smooth images enlarged less than four times can soften the cells on screen.
+
+`DotGrid`, `LineField`, `GridLines`, `ContourLines`, and `HalftoneDots` return vector shapes for a `Drawing`; they add no image to the PDF. In `pdf-ui` the elements are `h.dither.art(...)` and `h.drawing.shapes(...)`.
+
 ### Fonts
 
 Plex Sans is built in. `@signature-kit/engine/fonts` adds `Plex Serif`, `Plex Mono`, and `Geist` through the `FontLibrary` service: `withFonts(document, options)` walks the document, picks the nearest bundled weight and style for every face it uses, and loads only those faces. `fontLibraryFileLayer` and `fontLibraryBrowserLayer` from `@signature-kit/engine/wasm/fonts` provide the service. Every face is subset on embedding.
@@ -136,7 +142,7 @@ Unknown node types fall back to their children.
 
 ### Letterheads
 
-`@signature-kit/engine/pdf-letterheads` turns a `Brand` into letterhead ("papel timbrado") page furniture. The designs are `classic`, `topBand`, `sideStripe`, `minimal`, `formal`, `editorial`, `ledger`, `corner`, and `institutional`. Each puts the full letterhead on page 1 and a slim header on later pages. Its footer carries the legal name, the CNPJ, the address, contacts as `tel:`/`mailto:`/`https:` links, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
+`@signature-kit/engine/pdf-letterheads` turns a `Brand` into letterhead ("papel timbrado") page furniture. The art designs are `meridian`, `chapada`, `horizon`, `halftone`, `swiss`, `masthead`, `chancery`, `monochrome`, `topography`, `grain`, and `blueprint`; they use the engine's dither, halftone, and vector patterns, and assume A4 pages. `chapada` takes an optional `artwork` (PNG or JPEG bytes) in place of its generated landscape. The plain designs are `classic`, `topBand`, `sideStripe`, `minimal`, `formal`, `editorial`, `ledger`, `corner`, and `institutional`. Each puts the full letterhead on page 1 and a slim header on later pages. Its footer carries the legal name, the CNPJ, the address, contacts as `tel:`/`mailto:`/`https:` links, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
 
 ```ts
 import { brandTheme, Brand } from "@signature-kit/engine/letterheads";
