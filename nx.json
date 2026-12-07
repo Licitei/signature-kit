@@ -50,10 +50,6 @@
       "dependsOn": ["build"],
       "inputs": ["default", "^production"]
     },
-    "npm-pack": {
-      "dependsOn": ["build"],
-      "cache": false
-    },
     "npm-publish": {
       "dependsOn": ["build", "^npm-publish"],
       "cache": false
