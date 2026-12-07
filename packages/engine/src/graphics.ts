@@ -1,24 +1,18 @@
 import { Match } from "effect";
 import { Box, Row, Span, Stack, Text } from "./compose.js";
-import type {
-  ComposeNode,
-  ErrorCorrection,
-  PlotLabel,
-  PlotMark,
-  Style,
-  Symbology,
-  TextStyle,
-} from "./composition/config.js";
+import type { ComposeNode, PlotLabel, PlotMark, Style } from "./composition/config.js";
 import type { NumberFormat } from "./graphics/format.js";
 import { axisFormatter, dateValue, numberFormatter, timeLabel } from "./graphics/format.js";
 import type { LinearScale } from "./graphics/scales.js";
 import { bandScale, linearScale, timeTicks } from "./graphics/scales.js";
 import type {
+  BarcodeOptions,
   BarChartSpec,
   ChartSpec,
   KpiSpec,
   LineChartSpec,
   PieChartSpec,
+  QrCodeOptions,
   ScatterChartSpec,
   SparklineSpec,
 } from "./graphics/spec.js";
@@ -31,13 +25,21 @@ export {
   numberFormatter,
 } from "./graphics/format.js";
 export type { NumberFormat } from "./graphics/format.js";
-export { ChartSpecSchema, KpiSchema, SparklineSchema } from "./graphics/spec.js";
+export {
+  BarcodeOptionsSchema,
+  ChartSpecSchema,
+  KpiSchema,
+  QrCodeOptionsSchema,
+  SparklineSchema,
+} from "./graphics/spec.js";
 export type {
+  BarcodeOptions,
   BarChartSpec,
   ChartSpec,
   KpiSpec,
   LineChartSpec,
   PieChartSpec,
+  QrCodeOptions,
   ScatterChartSpec,
   SparklineSpec,
 } from "./graphics/spec.js";
@@ -703,12 +705,6 @@ export const KpiTile = (spec: KpiSpec, style: Style = {}): ComposeNode => {
   });
 };
 
-export type QrCodeOptions = {
-  readonly errorCorrection?: ErrorCorrection;
-  readonly color?: Color;
-  readonly style?: Style;
-};
-
 export const QrCode = (data: string, options: QrCodeOptions = {}): ComposeNode => ({
   kind: "code",
   symbology: "qr",
@@ -720,20 +716,11 @@ export const QrCode = (data: string, options: QrCodeOptions = {}): ComposeNode =
 
 const ean13Digits = (data: string): string => {
   if (!/^\d{12}$/.test(data)) return data;
-  const sum = [...data].reduce(
-    (total, digit, index) => total + Number(digit) * (index % 2 === 0 ? 1 : 3),
+  const sum = Array.from({ length: 12 }, (_, index) => index).reduce(
+    (total, index) => total + Number(data.charAt(index)) * (index % 2 === 0 ? 1 : 3),
     0,
   );
   return `${data}${(10 - (sum % 10)) % 10}`;
-};
-
-export type BarcodeOptions = {
-  readonly symbology?: Exclude<Symbology, "qr">;
-  readonly height?: number;
-  readonly humanReadable?: boolean;
-  readonly color?: Color;
-  readonly style?: Style;
-  readonly textStyle?: TextStyle;
 };
 
 export const Barcode = (data: string, options: BarcodeOptions = {}): ComposeNode => {

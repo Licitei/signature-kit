@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { ErrorCorrection, StyleSchema, TextStyleSchema } from "../composition/config.js";
 import { IsoDate, NumberFormatSchema } from "./format.js";
 
 const Label = Schema.String.check(Schema.isMaxLength(200));
@@ -114,3 +115,20 @@ export const KpiSchema = Schema.Struct({
   trend: Schema.optional(Schema.Array(Value).check(Schema.isMinLength(2), Schema.isMaxLength(500))),
 });
 export type KpiSpec = typeof KpiSchema.Type;
+
+export const QrCodeOptionsSchema = Schema.Struct({
+  errorCorrection: Schema.optional(ErrorCorrection),
+  color: StyleSchema.fields.color,
+  style: Schema.optional(StyleSchema),
+});
+export type QrCodeOptions = typeof QrCodeOptionsSchema.Type;
+
+export const BarcodeOptionsSchema = Schema.Struct({
+  symbology: Schema.optional(Schema.Literals(["code128", "ean13", "itf"])),
+  height: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  humanReadable: Schema.optional(Schema.Boolean),
+  color: StyleSchema.fields.color,
+  style: Schema.optional(StyleSchema),
+  textStyle: Schema.optional(TextStyleSchema),
+});
+export type BarcodeOptions = typeof BarcodeOptionsSchema.Type;
