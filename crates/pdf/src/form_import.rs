@@ -2,7 +2,7 @@ use alloc::collections::BTreeSet;
 use core::slice::from_ref;
 use std::collections::{HashMap, HashSet};
 
-use super::Store;
+use super::{Compression, Store};
 use crate::document::{Document, Page};
 use crate::failure::{Failure, Outcome};
 use crate::inspection::Limits;
@@ -11,6 +11,12 @@ use crate::write::rect_object;
 
 const MAX_IMPORT_DEPTH: usize = 32;
 const MAX_IMPORT_OBJECTS: usize = 512;
+
+#[derive(Clone, Copy)]
+enum DictKind {
+    Direct,
+    Stream,
+}
 
 pub(crate) struct ImportedForm {
     pub(crate) form: ObjRef,
@@ -34,10 +40,10 @@ impl<Reserve> Copier<'_, '_, '_, '_, Reserve>
 where
     Reserve: FnMut() -> Outcome<ObjRef>,
 {
-    fn dict(&mut self, dict: &Dict, depth: usize, stream: bool) -> Outcome<Dict> {
+    fn dict(&mut self, dict: &Dict, depth: usize, kind: DictKind) -> Outcome<Dict> {
         let mut copied = Dict::default();
         for (key, value) in &dict.entries {
-            if stream && key.as_slice() == b"Length" {
+            if matches!(kind, DictKind::Stream) && key.as_slice() == b"Length" {
                 continue;
             }
             copied.insert(key, self.object(value, depth.saturating_add(1))?);
@@ -57,7 +63,7 @@ where
                 .map(|item| self.object(item, depth.saturating_add(1)))
                 .collect::<Outcome<Vec<_>>>()
                 .map(Object::Array),
-            Object::Dict(dict) => Ok(Object::Dict(self.dict(dict, depth, false)?)),
+            Object::Dict(dict) => Ok(Object::Dict(self.dict(dict, depth, DictKind::Direct)?)),
             Object::Stream(_) => Err(Failure::request("direct stream in appearance resources")),
             Object::Ref(reference) => self.reference(*reference, depth).map(Object::Ref),
             value @ (Object::Bool(_)
@@ -82,9 +88,9 @@ where
         let target = (self.reserve)()?;
         let loaded = self.source.load(reference)?;
         if let Object::Stream(original) = &*loaded {
-            let dict = self.dict(&original.dict, depth, true)?;
+            let dict = self.dict(&original.dict, depth, DictKind::Stream)?;
             let bytes = original.encoded_bytes(self.source.bytes())?.to_vec();
-            self.store.set_stream(target, dict, bytes, false);
+            self.store.set_stream(target, dict, bytes, Compression::Raw);
         } else {
             let object = self.object(&loaded, depth.saturating_add(1))?;
             self.store.set_body(target, object, None);
@@ -102,8 +108,8 @@ struct FontComparison<'doc, 'source, 'target> {
 }
 
 impl FontComparison<'_, '_, '_> {
-    fn dictionaries(&mut self, left: &Dict, right: &Dict, depth: usize, stream: bool) -> bool {
-        let skip = |key: &[u8]| stream && key == b"Length";
+    fn dictionaries(&mut self, left: &Dict, right: &Dict, depth: usize, kind: DictKind) -> bool {
+        let skip = |key: &[u8]| matches!(kind, DictKind::Stream) && key == b"Length";
         left.entries.iter().filter(|(key, _)| !skip(key)).count()
             == right.entries.iter().filter(|(key, _)| !skip(key)).count()
             && left.entries.iter().all(|(key, value)| {
@@ -134,13 +140,13 @@ impl FontComparison<'_, '_, '_> {
                     && left.iter().zip(right).all(|(a, b)| self.equal(a, b, next))
             }
             (Object::Dict(left), Object::Dict(right)) => {
-                self.dictionaries(left, right, next, false)
+                self.dictionaries(left, right, next, DictKind::Direct)
             }
             (Object::Stream(left), Object::Stream(right)) => {
                 matches!(
                     (left.encoded_bytes(self.source.bytes()), right.encoded_bytes(self.target.bytes())),
                     (Ok(source_bytes), Ok(target_bytes)) if source_bytes == target_bytes
-                ) && self.dictionaries(&left.dict, &right.dict, next, true)
+                ) && self.dictionaries(&left.dict, &right.dict, next, DictKind::Stream)
             }
             (Object::Real(_) | Object::Integer(_), Object::Real(_) | Object::Integer(_)) => {
                 source.as_number() == target.as_number()
@@ -201,12 +207,12 @@ where
         .ok_or_else(|| Failure::request("vector appearance page has no content"))?;
     let contents = source.follow(content)?;
     let mut dict = Dict::default();
-    let mut compressed = false;
+    let mut compression = Compression::Raw;
     let bytes = if let Some(stream) = contents.as_stream() {
-        dict = copier.dict(&stream.dict, 0, true)?;
+        dict = copier.dict(&stream.dict, 0, DictKind::Stream)?;
         stream.encoded_bytes(source.bytes())?.to_vec()
     } else {
-        compressed = true;
+        compression = Compression::Flate;
         source.content(page)?
     };
     dict.insert(b"Type", Object::Name(b"XObject".to_vec()));
@@ -215,7 +221,7 @@ where
     dict.insert(b"Resources", imported_resources);
     dict.insert(b"SKBadge", Object::Bool(true));
     let form = (copier.reserve)()?;
-    copier.store.set_stream(form, dict, bytes, compressed);
+    copier.store.set_stream(form, dict, bytes, compression);
     let links = map_links(&source, page, widget)?;
     Ok(ImportedForm { form, links })
 }

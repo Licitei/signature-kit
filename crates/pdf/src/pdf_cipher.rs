@@ -40,11 +40,17 @@ const SBOX: [u8; 256] = [
     0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
 ];
 
+#[derive(Clone, Copy)]
+pub(crate) enum Direction {
+    Decrypt,
+    Encrypt,
+}
+
 pub(crate) fn aes_cbc(
     data: &mut [u8],
     key: &[u8],
     mut iv: [u8; BLOCK],
-    decrypt: bool,
+    direction: Direction,
 ) -> Option<()> {
     if !data.len().is_multiple_of(BLOCK) {
         return None;
@@ -52,15 +58,18 @@ pub(crate) fn aes_cbc(
     let keys = expand_key(key)?;
     for chunk in data.as_chunks_mut::<BLOCK>().0 {
         let mut state = *chunk;
-        if decrypt {
-            let ciphertext = state;
-            decrypt_block(&mut state, &keys)?;
-            xor(&mut state, &iv);
-            iv = ciphertext;
-        } else {
-            xor(&mut state, &iv);
-            encrypt_block(&mut state, &keys)?;
-            iv = state;
+        match direction {
+            Direction::Decrypt => {
+                let ciphertext = state;
+                decrypt_block(&mut state, &keys)?;
+                xor(&mut state, &iv);
+                iv = ciphertext;
+            }
+            Direction::Encrypt => {
+                xor(&mut state, &iv);
+                encrypt_block(&mut state, &keys)?;
+                iv = state;
+            }
         }
         chunk.copy_from_slice(&state);
     }
@@ -72,12 +81,12 @@ fn decrypt_block(state: &mut [u8; BLOCK], keys: &[[u8; BLOCK]]) -> Option<()> {
     let (first, middle) = remaining.split_first()?;
     xor(state, last);
     for key in middle.iter().rev() {
-        shift_rows(state, true);
+        shift_rows(state, Direction::Decrypt);
         substitute(state, &INVERSE);
         xor(state, key);
-        mix_columns(state, true);
+        mix_columns(state, Direction::Decrypt);
     }
-    shift_rows(state, true);
+    shift_rows(state, Direction::Decrypt);
     substitute(state, &INVERSE);
     xor(state, first);
     Some(())
@@ -89,12 +98,12 @@ fn encrypt_block(state: &mut [u8; BLOCK], keys: &[[u8; BLOCK]]) -> Option<()> {
     xor(state, first);
     for key in middle {
         substitute(state, &SBOX);
-        shift_rows(state, false);
-        mix_columns(state, false);
+        shift_rows(state, Direction::Encrypt);
+        mix_columns(state, Direction::Encrypt);
         xor(state, key);
     }
     substitute(state, &SBOX);
-    shift_rows(state, false);
+    shift_rows(state, Direction::Encrypt);
     xor(state, last);
     Some(())
 }
@@ -125,9 +134,9 @@ fn expand_key(key: &[u8]) -> Option<Vec<[u8; BLOCK]>> {
     Some(words.as_flattened().as_chunks::<BLOCK>().0.to_vec())
 }
 
-fn mix_columns(state: &mut [u8; BLOCK], inverse: bool) {
+fn mix_columns(state: &mut [u8; BLOCK], direction: Direction) {
     for [a, b, c, d] in state.as_chunks_mut::<4>().0 {
-        if inverse {
+        if matches!(direction, Direction::Decrypt) {
             let even = xtime(xtime(*a ^ *c));
             let odd = xtime(xtime(*b ^ *d));
             *a ^= even;
@@ -168,14 +177,13 @@ pub(crate) fn rc4(data: &mut [u8], key: &[u8]) {
     }
 }
 
-fn shift_rows(state: &mut [u8; BLOCK], inverse: bool) {
+fn shift_rows(state: &mut [u8; BLOCK], direction: Direction) {
     let input = *state;
     for (index, byte) in state.iter_mut().enumerate() {
         let offset = (index & 3) << 2_i32;
-        let source = if inverse {
-            index.wrapping_sub(offset)
-        } else {
-            index.wrapping_add(offset)
+        let source = match direction {
+            Direction::Decrypt => index.wrapping_sub(offset),
+            Direction::Encrypt => index.wrapping_add(offset),
         };
         *byte = input.get(source & 15).copied().unwrap_or_default();
     }

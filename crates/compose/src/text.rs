@@ -6,6 +6,18 @@ use std::collections::HashMap;
 
 use crate::spec::{Run, Style, TextStyle};
 
+#[derive(Clone, Copy)]
+enum LineDecoration {
+    Decorated,
+    Plain,
+}
+
+#[derive(Clone, Copy)]
+enum LineEnd {
+    Break,
+    Wrap,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Symbol {
     Character(char),
@@ -188,9 +200,15 @@ fn split_at(line: &mut Line, index: usize) -> Vec<Letter> {
     rest
 }
 
-fn finish(mut line: Line, style: &Style, width: f64, wrapped: bool, decorated: bool) -> Line {
+fn finish(
+    mut line: Line,
+    style: &Style,
+    width: f64,
+    end: LineEnd,
+    decoration: LineDecoration,
+) -> Line {
     line.alignment = style.text_align;
-    line.decorated = decorated;
+    line.decorated = matches!(decoration, LineDecoration::Decorated);
     line.fitted = style.fit_single_line();
     let minimum = if line.fitted { 0.0_f64 } else { 11.0_f64 };
     line.height = line.size.max(minimum) * style.line_height;
@@ -198,7 +216,7 @@ fn finish(mut line: Line, style: &Style, width: f64, wrapped: bool, decorated: b
     match style.text_align {
         1 => line.offset = free * 0.5_f64,
         2 => line.offset = free,
-        3 if wrapped => {
+        3 if matches!(end, LineEnd::Wrap) => {
             let spaces = line
                 .letters
                 .iter()
@@ -257,7 +275,11 @@ pub(crate) fn lines(
     style: &Style,
     width: f64,
 ) -> Outcome<Vec<Rc<Line>>> {
-    let decorated = runs.iter().any(|run| run.style.decoration() != 0);
+    let decoration = if runs.iter().any(|run| run.style.decoration() != 0) {
+        LineDecoration::Decorated
+    } else {
+        LineDecoration::Plain
+    };
     let mut lines = Vec::new();
     let mut line = Line::default();
     if style.fit_single_line() {
@@ -272,7 +294,11 @@ pub(crate) fn lines(
         }
         let fitted = fit_line(line, fonts, width)?;
         return Ok(vec![Rc::new(finish(
-            fitted, style, width, false, decorated,
+            fitted,
+            style,
+            width,
+            LineEnd::Break,
+            decoration,
         ))]);
     }
     let mut edge = 0_usize;
@@ -284,8 +310,8 @@ pub(crate) fn lines(
                     mem::take(&mut line),
                     style,
                     width,
-                    false,
-                    decorated,
+                    LineEnd::Break,
+                    decoration,
                 )));
                 edge = 0;
             }
@@ -307,8 +333,8 @@ pub(crate) fn lines(
                         mem::take(&mut line),
                         style,
                         width,
-                        true,
-                        decorated,
+                        LineEnd::Wrap,
+                        decoration,
                     )));
                     edge = 0;
                     for letter in rest {
@@ -325,7 +351,13 @@ pub(crate) fn lines(
             .is_some_and(|run| run.kind == 1 || run.text.ends_with('\n'))
     {
         drop(split_at(&mut line, usize::MAX));
-        lines.push(Rc::new(finish(line, style, width, false, decorated)));
+        lines.push(Rc::new(finish(
+            line,
+            style,
+            width,
+            LineEnd::Break,
+            decoration,
+        )));
     }
     Ok(lines)
 }
@@ -339,7 +371,11 @@ pub(crate) fn reflow(
     if letters.is_empty() {
         return Ok(Vec::new());
     }
-    let decorated = letters.iter().any(|letter| letter.style.decoration() != 0);
+    let decoration = if letters.iter().any(|letter| letter.style.decoration() != 0) {
+        LineDecoration::Decorated
+    } else {
+        LineDecoration::Plain
+    };
     let mut lines = Vec::new();
     let mut line = Line::default();
     let mut edge = 0_usize;
@@ -359,7 +395,13 @@ pub(crate) fn reflow(
                 edge = line.letters.len().saturating_sub(1);
             }
             let rest = split_at(&mut line, edge);
-            lines.push(finish(mem::take(&mut line), style, width, true, decorated));
+            lines.push(finish(
+                mem::take(&mut line),
+                style,
+                width,
+                LineEnd::Wrap,
+                decoration,
+            ));
             edge = 0;
             for item in rest {
                 add_letter(&mut line, fonts, item.style, item.symbol)?;
@@ -368,7 +410,7 @@ pub(crate) fn reflow(
     }
     if !line.letters.is_empty() {
         drop(split_at(&mut line, usize::MAX));
-        lines.push(finish(line, style, width, false, decorated));
+        lines.push(finish(line, style, width, LineEnd::Break, decoration));
     }
     Ok(lines)
 }

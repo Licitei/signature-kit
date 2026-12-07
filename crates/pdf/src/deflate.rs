@@ -49,6 +49,18 @@ const CODE_LENGTH_ORDER: [u8; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 
+#[derive(Clone, Copy)]
+enum BlockFinality {
+    Final,
+    Intermediate,
+}
+
+#[derive(Clone, Copy)]
+enum Matching {
+    Greedy,
+    Lazy,
+}
+
 struct BitWriter {
     buffer: u64,
     count: u32,
@@ -284,8 +296,8 @@ impl<'data> Block<'data> {
         total
     }
 
-    fn write(&self, writer: &mut BitWriter, last: bool, fixed: &(Code, Code)) {
-        let final_bit = u32::from(last);
+    fn write(&self, writer: &mut BitWriter, finality: BlockFinality, fixed: &(Code, Code)) {
+        let final_bit = u32::from(matches!(finality, BlockFinality::Final));
         let literal = Code::from_lengths(huffman_lengths(&self.literal_freq, MAX_CODE_BITS));
         let mut distance_lengths = huffman_lengths(&self.distance_freq, MAX_CODE_BITS);
         if distance_lengths.iter().all(|&length| length == 0)
@@ -309,7 +321,7 @@ impl<'data> Block<'data> {
                     .saturating_mul(40),
             );
         if stored_bits <= dynamic_bits.min(fixed_bits) {
-            write_stored(writer, self.raw, last);
+            write_stored(writer, self.raw, finality);
         } else if fixed_bits <= dynamic_bits {
             writer.put(final_bit | 2, 3);
             self.write_tokens(writer, &fixed.0, &fixed.1);
@@ -718,7 +730,8 @@ fn used_prefix(lengths: &[u8], minimum: usize) -> usize {
     used.max(minimum)
 }
 
-fn write_stored(writer: &mut BitWriter, raw: &[u8], last: bool) {
+fn write_stored(writer: &mut BitWriter, raw: &[u8], finality: BlockFinality) {
+    let last = matches!(finality, BlockFinality::Final);
     let mut chunks = raw.chunks(MAX_STORED).peekable();
     if chunks.peek().is_none() {
         writer.put(u32::from(last), 3);
@@ -743,7 +756,7 @@ fn write_stored(writer: &mut BitWriter, raw: &[u8], last: bool) {
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
-    zlib_compress_with(data, FAST_MAX_CHAIN, false)
+    zlib_compress_with(data, FAST_MAX_CHAIN, Matching::Greedy)
 }
 
 #[must_use]
@@ -752,10 +765,10 @@ pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn zlib_compress_best(data: &[u8]) -> Vec<u8> {
-    zlib_compress_with(data, BEST_MAX_CHAIN, true)
+    zlib_compress_with(data, BEST_MAX_CHAIN, Matching::Lazy)
 }
 
-fn zlib_compress_with(data: &[u8], max_chain: usize, lazy: bool) -> Vec<u8> {
+fn zlib_compress_with(data: &[u8], max_chain: usize, matching: Matching) -> Vec<u8> {
     let mut writer = BitWriter {
         buffer: 0,
         count: 0,
@@ -778,7 +791,7 @@ fn zlib_compress_with(data: &[u8], max_chain: usize, lazy: bool) -> Vec<u8> {
             let (length, distance) = pending
                 .take()
                 .unwrap_or_else(|| matcher.longest(data, position, max_chain));
-            if lazy {
+            if matches!(matching, Matching::Lazy) {
                 matcher.insert(data, position);
                 if length < MIN_MATCH {
                     tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
@@ -811,7 +824,12 @@ fn zlib_compress_with(data: &[u8], max_chain: usize, lazy: bool) -> Vec<u8> {
         }
         let last = position >= data.len();
         let block = Block::new(data.get(block_start..position).unwrap_or_default(), &tokens);
-        block.write(&mut writer, last, &fixed);
+        let finality = if last {
+            BlockFinality::Final
+        } else {
+            BlockFinality::Intermediate
+        };
+        block.write(&mut writer, finality, &fixed);
         emitted_final = last;
     }
     writer.align();

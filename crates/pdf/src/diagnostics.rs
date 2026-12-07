@@ -1,9 +1,16 @@
+use crate::display::Visibility;
 use crate::document::{Document, Page, PageRequest, borrow_pages};
 use crate::failure::{Failure, Outcome};
 use crate::inspection::Limits;
 use crate::text::{Session, scan_page};
 
 type Rect = [f64; 4];
+
+#[derive(Clone, Copy)]
+pub(crate) enum GlyphSource {
+    ActualText,
+    Font,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
@@ -80,12 +87,13 @@ impl PageScan {
     pub(crate) fn glyph(
         &mut self,
         extracted: &str,
-        actual_text: bool,
+        source: GlyphSource,
         bounds: Option<Rect>,
-        invisible: bool,
+        visibility: Visibility,
     ) {
         self.glyphs = self.glyphs.saturating_add(1);
-        let mut unmapped = !actual_text && extracted.is_empty();
+        let invisible = matches!(visibility, Visibility::Hidden);
+        let mut unmapped = matches!(source, GlyphSource::Font) && extracted.is_empty();
         let on_page = bounds.is_some_and(|rect| area(rect, self.crop) > 0.0_f64);
         for ch in extracted.chars() {
             let unknown = unmapped_character(ch);

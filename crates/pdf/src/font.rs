@@ -7,11 +7,11 @@ use core::ops::Range;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::cmap::{CMap, UnicodeMap, covering, disjoint};
+use crate::cmap::{CMap, UnicodeMap, WritingMode, covering, disjoint};
 use crate::failure::{Failure, Outcome};
 use crate::font_tables::{BuiltinEncoding, Standard14Font, encoding_glyph_name};
 use crate::fontprog::{
-    FontProgram, FontStyle, SFNT_DIRECTORY_LEN, agl_components, load_font_file_bytes,
+    CharacterSet, FontProgram, FontStyle, SFNT_DIRECTORY_LEN, agl_components, load_font_file_bytes,
     load_font_file_prefix, parse_font_program, sfnt_style_extent, sfnt_style_of,
 };
 use crate::inspection::Limits;
@@ -106,6 +106,18 @@ enum CidToGid {
     Table(Vec<u8>),
 }
 
+#[derive(Clone, Copy)]
+enum ProgramLoad {
+    Always,
+    WhenNeeded,
+}
+
+#[derive(Clone, Copy)]
+enum SimpleSubtype {
+    Outline,
+    Type3,
+}
+
 struct EncodingState {
     base_explicit: bool,
     builtin: BuiltinEncoding,
@@ -154,7 +166,7 @@ impl Font {
     }
 
     pub(crate) fn load(resolver: &dyn Resolver, font: &Dict, limits: &Limits) -> Outcome<Self> {
-        Self::load_with(resolver, font, limits, false)
+        Self::load_with(resolver, font, limits, ProgramLoad::WhenNeeded)
     }
 
     pub(crate) fn load_for_render(
@@ -162,25 +174,20 @@ impl Font {
         font: &Dict,
         limits: &Limits,
     ) -> Outcome<Self> {
-        Self::load_with(resolver, font, limits, true)
+        Self::load_with(resolver, font, limits, ProgramLoad::Always)
     }
 
     fn load_with(
         resolver: &dyn Resolver,
         font: &Dict,
         limits: &Limits,
-        force_program: bool,
+        program_load: ProgramLoad,
     ) -> Outcome<Self> {
         let subtype = name_bytes(font.get(b"Subtype"));
         let inner = if subtype == Some(b"Type0") {
-            FontKind::Composite(Box::new(load_type0(resolver, font, limits, force_program)?))
+            FontKind::Composite(Box::new(load_type0(resolver, font, limits, program_load)?))
         } else {
-            FontKind::Simple(Box::new(load_simple(
-                resolver,
-                font,
-                limits,
-                force_program,
-            )?))
+            FontKind::Simple(Box::new(load_simple(resolver, font, limits, program_load)?))
         };
         Ok(Self { inner })
     }
@@ -230,6 +237,14 @@ impl Font {
 }
 
 impl SimpleFont {
+    const fn character_set(&self) -> CharacterSet {
+        if self.symbolic {
+            CharacterSet::Symbolic
+        } else {
+            CharacterSet::StandardLatin
+        }
+    }
+
     fn decode(&self, bytes: &[u8], glyphs: &mut Vec<Glyph>, text: &mut String) {
         let table = self.plain_table();
         for byte in bytes {
@@ -288,7 +303,7 @@ impl SimpleFont {
         .or_else(|| {
             shape_ligature(program, gid, |letter| {
                 let code = self.to_unicode.code_for_char(u32::from(letter))?;
-                program.code_to_gid(code, self.symbolic)
+                program.code_to_gid(code, self.character_set())
             })
         })
     }
@@ -336,7 +351,7 @@ impl SimpleFont {
         {
             return Some(text);
         }
-        let gid = program.code_to_gid(code, self.symbolic)?;
+        let gid = program.code_to_gid(code, self.character_set())?;
         self.gid_text(program, gid)
     }
 
@@ -366,14 +381,16 @@ impl SimpleFont {
             return Some(u16::from(byte));
         }
         if self.symbolic
-            && let Some(gid) = program.code_to_gid(code, true)
+            && let Some(gid) = program.code_to_gid(code, CharacterSet::Symbolic)
         {
             return Some(gid);
         }
         if let Some(name) = self.encoding_name(code) {
             if let Some(gid) = agl_components(name)
                 .filter(|codepoints| codepoints.len() == 1)
-                .and_then(|codepoints| program.code_to_gid(*codepoints.first()?, false))
+                .and_then(|codepoints| {
+                    program.code_to_gid(*codepoints.first()?, CharacterSet::StandardLatin)
+                })
             {
                 return Some(gid);
             }
@@ -381,7 +398,7 @@ impl SimpleFont {
                 return Some(gid);
             }
         }
-        program.code_to_gid(code, self.symbolic)
+        program.code_to_gid(code, self.character_set())
     }
 
     fn resolve(&self, code: u32) -> Box<[u32]> {
@@ -803,7 +820,7 @@ fn load_simple(
     resolver: &dyn Resolver,
     font: &Dict,
     limits: &Limits,
-    force_program: bool,
+    program_load: ProgramLoad,
 ) -> Outcome<SimpleFont> {
     let subtype = name_bytes(font.get(b"Subtype"));
     let descriptor = deref_dict(resolver, font.get(b"FontDescriptor"));
@@ -818,13 +835,22 @@ fn load_simple(
         resolver,
         font,
         descriptor.as_ref(),
-        subtype == Some(b"Type3"),
+        if subtype == Some(b"Type3") {
+            SimpleSubtype::Type3
+        } else {
+            SimpleSubtype::Outline
+        },
     );
     let font_scale = read_font_matrix(resolver, font)
         .map(|matrix| (matrix[0] * matrix[0] + matrix[1] * matrix[1]).sqrt())
         .filter(|scale| *scale > 0.0_f64);
-    let needs_program =
-        force_program || simple_needs_program(&encoding, &to_unicode, &widths, symbolic);
+    let charset = if symbolic {
+        CharacterSet::Symbolic
+    } else {
+        CharacterSet::StandardLatin
+    };
+    let needs_program = matches!(program_load, ProgramLoad::Always)
+        || simple_needs_program(&encoding, &to_unicode, &widths, charset);
     let program = descriptor
         .as_ref()
         .filter(|_| needs_program && subtype != Some(b"Type3"))
@@ -848,7 +874,7 @@ fn simple_needs_program(
     encoding: &EncodingState,
     to_unicode: &UnicodeMap,
     widths: &WidthState,
-    symbolic: bool,
+    charset: CharacterSet,
 ) -> bool {
     let (first, last) = if widths.widths.is_empty() {
         (0_u32, 255_u32)
@@ -882,7 +908,7 @@ fn simple_needs_program(
             }
             return true;
         }
-        if symbolic {
+        if matches!(charset, CharacterSet::Symbolic) {
             return true;
         }
     }
@@ -893,14 +919,14 @@ fn load_type0(
     resolver: &dyn Resolver,
     font: &Dict,
     limits: &Limits,
-    force_program: bool,
+    program_load: ProgramLoad,
 ) -> Outcome<CompositeFont> {
     let descendant = resolve_descendant(resolver, font)?;
     let to_unicode = load_to_unicode(font, resolver, limits);
     let cmap = load_cmap(resolver, font.get(b"Encoding"), limits, 0);
     let horizontal = load_cid_widths(resolver, &descendant);
     let vertical = load_vertical_metrics(resolver, &descendant);
-    let needs_program = force_program
+    let needs_program = matches!(program_load, ProgramLoad::Always)
         || !cmap.is_unicode_keyed()
             && (to_unicode.is_empty()
                 || to_unicode.has_unusable()
@@ -950,16 +976,22 @@ fn load_cmap(
     depth: usize,
 ) -> CMap {
     let predefined = |name: &[u8]| {
-        CMap::predefined(name).unwrap_or_else(|| CMap::identity(name.ends_with(b"-V")))
+        CMap::predefined(name).unwrap_or_else(|| {
+            CMap::identity(if name.ends_with(b"-V") {
+                WritingMode::Vertical
+            } else {
+                WritingMode::Horizontal
+            })
+        })
     };
     match deref(resolver, encoding).as_deref() {
         Some(Object::Name(name)) => predefined(name),
         Some(Object::Stream(stream)) => {
             let Ok(data) = resolver.stream_data(stream) else {
-                return CMap::identity(false);
+                return CMap::identity(WritingMode::Horizontal);
             };
             if data.len() > limits.max_decoded_stream_bytes {
-                return CMap::identity(false);
+                return CMap::identity(WritingMode::Horizontal);
             }
             let parsed = CMap::parse(&data, limits);
             let mut cmap = parsed.cmap;
@@ -978,15 +1010,23 @@ fn load_cmap(
                 }
             }
             if let Some(Object::Integer(mode)) = stream.dict.get(b"WMode") {
-                cmap = cmap.with_vertical(*mode == 1);
+                cmap = cmap.with_writing_mode(if *mode == 1 {
+                    WritingMode::Vertical
+                } else {
+                    WritingMode::Horizontal
+                });
             }
             if cmap.is_empty_table() {
-                CMap::identity(cmap.is_vertical())
+                CMap::identity(if cmap.is_vertical() {
+                    WritingMode::Vertical
+                } else {
+                    WritingMode::Horizontal
+                })
             } else {
                 cmap
             }
         }
-        _ => CMap::identity(false),
+        _ => CMap::identity(WritingMode::Horizontal),
     }
 }
 
@@ -1129,7 +1169,7 @@ fn load_widths(
     resolver: &dyn Resolver,
     font: &Dict,
     descriptor: Option<&Dict>,
-    type3: bool,
+    subtype: SimpleSubtype,
 ) -> WidthState {
     let first_char = deref(resolver, font.get(b"FirstChar"))
         .as_deref()
@@ -1146,7 +1186,7 @@ fn load_widths(
     WidthState {
         first_char,
         widths,
-        missing: if type3 {
+        missing: if matches!(subtype, SimpleSubtype::Type3) {
             0.0
         } else if missing > 0.0 {
             missing
@@ -1409,7 +1449,7 @@ fn push_codepoints(text: &mut String, codepoints: &[u32]) {
 
 #[cfg(test)]
 mod tests {
-    use crate::fontprog::tests::ligature_gsub;
+    use crate::fontprog::tests::{LookupForm, ligature_gsub};
     use alloc::collections::BTreeMap;
 
     use super::*;
@@ -1775,7 +1815,7 @@ mod tests {
 
     #[test]
     fn gsub_ligature_lookup_parts_resolve_through_to_unicode() {
-        for extension in [false, true] {
+        for extension in [LookupForm::Direct, LookupForm::Extension] {
             let mut resolver = TestResolver::default();
             let program = sfnt(&[
                 (b"GSUB", ligature_gsub(extension, 1, &[2], 3)),
@@ -1787,7 +1827,7 @@ mod tests {
             assert_eq!(
                 decode(&font_next, &[0, 1, 0, 3]).0,
                 "ffi",
-                "extension={extension}"
+                "extension={extension:?}"
             );
         }
     }

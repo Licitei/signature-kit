@@ -62,6 +62,18 @@ pub struct TextSearch {
     pub pages: Vec<TextSearchPage>,
 }
 
+#[derive(Clone, Copy)]
+enum Accents {
+    Insensitive,
+    Sensitive,
+}
+
+#[derive(Clone, Copy)]
+enum Case {
+    Insensitive,
+    Sensitive,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Entry {
     ch: char,
@@ -119,14 +131,12 @@ fn latin_uppercase(ch: char) -> bool {
     matches!(code, 0x00c0..=0x00de) && code != 0x00d7
 }
 
-fn for_each_folded(
-    ch: char,
-    case_insensitive: bool,
-    accent_insensitive: bool,
-    out: &mut impl FnMut(char),
-) {
-    let cased = if case_insensitive { fold_char(ch) } else { ch };
-    if !accent_insensitive {
+fn for_each_folded(ch: char, case: Case, accents: Accents, out: &mut impl FnMut(char)) {
+    let cased = match case {
+        Case::Insensitive => fold_char(ch),
+        Case::Sensitive => ch,
+    };
+    if matches!(accents, Accents::Sensitive) {
         out(cased);
         return;
     }
@@ -157,11 +167,11 @@ fn push_collapsed(entries: &mut Vec<Entry>, whitespace: &mut bool, entry: Entry)
     *whitespace = entry.whitespace;
 }
 
-fn normalized_pattern(query: &str, case_insensitive: bool, accent_insensitive: bool) -> Vec<char> {
+fn normalized_pattern(query: &str, case: Case, accents: Accents) -> Vec<char> {
     let mut out = Vec::new();
     let mut whitespace = true;
     for ch in query.chars() {
-        for_each_folded(ch, case_insensitive, accent_insensitive, &mut |folded| {
+        for_each_folded(ch, case, accents, &mut |folded| {
             let space = folded.is_whitespace();
             if space && whitespace {
                 return;
@@ -199,11 +209,7 @@ fn separated(previous: &TextItem, next: &TextItem) -> bool {
     before_gap.max(after_gap) > size * 0.12
 }
 
-fn entries(
-    items: &[TextItem],
-    case_insensitive: bool,
-    accent_insensitive: bool,
-) -> (Vec<Entry>, Vec<Piece<'_>>) {
+fn entries(items: &[TextItem], case: Case, accents: Accents) -> (Vec<Entry>, Vec<Piece<'_>>) {
     let mut entries = Vec::new();
     let mut pieces = Vec::with_capacity(items.len());
     let mut whitespace = true;
@@ -227,7 +233,7 @@ fn entries(
         let char_count = item.text.chars().count();
         pieces.push(Piece { char_count, item });
         for (char_index, ch) in item.text.chars().enumerate() {
-            for_each_folded(ch, case_insensitive, accent_insensitive, &mut |folded_ch| {
+            for_each_folded(ch, case, accents, &mut |folded_ch| {
                 push_collapsed(
                     &mut entries,
                     &mut whitespace,
@@ -358,12 +364,12 @@ fn kmp_table(pattern: &[char]) -> Vec<usize> {
 fn scan_page(
     items: &[TextItem],
     pattern: &[char],
-    case_insensitive: bool,
-    accent_insensitive: bool,
+    case: Case,
+    accents: Accents,
     occurrence: FindOccurrence,
     prior: usize,
 ) -> PageMatches {
-    let (entries, pieces) = entries(items, case_insensitive, accent_insensitive);
+    let (entries, pieces) = entries(items, case, accents);
     let table = kmp_table(pattern);
     let mut state = 0_usize;
     let mut count = 0_usize;
@@ -453,11 +459,17 @@ fn geometry(pages: &[Page], page_count: u32, matches: &[TextMatch]) -> Vec<TextS
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
 pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Outcome<TextSearch> {
-    let pattern = normalized_pattern(
-        &options.query,
-        options.case_insensitive,
-        options.accent_insensitive,
-    );
+    let case = if options.case_insensitive {
+        Case::Insensitive
+    } else {
+        Case::Sensitive
+    };
+    let accents = if options.accent_insensitive {
+        Accents::Insensitive
+    } else {
+        Accents::Sensitive
+    };
+    let pattern = normalized_pattern(&options.query, case, accents);
     if pattern.is_empty() {
         return Err(Failure::request("text search query is empty"));
     }
@@ -489,14 +501,7 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
         if items.len() > limits.max_items_per_page {
             return Err(Failure::limit("page text items exceed limit"));
         }
-        let scanned = scan_page(
-            &items,
-            &pattern,
-            options.case_insensitive,
-            options.accent_insensitive,
-            options.occurrence,
-            prior,
-        );
+        let scanned = scan_page(&items, &pattern, case, accents, options.occurrence, prior);
         prior = prior.saturating_add(scanned.count);
         if !scanned.matches.is_empty() {
             let page_index = u32::try_from(position)

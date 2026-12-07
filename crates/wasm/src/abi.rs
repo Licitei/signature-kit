@@ -37,7 +37,7 @@ use signature_kit_pdf_core::layout::text_limits;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::layout::{self, TextOptions};
 #[cfg(feature = "tools")]
-use signature_kit_pdf_core::lazy::{Lazy, Plan, Tuning};
+use signature_kit_pdf_core::lazy::{Lazy, Plan, Purpose, Recovery, Tuning};
 use signature_kit_pdf_core::num::u64_to_f64;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::num::widen;
@@ -58,7 +58,7 @@ use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSea
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::transform::{SplitDocument, from_payload, split_payload};
 #[cfg(feature = "tools")]
-use signature_kit_pdf_core::write::{Packing, create, merge};
+use signature_kit_pdf_core::write::{Packing, Widgets, create, merge};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::{book, book_index};
 
@@ -991,8 +991,16 @@ pub(crate) unsafe extern "C" fn pdf_core_tables(
             inner_request.pdf,
             page_request(inner_request.flags, inner_request.pages)?,
             &text_limits(),
-            inner_request.has(FLAG_MERGE_TABLES),
-            inner_request.has(FLAG_DROP_RUNNING),
+            if inner_request.has(FLAG_MERGE_TABLES) {
+                layout::TableMerge::AcrossPages
+            } else {
+                layout::TableMerge::PerPage
+            },
+            if inner_request.has(FLAG_DROP_RUNNING) {
+                layout::RunningContent::Drop
+            } else {
+                layout::RunningContent::Keep
+            },
         )?;
         encode_tables(&tables)
     }))
@@ -1816,13 +1824,12 @@ pub(crate) unsafe extern "C" fn pdf_core_merge(
         } else {
             Packing::ObjectStreams
         };
-        let output = merge(
-            &sources,
-            &selections,
-            flags & MERGE_DROP_WIDGETS != 0,
-            layout,
-            &Limits::default(),
-        )?;
+        let widgets = if flags & MERGE_DROP_WIDGETS == 0 {
+            Widgets::Keep
+        } else {
+            Widgets::Drop
+        };
+        let output = merge(&sources, &selections, widgets, layout, &Limits::default())?;
         bytes_result(&output)
     }))
 }
@@ -2085,12 +2092,17 @@ pub(crate) unsafe extern "C" fn pdf_core_lazy_plan(
             } else {
                 page_request(flags, (flags & FLAG_PAGE_INDEXES != 0).then_some(indexes))?
             };
-            let plan = document.plan_with_recovery(
-                selection,
-                profile == 2,
-                &limits,
-                flags & FLAG_LAZY_RECOVER != 0,
-            );
+            let purpose = if profile == 2 {
+                Purpose::Render
+            } else {
+                Purpose::Text
+            };
+            let recovery = if flags & FLAG_LAZY_RECOVER == 0 {
+                Recovery::Lazy
+            } else {
+                Recovery::FullRead
+            };
+            let plan = document.plan_with_recovery(selection, purpose, &limits, recovery);
             encode_plan(plan)
         })
     }))
@@ -2170,8 +2182,16 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
                 document,
                 pages,
                 &limits,
-                flags & FLAG_MERGE_TABLES != 0,
-                flags & FLAG_DROP_RUNNING != 0,
+                if flags & FLAG_MERGE_TABLES != 0 {
+                    layout::TableMerge::AcrossPages
+                } else {
+                    layout::TableMerge::PerPage
+                },
+                if flags & FLAG_DROP_RUNNING != 0 {
+                    layout::RunningContent::Drop
+                } else {
+                    layout::RunningContent::Keep
+                },
             )?),
             2 => encode_render(&render::opened_render(document, pages, scale, &limits)?),
             3 => encode_diagnostics(&diagnostics::opened_diagnostics(document, pages, &limits)?),
