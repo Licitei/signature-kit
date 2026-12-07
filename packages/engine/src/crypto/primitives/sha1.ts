@@ -1,91 +1,92 @@
-const H0 = 0x67452301;
-const H1 = 0xefcdab89;
-const H2 = 0x98badcfe;
-const H3 = 0x10325476;
-const H4 = 0xc3d2e1f0;
+const initial = new Uint32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]);
 
-function rotl32(x: number, n: number): number {
-  return ((x << n) | (x >>> (32 - n))) >>> 0;
+function rotateLeft(word: number, distance: number): number {
+  return (word << distance) | (word >>> (32 - distance));
 }
 
-function add32(...nums: number[]): number {
-  let r = 0;
-  for (const n of nums) r = (r + n) >>> 0;
-  return r;
-}
-
-export function sha1(data: Uint8Array): Uint8Array {
-  const padLen = data.length % 64 < 56 ? 56 - (data.length % 64) : 120 - (data.length % 64);
-  const totalLen = data.length + padLen + 8;
-
-  const msg = new Uint8Array(totalLen);
-  msg.set(data);
-  msg[data.length] = 0x80;
-
-  const view = new DataView(msg.buffer, msg.byteOffset, msg.byteLength);
-  const bitLenHi = Math.floor(data.length / 0x20000000) | 0;
-  const bitLenLo = (data.length * 8) >>> 0;
-  view.setUint32(totalLen - 8, bitLenHi, false);
-  view.setUint32(totalLen - 4, bitLenLo, false);
-
-  let h0 = H0,
-    h1 = H1,
-    h2 = H2,
-    h3 = H3,
-    h4 = H4;
-  const w = new Uint32Array(80);
-
-  for (let i = 0; i < totalLen; i += 64) {
-    for (let t = 0; t < 16; t++) {
-      w[t] = view.getUint32(i + t * 4, false);
-    }
-    for (let t = 16; t < 80; t++) {
-      w[t] = rotl32(w[t - 3]! ^ w[t - 8]! ^ w[t - 14]! ^ w[t - 16]!, 1);
-    }
-
-    let a = h0,
-      b = h1,
-      c = h2,
-      d = h3,
-      e = h4;
-
-    for (let t = 0; t < 80; t++) {
-      let f: number, k: number;
-      if (t < 20) {
-        f = (b & c) | ((~b >>> 0) & d);
-        k = 0x5a827999;
-      } else if (t < 40) {
-        f = b ^ c ^ d;
-        k = 0x6ed9eba1;
-      } else if (t < 60) {
-        f = (b & c) | (b & d) | (c & d);
-        k = 0x8f1bbcdc;
-      } else {
-        f = b ^ c ^ d;
-        k = 0xca62c1d6;
-      }
-
-      const temp = add32(rotl32(a, 5), f, e, k, w[t]!);
-      e = d;
-      d = c;
-      c = rotl32(b, 30);
-      b = a;
-      a = temp;
-    }
-
-    h0 = add32(h0, a);
-    h1 = add32(h1, b);
-    h2 = add32(h2, c);
-    h3 = add32(h3, d);
-    h4 = add32(h4, e);
+function compress(state: Uint32Array, view: DataView, offset: number, schedule: Uint32Array) {
+  for (let index = 0; index < 16; index++) {
+    schedule[index] = view.getUint32(offset + index * 4);
+  }
+  for (let index = 16; index < 80; index++) {
+    schedule[index] = rotateLeft(
+      schedule[index - 3]! ^ schedule[index - 8]! ^ schedule[index - 14]! ^ schedule[index - 16]!,
+      1,
+    );
   }
 
+  let a = state[0]!;
+  let b = state[1]!;
+  let c = state[2]!;
+  let d = state[3]!;
+  let e = state[4]!;
+
+  for (let index = 0; index < 80; index++) {
+    let mix: number;
+    let constant: number;
+    if (index < 20) {
+      mix = (b & c) | (~b & d);
+      constant = 0x5a827999;
+    } else if (index < 40) {
+      mix = b ^ c ^ d;
+      constant = 0x6ed9eba1;
+    } else if (index < 60) {
+      mix = (b & c) | (b & d) | (c & d);
+      constant = 0x8f1bbcdc;
+    } else {
+      mix = b ^ c ^ d;
+      constant = 0xca62c1d6;
+    }
+
+    const next = (rotateLeft(a, 5) + mix + e + constant + schedule[index]!) >>> 0;
+    e = d;
+    d = c;
+    c = rotateLeft(b, 30);
+    b = a;
+    a = next;
+  }
+
+  state[0] = state[0]! + a;
+  state[1] = state[1]! + b;
+  state[2] = state[2]! + c;
+  state[3] = state[3]! + d;
+  state[4] = state[4]! + e;
+}
+
+function writeDigest(state: Uint32Array, target: DataView) {
+  for (let index = 0; index < state.length; index++) target.setUint32(index * 4, state[index]!);
+}
+
+export function sha1(data: Uint8Array): Uint8Array<ArrayBuffer> {
+  const message = new Uint8Array(Math.ceil((data.length + 9) / 64) * 64);
+  message.set(data);
+  message[data.length] = 0x80;
+  const view = new DataView(message.buffer);
+  view.setUint32(message.length - 8, Math.floor(data.length / 0x20000000));
+  view.setUint32(message.length - 4, data.length * 8);
+
+  const state = new Uint32Array(initial);
+  const schedule = new Uint32Array(80);
+  for (let offset = 0; offset < message.length; offset += 64) {
+    compress(state, view, offset, schedule);
+  }
   const digest = new Uint8Array(20);
-  const dv = new DataView(digest.buffer);
-  dv.setUint32(0, h0, false);
-  dv.setUint32(4, h1, false);
-  dv.setUint32(8, h2, false);
-  dv.setUint32(12, h3, false);
-  dv.setUint32(16, h4, false);
+  writeDigest(state, new DataView(digest.buffer));
   return digest;
+}
+
+export function sha1Iterate(digest: Uint8Array, count: number): Uint8Array<ArrayBuffer> {
+  const block = new Uint8Array(64);
+  block.set(digest.subarray(0, 20));
+  block[20] = 0x80;
+  block[63] = 160;
+  const view = new DataView(block.buffer);
+  const state = new Uint32Array(5);
+  const schedule = new Uint32Array(80);
+  for (let index = 0; index < count; index++) {
+    state.set(initial);
+    compress(state, view, 0, schedule);
+    writeDigest(state, view);
+  }
+  return block.slice(0, 20);
 }

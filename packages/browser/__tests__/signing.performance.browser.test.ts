@@ -22,6 +22,7 @@ import { contractTemplate } from "@signature-kit/engine/templates";
 import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import ecpf from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
+import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { signingCorpus } from "../../../tooling/testing/pdf-signing-benchmark.js";
 import { LocalClient, localClientLayer } from "../src/client.js";
 import { batchTelemetry } from "./batch-page.js";
@@ -219,7 +220,12 @@ const fixtures = Effect.gen(function* () {
   ] satisfies ReadonlyArray<Fixture>;
 });
 
-const signOnce = (fixture: Fixture, session: A1SessionBinding, render = false) =>
+const signOnce = (
+  fixture: Fixture,
+  session: A1SessionBinding,
+  render = false,
+  checksum?: (hash: string, exportedAt: number) => void,
+) =>
   Effect.gen(function* () {
     const client = yield* LocalClient;
     const copied =
@@ -240,6 +246,7 @@ const signOnce = (fixture: Fixture, session: A1SessionBinding, render = false) =
     const { value: signed, ms: exportMs } = yield* timed(
       client.exportDocument(receipt.signedRevision.handle),
     );
+    const exportedAt = checksum === undefined ? 0 : performance.now();
     expect(signed.byteLength).toBe(receipt.signedRevision.byteLength);
     const renderMs = render
       ? yield* timed(
@@ -259,6 +266,13 @@ const signOnce = (fixture: Fixture, session: A1SessionBinding, render = false) =
     yield* client.releaseDocument(preparation.previewRevision.handle);
     yield* client.releaseDocument(receipt.signedRevision.handle);
     yield* client.releaseDocument(source.handle);
+    if (checksum !== undefined) {
+      const digest = yield* Effect.promise(() => crypto.subtle.digest("SHA-256", signed.slice()));
+      checksum(
+        Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+        exportedAt,
+      );
+    }
     return {
       openMs,
       ...(copied === undefined ? {} : { openCopyMs: copied.ms }),
@@ -414,6 +428,176 @@ const batchRun = (
     }),
   );
 
+const ProbeSnapshot = Schema.Struct({
+  entryMs: Schema.Finite,
+  timeOrigin: Schema.Finite,
+  hops: Schema.Int,
+  timerWaitMs: Schema.Finite,
+});
+
+const snapshot = (worker: Worker) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const channel = yield* Effect.acquireRelease(
+        Effect.sync(() => new MessageChannel()),
+        ({ port1 }) => Effect.sync(() => port1.close()),
+      );
+      const data = yield* Effect.callback<unknown>((resume) => {
+        channel.port1.onmessage = ({ data }) => resume(Effect.succeed(data));
+        worker.postMessage("signature-kit-cold-boot-probe", [channel.port2]);
+      }).pipe(Effect.timeout("5 seconds"));
+      return yield* Schema.decodeUnknownEffect(ProbeSnapshot)(data);
+    }),
+  );
+
+const bootProbe = (url: string, kind: "visible" | "badge", pfx: Uint8Array, prewarm: boolean) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fixture: Fixture = {
+        name: "cold-boot",
+        bytes: createPages(1),
+        options: (session) => ({
+          session,
+          field: { kind: "create", name: "Approval", page: 0, rect: [32, 28, 248, 82] },
+          appearance: { kind },
+          policy: "cades",
+        }),
+        warmups: 0,
+        samples: 1,
+      };
+      let worker: Worker | undefined;
+      const started = performance.timeOrigin + performance.now();
+      const client = yield* buildClient(
+        localClientLayer(() => {
+          worker = new Worker(url, { type: "module" });
+          return worker;
+        }),
+      );
+      if (worker === undefined) return yield* Effect.die("Cold boot worker was not created");
+      const hello = performance.timeOrigin + performance.now();
+      const boot = yield* snapshot(worker);
+      const { ms: prewarmMs } = prewarm ? yield* timed(client.prewarm()) : { ms: 0 };
+      const clickedAt = performance.now();
+      const { value: session, ms: a1OpenMs } = yield* timed(
+        client.openA1({
+          pfx: Redacted.make(pfx.slice()),
+          password: Redacted.make("changeit"),
+        }),
+      );
+      let sha256 = "";
+      let clickToSignedMs = 0;
+      const signed = yield* signOnce(fixture, session, false, (hash, exportedAt) => {
+        sha256 = hash;
+        clickToSignedMs = exportedAt - clickedAt;
+      }).pipe(Effect.provideService(LocalClient, client));
+      const end = yield* snapshot(worker);
+      const entry = boot.timeOrigin + boot.entryMs;
+      return {
+        sha256,
+        helloMs: hello - started,
+        prewarmMs,
+        entryMs: entry - started,
+        layersAndHelloMs: hello - entry,
+        bootTimerHops: boot.hops,
+        bootTimerWaitMs: boot.timerWaitMs,
+        totalTimerHops: end.hops,
+        totalTimerWaitMs: end.timerWaitMs,
+        a1OpenMs,
+        certificate: session.profile.fingerprintSha256,
+        ...signed,
+        clickToSignedMs,
+        coldMs: hello - started + prewarmMs + clickToSignedMs,
+      };
+    }),
+  );
+
+it("keeps the signing worker and helper JavaScript within budget", () => {
+  const signing = inject("bundleSizes")["signing-worker"] ?? {};
+  const worker = signing["worker.js"] ?? 0;
+  const helper = signing["assets/signing-helper.js"] ?? 0;
+  expect(worker, "signing worker entry bytes").toBeGreaterThan(0);
+  expect(helper, "signing helper entry bytes").toBeGreaterThan(0);
+  expect(worker, "signing worker entry bytes").toBeLessThanOrEqual(585_000);
+  expect(helper, "signing helper entry bytes").toBeLessThanOrEqual(390_000);
+});
+
+it("pairs cold signing starts and records worker entry and timer hops", async () => {
+  const baseline = inject("baselineSigningWorkerUrl");
+  const current = inject("probedSigningWorkerUrl");
+  const trials = await Effect.runPromise(
+    Effect.gen(function* () {
+      const pfx = yield* pfxBytes;
+      const legacyPfx = yield* Effect.promise(
+        async () =>
+          new Uint8Array(await (await fetch(inject("benchmarkLegacyPfxUrl"))).arrayBuffer()),
+      );
+      const scenarios = [
+        { name: "visible", kind: "visible", pfx, prewarm: false },
+        { name: "badge", kind: "badge", pfx, prewarm: false },
+        { name: "legacy", kind: "visible", pfx: legacyPfx, prewarm: false },
+        { name: "ready-badge", kind: "badge", pfx, prewarm: true },
+      ] satisfies ReadonlyArray<{
+        name: string;
+        kind: "visible" | "badge";
+        pfx: Uint8Array;
+        prewarm: boolean;
+      }>;
+      return yield* Effect.forEach(
+        Array.from({ length: 9 }, (_, index) => index),
+        (index) =>
+          Effect.forEach(scenarios, ({ name, kind, pfx, prewarm }) =>
+            Effect.gen(function* () {
+              const a = baseline ?? current;
+              const order =
+                index % 2 === 0
+                  ? [
+                      ["baseline", a],
+                      ["current", current],
+                      ["repeat", a],
+                    ]
+                  : [
+                      ["repeat", a],
+                      ["current", current],
+                      ["baseline", a],
+                    ];
+              const runs = yield* Effect.forEach(order, ([label, url]) =>
+                bootProbe(url ?? current, kind, pfx, prewarm).pipe(
+                  Effect.map((result) => ({ label, ...result })),
+                ),
+              );
+              expect(
+                new Set(runs.map(({ sha256 }) => sha256)).size,
+                `${name} trial ${index + 1}`,
+              ).toBe(1);
+              return { kind: name, runs };
+            }),
+          ),
+      );
+    }),
+  );
+  const checksums = trials.flatMap((trial) =>
+    trial
+      .filter(({ kind }) => kind === "visible" || kind === "legacy")
+      .flatMap(({ runs }) => runs.map(({ sha256 }) => sha256)),
+  );
+  expect(new Set(checksums).size).toBe(1);
+  const file = await commands.writeBenchmark(
+    "cold-boot-paired",
+    JSON.stringify(trials, undefined, 2),
+  );
+  const ready = trials.flatMap((trial) =>
+    trial
+      .filter(({ kind }) => kind === "ready-badge")
+      .flatMap(({ runs }) =>
+        runs
+          .filter(({ label }) => label === "current")
+          .map(({ clickToSignedMs }) => clickToSignedMs),
+      ),
+  );
+  expect(summary(ready).p50, "prewarmed badge click to signed").toBeLessThanOrEqual(110);
+  console.info(file);
+}, 180_000);
+
 it("measures cold and warm single signatures and batches in a Chromium worker", async () => {
   const program = Effect.gen(function* () {
     const client = yield* LocalClient;
@@ -421,16 +605,16 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     const [contract] = corpus;
     if (contract === undefined) return yield* Effect.die("Expected the contract fixture.");
 
-    const cold = yield* Effect.forEach(Array.from({ length: 7 }), () =>
+    const cold = yield* Effect.forEach(Array.from({ length: 9 }), () =>
       coldPlain(contract, plainWorker(poolSize)),
     );
-    const coldBundled = yield* Effect.forEach(Array.from({ length: 7 }), () =>
+    const coldBundled = yield* Effect.forEach(Array.from({ length: 9 }), () =>
       coldPlain(contract, bundledWorker),
     );
-    const coldPrewarmed = yield* Effect.forEach(Array.from({ length: 7 }), () =>
+    const coldPrewarmed = yield* Effect.forEach(Array.from({ length: 9 }), () =>
       coldPlain(contract, bundledWorker, true),
     );
-    const coldSigning = yield* Effect.forEach(Array.from({ length: 7 }), () =>
+    const coldSigning = yield* Effect.forEach(Array.from({ length: 9 }), () =>
       coldPlain(contract, bundledSigningWorker),
     );
     const coldStages = yield* Effect.forEach(Array.from({ length: 3 }), () => coldTraced(contract));
@@ -624,7 +808,7 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
       const poolScaling = yield* scaling;
       return {
         hardwareConcurrency: navigator.hardwareConcurrency,
-        bundleSizes: JSON.parse(inject("bundleSizes")),
+        bundleSizes: inject("bundleSizes"),
         signingWorkers: poolSize,
         poolScaling,
         ...measured,
@@ -670,12 +854,22 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     {
       name: "cold bundled first signature",
       measured: p50(result.coldBundled["firstSignatureMs"]),
-      limit: 600,
+      limit: 325,
+    },
+    {
+      name: "cold bundled signing-only Hello",
+      measured: p50(result.coldSigning["bootMs"]),
+      limit: 210,
     },
     {
       name: "cold bundled signing-only first signature",
       measured: p50(result.coldSigning["firstSignatureMs"]),
-      limit: 500,
+      limit: 275,
+    },
+    {
+      name: "signing-only A1 open and signature after Hello",
+      measured: p50(result.coldSigning["afterBootMs"]),
+      limit: 115,
     },
     { name: "bundled prewarm", measured: p50(result.coldPrewarmed["prewarmMs"]), limit: 500 },
     { name: "cold A1 open", measured: p50(result.cold["a1OpenMs"]), limit: 70 },

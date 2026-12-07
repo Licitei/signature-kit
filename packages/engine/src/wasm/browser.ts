@@ -1,11 +1,13 @@
 import { Context, Effect, Layer } from "effect";
 
+import { PdfCoreLoader, SigningPdfCore } from "./pdf-signing-core.js";
 import type { PdfCoreError } from "./config.js";
 import {
   PdfCore,
   PdfCoreModule,
   PdfCoreModuleLoader,
   SigningModuleLoader,
+  makeLazyPdfCore,
   makePdfCore,
 } from "./pdf-core.js";
 import {
@@ -43,12 +45,15 @@ export const toolsWorkerModuleLoaderLayer: Layer.Layer<PdfCoreModuleLoader | Sig
 
 export const workerModuleLoaderLayer = (
   signingHelpers: boolean,
-): Layer.Layer<PdfCoreModuleLoader | SigningModuleLoader> =>
+): Layer.Layer<PdfCoreLoader | SigningPdfCore | SigningModuleLoader> =>
   Layer.effectContext(
     Effect.gen(function* () {
       const tools = yield* backgroundLoader(pdfCoreBrowserModule);
-      const signing = signingHelpers ? yield* backgroundLoader(signingPdfCoreBrowserModule) : tools;
-      return Context.make(PdfCoreModuleLoader, tools).pipe(
+      const signing = signingHelpers ? yield* Effect.cached(signingPdfCoreBrowserModule) : tools;
+      const core = yield* makeLazyPdfCore(tools);
+      yield* core.pipe(Effect.ignore, Effect.forkScoped);
+      return Context.make(PdfCoreLoader, core).pipe(
+        Context.add(SigningPdfCore, core),
         Context.add(SigningModuleLoader, signing),
       );
     }),

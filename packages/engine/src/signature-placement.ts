@@ -1,8 +1,8 @@
 import { Effect, Match } from "effect";
 
 import type { PdfRevision } from "./engine.js";
-import { LocalError } from "./rpc.js";
-import type { PdfSignaturePlacementSpec } from "./rpc.js";
+import { LocalError } from "./rpc-signing.js";
+import type { PdfSignaturePlacementSpec } from "./rpc-signing.js";
 import type {
   PdfCoreBox,
   PdfCoreFindTextPage,

@@ -442,11 +442,12 @@ describe("PdfCore", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("forwards book and planned book extraction through the lazy tools core", () =>
+  it.effect("loads the tools core on demand for book and planned book extraction", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const bytes = yield* fileSystem.readFile(wasmUrl.pathname);
-      const core = yield* makeLazyPdfCore(Effect.promise(() => WebAssembly.compile(bytes)));
+      const load = yield* makeLazyPdfCore(Effect.promise(() => WebAssembly.compile(bytes)));
+      const core = yield* load;
       const pdf = readFixture("links.pdf");
       const range = { start: 0, end: 1 };
       const book = yield* core.book(pdf, range);
