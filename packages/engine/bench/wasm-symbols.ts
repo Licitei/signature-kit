@@ -105,7 +105,6 @@ for (const section of sections) {
         importFuncCount += 1;
         const ty = readLeb(pos);
         pos = ty.next;
-        void field;
       } else if (kind === 1) {
         pos = readLeb(pos).next;
         pos += 1;
