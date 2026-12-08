@@ -46,6 +46,9 @@
         "packages/engine/src/pdf-blocks.ts",
         "packages/engine/src/pdf-letterheads.ts",
         "packages/engine/src/pdf-letterhead-parts.ts",
+        "packages/engine/src/pdf-signatories.ts",
+        "packages/engine/src/pdf-stamps.ts",
+        "packages/engine/src/pdf-models.ts",
         "packages/engine/src/letterheads/*.ts"
       ],
       "mustNot": {
