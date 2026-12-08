@@ -1,75 +1,75 @@
-import type { DitherArt, Style } from "../compose.js";
+import type { DitherArt } from "../compose.js";
 import type { Brand } from "../letterheads.js";
 import {
   Art,
   at,
   brief,
-  Byline,
-  EDGE,
-  footMargin,
-  footTop,
-  FULL,
+  Disc,
   Imprint,
   inks,
   INNER,
+  moon,
   Poster,
   put,
   Running,
+  sheet,
   SIDE,
+  Tagline,
   WHITE,
   WIDE,
 } from "../pdf-letterhead-parts.js";
-import type { Frame } from "../pdf-letterhead-parts.js";
+import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
 
-export const stipple = <M>(h: H<M>, brand: Brand): Frame<M> => {
+export const stipple = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
+  const page = sheet(artwork.inset);
   const shown = brief(brand.name);
-  const drift = 54;
-  const foot = drift + 52;
-  const dust = (box: Style, source: DitherArt["source"], color: string, gamma: number) =>
-    Art(h, box, {
-      source,
-      palette: [color, WHITE],
-      method: "blueNoise",
-      cell: 1.3,
-      gamma,
-      knockout: true,
-      blend: "multiply",
-    });
-  const cloud = (x: number, y: number, size: number, color: string, gamma: number) =>
-    dust(at(x, y, size, size), { kind: "radial", center: [0.5, 0.5], radius: 0.5 }, color, gamma);
+  const dome = 84;
+  const foot = dome + 44;
+  const dust = (color: string, gamma: number): Omit<DitherArt, "source"> => ({
+    palette: [color, WHITE],
+    method: "blueNoise",
+    cell: 1.3,
+    gamma,
+    knockout: true,
+    blend: "multiply",
+  });
   const ground = [
-    Imprint(h, brand, put(SIDE, footTop(foot), INNER)),
-    dust(at(EDGE, footTop(drift), FULL, drift), { kind: "linear", angle: 270 }, ink.primary, 1.9),
+    Art(h, at(page.edge, page.footTop(dome), page.wide, dome), {
+      ...dust(ink.primary, 1.1),
+      source: { kind: "linear", angle: 270 },
+      ...moon("up", 0.58, 0.05),
+    }),
+    Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
   ];
   return {
-    margins: [86, SIDE, footMargin(foot), SIDE],
-    firstMargins: [340, SIDE, footMargin(foot), SIDE],
+    margins: [86, SIDE, page.footMargin(foot), SIDE],
+    firstMargins: [318, SIDE, page.footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(
-          cloud(WIDE - EDGE - 290, EDGE, 290, ink.primary, 0.5),
-          cloud(WIDE - EDGE - 340, EDGE + 60, 110, ink.second, 0.62),
+          Disc(h, page, [WIDE * 0.74, -40], 270, dust(ink.primary, 0.55)),
+          Disc(h, page, [WIDE * 0.56, 92], 58, dust(ink.second, 0.62)),
           h.view.style({ ...put(SIDE, 196, INNER), gap: 12 }).children(
-            Poster(h, [shown], INNER, 76, {
+            Poster(h, [shown], INNER, 72, {
               family: "Plex Serif",
               fontWeight: 600,
               color: ink.night,
               letterSpacing: -1.6,
             }),
-            Byline(h, brand),
+            Tagline(h, brand, { fontSize: 10.5 }),
           ),
           ...ground,
         ),
       ),
       h.background(
         h.layer(
-          cloud(SIDE - 6, 30, 30, ink.primary, 0.5),
+          Disc(h, page, [WIDE - SIDE - 20, -12], 70, dust(ink.primary, 0.55)),
           Running(
             h,
             { ...brand, name: shown },
-            { ...put(SIDE + 32, 41, INNER - 32), color: ink.night, fontWeight: 700 },
+            { ...put(SIDE, 41, INNER - 90), color: ink.night, fontWeight: 700 },
           ),
           ...ground,
         ),

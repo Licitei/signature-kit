@@ -1,5 +1,5 @@
 import type { View } from "@effect/ui";
-import type { DitherArt, GlyphArt, Style, TextStyle, VectorShape } from "./compose.js";
+import type { DitherArt, Style, TextStyle, VectorShape } from "./compose.js";
 import {
   brandHeading,
   brandPrimary,
@@ -140,11 +140,9 @@ export const TALL = 841.89;
 export const BLACK = "#000000";
 export const SIDE = 56;
 export const INNER = WIDE - SIDE * 2;
-export const EDGE = 16;
-export const FULL = WIDE - EDGE * 2;
-export const PAGE = TALL - EDGE * 2;
 
 export type Artwork = {
+  readonly inset?: number | undefined;
   readonly photo?: Uint8Array | undefined;
   readonly highlights?: Uint8Array | undefined;
 };
@@ -161,8 +159,6 @@ export const put = (x: number, y: number, width: number): Style => ({
 });
 
 export const Art = <M>(h: H<M>, box: Style, art: DitherArt) => h.dither.style(box).art(art);
-
-export const Mosaic = <M>(h: H<M>, box: Style, art: GlyphArt) => h.glyphs.style(box).art(art);
 
 export const Lines = <M>(h: H<M>, box: Style, shapes: ReadonlyArray<VectorShape>) =>
   h.drawing.style(box).shapes(shapes);
@@ -216,25 +212,6 @@ export const halves = (text: string): readonly string[] => {
   return best === undefined ? [text] : [best.head, best.tail];
 };
 
-export const PixelText = <M>(
-  h: H<M>,
-  box: Style,
-  source: GlyphArt["source"],
-  pitch: number,
-  color: string,
-  marks: GlyphArt["marks"] = { kind: "squares" },
-  size = pitch,
-) =>
-  Mosaic(h, box, {
-    source,
-    marks,
-    palette: [color],
-    size,
-    pitch: [pitch, pitch],
-    contrast: 4,
-    gamma: 10,
-  });
-
 export const Poster = <M>(
   h: H<M>,
   lines: ReadonlyArray<string>,
@@ -260,9 +237,49 @@ export const Poster = <M>(
     ),
   );
 
-export const footTop = (height: number) => TALL - EDGE - height;
+export const sheet = (inset = 0) => {
+  const edge = inset > 0 ? inset : -3;
+  const safe = Math.max(edge, 0);
+  return {
+    edge,
+    wide: WIDE - edge * 2,
+    bottom: TALL - edge,
+    footTop: (height: number) => TALL - edge - height,
+    textTop: (height: number) => TALL - safe - height,
+    footMargin: (height: number, gap = 24) => safe + height + gap,
+  };
+};
+type Sheet = ReturnType<typeof sheet>;
 
-export const footMargin = (height: number, gap = 26) => EDGE + height + gap;
+export const moon = (
+  rise: "up" | "down",
+  spread = 0.62,
+  from = 0.4,
+  reach = 1,
+): Pick<DitherArt, "fade"> => ({
+  fade: { center: [0.5, rise === "up" ? 1 : 0], radius: [spread, reach], from, to: 1 },
+});
+
+export const Disc = <M>(
+  h: H<M>,
+  page: Sheet,
+  [x, y]: readonly [number, number],
+  radius: number,
+  art: Omit<DitherArt, "source">,
+) => {
+  const left = Math.max(x - radius, page.edge);
+  const top = Math.max(y - radius, page.edge);
+  const width = Math.min(x + radius, page.edge + page.wide) - left;
+  const height = Math.min(y + radius, page.bottom) - top;
+  return Art(h, at(left, top, width, height), {
+    ...art,
+    source: {
+      kind: "radial",
+      center: [(x - left) / width, (y - top) / height],
+      radius: radius / Math.max(width, height),
+    },
+  });
+};
 
 export const Imprint = <M>(
   h: H<M>,
@@ -275,6 +292,7 @@ export const Imprint = <M>(
   return h.row
     .style({ gap: 22, align: "start", ...box })
     .children(
+      brand.logo === undefined ? undefined : Logo(h, brand.logo, 64, 26),
       h.view
         .style({ basis: 1, grow: 1.5 })
         .children(
@@ -290,13 +308,3 @@ export const Imprint = <M>(
         ),
     );
 };
-
-export const Byline = <M>(h: H<M>, brand: Brand, box: Style = {}, text: Style = {}) =>
-  h.row
-    .style({ gap: 16, align: "center", ...box })
-    .children(
-      h.view
-        .style({ basis: 1, grow: 1 })
-        .children(Tagline(h, brand, { fontSize: 10.5, color: "ink", ...text })),
-      brand.logo === undefined ? undefined : Logo(h, brand.logo, 120, 26),
-    );

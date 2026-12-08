@@ -1,100 +1,96 @@
-import type { Style } from "../compose.js";
-import { mixColor } from "../letterheads.js";
+import type { DitherArt, Style } from "../compose.js";
 import type { Brand } from "../letterheads.js";
 import {
   Art,
   at,
-  Bar,
   brief,
-  Byline,
-  EDGE,
-  footMargin,
-  footTop,
-  FULL,
   Imprint,
   inks,
   INNER,
+  moon,
   photoSource,
   Poster,
   put,
   Running,
+  sheet,
   SIDE,
+  Tagline,
   upper,
   WHITE,
+  WIDE,
 } from "../pdf-letterhead-parts.js";
 import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
 
 export const bitmap = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
-  const cell = 2;
-  const wide = Math.floor(FULL / cell) * cell;
-  const left = EDGE + (FULL - wide) / 2;
+  const page = sheet(artwork.inset);
   const shown = brief(brand.name);
-  const tall = 204;
-  const slab = 306;
-  const base = 58;
-  const rise = 64;
-  const foot = base + rise;
-  const veil = (box: Style, angle: number) =>
+  const tall = 246;
+  const dome = 74;
+  const foot = dome + 44;
+  const crisp = (rise: "up" | "down") => moon(rise, 0.5, 0.985);
+  const bits = (box: Style, art: Partial<DitherArt> & Pick<DitherArt, "source">) =>
     Art(h, box, {
-      source: { kind: "linear", angle },
       palette: [ink.primary, WHITE],
       method: "bayer4",
-      cell,
-      contrast: 1,
+      cell: 2,
       knockout: true,
+      ...art,
     });
   const ground = [
-    veil(at(left, footTop(foot), wide, rise), 270),
-    Bar(h, { ...at(left, footTop(base) - 1, wide, base + 1), background: ink.primary }),
-    Imprint(
-      h,
-      brand,
-      put(SIDE, footTop(base) + 9, INNER),
-      { color: WHITE },
-      { color: mixColor(ink.primary, WHITE, 0.76) },
-    ),
+    bits(at(page.edge, page.footTop(dome), page.wide, dome), {
+      source: { kind: "linear", angle: 270 },
+      gamma: 0.7,
+      ...crisp("up"),
+    }),
+    Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
   ];
   return {
-    margins: [86, SIDE, footMargin(foot), SIDE],
-    firstMargins: [EDGE + slab + 74, SIDE, footMargin(foot), SIDE],
+    margins: [86, SIDE, page.footMargin(foot), SIDE],
+    firstMargins: [tall + 150, SIDE, page.footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(
-          Bar(h, { ...at(left, EDGE + tall - 1, wide, slab - tall + 1), background: ink.primary }),
-          Art(h, at(left, EDGE, wide, tall), {
-            source:
-              artwork.photo === undefined
-                ? { kind: "noise", seed: 14, scale: 420, octaves: 5 }
-                : photoSource(artwork.photo),
-            palette: [ink.primary, WHITE],
-            method: "bayer4",
-            cell,
-            contrast: artwork.photo === undefined ? 1.1 : 0.35,
-            brightness: artwork.photo === undefined ? -0.06 : 0.1,
-            gamma: artwork.photo === undefined ? 1 : 0.8,
-          }),
-          veil(at(left, EDGE + tall - 120, wide, 120), 270),
-          Poster(
-            h,
-            [upper(shown)],
-            wide - 36,
-            92,
-            { family: "Geist", color: WHITE, letterSpacing: -2.4 },
-            { ...at(left + 18, EDGE + slab - 112, wide - 36, 100), justify: "end" },
+          bits(
+            at(page.edge, page.edge, page.wide, tall),
+            artwork.photo === undefined
+              ? {
+                  source: { kind: "noise", seed: 14, scale: 420, octaves: 5 },
+                  contrast: 0.5,
+                  brightness: -0.22,
+                  ...crisp("down"),
+                }
+              : {
+                  source: photoSource(artwork.photo),
+                  contrast: 0.35,
+                  brightness: 0.1,
+                  gamma: 0.8,
+                  ...crisp("down"),
+                },
           ),
-          Byline(h, brand, put(SIDE, EDGE + slab + 22, INNER)),
+          h.view.style({ ...put(SIDE, tall + 22, INNER), gap: 8 }).children(
+            Poster(h, [upper(shown)], INNER, 76, {
+              family: "Geist",
+              color: ink.primary,
+              letterSpacing: -2.4,
+            }),
+            Tagline(h, brand, { fontSize: 10.5 }),
+          ),
           ...ground,
         ),
       ),
       h.background(
         h.layer(
-          Bar(h, { ...at(SIDE, 38, 14, 14), background: ink.primary }),
+          bits(at(WIDE - SIDE - 84, page.edge, 84, 30), {
+            source: { kind: "linear", angle: 90 },
+            gamma: 0.7,
+            ...crisp("down"),
+          }),
           Running(
             h,
             { ...brand, name: shown },
-            { ...put(SIDE + 24, 41, INNER - 24), color: ink.primary, fontWeight: 700 },
+            { ...put(SIDE, 41, INNER - 110), color: ink.primary, fontWeight: 700 },
           ),
           ...ground,
         ),

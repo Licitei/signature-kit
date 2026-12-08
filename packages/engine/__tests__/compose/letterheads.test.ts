@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Box, compose, Document, Page, Text } from "../../dist/compose.js";
+import { Box, compose, Document, Page, PrintSafeSchema, Text } from "../../dist/compose.js";
 import {
   Brand,
   brandPrimary,
@@ -230,6 +230,7 @@ const Pictured = component({
     brand: Brand,
     artwork: Schema.optional(Schema.Uint8Array),
     highlights: Schema.optional(Schema.Uint8Array),
+    printSafe: Schema.optional(PrintSafeSchema),
   }),
   model: Schema.Struct({}),
   message: Schema.Never,
@@ -243,6 +244,7 @@ const Pictured = component({
         brand: h.props.brand,
         artwork: h.props.artwork,
         highlights: h.props.highlights,
+        printSafe: h.props.printSafe,
       }).children(h.fragment.nodes(proposal(2))),
     ),
 });
@@ -261,6 +263,52 @@ it.effect.each(ArtDesign.literals)("keeps the %s proposal under 150 KB", (design
     );
     expect(pdf.byteLength).toBeLessThan(150_000);
   }).pipe(Effect.provide(layer)),
+);
+
+const pdftoppm = spawnSync("pdftoppm", ["-v"]).status === 0;
+const inked = Effect.fn(function* (pdf: Uint8Array) {
+  const directory = yield* Effect.acquireRelease(
+    Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterheads-"))),
+    (path) => Effect.promise(() => rm(path, { recursive: true })),
+  );
+  yield* Effect.promise(() => writeFile(join(directory, "page.pdf"), pdf));
+  const args = ["-r", "72", "-f", "1", "-l", "1", "-aa", "no"];
+  const run = spawnSync("pdftoppm", [...args, join(directory, "page.pdf"), join(directory, "p")]);
+  expect(run.status).toBe(0);
+  const ppm = yield* Effect.promise(() => readFile(join(directory, "p-1.ppm")));
+  const header = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(ppm.subarray(0, 32).toString("latin1"));
+  if (header === null) return expect.fail("pdftoppm did not write a binary PPM");
+  const [width, height] = [Number(header[1]), Number(header[2])];
+  return (top: number, bottom: number) => {
+    let total = 0;
+    for (
+      let at = header[0].length + top * width * 3;
+      at < header[0].length + bottom * width * 3;
+      at += 1
+    )
+      if ((ppm[at] ?? 255) < 200) total += 1;
+    return { total, height };
+  };
+});
+
+it.effect.each(ArtDesign.literals)(
+  "bleeds the %s art off the page and pulls it inside an opted-in safe area",
+  (design) =>
+    Effect.gen(function* () {
+      const brand = yield* decodeBrand(brands.logo);
+      const options = { theme: brandTheme(brand) };
+      const bleed = yield* composeView(Pictured, { design, brand }, options);
+      const printSafe = { edge: 15.5, coverage: 0.08 };
+      const safe = yield* composeView(Pictured, { design, brand, printSafe }, options);
+      expect(safe).not.toEqual(bleed);
+      if (!pdftoppm) return;
+      const [open, kept] = [yield* inked(bleed), yield* inked(safe)];
+      const { height } = open(0, 0);
+      expect(open(height - 3, height).total).toBeGreaterThan(20);
+      expect(kept(height - 15, height).total).toBe(0);
+      expect(kept(0, 15).total).toBe(0);
+      expect(kept(height - 60, height - 15).total).toBeGreaterThan(20);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.effect.each(PhotoDesign.literals)("dithers a user photo into the %s letterhead", (design) =>

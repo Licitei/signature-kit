@@ -75,18 +75,7 @@ export type {
 } from "./composition/config.js";
 export { detectPhotoFormat } from "./composition/config.js";
 export { listLabel, rasterImage } from "./composition/encode.js";
-export {
-  ContourLines,
-  DotGrid,
-  fractalNoise,
-  GridLines,
-  HalftoneDots,
-  LineField,
-  noiseProfile,
-  PixelGrid,
-  StepBlocks,
-  WindowFrame,
-} from "./composition/patterns.js";
+export { noiseProfile, PixelGrid } from "./composition/patterns.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
 

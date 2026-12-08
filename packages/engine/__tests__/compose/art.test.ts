@@ -16,9 +16,7 @@ import {
   noiseProfile,
   Page,
   PixelGrid,
-  StepBlocks,
   Text,
-  WindowFrame,
 } from "../../dist/compose.js";
 import type { ComposeNode, ComposePage } from "../../dist/compose.js";
 import { withFonts } from "../../dist/fonts.js";
@@ -244,76 +242,59 @@ it.effect.skipIf(!available)("shrinks a fitted line down to its floor and no fur
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect.skipIf(!available)(
-  "draws pixel grids, lit cells, stepped blocks and rules as vectors",
-  () =>
-    Effect.gen(function* () {
-      const profile = noiseProfile({ count: 20, levels: 5, seed: 3 });
-      expect(profile).toHaveLength(20);
-      expect(Math.min(...profile)).toBeGreaterThanOrEqual(0);
-      expect(Math.max(...profile)).toBeLessThanOrEqual(5);
-      expect(noiseProfile({ count: 20, levels: 5, seed: 3 })).toEqual(profile);
-      const { text, pixel } = yield* render([
-        Layer([
-          Drawing(
-            [
-              ...PixelGrid({
+it.effect.skipIf(!available)("draws pixel grids and lit cells as vectors", () =>
+  Effect.gen(function* () {
+    const profile = noiseProfile({ count: 20, levels: 5, seed: 3 });
+    expect(profile).toHaveLength(20);
+    expect(Math.min(...profile)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...profile)).toBeLessThanOrEqual(5);
+    expect(noiseProfile({ count: 20, levels: 5, seed: 3 })).toEqual(profile);
+    const { text, pixel } = yield* render([
+      Layer([
+        Drawing(
+          [
+            ...PixelGrid({
+              columns: 10,
+              rows: 2,
+              pitch: 10,
+              size: 8,
+              color: "#ff0000",
+              lit: (column, row) => row === 0 || column === 9,
+            }),
+            {
+              kind: "group",
+              transform: [1, 0, 0, 1, 0, 20],
+              children: PixelGrid({
                 columns: 10,
-                rows: 2,
+                rows: 1,
                 pitch: 10,
-                size: 8,
-                color: "#ff0000",
-                lit: (column, row) => row === 0 || column === 9,
+                size: 6,
+                shape: "square",
+                color: "#0000ff",
+                lit: (column) => column % 2 === 0,
               }),
-              {
-                kind: "group",
-                transform: [1, 0, 0, 1, 0, 20],
-                children: PixelGrid({
-                  columns: 10,
-                  rows: 1,
-                  pitch: 10,
-                  size: 6,
-                  shape: "square",
-                  color: "#0000ff",
-                  lit: (column) => column % 2 === 0,
-                }),
-              },
-            ],
-            { width: 100, height: 30 },
-          ),
-          Drawing(StepBlocks({ steps: [3, 2, 1], unit: 20, fills: ["#aa00aa"] }), {
-            width: 60,
-            height: 60,
-            margin: [40, 0, 0, 140],
-          }),
-        ]),
-      ]);
-      expect(text.includes("/Subtype /Image")).toBe(false);
-      expect(pixel(5, 5)).toBe("255,0,0");
-      expect(pixel(95, 15)).toBe("255,0,0");
-      expect(pixel(45, 15)).toBe("255,255,255");
-      expect(pixel(5, 25)).toBe("0,0,255");
-      expect(pixel(15, 25)).toBe("255,255,255");
-      expect(pixel(190, 50)).toBe("170,0,170");
-      expect(pixel(150, 50)).toBe("170,0,170");
-      expect(pixel(150, 90)).toBe("255,255,255");
-      expect(pixel(190, 90)).toBe("170,0,170");
-    }).pipe(Effect.provide(layer)),
+            },
+          ],
+          { width: 100, height: 30 },
+        ),
+      ]),
+    ]);
+    expect(text.includes("/Subtype /Image")).toBe(false);
+    expect(pixel(5, 5)).toBe("255,0,0");
+    expect(pixel(95, 15)).toBe("255,0,0");
+    expect(pixel(45, 15)).toBe("255,255,255");
+    expect(pixel(5, 25)).toBe("0,0,255");
+    expect(pixel(15, 25)).toBe("255,255,255");
+  }).pipe(Effect.provide(layer)),
 );
 
 for (const size of ["A4", "Letter", [612, 936]] satisfies ReadonlyArray<ComposePage["size"]>)
-  it.effect.skipIf(!available)(`frames a ${String(size)} page as a window`, () =>
+  it.effect.skipIf(!available)(`rounds a dither box to whole cells on a ${String(size)} page`, () =>
     Effect.gen(function* () {
       const [wide, tall] = size === "A4" ? [595.28, 841.89] : size === "Letter" ? [612, 792] : size;
-      const box: readonly [number, number] = [wide - 32, tall - 32];
       const { text, pixel, width, height, count } = yield* render(
         [
           Layer([
-            Drawing(WindowFrame({ size: box, bar: 26, status: 40, scroll: 12, color: "#000000" }), {
-              width: box[0],
-              height: box[1],
-              margin: [16, 0, 0, 16],
-            }),
             Dither(
               { source: { kind: "linear" }, palette: ["#000000", "#ffffff"], cell: 1.15 },
               { width: 114.9, height: 22.9, margin: [80, 0, 0, 60] },
@@ -326,7 +307,6 @@ for (const size of ["A4", "Letter", [612, 936]] satisfies ReadonlyArray<ComposeP
       expect(height).toBe(Math.ceil(tall));
       expect(text.includes("/Width 100 /Height 20")).toBe(true);
       expect(pixel(8, 8)).toBe("255,255,255");
-      expect(pixel(16, Math.round(tall / 2))).toBe("0,0,0");
-      expect(count("0,0,0", [0, 0, 15, height])).toBe(0);
+      expect(count("0,0,0", [60, 80, 175, 103])).toBeGreaterThan(400);
     }).pipe(Effect.provide(layer)),
   );

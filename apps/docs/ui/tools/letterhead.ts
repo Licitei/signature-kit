@@ -145,15 +145,10 @@ const Model = Schema.Struct({
 const artDesigns: ReadonlyArray<{ readonly value: LetterheadDesign; readonly label: string }> = [
   { value: "chapada", label: "Chapada" },
   { value: "scanline", label: "Varredura" },
-  { value: "charfield", label: "Campo ASCII" },
   { value: "horizon", label: "Horizonte pixel" },
-  { value: "blocks", label: "Escada de blocos" },
-  { value: "monogram", label: "Monograma ASCII" },
   { value: "stipple", label: "Pontilhismo" },
   { value: "bitmap", label: "Bitmap monocor" },
   { value: "riso", label: "Risografia" },
-  { value: "gazette", label: "Gazeta" },
-  { value: "window", label: "Janela 1-bit" },
 ];
 
 const designs: ReadonlyArray<{ readonly value: LetterheadDesign; readonly label: string }> = [

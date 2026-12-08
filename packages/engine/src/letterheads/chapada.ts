@@ -6,57 +6,58 @@ import {
   Bar,
   BLACK,
   brief,
-  Byline,
-  EDGE,
-  footMargin,
-  footTop,
-  FULL,
+  Disc,
   Imprint,
   inks,
   INNER,
+  moon,
   photoSource,
   Poster,
   put,
   Running,
+  sheet,
   SIDE,
+  Tagline,
   WHITE,
+  WIDE,
 } from "../pdf-letterhead-parts.js";
 import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
 
 export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
+  const page = sheet(artwork.inset);
   const sky = mixColor(ink.primary, BLACK, 0.34);
   const mid = mixColor(ink.primary, WHITE, 0.4);
   const tones = [sky, mid, WHITE];
   const cell = 1.3;
-  const tall = 252;
-  const foot = 122;
-  const base = 58;
+  const tall = 278;
+  const dome = 78;
+  const foot = dome + 46;
   const shown = brief(brand.name);
-  const sky_ = at(EDGE, EDGE, FULL, tall);
-  const dissolve = { fade: { angle: 90, from: 0.52, to: 0.96 } };
+  const box = at(page.edge, page.edge, page.wide, tall);
+  const hang = moon("down", 0.6, 0.5);
   const hero =
     artwork.photo === undefined
       ? [
-          Art(h, sky_, {
+          Art(h, box, {
             source: { kind: "linear", angle: 90 },
             palette: tones,
             cell,
             gamma: 1.25,
-            ...dissolve,
+            knockout: true,
+            ...hang,
           }),
-          Art(h, at(EDGE, EDGE + tall * 0.42, FULL, tall * 0.58), {
+          Art(h, box, {
             source: { kind: "noise", seed: 23, scale: 340, octaves: 5, bands: 5 },
             palette: [sky, WHITE],
             cell,
             contrast: 1.4,
-            brightness: 0.2,
+            brightness: 0.3,
             knockout: true,
-            fade: { angle: 90, from: 0.15, to: 0.8 },
+            ...moon("down", 0.56, 0.25, 0.78),
           }),
-          Art(h, sky_, {
-            source: { kind: "radial", center: [0.76, 0.46], radius: 0.2 },
+          Disc(h, page, [WIDE * 0.74, 96], 46, {
             palette: [ink.second, WHITE],
             cell,
             gamma: 4,
@@ -65,39 +66,39 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
           }),
         ]
       : [
-          Art(h, sky_, { source: photoSource(artwork.photo), palette: tones, cell, ...dissolve }),
+          Art(h, box, {
+            source: photoSource(artwork.photo),
+            palette: tones,
+            cell,
+            knockout: true,
+            ...hang,
+          }),
           artwork.highlights === undefined
             ? undefined
-            : Art(h, sky_, {
+            : Art(h, box, {
                 source: photoSource(artwork.highlights),
                 palette: [ink.second, WHITE],
                 cell,
                 contrast: 0.6,
                 knockout: true,
-                ...dissolve,
+                ...hang,
               }),
         ];
   const ground = [
-    Art(h, at(EDGE, footTop(foot), FULL, foot - base), {
+    Art(h, at(page.edge, page.footTop(dome), page.wide, dome), {
       source: { kind: "linear", angle: 270 },
-      palette: [sky, WHITE],
+      palette: tones,
       cell,
-      gamma: 2.2,
+      gamma: 0.8,
       knockout: true,
+      ...moon("up", 0.56, 0.3),
     }),
-    Bar(h, { ...at(EDGE, footTop(base), FULL, base), background: sky }),
-    Imprint(
-      h,
-      brand,
-      put(SIDE, footTop(base) + 9, INNER),
-      { color: WHITE },
-      { color: mixColor(sky, WHITE, 0.72) },
-    ),
+    Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
   ];
-  const top = tall - 44;
+  const top = tall + 4;
   return {
-    margins: [86, SIDE, footMargin(foot), SIDE],
-    firstMargins: [top + 138, SIDE, footMargin(foot), SIDE],
+    margins: [86, SIDE, page.footMargin(foot), SIDE],
+    firstMargins: [top + 122, SIDE, page.footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(
@@ -105,8 +106,8 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
           h.view
             .style({ ...put(SIDE, top, INNER), gap: 8 })
             .children(
-              Poster(h, [shown], INNER, 84, { family: "Geist", color: sky, letterSpacing: -2.6 }),
-              Byline(h, brand),
+              Poster(h, [shown], INNER, 72, { family: "Geist", color: sky, letterSpacing: -2.4 }),
+              Tagline(h, brand, { fontSize: 10.5 }),
             ),
           ...ground,
         ),

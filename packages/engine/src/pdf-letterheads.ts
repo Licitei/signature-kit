@@ -745,14 +745,18 @@ const classicFrame = <M>(h: H<M>, design: typeof ClassicDesign.Type, brand: Bran
   );
 
 const isArt = Schema.is(ArtDesign);
-const ART_PRINT_SAFE = { edge: 15.5, coverage: 0.08 } satisfies PrintSafe;
+const ART_PRINT_SAFE = { coverage: 0.08 } satisfies PrintSafe;
 
 export const Letterhead = <M>(
   h: H<M>,
   { design, brand, artwork, highlights, printSafe }: LetterheadProps,
 ) => {
   const { margins, firstMargins, bands } = isArt(design)
-    ? artFrame(h, design, brand, { photo: artwork, highlights })
+    ? artFrame(h, design, brand, {
+        photo: artwork,
+        highlights,
+        inset: printSafe?.edge === undefined ? 0 : printSafe.edge + 0.5,
+      })
     : classicFrame(h, design, brand);
   const sized = h.page.margins(margins);
   const guard = printSafe ?? (isArt(design) ? ART_PRINT_SAFE : undefined);
