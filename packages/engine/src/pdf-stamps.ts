@@ -61,7 +61,7 @@ const DROP: ReadonlyArray<StampLine["field"]> = [
   "role",
   "document",
 ];
-const LEGIBLE = 0.86;
+const LEGIBLE = 1.07;
 
 const legible = (
   entries: ReadonlyArray<StampLine>,
@@ -87,18 +87,21 @@ const Lines = <M>(
 ) => {
   const family = config.fontFamily ?? "Plex Sans";
   const gap = config.layout === "compact" ? 0.4 : 1.3;
-  const [first, ...rest] = legible(entries, height, gap);
+  const [first, ...rest] = entries;
   const wraps =
     first !== undefined &&
     config.fields[0] === "name" &&
     first.text.length * first.size * 0.5 > width * 1.25 &&
     first.text.includes(" ");
-  const shown: ReadonlyArray<StampLine> =
+  const shown = legible(
     first === undefined
       ? []
       : wraps
         ? [...splitName(first.text).map((text) => ({ ...first, text })), ...rest]
-        : [first, ...rest];
+        : [first, ...rest],
+    height,
+    gap,
+  );
   const needed =
     shown.reduce((sum, line) => sum + line.size * LEADING, 0) + gap * Math.max(0, shown.length - 1);
   const scale = Math.max(0.2, Math.min(1.3, height / Math.max(needed, 1)));
@@ -349,7 +352,7 @@ export const Stamp =
   };
 
 const PAPER = "#ffffff";
-const ART_COVERAGE = 0.12;
+const ART_COVERAGE = 0.04;
 const ART_WEIGHT = 600;
 
 const place = (x: number, y: number, width: number, height: number): Style => ({
@@ -360,16 +363,16 @@ const place = (x: number, y: number, width: number, height: number): Style => ({
 
 const artFade = (shape: StampFade, lead: number): NonNullable<DitherArt["fade"]> =>
   Match.value(shape).pipe(
-    Match.when("linear", () => ({ angle: 0, from: lead * 0.3, to: Math.min(0.94, lead + 0.03) })),
+    Match.when("linear", () => ({ angle: 0, from: lead * 0.25, to: lead * 0.94 })),
     Match.when("radial", () => ({
       center: [lead * 0.5, 0.5] satisfies [number, number],
-      radius: [lead * 1.12, 1.2] satisfies [number, number],
+      radius: [lead * 0.47, 0.6] satisfies [number, number],
       from: 0.25,
       to: 1,
     })),
     Match.when("moon", () => ({
       center: [lead * 0.5, 1] satisfies [number, number],
-      radius: [lead * 0.98, 1.3] satisfies [number, number],
+      radius: [lead * 0.47, 1.05] satisfies [number, number],
       from: 0.22,
       to: 1,
     })),
@@ -458,7 +461,7 @@ const Backdrop = <M>(
         angle: 45,
         gamma: gamma(0.7),
       }),
-      disc(lead * 0.72, height * 0.3, height * 0.2, {
+      disc(lead * 0.72, height * 0.3, lead * 0.22, {
         palette: [colors.second, PAPER],
         method: "halftoneDots",
         cell: 0.4,
@@ -479,14 +482,14 @@ const Backdrop = <M>(
       }),
     ]),
     Match.when("stipple", () => [
-      disc(lead * 0.4, middle, lead * 0.6, {
+      disc(lead * 0.42, middle, lead * 0.52, {
         palette: [colors.accent, PAPER],
         method: "blueNoise",
         cell: 0.6,
         gamma: gamma(0.55),
         blend: "multiply",
       }),
-      disc(lead * 0.86, height * 0.24, height * 0.15, {
+      disc(lead * 0.78, height * 0.24, lead * 0.17, {
         palette: [colors.second, PAPER],
         method: "blueNoise",
         cell: 0.6,
@@ -495,7 +498,7 @@ const Backdrop = <M>(
       }),
     ]),
     Match.when("riso", () => [
-      disc(lead * 0.4, middle * 1.08, height * 0.5, {
+      disc(lead * 0.4, middle * 1.08, lead * 0.4, {
         palette: [colors.accent, PAPER],
         method: "halftoneDots",
         cell: 0.45,
@@ -504,7 +507,7 @@ const Backdrop = <M>(
         gamma: gamma(0.75),
         blend: "multiply",
       }),
-      disc(lead * 0.74, middle * 0.82, height * 0.36, {
+      disc(lead * 0.66, middle * 0.82, lead * 0.3, {
         palette: [colors.second, PAPER],
         method: "halftoneDots",
         cell: 0.45,
@@ -523,7 +526,7 @@ const Backdrop = <M>(
       }),
     ]),
     Match.when("ascii", () => [
-      h.glyphs.style(place(0, 0, lead, height)).art({
+      h.glyphs.style(place(0, 0, lead * 0.94, height)).art({
         source: { kind: "linear", angle: 180 },
         marks: { kind: "characters", ramp: " .:-=+*#%@", family: "Plex Mono", fontWeight: 500 },
         palette: [colors.accent],
@@ -580,7 +583,7 @@ export const ArtStamp = (config: StampConfig): StampDesign => {
   const frame = config.frame ?? "line";
   const shape = (size: StampSize) => {
     const pad = Math.max(2, Math.min(7, size.height * 0.085));
-    const lead = Math.min(size.height * 1.02, size.width * 0.34);
+    const lead = Math.min(size.height * 0.74, size.width * 0.255);
     return { pad, lead };
   };
   const text = (size: StampSize): readonly [number, number, number, number] => {
@@ -671,22 +674,30 @@ export const ArtRubric = (config: StampConfig): StampDesign => {
   const art = config.art ?? { style: "stipple" };
   const colors = artColors(config);
   const mark = RubricMark({ ...config, frame: "none" });
+  const lead = (size: StampSize) => size.width * 0.3;
+  const text = (size: StampSize): readonly [number, number, number, number] => [
+    0,
+    0,
+    0,
+    lead(size),
+  ];
   const backdrop: StampView = (h, { size }) =>
-    h.layer(
-      ...Backdrop(
-        h,
-        { ...art, intensity: (art.intensity ?? 0.6) * 0.2, fade: art.fade ?? "moon" },
-        colors,
-        size,
-        size.width * 0.3,
-      ).slice(0, 1),
-    );
+    h.layer(...Backdrop(h, art, colors, size, lead(size)).slice(0, 1));
   return {
     art: backdrop,
     content: mark,
-    text: () => [0, 0, 0, 0],
-    coverage: ART_COVERAGE * 1.5,
-    view: (h, props) => h.layer(backdrop(h, props), mark(h, props)),
+    text,
+    coverage: ART_COVERAGE,
+    view: (h, props) => {
+      const left = lead(props.size);
+      const body = { width: props.size.width - left, height: props.size.height };
+      return h.layer(
+        backdrop(h, props),
+        h.view
+          .style(place(left, 0, body.width, body.height))
+          .children(mark(h, { data: props.data, size: body })),
+      );
+    },
   };
 };
 

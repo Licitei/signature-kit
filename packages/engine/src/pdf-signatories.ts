@@ -1,11 +1,6 @@
 import type { Style } from "./compose.js";
 import type { H } from "./pdf-ui.js";
-import {
-  rubricFieldName,
-  SIGNATURE_FIELD_COMPACT,
-  SIGNATURE_FIELD_SIZE,
-  signatureFieldName,
-} from "./signatories.js";
+import { rubricFieldName, SIGNATURE_FIELD_SIZE, signatureFieldName } from "./signatories.js";
 import type { Signatory } from "./signatories.js";
 import { maskDocument, RUBRIC_SIZE } from "./stamp.js";
 import type { StampData, StampSize } from "./stamp.js";
@@ -36,18 +31,14 @@ export type SignaturePanelProps = {
   readonly style?: Style | undefined;
 };
 
-export const signatureColumns = (count: number) =>
-  count <= 1 ? 1 : count === 2 || count === 4 ? 2 : 3;
+export const signatureColumns = (count: number) => (count <= 1 ? 1 : 2);
 
 export const RUBRIC_GAP = 6;
 const PANEL_GAP = 22;
 const PANEL_TOP = 26;
 const CELL_TEXT = 52;
 
-export const signatureFieldSize = (count: number): StampSize =>
-  signatureColumns(count) > 2 ? SIGNATURE_FIELD_COMPACT : SIGNATURE_FIELD_SIZE;
-
-export const signaturePanelHeight = (count: number, size = signatureFieldSize(count)) => {
+export const signaturePanelHeight = (count: number, size: StampSize = SIGNATURE_FIELD_SIZE) => {
   const rows = Math.ceil(count / signatureColumns(count));
   return PANEL_TOP + PANEL_GAP + rows * (size.height + CELL_TEXT) + (rows - 1) * PANEL_GAP;
 };
@@ -96,7 +87,7 @@ export const SignatureCell = <M>(
 };
 
 export const SignaturePanel = <M>(h: H<M>, props: SignaturePanelProps) => {
-  const size = props.fieldSize ?? signatureFieldSize(props.signatories.length);
+  const size = props.fieldSize ?? SIGNATURE_FIELD_SIZE;
   const columns = signatureColumns(props.signatories.length);
   const rows = Array.from({ length: Math.ceil(props.signatories.length / columns) }, (_, index) =>
     props.signatories.slice(index * columns, index * columns + columns),

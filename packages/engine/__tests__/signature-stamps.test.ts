@@ -18,7 +18,7 @@ import {
 import { contrastRatio } from "../dist/letterheads.js";
 import type { StampSource, StampView } from "../dist/pdf-stamps.js";
 import { composeView } from "../dist/pdf-ui.js";
-import { signatureFieldName } from "../dist/signatories.js";
+import { SIGNATURE_FIELD_SIZE, signatureFieldName } from "../dist/signatories.js";
 import {
   handwritingPath,
   maskDocument,
@@ -44,7 +44,7 @@ import {
   toneAt,
   words,
 } from "./fixtures/signable.js";
-import type { Box } from "./fixtures/signable.js";
+import type { Box, Word } from "./fixtures/signable.js";
 
 const data: StampData = {
   name: "Maria Aparecida de Souza",
@@ -58,7 +58,7 @@ const data: StampData = {
 };
 const presets = ["classic", "manuscript", "seal", "compact"] satisfies ReadonlyArray<StampPreset>;
 const arts = StampArtStyle.literals;
-const artSize = { width: 204, height: 70 };
+const artSize = SIGNATURE_FIELD_SIZE;
 const gray = (tone: number) => `#${tone.toString(16).padStart(2, "0").repeat(3)}`;
 const designs = [
   "classic",
@@ -349,6 +349,14 @@ describe("art stamps", () => {
             signatories: people,
             size: 5,
           });
+          const family = stampPresets[style].fontFamily ?? "Plex Sans";
+          const Sample: StampView = (h) =>
+            h.text.style({ family, fontSize: 10, fontWeight: 600 }).children("Assinado");
+          const [sample] = yield* words(
+            yield* composeStamp(Sample, { data, size: { width: 120, height: 30 } }),
+          );
+          const tall = sample === undefined ? 0 : sample.box[3] - sample.box[1];
+          expect(tall).toBeGreaterThan(8);
           const look = { stamp: stampViews[style], rubric: rubricSource(stampPresets[style]) };
           const one = yield* signAs(yield* documents.open(draft), { signatory: first, ...look });
           const two = yield* signAs(one, { signatory: second, ...look });
@@ -362,10 +370,15 @@ describe("art stamps", () => {
             )?.widgets[0];
             const rect = widget?.rect ?? [0, 0, 0, 0];
             const box: Box = [rect[0] ?? 0, rect[1] ?? 0, rect[2] ?? 0, rect[3] ?? 0];
-            const within = found
-              .filter((word) => word.page === widget?.page && inside(word.box, box, 0.75))
-              .map(({ text }) => text)
-              .join(" ");
+            const stamped = found.filter(
+              (word) => word.page === widget?.page && inside(word.box, box, 0.75),
+            );
+            const size = (word: Word) => ((word.box[3] - word.box[1]) / tall) * 10;
+            for (const word of stamped) {
+              const floor = word.text === "Assinado" ? 6.5 : 5;
+              expect(size(word), `${style}: "${word.text}"`).toBeGreaterThanOrEqual(floor);
+            }
+            const within = stamped.map(({ text }) => text).join(" ");
             expect(within, style).toContain(signatory.name.split(" ")[0]);
             expect(within, style).toContain("Assinado em");
           }

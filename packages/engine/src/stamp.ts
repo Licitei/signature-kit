@@ -381,7 +381,7 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
           text:
             data.qualified === false
               ? "Assinatura eletrônica"
-              : "Assinatura digital ICP-Brasil · MP 2.200-2/2001 · Lei 14.063/2020",
+              : "ICP-Brasil · MP 2.200-2/2001 · Lei 14.063/2020",
           size: fine,
           color: colors.muted,
         },

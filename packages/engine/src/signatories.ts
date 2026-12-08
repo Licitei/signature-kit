@@ -33,8 +33,7 @@ export type Signatories = typeof Signatories.Type;
 export const signatureFieldName = (id: SignatoryId) => `signature-${id}`;
 export const rubricFieldName = (id: SignatoryId) => `rubric-${id}`;
 
-export const SIGNATURE_FIELD_SIZE = { width: 204, height: 70 };
-export const SIGNATURE_FIELD_COMPACT = { width: 152, height: 60 };
+export const SIGNATURE_FIELD_SIZE = { width: 208, height: 74 };
 
 export type SignatoryProgress = {
   readonly id: SignatoryId;
