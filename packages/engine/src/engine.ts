@@ -523,6 +523,10 @@ export const webCryptoLayer = Layer.mergeAll(
   Signature.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
 );
 
+export type PdfLayout = Pick<PdfCoreInspection, "pages" | "text"> & {
+  readonly textLimited: boolean;
+};
+
 export type PdfRevision = {
   readonly [prefersCheckpoint]: boolean;
   readonly read: Effect.Effect<Uint8Array<ArrayBuffer>>;
@@ -533,9 +537,7 @@ export type PdfRevision = {
     after: Uint8Array,
   ) => Effect.Effect<Uint8Array, LocalError>;
   readonly fields: Effect.Effect<PdfCoreSignatureFields, LocalError>;
-  readonly layout: (
-    pageIndexes?: ReadonlyArray<number>,
-  ) => Effect.Effect<PdfCoreInspection, LocalError>;
+  readonly layout: (pageIndexes?: ReadonlyArray<number>) => Effect.Effect<PdfLayout, LocalError>;
   readonly signing: Effect.Effect<PdfCoreSigningSession, LocalError>;
   readonly append: (appendix: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
   readonly check: (
@@ -646,8 +648,13 @@ export const pdfEngineLayer = Layer.effectContext(
             Effect.flatMap((backend) =>
               backend.inspect(bytes(), { links: false, text: true, pageIndexes }),
             ),
+            Effect.map(({ pages, text }) => ({ pages, text, textLimited: false })),
             Effect.mapError(
               ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
+            ),
+            Effect.catchIf(
+              ({ pdfCode }) => pdfCode === PdfCoreErrorCodeValue.limitExceeded,
+              () => Effect.map(inspection, ({ pages }) => ({ pages, text: [], textLimited: true })),
             ),
           );
         const digest: PdfRevision["digest"] = (hash, before, after) =>

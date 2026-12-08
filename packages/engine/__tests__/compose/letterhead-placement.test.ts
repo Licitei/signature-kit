@@ -123,31 +123,38 @@ const inkUnder = (
 
 const awaitingArtZones = new Set(["topBand", "photo", "chapada", "horizon", "stipple", "bitmap"]);
 
+const planned = Effect.fn(function* (design: LetterheadDesign) {
+  const brand = yield* Schema.decodeUnknownEffect(Brand)(brands.logo);
+  const pdf = yield* composeView(Sample, { design, brand }, { theme: brandTheme(brand) });
+  const documents = yield* Documents;
+  const signatures = yield* PdfSignatures;
+  const source = yield* documents.open(pdf);
+  const context = yield* signatures.placementContext(source);
+  const suggestion = Option.getOrUndefined(suggestPlacement(context, { size: stampSize() }));
+  if (suggestion?._tag !== "zone") return yield* Effect.die("expected the composed field");
+  const rubrics = rubricPlacements(context, { signaturePages: [suggestion.placement.page] });
+  return { pdf, source, context, suggestion, rubrics };
+});
+
 describe.each(LetterheadDesign.literals)("%s letterhead placement", (design) => {
-  const test = awaitingArtZones.has(design) ? it.effect.fails : it.effect;
-  test(
-    "signs in the composed signature field and keeps rubrics off text and art",
+  it.effect(
+    "suggests and signs the composed signature field and keeps rubrics off text",
     () =>
       Effect.gen(function* () {
+        expect(popplerReady, "poppler-utils (pdfsig, pdftoppm) is required").toBe(true);
         yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
-        const brand = yield* Schema.decodeUnknownEffect(Brand)(brands.logo);
-        const pdf = yield* composeView(Sample, { design, brand }, { theme: brandTheme(brand) });
-        const documents = yield* Documents;
-        const signatures = yield* PdfSignatures;
-        const source = yield* documents.open(pdf);
-        const context = yield* signatures.placementContext(source);
-        const suggestion = Option.getOrUndefined(suggestPlacement(context, { size: stampSize() }));
-        if (suggestion?._tag !== "zone") return yield* Effect.die("expected the composed field");
+        const { source, context, suggestion, rubrics } = yield* planned(design);
+        expect(context.textLimited).toBe(false);
         expect(suggestion.zone.name).toBe("assinatura-representante");
         expect(placementWarnings(context, suggestion.placement)).toEqual([]);
-        const signaturePage = suggestion.placement.page;
-        const rubrics = rubricPlacements(context, { signaturePages: [signaturePage] });
         expect(rubrics.map(({ page }) => page)).toEqual(
           context.pages
             .map(({ pageIndex }) => pageIndex)
-            .filter((index) => index !== signaturePage),
+            .filter((index) => index !== suggestion.placement.page),
         );
         for (const rubric of rubrics) expect(placementWarnings(context, rubric)).toEqual([]);
+        const documents = yield* Documents;
+        const signatures = yield* PdfSignatures;
         const a1 = yield* A1Sessions;
         const session = yield* a1.open({
           pfx: yield* certificate,
@@ -160,13 +167,24 @@ describe.each(LetterheadDesign.literals)("%s letterhead placement", (design) => 
           policy: "cades",
         });
         const signed = (yield* signatures.confirm(preparation.preparationId)).signedRevision;
-        if (!popplerReady) return;
         const folder = yield* directory;
-        const signedBytes = yield* documents.read(signed);
         const signedFile = join(folder, "signed.pdf");
+        const signedBytes = yield* documents.read(signed);
         yield* Effect.promise(() => writeFile(signedFile, signedBytes));
         const pdfsig = spawnSync("pdfsig", [signedFile], { encoding: "utf8", timeout: 60_000 });
         expect(pdfsig.stdout).toContain("Signature is Valid");
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+    60_000,
+  );
+
+  const ink = awaitingArtZones.has(design) ? it.effect.fails : it.effect;
+  ink(
+    "keeps rubrics off letterhead art",
+    () =>
+      Effect.gen(function* () {
+        expect(popplerReady, "poppler-utils (pdfsig, pdftoppm) is required").toBe(true);
+        const { pdf, context, rubrics } = yield* planned(design);
+        const folder = yield* directory;
         for (const rubric of rubrics) {
           const page = context.pages[rubric.page];
           if (page === undefined) return yield* Effect.die("missing page");

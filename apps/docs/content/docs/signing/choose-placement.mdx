@@ -74,13 +74,15 @@ const snapped = snapPlacement(context, moved);
 
 ## Sugestão automática [#suggest]
 
-`suggestPlacement` escolhe uma posição só com a geometria, nesta ordem: campo vazio ou zona de assinatura, linha de assinatura, rótulo, espaço livre depois do último texto da última página e, se você pedir com `newPage: true`, uma página nova. `suggestSignerPlacements` faz o mesmo para vários signatários, sem que um cubra o outro:
+`suggestPlacement` escolhe uma posição só com a geometria, nesta ordem: campo vazio ou zona de assinatura, linha de assinatura, rótulo, espaço livre depois do último texto da última página. Se nada couber, a resposta é vazia e o app decide (por exemplo, pedir ao usuário que arraste o carimbo). `suggestSignerPlacements` faz o mesmo para vários signatários, sem que um cubra o outro:
 
 ```ts
 const suggestions = suggestSignerPlacements(context, { size: stampSize(), signers: 2 });
 ```
 
-Quando a sugestão é `newPage`, insira a página com `transformPdf` e o passo `insertBlank` no tamanho indicado antes de criar o campo. Essa transformação regrava o arquivo, então use-a antes da primeira assinatura.
+## Texto extraído por página [#text-pages]
+
+`pdfPlacementContext(revision, pageIndexes)` extrai texto só das páginas pedidas; `textPages` diz quais páginas têm texto. Páginas fora dessa lista são desconhecidas: a sugestão e as rubricas não colocam nada nelas. Peça mais páginas quando precisar e junte com `mergePlacementContext(contexto, novo)`. Se o PDF passar dos limites de extração, o contexto volta só com a geometria e `textLimited: true`, para o app avisar que os alertas de sobreposição de texto não estão disponíveis.
 
 ## Criar os campos e assinar [#apply]
 
@@ -100,4 +102,4 @@ Cada signatário assina depois o próprio campo com `field: { kind: "existing", 
 
 ## Rubricas [#rubrics]
 
-`rubricPlacements` devolve uma posição de rubrica para cada página, menos as páginas com a assinatura completa. Um documento de uma página não recebe rubrica. A rubrica usa a zona `rubric` da página quando ela existe. Sem zona, vai para o primeiro canto livre de texto, nesta ordem: inferior direito, superior direito, inferior esquerdo e superior esquerdo. `signerIndex` põe as rubricas de cada signatário lado a lado, e `overrides` troca a posição de páginas específicas.
+`rubricPlacements` devolve uma posição de rubrica para cada página, menos as páginas com a assinatura completa. Um documento de uma página não recebe rubrica. A rubrica usa a zona `rubric` da página quando ela existe. Sem zona, vai para o primeiro canto livre de texto, nesta ordem: inferior direito, superior direito, inferior esquerdo e superior esquerdo. `overrides` troca a posição de páginas específicas e `avoid` lista posições que a rubrica não pode cobrir. Para vários signatários, `rubricPlacementsFor(context, { signaturePages, signers })` devolve as rubricas de cada um sem que uma cubra a outra.

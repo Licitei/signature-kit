@@ -4,6 +4,7 @@ import {
   clampPlacement,
   findAnchors,
   fromVisible,
+  mergePlacementContext,
   movePlacement,
   pageSize,
   pdfToViewer,
@@ -11,6 +12,7 @@ import {
   placementWarnings,
   resizePlacement,
   rubricPlacements,
+  rubricPlacementsFor,
   snapPlacement,
   stampSize,
   suggestPlacement,
@@ -343,6 +345,8 @@ const contract: PlacementContext = {
     textAt(1, "Assinatura da contratada", 350, 514, 180),
   ],
   fields: [],
+  textPages: [0, 1, 2, 3],
+  textLimited: false,
   zones: [],
 };
 
@@ -376,6 +380,8 @@ describe("anchors and snapping", () => {
       pages: [letter],
       text: [textAt(0, "____________________", 0, 2, 140), textAt(0, "Assinatura", 0, 16, 60)],
       fields: [],
+      textPages: [0, 1, 2, 3],
+      textLimited: false,
       zones: [],
     };
     const result = snapPlacement(edge, { page: 0, rect: fromVisible(letter, [10, 0, 110, 20]) });
@@ -388,6 +394,8 @@ describe("placement warnings", () => {
     const context: PlacementContext = {
       ...contract,
       fields: [{ name: "Existing", signed: true, page: 1, rect: [300, 100, 400, 150] }],
+      textPages: [0, 1, 2, 3],
+      textLimited: false,
       zones: [{ kind: "art", page: 1, rect: [0, 752, 612, 792] }],
     };
     const target = contract.pages[1];
@@ -439,6 +447,8 @@ describe("placement suggestions", () => {
       pages: [letter],
       text: [textAt(0, "Corpo do documento", 72, 72, 300), textAt(0, "1", 300, 760, 8)],
       fields: [],
+      textPages: [0, 1, 2, 3],
+      textLimited: false,
       zones: [],
     };
     const suggestion = suggestPlacement(plain, { size });
@@ -449,23 +459,53 @@ describe("placement suggestions", () => {
     expect(placementWarnings(plain, placement)).toEqual([]);
   });
 
-  it("offers a new page only when asked and when the last page is full", () => {
+  it("returns nothing when the last page is full", () => {
     const full: PlacementContext = {
       pages: [letter],
       text: Array.from({ length: 70 }, (_, row) =>
         textAt(0, `Linha ${row}`, 18, 18 + row * 11, 576),
       ),
+      textPages: [0],
+      textLimited: false,
       fields: [],
       zones: [],
     };
     expect(Option.isNone(suggestPlacement(full, { size }))).toBe(true);
-    const suggestion = Option.getOrUndefined(suggestPlacement(full, { size, newPage: true }));
-    if (suggestion?._tag !== "newPage") return expect.fail("expected a new page");
-    expect(suggestion.page.pageIndex).toBe(1);
-    expect(suggestion.size).toEqual({ width: 612, height: 792 });
-    expect(insideSafeArea(suggestion.page, suggestion.placement.rect, 18)).toBe(true);
-    const two = suggestSignerPlacements(full, { size, signers: 2, newPage: true });
-    expect(two.map(({ _tag }) => _tag)).toEqual(["newPage", "freeSpace"]);
+    expect(suggestSignerPlacements(full, { size, signers: 2 })).toEqual([]);
+  });
+
+  it("does not place on pages whose text was not extracted", () => {
+    const unknown: PlacementContext = { ...contract, text: [], textPages: [], textLimited: true };
+    expect(Option.isNone(suggestPlacement(unknown, { size }))).toBe(true);
+    expect(rubricPlacements(unknown, { signaturePages: [1] })).toEqual([]);
+    const partial = mergePlacementContext(
+      { ...contract, text: [], textPages: [], textLimited: false },
+      { ...contract, text: contract.text.filter(({ page }) => page === 1), textPages: [1] },
+    );
+    expect(partial.textPages).toEqual([1]);
+    const suggestion = Option.getOrUndefined(suggestPlacement(partial, { size }));
+    expect(suggestion?._tag).toBe("anchor");
+    expect(suggestion?.placement.page).toBe(1);
+    expect(rubricPlacements(partial, { signaturePages: [1] })).toEqual([]);
+  });
+
+  it("keeps planning bounded on dense hostile pages", () => {
+    const dense: PlacementContext = {
+      pages: [letter],
+      text: Array.from({ length: 10_000 }, (_, index) => {
+        const column = index % 100;
+        const row = Math.floor(index / 100);
+        return textAt(0, index % 2 === 0 ? "Assinatura ____" : "x", column * 6, row * 7.9, 5);
+      }),
+      textPages: [0],
+      textLimited: false,
+      fields: [],
+      zones: [],
+    };
+    const started = performance.now();
+    suggestSignerPlacements(dense, { size, signers: 3 });
+    rubricPlacements(dense, { signaturePages: [] });
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
 
@@ -509,6 +549,8 @@ describe("letterhead and field zones", () => {
       pages: [letter],
       text: [textAt(0, "Corpo", 72, 72, 200)],
       fields: [],
+      textPages: [0, 1, 2, 3],
+      textLimited: false,
       zones: [{ kind: "art", page: 0, rect: [0, 0, 612, 300] }],
     };
     const placement = Option.getOrUndefined(
@@ -532,6 +574,8 @@ describe("rubrics", () => {
       pages: [0, 1, 2].map((pageIndex) => ({ ...letter, pageIndex })),
       text: [textAt(0, "rodapé à direita", 450, 745, 140)],
       fields: [],
+      textPages: [0, 1, 2, 3],
+      textLimited: false,
       zones: [],
     };
     const rubrics = rubricPlacements(context, { signaturePages: [2] });
@@ -599,7 +643,6 @@ describe("placement context", () => {
     const context = placementContextFrom(
       {
         pages: [{ mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }],
-        links: [],
         text: [
           {
             pageIndex: 0,
@@ -616,6 +659,7 @@ describe("placement context", () => {
         ],
         revisions: [],
       },
+      { textPages: [3, 0, 0], textLimited: false },
     );
     expect(context).toEqual({
       pages: [{ pageIndex: 0, mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }],
@@ -623,8 +667,32 @@ describe("placement context", () => {
         { page: 0, rect: [10, 20, 30, 40], text: "Ab" },
         { page: 0, rect: [50, 60, 70, 80], text: "Cd" },
       ],
+      textPages: [0],
+      textLimited: false,
       fields: [{ name: "Sig", signed: false, page: 0, rect: [1, 2, 3, 4] }],
       zones: [{ kind: "signature", name: "Sig", page: 0, rect: [1, 2, 3, 4] }],
     });
+  });
+});
+
+describe("rubrics for several signers", () => {
+  it.each([2, 3, 6])("keeps %i signers' rubrics apart and off text", (signers) => {
+    const rubrics = rubricPlacementsFor(contract, { signaturePages: [1], signers });
+    expect(rubrics).toHaveLength(signers);
+    const all = rubrics.flat();
+    expect(all).toHaveLength(signers);
+    for (const rubric of all) {
+      expect(rubric.page).toBe(0);
+      expect(placementWarnings(contract, rubric)).toEqual([]);
+    }
+    for (const [index, left] of all.entries())
+      for (const right of all.slice(index + 1)) {
+        const a = toVisible(letter, left.rect);
+        const b = toVisible(letter, right.rect);
+        const overlap =
+          Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) *
+          Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+        expect(overlap).toBe(0);
+      }
   });
 });

@@ -162,7 +162,14 @@ export const pdfSignaturesLayer = Layer.effect(
       fields: (revision) => engine.withRevision(revision, ({ fields }) => fields),
       placementContext: (revision, pageIndexes) =>
         engine.withRevision(revision, ({ fields, layout }) =>
-          Effect.zipWith(layout(pageIndexes), fields, placementContextFrom),
+          Effect.zipWith(layout(pageIndexes), fields, (inspection, found) =>
+            placementContextFrom(inspection, found, {
+              textPages: inspection.textLimited
+                ? []
+                : (pageIndexes ?? inspection.pages.map((_, index) => index)),
+              textLimited: inspection.textLimited,
+            }),
+          ),
         ),
       addFields: (revision, fields) =>
         engine.withRevision(revision, (source) =>

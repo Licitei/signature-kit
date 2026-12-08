@@ -38,7 +38,10 @@ it.effect(
         const fields = yield* Effect.scoped(
           Effect.flatMap(core.openSigningDocument([pdf]), (session) => session.fields),
         );
-        return placementContextFrom(inspection, fields);
+        return placementContextFrom(inspection, fields, {
+          textPages: inspection.pages.map((_, index) => index),
+          textLimited: false,
+        });
       });
       const context = yield* extract;
       const plan = () => {
@@ -46,7 +49,6 @@ it.effect(
         const suggestions = suggestSignerPlacements(context, {
           size: stampSize(),
           signers: 4,
-          newPage: true,
         });
         const signaturePages = suggestions.map(({ placement }) => placement.page);
         const rubrics = rubricPlacements(context, { signaturePages });
