@@ -612,16 +612,28 @@ export const placementWarnings = (
       ? [{ _tag: "outsideSafeArea", margin }]
       : [];
   const indexed = indexContext(context);
+  const claimed = indexed
+    .zones(placement.page, "signature")
+    .map((zone) => onPage(zone.rect))
+    .filter((zone) => overlapArea(rect, zone) > overlapTolerance);
   const text: ReadonlyArray<PlacementWarning> = indexed
     .text(placement.page)
-    .filter(
-      (item) =>
-        !blankPattern.test(item.text) && overlapArea(rect, onPage(item.rect)) > overlapTolerance,
-    )
+    .filter((item) => {
+      const box = onPage(item.rect);
+      return (
+        !blankPattern.test(item.text) &&
+        overlapArea(rect, box) > overlapTolerance &&
+        !claimed.some((zone) => contains(zone, box, 1))
+      );
+    })
     .map((item) => ({ _tag: "textOverlap", text: item.text, rect: item.rect }));
   const fields: ReadonlyArray<PlacementWarning> = indexed
     .fields(placement.page)
-    .filter((field) => overlapArea(rect, onPage(field.rect)) > overlapTolerance)
+    .filter(
+      (field) =>
+        overlapArea(rect, onPage(field.rect)) > overlapTolerance &&
+        (field.signed || !contains(onPage(field.rect), rect, 0.5)),
+    )
     .map((field) => ({
       _tag: "fieldOverlap",
       name: field.name,
@@ -841,6 +853,22 @@ const cornerRect = (
     Match.exhaustive,
   );
 
+const edgeSweep = (area: Visible, width: number, height: number): ReadonlyArray<Visible> => {
+  const across = Math.max(0, Math.floor((area[2] - area[0] - width) / scanStep));
+  const down = Math.max(0, Math.floor((area[3] - area[1] - height) / scanStep));
+  const rows = Arr.makeBy(across + 1, (step) => area[2] - width - step * scanStep).flatMap((x) => [
+    visible(x, area[3] - height, x + width, area[3]),
+    visible(x, area[1], x + width, area[1] + height),
+  ]);
+  const columns = Arr.makeBy(down + 1, (step) => area[3] - height - step * scanStep).flatMap(
+    (y) => [
+      visible(area[2] - width, y, area[2], y + height),
+      visible(area[0], y, area[0] + width, y + height),
+    ],
+  );
+  return [...rows, ...columns];
+};
+
 export const defaultRubricSize: PlacementSize = { width: 72, height: 30 };
 
 export const rubricPlacements = (
@@ -873,7 +901,10 @@ export const rubricPlacements = (
       const candidates = corners.map((corner) =>
         fitInside(cornerRect(area, corner, width, height, offset), area),
       );
-      const rect = candidates.find((candidate) => isFree(candidate, blocked, 0)) ?? candidates[0];
+      const rect =
+        candidates.find((candidate) => isFree(candidate, blocked, 0)) ??
+        edgeSweep(area, width, height).find((candidate) => isFree(candidate, blocked, 0)) ??
+        candidates[0];
       return {
         page: page.pageIndex,
         rect: fromVisible(
