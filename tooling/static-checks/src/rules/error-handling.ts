@@ -1,5 +1,5 @@
 import * as ts from "typescript";
-import { asn1InstanceofDebtModules, docsPathPrefix, toolingPathPrefix } from "../config";
+import { docsPathPrefix, toolingPathPrefix } from "../config";
 import type { Check, CheckContext } from "../model";
 const hasHttpClientErrorInspector = (line: string): boolean =>
   /\b(?:const|function)\s+(?:isRecord|get[A-Za-z_$][\w$]*Error[A-Za-z_$\w$]*|create[A-Za-z_$][\w$]*Error[A-Za-z_$\w$]*)\b/.test(
@@ -20,46 +20,6 @@ const librarySourcePattern = /^packages\/[^/]+\/src\/(?!(?:.*\/)?__tests__\/)/;
 const lineOf = (sourceFile: ts.SourceFile, node: ts.Node): number =>
   sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line;
 
-const debtImportBindings = (sourceFile: ts.SourceFile): ReadonlySet<string> => {
-  const names = new Set<string>();
-  for (const statement of sourceFile.statements) {
-    if (
-      !ts.isImportDeclaration(statement) ||
-      !ts.isStringLiteral(statement.moduleSpecifier) ||
-      !asn1InstanceofDebtModules.includes(statement.moduleSpecifier.text)
-    ) {
-      continue;
-    }
-    const clause = statement.importClause;
-    if (clause?.name !== undefined) {
-      names.add(clause.name.text);
-    }
-    const bindings = clause?.namedBindings;
-    if (bindings !== undefined && ts.isNamespaceImport(bindings)) {
-      names.add(bindings.name.text);
-    }
-    if (bindings !== undefined && ts.isNamedImports(bindings)) {
-      for (const element of bindings.elements) {
-        names.add(element.name.text);
-      }
-    }
-  }
-  return names;
-};
-
-const rootIdentifier = (expression: ts.Expression): string | undefined => {
-  if (ts.isIdentifier(expression)) {
-    return expression.text;
-  }
-  if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) {
-    return rootIdentifier(expression.expression);
-  }
-  if (ts.isParenthesizedExpression(expression)) {
-    return rootIdentifier(expression.expression);
-  }
-  return undefined;
-};
-
 const runtimeErrorLinesOf = (sourceFile: ts.SourceFile): RuntimeErrorLines => {
   const cached = runtimeErrorLines.get(sourceFile);
   if (cached !== undefined) {
@@ -70,7 +30,6 @@ const runtimeErrorLinesOf = (sourceFile: ts.SourceFile): RuntimeErrorLines => {
   const assertionThrows = new Set<number>();
   const errorInstanceofs = new Set<number>();
   const classInstanceofs = new Set<number>();
-  const debtBindings = debtImportBindings(sourceFile);
   const visit = (node: ts.Node): void => {
     if (ts.isTryStatement(node)) {
       tries.add(lineOf(sourceFile, node));
@@ -95,10 +54,7 @@ const runtimeErrorLinesOf = (sourceFile: ts.SourceFile): RuntimeErrorLines => {
       if (errorClassNamePattern.test(node.right.getText(sourceFile))) {
         errorInstanceofs.add(line);
       }
-      const root = rootIdentifier(node.right);
-      if (root === undefined || !debtBindings.has(root)) {
-        classInstanceofs.add(line);
-      }
+      classInstanceofs.add(line);
     }
     ts.forEachChild(node, visit);
   };

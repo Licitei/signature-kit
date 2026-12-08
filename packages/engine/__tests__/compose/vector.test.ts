@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer as EffectLayer } from "effect";
 import { Buffer } from "node:buffer";
@@ -31,7 +32,9 @@ import {
 import type { ComposeNode, ComposePage, PathSegment } from "../../dist/compose.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 
-const layer = composeFileLayer.pipe(EffectLayer.provide(NodeServices.layer));
+const layer = composeFileLayer.pipe(
+  EffectLayer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+);
 const available = ["qpdf", "pdftoppm"].every(
   (name) => spawnSync(name, [name === "qpdf" ? "--version" : "-v"]).status === 0,
 );

@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { Effect, Layer } from "effect";
 import { compose } from "../dist/compose.js";
 import {
@@ -15,7 +16,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const output = fileURLToPath(new URL("../__tests__/compose/__snapshots__/", import.meta.url));
-const runtime = composeFileLayer.pipe(Layer.provide(NodeServices.layer));
+const runtime = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
 
 await Effect.runPromise(
   Effect.scoped(

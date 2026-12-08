@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
 import { Buffer } from "node:buffer";
@@ -25,7 +26,7 @@ import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { squareLogo, wideLogo } from "./letterhead-fixtures.js";
 
 const layer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const tools = ["qpdf", "pdffonts", "pdftotext", "pdftoppm"];
 const available = tools.every(

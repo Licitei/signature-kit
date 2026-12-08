@@ -1,0 +1,252 @@
+use core::hint::black_box;
+
+use signature_kit_crypto::aes::aes_cbc_decrypt;
+use signature_kit_crypto::des::des_ede3_cbc_decrypt;
+use signature_kit_crypto::hash::Hash;
+use signature_kit_crypto::kdf::{KdfBudget, Pkcs12Purpose, pbkdf2, pkcs12_kdf};
+use signature_kit_crypto::rc2::rc2_cbc_decrypt;
+use signature_kit_crypto::secret::SecretBytes;
+use signature_kit_der::{Class, Form, Oid, Tlv, oid};
+
+use crate::error::Error;
+use crate::node::{children, element, is, iterations, octet_string};
+use crate::oid::{
+    AES_128_CBC, AES_192_CBC, AES_256_CBC, DES_EDE3_CBC, PBE_SHA_2DES, PBE_SHA_3DES,
+    PBE_SHA_RC2_40, PBE_SHA_RC2_128, PBES2, PBKDF2, hmac_hash, lookup,
+};
+
+const SEQUENCE: u32 = 16;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Cipher {
+    Aes128,
+    Aes192,
+    Aes256,
+    DesEde3,
+}
+
+#[derive(Debug)]
+pub(crate) struct Credentials<'password> {
+    pub(crate) bmp: SecretBytes,
+    pub(crate) budget: KdfBudget,
+    pub(crate) utf8: &'password [u8],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Legacy {
+    Rc2Bits128,
+    Rc2Bits40,
+    TripleDesKeys2,
+    TripleDesKeys3,
+}
+
+impl Cipher {
+    const fn block_len(self) -> usize {
+        match self {
+            Self::Aes128 | Self::Aes192 | Self::Aes256 => 16,
+            Self::DesEde3 => 8,
+        }
+    }
+
+    fn decrypt(self, key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<SecretBytes, Error> {
+        match self {
+            Self::Aes128 | Self::Aes192 | Self::Aes256 => aes_cbc_decrypt(key, iv, ciphertext),
+            Self::DesEde3 => des_ede3_cbc_decrypt(key, iv, ciphertext),
+        }
+        .map_err(Error::from_crypto)
+    }
+
+    const fn invalid_ciphertext(self) -> &'static str {
+        match self {
+            Self::Aes128 | Self::Aes192 | Self::Aes256 => "Invalid AES-CBC ciphertext length.",
+            Self::DesEde3 => "Invalid 3DES-CBC ciphertext length.",
+        }
+    }
+
+    const fn invalid_iv(self) -> &'static str {
+        match self {
+            Self::Aes128 | Self::Aes192 | Self::Aes256 => "Invalid AES-CBC IV length.",
+            Self::DesEde3 => "Invalid 3DES-CBC IV length.",
+        }
+    }
+
+    const fn key_len(self) -> usize {
+        match self {
+            Self::Aes128 => 16,
+            Self::Aes192 | Self::DesEde3 => 24,
+            Self::Aes256 => 32,
+        }
+    }
+}
+
+impl Legacy {
+    fn decrypt(
+        self,
+        credentials: &mut Credentials<'_>,
+        salt: &[u8],
+        iterations: u64,
+        ciphertext: &[u8],
+    ) -> Result<SecretBytes, Error> {
+        let key = derive(
+            credentials,
+            salt,
+            iterations,
+            Pkcs12Purpose::Key,
+            self.key_len(),
+        )?;
+        let iv = derive(credentials, salt, iterations, Pkcs12Purpose::Iv, 8)?;
+        let key_bytes = key.expose();
+        match self {
+            Self::Rc2Bits128 => rc2_cbc_decrypt(key_bytes, 128, iv.expose(), ciphertext),
+            Self::Rc2Bits40 => rc2_cbc_decrypt(key_bytes, 40, iv.expose(), ciphertext),
+            Self::TripleDesKeys2 => {
+                let mut expanded = [0_u8; 24];
+                for (slot, byte) in expanded
+                    .iter_mut()
+                    .zip(key_bytes.iter().chain(key_bytes.iter().take(8)))
+                {
+                    *slot = *byte;
+                }
+                let plaintext = des_ede3_cbc_decrypt(&expanded, iv.expose(), ciphertext);
+                wipe(&mut expanded);
+                plaintext
+            }
+            Self::TripleDesKeys3 => des_ede3_cbc_decrypt(key_bytes, iv.expose(), ciphertext),
+        }
+        .map_err(Error::from_crypto)
+    }
+
+    const fn invalid_ciphertext(self) -> &'static str {
+        match self {
+            Self::Rc2Bits128 | Self::Rc2Bits40 => "Invalid RC2-CBC ciphertext length.",
+            Self::TripleDesKeys2 | Self::TripleDesKeys3 => "Invalid 3DES-CBC ciphertext length.",
+        }
+    }
+
+    const fn key_len(self) -> usize {
+        match self {
+            Self::Rc2Bits128 | Self::TripleDesKeys2 => 16,
+            Self::Rc2Bits40 => 5,
+            Self::TripleDesKeys3 => 24,
+        }
+    }
+}
+
+const fn check_ciphertext(
+    ciphertext: &[u8],
+    block_len: usize,
+    invalid: &'static str,
+) -> Result<(), Error> {
+    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(block_len) {
+        return Err(Error::corrupted(invalid));
+    }
+    Ok(())
+}
+
+pub(crate) fn decrypt(
+    credentials: &mut Credentials<'_>,
+    algorithm: Oid<'_>,
+    parameters: Tlv<'_>,
+    ciphertext: &[u8],
+) -> Result<SecretBytes, Error> {
+    if algorithm == PBES2 {
+        return pbes2(credentials, parameters, ciphertext);
+    }
+    let legacy = lookup(
+        algorithm,
+        &[
+            (&PBE_SHA_3DES, Legacy::TripleDesKeys3),
+            (&PBE_SHA_2DES, Legacy::TripleDesKeys2),
+            (&PBE_SHA_RC2_128, Legacy::Rc2Bits128),
+            (&PBE_SHA_RC2_40, Legacy::Rc2Bits40),
+        ],
+    )
+    .ok_or(Error::unsupported("Unsupported PBE algorithm."))?;
+    let fields = children(parameters)?;
+    let salt = octet_string(element(&fields, 0, "Missing PBE salt.")?)?;
+    let count = iterations(
+        element(&fields, 1, "Missing PBE iterations.")?,
+        "Unreasonable PBE iteration count.",
+    )?;
+    check_ciphertext(ciphertext, 8, legacy.invalid_ciphertext())?;
+    legacy.decrypt(credentials, &salt, count, ciphertext)
+}
+
+fn derive(
+    credentials: &mut Credentials<'_>,
+    salt: &[u8],
+    iterations: u64,
+    purpose: Pkcs12Purpose,
+    len: usize,
+) -> Result<SecretBytes, Error> {
+    pkcs12_kdf(
+        Hash::Sha1,
+        credentials.bmp.expose(),
+        salt,
+        iterations,
+        purpose,
+        len,
+        &mut credentials.budget,
+    )
+    .map_err(Error::from_crypto)
+}
+
+fn pbes2(
+    credentials: &mut Credentials<'_>,
+    parameters: Tlv<'_>,
+    ciphertext: &[u8],
+) -> Result<SecretBytes, Error> {
+    let fields = children(parameters)?;
+    let kdf = children(element(&fields, 0, "Missing PBES2 KeyDerivationFunc.")?)?;
+    let scheme = children(element(&fields, 1, "Missing PBES2 EncryptionScheme.")?)?;
+    if oid(element(&kdf, 0, "Missing PBES2 KDF OID.")?)? != PBKDF2 {
+        return Err(Error::unsupported(
+            "Unsupported PBES2 key derivation function.",
+        ));
+    }
+    let params = children(element(&kdf, 1, "Missing PBKDF2 parameters.")?)?;
+    let salt = octet_string(element(&params, 0, "Missing PBKDF2 salt.")?)?;
+    let count = iterations(
+        element(&params, 1, "Missing PBKDF2 iterations.")?,
+        "Unreasonable PBKDF2 iteration count.",
+    )?;
+    let mut prf = Hash::Sha1;
+    for &param in params.iter().skip(2) {
+        if is(param, Class::Universal, SEQUENCE) && param.form() == Form::Constructed {
+            let prf_fields = children(param)?;
+            prf = hmac_hash(oid(element(&prf_fields, 0, "Missing PBKDF2 PRF OID.")?)?)
+                .ok_or(Error::unsupported("Unsupported PBKDF2 PRF."))?;
+        }
+    }
+    let cipher_oid = oid(element(&scheme, 0, "Missing PBES2 encryption OID.")?)?;
+    let iv = octet_string(element(&scheme, 1, "Missing PBES2 encryption IV.")?)?;
+    let cipher = lookup(
+        cipher_oid,
+        &[
+            (&AES_128_CBC, Cipher::Aes128),
+            (&AES_192_CBC, Cipher::Aes192),
+            (&AES_256_CBC, Cipher::Aes256),
+            (&DES_EDE3_CBC, Cipher::DesEde3),
+        ],
+    )
+    .ok_or(Error::unsupported("Unsupported PBES2 encryption scheme."))?;
+    if iv.len() != cipher.block_len() {
+        return Err(Error::corrupted(cipher.invalid_iv()));
+    }
+    check_ciphertext(ciphertext, cipher.block_len(), cipher.invalid_ciphertext())?;
+    let key = pbkdf2(
+        prf,
+        credentials.utf8,
+        &salt,
+        count,
+        cipher.key_len(),
+        &mut credentials.budget,
+    )
+    .map_err(Error::from_crypto)?;
+    cipher.decrypt(key.expose(), &iv, ciphertext)
+}
+
+pub(crate) fn wipe(bytes: &mut [u8]) {
+    bytes.fill(0);
+    let _: &[u8] = black_box(&*bytes);
+}

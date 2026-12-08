@@ -3,7 +3,7 @@ import { Base64 } from "effect/encoding";
 import { ComposeRuntime } from "../compose.js";
 import { ComposeError } from "../composition/config.js";
 import type { ComposeFont } from "../composition/config.js";
-import { sha256 } from "../crypto/primitives/sha256.js";
+import { Digest } from "effect/crypto";
 import type { PdfCoreError } from "./config.js";
 
 const wasm = new URL("./compose.wasm", import.meta.url);
@@ -94,6 +94,7 @@ const run = Effect.fnUntraced(function* (
   request: Uint8Array,
   assets: readonly Uint8Array[],
   defaultBytes: WeakSet<Uint8Array>,
+  digest: Digest.Digest["Service"],
 ) {
   if (assets.some((asset) => asset.length === 0 || asset.length > assetLimit)) {
     return yield* new ComposeError({
@@ -108,10 +109,19 @@ const run = Effect.fnUntraced(function* (
       reason: "Compose request and its assets exceed 128 MiB",
     });
   }
-  const entries = assets.map((bytes) => ({
-    key: defaultBytes.has(bytes) ? bytes : Base64.encode(sha256(bytes)),
-    bytes,
-  }));
+  const entries = yield* Effect.forEach(
+    assets,
+    (bytes): Effect.Effect<{ key: Uint8Array | string; bytes: Uint8Array }, ComposeError> =>
+      defaultBytes.has(bytes)
+        ? Effect.succeed({ key: bytes, bytes })
+        : digest.digest(Digest.sha256, bytes).pipe(
+            Effect.map((hash) => ({ key: Base64.encode(hash), bytes })),
+            Effect.mapError(
+              () =>
+                new ComposeError({ code: "wasmFailed", reason: "Compose asset hashing failed" }),
+            ),
+          ),
+  );
   const required = new Map(entries.map(({ key, bytes }) => [key, bytes.length]));
   const {
     memory,
@@ -232,6 +242,7 @@ const make = (
   Layer.effect(
     ComposeRuntime,
     Effect.gen(function* () {
+      const digest = yield* Digest.Digest;
       const defaultBytes = new WeakSet<Uint8Array>();
       const readFace = ({ url, ...face }: Omit<ComposeFont, "family" | "bytes"> & { url: URL }) =>
         readFont(url).pipe(
@@ -264,7 +275,13 @@ const make = (
         prewarmBadge: Effect.all([badgeFonts, base.exports], { concurrency: 2, discard: true }),
         render: ({ request, assets, full: needsFull, photo: needsPhoto }) =>
           permit.withPermit(
-            run(needsPhoto ? photo : needsFull ? full : base, request, assets, defaultBytes),
+            run(
+              needsPhoto ? photo : needsFull ? full : base,
+              request,
+              assets,
+              defaultBytes,
+              digest,
+            ),
           ),
       });
     }),

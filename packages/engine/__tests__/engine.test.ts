@@ -7,6 +7,11 @@ import { readSigningFixture } from "../../../tooling/testing/fixtures.ts";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
 import { importA1SigningKey } from "../src/a1-certificate.js";
 import { A1Sessions, Documents, localRuntimeLayer, webCryptoLayer } from "../src/engine.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
+import { Codecs } from "../src/wasm/codecs.js";
+
+const openPkcs12 = (pfx: Uint8Array, secret: Redacted.Redacted<string>) =>
+  Codecs.use((codecs) => parsePkcs12(pfx, secret, codecs)).pipe(Effect.provide(codecsTestLayer));
 
 const password = Redacted.make("changeit");
 const readSanFixture = (name: "ecpf" | "ecnpj") =>
@@ -41,7 +46,13 @@ describe("local documents", () => {
       expect(yield* Effect.flip(documents.export(revision.handle))).toMatchObject({
         code: "unknownHandle",
       });
-    }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
+    }).pipe(
+      Effect.provide(
+        localRuntimeLayer().pipe(
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+        ),
+      ),
+    ),
   );
 
   it.effect("rejects foreign handles across runtime instances", () =>
@@ -52,8 +63,20 @@ describe("local documents", () => {
         const second = yield* Documents;
         expect(yield* Effect.flip(second.export(handle))).toMatchObject({ code: "staleHandle" });
         expect(yield* Effect.flip(second.release(handle))).toMatchObject({ code: "staleHandle" });
-      }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))));
-    }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
+      }).pipe(
+        Effect.provide(
+          localRuntimeLayer().pipe(
+            Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+          ),
+        ),
+      );
+    }).pipe(
+      Effect.provide(
+        localRuntimeLayer().pipe(
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+        ),
+      ),
+    ),
   );
 });
 
@@ -68,7 +91,13 @@ describe("local A1 sessions", () => {
       expect(
         yield* Effect.flip(a1.open({ pfx: Redacted.make(Uint8Array.of(0)), password })),
       ).toMatchObject({ code: "invalidPkcs12" });
-    }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
+    }).pipe(
+      Effect.provide(
+        localRuntimeLayer().pipe(
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+        ),
+      ),
+    ),
   );
 
   it.effect("parses once per open, classifies SANs and records only allowed attributes", () =>
@@ -98,14 +127,20 @@ describe("local A1 sessions", () => {
           const third = yield* a1.open({ pfx: Redacted.make(new Uint8Array(other)), password });
           expect(third.generation).toBe(second.generation + 2);
           return { first, second, third, signature };
-        }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
+        }).pipe(
+          Effect.provide(
+            localRuntimeLayer().pipe(
+              Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+            ),
+          ),
+        ),
       );
       const { first, second, third, signature } = yield* exit;
       expect(first.profile.holderKind).toBe("e-cpf");
       expect(second.profile.holderKind).toBe("e-cnpj");
       expect(third.profile.holderKind).toBe("other");
 
-      const certificate = yield* parsePkcs12(cpf, password);
+      const certificate = yield* openPkcs12(cpf, password);
       expect(first.profile.fingerprintSha256).toBe(
         createHash("sha256").update(certificate.certificate).digest("hex"),
       );
@@ -154,7 +189,7 @@ describe("local A1 sessions", () => {
   it.effect("imports a non-extractable signing key through the engine importer", () =>
     Effect.gen(function* () {
       const pfx = yield* readSigningFixture;
-      const { privateKey } = yield* parsePkcs12(pfx, password);
+      const { privateKey } = yield* openPkcs12(pfx, password);
       const key = yield* importA1SigningKey(privateKey, "sha256").pipe(
         Effect.ensuring(Effect.sync(() => privateKey.fill(0))),
       );
@@ -176,7 +211,13 @@ describe("local A1 sessions", () => {
         const a1 = yield* A1Sessions;
         const session = yield* a1.open({ pfx, password });
         return { a1, session };
-      }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))));
+      }).pipe(
+        Effect.provide(
+          localRuntimeLayer().pipe(
+            Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+          ),
+        ),
+      );
       expect(
         yield* Effect.flip(a1.sign(session.sessionId, session.generation, Uint8Array.of(1))),
       ).toMatchObject({ code: "runtimeClosed" });

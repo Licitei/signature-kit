@@ -1,4 +1,4 @@
-#[cfg(any(feature = "pdf-abi", feature = "compose"))]
+#[cfg(any(feature = "pdf-abi", feature = "compose", feature = "codecs"))]
 extern crate alloc;
 
 #[cfg(feature = "pdf-abi")]
@@ -18,3 +18,12 @@ mod test_pdf;
 
 #[cfg(feature = "compose")]
 mod compose;
+
+#[cfg(feature = "codecs")]
+mod codec_report;
+
+#[cfg(feature = "codecs")]
+mod codec_revocation;
+
+#[cfg(feature = "codecs")]
+mod codecs;

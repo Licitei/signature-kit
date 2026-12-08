@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { Effect, Layer, Schema } from "effect";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -128,7 +129,7 @@ type Measurement = {
 };
 
 const runtime = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 
 const result = await Effect.runPromise(

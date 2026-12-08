@@ -20,10 +20,13 @@ import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.j
 import { exportComparisonReport } from "../src/rpc.js";
 import type { ComparisonReport } from "../src/rpc.js";
 import type { PdfCoreNewSignatureFields } from "../src/wasm/config.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+  Layer.provideMerge(
+    localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+  ),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
 );
 

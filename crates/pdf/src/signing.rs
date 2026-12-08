@@ -13,11 +13,11 @@ use super::{
 use crate::failure::FailureCode;
 use crate::font_tables::win_ansi_unicode;
 use crate::num::f64_to_i64;
-use crate::pdf_hash::{Sha512Variant, sha256_parts, sha512_parts};
 use crate::png;
 use crate::revision::{DocumentRevisions, RevisionIndex};
 use crate::syntax::find_bytes;
 use crate::write::{incremental_update, number_object, rect_object, serialize};
+use signature_kit_crypto::sha2::{Sha512Variant, sha256_parts, sha512_parts};
 
 const REQUEST_MAGIC: u32 = 0x5250_5350;
 const MAX_APPEARANCE_LINES: u32 = 1024;
@@ -2011,10 +2011,10 @@ fn patch(
 mod tests {
     use super::*;
     use crate::num::u64_to_f64;
-    use crate::pdf_hash::{sha256, sha512};
     use crate::revision::{Analysis, Reason, analyze};
     use crate::test_pdf::build;
     use crate::write::{Body, incremental};
+    use signature_kit_crypto::sha2::{sha256, sha512};
 
     #[derive(Clone, Copy)]
     enum Digest {

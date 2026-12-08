@@ -2,8 +2,10 @@ use alloc::rc::Rc;
 
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::object::{Dict, ObjRef, Object, Stream};
-use crate::pdf_cipher::{Direction, aes_cbc, rc4};
-use crate::pdf_hash::{Sha512Variant, md5, sha256, sha512};
+use signature_kit_crypto::aes::{Direction, aes_cbc};
+use signature_kit_crypto::md5::md5;
+use signature_kit_crypto::rc4::rc4;
+use signature_kit_crypto::sha2::{Sha512Variant, sha256, sha512};
 
 const PASSWORD_PADDING: [u8; 32] = [
     0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,

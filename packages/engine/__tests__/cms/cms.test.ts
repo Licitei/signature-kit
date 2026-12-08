@@ -1,9 +1,53 @@
 import { describe, expect, it } from "@effect/vitest";
-import { encode } from "../../src/asn1/asn1";
-import { buildSignedAttributes } from "../../src/cms/attributes";
-import { CmsOid, CmsVerifyResultSchema, hashAlgorithmOid } from "../../src/cms/config";
+import { readFile } from "node:fs/promises";
+import {
+  CmsOid,
+  CmsOperationValue,
+  CmsVerifyResultSchema,
+  hashAlgorithmOid,
+} from "../../src/cms/config";
 import { digestAlgorithm } from "../../src/crypto/config";
+import { Codecs } from "../../src/wasm/codecs";
+import type { CodecsService, DetachedTemplateRequest } from "../../src/wasm/codecs";
 import { Effect, Schema } from "effect";
+import { codecsTestLayer } from "../fixtures/codecs.js";
+
+const signerCertificate = Effect.promise(
+  async () =>
+    new Uint8Array(
+      await readFile(
+        new URL("../../../../tooling/testing/fixtures/validation/signer.der", import.meta.url),
+      ),
+    ),
+);
+
+const signedAttributes = Effect.fnUntraced(function* (
+  codecs: CodecsService,
+  certificate: Uint8Array,
+  policy: DetachedTemplateRequest["policy"],
+) {
+  const template = yield* codecs.detached(
+    {
+      certificate,
+      chain: [],
+      hash: "sha256",
+      messageDigest: new Uint8Array(32).fill(0x11),
+      signingTime: undefined,
+      policy,
+    },
+    CmsOperationValue.attributes,
+  );
+  const report = yield* codecs.signedData(
+    { cms: template.template, at: new Date("2030-01-01T00:00:00Z"), inspect: true },
+    CmsOperationValue.parse,
+  );
+  const attributes = report.signer?.attributes ?? [];
+  return {
+    der: template.signedAttributes,
+    types: attributes.map(({ type }) => type),
+    policyIds: attributes.flatMap(({ policyId }) => (policyId === null ? [] : [policyId])),
+  };
+});
 const containsBytes = (haystack: Uint8Array, needle: Uint8Array): boolean => {
   if (needle.length === 0) return true;
   const lastStart = haystack.length - needle.length;
@@ -30,52 +74,42 @@ describe("CMS contracts", () => {
 
   it.effect("builds PAdES signed attributes without signingTime", () =>
     Effect.gen(function* () {
-      const messageDigest = new Uint8Array(32).fill(0x11);
-      const certificateSha256 = new Uint8Array(32).fill(0x22);
-      const attributes = yield* buildSignedAttributes({
-        messageDigest,
-        certificateSha256,
-      });
+      const codecs = yield* Codecs;
+      const certificate = yield* signerCertificate;
+      const certificateSha256 = new Uint8Array(
+        yield* Effect.promise(() => crypto.subtle.digest("SHA-256", certificate)),
+      );
+      const attributes = yield* signedAttributes(codecs, certificate, undefined);
 
-      expect(attributes.map((attribute) => attribute.type)).toEqual([
+      expect(attributes.types).toEqual([
         CmsOid.contentType,
         CmsOid.messageDigest,
         CmsOid.signingCertificateV2,
       ]);
-      expect(attributes.map((attribute) => attribute.type)).not.toContain(CmsOid.signingTime);
-      const signingCertificate = attributes.find(
-        (attribute) => attribute.type === CmsOid.signingCertificateV2,
-      );
-      expect(signingCertificate).toBeDefined();
-      const encoded =
-        signingCertificate === undefined ? new Uint8Array() : encode(signingCertificate.value);
-      expect(encoded.byteLength).toBeGreaterThan(0);
-      expect(containsBytes(encoded, certificateSha256)).toBe(true);
-      expect(encoded).toEqual(
-        Uint8Array.of(0x30, 38, 0x30, 36, 0x30, 34, 0x04, 32, ...certificateSha256),
-      );
-    }),
+      expect(
+        containsBytes(
+          attributes.der,
+          Uint8Array.of(0x30, 38, 0x30, 36, 0x30, 34, 0x04, 32, ...certificateSha256),
+        ),
+      ).toBe(true);
+    }).pipe(Effect.provide(codecsTestLayer)),
   );
 
   it.effect("adds ICP-Brasil signature policy attribute when policy metadata is present", () =>
     Effect.gen(function* () {
+      const codecs = yield* Codecs;
       const policyHash = new Uint8Array(32).fill(0x33);
-      const attributes = yield* buildSignedAttributes({
-        messageDigest: new Uint8Array(32).fill(0x11),
-        certificateSha256: new Uint8Array(32).fill(0x22),
-        icpBrasil: {
-          policyOid: "2.16.76.1.7.1.11.1.1",
-          policyHash,
-          policyHashAlgorithm: "sha256",
-          policyUri: "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_1.der",
-        },
+      const attributes = yield* signedAttributes(codecs, yield* signerCertificate, {
+        oid: "2.16.76.1.7.1.11.1.1",
+        hash: "sha256",
+        digest: policyHash,
+        uri: "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_1.der",
       });
 
-      const policy = attributes.find((attribute) => attribute.type === CmsOid.signaturePolicy);
-      expect(policy).toBeDefined();
-      const encoded = policy === undefined ? new Uint8Array() : encode(policy.value);
-      expect(containsBytes(encoded, policyHash)).toBe(true);
-    }),
+      expect(attributes.types).toContain(CmsOid.signaturePolicy);
+      expect(attributes.policyIds).toEqual(["2.16.76.1.7.1.11.1.1"]);
+      expect(containsBytes(attributes.der, policyHash)).toBe(true);
+    }).pipe(Effect.provide(codecsTestLayer)),
   );
 
   it.effect("makes revocation verification state explicit in CMS verify results", () =>

@@ -15,6 +15,7 @@ import {
 } from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import type { BatchItem, BatchPrepareInput, BatchSelection } from "../src/rpc.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const config = { concurrency: 1, queueCapacity: 1, byteBudget: 1024 * 1024, eventCapacity: 2 };
 const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
@@ -93,7 +94,11 @@ it.effect(
         );
         const layer = base().pipe(
           Layer.provideMerge(instrumentedA1),
-          Layer.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+          Layer.provide(
+            localRuntimeLayer().pipe(
+              Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+            ),
+          ),
           Layer.provide(wasm),
         );
 
@@ -208,7 +213,11 @@ it.effect(
     }).pipe(
       Effect.provide(
         base().pipe(
-          Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+          Layer.provideMerge(
+            localRuntimeLayer().pipe(
+              Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+            ),
+          ),
           Layer.provide(wasm),
         ),
       ),
@@ -230,7 +239,11 @@ it.effect("classifies an oversized source immediately without reserving bytes", 
   }).pipe(
     Effect.provide(
       base({ ...config, byteBudget: 1 }).pipe(
-        Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+        Layer.provideMerge(
+          localRuntimeLayer().pipe(
+            Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+          ),
+        ),
         Layer.provide(wasm),
       ),
     ),
@@ -242,7 +255,9 @@ it.effect(
   () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const runtime = localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer));
+        const runtime = localRuntimeLayer().pipe(
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+        );
         const docLayer = runtime.pipe(Layer.provideMerge(wasm));
         const shared = yield* Layer.build(docLayer);
         const input = yield* prepareInput.pipe(Effect.provide(shared));
@@ -311,7 +326,11 @@ it.effect("marks a text placement miss as needsAttention with its typed reason",
   Effect.scoped(
     Effect.gen(function* () {
       const layer = base().pipe(
-        Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+        Layer.provideMerge(
+          localRuntimeLayer().pipe(
+            Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+          ),
+        ),
         Layer.provide(wasm),
       );
       yield* Effect.gen(function* () {

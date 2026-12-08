@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 
+import { Codecs, makeCodecs } from "./codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 import {
   makeSigningPdfCore,
@@ -10,6 +11,7 @@ import {
 
 const WASM_CONTENT_TYPE = "application/wasm";
 const signingWasm = new URL("./signature-kit-signing.wasm", import.meta.url);
+const codecsWasm = new URL("./codecs.wasm", import.meta.url);
 
 export const compileBrowserModule = (url: URL): Effect.Effect<WebAssembly.Module, PdfCoreError> =>
   Effect.gen(function* () {
@@ -67,4 +69,16 @@ export const signingWorkerModuleLoaderLayer: Layer.Layer<
       Context.add(SigningPdfCore, core),
     );
   }),
+);
+
+export const codecsBrowserModule = compileBrowserModule(codecsWasm);
+
+export const codecsBrowserLayer: Layer.Layer<Codecs> = Layer.effect(
+  Codecs,
+  makeCodecs(codecsBrowserModule),
+);
+
+export const codecsPrefetchBrowserLayer: Layer.Layer<Codecs> = Layer.effect(
+  Codecs,
+  Effect.flatMap(backgroundLoader(codecsBrowserModule), makeCodecs),
 );

@@ -5,7 +5,20 @@ import { expect } from "vitest";
 import { Documents, localRuntimeLayer, webCryptoLayer } from "@signature-kit/engine/engine";
 import { LocalTelemetry } from "@signature-kit/engine/rpc";
 import { localTelemetryLayer } from "@signature-kit/engine/telemetry";
+import { codecsLayer } from "@signature-kit/engine/wasm/codecs";
+import { readFile } from "node:fs/promises";
 import { LocalTelemetryExportError, localTelemetryExportLayer } from "../src/telemetry-otlp.js";
+
+const cryptoLayer = Layer.merge(
+  webCryptoLayer,
+  codecsLayer(
+    Effect.promise(async () =>
+      WebAssembly.compile(
+        await readFile(new URL("../../engine/dist/wasm/codecs.wasm", import.meta.url)),
+      ),
+    ),
+  ),
+);
 
 const openSpan = "local.documents.open";
 
@@ -96,7 +109,7 @@ it.effect("runs the default engine without an installed telemetry tracer or buff
     expect(Option.isNone(yield* Effect.serviceOption(LocalTelemetry))).toBe(true);
     const documents = yield* Documents;
     expect((yield* documents.open(new Uint8Array([1, 2, 3]))).byteLength).toBe(3);
-  }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)))),
+  }).pipe(Effect.provide(localRuntimeLayer().pipe(Layer.provideMerge(cryptoLayer)))),
 );
 
 it.effect("keeps engine operations independent of timeouts and classified exporter failures", () =>
@@ -142,7 +155,7 @@ it.effect("keeps engine operations independent of timeouts and classified export
   }).pipe(
     Effect.provide(
       localRuntimeLayer().pipe(
-        Layer.provideMerge(webCryptoLayer),
+        Layer.provideMerge(cryptoLayer),
         Layer.provideMerge(localTelemetryLayer()),
       ),
     ),

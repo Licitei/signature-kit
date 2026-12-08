@@ -27,10 +27,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: List crates/pdf/fuzz targets
+      - name: List fuzz targets
         id: list
         run: |
-          targets="$(find crates/pdf/fuzz/fuzz_targets -name '*.rs' -printf '%f\n' | sed 's/\.rs$//' | sort | jq -Rsc 'split("\n") | map(select(length > 0))')"
+          list() {
+            find "$1/fuzz_targets" -name '*.rs' -printf '%f\n' | sed 's/\.rs$//' | sort |
+              jq -Rc --arg dir "$1" --arg seed "$2" 'select(length > 0) | {dir: $dir, target: ., seed: $seed}'
+          }
+          targets="$(
+            {
+              list crates/pdf/fuzz "crates/pdf/tests/fixtures/pdf/*.pdf" | jq -c 'if .target == "photos" then .seed = "crates/pdf/tests/fixtures/jpeg/**/*.jpg crates/pdf/tests/fixtures/photo/**/*.{jpg,png,webp} crates/compose/tests/fixtures/**/*.{jpg,png,webp}" else . end'
+              list crates/cms/fuzz "packages/engine/__tests__/certificates/fixtures/*.pfx tooling/testing/fixtures/**/*.p12 tooling/testing/fixtures/**/*.der crates/cms/tests/fixtures/*.der crates/x509/tests/fixtures/*.der"
+            } | jq -sc .
+          )"
           echo "$targets"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
@@ -43,7 +52,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        target: ${{ fromJSON(needs.targets.outputs.targets) }}
+        include: ${{ fromJSON(needs.targets.outputs.targets) }}
     env:
       SECONDS_PER_TARGET: ${{ inputs.seconds || '600' }}
 
@@ -68,25 +77,25 @@ jobs:
       - name: Restore corpus
         uses: actions/cache@v4
         with:
-          path: crates/pdf/fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
-          restore-keys: fuzz-corpus-${{ matrix.target }}-
+          path: ${{ matrix.dir }}/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.dir }}-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.dir }}-${{ matrix.target }}-
 
-      - name: Seed the corpus with the PDF fixtures
+      - name: Seed the corpus with the fixtures
+        env:
+          SEED: ${{ matrix.seed }}
         run: |
-          mkdir -p "crates/pdf/fuzz/corpus/${{ matrix.target }}"
-          if [ "${{ matrix.target }}" = "photos" ]; then
-            find crates/pdf/tests/fixtures/jpeg crates/pdf/tests/fixtures/photo crates/compose/tests/fixtures \
-              -type f \( -name '*.jpg' -o -name '*.png' -o -name '*.webp' \) \
-              -exec cp -n {} "crates/pdf/fuzz/corpus/${{ matrix.target }}/" \;
-          else
-            cp -n crates/pdf/tests/fixtures/pdf/*.pdf "crates/pdf/fuzz/corpus/${{ matrix.target }}/"
-          fi
+          shopt -s globstar nullglob
+          corpus="${{ matrix.dir }}/corpus/${{ matrix.target }}"
+          mkdir -p "$corpus"
+          for file in $SEED; do
+            [ -e "$corpus/${file##*/}" ] || cp "$file" "$corpus/"
+          done
 
       - name: Fuzz ${{ matrix.target }}
-        working-directory: crates/pdf
+        working-directory: ${{ matrix.dir }}
         run: |
-          cargo +nightly fuzz run "${{ matrix.target }}" -- \
+          cargo +nightly fuzz run --fuzz-dir . "${{ matrix.target }}" -- \
             -max_total_time="$SECONDS_PER_TARGET" \
             -timeout=30 \
             -rss_limit_mb=2048 \
@@ -97,6 +106,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-crash-${{ matrix.target }}
-          path: crates/pdf/fuzz/artifacts/${{ matrix.target }}
+          path: ${{ matrix.dir }}/artifacts/${{ matrix.target }}
           retention-days: 30
           if-no-files-found: ignore

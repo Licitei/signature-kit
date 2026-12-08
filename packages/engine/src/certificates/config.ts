@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { Asn1ErrorCodeSchema } from "../asn1/asn1.js";
+import { Asn1ErrorCodeSchema } from "../asn1.js";
 
 const cnpjDigits = Schema.String.check(Schema.isPattern(/^\d{14}$/));
 const cpfDigits = Schema.String.check(Schema.isPattern(/^\d{11}$/));

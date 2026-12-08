@@ -18,12 +18,13 @@ use crate::jpeg_transcode::transcode;
 use crate::layout::{self, TextOptions};
 use crate::lazy::{Lazy, Plan, Purpose, Recovery, Tuning};
 use crate::object::{Object, Resolver, Stream};
-use crate::pdf_cipher::{Direction, aes_cbc, rc4};
 use crate::png;
 use crate::render;
 use crate::revision::{Analysis, analyze, revision_complete};
 use crate::syntax::{ContentLexer, Grammar, Parser, find_bytes, parse_indirect_object};
 use crate::write::{Packing, Widgets, merge};
+use signature_kit_crypto::aes::{Direction, aes_cbc};
+use signature_kit_crypto::rc4::rc4;
 
 const EDIT_MAGIC: u32 = 0x4445_4450;
 const EDIT_VERSION: u32 = 1;

@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { createHash } from "node:crypto";
@@ -31,7 +32,7 @@ import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { walk } from "./letterhead-fixtures.js";
 
 const layer = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 
 const stable = {

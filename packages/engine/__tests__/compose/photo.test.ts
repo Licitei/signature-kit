@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Layer, Schema } from "effect";
+import { Digest } from "effect/crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,7 +23,7 @@ import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 
 const layer = Layer.mergeAll(composeFileLayer, fontLibraryFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const installed = (name: string, flag: string) => spawnSync(name, [flag]).status === 0;
 const poppler = installed("qpdf", "--version") && installed("pdfimages", "-v");
