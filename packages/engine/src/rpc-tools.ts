@@ -10,14 +10,16 @@ import { ComposeOptionsSchema, DocumentSchema } from "./composition/config.js";
 import { A1Profile, Count, Handle, LocalError, PageIndex, RevisionRef } from "./rpc-signing.js";
 import {
   PdfCorePrepareSignatureRequestSchema,
+  PdfCoreRevisionChangesSchema,
+} from "./wasm/config.js";
+import {
   PdfCoreOptimizeOptionsSchema,
   PdfCoreOptimizeStatsSchema,
   PdfCoreSplitOptionsSchema,
   PdfCoreSplitPlanSchema,
   PdfCoreTransformOptionsSchema,
   PdfCoreTransformStepsSchema,
-  PdfCoreRevisionChangesSchema,
-} from "./wasm/config.js";
+} from "./wasm/tool-schemas.js";
 
 const PdfRotation = Schema.Literals([0, 90, 180, 270]);
 const PixelSize = Schema.Int.check(Schema.isGreaterThan(0));

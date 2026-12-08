@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
-import type { PdfCoreTransformSteps } from "../../dist/wasm/config.js";
+import type { PdfCoreTransformSteps } from "../../dist/wasm/tool-schemas.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 

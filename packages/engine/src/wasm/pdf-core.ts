@@ -1,6 +1,12 @@
 import { Effect, Layer, Match, Ref, Schema, Semaphore } from "effect";
 import type { Scope } from "effect";
 import {
+  PdfCoreError,
+  PdfCoreErrorCodeValue,
+  PdfCoreOperationValue,
+  PdfCoreSchemaNameValue,
+} from "./config.js";
+import {
   PdfCoreBookRangeSchema,
   PdfCoreCreateOptionsSchema,
   PDF_CORE_DEFAULT_RENDER_SCALE,
@@ -9,8 +15,6 @@ import {
   PdfCoreDocumentSchema,
   PdfCoreEditOperationsSchema,
   PdfCoreEditOptionsSchema,
-  PdfCoreError,
-  PdfCoreErrorCodeValue,
   PdfCoreFieldNameFailureSchema,
   PdfCoreMergeOptionsSchema,
   PdfCoreMergeSourcesSchema,
@@ -19,14 +23,12 @@ import {
   PdfCoreSplitPlanSchema,
   PdfCoreTransformOptionsSchema,
   PdfCoreTransformStepsSchema,
-  PdfCoreOperationValue,
   PDF_CORE_MAX_LAZY_BYTES,
   PdfCoreLazyOptionsSchema,
   PdfCorePageDiagnosticsOptionsSchema,
   PdfCorePageDiagnosticsSchema,
   PdfCoreRangeSizeSchema,
   PdfCoreRenderOptionsSchema,
-  PdfCoreSchemaNameValue,
   PdfCoreSignatureSlotFailureSchema,
   PdfCoreTablesOptionsSchema,
   PdfCoreTablesSchema,
@@ -34,8 +36,9 @@ import {
   PdfCoreTextOptionsSchema,
   PdfCoreTextSchema,
   PdfCoreWinAnsiFontSchema,
-} from "./config.js";
+} from "./tool-schemas.js";
 import { PdfCoreExportsSchema } from "./abi.js";
+import type { PdfCoreObjectRef, PdfCoreOperation } from "./config.js";
 import type {
   PdfCoreBook,
   PdfCoreBookPlan,
@@ -59,8 +62,6 @@ import type {
   PdfCoreTransformOptions,
   PdfCoreTransformStep,
   PdfCoreTransformSteps,
-  PdfCoreObjectRef,
-  PdfCoreOperation,
   PdfCoreOptimizeOptions,
   PdfCoreOptimizeResult,
   PdfCorePageDiagnostics,
@@ -72,7 +73,7 @@ import type {
   PdfCoreText,
   PdfCoreTextOptions,
   PdfCoreWinAnsiFont,
-} from "./config.js";
+} from "./tool-schemas.js";
 import type { PayloadWriter } from "./signing-payload.js";
 import { payloadWriter } from "./signing-payload.js";
 import {

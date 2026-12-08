@@ -1,4 +1,4 @@
-import type { PdfCoreBookRange } from "../../dist/wasm/config.js";
+import type { PdfCoreBookRange } from "../../dist/wasm/tool-schemas.js";
 import type { BookProjection } from "../../bench/book-projection.ts";
 import { openSlicedWasm, openWasm } from "../../bench/book-wasm.ts";
 

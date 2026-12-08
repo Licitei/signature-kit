@@ -315,18 +315,20 @@ export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, P
       ),
       Effect.flatMap((module) => instantiate(() => WebAssembly.instantiate(module))),
     ),
-    Effect.fail(
-      new ComposeError({
-        code: "composeFailed",
-        reason:
-          "Charts, SVG, codes and typography features are not available in the signing engine",
-      }),
+    Effect.failSync(
+      () =>
+        new ComposeError({
+          code: "composeFailed",
+          reason:
+            "Charts, SVG, codes and typography features are not available in the signing engine",
+        }),
     ),
-    Effect.fail(
-      new ComposeError({
-        code: "composeFailed",
-        reason: "Photos are not available in the signing engine",
-      }),
+    Effect.failSync(
+      () =>
+        new ComposeError({
+          code: "composeFailed",
+          reason: "Photos are not available in the signing engine",
+        }),
     ),
     fetchFont,
     "signing",
