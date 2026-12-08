@@ -1,6 +1,8 @@
 import { makeDetachedSigner } from "./cms/detached.js";
 import { CryptoErrorCodeValue } from "./crypto/config.js";
 import { parsePkcs12 } from "./crypto/pkcs12.js";
+import { Codecs } from "./wasm/codecs.js";
+import type { CodecsService } from "./wasm/codecs.js";
 import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type {
@@ -323,16 +325,21 @@ type SessionState = {
   readonly active?: ActiveSession;
 };
 
-const parseA1Pkcs12 = (bytes: Uint8Array<ArrayBuffer>, password: Redacted.Redacted<string>) =>
-  parsePkcs12(bytes, password).pipe(
+const parseA1Pkcs12 = (
+  bytes: Uint8Array<ArrayBuffer>,
+  password: Redacted.Redacted<string>,
+  codecs: CodecsService,
+) =>
+  parsePkcs12(bytes, password, codecs).pipe(
     Effect.withTracerEnabled(false),
     Effect.ensuring(Effect.sync(() => bytes.fill(0))),
-    Effect.mapError(
-      (error) =>
-        new LocalError({
-          code:
-            error.code === CryptoErrorCodeValue.wrongPassword ? "wrongPassword" : "invalidPkcs12",
-        }),
+    Effect.mapError((error) =>
+      error._tag === "PdfCoreError"
+        ? new LocalError({ code: "operationUnavailable", pdfCode: error.code })
+        : new LocalError({
+            code:
+              error.code === CryptoErrorCodeValue.wrongPassword ? "wrongPassword" : "invalidPkcs12",
+          }),
     ),
     Effect.tap(({ chain }) => Effect.annotateCurrentSpan("certificateCount", chain.length + 1)),
     Effect.withSpan("local.a1.parsePkcs12"),
@@ -354,6 +361,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
       const random = yield* SecureRandom.SecureRandom;
       const signature = yield* Signature.Signature;
       const digest = yield* Digest.Digest;
+      const codecs = yield* Codecs;
       const state = yield* Ref.make<SessionState | undefined>({ generation: 0 });
       yield* Effect.addFinalizer(() => Ref.set(state, undefined));
 
@@ -385,8 +393,8 @@ const a1SessionsLayer = (hash: A1Hash) =>
               chainDer: shared.chainDer,
               hashAlgorithm: shared.hash,
             },
-            digest,
             signature,
+            codecs,
           ).pipe(Effect.mapError(() => new LocalError({ code: "signFailed" }))),
           signingKey: signingKey(shared.key, shared.hash),
         }).pipe(
@@ -412,12 +420,12 @@ const a1SessionsLayer = (hash: A1Hash) =>
           const generation = yield* advance;
           const owned = new Uint8Array(Redacted.value(pfx));
 
-          const { certificate, chain, privateKey } = yield* parseA1Pkcs12(owned, password);
+          const { certificate, chain, privateKey } = yield* parseA1Pkcs12(owned, password, codecs);
           const key = yield* importA1SigningKey(privateKey, hash).pipe(
             importKey,
             Effect.ensuring(Effect.sync(() => privateKey.fill(0))),
           );
-          const profile = yield* a1Profile(certificate, digest);
+          const profile = yield* a1Profile(certificate, digest, codecs);
           const sessionId = yield* random.uuidV4();
           const { modulusLength } = (yield* signingKey(key, hash)).algorithm;
           const active = yield* activate({

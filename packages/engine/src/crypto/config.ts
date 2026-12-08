@@ -1,6 +1,6 @@
 import { Match, Schema } from "effect";
 import { Digest } from "effect/crypto";
-import { Asn1ErrorCodeSchema } from "../asn1/asn1.js";
+import { Asn1ErrorCodeSchema } from "../asn1.js";
 
 export const HashAlgorithmSchema = Schema.Literals(["sha1", "sha256", "sha384", "sha512"]);
 export type HashAlgorithm = (typeof HashAlgorithmSchema)["Type"];

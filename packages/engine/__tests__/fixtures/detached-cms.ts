@@ -5,6 +5,8 @@ import { makeDetachedSigner } from "../../src/cms/detached.js";
 import { inspectDetachedSignedData } from "../../src/cms/inspect.js";
 import { digestAlgorithm } from "../../src/crypto/config.js";
 import { webCryptoLayer } from "../../src/engine.js";
+import { Codecs } from "../../src/wasm/codecs.js";
+import { codecsTestLayer } from "./codecs.js";
 
 export type DetachedCmsFixtureInput = {
   readonly content: Uint8Array;
@@ -18,6 +20,7 @@ export const signDetachedCms = (input: DetachedCmsFixtureInput) =>
   Effect.gen(function* () {
     const digest = yield* Digest.Digest;
     const signature = yield* Signature.Signature;
+    const codecs = yield* Codecs;
     const hashAlgorithm = input.hashAlgorithm ?? "sha256";
     const signer = yield* makeDetachedSigner(
       {
@@ -25,8 +28,8 @@ export const signDetachedCms = (input: DetachedCmsFixtureInput) =>
         chainDer: input.chainDer ?? [],
         hashAlgorithm,
       },
-      digest,
       signature,
+      codecs,
     );
     const messageDigest = yield* digest.digest(digestAlgorithm(hashAlgorithm), input.content);
     const detached = yield* signer({ messageDigest });
@@ -38,9 +41,9 @@ export const signDetachedCms = (input: DetachedCmsFixtureInput) =>
           ),
       ),
     );
-  }).pipe(Effect.provide(webCryptoLayer));
+  }).pipe(Effect.provide([webCryptoLayer, codecsTestLayer]));
 
 export const inspectCms = (input: Parameters<typeof inspectDetachedSignedData>[0]) =>
-  Digest.Digest.use((digest) => inspectDetachedSignedData(input, digest)).pipe(
-    Effect.provide(Digest.layerWebCrypto),
+  Codecs.use((codecs) => inspectDetachedSignedData(input, codecs)).pipe(
+    Effect.provide(codecsTestLayer),
   );

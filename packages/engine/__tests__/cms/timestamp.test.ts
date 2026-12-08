@@ -12,6 +12,7 @@ import { evidenceFetcherHttpLayer } from "../../src/evidence-fetcher.js";
 import { requestTimestampForImprint } from "../../src/cms/timestamp";
 import { digestAlgorithm } from "../../src/crypto/config";
 import { webCryptoLayer } from "../../src/engine";
+import { codecsTestLayer } from "../fixtures/codecs.js";
 
 type TimestampRequest = Omit<Parameters<typeof requestTimestampForImprint>[0], "imprint"> & {
   readonly data: Uint8Array;
@@ -21,7 +22,7 @@ const requestTimestamp = ({ data, ...input }: TimestampRequest) =>
   Digest.Digest.use((digest) => digest.digest(digestAlgorithm(input.hashAlgorithm), data)).pipe(
     Effect.orDie,
     Effect.flatMap((imprint) => requestTimestampForImprint({ ...input, imprint })),
-    Effect.provide(webCryptoLayer),
+    Effect.provide([webCryptoLayer, codecsTestLayer]),
   );
 
 const TSA_TIMESTAMPING_KEY_PURPOSE_OID = "1.3.6.1.5.5.7.3.8";

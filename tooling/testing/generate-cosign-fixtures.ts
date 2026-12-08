@@ -13,6 +13,7 @@ import {
 } from "../../packages/engine/dist/pdf-verification.js";
 import { exportComparisonReport } from "../../packages/engine/dist/rpc.js";
 import type { RevisionRef } from "../../packages/engine/dist/rpc.js";
+import { codecsFileLayer } from "../../packages/engine/dist/wasm/codecs.js";
 import { pdfCoreFileLayer } from "../../packages/engine/dist/wasm/file.js";
 import { PdfCore } from "../../packages/engine/dist/wasm/pdf-core.js";
 import { Effect, Layer, Redacted } from "effect";
@@ -131,7 +132,9 @@ await Effect.runPromise(
       Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
         Layer.provideMerge(pdfEngineLayer),
         Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
-        Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+        Layer.provideMerge(
+          Layer.merge(pdfCoreFileLayer, codecsFileLayer).pipe(Layer.provide(NodeServices.layer)),
+        ),
         Layer.provideMerge(TestClock.layer()),
       ),
     ),

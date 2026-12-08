@@ -14,9 +14,12 @@ import {
   pdfEngineLayer,
 } from "../src/engine.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const layer = pdfEngineLayer.pipe(
-  Layer.provide(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+  Layer.provide(
+    localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+  ),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
 );
 

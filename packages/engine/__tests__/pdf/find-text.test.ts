@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { describe, expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
@@ -8,7 +9,7 @@ import { composeFileLayer } from "../../dist/wasm/compose.js";
 import type { PdfCoreFindTextOptions } from "../../src/wasm/config.js";
 
 const layer = Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 
 const search = (options: PdfCoreFindTextOptions) =>

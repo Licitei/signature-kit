@@ -1,10 +1,10 @@
 import { Duration, Effect, Layer, Schedule, Schema, Stream } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import * as pki from "pkijs";
 import { TimeoutMillisSchema } from "./cms/config.js";
 import { EvidenceFetchError } from "./validation/config.js";
 import type { EvidenceOperation } from "./validation/config.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
+import { Codecs } from "./wasm/codecs.js";
 
 export { EvidenceFetcher, EvidenceFetchError };
 export { requestTimestampForImprint } from "./cms/timestamp.js";
@@ -138,17 +138,14 @@ export const requestOcsp = Effect.fn("evidence.ocsp")(function* (input: OcspEvid
   )(input).pipe(
     Effect.mapError(() => new EvidenceFetchError({ code: "invalidRequest", operation: "ocsp" })),
   );
-  const request = yield* Effect.tryPromise({
-    try: async () => {
-      const ocspRequest = new pki.OCSPRequest();
-      await ocspRequest.createForCertificate(pki.Certificate.fromBER(new Uint8Array(certificate)), {
-        hashAlgorithm: "SHA-1",
-        issuerCertificate: pki.Certificate.fromBER(new Uint8Array(issuer)),
-      });
-      return new Uint8Array(ocspRequest.toSchema(true).toBER(false));
-    },
-    catch: () => new EvidenceFetchError({ code: "invalidRequest", operation: "ocsp" }),
-  });
+  const codecs = yield* Codecs;
+  const request = yield* codecs
+    .ocspRequest(certificate, issuer)
+    .pipe(
+      Effect.catchTag("CertificateError", () =>
+        Effect.fail(new EvidenceFetchError({ code: "invalidRequest", operation: "ocsp" })),
+      ),
+    );
   const fetcher = yield* EvidenceFetcher;
   return yield* fetcher.ocsp(url, request, timeoutMillis);
 });

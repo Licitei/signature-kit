@@ -1,10 +1,13 @@
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { readFile } from "node:fs/promises";
 import { Digest } from "effect/crypto";
 import { a1Profile } from "../../src/a1-certificate";
-import { parseX509 } from "../../src/certificates/certificate";
+import { parseX509 as parseCertificate } from "../../src/certificates/certificate";
 import { parsePkcs12 } from "../../src/crypto/pkcs12";
-import { Effect, Redacted, Result } from "effect";
+import { webCryptoLayer } from "../../src/engine";
+import { Codecs } from "../../src/wasm/codecs";
+import { Effect, Layer, Redacted, Result } from "effect";
+import { codecsTestLayer } from "../fixtures/codecs.js";
 
 const testPassword = Redacted.make("test1234");
 const lacunaPassword = Redacted.make("1234");
@@ -14,17 +17,22 @@ const readFixture = (name: string): Effect.Effect<Uint8Array> =>
     async () => new Uint8Array(await readFile(new URL(`./fixtures/${name}`, import.meta.url))),
   );
 
-const loadCertificate = (name: string, password: Redacted.Redacted<string>) =>
-  readFixture(name).pipe(
-    Effect.flatMap((pfx) => parsePkcs12(pfx, password)),
-    Effect.flatMap(({ certificate }) =>
-      Effect.all({
-        x509: parseX509(certificate),
-        profile: Digest.Digest.use((digest) => a1Profile(certificate, digest)),
-      }),
-    ),
-    Effect.provide(Digest.layerWebCrypto),
+const parseX509 = (der: Uint8Array) =>
+  Codecs.use((codecs) => parseCertificate(der, codecs)).pipe(
+    Effect.catchTag("PdfCoreError", Effect.die),
   );
+
+const loadCertificate = (name: string, password: Redacted.Redacted<string>) =>
+  Effect.gen(function* () {
+    const codecs = yield* Codecs;
+    const digest = yield* Digest.Digest;
+    const pfx = yield* readFixture(name);
+    const { certificate } = yield* parsePkcs12(pfx, password, codecs);
+    return yield* Effect.all({
+      x509: parseX509(certificate),
+      profile: a1Profile(certificate, digest, codecs),
+    });
+  });
 
 const concatBytes = (...chunks: Uint8Array[]): Uint8Array => {
   let length = 0;
@@ -141,7 +149,7 @@ const minimalX509WithTags = (tags: X509Tags): Uint8Array => {
 const validity = (notBefore: Uint8Array, notAfter: Uint8Array): Uint8Array =>
   sequence(notBefore, notAfter);
 
-describe("certificates", () => {
+layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer))("certificates", (it) => {
   it.effect("extracts subject issuer validity fingerprint from a PKCS#12 certificate", () =>
     Effect.gen(function* () {
       const { x509, profile } = yield* loadCertificate("test-certificate.pfx", testPassword);

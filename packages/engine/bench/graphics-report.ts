@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { Effect, Layer } from "effect";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -36,7 +37,11 @@ const summary = await Effect.runPromise(
       medianMs: round(sorted[Math.floor((sorted.length - 1) / 2)] ?? 0),
       file: join(output, "report.pdf"),
     };
-  }).pipe(Effect.provide(composeFileLayer.pipe(Layer.provide(NodeServices.layer)))),
+  }).pipe(
+    Effect.provide(
+      composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto])),
+    ),
+  ),
 );
 
 console.log(JSON.stringify(summary, undefined, 2));
