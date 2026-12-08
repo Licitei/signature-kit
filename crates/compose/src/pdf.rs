@@ -600,8 +600,7 @@ impl Writer<'_> {
     }
 
     fn open_group(&self, out: &mut String, style: TextStyle, x: f64, y: f64, state: &mut Group) {
-        if cfg!(feature = "typography")
-            && style.language != 0
+        if style.language != 0
             && style.language != self.language
             && let Some(tag) = language_tag(style.language)
         {
@@ -1109,9 +1108,7 @@ pub(crate) fn write(
     document: &Document<'_>,
 ) -> Outcome<Vec<u8>> {
     let extension = &document.extension;
-    let language = if cfg!(not(feature = "typography")) {
-        0
-    } else if extension.language.starts_with("pt") {
+    let language = if extension.language.starts_with("pt") {
         LANGUAGE_PORTUGUESE
     } else if extension.language.starts_with("en") {
         LANGUAGE_ENGLISH
@@ -1194,7 +1191,7 @@ fn catalog_dictionary(
     }
     body.push_str(" >>");
     let language = document.extension.language;
-    if cfg!(feature = "typography") && !language.is_empty() {
+    if !language.is_empty() {
         let _written: FmtResult = write!(body, " /Lang ({language})");
     }
     let [title, _, _] = document.metadata;
@@ -1229,7 +1226,7 @@ fn information(document: &Document<'_>) -> String {
         ("Subject", document.extension.subject),
         ("Keywords", document.extension.keywords),
     ] {
-        if cfg!(feature = "typography") && !value.is_empty() {
+        if !value.is_empty() {
             let _written: FmtResult = write!(info, " /{key} {}", unicode_string(value));
         }
     }
