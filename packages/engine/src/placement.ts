@@ -951,12 +951,17 @@ export const rubricPlacements = (
       if (!indexed.known(page.pageIndex)) return [];
       const area = safeArea(page, margin);
       const text = textObstacles(indexed, page);
-      const candidates = corners
-        .map((name) => fitInside(cornerRect(area, name, width, height, offset), area))
-        .concat(edgeSweep(area, width, height));
+      const cornerCandidates = corners.map((name) =>
+        fitInside(cornerRect(area, name, width, height, offset), area),
+      );
+      const free = (candidate: Visible) => isFree(candidate, text, placed, 0);
+      const clear = (candidate: Visible) => placed.every((rect) => !blocks(candidate, rect));
+      const sweep = () => edgeSweep(area, width, height);
       const corner =
-        candidates.find((candidate) => isFree(candidate, text, placed, 0)) ??
-        candidates.find((candidate) => placed.every((rect) => !blocks(candidate, rect)));
+        cornerCandidates.find(free) ??
+        sweep().find(free) ??
+        cornerCandidates.find(clear) ??
+        sweep().find(clear);
       return corner === undefined
         ? []
         : [{ page: page.pageIndex, rect: fromVisible(page, corner) }];
