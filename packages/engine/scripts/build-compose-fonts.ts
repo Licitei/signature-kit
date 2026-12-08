@@ -21,6 +21,10 @@ await Promise.all(
     "Geist-SemiBold.ttf",
     "Geist-Bold.ttf",
     "Geist-Italic.ttf",
+    "Sacramento-Regular.ttf",
+    "MrDafoe-Regular.ttf",
+    "Sacramento-OFL.txt",
+    "MrDafoe-OFL.txt",
   ].map((name) =>
     copyFile(new URL(`../assets/fonts/${name}`, import.meta.url), new URL(name, out)),
   ),

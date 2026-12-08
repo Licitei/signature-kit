@@ -3,7 +3,7 @@ import { ComposeError } from "../composition/config.js";
 import { FontLibrary } from "../fonts.js";
 import type { FontFace } from "../fonts.js";
 
-const bundled = [
+export const bundledFonts = [
   {
     family: "Plex Sans",
     weight: 400,
@@ -100,7 +100,21 @@ const bundled = [
     style: "italic",
     url: new URL("./Geist-Italic.ttf", import.meta.url),
   },
+  {
+    family: "Sacramento",
+    weight: 400,
+    style: "normal",
+    url: new URL("./Sacramento-Regular.ttf", import.meta.url),
+  },
+  {
+    family: "Mr Dafoe",
+    weight: 400,
+    style: "normal",
+    url: new URL("./MrDafoe-Regular.ttf", import.meta.url),
+  },
 ] satisfies ReadonlyArray<FontFace & { readonly url: URL }>;
+
+const bundled = bundledFonts;
 
 const keyOf = (face: FontFace) => `${face.family}/${face.style}/${face.weight}`;
 
