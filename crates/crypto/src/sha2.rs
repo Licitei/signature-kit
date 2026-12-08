@@ -1,6 +1,26 @@
 use crate::block::{Blocks, padded};
 use crate::secret::wipe;
 
+macro_rules! round {
+    ([$a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident],
+     $constant:expr, $word:expr, $previous:ident,
+     [$s2a:expr, $s2b:expr, $s2c:expr], [$s3a:expr, $s3b:expr, $s3c:expr]) => {
+        let temp = $h
+            .wrapping_add($constant)
+            .wrapping_add($word)
+            .wrapping_add($g ^ ($e & ($f ^ $g)))
+            .wrapping_add(
+                (($e.rotate_right($s3c) ^ $e).rotate_right($s3b) ^ $e).rotate_right($s3a),
+            );
+        $d = $d.wrapping_add(temp);
+        let pair = $a ^ $b;
+        $h = temp.wrapping_add($b ^ (pair & $previous)).wrapping_add(
+            (($a.rotate_right($s2c) ^ $a).rotate_right($s2b) ^ $a).rotate_right($s2a),
+        );
+        $previous = pair;
+    };
+}
+
 macro_rules! sha2 {
     ($name:ident, $compress:ident, $compress_words:ident, $blocks:ident, $word:ty, $length:ty, $block:literal, $size:literal, $state_size:literal, $rounds:literal,
      $constants:ident, [$s0a:expr, $s0b:expr, $s0c:expr], [$s1a:expr, $s1b:expr, $s1c:expr],
@@ -24,8 +44,8 @@ macro_rules! sha2 {
                 let get = |back| words.get(index.saturating_sub(back)).copied().unwrap_or(0);
                 let x = get(15);
                 let y = get(2);
-                let first = x.rotate_right($s0a) ^ x.rotate_right($s0b) ^ (x >> $s0c);
-                let second = y.rotate_right($s1a) ^ y.rotate_right($s1b) ^ (y >> $s1c);
+                let first = (x.rotate_right($s0b) ^ x).rotate_right($s0a) ^ (x >> $s0c);
+                let second = (y.rotate_right($s1b) ^ y).rotate_right($s1a) ^ (y >> $s1c);
                 let word = get(16)
                     .wrapping_add(first)
                     .wrapping_add(get(7))
@@ -44,26 +64,32 @@ macro_rules! sha2 {
                 mut word_g,
                 mut word_h,
             ] = *hash;
-            for (word, constant) in words.into_iter().zip($constants) {
-                let choice = word_g ^ (e & (f ^ word_g));
-                let majority = (a & b) | (c & (a | b));
-                let first = a.rotate_right($s2a) ^ a.rotate_right($s2b) ^ a.rotate_right($s2c);
-                let second = e.rotate_right($s3a) ^ e.rotate_right($s3b) ^ e.rotate_right($s3c);
-                let temp = word_h
-                    .wrapping_add(second)
-                    .wrapping_add(choice)
-                    .wrapping_add(constant)
-                    .wrapping_add(word);
-                [a, b, c, d, e, f, word_g, word_h] = [
-                    temp.wrapping_add(first).wrapping_add(majority),
-                    a,
-                    b,
-                    c,
-                    d.wrapping_add(temp),
-                    e,
-                    f,
-                    word_g,
-                ];
+            let mut previous = b ^ c;
+            for (word_pair, constant_pair) in words
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip($constants.as_chunks::<2>().0)
+            {
+                let [first_word, second_word] = *word_pair;
+                let [first_constant, second_constant] = *constant_pair;
+                round!(
+                    [a, b, c, d, e, f, word_g, word_h],
+                    first_constant,
+                    first_word,
+                    previous,
+                    [$s2a, $s2b, $s2c],
+                    [$s3a, $s3b, $s3c]
+                );
+                round!(
+                    [word_h, a, b, c, d, e, f, word_g],
+                    second_constant,
+                    second_word,
+                    previous,
+                    [$s2a, $s2b, $s2c],
+                    [$s3a, $s3b, $s3c]
+                );
+                [a, b, c, d, e, f, word_g, word_h] = [word_g, word_h, a, b, c, d, e, f];
             }
             for (slot, word) in hash.iter_mut().zip([a, b, c, d, e, f, word_g, word_h]) {
                 *slot = slot.wrapping_add(word);
@@ -423,10 +449,10 @@ sha2!(
     32,
     64,
     SHA256_CONSTANTS,
-    [7, 18, 3_u32],
-    [17, 19, 10_u32],
-    [2, 13, 22_u32],
-    [6, 11, 25_u32]
+    [7, 11, 3_u32],
+    [17, 2, 10_u32],
+    [2, 11, 9_u32],
+    [6, 5, 14_u32]
 );
 sha2!(
     sha512_words,
@@ -440,10 +466,10 @@ sha2!(
     64,
     80,
     SHA512_CONSTANTS,
-    [1, 8, 7_u32],
-    [19, 61, 6_u32],
-    [28, 34, 39_u32],
-    [14, 18, 41_u32]
+    [1, 7, 7_u32],
+    [19, 42, 6_u32],
+    [28, 6, 5_u32],
+    [14, 4, 23_u32]
 );
 
 #[expect(
