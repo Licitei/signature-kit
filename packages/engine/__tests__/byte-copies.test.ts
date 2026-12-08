@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Duration, Effect, Layer, Redacted, Schema } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
 import { signingCorpus, signingOptions } from "../../../tooling/testing/pdf-signing-benchmark.js";
@@ -20,6 +20,7 @@ import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { computePlacement, noteHelperHandoff } from "../src/signature-compute.js";
 import { PdfCore } from "../src/wasm/pdf-core.js";
+import { loadRevision } from "../src/revision-hash.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const counts = Effect.gen(function* () {
@@ -149,8 +150,9 @@ it.effect("copies a transferred view that does not own its whole buffer", () =>
   }).pipe(Effect.provide(byteCopiesLayer), Effect.provide(signing)),
 );
 
-it.live("prepares a checkpointed revision without joining or re-reading its bytes", () =>
+it.effect("prepares a checkpointed revision without joining or re-reading its bytes", () =>
   Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
     const documents = yield* Documents;
     const a1 = yield* A1Sessions;
     const signatures = yield* PdfSignatures;
@@ -167,16 +169,19 @@ it.live("prepares a checkpointed revision without joining or re-reading its byte
       ),
     );
     const session = yield* a1.open({ pfx, password: Redacted.make("changeit") });
+    const cold = yield* documents.open(source, { warmCheckpoint: false });
+    const beforeCold = yield* counts;
+    const coldPreparation = yield* signatures.prepare(cold, signingOptions(session));
+    expect((yield* counts).get("documentJoin")).toBe((beforeCold.get("documentJoin") ?? 0) + 1);
+    yield* signatures.release(coldPreparation.preparationId);
     const revision = yield* documents.open(source);
-    yield* Effect.sleep(Duration.seconds(1));
+    const stored = yield* documents[loadRevision](revision.handle);
+    expect(yield* stored.hash.state("sha256")).toBeDefined();
     const before = yield* counts;
-    const started = performance.now();
     const preparation = yield* signatures.prepare(revision, signingOptions(session));
-    const prepareMs = performance.now() - started;
     const prepared = yield* counts;
-    expect(prepared.get("documentJoin") ?? 0).toBe(before.get("documentJoin") ?? 0);
+    expect(prepared.get("documentJoin")).toBe(before.get("documentJoin"));
     expect(prepared.get("byteRange") ?? 0).toBe(0);
-    expect(prepareMs).toBeLessThan(40);
     const receipt = yield* signatures.confirm(preparation.preparationId);
     const report = yield* verification.verify(receipt.signedRevision);
     expect(report.signatures[0]?.integrity).toBe("valid");

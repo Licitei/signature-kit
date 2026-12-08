@@ -3,12 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 OUT_DIR="$ROOT/packages/engine/dist/wasm"
-OUT="$OUT_DIR/signature-kit.wasm"
-SIGNING="$OUT_DIR/signature-kit-signing.wasm"
-COMPOSE="$OUT_DIR/compose.wasm"
-FULL="$OUT_DIR/compose-full.wasm"
-ART="$OUT_DIR/compose-art.wasm"
-CODECS="$OUT_DIR/codecs.wasm"
+WASM=(signature-kit.wasm signature-kit-signing.wasm compose.wasm compose-full.wasm compose-art.wasm codecs.wasm)
 
 cd "$ROOT"
 BINARYEN_MANIFEST="$(readlink -f packages/engine/node_modules/binaryen/package.json 2>/dev/null || true)"
@@ -27,15 +22,9 @@ if [[ "${1:-}" == "--key" ]]; then
   exit 0
 fi
 
-CACHE_DIR="${SIGNATURE_KIT_WASM_CACHE:-}"
-if [[ -n "$CACHE_DIR" && -f "$CACHE_DIR/$KEY.wasm" && -f "$CACHE_DIR/$KEY-signing.wasm" && -f "$CACHE_DIR/$KEY-compose.wasm" && -f "$CACHE_DIR/$KEY-compose-full.wasm" && -f "$CACHE_DIR/$KEY-compose-art.wasm" && -f "$CACHE_DIR/$KEY-codecs.wasm" ]]; then
-  mkdir -p "$(dirname "$OUT")"
-  cp "$CACHE_DIR/$KEY.wasm" "$OUT"
-  cp "$CACHE_DIR/$KEY-signing.wasm" "$SIGNING"
-  cp "$CACHE_DIR/$KEY-compose.wasm" "$COMPOSE"
-  cp "$CACHE_DIR/$KEY-compose-full.wasm" "$FULL"
-  cp "$CACHE_DIR/$KEY-compose-art.wasm" "$ART"
-  cp "$CACHE_DIR/$KEY-codecs.wasm" "$CODECS"
+CACHE_DIR="${SIGNATURE_KIT_WASM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/signature-kit-wasm}"
+CACHE="$ROOT/crates/wasm/scripts/wasm-cache.sh"
+if bash "$CACHE" restore "$CACHE_DIR" "$KEY" "$OUT_DIR" "${WASM[@]}"; then
   echo "WASM artifacts restored from cache $KEY"
 else
   bash "$ROOT/crates/wasm/scripts/build-wasm.sh" --signing
@@ -44,16 +33,7 @@ else
   bash "$ROOT/crates/wasm/scripts/build-wasm.sh" --compose-full
   bash "$ROOT/crates/wasm/scripts/build-wasm.sh" --compose-art
   bash "$ROOT/crates/wasm/scripts/build-wasm.sh" --codecs
+  bash "$CACHE" store "$CACHE_DIR" "$KEY" "$OUT_DIR" "${WASM[@]}"
 fi
 
 bun packages/engine/scripts/build-compose-fonts.ts
-
-if [[ -n "$CACHE_DIR" ]]; then
-  mkdir -p "$CACHE_DIR"
-  cp "$OUT" "$CACHE_DIR/$KEY.wasm"
-  cp "$SIGNING" "$CACHE_DIR/$KEY-signing.wasm"
-  cp "$COMPOSE" "$CACHE_DIR/$KEY-compose.wasm"
-  cp "$FULL" "$CACHE_DIR/$KEY-compose-full.wasm"
-  cp "$ART" "$CACHE_DIR/$KEY-compose-art.wasm"
-  cp "$CODECS" "$CACHE_DIR/$KEY-codecs.wasm"
-fi

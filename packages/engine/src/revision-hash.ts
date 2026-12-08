@@ -127,7 +127,9 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       if (active !== undefined) {
         const cached = yield* ready(hash);
         if (cached !== undefined) return yield* resume(hash, cached, active)(before, after);
-        return yield* digest.digest(digestAlgorithm(hash), joinBytes([...parts, before, after]));
+        const joined = joinBytes([...parts, before, after]);
+        yield* recordCopy("documentJoin", joined.byteLength);
+        return yield* digest.digest(digestAlgorithm(hash), joined);
       }
       const resident = yield* native;
       if (Option.isSome(resident)) return resident.value;
