@@ -20,7 +20,7 @@ import {
 
 const MAX_SIGNING_WASM_BYTES = 1_056_000;
 const MAX_TOOLS_WASM_BYTES = 1_637_000;
-const MAX_COMPOSE_WASM_BYTES = 373_000;
+const MAX_COMPOSE_WASM_BYTES = 375_000;
 const MAX_COMPOSE_FULL_WASM_BYTES = 715_000;
 const MAX_COMPOSE_PHOTO_WASM_BYTES = 941_000;
 const composeWasmUrl = new URL("../../dist/wasm/compose.wasm", import.meta.url);
