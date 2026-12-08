@@ -3,6 +3,7 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt::{Result as FmtResult, Write as _};
 use core::mem;
 
+use signature_kit_pdf_core::num::sort_total;
 use signature_kit_pdf_core::write::Composition;
 
 use crate::layout::Area;
@@ -308,13 +309,13 @@ impl Resources {
     pub(crate) fn entries(&self) -> [String; 2] {
         let mut states = String::new();
         let mut ordered: Vec<_> = self.states.values().collect();
-        ordered.sort_unstable();
+        sort_total(&mut ordered, &Ord::cmp);
         for index in ordered {
             let _state: FmtResult = write!(states, "/E{index} {index} 0 R ");
         }
         let mut patterns = String::new();
         let mut painted: Vec<_> = self.patterns.values().collect();
-        painted.sort_unstable();
+        sort_total(&mut painted, &Ord::cmp);
         if !painted.is_empty() {
             patterns.push_str(" /Pattern << ");
             for index in painted {

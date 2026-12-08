@@ -1,4 +1,3 @@
-use alloc::collections::BTreeSet;
 use core::slice::from_ref;
 use std::collections::{HashMap, HashSet};
 
@@ -7,6 +6,7 @@ use super::{Compression, Store};
 use crate::document::{Document, Page};
 use crate::failure::{Failure, Outcome};
 use crate::inspection::Limits;
+use crate::num::sort_total;
 use crate::object::{Dict, ObjRef, Object};
 
 const MAX_IMPORT_DEPTH: usize = 32;
@@ -249,16 +249,16 @@ fn reusable_fonts(
     if previous.is_empty() {
         return HashMap::new();
     }
-    let existing: Vec<_> = previous
+    let mut existing: Vec<_> = previous
         .iter()
         .filter_map(|reference| {
             let form = target.load(*reference).ok()?;
             fonts(target, form.as_stream()?.dict.get(b"Resources")?)
         })
         .flatten()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
         .collect();
+    sort_total(&mut existing, &Ord::cmp);
+    existing.dedup();
     fonts(source, resources)
         .into_iter()
         .flatten()

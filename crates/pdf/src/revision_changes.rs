@@ -6,6 +6,7 @@ use crate::document::{Document, Page};
 use crate::edit::signing::{RevisionField, SignaturePolicy, revision_fields, signature_policies};
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
+use crate::num::sort_total;
 use crate::object::{Dict, ObjRef, Object};
 
 const PAGE: u16 = 1;
@@ -327,7 +328,7 @@ impl Pair<'_, '_> {
             .flatten()
             .cloned()
             .collect();
-        field_names.sort_unstable();
+        sort_total(&mut field_names, &Ord::cmp);
         field_names.dedup();
         let change = Change {
             field_names,

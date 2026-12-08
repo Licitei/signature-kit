@@ -139,7 +139,10 @@ fn subset_glyf(face: &Face<'_>, entries: &[(String, u16)], name: &str) -> Option
         let end = loca_offset(old_loca, format, at.checked_add(1)?)?;
         old_glyf.get(start..end)
     };
-    let mut selected: BTreeSet<u16> = entries.iter().map(|entry| entry.1).chain([0]).collect();
+    let mut selected = BTreeSet::new();
+    for glyph in entries.iter().map(|entry| entry.1).chain([0]) {
+        let _: bool = selected.insert(glyph);
+    }
     let mut pending: Vec<u16> = selected.iter().copied().collect();
     while let Some(glyph) = pending.pop() {
         if glyph >= face.glyphs {
