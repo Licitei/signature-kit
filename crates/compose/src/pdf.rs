@@ -14,7 +14,7 @@ use signature_kit_pdf_core::{
 use crate::draw::{Canvas, IDENTITY, Matrix, Resources, State, clip, concat};
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
-use crate::photo::{Cache, Photo, Source};
+use crate::photo::{Index as PhotoIndex, Painter};
 use crate::spec::{PathCommand, TextStyle, link_allowed};
 use crate::text::{Letter, Line, Symbol, glyph};
 
@@ -43,16 +43,8 @@ struct Writer<'data> {
     matrix: Matrix,
     opacities: BTreeMap<u16, u32>,
     pdf: Composition,
-    photo_cache: Cache,
-    photo_objects: BTreeSet<u32>,
-    photos: Photos<'data>,
+    photos: Painter<'data>,
     resources: Resources,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Photos<'data> {
-    pub(crate) nodes: &'data [Photo],
-    pub(crate) sources: &'data [Source<'data>],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -334,7 +326,7 @@ impl Writer<'_> {
                 };
                 paint_image(out, page.height, area, *index, fit, image.size);
             }
-            Paint::Photo(index) => self.photo(out, page.height, area, index.get())?,
+            Paint::Photo(index) => self.photo(out, page.height, area, index)?,
             Paint::Link(uri) => {
                 if !link_allowed(uri) {
                     return Err(Failure::request("Unsupported link URI"));
@@ -411,25 +403,16 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn photo(&mut self, out: &mut String, height: f64, area: Area, index: usize) -> Outcome<()> {
-        let node = self
-            .photos
-            .nodes
-            .get(index)
-            .ok_or_else(|| Failure::request("Unknown photo"))?;
-        let source = self
-            .photos
-            .sources
-            .get(usize::try_from(node.source()).unwrap_or(usize::MAX))
-            .ok_or_else(|| Failure::request("Unknown photo"))?;
-        let (reference, shown) = self.photo_cache.placed(
-            &mut self.pdf,
-            index,
-            source,
-            node,
-            [area.width, area.height],
-        )?;
-        let _inserted: bool = self.photo_objects.insert(reference);
+    fn photo(
+        &mut self,
+        out: &mut String,
+        height: f64,
+        area: Area,
+        index: &PhotoIndex,
+    ) -> Outcome<()> {
+        let (reference, shown) =
+            self.photos
+                .paint(&mut self.pdf, index, [area.width, area.height])?;
         paint_photo(out, height, area, reference, shown);
         Ok(())
     }
@@ -857,7 +840,7 @@ pub(crate) fn write(
     pages: &[Page<'_>],
     faces: &[Face<'_>],
     images: &[Image<'_>],
-    photos: Photos<'_>,
+    photos: Painter<'_>,
     links: &[&str],
     metadata: [&str; 3],
 ) -> Outcome<Vec<u8>> {
@@ -873,8 +856,6 @@ pub(crate) fn write(
         matrix: IDENTITY,
         opacities: BTreeMap::new(),
         pdf: Composition::default(),
-        photo_cache: Cache::default(),
-        photo_objects: BTreeSet::new(),
         photos,
         resources: Resources::default(),
     };
@@ -920,7 +901,7 @@ pub(crate) fn write(
             let _written: FmtResult = write!(xobjects, "/Im{image} {reference} 0 R ");
         }
     }
-    for reference in &writer.photo_objects {
+    for reference in writer.photos.objects() {
         let _written: FmtResult = write!(xobjects, "/Ph{reference} {reference} 0 R ");
     }
     let mut opacities = String::new();
@@ -964,8 +945,7 @@ mod tests {
     use alloc::collections::{BTreeMap, BTreeSet};
     use core::cell::RefCell;
 
-    use super::Photos;
-    use crate::photo::Cache;
+    use crate::photo::Painter;
     use core::slice;
     use std::collections::HashMap;
 
@@ -1031,12 +1011,7 @@ mod tests {
             matrix: IDENTITY,
             opacities: BTreeMap::new(),
             pdf: Composition::default(),
-            photo_cache: Cache::default(),
-            photo_objects: BTreeSet::new(),
-            photos: Photos {
-                nodes: &[],
-                sources: &[],
-            },
+            photos: Painter::default(),
             resources: Resources::default(),
         };
         let mut contents = String::new();

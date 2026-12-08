@@ -114,10 +114,10 @@ fn render(
                 .ok_or_else(|| Failure::request("Unknown photo"))
         })
         .collect::<Outcome<_>>()?;
-    #[cfg(not(feature = "photo"))]
-    let (photo_nodes, photo_sizes, sources) = (&[], Vec::new(), Vec::new());
     #[cfg(feature = "photo")]
-    let photo_nodes = &document.photo_nodes;
+    let painter = photo::Painter::new(&document.photo_nodes, &sources);
+    #[cfg(not(feature = "photo"))]
+    let (painter, photo_sizes) = (photo::Painter::default(), Vec::new());
     let sizes: Vec<_> = images.iter().map(|image| image.size).collect();
     let metrics: Vec<_> = faces.iter().map(text::FontMetrics::new).collect();
     let layout = layout::Layout {
@@ -137,10 +137,7 @@ fn render(
         &pages,
         &faces,
         &images,
-        pdf::Photos {
-            nodes: photo_nodes,
-            sources: &sources,
-        },
+        painter,
         &document.links,
         document.metadata,
     )

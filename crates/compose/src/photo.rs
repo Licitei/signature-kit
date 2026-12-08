@@ -1,4 +1,4 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use core::fmt::{Result as FmtResult, Write as _};
 use signature_kit_pdf_core::{
     deflate::zlib_compress,
@@ -306,19 +306,42 @@ pub(crate) struct Rendition {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Cache {
+pub(crate) struct Painter<'data> {
     entries: BTreeMap<(usize, u64, u64), (u32, [f64; 2])>,
+    nodes: &'data [Photo],
+    objects: BTreeSet<u32>,
+    sources: &'data [Source<'data>],
 }
 
-impl Cache {
-    pub(crate) fn placed(
+impl<'data> Painter<'data> {
+    pub(crate) const fn new(nodes: &'data [Photo], sources: &'data [Source<'data>]) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            nodes,
+            objects: BTreeSet::new(),
+            sources,
+        }
+    }
+
+    pub(crate) fn objects(&self) -> impl Iterator<Item = u32> {
+        self.objects.iter().copied()
+    }
+
+    pub(crate) fn paint(
         &mut self,
         pdf: &mut Composition,
-        key: usize,
-        source: &Source<'_>,
-        photo: &Photo,
+        index: &Index,
         area: [f64; 2],
     ) -> Outcome<(u32, [f64; 2])> {
+        let key = index.get();
+        let photo = self
+            .nodes
+            .get(key)
+            .ok_or_else(|| Failure::request("Unknown photo"))?;
+        let source = self
+            .sources
+            .get(usize::try_from(photo.source()).unwrap_or(usize::MAX))
+            .ok_or_else(|| Failure::request("Unknown photo"))?;
         let entry = (key, area[0].to_bits(), area[1].to_bits());
         if let Some(&placed) = self.entries.get(&entry) {
             return Ok(placed);
@@ -326,6 +349,7 @@ impl Cache {
         let rendition = render(source, photo, area)?;
         let reference = write(pdf, &rendition.raster, photo.quality)?;
         let _previous = self.entries.insert(entry, (reference, rendition.shown));
+        let _inserted = self.objects.insert(reference);
         Ok((reference, rendition.shown))
     }
 }
