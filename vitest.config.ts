@@ -39,6 +39,6 @@ export default defineConfig({
   test: {
     teardownTimeout: 2000,
     provide: { badgeArtifactsDirectory: process.env.SIGNATURE_KIT_BADGE_ARTIFACTS },
-    exclude: [...configDefaults.exclude, "**/*.live.test.*"],
+    exclude: [...configDefaults.exclude, "**/.cache/**", "**/*.live.test.*"],
   },
 });
