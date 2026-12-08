@@ -66,7 +66,7 @@ impl<'data> AlgorithmIdentifier<'data> {
     /// # Errors
     ///
     /// Returns `X509_PARSE_FAILED` when `tlv` is not `SEQUENCE { OBJECT IDENTIFIER, ANY OPTIONAL }`.
-    #[inline]
+    #[inline(never)]
     pub fn parse(tlv: Tlv<'data>) -> Result<Self, Error> {
         if !Tag::SEQUENCE.matches(tlv) {
             return Err(Error::x509("AlgorithmIdentifier is not a SEQUENCE"));
@@ -99,7 +99,7 @@ impl SignatureAlgorithm {
     /// # Errors
     ///
     /// Returns `X509_PARSE_FAILED` when RSASSA-PSS parameters are malformed.
-    #[inline]
+    #[inline(never)]
     pub fn from_identifier(identifier: &AlgorithmIdentifier<'_>) -> Result<Self, Error> {
         let oid = identifier.oid;
         let absent_or_null = identifier

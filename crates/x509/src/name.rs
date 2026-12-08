@@ -63,7 +63,7 @@ impl<'data> Name<'data> {
     /// # Errors
     ///
     /// Returns `X509_PARSE_FAILED` when `tlv` is not a `SEQUENCE OF SET OF AttributeTypeAndValue`.
-    #[inline]
+    #[inline(never)]
     pub fn parse(tlv: Tlv<'data>) -> Result<Self, Error> {
         if !Tag::SEQUENCE.matches(tlv) {
             return Err(Error::x509("Name is not a SEQUENCE"));
