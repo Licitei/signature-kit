@@ -8,11 +8,13 @@ O motor de composição faz a tipografia em Rust, sem dependências externas. Os
 Todos esses recursos precisam ser pedidos de forma explícita. Um documento que não usa nenhum deles é composto pelo `compose.wasm` base. Se o documento usa algum deles, ou gráficos, SVG e códigos, o runtime carrega o `compose-full.wasm` só para ele. A escolha vem do próprio documento: o encoder marca o motor completo quando encontra algum destes itens:
 
 - hifenização ou quebra ótima;
-- variantes OpenType, `lang` ou `baselineShift`;
+- variantes OpenType ou `baselineShift`;
 - hífen discricionário;
 - `pageRef`, `leader` ou `footnote`;
-- `columns`, `heading`, `toc` ou campos de formulário;
-- anexos, ou `metadata` com `subject`, `keywords` ou `language`.
+- `columns`, `toc`, campos de formulário e `heading` com `outline` ou `id`;
+- anexos.
+
+O idioma de um trecho (`lang`) e `metadata` com `title`, `author`, `subject`, `keywords` ou `language` funcionam no motor base.
 
 O motor base recusa esses itens com um `ComposeError` tipado, e o motor de assinatura também não os aceita.
 
@@ -40,7 +42,7 @@ O texto extraído continua correto: cada ligadura é registrada no `ToUnicode` c
 
 ## Estrutura do documento [#structure]
 
-- `heading` cria um título com um destino nomeado e uma entrada no painel de marcadores do leitor de PDF. O nível (`level`) define a hierarquia.
+- `heading` cria um título estilizado pelo nível (`level`). Com `.outline(true)`, ou `.outline("Título")` para trocar o texto, o título ganha uma entrada no painel de marcadores do leitor de PDF. Com `.id("destino")`, ele vira um destino nomeado para links e `pageRef`. Quando o documento tem `toc`, todos os títulos entram no sumário e nos marcadores.
 - `toc` gera o sumário a partir dos títulos, com pontilhado e o número real da página de cada um.
 - `pageRef` escreve o número da página de um destino, e um link com `href: "#destino"` leva até ele.
 - `footnote` coloca a nota no pé da mesma página da chamada, numerada automaticamente.
@@ -49,7 +51,7 @@ O texto extraído continua correto: cada ligadura é registrada no `ToUnicode` c
 - `metadata` aceita `title`, `author`, `subject`, `keywords` e `language`, que também marca o idioma do documento.
 
 ```tsx
-h.heading.id("habilitacao").level(1).children("5. Da habilitação"),
+h.heading.id("habilitacao").level(1).outline(true).children("5. Da habilitação"),
 h.text.style({ textAlign: "justify", textWrap: "pretty", hyphens: "auto" }).children(
   "Os documentos serão conferidos nos sítios oficiais",
   h.footnote.children("Dispensada a apresentação de cópias autenticadas."),
