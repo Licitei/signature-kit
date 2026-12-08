@@ -75,6 +75,21 @@ impl PathError {
         }
     }
 
+    #[inline]
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::IssuerNotFound => "issuerNotFound",
+            Self::KeyCertSignMissing => "keyCertSignMissing",
+            Self::NotCertificateAuthority => "notCertificateAuthority",
+            Self::OutsideValidity => "outsideValidity",
+            Self::PathLengthExceeded => "pathLengthExceeded",
+            Self::TooLong => "tooLong",
+            Self::TooManyCandidates => "tooManyCandidates",
+            Self::UnsupportedExtension => "unsupportedExtension",
+        }
+    }
+
     const fn rank(self) -> u8 {
         match self {
             Self::IssuerNotFound => 0,
