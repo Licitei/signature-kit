@@ -53,12 +53,28 @@ const facesOf = (
       for (const run of node.runs) {
         if (typeof run === "string") note(appearance);
         else if (run.kind === "span") note({ ...appearance, ...run.style });
-        else if (run.kind === "pageNumber" || run.kind === "totalPages")
+        else if (
+          run.kind === "pageNumber" ||
+          run.kind === "totalPages" ||
+          run.kind === "pageRef" ||
+          run.kind === "leader"
+        )
           note({ ...appearance, ...run.style });
+        else if (run.kind === "footnote") {
+          note({ ...appearance, ...run.style });
+          for (const part of run.content)
+            note({
+              ...appearance,
+              fontWeight: 400,
+              fontStyle: "normal",
+              ...(typeof part === "string" ? {} : part.style),
+            });
+        }
       }
       return;
     case "view":
     case "link":
+    case "columns":
     case "layer":
     case "clip":
       for (const child of node.children) facesOf(child, appearance, found, family);
@@ -96,6 +112,8 @@ const facesOf = (
     case "drawing":
     case "anchor":
     case "pageBreak":
+    case "mark":
+    case "field":
     case "svg":
     case "code":
       return;

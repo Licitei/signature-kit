@@ -122,7 +122,8 @@
       "import": "./dist/letterheads.js"
     },
     "./compose.wasm": "./dist/wasm/compose.wasm",
-    "./compose-graphics.wasm": "./dist/wasm/compose-graphics.wasm",
+    "./compose-full.wasm": "./dist/wasm/compose-full.wasm",
+    "./compose-photo.wasm": "./dist/wasm/compose-photo.wasm",
     "./batches": {
       "types": "./dist/batches.d.ts",
       "import": "./dist/batches.js"
@@ -213,7 +214,8 @@
           "{projectRoot}/dist/wasm/signature-kit.wasm",
           "{projectRoot}/dist/wasm/signature-kit-signing.wasm",
           "{projectRoot}/dist/wasm/compose.wasm",
-          "{projectRoot}/dist/wasm/compose-graphics.wasm",
+          "{projectRoot}/dist/wasm/compose-full.wasm",
+          "{projectRoot}/dist/wasm/compose-photo.wasm",
           "{projectRoot}/dist/wasm/IBMPlexSans-Regular.ttf",
           "{projectRoot}/dist/wasm/IBMPlexSans-Medium.ttf",
           "{projectRoot}/dist/wasm/IBMPlexSans-Bold.ttf",

@@ -311,10 +311,15 @@ impl<'data> Cursor<'data> {
         let text = self.string()?;
         (size > 0.0_f64 && size <= 200.0_f64).then_some(Run {
             kind: 0,
+            reference: 0,
             style: TextStyle {
                 color,
                 face,
+                features: 0,
+                language: 0,
                 link: 0,
+                note: 0,
+                rise: 0.0_f64,
                 size,
                 tracking,
             },

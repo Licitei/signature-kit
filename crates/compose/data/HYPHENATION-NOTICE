@@ -1,0 +1,148 @@
+Hyphenation patterns
+====================
+
+crates/compose/data/hyph-pt.bin and crates/compose/data/hyph-en-us.bin hold
+the Liang hyphenation patterns and exception words of two files from the
+hyph-utf8 package (https://github.com/hyphenation/tex-hyphen, path
+hyph-utf8/tex/generic/hyph-utf8/patterns/tex/):
+
+  hyph-pt.tex     v1.4 2024-07-13  sha256 c110a39e501db372d1d755e1c64464321a2efa7d8e9617f66001000389b941f2
+  hyph-en-us.tex  2005-05-30       sha256 f4ffcd96c5cbc886bdad23f95dcae8edc3cd3620eae62f7946eceda97c4e68f8
+
+Extraction (modification of the original files, as both licences permit):
+the whitespace-separated words between `\patterns{` and the next `}` are
+the patterns, the words between `\hyphenation{` and the next `}` are the
+exceptions; `%` comments are dropped. Patterns are sorted by their UTF-8
+bytes and front-coded: each pattern is one byte with the number (0..=30) of
+leading bytes it shares with the previous pattern, followed by its remaining
+UTF-8 bytes. Each exception is the byte 0x1F followed by the lower-cased word
+with `-` at its break points. Pattern and exception bytes are always >= 0x2D,
+so the marker bytes delimit the entries. No pattern or exception was changed.
+
+Typesetting hyphenmins from both files are left 2 and right 3.
+
+The copyright notices and licences of the original files follow verbatim.
+
+--------------------------------------------------------------------------
+hyph-pt.tex
+--------------------------------------------------------------------------
+title: Hyphenation patterns for Portuguese
+copyright: Copyright (C) 1987, 1994, 1996, 2015 Pedro J. de Rezende, 1996, 2015 J. Joao Dias Almeida, 2024 Leonardo Araujo and Aline Benevides
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: Portuguese
+    tag: pt
+version: 1.4 2024-07-13
+authors:
+  -
+    name: Pedro J. de Rezende
+    contact: rezende (at) ic.unicamp.br
+  -
+    name: J. Joao Dias Almeida
+    contact: jj (at) di.uminho.pt
+  -
+    name: Leonardo Araujo
+    contact: leolca (at) gmail.com
+  -
+    name: Aline Benevides
+    contact: benevides.aline12 (at) gmail.com
+licence:
+    name: BSD 3-clause licence
+    url: https://opensource.org/licenses/BSD-3-Clause
+    text: >
+        Redistribution and use in source and binary forms, with or without
+        modification, are permitted provided that the following conditions
+        are met:
+        * Redistributions of source code must retain the above copyright
+          notice, this list of conditions and the following disclaimer.
+        * Redistributions in binary form must reproduce the above copyright
+          notice, this list of conditions and the following disclaimer in the
+          documentation and/or other materials provided with the
+          distribution.
+        * Neither the name of the University of Campinas, of the University
+          of Minho nor the names of its contributors may be used to endorse
+          or promote products derived from this software without specific
+          prior written permission.
+
+        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+        "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+        LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+        A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL PEDRO J. DE
+        REZENDE OR J.JOAO DIAS ALMEIDA BE LIABLE FOR ANY DIRECT, INDIRECT,
+        INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+        BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+        OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+        AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+        LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY
+        WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+        POSSIBILITY OF SUCH DAMAGE.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 3
+changes:
+    - Version 1.4 Release date: 13/07/2024 Leonardo Araujo and Aline Benevides
+    - Version 1.3 Release date: 12/08/2015 Pedro J. de Rezende and J. Joao Dias Almeida
+
+--------------------------------------------------------------------------
+hyph-en-us.tex
+--------------------------------------------------------------------------
+title: Hyphenation patterns for American English
+copyright: Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: English, American spelling
+    tag: en-us
+version: 2005-05-30
+authors:
+  -
+    name: Gerard D.C. Kuiken
+licence:
+    text: >
+        Copying and distribution of this file, with or without modification,
+        are permitted in any medium without royalty provided the copyright
+        notice and this notice are preserved.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 3
+changes:
+    March 1, 1990 Initial release
+    May 30, 2005 Added copyright notice, no patterns change.
+texlive:
+    encoding: ascii
+    babelname: usenglishmax
+    legacy_patterns: ushyphmax.tex
+    message: Hyphenation patterns for American English
+    package: english
+known_bugs:
+    de-mo-c-rat: 'instead of dem-o-crat (see GitHub issue #15)'
+==========================================
+
+ushyphmax.tex -- patterns for more hyphenation pattern memory (12000+).
+Also known as ushyphen.max.
+
+Needs extended pattern memory.
+Hyphenation trie becomes 7283 with 377 ops.
+
+These patterns are based on the Hyphenation Exception Log
+published in TUGboat, Volume 10 (1989), No. 3, pp. 337-341,
+and a large number of incorrectly hyphenated words not yet published.
+If added to Liang's before the closing bracket } of \patterns,
+the patterns run errorfree as far as known at this moment.
+
+These patterns find all admissible hyphens of the words in
+the Exception Log.  ushyph2.tex is a smaller set.
+
+Please send bugs or suggestions to tex-live (at) tug.org.
+
+2005-05-30 (karl): in the past, ushyphmax.tex was a file containing
+only the additional patterns, without the \patterns command, etc.
+This turned out not to be very useful, since in practice the TeX
+distributions need one self-contained file for a language.  Therefore,
+ushyphmax.tex now contains both the additional patterns from
+Dr. Kuiken, and the original patterns and hyphenations from Knuth's
+hyphen.tex.
+

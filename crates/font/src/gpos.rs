@@ -83,7 +83,7 @@ impl<'data> Kerning<'data> {
     }
 }
 
-fn relative(data: &[u8], base: usize, slot: usize) -> Option<usize> {
+pub(crate) fn relative(data: &[u8], base: usize, slot: usize) -> Option<usize> {
     base.checked_add(usize::from(read_u16(data, slot)?))
 }
 
@@ -92,7 +92,7 @@ fn record(data: &[u8], base: usize, index: usize, stride: usize) -> Option<&[u8]
     data.get(offset..offset.checked_add(stride)?)
 }
 
-fn coverage(data: &[u8], glyph: u16) -> Option<usize> {
+pub(crate) fn coverage(data: &[u8], glyph: u16) -> Option<usize> {
     let count = usize::from(read_u16(data, 2)?);
     match read_u16(data, 0)? {
         1 => {

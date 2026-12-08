@@ -10,6 +10,7 @@ extern crate alloc;
 
 #[cfg(feature = "graphics")]
 mod blue;
+mod catalog;
 #[cfg(feature = "graphics")]
 mod chart;
 #[cfg(feature = "graphics")]
@@ -18,12 +19,16 @@ mod codes;
 mod disabled;
 #[cfg(feature = "graphics")]
 mod dither;
+#[cfg(not(feature = "graphics"))]
+mod dither_disabled;
 mod draw;
 mod figure;
 #[cfg(feature = "graphics")]
 mod graphic;
 #[cfg(feature = "graphics")]
 mod guard;
+#[cfg(feature = "typography")]
+mod hyphen;
 mod images;
 mod layout;
 #[cfg(feature = "graphics")]
@@ -43,12 +48,14 @@ mod photo_disabled;
 mod photo_exif;
 #[cfg(feature = "photo")]
 mod photo_icc;
-#[cfg(not(feature = "graphics"))]
+#[cfg(not(feature = "typography"))]
 mod plain;
 mod spec;
 #[cfg(feature = "graphics")]
 mod svg;
 mod text;
+#[cfg(feature = "typography")]
+mod typography;
 mod vector;
 #[cfg(feature = "photo")]
 mod webp;
@@ -63,7 +70,11 @@ use photo_disabled as photo;
 #[cfg(not(feature = "graphics"))]
 use disabled as graphic;
 #[cfg(not(feature = "graphics"))]
-use plain as dither;
+use dither_disabled as dither;
+#[cfg(not(feature = "typography"))]
+use plain as hyphen;
+#[cfg(not(feature = "typography"))]
+use plain as typography;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;
@@ -138,8 +149,10 @@ fn render(
     let metrics: Vec<_> = faces.iter().map(text::FontMetrics::new).collect();
     let layout = layout::Layout {
         fonts: &metrics,
+        hyphenator: hyphen::Hyphenator::new(),
         images: &sizes,
         lines: RefCell::default(),
+        notes: &document.extension.notes,
         photos: &photo_sizes,
     };
     let mut pages = Vec::new();
@@ -149,14 +162,7 @@ fn render(
             return Err(Failure::limit("Too many composed pages"));
         }
     }
-    pdf::write(
-        &pages,
-        &faces,
-        &images,
-        painter,
-        &document.links,
-        document.metadata,
-    )
+    pdf::write(&pages, &faces, &images, painter, document)
 }
 
 #[cfg(feature = "photo")]

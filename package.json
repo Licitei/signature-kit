@@ -15,7 +15,7 @@
     "typecheck:affected": "nx affected --target=typecheck",
     "typecheck:test": "tsc -p tsconfig.test.json",
     "typecheck:docs": "nx run @signature-kit/docs:types:check --excludeTaskDependencies",
-    "test:rust": "cargo test --workspace --locked",
+    "test:rust": "cargo test --workspace --locked && cargo test -p signature-kit-compose --all-features --locked",
     "test": "bun run test:rust && bun run test:unit",
     "test:unit": "bun run --cwd apps/docs build && vitest run --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*' --exclude '**/*.performance.test.*'",
     "test:integration:browser": "bun run test:integration:browser:packages && bun run test:integration:browser:docs",

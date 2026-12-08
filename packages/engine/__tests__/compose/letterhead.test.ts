@@ -36,16 +36,16 @@ const layer = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
 
 const stable = {
   contract: {
-    bytes: 40631,
-    sha256: "0f911329ca89dd92f37de33630b99fd2dbee569339444e143fa032450e70310b",
+    bytes: 40654,
+    sha256: "6cca41f024c8ee25ab1e22c3a49ff2874f2870b15a1abdf138ac7129d2bd1c85",
   },
   report: {
-    bytes: 38637,
-    sha256: "e31cedb0b690615a9ad2eb1828af458411ae71a04bd1396e3ff578096d426ca9",
+    bytes: 38660,
+    sha256: "dedbd5dfa33a06ae5f9277963860f728d929cc69723d9d97c05c3752412826b1",
   },
   receipt: {
-    bytes: 37396,
-    sha256: "8faceb104ea54c1451fd0441efe6160b76a28d67fdc614792498808b1b9fe037",
+    bytes: 37419,
+    sha256: "deab5fbd4f5dfde8e2abc8625f263b82dd0a8e3183946d8f1e46259ff5f49279",
   },
 };
 
