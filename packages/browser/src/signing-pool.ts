@@ -1,6 +1,7 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import {
   Context,
+  Deferred,
   Exit,
   Duration,
   Effect,
@@ -44,6 +45,7 @@ type Helper = {
   readonly client: Context.Service.Shape<typeof HelperClient>;
   readonly adopted: Ref.Ref<string | undefined>;
   readonly adoptLock: Semaphore.Semaphore;
+  readonly terminate: Effect.Effect<void>;
 };
 
 type Scheduler = {
@@ -70,6 +72,7 @@ export const signingPoolLayer = (
   size: number,
   createWorker: () => Worker,
   byteBudget = helperByteBudget,
+  requestTimeout: Duration.Input = Duration.seconds(30),
 ) =>
   Layer.effect(
     SignaturePool,
@@ -88,6 +91,11 @@ export const signingPoolLayer = (
         inFlight: new Map(),
         lost: new Set(),
       });
+      const lose = (helper: Helper) =>
+        Ref.update(scheduler, (current) => ({
+          ...current,
+          lost: new Set(current.lost).add(helper),
+        })).pipe(Effect.andThen(helper.terminate));
       const startOne = Effect.gen(function* () {
         const helperScope = yield* Scope.fork(scope);
         return yield* Effect.gen(function* () {
@@ -98,15 +106,31 @@ export const signingPoolLayer = (
             catch: () =>
               new LocalError({ code: "workerUnavailable", workerReason: "workerCreation" }),
           });
-          yield* Effect.addFinalizer(() => Effect.sync(() => worker.terminate()));
+          const terminate = Effect.sync(() => worker.terminate());
+          yield* Effect.addFinalizer(() => terminate);
+          const failed = yield* Deferred.make<void>();
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              const onError = (event: ErrorEvent) => {
+                event.preventDefault();
+                Deferred.doneUnsafe(failed, Exit.void);
+              };
+              worker.addEventListener("error", onError);
+              return onError;
+            }),
+            (onError) => Effect.sync(() => worker.removeEventListener("error", onError)),
+          );
           const context = yield* Layer.build(helperLayer(worker, module, codecsModule));
           const client = Context.get(context, HelperClient);
           yield* client.HelperReady(undefined);
-          return {
+          const helper: Helper = {
             client,
             adopted: yield* Ref.make<string | undefined>(undefined),
             adoptLock: yield* Semaphore.make(1),
-          } satisfies Helper;
+            terminate,
+          };
+          yield* Deferred.await(failed).pipe(Effect.andThen(lose(helper)), Effect.forkScoped);
+          return helper;
         }).pipe(
           Scope.provide(helperScope),
           Effect.timeoutOption(HELPER_START_TIMEOUT),
@@ -204,11 +228,23 @@ export const signingPoolLayer = (
           next.delete(key);
           return next;
         });
-      const lose = (helper: Helper) =>
-        Ref.update(scheduler, (current) => ({
-          ...current,
-          lost: new Set(current.lost).add(helper),
-        }));
+      const isLost = (helper: Helper) =>
+        Ref.get(scheduler).pipe(Effect.map(({ lost }) => lost.has(helper)));
+      const answered = <A, E>(
+        helper: Helper,
+        request: Effect.Effect<A, E | RpcClientError>,
+        fallback: Effect.Effect<A, E>,
+      ) =>
+        request.pipe(
+          Effect.interruptible,
+          Effect.timeoutOption(requestTimeout),
+          Effect.catchTag("RpcClientError", () => Effect.succeed(Option.none<A>())),
+          Effect.flatMap((answer) =>
+            Option.isSome(answer)
+              ? Effect.succeed(answer.value)
+              : lose(helper).pipe(Effect.andThen(fallback)),
+          ),
+        );
       const adopt = Effect.fnUntraced(function* (helper: Helper, session: A1SessionBinding) {
         yield* helper.adoptLock.withPermit(
           Effect.gen(function* () {
@@ -227,10 +263,7 @@ export const signingPoolLayer = (
           Effect.flatMap((all) =>
             Effect.forEach(
               all,
-              (helper) =>
-                helper.client
-                  .HelperPrewarm(undefined)
-                  .pipe(Effect.catchTag("RpcClientError", () => lose(helper))),
+              (helper) => answered(helper, helper.client.HelperPrewarm(undefined), Effect.void),
               { concurrency: "unbounded", discard: true },
             ),
           ),
@@ -245,26 +278,25 @@ export const signingPoolLayer = (
           }
           return yield* withHelper(undefined, (helper) => {
             if (helper === undefined) return local.prepare(source, input);
-            return Effect.gen(function* () {
-              const bytes = yield* source.revision.read;
-              yield* noteHelperHandoff(bytes.byteLength);
-              yield* Ref.update(affinity, (current) => new Map(current).set(source.key, helper));
-              const [, prepared] = yield* Effect.all(
-                [
-                  adopt(helper, input.options.session),
-                  helper.client.HelperPrepare({ key: source.key, bytes, input }),
-                ],
-                { concurrency: 2 },
-              );
-              yield* noteHeld(source.key, source.revision.byteLength);
-              return prepared;
-            }).pipe(
-              Effect.catchTag("RpcClientError", () =>
-                lose(helper).pipe(
-                  Effect.andThen(forget(source.key)),
-                  Effect.andThen(dropHeld(source.key)),
-                  Effect.andThen(local.prepare(source, input)),
-                ),
+            return answered(
+              helper,
+              Effect.gen(function* () {
+                const bytes = yield* source.revision.read;
+                yield* noteHelperHandoff(bytes.byteLength);
+                yield* Ref.update(affinity, (current) => new Map(current).set(source.key, helper));
+                const [, prepared] = yield* Effect.all(
+                  [
+                    adopt(helper, input.options.session),
+                    helper.client.HelperPrepare({ key: source.key, bytes, input }),
+                  ],
+                  { concurrency: 2 },
+                );
+                yield* noteHeld(source.key, source.revision.byteLength);
+                return prepared;
+              }),
+              forget(source.key).pipe(
+                Effect.andThen(dropHeld(source.key)),
+                Effect.andThen(local.prepare(source, input)),
               ),
             );
           });
@@ -276,33 +308,32 @@ export const signingPoolLayer = (
           const known = (yield* Ref.get(affinity)).get(source.key);
           return yield* withHelper(known, (helper) => {
             if (helper === undefined) return local.sign(source, input);
-            return Effect.gen(function* () {
-              yield* adopt(helper, input.session);
-              const bytes =
-                helper === known
-                  ? undefined
-                  : yield* source.revision.read.pipe(
-                      Effect.tap((read) => noteHelperHandoff(read.byteLength)),
-                    );
-              return yield* helper.client.HelperSign({
-                key: source.key,
-                bytes,
-                input:
+            return answered(
+              helper,
+              Effect.gen(function* () {
+                yield* adopt(helper, input.session);
+                const bytes =
                   helper === known
-                    ? {
-                        session: input.session,
-                        policy: input.policy,
-                        signedAt: input.signedAt,
-                        digest: input.digest,
-                      }
-                    : input,
-              });
-            }).pipe(
-              Effect.catchTag("RpcClientError", () =>
-                lose(helper).pipe(Effect.andThen(local.sign(source, input))),
-              ),
-              Effect.tap(() => forget(source.key).pipe(Effect.andThen(dropHeld(source.key)))),
-            );
+                    ? undefined
+                    : yield* source.revision.read.pipe(
+                        Effect.tap((read) => noteHelperHandoff(read.byteLength)),
+                      );
+                return yield* helper.client.HelperSign({
+                  key: source.key,
+                  bytes,
+                  input:
+                    helper === known
+                      ? {
+                          session: input.session,
+                          policy: input.policy,
+                          signedAt: input.signedAt,
+                          digest: input.digest,
+                        }
+                      : input,
+                });
+              }),
+              local.sign(source, input),
+            ).pipe(Effect.tap(() => forget(source.key).pipe(Effect.andThen(dropHeld(source.key)))));
           });
         }),
         release: (key) =>
@@ -310,8 +341,8 @@ export const signingPoolLayer = (
             const helper = (yield* Ref.get(affinity)).get(key);
             yield* forget(key);
             yield* dropHeld(key);
-            if (helper === undefined) return;
-            yield* helper.client.HelperRelease({ key }).pipe(Effect.ignore);
+            if (helper === undefined || (yield* isLost(helper))) return;
+            yield* answered(helper, helper.client.HelperRelease({ key }), Effect.void);
           }),
       });
     }),
