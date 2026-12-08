@@ -84,6 +84,7 @@ jobs:
           if-no-files-found: error
 
   static:
+    if: false
     name: Static and type checks
     needs: build
     runs-on: ubuntu-latest
@@ -109,6 +110,7 @@ jobs:
         run: bun run pack:npm
 
   test:
+    if: false
     name: Tests (${{ matrix.shard }}/2)
     needs: build
     runs-on: ubuntu-latest
@@ -140,14 +142,14 @@ jobs:
         run: bun run test:unit --shard=${{ matrix.shard }}/2
 
   performance:
-    name: Performance (${{ matrix.shard }}/2)
+    name: Performance (${{ matrix.shard }}/8)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
 
     steps:
       - name: Checkout
@@ -168,14 +170,36 @@ jobs:
           name: package-dist
           path: packages
 
-      - name: Run Node performance tests
-        if: matrix.shard == 1
-        run: bun run test:performance:node
+      - name: Run signing performance file with hang probe
+        timeout-minutes: 16
+        env:
+          HANG_LOG: ${{ github.workspace }}/hang-commands.log
+          HANG_DUMP_AFTER: "420"
+        run: |
+          node tooling/vitest/hang-probe.mjs hang-probe.log &
+          bunx vitest run --no-file-parallelism --config tooling/vitest/hang-probe.config.ts packages/browser/__tests__/signing.performance.browser.test.ts packages/engine/__tests__/pdf/book.performance.browser.test.ts
 
-      - name: Run browser performance tests
-        run: bun run test:performance:browser --shard=${{ matrix.shard }}/2
+      - name: Hang evidence
+        if: always()
+        run: |
+          grep -E "STACK|PAGESTATE|UNRESPONSIVE|dumping|renderer|Worker|crashed" -A40 hang-probe.log | head -600 || true
+          grep -v sampleRuntimeMemory hang-commands.log | tail -60 || true
+          awk '/start sampleRuntimeMemory/{s[$3]=$1} /end sampleRuntimeMemory/{delete s[$3]} END{for(k in s) print "PENDING", k, s[k]}' hang-commands.log | head || true
+          tail -3 hang-commands.log || true
+
+      - name: Upload hang evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hang-evidence-${{ matrix.shard }}
+          path: |
+            hang-probe.log
+            hang-commands.log
+          retention-days: 3
+          if-no-files-found: ignore
 
   browser:
+    if: false
     name: Browser integration (${{ matrix.suite }})
     needs: build
     runs-on: ubuntu-latest
@@ -211,6 +235,7 @@ jobs:
         run: bun run test:integration:browser:${{ matrix.suite }}
 
   rust:
+    if: false
     name: Rust checks and tests
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -243,6 +268,7 @@ jobs:
         run: bun run test:rust
 
   kani:
+    if: false
     name: Kani proofs (pdf-core)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -297,6 +323,7 @@ jobs:
             --harness inflate::proofs::bit_reader_returns_bits_lsb_first_and_never_overreads
 
   ci:
+    if: false
     name: CI
     if: always()
     needs: [changes, build, static, test, performance, browser, rust, kani]

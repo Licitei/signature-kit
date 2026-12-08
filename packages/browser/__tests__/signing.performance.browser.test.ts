@@ -158,10 +158,16 @@ const memorySampler = Effect.gen(function* () {
   };
 });
 
+const skPhases: any = ((globalThis as any).__skPhases ??= []);
 const phase =
   (name: string, deadline: Duration.Input) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
+    Effect.suspend(() => {
+      const entry: any = { name, at: performance.now(), state: "running" };
+      skPhases.push(entry);
+      const timer = setTimeout(() => { entry.deadlinePassed = performance.now(); }, Duration.toMillis(Duration.fromInputUnsafe(deadline)));
+      return effect.pipe(Effect.onExit((exit) => Effect.sync(() => { clearTimeout(timer); entry.state = exit._tag; entry.end = performance.now(); })));
+    }).pipe(
       Effect.timeoutOrElse({
         duration: deadline,
         orElse: () =>

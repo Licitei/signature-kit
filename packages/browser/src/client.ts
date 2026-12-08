@@ -150,6 +150,7 @@ const LocalClientOptionsSchema = Schema.Struct({
 });
 export type LocalClientOptions = (typeof LocalClientOptionsSchema)["Type"];
 
+const skDebug: any = ((globalThis as any).__skDebug ??= { pending: new Map(), closing: {}, seq: 0 });
 const withDeadline =
   (duration: Duration.Input) =>
   <A>(effect: Effect.Effect<A, LocalError | RpcClientError>): Effect.Effect<A, LocalError> =>
@@ -205,8 +206,10 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
                 ...state,
                 closing: true,
               }));
+              skDebug.closing[instanceId] = { count, at: performance.now() };
               yield* Deferred.succeed(closingSignal, undefined);
               if (count > 0) yield* Deferred.await(drained);
+              delete skDebug.closing[instanceId];
             }),
           );
           const admit = Ref.modify(pending, (state) =>
@@ -225,12 +228,15 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
               closing && count === 0 ? Deferred.succeed(drained, undefined) : Effect.void,
             ),
           );
-          const call = <A>(request: () => Effect.Effect<A, LocalError | RpcClientError>) =>
-            Effect.acquireUseRelease(
-              admit,
-              () => trace(send(request())),
-              () => settle,
-            );
+          const call = <A>(request: () => Effect.Effect<A, LocalError | RpcClientError>, tag = new Error().stack?.split("\n")[3]?.trim() ?? "?") =>
+            Effect.suspend(() => {
+              const key = ++skDebug.seq;
+              return Effect.acquireUseRelease(
+                admit.pipe(Effect.tap(() => Effect.sync(() => skDebug.pending.set(key, { instanceId, tag, at: performance.now() })))),
+                () => trace(send(request())),
+                () => settle.pipe(Effect.ensuring(Effect.sync(() => skDebug.pending.delete(key)))),
+              );
+            });
 
           if (options.prewarmOnIdle === true) {
             yield* Effect.callback<void>((resume, signal) => {
@@ -312,6 +318,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             batchEvents: (batchId) =>
               Stream.unwrap(
                 admit.pipe(
+                  Effect.tap(() => Effect.sync(() => skDebug.pending.set(`events-${batchId}-${++skDebug.seq}`, { instanceId, tag: "batchEvents", at: performance.now() }))),
                   Effect.as(
                     rpc.BatchEvents({ batchId }).pipe(
                       Stream.catchTag("RpcClientError", ({ reason }) =>
@@ -330,7 +337,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
                           ),
                       }),
                       Stream.interruptWhen(Deferred.await(closingSignal)),
-                      Stream.ensuring(settle),
+                      Stream.ensuring(settle.pipe(Effect.ensuring(Effect.sync(() => { for (const k of skDebug.pending.keys()) if (String(k).startsWith(`events-${batchId}-`)) skDebug.pending.delete(k); })))),
                     ),
                   ),
                 ),
