@@ -228,6 +228,13 @@ export type PreparationId = (typeof PreparationId)["Type"];
 const PdfSigningPolicy = Schema.Literals(["cades", "icpBrasilAdRbV11"]);
 const BadgeText = Schema.NonEmptyString.check(Schema.isMaxLength(256));
 
+export const BadgeSigningTimeSchema = Schema.Date.check(
+  Schema.isBetweenDate({
+    minimum: new Date(Date.UTC(1950, 0, 1)),
+    maximum: new Date(Date.UTC(9999, 11, 31, 23, 59, 59, 999)),
+  }),
+);
+
 export const PdfSignatureBadgeContentSchema = Schema.Struct({
   signerName: Schema.optional(BadgeText),
   documentId: Schema.optional(
@@ -239,7 +246,7 @@ export const PdfSignatureBadgeContentSchema = Schema.Struct({
   ),
   organization: Schema.optional(BadgeText),
   issuerName: Schema.optional(BadgeText),
-  signingTime: Schema.optional(Schema.Date),
+  signingTime: Schema.optional(BadgeSigningTimeSchema),
   legalBasis: Schema.optional(BadgeText),
   verificationLabel: Schema.optional(BadgeText),
   verificationUrl: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\/[^\s]+$/))),
