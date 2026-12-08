@@ -14,7 +14,7 @@ import {
   renderDisplayListImage,
 } from "../src/canvas.js";
 import type { PdfCoreImageSource } from "../src/canvas.js";
-import type { PdfCoreDisplayList } from "@signature-kit/engine/wasm/config";
+import type { PdfCoreDisplayList } from "@signature-kit/engine/wasm/tool-schemas";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 
 const SCALE = 1;

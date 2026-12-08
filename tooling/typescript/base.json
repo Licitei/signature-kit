@@ -57,6 +57,7 @@
       "@signature-kit/engine/evidence-fetcher": ["../../packages/engine/src/evidence-fetcher.ts"],
       "@signature-kit/engine/telemetry": ["../../packages/engine/src/telemetry.ts"],
       "@signature-kit/engine/wasm/config": ["../../packages/engine/src/wasm/config.ts"],
+      "@signature-kit/engine/wasm/tool-schemas": ["../../packages/engine/src/wasm/tool-schemas.ts"],
       "@signature-kit/engine/wasm/pdf-core": ["../../packages/engine/src/wasm/pdf-core.ts"],
       "@signature-kit/engine/wasm/browser": ["../../packages/engine/src/wasm/browser.ts"],
       "@signature-kit/engine/wasm/pdf-signing-core": [

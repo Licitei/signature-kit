@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import type { A1SessionBinding, PdfPrepareOptions } from "@signature-kit/engine/rpc";
-import type { PdfCoreEditOperation } from "@signature-kit/engine/wasm/config";
+import type { PdfCoreEditOperation } from "@signature-kit/engine/wasm/tool-schemas";
 import type { PdfCoreService } from "@signature-kit/engine/wasm/pdf-core";
 
 const encoder = new TextEncoder();

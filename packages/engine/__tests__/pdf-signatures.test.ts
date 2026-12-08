@@ -5,7 +5,7 @@ import { inject } from "vitest";
 import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
-import { Clock, Effect, Layer, Redacted } from "effect";
+import { Clock, Effect, Layer, Redacted, Result, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile, writeFile } from "node:fs/promises";
 import { verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
@@ -20,10 +20,15 @@ import {
 import { embedPreparedSignature } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
-import { badgeVariant, formatBadgeDocumentId } from "../src/signature-badge.js";
+import {
+  badgeVariant,
+  formatBadgeDocumentId,
+  formatBadgeSigningTime,
+} from "../src/signature-badge.js";
 import type { A1Hash } from "../src/a1-certificate.js";
 import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
-import type { PdfCoreEditOperation } from "../src/wasm/config.js";
+import { PdfSignatureBadgeContentSchema } from "../src/rpc-signing.js";
+import type { PdfCoreEditOperation } from "../src/wasm/tool-schemas.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
@@ -793,6 +798,37 @@ describe("signature badge copy", () => {
   it("masks CPF by exposing only the middle six digits and formats CNPJ in full", () => {
     expect(formatBadgeDocumentId("00012345600")).toBe("***.123.456-**");
     expect(formatBadgeDocumentId("12345678000190")).toBe("12.345.678/0001-90");
+  });
+
+  it("formats the signing time like the pt-BR short UTC date and time", () => {
+    const reference = new Intl.DateTimeFormat("pt-BR", {
+      dateStyle: "short",
+      timeStyle: "short",
+      timeZone: "UTC",
+    });
+    const dates = [
+      new Date(Date.UTC(1950, 0, 1)),
+      new Date(Date.UTC(9999, 11, 31, 23, 59, 59, 999)),
+      new Date(Date.UTC(2025, 11, 31, 23, 59, 59, 999)),
+      new Date(Date.UTC(2026, 0, 1, 0, 0)),
+      new Date(Date.UTC(2026, 11, 8, 9, 5, 59)),
+      new Date(Date.UTC(2024, 1, 29, 12, 30)),
+      new Date(0),
+    ];
+    for (const date of dates) {
+      expect(formatBadgeSigningTime(date)).toBe(reference.format(date));
+    }
+  });
+
+  it("accepts badge signing times only inside the 1950-9999 UTC range", () => {
+    const accepts = (signingTime: Date) =>
+      Result.isSuccess(Schema.decodeUnknownResult(PdfSignatureBadgeContentSchema)({ signingTime }));
+    expect(accepts(new Date(Date.UTC(1950, 0, 1)))).toBe(true);
+    expect(accepts(new Date(Date.UTC(9999, 11, 31, 23, 59, 59, 999)))).toBe(true);
+    expect(accepts(new Date(Date.UTC(1949, 11, 31, 23, 59, 59, 999)))).toBe(false);
+    expect(accepts(new Date(Date.UTC(10000, 0, 1)))).toBe(false);
+    expect(accepts(new Date(Date.UTC(999, 0, 1)))).toBe(false);
+    expect(accepts(new Date(Date.UTC(-1, 0, 1)))).toBe(false);
   });
 
   it("selects compact badges for small rectangles", () => {

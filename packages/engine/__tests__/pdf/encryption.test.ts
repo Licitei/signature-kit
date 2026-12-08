@@ -8,7 +8,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
-import type { PdfCoreLazyStats } from "../../dist/wasm/config.js";
+import type { PdfCoreLazyStats } from "../../dist/wasm/tool-schemas.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore, pdfCoreBytesSource } from "../../dist/wasm/pdf-core.js";
 

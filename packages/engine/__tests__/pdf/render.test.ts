@@ -5,7 +5,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Result } from "effect";
 
 import { displayListViewport } from "../../dist/wasm/display-list.js";
-import { PDF_CORE_DEFAULT_RENDER_SCALE, PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
+import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
+import { PDF_CORE_DEFAULT_RENDER_SCALE } from "../../dist/wasm/tool-schemas.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { CORPUS_FIXTURE_NAMES, PDF_CORE_FIXTURES_DIR } from "./corpus.ts";
