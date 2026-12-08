@@ -114,7 +114,7 @@ pub(crate) const fn bounded(value: f64, low: f64, high: f64) -> f64 {
 }
 
 #[inline(never)]
-pub(crate) fn sort_total<T>(items: &mut [T], compare: &dyn Fn(&T, &T) -> Ordering) {
+pub fn sort_total<T>(items: &mut [T], compare: &dyn Fn(&T, &T) -> Ordering) {
     let len = items.len();
     for root in (0..len >> 1_u32).rev() {
         sift_down(items, root, len, compare);

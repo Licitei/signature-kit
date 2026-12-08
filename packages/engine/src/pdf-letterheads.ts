@@ -47,6 +47,7 @@ import { RUBRIC_SIZE, stampColors, stampPresets } from "./stamp.js";
 import type { StampConfig } from "./stamp.js";
 import { rubricSource, stampSource } from "./pdf-stamps.js";
 import type { StampSource } from "./pdf-stamps.js";
+import type { PlacementZone, PlacementZoneKind } from "./placement.js";
 import type { Signatory } from "./signatories.js";
 import type { View } from "@effect/ui";
 
@@ -839,7 +840,7 @@ const classicBands: {
   ledger: { first: 207, rest: 110, foot: 112 },
   corner: { first: 176, rest: 104, foot: 105 },
   institutional: { first: 162, rest: 94, foot: 154 },
-  photo: { first: 320, rest: 100, foot: 120 },
+  photo: { first: 320, rest: 50, foot: 80 },
 };
 
 const Box = Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]);
@@ -909,6 +910,25 @@ export const letterheadZones = ({
     ],
   };
 };
+
+export type LetterheadPlacementProps = Omit<LetterheadZonesProps, "page"> & {
+  readonly pages: number;
+};
+
+export const letterheadPlacementZones = ({
+  pages,
+  ...props
+}: LetterheadPlacementProps): ReadonlyArray<PlacementZone> =>
+  Array.from({ length: Math.max(0, pages) }, (_, page) => {
+    const zones = letterheadZones({ ...props, page: page === 0 ? "first" : "rest" });
+    const of = (kind: PlacementZoneKind, rects: ReadonlyArray<PlacementZone["rect"]>) =>
+      rects.map((rect): PlacementZone => ({ kind, page, rect }));
+    return [
+      ...of("art", zones.art),
+      ...of("rubric", page === pages - 1 ? [] : zones.rubrics),
+      ...of("signature", page === pages - 1 ? [zones.signature] : []),
+    ];
+  }).flat();
 
 export type LetterheadStamp = {
   readonly config: StampConfig;

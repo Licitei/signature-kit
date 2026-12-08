@@ -262,7 +262,11 @@ export const decodeSignatureFields = (bytes: Uint8Array) => {
     stamped: reader.u32() !== 0,
     widgets: readWidgets(reader),
   }));
-  return reader.done() ? { docMdp, revisions, fields, rubrics } : undefined;
+  const rotatedPages = reader.list(8, () => ({ page: reader.u32(), rotate: reader.u32() }));
+  const otherNames = reader.list(4, () => reader.text());
+  return reader.done()
+    ? { docMdp, revisions, fields, rubrics, rotatedPages, otherNames }
+    : undefined;
 };
 
 export const decodePreparedSignature = (bytes: Uint8Array) => {

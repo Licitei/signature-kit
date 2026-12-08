@@ -604,6 +604,13 @@ impl Store<'_, '_> {
         }
     }
 
+    fn page_rotate(&self, index: u32) -> i32 {
+        self.pages
+            .as_ref()
+            .and_then(|pages| pages.get(widen(index)))
+            .map_or(0_i32, |page| page.info.rotate)
+    }
+
     fn peek_value(&self, root: ObjRef, path: &[Step]) -> Outcome<Option<Object>> {
         if let Some(body) = self.changed.get(root.number) {
             return Ok(navigate(&body.object, path).cloned());

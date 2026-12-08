@@ -5,7 +5,7 @@ import { Image, Link, Row, Stack, Text, composeSignatureBadge } from "./compose.
 import type { ComposeDocument, ComposeNode, ComposeRuntimeService } from "./compose.js";
 import { LocalError } from "./rpc-signing.js";
 import type { A1SigningProfile } from "./a1-certificate.js";
-import type { A1SessionBinding, PdfSignatureBadge, PdfWidget } from "./rpc-signing.js";
+import type { A1SessionBinding, PdfSignatureBadge } from "./rpc-signing.js";
 
 const legalBasis = "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)";
 const verificationLabel = "Verifique em validar.iti.gov.br";
@@ -80,15 +80,12 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
   let binding: A1SessionBinding | undefined;
   return Effect.fn(function* (
     session: A1SessionBinding,
-    widget: Extract<PdfWidget, { kind: "visible" }>,
+    [width, height]: readonly [number, number],
     badge: PdfSignatureBadge,
     profile: A1SigningProfile,
     preparedAt: Date,
   ) {
     if (runtime === undefined) return yield* new LocalError({ code: "operationUnavailable" });
-    const [left, bottom, right, top] = widget.rect;
-    const width = right - left;
-    const height = top - bottom;
     if (width < 18 || height < 10) return yield* new LocalError({ code: "pdfPrepareFailed" });
     const full = badgeVariant(badge.variant, width, height) === "full";
     const scale = Math.min(1, width / (full ? 220 : 155), height / (full ? 70 : 48));

@@ -121,6 +121,44 @@ it.effect("reports fields, FieldMDP, DocMDP, ranges and signing-only revision ch
   }).pipe(Effect.provide(layer)),
 );
 
+const pdfFrom = (objects: ReadonlyArray<string>) => {
+  let body = "%PDF-1.7\n";
+  const offsets = objects.map((object, index) => {
+    const offset = body.length;
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  body += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(body);
+};
+
+it.effect("reports rotated pages and the names of non-signature fields", () =>
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    const report = yield* core.signatureFields(
+      pdfFrom([
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /Rotate -90 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [5 0 R 6 0 R] >>",
+        "<< /Fields [5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (SignatureKit) /Rect [0 0 10 10] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signer) /Rect [0 0 10 10] >>",
+      ]),
+    );
+    expect(report.fields.map(({ name }) => name)).toEqual(["Signer"]);
+    expect(report.otherNames).toEqual(["SignatureKit"]);
+    expect(report.rotatedPages).toEqual([{ page: 0, rotate: 270 }]);
+    const plain = yield* core.signatureFields(
+      yield* core.create({ pages: [{ width: 300, height: 200 }] }),
+    );
+    expect(plain.otherNames).toEqual([]);
+    expect(plain.rotatedPages).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);
+
 const unavailable = ["qpdf", "pdfsig", "openssl"].filter(
   (tool) =>
     spawnSync(tool, [tool === "pdfsig" ? "-v" : tool === "openssl" ? "version" : "--version"])

@@ -33,7 +33,7 @@ const view = (h) =>
 | Assinatura | `signature-<id>` | No bloco de assinaturas, depois do texto, na última página. |
 | Rubrica | `rubric-<id>` | No rodapé reservado de cada página que não tem o bloco de assinaturas. |
 
-O bloco organiza de um a seis signatários em uma, duas ou três colunas e nunca se divide entre páginas. Um documento de uma página tem só o bloco. A rubrica é um campo de formulário com um widget por página: carimbá-la conta como preenchimento de formulário e não invalida assinaturas anteriores, inclusive em documentos certificados com `docMdp` 2 ou 3.
+O bloco organiza de um a seis signatários em uma ou duas colunas e nunca se divide entre páginas. Um documento de uma página tem só o bloco. A rubrica é um campo de formulário com um widget por página: carimbá-la conta como preenchimento de formulário e não invalida assinaturas anteriores, inclusive em documentos certificados com `docMdp` 2 ou 3.
 
 `signatoryProgress(report, ids)`, de `@signature-kit/engine/signatories`, resume quem já assinou e rubricou a partir de `PdfSignatures.fields`.
 
@@ -71,7 +71,7 @@ const prepared = yield* pdf.prepare(revision, { session, policy: "cades", ...opt
 - `stampViews` tem os modelos `classic`, `manuscript`, `seal` e `compact`.
 - `letterheadStamp(design, brand, overrides)` deriva o selo do timbrado: cores e fonte da marca e um detalhe da arte do modelo.
 - `StampConfig` escolhe o layout (`horizontal`, `vertical`, `compact`, `rubric`), os campos exibidos, a assinatura manuscrita (traços desenhados, imagem ou texto em `Sacramento` ou `Mr Dafoe`), cores, fonte, moldura, largura e proporção. Cores sem contraste suficiente são rejeitadas.
-- `StampConfig.art` liga o selo artístico: `style` (`chapada`, `horizon`, `scanline`, `stipple`, `riso`, `bitmap`, `ascii`, `portrait`, `guilloche`), `intensity` (0 a 1), `fade` (`linear`, `radial`, `moon`), `second` (segunda cor) e `photo` (foto em duotone no estilo `portrait`). A arte usa os mesmos primitivos do timbrado e é composta como fundo da página do selo, sob uma guarda de cobertura: se a arte cobrir mais de 12% da área do texto, a composição falha com `printCoverageExceeded`. O texto continua texto real por cima. `stampSource(config)` e `rubricSource(config)` escolhem o componente certo, e `letterheadStamp(design, brand)` devolve o selo artístico do timbrado.
+- `StampConfig.art` liga o selo artístico: `style` (`chapada`, `horizon`, `scanline`, `stipple`, `riso`, `bitmap`, `ascii`, `portrait`, `guilloche`), `intensity` (0 a 1), `fade` (`linear`, `radial`, `moon`), `second` (segunda cor) e `photo` (foto em duotone no estilo `portrait`). A arte usa os mesmos primitivos do timbrado e é composta como fundo da página do selo, sob uma guarda de cobertura: se a arte cobrir mais de 4% da área do texto, a composição falha com `printCoverageExceeded`. O texto continua texto real por cima. `stampSource(config)` e `rubricSource(config)` escolhem o componente certo, e `letterheadStamp(design, brand)` devolve o selo artístico do timbrado.
 - `stampSize(config)` devolve o tamanho declarado do selo, em pontos.
 - O CPF aparece mascarado. Linhas que não cabem são removidas pela ordem de prioridade e o texto restante encolhe; nada sai do retângulo do campo.
 - `composeStamp(view, props, "strict")` falha com `ComposeError` quando um selo próprio não cabe; `"shrink"` reduz o selo até caber.

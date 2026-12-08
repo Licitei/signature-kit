@@ -44,6 +44,10 @@
       "@signature-kit/engine/pdf-stamps": ["../../packages/engine/src/pdf-stamps.ts"],
       "@signature-kit/engine/pdf-signatories": ["../../packages/engine/src/pdf-signatories.ts"],
       "@signature-kit/engine/pdf-models": ["../../packages/engine/src/pdf-models.ts"],
+      "@signature-kit/engine/placement": ["../../packages/engine/src/placement.ts"],
+      "@signature-kit/engine/signature-placement": [
+        "../../packages/engine/src/signature-placement.ts"
+      ],
       "@signature-kit/engine/rpc-signing": ["../../packages/engine/src/rpc-signing.ts"],
       "@signature-kit/engine/rpc-tools": ["../../packages/engine/src/rpc-tools.ts"],
       "@signature-kit/engine/rpc": ["../../packages/engine/src/rpc.ts"],

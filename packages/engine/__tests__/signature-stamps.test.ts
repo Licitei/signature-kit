@@ -6,6 +6,7 @@ import { Documents } from "../dist/engine.js";
 import { letterheadStamp } from "../dist/pdf-letterheads.js";
 import type { LetterheadDesign } from "../dist/pdf-letterheads.js";
 import { PdfSignatures } from "../dist/pdf-signatures.js";
+import { PdfCore } from "../dist/wasm/pdf-core.js";
 import {
   ArtRubric,
   ArtStamp,
@@ -330,6 +331,64 @@ describe("art stamps", () => {
     120_000,
   );
 
+  it.effect.each([90, 180, 270])(
+    "keeps the stamp and the rubric upright on /Rotate %s pages",
+    (rotate) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(trustAt.getTime());
+        const [first] = signers(1);
+        if (first === undefined) return yield* Effect.die("signers");
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const core = yield* PdfCore;
+        const draft = yield* composeView(Signable, {
+          kind: "contract",
+          design: "classic",
+          brand: brands.logo,
+          signatories: [first],
+          size: 5,
+        });
+        const upright = yield* pdf.fields(yield* documents.open(draft));
+        const count =
+          1 + Math.max(...upright.fields.flatMap(({ widgets }) => widgets.map((w) => w.page ?? 0)));
+        const turned = yield* core.edit(
+          draft,
+          Array.from(
+            { length: count },
+            (_, pageIndex): Parameters<typeof core.edit>[1][number] => ({
+              op: "set",
+              target: { base: { kind: "page", pageIndex } },
+              key: "Rotate",
+              value: String(rotate),
+            }),
+          ),
+        );
+        const look = { stamp: stampViews.stipple, rubric: rubricSource(stampPresets.stipple) };
+        const signed = yield* exported(
+          yield* signAs(yield* documents.open(turned), { signatory: first, ...look }),
+        );
+        expect(yield* signatureReport(signed)).toEqual({ valid: 1, coversWhole: true });
+        const found = yield* words(signed);
+        const last = found.filter(({ page }) => page === count - 1);
+        const time = last.find(({ text }) => text === "Assinado");
+        if (time === undefined) return yield* Effect.die("stamp text");
+        const name = last.find(
+          ({ text, box }) => text === "Maria" && Math.abs(box[0] - time.box[0]) < 1,
+        );
+        if (name === undefined) return yield* Effect.die("stamp name");
+        for (const word of [name, time]) {
+          expect(word.box[2] - word.box[0]).toBeGreaterThan(word.box[3] - word.box[1]);
+        }
+        expect(time.box[3]).toBeLessThan(name.box[3]);
+        const initials = found.filter(({ page, text }) => page === 0 && text === "MA");
+        expect(initials.length).toBeGreaterThanOrEqual(1);
+        for (const word of initials) {
+          expect(word.box[2] - word.box[0]).toBeGreaterThan(word.box[3] - word.box[1]);
+        }
+      }).pipe(Effect.provide(signableLayer)),
+    60_000,
+  );
+
   it.effect(
     "signs two signatories with every art preset on its letterhead",
     () =>
@@ -349,7 +408,8 @@ describe("art stamps", () => {
             signatories: people,
             size: 5,
           });
-          const family = stampPresets[style].fontFamily ?? "Plex Sans";
+          const preset: StampConfig = stampPresets[style];
+          const family = preset.fontFamily ?? "Plex Sans";
           const Sample: StampView = (h) =>
             h.text.style({ family, fontSize: 10, fontWeight: 600 }).children("Assinado");
           const [sample] = yield* words(

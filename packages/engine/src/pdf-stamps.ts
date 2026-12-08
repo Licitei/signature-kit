@@ -797,10 +797,16 @@ export type SignatoryStampProps = {
   readonly fit?: StampFit | undefined;
 };
 
-const extent = (rect: ReadonlyArray<number> | undefined): StampSize | undefined => {
-  const [left, bottom, right, top] = rect ?? [];
-  return left === undefined || bottom === undefined || right === undefined || top === undefined
-    ? undefined
+const extent = (
+  report: PdfSignatureFields,
+  widget: { readonly page?: number | undefined; readonly rect?: ReadonlyArray<number> | undefined },
+): StampSize | undefined => {
+  const [left, bottom, right, top] = widget.rect ?? [];
+  if (left === undefined || bottom === undefined || right === undefined || top === undefined)
+    return undefined;
+  const rotate = report.rotatedPages?.find(({ page }) => page === widget.page)?.rotate;
+  return rotate === 90 || rotate === 270
+    ? { width: top - bottom, height: right - left }
     : { width: right - left, height: top - bottom };
 };
 
@@ -810,7 +816,7 @@ export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
   const { report, id, data, fit } = input;
   const name = signatureFieldName(id);
   const field = report.fields.find((candidate) => candidate.name === name);
-  const size = extent(field?.widgets[0]?.rect);
+  const size = extent(report, field?.widgets[0] ?? {});
   if (size === undefined) {
     return yield* new ComposeError({
       code: "invalidDocument",
@@ -820,7 +826,7 @@ export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
   const zone = report.rubrics.find(
     (candidate) => candidate.name === rubricFieldName(id) && !candidate.stamped,
   );
-  const slot = extent(zone?.widgets[0]?.rect);
+  const slot = extent(report, zone?.widgets[0] ?? {});
   const stamp = yield* composeStamp(input.stamp ?? stampViews.classic, { data, size }, fit);
   const rubric =
     zone === undefined || slot === undefined

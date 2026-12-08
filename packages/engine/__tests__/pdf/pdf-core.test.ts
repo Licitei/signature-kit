@@ -18,11 +18,11 @@ import {
   type CorpusFixtureName,
 } from "./corpus.ts";
 
-const MAX_SIGNING_WASM_BYTES = 1_058_000;
+const MAX_SIGNING_WASM_BYTES = 1_056_000;
 const MAX_TOOLS_WASM_BYTES = 1_637_000;
 const MAX_COMPOSE_WASM_BYTES = 372_000;
 const MAX_COMPOSE_FULL_WASM_BYTES = 620_000;
-const MAX_COMPOSE_ART_WASM_BYTES = 943_000;
+const MAX_COMPOSE_ART_WASM_BYTES = 941_000;
 const MAX_CODECS_WASM_BYTES = 234_000;
 const codecsWasmUrl = new URL("../../dist/wasm/codecs.wasm", import.meta.url);
 const composeWasmUrl = new URL("../../dist/wasm/compose.wasm", import.meta.url);

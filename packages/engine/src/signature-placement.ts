@@ -1,11 +1,15 @@
 import { Effect, Match } from "effect";
+import type { Array as Arr } from "effect";
 
 import type { PdfRevision } from "./engine.js";
+import { fromVisible, pageSize, toVisible } from "./placement.js";
+import type { NamedPlacement, PlacementPage } from "./placement.js";
 import { LocalError } from "./rpc-signing.js";
 import type { PdfSignaturePlacementSpec } from "./rpc-signing.js";
 import type {
   PdfCoreBox,
   PdfCoreFindTextPage,
+  PdfCoreNewSignatureFields,
   PdfCorePrepareSignatureRequest,
 } from "./wasm/config.js";
 
@@ -18,38 +22,8 @@ const visibleRect = (x0: number, y0: number, x1: number, y1: number): VisibleRec
   y1,
 ];
 
-const rotation = (value: number) => ((value % 360) + 360) % 360;
-
-const visibleSize = (page: PdfCoreFindTextPage): readonly [number, number] => {
-  const width = page.cropBox[2] - page.cropBox[0];
-  const height = page.cropBox[3] - page.cropBox[1];
-  return rotation(page.rotate) % 180 === 0 ? [width, height] : [height, width];
-};
-
-const rectToVisible = (rect: PdfCoreBox, page: PdfCoreFindTextPage): VisibleRect => {
-  const [x0, y0, x1, y1] = rect;
-  const [cx0, cy0, cx1, cy1] = page.cropBox;
-  return Match.value(rotation(page.rotate)).pipe(
-    Match.when(90, () => visibleRect(y0 - cy0, x0 - cx0, y1 - cy0, x1 - cx0)),
-    Match.when(180, () => visibleRect(cx1 - x1, y0 - cy0, cx1 - x0, y1 - cy0)),
-    Match.when(270, () => visibleRect(cy1 - y1, cx1 - x1, cy1 - y0, cx1 - x0)),
-    Match.orElse(() => visibleRect(x0 - cx0, cy1 - y1, x1 - cx0, cy1 - y0)),
-  );
-};
-
-const rectFromVisible = (rect: VisibleRect, page: PdfCoreFindTextPage): PdfCoreBox => {
-  const [x0, y0, x1, y1] = rect;
-  const [cx0, cy0, cx1, cy1] = page.cropBox;
-  return Match.value(rotation(page.rotate)).pipe(
-    Match.when(90, () => visibleRect(cx0 + y0, cy0 + x0, cx0 + y1, cy0 + x1)),
-    Match.when(180, () => visibleRect(cx1 - x1, cy0 + y0, cx1 - x0, cy0 + y1)),
-    Match.when(270, () => visibleRect(cx1 - y1, cy1 - x1, cx1 - y0, cy1 - x0)),
-    Match.orElse(() => visibleRect(cx0 + x0, cy1 - y1, cx0 + x1, cy1 - y0)),
-  );
-};
-
 const unionVisible = (quads: ReadonlyArray<PdfCoreBox>, page: PdfCoreFindTextPage): VisibleRect => {
-  const visible = quads.map((quad) => rectToVisible(quad, page));
+  const visible = quads.map((quad) => toVisible(page, quad));
   const [first = [0, 0, 0, 0]] = visible;
   return visibleRect(
     Math.min(...visible.map((rect) => rect[0]), first[0]),
@@ -114,7 +88,7 @@ const clampVisible = (
   rect: VisibleRect,
   page: PdfCoreFindTextPage,
 ): Effect.Effect<VisibleRect, LocalError> => {
-  const [width, height] = visibleSize(page);
+  const { width, height } = pageSize(page);
   const out = visibleRect(
     Math.max(0, Math.min(width, rect[0])),
     Math.max(0, Math.min(height, rect[1])),
@@ -131,7 +105,7 @@ const fallbackRect = (
   fallback: Extract<PdfSignaturePlacementSpec, { kind: "text" }>["fallback"],
 ): Effect.Effect<PdfCoreBox, LocalError> => {
   if (fallback === undefined) return Effect.fail(new LocalError({ code: "placementNoMatch" }));
-  const [width, height] = visibleSize(searchPage);
+  const { width, height } = pageSize(searchPage);
   const { margin, size } = fallback;
   const rect = Match.value(fallback.corner).pipe(
     Match.when("bottomRight", () =>
@@ -154,7 +128,7 @@ const fallbackRect = (
     Match.exhaustive,
   );
   return clampVisible(rect, searchPage).pipe(
-    Effect.map((visible) => rectFromVisible(visible, searchPage)),
+    Effect.map((visible) => fromVisible(searchPage, visible)),
   );
 };
 
@@ -206,10 +180,32 @@ export const resolveSignaturePlacement = (
           kind: "create",
           name: spec.name,
           page: found.pageIndex,
-          rect: rectFromVisible(visible, page),
+          rect: fromVisible(page, visible),
         };
         return created;
       }),
     ),
     Match.exhaustive,
   );
+
+export const signatureFieldsFor = (
+  pages: ReadonlyArray<PlacementPage>,
+  entries: Arr.NonEmptyReadonlyArray<NamedPlacement>,
+): Effect.Effect<PdfCoreNewSignatureFields, LocalError> => {
+  const names = entries.map(({ name }) => name);
+  if (new Set(names).size !== names.length)
+    return Effect.fail(new LocalError({ code: "placementDuplicateName" }));
+  return Effect.forEach(entries, ({ name, placement }) => {
+    const page = pages.find((candidate) => candidate.pageIndex === placement.page);
+    if (page === undefined) return Effect.fail(new LocalError({ code: "invalidPageIndex" }));
+    const rect = toVisible(page, placement.rect);
+    return rect[2] - rect[0] > 0 &&
+      rect[3] - rect[1] > 0 &&
+      rect[0] >= -0.01 &&
+      rect[1] >= -0.01 &&
+      rect[2] <= pageSize(page).width + 0.01 &&
+      rect[3] <= pageSize(page).height + 0.01
+      ? Effect.succeed({ name, page: placement.page, rect: fromVisible(page, rect) })
+      : Effect.fail(new LocalError({ code: "placementRectOutsidePage" }));
+  });
+};

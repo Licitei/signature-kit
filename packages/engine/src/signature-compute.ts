@@ -134,14 +134,24 @@ const resolveWidget = Effect.fnUntraced(function* (
   return { kind: "visible", page: widget.page, rect: widget.rect };
 });
 
-const appearanceFor = (
+const displayedSize = (
+  report: PdfCoreSignatureFields,
   widget: PdfWidget,
+): readonly [number, number] | undefined => {
+  if (widget.kind === "invisible") return undefined;
+  const [left, bottom, right, top] = widget.rect;
+  const rotate = report.rotatedPages?.find(({ page }) => page === widget.page)?.rotate;
+  return rotate === 90 || rotate === 270
+    ? [top - bottom, right - left]
+    : [right - left, top - bottom];
+};
+
+const appearanceFor = (
+  box: readonly [number, number] | undefined,
   lines: readonly string[],
 ): PdfCorePrepareSignatureRequest["appearance"] => {
-  if (widget.kind === "invisible") return { kind: "none" };
-  const [left, bottom, right, top] = widget.rect;
-  const width = right - left;
-  const height = top - bottom;
+  if (box === undefined) return { kind: "none" };
+  const [width, height] = box;
   const size = Math.max(
     1,
     Math.min(
@@ -282,15 +292,16 @@ export const makeLocalCompute = Effect.fn(function* (
       const { options, defaultLines, date, contentsCapacity } = input;
       const report = yield* revision.fields;
       const widget = yield* resolveWidget(report, options);
+      const size = displayedSize(report, widget);
       const lines = options.appearance.kind === "visible" ? options.appearance.lines : undefined;
-      let appearance = appearanceFor(widget, lines ?? defaultLines);
-      if (options.appearance.kind === "badge" && widget.kind === "visible") {
+      let appearance = appearanceFor(size, lines ?? defaultLines);
+      if (options.appearance.kind === "badge" && size !== undefined) {
         if (input.profile === undefined || input.signedAt === undefined) {
           return yield* new LocalError({ code: "pdfPrepareFailed" });
         }
         const vector = yield* renderBadge(
           options.session,
-          widget,
+          size,
           options.appearance,
           input.profile,
           input.signedAt,
