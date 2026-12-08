@@ -17,6 +17,7 @@ use crate::num::{f64_to_i64, sort_total, u64_to_f64};
 use crate::object::{Dict, Object};
 use crate::syntax::hex_value;
 
+const LINEARIZATION_WINDOW: usize = 4096;
 const MAX_REVISIONS: usize = 128;
 const MAX_SIGNATURE_DICTIONARIES: usize = 1024;
 const MAX_INDIRECT_VALUES: usize = 200 * 1000;
@@ -317,6 +318,7 @@ struct Terminal {
 struct Structure {
     entry_count: usize,
     limit: bool,
+    linearized_marker: Option<usize>,
     pending_table: Option<usize>,
     sources: Vec<Source>,
     streams: Vec<(usize, XrefStream)>,
@@ -1107,6 +1109,14 @@ impl<'ctx> Scanner<'ctx> {
             return true;
         }
         if xref_offset == 0 {
+            if self.structure.terminals.is_empty()
+                && self.structure.linearized_marker.is_none()
+                && starts_linearized(self.data)
+            {
+                self.structure.linearized_marker = Some(self.pos);
+            } else {
+                self.structure.valid = false;
+            }
             return true;
         }
         if self.structure.terminals.len() >= MAX_REVISIONS {
@@ -1373,6 +1383,14 @@ impl Structure {
         }
     }
 
+    fn previous_offset(&self, source: &Source) -> Option<usize> {
+        let next = usize::try_from(source.previous?).ok()?;
+        let forward_from_first_page = self
+            .linearized_marker
+            .is_some_and(|marker| source.offset < marker && next >= marker);
+        (next < source.offset || forward_from_first_page).then_some(next)
+    }
+
     fn effective_entry(&self, terminal: Terminal, key: Key) -> Option<Entry> {
         let mut visited: HashSet<usize> = HashSet::new();
         let mut offset = usize::try_from(terminal.xref_offset).ok()?;
@@ -1392,9 +1410,7 @@ impl Structure {
                     }
                 };
             }
-            offset = usize::try_from(source.previous?)
-                .ok()
-                .filter(|next| *next < source.offset)?;
+            offset = self.previous_offset(source)?;
         }
     }
 
@@ -1409,9 +1425,7 @@ impl Structure {
             if let Some(root) = &source.root {
                 return Some(root.clone());
             }
-            offset = usize::try_from(source.previous?)
-                .ok()
-                .filter(|next| *next < source.offset)?;
+            offset = self.previous_offset(source)?;
         }
     }
 
@@ -2367,7 +2381,27 @@ fn finish_structure(scanner: Scanner<'_>) -> Structure {
     if structure.pending_table.is_some() {
         structure.valid = false;
     }
+    if let Some(marker) = structure.linearized_marker
+        && !structure
+            .terminals
+            .first()
+            .and_then(|terminal| usize::try_from(terminal.xref_offset).ok())
+            .is_some_and(|offset| offset < marker)
+    {
+        structure.valid = false;
+    }
     structure
+}
+
+fn starts_linearized(pdf: &[u8]) -> bool {
+    let head = pdf.get(..pdf.len().min(LINEARIZATION_WINDOW)).unwrap_or_default();
+    let Some(start) = find(head, 0, b" obj") else {
+        return false;
+    };
+    let body = head.get(start..).unwrap_or_default();
+    let end = find(body, 0, b"endobj").unwrap_or(body.len());
+    body.get(..end)
+        .is_some_and(|dict| find(dict, 0, b"/Linearized").is_some())
 }
 
 fn finite_sum(start: f64, length: f64) -> Option<usize> {
@@ -3392,10 +3426,54 @@ mod tests {
         let pdf = body.replace("MAIN_XREF", &format!("{main_xref:9}"));
         let revisions = DocumentRevisions::new(pdf.as_bytes());
         assert!(revisions.complete());
-        let _index: RevisionIndex<'_> = revisions.index().unwrap();
+        let index: RevisionIndex<'_> = revisions.index().unwrap();
+        let terminal = index.structure.terminals[0];
+        for number in [1, 2, 3] {
+            assert!(
+                index
+                    .structure
+                    .effective_entry(terminal, Key { generation: 0, number })
+                    .is_some(),
+                "object {number} must resolve across the forward /Prev"
+            );
+        }
         assert!(revision_complete(pdf.as_bytes(), pdf.len()));
         let only_marker = pdf.replace(&format!("startxref\n{first_xref}\n"), "startxref\n0\n");
         assert!(!DocumentRevisions::new(only_marker.as_bytes()).complete());
+        let unlinearized = pdf.replace("/Linearized 1", "/Linearizes 1");
+        assert!(matches!(
+            DocumentRevisions::new(unlinearized.as_bytes()).index(),
+            Err(_)
+        ));
+        let mut hidden = pdf.clone();
+        let update = hidden.len();
+        hidden.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang (xx) >>\nendobj\n");
+        let hidden_xref = hidden.len();
+        write!(
+            hidden,
+            "xref\n1 1\n{update:010} 00000 n \ntrailer\n<< /Root 1 0 R /Size 4 /Prev {first_xref} >>\nstartxref\n0\n%%EOF\n"
+        )
+        .unwrap();
+        assert!(hidden_xref > update);
+        assert!(matches!(
+            DocumentRevisions::new(hidden.as_bytes()).index(),
+            Err(_)
+        ));
+    }
+
+    #[test]
+    fn rejects_hidden_updates_ending_in_a_zero_startxref() {
+        let RawSignature { pdf, .. } = raw_signature();
+        assert!(matches!(DocumentRevisions::new(&pdf).index(), Ok(_)));
+        let mut hidden = pdf.clone();
+        hidden.extend_from_slice(
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang (xx) >>\nendobj\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 9 >>\nstartxref\n0\n%%EOF\n",
+        );
+        assert!(matches!(
+            DocumentRevisions::new(&hidden).index(),
+            Err(_)
+        ));
+        assert!(!DocumentRevisions::new(&hidden).complete());
     }
 
     fn compressed_field_pdf(fixture: Fixture) -> Vec<u8> {
