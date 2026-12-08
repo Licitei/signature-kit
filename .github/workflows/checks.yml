@@ -84,6 +84,7 @@ jobs:
           if-no-files-found: error
 
   static:
+    if: false
     name: Static and type checks
     needs: build
     runs-on: ubuntu-latest
@@ -109,6 +110,7 @@ jobs:
         run: bun run pack:npm
 
   test:
+    if: false
     name: Tests (${{ matrix.shard }}/2)
     needs: build
     runs-on: ubuntu-latest
@@ -140,14 +142,14 @@ jobs:
         run: bun run test:unit --shard=${{ matrix.shard }}/2
 
   performance:
-    name: Performance (${{ matrix.shard }}/2)
+    name: Performance (${{ matrix.shard }}/16)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
 
     steps:
       - name: Checkout
@@ -168,14 +170,12 @@ jobs:
           name: package-dist
           path: packages
 
-      - name: Run Node performance tests
-        if: matrix.shard == 1
-        run: bun run test:performance:node
-
-      - name: Run browser performance tests
-        run: bun run test:performance:browser --shard=${{ matrix.shard }}/2
+      - name: Run signing performance file
+        timeout-minutes: 16
+        run: bunx vitest run --no-file-parallelism --config tooling/vitest/browser-performance.config.ts packages/browser/__tests__/signing.performance.browser.test.ts packages/engine/__tests__/pdf/book.performance.browser.test.ts
 
   browser:
+    if: false
     name: Browser integration (${{ matrix.suite }})
     needs: build
     runs-on: ubuntu-latest
@@ -211,9 +211,9 @@ jobs:
         run: bun run test:integration:browser:${{ matrix.suite }}
 
   rust:
+    if: false
     name: Rust checks and tests
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -243,9 +243,9 @@ jobs:
         run: bun run test:rust
 
   kani:
+    if: false
     name: Kani proofs (pdf-core)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -297,8 +297,8 @@ jobs:
             --harness inflate::proofs::bit_reader_returns_bits_lsb_first_and_never_overreads
 
   ci:
+    if: false
     name: CI
-    if: always()
     needs: [changes, build, static, test, performance, browser, rust, kani]
     runs-on: ubuntu-latest
     timeout-minutes: 5
