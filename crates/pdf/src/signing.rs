@@ -36,6 +36,7 @@ const RANGE_PLACEHOLDER: i64 = 9_999_999_999;
 pub struct SignatureFields {
     pub doc_mdp: Option<u32>,
     pub fields: Vec<SignatureField>,
+    pub other_names: Vec<String>,
     pub revisions: Vec<usize>,
     pub rotated_pages: Vec<[u32; 2]>,
 }
@@ -1003,7 +1004,12 @@ pub fn signature_fields_in(
     let (_, permission) = doc_mdp(&document)?;
     let mut fields = Vec::new();
     let rotated_pages = take(&mut tree.rotated_pages);
-    for field in tree.fields.into_iter().filter(|field| field.signature) {
+    let mut other_names = Vec::new();
+    for field in tree.fields {
+        if !field.signature {
+            other_names.push(field.name);
+            continue;
+        }
         let signed = field.value.is_some();
         let value = field
             .value
@@ -1028,6 +1034,7 @@ pub fn signature_fields_in(
     Ok(SignatureFields {
         doc_mdp: permission,
         fields,
+        other_names,
         revisions: index.ends(),
         rotated_pages,
     })
@@ -1279,8 +1286,12 @@ fn write_widget(
         .page
         .ok_or_else(|| Failure::request("signature widget has no page"))?;
     let page_ref = store.page_ref(page)?;
-    let rect = widget.rect.unwrap_or_default();
-    let frame = appearance_frame(store.page_rotate(page), dimensions(rect)?);
+    let [x0, y0, x1, y1] = widget.rect.unwrap_or_default();
+    let rect = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+    let frame = appearance_frame(
+        store.page_rotate(page),
+        [rect[2] - rect[0], rect[3] - rect[1]],
+    );
     let mut imported_links = Vec::new();
     let normal = match appearance {
         Some(spec) => {
@@ -1293,19 +1304,26 @@ fn write_widget(
         }
         None => None,
     };
+    let characteristics = if frame.rotate == 0 {
+        None
+    } else {
+        let existing = store.peek_value(reference, &[Step::Key(b"MK".to_vec())])?;
+        let mut characteristics = match existing {
+            Some(value) => store.document.follow(&value)?.as_dict().cloned(),
+            None => None,
+        }
+        .unwrap_or_default();
+        characteristics.insert(b"R", Object::Integer(frame.rotate.into()));
+        Some(characteristics)
+    };
     let dict = dict_of(store.object_mut(reference)?)?;
     dict.insert(b"F", Object::Integer(4));
     dict.insert(b"P", Object::Ref(page_ref));
     if let Some(form) = normal {
         dict.insert(b"AP", Object::Dict(dictionary([(b"N", Object::Ref(form))])));
     }
-    if frame.rotate != 0 {
-        let mut characteristics = match dict.get(b"MK") {
-            Some(Object::Dict(existing)) => existing.clone(),
-            _ => Dict::default(),
-        };
-        characteristics.insert(b"R", Object::Integer(frame.rotate.into()));
-        dict.insert(b"MK", Object::Dict(characteristics));
+    if let Some(value) = characteristics {
+        dict.insert(b"MK", Object::Dict(value));
     }
     if !tree.annotations.contains_key(&reference) {
         store.edit_array(
@@ -1368,6 +1386,7 @@ fn write_appearance(
     limits: &Limits,
     tree: &FieldTree<'_, '_>,
 ) -> Outcome<WrittenAppearance> {
+    let _: [f64; 2] = dimensions(rect)?;
     let [width, height] = frame.size;
     if width <= 0.0_f64 || height <= 0.0_f64 {
         return Err(Failure::request(
@@ -2603,7 +2622,7 @@ mod tests {
         );
     }
 
-    fn rotated_fixture(rotate: &str) -> Vec<u8> {
+    fn rotated_fixture(rotate: &str, widget: &str) -> Vec<u8> {
         build(&[
             (
                 1,
@@ -2621,9 +2640,9 @@ mod tests {
             (4, "<< /Fields [5 0 R] >>".to_owned()),
             (
                 5,
-                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Existing) /Rect [10 20 130 60] >>"
-                    .to_owned(),
+                format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T (Existing) {widget} >>"),
             ),
+            (6, "<< /BC [1 0 0] /BG [0 0 1] >>".to_owned()),
         ])
     }
 
@@ -2706,7 +2725,7 @@ mod tests {
             ("/Rotate -90", 270),
             ("/Rotate 630", 270),
         ] {
-            let pdf = rotated_fixture(rotate);
+            let pdf = rotated_fixture(rotate, "/Rect [10 20 130 60]");
             let report = signature_fields(&pdf, &limits).unwrap();
             let expected_pages: Vec<[u32; 2]> = if quarter == 0 {
                 Vec::new()
@@ -2716,7 +2735,7 @@ mod tests {
             assert_eq!(report.rotated_pages, expected_pages, "{rotate}");
             let cases: [(FieldSelection, u32, [f64; 4]); 2] = [
                 (FieldSelection::Existing, 5, [10.0, 20.0, 130.0, 60.0]),
-                (FieldSelection::Create, 7, [200.0, 100.0, 260.0, 300.0]),
+                (FieldSelection::Create, 8, [200.0, 100.0, 260.0, 300.0]),
             ];
             for (selection, reference, rect) in cases {
                 let prepared =
@@ -2769,5 +2788,118 @@ mod tests {
             .unwrap()
             .as_reference()
             .unwrap()
+    }
+
+    fn has_appearance(pdf: &[u8], payload: &[u8]) -> bool {
+        let limits = Limits::default();
+        let prepared = prepare_signature(pdf, payload, &limits).unwrap();
+        let document = Document::open(&prepared.pdf, &limits).unwrap();
+        let loaded = document
+            .load(ObjRef {
+                number: 5,
+                generation: 0,
+            })
+            .unwrap();
+        loaded.as_dict().unwrap().get(b"AP").is_some()
+    }
+
+    #[test]
+    fn inverted_widget_rectangles_sign_invisibly_and_visibly() {
+        let limits = Limits::default();
+        for rotate in ["", "/Rotate 90"] {
+            let pdf = rotated_fixture(rotate, "/Rect [130 60 10 20] /MK 6 0 R");
+            let invisible = request("Existing", FieldSelection::Existing, 0, Digest::Sha256);
+            assert!(!has_appearance(&pdf, &invisible), "{rotate}");
+            let visible = visible_request(FieldSelection::Existing, [0.0_f64; 4]);
+            let prepared = prepare_signature(&pdf, &visible, &limits).unwrap();
+            let document = Document::open(&prepared.pdf, &limits).unwrap();
+            let loaded = document
+                .load(ObjRef {
+                    number: 5,
+                    generation: 0,
+                })
+                .unwrap();
+            let widget = loaded.as_dict().unwrap();
+            let stream = document.load(badge_reference(&document, widget)).unwrap();
+            let form = &stream.as_stream().unwrap().dict;
+            let expected: Vec<f64> = if rotate.is_empty() {
+                vec![0.0, 0.0, 120.0, 40.0]
+            } else {
+                vec![0.0, 0.0, 40.0, 120.0]
+            };
+            assert_eq!(numbers(form.get(b"BBox")), Some(expected), "{rotate}");
+        }
+    }
+
+    #[test]
+    fn rotation_keeps_indirect_widget_characteristics() {
+        let limits = Limits::default();
+        let pdf = rotated_fixture("/Rotate 270", "/Rect [10 20 130 60] /MK 6 0 R");
+        let visible = visible_request(FieldSelection::Existing, [0.0_f64; 4]);
+        let prepared = prepare_signature(&pdf, &visible, &limits).unwrap();
+        let document = Document::open(&prepared.pdf, &limits).unwrap();
+        let loaded = document
+            .load(ObjRef {
+                number: 5,
+                generation: 0,
+            })
+            .unwrap();
+        let followed = document
+            .follow(loaded.as_dict().unwrap().get(b"MK").unwrap())
+            .unwrap();
+        let characteristics = followed.as_dict().unwrap();
+        let border: Vec<f64> = vec![1.0, 0.0, 0.0];
+        let background: Vec<f64> = vec![0.0, 0.0, 1.0];
+        assert_eq!(
+            characteristics.get(b"R").and_then(Object::as_integer),
+            Some(270)
+        );
+        assert_eq!(numbers(characteristics.get(b"BC")), Some(border));
+        assert_eq!(numbers(characteristics.get(b"BG")), Some(background));
+    }
+
+    #[test]
+    fn reports_names_of_non_signature_fields() {
+        let pdf = build(&[
+            (
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_owned(),
+            ),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 400] /Annots [5 0 R 6 0 R] >>"
+                    .to_owned(),
+            ),
+            (4, "<< /Fields [5 0 R 6 0 R] >>".to_owned()),
+            (
+                5,
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (SignatureKit) /Rect [0 0 10 10] >>"
+                    .to_owned(),
+            ),
+            (
+                6,
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signer) /Rect [0 0 10 10] >>"
+                    .to_owned(),
+            ),
+        ]);
+        let limits = Limits::default();
+        let report = signature_fields(&pdf, &limits).unwrap();
+        assert_eq!(report.other_names, vec!["SignatureKit".to_owned()]);
+        let names: Vec<&str> = report
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Signer"]);
+        let mut payload = request("SignatureKit", FieldSelection::Create, 0, Digest::Sha256);
+        let rect_start = 12 + 4 + "SignatureKit".len() + 4;
+        let rect: [f64; 4] = [10.0, 10.0, 60.0, 30.0];
+        for (index, value) in rect.into_iter().enumerate() {
+            let start = rect_start + index * 8;
+            payload[start..start + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        let failure = prepare_signature(&pdf, &payload, &limits).unwrap_err();
+        assert_eq!(failure.code, FailureCode::FieldAmbiguous);
     }
 }

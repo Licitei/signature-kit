@@ -570,6 +570,7 @@ export const PdfCoreSignatureFieldsSchema = Schema.Struct({
   rotatedPages: Schema.optional(
     Schema.Array(Schema.Struct({ page: pageIndexSchema, rotate: Schema.Literals([90, 180, 270]) })),
   ),
+  otherNames: Schema.optional(Schema.Array(Schema.String)),
 });
 export type PdfCoreSignatureFields = (typeof PdfCoreSignatureFieldsSchema)["Type"];
 

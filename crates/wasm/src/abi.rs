@@ -1352,6 +1352,10 @@ fn encode_signature_fields(report: &SignatureFields) -> Outcome<Writer> {
         out.u32(page);
         out.u32(rotate);
     }
+    out.u32(len32(report.other_names.len())?);
+    for name in &report.other_names {
+        sized_bytes(&mut out, name.as_bytes())?;
+    }
     out.done()
 }
 
