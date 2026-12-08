@@ -1,0 +1,205 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { Effect, Layer } from "effect";
+import { Digest } from "effect/crypto";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { composeFileLayer } from "../dist/wasm/compose.js";
+import { fontLibraryFileLayer } from "../dist/wasm/fonts.js";
+import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../src/engine.js";
+import {
+  ValidationCode,
+  documentValidationLayer,
+  trustStoreLayer,
+  validateDocument,
+  validationMessages,
+  validationSeverities,
+} from "../src/document-validation.js";
+import { validationReportPdf } from "../dist/pdf-validation-report.js";
+import {
+  revisionTimeline,
+  signatureHighlights,
+  summarizeReport,
+  summarizeSignature,
+} from "../src/validation-presentation.js";
+import {
+  matchVerificationLink,
+  parseVerificationLink,
+  verificationLinkUrl,
+} from "../src/verification-link.js";
+import { trustAt } from "../../../tooling/testing/cosign.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
+
+const run = promisify(execFile);
+const root = new Uint8Array(
+  await readFile(new URL("../../../tooling/testing/fixtures/cosign/root.der", import.meta.url)),
+);
+const cosigned = new Uint8Array(
+  await readFile(new URL("../../../tooling/testing/fixtures/cosign/cosigned.pdf", import.meta.url)),
+);
+
+const layer = documentValidationLayer.pipe(
+  Layer.provide(
+    trustStoreLayer({
+      id: "test",
+      version: "1",
+      source: "fixtures",
+      retrievedAt: "2026-12-08",
+      anchors: [
+        {
+          id: "test-root",
+          name: "SignatureKit Test Root",
+          kind: "custom",
+          certificate: Buffer.from(root).toString("base64"),
+          sha256: createHash("sha256").update(root).digest("hex"),
+          notAfter: "2036-11-22T00:00:00.000Z",
+        },
+      ],
+    }).pipe(Layer.provide(webCryptoLayer)),
+  ),
+  Layer.provideMerge(
+    pdfEngineLayer.pipe(
+      Layer.provideMerge(
+        localRuntimeLayer().pipe(
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+        ),
+      ),
+      Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+    ),
+  ),
+  Layer.provideMerge(
+    composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto])),
+  ),
+  Layer.provideMerge(fontLibraryFileLayer.pipe(Layer.provide(NodeServices.layer))),
+);
+
+const report = validateDocument(cosigned, { mode: "offline", at: trustAt });
+
+describe("validation presentation", () => {
+  it("has a message and a severity for every code in both locales", () => {
+    for (const code of ValidationCode.literals) {
+      expect(validationMessages["pt-BR"][code], code).not.toBe("");
+      expect(validationMessages["en-US"][code], code).not.toBe("");
+      expect(validationSeverities[code], code).toBeDefined();
+    }
+  });
+
+  it.effect("summarizes signatures in pt-BR with masked identifiers and local time", () =>
+    Effect.gen(function* () {
+      const value = yield* report;
+      const document = summarizeReport(value, { locale: "pt-BR" });
+      expect(document).toMatchObject({
+        status: "indeterminate",
+        statusLabel: "Validação indeterminada",
+        signatureCount: 2,
+        sha256: value.document.sha256,
+      });
+      const first = value.signatures[0];
+      if (first === undefined) return yield* Effect.die("Missing signature.");
+      const summary = summarizeSignature(first, { locale: "pt-BR" });
+      expect(summary.signer).toContain("SignatureKit Test Person");
+      expect(summary.document).toContain("***.000.000-**");
+      expect(summary.signedAt).toContain("31/12/2026");
+      expect(JSON.stringify(summary)).not.toContain("00000000001");
+      const english = summarizeSignature(first, { locale: "en-US", timeZone: "UTC" });
+      expect(english.statusLabel).toBe("Indeterminate");
+      expect(english.signedAt).toContain("2027");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("builds the revision timeline and the field highlights", () =>
+    Effect.gen(function* () {
+      const value = yield* report;
+      const timeline = revisionTimeline(value, { locale: "pt-BR" });
+      expect(timeline.map(({ revisionIndex }) => revisionIndex)).toEqual([0, 1, 2, 3]);
+      expect(timeline.map(({ signatureIndex }) => signatureIndex)).toEqual([
+        undefined,
+        undefined,
+        0,
+        1,
+      ]);
+      expect(signatureHighlights(value, { locale: "pt-BR" })).toEqual([
+        expect.objectContaining({ signatureIndex: 0, page: 0, rect: [32, 35, 150, 75] }),
+        expect.objectContaining({ signatureIndex: 1, page: 0, rect: [170, 35, 288, 75] }),
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("encodes, parses and matches verification links", () =>
+    Effect.gen(function* () {
+      const value = yield* report;
+      const url = yield* verificationLinkUrl({
+        url: "https://licitei.example/validar",
+        documentSha256: value.document.sha256,
+      });
+      expect(url).toBe(`https://licitei.example/validar#sk=1&d=${value.document.sha256}`);
+      expect(matchVerificationLink(yield* parseVerificationLink(url), value)).toEqual({
+        kind: "document",
+      });
+      const revision = value.signatures[0]?.coverage.revisionSha256 ?? "";
+      const earlier = yield* parseVerificationLink(
+        yield* verificationLinkUrl({
+          url: "https://licitei.example/validar",
+          documentSha256: revision,
+          signatureIndex: 0,
+        }),
+      );
+      expect(matchVerificationLink(earlier, value)).toEqual({
+        kind: "signedRevision",
+        signatureIndex: 0,
+      });
+      const other = yield* parseVerificationLink(
+        `https://licitei.example/validar#sk=1&d=${"0".repeat(64)}`,
+      );
+      expect(matchVerificationLink(other, value)).toEqual({ kind: "differentDocument" });
+      const iti = yield* parseVerificationLink("https://validar.iti.gov.br/");
+      expect(matchVerificationLink(iti, value)).toEqual({
+        kind: "externalService",
+        url: "https://validar.iti.gov.br/",
+      });
+      for (const hostile of [
+        "",
+        "javascript:alert(1)",
+        "http://licitei.example/validar#sk=1&d=" + value.document.sha256,
+        "https://user:pass@licitei.example/#sk=1&d=" + value.document.sha256,
+        "https://licitei.example/validar#sk=2&d=" + value.document.sha256,
+        "https://licitei.example/validar#sk=1&d=XYZ",
+      ]) {
+        expect(yield* Effect.flip(parseVerificationLink(hostile)), hostile).toMatchObject({
+          code: "invalidVerificationLink",
+        });
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("composes a PDF report that external readers accept", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const value = yield* report;
+        const pdf = yield* validationReportPdf(value, {
+          locale: "pt-BR",
+          documentName: "contrato.pdf",
+          verificationUrl: "https://licitei.example/validar",
+        });
+        expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe("%PDF-");
+        const dir = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-report-"))),
+          (path) => Effect.promise(() => rm(path, { force: true, recursive: true })),
+        );
+        const file = join(dir, "report.pdf");
+        yield* Effect.promise(() => writeFile(file, pdf));
+        yield* Effect.promise(() => run("qpdf", ["--check", file]));
+        const { stdout } = yield* Effect.promise(() => run("pdftotext", ["-layout", file, "-"]));
+        expect(stdout).toContain("contrato.pdf");
+        expect(stdout).toContain("SignatureKit Test Person");
+        expect(stdout.replace(/\s+/g, "")).toContain(value.document.sha256);
+        expect(stdout).not.toContain("00000000001");
+      }),
+    ).pipe(Effect.provide(layer)),
+  );
+});

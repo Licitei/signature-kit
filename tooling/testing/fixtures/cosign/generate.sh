@@ -32,6 +32,11 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 "${validity[@]}" \
   -addext 'basicConstraints=critical,CA:TRUE' \
   -addext 'keyUsage=critical,keyCertSign,cRLSign' \
   -keyout unrelated.key -outform DER -out "$fixtures/unrelated-root.der"
+openssl req -x509 -newkey rsa:2048 -nodes -sha256 "${validity[@]}" \
+  -subj '/CN=SignatureKit Test Root' -set_serial 1 \
+  -addext 'basicConstraints=critical,CA:TRUE,pathlen:1' \
+  -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+  -keyout forged.key -outform DER -out "$fixtures/forged-root.der"
 
 leaf() {
   local name=$1 serial=$2 common_name=$3 other_name=$4

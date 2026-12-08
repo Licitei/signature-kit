@@ -36,8 +36,13 @@ export const evidenceFetcherHttpLayer = Layer.effect(
         return yield* new EvidenceFetchError({ code: "invalidUrl", operation });
       }
       const httpRequest =
-        operation === "crl"
-          ? HttpClientRequest.get(url, { accept: "application/pkix-crl" })
+        operation === "crl" || operation === "certificate"
+          ? HttpClientRequest.get(url, {
+              accept:
+                operation === "crl"
+                  ? "application/pkix-crl"
+                  : "application/pkix-cert, application/pkcs7-mime",
+            })
           : HttpClientRequest.post(url, {
               accept:
                 operation === "ocsp" ? "application/ocsp-response" : "application/timestamp-reply",
@@ -49,6 +54,7 @@ export const evidenceFetcherHttpLayer = Layer.effect(
             );
       if (
         operation !== "crl" &&
+        operation !== "certificate" &&
         (request === undefined || request.length === 0 || request.length > MAX_RESPONSE_BYTES)
       ) {
         return yield* new EvidenceFetchError({ code: "invalidRequest", operation });
@@ -118,6 +124,8 @@ export const evidenceFetcherHttpLayer = Layer.effect(
     return EvidenceFetcher.of({
       ocsp: (url, request, timeoutMillis) => fetchEvidence("ocsp", url, request, timeoutMillis),
       crl: (url, timeoutMillis) => fetchEvidence("crl", url, undefined, timeoutMillis),
+      certificate: (url, timeoutMillis) =>
+        fetchEvidence("certificate", url, undefined, timeoutMillis),
       timestamp: (url, request, timeoutMillis) =>
         fetchEvidence("timestamp", url, request, timeoutMillis),
     });

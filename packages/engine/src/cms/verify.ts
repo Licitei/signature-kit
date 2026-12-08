@@ -55,22 +55,28 @@ const contentDigest = (
       );
 };
 
-const signatureValid = Effect.fnUntraced(function* (
+export type SignatureOutcome = "valid" | "digestMismatch" | "signatureMismatch";
+const rejected: SignatureOutcome = "signatureMismatch";
+
+const signatureOutcome = Effect.fnUntraced(function* (
   { digest, signature }: CmsVerifyServices,
   signer: SignerReport,
   content: Uint8Array,
   detached: DetachedContent | undefined,
-) {
+): Effect.fn.Return<SignatureOutcome, CmsError> {
   const check = signer.check;
-  if (check === undefined) return false;
+  if (check === undefined) return "signatureMismatch";
   if (signer.signedAttributes === undefined) {
-    return yield* verifySignatureCheck(signature, check, detached?.bytes() ?? content);
+    return (yield* verifySignatureCheck(signature, check, detached?.bytes() ?? content))
+      ? "valid"
+      : "signatureMismatch";
   }
   const expected = signer.messageDigest;
   const hash = signer.digest;
-  if (expected === undefined || hash === undefined) return false;
+  if (expected === undefined || hash === undefined) return "digestMismatch";
   const actual = yield* contentDigest(digest, hash, content, detached);
-  return bytesEqual(actual, expected) && (yield* verifySignatureCheck(signature, check));
+  if (!bytesEqual(actual, expected)) return "digestMismatch";
+  return (yield* verifySignatureCheck(signature, check)) ? "valid" : "signatureMismatch";
 });
 
 const LinkStatus = Schema.Literals(["good", "revoked", "failed", "none"]);
@@ -153,6 +159,8 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
       claimedSigningTime: undefined,
       timestampTokens: [],
       signatureValue: undefined,
+      outcome: rejected,
+      pathFailure: undefined,
     };
   }
   const checkChain = roots.length > 0;
@@ -195,8 +203,9 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
         )
       : [];
   const revocationStatus = pathRevocationStatus(linkStatuses);
+  const outcome = yield* signatureOutcome(services, signer, valid.content, detached);
   const result: CmsVerifyResult = {
-    valid: yield* signatureValid(services, signer, valid.content, detached),
+    valid: outcome === "valid",
     chainValid: chainValid && revocationStatus !== "revoked",
     revocationStatus,
     signerSerialNumber: signer.serialNumber,
@@ -213,6 +222,8 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     claimedSigningTime: signer.signingTime,
     timestampTokens: signer.timestampTokens,
     signatureValue: signer.signature,
+    outcome,
+    pathFailure: path.kind === "failed" ? path.reason : undefined,
   };
 });
 

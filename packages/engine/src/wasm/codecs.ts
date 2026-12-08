@@ -289,6 +289,19 @@ export type CodecCertificate = {
   readonly holderKind: "e-cnpj" | "e-cpf" | "other";
   readonly cpf: string | null;
   readonly cnpj: string | null;
+  readonly profile: CodecCertificateProfile | undefined;
+};
+
+export type CodecCertificateProfile = {
+  readonly signatureAlgorithmOid: string;
+  readonly publicKey: { readonly kind: "rsa" | "ec" | "unsupported"; readonly bits: number };
+  readonly policies: ReadonlyArray<string>;
+  readonly ocspUrls: ReadonlyArray<string>;
+  readonly caIssuerUrls: ReadonlyArray<string>;
+  readonly crlUrls: ReadonlyArray<string>;
+  readonly keyUsage: number | undefined;
+  readonly certificateAuthority: boolean;
+  readonly selfIssued: boolean;
 };
 
 export type SignatureCheck = {
@@ -308,7 +321,19 @@ export type CertificationPath =
       readonly chain: ReadonlyArray<Uint8Array>;
       readonly checks: ReadonlyArray<SignatureCheck>;
     }
-  | { readonly kind: "failed"; readonly reason: string };
+  | { readonly kind: "failed"; readonly reason: CertificationPathFailure };
+
+export const CertificationPathFailure = Schema.Literals([
+  "issuerNotFound",
+  "keyCertSignMissing",
+  "notCertificateAuthority",
+  "outsideValidity",
+  "pathLengthExceeded",
+  "tooLong",
+  "tooManyCandidates",
+  "unsupportedExtension",
+]);
+export type CertificationPathFailure = (typeof CertificationPathFailure)["Type"];
 
 export type SignedAttributeReport = {
   readonly type: string;
@@ -444,7 +469,12 @@ const readPath = Effect.fnUntraced(function* (read: Reader) {
     const checks = yield* read.list(() => readCheck(read));
     return { kind: "valid", chain, checks } satisfies CertificationPath;
   }
-  if (kind === 2) return { kind: "failed", reason: yield* read.text() } satisfies CertificationPath;
+  if (kind === 2) {
+    const reason = yield* read
+      .text()
+      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(CertificationPathFailure)), Effect.orDie);
+    return { kind: "failed", reason } satisfies CertificationPath;
+  }
   return { kind: "notEvaluated" } satisfies CertificationPath;
 });
 
@@ -553,6 +583,35 @@ const holderKinds = ["e-cnpj", "e-cpf", "other"] satisfies ReadonlyArray<
   CodecCertificate["holderKind"]
 >;
 
+const publicKeyKinds = ["unsupported", "rsa", "ec"] satisfies ReadonlyArray<
+  CodecCertificateProfile["publicKey"]["kind"]
+>;
+
+const readCertificateProfile = Effect.fnUntraced(function* (read: Reader) {
+  const signatureAlgorithmOid = yield* read.text();
+  const kind = publicKeyKinds[read.u32()] ?? "unsupported";
+  const bits = read.u32();
+  const policies = yield* read.list(read.text);
+  const ocspUrls = yield* read.list(read.text);
+  const caIssuerUrls = yield* read.list(read.text);
+  const crlUrls = yield* read.list(read.text);
+  const hasKeyUsage = read.flag();
+  const usage = read.u32();
+  const certificateAuthority = read.flag();
+  const selfIssued = read.flag();
+  return {
+    signatureAlgorithmOid,
+    publicKey: { kind, bits },
+    policies,
+    ocspUrls,
+    caIssuerUrls,
+    crlUrls,
+    keyUsage: hasKeyUsage ? usage : undefined,
+    certificateAuthority,
+    selfIssued,
+  } satisfies CodecCertificateProfile;
+});
+
 const readCertificate = Effect.fnUntraced(function* (read: Reader) {
   const serialNumber = yield* read.text();
   const subject = yield* readCertificateName(read);
@@ -565,6 +624,7 @@ const readCertificate = Effect.fnUntraced(function* (read: Reader) {
   const holderKind = holderKinds.find((candidate) => candidate === kind) ?? "other";
   const cpf = Option.getOrNull(yield* read.optionalText());
   const cnpj = Option.getOrNull(yield* read.optionalText());
+  const profile = read.flag() ? yield* readCertificateProfile(read) : undefined;
   return {
     serialNumber,
     subject,
@@ -576,6 +636,7 @@ const readCertificate = Effect.fnUntraced(function* (read: Reader) {
     holderKind,
     cpf,
     cnpj,
+    profile,
   } satisfies CodecCertificate;
 });
 

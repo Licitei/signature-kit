@@ -4,25 +4,30 @@ import { digestAlgorithm } from "./crypto/config.js";
 import { evaluateRevocation } from "./validation/revocation.js";
 import { inspectDetachedSignedData, unpadSignedData } from "./cms/inspect.js";
 import { verifyDetachedSignedDataEvidence } from "./cms/verify.js";
-import type { DetachedContent } from "./cms/verify.js";
+import type { DetachedContent, SignatureOutcome } from "./cms/verify.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue } from "./cms/config.js";
 import { dedicatedBytes, joinBytes, recordCopy } from "./bytes.js";
 import { digestByteRange, loadRevision } from "./revision-hash.js";
 import type { RevisionHash } from "./revision-hash.js";
 import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
 import { isSigningChangeKind, PdfCoreErrorCodeValue } from "./wasm/config.js";
-import type { PdfCoreRevisionChanges } from "./wasm/config.js";
+import type {
+  PdfCoreRevisionChanges,
+  PdfCoreSignatureFields,
+  PdfCoreValidationData,
+} from "./wasm/config.js";
 import { Cache, Clock, Context, Effect, Layer, Option, Result, Schema } from "effect";
 import { Documents, PdfEngine } from "./engine.js";
 import { A1Hash } from "./a1-certificate.js";
 import { Codecs } from "./wasm/codecs.js";
-import type { CodecsService } from "./wasm/codecs.js";
+import type { CertificationPathFailure, CodecsService } from "./wasm/codecs.js";
 import { decodeSignatureContents, signatureContents, signedBytes } from "./pdf-contents.js";
 import { LocalError, PdfVerifyOptionsSchema } from "./rpc.js";
 import type {
   ComparisonReport,
   PdfLtvLevel,
   PdfSignatureVerification,
+  PdfValidationData,
   PdfVerificationReport,
   PdfVerifyOptions,
   RevisionRef,
@@ -31,7 +36,7 @@ import type {
 const countObjects = (changes: PdfCoreRevisionChanges["changes"]) =>
   new Set(changes.map(({ ref }) => ref.number)).size;
 
-const contiguousParts = (parts: ReadonlyArray<Uint8Array>) => {
+export const contiguousParts = (parts: ReadonlyArray<Uint8Array>) => {
   const [part] = parts;
   return parts.length === 1 && part !== undefined ? part : joinBytes(parts);
 };
@@ -114,7 +119,7 @@ const reportChanges = ({ changes, pageContentChanged }: PdfCoreRevisionChanges) 
   };
 };
 
-const reportPolicy = (
+export const reportPolicy = (
   policy: PdfCoreRevisionChanges["policies"][number],
   { changes, pageContentChanged }: PdfCoreRevisionChanges,
 ): PdfSignatureVerification["mdp"] => {
@@ -174,7 +179,7 @@ const reportPolicy = (
   };
 };
 
-type VerificationServices = {
+export type VerificationServices = {
   readonly codecs: CodecsService;
   readonly digest: Digest.Digest["Service"];
   readonly signature: Signature.Signature["Service"];
@@ -224,15 +229,31 @@ const pdfRangeDigest =
       ),
     );
 
-const readVerification = Effect.fn("local.pdf.verify")(function* (
+export type SignatureEvidence = {
+  readonly cms: Uint8Array;
+  readonly outcome: SignatureOutcome;
+  readonly certificatePath: ReadonlyArray<Uint8Array>;
+  readonly pathFailure: CertificationPathFailure | undefined;
+  readonly revocation: {
+    readonly ocsp: ReadonlyArray<Uint8Array>;
+    readonly crls: ReadonlyArray<Uint8Array>;
+  };
+  readonly certificates: ReadonlyArray<Uint8Array>;
+};
+
+export const readVerification = Effect.fn("local.pdf.verify")(function* (
   signing: PdfCoreSigningSession,
   services: VerificationServices,
   pdf: Uint8Array,
   input: PdfVerifyOptions = {},
   prefix?: RevisionHash["checkpoint"],
+  extra?: PdfValidationData,
 ): Effect.fn.Return<
   PdfVerificationReport & {
     readonly revisions: readonly number[];
+    readonly evidence: ReadonlyArray<SignatureEvidence | undefined>;
+    readonly fields: PdfCoreSignatureFields;
+    readonly validationData: PdfCoreValidationData | undefined;
   },
   LocalError
 > {
@@ -258,7 +279,16 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
     Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
   );
   const dss = yield* signing.validationData.pipe(Effect.option);
-  const validationData = Option.getOrUndefined(dss);
+  const embeddedData = Option.getOrUndefined(dss);
+  const validationData =
+    extra === undefined
+      ? embeddedData
+      : {
+          certificates: [...(embeddedData?.certificates ?? []), ...extra.certificates],
+          ocsp: [...(embeddedData?.ocsp ?? []), ...extra.ocsp],
+          crls: [...(embeddedData?.crls ?? []), ...extra.crls],
+        };
+  const evidence: (SignatureEvidence | undefined)[] = report.dictionaries.map(() => undefined);
   const documentTimestamps = yield* Effect.forEach(
     report.dictionaries.filter(({ kind }) => kind === "documentTimestamp"),
     (dictionary) =>
@@ -295,7 +325,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
   );
   const signatures = yield* Effect.forEach(
     report.dictionaries,
-    (dictionary): Effect.Effect<PdfSignatureVerification, LocalError> =>
+    (dictionary, dictionaryIndex): Effect.Effect<PdfSignatureVerification, LocalError> =>
       Effect.gen(function* () {
         const range = dictionary.byteRangeValues;
         const field =
@@ -513,6 +543,17 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
             entry.timestampEvidence.kind === "verified" &&
             entry.revisionEnd > validationDataEnd,
         );
+        evidence[dictionaryIndex] = {
+          cms: cmsBytes.bytes,
+          outcome: verification.value.outcome,
+          certificatePath: trustedPath,
+          pathFailure: trusted?.pathFailure,
+          revocation: {
+            ocsp: [...revocation.ocsp, ...(validationData?.ocsp ?? [])],
+            crls: [...revocation.crls, ...(validationData?.crls ?? [])],
+          },
+          certificates: validationData?.certificates ?? [],
+        };
         const ltvLevel: PdfLtvLevel | undefined = !result.valid
           ? undefined
           : effectiveTime.source !== "signatureTimestamp" &&
@@ -538,7 +579,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
         };
       }),
   );
-  return { signatures, revisions: fields.revisions };
+  return { signatures, revisions: fields.revisions, evidence, fields, validationData };
 });
 
 export const verifyPdfRevision = (

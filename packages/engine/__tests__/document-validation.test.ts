@@ -1,0 +1,160 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { Effect, Layer, Schema } from "effect";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../src/engine.js";
+import {
+  ValidationReport,
+  decodeValidationReport,
+  documentValidationLayer,
+  encodeValidationReport,
+  icpBrasilTrustStoreLayer,
+  signedRevision,
+  trustStoreLayer,
+  validateDocument,
+} from "../src/document-validation.js";
+import type {
+  TrustStore,
+  TrustStoreSource,
+  ValidationOptions,
+} from "../src/document-validation.js";
+import { trustAt } from "../../../tooling/testing/cosign.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
+
+const fixturePath = (name: string) =>
+  new URL(`../../../tooling/testing/fixtures/${name}`, import.meta.url);
+const fixture = (name: string) =>
+  Effect.promise(async () => new Uint8Array(await readFile(fixturePath(name))));
+const readFixture = async (name: string) => new Uint8Array(await readFile(fixturePath(name)));
+
+const anchor = (id: string, der: Uint8Array): TrustStoreSource["anchors"][number] => ({
+  id,
+  name: id,
+  kind: "custom",
+  certificate: Buffer.from(der).toString("base64"),
+  sha256: createHash("sha256").update(der).digest("hex"),
+  notAfter: "2036-11-22T00:00:00.000Z",
+});
+
+const runtime = Layer.mergeAll(
+  pdfEngineLayer.pipe(
+    Layer.provideMerge(
+      localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+    ),
+    Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  ),
+);
+
+const withStore = (store: Layer.Layer<TrustStore>) =>
+  documentValidationLayer.pipe(Layer.provideMerge(Layer.merge(runtime, store)));
+
+const customStore = (root: Uint8Array) =>
+  trustStoreLayer({
+    id: "test",
+    version: "1",
+    source: "fixtures",
+    retrievedAt: "2026-12-08",
+    anchors: [anchor("test-root", root)],
+  }).pipe(Layer.provide(webCryptoLayer));
+
+const root = await readFixture("cosign/root.der");
+const forged = await readFixture("cosign/forged-root.der");
+const offline: ValidationOptions = { mode: "offline", at: trustAt };
+
+describe("validateDocument", () => {
+  it.effect("reports both signatures of a co-signed contract", () =>
+    Effect.gen(function* () {
+      const report = yield* validateDocument(yield* fixture("cosign/cosigned.pdf"), offline);
+      expect(report.format).toBe("signature-kit/validation-report");
+      expect(report.signatures).toHaveLength(2);
+      expect(report.signatures.map(({ integrity }) => integrity.status)).toEqual([
+        "intact",
+        "intact",
+      ]);
+      expect(report.signatures.map(({ trust }) => trust.status)).toEqual(["trusted", "trusted"]);
+      expect(report.signatures[0]?.coverage.kind).toBe("earlierRevision");
+      expect(report.signatures[1]?.coverage.kind).toBe("wholeDocument");
+      expect(report.signatures[0]?.signer?.document).toMatchObject({
+        kind: "cpf",
+        masked: "***.000.000-**",
+      });
+      expect(report.verdict.status).not.toBe("invalid");
+      expect(report.verdict.status).not.toBe("valid");
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.effect("does not trust the chain without its anchor", () =>
+    Effect.gen(function* () {
+      const report = yield* validateDocument(yield* fixture("cosign/cosigned.pdf"), offline);
+      expect(report.verdict.status).toBe("indeterminate");
+      expect(report.signatures[0]?.verdict.subIndication).toBe("NO_CERTIFICATE_CHAIN_FOUND");
+      expect(report.signatures[0]?.legalLevel).toBe("simple");
+    }).pipe(
+      Effect.provide(withStore(icpBrasilTrustStoreLayer.pipe(Layer.provide(webCryptoLayer)))),
+    ),
+  );
+
+  it.effect("rejects a forged anchor with the trusted root name", () =>
+    Effect.gen(function* () {
+      const report = yield* validateDocument(yield* fixture("cosign/cosigned.pdf"), offline);
+      expect(report.verdict.status).toBe("invalid");
+      expect(report.signatures[0]?.verdict.reason).toBe("forgedTrustAnchor");
+    }).pipe(Effect.provide(withStore(customStore(forged)))),
+  );
+
+  it.effect.each([
+    ["integrity-failure.pdf", "invalid"],
+    ["page-changed.pdf", "invalid"],
+    ["unknown.pdf", "invalid"],
+  ])("classifies %s as %s", ([file, status]) =>
+    Effect.gen(function* () {
+      const report = yield* validateDocument(yield* fixture(`cosign/${file}`), offline);
+      expect(report.verdict.status).toBe(status);
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.effect("never reports hostile bytes as valid", () =>
+    Effect.gen(function* () {
+      const source = yield* fixture("cosign/cosigned.pdf");
+      const text = new TextDecoder("latin1").decode(source);
+      const hidden = new TextEncoder().encode(
+        `${text}\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n0\n%%EOF\n`,
+      );
+      const samples = [
+        new Uint8Array(),
+        new TextEncoder().encode("%PDF-1.7\n%%EOF"),
+        source.slice(0, source.byteLength >> 1),
+        hidden,
+        ...Array.from({ length: 12 }, (_, index) => {
+          const copy = source.slice();
+          const at = Math.floor(((index + 1) * copy.byteLength) / 13);
+          copy[at] = (copy[at] ?? 0) ^ 0x20;
+          return copy;
+        }),
+      ];
+      const statuses = yield* Effect.forEach(samples, (sample) =>
+        validateDocument(sample, offline).pipe(Effect.map(({ verdict }) => verdict.status)),
+      );
+      expect(statuses.filter((status) => status === "valid")).toEqual([]);
+      expect(statuses[3]).toBe("invalid");
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.effect("round-trips the report through JSON and extracts the signed revision", () =>
+    Effect.gen(function* () {
+      const pdf = yield* fixture("cosign/cosigned.pdf");
+      const report = yield* validateDocument(pdf, offline);
+      const json = yield* encodeValidationReport(report);
+      expect(yield* decodeValidationReport(json)).toEqual(report);
+      expect(yield* encodeValidationReport(yield* decodeValidationReport(json))).toBe(json);
+      expect(Schema.is(ValidationReport)(report)).toBe(true);
+      const first = yield* signedRevision(pdf, report, 0);
+      expect(first.byteLength).toBe(report.signatures[0]?.coverage.revisionEnd);
+      expect(yield* Effect.flip(signedRevision(pdf.slice(1), report, 0))).toMatchObject({
+        code: "documentMismatch",
+      });
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+});
