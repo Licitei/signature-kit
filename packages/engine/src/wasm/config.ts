@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { byteOffsetSchema, maxUint32, pageIndexSchema, safeOffsetSchema } from "./integers.js";
 
 export const PdfCoreErrorCodeSchema = Schema.Literals([
   "pdfCore.WASM_LOAD_FAILED",
@@ -261,11 +262,6 @@ export class PdfCoreError extends Schema.TaggedError<
   }
 }
 
-export const maxUint32 = 0xffff_ffff;
-export const pageIndexSchema = Schema.Int.check(
-  Schema.isBetween({ minimum: 0, maximum: maxUint32 }),
-);
-
 export const PdfCoreInspectOptionsSchema = Schema.Struct({
   text: Schema.Boolean,
   links: Schema.Boolean,
@@ -351,13 +347,6 @@ export const PdfCoreInspectionSchema = Schema.Struct({
 });
 export type PdfCoreInspection = (typeof PdfCoreInspectionSchema)["Type"];
 
-export const byteOffsetSchema = Schema.Int.check(
-  Schema.isBetween({ minimum: 0, maximum: maxUint32 }),
-);
-
-export const safeOffsetSchema = Schema.Int.check(
-  Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
-);
 export const PdfCoreSignatureAnalysisSchema = Schema.Literals([
   "scan",
   "dictionaries",

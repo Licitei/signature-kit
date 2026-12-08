@@ -3,11 +3,8 @@ import {
   MAX_PDF_CORE_SIGNATURE_CONTENTS,
   PdfCoreBoxSchema,
   PdfCoreObjectRefSchema,
-  byteOffsetSchema,
-  maxUint32,
-  pageIndexSchema,
-  safeOffsetSchema,
 } from "./config.js";
+import { byteOffsetSchema, maxUint32, pageIndexSchema, safeOffsetSchema } from "./integers.js";
 
 export const PdfCoreTextFormatSchema = Schema.Literals(["text", "markdown"]);
 export type PdfCoreTextFormat = (typeof PdfCoreTextFormatSchema)["Type"];
