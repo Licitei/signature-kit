@@ -141,7 +141,7 @@ fn top_dict(matrix: &[u8], glyphs: usize, offsets: [usize; 4]) -> Option<Vec<u8>
     Some(dict)
 }
 
-pub(crate) fn subset(face: &Face<'_>, entries: &[(char, u16)], name: &str) -> Option<Vec<u8>> {
+pub(crate) fn subset(face: &Face<'_>, entries: &[(String, u16)], name: &str) -> Option<Vec<u8>> {
     let cff = face.table(*b"CFF ")?;
     if cff.first() != Some(&1) {
         return None;

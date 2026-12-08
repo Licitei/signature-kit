@@ -137,6 +137,89 @@ export class ShapeElement<out Msg, out R = never> extends PdfVoid<Msg, R, "shape
   }
 }
 
+export class ColumnsElement<out Msg, out R = never> extends PdfElement<Msg, R, "columns"> {
+  declare readonly "~With"?: ColumnsElement<Msg, R | this["~Add"]>;
+  count(value: number): this {
+    return this.prop("count", value);
+  }
+  gap(value: number): this {
+    return this.prop("gap", value);
+  }
+  balance(value: boolean): this {
+    return this.prop("balance", value);
+  }
+}
+
+export class HeadingElement<out Msg, out R = never> extends PdfElement<Msg, R, "heading"> {
+  declare readonly "~With"?: HeadingElement<Msg, R | this["~Add"]>;
+  id(value: string): this {
+    return this.prop("id", value);
+  }
+  level(value: number): this {
+    return this.prop("level", value);
+  }
+  outline(value: string): this {
+    return this.prop("outline", value);
+  }
+}
+
+export class TocElement<out Msg, out R = never> extends PdfVoid<Msg, R, "toc"> {
+  declare readonly "~With"?: TocElement<Msg, R | this["~Add"]>;
+  depth(value: number): this {
+    return this.prop("depth", value);
+  }
+}
+
+export class PageRefElement<out Msg, out R = never> extends PdfVoid<Msg, R, "pageRef"> {
+  declare readonly "~With"?: PageRefElement<Msg, R | this["~Add"]>;
+  target(value: string): this {
+    return this.prop("target", value);
+  }
+}
+
+export class LeaderElement<out Msg, out R = never> extends PdfVoid<Msg, R, "leader"> {
+  declare readonly "~With"?: LeaderElement<Msg, R | this["~Add"]>;
+  character(value: string): this {
+    return this.prop("character", value);
+  }
+}
+
+export class MarkElement<out Msg, out R = never> extends PdfVoid<Msg, R, "mark"> {
+  declare readonly "~With"?: MarkElement<Msg, R | this["~Add"]>;
+  id(value: string): this {
+    return this.prop("id", value);
+  }
+  level(value: number): this {
+    return this.prop("level", value);
+  }
+  title(value: string): this {
+    return this.prop("title", value);
+  }
+}
+
+export class FieldElement<out Msg, out R = never, out Tag extends string = string> extends PdfVoid<
+  Msg,
+  R,
+  Tag
+> {
+  declare readonly "~With"?: FieldElement<Msg, R | this["~Add"], Tag>;
+  name(value: string): this {
+    return this.prop("name", value);
+  }
+  value(value: string): this {
+    return this.prop("value", value);
+  }
+  checked(value: boolean): this {
+    return this.prop("checked", value);
+  }
+  multiline(value: boolean): this {
+    return this.prop("multiline", value);
+  }
+  fontSize(value: number): this {
+    return this.prop("fontSize", value);
+  }
+}
+
 export class SvgElement<out Msg, out R = never> extends PdfVoid<Msg, R, "svg"> {
   declare readonly "~With"?: SvgElement<Msg, R | this["~Add"]>;
   source(value: string): this {
@@ -202,9 +285,10 @@ const Containers = Schema.Literals([
   "thead",
   "table",
   "item",
+  "footnote",
 ]);
 type Container = typeof Containers.Type;
-const Voids = Schema.Literals(["rule", "pageBreak", "pageNumber", "totalPages", "br"]);
+const Voids = Schema.Literals(["rule", "pageBreak", "pageNumber", "totalPages", "br", "hyphen"]);
 type Void = typeof Voids.Type;
 
 export type Tags<Msg> = {
@@ -226,6 +310,14 @@ export type Tags<Msg> = {
   readonly svg: SvgElement<Msg>;
   readonly code: CodeElement<Msg>;
   readonly fragment: FragmentElement<Msg>;
+  readonly columns: View.Shorthand<ColumnsElement<Msg>>;
+  readonly heading: View.Shorthand<HeadingElement<Msg>>;
+  readonly toc: TocElement<Msg>;
+  readonly pageRef: PageRefElement<Msg>;
+  readonly leader: LeaderElement<Msg>;
+  readonly mark: MarkElement<Msg>;
+  readonly textField: FieldElement<Msg, never, "textField">;
+  readonly checkbox: FieldElement<Msg, never, "checkbox">;
 };
 
 export interface Elements extends View.Elements {
@@ -255,7 +347,9 @@ const tags: Tags<never> = {
   thead: container("thead"),
   table: container("table"),
   item: container("item"),
+  footnote: container("footnote"),
   rule: new PdfVoid("rule"),
+  hyphen: new PdfVoid("hyphen"),
   pageBreak: new PdfVoid("pageBreak"),
   pageNumber: new PdfVoid("pageNumber"),
   totalPages: new PdfVoid("totalPages"),
@@ -274,6 +368,14 @@ const tags: Tags<never> = {
   svg: new SvgElement("svg"),
   code: new CodeElement("code"),
   fragment: new FragmentElement("fragment"),
+  columns: View.shorthand(new ColumnsElement("columns")),
+  heading: View.shorthand(new HeadingElement("heading")),
+  toc: new TocElement("toc"),
+  pageRef: new PageRefElement("pageRef"),
+  leader: new LeaderElement("leader"),
+  mark: new MarkElement("mark"),
+  textField: new FieldElement("textField"),
+  checkbox: new FieldElement("checkbox"),
 };
 
 export const vocabulary: View.Vocabulary<Elements> = { name, tags };
@@ -325,6 +427,32 @@ const inlines = (
       const control = inlineControls[node.tag];
       if (control !== undefined) {
         out.push({ kind: control, style: { ...style, ...record(node.props.style) } });
+        continue;
+      }
+      if (node.tag === "hyphen") {
+        out.push("\u00ad");
+        continue;
+      }
+      if (node.tag === "pageRef") {
+        out.push({
+          kind: "pageRef",
+          target: node.props.target,
+          style: { ...style, ...record(node.props.style) },
+        });
+        continue;
+      }
+      if (node.tag === "leader") {
+        out.push({
+          kind: "leader",
+          style: { ...style, ...record(node.props.style) },
+          ...optional("character", node.props.character),
+        });
+        continue;
+      }
+      if (node.tag === "footnote") {
+        const content: unknown[] = [];
+        yield* inlines(node.children, record(node.props.style), undefined, content);
+        out.push({ kind: "footnote", content, style: { ...style } });
         continue;
       }
       if (node.tag !== "span" && node.tag !== "link") {
@@ -466,6 +594,63 @@ const lower = (
         };
       case "pageBreak":
         return { kind: "pageBreak", style: {} };
+      case "columns":
+        return {
+          kind: "columns",
+          style,
+          count: props.count ?? 2,
+          ...optional("columnGap", props.gap),
+          ...optional("balance", props.balance),
+          children: yield* lowerAll(node.children),
+        };
+      case "mark":
+        return {
+          kind: "mark",
+          style: {},
+          id: props.id,
+          ...optional("level", props.level),
+          ...optional("title", props.title),
+        };
+      case "heading": {
+        const runs: unknown[] = [];
+        yield* inlines(node.children, {}, undefined, runs);
+        const level = typeof props.level === "number" ? props.level : 1;
+        const title =
+          typeof props.outline === "string"
+            ? props.outline
+            : runs.map((run) => (typeof run === "string" ? run : text(run))).join("");
+        return {
+          kind: "view",
+          style: { direction: "column", keepTogether: true, keepWithNext: true },
+          children: [
+            {
+              kind: "mark",
+              style: {},
+              id: props.id ?? slug(title),
+              level,
+              title: title.trim(),
+            },
+            { kind: "text", style: { ...headingStyle(level), ...style }, runs },
+          ],
+        };
+      }
+      case "toc":
+        return { kind: "toc", depth: props.depth ?? 2, style };
+      case "textField":
+      case "checkbox":
+        return {
+          kind: "field",
+          fieldType: node.tag === "checkbox" ? "checkbox" : "text",
+          name: props.name,
+          style:
+            node.tag === "checkbox"
+              ? { width: 12, height: 12, ...style }
+              : { height: 22, ...style },
+          ...optional("value", props.value),
+          ...optional("checked", props.checked),
+          ...optional("multiline", props.multiline),
+          ...optional("fontSize", props.fontSize),
+        };
       default:
         return yield* invalid(`<${node.tag}> is not a block element`);
     }
@@ -509,6 +694,92 @@ const section = (
     };
   });
 
+const text = (run: unknown): string => {
+  const value = record(run);
+  return typeof value.text === "string" ? value.text : "";
+};
+
+const slug = (title: string): string =>
+  `h-${
+    title
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 96) || "section"
+  }`;
+
+const headingStyle = (level: number): Record<string, unknown> =>
+  level <= 1
+    ? { fontSize: 17, fontWeight: 600, lineHeight: 1.2, margin: [14, 0, 6, 0] }
+    : level === 2
+      ? { fontSize: 13, fontWeight: 600, lineHeight: 1.25, margin: [10, 0, 4, 0] }
+      : { fontSize: 11, fontWeight: 600, lineHeight: 1.3, margin: [6, 0, 2, 0] };
+
+type Entry = { readonly id: string; readonly level: number; readonly title: string };
+
+const visit = (value: unknown, found: Entry[]): void => {
+  if (Array.isArray(value)) {
+    for (const item of value) visit(item, found);
+    return;
+  }
+  if (!Predicate.isReadonlyObject(value)) return;
+  const node = record(value);
+  if (
+    node.kind === "mark" &&
+    typeof node.id === "string" &&
+    typeof node.level === "number" &&
+    node.level > 0
+  ) {
+    found.push({
+      id: node.id,
+      level: node.level,
+      title: typeof node.title === "string" ? node.title : node.id,
+    });
+  }
+  for (const key of ["children", "items", "header", "rows"]) visit(node[key], found);
+};
+
+const tocEntry = (entry: Entry, style: Record_) => ({
+  kind: "text",
+  style: {
+    padding: [0, 0, 0, (entry.level - 1) * 14],
+    margin: [entry.level === 1 ? 5 : 1, 0, 0, 0],
+    fontWeight: entry.level === 1 ? 600 : 400,
+    fontVariantNumeric: ["tabular-nums"],
+    ...style,
+  },
+  runs: [
+    { kind: "span", text: entry.title, style: {}, href: `#${entry.id}` },
+    "\u2002",
+    { kind: "leader", style: { color: "muted", fontWeight: 400 } },
+    "\u2002",
+    { kind: "pageRef", target: entry.id, style: { fontWeight: 400 } },
+  ],
+});
+
+const fillToc = (value: unknown, entries: readonly Entry[]): unknown => {
+  if (Array.isArray(value)) return value.map((item) => fillToc(item, entries));
+  if (!Predicate.isReadonlyObject(value)) return value;
+  const node = record(value);
+  if (node.kind === "toc") {
+    const depth = typeof node.depth === "number" ? node.depth : 2;
+    return {
+      kind: "view",
+      style: { direction: "column", gap: 2 },
+      children: entries
+        .filter((entry) => entry.level <= depth)
+        .map((entry) => tocEntry(entry, record(node.style))),
+    };
+  }
+  const next: Record<string, unknown> = { ...node };
+  for (const key of ["children", "items", "header", "rows"]) {
+    if (key in node) next[key] = fillToc(node[key], entries);
+  }
+  return next;
+};
+
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
 export const lowerTree = Effect.fn("lowerTree")(function* (nodes: ReadonlyArray<Tree>) {
@@ -521,8 +792,13 @@ export const lowerTree = Effect.fn("lowerTree")(function* (nodes: ReadonlyArray<
     if (node.tag !== "page") return yield* invalid(`<${node.tag}> must be inside a page`);
     pages.push(yield* section(node));
   }
+  const entries: Entry[] = [];
+  for (const page of pages) visit(record(page).body, entries);
   return yield* Schema.decodeUnknownEffect(DocumentSchema, { onExcessProperty: "error" })({
-    pages,
+    pages: pages.map((page) => {
+      const value = record(page);
+      return { ...value, body: fillToc(value.body, entries) };
+    }),
   }).pipe(Effect.mapError(({ issue }) => invalid(formatIssue(issue))));
 });
 

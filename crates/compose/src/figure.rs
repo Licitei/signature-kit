@@ -44,7 +44,7 @@ pub(crate) fn layout<'doc>(
                 Ok(drawing_block(width, height, drawing))
             }
             Graphic::Code(code) => code_block(code, width, fixed),
-            Graphic::Chart(spec) => chart::layout(layout.fonts, spec, width, fixed),
+            Graphic::Chart(spec) => chart::layout(layout.typesetter(), spec, width, fixed),
         }
     }
 }

@@ -18,7 +18,7 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 - `@signature-kit/engine/compose` — typed component functions and the Effect composition API.
 - `@signature-kit/engine/graphics` — charts, sparklines, KPI tiles, SVG logos, QR Codes and bar codes as compose nodes.
 - `@signature-kit/engine/templates` — Portuguese contract, signature evidence report, and receipt examples.
-- `@signature-kit/engine/wasm/compose` — browser and file layers for `compose.wasm`. The runtime loads composition assets on the first compose request. Documents with charts, SVG or codes use `compose-graphics.wasm` instead, which the runtime loads only when such a document is composed; documents without graphics never download it.
+- `@signature-kit/engine/wasm/compose` — browser and file layers for `compose.wasm`. The runtime loads composition assets on the first compose request. Documents with charts, SVG, codes or typography features use `compose-full.wasm` instead. The runtime loads it only when such a document is composed, so documents without those features never download it. These features are hyphenation, `textWrap: "pretty"`, OpenType variants, `lang`, `baselineShift`, footnotes, page references, leaders, columns, outline marks, form fields, attachments, and `subject`, `keywords` or `language` metadata.
 
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the option and inspection schemas.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
@@ -144,7 +144,7 @@ Unknown node types fall back to their children.
 - Colors follow a validated categorical order. A single series uses the theme `accent`. `palette: "monochrome"` and `patterns: true` add hatch patterns so that series stay distinct in black and white.
 - `Sparkline` and `KpiTile` cover dashboard rows. `Legend` is exported for custom layouts.
 - `Svg(source)` parses an SVG subset into the same vector drawing that `drawing` nodes use. The subset covers paths, shapes, groups, `use`, transforms, linear and radial gradients, clip paths, opacity and CSS classes. Company logos stay vectors. Text, images, scripts, external references and oversized input are rejected with a typed `ComposeError`.
-- These nodes run in the separate `compose-graphics.wasm` engine, loaded on demand. The signing engine does not include them, so a signature badge cannot contain them.
+- These nodes run in the separate `compose-full.wasm` engine, loaded on demand. The signing engine does not include them, so a signature badge cannot contain them.
 - `QrCode(data, { errorCorrection })` writes QR Codes in byte, alphanumeric or numeric mode at levels L, M, Q and H. Non-ASCII text is marked with ECI UTF-8. `Barcode(data, { symbology })` writes Code 128, EAN-13 (it computes the check digit for the printed text) and ITF.
 
 `@signature-kit/engine/pdf-graphics` exposes the same components as Effect UI view functions (`Chart(h, spec)`, `KpiTile(h, spec)`, `Sparkline`, `QrCode`, `Barcode`). `pdf-ui` adds `h.svg.source(svg)` and `h.code.symbology(...).data(...)` leaf elements.
@@ -859,7 +859,7 @@ Fuzzing uses `cargo-fuzz` on nightly from `crates/pdf` (`cargo +nightly fuzz run
 - `lazy`: drives the range-request planner on the input bytes and asserts every planned range is in bounds, accepted, and that lazy text equals eager text whenever the lazy path answers.
 - `decoders`: filter chains and functions of a single indirect object, raw inflate, CCITT, PNG, CMaps, font programs, Type 1 glyphs, the RC4 and AES ciphers, the content lexer and the object parser.
 
-`bun run build` compiles the WASM crate for `wasm32-unknown-unknown` using the root toolchain pin and Rust `opt-level = 2` (the `build-wasm` Nx target), shrinks each module with Binaryen `wasm-opt -O3`, and copies the tools engine to `dist/wasm/signature-kit.wasm`, the signing engine to `dist/wasm/signature-kit-signing.wasm`, compose to `dist/wasm/compose.wasm`, and compose with the `graphics` feature to `dist/wasm/compose-graphics.wasm`. It requires a Rust toolchain with that target installed. The size test caps each PDF engine on its own. The [WASM optimization comparison](docs/signing-performance.md#wasm-optimization-comparison) records the size and runtime trade-offs.
+`bun run build` compiles the WASM crate for `wasm32-unknown-unknown` using the root toolchain pin and Rust `opt-level = 2` (the `build-wasm` Nx target), shrinks each module with Binaryen `wasm-opt -O3`, and copies the tools engine to `dist/wasm/signature-kit.wasm`, the signing engine to `dist/wasm/signature-kit-signing.wasm`, compose to `dist/wasm/compose.wasm`, and compose with the `full` feature (graphics and typography) to `dist/wasm/compose-full.wasm`. It requires a Rust toolchain with that target installed. The size test caps each PDF engine on its own. The [WASM optimization comparison](docs/signing-performance.md#wasm-optimization-comparison) records the size and runtime trade-offs.
 
 ## License
 

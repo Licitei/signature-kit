@@ -13,8 +13,9 @@ publish = false
 
 [features]
 default = ["photo"]
-graphics = []
+graphics = ["typography"]
 photo = []
+typography = []
 
 [dependencies]
 signature-kit-font = { path = "../font" }
