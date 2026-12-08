@@ -8,6 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import * as asn1js from "asn1js";
 import * as pki from "pkijs";
 import {
   A1Sessions,
@@ -395,4 +396,50 @@ it.live("keeps DSS and document timestamps permitted under a P=1 certification",
       expect(comparison.reasons).not.toContain("mdpViolation");
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+const otherSigners = (issuer: Uint8Array, count: number) =>
+  Effect.promise(async () => {
+    const authority = pki.Certificate.fromBER(new Uint8Array(issuer));
+    const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+      "sign",
+      "verify",
+    ]);
+    return Promise.all(
+      Array.from({ length: count }, async (_, index) => {
+        const certificate = new pki.Certificate();
+        certificate.version = 2;
+        certificate.serialNumber = new asn1js.Integer({ value: 10_000 + index });
+        certificate.issuer.typesAndValues.push(...authority.subject.typesAndValues);
+        certificate.subject.typesAndValues.push(
+          new pki.AttributeTypeAndValue({
+            type: "2.5.4.3",
+            value: new asn1js.Utf8String({ value: `Bidder ${index}` }),
+          }),
+        );
+        certificate.notBefore.value = new Date("2020-01-01T00:00:00.000Z");
+        certificate.notAfter.value = new Date("2040-01-01T00:00:00.000Z");
+        await certificate.subjectPublicKeyInfo.importKey(keys.publicKey);
+        await certificate.sign(keys.privateKey, "SHA-256");
+        return new Uint8Array(certificate.toSchema().toBER(false));
+      }),
+    );
+  });
+
+it.live("trusts a signature whose DSS carries the certificates of 120 other signers", () =>
+  Effect.gen(function* () {
+    const pdf = yield* PdfSignatures;
+    const verification = yield* PdfVerification;
+    const [ca, signer] = yield* Effect.all([
+      validationFixture("ca.der"),
+      validationFixture("signer.der"),
+    ]);
+    const signed = yield* signedRevision;
+    const bidders = yield* otherSigners(ca, 120);
+    const certificates = bidders.flatMap((bidder) => [bidder, signer, ca]);
+    expect(certificates.length).toBeGreaterThan(256);
+    const revision = yield* pdf.addValidationData(signed, { certificates, ocsp: [], crls: [] });
+    const [signature] = (yield* verification.verify(revision, { trust: [ca] })).signatures;
+    expect(signature).toMatchObject({ integrity: "valid", trust: "trusted" });
+  }).pipe(Effect.provide(layer)),
 );
