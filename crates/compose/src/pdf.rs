@@ -11,12 +11,18 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
+use crate::catalog::{self, Destination};
 use crate::draw::{Canvas, IDENTITY, Matrix, Resources, State, clip, concat};
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 use crate::photo::{Index as PhotoIndex, Painter};
-use crate::spec::{PathCommand, TextStyle, link_allowed};
+use crate::spec::{
+    Document, Field, FieldKind, LANGUAGE_ENGLISH, LANGUAGE_PORTUGUESE, PathCommand, TextStyle,
+    link_allowed,
+};
 use crate::text::{Letter, Line, Symbol, glyph};
+
+const HYPHEN_TEXT: &str = "\u{00AD}";
 
 #[derive(Clone, Copy)]
 enum AnchorKind {
@@ -33,18 +39,36 @@ enum ImageFit {
 #[derive(Debug)]
 struct Writer<'data> {
     adjustments: HashMap<u64, String>,
+    destinations: BTreeMap<&'data str, Destination>,
     faces: &'data [Face<'data>],
     fields: BTreeMap<String, u32>,
     fitted_faces: BTreeSet<usize>,
+    form_font: Option<u32>,
     glyphs: Vec<GlyphSet>,
     images: &'data [Image<'data>],
     inherited: f64,
+    language: u8,
     links: &'data [&'data str],
     matrix: Matrix,
     opacities: BTreeMap<u16, u32>,
+    pages: Vec<u32>,
     pdf: Composition,
     photos: Painter<'data>,
+    references: &'data [&'data str],
     resources: Resources,
+}
+
+#[derive(Debug, Default)]
+struct Group {
+    rise: f64,
+    style: Option<TextStyle>,
+    wrapped: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pen {
+    bonus: f64,
+    origin: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,7 +113,11 @@ impl Writer<'_> {
             push_glyph(
                 out,
                 &mut hex,
-                self.cid(0, character, glyph(face, character)?)?,
+                self.cid(
+                    0,
+                    character.encode_utf8(&mut [0_u8; 4]),
+                    glyph(face, character)?,
+                )?,
             );
         }
         close_glyphs(out, &mut hex);
@@ -109,13 +137,24 @@ impl Writer<'_> {
         Ok(Some(annotation))
     }
 
-    fn cid(&mut self, font: usize, character: char, glyph: u16) -> Outcome<u16> {
+    fn cid(&mut self, font: usize, text: &str, glyph: u16) -> Outcome<u16> {
         let set = self
             .glyphs
             .get_mut(font)
             .ok_or_else(|| Failure::request("Unknown glyph set"))?;
-        set.cid(character, glyph)
+        set.cid(text, glyph)
             .ok_or_else(|| Failure::limit("Too many unique glyphs"))
+    }
+
+    fn close_group(out: &mut String, hex: &mut bool, state: &mut Group) {
+        if state.style.take().is_some() {
+            close_glyphs(out, hex);
+            out.push_str("] TJ ET\n");
+            if state.wrapped {
+                out.push_str("EMC\n");
+                state.wrapped = false;
+            }
+        }
     }
 
     fn counter_width(&self, style: TextStyle, number: &str) -> Outcome<f64> {
@@ -131,6 +170,127 @@ impl Writer<'_> {
             width += advance * style.size / 1_000.0_f64;
         }
         Ok(width)
+    }
+
+    fn destination(&self, uri: &str) -> Outcome<Option<String>> {
+        let Some(id) = uri.strip_prefix('#') else {
+            return Ok(None);
+        };
+        if cfg!(not(feature = "typography")) {
+            return Err(Failure::request("Unknown link target"));
+        }
+        let target = self
+            .destinations
+            .get(id)
+            .ok_or_else(|| Failure::request("Unknown link target"))?;
+        Ok(Some(catalog::explicit(&self.pages, *target)))
+    }
+
+    fn emit(
+        &mut self,
+        out: &mut String,
+        hex: &mut bool,
+        page: PageContext,
+        line: &Line,
+        letter: &Letter,
+        cursor: Pen,
+    ) -> Outcome<f64> {
+        let Pen { bonus, origin: x } = cursor;
+        let style = letter.style;
+        let em = 1_000.0_f64 / style.size;
+        let natural_glyph = letter.advance - style.tracking;
+        let (natural, intended) = match letter.symbol {
+            Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen(_) => {
+                let mut buffer = [0_u8; 16];
+                let text = symbol_text(letter.symbol, &mut buffer);
+                push_glyph(out, hex, self.cid(style.face, text, letter.glyph)?);
+                let space = if letter.symbol == Symbol::Character(' ') {
+                    line.stretch
+                } else {
+                    0.0_f64
+                };
+                (natural_glyph, letter.advance + space)
+            }
+            Symbol::Counter(_) | Symbol::Reference(..) => {
+                let number = self.number(page, letter.symbol)?.unwrap_or_default();
+                let face = self
+                    .faces
+                    .get(style.face)
+                    .ok_or_else(|| Failure::request("Unknown page counter font"))?;
+                let mut width = 0.0_f64;
+                for character in number.chars() {
+                    let gid = glyph(face, character)?;
+                    width += face
+                        .width(gid)
+                        .ok_or_else(|| Failure::request("Missing page counter width"))?
+                        / em;
+                    let cid = self.cid(style.face, character.encode_utf8(&mut [0_u8; 4]), gid)?;
+                    push_glyph(out, hex, cid);
+                }
+                (width, width + style.tracking)
+            }
+            Symbol::Leader(character, _) => {
+                let total = letter.advance + bonus;
+                let natural = self.leader(out, hex, letter, character, x, total)?;
+                (natural, total)
+            }
+        };
+        let difference = intended - natural;
+        if difference.abs() > 0.000_1_f64 {
+            close_glyphs(out, hex);
+            self.adjustment(out, -difference * em);
+        }
+        Ok(x + intended + letter.kern)
+    }
+
+    fn field(&mut self, page: PageContext, area: Area, field: &Field<'_>) -> Outcome<u32> {
+        if cfg!(not(feature = "typography")) {
+            return Err(Failure::request(
+                "Form fields are not part of this engine build",
+            ));
+        }
+        let annotation = match field.kind {
+            FieldKind::Checkbox => {
+                catalog::checkbox(&mut self.pdf, (page.reference, page.height), area, field)
+            }
+            FieldKind::Text => {
+                let font = *self.form_font.get_or_insert_with(|| self.pdf.reserve());
+                self.prefill(0)?;
+                let face = self
+                    .faces
+                    .first()
+                    .ok_or_else(|| Failure::request("Missing field font"))?;
+                let mut lines = Vec::new();
+                for text in field.value.split('\n') {
+                    let mut encoded = String::new();
+                    for character in text.chars().filter(|character| !character.is_control()) {
+                        let cid = self.cid(
+                            0,
+                            character.encode_utf8(&mut [0_u8; 4]),
+                            glyph(face, character)?,
+                        )?;
+                        let _written: FmtResult = write!(encoded, "{cid:04X}");
+                    }
+                    lines.push(encoded);
+                }
+                catalog::text_field(
+                    &mut self.pdf,
+                    (page.reference, page.height),
+                    area,
+                    field,
+                    font,
+                    &lines,
+                )
+            }
+        };
+        if self
+            .fields
+            .insert(String::from(field.name), annotation)
+            .is_some()
+        {
+            return Err(Failure::request("Field names must be unique"));
+        }
+        Ok(annotation)
     }
 
     fn font(&mut self, index: usize, face: &Face<'_>, glyphs: &GlyphSet) -> Outcome<u32> {
@@ -179,7 +339,16 @@ impl Writer<'_> {
             let _written: FmtResult = write!(widths, "{width:.5} ");
         }
         let descendant = self.pdf.add(format!("<< /Type /Font /Subtype /{subtype} /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {descriptor} 0 R /W [1 [{widths}]] {gid_map} >>"));
-        Ok(self.pdf.add(format!("<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{descendant} 0 R] /ToUnicode {cmap} 0 R >>")))
+        let body = format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{descendant} 0 R] /ToUnicode {cmap} 0 R >>"
+        );
+        if index == 0
+            && let Some(number) = self.form_font
+        {
+            self.pdf.set(number, body);
+            return Ok(number);
+        }
+        Ok(self.pdf.add(body))
     }
 
     fn inline_links(
@@ -189,20 +358,12 @@ impl Writer<'_> {
         line: &Line,
         annotations: &mut Vec<u32>,
     ) -> Outcome<()> {
-        let current = page.number.to_string();
-        let total = page.total.to_string();
-        let mut reduction = 0.0_f64;
-        for letter in &line.letters {
-            if let Symbol::Counter(kind) = letter.symbol {
-                let text = if kind == 3 { &current } else { &total };
-                reduction += letter.advance - self.counter_width(letter.style, text)?;
-            }
-        }
-        let mut x = line_origin(area.x, line, reduction);
+        let pen = self.pen(page, area.x, line)?;
+        let mut x = pen.origin;
         let mut spans: Vec<(u32, f64, f64)> = Vec::new();
         for letter in &line.letters {
             let at = x;
-            x = pen_after(self, line, letter, x, &current, &total)?;
+            x = pen_after(self, page, line, letter, x, pen.bonus)?;
             let target = letter.style.link;
             if target == 0 {
                 continue;
@@ -227,7 +388,7 @@ impl Writer<'_> {
                 width: to - from,
                 height: line.height,
             };
-            annotations.push(self.link(page.height, rect, uri));
+            annotations.push(self.link(page.height, rect, uri)?);
         }
         Ok(())
     }
@@ -331,8 +492,10 @@ impl Writer<'_> {
                 if !link_allowed(uri) {
                     return Err(Failure::request("Unsupported link URI"));
                 }
-                annotations.push(self.link(page.height, area, uri));
+                annotations.push(self.link(page.height, area, uri)?);
             }
+            Paint::Field(field) => annotations.push(self.field(page, area, field)?),
+            Paint::Mark(_) => {}
             Paint::Anchor(name, field) => {
                 let kind = if *field {
                     AnchorKind::SignatureField
@@ -354,33 +517,125 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn link(&mut self, height: f64, area: Area, uri: &str) -> u32 {
+    fn leader(
+        &mut self,
+        out: &mut String,
+        hex: &mut bool,
+        letter: &Letter,
+        character: char,
+        x: f64,
+        total: f64,
+    ) -> Outcome<f64> {
+        if cfg!(not(feature = "typography")) {
+            return Err(Failure::request(
+                "Leaders are not part of this engine build",
+            ));
+        }
+        let style = letter.style;
+        let em = 1_000.0_f64 / style.size;
+        let face = self
+            .faces
+            .get(style.face)
+            .ok_or_else(|| Failure::request("Unknown font face"))?;
+        let width = face
+            .width(letter.glyph)
+            .ok_or_else(|| Failure::request("Missing glyph width"))?
+            / em;
+        let pitch = (width + style.size * 0.25_f64).max(style.size * 0.4_f64);
+        let margin = style.size * 0.3_f64;
+        let mut dot = ((x + margin) / pitch).ceil() * pitch;
+        let end = x + total - margin - width;
+        let mut current = x;
+        let mut count = 0_u32;
+        let cid = self.cid(
+            style.face,
+            character.encode_utf8(&mut [0_u8; 4]),
+            letter.glyph,
+        )?;
+        while dot <= end && count < 4_000 {
+            let gap = dot - current;
+            if gap.abs() > 0.000_1_f64 {
+                close_glyphs(out, hex);
+                self.adjustment(out, -gap * em);
+            }
+            push_glyph(out, hex, cid);
+            current = dot + width;
+            dot += pitch;
+            count = count.saturating_add(1);
+        }
+        Ok(current - x)
+    }
+
+    fn link(&mut self, height: f64, area: Area, uri: &str) -> Outcome<u32> {
         let rect = pdf_rect(height, area);
+        if let Some(destination) = self.destination(uri)? {
+            return Ok(self.pdf.add(format!(
+                "<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /Dest {destination} >>"
+            )));
+        }
         let encoded = literal_bytes(uri);
-        self.pdf.add(format!("<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>"))
+        Ok(self.pdf.add(format!("<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>")))
+    }
+
+    fn number(&self, page: PageContext, symbol: Symbol) -> Outcome<Option<String>> {
+        match symbol {
+            Symbol::Counter(3) => Ok(Some(page.number.to_string())),
+            Symbol::Counter(_) => Ok(Some(page.total.to_string())),
+            Symbol::Reference(reference, _) => {
+                let id = usize::try_from(reference)
+                    .ok()
+                    .and_then(|position| position.checked_sub(1))
+                    .and_then(|position| self.references.get(position))
+                    .ok_or_else(|| Failure::request("Unknown page reference"))?;
+                let target = self
+                    .destinations
+                    .get(id)
+                    .ok_or_else(|| Failure::request("Unknown page reference"))?;
+                Ok(Some(target.page.saturating_add(1).to_string()))
+            }
+            Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen(_) | Symbol::Leader(..) => {
+                Ok(None)
+            }
+        }
+    }
+
+    fn open_group(&self, out: &mut String, style: TextStyle, x: f64, y: f64, state: &mut Group) {
+        if cfg!(feature = "typography")
+            && style.language != 0
+            && style.language != self.language
+            && let Some(tag) = language_tag(style.language)
+        {
+            let _written: FmtResult = writeln!(out, "/Span << /Lang ({tag}) >> BDC");
+            state.wrapped = true;
+        }
+        let [red, green, blue] = rgb(style.color);
+        let _written: FmtResult = write!(
+            out,
+            "BT /F{} {:.4} Tf {red:.5} {green:.5} {blue:.5} rg ",
+            style.face, style.size
+        );
+        if cfg!(feature = "typography") && (style.rise - state.rise).abs() > 0.000_1_f64 {
+            let _rise: FmtResult = write!(out, "{:.4} Ts ", style.rise);
+            state.rise = style.rise;
+        }
+        let _matrix: FmtResult = writeln!(out, "1 0 0 1 {x:.4} {y:.4} Tm [");
+        state.style = Some(style);
     }
 
     fn paint_rules(
         &self,
         out: &mut String,
+        page: PageContext,
         baseline: f64,
         origin: f64,
         line: &Line,
-        current: &str,
-        total: &str,
     ) -> Outcome<()> {
-        let mut reduction = 0.0_f64;
-        for letter in &line.letters {
-            if let Symbol::Counter(kind) = letter.symbol {
-                let text = if kind == 3 { current } else { total };
-                reduction += letter.advance - self.counter_width(letter.style, text)?;
-            }
-        }
-        let mut x = line_origin(origin, line, reduction);
+        let pen = self.pen(page, origin, line)?;
+        let mut x = pen.origin;
         let mut span: Option<(f64, TextStyle)> = None;
         for letter in &line.letters {
             let at = x;
-            x = pen_after(self, line, letter, x, current, total)?;
+            x = pen_after(self, page, line, letter, x, pen.bonus)?;
             if letter.style.decoration() == 0 {
                 if let Some((from, style)) = span.take() {
                     rule(out, self, baseline, from, at, style)?;
@@ -403,6 +658,30 @@ impl Writer<'_> {
         Ok(())
     }
 
+    fn pen(&self, page: PageContext, origin: f64, line: &Line) -> Outcome<Pen> {
+        let mut reduction = 0.0_f64;
+        let mut leader = false;
+        for letter in &line.letters {
+            if cfg!(feature = "typography") && matches!(letter.symbol, Symbol::Leader(..)) {
+                leader = true;
+            }
+            if let Some(text) = self.number(page, letter.symbol)? {
+                reduction += letter.advance - self.counter_width(letter.style, &text)?;
+            }
+        }
+        Ok(if leader {
+            Pen {
+                bonus: reduction,
+                origin,
+            }
+        } else {
+            Pen {
+                bonus: 0.0_f64,
+                origin: line_origin(origin, line, reduction),
+            }
+        })
+    }
+
     fn photo(
         &mut self,
         out: &mut String,
@@ -417,6 +696,24 @@ impl Writer<'_> {
         Ok(())
     }
 
+    fn prefill(&mut self, index: usize) -> Outcome<()> {
+        if !self.fitted_faces.insert(index) {
+            return Ok(());
+        }
+        let face = self
+            .faces
+            .get(index)
+            .ok_or_else(|| Failure::request("Unknown font face"))?;
+        for character in (' '..='~').chain(
+            "\u{00c0}\u{00c1}\u{00c2}\u{00c3}\u{00c7}\u{00c9}\u{00ca}\u{00cd}\u{00d3}\u{00d4}\u{00d5}\u{00da}\u{00dc}\u{00e0}\u{00e1}\u{00e2}\u{00e3}\u{00e7}\u{00e9}\u{00ea}\u{00ed}\u{00f3}\u{00f4}\u{00f5}\u{00fa}\u{00fc}\u{00b7}\u{2026}".chars(),
+        ) {
+            if let Some(gid) = face.glyph(character) {
+                let _cid = self.cid(index, character.encode_utf8(&mut [0_u8; 4]), gid)?;
+            }
+        }
+        Ok(())
+    }
+
     fn text(
         &mut self,
         out: &mut String,
@@ -426,103 +723,48 @@ impl Writer<'_> {
     ) -> Outcome<()> {
         if line.fitted {
             for letter in &line.letters {
-                if self.fitted_faces.insert(letter.style.face) {
-                    let face = self
-                        .faces
-                        .get(letter.style.face)
-                        .ok_or_else(|| Failure::request("Unknown font face"))?;
-                    for character in (' '..='~').chain(
-                        "\u{00c0}\u{00c1}\u{00c2}\u{00c3}\u{00c7}\u{00c9}\u{00ca}\u{00cd}\u{00d3}\u{00d4}\u{00d5}\u{00da}\u{00dc}\u{00e0}\u{00e1}\u{00e2}\u{00e3}\u{00e7}\u{00e9}\u{00ea}\u{00ed}\u{00f3}\u{00f4}\u{00f5}\u{00fa}\u{00fc}\u{00b7}\u{2026}".chars()
-                    ) {
-                        if let Some(gid) = face.glyph(character) {
-                            let _cid = self.cid(letter.style.face, character, gid)?;
-                        }
-                    }
-                }
+                self.prefill(letter.style.face)?;
             }
         }
         let y = page.height - area.y - line.baseline();
-        let mut previous: Option<TextStyle> = None;
+        let pen = self.pen(page, area.x, line)?;
+        let mut x = pen.origin;
         let mut hex = false;
-        let current = page.number.to_string();
-        let total = page.total.to_string();
-        let counter = |kind| {
-            if kind == 3 {
-                current.as_str()
-            } else {
-                total.as_str()
-            }
-        };
-        let mut reduction = 0.0_f64;
+        let mut state = Group::default();
         for letter in &line.letters {
-            if let Symbol::Counter(kind) = letter.symbol {
-                reduction += letter.advance - self.counter_width(letter.style, counter(kind))?;
+            if state.style != Some(letter.style) {
+                Self::close_group(out, &mut hex, &mut state);
+                self.open_group(out, letter.style, x, y, &mut state);
             }
-        }
-        let mut x = line_origin(area.x, line, reduction);
-        for letter in &line.letters {
-            let style = letter.style;
-            if previous != Some(style) {
-                if previous.is_some() {
-                    close_glyphs(out, &mut hex);
-                    out.push_str("] TJ ET\n");
-                }
-                let [red, green, blue] = rgb(style.color);
-                let _written: FmtResult = writeln!(
-                    out,
-                    "BT /F{} {:.4} Tf {red:.5} {green:.5} {blue:.5} rg 1 0 0 1 {x:.4} {y:.4} Tm [",
-                    style.face, style.size
-                );
-                previous = Some(style);
-            }
-            let em = 1_000.0_f64 / style.size;
             if letter.kern.abs() > 0.000_1_f64 {
                 close_glyphs(out, &mut hex);
-                self.adjustment(out, -letter.kern * em);
+                self.adjustment(out, -letter.kern * 1_000.0_f64 / letter.style.size);
             }
-            let mut space = 0.0_f64;
-            let mut advance = letter.advance;
-            match letter.symbol {
-                Symbol::Character(character) => {
-                    push_glyph(
-                        out,
-                        &mut hex,
-                        self.cid(style.face, character, letter.glyph)?,
-                    );
-                    if character == ' ' {
-                        space = line.stretch;
-                    }
-                }
-                Symbol::Counter(kind) => {
-                    advance = style.tracking;
-                    for character in counter(kind).chars() {
-                        let face = self
-                            .faces
-                            .get(style.face)
-                            .ok_or_else(|| Failure::request("Unknown page counter font"))?;
-                        let gid = glyph(face, character)?;
-                        advance += face
-                            .width(gid)
-                            .ok_or_else(|| Failure::request("Missing page counter width"))?
-                            / em;
-                        push_glyph(out, &mut hex, self.cid(style.face, character, gid)?);
-                    }
-                }
-            }
-            x += advance + letter.kern + space;
-            if (style.tracking + space).abs() > 0.000_1_f64 {
-                close_glyphs(out, &mut hex);
-                self.adjustment(out, -(style.tracking + space) * em);
-            }
+            x = self.emit(
+                out,
+                &mut hex,
+                page,
+                line,
+                letter,
+                Pen {
+                    bonus: pen.bonus,
+                    origin: x,
+                },
+            )?;
         }
-        if previous.is_some() {
-            close_glyphs(out, &mut hex);
-            out.push_str("] TJ ET\n");
-        }
+        Self::close_group(out, &mut hex, &mut state);
         if line.decorated {
-            self.paint_rules(out, y, area.x, line, &current, &total)?;
+            self.paint_rules(out, page, y, area.x, line)?;
         }
         Ok(())
+    }
+}
+
+const fn language_tag(language: u8) -> Option<&'static str> {
+    match language {
+        LANGUAGE_PORTUGUESE => Some("pt-BR"),
+        LANGUAGE_ENGLISH => Some("en-US"),
+        _ => None,
     }
 }
 
@@ -547,7 +789,9 @@ fn note_images(item: &Item<'_>, used: &mut BTreeSet<u32>) {
         }
         Paint::Anchor(..)
         | Paint::Drawing(_)
+        | Paint::Field(_)
         | Paint::Link(_)
+        | Paint::Mark(_)
         | Paint::Photo(_)
         | Paint::Shape(..)
         | Paint::Text(_) => {}
@@ -556,25 +800,22 @@ fn note_images(item: &Item<'_>, used: &mut BTreeSet<u32>) {
 
 fn pen_after(
     writer: &Writer<'_>,
+    page: PageContext,
     line: &Line,
     letter: &Letter,
     x: f64,
-    current: &str,
-    total: &str,
+    bonus: f64,
 ) -> Outcome<f64> {
-    let mut space = 0.0_f64;
     let advance = match letter.symbol {
-        Symbol::Character(' ') => {
-            space = line.stretch;
-            letter.advance
+        Symbol::Character(' ') => letter.advance + line.stretch,
+        Symbol::Counter(_) | Symbol::Reference(..) => {
+            let text = writer.number(page, letter.symbol)?.unwrap_or_default();
+            writer.counter_width(letter.style, &text)?
         }
-        Symbol::Counter(kind) => {
-            let text = if kind == 3 { current } else { total };
-            writer.counter_width(letter.style, text)?
-        }
-        Symbol::Character(_) => letter.advance,
+        Symbol::Leader(..) => letter.advance + bonus,
+        Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen(_) => letter.advance,
     };
-    Ok(x + advance + letter.kern + space)
+    Ok(x + advance + letter.kern)
 }
 
 fn push_glyph(out: &mut String, hex: &mut bool, cid: u16) {
@@ -586,6 +827,30 @@ fn push_glyph(out: &mut String, hex: &mut bool, cid: u16) {
         let digit = u32::from(cid.wrapping_shr(shift) & 0xF);
         out.push(char::from_digit(digit, 16).unwrap_or('0'));
     }
+}
+
+fn symbol_text(symbol: Symbol, buffer: &mut [u8; 16]) -> &str {
+    let mut used = 0_usize;
+    let mut put = |character: char| {
+        if let Some(slot) = buffer.get_mut(used..) {
+            used = used.saturating_add(character.encode_utf8(slot).len());
+        }
+    };
+    match symbol {
+        Symbol::Character(character) | Symbol::Leader(character, _) => put(character),
+        Symbol::Cluster(characters, length, _) => {
+            characters
+                .iter()
+                .take(usize::from(length))
+                .for_each(|&character| put(character));
+        }
+        Symbol::Hyphen(_) => return HYPHEN_TEXT,
+        Symbol::Counter(_) | Symbol::Reference(..) => {}
+    }
+    buffer
+        .get(..used)
+        .and_then(|bytes| str::from_utf8(bytes).ok())
+        .unwrap_or_default()
 }
 
 fn close_glyphs(out: &mut String, hex: &mut bool) {
@@ -655,7 +920,7 @@ fn rgb(color: u32) -> [f64; 3] {
     [red, green, blue].map(|value| f64::from(value) / 255.0_f64)
 }
 
-fn unicode_string(text: &str) -> String {
+pub(crate) fn unicode_string(text: &str) -> String {
     let mut output = String::from("<FEFF");
     for unit in text.encode_utf16() {
         let _written: FmtResult = write!(output, "{unit:04X}");
@@ -664,7 +929,7 @@ fn unicode_string(text: &str) -> String {
     output
 }
 
-fn literal_bytes(text: &str) -> String {
+pub(crate) fn literal_bytes(text: &str) -> String {
     let mut output = String::from("<");
     for byte in text.bytes() {
         let _written: FmtResult = write!(output, "{byte:02X}");
@@ -826,7 +1091,7 @@ fn paint_photo(out: &mut String, height: f64, area: Area, reference: u32, shown:
     );
 }
 
-fn pdf_rect(height: f64, area: Area) -> String {
+pub(crate) fn pdf_rect(height: f64, area: Area) -> String {
     format!(
         "[{:.4} {:.4} {:.4} {:.4}]",
         area.x,
@@ -841,33 +1106,150 @@ pub(crate) fn write(
     faces: &[Face<'_>],
     images: &[Image<'_>],
     photos: Painter<'_>,
-    links: &[&str],
-    metadata: [&str; 3],
+    document: &Document<'_>,
 ) -> Outcome<Vec<u8>> {
+    let extension = &document.extension;
+    let language = if cfg!(not(feature = "typography")) {
+        0
+    } else if extension.language.starts_with("pt") {
+        LANGUAGE_PORTUGUESE
+    } else if extension.language.starts_with("en") {
+        LANGUAGE_ENGLISH
+    } else {
+        0
+    };
+    let hits = catalog::marks(pages);
+    let mut destinations = BTreeMap::new();
+    for hit in hits.iter().filter(|_| cfg!(feature = "typography")) {
+        let _first: &mut Destination = destinations.entry(hit.id).or_insert(hit.destination);
+    }
     let mut writer = Writer {
         adjustments: HashMap::new(),
+        destinations,
         faces,
-        fitted_faces: BTreeSet::new(),
         fields: BTreeMap::new(),
+        fitted_faces: BTreeSet::new(),
+        form_font: None,
         glyphs: faces.iter().map(|_| GlyphSet::default()).collect(),
         images,
         inherited: 1.0,
-        links,
+        language,
+        links: &document.links,
         matrix: IDENTITY,
         opacities: BTreeMap::new(),
+        pages: Vec::new(),
         pdf: Composition::default(),
         photos,
+        references: &document.references,
         resources: Resources::default(),
     };
     let root = writer.pdf.reserve();
     let parent = writer.pdf.reserve();
     let resources = writer.pdf.reserve();
-    let mut kids = Vec::new();
+    writer.pages = pages.iter().map(|_| writer.pdf.reserve()).collect();
+    let used_images = write_pages(&mut writer, pages, parent, resources)?;
+    write_resources(&mut writer, faces, images, used_images, resources)?;
+    let page_refs = references(&writer.pages);
+    writer.pdf.set(
+        parent,
+        format!(
+            "<< /Type /Pages /Count {} /Kids [{page_refs}] >>",
+            writer.pages.len()
+        ),
+    );
+    let outline = catalog::outline(&mut writer.pdf, &writer.pages, &hits);
+    let (names, associated) = catalog::names(
+        &mut writer.pdf,
+        &writer.pages,
+        &writer.destinations,
+        &extension.attachments,
+    )?;
+    let catalog_body = catalog_dictionary(&writer, parent, outline, &names, &associated, document);
+    writer.pdf.set(root, catalog_body);
+    let info = writer.pdf.add(information(document));
+    Ok(writer.pdf.finish(root, info))
+}
+
+fn catalog_dictionary(
+    writer: &Writer<'_>,
+    parent: u32,
+    outline: Option<u32>,
+    names: &str,
+    associated: &[u32],
+    document: &Document<'_>,
+) -> String {
+    let mut body =
+        format!("<< /Type /Catalog /Pages {parent} 0 R /AcroForm << /SigFlags 3 /Fields [");
+    body.push_str(&references(
+        &writer.fields.values().copied().collect::<Vec<_>>(),
+    ));
+    body.push(']');
+    if cfg!(feature = "typography")
+        && let Some(font) = writer.form_font
+    {
+        let _written: FmtResult = write!(
+            body,
+            " /DR << /Font << /F0 {font} 0 R >> >> /DA (/F0 0 Tf 0 g)"
+        );
+    }
+    body.push_str(" >>");
+    let language = document.extension.language;
+    if cfg!(feature = "typography") && !language.is_empty() {
+        let _written: FmtResult = write!(body, " /Lang ({language})");
+    }
+    let [title, _, _] = document.metadata;
+    if !title.is_empty() {
+        body.push_str(" /ViewerPreferences << /DisplayDocTitle true >>");
+    }
+    if !cfg!(feature = "typography") {
+        body.push_str(" >>");
+        return body;
+    }
+    if let Some(tree) = outline {
+        let _written: FmtResult = write!(body, " /Outlines {tree} 0 R /PageMode /UseOutlines");
+    }
+    if !names.is_empty() {
+        let _written: FmtResult = write!(body, " /Names << {names}>>");
+    }
+    if !associated.is_empty() {
+        let _written: FmtResult = write!(body, " /AF [{}]", references(associated));
+    }
+    body.push_str(" >>");
+    body
+}
+
+fn information(document: &Document<'_>) -> String {
+    let [title, author, created] = document.metadata;
+    let mut info = format!(
+        "<< /Title {} /Author {}",
+        unicode_string(title),
+        unicode_string(author)
+    );
+    for (key, value) in [
+        ("Subject", document.extension.subject),
+        ("Keywords", document.extension.keywords),
+    ] {
+        if cfg!(feature = "typography") && !value.is_empty() {
+            let _written: FmtResult = write!(info, " /{key} {}", unicode_string(value));
+        }
+    }
+    if !created.is_empty() {
+        let _written: FmtResult = write!(info, " /CreationDate {}", literal_bytes(created));
+    }
+    info.push_str(" /Creator (SignatureKit) /Producer (SignatureKit) >>");
+    info
+}
+
+fn write_pages(
+    writer: &mut Writer<'_>,
+    pages: &[Page<'_>],
+    parent: u32,
+    resources: u32,
+) -> Outcome<BTreeSet<u32>> {
     let mut used_images = BTreeSet::new();
     for (index, page) in pages.iter().enumerate() {
         let [width, height] = page.size;
-        let reference = writer.pdf.reserve();
-        kids.push(reference);
+        let reference = writer.pages.get(index).copied().unwrap_or_default();
         let ctx = PageContext {
             height,
             number: index.saturating_add(1),
@@ -886,6 +1268,16 @@ pub(crate) fn write(
         let annots = references(&annotations);
         writer.pdf.set(reference, format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Resources {resources} 0 R /Contents {content} 0 R /Annots [{annots}] >>"));
     }
+    Ok(used_images)
+}
+
+fn write_resources(
+    writer: &mut Writer<'_>,
+    faces: &[Face<'_>],
+    images: &[Image<'_>],
+    used_images: BTreeSet<u32>,
+    resources: u32,
+) -> Outcome<()> {
     let used = mem::take(&mut writer.glyphs);
     let mut fonts = String::new();
     for (index, (face, glyphs)) in faces.iter().zip(&used).enumerate() {
@@ -913,26 +1305,7 @@ pub(crate) fn write(
         resources,
         format!("<< /Font << {fonts} >> /XObject << {xobjects} >> /ExtGState << {opacities}{states} >>{patterns} >>"),
     );
-    let count = kids.len();
-    let page_refs = references(&kids);
-    writer.pdf.set(
-        parent,
-        format!("<< /Type /Pages /Count {count} /Kids [{page_refs}] >>"),
-    );
-    let fields = references(&writer.fields.values().copied().collect::<Vec<_>>());
-    writer.pdf.set(root, format!("<< /Type /Catalog /Pages {parent} 0 R /AcroForm << /SigFlags 3 /Fields [{fields}] >> >>"));
-    let [title, author, created] = metadata;
-    let date = if created.is_empty() {
-        String::new()
-    } else {
-        format!("/CreationDate {}", literal_bytes(created))
-    };
-    let info = writer.pdf.add(format!(
-        "<< /Title {} /Author {} {date} /Producer (SignatureKit) >>",
-        unicode_string(title),
-        unicode_string(author)
-    ));
-    Ok(writer.pdf.finish(root, info))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -954,10 +1327,17 @@ mod tests {
     use signature_kit_pdf_core::write::Composition;
 
     use super::{PageContext, Writer};
+    #[cfg(feature = "typography")]
+    use crate::catalog::Destination;
     use crate::draw::{IDENTITY, Resources};
-    use crate::images::Image;
+    use crate::hyphen::Hyphenator;
     use crate::layout::{Layout, NO_COLOR, Page};
-    use crate::spec::{Kind, Node, Run, Section, Style, TextStyle};
+    #[cfg(feature = "typography")]
+    use crate::spec::{
+        Attachment, Available, Document, Extension, FEATURE_LIGATURES, Field, FieldKind, Lines,
+        Mark,
+    };
+    use crate::spec::{Hyphens, Kind, Node, Run, Section, Style, TextStyle, Wrap};
     use crate::text::FontMetrics;
 
     fn face() -> Face<'static> {
@@ -978,6 +1358,7 @@ mod tests {
             gap: 0.0,
             grow: 0.0,
             height: 0.0,
+            hyphens: Hyphens::Manual,
             indent: 0.0,
             justify: 0,
             line_height: 1.2,
@@ -994,26 +1375,39 @@ mod tests {
             sides: [0.0; 4],
             text_align: 0,
             width: 120.0,
+            wrap: Wrap::Greedy,
+        }
+    }
+
+    fn writer<'data>(faces: &'data [Face<'data>]) -> Writer<'data> {
+        Writer {
+            adjustments: HashMap::new(),
+            destinations: BTreeMap::new(),
+            faces,
+            fields: BTreeMap::new(),
+            fitted_faces: BTreeSet::new(),
+            form_font: None,
+            glyphs: vec![GlyphSet::default()],
+            images: &[],
+            inherited: 1.0,
+            language: 0,
+            links: &[],
+            matrix: IDENTITY,
+            opacities: BTreeMap::new(),
+            pages: vec![1, 2],
+            pdf: Composition::default(),
+            photos: Painter::default(),
+            references: &[],
+            resources: Resources::default(),
         }
     }
 
     fn contents(face: &Face<'_>, page: &Page<'_>) -> String {
-        let images: &[Image<'_>] = &[];
-        let mut writer = Writer {
-            adjustments: HashMap::new(),
-            faces: slice::from_ref(face),
-            fitted_faces: BTreeSet::new(),
-            fields: BTreeMap::new(),
-            glyphs: vec![GlyphSet::default()],
-            images,
-            inherited: 1.0,
-            links: &[],
-            matrix: IDENTITY,
-            opacities: BTreeMap::new(),
-            pdf: Composition::default(),
-            photos: Painter::default(),
-            resources: Resources::default(),
-        };
+        let faces = slice::from_ref(face);
+        paint_page(&mut writer(faces), page)
+    }
+
+    fn paint_page(writer: &mut Writer<'_>, page: &Page<'_>) -> String {
         let mut contents = String::new();
         let mut annotations = Vec::new();
         let context = PageContext {
@@ -1030,9 +1424,8 @@ mod tests {
         contents
     }
 
-    fn paint(face: &Face<'_>, body: Node<'_>) -> String {
-        let metrics = [FontMetrics::new(face)];
-        let document = Section {
+    fn page_section(body: Node<'_>) -> Section<'_> {
+        Section {
             background: None,
             body,
             first: None,
@@ -1046,28 +1439,63 @@ mod tests {
             },
             margins: [8.0; 4],
             size: [200.0, 240.0],
-        };
-        let pages = Layout {
+        }
+    }
+
+    fn with_pages<F, R>(face: &Face<'_>, section: &Section<'_>, then: F) -> R
+    where
+        F: FnOnce(&[Page<'_>]) -> R,
+    {
+        let metrics = [FontMetrics::new(face)];
+        let layout = Layout {
             fonts: &metrics,
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
             photos: &[],
+        };
+        then(&layout.section(section).expect("layout"))
+    }
+
+    #[cfg(feature = "typography")]
+    fn run(text: &'static str, kind: u8, reference: u32) -> Run<'static> {
+        Run {
+            kind,
+            reference,
+            style: TextStyle {
+                size: 11.0,
+                ..TextStyle::default()
+            },
+            text,
         }
-        .section(&document)
-        .expect("layout");
-        contents(face, &pages[0])
+    }
+
+    #[cfg(feature = "typography")]
+    fn node(kind: Kind<'static>) -> Node<'static> {
+        Node {
+            kind,
+            style: style(),
+        }
+    }
+
+    fn paint(face: &Face<'_>, body: Node<'_>) -> String {
+        let section = page_section(body);
+        with_pages(face, &section, |pages| contents(face, &pages[0]))
     }
 
     fn text(value: &'static str, color: u32) -> Node<'static> {
         Node {
             kind: Kind::Text(vec![Run {
                 kind: 0,
+                reference: 0,
                 style: TextStyle {
                     color,
                     face: 0,
                     link: 0,
                     size: 11.0,
                     tracking: 0.0,
+                    ..TextStyle::default()
                 },
                 text: value,
             }]),
@@ -1103,23 +1531,27 @@ mod tests {
             kind: Kind::Text(vec![
                 Run {
                     kind: 0,
+                    reference: 0,
                     style: TextStyle {
                         color: 0x0114_2127,
                         face: 0,
                         link: 0,
                         size: 11.0,
                         tracking: 0.0,
+                        ..TextStyle::default()
                     },
                     text: "Protocolo ",
                 },
                 Run {
                     kind: 0,
+                    reference: 0,
                     style: TextStyle {
                         color: 0x0254_666a,
                         face: 0,
                         link: 0,
                         size: 11.0,
                         tracking: 0.0,
+                        ..TextStyle::default()
                     },
                     text: "AT-16",
                 },
@@ -1163,8 +1595,10 @@ mod tests {
         };
         let layout = Layout {
             fonts: &metrics,
+            hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            notes: &[],
             photos: &[],
         };
         let pages = layout.section(&document).expect("layout");
@@ -1211,5 +1645,221 @@ mod tests {
         assert!(band < text);
         assert_eq!(contents.matches(" cm\n").count(), 1, "{contents}");
         assert!(contents.contains("0.0000 -1.0000 1.0000 0.0000"));
+    }
+
+    #[cfg(feature = "typography")]
+    #[test]
+    fn leader_fills_toward_a_forward_page_reference_and_ligatures_keep_their_text() {
+        let face = face();
+        let faces = slice::from_ref(&face);
+        let mut definition = run("Defini\u{e7}\u{e3}o", 0, 0);
+        definition.style.features = FEATURE_LIGATURES;
+        let section = page_section(node(Kind::View(vec![
+            node(Kind::Text(vec![
+                definition,
+                run(".", 6, 0),
+                run("intro", 5, 1),
+            ])),
+            node(Kind::Text(vec![run("fim", 0, 0)])),
+        ])));
+        let mut painter = writer(faces);
+        let _previous: Option<Destination> = painter.destinations.insert(
+            "intro",
+            Destination {
+                page: 1,
+                x: 0.0,
+                y: 100.0,
+            },
+        );
+        painter.references = &["intro"];
+        let output = with_pages(&face, &section, |pages| paint_page(&mut painter, &pages[0]));
+        let dot = painter.cid(0, ".", face.glyph('.').unwrap()).unwrap();
+        assert!(
+            output.matches(&format!("{dot:04x}")).count() > 5,
+            "{output}"
+        );
+        let two = painter.cid(0, "2", face.glyph('2').unwrap()).unwrap();
+        assert!(output.contains(&format!("{two:04x}")), "{output}");
+        let cmap = painter.glyphs[0].subset(&face, "SKAAAA+Test").unwrap().cmap;
+        assert!(
+            String::from_utf8(cmap).unwrap().contains("<00660069>"),
+            "fi ligature keeps its text"
+        );
+    }
+
+    #[cfg(feature = "typography")]
+    #[test]
+    fn foreign_language_runs_are_marked_and_raised_runs_use_text_rise() {
+        let face = face();
+        let faces = slice::from_ref(&face);
+        let mut english = run("hello", 0, 0);
+        english.style.language = 2;
+        let mut raised = run("1", 0, 0);
+        raised.style.rise = 4.0;
+        raised.style.size = 7.0;
+        let section = page_section(node(Kind::Text(vec![
+            run("ol\u{e1} ", 0, 0),
+            english,
+            raised,
+        ])));
+        let mut painter = writer(faces);
+        painter.language = 1;
+        let output = with_pages(&face, &section, |pages| paint_page(&mut painter, &pages[0]));
+        assert_eq!(
+            output.matches("/Span << /Lang (en-US) >> BDC").count(),
+            1,
+            "{output}"
+        );
+        assert_eq!(output.matches("EMC").count(), 1, "{output}");
+        assert!(output.contains("4.0000 Ts"), "{output}");
+    }
+
+    #[cfg(feature = "typography")]
+    #[test]
+    fn catalog_carries_outline_destinations_links_fields_attachments_and_language() {
+        let face = face();
+        let faces = slice::from_ref(&face);
+        let mut field_style = style();
+        field_style.height = 24.0;
+        let document = Document {
+            extension: Extension {
+                attachments: vec![Attachment {
+                    bytes: b"item;valor\n1;2\n",
+                    description: "Planilha de pre\u{e7}os",
+                    media_type: "text/csv",
+                    modified: "D:20261207120000Z",
+                    name: "planilha.csv",
+                }],
+                keywords: "edital, contrato",
+                language: "pt-BR",
+                notes: Vec::new(),
+                subject: "Contrato sint\u{e9}tico",
+            },
+            fonts: vec![0],
+            images: Vec::new(),
+            links: Vec::new(),
+            metadata: ["Contrato", "Licitei", ""],
+            #[cfg(feature = "photo")]
+            photo_nodes: Vec::new(),
+            #[cfg(feature = "photo")]
+            photos: Vec::new(),
+            references: vec!["dois"],
+            sections: vec![page_section(Node {
+                kind: Kind::View(vec![
+                    node(Kind::Mark(Mark {
+                        _available: Available(()),
+                        id: "um",
+                        level: 1,
+                        title: "Cl\u{e1}usula 1",
+                    })),
+                    node(Kind::Mark(Mark {
+                        _available: Available(()),
+                        id: "um-a",
+                        level: 2,
+                        title: "Item 1.1",
+                    })),
+                    node(Kind::Link(
+                        "#dois",
+                        vec![node(Kind::Text(vec![run("ver", 0, 0)]))],
+                    )),
+                    Node {
+                        kind: Kind::Field(Field {
+                            _available: Available(()),
+                            checked: false,
+                            kind: FieldKind::Text,
+                            lines: Lines::Single,
+                            name: "cnpj",
+                            size: 10.0,
+                            value: "12.345.678/0001-90",
+                        }),
+                        style: field_style,
+                    },
+                    node(Kind::Field(Field {
+                        _available: Available(()),
+                        checked: true,
+                        kind: FieldKind::Checkbox,
+                        lines: Lines::Single,
+                        name: "aceite",
+                        size: 10.0,
+                        value: "",
+                    })),
+                    node(Kind::Break),
+                    node(Kind::Mark(Mark {
+                        _available: Available(()),
+                        id: "dois",
+                        level: 1,
+                        title: "Cl\u{e1}usula 2",
+                    })),
+                ]),
+                style: Style {
+                    flags: 1,
+                    width: 0.0,
+                    ..style()
+                },
+            })],
+        };
+        let metrics = [FontMetrics::new(&face)];
+        let layout = Layout {
+            fonts: &metrics,
+            hyphenator: Hyphenator::new(),
+            images: &[],
+            lines: RefCell::default(),
+            notes: &[],
+            photos: &[],
+        };
+        let pages: Vec<_> = document
+            .sections
+            .iter()
+            .flat_map(|section| layout.section(section).expect("layout"))
+            .collect();
+        assert_eq!(pages.len(), 2);
+        let bytes = super::write(&pages, faces, &[], Painter::default(), &document).expect("write");
+        let text = String::from_utf8_lossy(&bytes);
+        for needle in [
+            "/Type /Outlines",
+            "/PageMode /UseOutlines",
+            "/Dests << /Names [<646F6973>",
+            "/Subtype /Link",
+            "/Dest [",
+            "/FT /Tx",
+            "/FT /Btn",
+            "/V /Yes /AS /Yes",
+            "/DR << /Font << /F0",
+            "/EmbeddedFiles << /Names [",
+            "/Subtype /text#2Fcsv",
+            "/AFRelationship /Supplement",
+            "/Lang (pt-BR)",
+            "/DisplayDocTitle true",
+            "/Subject <FEFF",
+            "/Keywords <FEFF",
+            "/Count 3",
+        ] {
+            assert!(text.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[cfg(feature = "typography")]
+    #[test]
+    fn discretionary_hyphens_extract_as_soft_hyphens() {
+        let face = face();
+        let faces = slice::from_ref(&face);
+        let mut body = run(
+            "A administra\u{e7}\u{e3}o respons\u{e1}vel exige esclarecimentos sobre a excepcionalidade das obriga\u{e7}\u{f5}es contratuais.",
+            0,
+            0,
+        );
+        body.style.language = 1;
+        let section = page_section(Node {
+            kind: Kind::Text(vec![body]),
+            style: Style {
+                hyphens: Hyphens::Automatic,
+                text_align: 3,
+                ..style()
+            },
+        });
+        let mut painter = writer(faces);
+        let _output = with_pages(&face, &section, |pages| paint_page(&mut painter, &pages[0]));
+        let cmap = painter.glyphs[0].subset(&face, "SKAAAA+Test").unwrap().cmap;
+        assert!(String::from_utf8(cmap).unwrap().contains("<00AD>"));
     }
 }

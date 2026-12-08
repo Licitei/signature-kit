@@ -12,6 +12,7 @@ pub mod cff;
 mod cff_subset;
 pub mod cmap;
 mod gpos;
+pub mod gsub;
 pub mod sfnt;
 pub mod subset;
 

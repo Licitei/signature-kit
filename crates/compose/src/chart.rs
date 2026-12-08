@@ -5,8 +5,8 @@ use signature_kit_pdf_core::failure::Outcome;
 
 use crate::graphic::{Axis, Chart, Curve, Label, Line as Series, Mark, canvas, path, tint};
 use crate::layout::{Area, Item, NO_COLOR, Paint};
-use crate::spec::{Run, Style};
-use crate::text::{FontMetrics, Line, lines};
+use crate::spec::{Hyphens, Run, Style, Wrap};
+use crate::text::{Line, Typesetter};
 use crate::vector::{Group, Outline, Segment, Shape, Stroke};
 
 const HATCH_SPACING: f64 = 3.6_f64;
@@ -24,7 +24,7 @@ struct Gutters {
 
 #[derive(Debug)]
 struct Measure<'fonts, 'face, 'data> {
-    fonts: &'fonts [FontMetrics<'face, 'data>],
+    typesetter: Typesetter<'fonts, 'face, 'data>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -292,7 +292,7 @@ impl Measure<'_, '_, '_> {
 
     fn measure(&self, run: &Run<'_>, wrap: f64) -> Outcome<Text> {
         let style = label_style(0);
-        let shaped = lines(self.fonts, slice::from_ref(run), &style, wrap)?;
+        let shaped = self.typesetter.lines(slice::from_ref(run), &style, wrap)?;
         let width = shaped
             .iter()
             .fold(0.0_f64, |widest, line| widest.max(line.width));
@@ -412,6 +412,7 @@ impl Measure<'_, '_, '_> {
         self.measure(
             &Run {
                 kind: run.kind,
+                reference: 0,
                 style,
                 text: run.text,
             },
@@ -427,6 +428,7 @@ impl Measure<'_, '_, '_> {
                 style.size *= scale;
                 let run = Run {
                     kind: tick.label.kind,
+                    reference: 0,
                     style,
                     text: tick.label.text,
                 };
@@ -441,6 +443,7 @@ impl Measure<'_, '_, '_> {
             for word in tick.label.text.split_whitespace() {
                 let run = Run {
                     kind: tick.label.kind,
+                    reference: 0,
                     style: tick.label.style,
                     text: word,
                 };
@@ -701,6 +704,7 @@ const fn label_style(text_align: u8) -> Style {
         gap: 0.0_f64,
         grow: 0.0_f64,
         height: 0.0_f64,
+        hyphens: Hyphens::Manual,
         indent: 0.0_f64,
         justify: 0,
         line_height: 1.2_f64,
@@ -717,16 +721,17 @@ const fn label_style(text_align: u8) -> Style {
         sides: [0.0_f64; 4],
         text_align,
         width: 0.0_f64,
+        wrap: Wrap::Greedy,
     }
 }
 
 pub(crate) fn layout<'doc>(
-    fonts: &[FontMetrics<'_, '_>],
+    typesetter: Typesetter<'_, '_, '_>,
     chart: &'doc Chart<'doc>,
     width: f64,
     fixed: f64,
 ) -> Outcome<(f64, Vec<Item<'doc>>)> {
-    Measure { fonts }.chart(chart, width, fixed)
+    Measure { typesetter }.chart(chart, width, fixed)
 }
 
 fn line_op(series: &Series, plot: Plot, surface: u32, ops: &mut Vec<Shape>) {
