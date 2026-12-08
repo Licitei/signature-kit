@@ -2780,7 +2780,7 @@ mod tests {
             number(&mut payload, value);
         }
         string(&mut payload, b"D:20261125155500Z");
-        for value in [0, 0, 0, 0, 1, 0, 0, 0] {
+        for value in [0, 0, 0, 0, 1, 0, 0, 0, 0] {
             number(&mut payload, value);
         }
         payload
