@@ -6,7 +6,26 @@ import {
   RevisionRef,
 } from "@signature-kit/engine/rpc";
 import type { PdfPrepareOptions } from "@signature-kit/engine/rpc";
-import { Schema } from "effect";
+import {
+  PlacementBox,
+  PlacementContext,
+  clampPlacement,
+  movePlacement,
+  pdfToViewer,
+  placementWarnings,
+  resizePlacement,
+  snapPlacement,
+  stampSize,
+  suggestPlacement,
+  viewerDelta,
+  viewerToPdf,
+} from "@signature-kit/engine/placement";
+import type {
+  PlacementPage,
+  PlacementWarning,
+  SignaturePlacement,
+} from "@signature-kit/engine/placement";
+import { Match, Option, Schema } from "effect";
 
 export const SignerPreset = Schema.Literals(["rapida", "lote", "rubrica"]);
 export type SignerPreset = typeof SignerPreset.Type;
@@ -17,18 +36,47 @@ export type SignerMode = typeof SignerMode.Type;
 export const DropTarget = Schema.Literals(["certificate", "documents", "logo"]);
 export type DropTarget = typeof DropTarget.Type;
 
-const Box = Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]);
-export type Box = typeof Box.Type;
-
 export const PageView = Schema.Struct({ image: Schema.String, viewport: PdfViewport });
 export type PageView = typeof PageView.Type;
 
+export const SnapTarget = Schema.Literals(["zone", "signatureLine", "label", "line"]);
+export type SnapTarget = typeof SnapTarget.Type;
+
 export const Placement = Schema.Struct({
   existing: Schema.NullOr(Schema.String),
+  snap: Schema.NullOr(SnapTarget),
   page: Schema.Int,
-  rect: Box,
+  rect: PlacementBox,
 });
 export type Placement = typeof Placement.Type;
+
+export const DragHandle = Schema.Literals(["move", "bottomRight"]);
+export type DragHandle = typeof DragHandle.Type;
+
+export const PointerGrip = Schema.Literals(["move", "bottomRight", "page"]);
+export type PointerGrip = typeof PointerGrip.Type;
+
+export const PagePoint = Schema.Struct({
+  x: Schema.Finite,
+  y: Schema.Finite,
+  width: Schema.Finite,
+});
+export type PagePoint = typeof PagePoint.Type;
+
+export const PagePointer = Schema.Union([
+  Schema.TaggedStruct("pressed", PagePoint.fields),
+  Schema.TaggedStruct("moved", { ...PagePoint.fields, buttons: Schema.Int }),
+  Schema.TaggedStruct("released", PagePoint.fields),
+  Schema.TaggedStruct("cancelled", {}),
+]);
+export type PagePointer = typeof PagePointer.Type;
+
+export const PointerPress = Schema.Struct({
+  grip: PointerGrip,
+  x: Schema.Finite,
+  y: Schema.Finite,
+});
+export type PointerPress = typeof PointerPress.Type;
 
 export const Preview = Schema.Struct({
   id: Schema.String,
@@ -42,7 +90,7 @@ export const SignerDocument = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   revision: RevisionRef,
-  boxes: Schema.Array(Box),
+  context: PlacementContext,
   pages: Schema.Array(PageView),
   placement: Schema.NullOr(Placement),
   preview: Schema.NullOr(Preview),
@@ -99,6 +147,7 @@ export const SignerModel = Schema.Struct({
   batchId: Schema.NullOr(Schema.String),
   batchRound: Schema.Int,
   dragTarget: Schema.NullOr(DropTarget),
+  press: Schema.NullOr(PointerPress),
   status: Schema.NullOr(Status),
 });
 export type SignerModel = typeof SignerModel.Type;
@@ -132,7 +181,11 @@ export const SignerMessage = UiSchema.TaggedEnum({
   RemovedDocument: {},
   ShowedPreviousPage: {},
   ShowedNextPage: {},
-  PlacedSignature: { x: Schema.Finite, y: Schema.Finite },
+  PressedPage: PagePoint.fields,
+  MovedPagePointer: { ...PagePoint.fields, buttons: Schema.Int },
+  ReleasedPage: PagePoint.fields,
+  CancelledPagePointer: {},
+  PressedPlacementKey: { key: Schema.String, shift: Schema.Boolean, alt: Schema.Boolean },
   PlacedAutomatically: {},
   ChangedAccent: { value: Schema.String },
   ChoseLogo: { files: Files },
@@ -173,74 +226,270 @@ export const maxLogoBytes = 256 * 1024;
 export const defaultAccent = "#18181B";
 export const signatureFieldName = "SignatureKit";
 
-const signatureSize = { width: 240, height: 80 };
+const pageOf = (context: PlacementContext, index: number) =>
+  context.pages.find((page) => page.pageIndex === index);
 
-const boxSize = (box: Box) => ({ width: box[2] - box[0], height: box[3] - box[1] });
+type PlacementSource = Pick<SignerDocument, "context" | "placement">;
 
-const clampRect = (box: Box, centerX: number, centerY: number): Box => {
-  const { width: pageWidth, height: pageHeight } = boxSize(box);
-  const width = Math.min(signatureSize.width, pageWidth);
-  const height = Math.min(signatureSize.height, pageHeight);
-  const x0 = Math.max(box[0], Math.min(box[2] - width, centerX - width / 2));
-  const y0 = Math.max(box[1], Math.min(box[3] - height, centerY - height / 2));
-  return [x0, y0, x0 + width, y0 + height];
+export const pageCount = (document: PlacementSource) => document.context.pages.length;
+
+const stampAspect = () => {
+  const { width, height } = stampSize();
+  return width / height;
 };
 
-export const defaultPlacement = (boxes: ReadonlyArray<Box>): Placement | null => {
-  const page = boxes.length - 1;
-  const box = boxes[page];
-  if (box === undefined) return null;
-  const { width: pageWidth, height: pageHeight } = boxSize(box);
-  const height = Math.min(signatureSize.height, pageHeight);
-  const centerY = box[1] + Math.min(72, Math.max(0, pageHeight - height)) + height / 2;
-  return { existing: null, page, rect: clampRect(box, box[0] + pageWidth / 2, centerY) };
+const unitViewport = { zoom: 1 };
+
+const pageExtent = (page: PlacementPage) => pdfToViewer(page, unitViewport, page.cropBox);
+
+const viewportFor = (page: PlacementPage, width: number) => ({
+  zoom: width / pageExtent(page).width,
+});
+
+const normalized = (box: PlacementBox): PlacementBox => [
+  Math.min(box[0], box[2]),
+  Math.min(box[1], box[3]),
+  Math.max(box[0], box[2]),
+  Math.max(box[1], box[3]),
+];
+
+const sameBox = (left: PlacementBox, right: PlacementBox) => {
+  const a = normalized(left);
+  const b = normalized(right);
+  return a.every((value, index) => Math.abs(value - (b[index] ?? Number.NaN)) <= 0.01);
 };
 
-const toPdfPoint = (viewport: PdfViewport, x: number, y: number) => {
-  const [a, b, c, d, e, f] = viewport.transform;
-  const determinant = a * d - b * c;
-  const u = x * viewport.width - e;
-  const v = y * viewport.height - f;
-  return { x: (d * u - c * v) / determinant, y: (a * v - b * u) / determinant };
+const settle = (
+  context: PlacementContext,
+  placement: SignaturePlacement,
+  snap: SnapTarget | null,
+): Placement => ({
+  existing:
+    context.zones.find(
+      (zone) =>
+        zone.kind === "signature" &&
+        zone.name !== undefined &&
+        zone.page === placement.page &&
+        sameBox(zone.rect, placement.rect),
+    )?.name ?? null,
+  snap,
+  page: placement.page,
+  rect: placement.rect,
+});
+
+export const snapToContext = (
+  context: PlacementContext,
+  placement: SignaturePlacement,
+): Placement => {
+  const result = snapPlacement(context, placement);
+  const zone: SnapTarget = "zone";
+  const snap: SnapTarget | null = Option.isSome(result.zone)
+    ? zone
+    : Option.match(result.anchor, { onNone: () => null, onSome: (anchor) => anchor.kind });
+  return settle(context, result.placement, snap);
 };
 
-const toViewFraction = (viewport: PdfViewport, x: number, y: number) => {
-  const [a, b, c, d, e, f] = viewport.transform;
-  return {
-    x: (a * x + c * y + e) / viewport.width,
-    y: (b * x + d * y + f) / viewport.height,
-  };
+const sizeOn = (page: PlacementPage, current: Placement | null) => {
+  if (current === null || current.page !== page.pageIndex) return stampSize();
+  const { width, height } = pdfToViewer(page, unitViewport, current.rect);
+  return { width, height };
 };
 
 export const placeAt = (
-  document: SignerDocument,
-  page: number,
-  x: number,
-  y: number,
+  document: PlacementSource,
+  pageIndex: number,
+  point: { readonly x: number; readonly y: number; readonly width: number },
 ): Placement | null => {
-  const box = document.boxes[page];
-  const view = document.pages[page];
-  if (box === undefined || view === undefined) return null;
-  const point = toPdfPoint(view.viewport, x, y);
-  return { existing: null, page, rect: clampRect(box, point.x, point.y) };
+  const page = pageOf(document.context, pageIndex);
+  if (page === undefined || point.width <= 0) return null;
+  const viewport = viewportFor(page, point.width);
+  const size = sizeOn(page, document.placement);
+  const width = size.width * viewport.zoom;
+  const height = size.height * viewport.zoom;
+  const rect = viewerToPdf(page, viewport, {
+    x: point.x - width / 2,
+    y: point.y - height / 2,
+    width,
+    height,
+  });
+  return snapToContext(document.context, clampPlacement(page, { page: pageIndex, rect }));
 };
 
-export const placementFraction = (document: SignerDocument, page: number) => {
-  const view = document.pages[page];
+export const placeAtCenter = (document: PlacementSource, pageIndex: number): Placement | null => {
+  const page = pageOf(document.context, pageIndex);
+  if (page === undefined) return null;
+  const extent = pageExtent(page);
+  return placeAt(document, pageIndex, {
+    x: extent.width / 2,
+    y: extent.height / 2,
+    width: extent.width,
+  });
+};
+
+export const handleReach = 12;
+
+export const gripAt = (
+  document: PlacementSource,
+  pageIndex: number,
+  point: PagePoint,
+): PointerGrip => {
   const placement = document.placement;
-  if (view === undefined || placement === null || placement.page !== page)
-    return { x: 0.5, y: 0.5 };
-  const [x0, y0, x1, y1] = placement.rect;
-  return toViewFraction(view.viewport, (x0 + x1) / 2, (y0 + y1) / 2);
+  const page = pageOf(document.context, pageIndex);
+  if (placement === null || placement.page !== pageIndex || page === undefined || point.width <= 0)
+    return "page";
+  const rect = pdfToViewer(page, viewportFor(page, point.width), placement.rect);
+  const right = rect.x + rect.width;
+  const bottom = rect.y + rect.height;
+  if (Math.abs(point.x - right) <= handleReach && Math.abs(point.y - bottom) <= handleReach)
+    return "bottomRight";
+  return point.x >= rect.x && point.x <= right && point.y >= rect.y && point.y <= bottom
+    ? "move"
+    : "page";
 };
 
-export const markerStyle = (box: Box, rect: Box) => {
-  const { width, height } = boxSize(box);
+export const dragPlacement = (
+  document: PlacementSource,
+  placement: Placement,
+  drag: {
+    readonly handle: DragHandle;
+    readonly dx: number;
+    readonly dy: number;
+    readonly width: number;
+  },
+): Placement => {
+  const page = pageOf(document.context, placement.page);
+  if (page === undefined || drag.width <= 0) return placement;
+  const delta = viewerDelta(page, viewportFor(page, drag.width), drag);
+  const next =
+    drag.handle === "move"
+      ? movePlacement(page, placement, delta)
+      : resizePlacement(
+          page,
+          placement,
+          { handle: "bottomRight", ...delta },
+          { aspectRatio: stampAspect() },
+        );
+  return settle(document.context, next, null);
+};
+
+const arrows: Readonly<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
+
+export const keyStep = 2;
+export const largeKeyStep = 10;
+
+export const nudgePlacement = (
+  document: PlacementSource,
+  placement: Placement,
+  press: { readonly key: string; readonly shift: boolean; readonly alt: boolean },
+): Placement | null => {
+  const direction = arrows[press.key];
+  const page = pageOf(document.context, placement.page);
+  if (direction === undefined || page === undefined) return null;
+  const step = press.alt ? largeKeyStep : keyStep;
+  const dx = direction[0] * step;
+  const dy = direction[1] * step;
+  const next = press.shift
+    ? resizePlacement(
+        page,
+        placement,
+        { handle: "bottomRight", dx, dy },
+        { aspectRatio: stampAspect() },
+      )
+    : movePlacement(page, placement, { dx, dy });
+  return settle(document.context, next, null);
+};
+
+export const automaticPlacement = (context: PlacementContext): Option.Option<Placement> =>
+  Option.map(suggestPlacement(context, { size: stampSize(), newPage: false }), (suggestion) =>
+    settle(
+      context,
+      suggestion.placement,
+      Match.valueTags(suggestion, {
+        zone: (): SnapTarget | null => "zone",
+        anchor: ({ anchor }): SnapTarget | null => anchor.kind,
+        freeSpace: (): SnapTarget | null => null,
+        newPage: (): SnapTarget | null => null,
+      }),
+    ),
+  );
+
+const footerGap = 36;
+
+export const initialPlacement = (context: PlacementContext): Placement | null =>
+  Option.getOrElse(automaticPlacement(context), () => {
+    const page = context.pages.at(-1);
+    if (page === undefined) return null;
+    const extent = pageExtent(page);
+    const { width, height } = stampSize();
+    const rect = viewerToPdf(page, unitViewport, {
+      x: (extent.width - width) / 2,
+      y: extent.height - height - footerGap,
+      width,
+      height,
+    });
+    return settle(context, clampPlacement(page, { page: page.pageIndex, rect }), null);
+  });
+
+export const markerStyle = (document: PlacementSource, placement: Placement) => {
+  const page = pageOf(document.context, placement.page);
+  if (page === undefined) return null;
+  const extent = pageExtent(page);
+  const rect = pdfToViewer(page, unitViewport, placement.rect);
   return {
-    left: `${((rect[0] - box[0]) / width) * 100}%`,
-    top: `${((box[3] - rect[3]) / height) * 100}%`,
-    width: `${((rect[2] - rect[0]) / width) * 100}%`,
-    height: `${((rect[3] - rect[1]) / height) * 100}%`,
+    left: `${(rect.x / extent.width) * 100}%`,
+    top: `${(rect.y / extent.height) * 100}%`,
+    width: `${(rect.width / extent.width) * 100}%`,
+    height: `${(rect.height / extent.height) * 100}%`,
+  };
+};
+
+const snapText = (snap: SnapTarget, existing: string | null) =>
+  Match.value(snap).pipe(
+    Match.when("zone", () =>
+      existing === null
+        ? "Encaixado no campo de assinatura"
+        : `Encaixado no campo de assinatura ${existing}`,
+    ),
+    Match.when("signatureLine", () => "Encaixado na linha de assinatura"),
+    Match.when("label", () => "Encaixado junto ao rótulo de assinatura"),
+    Match.when("line", () => "Encaixado na linha"),
+    Match.exhaustive,
+  );
+
+const warningText = (warning: PlacementWarning) =>
+  Match.valueTags(warning, {
+    outsidePage: () => "Fora da página",
+    outsideSafeArea: () => "Fora da margem segura",
+    textOverlap: () => "Sobrepõe texto do documento",
+    fieldOverlap: ({ name, signed }) =>
+      signed ? `Sobrepõe a assinatura de ${name}` : `Sobrepõe o campo ${name}`,
+    placementOverlap: ({ name }) => `Sobrepõe a assinatura de ${name}`,
+    zoneOverlap: ({ zone }) =>
+      Match.value(zone.kind).pipe(
+        Match.when("art", () => "Sobre a arte do timbrado"),
+        Match.when("rubric", () => "Sobre a área de rubrica"),
+        Match.when("signature", () => "Sobre um campo de assinatura"),
+        Match.exhaustive,
+      ),
+  });
+
+export const describePlacement = (document: PlacementSource, placement: Placement) => {
+  const page = pageOf(document.context, placement.page);
+  const warnings = [...new Set(placementWarnings(document.context, placement).map(warningText))];
+  const rect = page === undefined ? null : pdfToViewer(page, unitViewport, placement.rect);
+  const position =
+    rect === null
+      ? `Página ${placement.page + 1}`
+      : `Página ${placement.page + 1}, ${Math.round(rect.x)} pt da esquerda e ${Math.round(rect.y)} pt do topo, ${Math.round(rect.width)} por ${Math.round(rect.height)} pt`;
+  return {
+    snap: placement.snap === null ? null : snapText(placement.snap, placement.existing),
+    warnings,
+    position,
   };
 };
 

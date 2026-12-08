@@ -811,7 +811,7 @@ export const signFreePage: ToolPage = {
     { title: "Escolha os PDFs", body: "Os arquivos são lidos no próprio navegador, sem upload." },
     {
       title: "Posicione a assinatura",
-      body: "Clique onde a assinatura deve aparecer ou use o posicionamento automático.",
+      body: "No modo Completa, arraste o carimbo, ajuste o tamanho pelo canto ou use o posicionamento automático. Ele se encaixa nas linhas de assinatura.",
     },
     { title: "Assine e baixe", body: "Clique em Assinar e baixe os PDFs assinados em PAdES." },
   ],
@@ -852,7 +852,7 @@ export const signFreePage: ToolPage = {
     {
       question: "Dá para escolher onde a assinatura aparece?",
       answer:
-        "Sim. Clique na página para posicionar a assinatura. No modo Completa você também ajusta a cor e o logo do carimbo.",
+        "Sim. No modo Completa, clique na página ou arraste o carimbo até onde ele deve ficar e ajuste o tamanho pelo canto. Ele se encaixa nas linhas e nos campos de assinatura e avisa quando cobre texto. Pelo teclado, as setas movem e Shift com as setas redimensiona.",
     },
   ],
   related: [tool.verify, tool.batch, tool.rubric, blog.niveis],

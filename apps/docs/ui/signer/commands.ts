@@ -15,8 +15,8 @@ import { SignerEngine } from "./engine";
 import {
   Placement,
   SignerMessage,
-  defaultPlacement,
   fieldSpec,
+  initialPlacement,
   maxLogoBytes,
   signatureFieldName,
 } from "./state";
@@ -89,34 +89,22 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
             Effect.gen(function* () {
               const client = yield* LocalClient;
               const revision = yield* client.openDocument(bytes);
-              const inspection = yield* client.inspectPdf(revision.handle);
-              const signatureFields = yield* client.pdfSignatureFields(revision);
-              return { revision, inspection, signatureFields };
+              const context = yield* client.pdfPlacementContext(revision);
+              return { revision, context };
             }),
           );
           const pages = render
-            ? yield* Effect.forEach(opened.inspection.pages, (_, pageIndex) =>
-                engine.pageImage(group, opened.revision.handle, pageIndex),
+            ? yield* Effect.forEach(opened.context.pages, (page) =>
+                engine.pageImage(group, opened.revision.handle, page.pageIndex),
               )
             : [];
-          const boxes = opened.inspection.pages.map((page) => page.mediaBox);
-          const unsigned = opened.signatureFields.fields
-            .filter((field) => !field.signed)
-            .flatMap((field) =>
-              field.widgets.flatMap((widget) =>
-                widget.page === undefined || widget.rect === undefined
-                  ? []
-                  : [{ existing: field.name, page: widget.page, rect: widget.rect }],
-              ),
-            )
-            .at(0);
           const document: SignerDocument = {
             id: opened.revision.handle,
             name: file.name,
             revision: opened.revision,
-            boxes,
+            context: opened.context,
             pages,
-            placement: unsigned ?? defaultPlacement(boxes),
+            placement: initialPlacement(opened.context),
             preview: null,
           };
           return document;
