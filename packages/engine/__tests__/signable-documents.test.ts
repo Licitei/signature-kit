@@ -130,20 +130,23 @@ const checkGeometry = Effect.fn(function* (bytes: Uint8Array, input: Draft, page
     expect(inside(entry.box, zones.safe), `${label} signature in safe area`).toBe(true);
   }
   if (pages === 1) expect(report.rubrics, label).toEqual([]);
-  for (const [index, first] of boxes.entries()) {
-    for (const second of boxes.slice(index + 1)) {
-      expect(first.page === second.page && overlaps(first.box, second.box), label).toBe(false);
-    }
-  }
+  const byPage = Map.groupBy(boxes, ({ page }) => page);
+  const clashes = [...byPage.values()].flatMap((group) =>
+    group.flatMap((first, index) =>
+      group.slice(index + 1).filter((second) => overlaps(first.box, second.box)),
+    ),
+  );
+  expect(clashes, `${label}: signing zones overlap`).toEqual([]);
   const anchors = new Set(report.fields.map(({ name }) => name));
-  for (const word of (yield* words(bytes)).filter(({ text }) => !anchors.has(text))) {
-    for (const target of boxes) {
-      expect(
-        word.page === target.page && overlaps(word.box, target.box, 0.6),
-        `${label}: "${word.text}" over a signing zone on page ${word.page}`,
-      ).toBe(false);
-    }
-  }
+  const covered = (yield* words(bytes)).filter(
+    (word) =>
+      !anchors.has(word.text) &&
+      (byPage.get(word.page) ?? []).some((target) => overlaps(word.box, target.box, 0.6)),
+  );
+  expect(
+    covered.map(({ text, page }) => `"${text}" on page ${page}`),
+    `${label}: text over a signing zone`,
+  ).toEqual([]);
   return { revision, report, placed };
 });
 
