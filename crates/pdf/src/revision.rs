@@ -1383,14 +1383,6 @@ impl Structure {
         }
     }
 
-    fn previous_offset(&self, source: &Source) -> Option<usize> {
-        let next = usize::try_from(source.previous?).ok()?;
-        let forward_from_first_page = self
-            .linearized_marker
-            .is_some_and(|marker| source.offset < marker && next >= marker);
-        (next < source.offset || forward_from_first_page).then_some(next)
-    }
-
     fn effective_entry(&self, terminal: Terminal, key: Key) -> Option<Entry> {
         let mut visited: HashSet<usize> = HashSet::new();
         let mut offset = usize::try_from(terminal.xref_offset).ok()?;
@@ -1412,6 +1404,14 @@ impl Structure {
             }
             offset = self.previous_offset(source)?;
         }
+    }
+
+    fn previous_offset(&self, source: &Source) -> Option<usize> {
+        let next = usize::try_from(source.previous?).ok()?;
+        let forward_from_first_page = self
+            .linearized_marker
+            .is_some_and(|marker| source.offset < marker && next >= marker);
+        (next < source.offset || forward_from_first_page).then_some(next)
     }
 
     fn root(&self, terminal: Terminal) -> Option<Value> {
@@ -2382,11 +2382,11 @@ fn finish_structure(scanner: Scanner<'_>) -> Structure {
         structure.valid = false;
     }
     if let Some(marker) = structure.linearized_marker
-        && !structure
+        && structure
             .terminals
             .first()
             .and_then(|terminal| usize::try_from(terminal.xref_offset).ok())
-            .is_some_and(|offset| offset < marker)
+            .is_none_or(|offset| offset >= marker)
     {
         structure.valid = false;
     }
@@ -2394,7 +2394,9 @@ fn finish_structure(scanner: Scanner<'_>) -> Structure {
 }
 
 fn starts_linearized(pdf: &[u8]) -> bool {
-    let head = pdf.get(..pdf.len().min(LINEARIZATION_WINDOW)).unwrap_or_default();
+    let head = pdf
+        .get(..pdf.len().min(LINEARIZATION_WINDOW))
+        .unwrap_or_default();
     let Some(start) = find(head, 0, b" obj") else {
         return false;
     };
@@ -3432,7 +3434,13 @@ mod tests {
             assert!(
                 index
                     .structure
-                    .effective_entry(terminal, Key { generation: 0, number })
+                    .effective_entry(
+                        terminal,
+                        Key {
+                            generation: 0,
+                            number
+                        }
+                    )
                     .is_some(),
                 "object {number} must resolve across the forward /Prev"
             );
@@ -3441,10 +3449,9 @@ mod tests {
         let only_marker = pdf.replace(&format!("startxref\n{first_xref}\n"), "startxref\n0\n");
         assert!(!DocumentRevisions::new(only_marker.as_bytes()).complete());
         let unlinearized = pdf.replace("/Linearized 1", "/Linearizes 1");
-        assert!(matches!(
-            DocumentRevisions::new(unlinearized.as_bytes()).index(),
-            Err(_)
-        ));
+        let _unlinearized: Failure = DocumentRevisions::new(unlinearized.as_bytes())
+            .index()
+            .unwrap_err();
         let mut hidden = pdf.clone();
         let update = hidden.len();
         hidden.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang (xx) >>\nendobj\n");
@@ -3455,24 +3462,20 @@ mod tests {
         )
         .unwrap();
         assert!(hidden_xref > update);
-        assert!(matches!(
-            DocumentRevisions::new(hidden.as_bytes()).index(),
-            Err(_)
-        ));
+        let _hidden: Failure = DocumentRevisions::new(hidden.as_bytes())
+            .index()
+            .unwrap_err();
     }
 
     #[test]
     fn rejects_hidden_updates_ending_in_a_zero_startxref() {
         let RawSignature { pdf, .. } = raw_signature();
-        assert!(matches!(DocumentRevisions::new(&pdf).index(), Ok(_)));
-        let mut hidden = pdf.clone();
+        let _index: RevisionIndex<'_> = DocumentRevisions::new(&pdf).index().unwrap();
+        let mut hidden = pdf;
         hidden.extend_from_slice(
             b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang (xx) >>\nendobj\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 9 >>\nstartxref\n0\n%%EOF\n",
         );
-        assert!(matches!(
-            DocumentRevisions::new(&hidden).index(),
-            Err(_)
-        ));
+        let _failure: Failure = DocumentRevisions::new(&hidden).index().unwrap_err();
         assert!(!DocumentRevisions::new(&hidden).complete());
     }
 
