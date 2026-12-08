@@ -108,7 +108,10 @@ impl<'set, 'data> Search<'set, 'data> {
     fn anchor(&self, link: Link, certificate: &Certificate<'data>) -> Option<usize> {
         match link {
             Link::Root(index) => Some(index),
-            Link::Leaf => self.roots.iter().position(|root| root.raw == certificate.raw),
+            Link::Leaf => self
+                .roots
+                .iter()
+                .position(|root| root.raw == certificate.raw),
             Link::Candidate(_) => None,
         }
     }

@@ -1932,10 +1932,7 @@ fn ca_extension() -> Vec<u8> {
 }
 
 fn exclude_every_directory_name(critical: u8) -> Vec<u8> {
-    let subtrees = sequence(&[&context(
-        1,
-        &[&sequence(&[&context(4, &[&sequence(&[])])])],
-    )]);
+    let subtrees = sequence(&[&context(1, &[&sequence(&[&context(4, &[&sequence(&[])])])])]);
     let flag = tlv(0x01, &[critical]);
     sequence(&[
         &tlv(0x06, &oids::NAME_CONSTRAINTS),
@@ -2010,7 +2007,13 @@ fn path_rejects_an_issuer_with_an_unknown_critical_extension() {
     let flagged = Certificate::parse(&flagged_bytes).unwrap();
     assert!(flagged.extensions.unknown_critical);
     assert_eq!(
-        build(&leaf, slice::from_ref(&flagged), slice::from_ref(&root), COSIGN_AT).unwrap_err(),
+        build(
+            &leaf,
+            slice::from_ref(&flagged),
+            slice::from_ref(&root),
+            COSIGN_AT
+        )
+        .unwrap_err(),
         PathError::UnsupportedExtension
     );
 }
@@ -2022,8 +2025,13 @@ fn path_rejects_a_leaf_with_an_unknown_critical_extension() {
     let intermediate = Certificate::parse(COSIGN_INTERMEDIATE).unwrap();
     let root = Certificate::parse(COSIGN_ROOT).unwrap();
     assert_eq!(
-        build(&leaf, slice::from_ref(&intermediate), slice::from_ref(&root), COSIGN_AT)
-            .unwrap_err(),
+        build(
+            &leaf,
+            slice::from_ref(&intermediate),
+            slice::from_ref(&root),
+            COSIGN_AT
+        )
+        .unwrap_err(),
         PathError::UnsupportedExtension
     );
 }
@@ -2057,7 +2065,13 @@ fn path_caps_the_candidate_set() {
     let intermediate = Certificate::parse(COSIGN_INTERMEDIATE).unwrap();
     let root = Certificate::parse(COSIGN_ROOT).unwrap();
     let at_limit = vec![intermediate.clone(); MAX_CANDIDATES];
-    assert!(build(&leaf, &at_limit, slice::from_ref(&root), COSIGN_AT).is_ok());
+    assert_eq!(
+        build(&leaf, &at_limit, slice::from_ref(&root), COSIGN_AT)
+            .unwrap()
+            .chain
+            .len(),
+        3
+    );
     let over_limit = vec![intermediate; MAX_CANDIDATES.saturating_add(1)];
     assert_eq!(
         build(&leaf, &over_limit, slice::from_ref(&root), COSIGN_AT).unwrap_err(),

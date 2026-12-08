@@ -597,7 +597,7 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: tr
 
         expect(Result.isFailure(verification)).toBe(true);
         if (Result.isFailure(verification)) {
-          expect(verification.failure.code).toBe("cms.VERIFY_ERROR");
+          expect(verification.failure.code).toBe("cms.DECODE_ERROR");
           expect(verification.failure.reason).toContain("contentType");
         }
       }),

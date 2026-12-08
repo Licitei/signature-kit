@@ -248,17 +248,17 @@ fn chain(
 
 fn signer_section(
     out: &mut Output,
-    signed: &SignedData<'_>,
+    envelope: &SignedData<'_>,
     signer: &SignerInfo<'_>,
     certificates: &[Certificate<'_>],
     request: &Request<'_>,
 ) -> Result<(), Fail> {
     if request.flags & FLAG_INSPECT == 0
         && signer.signed_attributes.is_some()
-        && signer.content_type() != Some(signed.content_type)
+        && signer.content_type() != Some(envelope.content_type)
     {
         let code = if request.flags & FLAG_TIMESTAMP == 0 {
-            "cms.VERIFY_ERROR"
+            "cms.DECODE_ERROR"
         } else {
             "cms.TIMESTAMP_ERROR"
         };
@@ -267,7 +267,7 @@ fn signer_section(
             "CMS signed contentType attribute does not match the encapsulated content type.",
         ));
     }
-    let content = signed.content.as_deref();
+    let content = envelope.content.as_deref();
     let hash = HashAlgorithm::from_oid(signer.digest_algorithm);
     out.u32(hash.and_then(engine_hash).map_or(0, hash_code));
     let signed_attributes = signer
@@ -378,13 +378,7 @@ pub(crate) fn signed_data(input: &[u8]) -> Result<Output, Fail> {
     };
     if let Some(signer) = signed.signer_infos.first() {
         out.flag(true);
-        signer_section(
-            &mut out,
-            &signed,
-            signer,
-            &certificates,
-            &request,
-        )?;
+        signer_section(&mut out, &signed, signer, &certificates, &request)?;
     } else {
         out.flag(false);
     }
