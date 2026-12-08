@@ -1,4 +1,4 @@
-import { Match, Option, Schema } from "effect";
+import { Array as Arr, Match, Option, Schema } from "effect";
 
 import type { PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
 
@@ -387,6 +387,7 @@ const fold = (value: string) =>
 
 const labelPattern =
   /^(?:assinatura|assinado (?:digitalmente )?por|assinante|signatario|signature|signed by|rubrica)\b/u;
+const labelPrefix = /^\s*(?:assin|signat|signed|rubrica)/iu;
 const linePattern = /_{4,}/g;
 const blankPattern = /^[\s_.…-]*$/u;
 const longLine = 15;
@@ -411,17 +412,34 @@ const kindRank = (kind: PlacementAnchorKind) =>
     Match.exhaustive,
   );
 
-export const findAnchors = (context: PlacementContext): ReadonlyArray<PlacementAnchor> =>
-  context.pages.flatMap((page) => {
-    const items = context.text.filter((item) => item.page === page.pageIndex);
+const indexContext = (context: PlacementContext) => {
+  const text = Arr.groupBy(context.text, (item) => String(item.page));
+  const fields = Arr.groupBy(context.fields, (field) => String(field.page));
+  const zones = Arr.groupBy(context.zones, (zone) => `${zone.page}:${zone.kind}`);
+  return {
+    context,
+    text: (page: number): ReadonlyArray<PlacementTextItem> => text[String(page)] ?? [],
+    fields: (page: number): ReadonlyArray<PlacementField> => fields[String(page)] ?? [],
+    zones: (page: number, kind: PlacementZoneKind): ReadonlyArray<PlacementZone> =>
+      zones[`${page}:${kind}`] ?? [],
+  };
+};
+type IndexedContext = ReturnType<typeof indexContext>;
+
+const maxLabelLength = 80;
+
+const anchorsOf = (indexed: IndexedContext): ReadonlyArray<PlacementAnchor> =>
+  indexed.context.pages.flatMap((page) => {
+    const items = indexed.text(page.pageIndex);
     const labels = items.flatMap((item) => {
+      if (item.text.length > maxLabelLength * 2 || !labelPrefix.test(item.text)) return [];
       const text = fold(item.text);
-      return text.length <= 80 && labelPattern.test(text)
+      return text.length <= maxLabelLength && labelPattern.test(text)
         ? [{ text: item.text.trim(), rect: toVisible(page, item.rect) }]
         : [];
     });
     const lines = items.flatMap((item) =>
-      [...item.text.matchAll(linePattern)].map((match) => ({
+      (item.text.includes("____") ? [...item.text.matchAll(linePattern)] : []).map((match) => ({
         text: match[0],
         rect: sliceVisible(
           toVisible(page, item.rect),
@@ -471,6 +489,9 @@ export const findAnchors = (context: PlacementContext): ReadonlyArray<PlacementA
         text: anchor.text,
       }));
   });
+
+export const findAnchors = (context: PlacementContext): ReadonlyArray<PlacementAnchor> =>
+  anchorsOf(indexContext(context));
 
 const anchorCandidates = (
   page: PlacementPage,
@@ -527,7 +548,9 @@ export const snapPlacement = (
   const [cx, cy] = center(rect);
   const area = safeArea(page, options.safeMargin ?? defaultSafeMargin);
   const limit = options.distance ?? defaultSnapDistance;
-  const zone = zonesOn(context, placement.page, options.zoneKind ?? "signature")
+  const indexed = indexContext(context);
+  const zone = indexed
+    .zones(placement.page, options.zoneKind ?? "signature")
     .map((candidate) => {
       const box = toVisible(page, candidate.rect);
       const [x, y] = center(box);
@@ -546,7 +569,7 @@ export const snapPlacement = (
       anchor: Option.none(),
       zone: Option.some(zone.zone),
     };
-  const best = (options.anchors ?? findAnchors(context))
+  const best = (options.anchors ?? anchorsOf(indexed))
     .filter((anchor) => anchor.page === placement.page)
     .flatMap((anchor) =>
       anchorCandidates(page, anchor, width, height)
@@ -588,19 +611,17 @@ export const placementWarnings = (
     : !contains(safeArea(page, margin), rect, 0.01)
       ? [{ _tag: "outsideSafeArea", margin }]
       : [];
-  const text: ReadonlyArray<PlacementWarning> = context.text
+  const indexed = indexContext(context);
+  const text: ReadonlyArray<PlacementWarning> = indexed
+    .text(placement.page)
     .filter(
       (item) =>
-        item.page === placement.page &&
-        !blankPattern.test(item.text) &&
-        overlapArea(rect, onPage(item.rect)) > overlapTolerance,
+        !blankPattern.test(item.text) && overlapArea(rect, onPage(item.rect)) > overlapTolerance,
     )
     .map((item) => ({ _tag: "textOverlap", text: item.text, rect: item.rect }));
-  const fields: ReadonlyArray<PlacementWarning> = context.fields
-    .filter(
-      (field) =>
-        field.page === placement.page && overlapArea(rect, onPage(field.rect)) > overlapTolerance,
-    )
+  const fields: ReadonlyArray<PlacementWarning> = indexed
+    .fields(placement.page)
+    .filter((field) => overlapArea(rect, onPage(field.rect)) > overlapTolerance)
     .map((field) => ({
       _tag: "fieldOverlap",
       name: field.name,
@@ -614,46 +635,46 @@ export const placementWarnings = (
         overlapArea(rect, onPage(other.placement.rect)) > overlapTolerance,
     )
     .map((other) => ({ _tag: "placementOverlap", name: other.name, rect: other.placement.rect }));
-  const zones: ReadonlyArray<PlacementWarning> = zonesOn(context, placement.page, "art")
+  const zones: ReadonlyArray<PlacementWarning> = indexed
+    .zones(placement.page, "art")
     .filter((zone) => overlapArea(rect, onPage(zone.rect)) > overlapTolerance)
     .map((zone) => ({ _tag: "zoneOverlap", zone }));
   return [...position, ...text, ...fields, ...others, ...zones];
 };
 
-const zonesOn = (context: PlacementContext, page: number, kind: PlacementZoneKind) =>
-  context.zones.filter((zone) => zone.page === page && zone.kind === kind);
-
-const textObstacles = (context: PlacementContext, page: PlacementPage) => [
-  ...context.text
-    .filter((item) => item.page === page.pageIndex && !blankPattern.test(item.text))
+const textObstacles = (indexed: IndexedContext, page: PlacementPage) => [
+  ...indexed
+    .text(page.pageIndex)
+    .filter((item) => !blankPattern.test(item.text))
     .map((item) => toVisible(page, item.rect)),
-  ...zonesOn(context, page.pageIndex, "art").map((zone) => toVisible(page, zone.rect)),
+  ...indexed.zones(page.pageIndex, "art").map((zone) => toVisible(page, zone.rect)),
 ];
 
 const placedObstacles = (
-  context: PlacementContext,
+  fields: ReadonlyArray<PlacementField>,
   page: PlacementPage,
   avoid: ReadonlyArray<SignaturePlacement>,
 ) => [
-  ...context.fields
-    .filter((field) => field.page === page.pageIndex)
-    .map((field) => toVisible(page, field.rect)),
+  ...fields.map((field) => toVisible(page, field.rect)),
   ...avoid
     .filter((placement) => placement.page === page.pageIndex)
     .map((placement) => toVisible(page, placement.rect)),
 ];
 
 const obstacles = (
-  context: PlacementContext,
+  indexed: IndexedContext,
   page: PlacementPage,
   avoid: ReadonlyArray<SignaturePlacement>,
-) => [...textObstacles(context, page), ...placedObstacles(context, page, avoid)];
+) => [
+  ...textObstacles(indexed, page),
+  ...placedObstacles(indexed.fields(page.pageIndex), page, avoid),
+];
 
 const isFree = (candidate: Visible, blocked: ReadonlyArray<Visible>, gap: number) =>
   blocked.every((rect) => overlapArea(inflate(candidate, gap), rect) <= overlapTolerance);
 
 const freeSpace = (
-  context: PlacementContext,
+  indexed: IndexedContext,
   page: PlacementPage,
   width: number,
   height: number,
@@ -662,7 +683,7 @@ const freeSpace = (
 ): Option.Option<Visible> => {
   const area = safeArea(page, margin);
   if (area[2] - area[0] < width || area[3] - area[1] < height) return Option.none();
-  const blocked = obstacles(context, page, avoid);
+  const blocked = obstacles(indexed, page, avoid);
   const { height: pageHeight } = pageSize(page);
   const body = blocked.filter((rect) => rect[3] <= pageHeight * 0.85);
   const start = Math.max(area[1], ...body.map((rect) => rect[3] + contentGap));
@@ -688,11 +709,12 @@ export const suggestPlacement = (
   const { width, height } = options.size;
   const margin = options.safeMargin ?? defaultSafeMargin;
   const avoid = options.avoid ?? [];
+  const indexed = indexContext(context);
   const taken = (zone: PlacementZone) => {
     const page = pageOf(context, zone.page);
     return (
       page === undefined ||
-      placedObstacles({ ...context, fields: [] }, page, avoid).some(
+      placedObstacles([], page, avoid).some(
         (rect) => overlapArea(rect, toVisible(page, zone.rect)) > overlapTolerance,
       )
     );
@@ -715,7 +737,7 @@ export const suggestPlacement = (
       zone,
       placement: { page: zone.page, rect: normalizeBox(zone.rect) },
     });
-  const anchors = [...(options.anchors ?? findAnchors(context))].sort(
+  const anchors = [...(options.anchors ?? anchorsOf(indexed))].sort(
     (left, right) => kindRank(left.kind) - kindRank(right.kind) || right.page - left.page,
   );
   for (const anchor of anchors) {
@@ -724,10 +746,10 @@ export const suggestPlacement = (
     const area = safeArea(page, margin);
     const own = toVisible(page, anchor.rect);
     const blocked = [
-      ...textObstacles(context, page).filter(
+      ...textObstacles(indexed, page).filter(
         (block) => overlapArea(block, own) <= overlapTolerance,
       ),
-      ...placedObstacles(context, page, avoid),
+      ...placedObstacles(indexed.fields(page.pageIndex), page, avoid),
     ];
     const candidate = anchorCandidates(page, anchor, width, height).find(
       (rect) => contains(area, rect) && isFree(rect, blocked, 0),
@@ -741,7 +763,7 @@ export const suggestPlacement = (
   }
   const last = context.pages.at(-1);
   if (last === undefined) return Option.none();
-  const free = freeSpace(context, last, width, height, margin, avoid);
+  const free = freeSpace(indexed, last, width, height, margin, avoid);
   if (Option.isSome(free))
     return Option.some({
       _tag: "freeSpace",
@@ -835,17 +857,19 @@ export const rubricPlacements = (
   const margin = options.safeMargin ?? defaultSafeMargin;
   const offset = (options.signerIndex ?? 0) * (width + anchorGap);
   const corners = options.corners ?? ["bottomRight", "topRight", "bottomLeft", "topLeft"];
+  const indexed = indexContext(context);
+  const signaturePages = new Set(options.signaturePages);
   return context.pages
-    .filter((page) => !options.signaturePages.includes(page.pageIndex))
+    .filter((page) => !signaturePages.has(page.pageIndex))
     .map((page) => {
       const override = options.overrides?.find((placement) => placement.page === page.pageIndex);
       if (override !== undefined) return clampPlacement(page, override, options);
-      const zone = [...zonesOn(context, page.pageIndex, "rubric")].sort((left, right) =>
+      const zone = [...indexed.zones(page.pageIndex, "rubric")].sort((left, right) =>
         readingOrder(toVisible(page, left.rect), toVisible(page, right.rect)),
       )[options.signerIndex ?? 0];
       if (zone !== undefined) return { page: page.pageIndex, rect: normalizeBox(zone.rect) };
       const area = safeArea(page, margin);
-      const blocked = obstacles(context, page, []);
+      const blocked = obstacles(indexed, page, []);
       const candidates = corners.map((corner) =>
         fitInside(cornerRect(area, corner, width, height, offset), area),
       );
