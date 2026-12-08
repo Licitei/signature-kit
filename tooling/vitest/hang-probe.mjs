@@ -106,6 +106,10 @@ const main = async () => {
   const dumpAfter = Number(process.env.HANG_DUMP_AFTER ?? "0") * 1000;
   let lastDump = 0;
   for (;;) {
+    if (dumpAfter > 0 && Date.now() - startedAt < dumpAfter) {
+      await sleep(5000);
+      continue;
+    }
     let targets;
     try {
       ({ targetInfos: targets } = await session.send("Target.getTargets"));
