@@ -74,7 +74,8 @@ const facesOf = (
     case "glyphs": {
       const faces = [
         node.source.kind === "text" ? { fallback: family, face: node.source } : undefined,
-        node.kind === "glyphs" && (node.marks.kind === "characters" || node.marks.kind === "sequence")
+        node.kind === "glyphs" &&
+        (node.marks.kind === "characters" || node.marks.kind === "sequence")
           ? { fallback: "Plex Mono", face: node.marks }
           : undefined,
       ];

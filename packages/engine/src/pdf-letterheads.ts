@@ -1,5 +1,5 @@
 import { Match, Schema } from "effect";
-import type { Style } from "./compose.js";
+import type { PrintSafe, Style } from "./compose.js";
 import {
   brandHeading,
   brandPrimary,
@@ -32,7 +32,7 @@ import {
   Running,
   Footer,
 } from "./pdf-letterhead-parts.js";
-import { ArtDesign, artFrame } from "./letterheads/catalog.js";
+import { ArtDesign, artFrame, PhotoDesign } from "./letterheads/catalog.js";
 import type { Frame } from "./pdf-letterhead-parts.js";
 import type { H } from "./pdf-ui.js";
 
@@ -47,6 +47,7 @@ const ClassicDesign = Schema.Literals([
   "corner",
   "institutional",
 ]);
+export { ArtDesign, PhotoDesign };
 export const LetterheadDesign = Schema.Literals([...ClassicDesign.literals, ...ArtDesign.literals]);
 export type LetterheadDesign = typeof LetterheadDesign.Type;
 
@@ -55,6 +56,7 @@ export type LetterheadProps = {
   readonly brand: Brand;
   readonly artwork?: Uint8Array | undefined;
   readonly highlights?: Uint8Array | undefined;
+  readonly printSafe?: PrintSafe | undefined;
 };
 
 const classic = <M>(h: H<M>, brand: Brand): Frame<M> => ({
@@ -670,15 +672,18 @@ const classicFrame = <M>(h: H<M>, design: typeof ClassicDesign.Type, brand: Bran
   );
 
 const isArt = Schema.is(ArtDesign);
+const ART_PRINT_SAFE = { edge: 15.5, coverage: 0.08 } satisfies PrintSafe;
 
 export const Letterhead = <M>(
   h: H<M>,
-  { design, brand, artwork, highlights }: LetterheadProps,
+  { design, brand, artwork, highlights, printSafe }: LetterheadProps,
 ) => {
   const { margins, firstMargins, bands } = isArt(design)
     ? artFrame(h, design, brand, { photo: artwork, highlights })
     : classicFrame(h, design, brand);
-  const page = h.page.margins(margins);
+  const sized = h.page.margins(margins);
+  const guard = printSafe ?? (isArt(design) ? ART_PRINT_SAFE : undefined);
+  const page = guard === undefined ? sized : sized.printSafe(guard);
   return h.view.forward((body) =>
     (firstMargins === undefined ? page : page.firstMargins(firstMargins)).children(...bands, body),
   );

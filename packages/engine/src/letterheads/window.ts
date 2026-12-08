@@ -46,7 +46,8 @@ export const window = <M>(h: H<M>, brand: Brand): Frame<M> => {
     title: string,
     options: { readonly status?: number; readonly scroll?: number } = {},
   ) => [
-    Bar(h, { ...at(x + 4, y + 4, wide, tall), background: BLACK }),
+    Bar(h, { ...at(x + 4, y + tall, wide, 4), background: BLACK }),
+    Bar(h, { ...at(x + wide, y + 4, 4, tall - 4), background: BLACK }),
     Bar(h, { ...at(x, y, wide, tall), background: WHITE }),
     ...(options.scroll === undefined
       ? []
@@ -80,8 +81,11 @@ export const window = <M>(h: H<M>, brand: Brand): Frame<M> => {
           ),
       ),
   ];
-  const desktop = [
-    flat(h, at(EDGE, EDGE, FULL, PAGE), ink.primary, 1.5),
+  const desktop = (y: number) => [
+    flat(h, at(EDGE, EDGE, FULL, y - EDGE), ink.primary, 1.5),
+    flat(h, at(EDGE, y, rim, TALL - EDGE - y), ink.primary, 1.5),
+    flat(h, at(WIDE - EDGE - rim, y, rim, TALL - EDGE - y), ink.primary, 1.5),
+    flat(h, at(EDGE + rim, TALL - EDGE - rim, FULL - rim * 2, rim), ink.primary, 1.5),
     h.view.style({ ...at(EDGE, EDGE, FULL, PAGE), borderColor: BLACK, borderWidth: 1 }),
     h.row
       .style({
@@ -136,7 +140,7 @@ export const window = <M>(h: H<M>, brand: Brand): Frame<M> => {
     bands: [
       h.firstBackground(
         h.layer(
-          ...desktop,
+          ...desktop(first),
           ...pane(left + 12, top + 2, wide - 34 - logo, about - 10, "Sobre esta empresa"),
           ...words.map((text, index) =>
             PixelText(
@@ -160,7 +164,7 @@ export const window = <M>(h: H<M>, brand: Brand): Frame<M> => {
           ...document(first),
         ),
       ),
-      h.background(h.layer(...desktop, ...document(top))),
+      h.background(h.layer(...desktop(top), ...document(top))),
       h.firstHeader.style({ margin: [0, 0, 22, 0] }).children(
         h.text
           .style({

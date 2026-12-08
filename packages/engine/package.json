@@ -150,6 +150,10 @@
     "./pdf-letterheads": {
       "types": "./dist/pdf-letterheads.d.ts",
       "import": "./dist/pdf-letterheads.js"
+    },
+    "./pdf-letterhead-parts": {
+      "types": "./dist/pdf-letterhead-parts.d.ts",
+      "import": "./dist/pdf-letterhead-parts.js"
     }
   },
   "publishConfig": {

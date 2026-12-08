@@ -2,7 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Result, Schema } from "effect";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Box, compose, Document, Page, Text } from "../../dist/compose.js";
@@ -17,7 +17,12 @@ import {
   legalLine,
   textOn,
 } from "../../dist/letterheads.js";
-import { Letterhead, LetterheadDesign } from "../../dist/pdf-letterheads.js";
+import {
+  ArtDesign,
+  Letterhead,
+  LetterheadDesign,
+  PhotoDesign,
+} from "../../dist/pdf-letterheads.js";
 import { component, composeView } from "../../dist/pdf-ui.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
@@ -217,6 +222,69 @@ describe.each(LetterheadDesign.literals)("%s letterhead", (design) => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 });
+
+const Pictured = component({
+  name: "PicturedLetterhead",
+  props: Schema.Struct({
+    design: LetterheadDesign,
+    brand: Brand,
+    artwork: Schema.optional(Schema.Uint8Array),
+    highlights: Schema.optional(Schema.Uint8Array),
+  }),
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    h.document(
+      Letterhead(h, {
+        design: h.props.design,
+        brand: h.props.brand,
+        artwork: h.props.artwork,
+        highlights: h.props.highlights,
+      }).children(h.fragment.nodes(proposal(2))),
+    ),
+});
+const art = (name: string) =>
+  Effect.promise(() =>
+    readFile(new URL(`../../../../apps/docs/public/letterheads/art/${name}`, import.meta.url)),
+  ).pipe(Effect.map((bytes) => new Uint8Array(bytes)));
+
+it.effect.each(ArtDesign.literals)("keeps the %s proposal under 150 KB", (design) =>
+  Effect.gen(function* () {
+    const brand = yield* decodeBrand(brands.logo);
+    const pdf = yield* composeView(
+      Sample,
+      { design, brand, pages: 2 },
+      { theme: brandTheme(brand) },
+    );
+    expect(pdf.byteLength).toBeLessThan(150_000);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(PhotoDesign.literals)("dithers a user photo into the %s letterhead", (design) =>
+  Effect.gen(function* () {
+    const brand = yield* decodeBrand(brands.noLogo);
+    const options = { theme: brandTheme(brand) };
+    const artwork = yield* art("chapada.jpg");
+    const highlights = yield* art("chapada-sun.jpg");
+    const plain = yield* composeView(Pictured, { design, brand }, options);
+    const pictured = yield* composeView(Pictured, { design, brand, artwork, highlights }, options);
+    expect(pictured).not.toEqual(plain);
+    expect(pictured.byteLength).toBeLessThan(150_000);
+    expect(yield* composeView(Pictured, { design, brand, artwork, highlights }, options)).toEqual(
+      pictured,
+    );
+    const core = yield* PdfCore;
+    const [first = ""] = yield* core.text(pictured, { dropRunningHeaders: false });
+    expect(first.replace(/\s+/g, " ")).toContain("Proposta de preços");
+    const failure = yield* Effect.flip(
+      composeView(Pictured, { design, brand, artwork: new Uint8Array([1, 2, 3, 4]) }, options),
+    );
+    expect(failure).toMatchObject({ code: "unsupportedImage" });
+  }).pipe(Effect.provide(layer)),
+);
 
 it.effect("bleeds a box past the page margins with negative margins", () =>
   Effect.gen(function* () {

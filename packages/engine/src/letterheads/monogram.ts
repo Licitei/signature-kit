@@ -50,7 +50,7 @@ export const monogram = <M>(h: H<M>, brand: Brand): Frame<M> => {
       h.firstBackground(
         h.layer(
           dots(at(EDGE, EDGE, FULL, tall), initials(brand.name)),
-          h.text.style({ ...put(EDGE + 8, EDGE - 6, FULL - 16), ...heavy }).children(head),
+          h.text.style({ ...put(EDGE + 8, EDGE, FULL - 16), ...heavy }).children(head),
           rest === ""
             ? undefined
             : h.view
