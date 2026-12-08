@@ -77,8 +77,10 @@ describe("workspace layer checks", () => {
       [],
       [
         "export { dep } from '@signature-kit/engine/a';",
+        "export const fence = /`/;",
         "export const lazy = () => import('@signature-kit/engine/b');",
         "export const legacy = () => require('@signature-kit/engine/c');",
+        "export * as internal from '@signature-kit/engine/d';",
         "",
       ].join("\n"),
     );
@@ -88,7 +90,7 @@ describe("workspace layer checks", () => {
       message: `@signature-kit/browser must use a public @signature-kit/engine subpath: @signature-kit/engine/${subpath}.`,
     });
     expect(collectWorkspaceLayerDiagnostics(root)).toEqual(
-      expect.arrayContaining([missing("a"), missing("b"), missing("c")]),
+      expect.arrayContaining([missing("a"), missing("b"), missing("c"), missing("d")]),
     );
   });
 
