@@ -4,7 +4,7 @@ use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Form, Mode, Tag, Writer};
 
 use super::*;
-use crate::path::{Link, MAX_LENGTH, PathError, build, build_millis};
+use crate::path::{Link, MAX_CANDIDATES, MAX_LENGTH, PathError, build, build_millis};
 
 const COSIGN_ECNPJ: &[u8] = include_bytes!("../tests/fixtures/cosign-ecnpj.der");
 const COSIGN_ECPF: &[u8] = include_bytes!("../tests/fixtures/cosign-ecpf.der");
@@ -1922,4 +1922,145 @@ fn fuzz_entry_points_survive_mutations() {
     fuzzing::x509(&nested);
     fuzzing::revocation(&nested);
     assert_eq!(Tag::SEQUENCE.number, 16);
+}
+
+fn ca_extension() -> Vec<u8> {
+    sequence(&[
+        &tlv(0x06, &oids::BASIC_CONSTRAINTS),
+        &tlv(0x04, &sequence(&[&tlv(0x01, &[0xff])])),
+    ])
+}
+
+fn exclude_every_directory_name(critical: u8) -> Vec<u8> {
+    let subtrees = sequence(&[&context(
+        1,
+        &[&sequence(&[&context(4, &[&sequence(&[])])])],
+    )]);
+    let flag = tlv(0x01, &[critical]);
+    sequence(&[
+        &tlv(0x06, &oids::NAME_CONSTRAINTS),
+        &flag,
+        &tlv(0x04, &subtrees),
+    ])
+}
+
+fn unknown_critical_extension() -> Vec<u8> {
+    sequence(&[
+        &tlv(0x06, &[0x2a, 0x03]),
+        &tlv(0x01, &[0xff]),
+        &tlv(0x04, &[0x05, 0x00]),
+    ])
+}
+
+#[test]
+fn path_anchors_on_the_trusted_root_not_on_a_lookalike_candidate() {
+    let leaf = Certificate::parse(COSIGN_ECPF).unwrap();
+    let intermediate = Certificate::parse(COSIGN_INTERMEDIATE).unwrap();
+    let unconstrained_copy = Certificate::parse(COSIGN_ROOT).unwrap();
+    let zero_path_bytes = with_extensions(
+        COSIGN_ROOT,
+        &[&sequence(&[
+            &tlv(0x06, &oids::BASIC_CONSTRAINTS),
+            &tlv(0x04, &sequence(&[&tlv(0x01, &[0xff]), &tlv(0x02, &[0x00])])),
+        ])],
+    );
+    let zero_path = Certificate::parse(&zero_path_bytes).unwrap();
+    assert_eq!(
+        build(
+            &leaf,
+            slice::from_ref(&intermediate),
+            slice::from_ref(&zero_path),
+            COSIGN_AT
+        )
+        .unwrap_err(),
+        PathError::PathLengthExceeded
+    );
+    assert_eq!(
+        build(
+            &leaf,
+            &[intermediate.clone(), unconstrained_copy],
+            slice::from_ref(&zero_path),
+            COSIGN_AT,
+        )
+        .unwrap_err(),
+        PathError::PathLengthExceeded
+    );
+    let root = Certificate::parse(COSIGN_ROOT).unwrap();
+    let with_copy = build(
+        &leaf,
+        &[intermediate, root.clone()],
+        slice::from_ref(&root),
+        COSIGN_AT,
+    )
+    .unwrap();
+    assert_eq!(
+        with_copy.chain,
+        vec![Link::Leaf, Link::Candidate(0), Link::Root(0)]
+    );
+}
+
+#[test]
+fn path_rejects_an_issuer_with_an_unknown_critical_extension() {
+    let leaf = Certificate::parse(COSIGN_ECPF).unwrap();
+    let root = Certificate::parse(COSIGN_ROOT).unwrap();
+    let flagged_bytes = with_extensions(
+        COSIGN_INTERMEDIATE,
+        &[&ca_extension(), &unknown_critical_extension()],
+    );
+    let flagged = Certificate::parse(&flagged_bytes).unwrap();
+    assert!(flagged.extensions.unknown_critical);
+    assert_eq!(
+        build(&leaf, slice::from_ref(&flagged), slice::from_ref(&root), COSIGN_AT).unwrap_err(),
+        PathError::UnsupportedExtension
+    );
+}
+
+#[test]
+fn path_rejects_a_leaf_with_an_unknown_critical_extension() {
+    let leaf_bytes = with_extensions(COSIGN_ECPF, &[&unknown_critical_extension()]);
+    let leaf = Certificate::parse(&leaf_bytes).unwrap();
+    let intermediate = Certificate::parse(COSIGN_INTERMEDIATE).unwrap();
+    let root = Certificate::parse(COSIGN_ROOT).unwrap();
+    assert_eq!(
+        build(&leaf, slice::from_ref(&intermediate), slice::from_ref(&root), COSIGN_AT)
+            .unwrap_err(),
+        PathError::UnsupportedExtension
+    );
+}
+
+#[test]
+fn path_fails_closed_on_issuer_name_constraints() {
+    let leaf = Certificate::parse(COSIGN_ECPF).unwrap();
+    let root = Certificate::parse(COSIGN_ROOT).unwrap();
+    for critical in [0xff, 0x00] {
+        let constrained_bytes = with_extensions(
+            COSIGN_INTERMEDIATE,
+            &[&ca_extension(), &exclude_every_directory_name(critical)],
+        );
+        let constrained = Certificate::parse(&constrained_bytes).unwrap();
+        assert_eq!(
+            build(
+                &leaf,
+                slice::from_ref(&constrained),
+                slice::from_ref(&root),
+                COSIGN_AT
+            )
+            .unwrap_err(),
+            PathError::UnsupportedExtension
+        );
+    }
+}
+
+#[test]
+fn path_caps_the_candidate_set() {
+    let leaf = Certificate::parse(COSIGN_ECPF).unwrap();
+    let intermediate = Certificate::parse(COSIGN_INTERMEDIATE).unwrap();
+    let root = Certificate::parse(COSIGN_ROOT).unwrap();
+    let at_limit = vec![intermediate.clone(); MAX_CANDIDATES];
+    assert!(build(&leaf, &at_limit, slice::from_ref(&root), COSIGN_AT).is_ok());
+    let over_limit = vec![intermediate; MAX_CANDIDATES.saturating_add(1)];
+    assert_eq!(
+        build(&leaf, &over_limit, slice::from_ref(&root), COSIGN_AT).unwrap_err(),
+        PathError::TooManyCandidates
+    );
 }

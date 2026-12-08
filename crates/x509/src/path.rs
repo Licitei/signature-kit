@@ -3,7 +3,9 @@ use core::{error, fmt};
 use crate::algorithm::SignatureAlgorithm;
 use crate::certificate::{Certificate, Version};
 use crate::extensions::KeyUsageBit;
+use crate::oids;
 
+pub const MAX_CANDIDATES: usize = 256;
 pub const MAX_LENGTH: usize = 10;
 
 const SEARCH_BUDGET: u32 = 4_096;
@@ -33,6 +35,8 @@ pub enum PathError {
     OutsideValidity,
     PathLengthExceeded,
     TooLong,
+    TooManyCandidates,
+    UnsupportedExtension,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,17 +67,22 @@ impl PathError {
             Self::OutsideValidity => "Certificate is outside its validity period",
             Self::PathLengthExceeded => "Issuer path length constraint exceeded",
             Self::TooLong => "Certification path exceeds the supported length",
+            Self::TooManyCandidates => "Too many candidate certificates for path building",
+            Self::UnsupportedExtension => {
+                "Certificate carries a critical extension or name constraints that cannot be enforced"
+            }
         }
     }
 
     const fn rank(self) -> u8 {
         match self {
             Self::IssuerNotFound => 0,
-            Self::TooLong => 1,
+            Self::TooLong | Self::TooManyCandidates => 1,
             Self::KeyCertSignMissing
             | Self::NotCertificateAuthority
             | Self::OutsideValidity
-            | Self::PathLengthExceeded => 2,
+            | Self::PathLengthExceeded
+            | Self::UnsupportedExtension => 2,
         }
     }
 }
@@ -88,16 +97,20 @@ impl fmt::Display for PathError {
 impl error::Error for PathError {}
 
 impl<'set, 'data> Search<'set, 'data> {
-    fn anchor(&self, link: Link, certificate: &Certificate<'data>) -> Option<usize> {
-        if let Link::Root(index) = link {
-            return Some(index);
-        }
-        self.roots.iter().position(|root| {
+    fn aliases_root(&self, certificate: &Certificate<'data>) -> bool {
+        self.roots.iter().any(|root| {
             root.raw == certificate.raw
-                || (link != Link::Leaf
-                    && root.subject.raw == certificate.subject.raw
+                || (root.subject.raw == certificate.subject.raw
                     && root.spki.raw == certificate.spki.raw)
         })
+    }
+
+    fn anchor(&self, link: Link, certificate: &Certificate<'data>) -> Option<usize> {
+        match link {
+            Link::Root(index) => Some(index),
+            Link::Leaf => self.roots.iter().position(|root| root.raw == certificate.raw),
+            Link::Candidate(_) => None,
+        }
     }
 
     fn certificate(&self, link: Link) -> Option<&'set Certificate<'data>> {
@@ -117,6 +130,14 @@ impl<'set, 'data> Search<'set, 'data> {
         let trust_anchor_v1 = matches!(link, Link::Root(_)) && certificate.version == Version::V1;
         if trust_anchor_v1 {
             return Ok(());
+        }
+        if certificate
+            .extensions
+            .all
+            .iter()
+            .any(|extension| extension.oid == oids::NAME_CONSTRAINTS)
+        {
+            return Err(PathError::UnsupportedExtension);
         }
         let constraints = certificate
             .extensions
@@ -155,6 +176,7 @@ impl<'set, 'data> Search<'set, 'data> {
                 continue;
             };
             if issuer.subject.raw != certificate.issuer.raw
+                || (matches!(link, Link::Candidate(_)) && self.aliases_root(issuer))
                 || chain.iter().any(|seen| {
                     *seen == link
                         || self
@@ -183,6 +205,9 @@ impl<'set, 'data> Search<'set, 'data> {
         let certificate = self.certificate(link).ok_or(PathError::IssuerNotFound)?;
         if !certificate.validity.contains_millis(self.at_millis) {
             return Err(PathError::OutsideValidity);
+        }
+        if certificate.extensions.unknown_critical {
+            return Err(PathError::UnsupportedExtension);
         }
         if chain.len() > 1 {
             self.check_issuer(chain, certificate, link)?;
@@ -234,6 +259,9 @@ pub fn build_millis<'data>(
     roots: &[Certificate<'data>],
     at_millis: i64,
 ) -> Result<Path<'data>, PathError> {
+    if candidates.len() > MAX_CANDIDATES {
+        return Err(PathError::TooManyCandidates);
+    }
     let mut search = Search {
         at_millis,
         budget: SEARCH_BUDGET,
