@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { configDefaults, defineConfig } from "vitest/config";
 import { contentPlugin } from "./apps/docs/ui/content-plugin";
+import { globModuleCache } from "./tooling/vitest/module-cache.ts";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -18,6 +19,7 @@ const stylex = createRequire(new URL("./apps/docs/package.json", import.meta.url
 
 export default defineConfig({
   plugins: [
+    globModuleCache(),
     contentPlugin(),
     stylex.vite({
       useCSSLayers: true,
