@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
+import { Digest } from "effect/crypto";
 import {
   ComposeRuntime,
   Document,
@@ -22,7 +23,7 @@ import type {
   Style,
 } from "../../src/composition/config.js";
 
-const layer = composeFileLayer.pipe(Layer.provide(NodeServices.layer));
+const layer = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
 
 const page = (body: ComposeNode): ComposeDocument => Document(Page([body], { margins: 36 }));
 const paragraph = (style: Style, content: Inline | readonly Inline[] = "Cláusula primeira.") =>

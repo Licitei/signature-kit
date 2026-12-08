@@ -3,9 +3,10 @@ import {
   requestOcsp,
   requestTimestampForImprint,
 } from "@signature-kit/engine/evidence-fetcher";
+import { webCryptoLayer } from "@signature-kit/engine/engine";
 import type { PdfVerificationReport } from "@signature-kit/engine/rpc";
+import { codecsBrowserLayer } from "@signature-kit/engine/wasm/signing-browser";
 import { Effect, Layer, Redacted, Result } from "effect";
-import { Digest, SecureRandom } from "effect/crypto";
 import * as Base64 from "effect/encoding/Base64";
 import { FetchHttpClient } from "effect/http";
 import { existingField } from "../../../tooling/testing/cosign.js";
@@ -77,11 +78,7 @@ export const archiveWithFetchedEvidence = (
         archived: summary(yield* client.verifyPdf(archived, { ...options, at: at() })),
         pdf: Base64.encode(yield* client.exportDocument(archived.handle)),
       };
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(layer, evidence, Digest.layerWebCrypto, SecureRandom.layerWebCrypto),
-      ),
-    ),
+    }).pipe(Effect.provide(Layer.mergeAll(layer, evidence, webCryptoLayer, codecsBrowserLayer))),
   );
 
 export const verifyOffline = (pdf: string, ca: string) =>

@@ -1,6 +1,7 @@
 import { BrowserKeyValueStore, IndexedDb } from "@effect/platform-browser";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { Effect, Layer, Option, References, Schema } from "effect";
+import type { Digest } from "effect/crypto";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
@@ -26,7 +27,11 @@ import {
 import { SignaturePool } from "@signature-kit/engine/signature-compute";
 import { localTelemetryLayer, TelemetryOptionsSchema } from "@signature-kit/engine/telemetry";
 import { composeFromModuleLayer } from "@signature-kit/engine/wasm/compose";
-import { signingWorkerModuleLoaderLayer } from "@signature-kit/engine/wasm/signing-browser";
+import type { Codecs } from "@signature-kit/engine/wasm/codecs";
+import {
+  codecsPrefetchBrowserLayer,
+  signingWorkerModuleLoaderLayer,
+} from "@signature-kit/engine/wasm/signing-browser";
 import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
 import type { SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
 import { batchDatabase, indexedDbBatchStorageLayer } from "./batch-storage.js";
@@ -139,7 +144,12 @@ export const localWorkerRuntime = <E, R, Services>(
   server: Layer.Layer<never, E, R>,
   options: LocalWorkerOptions,
   moduleLoader: Layer.Layer<SigningPdfCore | SigningModuleLoader | Services>,
-  composeLayer: Layer.Layer<ComposeRuntime, never, SigningModuleLoader> = signingComposeLayer,
+  composeLayer: Layer.Layer<
+    ComposeRuntime,
+    never,
+    SigningModuleLoader | Digest.Digest
+  > = signingComposeLayer,
+  codecsLayer: Layer.Layer<Codecs> = codecsPrefetchBrowserLayer,
 ) => {
   const { createSigningHelper } = options;
   const helpers = createSigningHelper === undefined ? 0 : (options.signingWorkers ?? 0);
@@ -163,6 +173,7 @@ export const localWorkerRuntime = <E, R, Services>(
       Layer.provide(pdfEngineLayer),
       Layer.provide(localRuntimeLayer()),
       Layer.provide(moduleLoader),
+      Layer.provide(codecsLayer),
       Layer.provide(webCryptoLayer),
       Layer.provide(
         RpcServer.layerProtocolWorkerRunner.pipe(Layer.provide(BrowserWorkerRunner.layer)),

@@ -1,21 +1,31 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { Digest } from "effect/crypto";
+import { Digest, Signature } from "effect/crypto";
 import { readFile } from "node:fs/promises";
 import { checkTimestampSha256Imprint } from "../../src/cms/timestamp-imprint.js";
 import { verifyTimestampTokenImprint } from "../../src/cms/timestamp.js";
 import { digestAlgorithm } from "../../src/crypto/config.js";
+import { webCryptoLayer } from "../../src/engine.js";
+import { Codecs } from "../../src/wasm/codecs.js";
+import { codecsTestLayer } from "../fixtures/codecs.js";
 
 const verifyTimestampToken = (token: Uint8Array, data: Uint8Array, roots: Uint8Array[], at: Date) =>
-  Digest.Digest.use((digest) =>
-    verifyTimestampTokenImprint(
+  Effect.gen(function* () {
+    const digest = yield* Digest.Digest;
+    const services = { codecs: yield* Codecs, signature: yield* Signature.Signature };
+    return yield* verifyTimestampTokenImprint(
       token,
       (hash) => digest.digest(digestAlgorithm(hash), data),
       roots,
       at,
-      digest,
-    ),
-  ).pipe(Effect.provide(Digest.layerWebCrypto));
+      services,
+    );
+  }).pipe(Effect.provide([webCryptoLayer, codecsTestLayer]));
+
+const checkImprint = (token: Uint8Array, imprint: Uint8Array) =>
+  Codecs.use((codecs) => checkTimestampSha256Imprint(token, imprint, codecs)).pipe(
+    Effect.provide(codecsTestLayer),
+  );
 
 const fixture = (name: string) =>
   Effect.promise(
@@ -57,15 +67,15 @@ it.effect("checks the SHA-256 imprint inside a standalone RFC 3161 token", () =>
     const imprint = yield* Effect.promise(() => crypto.subtle.digest("SHA-256", data)).pipe(
       Effect.map((buffer) => new Uint8Array(buffer)),
     );
-    yield* checkTimestampSha256Imprint(token, imprint);
-    const mismatched = yield* Effect.flip(
-      checkTimestampSha256Imprint(token, new Uint8Array(32)),
-    ).pipe(Effect.map(({ code, reason }) => ({ code, reason })));
+    yield* checkImprint(token, imprint);
+    const mismatched = yield* Effect.flip(checkImprint(token, new Uint8Array(32))).pipe(
+      Effect.map(({ code, reason }) => ({ code, reason })),
+    );
     expect(mismatched.code).toBe("cms.TIMESTAMP_ERROR");
     expect(mismatched.reason).toContain("does not match");
-    const malformed = yield* Effect.flip(
-      checkTimestampSha256Imprint(new Uint8Array([0x30, 0x00]), imprint),
-    ).pipe(Effect.map(({ code }) => code));
+    const malformed = yield* Effect.flip(checkImprint(new Uint8Array([0x30, 0x00]), imprint)).pipe(
+      Effect.map(({ code }) => code),
+    );
     expect(malformed).toBe("cms.TIMESTAMP_ERROR");
   }),
 );

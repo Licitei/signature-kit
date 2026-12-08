@@ -4,7 +4,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
 import { RevocationReport } from "./validation/config.js";
 import { BrazilianFieldsSchema, CertificateErrorCodeSchema } from "./certificates/config.js";
-import { Asn1ErrorCodeSchema } from "./asn1/asn1.js";
+import { Asn1ErrorCodeSchema } from "./asn1.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
 import { ComposeOptionsSchema, DocumentSchema } from "./composition/config.js";
 import { A1Profile, Count, Handle, LocalError, PageIndex, RevisionRef } from "./rpc-signing.js";

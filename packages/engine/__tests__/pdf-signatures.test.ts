@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { describe, expect, it } from "@effect/vitest";
 import { inject } from "vitest";
 import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
@@ -23,14 +24,21 @@ import { badgeVariant, formatBadgeDocumentId } from "../src/signature-badge.js";
 import type { A1Hash } from "../src/a1-certificate.js";
 import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
 import type { PdfCoreEditOperation } from "../src/wasm/config.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const signingLayer = (options?: Parameters<typeof localRuntimeLayer>[0]) =>
   Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
     Layer.provideMerge(pdfEngineLayer),
-    Layer.provideMerge(localRuntimeLayer(options).pipe(Layer.provideMerge(webCryptoLayer))),
+    Layer.provideMerge(
+      localRuntimeLayer(options).pipe(
+        Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+      ),
+    ),
     Layer.provideMerge(wasm),
-    Layer.provideMerge(composeFileLayer.pipe(Layer.provide(NodeServices.layer))),
+    Layer.provideMerge(
+      composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto])),
+    ),
   );
 const layer = signingLayer();
 const password = Redacted.make("changeit");

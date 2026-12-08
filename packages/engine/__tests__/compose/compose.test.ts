@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { Buffer } from "node:buffer";
@@ -31,7 +32,7 @@ import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 
 const layer = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const program = (name: string, args: string[]) =>
   Effect.sync(() => {

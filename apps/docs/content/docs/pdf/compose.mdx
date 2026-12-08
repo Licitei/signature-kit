@@ -9,13 +9,14 @@ A composição transforma uma árvore de componentes em PDF dentro do motor em W
 
 ## Componha no Node ou no Bun [#compose]
 
-`@signature-kit/engine/compose` exporta funções de componente (`Document`, `Page`, `Stack`, `Row`, `Heading`, `Paragraph`, `Text`, `Table`, `Image`, `SignatureField` e outras) e a função `compose`, que precisa do serviço `ComposeRuntime`. No servidor, `composeFileLayer` lê o `compose.wasm` pelo `FileSystem` do Effect:
+`@signature-kit/engine/compose` exporta funções de componente (`Document`, `Page`, `Stack`, `Row`, `Heading`, `Paragraph`, `Text`, `Table`, `Image`, `SignatureField` e outras) e a função `compose`, que precisa do serviço `ComposeRuntime`. No servidor, `composeFileLayer` lê o `compose.wasm` pelo `FileSystem` do Effect e usa o `Digest` do `effect/crypto` para identificar imagens e fontes enviadas:
 
 ```ts
 import { NodeServices } from "@effect/platform-node";
 import { compose, Document, Heading, Page, Paragraph, Stack } from "@signature-kit/engine/compose";
 import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
 import { Effect, Layer } from "effect";
+import { Digest } from "effect/crypto";
 
 const report = Document(
   Page([
@@ -30,7 +31,9 @@ const report = Document(
 );
 
 const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
-  Effect.provide(composeFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  Effect.provide(
+    composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto])),
+  ),
 );
 ```
 

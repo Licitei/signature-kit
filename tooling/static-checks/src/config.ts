@@ -40,8 +40,6 @@ export const directiveScopes = {
 } satisfies Record<string, readonly string[]>;
 export type DirectiveKind = keyof typeof directiveScopes;
 
-export const asn1InstanceofDebtModules: readonly string[] = ["asn1js", "pkijs"];
-
 export const nodeBoundaryModules: readonly string[] = ["packages/engine/src/wasm/node.ts"];
 
 export const allowedEffectProvideSites: Record<string, readonly string[]> = {

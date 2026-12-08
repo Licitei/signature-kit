@@ -1,5 +1,5 @@
 import { Match, Schema } from "effect";
-import { Asn1ErrorCodeSchema } from "../asn1/asn1.js";
+import { Asn1ErrorCodeSchema } from "../asn1.js";
 import { HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 

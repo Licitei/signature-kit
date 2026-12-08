@@ -26,7 +26,8 @@ Delivery order is fixed:
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `crates/pdf`                                         | PDF structure, rendering, revision analysis, AcroForm fields, appearance streams, incremental writes and ByteRange digests.           |
 | `crates/wasm`                                        | C ABI around the enabled Rust engines. Each call performs a complete operation.                                                       |
-| `packages/engine/src/{asn1,crypto,cms,certificates}` | Internal TypeScript implementations of ASN.1 DER, PKCS#12, X.509 and the detached CMS/CAdES signer. CMS verification, timestamp tokens and revocation evidence still parse through `asn1js`/`pkijs`; in-house codec replacements use independent oracle tests. |
+| `crates/{der,crypto,x509,cms,pkcs12}`              | DER/BER, PKCS#12 ciphers and KDFs, X.509/CRL/OCSP parsing and path building, detached CMS and RFC 3161, assembled into the on-demand `codecs.wasm`. |
+| `packages/engine/src/{crypto,cms,certificates}`      | Effect services over `codecs.wasm`: PKCS#12 import, certificate profiles, the CAdES signer, CMS/timestamp verification and revocation evaluation. Public-key signature checks run through `effect/crypto`. |
 | WebCrypto                                            | Private-key operations. A1 keys are imported once per session as non-extractable `CryptoKey`s and remain in the worker.               |
 | `packages/browser`                                   | Browser transport, worker assembly, viewer and optional page-side OTLP export.                                                        |
 

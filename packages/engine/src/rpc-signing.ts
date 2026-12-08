@@ -10,7 +10,7 @@ import {
   PdfCoreValidationDataSchema,
   PdfCoreErrorCodeSchema,
 } from "./wasm/config.js";
-import { Asn1ErrorCodeSchema } from "./asn1/asn1.js";
+import { Asn1ErrorCodeSchema } from "./asn1.js";
 import { Context, Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";

@@ -87,6 +87,10 @@
       "types": "./dist/wasm/node.d.ts",
       "import": "./dist/wasm/node.js"
     },
+    "./wasm/codecs": {
+      "types": "./dist/wasm/codecs.d.ts",
+      "import": "./dist/wasm/codecs.js"
+    },
     "./wasm/display-list": {
       "types": "./dist/wasm/display-list.d.ts",
       "import": "./dist/wasm/display-list.js"
@@ -124,6 +128,7 @@
     "./compose.wasm": "./dist/wasm/compose.wasm",
     "./compose-full.wasm": "./dist/wasm/compose-full.wasm",
     "./compose-photo.wasm": "./dist/wasm/compose-photo.wasm",
+    "./codecs.wasm": "./dist/wasm/codecs.wasm",
     "./batches": {
       "types": "./dist/batches.d.ts",
       "import": "./dist/batches.js"
@@ -161,14 +166,14 @@
   },
   "dependencies": {
     "@typeonce/effect-machine": "0.47.1",
-    "asn1js": "3.1.0",
-    "effect": "4.2.1",
-    "pkijs": "3.4.3"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@effect/ui": "file:../../apps/docs/vendor/effect-ui-9a74c8278e18.tgz",
+    "asn1js": "3.1.0",
     "binaryen": "130.0.0",
-    "pdfjs-dist": "6.3.289"
+    "pdfjs-dist": "6.3.289",
+    "pkijs": "3.4.3"
   },
   "peerDependencies": {
     "@effect/ui": "*"
@@ -203,6 +208,11 @@
           },
           "{workspaceRoot}/crates/font/**/*",
           "{workspaceRoot}/crates/compose/**/*",
+          "{workspaceRoot}/crates/crypto/**/*",
+          "{workspaceRoot}/crates/der/**/*",
+          "{workspaceRoot}/crates/x509/**/*",
+          "{workspaceRoot}/crates/cms/**/*",
+          "{workspaceRoot}/crates/pkcs12/**/*",
           "{projectRoot}/assets/fonts/**/*",
           "{projectRoot}/scripts/build-compose-fonts.ts"
         ],
@@ -212,6 +222,7 @@
           "{projectRoot}/dist/wasm/compose.wasm",
           "{projectRoot}/dist/wasm/compose-full.wasm",
           "{projectRoot}/dist/wasm/compose-photo.wasm",
+          "{projectRoot}/dist/wasm/codecs.wasm",
           "{projectRoot}/dist/wasm/IBMPlexSans-Regular.ttf",
           "{projectRoot}/dist/wasm/IBMPlexSans-Medium.ttf",
           "{projectRoot}/dist/wasm/IBMPlexSans-Bold.ttf",
@@ -259,6 +270,11 @@
           },
           "{workspaceRoot}/crates/font/**/*",
           "{workspaceRoot}/crates/compose/**/*",
+          "{workspaceRoot}/crates/crypto/**/*",
+          "{workspaceRoot}/crates/der/**/*",
+          "{workspaceRoot}/crates/x509/**/*",
+          "{workspaceRoot}/crates/cms/**/*",
+          "{workspaceRoot}/crates/pkcs12/**/*",
           "{projectRoot}/assets/fonts/**/*",
           "{projectRoot}/scripts/build-compose-fonts.ts"
         ]

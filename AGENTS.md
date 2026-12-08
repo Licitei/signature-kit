@@ -61,9 +61,7 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
   `Effect.tryPromise` / `Effect.try` with an inline declarative `catch` that
   constructs a tagged error.
 - Do not use `instanceof` in library code, and never for error/cause
-  classification. The only library exception is node classes imported from
-  `asn1js`/`pkijs` (`asn1InstanceofDebtModules`), debt that ends when the
-  Rust DER/X.509/CMS codecs replace them. Do not launder an upstream error as
+  classification. Do not launder an upstream error as
   `x.reason ?? x.message`; carry its typed code. At SDK boundaries,
   construct a tagged error with the exact operation, a stable human reason,
   known protocol facts (HTTP `status`, schema issue fields), and no generic
@@ -177,12 +175,17 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
 - Rust crates have no external runtime dependencies. `crates/pdf` owns PDF parsing,
   rendering, editing, optimization and fixtures. `crates/compose` owns paginated
   PDF composition and `crates/font` shared OpenType parsing and embedding.
+  `crates/der` owns DER/BER encoding, `crates/crypto` the hashes, MACs, KDFs and
+  ciphers PKCS#12 needs, `crates/x509` certificates, CRLs, OCSP and path building,
+  `crates/cms` detached SignedData and RFC 3161, and `crates/pkcs12` PFX opening.
   `crates/wasm` owns the C ABI and assembles the enabled engines (features
-  `tools`, `signing`, `compose`) into `signature-kit.wasm`,
-  `signature-kit-signing.wasm` and `compose.wasm`.
+  `tools`, `signing`, `compose`, `graphics`, `codecs`) into `signature-kit.wasm`,
+  `signature-kit-signing.wasm`, `compose.wasm`, `compose-graphics.wasm` and
+  `codecs.wasm`.
 - `packages/engine` owns the RPC contract, document revisions, A1 sessions,
-  batches, telemetry, certificate/CMS codecs, and WASM bindings. Private signing keys stay inside the
-  worker as non-extractable WebCrypto keys.
+  batches, telemetry, the `Codecs` service over `codecs.wasm`, and WASM bindings.
+  Public-key signature checks stay in TypeScript through `effect/crypto`. Private
+  signing keys stay inside the worker as non-extractable WebCrypto keys.
 - `packages/browser` owns the Web Worker, client, and viewer. The worker uses
   public engine subpaths. Page-side client modules import the engine RPC
   contract. The engine has no browser package dependency.
@@ -201,7 +204,8 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
 | `packages/engine` | `@signature-kit/engine` | RPC contract, engine services, codecs and WASM bindings |
 | `packages/browser` | `@signature-kit/browser` | Browser worker, client, viewer and OTLP export |
 
-The Rust crates (`crates/pdf`, `crates/compose`, `crates/font`, `crates/wasm`) and
+The Rust crates (`crates/pdf`, `crates/compose`, `crates/font`, `crates/der`,
+`crates/crypto`, `crates/x509`, `crates/cms`, `crates/pkcs12`, `crates/wasm`) and
 `apps/docs` are not published to npm.
 
 ## Validation

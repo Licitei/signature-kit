@@ -127,11 +127,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "signature-kit-cms"
+version = "0.0.0"
+dependencies = [
+ "signature-kit-crypto",
+ "signature-kit-der",
+]
+
+[[package]]
 name = "signature-kit-compose"
 version = "0.0.0"
 dependencies = [
  "signature-kit-font",
  "signature-kit-pdf-core",
+]
+
+[[package]]
+name = "signature-kit-crypto"
+version = "0.0.0"
+
+[[package]]
+name = "signature-kit-der"
+version = "0.0.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -143,15 +162,37 @@ name = "signature-kit-pdf-core"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "signature-kit-crypto",
  "signature-kit-font",
+]
+
+[[package]]
+name = "signature-kit-pkcs12"
+version = "0.0.0"
+dependencies = [
+ "signature-kit-crypto",
+ "signature-kit-der",
 ]
 
 [[package]]
 name = "signature-kit-wasm"
 version = "0.0.0"
 dependencies = [
+ "signature-kit-cms",
  "signature-kit-compose",
+ "signature-kit-crypto",
+ "signature-kit-der",
  "signature-kit-pdf-core",
+ "signature-kit-pkcs12",
+ "signature-kit-x509",
+]
+
+[[package]]
+name = "signature-kit-x509"
+version = "0.0.0"
+dependencies = [
+ "signature-kit-crypto",
+ "signature-kit-der",
 ]
 
 [[package]]

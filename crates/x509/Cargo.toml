@@ -1,0 +1,19 @@
+[package]
+name = "signature-kit-x509"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-copy X.509 certificate, CRL and OCSP parsing with structural path building for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["x509", "der", "ocsp", "crl", "wasm"]
+categories = ["encoding", "parser-implementations"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+signature-kit-crypto = { path = "../crypto" }
+signature-kit-der = { path = "../der" }
+
+[lints]
+workspace = true

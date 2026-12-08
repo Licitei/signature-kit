@@ -5,6 +5,9 @@ import { a1Profile } from "../../src/a1-certificate.js";
 import { parseX509 } from "../../src/certificates/certificate.js";
 import { parsePkcs12 } from "../../src/crypto/pkcs12.js";
 import { Effect, Redacted } from "effect";
+import { webCryptoLayer } from "../../src/engine.js";
+import { Codecs } from "../../src/wasm/codecs.js";
+import { codecsTestLayer } from "../fixtures/codecs.js";
 
 const testPassword = Redacted.make("test1234");
 const lacunaPassword = Redacted.make("1234");
@@ -17,6 +20,9 @@ const readFixture = (name: string): Effect.Effect<Uint8Array> =>
 describe("certificate parsing performance", () => {
   it.effect("keeps an ICP-Brasil fixture sweep inside a server request budget", () =>
     Effect.gen(function* () {
+      const codecs = yield* Codecs;
+      const digest = yield* Digest.Digest;
+      yield* codecs.load;
       const testCertificate = yield* readFixture("test-certificate.pfx");
       const turing = yield* readFixture("lacuna-turing.pfx");
       const frobenius = yield* readFixture("lacuna-frobenius.pfx");
@@ -35,10 +41,10 @@ describe("certificate parsing performance", () => {
           { pfx: fermat, password: lacunaPassword },
           { pfx: wayne, password: lacunaPassword },
         ]) {
-          const { certificate } = yield* parsePkcs12(fixture.pfx, fixture.password);
+          const { certificate } = yield* parsePkcs12(fixture.pfx, fixture.password, codecs);
           const [x509, profile] = yield* Effect.all([
-            parseX509(certificate),
-            Digest.Digest.use((digest) => a1Profile(certificate, digest)),
+            parseX509(certificate, codecs),
+            a1Profile(certificate, digest, codecs),
           ]);
           parsedCount += 1;
           sawCpf = sawCpf || profile.brazilian.cpf !== null;
@@ -55,6 +61,6 @@ describe("certificate parsing performance", () => {
       expect(sawCpf).toBe(true);
       expect(sawCnpj).toBe(true);
       expect(elapsedMillis).toBeLessThan(10_000);
-    }).pipe(Effect.provide(Digest.layerWebCrypto)),
+    }).pipe(Effect.provide([webCryptoLayer, codecsTestLayer])),
   );
 });

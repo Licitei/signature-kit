@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { describe, expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer, Redacted } from "effect";
@@ -17,13 +18,16 @@ import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.j
 import { composeFileLayer } from "../dist/wasm/compose.js";
 import { PdfCore } from "../src/wasm/pdf-core.js";
 import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const wasm = Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+  Layer.provideMerge(
+    localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+  ),
   Layer.provideMerge(wasm),
 );
 const password = Redacted.make("changeit");

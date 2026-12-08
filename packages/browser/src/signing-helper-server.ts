@@ -9,14 +9,18 @@ import {
 } from "@signature-kit/engine/signing-helper";
 import { composeFromModuleLayer } from "@signature-kit/engine/wasm/compose";
 import { makeSigningPdfCore, SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
+import { codecsLayer } from "@signature-kit/engine/wasm/codecs";
 
-const WasmModuleSchema = Schema.instanceOf(WebAssembly.Module);
+const HelperBootstrapSchema = Schema.Struct({
+  signing: Schema.instanceOf(WebAssembly.Module),
+  codecs: Schema.instanceOf(WebAssembly.Module),
+});
 
 export const signingHelperWorker = (bootstrap: unknown) =>
-  Schema.decodeUnknownEffect(WasmModuleSchema)(bootstrap).pipe(
+  Schema.decodeUnknownEffect(HelperBootstrapSchema)(bootstrap).pipe(
     Effect.orDie,
     Effect.flatMap(
-      Effect.fn(function* (module) {
+      Effect.fn(function* ({ signing: module, codecs }) {
         const core = Effect.succeed(yield* makeSigningPdfCore(module));
         return yield* Layer.launch(
           RpcServer.layer(SigningHelperRpcs, { disableTracing: true }).pipe(
@@ -27,6 +31,7 @@ export const signingHelperWorker = (bootstrap: unknown) =>
                 Layer.provide(pdfEngineLayer),
                 Layer.provide(localRuntimeLayer()),
                 Layer.provide(Layer.succeed(SigningPdfCore, core)),
+                Layer.provide(codecsLayer(Effect.succeed(codecs))),
                 Layer.provide(webCryptoLayer),
               ),
             ),

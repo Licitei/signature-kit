@@ -20,6 +20,7 @@ import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { computePlacement, noteHelperHandoff } from "../src/signature-compute.js";
 import { PdfCore } from "../src/wasm/pdf-core.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const counts = Effect.gen(function* () {
   return yield* (yield* ByteCopies).read;
@@ -28,7 +29,9 @@ const counts = Effect.gen(function* () {
 const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const signing = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+  Layer.provideMerge(
+    localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+  ),
   Layer.provideMerge(wasm),
 );
 
@@ -60,7 +63,7 @@ it.effect("keeps an owned byte range in one ArrayBuffer through verification", (
       byteRange: 0,
       cmsContent: 0,
     });
-  }).pipe(Effect.provide(byteCopiesLayer)),
+  }).pipe(Effect.provide([byteCopiesLayer, webCryptoLayer, codecsTestLayer])),
 );
 
 const signAndCount = (transfer: boolean) =>

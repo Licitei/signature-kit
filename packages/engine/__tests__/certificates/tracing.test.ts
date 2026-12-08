@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
 
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Exit, Redacted } from "effect";
 
 import { parseX509 } from "../../src/certificates/certificate";
 import { parsePkcs12 } from "../../src/crypto/pkcs12";
+import { Codecs } from "../../src/wasm/codecs";
+import { codecsTestLayer } from "../fixtures/codecs.js";
 import { childSpans, recordSpans, spanNamed } from "../../../../tooling/testing/tracing.ts";
 
 const readFixture = (name: string): Effect.Effect<Uint8Array> =>
@@ -19,13 +21,14 @@ const stringValues = (spans: ReadonlyArray<{ readonly attributes: object }>): st
     ),
   );
 
-describe("certificate tracing", () => {
+layer(codecsTestLayer)("certificate tracing", (it) => {
   it.effect("records PKCS#12 and X.509 parse spans without certificate material", () =>
     Effect.gen(function* () {
+      const codecs = yield* Codecs;
       const pfx = yield* readFixture("lacuna-turing.pfx");
       const { exit, spans } = yield* recordSpans(
-        parsePkcs12(pfx, Redacted.make("1234")).pipe(
-          Effect.flatMap(({ certificate }) => parseX509(certificate)),
+        parsePkcs12(pfx, Redacted.make("1234"), codecs).pipe(
+          Effect.flatMap(({ certificate }) => parseX509(certificate, codecs)),
           Effect.withSpan("certificates.readPkcs12"),
         ),
       );
@@ -38,14 +41,9 @@ describe("certificate tracing", () => {
       const children = childSpans(spans, parse).map((span) => span.name);
       expect(children).toContain("crypto.pkcs12.parse");
       expect(children).toContain("certificates.parseX509");
-
-      const pkcs12 = spanNamed(spans, "crypto.pkcs12.parse");
-      expect(childSpans(spans, pkcs12).map((span) => span.name)).toContain("crypto.pkcs12.mac");
-      expect(spanNamed(spans, "crypto.pkcs12.mac")?.attributes).toMatchObject({
-        "signature_kit.pkcs12.mac_algorithm": expect.any(String),
+      expect(spanNamed(spans, "crypto.pkcs12.parse")?.attributes).toMatchObject({
+        "signature_kit.pkcs12.bytes": expect.any(Number),
       });
-      expect(spanNamed(spans, "crypto.pkcs12.decryptKey")).toBeDefined();
-      expect(spanNamed(spans, "asn1.decode")).toBeUndefined();
 
       const recorded = stringValues(spans);
       expect(recorded).not.toContain("56072386105");
@@ -58,14 +56,15 @@ describe("certificate tracing", () => {
 
   it.effect("marks a wrong password as a span error", () =>
     Effect.gen(function* () {
+      const codecs = yield* Codecs;
       const pfx = yield* readFixture("lacuna-turing.pfx");
       const { exit, spans } = yield* recordSpans(
-        parsePkcs12(pfx, Redacted.make("wrong-password")).pipe(
+        parsePkcs12(pfx, Redacted.make("wrong-password"), codecs).pipe(
           Effect.withSpan("certificates.readPkcs12"),
         ),
       );
       expect(Exit.isFailure(exit)).toBe(true);
-      expect(spanNamed(spans, "crypto.pkcs12.mac")?.status.code).toBe(2);
+      expect(spanNamed(spans, "crypto.pkcs12.parse")?.status.code).toBe(2);
       const parse = spanNamed(spans, "certificates.readPkcs12");
       expect(parse?.status.code).toBe(2);
       expect(parse?.events.map((event) => event.name)).toContain("exception");

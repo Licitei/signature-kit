@@ -1,5 +1,5 @@
 import { verifyTimestampTokenImprint } from "./cms/timestamp.js";
-import { Digest } from "effect/crypto";
+import { Digest, Signature } from "effect/crypto";
 import { digestAlgorithm } from "./crypto/config.js";
 import { evaluateRevocation } from "./validation/revocation.js";
 import { inspectDetachedSignedData, unpadSignedData } from "./cms/inspect.js";
@@ -14,8 +14,9 @@ import { isSigningChangeKind, PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type { PdfCoreRevisionChanges } from "./wasm/config.js";
 import { Cache, Clock, Context, Effect, Layer, Option, Result, Schema } from "effect";
 import { Documents, PdfEngine } from "./engine.js";
-import { A1Hash, icpBrasilIdentity } from "./a1-certificate.js";
-import { parseX509 } from "./certificates/certificate.js";
+import { A1Hash } from "./a1-certificate.js";
+import { Codecs } from "./wasm/codecs.js";
+import type { CodecsService } from "./wasm/codecs.js";
 import { decodeSignatureContents, signatureContents, signedBytes } from "./pdf-contents.js";
 import { LocalError, PdfVerifyOptionsSchema } from "./rpc.js";
 import type {
@@ -173,17 +174,23 @@ const reportPolicy = (
   };
 };
 
+type VerificationServices = {
+  readonly codecs: CodecsService;
+  readonly digest: Digest.Digest["Service"];
+  readonly signature: Signature.Signature["Service"];
+};
+
 const readTimestamp = Effect.fn(function* (
   tokens: readonly Uint8Array[],
   hash: Parameters<typeof verifyTimestampTokenImprint>[1],
   roots: readonly Uint8Array[],
   at: Date,
-  digest: Digest.Digest["Service"],
+  services: VerificationServices,
 ): Effect.fn.Return<PdfSignatureVerification["timestampEvidence"]> {
   if (tokens.length === 0) return { kind: "absent" };
   if (roots.length === 0) return { kind: "unverified", reason: "tsaTrustMissing" };
   const times = yield* Effect.forEach(tokens, (token) =>
-    verifyTimestampTokenImprint(token, hash, roots, at, digest).pipe(Effect.option),
+    verifyTimestampTokenImprint(token, hash, roots, at, services).pipe(Effect.option),
   );
   const genTime = times.flatMap(Option.toArray).sort((a, b) => a.getTime() - b.getTime())[0];
   return genTime === undefined
@@ -219,7 +226,7 @@ const pdfRangeDigest =
 
 const readVerification = Effect.fn("local.pdf.verify")(function* (
   signing: PdfCoreSigningSession,
-  digest: Digest.Digest["Service"],
+  services: VerificationServices,
   pdf: Uint8Array,
   input: PdfVerifyOptions = {},
   prefix?: RevisionHash["checkpoint"],
@@ -232,6 +239,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
   const options = yield* Schema.decodeUnknownEffect(PdfVerifyOptionsSchema)(input).pipe(
     Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
   );
+  const { codecs, digest } = services;
   const at = options.at ?? new Date(yield* Clock.currentTimeMillis);
   const evaluationTime = {
     at,
@@ -263,7 +271,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
         if (Option.isNone(changes)) return undefined;
         const token = yield* signatureContents(pdf, dictionary).pipe(
           Effect.flatMap(decodeSignatureContents),
-          Effect.flatMap(unpadSignedData),
+          Effect.flatMap((padded) => unpadSignedData(padded, codecs)),
           Effect.option,
         );
         if (Option.isNone(token)) return undefined;
@@ -280,14 +288,14 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
             },
             tsaTrust,
             at,
-            digest,
+            services,
           ),
         };
       }),
   );
   const signatures = yield* Effect.forEach(
     report.dictionaries,
-    (dictionary): Effect.Effect<PdfSignatureVerification> =>
+    (dictionary): Effect.Effect<PdfSignatureVerification, LocalError> =>
       Effect.gen(function* () {
         const range = dictionary.byteRangeValues;
         const field =
@@ -359,7 +367,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
         }
 
         const der = yield* decodeSignatureContents(contents.value).pipe(
-          Effect.flatMap(unpadSignedData),
+          Effect.flatMap((padded) => unpadSignedData(padded, codecs)),
           Effect.option,
         );
         if (Option.isNone(der)) return covered;
@@ -377,8 +385,12 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
         const cmsBytes = dedicatedBytes(der.value);
         if (cmsBytes.copied) yield* recordCopy("cmsContent", der.value.byteLength);
         const cms = { cms: cmsBytes.bytes, certificates: validationData?.certificates };
-        const verification = yield* verifyDetachedSignedDataEvidence(cms, content).pipe(
-          Effect.option,
+        const verification = yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(
+          Effect.asSome,
+          Effect.catchTag("PdfCoreError", ({ code }) =>
+            Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+          ),
+          Effect.catchTag("CmsError", () => Effect.succeedNone),
         );
         if (Option.isNone(verification)) return covered;
 
@@ -391,7 +403,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
                 (hash) => digest.digest(digestAlgorithm(hash), signatureValue),
                 tsaTrust,
                 at,
-                digest,
+                services,
               )
             : covered.timestampEvidence;
         const documentTime = documentTimestamps
@@ -409,29 +421,39 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
             : documentTime !== undefined
               ? { at: documentTime, source: "documentTimestamp" }
               : evaluationTime;
-        const inspection = yield* inspectDetachedSignedData({ cms: der.value }, digest).pipe(
+        const inspection = yield* inspectDetachedSignedData({ cms: der.value }, codecs).pipe(
           Effect.option,
         );
         const signerCertificate = Option.getOrUndefined(inspection)?.signerCertificateDer;
         const signerResult =
           signerCertificate == null
             ? undefined
-            : yield* Effect.all([
-                parseX509(signerCertificate),
-                icpBrasilIdentity(signerCertificate),
-              ]).pipe(
-                Effect.map(([certificate, identity]) => ({
+            : yield* codecs.certificate(signerCertificate).pipe(
+                Effect.map((certificate) => ({
                   commonName: certificate.subject.commonName,
-                  ...identity,
+                  holderKind: certificate.holderKind,
+                  brazilian: { cpf: certificate.cpf, cnpj: certificate.cnpj },
                 })),
+                Effect.catchTag("PdfCoreError", ({ code }) =>
+                  Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+                ),
                 Effect.result,
               );
         const signer =
           signerResult !== undefined && Result.isSuccess(signerResult)
             ? signerResult.success
             : undefined;
+        if (
+          signerResult !== undefined &&
+          Result.isFailure(signerResult) &&
+          signerResult.failure._tag === "LocalError"
+        ) {
+          return yield* signerResult.failure;
+        }
         const signerError =
-          signerResult !== undefined && Result.isFailure(signerResult)
+          signerResult !== undefined &&
+          Result.isFailure(signerResult) &&
+          signerResult.failure._tag === "CertificateError"
             ? signerResult.failure.code
             : undefined;
         const trustedResult =
@@ -440,13 +462,26 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
             : yield* verifyDetachedSignedDataEvidence(
                 { ...cms, trustedRoots: roots, at: effectiveTime.at },
                 content,
+                services,
               ).pipe(Effect.result);
+        if (
+          trustedResult !== undefined &&
+          Result.isFailure(trustedResult) &&
+          trustedResult.failure._tag === "PdfCoreError"
+        ) {
+          return yield* new LocalError({
+            code: "pdfReadFailed",
+            pdfCode: trustedResult.failure.code,
+          });
+        }
         const trusted =
           trustedResult !== undefined && Result.isSuccess(trustedResult)
             ? trustedResult.success
             : undefined;
         const trustError =
-          trustedResult !== undefined && Result.isFailure(trustedResult)
+          trustedResult !== undefined &&
+          Result.isFailure(trustedResult) &&
+          trustedResult.failure._tag === "CmsError"
             ? trustedResult.failure.code
             : undefined;
         const trustedPath =
@@ -462,7 +497,9 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
           },
           trustedPath,
           effectiveTime.at,
-          digest,
+          services,
+        ).pipe(
+          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
         );
         const validationDataEnd = Math.max(
           revisionEnd,
@@ -509,15 +546,19 @@ export const verifyPdfRevision = (
   pdf: Uint8Array,
   options?: PdfVerifyOptions,
 ) =>
-  Digest.Digest.use((digest) =>
-    Effect.map(readVerification(signing, digest, pdf, options), ({ signatures }) => ({
-      signatures,
-    })),
-  );
+  Effect.gen(function* () {
+    const services = {
+      codecs: yield* Codecs,
+      digest: yield* Digest.Digest,
+      signature: yield* Signature.Signature,
+    };
+    const { signatures } = yield* readVerification(signing, services, pdf, options);
+    return { signatures };
+  });
 
 const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
   signing: PdfCoreSigningSession,
-  digest: Digest.Digest["Service"],
+  services: VerificationServices,
   prefix: boolean,
   sentLength: number,
   returned: Uint8Array,
@@ -538,7 +579,7 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
   const changes = sentPreserved ? reportChanges(baseline.value) : undefined;
   const { signatures: allSignatures, revisions } = yield* readVerification(
     signing,
-    digest,
+    services,
     returned,
     options,
     sentPreserved ? sentCheckpoint : undefined,
@@ -623,16 +664,21 @@ export const comparePdfRevisions = (
   returned: Uint8Array,
   options?: PdfVerifyOptions,
 ) =>
-  Digest.Digest.use((digest) =>
-    comparePdfRevisionsCore(
+  Effect.gen(function* () {
+    const services = {
+      codecs: yield* Codecs,
+      digest: yield* Digest.Digest,
+      signature: yield* Signature.Signature,
+    };
+    return yield* comparePdfRevisionsCore(
       signing,
-      digest,
+      services,
       bytesHavePrefix(sent, returned),
       sent.length,
       returned,
       options,
-    ),
-  );
+    );
+  });
 
 export class PdfVerification extends Context.Service<
   PdfVerification,
@@ -654,7 +700,11 @@ export const pdfVerificationLayer = Layer.effect(
   Effect.gen(function* () {
     const documents = yield* Documents;
     const engine = yield* PdfEngine;
-    const digest = yield* Digest.Digest;
+    const services = {
+      codecs: yield* Codecs,
+      digest: yield* Digest.Digest,
+      signature: yield* Signature.Signature,
+    };
     return PdfVerification.of({
       verify: (revision, options) =>
         engine.withRevision(revision, (source) =>
@@ -663,7 +713,7 @@ export const pdfVerificationLayer = Layer.effect(
             const signing = yield* source.signing;
             const result = yield* readVerification(
               signing,
-              digest,
+              services,
               contiguousParts(parts),
               options,
               hash.checkpoint,
@@ -685,7 +735,7 @@ export const pdfVerificationLayer = Layer.effect(
             );
             return yield* comparePdfRevisionsCore(
               yield* target.signing,
-              digest,
+              services,
               prefix,
               base.byteLength,
               contiguousParts(result.parts),

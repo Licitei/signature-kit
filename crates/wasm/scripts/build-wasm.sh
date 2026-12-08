@@ -12,6 +12,9 @@ ENGINE="$ROOT/packages/engine"
 OUT_DIR="$ENGINE/dist/wasm"
 OUT="$OUT_DIR/signature-kit.wasm"
 FEATURES=()
+OPT_LEVEL=2
+WASM_OPT_LEVEL=-O3
+PROFILE=()
 if [[ "${1:-}" == "--signing" ]]; then
   OUT="$OUT_DIR/signature-kit-signing.wasm"
   FEATURES=(--no-default-features --features signing)
@@ -24,6 +27,12 @@ elif [[ "${1:-}" == "--compose-full" ]]; then
 elif [[ "${1:-}" == "--compose-photo" ]]; then
   OUT="$OUT_DIR/compose-photo.wasm"
   FEATURES=(--no-default-features --features photo)
+elif [[ "${1:-}" == "--codecs" ]]; then
+  OUT="$OUT_DIR/codecs.wasm"
+  FEATURES=(--no-default-features --features codecs)
+  OPT_LEVEL=z
+  WASM_OPT_LEVEL=-Oz
+  PROFILE=(--config profile.release.lto=false --config 'profile.release.package.signature-kit-crypto.opt-level=2')
 fi
 
 if [[ -x "$ENGINE/node_modules/binaryen/bin/wasm-opt" ]]; then
@@ -35,9 +44,9 @@ else
   exit 1
 fi
 
-CARGO_TARGET_DIR="$TARGET_DIR" CARGO_PROFILE_RELEASE_OPT_LEVEL=2 cargo build --locked --release --target wasm32-unknown-unknown --package signature-kit-wasm "${FEATURES[@]}"
+CARGO_TARGET_DIR="$TARGET_DIR" CARGO_PROFILE_RELEASE_OPT_LEVEL="$OPT_LEVEL" cargo build "${PROFILE[@]}" --locked --release --target wasm32-unknown-unknown --package signature-kit-wasm "${FEATURES[@]}"
 mkdir -p "$OUT_DIR"
-"$WASM_OPT" -O3 \
+"$WASM_OPT" "$WASM_OPT_LEVEL" \
   --enable-bulk-memory \
   --enable-sign-ext \
   --enable-nontrapping-float-to-int \
