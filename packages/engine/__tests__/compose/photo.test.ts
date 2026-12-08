@@ -57,11 +57,7 @@ const images = (pdf: Uint8Array) =>
 const photoPage = (source: PhotoSource, height: number) =>
   Document(
     Page([
-      Photo(
-        source,
-        { fit: "cover", focus: { x: 0.3, y: 0.6 }, dpi: 200, quality: 80 },
-        { height },
-      ),
+      Photo(source, { fit: "cover", focus: { x: 0.3, y: 0.6 }, dpi: 200, quality: 80 }, { height }),
       Text("Foto"),
     ]),
   );

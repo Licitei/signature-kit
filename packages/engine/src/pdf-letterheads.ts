@@ -786,26 +786,22 @@ const photographic = <M>(h: H<M>, brand: Brand): Frame<M> => {
       h.firstHeader.children(
         band(150, 0),
         Bar(h, { background: fill, ...bleed(3, 0) }),
-        h.row.style({ gap: 18, align: "center", padding: [18, 0, 14, 0] }).children(
-          brand.logo === undefined
-            ? Monogram(
-                h,
-                brand,
-                42,
-                { background: fill, borderRadius: 21 },
-                { color: on.strong },
-              )
-            : Logo(h, brand.logo, 132, 42),
-          h.view
-            .style({ gap: 3, basis: 1, grow: 1 })
-            .children(
-              Name(h, brand, 18, { color: "ink", lineHeight: 1.15 }),
-              Tagline(h, brand, { fontSize: 9 }),
-            ),
-          h.view
-            .style({ width: 170, shrink: 0 })
-            .children(...ContactLines(h, brand, { textAlign: "right" })),
-        ),
+        h.row
+          .style({ gap: 18, align: "center", padding: [18, 0, 14, 0] })
+          .children(
+            brand.logo === undefined
+              ? Monogram(h, brand, 42, { background: fill, borderRadius: 21 }, { color: on.strong })
+              : Logo(h, brand.logo, 132, 42),
+            h.view
+              .style({ gap: 3, basis: 1, grow: 1 })
+              .children(
+                Name(h, brand, 18, { color: "ink", lineHeight: 1.15 }),
+                Tagline(h, brand, { fontSize: 9 }),
+              ),
+            h.view
+              .style({ width: 170, shrink: 0 })
+              .children(...ContactLines(h, brand, { textAlign: "right" })),
+          ),
         Hairline(h, { margin: [0, 0, 26, 0] }),
       ),
       h.footer.children(

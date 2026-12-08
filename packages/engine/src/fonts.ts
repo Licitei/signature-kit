@@ -76,6 +76,7 @@ const facesOf = (
       for (const label of node.labels) note({ ...appearance, ...label.style });
       return;
     case "image":
+    case "photo":
     case "shape":
     case "drawing":
     case "anchor":
