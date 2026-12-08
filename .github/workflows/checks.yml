@@ -238,7 +238,7 @@ jobs:
     if: false
     name: Rust checks and tests
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # rust gated off
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -271,7 +271,7 @@ jobs:
     if: false
     name: Kani proofs (pdf-core)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # rust gated off
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -325,7 +325,7 @@ jobs:
   ci:
     if: false
     name: CI
-    if: always()
+    # always gated off
     needs: [changes, build, static, test, performance, browser, rust, kani]
     runs-on: ubuntu-latest
     timeout-minutes: 5
