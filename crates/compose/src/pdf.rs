@@ -48,15 +48,10 @@ enum ImageFit {
 #[derive(Debug)]
 struct Writer<'data> {
     adjustments: HashMap<u64, String>,
+    #[cfg(feature = "graphics")]
     artwork: String,
     destinations: BTreeMap<&'data str, Destination>,
-    #[cfg_attr(
-        not(feature = "graphics"),
-        expect(
-            dead_code,
-            reason = "art is cached only when the graphics feature is enabled"
-        )
-    )]
+    #[cfg(feature = "graphics")]
     dithers: HashMap<String, (u32, [f64; 2])>,
     faces: &'data [Face<'data>],
     fields: BTreeMap<String, u32>,
@@ -1350,8 +1345,10 @@ pub(crate) fn write(
     }
     let mut writer = Writer {
         adjustments: HashMap::new(),
+        #[cfg(feature = "graphics")]
         artwork: String::new(),
         destinations,
+        #[cfg(feature = "graphics")]
         dithers: HashMap::new(),
         faces,
         fields: BTreeMap::new(),
@@ -1540,7 +1537,10 @@ fn write_resources(
         let _written: FmtResult = write!(opacities, "/GS{opacity} {reference} 0 R ");
     }
     let [states, patterns] = writer.resources.entries();
+    #[cfg(feature = "graphics")]
     let artwork = mem::take(&mut writer.artwork);
+    #[cfg(not(feature = "graphics"))]
+    let artwork = "";
     writer.pdf.set(
         resources,
         format!("<< /Font << {fonts} >> /XObject << {xobjects}{artwork} >> /ExtGState << {opacities}{states} >>{patterns} >>"),
@@ -1821,8 +1821,10 @@ mod tests {
     fn writer<'data>(faces: &'data [Face<'data>]) -> Writer<'data> {
         Writer {
             adjustments: HashMap::new(),
+            #[cfg(feature = "graphics")]
             artwork: String::new(),
             destinations: BTreeMap::new(),
+            #[cfg(feature = "graphics")]
             dithers: HashMap::new(),
             faces,
             fields: BTreeMap::new(),

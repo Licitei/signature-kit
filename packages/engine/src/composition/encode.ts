@@ -355,7 +355,6 @@ class Encoder {
     wire.number(node.gamma ?? 1);
   }
 
-  private *run(value: Inline, parent: TextStyle) {
   private *footnote(
     value: Extract<Inline, { readonly kind: "footnote" }>,
     parent: TextStyle,
