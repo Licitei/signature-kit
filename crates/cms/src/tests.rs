@@ -663,7 +663,7 @@ fn parses_timestamp_responses() {
     );
 }
 
-fn tst_info_bytes(version: u64) -> Vec<u8> {
+fn tst_info_bytes(version: u64, first_extension_critical: u8) -> Vec<u8> {
     written(|writer| {
         writer.sequence(|info| {
             info.integer_u64(version);
@@ -687,7 +687,7 @@ fn tst_info_bytes(version: u64) -> Vec<u8> {
             info.context(1, Form::Constructed, |extensions| {
                 extensions.sequence(|extension| {
                     extension.oid(&OCSP_BASIC);
-                    extension.primitive(Tag::BOOLEAN, &[0xff]);
+                    extension.primitive(Tag::BOOLEAN, &[first_extension_critical]);
                     extension.octet_string(&[5, 0]);
                 });
                 extensions.sequence(|extension| {
@@ -701,7 +701,7 @@ fn tst_info_bytes(version: u64) -> Vec<u8> {
 
 #[test]
 fn parses_tst_info_optional_fields() {
-    let bytes = tst_info_bytes(1);
+    let bytes = tst_info_bytes(1, 0x00);
     let info = parse_tst_info(&bytes).unwrap();
     assert_eq!(info.serial.bytes(), &[77]);
     assert_eq!(info.gen_time, 1_796_644_800_500);
@@ -714,13 +714,21 @@ fn parses_tst_info_optional_fields() {
     assert_eq!(info.nonce.unwrap().bytes(), &[5]);
     assert_eq!(info.tsa, Some(b"\x82\x0btsa.example".as_slice()));
     assert_eq!(info.extensions.len(), 2);
-    assert!(info.extensions[0].critical);
+    assert!(!info.extensions[0].critical);
     assert_eq!(info.extensions[0].oid, OCSP_BASIC);
     assert_eq!(info.extensions[0].value.as_ref(), &[5, 0]);
     assert!(!info.extensions[1].critical);
     assert_eq!(
-        failure(parse_tst_info(&tst_info_bytes(2))).1,
+        failure(parse_tst_info(&tst_info_bytes(2, 0x00))).1,
         "The RFC 3161 TSTInfo version must be 1."
+    );
+    assert_eq!(
+        failure(parse_tst_info(&tst_info_bytes(1, 0xff))),
+        (
+            ErrorCode::Timestamp,
+            "The RFC 3161 TSTInfo carries an unsupported critical extension.",
+            None
+        )
     );
     let mut trailing = bytes.clone();
     trailing.push(0);

@@ -1,6 +1,6 @@
 use alloc::borrow::Cow;
 
-use signature_kit_cms::{self as cms, HashAlgorithm, SignerIdentifier, SignerInfo};
+use signature_kit_cms::{self as cms, HashAlgorithm, SignedData, SignerIdentifier, SignerInfo};
 use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Mode};
 use signature_kit_x509::path::{self, Link};
@@ -248,11 +248,26 @@ fn chain(
 
 fn signer_section(
     out: &mut Output,
-    content: Option<&[u8]>,
+    signed: &SignedData<'_>,
     signer: &SignerInfo<'_>,
     certificates: &[Certificate<'_>],
     request: &Request<'_>,
 ) -> Result<(), Fail> {
+    if request.flags & FLAG_INSPECT == 0
+        && signer.signed_attributes.is_some()
+        && signer.content_type() != Some(signed.content_type)
+    {
+        let code = if request.flags & FLAG_TIMESTAMP == 0 {
+            "cms.VERIFY_ERROR"
+        } else {
+            "cms.TIMESTAMP_ERROR"
+        };
+        return Err(Fail::new(
+            code,
+            "CMS signed contentType attribute does not match the encapsulated content type.",
+        ));
+    }
+    let content = signed.content.as_deref();
     let hash = HashAlgorithm::from_oid(signer.digest_algorithm);
     out.u32(hash.and_then(engine_hash).map_or(0, hash_code));
     let signed_attributes = signer
@@ -365,7 +380,7 @@ pub(crate) fn signed_data(input: &[u8]) -> Result<Output, Fail> {
         out.flag(true);
         signer_section(
             &mut out,
-            signed.content.as_deref(),
+            &signed,
             signer,
             &certificates,
             &request,

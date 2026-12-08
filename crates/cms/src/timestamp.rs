@@ -123,7 +123,8 @@ pub fn parse_timestamp_token(bytes: &[u8]) -> Result<SignedData<'_>, Error> {
 
 /// # Errors
 ///
-/// Returns a timestamp error for malformed BER, trailing bytes or a version other than 1.
+/// Returns a timestamp error for malformed BER, trailing bytes, a version other than 1 or a
+/// critical extension.
 #[inline]
 pub fn parse_tst_info(bytes: &[u8]) -> Result<TstInfo<'_>, Error> {
     let tlv = parse_prefix(bytes, Mode::Ber)
@@ -137,6 +138,12 @@ pub fn parse_tst_info(bytes: &[u8]) -> Result<TstInfo<'_>, Error> {
         return Err(Error::new(
             ErrorCode::Timestamp,
             "The RFC 3161 TSTInfo version must be 1.",
+        ));
+    }
+    if info.extensions.iter().any(|extension| extension.critical) {
+        return Err(Error::new(
+            ErrorCode::Timestamp,
+            "The RFC 3161 TSTInfo carries an unsupported critical extension.",
         ));
     }
     Ok(info)
