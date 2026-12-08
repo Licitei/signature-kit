@@ -37,7 +37,6 @@ runs:
       shell: bash
       run: |
         echo "key=$(bash crates/wasm/scripts/build-wasm-cached.sh --key)" >> "$GITHUB_OUTPUT"
-        echo "SIGNATURE_KIT_WASM_CACHE=$HOME/.cache/signature-kit-wasm" >> "$GITHUB_ENV"
 
     - name: Restore SignatureKit WASM
       if: inputs.wasm == 'true'
