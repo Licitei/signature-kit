@@ -1,5 +1,6 @@
 import { prefersCheckpoint } from "./revision-hash.js";
 import { checkTimestampSha256Imprint } from "./cms/timestamp-imprint.js";
+import { Codecs } from "./wasm/codecs.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import { MAX_PDF_CORE_SIGNATURE_CONTENTS } from "./wasm/config.js";
 import type { PdfCoreNewSignatureFields, PdfCoreSignatureFields } from "./wasm/config.js";
@@ -113,6 +114,7 @@ export const pdfSignaturesLayer = Layer.effect(
     const a1 = yield* A1Sessions;
     const engine = yield* PdfEngine;
     const digester = yield* Digest.Digest;
+    const codecs = yield* Codecs;
     const random = yield* SecureRandom.SecureRandom;
     const idDigest = (value: string) =>
       digester.digestHex(Digest.sha256, new TextEncoder().encode(value));
@@ -187,7 +189,7 @@ export const pdfSignaturesLayer = Layer.effect(
           Effect.gen(function* () {
             const der = new Uint8Array(token);
             const imprint = yield* prepareTimestamp(source);
-            yield* checkTimestampSha256Imprint(der, imprint).pipe(
+            yield* checkTimestampSha256Imprint(der, imprint, codecs).pipe(
               Effect.mapError(() => new LocalError({ code: "documentTimestampFailed" })),
             );
             const signing = yield* source.signing;

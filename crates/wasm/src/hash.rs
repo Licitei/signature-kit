@@ -4,7 +4,7 @@
 )]
 
 use core::slice;
-use signature_kit_pdf_core::pdf_hash::{sha256_blocks, sha512_blocks};
+use signature_kit_crypto::sha2::{sha256_blocks, sha512_blocks};
 
 /// # Safety
 ///

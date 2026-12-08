@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
+import { Digest } from "effect/crypto";
 import { TestClock } from "effect/testing";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -20,16 +21,21 @@ import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
+import { codecsTestLayer } from "../fixtures/codecs.js";
 import { Edital, typographyOptions } from "./typography-fixture.js";
 
 const files = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const signing = pdfSignaturesLayer.pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+  Layer.provideMerge(
+    localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+  ),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
-  Layer.provideMerge(composeFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  Layer.provideMerge(
+    composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto])),
+  ),
 );
 const layer = Layer.mergeAll(
   files,

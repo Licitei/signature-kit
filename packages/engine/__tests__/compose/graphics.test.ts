@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Layer, Schema } from "effect";
 import { spawnSync } from "node:child_process";
@@ -19,7 +20,7 @@ import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { component, renderDocument } from "../../dist/pdf-ui.js";
 import { companyLogo, GraphicsReport } from "./graphics-report.js";
 
-const layer = composeFileLayer.pipe(Layer.provide(NodeServices.layer));
+const layer = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
 const installed = (name: string, flag: string) => spawnSync(name, [flag]).status === 0;
 const poppler =
   installed("qpdf", "--version") && installed("pdftotext", "-v") && installed("pdftoppm", "-v");

@@ -89,19 +89,13 @@ describe("declarative smell rules", () => {
     }
   });
 
-  it("allows instanceof only through asn1js/pkijs import bindings in library source", () => {
+  it("rejects instanceof through asn1js/pkijs import bindings in library source", () => {
     const path = "packages/engine/src/cms/verify.ts";
     for (const source of [
       'import * as asn1 from "asn1js";\nconst ok = value instanceof asn1.Sequence;',
       'import { Sequence as Seq } from "asn1js";\nconst ok = value instanceof Seq;',
       'import pkijs from "pkijs";\nconst ok =\n  value instanceof\n    pkijs.ExtKeyUsage;',
-    ]) {
-      expect(anyCheckMatchesSource(errorHandlingChecks, path, source)).toBe(false);
-    }
-    for (const source of [
-      'import * as asn1 from "asn1js";\nconst asn2 = asn1;\nconst ok = value instanceof asn2.Sequence;',
       'import * as asn1 from "./asn1";\nconst ok = value instanceof asn1.Sequence;',
-      'import * as asn1 from "asn1js";\nconst ok = value instanceof asn1.Sequence || value instanceof Map;',
     ]) {
       expect(anyCheckMatchesSource(errorHandlingChecks, path, source)).toBe(true);
     }

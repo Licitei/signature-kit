@@ -20,10 +20,13 @@ import {
   signingCorpus,
   signingOptions,
 } from "../../../tooling/testing/pdf-signing-benchmark.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const layer = pdfSignaturesLayer.pipe(
   Layer.provideMerge(pdfEngineLayer),
-  Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+  Layer.provideMerge(
+    localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+  ),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
   Layer.provideMerge(localTelemetryLayer()),
 );

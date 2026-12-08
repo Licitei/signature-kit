@@ -103,14 +103,14 @@
       "version": "2.0.0-alpha.1",
       "dependencies": {
         "@typeonce/effect-machine": "0.47.1",
-        "asn1js": "3.1.0",
         "effect": "4.2.1",
-        "pkijs": "3.4.3",
       },
       "devDependencies": {
         "@effect/ui": "file:../../apps/docs/vendor/effect-ui-9a74c8278e18.tgz",
+        "asn1js": "3.1.0",
         "binaryen": "130.0.0",
         "pdfjs-dist": "6.3.289",
+        "pkijs": "3.4.3",
       },
       "peerDependencies": {
         "@effect/ui": "*",

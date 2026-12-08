@@ -23,6 +23,8 @@ const MAX_TOOLS_WASM_BYTES = 1_637_000;
 const MAX_COMPOSE_WASM_BYTES = 372_000;
 const MAX_COMPOSE_FULL_WASM_BYTES = 620_000;
 const MAX_COMPOSE_ART_WASM_BYTES = 941_000;
+const MAX_CODECS_WASM_BYTES = 234_000;
+const codecsWasmUrl = new URL("../../dist/wasm/codecs.wasm", import.meta.url);
 const composeWasmUrl = new URL("../../dist/wasm/compose.wasm", import.meta.url);
 const composeFullWasmUrl = new URL("../../dist/wasm/compose-full.wasm", import.meta.url);
 const composeArtWasmUrl = new URL("../../dist/wasm/compose-art.wasm", import.meta.url);
@@ -449,6 +451,8 @@ describe("PdfCore", () => {
       const art = yield* fileSystem.readFile(composeArtWasmUrl.pathname);
       expect(art.byteLength).toBeGreaterThan(full.byteLength);
       expect(art.byteLength).toBeLessThanOrEqual(MAX_COMPOSE_ART_WASM_BYTES);
+      const codecs = yield* fileSystem.readFile(codecsWasmUrl.pathname);
+      expect(codecs.byteLength).toBeLessThanOrEqual(MAX_CODECS_WASM_BYTES);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

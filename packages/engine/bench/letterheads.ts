@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { Effect, Layer, Schema } from "effect";
 import { createHash } from "node:crypto";
 import { Brand, brandTheme } from "../dist/letterheads.js";
@@ -13,7 +14,7 @@ import { brands, proposal } from "../__tests__/compose/letterhead-fixtures.js";
 const trials = 12;
 const round = (value: number) => Math.round(value * 100) / 100;
 const runtime = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const body = proposal(10);
 const Sample = component({

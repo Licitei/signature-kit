@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Result, Schema } from "effect";
 import { spawnSync } from "node:child_process";
@@ -31,7 +32,7 @@ import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { brands, proposal, walk } from "./letterhead-fixtures.js";
 
 const layer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const decodeBrand = Schema.decodeUnknownEffect(Brand);
 const qpdf = spawnSync("qpdf", ["--version"]).status === 0;

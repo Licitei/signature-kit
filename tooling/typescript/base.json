@@ -63,6 +63,7 @@
       "@signature-kit/engine/wasm/file": ["../../packages/engine/src/wasm/file.ts"],
       "@signature-kit/engine/wasm/promise": ["../../packages/engine/src/wasm/promise.ts"],
       "@signature-kit/engine/wasm/node": ["../../packages/engine/src/wasm/node.ts"],
+      "@signature-kit/engine/wasm/codecs": ["../../packages/engine/src/wasm/codecs.ts"],
       "@signature-kit/engine/wasm/display-list": ["../../packages/engine/src/wasm/display-list.ts"],
       "@signature-kit/browser/client": ["../../packages/browser/src/client.ts"],
       "@signature-kit/browser/canvas": ["../../packages/browser/src/canvas.ts"],

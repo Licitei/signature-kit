@@ -2,6 +2,7 @@ import { Context, Effect, Layer, Redacted } from "effect";
 import type { Scope } from "effect";
 import { Hex } from "effect/encoding";
 import type { Digest, SecureRandom, Signature } from "effect/crypto";
+import { Codecs } from "../src/wasm/codecs.js";
 import {
   A1Sessions,
   Documents,
@@ -13,7 +14,6 @@ import {
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { PdfCore } from "../src/wasm/pdf-core.js";
-import { sha256 } from "../src/crypto/primitives/sha256.js";
 import { existingField, signatories, trustAt } from "../../../tooling/testing/cosign.js";
 import { signingCorpus } from "../../../tooling/testing/pdf-signing-benchmark.js";
 
@@ -108,6 +108,7 @@ const scenario = (
 export const measureRevisionHash = (pfx: Uint8Array, root: Uint8Array) =>
   Effect.gen(function* () {
     const core = yield* PdfCore;
+    const cryptoServices = Layer.merge(webCryptoLayer, Layer.succeed(Codecs, yield* Codecs));
     const input = signingCorpus(core).find(({ name }) => name === "synthetic-21mib");
     if (input === undefined) return yield* Effect.die("Missing the 21 MiB benchmark.");
     const bytes = new Uint8Array(yield* input.pdf);
@@ -118,17 +119,22 @@ export const measureRevisionHash = (pfx: Uint8Array, root: Uint8Array) =>
     const checkpointedServices = yield* Layer.build(
       services.pipe(
         Layer.provideMerge(
-          Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)), pdfCore),
+          Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(cryptoServices)), pdfCore),
         ),
       ),
     );
     const fullRuntime = yield* Layer.build(
-      localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer)),
+      localRuntimeLayer().pipe(Layer.provideMerge(cryptoServices)),
     ).pipe(
       Effect.updateContext(
         (
           context: Context.Context<
-            Scope.Scope | PdfCore | Digest.Digest | SecureRandom.SecureRandom | Signature.Signature
+            | Scope.Scope
+            | PdfCore
+            | Codecs
+            | Digest.Digest
+            | SecureRandom.SecureRandom
+            | Signature.Signature
           >,
         ) => Context.omit(PdfCore)(context),
       ),
@@ -152,7 +158,6 @@ export const measureRevisionHash = (pfx: Uint8Array, root: Uint8Array) =>
       Effect.promise(async () => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))),
     );
     const wasm = timed(core.sha2("sha256", undefined, bytes));
-    const typescript = timed(Effect.sync(() => sha256(bytes)));
     const trials = new Map<string, number[]>();
     const record = (key: string, ms: number) => {
       const existing = trials.get(key) ?? [];
@@ -180,7 +185,6 @@ export const measureRevisionHash = (pfx: Uint8Array, root: Uint8Array) =>
       const methods = [
         { name: "webCrypto", effect: native },
         { name: "wasm", effect: wasm },
-        { name: "typescript", effect: typescript },
       ];
       const results = [];
       for (const { name, effect } of trial % 2 === 0 ? methods : methods.reverse()) {

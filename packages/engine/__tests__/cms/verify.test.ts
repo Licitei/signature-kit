@@ -1,10 +1,56 @@
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import * as asn1js from "asn1js";
-import { Effect, Result } from "effect";
+import { Effect, Layer, Redacted, Result } from "effect";
+import { readFile } from "node:fs/promises";
 import * as pkijs from "pkijs";
 import { CmsOid } from "../../src/cms/config";
 import { inspectCms, signDetachedCms } from "../fixtures/detached-cms.js";
 import { verifyDetachedSignedData } from "../../src/cms/verify";
+import { webCryptoLayer } from "../../src/engine.js";
+import { Codecs } from "../../src/wasm/codecs.js";
+import { codecsTestLayer } from "../fixtures/codecs.js";
+
+const validationFixture = (name: string) =>
+  Effect.promise(
+    async () =>
+      new Uint8Array(
+        await readFile(
+          new URL(`../../../../tooling/testing/fixtures/validation/${name}`, import.meta.url),
+        ),
+      ),
+  );
+
+const withCrls = (cms: Uint8Array, crls: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const contentInfo = pkijs.ContentInfo.fromBER(new Uint8Array(cms).buffer);
+  const signed = new pkijs.SignedData({ schema: contentInfo.content });
+  signed.crls = crls.map((crl) => pkijs.CertificateRevocationList.fromBER(new Uint8Array(crl)));
+  contentInfo.content = signed.toSchema(true);
+  return new Uint8Array(contentInfo.toSchema().toBER(false));
+};
+
+const validationSignerCms = Effect.gen(function* () {
+  const codecs = yield* Codecs;
+  const opened = yield* codecs.pkcs12(
+    yield* validationFixture("signer.p12"),
+    Redacted.make("changeit"),
+  );
+  const signingKey = yield* Effect.promise(() =>
+    crypto.subtle.importKey(
+      "pkcs8",
+      new Uint8Array(opened.privateKey),
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"],
+    ),
+  );
+  const content = new TextEncoder().encode("revocation-checked CMS content");
+  const cms = yield* signDetachedCms({
+    content,
+    signingKey,
+    certificateDer: opened.certificate,
+  });
+  return { cms, content };
+});
 
 type CertificateFixture = {
   readonly certificate: pkijs.Certificate;
@@ -137,398 +183,466 @@ const replaceSignerIdentifierWithSubjectKeyIdentifier = (
   return true;
 };
 
-describe("CMS detached verification", () => {
-  it.effect("keeps a valid detached id-data CMS valid", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
+layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: true })(
+  "CMS detached verification",
+  (it) => {
+    it.effect("keeps a valid detached id-data CMS valid", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
 
-      const verification = yield* verifyDetachedSignedData({
-        cms: fixture.cms,
-        content: fixture.content,
-      });
+        const verification = yield* verifyDetachedSignedData({
+          cms: fixture.cms,
+          content: fixture.content,
+        });
 
-      expect(verification.valid).toBe(true);
-      expect(verification.chainValid).toBe(false);
-      expect(verification.revocationStatus).toBe("not_checked");
-    }),
-  );
+        expect(verification.valid).toBe(true);
+        expect(verification.chainValid).toBe(false);
+        expect(verification.revocationStatus).toBe("not_checked");
+      }),
+    );
 
-  it.effect("verifies detached data from views without including surrounding bytes", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
-      const cmsStorage = new Uint8Array(fixture.cms.length + 16).fill(255);
-      const contentStorage = new Uint8Array(fixture.content.length + 16).fill(255);
-      cmsStorage.set(fixture.cms, 8);
-      contentStorage.set(fixture.content, 8);
-      const cms = cmsStorage.subarray(8, -8);
-      const content = contentStorage.subarray(8, -8);
-      const verification = yield* verifyDetachedSignedData({ cms, content });
-      expect(verification.valid).toBe(true);
-      content[0] = (content[0] ?? 0) ^ 255;
-      const tampered = yield* verifyDetachedSignedData({ cms, content });
-      expect(tampered.valid).toBe(false);
-    }),
-  );
+    it.effect("verifies detached data from views without including surrounding bytes", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const cmsStorage = new Uint8Array(fixture.cms.length + 16).fill(255);
+        const contentStorage = new Uint8Array(fixture.content.length + 16).fill(255);
+        cmsStorage.set(fixture.cms, 8);
+        contentStorage.set(fixture.content, 8);
+        const cms = cmsStorage.subarray(8, -8);
+        const content = contentStorage.subarray(8, -8);
+        const verification = yield* verifyDetachedSignedData({ cms, content });
+        expect(verification.valid).toBe(true);
+        content[0] = (content[0] ?? 0) ^ 255;
+        const tampered = yield* verifyDetachedSignedData({ cms, content });
+        expect(tampered.valid).toBe(false);
+      }),
+    );
 
-  it.effect("rejects detached CMS with multiple SignerInfos", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
-      const { contentInfo, signed } = parseCms(fixture.cms);
-      const signerInfo = signed.signerInfos[0];
-      expect(signerInfo).toBeDefined();
-      if (signerInfo === undefined) return;
-      signed.signerInfos.push(signerInfo);
+    it.effect("rejects detached CMS with multiple SignerInfos", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const { contentInfo, signed } = parseCms(fixture.cms);
+        const signerInfo = signed.signerInfos[0];
+        expect(signerInfo).toBeDefined();
+        if (signerInfo === undefined) return;
+        signed.signerInfos.push(signerInfo);
 
-      const verification = yield* Effect.result(
-        verifyDetachedSignedData({
+        const verification = yield* Effect.result(
+          verifyDetachedSignedData({
+            cms: encodeCms(contentInfo, signed),
+            content: fixture.content,
+          }),
+        );
+
+        expect(Result.isFailure(verification)).toBe(true);
+        if (Result.isFailure(verification)) {
+          expect(verification.failure.code).toBe("cms.DECODE_ERROR");
+          expect(verification.failure.reason).toContain("exactly one SignerInfo");
+        }
+      }),
+    );
+
+    it.effect("rejects attached content instead of accepting bytes supplied by the CMS", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const { contentInfo, signed } = parseCms(fixture.cms);
+        signed.encapContentInfo.eContent = pkijs.EncapsulatedContentInfo.defaultValues("eContent");
+        signed.encapContentInfo.eContent.valueBlock.valueHexView = new Uint8Array(fixture.content);
+        const tamperedContent = new Uint8Array(fixture.content);
+        tamperedContent[0] = (tamperedContent[0] ?? 0) ^ 0xff;
+
+        const verification = yield* verifyDetachedSignedData({
           cms: encodeCms(contentInfo, signed),
-          content: fixture.content,
-        }),
-      );
+          content: tamperedContent,
+        });
 
-      expect(Result.isFailure(verification)).toBe(true);
-      if (Result.isFailure(verification)) {
-        expect(verification.failure.code).toBe("cms.DECODE_ERROR");
-        expect(verification.failure.reason).toContain("exactly one SignerInfo");
-      }
-    }),
-  );
+        expect(verification.valid).toBe(false);
+        expect(verification.chainValid).toBe(false);
+        expect(verification.revocationStatus).toBe("not_checked");
+      }),
+    );
 
-  it.effect("rejects attached content instead of accepting bytes supplied by the CMS", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
-      const { contentInfo, signed } = parseCms(fixture.cms);
-      signed.encapContentInfo.eContent = pkijs.EncapsulatedContentInfo.defaultValues("eContent");
-      signed.encapContentInfo.eContent.valueBlock.valueHexView = new Uint8Array(fixture.content);
-      const tamperedContent = new Uint8Array(fixture.content);
-      tamperedContent[0] = (tamperedContent[0] ?? 0) ^ 0xff;
+    it.effect("rejects a ContentInfo whose outer OID is not signedData", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const { contentInfo } = parseCms(fixture.cms);
+        contentInfo.contentType = CmsOid.data;
 
-      const verification = yield* verifyDetachedSignedData({
-        cms: encodeCms(contentInfo, signed),
-        content: tamperedContent,
-      });
+        const verification = yield* Effect.result(
+          verifyDetachedSignedData({
+            cms: new Uint8Array(contentInfo.toSchema().toBER(false)),
+            content: fixture.content,
+          }),
+        );
 
-      expect(verification.valid).toBe(false);
-      expect(verification.chainValid).toBe(false);
-      expect(verification.revocationStatus).toBe("not_checked");
-    }),
-  );
+        expect(Result.isFailure(verification)).toBe(true);
+        if (Result.isFailure(verification)) {
+          expect(verification.failure.code).toBe("cms.DECODE_ERROR");
+          expect(verification.failure.operation).toBe("cms.verify");
+        }
+      }),
+    );
 
-  it.effect("rejects a ContentInfo whose outer OID is not signedData", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
-      const { contentInfo } = parseCms(fixture.cms);
-      contentInfo.contentType = CmsOid.data;
+    it.effect("rejects a non-signedData ContentInfo during inspection", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const { contentInfo } = parseCms(fixture.cms);
+        contentInfo.contentType = CmsOid.data;
 
-      const verification = yield* Effect.result(
-        verifyDetachedSignedData({
-          cms: new Uint8Array(contentInfo.toSchema().toBER(false)),
-          content: fixture.content,
-        }),
-      );
+        const inspection = yield* Effect.result(
+          inspectCms({
+            cms: new Uint8Array(contentInfo.toSchema().toBER(false)),
+          }),
+        );
 
-      expect(Result.isFailure(verification)).toBe(true);
-      if (Result.isFailure(verification)) {
-        expect(verification.failure.code).toBe("cms.DECODE_ERROR");
-        expect(verification.failure.operation).toBe("cms.verify");
-      }
-    }),
-  );
+        expect(Result.isFailure(inspection)).toBe(true);
+        if (Result.isFailure(inspection)) {
+          expect(inspection.failure.code).toBe("cms.DECODE_ERROR");
+          expect(inspection.failure.operation).toBe("cms.parse");
+        }
+      }),
+    );
 
-  it.effect("rejects a non-signedData ContentInfo during inspection", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
-      const { contentInfo } = parseCms(fixture.cms);
-      contentInfo.contentType = CmsOid.data;
+    it.effect("rejects trailing bytes after CMS ContentInfo", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const cms = new Uint8Array(fixture.cms.byteLength + 1);
+        cms.set(fixture.cms);
 
-      const inspection = yield* Effect.result(
-        inspectCms({
-          cms: new Uint8Array(contentInfo.toSchema().toBER(false)),
-        }),
-      );
+        const inspection = yield* Effect.result(inspectCms({ cms }));
 
-      expect(Result.isFailure(inspection)).toBe(true);
-      if (Result.isFailure(inspection)) {
-        expect(inspection.failure.code).toBe("cms.DECODE_ERROR");
-        expect(inspection.failure.operation).toBe("cms.parse");
-      }
-    }),
-  );
+        expect(Result.isFailure(inspection)).toBe(true);
+        if (Result.isFailure(inspection)) {
+          expect(inspection.failure.code).toBe("cms.DECODE_ERROR");
+          expect(inspection.failure.reason).toContain("trailing bytes");
+        }
+      }),
+    );
 
-  it.effect("rejects trailing bytes after CMS ContentInfo", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
-      const cms = new Uint8Array(fixture.cms.byteLength + 1);
-      cms.set(fixture.cms);
+    it.effect("rejects a SignedData whose eContentType is not id-data", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const { contentInfo, signed } = parseCms(fixture.cms);
+        signed.encapContentInfo.eContentType = "1.2.3.4";
 
-      const inspection = yield* Effect.result(inspectCms({ cms }));
+        const verification = yield* Effect.result(
+          verifyDetachedSignedData({
+            cms: encodeCms(contentInfo, signed),
+            content: fixture.content,
+          }),
+        );
 
-      expect(Result.isFailure(inspection)).toBe(true);
-      if (Result.isFailure(inspection)) {
-        expect(inspection.failure.code).toBe("cms.DECODE_ERROR");
-        expect(inspection.failure.reason).toContain("trailing bytes");
-      }
-    }),
-  );
+        expect(Result.isFailure(verification)).toBe(true);
+        if (Result.isFailure(verification)) {
+          expect(verification.failure.code).toBe("cms.DECODE_ERROR");
+          expect(verification.failure.operation).toBe("cms.verify");
+        }
+      }),
+    );
 
-  it.effect("rejects a SignedData whose eContentType is not id-data", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
-      const { contentInfo, signed } = parseCms(fixture.cms);
-      signed.encapContentInfo.eContentType = "1.2.3.4";
-
-      const verification = yield* Effect.result(
-        verifyDetachedSignedData({
-          cms: encodeCms(contentInfo, signed),
-          content: fixture.content,
-        }),
-      );
-
-      expect(Result.isFailure(verification)).toBe(true);
-      if (Result.isFailure(verification)) {
-        expect(verification.failure.code).toBe("cms.DECODE_ERROR");
-        expect(verification.failure.operation).toBe("cms.verify");
-      }
-    }),
-  );
-
-  it.effect("uses a subjectKeyIdentifier SID to inspect the matching certificate", () =>
-    Effect.gen(function* () {
-      const signer = yield* Effect.promise(() => createCertificateFixture("Actual signer", 1));
-      const decoy = yield* Effect.promise(() => createCertificateFixture("Decoy signer", 2));
-      const content = new TextEncoder().encode("subject key identifier CMS content");
-      const cms = yield* signDetachedCms({
-        content,
-        signingKey: signer.signingKey,
-        certificateDer: signer.certificateDer,
-      });
-      const { contentInfo, signed } = parseCms(cms);
-      const signerInfo = signed.signerInfos[0];
-      expect(signerInfo).toBeDefined();
-      if (signerInfo === undefined) return;
-      const subjectKeyIdentifier = yield* Effect.promise(() =>
-        crypto.subtle.digest(
-          "SHA-1",
-          new Uint8Array(
-            signer.certificate.subjectPublicKeyInfo.subjectPublicKey.valueBlock.valueHexView,
-          ),
-        ),
-      );
-      signerInfo.version = 3;
-      signerInfo.sid = new asn1js.Primitive({
-        idBlock: { tagClass: 3, tagNumber: 0 },
-        valueHex: subjectKeyIdentifier,
-      });
-      signed.certificates = [decoy.certificate, signer.certificate];
-
-      const mutatedCms = encodeCms(contentInfo, signed);
-      const firstCertificate = parseCms(mutatedCms).signed.certificates?.find(
-        (entry): entry is pkijs.Certificate => entry instanceof pkijs.Certificate,
-      );
-      expect(firstCertificate).toBeDefined();
-      if (firstCertificate === undefined) return;
-      expect(new Uint8Array(firstCertificate.toSchema(true).toBER(false))).toEqual(
-        new Uint8Array(decoy.certificate.toSchema(true).toBER(false)),
-      );
-
-      const verification = yield* verifyDetachedSignedData({ cms: mutatedCms, content });
-      expect(verification.valid).toBe(true);
-
-      const inspection = yield* inspectCms({ cms: mutatedCms });
-
-      expect(inspection.signerCommonName).toBe("Actual signer");
-      expect(inspection.signerCertificateDer).toEqual(
-        new Uint8Array(signer.certificate.toSchema(true).toBER(false)),
-      );
-    }),
-  );
-
-  it.effect("uses a method-1 fallback when the certificate omits SubjectKeyIdentifier", () =>
-    Effect.gen(function* () {
-      const signer = yield* Effect.promise(() =>
-        createCertificateFixture("Fallback signer", 3, {
-          includeSubjectKeyIdentifierExtension: false,
-        }),
-      );
-      const content = new TextEncoder().encode("method-1 fallback CMS content");
-      const cms = yield* signDetachedCms({
-        content,
-        signingKey: signer.signingKey,
-        certificateDer: signer.certificateDer,
-      });
-      const { contentInfo, signed } = parseCms(cms);
-      expect(
-        replaceSignerIdentifierWithSubjectKeyIdentifier(signed, signer.subjectKeyIdentifier),
-      ).toBe(true);
-      signed.certificates = [signer.certificate];
-
-      const inspection = yield* inspectCms({
-        cms: encodeCms(contentInfo, signed),
-      });
-
-      expect(inspection.signerCommonName).toBe("Fallback signer");
-      expect(inspection.signerCertificateDer).toEqual(
-        new Uint8Array(signer.certificate.toSchema(true).toBER(false)),
-      );
-    }),
-  );
-
-  it.effect("uses a non-method-1 SubjectKeyIdentifier extension to inspect the signer", () =>
-    Effect.gen(function* () {
-      const subjectKeyIdentifier = new Uint8Array([0x8e, 0x2a, 0x7c, 0x11]);
-      const signer = yield* Effect.promise(() =>
-        createCertificateFixture("Extension signer", 3, { subjectKeyIdentifier }),
-      );
-      const decoy = yield* Effect.promise(() => createCertificateFixture("Decoy signer", 4));
-      const content = new TextEncoder().encode("non-method-1 subject key identifier CMS content");
-      const cms = yield* signDetachedCms({
-        content,
-        signingKey: signer.signingKey,
-        certificateDer: signer.certificateDer,
-      });
-      const { contentInfo, signed } = parseCms(cms);
-      expect(replaceSignerIdentifierWithSubjectKeyIdentifier(signed, subjectKeyIdentifier)).toBe(
-        true,
-      );
-      signed.certificates = [decoy.certificate, signer.certificate];
-
-      const inspection = yield* inspectCms({
-        cms: encodeCms(contentInfo, signed),
-      });
-
-      expect(inspection.signerCommonName).toBe("Extension signer");
-      expect(inspection.signerCertificateDer).toEqual(
-        new Uint8Array(signer.certificate.toSchema(true).toBER(false)),
-      );
-    }),
-  );
-
-  it.effect("does not select a certificate with a mismatched SubjectKeyIdentifier extension", () =>
-    Effect.gen(function* () {
-      const signer = yield* Effect.promise(() =>
-        createCertificateFixture("Mismatched extension signer", 5, {
-          subjectKeyIdentifier: new Uint8Array([0x01, 0x02, 0x03, 0x04]),
-        }),
-      );
-      const content = new TextEncoder().encode("mismatched subject key identifier CMS content");
-      const cms = yield* signDetachedCms({
-        content,
-        signingKey: signer.signingKey,
-        certificateDer: signer.certificateDer,
-      });
-      const methodOneSubjectKeyIdentifier = yield* Effect.promise(
-        async () =>
-          new Uint8Array(
-            await crypto.subtle.digest(
-              "SHA-1",
-              new Uint8Array(
-                signer.certificate.subjectPublicKeyInfo.subjectPublicKey.valueBlock.valueHexView,
-              ),
+    it.effect("uses a subjectKeyIdentifier SID to inspect the matching certificate", () =>
+      Effect.gen(function* () {
+        const signer = yield* Effect.promise(() => createCertificateFixture("Actual signer", 1));
+        const decoy = yield* Effect.promise(() => createCertificateFixture("Decoy signer", 2));
+        const content = new TextEncoder().encode("subject key identifier CMS content");
+        const cms = yield* signDetachedCms({
+          content,
+          signingKey: signer.signingKey,
+          certificateDer: signer.certificateDer,
+        });
+        const { contentInfo, signed } = parseCms(cms);
+        const signerInfo = signed.signerInfos[0];
+        expect(signerInfo).toBeDefined();
+        if (signerInfo === undefined) return;
+        const subjectKeyIdentifier = yield* Effect.promise(() =>
+          crypto.subtle.digest(
+            "SHA-1",
+            new Uint8Array(
+              signer.certificate.subjectPublicKeyInfo.subjectPublicKey.valueBlock.valueHexView,
             ),
           ),
-      );
-      const { contentInfo, signed } = parseCms(cms);
-      expect(
-        replaceSignerIdentifierWithSubjectKeyIdentifier(signed, methodOneSubjectKeyIdentifier),
-      ).toBe(true);
-      signed.certificates = [signer.certificate];
+        );
+        signerInfo.version = 3;
+        signerInfo.sid = new asn1js.Primitive({
+          idBlock: { tagClass: 3, tagNumber: 0 },
+          valueHex: subjectKeyIdentifier,
+        });
+        signed.certificates = [decoy.certificate, signer.certificate];
 
-      const inspection = yield* inspectCms({
-        cms: encodeCms(contentInfo, signed),
-      });
+        const mutatedCms = encodeCms(contentInfo, signed);
+        const firstCertificate = parseCms(mutatedCms).signed.certificates?.find(
+          (entry): entry is pkijs.Certificate => entry instanceof pkijs.Certificate,
+        );
+        expect(firstCertificate).toBeDefined();
+        if (firstCertificate === undefined) return;
+        expect(new Uint8Array(firstCertificate.toSchema(true).toBER(false))).toEqual(
+          new Uint8Array(decoy.certificate.toSchema(true).toBER(false)),
+        );
 
-      expect(inspection.signerCommonName).toBeNull();
-      expect(inspection.signerCertificateDer).toBeNull();
-    }),
-  );
+        const verification = yield* verifyDetachedSignedData({ cms: mutatedCms, content });
+        expect(verification.valid).toBe(true);
 
-  it.effect("does not select a certificate with a malformed SubjectKeyIdentifier extension", () =>
-    Effect.gen(function* () {
-      const signer = yield* Effect.promise(() =>
-        createCertificateFixture("Malformed extension signer", 6, {
-          subjectKeyIdentifierExtensionDer: new asn1js.Null().toBER(false),
+        const inspection = yield* inspectCms({ cms: mutatedCms });
+
+        expect(inspection.signerCommonName).toBe("Actual signer");
+        expect(inspection.signerCertificateDer).toEqual(
+          new Uint8Array(signer.certificate.toSchema(true).toBER(false)),
+        );
+      }),
+    );
+
+    it.effect("uses a method-1 fallback when the certificate omits SubjectKeyIdentifier", () =>
+      Effect.gen(function* () {
+        const signer = yield* Effect.promise(() =>
+          createCertificateFixture("Fallback signer", 3, {
+            includeSubjectKeyIdentifierExtension: false,
+          }),
+        );
+        const content = new TextEncoder().encode("method-1 fallback CMS content");
+        const cms = yield* signDetachedCms({
+          content,
+          signingKey: signer.signingKey,
+          certificateDer: signer.certificateDer,
+        });
+        const { contentInfo, signed } = parseCms(cms);
+        expect(
+          replaceSignerIdentifierWithSubjectKeyIdentifier(signed, signer.subjectKeyIdentifier),
+        ).toBe(true);
+        signed.certificates = [signer.certificate];
+
+        const inspection = yield* inspectCms({
+          cms: encodeCms(contentInfo, signed),
+        });
+
+        expect(inspection.signerCommonName).toBe("Fallback signer");
+        expect(inspection.signerCertificateDer).toEqual(
+          new Uint8Array(signer.certificate.toSchema(true).toBER(false)),
+        );
+      }),
+    );
+
+    it.effect("uses a non-method-1 SubjectKeyIdentifier extension to inspect the signer", () =>
+      Effect.gen(function* () {
+        const subjectKeyIdentifier = new Uint8Array([0x8e, 0x2a, 0x7c, 0x11]);
+        const signer = yield* Effect.promise(() =>
+          createCertificateFixture("Extension signer", 3, { subjectKeyIdentifier }),
+        );
+        const decoy = yield* Effect.promise(() => createCertificateFixture("Decoy signer", 4));
+        const content = new TextEncoder().encode("non-method-1 subject key identifier CMS content");
+        const cms = yield* signDetachedCms({
+          content,
+          signingKey: signer.signingKey,
+          certificateDer: signer.certificateDer,
+        });
+        const { contentInfo, signed } = parseCms(cms);
+        expect(replaceSignerIdentifierWithSubjectKeyIdentifier(signed, subjectKeyIdentifier)).toBe(
+          true,
+        );
+        signed.certificates = [decoy.certificate, signer.certificate];
+
+        const inspection = yield* inspectCms({
+          cms: encodeCms(contentInfo, signed),
+        });
+
+        expect(inspection.signerCommonName).toBe("Extension signer");
+        expect(inspection.signerCertificateDer).toEqual(
+          new Uint8Array(signer.certificate.toSchema(true).toBER(false)),
+        );
+      }),
+    );
+
+    it.effect(
+      "does not select a certificate with a mismatched SubjectKeyIdentifier extension",
+      () =>
+        Effect.gen(function* () {
+          const signer = yield* Effect.promise(() =>
+            createCertificateFixture("Mismatched extension signer", 5, {
+              subjectKeyIdentifier: new Uint8Array([0x01, 0x02, 0x03, 0x04]),
+            }),
+          );
+          const content = new TextEncoder().encode("mismatched subject key identifier CMS content");
+          const cms = yield* signDetachedCms({
+            content,
+            signingKey: signer.signingKey,
+            certificateDer: signer.certificateDer,
+          });
+          const methodOneSubjectKeyIdentifier = yield* Effect.promise(
+            async () =>
+              new Uint8Array(
+                await crypto.subtle.digest(
+                  "SHA-1",
+                  new Uint8Array(
+                    signer.certificate.subjectPublicKeyInfo.subjectPublicKey.valueBlock
+                      .valueHexView,
+                  ),
+                ),
+              ),
+          );
+          const { contentInfo, signed } = parseCms(cms);
+          expect(
+            replaceSignerIdentifierWithSubjectKeyIdentifier(signed, methodOneSubjectKeyIdentifier),
+          ).toBe(true);
+          signed.certificates = [signer.certificate];
+
+          const inspection = yield* inspectCms({
+            cms: encodeCms(contentInfo, signed),
+          });
+
+          expect(inspection.signerCommonName).toBeNull();
+          expect(inspection.signerCertificateDer).toBeNull();
         }),
-      );
-      const content = new TextEncoder().encode("malformed subject key identifier CMS content");
-      const cms = yield* signDetachedCms({
-        content,
-        signingKey: signer.signingKey,
-        certificateDer: signer.certificateDer,
-      });
-      const { contentInfo, signed } = parseCms(cms);
-      expect(
-        replaceSignerIdentifierWithSubjectKeyIdentifier(signed, signer.subjectKeyIdentifier),
-      ).toBe(true);
-      signed.certificates = [signer.certificate];
+    );
 
-      const inspection = yield* inspectCms({
-        cms: encodeCms(contentInfo, signed),
-      });
+    it.effect("does not select a certificate with a malformed SubjectKeyIdentifier extension", () =>
+      Effect.gen(function* () {
+        const signer = yield* Effect.promise(() =>
+          createCertificateFixture("Malformed extension signer", 6, {
+            subjectKeyIdentifierExtensionDer: new asn1js.Null().toBER(false),
+          }),
+        );
+        const { cms } = yield* createCmsFixture("Well-formed signer");
+        const { contentInfo, signed } = parseCms(cms);
+        expect(
+          replaceSignerIdentifierWithSubjectKeyIdentifier(signed, signer.subjectKeyIdentifier),
+        ).toBe(true);
+        signed.certificates = [signer.certificate];
 
-      expect(inspection.signerCommonName).toBeNull();
-      expect(inspection.signerCertificateDer).toBeNull();
-    }),
-  );
-  it.effect("does not report ignored other revocation information as checked", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
-      const { contentInfo, signed } = parseCms(fixture.cms);
-      signed.crls = [
-        new pkijs.OtherRevocationInfoFormat({
-          otherRevInfoFormat: "1.2.3.4",
-          otherRevInfo: new asn1js.Null(),
-        }),
-      ];
+        const inspection = yield* inspectCms({
+          cms: encodeCms(contentInfo, signed),
+        });
 
-      const verification = yield* verifyDetachedSignedData({
-        cms: encodeCms(contentInfo, signed),
-        content: fixture.content,
-        trustedRoots: [fixture.certificateDer],
-      });
+        expect(inspection.signerCommonName).toBeNull();
+        expect(inspection.signerCertificateDer).toBeNull();
+      }),
+    );
+    it.effect("does not report ignored other revocation information as checked", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const { contentInfo, signed } = parseCms(fixture.cms);
+        signed.crls = [
+          new pkijs.OtherRevocationInfoFormat({
+            otherRevInfoFormat: "1.2.3.4",
+            otherRevInfo: new asn1js.Null(),
+          }),
+        ];
 
-      expect(verification.valid).toBe(true);
-      expect(verification.chainValid).toBe(true);
-      expect(verification.revocationStatus).toBe("not_checked");
-    }),
-  );
+        const verification = yield* verifyDetachedSignedData({
+          cms: encodeCms(contentInfo, signed),
+          content: fixture.content,
+          trustedRoots: [fixture.certificateDer],
+        });
 
-  it.effect("preserves a successful chain result when the detached content mismatches", () =>
-    Effect.gen(function* () {
-      const fixture = yield* createCmsFixture();
-      const verified = yield* verifyDetachedSignedData({
-        cms: fixture.cms,
-        content: fixture.content,
-        trustedRoots: [fixture.certificateDer],
-      });
-      const tamperedContent = new Uint8Array(fixture.content);
-      tamperedContent[0] = (tamperedContent[0] ?? 0) ^ 0xff;
+        expect(verification.valid).toBe(true);
+        expect(verification.chainValid).toBe(true);
+        expect(verification.revocationStatus).toBe("not_checked");
+      }),
+    );
 
-      const verification = yield* verifyDetachedSignedData({
-        cms: fixture.cms,
-        content: tamperedContent,
-        trustedRoots: [fixture.certificateDer],
-      });
+    it.effect("evaluates embedded CRLs and rejects a revoked signer chain", () =>
+      Effect.gen(function* () {
+        const { cms, content } = yield* validationSignerCms;
+        const ca = yield* validationFixture("ca.der");
+        const crl = yield* validationFixture("revoked-crl.der");
 
-      expect(verified.valid).toBe(true);
-      expect(verified.chainValid).toBe(true);
-      expect(verification.valid).toBe(false);
-      expect(verification.chainValid).toBe(true);
-    }),
-  );
+        const unchecked = yield* verifyDetachedSignedData({ cms, content, trustedRoots: [ca] });
+        expect(unchecked.valid).toBe(true);
+        expect(unchecked.chainValid).toBe(true);
+        expect(unchecked.revocationStatus).toBe("not_checked");
 
-  it.effect("rejects a signer certificate with trailing input bytes", () =>
-    Effect.gen(function* () {
-      const certificate = yield* Effect.promise(() => createCertificateFixture("ESS signer", 1));
-      const certificateWithTrailingByte = new Uint8Array(certificate.certificateDer.byteLength + 1);
-      certificateWithTrailingByte.set(certificate.certificateDer);
-      const error = yield* Effect.flip(
-        signDetachedCms({
-          content: new TextEncoder().encode("ESS certificate hash CMS content"),
-          signingKey: certificate.signingKey,
-          certificateDer: certificateWithTrailingByte,
-        }),
-      );
-      expect(error).toMatchObject({ code: "cms.DECODE_ERROR" });
-    }),
-  );
-});
+        const revoked = yield* verifyDetachedSignedData({
+          cms: withCrls(cms, [crl]),
+          content,
+          trustedRoots: [ca],
+        });
+        expect(revoked.valid).toBe(true);
+        expect(revoked.chainValid).toBe(false);
+        expect(revoked.revocationStatus).toBe("checked");
+      }),
+    );
+
+    it.effect("does not report unrelated embedded CRLs as checked", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const crl = yield* validationFixture("revoked-crl.der");
+
+        const verification = yield* verifyDetachedSignedData({
+          cms: withCrls(fixture.cms, [crl]),
+          content: fixture.content,
+          trustedRoots: [fixture.certificateDer],
+        });
+
+        expect(verification.valid).toBe(true);
+        expect(verification.chainValid).toBe(true);
+        expect(verification.revocationStatus).toBe("not_checked");
+      }),
+    );
+
+    it.effect("rejects a signed contentType attribute that differs from eContentType", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const { contentInfo, signed } = parseCms(fixture.cms);
+        const attribute = signed.signerInfos[0]?.signedAttrs?.attributes.find(
+          ({ type }) => type === "1.2.840.113549.1.9.3",
+        );
+        expect(attribute).toBeDefined();
+        if (attribute === undefined) return;
+        attribute.values = [new asn1js.ObjectIdentifier({ value: "1.2.840.113549.1.9.16.1.4" })];
+
+        const verification = yield* Effect.result(
+          verifyDetachedSignedData({
+            cms: encodeCms(contentInfo, signed),
+            content: fixture.content,
+          }),
+        );
+
+        expect(Result.isFailure(verification)).toBe(true);
+        if (Result.isFailure(verification)) {
+          expect(verification.failure.code).toBe("cms.DECODE_ERROR");
+          expect(verification.failure.reason).toContain("contentType");
+        }
+      }),
+    );
+
+    it.effect("preserves a successful chain result when the detached content mismatches", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const verified = yield* verifyDetachedSignedData({
+          cms: fixture.cms,
+          content: fixture.content,
+          trustedRoots: [fixture.certificateDer],
+        });
+        const tamperedContent = new Uint8Array(fixture.content);
+        tamperedContent[0] = (tamperedContent[0] ?? 0) ^ 0xff;
+
+        const verification = yield* verifyDetachedSignedData({
+          cms: fixture.cms,
+          content: tamperedContent,
+          trustedRoots: [fixture.certificateDer],
+        });
+
+        expect(verified.valid).toBe(true);
+        expect(verified.chainValid).toBe(true);
+        expect(verification.valid).toBe(false);
+        expect(verification.chainValid).toBe(true);
+      }),
+    );
+
+    it.effect("rejects a signer certificate with trailing input bytes", () =>
+      Effect.gen(function* () {
+        const certificate = yield* Effect.promise(() => createCertificateFixture("ESS signer", 1));
+        const certificateWithTrailingByte = new Uint8Array(
+          certificate.certificateDer.byteLength + 1,
+        );
+        certificateWithTrailingByte.set(certificate.certificateDer);
+        const error = yield* Effect.flip(
+          signDetachedCms({
+            content: new TextEncoder().encode("ESS certificate hash CMS content"),
+            signingKey: certificate.signingKey,
+            certificateDer: certificateWithTrailingByte,
+          }),
+        );
+        expect(error).toMatchObject({ code: "cms.DECODE_ERROR" });
+      }),
+    );
+  },
+);

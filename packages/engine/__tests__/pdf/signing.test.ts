@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Digest } from "effect/crypto";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer, Result } from "effect";
 import { Buffer } from "node:buffer";
@@ -258,6 +259,11 @@ it.effect.skipIf(unavailable.length > 0)("signs an existing composed AcroForm wi
     expect(signed.verification).toContain("Signature is Valid");
   }).pipe(
     Effect.scoped,
-    Effect.provide(Layer.merge(layer, composeFileLayer.pipe(Layer.provide(NodeServices.layer)))),
+    Effect.provide(
+      Layer.merge(
+        layer,
+        composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto])),
+      ),
+    ),
   ),
 );

@@ -9,6 +9,7 @@ import { withQueueTiming } from "@signature-kit/engine/telemetry";
 import { paintDisplayList, prepareDisplayListImages } from "./canvas.js";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
+import { codecsPrefetchBrowserLayer } from "@signature-kit/engine/wasm/signing-browser";
 import { localWorkerRuntime } from "./signing-worker-server.js";
 import type { LocalWorkerOptions } from "./signing-worker-server.js";
 
@@ -85,4 +86,5 @@ export const localWorker = (options: LocalWorkerOptions = {}) =>
       options.createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0,
     ),
     composeBrowserLayer,
+    codecsPrefetchBrowserLayer,
   );

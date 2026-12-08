@@ -10,6 +10,7 @@ import { requestTimestampForImprint } from "../../src/cms/timestamp";
 import { inspectCms, signDetachedCms } from "../fixtures/detached-cms.js";
 import { verifyDetachedSignedData } from "../../src/cms/verify";
 import { webCryptoLayer } from "../../src/engine.js";
+import { codecsTestLayer } from "../fixtures/codecs.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http";
 import { childSpans, recordSpans, spanNamed } from "../../../../tooling/testing/tracing.ts";
 
@@ -59,7 +60,7 @@ describe("CMS tracing", () => {
         Effect.gen(function* () {
           yield* verifyDetachedSignedData({ cms, content });
           return yield* inspectCms({ cms });
-        }),
+        }).pipe(Effect.provide([webCryptoLayer, codecsTestLayer])),
       );
       expect(Exit.isSuccess(exit)).toBe(true);
 
@@ -89,7 +90,7 @@ describe("CMS tracing", () => {
             trustedRoots: [signer.certificateDer],
           }).pipe(
             Effect.provide(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
-            Effect.provide(webCryptoLayer),
+            Effect.provide([webCryptoLayer, codecsTestLayer]),
           ),
         );
         expect(Exit.isFailure(exit)).toBe(true);

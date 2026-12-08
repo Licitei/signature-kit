@@ -1,173 +1,25 @@
-import * as asn1js from "asn1js";
-import { Effect, Option, Schema } from "effect";
-import * as pkijs from "pkijs";
-import { Digest, SecureRandom } from "effect/crypto";
+import { Clock, Effect, Option, Schema } from "effect";
+import { SecureRandom, Signature } from "effect/crypto";
 import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
-import {
-  CmsError,
-  CmsErrorCodeValue,
-  CmsOid,
-  CmsOperationValue,
-  hashAlgorithmOid,
-  TimeoutMillisSchema,
-} from "./config.js";
+import { Codecs, verifySignatureCheck } from "../wasm/codecs.js";
+import type { CodecsService, SignedDataReport } from "../wasm/codecs.js";
+import { CmsError, CmsErrorCodeValue, CmsOperationValue, TimeoutMillisSchema } from "./config.js";
 import { EvidenceFetcher } from "../validation/evidence-fetcher.js";
 
 const TSA_TST_INFO_CONTENT_TYPE = "1.2.840.113549.1.9.16.1.4";
-const TSA_EXTENDED_KEY_USAGE_OID = "2.5.29.37";
-const TSA_TIMESTAMPING_KEY_PURPOSE_OID = "1.3.6.1.5.5.7.3.8";
-const TSA_SIGNING_CERTIFICATE_OID = "1.2.840.113549.1.9.16.2.12";
-const TSA_KEY_USAGE_OID = "2.5.29.15";
 const diagnosticTimestampUrl = (url: string): string =>
   url.replace(/^([a-z][a-z\d+.-]*:\/\/)(?:[^/?#]*@)/i, "$1").replace(/[?#].*$/, "");
 
-type EssCertIdV2Hash = {
-  readonly algorithm: HashAlgorithm;
-  readonly hash: Uint8Array;
-};
-
-const sequenceChildren = (value: unknown): readonly unknown[] | undefined =>
-  value instanceof asn1js.Sequence ? value.valueBlock.value : undefined;
-
-const octetStringBytes = (value: unknown): Uint8Array | undefined => {
-  if (!(value instanceof asn1js.OctetString)) return undefined;
-  return value.valueBlock.valueHexView.byteLength === 0
-    ? new Uint8Array(value.getValue())
-    : value.valueBlock.valueHexView;
-};
-
-const essHashAlgorithmFromOid = (oid: string): HashAlgorithm | undefined =>
-  HashAlgorithmSchema.literals.find((hash) => hashAlgorithmOid(hash) === oid);
-
-const essHashAlgorithmIdentifier = (value: unknown): HashAlgorithm | undefined => {
-  const fields = sequenceChildren(value);
-  if (fields === undefined || fields.length < 1 || fields.length > 2) return undefined;
-  const algorithm = fields[0];
-  const parameters = fields[1];
-  if (!(algorithm instanceof asn1js.ObjectIdentifier)) return undefined;
-  if (parameters !== undefined && !(parameters instanceof asn1js.Null)) return undefined;
-  return essHashAlgorithmFromOid(algorithm.valueBlock.toString());
-};
-
-const essCertIdV2Hash = (value: unknown): EssCertIdV2Hash | undefined => {
-  const fields = sequenceChildren(value);
-  if (fields === undefined || fields.length === 0 || fields.length > 3) return undefined;
-  const defaultHash = octetStringBytes(fields[0]);
-  if (defaultHash !== undefined) return { algorithm: "sha256", hash: defaultHash };
-  const algorithm = essHashAlgorithmIdentifier(fields[0]);
-  const hash = octetStringBytes(fields[1]);
-  return algorithm === undefined || hash === undefined ? undefined : { algorithm, hash };
-};
-
-const timestampSigningCertificateAttribute = (
-  signed: pkijs.SignedData,
-): pkijs.Attribute | undefined => {
-  const signedAttributes = signed.signerInfos[0]?.signedAttrs;
-  if (signedAttributes === undefined || signedAttributes.type !== 0) return undefined;
-  const contentTypeAttributes = signedAttributes.attributes.filter(
-    (attribute) => attribute.type === CmsOid.contentType,
-  );
-  const messageDigestAttributes = signedAttributes.attributes.filter(
-    (attribute) => attribute.type === CmsOid.messageDigest,
-  );
-  const contentType = contentTypeAttributes.length === 1 ? contentTypeAttributes[0] : undefined;
-  const messageDigest =
-    messageDigestAttributes.length === 1 ? messageDigestAttributes[0] : undefined;
-  const contentTypeValue = contentType?.values[0];
-  const parsedContentType =
-    contentTypeValue === undefined
-      ? undefined
-      : asn1js.fromBER(contentTypeValue.toBER(false)).result;
-  if (
-    contentType === undefined ||
-    contentType.values.length !== 1 ||
-    !(parsedContentType instanceof asn1js.ObjectIdentifier) ||
-    parsedContentType.valueBlock.toString() !== TSA_TST_INFO_CONTENT_TYPE ||
-    messageDigest === undefined ||
-    messageDigest.values.length !== 1
-  ) {
-    return undefined;
-  }
-  const messageDigestValue = messageDigest.values[0];
-  const messageDigestBytes =
-    messageDigestValue === undefined
-      ? undefined
-      : octetStringBytes(asn1js.fromBER(messageDigestValue.toBER(false)).result);
-  if (messageDigestBytes === undefined || messageDigestBytes.byteLength === 0) return undefined;
-  const signingCertificate = signedAttributes.attributes.filter(
-    (attribute) =>
-      attribute.type === TSA_SIGNING_CERTIFICATE_OID ||
-      attribute.type === CmsOid.signingCertificateV2,
-  );
-  if (signingCertificate.length !== 1) return undefined;
-  const attribute = signingCertificate[0];
-  return attribute === undefined || attribute.values.length !== 1 ? undefined : attribute;
-};
-
-const isTimestampAuthorityCertificate = (certificate: pkijs.Certificate): boolean => {
-  const extendedKeyUsage = certificate.extensions?.filter(
-    (extension) => extension.extnID === TSA_EXTENDED_KEY_USAGE_OID,
-  );
-  const extendedKeyUsageExtension = extendedKeyUsage?.[0];
-  const keyUsage = certificate.extensions?.filter(
-    (extension) => extension.extnID === TSA_KEY_USAGE_OID,
-  );
-  const keyUsageExtension = keyUsage?.[0];
-  const parsedKeyUsage =
-    keyUsageExtension === undefined
-      ? undefined
-      : asn1js.fromBER(keyUsageExtension.extnValue.valueBlock.valueHexView).result;
-  const keyUsagePermitsSigning =
-    keyUsage === undefined ||
-    keyUsage.length === 0 ||
-    (keyUsage.length === 1 &&
-      parsedKeyUsage instanceof asn1js.BitString &&
-      ((parsedKeyUsage.valueBlock.valueHexView[0] ?? 0) & 0xc0) !== 0);
-  return (
-    extendedKeyUsage?.length === 1 &&
-    extendedKeyUsageExtension?.critical === true &&
-    extendedKeyUsageExtension.parsedValue instanceof pkijs.ExtKeyUsage &&
-    extendedKeyUsageExtension.parsedValue.keyPurposes.length === 1 &&
-    extendedKeyUsageExtension.parsedValue.keyPurposes[0] === TSA_TIMESTAMPING_KEY_PURPOSE_OID &&
-    keyUsagePermitsSigning
-  );
-};
-
-const signingCertificateMatches = (
-  attribute: pkijs.Attribute,
-  certificateDer: Uint8Array,
-  digest: Digest.Digest["Service"],
-): Effect.Effect<boolean, CmsError> =>
-  Effect.gen(function* () {
-    const value = attribute.values[0];
-    if (value === undefined) return false;
-    const signingCertificate = sequenceChildren(asn1js.fromBER(value.toBER(false)).result);
-    const certificateEntries =
-      signingCertificate === undefined ? undefined : sequenceChildren(signingCertificate[0]);
-    const certificateEntry = certificateEntries?.[0];
-    if (certificateEntry === undefined) return false;
-    if (attribute.type === TSA_SIGNING_CERTIFICATE_OID) {
-      const certId = sequenceChildren(certificateEntry);
-      const hash = certId === undefined ? undefined : octetStringBytes(certId[0]);
-      if (hash === undefined) return false;
-      const certificateHash = yield* digest.digest(Digest.sha1, certificateDer);
-      return bytesEqual(hash, certificateHash);
-    }
-    const hash = essCertIdV2Hash(certificateEntry);
-    if (hash === undefined) return false;
-    const certificateHash = yield* digest.digest(digestAlgorithm(hash.algorithm), certificateDer);
-    return bytesEqual(hash.hash, certificateHash);
+const timestampError = (reason: string) =>
+  new CmsError({
+    code: CmsErrorCodeValue.timestampError,
+    reason,
+    operation: CmsOperationValue.timestamp,
   });
 
-const timestampNonce = SecureRandom.SecureRandom.use((random) => random.randomBytes(16)).pipe(
-  Effect.map((bytes) => {
-    const nonce = new Uint8Array(bytes);
-    nonce[0] = (nonce[0] ?? 0) & 0x7f;
-    return nonce;
-  }),
-);
+const timestampNonce = SecureRandom.SecureRandom.use((random) => random.randomBytes(16));
 
 const TimestampImprintRequest = Schema.Struct({
   imprint: Schema.Uint8Array,
@@ -178,188 +30,103 @@ const TimestampImprintRequest = Schema.Struct({
 });
 type TimestampImprintRequest = (typeof TimestampImprintRequest)["Type"];
 
-const validateTimestampToken = Effect.fn(function* (
-  token: pkijs.ContentInfo,
-  signed: pkijs.SignedData,
-  tstInfo: pkijs.TSTInfo,
-  trustedCerts: pkijs.Certificate[],
-  digest: Digest.Digest["Service"],
+export type TimestampServices = {
+  readonly codecs: CodecsService;
+  readonly signature: Signature.Signature["Service"];
+};
+
+const decodeTimestampToken = Effect.fnUntraced(function* (
+  codecs: CodecsService,
+  der: Uint8Array,
+  roots: ReadonlyArray<Uint8Array>,
+  at: Date,
 ) {
-  if (
-    token.contentType !== pkijs.ContentInfo.SIGNED_DATA ||
-    signed.encapContentInfo.eContentType !== TSA_TST_INFO_CONTENT_TYPE ||
-    signed.signerInfos.length !== 1 ||
-    tstInfo.version !== 1 ||
-    !Number.isFinite(tstInfo.genTime.getTime())
-  ) {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA did not return a valid signed RFC 3161 timestamp token.",
-      operation: CmsOperationValue.timestamp,
-    });
+  const report = yield* codecs
+    .signedData({ cms: der, roots, at, timestamp: true }, CmsOperationValue.timestamp)
+    .pipe(
+      Effect.catchTag("CmsError", (error) =>
+        Effect.fail(
+          error.reason === "Failed to parse a TSA trusted root DER."
+            ? error
+            : timestampError("Expected a single RFC 3161 timestamp token with TSTInfo."),
+        ),
+      ),
+    );
+  const info = report.timestamp;
+  if (info === undefined || report.contentType !== TSA_TST_INFO_CONTENT_TYPE) {
+    return yield* timestampError("Expected a single RFC 3161 timestamp token with TSTInfo.");
   }
+  return { report, info };
+});
 
-  const signingCertificateAttribute = timestampSigningCertificateAttribute(signed);
-  if (signingCertificateAttribute === undefined) {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA timestamp token is missing required signed attributes.",
-      operation: CmsOperationValue.timestamp,
-    });
+const validateTimestampToken = Effect.fnUntraced(function* (
+  signature: Signature.Signature["Service"],
+  report: SignedDataReport,
+) {
+  const signer = report.signer;
+  if (report.signerCount !== 1 || signer === undefined) {
+    return yield* timestampError("TSA did not return a valid signed RFC 3161 timestamp token.");
   }
-
-  const verification = yield* Effect.tryPromise({
-    try: () => {
-      signed.encapContentInfo.eContentType = pkijs.ContentInfo.DATA;
-      delete signed.crls;
-      delete signed.ocsps;
-      return signed.verify({
-        signer: 0,
-        checkDate: tstInfo.genTime,
-        checkChain: true,
-        trustedCerts,
-        passedWhenNotRevValues: true,
-        extendedMode: true,
-      });
-    },
-    catch: () =>
-      new CmsError({
-        code: CmsErrorCodeValue.timestampError,
-        reason: "TSA timestamp token signature or certificate chain validation failed.",
-        operation: CmsOperationValue.timestamp,
-      }),
-  });
-
-  if (verification.signatureVerified !== true || verification.signerCertificateVerified !== true) {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA timestamp token signature or certificate chain is invalid.",
-      operation: CmsOperationValue.timestamp,
-    });
+  if (signer.ess === "missing") {
+    return yield* timestampError("TSA timestamp token is missing required signed attributes.");
   }
-
-  const signerCertificate = verification.signerCertificate;
-  if (
-    signerCertificate === null ||
-    signerCertificate === undefined ||
-    !isTimestampAuthorityCertificate(signerCertificate)
-  ) {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA signer certificate is not a critical timestamping-only certificate.",
-      operation: CmsOperationValue.timestamp,
-    });
+  const check = signer.check;
+  const signed =
+    check !== undefined &&
+    signer.contentDigest === "match" &&
+    (yield* verifySignatureCheck(signature, check));
+  const path = signer.path;
+  const chained =
+    path.kind === "valid" &&
+    (yield* Effect.forEach(path.checks, (link) => verifySignatureCheck(signature, link))).every(
+      Boolean,
+    );
+  if (!signed || !chained) {
+    return yield* timestampError("TSA timestamp token signature or certificate chain is invalid.");
   }
-
-  const signerCertificateDer = yield* Effect.try({
-    try: () => new Uint8Array(signerCertificate.toSchema(true).toBER(false)),
-    catch: () =>
-      new CmsError({
-        code: CmsErrorCodeValue.timestampError,
-        reason: "Failed to encode the TSA signer certificate.",
-        operation: CmsOperationValue.timestamp,
-      }),
-  });
-  const signingCertificateBound = yield* signingCertificateMatches(
-    signingCertificateAttribute,
-    signerCertificateDer,
-    digest,
-  );
-  if (!signingCertificateBound) {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA signing-certificate attribute does not bind the signer certificate.",
-      operation: CmsOperationValue.timestamp,
-    });
+  if (!signer.timestampAuthority) {
+    return yield* timestampError(
+      "TSA signer certificate is not a critical timestamping-only certificate.",
+    );
   }
-
-  return tstInfo.genTime;
+  if (signer.ess !== "bound") {
+    return yield* timestampError(
+      "TSA signing-certificate attribute does not bind the signer certificate.",
+    );
+  }
 });
 
 type TimestampDigest = (hash: HashAlgorithm) => Effect.Effect<Uint8Array, CmsError>;
-
-const verifyTimestampImprint = Effect.fn(function* (tstInfo: pkijs.TSTInfo, hash: TimestampDigest) {
-  const algorithm = HashAlgorithmSchema.literals.find(
-    (hash) => hashAlgorithmOid(hash) === tstInfo.messageImprint.hashAlgorithm.algorithmId,
-  );
-  if (algorithm === undefined)
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.unsupportedAlgorithm,
-      reason: "The RFC 3161 message imprint algorithm is unsupported.",
-      operation: CmsOperationValue.timestamp,
-    });
-  const imprint = yield* hash(algorithm);
-  if (!bytesEqual(imprint, tstInfo.messageImprint.hashedMessage.valueBlock.valueHexView)) {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA timestamp message imprint does not match the request.",
-      operation: CmsOperationValue.timestamp,
-    });
-  }
-});
-
-const decodeTimestampToken = Effect.fn(function* (der: Uint8Array) {
-  const parsed = yield* Effect.try({
-    try: () => {
-      const decoded = asn1js.fromBER(der, { maxDepth: 64, parseEmbedded: false });
-      if (decoded.offset !== der.length) return undefined;
-      const token = new pkijs.ContentInfo({ schema: decoded.result });
-      if (token.contentType !== pkijs.ContentInfo.SIGNED_DATA) return undefined;
-      const signed = new pkijs.SignedData({ schema: token.content });
-      const content = signed.encapContentInfo.eContent;
-      if (
-        content === undefined ||
-        signed.encapContentInfo.eContentType !== TSA_TST_INFO_CONTENT_TYPE
-      ) {
-        return undefined;
-      }
-      const tstInfoDer = new Uint8Array(content.getValue());
-      const tstInfo = asn1js.fromBER(tstInfoDer, { maxDepth: 64, parseEmbedded: false });
-      if (tstInfo.offset !== tstInfoDer.length) return undefined;
-      return { token, signed, tstInfo: new pkijs.TSTInfo({ schema: tstInfo.result }) };
-    },
-    catch: () =>
-      new CmsError({
-        code: CmsErrorCodeValue.timestampError,
-        reason: "Failed to parse the RFC 3161 timestamp token.",
-        operation: CmsOperationValue.timestamp,
-      }),
-  });
-  if (parsed === undefined)
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "Expected a single RFC 3161 timestamp token with TSTInfo.",
-      operation: CmsOperationValue.timestamp,
-    });
-  return parsed;
-});
 
 export const verifyTimestampTokenImprint = Effect.fn(function* (
   der: Uint8Array,
   hash: TimestampDigest,
   roots: readonly Uint8Array[],
   at: Date,
-  digest: Digest.Digest["Service"],
+  { codecs, signature }: TimestampServices,
 ) {
-  const { token, signed, tstInfo } = yield* decodeTimestampToken(der);
-  if (roots.length === 0 || tstInfo.genTime > at)
+  if (roots.length === 0) {
+    return yield* timestampError(
+      "The RFC 3161 token requires explicit TSA roots and a generation time within the evaluation horizon.",
+    );
+  }
+  const { report, info } = yield* decodeTimestampToken(codecs, der, roots, at);
+  if (info.genTime > at)
+    return yield* timestampError(
+      "The RFC 3161 token requires explicit TSA roots and a generation time within the evaluation horizon.",
+    );
+  if (info.hash === undefined)
     return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason:
-        "The RFC 3161 token requires explicit TSA roots and a generation time within the evaluation horizon.",
+      code: CmsErrorCodeValue.unsupportedAlgorithm,
+      reason: "The RFC 3161 message imprint algorithm is unsupported.",
       operation: CmsOperationValue.timestamp,
     });
-  const trustedCerts = yield* Effect.try({
-    try: () => roots.map((root) => pkijs.Certificate.fromBER(new Uint8Array(root))),
-    catch: () =>
-      new CmsError({
-        code: CmsErrorCodeValue.timestampError,
-        reason: "Failed to parse a TSA trusted root DER.",
-        operation: CmsOperationValue.timestamp,
-      }),
-  });
-  yield* verifyTimestampImprint(tstInfo, hash);
-  return yield* validateTimestampToken(token, signed, tstInfo, trustedCerts, digest);
+  const imprint = yield* hash(info.hash);
+  if (!bytesEqual(imprint, info.hashedMessage)) {
+    return yield* timestampError("TSA timestamp message imprint does not match the request.");
+  }
+  yield* validateTimestampToken(signature, report);
+  return info.genTime;
 });
 
 export const requestTimestampForImprint = Effect.fn(CmsOperationValue.timestamp)(function* (
@@ -376,48 +143,13 @@ export const requestTimestampForImprint = Effect.fn(CmsOperationValue.timestamp)
     ),
   );
   if (valid.imprint.length !== digestAlgorithm(valid.hashAlgorithm).outputLength)
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "The imprint length does not match its hash algorithm.",
-      operation: CmsOperationValue.timestamp,
-    });
-  const trustedCerts = yield* Effect.try({
-    try: () => valid.trustedRoots.map((der) => pkijs.Certificate.fromBER(new Uint8Array(der))),
-    catch: () =>
-      new CmsError({
-        code: CmsErrorCodeValue.timestampError,
-        reason: "Failed to parse a TSA trusted root DER.",
-        operation: CmsOperationValue.timestamp,
-      }),
-  });
-  const random = yield* timestampNonce;
-  const nonce = new asn1js.Integer({ valueHex: random.buffer }).convertToDER();
-  const requestDer = yield* Effect.try({
-    try: () =>
-      new Uint8Array(
-        new pkijs.TimeStampReq({
-          version: 1,
-          messageImprint: new pkijs.MessageImprint({
-            hashAlgorithm: new pkijs.AlgorithmIdentifier({
-              algorithmId: hashAlgorithmOid(valid.hashAlgorithm),
-            }),
-            hashedMessage: new asn1js.OctetString({
-              valueHex: new Uint8Array(valid.imprint).buffer,
-            }),
-          }),
-          nonce,
-          certReq: true,
-        })
-          .toSchema()
-          .toBER(false),
-      ),
-    catch: () =>
-      new CmsError({
-        code: CmsErrorCodeValue.timestampError,
-        reason: "Failed to encode the RFC 3161 request.",
-        operation: CmsOperationValue.timestamp,
-      }),
-  });
+    return yield* timestampError("The imprint length does not match its hash algorithm.");
+  const codecs = yield* Codecs;
+  const request = yield* codecs.timestampRequest(
+    valid.hashAlgorithm,
+    valid.imprint,
+    yield* timestampNonce,
+  );
   const fetcher = yield* Effect.serviceOption(EvidenceFetcher);
   if (Option.isNone(fetcher))
     return yield* new CmsError({
@@ -427,7 +159,7 @@ export const requestTimestampForImprint = Effect.fn(CmsOperationValue.timestamp)
     });
   const diagnosticUrl = diagnosticTimestampUrl(valid.tsaUrl);
   const response = yield* fetcher.value
-    .timestamp(valid.tsaUrl, requestDer, valid.timeoutMillis)
+    .timestamp(valid.tsaUrl, request.der, valid.timeoutMillis)
     .pipe(
       Effect.mapError(
         ({ code, status }) =>
@@ -443,54 +175,25 @@ export const requestTimestampForImprint = Effect.fn(CmsOperationValue.timestamp)
           }),
       ),
     );
-  const decoded = asn1js.fromBER(response, { maxDepth: 64, parseEmbedded: false });
-  if (decoded.offset !== response.length)
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA response contains trailing bytes or malformed DER.",
-      operation: CmsOperationValue.timestamp,
-    });
-  const envelope = yield* Effect.try({
-    try: () => new pkijs.TimeStampResp({ schema: decoded.result }),
-    catch: () =>
-      new CmsError({
-        code: CmsErrorCodeValue.timestampError,
-        reason: "Failed to parse the TSA response.",
-        operation: CmsOperationValue.timestamp,
-      }),
-  });
-  const status = envelope.status.status;
-  if (status !== pkijs.PKIStatus.granted && status !== pkijs.PKIStatus.grantedWithMods) {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: `TSA did not grant a timestamp token; PKIStatus=${status}.`,
-      operation: CmsOperationValue.timestamp,
-    });
+  const envelope = yield* codecs.timestampResponse(response);
+  if (envelope.status > 1) {
+    return yield* timestampError(
+      `TSA did not grant a timestamp token; PKIStatus=${envelope.status}.`,
+    );
   }
-  if (envelope.timeStampToken === undefined)
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA response contains no timestamp token.",
-      operation: CmsOperationValue.timestamp,
-    });
-  const der = new Uint8Array(envelope.timeStampToken.toSchema().toBER(false));
-  const { token, signed, tstInfo } = yield* decodeTimestampToken(der);
-  if (tstInfo.nonce === undefined || !tstInfo.nonce.isEqual(nonce))
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA timestamp nonce does not match the request.",
-      operation: CmsOperationValue.timestamp,
-    });
-  if (
-    tstInfo.messageImprint.hashAlgorithm.algorithmId !== hashAlgorithmOid(valid.hashAlgorithm) ||
-    !bytesEqual(tstInfo.messageImprint.hashedMessage.valueBlock.valueHexView, valid.imprint)
-  ) {
-    return yield* new CmsError({
-      code: CmsErrorCodeValue.timestampError,
-      reason: "TSA timestamp message imprint does not match the request.",
-      operation: CmsOperationValue.timestamp,
-    });
+  const der = envelope.token;
+  if (der === undefined) return yield* timestampError("TSA response contains no timestamp token.");
+  const { report, info } = yield* decodeTimestampToken(
+    codecs,
+    der,
+    valid.trustedRoots,
+    new Date(yield* Clock.currentTimeMillis),
+  );
+  if (info.nonce === undefined || !bytesEqual(info.nonce, request.nonce))
+    return yield* timestampError("TSA timestamp nonce does not match the request.");
+  if (info.hash !== valid.hashAlgorithm || !bytesEqual(info.hashedMessage, valid.imprint)) {
+    return yield* timestampError("TSA timestamp message imprint does not match the request.");
   }
-  yield* validateTimestampToken(token, signed, tstInfo, trustedCerts, yield* Digest.Digest);
+  yield* validateTimestampToken(yield* Signature.Signature, report);
   return der;
 });

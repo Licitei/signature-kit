@@ -26,6 +26,7 @@ import {
   makeLocalCompute,
 } from "@signature-kit/engine/signature-compute";
 import { SigningHelperRpcs } from "@signature-kit/engine/signing-helper";
+import { Codecs } from "@signature-kit/engine/wasm/codecs";
 import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
 
 export const SigningPoolSizeSchema = Schema.Int.check(
@@ -51,13 +52,13 @@ type Scheduler = {
   readonly lost: ReadonlySet<Helper>;
 };
 
-const helperLayer = (worker: Worker, module: WebAssembly.Module) =>
+const helperLayer = (worker: Worker, signing: WebAssembly.Module, codecs: WebAssembly.Module) =>
   Layer.effect(HelperClient, RpcClient.make(SigningHelperRpcs, { disableTracing: true })).pipe(
     Layer.provide(
       RpcClient.layerProtocolWorker({ size: 1, concurrency: 64 }).pipe(
         Layer.provide(
           BrowserWorker.layer(() => {
-            worker.postMessage(module);
+            worker.postMessage({ signing, codecs });
             return worker;
           }),
         ),
@@ -78,6 +79,7 @@ export const signingPoolLayer = (
       );
       const a1 = yield* A1Sessions;
       const loadModule = yield* SigningModuleLoader;
+      const codecs = yield* Codecs;
       const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
       const local = yield* makeLocalCompute(a1, composeRuntime);
       const scope = yield* Effect.scope;
@@ -90,13 +92,14 @@ export const signingPoolLayer = (
         const helperScope = yield* Scope.fork(scope);
         return yield* Effect.gen(function* () {
           const module = yield* loadModule;
+          const codecsModule = yield* codecs.module;
           const worker = yield* Effect.try({
             try: createWorker,
             catch: () =>
               new LocalError({ code: "workerUnavailable", workerReason: "workerCreation" }),
           });
           yield* Effect.addFinalizer(() => Effect.sync(() => worker.terminate()));
-          const context = yield* Layer.build(helperLayer(worker, module));
+          const context = yield* Layer.build(helperLayer(worker, module, codecsModule));
           const client = Context.get(context, HelperClient);
           yield* client.HelperReady(undefined);
           return {

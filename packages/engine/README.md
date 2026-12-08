@@ -1,6 +1,6 @@
 # @signature-kit/engine
 
-SignatureKit’s RPC contract and engine services for document revisions, A1 sessions and PDF operations. Internal TypeScript modules implement the ASN.1 DER, PKCS#12 and X.509 parsers and the detached CMS signer; CMS inspection and verification, RFC 3161 timestamp tokens and OCSP/CRL revocation evidence still parse through `asn1js` and `pkijs` until in-house codecs replace them. The in-house PDF engine is compiled to WebAssembly. It inspects page geometry, link annotations, and positioned text, renders pages, analyzes signature revisions, and writes PDFs (incremental updates, full rewrites, page merges) without any third-party PDF library. The Rust PDF crate lives in `crates/pdf`. TypeScript calls it through the C ABI in `crates/wasm`.
+SignatureKit’s RPC contract and engine services for document revisions, A1 sessions and PDF operations. PKCS#12, X.509, the detached CMS signer, CMS and RFC 3161 verification and OCSP/CRL evidence run through in-house Rust codecs compiled to `codecs.wasm`, which the `Codecs` service loads on first use; public-key signature checks use `effect/crypto`. The in-house PDF engine is compiled to WebAssembly. It inspects page geometry, link annotations, and positioned text, renders pages, analyzes signature revisions, and writes PDFs (incremental updates, full rewrites, page merges) without any third-party PDF library. The Rust PDF crate lives in `crates/pdf`. TypeScript calls it through the C ABI in `crates/wasm`.
 
 ## Install
 
@@ -66,6 +66,7 @@ import { NodeServices } from "@effect/platform-node";
 import { compose, Document, Heading, Page, Paragraph, Stack } from "@signature-kit/engine/compose";
 import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
 import { Effect, Layer } from "effect";
+import { Digest } from "effect/crypto";
 
 const report = Document(
   Page([
@@ -80,7 +81,7 @@ const report = Document(
 );
 
 const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
-  Effect.provide(composeFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  Effect.provide(composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]))),
 );
 ```
 
