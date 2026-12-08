@@ -63,10 +63,9 @@ impl GlyphSet {
             glyph_map.extend_from_slice(&glyph.to_be_bytes());
             widths.push(face.width(glyph)?);
         }
-        let glyphs: Vec<u16> = self.entries.iter().map(|entry| entry.1).collect();
         let cff = face.table(*b"CFF ").is_some();
         let program = if cff {
-            cff_subset::subset(face, &glyphs, name)?
+            cff_subset::subset(face, &self.entries, name)?
         } else {
             subset_glyf(face, &self.entries, name)?
         };
@@ -184,14 +183,15 @@ fn subset_glyf(face: &Face<'_>, entries: &[(String, u16)], name: &str) -> Option
 }
 
 fn subset_cmap(entries: &[(String, u16)]) -> Option<Vec<u8>> {
-    let mut singles: BTreeMap<char, u16> = BTreeMap::new();
+    let mut groups: Vec<(char, u16)> = Vec::with_capacity(entries.len());
     for (text, glyph) in entries {
         let mut chars = text.chars();
-        if let (Some(character), None) = (chars.next(), chars.next()) {
-            let _kept: &mut u16 = singles.entry(character).or_insert(*glyph);
+        if let (Some(character), None) = (chars.next(), chars.next())
+            && let Err(at) = groups.binary_search_by_key(&character, |entry| entry.0)
+        {
+            groups.insert(at, (character, *glyph));
         }
     }
-    let groups: Vec<(char, u16)> = singles.into_iter().collect();
     let count = u32::try_from(groups.len()).ok()?;
     let mut bytes = Vec::new();
     for word in [0_u16, 1, 3, 10] {
@@ -366,7 +366,7 @@ mod ligature_tests {
         let face = Face::parse(bytes)?;
         let eff = face.glyph('f')?;
         let dot = face.glyph('i')?;
-        let (ligature, consumed) = face.ligature(*b"liga", &[eff, dot])?;
+        let (ligature, consumed) = face.ligature(&face.substitutions(), *b"liga", &[eff, dot])?;
         let mut glyphs = GlyphSet::default();
         let first = glyphs.cid("f", eff)?;
         let joined = glyphs.cid("fi", ligature)?;
