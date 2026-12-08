@@ -12,13 +12,14 @@ import {
 } from "@signature-kit/engine/pdf-letterheads";
 import { SignaturePanel } from "@signature-kit/engine/pdf-signatories";
 import type { SignaturePreview } from "@signature-kit/engine/pdf-signatories";
-import { RubricMark, Stamp } from "@signature-kit/engine/pdf-stamps";
+import { rubricSource, stampSource } from "@signature-kit/engine/pdf-stamps";
 import { component as pdfComponent, renderDocument } from "@signature-kit/engine/pdf-ui";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { LocalError } from "@signature-kit/engine/rpc";
 import { SIGNATURE_FIELD_SIZE, Signatory } from "@signature-kit/engine/signatories";
 import {
   StampConfigSchema,
+  StampFade,
   StampField,
   StampPreset,
   stampPresets,
@@ -133,6 +134,12 @@ const PadStroke = Schema.Array(PadPoint);
 type PadStroke = typeof PadStroke.Type;
 const PadPhase = Schema.Literals(["start", "move", "end"]);
 type PadPhase = typeof PadPhase.Type;
+const ArtIntensity = Schema.Literals(["soft", "medium", "strong"]);
+const ArtFade = Schema.Literals(["auto", ...StampFade.literals]);
+const artIntensities = { soft: 0.3, medium: 0.6, strong: 0.9 } satisfies Record<
+  typeof ArtIntensity.Type,
+  number
+>;
 const StampForm = Schema.Struct({
   preset: StampSource,
   layout: StampShape,
@@ -141,9 +148,11 @@ const StampForm = Schema.Struct({
   writing: Writing,
   font: ScriptFamily,
   strokes: Schema.Array(PadStroke),
+  intensity: ArtIntensity,
+  fade: ArtFade,
 });
 type StampForm = typeof StampForm.Type;
-const StampControl = Schema.Literals(["preset", "layout", "writing", "font"]);
+const StampControl = Schema.Literals(["preset", "layout", "writing", "font", "intensity", "fade"]);
 type StampControl = typeof StampControl.Type;
 
 const Message = UiSchema.TaggedEnum({
@@ -339,6 +348,15 @@ const stampSources: ReadonlyArray<{ readonly value: StampSource; readonly label:
   { value: "manuscript", label: "Manuscrito" },
   { value: "seal", label: "Selo" },
   { value: "compact", label: "Compacto" },
+  { value: "chapada", label: "Chapada (arte)" },
+  { value: "horizon", label: "Horizonte (arte)" },
+  { value: "scanline", label: "Scanline (arte)" },
+  { value: "stipple", label: "Pontilhado (arte)" },
+  { value: "riso", label: "Riso (arte)" },
+  { value: "bitmap", label: "Bitmap (arte)" },
+  { value: "ascii", label: "ASCII (arte)" },
+  { value: "portrait", label: "Retrato (arte)" },
+  { value: "guilloche", label: "Guilhochê (arte)" },
 ];
 
 const stampChoices: Readonly<
@@ -356,6 +374,17 @@ const stampChoices: Readonly<
     { value: "drawn", label: "Desenhada à mão" },
   ],
   font: ScriptFamily.literals.map((value) => ({ value, label: value })),
+  intensity: [
+    { value: "soft", label: "Suave" },
+    { value: "medium", label: "Média" },
+    { value: "strong", label: "Forte" },
+  ],
+  fade: [
+    { value: "auto", label: "Do estilo" },
+    { value: "linear", label: "Linear" },
+    { value: "radial", label: "Radial" },
+    { value: "moon", label: "Meia-lua" },
+  ],
 };
 
 const stampControlLabels: Readonly<Record<StampControl, string>> = {
@@ -363,6 +392,8 @@ const stampControlLabels: Readonly<Record<StampControl, string>> = {
   layout: "Disposição",
   writing: "Assinatura manuscrita",
   font: "Fonte cursiva",
+  intensity: "Intensidade da arte",
+  fade: "Forma do esmaecimento",
 };
 
 const stampFieldLabels: Readonly<Record<StampField, string>> = {
@@ -395,6 +426,8 @@ const stampFormOf = (preset: StampSource, current: StampForm): StampForm => {
     writing: typed === undefined ? "none" : "typed",
     font: typed ?? current.font,
     strokes: current.strokes,
+    intensity: current.intensity,
+    fade: current.fade,
   };
 };
 
@@ -415,11 +448,26 @@ const stampOverrides = (stamp: StampForm) => {
   };
 };
 
+const artOf = (stamp: StampForm, art: StampConfig["art"]): Pick<StampConfig, "art"> =>
+  art === undefined
+    ? {}
+    : {
+        art: {
+          ...art,
+          intensity: artIntensities[stamp.intensity],
+          ...(stamp.fade === "auto" ? {} : { fade: stamp.fade }),
+        },
+      };
+
 const stampCandidate = (stamp: StampForm, design: LetterheadDesign, brand: Brand) => {
   const overrides = stampOverrides(stamp);
-  if (stamp.preset === "letterhead") return letterheadStamp(design, brand, overrides).config;
+  if (stamp.preset === "letterhead") {
+    const own = letterheadStamp(design, brand, overrides).config;
+    return { ...own, ...artOf(stamp, own.art) };
+  }
   const base = stampBase(stamp.preset);
   return {
+    ...artOf(stamp, base.art),
     ...(base.frame === undefined ? {} : { frame: base.frame }),
     ...(base.mark === undefined ? {} : { mark: base.mark }),
     ...(base.colors === undefined ? {} : { colors: base.colors }),
@@ -500,7 +548,7 @@ const SampleDocument = pdfComponent({
     const signatories = signatoriesOf(brand);
     const marks = fromLetterhead
       ? letterheadStamp(design, brand, stamp)
-      : { stamp: Stamp(stamp), rubric: RubricMark(stamp) };
+      : { stamp: stampSource(stamp), rubric: rubricSource(stamp) };
     const preview: SignaturePreview = {
       stamp: marks.stamp,
       rubric: marks.rubric,
@@ -920,6 +968,8 @@ const initialStamp: StampForm = stampFormOf("letterhead", {
   writing: "none",
   font: "Sacramento",
   strokes: [],
+  intensity: "medium",
+  fade: "auto",
 });
 
 const previousOf = (model: {
@@ -1157,6 +1207,8 @@ const stampView = LetterheadDef.fragment((h, stamp: StampForm, drawing: PadStrok
         ),
       stampSelect(h, "preset", stamp.preset),
       stampSelect(h, "layout", stamp.layout),
+      stampSelect(h, "intensity", stamp.intensity),
+      stampSelect(h, "fade", stamp.fade),
       h.div
         .attr("class", cx(kit.stampFields))
         .attr("role", "group")

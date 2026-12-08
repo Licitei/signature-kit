@@ -9,12 +9,12 @@ import {
 import type { Signatory } from "./signatories.js";
 import { maskDocument, RUBRIC_SIZE } from "./stamp.js";
 import type { StampData, StampSize } from "./stamp.js";
-import { RubricMark } from "./pdf-stamps.js";
-import type { StampView } from "./pdf-stamps.js";
+import { RubricMark, stampView } from "./pdf-stamps.js";
+import type { StampSource } from "./pdf-stamps.js";
 
 export type SignaturePreview = {
-  readonly stamp: StampView;
-  readonly rubric?: StampView | undefined;
+  readonly stamp: StampSource;
+  readonly rubric?: StampSource | undefined;
   readonly signedAt: Date;
   readonly issuer?: string | undefined;
 };
@@ -72,7 +72,7 @@ export const SignatureCell = <M>(
       ? h.signature.name(signatureFieldName(signatory.id)).style(size)
       : h.view
           .style(size)
-          .children(preview.stamp(h, { data: previewData(signatory, preview), size })),
+          .children(stampView(preview.stamp)(h, { data: previewData(signatory, preview), size })),
     h.shape.style({ background: "ink", height: 0.6, margin: [3, 0, 5, 0] }),
     h.text
       .style({
@@ -130,7 +130,7 @@ export const RubricStrip = <M>(
       preview === undefined
         ? h.rubric.name(rubricFieldName(signatory.id)).style({ ...RUBRIC_SIZE, shrink: 0 })
         : h.view.style({ ...RUBRIC_SIZE, shrink: 0 }).children(
-            (preview.rubric ?? RubricMark())(h, {
+            stampView(preview.rubric ?? RubricMark())(h, {
               data: previewData(signatory, preview),
               size: RUBRIC_SIZE,
             }),

@@ -1,5 +1,5 @@
 import { Match, Schema } from "effect";
-import type { DitherArt, PrintSafe, Style } from "./compose.js";
+import type { PrintSafe, Style } from "./compose.js";
 import {
   brandHeading,
   brandPrimary,
@@ -36,16 +36,17 @@ import {
   Cnpj,
   Running,
   Footer,
+  inks,
 } from "./pdf-letterhead-parts.js";
 import { ArtDesign, artFrame, artZone, PhotoDesign } from "./letterheads/catalog.js";
 import type { Frame } from "./pdf-letterhead-parts.js";
 import type { H } from "./pdf-ui.js";
 import type { SignaturePreview } from "./pdf-signatories.js";
 import { RUBRIC_GAP, RubricStrip, signaturePanelHeight } from "./pdf-signatories.js";
-import { RUBRIC_SIZE, stampColors } from "./stamp.js";
+import { RUBRIC_SIZE, stampColors, stampPresets } from "./stamp.js";
 import type { StampConfig } from "./stamp.js";
-import { RubricMark, Stamp } from "./pdf-stamps.js";
-import type { StampDetail, StampView } from "./pdf-stamps.js";
+import { rubricSource, stampSource } from "./pdf-stamps.js";
+import type { StampSource } from "./pdf-stamps.js";
 import type { Signatory } from "./signatories.js";
 import type { View } from "@effect/ui";
 
@@ -909,65 +910,10 @@ export const letterheadZones = ({
   };
 };
 
-const stampArt: { readonly [Design in ArtDesign]: (color: string) => DitherArt } = {
-  chapada: (color) => ({
-    source: { kind: "linear", angle: 90 },
-    palette: [color, WHITE],
-    cell: 0.7,
-    gamma: 1.1,
-    knockout: true,
-  }),
-  horizon: (color) => ({
-    source: { kind: "linear", angle: 90 },
-    palette: [color, WHITE],
-    method: "halftoneDots",
-    cell: 0.5,
-    period: 2.6,
-    angle: 45,
-    gamma: 0.7,
-    knockout: true,
-  }),
-  scanline: (color) => ({
-    source: { kind: "linear", angle: 90 },
-    palette: [color, WHITE],
-    method: "halftoneLines",
-    cell: 0.6,
-    period: 2.2,
-    angle: 90,
-    gamma: 0.62,
-    knockout: true,
-  }),
-  stipple: (color) => ({
-    source: { kind: "linear", angle: 90 },
-    palette: [color, WHITE],
-    method: "blueNoise",
-    cell: 0.7,
-    gamma: 0.8,
-    knockout: true,
-  }),
-  bitmap: (color) => ({
-    source: { kind: "linear", angle: 90 },
-    palette: [color, WHITE],
-    method: "bayer4",
-    cell: 1,
-    knockout: true,
-  }),
-  riso: (color) => ({
-    source: { kind: "linear", angle: 90 },
-    palette: [color, WHITE],
-    method: "halftoneDots",
-    cell: 0.5,
-    period: 3.4,
-    angle: 15,
-    gamma: 1.2,
-    knockout: true,
-  }),
-};
-
 export type LetterheadStamp = {
   readonly config: StampConfig;
-  readonly stamp: StampView;
-  readonly rubric: StampView;
+  readonly stamp: StampSource;
+  readonly rubric: StampSource;
 };
 
 export const letterheadStamp = (
@@ -983,18 +929,19 @@ export const letterheadStamp = (
     ...(theme.accent === undefined ? {} : { accent: theme.accent }),
     ...(theme.muted === undefined ? {} : { muted: theme.muted }),
   });
+  const preset: StampConfig = isArt(design)
+    ? { ...stampPresets[design], art: { style: design, second: inks(brand).second } }
+    : {
+        layout: "horizontal",
+        fields: ["name", "document", "role", "time", "issuer", "icpBrasil", "verification"],
+        frame: "line",
+        mark: "bar",
+      };
   const config: StampConfig = {
-    layout: "horizontal",
-    fields: ["name", "document", "role", "time", "issuer", "icpBrasil", "verification"],
-    frame: "line",
-    mark: "bar",
+    ...preset,
     ...(family === undefined ? {} : { fontFamily: family }),
     ...overrides,
     colors: { ...base, line: mixColor(base.accent, WHITE, 0.45), ...overrides.colors },
   };
-  const tone = config.colors?.accent ?? base.accent;
-  const detail: StampDetail | undefined = isArt(design)
-    ? (h, size) => h.dither.style(size).art(stampArt[design](tone))
-    : undefined;
-  return { config, stamp: Stamp(config, detail), rubric: RubricMark(config) };
+  return { config, stamp: stampSource(config), rubric: rubricSource(config) };
 };

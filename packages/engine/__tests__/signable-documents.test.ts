@@ -130,7 +130,8 @@ const checkGeometry = Effect.fn(function* (bytes: Uint8Array, input: Draft, page
     expect(inside(entry.box, zones.safe), `${label} signature in safe area`).toBe(true);
   }
   if (pages === 1) expect(report.rubrics, label).toEqual([]);
-  const byPage = Map.groupBy(boxes, ({ page }) => page);
+  const byPage = new Map<number, Array<{ readonly page: number; readonly box: Box }>>();
+  for (const entry of boxes) byPage.set(entry.page, [...(byPage.get(entry.page) ?? []), entry]);
   const clashes = [...byPage.values()].flatMap((group) =>
     group.flatMap((first, index) =>
       group.slice(index + 1).filter((second) => overlaps(first.box, second.box)),

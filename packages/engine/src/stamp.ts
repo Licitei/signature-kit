@@ -73,6 +73,35 @@ export const stampColors = (colors: StampColors = {}): StampPalette => ({
   line: colors.line ?? defaultColors.line,
 });
 
+export const StampArtStyle = Schema.Literals([
+  "chapada",
+  "horizon",
+  "scanline",
+  "stipple",
+  "riso",
+  "bitmap",
+  "ascii",
+  "portrait",
+  "guilloche",
+]);
+export type StampArtStyle = typeof StampArtStyle.Type;
+
+export const StampFade = Schema.Literals(["linear", "radial", "moon"]);
+export type StampFade = typeof StampFade.Type;
+
+const StampArtFields = {
+  style: StampArtStyle,
+  intensity: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+  fade: Schema.optional(StampFade),
+  second: Schema.optional(HexColor),
+};
+const StampPhoto = Schema.isMaxLength(1024 * 1024);
+export const StampArt = Schema.Struct({
+  ...StampArtFields,
+  photo: Schema.optional(Schema.Uint8Array.check(Schema.isMinLength(8), StampPhoto)),
+});
+export type StampArt = typeof StampArt.Type;
+
 export const StampConfigSchema = Schema.Struct({
   layout: StampLayout,
   fields: Schema.Array(StampField).check(Schema.isMaxLength(9)),
@@ -87,6 +116,7 @@ export const StampConfigSchema = Schema.Struct({
   timeZone: Schema.optional(Schema.NonEmptyString),
   verificationUrl: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\/[^\s]+$/))),
   qr: Schema.optional(Schema.Boolean),
+  art: Schema.optional(StampArt),
 }).check(
   Schema.makeFilter(({ colors }: { readonly colors?: StampColors | undefined }) => {
     const { ink, accent, muted, paper } = stampColors(colors);
@@ -107,6 +137,9 @@ export const StampConfigJson = Schema.Struct({
       StampHandwriting.members[2],
     ]),
   ),
+  art: Schema.optional(
+    Schema.Struct({ ...StampArtFields, photo: Schema.optional(Schema.Uint8ArrayFromBase64) }),
+  ),
 });
 
 export const StampDataSchema = Schema.Struct({
@@ -122,8 +155,21 @@ export const StampDataSchema = Schema.Struct({
 });
 export type StampData = typeof StampDataSchema.Type;
 
-export const StampPreset = Schema.Literals(["classic", "manuscript", "seal", "compact"]);
+export const StampPreset = Schema.Literals([
+  "classic",
+  "manuscript",
+  "seal",
+  "compact",
+  ...StampArtStyle.literals,
+]);
 export type StampPreset = typeof StampPreset.Type;
+
+const artBase = {
+  layout: "horizontal",
+  fields: ["name", "document", "role", "time", "icpBrasil"],
+  frame: "line",
+  mark: "none",
+} satisfies StampConfig;
 
 export const stampPresets = {
   classic: {
@@ -153,6 +199,57 @@ export const stampPresets = {
     fields: ["name", "document", "time", "icpBrasil"],
     mark: "bar",
     frame: "line",
+  },
+  chapada: {
+    ...artBase,
+    art: { style: "chapada" },
+    colors: { ink: "#1c1410", accent: "#b4532a", muted: "#6b5a50", line: "#d9b9a6" },
+  },
+  horizon: {
+    ...artBase,
+    art: { style: "horizon", second: "#f0642d" },
+    fontFamily: "Geist",
+    colors: { ink: "#101a2c", accent: "#1f4fa3", muted: "#55617a", line: "#b9c6e2" },
+  },
+  scanline: {
+    ...artBase,
+    art: { style: "scanline" },
+    fontFamily: "Geist",
+    colors: { ink: "#0d1512", accent: "#0b6e4f", muted: "#4f615a", line: "#a9cdbf" },
+  },
+  stipple: {
+    ...artBase,
+    art: { style: "stipple", second: "#f0642d" },
+    fontFamily: "Plex Serif",
+    colors: { ink: "#17131f", accent: "#4a2f8f", muted: "#5d5670", line: "#c9bfe4" },
+  },
+  riso: {
+    ...artBase,
+    art: { style: "riso", second: "#f2b100" },
+    fontFamily: "Geist",
+    colors: { ink: "#1a1014", accent: "#d0284f", muted: "#6a5258", line: "#efb9c6" },
+  },
+  bitmap: {
+    ...artBase,
+    art: { style: "bitmap" },
+    fontFamily: "Geist",
+    colors: { ink: "#101010", accent: "#1c1c1c", muted: "#555555", line: "#bdbdbd" },
+  },
+  ascii: {
+    ...artBase,
+    art: { style: "ascii" },
+    colors: { ink: "#0f1720", accent: "#0f5c8a", muted: "#516170", line: "#b3cfe0" },
+  },
+  portrait: {
+    ...artBase,
+    art: { style: "portrait" },
+    colors: { ink: "#141a22", accent: "#22507a", muted: "#566575", line: "#b8cadb" },
+  },
+  guilloche: {
+    ...artBase,
+    art: { style: "guilloche", second: "#b08a2e" },
+    fontFamily: "Plex Serif",
+    colors: { ink: "#12201a", accent: "#14603f", muted: "#506158", line: "#a9cbb9" },
   },
 } satisfies Record<StampPreset, StampConfig>;
 

@@ -217,6 +217,8 @@ A signable document declares its signatories (`Signatories` from `@signature-kit
 
 Stamps and rubrics are Effect UI components: a `StampView` is `(h, { data, size }) => view`. `StampConfig` (`@signature-kit/engine/stamp`) is the Schema-validated, JSON-serializable data form, `Stamp(config)` and `RubricMark(config)` build the components, `stampViews` holds the `classic`, `manuscript`, `seal` and `compact` presets, and `letterheadStamp(design, brand, overrides)` derives one from the letterhead. `stampSize(config)` is the declared stamp size in points. `signatoryAppearance({ report, id, data, stamp, rubric, fit })` composes both into the `field`, `appearance` and `rubric` options of `PdfSignatures.prepare`; the rubric is stamped in the same incremental revision as the signature, as a form fill. `composeStamp(view, props, "strict" | "shrink")` fails with a typed `ComposeError` when a stamp does not fit one page of its declared size, or lays it out larger and scales it down. Stamps are composed where the document is composed, so they can use every `pdf-ui` element, including `h.code` and `h.dither`.
 
+Art stamps put dither, halftone, glyph art, vector drawings or a duotone photo behind the text. Set `StampConfig.art` (`style`, `intensity`, `fade`, `second`, `photo`) and build the component with `stampSource(config)` and `rubricSource(config)`, or write a `StampDesign` yourself: `art` is painted as the page background, `content` is the text, `text(size)` gives the text insets and `coverage` is the largest share of the text area the art may ink. Art over that limit fails with `printCoverageExceeded`. Stamps with art are composed by `compose-art.wasm`; the signing engine only imports the finished form.
+
 ### Without Effect
 
 ```ts

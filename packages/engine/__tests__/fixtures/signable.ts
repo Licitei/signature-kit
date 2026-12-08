@@ -15,7 +15,7 @@ import {
 } from "../../dist/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../../dist/pdf-signatures.js";
 import { signatoryAppearance } from "../../dist/pdf-stamps.js";
-import type { StampFit, StampView } from "../../dist/pdf-stamps.js";
+import type { StampFit, StampSource } from "../../dist/pdf-stamps.js";
 import { PdfVerification, pdfVerificationLayer } from "../../dist/pdf-verification.js";
 import type { PdfPrepareOptions, RevisionRef } from "../../dist/rpc-signing.js";
 import type { Signatory } from "../../dist/signatories.js";
@@ -66,8 +66,8 @@ export const openSession = (holder: "ecpf" | "ecnpj") =>
 export type SignStep = {
   readonly signatory: Signatory;
   readonly holder?: "ecpf" | "ecnpj";
-  readonly stamp?: StampView;
-  readonly rubric?: StampView;
+  readonly stamp?: StampSource;
+  readonly rubric?: StampSource;
   readonly fit?: StampFit;
   readonly options?: Partial<PdfPrepareOptions>;
 };
@@ -158,9 +158,8 @@ export const signatureReport = (bytes: Uint8Array) =>
     };
   });
 
-export const inkAt = (bytes: Uint8Array, page: number, box: Box, inset = 1.5) =>
+const pixelsAt = (bytes: Uint8Array, page: number, box: Box, inset: number, scale: number) =>
   withFile(bytes, async (file, dir) => {
-    const scale = 2;
     const out = join(dir, "page");
     const { stdout } = await run("pdfinfo", ["-f", String(page + 1), "-l", String(page + 1), file]);
     const height = Number(/Page\s+\d+ size:\s+[\d.]+ x ([\d.]+)/.exec(stdout)?.[1] ?? 841.89);
@@ -177,20 +176,33 @@ export const inkAt = (bytes: Uint8Array, page: number, box: Box, inset = 1.5) =>
       "-y",
       String(Math.ceil((height - box[3] + inset) * scale)),
       "-W",
-      String(Math.floor((box[2] - box[0] - inset * 2) * scale)),
+      String(Math.max(1, Math.floor((box[2] - box[0] - inset * 2) * scale))),
       "-H",
-      String(Math.floor((box[3] - box[1] - inset * 2) * scale)),
+      String(Math.max(1, Math.floor((box[3] - box[1] - inset * 2) * scale))),
       "-singlefile",
       file,
       out,
     ]);
     const pgm = await readFile(`${out}.pgm`);
     const header = /^P5\s+(\d+)\s+(\d+)\s+(\d+)\s/.exec(pgm.subarray(0, 32).toString("latin1"));
-    const pixels = pgm.subarray(header?.[0].length ?? 0);
-    return (
-      pixels.reduce((dark, value) => dark + (value < 200 ? 1 : 0), 0) / Math.max(pixels.length, 1)
-    );
+    return pgm.subarray(header?.[0].length ?? 0);
   });
+
+export const inkAt = (bytes: Uint8Array, page: number, box: Box, inset = 1.5) =>
+  pixelsAt(bytes, page, box, inset, 2).pipe(
+    Effect.map(
+      (pixels) =>
+        pixels.reduce((dark, value) => dark + (value < 200 ? 1 : 0), 0) /
+        Math.max(pixels.length, 1),
+    ),
+  );
+
+export const toneAt = (bytes: Uint8Array, page: number, box: Box) =>
+  pixelsAt(bytes, page, box, 0, 4).pipe(
+    Effect.map((pixels) =>
+      Math.round(pixels.reduce((sum, value) => sum + value, 0) / Math.max(pixels.length, 1)),
+    ),
+  );
 
 export const overlaps = (a: Box, b: Box, slack = 0.01) =>
   a[0] < b[2] - slack && b[0] < a[2] - slack && a[1] < b[3] - slack && b[1] < a[3] - slack;
