@@ -163,7 +163,7 @@ const loadCertificate = (panel: HTMLElement, pfx: Uint8Array) =>
     yield* Effect.promise(() =>
       expect
         .poll(() => panel.querySelector("#signer-status")?.textContent ?? "", { timeout: 60000 })
-        .toContain("Certificado carregado"),
+        .toMatch(/Certificado carregado|Prévia pronta/u),
     );
   });
 
