@@ -178,9 +178,13 @@ dependencies = [
 name = "signature-kit-wasm"
 version = "0.0.0"
 dependencies = [
+ "signature-kit-cms",
  "signature-kit-compose",
  "signature-kit-crypto",
+ "signature-kit-der",
  "signature-kit-pdf-core",
+ "signature-kit-pkcs12",
+ "signature-kit-x509",
 ]
 
 [[package]]

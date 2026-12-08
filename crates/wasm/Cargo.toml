@@ -22,11 +22,22 @@ tools = ["pdf-abi"]
 pdf = ["tools"]
 compose = ["dep:signature-kit-compose"]
 graphics = ["compose", "signature-kit-compose/graphics"]
+codecs = [
+    "dep:signature-kit-cms",
+    "dep:signature-kit-crypto",
+    "dep:signature-kit-der",
+    "dep:signature-kit-pkcs12",
+    "dep:signature-kit-x509",
+]
 
 [dependencies]
+signature-kit-cms = { path = "../cms", optional = true }
 signature-kit-compose = { path = "../compose", optional = true }
 signature-kit-crypto = { path = "../crypto", optional = true }
+signature-kit-der = { path = "../der", optional = true }
 signature-kit-pdf-core = { path = "../pdf", optional = true }
+signature-kit-pkcs12 = { path = "../pkcs12", optional = true }
+signature-kit-x509 = { path = "../x509", optional = true }
 
 [lints]
 workspace = true

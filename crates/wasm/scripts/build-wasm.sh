@@ -21,6 +21,9 @@ elif [[ "${1:-}" == "--compose" ]]; then
 elif [[ "${1:-}" == "--compose-graphics" ]]; then
   OUT="$OUT_DIR/compose-graphics.wasm"
   FEATURES=(--no-default-features --features graphics)
+elif [[ "${1:-}" == "--codecs" ]]; then
+  OUT="$OUT_DIR/codecs.wasm"
+  FEATURES=(--no-default-features --features codecs)
 fi
 
 if [[ -x "$ENGINE/node_modules/binaryen/bin/wasm-opt" ]]; then
