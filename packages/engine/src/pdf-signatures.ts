@@ -20,6 +20,8 @@ import type {
 } from "./rpc-signing.js";
 import { ComposeRuntime } from "./compose.js";
 import { makeLocalCompute, prepareErrorCode } from "./signature-compute.js";
+import { placementContextFrom } from "./placement.js";
+import type { PlacementContext } from "./placement.js";
 import { resolveSignaturePlacement } from "./signature-placement.js";
 import type { SignComputeInput, SignatureComputeService } from "./signature-compute.js";
 
@@ -63,6 +65,10 @@ export class PdfSignatures extends Context.Service<
   PdfSignatures,
   {
     readonly fields: (revision: RevisionRef) => Effect.Effect<PdfCoreSignatureFields, LocalError>;
+    readonly placementContext: (
+      revision: RevisionRef,
+      pageIndexes?: ReadonlyArray<number>,
+    ) => Effect.Effect<PlacementContext, LocalError>;
     readonly addFields: (
       revision: RevisionRef,
       fields: PdfCoreNewSignatureFields,
@@ -154,6 +160,10 @@ export const pdfSignaturesLayer = Layer.effect(
     });
     return PdfSignatures.of({
       fields: (revision) => engine.withRevision(revision, ({ fields }) => fields),
+      placementContext: (revision, pageIndexes) =>
+        engine.withRevision(revision, ({ fields, layout }) =>
+          Effect.zipWith(layout(pageIndexes), fields, placementContextFrom),
+        ),
       addFields: (revision, fields) =>
         engine.withRevision(revision, (source) =>
           source.signing.pipe(

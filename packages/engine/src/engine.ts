@@ -7,6 +7,7 @@ import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type {
   PdfCoreDisplayList,
+  PdfCoreInspection,
   PdfCoreError,
   PdfCoreOptimizeOptions,
   PdfCoreOptimizeResult,
@@ -532,6 +533,9 @@ export type PdfRevision = {
     after: Uint8Array,
   ) => Effect.Effect<Uint8Array, LocalError>;
   readonly fields: Effect.Effect<PdfCoreSignatureFields, LocalError>;
+  readonly layout: (
+    pageIndexes?: ReadonlyArray<number>,
+  ) => Effect.Effect<PdfCoreInspection, LocalError>;
   readonly signing: Effect.Effect<PdfCoreSigningSession, LocalError>;
   readonly append: (appendix: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
   readonly check: (
@@ -637,6 +641,15 @@ export const pdfEngineLayer = Layer.effectContext(
             ),
           ),
         );
+        const layout: PdfRevision["layout"] = (pageIndexes) =>
+          core.pipe(
+            Effect.flatMap((backend) =>
+              backend.inspect(bytes(), { links: false, text: true, pageIndexes }),
+            ),
+            Effect.mapError(
+              ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
+            ),
+          );
         const digest: PdfRevision["digest"] = (hash, before, after) =>
           source.hash.update(
             hash,
@@ -679,6 +692,7 @@ export const pdfEngineLayer = Layer.effectContext(
           view,
           signing,
           fields,
+          layout,
           digest,
           append,
           check,

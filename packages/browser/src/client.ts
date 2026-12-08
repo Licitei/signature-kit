@@ -50,6 +50,7 @@ import type {
   PdfPrepareOptions,
   PdfReceipt,
   PdfSignatureFields,
+  PlacementContext,
   PdfVerificationReport,
   PdfValidationData,
   PdfVerifyOptions,
@@ -96,6 +97,10 @@ export class LocalClient extends Context.Service<
       revision: RevisionRef,
       fields: PdfNewSignatureFields,
     ) => Effect.Effect<RevisionRef, LocalError>;
+    readonly pdfPlacementContext: (
+      revision: RevisionRef,
+      pageIndexes?: ReadonlyArray<number>,
+    ) => Effect.Effect<PlacementContext, LocalError>;
     readonly addPdfValidationData: (
       revision: RevisionRef,
       evidence: PdfValidationData,
@@ -285,6 +290,8 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             pdfSignatureFields: (revision) => call(() => rpc.PdfSignatureFields({ revision })),
             addPdfSignatureFields: (revision, fields) =>
               call(() => rpc.PdfAddSignatureFields({ revision, fields })),
+            pdfPlacementContext: (revision, pageIndexes) =>
+              call(() => rpc.PdfPlacementContext({ revision, pageIndexes })),
             addPdfValidationData: (revision, evidence) =>
               call(() => rpc.PdfAddValidationData({ revision, evidence })),
             preparePdfDocumentTimestamp: (revision) =>
