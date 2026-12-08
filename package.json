@@ -26,6 +26,7 @@
     "test:performance:browser": "vitest run --no-file-parallelism --config tooling/vitest/browser-performance.config.ts packages",
     "bench:pdf": "bun packages/engine/bench/measure-speed.ts",
     "bench:bundle": "bun packages/browser/scripts/measure-viewer-bundle.ts",
+    "test:validar-iti": "vitest run --config tooling/vitest/iti.config.ts",
     "test:live:pdf-corpus": "SIGNATURE_KIT_PDF_CORPUS=1 vitest run --config tooling/vitest/live.config.ts packages/engine/__tests__/pdf",
     "site:dev": "bun --cwd apps/docs dev",
     "site:build": "nx run @signature-kit/docs:build",

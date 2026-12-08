@@ -14,8 +14,9 @@ import {
   pdfEngineLayer,
 } from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
-import type { BatchItem, BatchPrepareInput, BatchSelection } from "../src/rpc.js";
+import type { BatchItem, BatchPrepareInput, BatchSelection, RevisionRef } from "../src/rpc.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
+import { rewriteWithQpdf, verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
 
 const config = { concurrency: 1, queueCapacity: 1, byteBudget: 1024 * 1024, eventCapacity: 2 };
 const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
@@ -357,6 +358,87 @@ it.effect("marks a text placement miss as needsAttention with its typed reason",
       }).pipe(Effect.provide(layer));
     }),
   ),
+);
+
+it.effect(
+  "signs the healthy documents of a mixed batch and flags encrypted and certified ones",
+  () =>
+    Effect.gen(function* () {
+      const input = yield* prepareInput;
+      const releaseDocument = (ref: RevisionRef) =>
+        Effect.flatMap(Documents, (documents) => documents.release(ref.handle)).pipe(Effect.ignore);
+      const batches = yield* Batches;
+      const documents = yield* Documents;
+      const signatures = yield* PdfSignatures;
+      const [good] = input.documents;
+      const source = yield* documents.export(good.revision.handle);
+      const encrypted = yield* Effect.acquireRelease(
+        documents.open(yield* rewriteWithQpdf(source, ["--encrypt", "", "owner", "256", "--"])),
+        releaseDocument,
+      );
+      const certification = yield* signatures.prepare(good.revision, {
+        session: input.session,
+        field: { kind: "create", name: "Certification", page: 0, rect: [200, 28, 360, 76] },
+        appearance: { kind: "none" },
+        policy: "cades",
+        docMdp: 1,
+      });
+      const certified = yield* Effect.acquireRelease(
+        signatures
+          .confirm(certification.preparationId)
+          .pipe(Effect.map(({ signedRevision }) => signedRevision)),
+        releaseDocument,
+      );
+      const anchors = good.anchors;
+      const reviewed = yield* Effect.acquireRelease(
+        batches.prepare({
+          ...input,
+          documents: [
+            { itemId: "good-1", revision: good.revision, anchors },
+            { itemId: "encrypted", revision: encrypted, anchors },
+            { itemId: "certified", revision: certified, anchors },
+            { itemId: "good-2", revision: good.revision, anchors },
+          ],
+        }),
+        ({ batchId }) =>
+          batches
+            .cancel(batchId)
+            .pipe(Effect.ignore, Effect.andThen(batches.release(batchId)), Effect.ignore),
+      );
+      expect(reviewed.items.map(({ itemId, state, reason }) => [itemId, state, reason])).toEqual([
+        ["good-1", "ready", undefined],
+        ["encrypted", "needsAttention", "pdfPrepareFailed"],
+        ["certified", "needsAttention", "documentLocked"],
+        ["good-2", "ready", undefined],
+      ]);
+      yield* batches.confirm(reviewed.batchId, yield* selection(reviewed.items));
+      yield* batches.events(reviewed.batchId).pipe(Stream.runDrain);
+      const final = yield* batches.snapshot(reviewed.batchId);
+      expect(final.items.map(({ state }) => state)).toEqual([
+        "signed",
+        "needsAttention",
+        "needsAttention",
+        "signed",
+      ]);
+      for (const { receipt } of final.items) {
+        if (receipt !== undefined)
+          yield* verifyIndependently(yield* documents.export(receipt.signedRevision.handle), 1);
+      }
+      expect((yield* batches.release(reviewed.batchId)).progress.retainedBytes).toBe(0);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        base({ ...config, byteBudget: 8 * 1024 * 1024 }).pipe(
+          Layer.provideMerge(
+            localRuntimeLayer().pipe(
+              Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+            ),
+          ),
+          Layer.provide(wasm),
+        ),
+      ),
+    ),
+  30_000,
 );
 
 it.effect("checks the LocalMachine event before sending an invalid transition", () =>
