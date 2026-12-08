@@ -56,6 +56,7 @@ export const PreparedComputeSchema = Schema.Struct({
     appendix: ClonedBytes,
     digest: Schema.optional(Schema.Uint8Array),
     hasBadge: Schema.optional(Schema.Boolean),
+    hasRubric: Schema.optional(Schema.Boolean),
   }),
 });
 export type PreparedCompute = (typeof PreparedComputeSchema)["Type"];
@@ -64,6 +65,7 @@ const SignPreparedSchema = Schema.Struct({
   ...PdfCorePreparedUpdateSchema.fields,
   appendix: ClonedBytes,
   hasBadge: Schema.optional(Schema.Boolean),
+  hasRubric: Schema.optional(Schema.Boolean),
 });
 
 export const SignComputeInputSchema = Schema.Struct({
@@ -258,7 +260,9 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
     changes.changes.some(
       ({ kind, change }) =>
         change === "removed" ||
-        (!isSigningChangeKind(kind) && !(kind === "annotation" && prepared.hasBadge === true)),
+        (!isSigningChangeKind(kind) &&
+          !(kind === "annotation" && prepared.hasBadge === true) &&
+          !(kind === "formValue" && prepared.hasRubric === true)),
     ) ||
     !changes.changes.some(
       ({ kind, change, revisionEnd }) =>
@@ -276,7 +280,8 @@ export const makeLocalCompute = Effect.fn(function* (
   return {
     prepare: Effect.fnUntraced(function* ({ revision }, input) {
       const { options, defaultLines, date, contentsCapacity } = input;
-      const widget = yield* resolveWidget(yield* revision.fields, options);
+      const report = yield* revision.fields;
+      const widget = yield* resolveWidget(report, options);
       const lines = options.appearance.kind === "visible" ? options.appearance.lines : undefined;
       let appearance = appearanceFor(widget, lines ?? defaultLines);
       if (options.appearance.kind === "badge" && widget.kind === "visible") {
@@ -292,6 +297,15 @@ export const makeLocalCompute = Effect.fn(function* (
         );
         appearance = { kind: "vector", pdf: vector };
       }
+      if (options.appearance.kind === "stamp" && widget.kind === "visible") {
+        appearance = { kind: "vector", pdf: options.appearance.pdf };
+      }
+      const rubric = options.rubric;
+      if (rubric !== undefined) {
+        const zone = report.rubrics.find(({ name }) => name === rubric.name);
+        if (zone === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+        if (zone.stamped) return yield* new LocalError({ code: "fieldSigned" });
+      }
       const signing = yield* revision.signing;
       const prepared = yield* signing
         .prepare({
@@ -302,6 +316,7 @@ export const makeLocalCompute = Effect.fn(function* (
           reason: options.reason,
           location: options.location,
           docMdp: options.docMdp,
+          ...(rubric === undefined ? {} : { rubric }),
         })
         .pipe(
           Effect.mapError(
@@ -329,6 +344,7 @@ export const makeLocalCompute = Effect.fn(function* (
         prepared: {
           ...prepared,
           ...(appearance.kind === "vector" ? { hasBadge: true } : {}),
+          ...(rubric === undefined ? {} : { hasRubric: true }),
           ...(digest === undefined ? {} : { digest }),
         },
       };

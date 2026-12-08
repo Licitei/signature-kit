@@ -305,6 +305,7 @@ export const pdfSignaturesLayer = Layer.effect(
                       ? [field.kind, field.name, field.page, field.rect]
                       : [field.kind, field.name],
                     options.appearance.kind,
+                    options.rubric?.name,
                     policy,
                     certificate.hash,
                     Hex.encode(digest),

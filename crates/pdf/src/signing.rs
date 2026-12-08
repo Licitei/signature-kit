@@ -21,6 +21,7 @@ use signature_kit_crypto::sha2::{Sha512Variant, sha256_parts, sha512_parts};
 
 const REQUEST_MAGIC: u32 = 0x5250_5350;
 const MAX_APPEARANCE_LINES: u32 = 1024;
+const PUSH_BUTTON: i64 = 0x0001_0000;
 const MAX_COORDINATE: f64 = 1_000_000.0;
 const RANGE_WIDTH: usize = 10;
 const RANGE_START: &[u8] = b"/ByteRange [";
@@ -36,6 +37,18 @@ pub struct SignatureFields {
     pub doc_mdp: Option<u32>,
     pub fields: Vec<SignatureField>,
     pub revisions: Vec<usize>,
+    pub rubrics: Vec<RubricField>,
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the internal ABI shares this struct with the WASM crate"
+)]
+pub struct RubricField {
+    pub name: String,
+    pub stamped: bool,
+    pub widgets: Vec<Widget>,
 }
 
 #[derive(Debug)]
@@ -131,6 +144,7 @@ pub(crate) struct RevisionField {
 
 #[derive(Debug)]
 struct Field {
+    button: bool,
     lock: Option<Object>,
     name: String,
     reference: Option<ObjRef>,
@@ -184,9 +198,17 @@ struct Request<'data> {
     date: &'data str,
     lock: Option<FieldLock>,
     metadata: [Option<&'data str>; 3],
+    rubric: Option<Rubric<'data>>,
     selection: Selection<'data>,
     sha512: bool,
     sub_filter: &'static [u8],
+}
+
+#[derive(Debug)]
+struct Rubric<'data> {
+    caption: &'data str,
+    name: &'data str,
+    vector: &'data [u8],
 }
 
 #[derive(Debug)]
@@ -314,6 +336,15 @@ impl<'data> Request<'data> {
         }
         let lock = read_lock(&mut reader)?;
         let appearance = read_appearance(&mut reader)?;
+        let rubric = if reader.flag()? {
+            Some(Rubric {
+                name: read_field_name(&mut reader)?,
+                caption: reader.text()?,
+                vector: reader.bytes()?,
+            })
+        } else {
+            None
+        };
         if reader.pos != payload.len() {
             return Err(Failure::request(
                 "signature preparation payload has trailing bytes",
@@ -326,6 +357,7 @@ impl<'data> Request<'data> {
             date,
             lock,
             metadata,
+            rubric,
             selection,
             sha512,
             sub_filter,
@@ -429,8 +461,14 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
                 "AcroForm field names exceed their size limit",
             ));
         }
-        let signature =
-            field_type(self.document, dict)?.map_or(parent.signature, |kind| kind == b"Sig");
+        let kind = field_type(self.document, dict)?;
+        let signature = kind
+            .as_deref()
+            .map_or(parent.signature, |found| found == b"Sig");
+        let button = kind.as_deref() == Some(b"Btn")
+            && resolved(self.document, dict, b"Ff")?
+                .and_then(|flags| flags.as_integer())
+                .is_some_and(|flags| flags & PUSH_BUTTON != 0);
         let value = dict
             .get(b"V")
             .filter(|item| !matches!(item, Object::Null))
@@ -474,6 +512,7 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
             }
         }
         self.fields.push(Field {
+            button,
             lock: dict.get(b"Lock").cloned(),
             name,
             reference: object.as_reference(),
@@ -965,7 +1004,19 @@ pub fn signature_fields_in(
     let tree = FieldTree::read(&document, PageIndex::Build)?;
     let (_, permission) = doc_mdp(&document)?;
     let mut fields = Vec::new();
-    for field in tree.fields.into_iter().filter(|field| field.signature) {
+    let mut rubrics = Vec::new();
+    for field in tree.fields {
+        if field.button && field.terminal {
+            rubrics.push(RubricField {
+                stamped: field.value.is_some(),
+                name: field.name,
+                widgets: field.widgets,
+            });
+            continue;
+        }
+        if !field.signature {
+            continue;
+        }
         let signed = field.value.is_some();
         let value = field
             .value
@@ -991,7 +1042,49 @@ pub fn signature_fields_in(
         doc_mdp: permission,
         fields,
         revisions: index.ends(),
+        rubrics,
     })
+}
+
+#[inline(never)]
+fn stamp_rubric(
+    store: &mut Store<'_, '_>,
+    objects: &mut Objects,
+    tree: &FieldTree<'_, '_>,
+    rubric: &Rubric<'_>,
+    limits: &Limits,
+) -> Outcome<()> {
+    let (field, owner) = tree
+        .fields
+        .iter()
+        .filter(|field| field.button && field.terminal && field.value.is_none())
+        .filter(|field| field.name == rubric.name)
+        .find_map(|field| Some((field, field.reference?)))
+        .ok_or_else(|| Failure::new(FailureCode::FieldNotFound, "signature field is missing"))?;
+    dict_of(store.object_mut(owner)?)?.insert(b"V", pdf_text(rubric.caption));
+    let spec = Appearance {
+        border: None,
+        image: None,
+        lines: Vec::new(),
+        vector: Some(rubric.vector),
+    };
+    let mut form = None;
+    for widget in &field.widgets {
+        let (Some(reference), Some(rect)) = (widget.reference, widget.rect) else {
+            continue;
+        };
+        let normal = match form {
+            Some(found) => found,
+            None => write_appearance(store, objects, rect, &spec, limits, tree)?.form,
+        };
+        form = Some(normal);
+        let dict = dict_of(store.object_mut(reference)?)?;
+        dict.insert(
+            b"AP",
+            Object::Dict(dictionary([(b"N", Object::Ref(normal))])),
+        );
+    }
+    Ok(())
 }
 
 fn name(value: &[u8]) -> Object {
@@ -1770,7 +1863,11 @@ fn prepare_update(
         Selection::Create(field) => field.name,
         Selection::Existing(name) => name,
     };
-    if field_locked(&document, &tree, &[title])? {
+    let touched = [
+        title,
+        request.rubric.as_ref().map_or(title, |rubric| rubric.name),
+    ];
+    if field_locked(&document, &tree, &touched)? {
         return Err(Failure::new(
             FailureCode::DocumentLocked,
             "FieldMDP forbids changing the selected field",
@@ -1780,7 +1877,7 @@ fn prepare_update(
         revision,
         &tree,
         certification,
-        &[title],
+        &touched,
         UpdateKind::Sign,
         limits,
     )?;
@@ -1821,6 +1918,9 @@ fn prepare_update(
         )?;
     }
     dict_of(store.object_mut(field)?)?.insert(b"V", Object::Ref(signature));
+    if let Some(rubric) = &request.rubric {
+        stamp_rubric(&mut store, &mut objects, &tree, rubric, limits)?;
+    }
     let root = store.root_ref()?;
     let target = Target {
         base: Base::Catalog,
@@ -2097,7 +2197,7 @@ mod tests {
             number(&mut payload, value);
         }
         string(&mut payload, b"D:20261125155500Z");
-        for _ in 0..5_u32 {
+        for _ in 0..6_u32 {
             number(&mut payload, 0);
         }
         payload

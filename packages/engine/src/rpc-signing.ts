@@ -155,7 +155,7 @@ export class LocalTelemetry extends Context.Service<
   }
 >()("@signature-kit/engine/LocalTelemetry") {}
 
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -257,6 +257,24 @@ export const PdfSignatureBadgeSchema = Schema.Struct({
 });
 export type PdfSignatureBadge = (typeof PdfSignatureBadgeSchema)["Type"];
 
+const VectorAppearance = Schema.Uint8Array.check(
+  Schema.isMinLength(64),
+  Schema.isMaxLength(2 * 1024 * 1024),
+);
+
+export const PdfSignatureStampSchema = Schema.Struct({
+  kind: Schema.Literal("stamp"),
+  pdf: VectorAppearance,
+});
+export type PdfSignatureStamp = (typeof PdfSignatureStampSchema)["Type"];
+
+export const PdfRubricSchema = Schema.Struct({
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  caption: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  pdf: VectorAppearance,
+});
+export type PdfRubric = (typeof PdfRubricSchema)["Type"];
+
 const PdfAppearance = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("none") }),
   Schema.Struct({
@@ -264,6 +282,7 @@ const PdfAppearance = Schema.Union([
     lines: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(12))),
   }),
   PdfSignatureBadgeSchema,
+  PdfSignatureStampSchema,
 ]);
 
 export type PdfSignatureFields = (typeof PdfCoreSignatureFieldsSchema)["Type"];
@@ -314,6 +333,7 @@ export const PdfPrepareOptionsSchema = Schema.Struct({
   session: A1SessionBinding,
   field: PdfSignaturePlacementSpecSchema,
   appearance: PdfAppearance,
+  rubric: Schema.optional(PdfRubricSchema),
   policy: PdfSigningPolicy,
   reason: Schema.optional(Schema.String),
   location: Schema.optional(Schema.String),

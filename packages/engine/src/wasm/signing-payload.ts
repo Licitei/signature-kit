@@ -139,6 +139,12 @@ export const encodePrepareSignature = (request: PdfCorePrepareSignatureRequest):
       writer.bytes(appearance.image.png);
     }
   }
+  writer.u32(request.rubric === undefined ? 0 : 1);
+  if (request.rubric !== undefined) {
+    writer.text(request.rubric.name);
+    writer.text(request.rubric.caption);
+    writer.bytes(request.rubric.pdf);
+  }
   return writer.finish();
 };
 
@@ -207,6 +213,19 @@ class PayloadReader {
   }
 }
 
+const readWidgets = (reader: PayloadReader) =>
+  reader.list(16, () => {
+    const widgetRef = reader.ref();
+    const page = reader.u32();
+    const rect =
+      reader.u32() === 0 ? undefined : [reader.f64(), reader.f64(), reader.f64(), reader.f64()];
+    return {
+      ref: widgetRef,
+      page: page === absentPage ? undefined : page,
+      rect,
+    };
+  });
+
 const readField = (reader: PayloadReader) => {
   const name = reader.text();
   const ref = reader.ref();
@@ -229,18 +248,7 @@ const readField = (reader: PayloadReader) => {
           action: reader.text() || undefined,
           fields: reader.list(4, () => reader.text()),
         };
-  const widgets = reader.list(16, () => {
-    const widgetRef = reader.ref();
-    const page = reader.u32();
-    const rect =
-      reader.u32() === 0 ? undefined : [reader.f64(), reader.f64(), reader.f64(), reader.f64()];
-    return {
-      ref: widgetRef,
-      page: page === absentPage ? undefined : page,
-      rect,
-    };
-  });
-  return { name, ref, signed: (flags & 1) !== 0, signature, lock, widgets };
+  return { name, ref, signed: (flags & 1) !== 0, signature, lock, widgets: readWidgets(reader) };
 };
 
 export const decodeSignatureFields = (bytes: Uint8Array) => {
@@ -249,7 +257,12 @@ export const decodeSignatureFields = (bytes: Uint8Array) => {
   const docMdp = reader.u32() || undefined;
   const revisions = reader.list(4, () => reader.u32());
   const fields = reader.list(20, () => readField(reader));
-  return reader.done() ? { docMdp, revisions, fields } : undefined;
+  const rubrics = reader.list(12, () => ({
+    name: reader.text(),
+    stamped: reader.u32() !== 0,
+    widgets: readWidgets(reader),
+  }));
+  return reader.done() ? { docMdp, revisions, fields, rubrics } : undefined;
 };
 
 export const decodePreparedSignature = (bytes: Uint8Array) => {
