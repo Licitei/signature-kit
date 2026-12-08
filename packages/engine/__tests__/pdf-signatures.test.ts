@@ -828,6 +828,45 @@ describe("local PDF signatures", () => {
       }).pipe(Effect.provide(layer)),
     30_000,
   );
+
+  it.effect("adds the badge verification link only with the first signature", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(now.getTime());
+      const documents = yield* Documents;
+      const pdf = yield* PdfSignatures;
+      const a1 = yield* A1Sessions;
+      const core = yield* PdfCore;
+      const validarLinks = (bytes: Uint8Array) =>
+        core
+          .inspect(bytes, { text: false, links: true })
+          .pipe(
+            Effect.map(
+              ({ links }) => links.filter(({ uri }) => uri === "https://validar.iti.gov.br").length,
+            ),
+          );
+      let revision = yield* documents.open(yield* readPdfFixture());
+      const counts: Array<number> = [];
+      for (const [index, holder] of (
+        ["ecpf", "ecnpj", "ecpf"] satisfies Array<"ecpf" | "ecnpj">
+      ).entries()) {
+        const session = yield* a1.open({ pfx: yield* fixture(holder), password });
+        const preparation = yield* pdf.prepare(revision, {
+          ...options(session, `Badge${index}`),
+          field: {
+            kind: "create",
+            name: `Badge${index}`,
+            page: 0,
+            rect: [32, 28 + index * 80, 252, 98 + index * 80],
+          },
+          appearance: { kind: "badge" },
+        });
+        revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+        counts.push(yield* validarLinks(yield* documents.export(revision.handle)));
+      }
+      expect(counts).toEqual([1, 1, 1]);
+      yield* verifyIndependently(yield* documents.export(revision.handle), 3);
+    }).pipe(Effect.provide(layer)),
+  );
 });
 
 describe("signature badge copy", () => {

@@ -1805,6 +1805,15 @@ fn prepare_update(
     if request.appearance.is_some() && widgets.is_empty() {
         return Err(Failure::request("visible signature field has no widget"));
     }
+    let links = if tree
+        .fields
+        .iter()
+        .any(|existing| existing.signature && existing.value.is_some())
+    {
+        LinkImport::Drop
+    } else {
+        LinkImport::Keep
+    };
     for widget in &widgets {
         write_widget(
             &mut store,
@@ -1813,11 +1822,7 @@ fn prepare_update(
             request.appearance.as_ref(),
             &tree,
             limits,
-            if permission == Some(2) {
-                LinkImport::Drop
-            } else {
-                LinkImport::Keep
-            },
+            links,
         )?;
     }
     dict_of(store.object_mut(field)?)?.insert(b"V", Object::Ref(signature));
