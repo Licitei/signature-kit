@@ -17,7 +17,7 @@ import type {
   Matrix,
   PathCommand,
   PathSegment,
-  PhotoOptions,
+  PhotoPlacement,
   PhotoSource,
   ShapePaint,
   Style,
@@ -36,7 +36,7 @@ export {
   PhotoAdjustments,
   PhotoFocus,
   PhotoFormat,
-  PhotoOptions,
+  PhotoPlacement,
   PhotoSource,
   StyleSchema,
   TextDecoration,
@@ -144,7 +144,7 @@ export const photoSource = (bytes: Uint8Array): Effect.Effect<PhotoSource, Compo
 
 export const Photo = (
   source: PhotoSource,
-  options: PhotoOptions = {},
+  options: PhotoPlacement = {},
   style: Style = {},
 ): ComposeNode => ({ kind: "photo", source, style, ...options });
 

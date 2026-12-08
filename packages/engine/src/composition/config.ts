@@ -410,14 +410,14 @@ export const PhotoAdjustments = Schema.Struct({
   tone: Schema.optional(Schema.Array(Color).check(Schema.isMinLength(2), Schema.isMaxLength(3))),
 });
 export type PhotoAdjustments = typeof PhotoAdjustments.Type;
-export const PhotoOptions = Schema.Struct({
+export const PhotoPlacement = Schema.Struct({
   fit: Schema.optional(Schema.Literals(["cover", "contain"])),
   focus: Schema.optional(PhotoFocus),
   dpi: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 36, maximum: 1200 }))),
   quality: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
   adjustments: Schema.optional(PhotoAdjustments),
 });
-export type PhotoOptions = typeof PhotoOptions.Type;
+export type PhotoPlacement = typeof PhotoPlacement.Type;
 const ListFields = {
   ...StyleField,
   kind: Schema.Literal("list"),
@@ -436,7 +436,7 @@ const Leaf = Schema.Union([
   }),
   Schema.Struct({
     ...StyleField,
-    ...PhotoOptions.fields,
+    ...PhotoPlacement.fields,
     kind: Schema.Literal("photo"),
     source: PhotoSource,
   }),
