@@ -2,12 +2,12 @@ use alloc::collections::BTreeSet;
 use core::slice::from_ref;
 use std::collections::{HashMap, HashSet};
 
+use super::signing::AppearanceFrame;
 use super::{Compression, Store};
 use crate::document::{Document, Page};
 use crate::failure::{Failure, Outcome};
 use crate::inspection::Limits;
 use crate::object::{Dict, ObjRef, Object};
-use crate::write::rect_object;
 
 const MAX_IMPORT_DEPTH: usize = 32;
 const MAX_IMPORT_OBJECTS: usize = 512;
@@ -169,6 +169,7 @@ pub(super) fn import_form<Reserve>(
     store: &mut Store<'_, '_>,
     reserve: &mut Reserve,
     widget: [f64; 4],
+    frame: &AppearanceFrame,
     previous: &[ObjRef],
     limits: &Limits,
 ) -> Outcome<ImportedForm>
@@ -217,12 +218,12 @@ where
     };
     dict.insert(b"Type", Object::Name(b"XObject".to_vec()));
     dict.insert(b"Subtype", Object::Name(b"Form".to_vec()));
-    dict.insert(b"BBox", rect_object(page.info.media_box));
+    frame.apply(&mut dict, page.info.media_box);
     dict.insert(b"Resources", imported_resources);
     dict.insert(b"SKBadge", Object::Bool(true));
     let form = (copier.reserve)()?;
     copier.store.set_stream(form, dict, bytes, compression);
-    let links = map_links(&source, page, widget)?;
+    let links = map_links(&source, page, widget, frame)?;
     Ok(ImportedForm { form, links })
 }
 
@@ -277,11 +278,18 @@ fn reusable_fonts(
         .collect()
 }
 
-fn map_links(source: &Document<'_>, page: &Page, widget: [f64; 4]) -> Outcome<Vec<ImportedLink>> {
+fn map_links(
+    source: &Document<'_>,
+    page: &Page,
+    widget: [f64; 4],
+    frame: &AppearanceFrame,
+) -> Outcome<Vec<ImportedLink>> {
     let [left, bottom, right, top] = page.info.media_box;
-    let [x, y, widget_right, widget_top] = widget;
-    let sx = (widget_right - x) / (right - left);
-    let sy = (widget_top - y) / (top - bottom);
+    let [x, y, _, _] = widget;
+    let [width, height] = frame.size;
+    let sx = width / (right - left);
+    let sy = height / (top - bottom);
+    let map = |px: f64, py: f64| frame.point([(px - left) * sx, (py - bottom) * sy]);
     Ok(source
         .links(from_ref(page))?
         .into_iter()
@@ -289,14 +297,18 @@ fn map_links(source: &Document<'_>, page: &Page, widget: [f64; 4]) -> Outcome<Ve
             let [x1, y1, x2, y2] = link.rect;
             let clipped = [x1.max(left), y1.max(bottom), x2.min(right), y2.min(top)];
             (clipped[0] < clipped[2] && clipped[1] < clipped[3] && link.uri.starts_with("https://"))
-                .then_some(ImportedLink {
-                    rect: [
-                        x + (clipped[0] - left) * sx,
-                        y + (clipped[1] - bottom) * sy,
-                        x + (clipped[2] - left) * sx,
-                        y + (clipped[3] - bottom) * sy,
-                    ],
-                    uri: link.uri,
+                .then(|| {
+                    let [ax, ay] = map(clipped[0], clipped[1]);
+                    let [bx, by] = map(clipped[2], clipped[3]);
+                    ImportedLink {
+                        rect: [
+                            x + ax.min(bx),
+                            y + ay.min(by),
+                            x + ax.max(bx),
+                            y + ay.max(by),
+                        ],
+                        uri: link.uri,
+                    }
                 })
         })
         .collect())

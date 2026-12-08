@@ -157,6 +157,69 @@ const expectAppearanceInside = (
   expect(y1 - y0).toBeGreaterThanOrEqual(target.height * 0.9);
 };
 
+type Raster = { readonly width: number; readonly height: number; readonly pixels: Uint8Array };
+
+const expectUprightInk = (
+  before: Raster,
+  after: Raster,
+  page: PlacementPage,
+  placement: SignaturePlacement,
+) => {
+  const target = pdfToViewer(page, { zoom }, placement.rect);
+  const inset = 4;
+  const x0 = Math.ceil(target.x) + inset;
+  const y0 = Math.ceil(target.y) + inset;
+  const x1 = Math.floor(target.x + target.width) - inset;
+  const y1 = Math.floor(target.y + target.height) - inset;
+  const centerX = (x0 + x1) / 2;
+  const centerY = (y0 + y1) / 2;
+  let topLeft = 0;
+  let topRight = 0;
+  let bottomLeft = 0;
+  let bottomRight = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let ink: readonly [number, number, number, number] | undefined;
+  for (let y = y0; y < y1; y += 1)
+    for (let x = x0; x < x1; x += 1) {
+      const at = (y * after.width + x) * 3;
+      const red = after.pixels[at] ?? 255;
+      const green = after.pixels[at + 1] ?? 255;
+      const blue = after.pixels[at + 2] ?? 255;
+      const changed =
+        red !== before.pixels[at] ||
+        green !== before.pixels[at + 1] ||
+        blue !== before.pixels[at + 2];
+      const luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
+      if (!changed || luminance > 160) continue;
+      ink =
+        ink === undefined
+          ? [x, y, x + 1, y + 1]
+          : [
+              Math.min(ink[0], x),
+              Math.min(ink[1], y),
+              Math.max(ink[2], x + 1),
+              Math.max(ink[3], y + 1),
+            ];
+      if (luminance > 80) continue;
+      if (y < centerY && x < centerX) topLeft += 1;
+      else if (y < centerY) topRight += 1;
+      else if (x < centerX) bottomLeft += 1;
+      else bottomRight += 1;
+      sumX += x;
+      sumY += y;
+    }
+  const count = topLeft + topRight + bottomLeft + bottomRight;
+  expect(count).toBeGreaterThan(50);
+  expect(sumX / count).toBeLessThan(centerX);
+  expect(sumY / count).toBeLessThan(centerY);
+  expect(topLeft).toBeGreaterThan(Math.max(topRight, bottomLeft, bottomRight));
+  const [ix0, iy0, ix1, iy1] = ink ?? [0, 0, 0, 0];
+  expect(ix1 - ix0 > iy1 - iy0).toBe(target.width > target.height);
+  expect(ix1 - ix0).toBeGreaterThanOrEqual((x1 - x0) * 0.8);
+  expect(iy1 - iy0).toBeGreaterThanOrEqual((y1 - y0) * 0.8);
+};
+
 const latin1 = (value: string) => Uint8Array.from(value, (char) => char.charCodeAt(0) & 0xff);
 
 const uprightPdf = (rotate: number, lines: ReadonlyArray<readonly [number, number, string]>) => {
@@ -296,7 +359,7 @@ describe("signature placement end to end", () => {
             expect(field?.widgets[0]?.page).toBe(0);
             closeBox(field?.widgets[0]?.rect, entry.placement.rect);
           }
-          if (!popplerReady) return;
+          expect(popplerReady, "poppler-utils (pdfsig, pdftoppm) must be installed").toBe(true);
           const folder = yield* directory;
           const signedBytes = yield* documents.read(revision);
           const signedFile = join(folder, "signed.pdf");
@@ -318,8 +381,10 @@ describe("signature placement end to end", () => {
           const firstSigned = (yield* pdf.confirm(middle.preparationId)).signedRevision;
           const afterFirst = yield* raster(folder, yield* documents.read(firstSigned), 0, "first");
           expectAppearanceInside(changedBounds(before, afterFirst), page, first.placement);
+          expectUprightInk(before, afterFirst, page, first.placement);
           const afterSecond = yield* raster(folder, signedBytes, 0, "second");
           expectAppearanceInside(changedBounds(afterFirst, afterSecond), page, second.placement);
+          expectUprightInk(afterFirst, afterSecond, page, second.placement);
         }).pipe(Effect.scoped, Effect.provide(layer)),
       60_000,
     );
@@ -358,7 +423,7 @@ describe("signature placement end to end", () => {
         expect(back.y).toBeCloseTo(60, 6);
         expect(back.width).toBeCloseTo(175, 6);
         expect(back.height).toBeCloseTo(56, 6);
-        if (!popplerReady) return;
+        expect(popplerReady, "poppler-utils (pdfsig, pdftoppm) must be installed").toBe(true);
         const folder = yield* directory;
         const before = yield* raster(folder, yield* documents.read(source), page.pageIndex, "a");
         const after = yield* raster(
@@ -368,6 +433,7 @@ describe("signature placement end to end", () => {
           "b",
         );
         expectAppearanceInside(changedBounds(before, after), page, placement);
+        expectUprightInk(before, after, page, placement);
       }).pipe(Effect.scoped, Effect.provide(layer)),
     60_000,
   );
@@ -390,15 +456,11 @@ describe("signature placement end to end", () => {
         ]) {
           const source = yield* documents.open(yield* fixture(name));
           const context = yield* pdf.placementContext(source);
-          const suggestion = suggestPlacement(context, { size: stampSize(), newPage: true });
-          expect(Option.isSome(suggestion), name).toBe(true);
+          expect(context.textLimited, name).toBe(false);
+          expect(context.textPages, name).toEqual(context.pages.map(({ pageIndex }) => pageIndex));
+          const suggestion = suggestPlacement(context, { size: stampSize() });
           if (Option.isNone(suggestion)) continue;
-          const value = suggestion.value;
-          const target =
-            value._tag === "newPage"
-              ? { ...context, pages: [...context.pages, value.page] }
-              : context;
-          expect(placementWarnings(target, value.placement), name).toEqual([]);
+          expect(placementWarnings(context, suggestion.value.placement), name).toEqual([]);
         }
       }).pipe(Effect.provide(layer)),
     120_000,
