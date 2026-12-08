@@ -36,7 +36,7 @@ jobs:
           }
           targets="$(
             {
-              list crates/pdf/fuzz "crates/pdf/tests/fixtures/pdf/*.pdf"
+              list crates/pdf/fuzz "crates/pdf/tests/fixtures/pdf/*.pdf" | jq -c 'if .target == "photos" then .seed = "crates/pdf/tests/fixtures/jpeg/**/*.jpg crates/pdf/tests/fixtures/photo/**/*.{jpg,png,webp} crates/compose/tests/fixtures/**/*.{jpg,png,webp}" else . end'
               list crates/cms/fuzz "packages/engine/__tests__/certificates/fixtures/*.pfx tooling/testing/fixtures/**/*.p12 tooling/testing/fixtures/**/*.der crates/cms/tests/fixtures/*.der crates/x509/tests/fixtures/*.der"
             } | jq -sc .
           )"

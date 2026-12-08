@@ -14,6 +14,7 @@ use signature_kit_pdf_core::{
 use crate::draw::{Canvas, IDENTITY, Matrix, Resources, State, clip, concat};
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
+use crate::photo::{Index as PhotoIndex, Painter};
 use crate::spec::{PathCommand, TextStyle, link_allowed};
 use crate::text::{Letter, Line, Symbol, glyph};
 
@@ -42,6 +43,7 @@ struct Writer<'data> {
     matrix: Matrix,
     opacities: BTreeMap<u16, u32>,
     pdf: Composition,
+    photos: Painter<'data>,
     resources: Resources,
 }
 
@@ -324,6 +326,7 @@ impl Writer<'_> {
                 };
                 paint_image(out, page.height, area, *index, fit, image.size);
             }
+            Paint::Photo(index) => self.photo(out, page.height, area, index)?,
             Paint::Link(uri) => {
                 if !link_allowed(uri) {
                     return Err(Failure::request("Unsupported link URI"));
@@ -397,6 +400,20 @@ impl Writer<'_> {
         if let Some((from, style)) = span {
             rule(out, self, baseline, from, x, style)?;
         }
+        Ok(())
+    }
+
+    fn photo(
+        &mut self,
+        out: &mut String,
+        height: f64,
+        area: Area,
+        index: &PhotoIndex,
+    ) -> Outcome<()> {
+        let (reference, shown) =
+            self.photos
+                .paint(&mut self.pdf, index, [area.width, area.height])?;
+        paint_photo(out, height, area, reference, shown);
         Ok(())
     }
 
@@ -531,6 +548,7 @@ fn note_images(item: &Item<'_>, used: &mut BTreeSet<u32>) {
         Paint::Anchor(..)
         | Paint::Drawing(_)
         | Paint::Link(_)
+        | Paint::Photo(_)
         | Paint::Shape(..)
         | Paint::Text(_) => {}
     }
@@ -791,6 +809,23 @@ fn paint_image(
     );
 }
 
+fn paint_photo(out: &mut String, height: f64, area: Area, reference: u32, shown: [f64; 2]) {
+    let Area {
+        x,
+        y,
+        width,
+        height: box_height,
+    } = area;
+    let lower = height - y - box_height;
+    let [shown_width, shown_height] = shown;
+    let tx = x + (width - shown_width) * 0.5_f64;
+    let ty = lower + (box_height - shown_height) * 0.5_f64;
+    let _written: FmtResult = writeln!(
+        out,
+        "{x:.4} {lower:.4} {width:.4} {box_height:.4} re W n {shown_width:.4} 0 0 {shown_height:.4} {tx:.4} {ty:.4} cm /Ph{reference} Do"
+    );
+}
+
 fn pdf_rect(height: f64, area: Area) -> String {
     format!(
         "[{:.4} {:.4} {:.4} {:.4}]",
@@ -805,6 +840,7 @@ pub(crate) fn write(
     pages: &[Page<'_>],
     faces: &[Face<'_>],
     images: &[Image<'_>],
+    photos: Painter<'_>,
     links: &[&str],
     metadata: [&str; 3],
 ) -> Outcome<Vec<u8>> {
@@ -820,6 +856,7 @@ pub(crate) fn write(
         matrix: IDENTITY,
         opacities: BTreeMap::new(),
         pdf: Composition::default(),
+        photos,
         resources: Resources::default(),
     };
     let root = writer.pdf.reserve();
@@ -864,6 +901,9 @@ pub(crate) fn write(
             let _written: FmtResult = write!(xobjects, "/Im{image} {reference} 0 R ");
         }
     }
+    for reference in writer.photos.objects() {
+        let _written: FmtResult = write!(xobjects, "/Ph{reference} {reference} 0 R ");
+    }
     let mut opacities = String::new();
     for (opacity, reference) in &writer.opacities {
         let _written: FmtResult = write!(opacities, "/GS{opacity} {reference} 0 R ");
@@ -904,6 +944,8 @@ mod tests {
 
     use alloc::collections::{BTreeMap, BTreeSet};
     use core::cell::RefCell;
+
+    use crate::photo::Painter;
     use core::slice;
     use std::collections::HashMap;
 
@@ -969,6 +1011,7 @@ mod tests {
             matrix: IDENTITY,
             opacities: BTreeMap::new(),
             pdf: Composition::default(),
+            photos: Painter::default(),
             resources: Resources::default(),
         };
         let mut contents = String::new();
@@ -1008,6 +1051,7 @@ mod tests {
             fonts: &metrics,
             images: &[],
             lines: RefCell::default(),
+            photos: &[],
         }
         .section(&document)
         .expect("layout");
@@ -1121,6 +1165,7 @@ mod tests {
             fonts: &metrics,
             images: &[],
             lines: RefCell::default(),
+            photos: &[],
         };
         let pages = layout.section(&document).expect("layout");
         assert_eq!(layout.lines.borrow().len(), 3);

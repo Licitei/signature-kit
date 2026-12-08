@@ -44,6 +44,8 @@ pub mod num;
 pub mod object;
 pub mod optimize;
 mod optimize_jpeg;
+pub mod photo;
+pub mod photo_encode;
 pub mod png;
 pub mod render;
 mod resample;

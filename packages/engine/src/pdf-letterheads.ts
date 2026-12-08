@@ -13,7 +13,7 @@ import {
   mixColor,
   textOn,
 } from "./letterheads.js";
-import type { Brand, BrandLogo } from "./letterheads.js";
+import type { Brand, BrandLogo, BrandPhoto } from "./letterheads.js";
 import type { H } from "./pdf-ui.js";
 
 export const LetterheadDesign = Schema.Literals([
@@ -26,6 +26,7 @@ export const LetterheadDesign = Schema.Literals([
   "ledger",
   "corner",
   "institutional",
+  "photo",
 ]);
 export type LetterheadDesign = typeof LetterheadDesign.Type;
 
@@ -743,6 +744,77 @@ const institutional = <M>(h: H<M>, brand: Brand): Frame<M> => ({
   ],
 });
 
+export const BrandPhotoBand = <M>(
+  h: H<M>,
+  photo: BrandPhoto,
+  style: Style,
+  overrides: { readonly dpi?: number; readonly quality?: number } = {},
+) =>
+  h.photo
+    .source(photo.source)
+    .fit("cover")
+    .focus(photo.focus ?? { x: 0.5, y: 0.5 })
+    .dpi(overrides.dpi ?? 200)
+    .quality(overrides.quality ?? 80)
+    .adjustments(photo.adjustments ?? {})
+    .style(style);
+
+const photographic = <M>(h: H<M>, brand: Brand): Frame<M> => {
+  const fill = brandPrimary(brand);
+  const on = textOn(fill, "#1b2226");
+  const side = 56;
+  const bleed = (height: number, bottom: number): Style => ({
+    height,
+    margin: [0, -side, bottom, -side],
+  });
+  const band = (height: number, bottom: number) =>
+    brand.photo === undefined
+      ? Bar(h, { background: fill, ...bleed(height, bottom) })
+      : BrandPhotoBand(h, brand.photo, bleed(height, bottom));
+  return {
+    margins: [0, side, 30, side],
+    bands: [
+      h.header.children(
+        band(22, 0),
+        h.row
+          .style({ gap: 16, align: "center", padding: [9, 0, 9, 0], margin: [0, 0, 22, 0] })
+          .children(
+            Running(h, brand, { color: "accent", fontWeight: 700, basis: 1, grow: 1 }),
+            Cnpj(h, brand, { textAlign: "right", width: 150, shrink: 0 }),
+          ),
+      ),
+      h.firstHeader.children(
+        band(150, 0),
+        Bar(h, { background: fill, ...bleed(3, 0) }),
+        h.row
+          .style({ gap: 18, align: "center", padding: [18, 0, 14, 0] })
+          .children(
+            brand.logo === undefined
+              ? Monogram(h, brand, 42, { background: fill, borderRadius: 21 }, { color: on.strong })
+              : Logo(h, brand.logo, 132, 42),
+            h.view
+              .style({ gap: 3, basis: 1, grow: 1 })
+              .children(
+                Name(h, brand, 18, { color: "ink", lineHeight: 1.15 }),
+                Tagline(h, brand, { fontSize: 9 }),
+              ),
+            h.view
+              .style({ width: 170, shrink: 0 })
+              .children(...ContactLines(h, brand, { textAlign: "right" })),
+          ),
+        Hairline(h, { margin: [0, 0, 26, 0] }),
+      ),
+      h.footer.children(
+        Hairline(h, { margin: [0, 0, 8, 0] }),
+        Footer(h, brand),
+        ...(brand.photo?.credit === undefined
+          ? []
+          : [Note(h, { fontSize: 6, margin: [4, 0, 0, 0] }).children(brand.photo.credit)]),
+      ),
+    ],
+  };
+};
+
 const frame = <M>(h: H<M>, { design, brand }: LetterheadProps): Frame<M> =>
   Match.value(design).pipe(
     Match.when("classic", () => classic(h, brand)),
@@ -754,6 +826,7 @@ const frame = <M>(h: H<M>, { design, brand }: LetterheadProps): Frame<M> =>
     Match.when("ledger", () => ledger(h, brand)),
     Match.when("corner", () => corner(h, brand)),
     Match.when("institutional", () => institutional(h, brand)),
+    Match.when("photo", () => photographic(h, brand)),
     Match.exhaustive,
   );
 
