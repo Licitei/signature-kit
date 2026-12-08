@@ -228,7 +228,11 @@ omit either to sign batch items in the runtime worker.
 Helpers start in the background when the worker boots, so a batch started after
 the network drops still runs on them. Helpers that do not start (for example when
 the network drops before their script loads) or that stop responding are left
-out, and their items run in the runtime worker. Every batch snapshot reports the
+out, and their items run in the runtime worker. A helper is left out as soon as
+it raises an `error` event, which the runtime worker handles so it does not
+reach the page, or when a request to it gets no answer within
+`signingHelperTimeout` (a `Duration`, 30 seconds by default). The helper is then
+terminated and the batch keeps signing its items in the runtime worker. Every batch snapshot reports the
 effective helper count in `signingWorkers`; `0` means the batch signs in the runtime
 worker. `LocalClient.prewarm()` waits for the configured helpers and warms the
 signing path in each of them.

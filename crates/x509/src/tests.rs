@@ -77,6 +77,12 @@ struct Expected {
     subject_alt_name: Option<&'static str>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelfIssued {
+    No,
+    Yes,
+}
+
 fn concat(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
 }
@@ -2059,22 +2065,66 @@ fn path_fails_closed_on_issuer_name_constraints() {
     }
 }
 
+fn serial_variant(source: &[u8], serial: usize, self_issued: SelfIssued) -> Vec<u8> {
+    let [high, low] = u16::try_from(serial).unwrap().to_be_bytes();
+    rebuild(source, |fields| {
+        fields[1] = tlv(0x02, &[0x01, high, low]);
+        if self_issued == SelfIssued::Yes {
+            fields[3] = fields[5].clone();
+        }
+    })
+}
+
+fn self_issued_intermediates(count: usize) -> Vec<Vec<u8>> {
+    let ca = with_extensions(COSIGN_INTERMEDIATE, &[&ca_extension()]);
+    (0..count)
+        .map(|serial| serial_variant(&ca, serial, SelfIssued::Yes))
+        .collect()
+}
+
 #[test]
-fn path_caps_the_candidate_set() {
+fn path_caps_distinct_relevant_candidates() {
     let leaf = Certificate::parse(COSIGN_ECPF).unwrap();
-    let intermediate = Certificate::parse(COSIGN_INTERMEDIATE).unwrap();
     let root = Certificate::parse(COSIGN_ROOT).unwrap();
-    let at_limit = vec![intermediate.clone(); MAX_CANDIDATES];
-    assert_eq!(
-        build(&leaf, &at_limit, slice::from_ref(&root), COSIGN_AT)
-            .unwrap()
-            .chain
-            .len(),
-        3
+    let at_limit_bytes = self_issued_intermediates(MAX_CANDIDATES);
+    let at_limit: Vec<Certificate<'_>> = at_limit_bytes
+        .iter()
+        .map(|der| Certificate::parse(der).unwrap())
+        .collect();
+    assert_ne!(
+        build(&leaf, &at_limit, slice::from_ref(&root), COSIGN_AT).unwrap_err(),
+        PathError::TooManyCandidates
     );
-    let over_limit = vec![intermediate; MAX_CANDIDATES.saturating_add(1)];
+    let over_limit_bytes = self_issued_intermediates(MAX_CANDIDATES.saturating_add(1));
+    let over_limit: Vec<Certificate<'_>> = over_limit_bytes
+        .iter()
+        .map(|der| Certificate::parse(der).unwrap())
+        .collect();
     assert_eq!(
         build(&leaf, &over_limit, slice::from_ref(&root), COSIGN_AT).unwrap_err(),
         PathError::TooManyCandidates
+    );
+}
+
+#[test]
+fn path_ignores_duplicate_and_unrelated_candidates() {
+    let leaf = Certificate::parse(COSIGN_ECPF).unwrap();
+    let intermediate = Certificate::parse(COSIGN_INTERMEDIATE).unwrap();
+    let root = Certificate::parse(COSIGN_ROOT).unwrap();
+    let signers: Vec<Vec<u8>> = (0_usize..400)
+        .map(|serial| serial_variant(COSIGN_ECPF, serial, SelfIssued::No))
+        .collect();
+    let mut candidates: Vec<Certificate<'_>> = signers
+        .iter()
+        .map(|der| Certificate::parse(der).unwrap())
+        .collect();
+    for _ in 0_u16..300 {
+        candidates.push(intermediate.clone());
+        candidates.push(root.clone());
+    }
+    let path = build(&leaf, &candidates, slice::from_ref(&root), COSIGN_AT).unwrap();
+    assert_eq!(
+        path.chain,
+        vec![Link::Leaf, Link::Candidate(400), Link::Root(0)]
     );
 }

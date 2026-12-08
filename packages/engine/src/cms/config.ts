@@ -161,7 +161,13 @@ export const VerifyDetachedSignedDataEvidenceInputSchema =
 export type VerifyDetachedSignedDataEvidenceInput =
   (typeof VerifyDetachedSignedDataEvidenceInputSchema)["Type"];
 
-export const CmsRevocationStatusSchema = Schema.Literals(["checked", "not_checked"]);
+export const CmsRevocationStatusSchema = Schema.Literals([
+  "checked",
+  "partial",
+  "revoked",
+  "failed",
+  "not_checked",
+]);
 export type CmsRevocationStatus = (typeof CmsRevocationStatusSchema)["Type"];
 
 export const CmsVerifyResultSchema = Schema.Struct({

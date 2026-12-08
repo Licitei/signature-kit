@@ -1,4 +1,4 @@
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect, Match, Schema } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { A1Hash } from "../a1-certificate.js";
 import { bytesEqual } from "../bytes.js";
@@ -14,7 +14,9 @@ import {
   CmsOid,
   CmsOperationValue,
 } from "./config.js";
+import type { RevocationReport } from "../validation/config.js";
 import type {
+  CmsRevocationStatus,
   CmsVerifyResult,
   VerifyDetachedSignedDataEvidenceInput,
   VerifyDetachedSignedDataInput,
@@ -70,6 +72,33 @@ const signatureValid = Effect.fnUntraced(function* (
   const actual = yield* contentDigest(digest, hash, content, detached);
   return bytesEqual(actual, expected) && (yield* verifySignatureCheck(signature, check));
 });
+
+const LinkStatus = Schema.Literals(["good", "revoked", "failed", "none"]);
+type LinkStatus = (typeof LinkStatus)["Type"];
+
+const linkStatus = (report: RevocationReport): LinkStatus =>
+  Match.value(report).pipe(
+    Match.withReturnType<LinkStatus>(),
+    Match.when({ kind: "verified" }, ({ result }) =>
+      result.status === "unknown" ? "none" : result.status,
+    ),
+    Match.when({ kind: "embeddedEvidence" }, ({ reasons }) =>
+      reasons.some((reason) => reason !== "certificateMismatch") ? "failed" : "none",
+    ),
+    Match.when({ kind: "notChecked" }, () => "none"),
+    Match.exhaustive,
+  );
+
+const pathRevocationStatus = (links: ReadonlyArray<LinkStatus>): CmsRevocationStatus =>
+  links.includes("revoked")
+    ? "revoked"
+    : links.includes("failed")
+      ? "failed"
+      : links.length > 0 && links.every((link) => link === "good")
+        ? "checked"
+        : links.includes("good")
+          ? "partial"
+          : "not_checked";
 
 const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
   input: VerifyDetachedSignedDataEvidenceInput,
@@ -142,26 +171,34 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
       Boolean,
     );
   const revocation = { ocsp: [...report.revocation.ocsp], crls: [...report.revocation.crls] };
-  const revocationReport =
+  const linkStatuses =
     checkRevocation && chainValid && path.kind === "valid"
-      ? yield* evaluateRevocation(revocation, path.chain, at, { codecs, signature }).pipe(
-          Effect.mapError(
-            () =>
-              new CmsError({
-                code: CmsErrorCodeValue.verifyError,
-                reason: "Failed to evaluate the embedded revocation evidence.",
-                operation: CmsOperationValue.verify,
-              }),
-          ),
+      ? yield* Effect.forEach(path.chain.slice(0, -1), (certificate, index) =>
+          Effect.gen(function* () {
+            const issuer = path.chain[index + 1];
+            if (issuer === undefined) return "none";
+            const report = yield* evaluateRevocation(revocation, [certificate, issuer], at, {
+              codecs,
+              signature,
+            }).pipe(
+              Effect.mapError(
+                () =>
+                  new CmsError({
+                    code: CmsErrorCodeValue.verifyError,
+                    reason: "Failed to evaluate the embedded revocation evidence.",
+                    operation: CmsOperationValue.verify,
+                  }),
+              ),
+            );
+            return linkStatus(report);
+          }),
         )
-      : undefined;
-  const revocationVerdict =
-    revocationReport?.kind === "verified" ? revocationReport.result.status : undefined;
+      : [];
+  const revocationStatus = pathRevocationStatus(linkStatuses);
   const result: CmsVerifyResult = {
     valid: yield* signatureValid(services, signer, valid.content, detached),
-    chainValid: chainValid && revocationVerdict !== "revoked",
-    revocationStatus:
-      revocationVerdict === "good" || revocationVerdict === "revoked" ? "checked" : "not_checked",
+    chainValid: chainValid && revocationStatus !== "revoked",
+    revocationStatus,
     signerSerialNumber: signer.serialNumber,
   };
   yield* Effect.annotateCurrentSpan({
