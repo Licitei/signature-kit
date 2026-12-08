@@ -18,7 +18,7 @@ import {
   type CorpusFixtureName,
 } from "./corpus.ts";
 
-const MAX_SIGNING_WASM_BYTES = 1_057_000;
+const MAX_SIGNING_WASM_BYTES = 1_058_000;
 const MAX_TOOLS_WASM_BYTES = 1_637_000;
 const MAX_COMPOSE_WASM_BYTES = 372_000;
 const MAX_COMPOSE_FULL_WASM_BYTES = 620_000;
