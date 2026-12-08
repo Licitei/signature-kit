@@ -174,6 +174,9 @@ impl Writer<'_> {
         let Some(id) = uri.strip_prefix('#') else {
             return Ok(None);
         };
+        if cfg!(not(feature = "typography")) {
+            return Err(Failure::request("Unknown link target"));
+        }
         let target = self
             .destinations
             .get(id)
@@ -239,6 +242,11 @@ impl Writer<'_> {
     }
 
     fn field(&mut self, page: PageContext, area: Area, field: &Field<'_>) -> Outcome<u32> {
+        if cfg!(not(feature = "typography")) {
+            return Err(Failure::request(
+                "Form fields are not part of this engine build",
+            ));
+        }
         let annotation = match field.kind {
             FieldKind::Checkbox => {
                 catalog::checkbox(&mut self.pdf, (page.reference, page.height), area, field)
@@ -515,6 +523,11 @@ impl Writer<'_> {
         x: f64,
         total: f64,
     ) -> Outcome<f64> {
+        if cfg!(not(feature = "typography")) {
+            return Err(Failure::request(
+                "Leaders are not part of this engine build",
+            ));
+        }
         let style = letter.style;
         let em = 1_000.0_f64 / style.size;
         let face = self
@@ -565,6 +578,9 @@ impl Writer<'_> {
         match symbol {
             Symbol::Counter(3) => Ok(Some(page.number.to_string())),
             Symbol::Counter(_) => Ok(Some(page.total.to_string())),
+            Symbol::Reference(_) if cfg!(not(feature = "typography")) => {
+                Err(Failure::request("Unknown page reference"))
+            }
             Symbol::Reference(reference) => {
                 let id = usize::try_from(reference)
                     .ok()
@@ -645,7 +661,7 @@ impl Writer<'_> {
         let mut reduction = 0.0_f64;
         let mut leader = false;
         for letter in &line.letters {
-            if matches!(letter.symbol, Symbol::Leader(_)) {
+            if cfg!(feature = "typography") && matches!(letter.symbol, Symbol::Leader(_)) {
                 leader = true;
             }
             if let Some(text) = self.number(page, letter.symbol)? {
@@ -1257,14 +1273,14 @@ mod tests {
     use signature_kit_pdf_core::write::Composition;
 
     use super::{PageContext, Writer};
+    #[cfg(feature = "typography")]
     use crate::catalog::Destination;
     use crate::draw::{IDENTITY, Resources};
     use crate::hyphen::Hyphenator;
     use crate::layout::{Layout, NO_COLOR, Page};
-    use crate::spec::{
-        Attachment, Document, Extension, Field, FieldKind, Hyphens, Kind, Lines, Mark, Node, Run,
-        Section, Style, TextStyle,
-    };
+    #[cfg(feature = "typography")]
+    use crate::spec::{Attachment, Document, Extension, Field, FieldKind, Lines, Mark};
+    use crate::spec::{Hyphens, Kind, Node, Run, Section, Style, TextStyle};
     use crate::text::FontMetrics;
 
     fn face() -> Face<'static> {
@@ -1568,6 +1584,7 @@ mod tests {
         assert!(contents.contains("0.0000 -1.0000 1.0000 0.0000"));
     }
 
+    #[cfg(feature = "typography")]
     #[test]
     fn leader_fills_toward_a_forward_page_reference_and_ligatures_keep_their_text() {
         let face = face();
@@ -1631,6 +1648,7 @@ mod tests {
         assert!(output.contains("4.0000 Ts"), "{output}");
     }
 
+    #[cfg(feature = "typography")]
     #[test]
     fn catalog_carries_outline_destinations_links_fields_attachments_and_language() {
         let face = face();
@@ -1744,6 +1762,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "typography")]
     #[test]
     fn discretionary_hyphens_extract_as_soft_hyphens() {
         let face = face();

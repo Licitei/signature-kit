@@ -49,6 +49,9 @@ pub(crate) fn explicit(pages: &[u32], destination: Destination) -> String {
 
 pub(crate) fn marks<'doc>(pages: &[Page<'doc>]) -> Vec<Hit<'doc>> {
     let mut hits = Vec::new();
+    if cfg!(not(feature = "typography")) {
+        return hits;
+    }
     for (index, page) in pages.iter().enumerate() {
         let [_, height] = page.size;
         for item in &page.items {
@@ -95,6 +98,9 @@ fn visit<'doc>(
 }
 
 pub(crate) fn outline(pdf: &mut Composition, pages: &[u32], hits: &[Hit<'_>]) -> Option<u32> {
+    if cfg!(not(feature = "typography")) {
+        return None;
+    }
     let mut entries: Vec<Entry> = Vec::new();
     let mut roots = Vec::new();
     let mut stack: Vec<(u8, usize)> = Vec::new();
@@ -192,6 +198,15 @@ pub(crate) fn names(
     attachments: &[Attachment<'_>],
 ) -> Outcome<(String, Vec<u32>)> {
     let mut entries = String::new();
+    if cfg!(not(feature = "typography")) {
+        return if attachments.is_empty() {
+            Ok((entries, Vec::new()))
+        } else {
+            Err(Failure::request(
+                "Attachments are not part of this engine build",
+            ))
+        };
+    }
     if !destinations.is_empty() {
         entries.push_str("/Dests << /Names [");
         for (id, destination) in destinations {

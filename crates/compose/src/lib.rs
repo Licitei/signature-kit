@@ -19,18 +19,27 @@ mod draw;
 mod figure;
 #[cfg(feature = "graphics")]
 mod graphic;
+#[cfg(feature = "typography")]
 mod hyphen;
 mod images;
 mod layout;
 mod pdf;
+#[cfg(not(feature = "typography"))]
+mod plain;
 mod spec;
 #[cfg(feature = "graphics")]
 mod svg;
 mod text;
+#[cfg(feature = "typography")]
+mod typography;
 mod vector;
 
 #[cfg(not(feature = "graphics"))]
 use disabled as graphic;
+#[cfg(not(feature = "typography"))]
+use plain as hyphen;
+#[cfg(not(feature = "typography"))]
+use plain as typography;
 
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;

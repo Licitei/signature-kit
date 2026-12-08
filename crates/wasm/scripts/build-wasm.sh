@@ -17,7 +17,7 @@ if [[ "${1:-}" == "--signing" ]]; then
   FEATURES=(--no-default-features --features signing)
 elif [[ "${1:-}" == "--compose" ]]; then
   OUT="$OUT_DIR/compose.wasm"
-  FEATURES=(--no-default-features --features compose)
+  FEATURES=(--no-default-features --features typography)
 elif [[ "${1:-}" == "--compose-graphics" ]]; then
   OUT="$OUT_DIR/compose-graphics.wasm"
   FEATURES=(--no-default-features --features graphics)

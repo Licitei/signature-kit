@@ -7,12 +7,6 @@ use crate::graphic::{self, Graphic};
 use crate::vector::{Drawing, Segment, drawing, segments};
 
 pub(crate) const FEATURE_NO_LIGATURES: u8 = 1;
-pub(crate) const FEATURE_TABULAR: u8 = 2;
-pub(crate) const FEATURE_PROPORTIONAL: u8 = 4;
-pub(crate) const FEATURE_OLDSTYLE: u8 = 8;
-pub(crate) const FEATURE_LINING: u8 = 16;
-pub(crate) const FEATURE_SMALL_CAPS: u8 = 32;
-pub(crate) const FEATURE_CAPITALS_TO_SMALL_CAPS: u8 = 64;
 pub(crate) const FEATURE_NO_KERNING: u8 = 128;
 
 pub(crate) const LANGUAGE_PORTUGUESE: u8 = 1;
@@ -47,12 +41,14 @@ pub(crate) struct Attachment<'data> {
     pub(crate) name: &'data str,
 }
 
+#[cfg(feature = "typography")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Balance {
     Balanced,
     Filled,
 }
 
+#[cfg(feature = "typography")]
 #[derive(Debug)]
 pub(crate) struct Columns<'data> {
     pub(crate) balance: Balance,
@@ -120,6 +116,7 @@ pub(crate) enum Kind<'data> {
     Anchor(&'data str, bool),
     Break,
     Clip(Vec<Segment>, Vec<Node<'data>>),
+    #[cfg(feature = "typography")]
     Columns(Columns<'data>),
     Drawing(Rc<Drawing>),
     Field(Field<'data>),
@@ -354,8 +351,10 @@ impl<'data> Reader<'data> {
         .collect::<Option<Vec<_>>>()?;
         let extension = if self.bytes.is_empty() {
             Extension::default()
-        } else {
+        } else if cfg!(feature = "typography") {
             self.extension()?
+        } else {
+            return None;
         };
         (!sections.is_empty() && self.bytes.is_empty()).then_some(Document {
             extension,
@@ -509,6 +508,8 @@ impl<'data> Reader<'data> {
                         .collect::<Option<_>>()?,
                 )
             }
+            48..=50 if cfg!(not(feature = "typography")) => return None,
+            #[cfg(feature = "typography")]
             48 => {
                 let count = usize::from(self.byte()?);
                 if !(1..=6).contains(&count) {
@@ -600,7 +601,7 @@ impl<'data> Reader<'data> {
     fn run(&mut self) -> Option<Run<'data>> {
         let packed = self.byte()?;
         let kind = packed & 0x1f;
-        if kind > 6 {
+        if kind > 6 || (cfg!(not(feature = "typography")) && (kind > 4 || packed & 0x20 != 0)) {
             return None;
         }
         let decoration = if packed & 0x80 == 0 {

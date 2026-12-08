@@ -4,23 +4,27 @@ use crate::{read_u16, read_u32};
 type Feature = ([u8; 4], Vec<(u16, usize)>);
 
 #[derive(Debug, Default)]
-pub(crate) struct Substitutions<'data> {
-    bytes: &'data [u8],
+pub struct Substitutions {
     features: Vec<Feature>,
 }
 
-impl<'data> Substitutions<'data> {
-    pub(crate) fn has_feature(&self, tag: [u8; 4]) -> bool {
+impl Substitutions {
+    pub(crate) fn has_feature(&self, bytes: &[u8], tag: [u8; 4]) -> bool {
         self.lookups(tag).any(|base| {
-            self.subtables(*base)
+            subtables(bytes, *base)
                 .is_some_and(|tables| tables.iter().any(|(kind, _)| matches!(kind, 1 | 4)))
         })
     }
 
-    pub(crate) fn ligature(&self, tag: [u8; 4], glyphs: &[u16]) -> Option<(u16, usize)> {
+    pub(crate) fn ligature(
+        &self,
+        bytes: &[u8],
+        tag: [u8; 4],
+        glyphs: &[u16],
+    ) -> Option<(u16, usize)> {
         let first = *glyphs.first()?;
         for base in self.lookups(tag) {
-            for (kind, table) in self.subtables(*base)? {
+            for (kind, table) in subtables(bytes, *base)? {
                 if kind != 4 {
                     continue;
                 }
@@ -41,7 +45,7 @@ impl<'data> Substitutions<'data> {
             .map(|entry| &entry.1)
     }
 
-    pub(crate) fn parse(bytes: &'data [u8]) -> Option<Self> {
+    pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
         if read_u16(bytes, 0)? != 1 {
             return None;
         }
@@ -89,13 +93,13 @@ impl<'data> Substitutions<'data> {
         for entry in &mut features {
             entry.1.sort_unstable();
         }
-        Some(Self { bytes, features })
+        Some(Self { features })
     }
 
-    pub(crate) fn single(&self, tag: [u8; 4], glyph: u16) -> Option<u16> {
+    pub(crate) fn single(&self, bytes: &[u8], tag: [u8; 4], glyph: u16) -> Option<u16> {
         let mut current = glyph;
         for base in self.lookups(tag) {
-            for (kind, table) in self.subtables(*base)? {
+            for (kind, table) in subtables(bytes, *base)? {
                 if kind != 1 {
                     continue;
                 }
@@ -108,9 +112,9 @@ impl<'data> Substitutions<'data> {
         (current != glyph).then_some(current)
     }
 
-    pub(crate) fn starts_ligature(&self, tag: [u8; 4], glyph: u16) -> bool {
+    pub(crate) fn starts_ligature(&self, bytes: &[u8], tag: [u8; 4], glyph: u16) -> bool {
         self.lookups(tag).any(|base| {
-            self.subtables(*base).is_some_and(|tables| {
+            subtables(bytes, *base).is_some_and(|tables| {
                 tables.iter().any(|(kind, table)| {
                     *kind == 4
                         && relative(table, 0, 2)
@@ -121,27 +125,27 @@ impl<'data> Substitutions<'data> {
             })
         })
     }
+}
 
-    fn subtables(&self, base: usize) -> Option<Vec<(u16, &'data [u8])>> {
-        let lookup = self.bytes.get(base..)?;
-        let kind = read_u16(lookup, 0)?;
-        let mut tables = Vec::new();
-        for index in 0..usize::from(read_u16(lookup, 4)?).min(128) {
-            let at = relative(lookup, 0, 6_usize.checked_add(index.checked_mul(2)?)?)?;
-            let sub = lookup.get(at..)?;
-            if kind == 7 {
-                if read_u16(sub, 0)? != 1 {
-                    continue;
-                }
-                let inner = read_u16(sub, 2)?;
-                let offset = usize::try_from(read_u32(sub, 4)?).ok()?;
-                tables.push((inner, sub.get(offset..)?));
-            } else {
-                tables.push((kind, sub));
+fn subtables(bytes: &[u8], base: usize) -> Option<Vec<(u16, &[u8])>> {
+    let lookup = bytes.get(base..)?;
+    let kind = read_u16(lookup, 0)?;
+    let mut tables = Vec::new();
+    for index in 0..usize::from(read_u16(lookup, 4)?).min(128) {
+        let at = relative(lookup, 0, 6_usize.checked_add(index.checked_mul(2)?)?)?;
+        let sub = lookup.get(at..)?;
+        if kind == 7 {
+            if read_u16(sub, 0)? != 1 {
+                continue;
             }
+            let inner = read_u16(sub, 2)?;
+            let offset = usize::try_from(read_u32(sub, 4)?).ok()?;
+            tables.push((inner, sub.get(offset..)?));
+        } else {
+            tables.push((kind, sub));
         }
-        Some(tables)
     }
+    Some(tables)
 }
 
 fn single_subtable(table: &[u8], glyph: u16) -> Option<u16> {
@@ -216,10 +220,17 @@ mod tests {
     fn plex_serif_forms_fi_and_fl_ligatures() {
         let check = || {
             let face = Face::parse(SERIF)?;
-            let fi = face.ligature(*b"liga", &glyphs(&face, "fit")?)?;
-            let fl = face.ligature(*b"liga", &glyphs(&face, "fl")?)?;
-            let none = face.ligature(*b"liga", &glyphs(&face, "fa")?);
-            Some((fi.1, fl.1, fi.0 != fl.0, none, face.has_feature(*b"liga")))
+            let face_gsub = face.substitutions();
+            let fi = face.ligature(&face_gsub, *b"liga", &glyphs(&face, "fit")?)?;
+            let fl = face.ligature(&face_gsub, *b"liga", &glyphs(&face, "fl")?)?;
+            let none = face.ligature(&face_gsub, *b"liga", &glyphs(&face, "fa")?);
+            Some((
+                fi.1,
+                fl.1,
+                fi.0 != fl.0,
+                none,
+                face.has_feature(&face_gsub, *b"liga"),
+            ))
         };
         assert_eq!(check(), Some((2, 2, true, None, true)));
     }
@@ -228,12 +239,13 @@ mod tests {
     fn only_ligature_heads_start_a_ligature() {
         let check = || {
             let face = Face::parse(SERIF)?;
+            let face_gsub = face.substitutions();
             let f = face.glyph('f')?;
             let a = face.glyph('a')?;
             Some((
-                face.starts_ligature(*b"liga", f),
-                face.starts_ligature(*b"liga", a),
-                face.starts_ligature(*b"smcp", f),
+                face.starts_ligature(&face_gsub, *b"liga", f),
+                face.starts_ligature(&face_gsub, *b"liga", a),
+                face.starts_ligature(&face_gsub, *b"smcp", f),
             ))
         };
         assert_eq!(check(), Some((true, false, false)));
@@ -243,14 +255,15 @@ mod tests {
     fn plex_sans_has_fi_but_no_small_caps_or_tabular_feature() {
         let check = || {
             let face = Face::parse(SANS)?;
-            let fi = face.ligature(*b"liga", &glyphs(&face, "fi")?)?;
-            let fl = face.ligature(*b"liga", &glyphs(&face, "fl")?);
+            let face_gsub = face.substitutions();
+            let fi = face.ligature(&face_gsub, *b"liga", &glyphs(&face, "fi")?)?;
+            let fl = face.ligature(&face_gsub, *b"liga", &glyphs(&face, "fl")?);
             Some((
                 fi.1,
                 fl,
-                face.has_feature(*b"smcp"),
-                face.has_feature(*b"c2sc"),
-                face.has_feature(*b"onum"),
+                face.has_feature(&face_gsub, *b"smcp"),
+                face.has_feature(&face_gsub, *b"c2sc"),
+                face.has_feature(&face_gsub, *b"onum"),
             ))
         };
         assert_eq!(check(), Some((2, None, false, false, true)));
@@ -260,17 +273,19 @@ mod tests {
     fn single_substitutions_swap_figures_and_round_trip() {
         let check = || {
             let plex = Face::parse(SANS)?;
+            let plex_gsub = plex.substitutions();
             let zero = plex.glyph('0')?;
-            let oldstyle = plex.single(*b"onum", zero)?;
-            let lining = plex.single(*b"lnum", oldstyle)?;
+            let oldstyle = plex.single(&plex_gsub, *b"onum", zero)?;
+            let lining = plex.single(&plex_gsub, *b"lnum", oldstyle)?;
             let geist = Face::parse(GEIST)?;
+            let geist_gsub = geist.substitutions();
             let one = geist.glyph('1')?;
-            let tabular = geist.single(*b"tnum", one)?;
-            let proportional = geist.single(*b"pnum", tabular)?;
+            let tabular = geist.single(&geist_gsub, *b"tnum", one)?;
+            let proportional = geist.single(&geist_gsub, *b"pnum", tabular)?;
             Some((
                 oldstyle != zero,
                 lining == zero,
-                plex.single(*b"onum", plex.glyph('a')?),
+                plex.single(&plex_gsub, *b"onum", plex.glyph('a')?),
                 tabular != one,
                 proportional == one,
                 geist.width(tabular)? > 0.0_f64,
@@ -283,9 +298,10 @@ mod tests {
     fn geist_prefers_the_first_listed_ligature() {
         let check = || {
             let face = Face::parse(GEIST)?;
-            let ff = face.ligature(*b"liga", &glyphs(&face, "ffi")?)?;
-            let tt = face.ligature(*b"liga", &glyphs(&face, "tt")?)?;
-            let arrow = face.ligature(*b"liga", &glyphs(&face, "->")?)?;
+            let face_gsub = face.substitutions();
+            let ff = face.ligature(&face_gsub, *b"liga", &glyphs(&face, "ffi")?)?;
+            let tt = face.ligature(&face_gsub, *b"liga", &glyphs(&face, "tt")?)?;
+            let arrow = face.ligature(&face_gsub, *b"liga", &glyphs(&face, "->")?)?;
             Some((ff.1, tt.1, arrow.1))
         };
         assert_eq!(check(), Some((2, 2, 2)));
@@ -295,7 +311,11 @@ mod tests {
     fn cff_italic_exposes_its_ligatures() {
         let check = || {
             let face = Face::parse(ITALIC)?;
-            Some(face.ligature(*b"liga", &glyphs(&face, "fi")?)?.1)
+            let face_gsub = face.substitutions();
+            Some(
+                face.ligature(&face_gsub, *b"liga", &glyphs(&face, "fi")?)?
+                    .1,
+            )
         };
         assert_eq!(check(), Some(2));
     }

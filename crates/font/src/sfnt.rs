@@ -10,10 +10,10 @@ pub struct Face<'data> {
     pub(crate) bytes: &'data [u8],
     cmaps: Vec<Subtable>,
     pub(crate) glyphs: u16,
+    gsub: Option<&'data [u8]>,
     h_metrics: u16,
     kerning: Kerning<'data>,
     legacy: Option<&'data [u8]>,
-    substitutions: Substitutions<'data>,
     pub(crate) units: u16,
 }
 
@@ -52,8 +52,9 @@ impl<'data> Face<'data> {
 
     #[inline]
     #[must_use]
-    pub fn has_feature(&self, tag: [u8; 4]) -> bool {
-        self.substitutions.has_feature(tag)
+    pub fn has_feature(&self, substitutions: &Substitutions, tag: [u8; 4]) -> bool {
+        self.gsub
+            .is_some_and(|bytes| substitutions.has_feature(bytes, tag))
     }
 
     #[inline]
@@ -71,9 +72,14 @@ impl<'data> Face<'data> {
 
     #[inline]
     #[must_use]
-    pub fn ligature(&self, tag: [u8; 4], glyphs: &[u16]) -> Option<(u16, usize)> {
-        self.substitutions
-            .ligature(tag, glyphs)
+    pub fn ligature(
+        &self,
+        substitutions: &Substitutions,
+        tag: [u8; 4],
+        glyphs: &[u16],
+    ) -> Option<(u16, usize)> {
+        substitutions
+            .ligature(self.gsub?, tag, glyphs)
             .filter(|(glyph, _)| *glyph < self.glyphs)
     }
 
@@ -103,25 +109,24 @@ impl<'data> Face<'data> {
             advances: table(*b"hmtx")?,
             legacy: table(*b"kern"),
             kerning: table(*b"GPOS").and_then(Kerning::parse).unwrap_or_default(),
-            substitutions: table(*b"GSUB")
-                .and_then(Substitutions::parse)
-                .unwrap_or_default(),
+            gsub: table(*b"GSUB"),
             units,
         })
     }
 
     #[inline]
     #[must_use]
-    pub fn single(&self, tag: [u8; 4], glyph: u16) -> Option<u16> {
-        self.substitutions
-            .single(tag, glyph)
+    pub fn single(&self, substitutions: &Substitutions, tag: [u8; 4], glyph: u16) -> Option<u16> {
+        substitutions
+            .single(self.gsub?, tag, glyph)
             .filter(|substitute| *substitute < self.glyphs)
     }
 
     #[inline]
     #[must_use]
-    pub fn starts_ligature(&self, tag: [u8; 4], glyph: u16) -> bool {
-        self.substitutions.starts_ligature(tag, glyph)
+    pub fn starts_ligature(&self, substitutions: &Substitutions, tag: [u8; 4], glyph: u16) -> bool {
+        self.gsub
+            .is_some_and(|bytes| substitutions.starts_ligature(bytes, tag, glyph))
     }
 
     #[inline]
@@ -131,6 +136,12 @@ impl<'data> Face<'data> {
             position: 300.0,
             thickness: 50.0,
         })
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn substitutions(&self) -> Substitutions {
+        self.gsub.and_then(Substitutions::parse).unwrap_or_default()
     }
 
     pub(crate) fn table(&self, tag: [u8; 4]) -> Option<&'data [u8]> {

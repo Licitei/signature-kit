@@ -1,4 +1,5 @@
 use alloc::rc::Rc;
+#[cfg(feature = "typography")]
 use core::iter::repeat_n;
 use core::slice::from_ref;
 use core::{cell::RefCell, mem};
@@ -8,9 +9,9 @@ use std::collections::HashMap;
 use crate::figure;
 use crate::graphic::Graphic;
 use crate::hyphen::Hyphenator;
-use crate::spec::{
-    Balance, Columns, Field, Hyphens, Kind, Mark, Node, PathCommand, Run, Section, Style, TextStyle,
-};
+#[cfg(feature = "typography")]
+use crate::spec::{Balance, Columns};
+use crate::spec::{Field, Hyphens, Kind, Mark, Node, PathCommand, Run, Section, Style, TextStyle};
 use crate::text::{FontMetrics, Letter, Line, Typesetter, rejoin};
 use crate::vector::{Drawing, Segment};
 
@@ -117,6 +118,10 @@ struct Flow<'doc> {
     indent: f64,
     limits: Vec<f64>,
     marker: Option<Block<'doc>>,
+    #[cfg_attr(
+        not(feature = "typography"),
+        expect(dead_code, reason = "only columns carry footnotes into a sub-flow")
+    )]
     note_nodes: &'doc [Node<'doc>],
     notes: Rc<[Block<'doc>]>,
     notes_height: f64,
@@ -132,6 +137,7 @@ struct Flow<'doc> {
     variable_width: bool,
 }
 
+#[cfg(feature = "typography")]
 struct ColumnPlan<'doc> {
     first: f64,
     full: f64,
@@ -338,6 +344,7 @@ impl<'faces> Layout<'faces, '_> {
         self.column_line(children, style, width, height, fixed)
     }
 
+    #[cfg(feature = "typography")]
     fn column_balance<'doc>(
         &self,
         columns: &'doc Columns<'doc>,
@@ -371,6 +378,7 @@ impl<'faces> Layout<'faces, '_> {
         best
     }
 
+    #[cfg(feature = "typography")]
     fn column_fill<'doc>(
         &self,
         columns: &'doc Columns<'doc>,
@@ -469,6 +477,7 @@ impl<'faces> Layout<'faces, '_> {
         Ok(result)
     }
 
+    #[cfg(feature = "typography")]
     fn column_pieces<'doc>(
         &self,
         columns: &'doc Columns<'doc>,
@@ -481,6 +490,7 @@ impl<'faces> Layout<'faces, '_> {
         Ok(sub.pages)
     }
 
+    #[cfg(feature = "typography")]
     fn columns_block<'doc>(
         &self,
         columns: &'doc Columns<'doc>,
@@ -623,6 +633,7 @@ impl<'faces> Layout<'faces, '_> {
                 let field_height = if fixed > 0.0_f64 { fixed } else { natural };
                 Ok(Block::painted(width, field_height, Paint::Field(field)))
             }
+            #[cfg(feature = "typography")]
             Kind::Columns(columns) => self.columns_block(columns, width, height),
             Kind::Drawing(drawing) => {
                 let natural = drawing
@@ -701,6 +712,7 @@ impl<'faces> Layout<'faces, '_> {
                 })
             }
             Kind::Text(_) => self.flow_text(node, flow),
+            #[cfg(feature = "typography")]
             Kind::Columns(columns) => {
                 spaced(&node.style, flow, |inner| self.flow_columns(columns, inner))
             }
@@ -763,6 +775,7 @@ impl<'faces> Layout<'faces, '_> {
         Ok(())
     }
 
+    #[cfg(feature = "typography")]
     fn flow_columns<'doc>(
         &self,
         columns: &'doc Columns<'doc>,
@@ -892,6 +905,7 @@ impl<'faces> Layout<'faces, '_> {
                 })
             }
             Kind::Text(_) if !node.style.keep() => self.text_variable(node, flow),
+            #[cfg(feature = "typography")]
             Kind::Columns(columns) => {
                 spaced(&node.style, flow, |inner| self.flow_columns(columns, inner))
             }
@@ -993,6 +1007,7 @@ impl<'faces> Layout<'faces, '_> {
                 self.lead(body, (width - marker).max(0.0), capacity)
             }),
             Kind::Break | Kind::Mark(_) => Ok(0.0),
+            #[cfg(feature = "typography")]
             Kind::Columns(columns) => columns.children.first().map_or(Ok(0.0), |first| {
                 self.lead(first, column_width(columns, width), capacity)
             }),
@@ -1030,6 +1045,9 @@ impl<'faces> Layout<'faces, '_> {
         nodes: &'doc [Node<'doc>],
         width: f64,
     ) -> Outcome<Rc<[Block<'doc>]>> {
+        if cfg!(not(feature = "typography")) {
+            return Ok(Rc::from(Vec::new()));
+        }
         let blocks: Vec<_> = nodes
             .iter()
             .map(|node| self.block(node, width, 14_400.0_f64, BlockWidth::Styled, None))
@@ -1529,7 +1547,7 @@ impl<'doc> Flow<'doc> {
     }
 
     fn flush_notes(&mut self) {
-        if self.page_notes.is_empty() {
+        if cfg!(not(feature = "typography")) || self.page_notes.is_empty() {
             return;
         }
         let mut y = self.capacity - self.notes_height + NOTE_SEPARATOR - NOTE_GAP;
@@ -1595,7 +1613,7 @@ impl<'doc> Flow<'doc> {
 
     fn notes_needed(&self, items: &[Item<'doc>], seen: &[u32]) -> (Vec<u32>, f64) {
         let mut ids = Vec::new();
-        if self.notes.is_empty() {
+        if cfg!(not(feature = "typography")) || self.notes.is_empty() {
             return (ids, 0.0_f64);
         }
         for item in items {
@@ -1762,6 +1780,7 @@ impl<'doc> Flow<'doc> {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "typography"))]
     fn unframed(width: f64, capacity: f64) -> Self {
         Self {
             body: Block {
@@ -1836,6 +1855,7 @@ fn collect_notes(item: &Item<'_>, ids: &mut Vec<u32>) {
     }
 }
 
+#[cfg(feature = "typography")]
 fn column_width(columns: &Columns<'_>, width: f64) -> f64 {
     let count = f64::from(u32::try_from(columns.count).unwrap_or(1));
     ((width - columns.gap * (count - 1.0_f64)) / count).max(1.0_f64)
