@@ -491,7 +491,7 @@ export type ComposeNode =
   | (Schema.Struct.Type<typeof ClipFields> & { readonly children: readonly ComposeNode[] })
   | (Schema.Struct.Type<typeof ListFields> & { readonly items: readonly ComposeNode[] });
 
-export const NodeSchema = Schema.Union([
+export const NodeSchema: Schema.Codec<ComposeNode> = Schema.Union([
   Leaf,
   Schema.Struct({
     ...ViewFields,
