@@ -1,9 +1,13 @@
 import { stampSize } from "@signature-kit/engine/placement";
-import type { PlacementContext, PlacementPage } from "@signature-kit/engine/placement";
-import { Option } from "effect";
+import type { AutoPlan, PlacementContext, PlacementPage } from "@signature-kit/engine/placement";
 import { describe, expect, it } from "vitest";
 import {
-  automaticPlacement,
+  applyAutoPlan,
+  autoBadgeText,
+  autoNotes,
+  autoReasonText,
+  autoSigners,
+  autoWarningText,
   dragPlacement,
   fieldSpec,
   needsPageText,
@@ -11,11 +15,14 @@ import {
   summarizePlacement,
   uniqueFieldName,
   withPageText,
-  initialPlacement,
+  hintLabel,
+  initialDocument,
   markerStyle,
   nudgePlacement,
   placeAt,
   placeAtCenter,
+  planDocument,
+  signerFromSubject,
 } from "./state";
 import type { Placement, SignerDocument } from "./state";
 
@@ -42,6 +49,16 @@ const context: PlacementContext = {
 };
 
 const empty: PlacementContext = { ...context, text: [] };
+
+const unplaced = (
+  source: PlacementContext,
+): Pick<SignerDocument, "context" | "placement" | "summary" | "auto" | "suggestions"> => ({
+  context: source,
+  placement: null,
+  summary: null,
+  auto: null,
+  suggestions: [],
+});
 
 const widthOf = (placement: Placement) => placement.rect[2] - placement.rect[0];
 const heightOf = (placement: Placement) => placement.rect[3] - placement.rect[1];
@@ -140,7 +157,7 @@ describe("signer placement", () => {
       fields: [{ name: "Contratante", signed: false, page: 0, rect: [300, 80, 500, 140] }],
       zones: [{ kind: "signature", name: "Contratante", page: 0, rect: [300, 80, 500, 140] }],
     };
-    const automatic = Option.getOrNull(automaticPlacement(withField));
+    const automatic = planDocument(unplaced(withField), {}).placement;
     expect(automatic).toEqual({
       existing: "Contratante",
       snap: "zone",
@@ -182,11 +199,11 @@ describe("signer placement", () => {
         text: `Linha ${index}`,
       })),
     };
-    const fallback = initialPlacement(crowded);
+    const fallback = initialDocument(unplaced(crowded), {}).placement;
     expect(fallback?.snap).toBeNull();
     expect(fallback?.page).toBe(0);
     expect(fallback === null ? 0 : widthOf(fallback)).toBeCloseTo(stampSize().width, 6);
-    expect(initialPlacement({ ...empty, pages: [] })).toBeNull();
+    expect(initialDocument(unplaced({ ...empty, pages: [] }), {}).placement).toBeNull();
   });
 
   it("does not claim a clear page when its text was not analysed", () => {
@@ -199,11 +216,12 @@ describe("signer placement", () => {
       "Texto da página não analisado; alertas de sobreposição indisponíveis.",
     );
     expect(summary.text).not.toContain("Sem sobreposições");
-    const source: Pick<SignerDocument, "context" | "placement" | "summary" | "scanned"> = {
+    const source: Pick<SignerDocument, "context" | "placement" | "summary" | "scanned" | "auto"> = {
       context: unknown,
       placement: null,
       summary: null,
       scanned: [0],
+      auto: null,
     };
     const document = placeDocument(source, placement);
     expect(document.summary?.notice).toBe("textUnavailable");
@@ -220,5 +238,179 @@ describe("signer placement", () => {
     expect(uniqueFieldName(["SignatureKit", "SignatureKit-2", "SignatureKit-4"])).toBe(
       "SignatureKit-3",
     );
+  });
+  it("reads the holder name and CPF or CNPJ from an ICP-Brasil common name", () => {
+    expect(signerFromSubject("NOME DA PESSOA:12345678900")).toEqual({
+      name: "NOME DA PESSOA",
+      document: "12345678900",
+    });
+    expect(signerFromSubject(" EMPRESA EXEMPLO LTDA : 12345678000199 ")).toEqual({
+      name: "EMPRESA EXEMPLO LTDA",
+      document: "12345678000199",
+    });
+    expect(signerFromSubject("SignatureKit synthetic e-CPF")).toEqual({
+      name: "SignatureKit synthetic e-CPF",
+    });
+    expect(signerFromSubject("NOME:123")).toEqual({ name: "NOME:123" });
+    expect(signerFromSubject("   ")).toEqual({});
+    expect(signerFromSubject(null)).toEqual({});
+    expect(autoSigners({ name: "A" })).toEqual([{ name: "A" }, {}, {}, {}]);
+  });
+
+  it("explains the automatic placement in Portuguese", () => {
+    expect(
+      autoBadgeText({ source: "line", reason: "nameMatch", confidence: 0.914, notes: [] }),
+    ).toBe("91% · pelo nome");
+    expect(autoReasonText({ source: "line", reason: "documentMatch" })).toBe("pelo CPF");
+    expect(autoReasonText({ source: "cell", reason: "roleMatch" })).toBe("pelo papel");
+    expect(autoReasonText({ source: "line", reason: "documentOrder" })).toBe(
+      "pela ordem do documento",
+    );
+    expect(autoReasonText({ source: "field", reason: "documentOrder" })).toBe(
+      "campo de assinatura existente",
+    );
+    expect(autoReasonText({ source: "freeSpace", reason: "freeSpace" })).toBe("espaço livre");
+    expect(hintLabel({ signer: 1, page: 0, rect: [0, 0, 1, 1], confidence: 0.736 })).toBe(
+      "Signatário 2 · 74%",
+    );
+  });
+
+  it("turns the holder's warnings into short status notes", () => {
+    expect(autoWarningText({ _tag: "lowConfidence", signer: 0, confidence: 0.4 }, 0)).toBe(
+      "Confiança baixa: confirme a posição antes de assinar",
+    );
+    expect(autoWarningText({ _tag: "lowConfidence", signer: 2, confidence: 0.4 }, 0)).toBeNull();
+    expect(autoWarningText({ _tag: "scannedPage", page: 1 }, 1)).toBe(
+      "Página digitalizada: confira a posição",
+    );
+    expect(autoWarningText({ _tag: "scannedPage", page: 1 }, 0)).toBeNull();
+    expect(autoWarningText({ _tag: "noSpace", signer: 0 }, 0)).toBeNull();
+    expect(autoWarningText({ _tag: "textUnknown", pages: [1] }, 0)).toBeNull();
+    expect(autoWarningText({ _tag: "signerUnmatched", signer: 0 }, 0)).toBe(
+      "Seu nome não aparece junto às linhas de assinatura",
+    );
+    expect(autoWarningText({ _tag: "ambiguousSigner", signer: 0 }, 0)).toBe(
+      "Seu nome aparece em mais de um lugar: confira a posição",
+    );
+    expect(autoWarningText({ _tag: "noSignaturePlace" }, 0)).toBe(
+      "Nenhuma linha ou campo de assinatura encontrado",
+    );
+    const plan: AutoPlan = {
+      placements: [],
+      warnings: [
+        { _tag: "lowConfidence", signer: 0, confidence: 0.4 },
+        { _tag: "lowConfidence", signer: 0, confidence: 0.4 },
+        { _tag: "scannedPage", page: 0 },
+        { _tag: "lowConfidence", signer: 1, confidence: 0.3 },
+      ],
+    };
+    expect(autoNotes(plan, 0)).toEqual([
+      "Confiança baixa: confirme a posição antes de assinar",
+      "Página digitalizada: confira a posição",
+    ]);
+  });
+
+  it("maps a plan to the editable holder stamp and ghost hints", () => {
+    const withField: PlacementContext = {
+      ...empty,
+      fields: [{ name: "Contratante", signed: false, page: 0, rect: [300, 80, 500, 140] }],
+      zones: [{ kind: "signature", name: "Contratante", page: 0, rect: [300, 80, 500, 140] }],
+    };
+    const plan: AutoPlan = {
+      placements: [
+        {
+          signer: 0,
+          placement: { page: 0, rect: [300, 80, 500, 140] },
+          source: "field",
+          reason: "nameMatch",
+          confidence: 0.95,
+          field: "Contratante",
+          rubrics: [],
+        },
+        {
+          signer: 1,
+          placement: { page: 0, rect: [60, 300, 280, 370] },
+          source: "line",
+          reason: "documentOrder",
+          confidence: 0.74,
+          line: [40, 299, 300, 300],
+          rubrics: [],
+        },
+        {
+          signer: 2,
+          placement: { page: 0, rect: [60, 500, 280, 570] },
+          source: "freeSpace",
+          reason: "freeSpace",
+          confidence: 0.45,
+          rubrics: [],
+        },
+      ],
+      warnings: [{ _tag: "lowConfidence", signer: 2, confidence: 0.45 }],
+    };
+    const mapped = applyAutoPlan(unplaced(withField), plan);
+    expect(mapped.placement).toEqual({
+      existing: "Contratante",
+      snap: "zone",
+      page: 0,
+      rect: [300, 80, 500, 140],
+    });
+    expect(mapped.auto).toEqual({
+      source: "field",
+      reason: "nameMatch",
+      confidence: 0.95,
+      notes: [],
+    });
+    expect(mapped.suggestions).toEqual([
+      { signer: 1, page: 0, rect: [60, 300, 280, 370], confidence: 0.74 },
+    ]);
+    expect(mapped.summary?.text).toBe(
+      "Posicionado automaticamente (95%, pelo nome). Encaixado no campo de assinatura Contratante.",
+    );
+    const moved = placeDocument(
+      mapped,
+      dragPlacement(mapped, mapped.placement ?? expect.fail("Missing placement"), {
+        handle: "move",
+        dx: 10,
+        dy: 0,
+        width: 595,
+      }),
+    );
+    expect(moved.auto).toBeNull();
+    expect(moved.suggestions).toEqual(mapped.suggestions);
+    const kept = applyAutoPlan(mapped, {
+      placements: [],
+      warnings: [{ _tag: "noSpace", signer: 0 }],
+    });
+    expect(kept.placement).toEqual(mapped.placement);
+    expect(kept.auto).toBeNull();
+    expect(kept.suggestions).toEqual([]);
+  });
+
+  it("places the holder on the line captioned with their CPF and hints the other line", () => {
+    const lines: PlacementContext = {
+      ...empty,
+      rules: [
+        { page: 0, rect: [80, 300, 280, 301], width: 1 },
+        { page: 0, rect: [320, 300, 520, 301], width: 1 },
+      ],
+      text: [
+        { page: 0, rect: [120, 286, 240, 296], text: "Maria Souza Lima" },
+        { page: 0, rect: [150, 274, 210, 284], text: "Contratada" },
+        { page: 0, rect: [370, 286, 470, 296], text: "JOAO DA SILVA" },
+        { page: 0, rect: [370, 274, 470, 284], text: "CPF 123.456.789-09" },
+      ],
+    };
+    const planned = planDocument(unplaced(lines), {
+      name: "JOAO DA SILVA",
+      document: "12345678909",
+    });
+    const placement = planned.placement ?? expect.fail("Missing placement");
+    expect(planned.auto?.reason).toBe("documentMatch");
+    expect(placement.snap).toBe("signatureLine");
+    expect((placement.rect[0] + placement.rect[2]) / 2).toBeCloseTo(420, 3);
+    expect(placement.rect[1]).toBeCloseTo(301, 0);
+    expect(planned.suggestions.map((hint) => hint.signer)).toEqual([1]);
+    const ghost = planned.suggestions[0] ?? expect.fail("Missing ghost");
+    expect((ghost.rect[0] + ghost.rect[2]) / 2).toBeCloseTo(180, 3);
   });
 });

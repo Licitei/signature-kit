@@ -1,7 +1,8 @@
 import { Command, Component, Mount } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Effect, Layer, Match, Option, Redacted, Stream } from "effect";
+import { Effect, Layer, Match, Redacted, Stream } from "effect";
 import { Accordion, toggleExpanded } from "../fluid/components/accordion";
+import { Badge } from "../fluid/components/badge";
 import { Banner } from "../fluid/components/banner";
 import { Button } from "../fluid/components/button";
 import { FieldLabel } from "../fluid/components/field";
@@ -35,10 +36,11 @@ import {
   SignerMessage,
   SignerModel,
   SignerProps,
-  automaticPlacement,
+  autoBadgeText,
   defaultAccent,
   dragPlacement,
   gripAt,
+  hintLabel,
   isPdf,
   needsPageText,
   placeDocument,
@@ -50,6 +52,8 @@ import {
   pageCount,
   placeAt,
   placeAtCenter,
+  planDocument,
+  signerFromSubject,
   snapToContext,
 } from "./state";
 import type {
@@ -353,7 +357,12 @@ const chooseDocuments = (
           document.preview === null ? [] : [document.preview.image],
         ),
       }),
-      OpenDocuments.make({ files, render: preset !== "lote", group }),
+      OpenDocuments.make({
+        files,
+        render: preset !== "lote",
+        group,
+        holder: signerFromSubject(model.signerName),
+      }),
     ],
   };
 };
@@ -598,6 +607,35 @@ const pageView = SignerDef.fragment((h, model: SignerModel, document: SignerDocu
       h.img
         .attrs({ src: image, alt: `${document.name}, ${label}`, draggable: "false" })
         .attr("class", cx(signing.pageImage)),
+      document.suggestions
+        .filter((hint) => hint.page === page)
+        .map((hint) => {
+          const ghost = markerStyle(document, {
+            existing: null,
+            snap: null,
+            page: hint.page,
+            rect: hint.rect,
+          });
+          return ghost === null
+            ? null
+            : h.div
+                .key(`ghost-${hint.signer}`)
+                .attrs({
+                  "data-signer-ghost": String(hint.signer),
+                  "data-signer-rect": hint.rect.join(" "),
+                  "aria-hidden": "true",
+                })
+                .attr("class", cx(signing.ghost))
+                .style(ghost)
+                .children(
+                  Badge(h, {
+                    children: [hintLabel(hint)],
+                    variant: "dot",
+                    size: "compact",
+                    className: "bg-background",
+                  }),
+                );
+        }),
       placement === null || style === null
         ? null
         : h.div
@@ -610,6 +648,18 @@ const pageView = SignerDef.fragment((h, model: SignerModel, document: SignerDocu
             .attr("class", cx(signing.rectangle, locked(model) && signing.rectangleLocked))
             .style(style)
             .children(
+              document.auto === null
+                ? null
+                : h.span
+                    .attrs({ "data-signer-auto": document.auto.reason })
+                    .attr("class", cx(signing.autoBadge))
+                    .children(
+                      Badge(h, {
+                        children: [autoBadgeText(document.auto)],
+                        color: document.auto.notes.length > 0 ? "amber" : "accent",
+                        size: "compact",
+                      }),
+                    ),
               h.span
                 .attrs({ "data-signer-handle": "bottomRight" })
                 .attr("class", cx(signing.handle)),
@@ -1094,16 +1144,12 @@ const SignerNoDeps = SignerDef.make({
     },
     PlacedAutomatically: ($) => {
       if (locked($.model) || $.model.documents.length === 0) return $;
-      const suggestions = $.model.documents.map((document) => automaticPlacement(document.context));
-      const missing = suggestions.filter(Option.isNone).length;
+      const holder = signerFromSubject($.model.signerName);
+      const documents = $.model.documents.map((document) => planDocument(document, holder));
+      const missing = documents.filter((document) => document.auto === null).length;
       const next: SignerModel = {
         ...$.model,
-        documents: $.model.documents.map((document, index) => {
-          const suggestion = suggestions[index];
-          return suggestion === undefined || Option.isNone(suggestion)
-            ? document
-            : placeDocument(document, suggestion.value);
-        }),
+        documents,
         status:
           missing === 0
             ? null
