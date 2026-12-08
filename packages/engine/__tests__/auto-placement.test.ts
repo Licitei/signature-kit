@@ -254,7 +254,7 @@ describe("autoPlace", () => {
     };
     const plan = autoPlace(context, [{}, {}]);
     const rubrics = plan.placements.flatMap(({ rubrics: placed }) => placed);
-    expect(rubrics.map(({ page }) => page).toSorted((left, right) => left - right)).toEqual([
+    expect([...rubrics.map(({ page }) => page)].sort((left, right) => left - right)).toEqual([
       0, 0, 1, 1,
     ]);
     const boxes = rubrics.map(({ page, rect }) => ({
