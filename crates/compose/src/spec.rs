@@ -427,10 +427,8 @@ impl<'data> Reader<'data> {
         .collect::<Option<Vec<_>>>()?;
         let extension = if self.bytes.is_empty() {
             Extension::default()
-        } else if cfg!(feature = "typography") {
-            self.extension()?
         } else {
-            return None;
+            self.extension()?
         };
         (!sections.is_empty() && self.bytes.is_empty()).then_some(Document {
             extension,
@@ -469,6 +467,14 @@ impl<'data> Reader<'data> {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         {
             return None;
+        }
+        if cfg!(not(feature = "typography")) {
+            return (self.word()? == 0 && self.word()? == 0).then(|| Extension {
+                keywords,
+                language,
+                subject,
+                ..Extension::default()
+            });
         }
         let notes = self.children(1)?;
         let attachments = {
@@ -706,7 +712,7 @@ impl<'data> Reader<'data> {
     fn run(&mut self) -> Option<Run<'data>> {
         let packed = self.byte()?;
         let kind = packed & 0x1f;
-        if kind > 6 || (cfg!(not(feature = "typography")) && (kind > 4 || packed & 0x20 != 0)) {
+        if kind > 6 || (cfg!(not(feature = "typography")) && kind > 4) {
             return None;
         }
         let decoration = if packed & 0x80 == 0 {
@@ -733,7 +739,10 @@ impl<'data> Reader<'data> {
         } else {
             (self.byte()?, self.byte()?, self.number()?, self.word()?)
         };
-        if language > LANGUAGE_ENGLISH.saturating_add(1) {
+        if language > LANGUAGE_ENGLISH.saturating_add(1)
+            || (cfg!(not(feature = "typography"))
+                && (features != 0 || note != 0 || rise.to_bits() != 0))
+        {
             return None;
         }
         let face = self.count(63)?;
