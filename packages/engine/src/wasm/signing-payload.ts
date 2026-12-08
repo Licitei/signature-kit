@@ -249,7 +249,9 @@ export const decodeSignatureFields = (bytes: Uint8Array) => {
   const docMdp = reader.u32() || undefined;
   const revisions = reader.list(4, () => reader.u32());
   const fields = reader.list(20, () => readField(reader));
-  return reader.done() ? { docMdp, revisions, fields } : undefined;
+  const rotatedPages = reader.list(8, () => ({ page: reader.u32(), rotate: reader.u32() }));
+  const otherNames = reader.list(4, () => reader.text());
+  return reader.done() ? { docMdp, revisions, fields, rotatedPages, otherNames } : undefined;
 };
 
 export const decodePreparedSignature = (bytes: Uint8Array) => {

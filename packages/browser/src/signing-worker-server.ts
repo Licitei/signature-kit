@@ -63,6 +63,8 @@ export const signingHandlersLayer = SigningRpcs.toLayer(
       A1Close: a1.close,
       PdfSignatureFields: ({ revision }) => signatures.fields(revision),
       PdfAddSignatureFields: ({ revision, fields }) => signatures.addFields(revision, fields),
+      PdfPlacementContext: ({ revision, pageIndexes }) =>
+        signatures.placementContext(revision, pageIndexes),
       PdfAddValidationData: ({ revision, evidence }) =>
         signatures.addValidationData(revision, evidence),
       PdfPrepareDocumentTimestamp: ({ revision }) => signatures.prepareDocumentTimestamp(revision),

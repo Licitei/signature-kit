@@ -11,6 +11,8 @@ import {
   PdfCoreErrorCodeSchema,
 } from "./wasm/config.js";
 import { Asn1ErrorCodeSchema } from "./asn1.js";
+import { PlacementContext } from "./placement.js";
+export type { PlacementContext } from "./placement.js";
 import { Context, Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -38,6 +40,7 @@ export const RpcMethod = Schema.Literals([
   "PdfRelease",
   "PdfVerify",
   "PdfAddSignatureFields",
+  "PdfPlacementContext",
   "PdfCompare",
   "BatchPrepare",
   "BatchConfirm",
@@ -155,7 +158,7 @@ export class LocalTelemetry extends Context.Service<
   }
 >()("@signature-kit/engine/LocalTelemetry") {}
 
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -391,6 +394,7 @@ export const LocalErrorCode = Schema.Literals([
   "placementNoMatch",
   "placementAmbiguous",
   "placementRectOutsidePage",
+  "placementDuplicateName",
   "fieldNotFound",
   "fieldAmbiguous",
   "fieldSigned",
@@ -455,6 +459,7 @@ const localErrorMessagesEnUs = {
   placementNoMatch: "The signature text placement did not match the document.",
   placementAmbiguous: "The signature text placement matched more than once.",
   placementRectOutsidePage: "The signature rectangle falls outside the visible page.",
+  placementDuplicateName: "Two signature placements use the same field name.",
   fieldNotFound: "The PDF signature field was not found.",
   fieldAmbiguous: "The PDF signature field or widget is ambiguous.",
   fieldSigned: "The PDF signature field is already signed.",
@@ -513,6 +518,7 @@ export const localErrorMessages = {
     placementAmbiguous:
       "O texto de referência aparece mais de uma vez. Escolha qual ocorrência usar.",
     placementRectOutsidePage: "A posição da assinatura fica fora da página.",
+    placementDuplicateName: "Duas posições de assinatura usam o mesmo nome de campo.",
     fieldNotFound: "O PDF não tem assinatura digital ou o campo de assinatura não foi encontrado.",
     fieldAmbiguous: "O campo de assinatura do PDF é ambíguo.",
     fieldSigned: "O campo de assinatura já está assinado.",
@@ -777,6 +783,11 @@ export const SigningRpcs = RpcGroup.make(
   }),
   Rpc.make("PdfRelease", {
     payload: { preparationId: PreparationId },
+    error: LocalError,
+  }),
+  Rpc.make("PdfPlacementContext", {
+    payload: { revision: RevisionRef, pageIndexes: Schema.optional(Schema.Array(PageIndex)) },
+    success: PlacementContext,
     error: LocalError,
   }),
   Rpc.make("PdfAddSignatureFields", {
