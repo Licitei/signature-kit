@@ -530,7 +530,7 @@ it("keeps the signing worker and helper JavaScript within budget", () => {
   const helper = signing["assets/signing-helper.js"] ?? 0;
   expect(worker, "signing worker entry bytes").toBeGreaterThan(0);
   expect(helper, "signing helper entry bytes").toBeGreaterThan(0);
-  expect(worker, "signing worker entry bytes").toBeLessThanOrEqual(585_000);
+  expect(worker, "signing worker entry bytes").toBeLessThanOrEqual(560_000);
   expect(helper, "signing helper entry bytes").toBeLessThanOrEqual(390_000);
 });
 

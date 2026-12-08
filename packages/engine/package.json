@@ -59,6 +59,10 @@
       "types": "./dist/wasm/config.d.ts",
       "import": "./dist/wasm/config.js"
     },
+    "./wasm/tool-schemas": {
+      "types": "./dist/wasm/tool-schemas.d.ts",
+      "import": "./dist/wasm/tool-schemas.js"
+    },
     "./wasm/pdf-core": {
       "types": "./dist/wasm/pdf-core.d.ts",
       "import": "./dist/wasm/pdf-core.js"

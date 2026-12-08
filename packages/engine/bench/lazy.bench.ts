@@ -1,7 +1,7 @@
 import { open, readFile, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 
-import type { PdfCoreLazyOptions } from "../dist/wasm/config.js";
+import type { PdfCoreLazyOptions } from "../dist/wasm/tool-schemas.js";
 import { pdfCoreNodeSource } from "../dist/wasm/node.js";
 import { createPdfCoreClient } from "../dist/wasm/promise.js";
 import type { PdfCoreClient, PdfCorePromiseRangeSource } from "../dist/wasm/promise.js";

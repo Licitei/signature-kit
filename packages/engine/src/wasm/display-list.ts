@@ -1,4 +1,4 @@
-import type { PdfCoreDisplayList } from "./config.js";
+import type { PdfCoreDisplayList } from "./tool-schemas.js";
 
 export type Matrix = readonly [number, number, number, number, number, number];
 

@@ -64,18 +64,20 @@ export const CryptoErrorMessagesSchema = Schema.Record(
 );
 export type CryptoErrorMessages = (typeof CryptoErrorMessagesSchema)["Type"];
 
+const cryptoErrorMessagesEnUs = {
+  "crypto.DECODE_ERROR": "Failed to decode PKCS#12 ASN.1.",
+  "crypto.INVALID_FORMAT": "Unsupported PKCS#12 format.",
+  "crypto.UNSUPPORTED_ALGORITHM": "Unsupported PKCS#12 encryption algorithm.",
+  "crypto.WRONG_PASSWORD": "Wrong PKCS#12 password.",
+  "crypto.NO_CERTIFICATE": "No certificate found in PKCS#12 file.",
+  "crypto.NO_PRIVATE_KEY": "No private key found in PKCS#12 file.",
+  "crypto.CORRUPTED_FILE": "Corrupted PKCS#12 file.",
+  "crypto.CIPHER_ERROR": "Cipher operation failed.",
+  "crypto.UNKNOWN": "Unknown crypto failure.",
+} satisfies Record<CryptoErrorCode, string>;
+
 export const cryptoErrorMessages = {
-  "en-US": {
-    "crypto.DECODE_ERROR": "Failed to decode PKCS#12 ASN.1.",
-    "crypto.INVALID_FORMAT": "Unsupported PKCS#12 format.",
-    "crypto.UNSUPPORTED_ALGORITHM": "Unsupported PKCS#12 encryption algorithm.",
-    "crypto.WRONG_PASSWORD": "Wrong PKCS#12 password.",
-    "crypto.NO_CERTIFICATE": "No certificate found in PKCS#12 file.",
-    "crypto.NO_PRIVATE_KEY": "No private key found in PKCS#12 file.",
-    "crypto.CORRUPTED_FILE": "Corrupted PKCS#12 file.",
-    "crypto.CIPHER_ERROR": "Cipher operation failed.",
-    "crypto.UNKNOWN": "Unknown crypto failure.",
-  },
+  "en-US": cryptoErrorMessagesEnUs,
   "pt-BR": {
     "crypto.DECODE_ERROR": "Não foi possível ler os dados ASN.1 do PKCS#12.",
     "crypto.INVALID_FORMAT": "Formato PKCS#12 não suportado.",
@@ -111,7 +113,7 @@ export class CryptoError extends Schema.TaggedError<
   asn1Code: Schema.optional(Asn1ErrorCodeSchema),
 }) {
   get message(): string {
-    const defaultMessage = cryptoErrorMessages["en-US"][this.code];
+    const defaultMessage = cryptoErrorMessagesEnUs[this.code];
     return cryptoErrorReasonOverridableByCode[this.code]
       ? (this.reason ?? defaultMessage)
       : defaultMessage;

@@ -1,4 +1,4 @@
-import type { PdfCoreBookRange } from "../dist/wasm/config.js";
+import type { PdfCoreBookRange } from "../dist/wasm/tool-schemas.js";
 
 export function bookRanges(
   pages: number,
