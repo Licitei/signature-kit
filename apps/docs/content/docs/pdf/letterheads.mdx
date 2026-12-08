@@ -1,23 +1,75 @@
 ---
 title: Papel timbrado
-description: "Monte propostas e declarações em papel timbrado com componentes Effect UI e vinte modelos prontos."
+description: "Monte propostas e declarações em papel timbrado com componentes Effect UI e trinta e seis modelos prontos."
 ---
 
 Os documentos são componentes [Effect UI](https://github.com/Effect-TS/ui). `@signature-kit/engine/pdf-ui` oferece os elementos do PDF: `document`, `page`, `header`, `footer`, `view`, `row`, `text`, `span`, `link`, `list`, `table`, `image`, `pageNumber`, `totalPages` e `signature`. `composeView` renderiza o componente, valida a árvore com Schema e compõe o PDF no motor WASM, com as fontes que o documento usa.
 
-`@signature-kit/engine/pdf-letterheads` aplica o papel timbrado a partir de um `Brand`. Há vinte modelos. Os onze primeiros usam pontilhado, meios-tons e padrões vetoriais do motor:
+`@signature-kit/engine/pdf-letterheads` aplica o papel timbrado a partir de um `Brand`. Há trinta e seis modelos. Vinte e sete usam pontilhado, arte em glifos e padrões vetoriais do motor:
 
-- `meridian`
-- `chapada` (aceita `artwork`, uma imagem PNG ou JPEG que substitui a paisagem gerada)
-- `horizon`
-- `halftone`
-- `swiss`
-- `masthead`
-- `chancery`
-- `monochrome`
-- `topography`
-- `grain`
-- `blueprint`
+| Modelo | Composição |
+| --- | --- |
+| `chapada` | Paisagem pontilhada em três tons com o sol em segunda cor. Aceita foto. |
+| `charfield` | Painel escuro com um gradiente diagonal de caracteres. |
+| `glyphband` | Faixa de glifos `§ ¶` sobre um campo de barras, com nome em serifa. |
+| `command` | As iniciais desenhadas pela repetição de uma frase, com régua lateral. |
+| `emblem` | Emblema em rampa ASCII em uma tela escura. Aceita foto. |
+| `lettering` | Campo de letras da própria marca e letreiro hachurado por varredura. |
+| `outline` | Letreiro em pixels vazados, preto e branco. |
+| `terminal` | A página como saída de terminal, com caixa e filetes tracejados. |
+| `datasheet` | Ficha técnica em tabela de metadados monoespaçada. |
+| `monogram` | Monograma ASCII cinza atrás de um nome pesado. |
+| `bitmap` | Foto em bitmap de uma cor e título vazado em caixa alta. Aceita foto. |
+| `gazette` | Capa de revista com imagens pontilhadas em duotone. Aceita foto. |
+| `horizon` | Horizonte de montanhas em pontos na base da página. |
+| `blocks` | Mosaico de blocos em degraus em um canto. |
+| `riso` | Duas tintas com sobreposição, registro deslocado e grão. Aceita foto. |
+| `scanline` | Painel escuro com barras de luz, retícula e letreiro hachurado. |
+| `dotseal` | Esfera em matriz de pontos usada como selo. |
+| `figure` | O cabeçalho como figura técnica numerada, com grade de células. |
+| `hatchrule` | Divisores hachurados na diagonal e grão fino no cabeçalho. |
+| `cartridge` | Imagem de 1 bit em uma moldura de cor chapada. Aceita foto. |
+| `window` | A carta como uma janela de 1 bit, com barra de título e rolagem. |
+| `stamp` | Selo de pontos em uma moldura de traço fino. |
+| `stipple` | Nuvens de pontos estocásticos como um gráfico. |
+| `nocturne` | Painel noturno com estrelas e brilho pontilhados. |
+| `blueprint` | Prancha técnica em cianotipo com cotas e carimbo. |
+| `tractor` | Formulário contínuo com furos, picote e nome em matriz de pontos. |
+| `topography` | Relevo em curvas de nível com o nome na vertical. |
+
+Os modelos que aceitam foto recebem `artwork`, uma imagem PNG ou JPEG do usuário, convertida para tons e pontilhada com as cores da marca. `chapada` aceita também `highlights`, uma máscara pintada na cor secundária. Sem foto, cada um gera a própria arte.
+
+```ts
+Letterhead(h, { design: "bitmap", brand, artwork: photoBytes });
+```
+
+Todos mantêm uma borda de 16 pt sem impressão, usam células de pelo menos 1,15 pt e não colocam textura atrás do corpo do texto. A primeira página traz o timbre completo e as seguintes um eco compacto.
+
+Cada modelo é um arquivo curto que só combina primitivos públicos de [`compose`](/docs/pdf/compose#dither) e os componentes de `pdf-ui`:
+
+| Primitivo | Modelos |
+| --- | --- |
+| Dither: foto (`image`) | `bitmap`, `cartridge`, `chapada`, `emblem`, `gazette`, `riso` |
+| Dither: gradiente `linear`/`radial` | `bitmap`, `cartridge`, `chapada`, `charfield`, `nocturne`, `outline`, `riso`, `scanline`, `stipple`, `terminal` |
+| Dither: `noise` e bandas | `bitmap`, `chapada`, `command`, `emblem`, `gazette`, `glyphband`, `hatchrule`, `lettering`, `riso`, `scanline`, `stamp`, `stipple`, `topography` |
+| Dither/Glyphs: fonte `text` | `command`, `emblem`, `lettering`, `monogram`, `outline`, `scanline`, `tractor`, `window` |
+| Meios-tons (`halftoneDots`/`halftoneLines`) | `lettering`, `outline`, `riso`, `scanline` |
+| Overprint `multiply` | `riso`, `stipple` |
+| Glyphs: rampa de caracteres | `charfield`, `command`, `emblem`, `glyphband`, `lettering`, `monogram`, `outline`, `terminal` |
+| Glyphs: frase como preenchimento | `command` |
+| Glyphs: pontos/quadrados (dot-matrix, pixel) | `outline`, `stamp`, `tractor`, `window` |
+| `PixelGrid` + `noiseProfile` | `cartridge`, `horizon` |
+| `CellGrid` | `figure` |
+| `StepBlocks` | `blocks` |
+| `WindowFrame` | `window` |
+| `FeedHoles` | `tractor` |
+| `Ruler` / `DimensionLine` / `RegistrationMarks` | `blueprint`, `command`, `riso`, `stipple` |
+| `RuleLine` | `datasheet`, `horizon`, `terminal`, `tractor` |
+| `LineField` / `GridLines` (hachura, grade) | `blueprint`, `hatchrule`, `scanline`, `tractor` |
+| `HalftoneDots` / `DotGrid` / `ContourLines` | `cartridge`, `dotseal` |
+| Tabela de metadados (`MetaCell`) | `datasheet` |
+| Legenda de figura (`Caption`) | `charfield`, `emblem`, `figure`, `gazette`, `lettering`, `monogram`, `outline`, `stamp`, `stipple` |
+| Título ajustado (`Poster`/`Title`/`fitSingleLine`) | `bitmap`, `blocks`, `blueprint`, `cartridge`, `chapada`, `charfield`, `datasheet`, `dotseal`, `emblem`, `figure`, `gazette`, `hatchrule`, `horizon`, `lettering`, `monogram`, `nocturne`, `outline`, `riso`, `scanline`, `stamp`, `stipple`, `terminal`, `topography`, `tractor`, `window` |
 
 Os demais são compostos apenas de texto e faixas:
 

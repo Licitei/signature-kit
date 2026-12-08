@@ -273,3 +273,20 @@ const frame = Drawing(WindowFrame({ size: [563, 810], bar: 26, status: 46, scrol
   height: 810,
 });
 ```
+
+## Área segura de impressão [#print-safe]
+
+`printSafe` faz a engine verificar o fundo de cada página antes de gerar o PDF. `edge` é a borda sem tinta, em pontos: nada do fundo pode passar dela. `coverage` é a fração máxima da área do corpo que o fundo pode cobrir de tinta, de 0 a 1. Cores quase brancas não contam, a opacidade pesa a cobertura e pinturas sobrepostas se somam.
+
+```ts
+import { Document, Page } from "@signature-kit/engine/compose";
+
+const page = Page(body, {
+  size: "A4",
+  margins: [120, 48, 72, 48],
+  background: art,
+  printSafe: { edge: 15.5, coverage: 0.08 },
+});
+```
+
+Quando a arte viola o limite, `compose` falha com `ComposeError` de código `printEdgeExceeded` ou `printCoverageExceeded`, e o motivo diz a medida encontrada. Em `pdf-ui` use `h.page.printSafe({ edge, coverage })`. Os timbrados artísticos aplicam `{ edge: 15.5, coverage: 0.08 }` por padrão; passe `printSafe` em `Letterhead` para trocar o limite.

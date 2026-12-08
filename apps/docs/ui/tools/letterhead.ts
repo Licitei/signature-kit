@@ -87,17 +87,33 @@ const Model = Schema.Struct({
 });
 
 const artDesigns: ReadonlyArray<{ readonly value: LetterheadDesign; readonly label: string }> = [
-  { value: "meridian", label: "Meridiano" },
   { value: "chapada", label: "Chapada" },
-  { value: "horizon", label: "Horizonte" },
-  { value: "halftone", label: "Retícula" },
-  { value: "swiss", label: "Suíço" },
-  { value: "masthead", label: "Cabeçalho de jornal" },
-  { value: "chancery", label: "Jurídico" },
-  { value: "monochrome", label: "Monocromático" },
-  { value: "topography", label: "Topografia" },
-  { value: "grain", label: "Granulado" },
+  { value: "charfield", label: "Campo ASCII" },
+  { value: "glyphband", label: "Glifos do ofício" },
+  { value: "command", label: "Logo de comando" },
+  { value: "emblem", label: "Emblema ASCII" },
+  { value: "lettering", label: "Letreiro hachurado" },
+  { value: "outline", label: "Pixel vazado" },
+  { value: "terminal", label: "Terminal" },
+  { value: "datasheet", label: "Ficha técnica" },
+  { value: "monogram", label: "Monograma ASCII" },
+  { value: "bitmap", label: "Bitmap monocor" },
+  { value: "gazette", label: "Gazeta" },
+  { value: "horizon", label: "Horizonte pixel" },
+  { value: "blocks", label: "Escada de blocos" },
+  { value: "riso", label: "Risografia" },
+  { value: "scanline", label: "Varredura" },
+  { value: "dotseal", label: "Selo de pontos" },
+  { value: "figure", label: "Figura técnica" },
+  { value: "hatchrule", label: "Filetes hachurados" },
+  { value: "cartridge", label: "Cartucho 1-bit" },
+  { value: "window", label: "Janela 1-bit" },
+  { value: "stamp", label: "Carimbo" },
+  { value: "stipple", label: "Pontilhismo" },
+  { value: "nocturne", label: "Noturno" },
   { value: "blueprint", label: "Prancha técnica" },
+  { value: "tractor", label: "Formulário contínuo" },
+  { value: "topography", label: "Topografia" },
 ];
 
 const designs: ReadonlyArray<{ readonly value: LetterheadDesign; readonly label: string }> = [
@@ -137,20 +153,37 @@ const settingLabels: ReadonlyArray<{ readonly setting: SettingField; readonly la
 
 const logoSlot = "logo";
 
+const asset = (name: string) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetch(`/letterheads/art/${name}`, { signal });
+      return response.ok
+        ? new Uint8Array(await response.arrayBuffer())
+        : Promise.reject(response.status);
+    },
+    catch: () => "unavailable",
+  }).pipe(Effect.option);
+
 const SampleDocument = pdfComponent({
   name: "LetterheadSample",
-  props: Schema.Struct({ design: LetterheadDesign, brand: Brand, sample: Sample }),
+  props: Schema.Struct({
+    design: LetterheadDesign,
+    brand: Brand,
+    sample: Sample,
+    artwork: Schema.optional(Schema.Uint8Array),
+    highlights: Schema.optional(Schema.Uint8Array),
+  }),
   model: Schema.Struct({}),
   message: Schema.Never,
 }).make({
   init: () => ({}),
   update: ($) => $.model,
   view: (h) => {
-    const { design, brand, sample } = h.props;
+    const { design, brand, sample, artwork, highlights } = h.props;
     const paragraph = (text: string) =>
       h.text.style({ textAlign: "justify", lineHeight: 1.55, margin: [0, 0, 8, 0] }).children(text);
     return h.document(
-      Letterhead(h, { design, brand }).children(
+      Letterhead(h, { design, brand, artwork, highlights }).children(
         ...(sample === "proposal"
           ? [
               DocumentHeader(h, {
@@ -304,10 +337,16 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
           }).pipe(Effect.option);
           if (Option.isNone(brand))
             return Message.Failed({ message: "Preencha o nome da empresa." });
+          const [artwork, highlights] =
+            settings.design === "chapada"
+              ? yield* Effect.all([asset("chapada.jpg"), asset("chapada-sun.jpg")])
+              : [Option.none(), Option.none()];
           const document = yield* renderDocument(SampleDocument, {
             design: settings.design,
             brand: brand.value,
             sample: settings.sample,
+            artwork: Option.getOrUndefined(artwork),
+            highlights: Option.getOrUndefined(highlights),
           });
           const options = yield* withFonts(document, {
             theme: brandTheme(brand.value),
@@ -360,7 +399,7 @@ const initialForm: BrandForm = {
 };
 
 const initialSettings: Settings = {
-  design: "meridian",
+  design: "chapada",
   heading: "Plex Sans",
   body: "Plex Sans",
   sample: "proposal",
