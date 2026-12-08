@@ -1561,7 +1561,12 @@ const lineSlot = (
         segment.x0,
         Math.max(ceiling + 2, segment.y - 140),
         segment.x1,
-        segment.y - 0.5,
+        Math.min(
+          segment.y - 0.5,
+          ...below
+            .filter((word) => overlapsX(word.rect, segment.x0, segment.x1, 0))
+            .map((word) => word.rect[1] - 0.5),
+        ),
       ),
       line: visible(segment.x0, segment.y - 0.5, segment.x1, segment.y + 0.5),
       caption,
