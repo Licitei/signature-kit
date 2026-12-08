@@ -4,7 +4,7 @@ use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Form, Mode, Tag, Writer};
 
 use super::*;
-use crate::path::{Link, MAX_LENGTH, PathError, build};
+use crate::path::{Link, MAX_LENGTH, PathError, build, build_millis};
 
 const COSIGN_ECNPJ: &[u8] = include_bytes!("../tests/fixtures/cosign-ecnpj.der");
 const COSIGN_ECPF: &[u8] = include_bytes!("../tests/fixtures/cosign-ecpf.der");
@@ -1405,6 +1405,24 @@ fn builds_paths_like_the_cms_verifier() {
     let ca = Certificate::parse(VALIDATION_CA).unwrap();
     let validation = build(&signer, &[], slice::from_ref(&ca), VALIDATION_AT).unwrap();
     assert_eq!(validation.chain, [Link::Leaf, Link::Root(0)]);
+    let last_millis = signer.validity.not_after.saturating_mul(1_000);
+    assert!(signer.validity.contains_millis(last_millis));
+    assert!(
+        !signer
+            .validity
+            .contains_millis(last_millis.saturating_add(1))
+    );
+    drop(build_millis(&signer, &[], slice::from_ref(&signer), last_millis).unwrap());
+    assert_eq!(
+        build_millis(
+            &signer,
+            &[],
+            slice::from_ref(&signer),
+            last_millis.saturating_add(1)
+        )
+        .unwrap_err(),
+        PathError::OutsideValidity
+    );
     assert_eq!(
         build(
             &signer,

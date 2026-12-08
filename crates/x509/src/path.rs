@@ -45,7 +45,7 @@ pub struct SignatureCheck<'data> {
 }
 
 struct Search<'set, 'data> {
-    at: i64,
+    at_millis: i64,
     budget: u32,
     candidates: &'set [Certificate<'data>],
     leaf: &'set Certificate<'data>,
@@ -181,7 +181,7 @@ impl<'set, 'data> Search<'set, 'data> {
         self.budget = self.budget.checked_sub(1).ok_or(PathError::TooLong)?;
         let link = *chain.last().ok_or(PathError::IssuerNotFound)?;
         let certificate = self.certificate(link).ok_or(PathError::IssuerNotFound)?;
-        if !certificate.validity.contains(self.at) {
+        if !certificate.validity.contains_millis(self.at_millis) {
             return Err(PathError::OutsideValidity);
         }
         if chain.len() > 1 {
@@ -221,8 +221,21 @@ pub fn build<'data>(
     roots: &[Certificate<'data>],
     at: i64,
 ) -> Result<Path<'data>, PathError> {
+    build_millis(leaf, candidates, roots, at.saturating_mul(1_000))
+}
+
+/// # Errors
+///
+/// Same as [`build`], with `at_millis` in Unix milliseconds.
+#[inline]
+pub fn build_millis<'data>(
+    leaf: &Certificate<'data>,
+    candidates: &[Certificate<'data>],
+    roots: &[Certificate<'data>],
+    at_millis: i64,
+) -> Result<Path<'data>, PathError> {
     let mut search = Search {
-        at,
+        at_millis,
         budget: SEARCH_BUDGET,
         candidates,
         leaf,

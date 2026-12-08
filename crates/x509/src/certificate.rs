@@ -172,6 +172,14 @@ impl Validity {
         self.not_before <= at && at <= self.not_after
     }
 
+    /// Like [`Validity::contains`] for an instant in Unix milliseconds, so a moment one
+    /// millisecond after `notAfter` is outside the period.
+    #[inline]
+    #[must_use]
+    pub const fn contains_millis(self, at: i64) -> bool {
+        self.not_before.saturating_mul(1_000) <= at && at <= self.not_after.saturating_mul(1_000)
+    }
+
     /// # Errors
     ///
     /// Returns `X509_PARSE_FAILED` unless `tlv` is `SEQUENCE { Time, Time }` with `notBefore <= notAfter`,
