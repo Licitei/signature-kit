@@ -292,7 +292,11 @@ fn cpf(text: &str) -> Option<String> {
 
 fn format_ip(bytes: &[u8]) -> Option<String> {
     if let [a, b, c, d] = bytes {
-        return Some([a, b, c, d].map(u8::to_string).join("."));
+        return Some(
+            [a, b, c, d]
+                .map(|octet| radix_text(u16::from(*octet), 10))
+                .join("."),
+        );
     }
     let (groups, rest) = bytes.as_chunks::<2>();
     if groups.len() != 8 || !rest.is_empty() {
@@ -317,7 +321,7 @@ fn format_ip(bytes: &[u8]) -> Option<String> {
             run_start = None;
         }
     }
-    let formatted: Vec<String> = values.iter().map(|value| format!("{value:x}")).collect();
+    let formatted: Vec<String> = values.iter().map(|value| radix_text(*value, 16)).collect();
     if best_len < 2 {
         return Some(formatted.join(":"));
     }
@@ -327,6 +331,17 @@ fn format_ip(bytes: &[u8]) -> Option<String> {
         .unwrap_or_default()
         .join(":");
     Some([before.as_str(), "::", after.as_str()].concat())
+}
+
+fn radix_text(value: u16, radix: u16) -> String {
+    let mut text = String::new();
+    let high = value.checked_div(radix).unwrap_or_default();
+    if high != 0 {
+        text = radix_text(high, radix);
+    }
+    let digit = value.checked_rem(radix).unwrap_or_default();
+    text.extend(char::from_digit(u32::from(digit), u32::from(radix)));
+    text
 }
 
 fn general_name_text(node: Tlv<'_>) -> Result<Option<String>, Error> {

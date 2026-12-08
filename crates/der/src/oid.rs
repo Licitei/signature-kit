@@ -36,6 +36,7 @@ impl<'data> Oid<'data> {
 impl fmt::Display for Oid<'_> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = String::new();
         let mut rest = self.bytes;
         let mut first = true;
         while let Ok((value, tail)) = subidentifier(rest) {
@@ -45,14 +46,17 @@ impl fmt::Display for Oid<'_> {
                     40..80 => (1, value.saturating_sub(40)),
                     _ => (2, value.saturating_sub(80)),
                 };
-                write!(f, "{root}.{second}")?;
+                push_decimal(&mut text, root, 1);
+                text.push('.');
+                push_decimal(&mut text, second, 1);
                 first = false;
             } else {
-                write!(f, ".{value}")?;
+                text.push('.');
+                push_decimal(&mut text, value, 1);
             }
             rest = tail;
         }
-        Ok(())
+        f.write_str(&text)
     }
 }
 
@@ -95,6 +99,15 @@ pub(crate) fn encode_oid(dotted: &str) -> Result<Vec<u8>, Error> {
         push_base128(&mut out, arc?);
     }
     Ok(out)
+}
+
+pub(crate) fn push_decimal(text: &mut String, value: u64, width: usize) {
+    let high = value.checked_div(10).unwrap_or_default();
+    if high != 0 || width > 1 {
+        push_decimal(text, high, width.saturating_sub(1));
+    }
+    let digit = u8::try_from(value.checked_rem(10).unwrap_or_default()).unwrap_or_default();
+    text.push(char::from(b'0'.saturating_add(digit)));
 }
 
 pub(crate) fn push_base128(out: &mut Vec<u8>, value: u64) {

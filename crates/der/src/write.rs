@@ -1,7 +1,7 @@
 use crate::decode::{Class, Form, Tag, split_elements};
 use crate::error::{Error, Reason};
-use crate::oid::{encode_oid, push_base128};
-use crate::time::civil_from_seconds;
+use crate::oid::{encode_oid, push_base128, push_decimal};
+use crate::time::{Civil, civil_from_seconds};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Writer {
@@ -44,12 +44,11 @@ impl Writer {
         let civil = civil_from_seconds(seconds)
             .filter(|civil| (0..=9_999).contains(&civil.year) && millis <= 999)
             .ok_or(Error::new(Reason::TimeOutOfRange))?;
-        let mut text = format!(
-            "{:04}{:02}{:02}{:02}{:02}{:02}",
-            civil.year, civil.month, civil.day, civil.hour, civil.minute, civil.second
-        );
+        let mut text = String::new();
+        push_civil(&mut text, civil, 4);
         if millis != 0 {
-            let fraction = format!(".{millis:03}");
+            let mut fraction = String::from(".");
+            push_decimal(&mut fraction, u64::from(millis), 3);
             text.push_str(fraction.trim_end_matches('0'));
         }
         text.push('Z');
@@ -195,16 +194,34 @@ impl Writer {
         let civil = civil_from_seconds(seconds)
             .filter(|civil| (1_950..=2_049).contains(&civil.year))
             .ok_or(Error::new(Reason::TimeOutOfRange))?;
-        let text = format!(
-            "{:02}{:02}{:02}{:02}{:02}{:02}Z",
-            civil.year.rem_euclid(100),
-            civil.month,
-            civil.day,
-            civil.hour,
-            civil.minute,
-            civil.second
+        let mut text = String::new();
+        push_civil(
+            &mut text,
+            Civil {
+                year: civil.year.rem_euclid(100),
+                ..civil
+            },
+            2,
         );
+        text.push('Z');
         self.primitive(Tag::UTC_TIME, text.as_bytes());
         Ok(())
+    }
+}
+
+fn push_civil(text: &mut String, civil: Civil, year_width: usize) {
+    push_decimal(
+        text,
+        u64::try_from(civil.year).unwrap_or_default(),
+        year_width,
+    );
+    for field in [
+        civil.month,
+        civil.day,
+        civil.hour,
+        civil.minute,
+        civil.second,
+    ] {
+        push_decimal(text, u64::from(field), 2);
     }
 }

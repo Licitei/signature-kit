@@ -649,10 +649,17 @@ fn info_renders_subject_alternative_names_like_typescript() {
             &[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
         ),
         &tlv(0x88, &[0x2a, 0x03, 0x04]),
+        &tlv(0x87, &[255, 10, 0, 199]),
+        &tlv(
+            0x87,
+            &[
+                0xfe, 0x80, 0, 0, 0, 0, 0x0a, 0xbc, 0xff, 0xff, 0, 0, 0, 0, 0x10, 0x00,
+            ],
+        ),
     ]);
     assert_eq!(
         render(&addresses).as_deref(),
-        Some("127.0.0.1, 2001:db8::1, 1.2.3.4")
+        Some("127.0.0.1, 2001:db8::1, 1.2.3.4, 255.10.0.199, fe80::abc:ffff:0:0:1000")
     );
     let mixed = sequence(&[
         &tlv(0x81, b"a@b.c"),
