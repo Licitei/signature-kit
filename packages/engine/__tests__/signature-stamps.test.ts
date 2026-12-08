@@ -1,0 +1,369 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Schema } from "effect";
+import { TestClock } from "effect/testing";
+import { trustAt } from "../../../tooling/testing/cosign.js";
+import { Documents } from "../dist/engine.js";
+import { letterheadStamp } from "../dist/pdf-letterheads.js";
+import type { LetterheadDesign } from "../dist/pdf-letterheads.js";
+import { PdfSignatures } from "../dist/pdf-signatures.js";
+import { composeStamp, RubricMark, Stamp, stampViews } from "../dist/pdf-stamps.js";
+import type { StampView } from "../dist/pdf-stamps.js";
+import { composeView } from "../dist/pdf-ui.js";
+import { signatureFieldName } from "../dist/signatories.js";
+import {
+  handwritingPath,
+  maskDocument,
+  RUBRIC_SIZE,
+  StampConfigSchema,
+  StampConfigJson,
+  stampPresets,
+  stampSize,
+  stampTime,
+} from "../dist/stamp.js";
+import type { StampConfig, StampData, StampPreset } from "../dist/stamp.js";
+import { brands } from "./compose/letterhead-fixtures.js";
+import { Signable, signers } from "./compose/signable-fixtures.js";
+import {
+  exported,
+  inside,
+  plainText,
+  signableLayer,
+  signAs,
+  signatureReport,
+  words,
+} from "./fixtures/signable.js";
+import type { Box } from "./fixtures/signable.js";
+
+const data: StampData = {
+  name: "Maria Aparecida de Souza",
+  document: "12345678909",
+  role: "Sócia-administradora",
+  organization: "Axen Engenharia",
+  issuer: "AC SOLUTI Multipla v5",
+  signedAt: new Date("2026-12-08T13:15:00.000Z"),
+  reason: "Aprovação do contrato",
+  location: "São Paulo/SP",
+};
+const presets = ["classic", "manuscript", "seal", "compact"] satisfies ReadonlyArray<StampPreset>;
+const designs = [
+  "classic",
+  "chapada",
+  "horizon",
+  "scanline",
+  "stipple",
+  "riso",
+  "bitmap",
+] satisfies ReadonlyArray<LetterheadDesign>;
+
+const random = (seed: number) => {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+};
+
+const fitsPage = Effect.fn(function* (bytes: Uint8Array, size: { width: number; height: number }) {
+  const page: Box = [0, 0, size.width, size.height];
+  const found = yield* words(bytes);
+  for (const word of found) {
+    expect(word.page).toBe(0);
+    expect(inside(word.box, page, 0.75), `"${word.text}" leaves the stamp`).toBe(true);
+  }
+  return found;
+});
+
+describe("stamp configuration", () => {
+  it("declares one size per layout and honours width and aspect", () => {
+    expect(presets.map((preset) => stampSize(stampPresets[preset]))).toEqual([
+      { width: 232, height: 80 },
+      { width: 176, height: 112 },
+      { width: 232, height: 80 },
+      { width: 168, height: 48 },
+    ]);
+    expect(stampSize({ layout: "rubric" })).toEqual({ width: 92, height: 44 });
+    expect(stampSize({ layout: "horizontal", width: 300 })).toEqual({ width: 300, height: 103.45 });
+    expect(stampSize({ layout: "horizontal", width: 300, aspect: 3 })).toEqual({
+      width: 300,
+      height: 100,
+    });
+    expect(RUBRIC_SIZE).toEqual({ width: 46, height: 22 });
+  });
+
+  it("rejects colors that would not be legible", () => {
+    const decode = Schema.decodeUnknownResult(StampConfigSchema);
+    const base = { layout: "horizontal", fields: ["name"] };
+    expect(decode(base)._tag).toBe("Success");
+    expect(decode({ ...base, colors: { ink: "#dddddd" } })._tag).toBe("Failure");
+    expect(decode({ ...base, colors: { accent: "#ffee88" } })._tag).toBe("Failure");
+    expect(
+      decode({
+        ...base,
+        colors: { ink: "#ffffff", paper: "#111111", accent: "#99ccff", muted: "#bbbbbb" },
+      })._tag,
+    ).toBe("Success");
+    expect(decode({ ...base, width: 12 })._tag).toBe("Failure");
+    expect(decode({ ...base, verificationUrl: "http://insecure.example" })._tag).toBe("Failure");
+  });
+
+  it.effect("round-trips through JSON, image bytes included", () =>
+    Effect.gen(function* () {
+      const config = {
+        ...stampPresets.manuscript,
+        handwriting: {
+          kind: "image",
+          bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2]),
+        },
+      } satisfies StampConfig;
+      const text = JSON.stringify(yield* Schema.encodeEffect(StampConfigJson)(config));
+      const parsed: unknown = JSON.parse(text);
+      expect(yield* Schema.decodeUnknownEffect(StampConfigJson)(parsed)).toEqual(config);
+    }),
+  );
+
+  it("masks CPFs, keeps CNPJs and formats the signing time with its offset", () => {
+    expect(maskDocument("123.456.789-09")).toBe("***.456.789-**");
+    expect(maskDocument("11222333000181")).toBe("11.222.333/0001-81");
+    expect(maskDocument("123")).toBeUndefined();
+    expect(stampTime(data.signedAt)).toBe("08/12/2026, 10:15 (UTC-03:00)");
+    expect(stampTime(data.signedAt, "UTC")).toBe("08/12/2026, 13:15 (UTC+00:00)");
+  });
+
+  it("turns drawn strokes into closed, bounded outlines", () => {
+    const next = random(7);
+    for (let round = 0; round < 60; round += 1) {
+      const strokes = Array.from({ length: 1 + Math.floor(next() * 5) }, () =>
+        Array.from(
+          { length: 2 + Math.floor(next() * 80) },
+          () => [next() * 900 - 200, next() * 400 - 100] satisfies [number, number],
+        ),
+      );
+      const [width, height] = [20 + next() * 200, 8 + next() * 90];
+      const path = handwritingPath(strokes, width, height);
+      expect(path.filter(({ kind }) => kind === "close")).toHaveLength(strokes.length);
+      for (const command of path) {
+        if (command.kind === "close") continue;
+        for (const [x, y] of command.kind === "curve" ? command.via : [command.point]) {
+          expect(x).toBeGreaterThanOrEqual(0);
+          expect(x).toBeLessThanOrEqual(width);
+          expect(y).toBeGreaterThanOrEqual(0);
+          expect(y).toBeLessThanOrEqual(height);
+        }
+      }
+    }
+  });
+});
+
+describe("stamp components", () => {
+  it.effect.each(presets)("%s keeps every glyph inside its declared size", (preset) =>
+    Effect.gen(function* () {
+      const size = stampSize(stampPresets[preset]);
+      const bytes = yield* composeStamp(stampViews[preset], { data, size });
+      const found = yield* fitsPage(bytes, size);
+      const text = found.map(({ text }) => text).join(" ");
+      expect(text).toContain("Maria Aparecida de Souza");
+      expect(text).toContain("***.456.789-**");
+      expect(text).not.toContain("123.456.789-09");
+      expect(text).toContain("08/12/2026, 10:15 (UTC-03:00)");
+      const rubric = yield* composeStamp(RubricMark(stampPresets[preset]), {
+        data,
+        size: RUBRIC_SIZE,
+      });
+      yield* fitsPage(rubric, RUBRIC_SIZE);
+    }).pipe(Effect.provide(signableLayer)),
+  );
+
+  it.effect(
+    "fits short and very long signer data at any allowed size",
+    () =>
+      Effect.gen(function* () {
+        const next = random(42);
+        const pick = <A>(values: ReadonlyArray<A>) => values[Math.floor(next() * values.length)];
+        const names = [
+          "Li",
+          "Ana Luíza Prado",
+          "Consórcio Intermunicipal de Desenvolvimento Sustentável, Saneamento Básico e Gestão Integrada de Resíduos Sólidos do Vale do Paraíba Paulista",
+          "Pedro de Alcântara Francisco Antônio João Carlos Xavier de Paula Miguel Rafael Joaquim José Gonzaga",
+        ];
+        const fields: StampConfig["fields"] = [
+          "name",
+          "document",
+          "role",
+          "time",
+          "reason",
+          "location",
+          "issuer",
+          "icpBrasil",
+          "verification",
+        ];
+        for (let round = 0; round < 40; round += 1) {
+          const layout =
+            pick(["horizontal", "vertical", "compact", "rubric"] satisfies ReadonlyArray<
+              StampConfig["layout"]
+            >) ?? "horizontal";
+          const config: StampConfig = {
+            layout,
+            fields: fields.filter(() => next() > 0.35),
+            width: 48 + Math.floor(next() * 372),
+            aspect: 1 + next() * 5,
+            frame: pick(["none", "line", "card"] satisfies ReadonlyArray<StampConfig["frame"]>),
+            mark: pick(["none", "bar", "seal"] satisfies ReadonlyArray<StampConfig["mark"]>),
+            ...(next() > 0.5
+              ? { handwriting: { kind: "typed", font: next() > 0.5 ? "Sacramento" : "Mr Dafoe" } }
+              : {}),
+          };
+          const size = stampSize(config);
+          const signer = {
+            ...data,
+            name: pick(names) ?? "Li",
+            role: next() > 0.5 ? names[2] : undefined,
+          };
+          const bytes = yield* composeStamp(Stamp(config), { data: signer, size }, "shrink");
+          yield* fitsPage(
+            bytes,
+            size.width >= 48 ? { width: size.width * 3.4, height: size.height * 3.4 } : size,
+          );
+        }
+      }).pipe(Effect.provide(signableLayer)),
+    120_000,
+  );
+
+  it.effect(
+    "fails with a typed error when a custom stamp cannot fit, unless shrinking is allowed",
+    () =>
+      Effect.gen(function* () {
+        const Tall: StampView = (h) =>
+          h.view.children(
+            ...Array.from({ length: 12 }, (_, line) =>
+              h.text.style({ fontSize: 9, lineHeight: 1.3 }).children(`Linha ${line + 1} do selo`),
+            ),
+          );
+        const size = { width: 160, height: 60 };
+        const strict = yield* Effect.flip(composeStamp(Tall, { data, size }));
+        expect(strict).toMatchObject({ _tag: "ComposeError", code: "invalidDocument" });
+        const shrunk = yield* composeStamp(Tall, { data, size }, "shrink");
+        expect((yield* words(shrunk)).filter(({ text }) => text === "selo")).toHaveLength(12);
+        const tiny = yield* Effect.flip(
+          composeStamp(Tall, { data, size: { width: 4, height: 2 } }),
+        );
+        expect(tiny).toMatchObject({ _tag: "ComposeError" });
+      }).pipe(Effect.provide(signableLayer)),
+  );
+});
+
+describe("signed stamps", () => {
+  const Custom: StampView = (h, { data: signer, size }) =>
+    h.row
+      .style({
+        ...size,
+        gap: 6,
+        padding: 4,
+        align: "center",
+        borderWidth: 0.6,
+        borderColor: "#7a1f3d",
+        borderRadius: 4,
+      })
+      .children(
+        h.code
+          .symbology("qr")
+          .data("https://validar.iti.gov.br")
+          .style({ width: 40, height: 40, shrink: 0 }),
+        h.view
+          .style({ basis: 1, grow: 1, gap: 1 })
+          .children(
+            h.text
+              .style({ fontSize: 8.5, fontWeight: 700, color: "#7a1f3d", fitSingleLine: true })
+              .children(signer.name),
+            h.text
+              .style({ fontSize: 6, color: "#333333" })
+              .children(`Selo próprio · ${signer.role ?? ""}`),
+            h.text.style({ fontSize: 6, color: "#333333" }).children("Autorado em Effect UI"),
+          ),
+      );
+
+  it.effect(
+    "signs with a stamp and rubric authored in Effect UI",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(trustAt.getTime());
+        const people = signers(2);
+        const [first, second] = people;
+        if (first === undefined || second === undefined) return yield* Effect.die("signers");
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const source = yield* documents.open(
+          yield* composeView(Signable, {
+            kind: "contract",
+            design: "scanline",
+            brand: brands.logo,
+            signatories: people,
+            size: 5,
+          }),
+        );
+        const Initials: StampView = (h, { data: signer, size }) =>
+          h.view
+            .style({ ...size, justify: "center" })
+            .children(
+              h.text
+                .style({ fontSize: 9, fontWeight: 700, color: "#7a1f3d", textAlign: "center" })
+                .children(`rub ${signer.name.slice(0, 1)}`),
+            );
+        const one = yield* signAs(source, { signatory: first, stamp: Custom, rubric: Initials });
+        const two = yield* signAs(one, { signatory: second, stamp: Custom, rubric: Initials });
+        const bytes = yield* exported(two);
+        expect(yield* signatureReport(bytes)).toEqual({ valid: 2, coversWhole: true });
+        const report = yield* pdf.fields(two);
+        const found = yield* words(bytes);
+        for (const signatory of people) {
+          const widget = report.fields.find(({ name }) => name === signatureFieldName(signatory.id))
+            ?.widgets[0];
+          const rect = widget?.rect ?? [0, 0, 0, 0];
+          const box: Box = [rect[0] ?? 0, rect[1] ?? 0, rect[2] ?? 0, rect[3] ?? 0];
+          const within = found.filter(
+            (word) => word.page === widget?.page && inside(word.box, box, 0.75),
+          );
+          expect(within.map(({ text }) => text).join(" ")).toContain("Autorado em Effect UI");
+        }
+        const text = yield* plainText(bytes);
+        expect(text).toContain("Selo próprio");
+        expect(text.match(/rub [MA]/g)?.length).toBeGreaterThanOrEqual(2);
+      }).pipe(Effect.provide(signableLayer)),
+    60_000,
+  );
+
+  it.effect.each(designs)(
+    "%s signs two signatories with every stamp preset",
+    (design) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(trustAt.getTime());
+        const people = signers(2);
+        const [first, second] = people;
+        if (first === undefined || second === undefined) return yield* Effect.die("signers");
+        const documents = yield* Documents;
+        const bytes = yield* composeView(Signable, {
+          kind: "declaration",
+          design,
+          brand: brands.logo,
+          signatories: people,
+          size: 1,
+        });
+        const own = letterheadStamp(design, brands.logo);
+        expect(Schema.decodeUnknownResult(StampConfigSchema)(own.config)._tag).toBe("Success");
+        const looks: ReadonlyArray<{ readonly stamp: StampView; readonly rubric: StampView }> = [
+          own,
+          ...presets.map((preset) => ({
+            stamp: stampViews[preset],
+            rubric: RubricMark(stampPresets[preset]),
+          })),
+        ];
+        for (const look of looks) {
+          const one = yield* signAs(yield* documents.open(bytes), { signatory: first, ...look });
+          const two = yield* signAs(one, { signatory: second, ...look });
+          const signed = yield* exported(two);
+          expect(yield* signatureReport(signed)).toEqual({ valid: 2, coversWhole: true });
+          expect(yield* plainText(signed)).toContain("Maria Aparecida de Souza");
+        }
+      }).pipe(Effect.provide(signableLayer)),
+    120_000,
+  );
+});
