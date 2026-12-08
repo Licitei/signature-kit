@@ -258,7 +258,7 @@
           "build-wasm"
         ],
         "options": {
-          "command": "find dist -type f \\( -name '*.js' -o -name '*.d.ts' -o -name '*.map' \\) -delete && rm -f .cache/tsbuildinfo.json && tsc --build tsconfig.json"
+          "command": "bun ../../scripts/prune-dist.mts && tsc --build tsconfig.json"
         }
       },
       "npm-publish": {

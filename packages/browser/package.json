@@ -96,7 +96,7 @@
       "build": {
         "cache": false,
         "options": {
-          "command": "rm -rf dist .cache/tsbuildinfo.json && tsc --build tsconfig.json"
+          "command": "bun ../../scripts/prune-dist.mts && tsc --build tsconfig.json"
         }
       },
       "npm-publish": {
