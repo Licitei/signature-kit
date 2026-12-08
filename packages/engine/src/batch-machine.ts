@@ -12,39 +12,41 @@ const Retry = Schema.TaggedStruct("Retry", {});
 const Event = Schema.Union([Review, Confirm, Drain, Complete, Cancel, Fail, Retry]);
 type Event = typeof Event.Type;
 
-const machine = Machine.make({
-  root: Machine.state({
+const makeBatchMachine = () =>
+  Machine.make({
+    root: Machine.state({
+      states: {
+        preparing: {},
+        reviewing: {},
+        confirming: {},
+        draining: {},
+        completed: {},
+        cancelled: {},
+        failed: {},
+      },
+    }),
+    events: Machine.eventsFromSchemas(...Event.members),
+  }).handle({
+    initial: { target: "preparing" },
     states: {
-      preparing: {},
-      reviewing: {},
-      confirming: {},
-      draining: {},
-      completed: {},
+      preparing: { on: { Review: { target: "reviewing" }, Fail: { target: "failed" } } },
+      reviewing: { on: { Confirm: { target: "confirming" }, Drain: { target: "draining" } } },
+      confirming: { on: { Drain: { target: "draining" } } },
+      draining: {
+        on: {
+          Complete: { target: "completed" },
+          Cancel: { target: "cancelled" },
+          Fail: { target: "failed" },
+        },
+      },
+      completed: { on: { Retry: { target: "confirming" } } },
       cancelled: {},
       failed: {},
     },
-  }),
-  events: Machine.eventsFromSchemas(...Event.members),
-}).handle({
-  initial: { target: "preparing" },
-  states: {
-    preparing: { on: { Review: { target: "reviewing" }, Fail: { target: "failed" } } },
-    reviewing: { on: { Confirm: { target: "confirming" }, Drain: { target: "draining" } } },
-    confirming: { on: { Drain: { target: "draining" } } },
-    draining: {
-      on: {
-        Complete: { target: "completed" },
-        Cancel: { target: "cancelled" },
-        Fail: { target: "failed" },
-      },
-    },
-    completed: { on: { Retry: { target: "confirming" } } },
-    cancelled: {},
-    failed: {},
-  },
-});
+  });
 
 export const startBatchMachine = Effect.gen(function* () {
+  const machine = makeBatchMachine();
   const ref = yield* Machine.start(machine).pipe(Effect.orDie);
   return Effect.fn(function* (event: Event) {
     const current = yield* ref.state;
