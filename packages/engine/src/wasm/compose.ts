@@ -279,13 +279,7 @@ const make = (
         prewarmBadge: Effect.all([badgeFonts, base.exports], { concurrency: 2, discard: true }),
         render: ({ request, assets, full: needsFull, art: needsArt }) =>
           permit.withPermit(
-            run(
-              needsArt ? art : needsFull ? full : base,
-              request,
-              assets,
-              defaultBytes,
-              digest,
-            ),
+            run(needsArt ? art : needsFull ? full : base, request, assets, defaultBytes, digest),
           ),
       });
     }),

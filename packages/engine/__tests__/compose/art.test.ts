@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer as EffectLayer } from "effect";
+import { Digest } from "effect/crypto";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -24,7 +25,7 @@ import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 
 const layer = EffectLayer.mergeAll(composeFileLayer, fontLibraryFileLayer).pipe(
-  EffectLayer.provide(NodeServices.layer),
+  EffectLayer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const available = ["qpdf", "pdftoppm", "pdftotext"].every(
   (name) => spawnSync(name, [name === "qpdf" ? "--version" : "-v"]).status === 0,

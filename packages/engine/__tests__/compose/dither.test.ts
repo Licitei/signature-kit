@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer as EffectLayer } from "effect";
+import { Digest } from "effect/crypto";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -11,7 +12,9 @@ import type { ComposeNode, DitherMethod } from "../../dist/compose.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { squareLogo } from "./letterhead-fixtures.js";
 
-const layer = composeFileLayer.pipe(EffectLayer.provide(NodeServices.layer));
+const layer = composeFileLayer.pipe(
+  EffectLayer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+);
 const available = ["qpdf", "pdftoppm"].every(
   (name) => spawnSync(name, [name === "qpdf" ? "--version" : "-v"]).status === 0,
 );

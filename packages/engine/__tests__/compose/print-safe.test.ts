@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer as EffectLayer, Schema } from "effect";
+import { Digest } from "effect/crypto";
 import { Buffer } from "node:buffer";
 import {
   Box,
@@ -22,7 +23,7 @@ import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 
 const layer = EffectLayer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
-  EffectLayer.provide(NodeServices.layer),
+  EffectLayer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 
 const edge = 16;
