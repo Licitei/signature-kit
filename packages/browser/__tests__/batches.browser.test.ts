@@ -122,8 +122,19 @@ it("resumes a cancelled batch of 120 under its resume id without signing twice",
   const resumeId = crypto.randomUUID();
   const program = Effect.gen(function* () {
     const client = yield* LocalClient;
+    yield* Effect.addFinalizer(() =>
+      client
+        .releaseBatch(resumeId)
+        .pipe(Effect.ignore, Effect.andThen(client.deleteBatch(resumeId)), Effect.ignore),
+    );
     const session = yield* beginSession;
-    const reviewed = yield* prepareContracts(count, session, resumeId);
+    const held = <A, E, R>(prepared: Effect.Effect<A, E, R>) =>
+      Effect.acquireRelease(prepared, () =>
+        client
+          .cancelBatch(resumeId)
+          .pipe(Effect.ignore, Effect.andThen(client.releaseBatch(resumeId)), Effect.ignore),
+      );
+    const reviewed = yield* held(prepareContracts(count, session, resumeId));
     expect(reviewed.items.every(({ state }) => state === "ready")).toBe(true);
     yield* client.confirmBatch(resumeId, yield* reviewedSelection(reviewed.items));
     yield* client.batchEvents(resumeId).pipe(
@@ -145,7 +156,7 @@ it("resumes a cancelled batch of 120 under its resume id without signing twice",
     yield* client.releaseBatch(resumeId);
 
     yield* collectSpans;
-    const resumed = yield* prepareContracts(count, session, resumeId);
+    const resumed = yield* held(prepareContracts(count, session, resumeId));
     expect(resumed.progress.signed).toBe(committed.size);
     for (const [itemId, receiptId] of committed) {
       expect(resumed.items.find((item) => item.itemId === itemId)?.receipt?.receiptId).toBe(
@@ -168,7 +179,6 @@ it("resumes a cancelled batch of 120 under its resume id without signing twice",
     );
     expect(new Set(integrity)).toEqual(new Set(["valid"]));
     yield* client.releaseBatch(resumeId);
-    yield* client.deleteBatch(resumeId);
   });
   await Effect.runPromise(
     Effect.scoped(program).pipe(

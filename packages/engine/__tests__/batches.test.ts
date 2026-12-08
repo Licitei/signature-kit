@@ -14,7 +14,7 @@ import {
   pdfEngineLayer,
 } from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
-import type { BatchItem, BatchPrepareInput, BatchSelection } from "../src/rpc.js";
+import type { BatchItem, BatchPrepareInput, BatchSelection, RevisionRef } from "../src/rpc.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 import { rewriteWithQpdf, verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
 
@@ -365,13 +365,16 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const input = yield* prepareInput;
+      const releaseDocument = (ref: RevisionRef) =>
+        Effect.flatMap(Documents, (documents) => documents.release(ref.handle)).pipe(Effect.ignore);
       const batches = yield* Batches;
       const documents = yield* Documents;
       const signatures = yield* PdfSignatures;
       const [good] = input.documents;
       const source = yield* documents.export(good.revision.handle);
-      const encrypted = yield* documents.open(
-        yield* rewriteWithQpdf(source, ["--encrypt", "", "owner", "256", "--"]),
+      const encrypted = yield* Effect.acquireRelease(
+        documents.open(yield* rewriteWithQpdf(source, ["--encrypt", "", "owner", "256", "--"])),
+        releaseDocument,
       );
       const certification = yield* signatures.prepare(good.revision, {
         session: input.session,
@@ -380,17 +383,28 @@ it.effect(
         policy: "cades",
         docMdp: 1,
       });
-      const certified = (yield* signatures.confirm(certification.preparationId)).signedRevision;
+      const certified = yield* Effect.acquireRelease(
+        signatures
+          .confirm(certification.preparationId)
+          .pipe(Effect.map(({ signedRevision }) => signedRevision)),
+        releaseDocument,
+      );
       const anchors = good.anchors;
-      const reviewed = yield* batches.prepare({
-        ...input,
-        documents: [
-          { itemId: "good-1", revision: good.revision, anchors },
-          { itemId: "encrypted", revision: encrypted, anchors },
-          { itemId: "certified", revision: certified, anchors },
-          { itemId: "good-2", revision: good.revision, anchors },
-        ],
-      });
+      const reviewed = yield* Effect.acquireRelease(
+        batches.prepare({
+          ...input,
+          documents: [
+            { itemId: "good-1", revision: good.revision, anchors },
+            { itemId: "encrypted", revision: encrypted, anchors },
+            { itemId: "certified", revision: certified, anchors },
+            { itemId: "good-2", revision: good.revision, anchors },
+          ],
+        }),
+        ({ batchId }) =>
+          batches
+            .cancel(batchId)
+            .pipe(Effect.ignore, Effect.andThen(batches.release(batchId)), Effect.ignore),
+      );
       expect(reviewed.items.map(({ itemId, state, reason }) => [itemId, state, reason])).toEqual([
         ["good-1", "ready", undefined],
         ["encrypted", "needsAttention", "pdfPrepareFailed"],
@@ -412,6 +426,7 @@ it.effect(
       }
       expect((yield* batches.release(reviewed.batchId)).progress.retainedBytes).toBe(0);
     }).pipe(
+      Effect.scoped,
       Effect.provide(
         base({ ...config, byteBudget: 8 * 1024 * 1024 }).pipe(
           Layer.provideMerge(

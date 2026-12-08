@@ -31,10 +31,12 @@ const read = (path: string) =>
   Effect.promise(async () => new Uint8Array(await readFile(new URL(path, import.meta.url))));
 
 const random = (seed: number) => {
-  let state = seed;
+  let state = seed >>> 0;
   return (bound: number) => {
-    state = (state * 1103515245 + 12345) % 2147483648;
-    return state % bound;
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return Math.floor((((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296) * bound);
   };
 };
 
@@ -51,15 +53,18 @@ const keywords = [
 const replacements = ["0", "-1", "99999999999", "[]", "1 0 R", "<<>>", "/Name"];
 const latin1 = new TextDecoder("latin1");
 
-const mutate = (source: Uint8Array, next: (bound: number) => number): Uint8Array => {
-  const kind = next(4);
-  if (kind === 0) {
+const mutationKinds = ["flip", "truncate", "splice", "keyword"];
+type Mutation = { readonly kind: string; readonly bytes: Uint8Array; readonly keyword?: string };
+
+const mutate = (source: Uint8Array, next: (bound: number) => number): Mutation => {
+  const kind = mutationKinds[next(mutationKinds.length)] ?? "flip";
+  if (kind === "flip") {
     const bytes = source.slice();
     for (let flips = 1 + next(16); flips > 0; flips--) bytes[next(bytes.length)] = next(256);
-    return bytes;
+    return { kind, bytes };
   }
-  if (kind === 1) return source.slice(0, next(source.length));
-  if (kind === 2) {
+  if (kind === "truncate") return { kind, bytes: source.slice(0, next(source.length)) };
+  if (kind === "splice") {
     const at = next(source.length);
     const from = next(source.length);
     const chunk = source.subarray(from, from + next(4096));
@@ -67,15 +72,19 @@ const mutate = (source: Uint8Array, next: (bound: number) => number): Uint8Array
     bytes.set(source.subarray(0, at));
     bytes.set(chunk, at);
     bytes.set(source.subarray(at), at + chunk.length);
-    return bytes;
+    return { kind, bytes };
   }
   const text = latin1.decode(source);
   const keyword = keywords[next(keywords.length)] ?? "/Length";
-  const at = text.indexOf(keyword, next(text.length));
-  if (at < 0) return source.slice(0, source.length - 1);
+  const at = text.indexOf(keyword, next(Math.max(1, text.lastIndexOf(keyword) + 1)));
+  if (at < 0) return { kind, bytes: source.slice(0, source.length - 1) };
   const end = at + keyword.length;
   const mutated = `${text.slice(0, end)} ${replacements[next(replacements.length)]}${text.slice(end + 6)}`;
-  return Uint8Array.from(mutated, (character) => character.charCodeAt(0) & 0xff);
+  return {
+    kind,
+    keyword,
+    bytes: Uint8Array.from(mutated, (character) => character.charCodeAt(0) & 0xff),
+  };
 };
 
 it.effect(
@@ -105,19 +114,35 @@ it.effect(
       );
       const next = random(20_261_208);
       const outcomes = { signed: 0, typed: 0 };
+      const kinds = new Map<string, number>();
+      const keywordHits = new Set<string>();
       for (let round = 0; round < 240; round++) {
-        const mutated = mutate(round % 2 === 0 ? plain : signed, next);
+        const mutation = mutate(round % 2 === 0 ? plain : signed, next);
+        kinds.set(mutation.kind, (kinds.get(mutation.kind) ?? 0) + 1);
+        if (mutation.keyword !== undefined) keywordHits.add(mutation.keyword);
         const exit = yield* Effect.exit(
-          Effect.gen(function* () {
-            const source = yield* documents.open(mutated);
-            yield* verification.verify(source);
-            const preparation = yield* prepare(source, `Mutant${round}`);
-            const receipt = yield* pdf.confirm(preparation.preparationId);
-            const report = yield* verification.verify(receipt.signedRevision);
-            expect(report.signatures.at(-1)?.integrity).toBe("valid");
-            yield* documents.release(receipt.signedRevision.handle);
-            yield* documents.release(source.handle);
-          }),
+          Effect.scoped(
+            Effect.gen(function* () {
+              const source = yield* Effect.acquireRelease(documents.open(mutation.bytes), (ref) =>
+                documents.release(ref.handle).pipe(Effect.ignore),
+              );
+              yield* verification.verify(source);
+              const preparation = yield* Effect.acquireRelease(
+                prepare(source, `Mutant${round}`),
+                ({ preparationId, previewRevision }) =>
+                  pdf
+                    .release(preparationId)
+                    .pipe(Effect.andThen(documents.release(previewRevision.handle)), Effect.ignore),
+              );
+              const receipt = yield* Effect.acquireRelease(
+                pdf.confirm(preparation.preparationId),
+                ({ signedRevision }) =>
+                  documents.release(signedRevision.handle).pipe(Effect.ignore),
+              );
+              const report = yield* verification.verify(receipt.signedRevision);
+              expect(report.signatures.at(-1)?.integrity).toBe("valid");
+            }),
+          ),
         );
         if (Exit.isSuccess(exit)) outcomes.signed++;
         else {
@@ -126,6 +151,8 @@ it.effect(
           outcomes.typed++;
         }
       }
+      for (const kind of mutationKinds) expect(kinds.get(kind) ?? 0).toBeGreaterThanOrEqual(40);
+      expect(keywordHits).toEqual(new Set(keywords));
       expect(outcomes.signed).toBeGreaterThan(0);
       expect(outcomes.typed).toBeGreaterThan(0);
     }).pipe(Effect.provide(layer)),
