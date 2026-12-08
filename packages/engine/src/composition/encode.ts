@@ -52,7 +52,7 @@ const numeric = {
   "lining-nums": 16,
 };
 const features = (style: TextStyle): number =>
-  (style.fontVariantLigatures === "none" ? 1 : 0) |
+  (style.fontVariantLigatures === "common-ligatures" ? 1 : 0) |
   (style.fontVariantNumeric ?? []).reduce((bits, value) => bits | numeric[value], 0) |
   (style.fontVariantCaps === "small-caps" ? 32 : 0) |
   (style.fontVariantCaps === "all-small-caps" ? 96 : 0) |
@@ -132,7 +132,7 @@ function edges(wire: Wire, value: NonNullable<Style["padding"]>): void {
   for (const edge of values) wire.number(space(edge));
 }
 
-function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): void {
+function writeStyle(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): boolean {
   const rotate = value.rotate ?? 0;
   const sides = [
     value.borderTopWidth,
@@ -143,7 +143,8 @@ function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): v
   const sided = sides.some((side) => side !== undefined && side > 0);
   const indent = value.textIndent ?? 0;
   const hyphens = value.hyphens === "auto";
-  const extended = sided || indent > 0 || hyphens;
+  const pretty = value.textWrap === "pretty";
+  const extended = sided || indent > 0 || hyphens || pretty;
   const flags =
     (value.direction === "row" ? 0 : 1) |
     (value.wrap === true ? 2 : 0) |
@@ -185,8 +186,9 @@ function style(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): v
   if (extended) {
     for (const side of sides) wire.number(side ?? 0);
     wire.number(indent);
-    wire.byte(hyphens ? 1 : 0);
+    wire.byte((hyphens ? 1 : 0) | (pretty ? 2 : 0));
   }
+  return hyphens || pretty;
 }
 
 function pathCommand(wire: Wire, command: PathCommand): void {
@@ -235,7 +237,7 @@ class Encoder {
   readonly wire = new Wire();
   readonly fonts: Uint8Array[] = [];
   readonly images: Uint8Array[] = [];
-  graphics = false;
+  full = false;
   private readonly fontIndexes = new Map<string, number>();
   private readonly imageIndexes = new Map<Uint8Array, number>();
   readonly notes: ComposeNode[] = [];
@@ -255,6 +257,10 @@ class Encoder {
     this.colors = colors;
     this.family = family;
     this.language = language;
+  }
+
+  private style(value: Style): void {
+    if (writeStyle(this.wire, value, this.colors)) this.full = true;
   }
 
   face(font: Pick<ComposeFont, "family" | "style" | "weight">): number | undefined {
@@ -339,6 +345,17 @@ class Encoder {
     const language = lang === undefined ? 0 : languages[lang];
     const rise = appearance.baselineShift ?? 0;
     const extended = bits !== 0 || language !== 0 || rise !== 0 || note !== 0;
+    const text =
+      typeof value === "string"
+        ? value
+        : value.kind === "span"
+          ? value.text
+          : value.kind === "pageRef"
+            ? value.target
+            : value.kind === "leader"
+              ? (value.character ?? ".")
+              : "";
+    if (extended || kind > 4 || text.includes("\u00ad")) this.full = true;
     wire.byte(
       kind | (extended ? 32 : 0) | (decoration === 0 ? 0 : 128) | (href === undefined ? 0 : 64),
     );
@@ -354,17 +371,7 @@ class Encoder {
     wire.number(fontSize(appearance.fontSize ?? "body"));
     wire.number(appearance.letterSpacing ?? 0);
     wire.word(color(this.colors, appearance.color ?? "ink"));
-    wire.text(
-      typeof value === "string"
-        ? value
-        : value.kind === "span"
-          ? value.text
-          : value.kind === "pageRef"
-            ? value.target
-            : value.kind === "leader"
-              ? (value.character ?? ".")
-              : "",
-    );
+    wire.text(text);
   }
 
   private image(bytes: Uint8Array): number {
@@ -392,12 +399,12 @@ class Encoder {
     switch (node.kind) {
       case "view":
         wire.byte(0);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         yield* this.children(node.children, appearance, depth + 1);
         return;
       case "text":
         wire.byte(1);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.word(node.runs.length);
         for (const run of node.runs) yield* this.run(run, appearance);
         return;
@@ -410,72 +417,75 @@ class Encoder {
           });
         }
         wire.byte(2);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.word(this.image(node.bytes));
         wire.byte(node.fit === "cover" ? 1 : 0);
         return;
       case "shape":
         wire.byte(3);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.word(node.path.length);
         for (const command of node.path) pathCommand(wire, command);
         return;
       case "anchor":
         wire.byte(4);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.text(node.name);
         wire.byte(node.field ? 1 : 0);
         return;
       case "pageBreak":
         wire.byte(5);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         return;
       case "table":
         wire.byte(6);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.word(node.header.length);
         yield* this.children([...node.header, ...node.rows], appearance, depth + 1);
         return;
       case "layer":
         wire.byte(32);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         yield* this.children(node.children, appearance, depth + 1);
         return;
       case "clip":
         wire.byte(33);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         segments(wire, node.path);
         yield* this.children(node.children, appearance, depth + 1);
         return;
       case "drawing":
         wire.byte(34);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         drawing(wire, node, this.colors);
         return;
       case "link":
         wire.byte(7);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.text(node.uri);
         yield* this.children(node.children, appearance, depth + 1);
         return;
       case "columns":
+        this.full = true;
         wire.byte(48);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.byte(node.count);
         wire.number(space(node.columnGap ?? "lg"));
         wire.byte(node.balance === false ? 0 : 1);
         yield* this.children(node.children, appearance, depth + 1);
         return;
       case "mark":
+        this.full = true;
         wire.byte(49);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.text(node.id);
         wire.byte(node.level ?? 0);
         wire.text(node.title ?? "");
         return;
       case "field":
+        this.full = true;
         wire.byte(50);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.byte(node.fieldType === "checkbox" ? 1 : 0);
         wire.byte((node.multiline === true ? 1 : 0) | (node.checked === true ? 2 : 0));
         wire.text(node.name);
@@ -484,7 +494,7 @@ class Encoder {
         return;
       case "list": {
         wire.byte(8);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         const size = fontSize(appearance.fontSize ?? "body");
         const start = node.start ?? 1;
         const width =
@@ -522,9 +532,9 @@ class Encoder {
       case "svg":
       case "code":
       case "plot":
-        this.graphics = true;
+        this.full = true;
         wire.byte(20);
-        style(wire, node.style, this.colors);
+        this.style(node.style);
         wire.blob(yield* this.graphic(node, appearance));
         return;
     }
@@ -703,6 +713,7 @@ const extension = Effect.fnUntraced(function* (
     metadata.keywords !== undefined ||
     metadata.language !== undefined;
   if (!extended) return;
+  encoder.full = true;
   const { wire } = encoder;
   wire.bytes(utf8.encode("SKX1"));
   wire.text(metadata.subject ?? "");
@@ -787,5 +798,5 @@ export const encodeComposition = Effect.fn(function* (
   result.word(encoder.images.length);
   for (let index = 0; index < assets.length; index++) result.word(0);
   result.bytes(wire.finish());
-  return { request: result.finish(), assets, graphics: encoder.graphics };
+  return { request: result.finish(), assets, full: encoder.full };
 });

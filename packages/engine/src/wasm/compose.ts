@@ -7,7 +7,7 @@ import { sha256 } from "../crypto/primitives/sha256.js";
 import type { PdfCoreError } from "./config.js";
 
 const wasm = new URL("./compose.wasm", import.meta.url);
-const graphicsWasm = new URL("./compose-graphics.wasm", import.meta.url);
+const fullWasm = new URL("./compose-full.wasm", import.meta.url);
 const Allocate = Schema.declare(
   (value): value is (length: number) => number => typeof value === "function",
 );
@@ -223,7 +223,7 @@ const run = Effect.fnUntraced(function* (
 
 const make = (
   load: Effect.Effect<WebAssembly.Instance, ComposeError>,
-  loadGraphics: Effect.Effect<WebAssembly.Instance, ComposeError>,
+  loadFull: Effect.Effect<WebAssembly.Instance, ComposeError>,
   readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
   mode: "file" | "browser" | "signing",
 ) =>
@@ -253,14 +253,14 @@ const make = (
               ]).pipe(Effect.map(([badge, others]) => [...badge, ...others])),
             );
       const base = yield* engineOf(load);
-      const graphics = yield* engineOf(loadGraphics);
+      const full = yield* engineOf(loadFull);
       const permit = yield* Semaphore.make(1);
       return ComposeRuntime.of({
         fonts,
         badgeFonts,
         prewarmBadge: Effect.all([badgeFonts, base.exports], { concurrency: 2, discard: true }),
-        render: ({ request, assets, graphics: needsGraphics }) =>
-          permit.withPermit(run(needsGraphics ? graphics : base, request, assets, defaultBytes)),
+        render: ({ request, assets, full: needsFull }) =>
+          permit.withPermit(run(needsFull ? full : base, request, assets, defaultBytes)),
       });
     }),
   );
@@ -276,7 +276,7 @@ const fetchEngine = (url: URL, name: string) =>
 
 export const composeBrowserLayer = make(
   fetchEngine(wasm, "compose.wasm"),
-  fetchEngine(graphicsWasm, "compose-graphics.wasm"),
+  fetchEngine(fullWasm, "compose-full.wasm"),
   fetchFont,
   "browser",
 );
@@ -297,7 +297,8 @@ export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, P
     Effect.fail(
       new ComposeError({
         code: "composeFailed",
-        reason: "Charts, SVG and codes are not available in the signing engine",
+        reason:
+          "Charts, SVG, codes and typography features are not available in the signing engine",
       }),
     ),
     fetchFont,
@@ -319,7 +320,7 @@ export const composeFileLayer = Layer.unwrap(
       );
     return make(
       readEngine(wasm, "compose.wasm"),
-      readEngine(graphicsWasm, "compose-graphics.wasm"),
+      readEngine(fullWasm, "compose-full.wasm"),
       (font) =>
         path.fromFileUrl(font).pipe(
           Effect.flatMap(fs.readFile),

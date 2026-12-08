@@ -17,10 +17,10 @@ if [[ "${1:-}" == "--signing" ]]; then
   FEATURES=(--no-default-features --features signing)
 elif [[ "${1:-}" == "--compose" ]]; then
   OUT="$OUT_DIR/compose.wasm"
-  FEATURES=(--no-default-features --features typography)
-elif [[ "${1:-}" == "--compose-graphics" ]]; then
-  OUT="$OUT_DIR/compose-graphics.wasm"
-  FEATURES=(--no-default-features --features graphics)
+  FEATURES=(--no-default-features --features compose)
+elif [[ "${1:-}" == "--compose-full" ]]; then
+  OUT="$OUT_DIR/compose-full.wasm"
+  FEATURES=(--no-default-features --features full)
 fi
 
 if [[ -x "$ENGINE/node_modules/binaryen/bin/wasm-opt" ]]; then

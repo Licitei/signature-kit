@@ -5,7 +5,7 @@ use signature_kit_pdf_core::failure::Outcome;
 
 use crate::graphic::{Axis, Chart, Curve, Label, Line as Series, Mark, canvas, path, tint};
 use crate::layout::{Area, Item, NO_COLOR, Paint};
-use crate::spec::{Hyphens, Run, Style};
+use crate::spec::{Hyphens, Run, Style, Wrap};
 use crate::text::{Line, Typesetter};
 use crate::vector::{Group, Outline, Segment, Shape, Stroke};
 
@@ -721,6 +721,7 @@ const fn label_style(text_align: u8) -> Style {
         sides: [0.0_f64; 4],
         text_align,
         width: 0.0_f64,
+        wrap: Wrap::Greedy,
     }
 }
 

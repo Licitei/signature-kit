@@ -9,7 +9,9 @@ use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
 use crate::hyphen::Hyphenator;
-use crate::spec::{FEATURE_NO_KERNING, FEATURE_NO_LIGATURES, Run, Style, TextStyle};
+use crate::spec::{
+    AVAILABLE, Available, FEATURE_LIGATURES, FEATURE_NO_KERNING, Run, Style, TextStyle, Wrap,
+};
 use crate::typography;
 
 const SHRINK: f64 = 0.2_f64;
@@ -18,11 +20,11 @@ const STRETCH: f64 = 0.6_f64;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Symbol {
     Character(char),
-    Cluster([char; 4], u8),
+    Cluster([char; 4], u8, Available),
     Counter(u32),
-    Hyphen,
-    Leader(char),
-    Reference(u32),
+    Hyphen(Available),
+    Leader(char, Available),
+    Reference(u32, Available),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -150,12 +152,12 @@ impl Line {
 impl Symbol {
     pub(crate) fn push_text(self, out: &mut String) {
         match self {
-            Self::Character(character) | Self::Leader(character) => out.push(character),
-            Self::Cluster(characters, length) => {
+            Self::Character(character) | Self::Leader(character, _) => out.push(character),
+            Self::Cluster(characters, length, _) => {
                 out.extend(characters.iter().take(usize::from(length)));
             }
-            Self::Hyphen => out.push('-'),
-            Self::Counter(_) | Self::Reference(_) => {}
+            Self::Hyphen(_) => out.push('-'),
+            Self::Counter(_) | Self::Reference(..) => {}
         }
     }
 }
@@ -272,7 +274,11 @@ impl Typesetter<'_, '_, '_> {
             kern,
             opportunity: Opportunity::None,
             style: previous.style,
-            symbol: Symbol::Hyphen,
+            symbol: Symbol::Hyphen(
+                AVAILABLE.ok_or_else(|| {
+                    Failure::request("Hyphenation is not part of this engine build")
+                })?,
+            ),
         })
     }
 
@@ -285,8 +291,7 @@ impl Typesetter<'_, '_, '_> {
         let Some(head) = pieces.get(index) else {
             return Ok(None);
         };
-        if head.style.features & FEATURE_NO_LIGATURES != 0 || head.opportunity != Opportunity::None
-        {
+        if head.style.features & FEATURE_LIGATURES == 0 || head.opportunity != Opportunity::None {
             return Ok(None);
         }
         let font = self.font(head.style)?;
@@ -339,9 +344,12 @@ impl Typesetter<'_, '_, '_> {
         for (target, character) in text.iter_mut().zip(characters).take(consumed) {
             *target = character;
         }
+        let Some(available) = AVAILABLE else {
+            return Ok(None);
+        };
         Ok(Some((
             glyph,
-            Symbol::Cluster(text, count),
+            Symbol::Cluster(text, count, available),
             consumed,
             opportunity,
         )))
@@ -433,7 +441,7 @@ impl Typesetter<'_, '_, '_> {
                 end: letters.len(),
                 ending: Ending::Final,
             }]
-        } else if style.text_align == 3 {
+        } else if style.text_align == 3 && style.wrap == Wrap::Pretty {
             typography::optimal(letters, &hyphens, &measure)
                 .unwrap_or_else(|| greedy(letters, &hyphens, &measure))
         } else {
@@ -505,7 +513,7 @@ impl Typesetter<'_, '_, '_> {
                         ),
                     }
                 }
-                Symbol::Counter(_) | Symbol::Reference(_) => {
+                Symbol::Counter(_) | Symbol::Reference(..) => {
                     let (glyph, width) = font.character('0')?;
                     let digits = if matches!(piece.symbol, Symbol::Counter(_)) {
                         4.0_f64
@@ -514,11 +522,11 @@ impl Typesetter<'_, '_, '_> {
                     };
                     (glyph, width * digits, piece.symbol, 1, piece.opportunity)
                 }
-                Symbol::Leader(character) => {
+                Symbol::Leader(character, _) => {
                     let (glyph, _) = font.character(character)?;
                     (glyph, 0.0_f64, piece.symbol, 1, piece.opportunity)
                 }
-                Symbol::Cluster(..) | Symbol::Hyphen => {
+                Symbol::Cluster(..) | Symbol::Hyphen(_) => {
                     return Err(Failure::request("Unexpected shaped symbol"));
                 }
             };
@@ -537,7 +545,7 @@ impl Typesetter<'_, '_, '_> {
                 }
             });
             letters.push(Letter {
-                advance: if matches!(symbol, Symbol::Leader(_)) {
+                advance: if matches!(symbol, Symbol::Leader(..)) {
                     0.0_f64
                 } else {
                     width * size + piece.style.tracking
@@ -585,8 +593,13 @@ pub(crate) fn pieces(runs: &[Run<'_>]) -> Vec<Vec<Piece>> {
                 continue;
             }
             3 | 4 => Some(Symbol::Counter(u32::from(run.kind))),
-            5 => Some(Symbol::Reference(run.reference)),
-            6 => run.text.chars().next().map(Symbol::Leader),
+            5 => AVAILABLE.map(|available| Symbol::Reference(run.reference, available)),
+            6 => AVAILABLE.and_then(|available| {
+                run.text
+                    .chars()
+                    .next()
+                    .map(|character| Symbol::Leader(character, available))
+            }),
             _ => None,
         };
         if let Some(symbol) = special {
@@ -677,7 +690,7 @@ fn finish(
         && let Some(leader) = line
             .letters
             .iter_mut()
-            .find(|letter| matches!(letter.symbol, Symbol::Leader(_)))
+            .find(|letter| matches!(letter.symbol, Symbol::Leader(..)))
     {
         leader.advance = free;
         line.width += free;
@@ -872,7 +885,7 @@ pub(crate) fn rejoin<'line>(lines: impl Iterator<Item = &'line Line>) -> Vec<Let
         letters.extend(
             line.letters
                 .iter()
-                .filter(|letter| letter.symbol != Symbol::Hyphen)
+                .filter(|letter| !matches!(letter.symbol, Symbol::Hyphen(_)))
                 .copied(),
         );
         if let Some(joint) = line.joint {

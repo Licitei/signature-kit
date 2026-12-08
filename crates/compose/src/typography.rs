@@ -133,13 +133,8 @@ pub(crate) fn hyphenate(
             .skip(start)
             .position(|piece| piece.opportunity == Opportunity::Glue)
             .map_or(pieces.len(), |offset| start.saturating_add(offset));
-        if let Some(token) = pieces.get_mut(start..token_end)
-            && (hyphens == Hyphens::Automatic
-                || token
-                    .iter()
-                    .rev()
-                    .skip(1)
-                    .any(|piece| piece.opportunity == Opportunity::After))
+        if hyphens == Hyphens::Automatic
+            && let Some(token) = pieces.get_mut(start..token_end)
         {
             let mut text = String::new();
             for piece in token.iter() {
@@ -159,7 +154,7 @@ pub(crate) fn hyphenate(
                         }
                     }
                 }
-            } else if hyphens == Hyphens::Automatic {
+            } else {
                 hyphenate_token(typesetter, token);
             }
         }
@@ -461,7 +456,7 @@ mod tests {
             hyphenator: &hyphenator,
         };
         let mut paragraph = pieces(&runs).into_iter().next().expect("paragraph");
-        hyphenate(&typesetter, &mut paragraph, Hyphens::Manual);
+        hyphenate(&typesetter, &mut paragraph, Hyphens::Automatic);
         let after: String = paragraph
             .iter()
             .filter(|piece| piece.opportunity == Opportunity::After)
@@ -469,9 +464,9 @@ mod tests {
                 Symbol::Character(character) => Some(character),
                 Symbol::Cluster(..)
                 | Symbol::Counter(_)
-                | Symbol::Hyphen
-                | Symbol::Leader(_)
-                | Symbol::Reference(_) => None,
+                | Symbol::Hyphen(_)
+                | Symbol::Leader(..)
+                | Symbol::Reference(..) => None,
             })
             .collect();
         assert_eq!(after, "/-");

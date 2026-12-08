@@ -11,7 +11,9 @@ const body: Style = {
   fontSize: 10.2,
   lineHeight: 1.45,
   textAlign: "justify",
+  textWrap: "pretty",
   hyphens: "auto",
+  fontVariantLigatures: "common-ligatures",
   widowsOrphans: true,
   color: "#1d2a2e",
 };

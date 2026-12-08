@@ -198,7 +198,7 @@ impl Writer<'_> {
         let em = 1_000.0_f64 / style.size;
         let natural_glyph = letter.advance - style.tracking;
         let (natural, intended) = match letter.symbol {
-            Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen => {
+            Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen(_) => {
                 let mut buffer = [0_u8; 16];
                 let text = symbol_text(letter.symbol, &mut buffer);
                 push_glyph(out, hex, self.cid(style.face, text, letter.glyph)?);
@@ -209,7 +209,7 @@ impl Writer<'_> {
                 };
                 (natural_glyph, letter.advance + space)
             }
-            Symbol::Counter(_) | Symbol::Reference(_) => {
+            Symbol::Counter(_) | Symbol::Reference(..) => {
                 let number = self.number(page, letter.symbol)?.unwrap_or_default();
                 let face = self
                     .faces
@@ -227,7 +227,7 @@ impl Writer<'_> {
                 }
                 (width, width + style.tracking)
             }
-            Symbol::Leader(character) => {
+            Symbol::Leader(character, _) => {
                 let total = letter.advance + bonus;
                 let natural = self.leader(out, hex, letter, character, x, total)?;
                 (natural, total)
@@ -578,10 +578,7 @@ impl Writer<'_> {
         match symbol {
             Symbol::Counter(3) => Ok(Some(page.number.to_string())),
             Symbol::Counter(_) => Ok(Some(page.total.to_string())),
-            Symbol::Reference(_) if cfg!(not(feature = "typography")) => {
-                Err(Failure::request("Unknown page reference"))
-            }
-            Symbol::Reference(reference) => {
+            Symbol::Reference(reference, _) => {
                 let id = usize::try_from(reference)
                     .ok()
                     .and_then(|position| position.checked_sub(1))
@@ -593,14 +590,15 @@ impl Writer<'_> {
                     .ok_or_else(|| Failure::request("Unknown page reference"))?;
                 Ok(Some(target.page.saturating_add(1).to_string()))
             }
-            Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen | Symbol::Leader(_) => {
+            Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen(_) | Symbol::Leader(..) => {
                 Ok(None)
             }
         }
     }
 
     fn open_group(&self, out: &mut String, style: TextStyle, x: f64, y: f64, state: &mut Group) {
-        if style.language != 0
+        if cfg!(feature = "typography")
+            && style.language != 0
             && style.language != self.language
             && let Some(tag) = language_tag(style.language)
         {
@@ -613,7 +611,7 @@ impl Writer<'_> {
             "BT /F{} {:.4} Tf {red:.5} {green:.5} {blue:.5} rg ",
             style.face, style.size
         );
-        if (style.rise - state.rise).abs() > 0.000_1_f64 {
+        if cfg!(feature = "typography") && (style.rise - state.rise).abs() > 0.000_1_f64 {
             let _rise: FmtResult = write!(out, "{:.4} Ts ", style.rise);
             state.rise = style.rise;
         }
@@ -661,7 +659,7 @@ impl Writer<'_> {
         let mut reduction = 0.0_f64;
         let mut leader = false;
         for letter in &line.letters {
-            if cfg!(feature = "typography") && matches!(letter.symbol, Symbol::Leader(_)) {
+            if cfg!(feature = "typography") && matches!(letter.symbol, Symbol::Leader(..)) {
                 leader = true;
             }
             if let Some(text) = self.number(page, letter.symbol)? {
@@ -792,12 +790,12 @@ fn pen_after(
 ) -> Outcome<f64> {
     let advance = match letter.symbol {
         Symbol::Character(' ') => letter.advance + line.stretch,
-        Symbol::Counter(_) | Symbol::Reference(_) => {
+        Symbol::Counter(_) | Symbol::Reference(..) => {
             let text = writer.number(page, letter.symbol)?.unwrap_or_default();
             writer.counter_width(letter.style, &text)?
         }
-        Symbol::Leader(_) => letter.advance + bonus,
-        Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen => letter.advance,
+        Symbol::Leader(..) => letter.advance + bonus,
+        Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen(_) => letter.advance,
     };
     Ok(x + advance + letter.kern)
 }
@@ -821,15 +819,15 @@ fn symbol_text(symbol: Symbol, buffer: &mut [u8; 16]) -> &str {
         }
     };
     match symbol {
-        Symbol::Character(character) | Symbol::Leader(character) => put(character),
-        Symbol::Cluster(characters, length) => {
+        Symbol::Character(character) | Symbol::Leader(character, _) => put(character),
+        Symbol::Cluster(characters, length, _) => {
             characters
                 .iter()
                 .take(usize::from(length))
                 .for_each(|&character| put(character));
         }
-        Symbol::Hyphen => return HYPHEN_TEXT,
-        Symbol::Counter(_) | Symbol::Reference(_) => {}
+        Symbol::Hyphen(_) => return HYPHEN_TEXT,
+        Symbol::Counter(_) | Symbol::Reference(..) => {}
     }
     buffer
         .get(..used)
@@ -1075,7 +1073,9 @@ pub(crate) fn write(
     document: &Document<'_>,
 ) -> Outcome<Vec<u8>> {
     let extension = &document.extension;
-    let language = if extension.language.starts_with("pt") {
+    let language = if cfg!(not(feature = "typography")) {
+        0
+    } else if extension.language.starts_with("pt") {
         LANGUAGE_PORTUGUESE
     } else if extension.language.starts_with("en") {
         LANGUAGE_ENGLISH
@@ -1084,7 +1084,7 @@ pub(crate) fn write(
     };
     let hits = catalog::marks(pages);
     let mut destinations = BTreeMap::new();
-    for hit in &hits {
+    for hit in hits.iter().filter(|_| cfg!(feature = "typography")) {
         let _first: &mut Destination = destinations.entry(hit.id).or_insert(hit.destination);
     }
     let mut writer = Writer {
@@ -1141,20 +1141,32 @@ fn catalog_dictionary(
     associated: &[u32],
     document: &Document<'_>,
 ) -> String {
-    let fields = references(&writer.fields.values().copied().collect::<Vec<_>>());
-    let resources = writer.form_font.map_or_else(String::new, |font| {
-        format!(" /DR << /Font << /F0 {font} 0 R >> >> /DA (/F0 0 Tf 0 g)")
-    });
-    let mut body = format!(
-        "<< /Type /Catalog /Pages {parent} 0 R /AcroForm << /SigFlags 3 /Fields [{fields}]{resources} >>"
-    );
+    let mut body =
+        format!("<< /Type /Catalog /Pages {parent} 0 R /AcroForm << /SigFlags 3 /Fields [");
+    body.push_str(&references(
+        &writer.fields.values().copied().collect::<Vec<_>>(),
+    ));
+    body.push(']');
+    if cfg!(feature = "typography")
+        && let Some(font) = writer.form_font
+    {
+        let _written: FmtResult = write!(
+            body,
+            " /DR << /Font << /F0 {font} 0 R >> >> /DA (/F0 0 Tf 0 g)"
+        );
+    }
+    body.push_str(" >>");
     let language = document.extension.language;
-    if !language.is_empty() {
+    if cfg!(feature = "typography") && !language.is_empty() {
         let _written: FmtResult = write!(body, " /Lang ({language})");
     }
     let [title, _, _] = document.metadata;
     if !title.is_empty() {
         body.push_str(" /ViewerPreferences << /DisplayDocTitle true >>");
+    }
+    if !cfg!(feature = "typography") {
+        body.push_str(" >>");
+        return body;
     }
     if let Some(tree) = outline {
         let _written: FmtResult = write!(body, " /Outlines {tree} 0 R /PageMode /UseOutlines");
@@ -1180,7 +1192,7 @@ fn information(document: &Document<'_>) -> String {
         ("Subject", document.extension.subject),
         ("Keywords", document.extension.keywords),
     ] {
-        if !value.is_empty() {
+        if cfg!(feature = "typography") && !value.is_empty() {
             let _written: FmtResult = write!(info, " /{key} {}", unicode_string(value));
         }
     }
@@ -1279,8 +1291,11 @@ mod tests {
     use crate::hyphen::Hyphenator;
     use crate::layout::{Layout, NO_COLOR, Page};
     #[cfg(feature = "typography")]
-    use crate::spec::{Attachment, Document, Extension, Field, FieldKind, Lines, Mark};
-    use crate::spec::{Hyphens, Kind, Node, Run, Section, Style, TextStyle};
+    use crate::spec::{
+        Attachment, Available, Document, Extension, FEATURE_LIGATURES, Field, FieldKind, Lines,
+        Mark,
+    };
+    use crate::spec::{Hyphens, Kind, Node, Run, Section, Style, TextStyle, Wrap};
     use crate::text::FontMetrics;
 
     fn face() -> Face<'static> {
@@ -1318,6 +1333,7 @@ mod tests {
             sides: [0.0; 4],
             text_align: 0,
             width: 120.0,
+            wrap: Wrap::Greedy,
         }
     }
 
@@ -1398,6 +1414,7 @@ mod tests {
         then(&layout.section(section).expect("layout"))
     }
 
+    #[cfg(feature = "typography")]
     fn run(text: &'static str, kind: u8, reference: u32) -> Run<'static> {
         Run {
             kind,
@@ -1410,6 +1427,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "typography")]
     fn node(kind: Kind<'static>) -> Node<'static> {
         Node {
             kind,
@@ -1589,9 +1607,11 @@ mod tests {
     fn leader_fills_toward_a_forward_page_reference_and_ligatures_keep_their_text() {
         let face = face();
         let faces = slice::from_ref(&face);
+        let mut definition = run("Defini\u{e7}\u{e3}o", 0, 0);
+        definition.style.features = FEATURE_LIGATURES;
         let section = page_section(node(Kind::View(vec![
             node(Kind::Text(vec![
-                run("Defini\u{e7}\u{e3}o", 0, 0),
+                definition,
                 run(".", 6, 0),
                 run("intro", 5, 1),
             ])),
@@ -1622,6 +1642,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "typography")]
     #[test]
     fn foreign_language_runs_are_marked_and_raised_runs_use_text_rise() {
         let face = face();
@@ -1677,11 +1698,13 @@ mod tests {
             sections: vec![page_section(Node {
                 kind: Kind::View(vec![
                     node(Kind::Mark(Mark {
+                        _available: Available(()),
                         id: "um",
                         level: 1,
                         title: "Cl\u{e1}usula 1",
                     })),
                     node(Kind::Mark(Mark {
+                        _available: Available(()),
                         id: "um-a",
                         level: 2,
                         title: "Item 1.1",
@@ -1692,6 +1715,7 @@ mod tests {
                     )),
                     Node {
                         kind: Kind::Field(Field {
+                            _available: Available(()),
                             checked: false,
                             kind: FieldKind::Text,
                             lines: Lines::Single,
@@ -1702,6 +1726,7 @@ mod tests {
                         style: field_style,
                     },
                     node(Kind::Field(Field {
+                        _available: Available(()),
                         checked: true,
                         kind: FieldKind::Checkbox,
                         lines: Lines::Single,
@@ -1711,6 +1736,7 @@ mod tests {
                     })),
                     node(Kind::Break),
                     node(Kind::Mark(Mark {
+                        _available: Available(()),
                         id: "dois",
                         level: 1,
                         title: "Cl\u{e1}usula 2",

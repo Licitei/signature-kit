@@ -1,4 +1,6 @@
 use alloc::rc::Rc;
+#[cfg(not(feature = "typography"))]
+use core::convert::Infallible;
 use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
@@ -6,11 +8,16 @@ use signature_kit_pdf_core::failure::{Failure, Outcome};
 use crate::graphic::{self, Graphic};
 use crate::vector::{Drawing, Segment, drawing, segments};
 
-pub(crate) const FEATURE_NO_LIGATURES: u8 = 1;
+pub(crate) const FEATURE_LIGATURES: u8 = 1;
 pub(crate) const FEATURE_NO_KERNING: u8 = 128;
 
 pub(crate) const LANGUAGE_PORTUGUESE: u8 = 1;
 pub(crate) const LANGUAGE_ENGLISH: u8 = 2;
+
+#[cfg(feature = "typography")]
+pub(crate) const AVAILABLE: Option<Available> = Some(Available(()));
+#[cfg(not(feature = "typography"))]
+pub(crate) const AVAILABLE: Option<Available> = None;
 
 #[derive(Debug)]
 pub(crate) struct Document<'data> {
@@ -57,13 +64,29 @@ pub(crate) struct Columns<'data> {
     pub(crate) gap: f64,
 }
 
+#[cfg(feature = "typography")]
+type Gate = ();
+#[cfg(not(feature = "typography"))]
+type Gate = Infallible;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Available(pub(crate) Gate);
+
 #[derive(Debug)]
 pub(crate) struct Mark<'data> {
+    pub(crate) _available: Available,
     pub(crate) id: &'data str,
     pub(crate) level: u8,
     pub(crate) title: &'data str,
 }
 
+#[cfg_attr(
+    not(feature = "typography"),
+    expect(
+        dead_code,
+        reason = "only the typography build parses outline marks and form fields"
+    )
+)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FieldKind {
     Checkbox,
@@ -72,6 +95,7 @@ pub(crate) enum FieldKind {
 
 #[derive(Debug)]
 pub(crate) struct Field<'data> {
+    pub(crate) _available: Available,
     pub(crate) checked: bool,
     pub(crate) kind: FieldKind,
     pub(crate) lines: Lines,
@@ -80,6 +104,13 @@ pub(crate) struct Field<'data> {
     pub(crate) value: &'data str,
 }
 
+#[cfg_attr(
+    not(feature = "typography"),
+    expect(
+        dead_code,
+        reason = "only the typography build parses outline marks and form fields"
+    )
+)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Lines {
     Multiple,
@@ -119,12 +150,26 @@ pub(crate) enum Kind<'data> {
     #[cfg(feature = "typography")]
     Columns(Columns<'data>),
     Drawing(Rc<Drawing>),
+    #[cfg_attr(
+        not(feature = "typography"),
+        expect(
+            dead_code,
+            reason = "only the typography build parses outline marks and form fields"
+        )
+    )]
     Field(Field<'data>),
     Graphic(Graphic<'data>),
     Image(u32, bool),
     Layer(Vec<Node<'data>>),
     Link(&'data str, Vec<Node<'data>>),
     List(f64, Vec<(Node<'data>, Node<'data>)>),
+    #[cfg_attr(
+        not(feature = "typography"),
+        expect(
+            dead_code,
+            reason = "only the typography build parses outline marks and form fields"
+        )
+    )]
     Mark(Mark<'data>),
     Shape(Vec<PathCommand>),
     Table(usize, Vec<Node<'data>>),
@@ -265,6 +310,14 @@ pub(crate) struct Style {
     pub(crate) sides: [f64; 4],
     pub(crate) text_align: u8,
     pub(crate) width: f64,
+    pub(crate) wrap: Wrap,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub(crate) enum Wrap {
+    #[default]
+    Greedy,
+    Pretty,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -528,6 +581,7 @@ impl<'data> Reader<'data> {
                     gap,
                 })
             }
+            #[cfg(feature = "typography")]
             49 => {
                 let id = self.string()?;
                 let level = self.byte()?;
@@ -535,8 +589,14 @@ impl<'data> Reader<'data> {
                 if !reference_allowed(id) || level > 6 {
                     return None;
                 }
-                Kind::Mark(Mark { id, level, title })
+                Kind::Mark(Mark {
+                    _available: Available(()),
+                    id,
+                    level,
+                    title,
+                })
             }
+            #[cfg(feature = "typography")]
             50 => {
                 let kind = match self.byte()? {
                     0 => FieldKind::Text,
@@ -554,6 +614,7 @@ impl<'data> Reader<'data> {
                     return None;
                 }
                 Kind::Field(Field {
+                    _available: Available(()),
                     checked: flags & 2 != 0,
                     kind,
                     lines: if flags & 1 == 0 {
@@ -636,6 +697,11 @@ impl<'data> Reader<'data> {
         let tracking = self.number()?;
         let color = self.word()? & 0x00ff_ffff;
         let text = self.string()?;
+        if cfg!(not(feature = "typography"))
+            && text.as_bytes().windows(2).any(|pair| pair == [0xc2, 0xad])
+        {
+            return None;
+        }
         let reference = if kind == 5 {
             if !reference_allowed(text) {
                 return None;
@@ -708,7 +774,7 @@ impl<'data> Reader<'data> {
 
     fn style(&mut self) -> Option<Style> {
         let flags = self.byte()?;
-        Some(Style {
+        let mut style = Style {
             flags,
             justify: self.byte()?,
             align: self.byte()?,
@@ -735,13 +801,13 @@ impl<'data> Reader<'data> {
                 0.0
             } else {
                 let value = self.number()?;
-                if !(-360.0..=360.0).contains(&value) {
+                if !(-360.0_f64..=360.0_f64).contains(&value) {
                     return None;
                 }
                 value
             },
             sides: if flags & 64 == 0 {
-                [0.0; 4]
+                [0.0_f64; 4]
             } else {
                 let sides = self.edges()?;
                 if sides.iter().any(|side| *side < 0.0_f64) {
@@ -750,16 +816,22 @@ impl<'data> Reader<'data> {
                 sides
             },
             indent: if flags & 64 == 0 { 0.0 } else { self.number()? },
-            hyphens: if flags & 64 == 0 {
-                Hyphens::Manual
-            } else {
-                match self.byte()? {
-                    0 => Hyphens::Manual,
-                    1 => Hyphens::Automatic,
-                    _ => return None,
-                }
-            },
-        })
+            hyphens: Hyphens::Manual,
+            wrap: Wrap::Greedy,
+        };
+        if flags & 64 != 0 {
+            let typography = self.byte()?;
+            if typography > 3 || (cfg!(not(feature = "typography")) && typography != 0) {
+                return None;
+            }
+            if typography & 1 != 0 {
+                style.hyphens = Hyphens::Automatic;
+            }
+            if typography & 2 != 0 {
+                style.wrap = Wrap::Pretty;
+            }
+        }
+        Some(style)
     }
 
     fn take(&mut self, size: usize) -> Option<&'data [u8]> {

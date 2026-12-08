@@ -11,7 +11,9 @@ use crate::graphic::Graphic;
 use crate::hyphen::Hyphenator;
 #[cfg(feature = "typography")]
 use crate::spec::{Balance, Columns};
-use crate::spec::{Field, Hyphens, Kind, Mark, Node, PathCommand, Run, Section, Style, TextStyle};
+use crate::spec::{
+    Field, Hyphens, Kind, Mark, Node, PathCommand, Run, Section, Style, TextStyle, Wrap,
+};
 use crate::text::{FontMetrics, Letter, Line, Typesetter, rejoin};
 use crate::vector::{Drawing, Segment};
 
@@ -107,6 +109,7 @@ pub(crate) struct LineKey {
     runs: Vec<RunKey>,
     text_align: u8,
     width: u64,
+    wrap: Wrap,
 }
 
 #[derive(Debug)]
@@ -2189,6 +2192,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         sides,
         text_align,
         width: requested,
+        wrap,
     } = style;
     #[expect(
         clippy::no_effect_underscore_binding,
@@ -2233,6 +2237,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
             .collect(),
         text_align: *text_align,
         width: width.to_bits(),
+        wrap: *wrap,
     }
 }
 
@@ -2295,6 +2300,7 @@ mod tests {
             sides: [0.0; 4],
             text_align: 0,
             width: 0.0,
+            wrap: Wrap::Greedy,
         }
     }
 

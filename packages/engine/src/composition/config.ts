@@ -75,7 +75,7 @@ export const TextStyleSchema = Schema.Struct({
   ),
   fontKerning: Schema.optional(Schema.Literals(["normal", "none"])),
   fontVariantCaps: Schema.optional(Schema.Literals(["normal", "small-caps", "all-small-caps"])),
-  fontVariantLigatures: Schema.optional(Schema.Literals(["normal", "none"])),
+  fontVariantLigatures: Schema.optional(Schema.Literals(["none", "common-ligatures"])),
   fontVariantNumeric: Schema.optional(Schema.Array(NumericVariant)),
   lang: Schema.optional(Language),
 });
@@ -119,6 +119,7 @@ export const StyleSchema = Schema.Struct({
   wrap: Schema.optional(Schema.Boolean),
   fitSingleLine: Schema.optional(Schema.Boolean),
   hyphens: Schema.optional(Schema.Literals(["auto", "manual"])),
+  textWrap: Schema.optional(Schema.Literals(["wrap", "pretty"])),
 });
 export type Style = typeof StyleSchema.Type;
 
