@@ -83,7 +83,7 @@ it.live(
     Effect.gen(function* () {
       if (!(yield* enabledEnv("SIGNATURE_KIT_ITI_VALIDATE"))) {
         return yield* Effect.die(
-          "Run this suite through `bun run test:validar-iti`; it needs SIGNATURE_KIT_ITI_VALIDATE=1 and network access.",
+          "Run `SIGNATURE_KIT_ITI_VALIDATE=1 bun run test:validar-iti`; this suite posts a synthetic PDF to validar.iti.gov.br and needs network access.",
         );
       }
       const documents = yield* Documents;
