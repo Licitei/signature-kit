@@ -132,8 +132,8 @@ const planned = Effect.fn(function* (design: LetterheadDesign) {
   const context = yield* signatures.placementContext(source);
   const suggestion = Option.getOrUndefined(suggestPlacement(context, { size: stampSize() }));
   if (suggestion?._tag !== "zone") return yield* Effect.die("expected the composed field");
-  const rubrics = rubricPlacements(context, { signaturePages: [suggestion.placement.page] });
-  return { pdf, source, context, suggestion, rubrics };
+  const plan = rubricPlacements(context, { signaturePages: [suggestion.placement.page] });
+  return { pdf, source, context, suggestion, plan, rubrics: plan.placements };
 });
 
 describe.each(LetterheadDesign.literals)("%s letterhead placement", (design) => {
@@ -143,7 +143,8 @@ describe.each(LetterheadDesign.literals)("%s letterhead placement", (design) => 
       Effect.gen(function* () {
         expect(popplerReady, "poppler-utils (pdfsig, pdftoppm) is required").toBe(true);
         yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
-        const { source, context, suggestion, rubrics } = yield* planned(design);
+        const { source, context, suggestion, plan, rubrics } = yield* planned(design);
+        expect(plan.notices).toEqual([]);
         expect(context.textLimited).toBe(false);
         expect(suggestion.zone.name).toBe("assinatura-representante");
         expect(placementWarnings(context, suggestion.placement)).toEqual([]);
@@ -177,7 +178,7 @@ describe.each(LetterheadDesign.literals)("%s letterhead placement", (design) => 
     60_000,
   );
 
-  const ink = awaitingArtZones.has(design) ? it.effect.fails : it.effect;
+  const ink = popplerReady && awaitingArtZones.has(design) ? it.effect.fails : it.effect;
   ink(
     "keeps rubrics off letterhead art",
     () =>

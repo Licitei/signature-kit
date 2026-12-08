@@ -117,6 +117,19 @@ export const PlacementSuggestion = Schema.Union([
 ]);
 export type PlacementSuggestion = typeof PlacementSuggestion.Type;
 
+export const RubricNotice = Schema.Union([
+  Schema.TaggedStruct("textUnknown", { page: PageIndex }),
+  Schema.TaggedStruct("noSpace", { page: PageIndex }),
+  Schema.TaggedStruct("overContent", { placement: SignaturePlacement }),
+]);
+export type RubricNotice = typeof RubricNotice.Type;
+
+export const RubricPlan = Schema.Struct({
+  placements: Schema.Array(SignaturePlacement),
+  notices: Schema.Array(RubricNotice),
+});
+export type RubricPlan = typeof RubricPlan.Type;
+
 export const PlacementCorner = Schema.Literals([
   "bottomRight",
   "bottomLeft",
@@ -922,7 +935,7 @@ export const rubricPlacements = (
     readonly overrides?: ReadonlyArray<SignaturePlacement>;
     readonly avoid?: ReadonlyArray<SignaturePlacement>;
   },
-): ReadonlyArray<SignaturePlacement> => {
+): RubricPlan => {
   const { width, height } = options.size ?? defaultRubricSize;
   const margin = options.safeMargin ?? defaultSafeMargin;
   const offset = (options.signerIndex ?? 0) * (width + anchorGap);
@@ -930,11 +943,11 @@ export const rubricPlacements = (
   const avoid = options.avoid ?? [];
   const indexed = indexContext(context);
   const signaturePages = new Set(options.signaturePages);
-  return context.pages
+  const pages = context.pages
     .filter((page) => !signaturePages.has(page.pageIndex))
-    .flatMap((page) => {
+    .map((page): { readonly placement?: SignaturePlacement; readonly notice?: RubricNotice } => {
       const override = options.overrides?.find((placement) => placement.page === page.pageIndex);
-      if (override !== undefined) return [clampPlacement(page, override, options)];
+      if (override !== undefined) return { placement: clampPlacement(page, override, options) };
       const placed = placedObstacles(indexed.fields(page.pageIndex), page, avoid);
       const zone = [...indexed.zones(page.pageIndex, "rubric")]
         .sort((left, right) =>
@@ -947,8 +960,10 @@ export const rubricPlacements = (
           ? 0
           : (options.signerIndex ?? 0)
       ];
-      if (zone !== undefined) return [{ page: page.pageIndex, rect: normalizeBox(zone.rect) }];
-      if (!indexed.known(page.pageIndex)) return [];
+      if (zone !== undefined)
+        return { placement: { page: page.pageIndex, rect: normalizeBox(zone.rect) } };
+      if (!indexed.known(page.pageIndex))
+        return { notice: { _tag: "textUnknown", page: page.pageIndex } };
       const area = safeArea(page, margin);
       const text = textObstacles(indexed, page);
       const cornerCandidates = corners.map((name) =>
@@ -957,15 +972,18 @@ export const rubricPlacements = (
       const free = (candidate: Visible) => isFree(candidate, text, placed, 0);
       const clear = (candidate: Visible) => placed.every((rect) => !blocks(candidate, rect));
       const sweep = () => edgeSweep(area, width, height);
-      const corner =
-        cornerCandidates.find(free) ??
-        sweep().find(free) ??
-        cornerCandidates.find(clear) ??
-        sweep().find(clear);
-      return corner === undefined
-        ? []
-        : [{ page: page.pageIndex, rect: fromVisible(page, corner) }];
+      const spot = cornerCandidates.find(free) ?? sweep().find(free);
+      if (spot !== undefined)
+        return { placement: { page: page.pageIndex, rect: fromVisible(page, spot) } };
+      const crowded = cornerCandidates.find(clear) ?? sweep().find(clear);
+      if (crowded === undefined) return { notice: { _tag: "noSpace", page: page.pageIndex } };
+      const placement = { page: page.pageIndex, rect: fromVisible(page, crowded) };
+      return { placement, notice: { _tag: "overContent", placement } };
     });
+  return {
+    placements: pages.flatMap(({ placement }) => (placement === undefined ? [] : [placement])),
+    notices: pages.flatMap(({ notice }) => (notice === undefined ? [] : [notice])),
+  };
 };
 
 export const rubricPlacementsFor = (
@@ -977,16 +995,14 @@ export const rubricPlacementsFor = (
     readonly corners?: ReadonlyArray<PlacementCorner>;
     readonly avoid?: ReadonlyArray<SignaturePlacement>;
   },
-): ReadonlyArray<ReadonlyArray<SignaturePlacement>> =>
-  Arr.makeBy(Math.max(0, options.signers), (index) => index).reduce<
-    ReadonlyArray<ReadonlyArray<SignaturePlacement>>
-  >(
+): ReadonlyArray<RubricPlan> =>
+  Arr.makeBy(Math.max(0, options.signers), (index) => index).reduce<ReadonlyArray<RubricPlan>>(
     (chosen, signerIndex) => [
       ...chosen,
       rubricPlacements(context, {
         ...options,
         signerIndex,
-        avoid: [...(options.avoid ?? []), ...chosen.flat()],
+        avoid: [...(options.avoid ?? []), ...chosen.flatMap(({ placements }) => placements)],
       }),
     ],
     [],

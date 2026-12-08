@@ -51,7 +51,7 @@ it.effect(
           signers: 4,
         });
         const signaturePages = suggestions.map(({ placement }) => placement.page);
-        const rubrics = rubricPlacements(context, { signaturePages });
+        const rubrics = rubricPlacements(context, { signaturePages }).placements;
         const warnings = suggestions.flatMap(({ placement }) =>
           placementWarnings(context, placement),
         );

@@ -72,7 +72,9 @@ describe("placement context extraction", () => {
         expect(limited.textPages).toEqual([]);
         expect(limited.text).toEqual([]);
         expect(Option.isNone(suggestPlacement(limited, { size: stampSize() }))).toBe(true);
-        expect(rubricPlacements(limited, { signaturePages: [1] })).toEqual([]);
+        expect(rubricPlacements(limited, { signaturePages: [1] }).notices).toEqual([
+          { _tag: "textUnknown", page: 0 },
+        ]);
         const first = yield* signatures.placementContext(source, [0]);
         expect(first.textLimited).toBe(false);
         expect(first.textPages).toEqual([0]);
@@ -80,9 +82,9 @@ describe("placement context extraction", () => {
         const merged = mergePlacementContext(limited, first);
         expect(merged.textPages).toEqual([0]);
         expect(merged.textLimited).toBe(true);
-        expect(rubricPlacements(merged, { signaturePages: [1] }).map(({ page }) => page)).toEqual([
-          0,
-        ]);
+        expect(
+          rubricPlacements(merged, { signaturePages: [1] }).placements.map(({ page }) => page),
+        ).toEqual([0]);
       }).pipe(Effect.provide(layer)),
     60_000,
   );

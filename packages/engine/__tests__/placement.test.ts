@@ -477,7 +477,10 @@ describe("placement suggestions", () => {
   it("does not place on pages whose text was not extracted", () => {
     const unknown: PlacementContext = { ...contract, text: [], textPages: [], textLimited: true };
     expect(Option.isNone(suggestPlacement(unknown, { size }))).toBe(true);
-    expect(rubricPlacements(unknown, { signaturePages: [1] })).toEqual([]);
+    expect(rubricPlacements(unknown, { signaturePages: [1] })).toEqual({
+      placements: [],
+      notices: [{ _tag: "textUnknown", page: 0 }],
+    });
     const partial = mergePlacementContext(
       { ...contract, text: [], textPages: [], textLimited: false },
       { ...contract, text: contract.text.filter(({ page }) => page === 1), textPages: [1] },
@@ -486,7 +489,7 @@ describe("placement suggestions", () => {
     const suggestion = Option.getOrUndefined(suggestPlacement(partial, { size }));
     expect(suggestion?._tag).toBe("anchor");
     expect(suggestion?.placement.page).toBe(1);
-    expect(rubricPlacements(partial, { signaturePages: [1] })).toEqual([]);
+    expect(rubricPlacements(partial, { signaturePages: [1] }).placements).toEqual([]);
   });
 
   it("keeps planning bounded on dense hostile pages", () => {
@@ -559,10 +562,11 @@ describe("letterhead and field zones", () => {
     if (placement === undefined) return expect.fail("missing placement");
     expect(placement.rect[3]).toBeLessThanOrEqual(792 - 72);
     expect(placementWarnings(plain, placement)).toEqual([]);
-    expect(rubricPlacements(zoned, { signaturePages: [1], signerIndex: 1 })).toEqual([
-      { page: 0, rect: [500, 60, 572, 90] },
-    ]);
-    expect(rubricPlacements(zoned, { signaturePages: [1] })).toEqual([
+    expect(rubricPlacements(zoned, { signaturePages: [1], signerIndex: 1 })).toEqual({
+      placements: [{ page: 0, rect: [500, 60, 572, 90] }],
+      notices: [],
+    });
+    expect(rubricPlacements(zoned, { signaturePages: [1] }).placements).toEqual([
       { page: 0, rect: [420, 60, 492, 90] },
     ]);
   });
@@ -578,20 +582,50 @@ describe("rubrics", () => {
       textLimited: false,
       zones: [],
     };
-    const rubrics = rubricPlacements(context, { signaturePages: [2] });
+    const { placements: rubrics, notices } = rubricPlacements(context, { signaturePages: [2] });
+    expect(notices).toEqual([]);
     expect(rubrics.map(({ page: index }) => index)).toEqual([0, 1]);
     const [first, second] = rubrics;
     if (first === undefined || second === undefined) return expect.fail("missing rubrics");
     expect(placementWarnings(context, first)).toEqual([]);
     expect(visibleOf(letter, second)).toEqual([522, 744, 594, 774]);
-    const second2 = rubricPlacements(context, { signaturePages: [2], signerIndex: 1 });
+    const second2 = rubricPlacements(context, { signaturePages: [2], signerIndex: 1 }).placements;
     expect(visibleOf(letter, second2[1] ?? second)).toEqual([446, 744, 518, 774]);
     const moved = rubricPlacements(context, {
       signaturePages: [2],
       overrides: [{ page: 1, rect: [100, 100, 172, 130] }],
-    });
+    }).placements;
     expect(moved[1]).toEqual({ page: 1, rect: [100, 100, 172, 130] });
-    expect(rubricPlacements({ ...context, pages: [letter] }, { signaturePages: [0] })).toEqual([]);
+    expect(rubricPlacements({ ...context, pages: [letter] }, { signaturePages: [0] })).toEqual({
+      placements: [],
+      notices: [],
+    });
+  });
+
+  it("reports pages it could not rubricate or had to rubricate over content", () => {
+    const crowded: PlacementContext = {
+      pages: [0, 1].map((pageIndex) => ({ ...letter, pageIndex })),
+      text: Array.from({ length: 80 }, (_, row) => textAt(0, `Linha ${row}`, 0, row * 10, 612)),
+      textPages: [0, 1],
+      textLimited: false,
+      fields: [],
+      zones: [],
+    };
+    const crowdedPlan = rubricPlacements(crowded, { signaturePages: [1] });
+    const [placed] = crowdedPlan.placements;
+    if (placed === undefined) return expect.fail("expected a rubric over content");
+    expect(crowdedPlan.notices).toEqual([{ _tag: "overContent", placement: placed }]);
+    expect(placementWarnings(crowded, placed).some(({ _tag }) => _tag === "textOverlap")).toBe(
+      true,
+    );
+    const blocked = rubricPlacements(
+      { ...crowded, text: [] },
+      { signaturePages: [1], avoid: [{ page: 0, rect: [0, 0, 612, 792] }] },
+    );
+    expect(blocked).toEqual({ placements: [], notices: [{ _tag: "noSpace", page: 0 }] });
+    expect(
+      rubricPlacements({ ...crowded, textPages: [1] }, { signaturePages: [1] }).notices,
+    ).toEqual([{ _tag: "textUnknown", page: 0 }]);
   });
 });
 
@@ -679,7 +713,8 @@ describe("rubrics for several signers", () => {
   it.each([2, 3, 6])("keeps %i signers' rubrics apart and off text", (signers) => {
     const rubrics = rubricPlacementsFor(contract, { signaturePages: [1], signers });
     expect(rubrics).toHaveLength(signers);
-    const all = rubrics.flat();
+    expect(rubrics.flatMap(({ notices }) => notices)).toEqual([]);
+    const all = rubrics.flatMap(({ placements }) => placements);
     expect(all).toHaveLength(signers);
     for (const rubric of all) {
       expect(rubric.page).toBe(0);
