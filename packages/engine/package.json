@@ -173,7 +173,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@typeonce/effect-machine": "0.47.1",
     "effect": "4.2.1"
   },
   "devDependencies": {

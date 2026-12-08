@@ -124,8 +124,8 @@ Delivery order is fixed:
 - RPC is Effect `RpcGroup` with Schema-encoded requests, typed errors and a
   protocol version handshake. Abrupt worker death surfaces as a typed failure;
   orderly shutdown drains in-flight work.
-- Batches use `@typeonce/effect-machine` (`Machine.start`, local runtime) for the
-  batch state machine, `Queue.bounded` for admission with a separate byte budget,
+- Batches keep their lifecycle in a `Ref` checked against a total transition
+  table (an invalid event fails with `batchTransition`), `Queue.bounded` for admission with a separate byte budget,
   and a `Stream` of `{ snapshot, seq }` events per observer.
 - Telemetry: Effect spans across UI → RPC → worker → queue → WASM → crypto, with
   an attribute allowlist (no document bytes, file names, CPF/CNPJ, fingerprints,
