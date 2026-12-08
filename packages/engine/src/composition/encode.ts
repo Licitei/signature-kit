@@ -428,7 +428,9 @@ class Encoder {
             : value.kind === "leader"
               ? (value.character ?? ".")
               : "";
-    if (extended || kind > 4 || text.includes("\u00ad")) this.full = true;
+    if (bits !== 0 || rise !== 0 || note !== 0 || kind > 4 || text.includes("\u00ad")) {
+      this.full = true;
+    }
     wire.byte(
       kind | (extended ? 32 : 0) | (decoration === 0 ? 0 : 128) | (href === undefined ? 0 : 64),
     );
@@ -888,7 +890,7 @@ const extension = Effect.fnUntraced(function* (
     metadata.keywords !== undefined ||
     metadata.language !== undefined;
   if (!extended) return;
-  encoder.full = true;
+  if (encoder.notes.length > 0 || attachments.length > 0) encoder.full = true;
   const { wire } = encoder;
   wire.bytes(utf8.encode("SKX1"));
   wire.text(metadata.subject ?? "");

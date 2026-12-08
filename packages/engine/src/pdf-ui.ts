@@ -164,7 +164,7 @@ export class HeadingElement<out Msg, out R = never> extends PdfElement<Msg, R, "
   level(value: number): this {
     return this.prop("level", value);
   }
-  outline(value: string): this {
+  outline(value: string | boolean): this {
     return this.prop("outline", value);
   }
 }
@@ -657,6 +657,12 @@ const lower = (
               id: props.id ?? slug(title),
               level,
               title: title.trim(),
+              [headingMark]:
+                props.outline === true || typeof props.outline === "string"
+                  ? "outline"
+                  : props.id === undefined
+                    ? "style"
+                    : "anchor",
             },
             { kind: "text", style: { ...headingStyle(level), ...style }, runs },
           ],
@@ -809,6 +815,31 @@ const fillToc = (value: unknown, entries: readonly Entry[]): unknown => {
   return next;
 };
 
+const headingMark = "~heading";
+const nested = ["children", "items", "header", "rows", "body", "footer", "background", "firstPage"];
+
+const hasToc = (value: unknown): boolean => {
+  if (Array.isArray(value)) return value.some(hasToc);
+  if (!Predicate.isReadonlyObject(value)) return false;
+  const node = record(value);
+  return node.kind === "toc" || nested.some((key) => hasToc(node[key]));
+};
+
+const settle = (value: unknown, toc: boolean): unknown => {
+  if (Array.isArray(value)) {
+    return value.map((item) => settle(item, toc)).filter((item) => item !== undefined);
+  }
+  if (!Predicate.isReadonlyObject(value)) return value;
+  const { [headingMark]: role, ...node } = record(value);
+  if (role === "style" && !toc) return undefined;
+  if (role === "anchor" && !toc) return { ...node, level: 0 };
+  const next: Record<string, unknown> = { ...node };
+  for (const key of nested) {
+    if (key in node) next[key] = settle(node[key], toc);
+  }
+  return next;
+};
+
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
 export const lowerTree = Effect.fn("lowerTree")(function* (nodes: ReadonlyArray<Tree>) {
@@ -821,10 +852,12 @@ export const lowerTree = Effect.fn("lowerTree")(function* (nodes: ReadonlyArray<
     if (node.tag !== "page") return yield* invalid(`<${node.tag}> must be inside a page`);
     pages.push(yield* section(node));
   }
+  const toc = hasToc(pages);
+  const settled = pages.map((page) => settle(page, toc));
   const entries: Entry[] = [];
-  for (const page of pages) visit(record(page).body, entries);
+  for (const page of settled) visit(record(page).body, entries);
   return yield* Schema.decodeUnknownEffect(DocumentSchema, { onExcessProperty: "error" })({
-    pages: pages.map((page) => {
+    pages: settled.map((page) => {
       const value = record(page);
       return { ...value, body: fillToc(value.body, entries) };
     }),
