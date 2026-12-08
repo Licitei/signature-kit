@@ -63,23 +63,14 @@ export type {
 } from "./composition/config.js";
 export { listLabel, rasterImage } from "./composition/encode.js";
 export {
-  CellGrid,
-  cellNoise,
   ContourLines,
-  DimensionLine,
   DotGrid,
-  FeedHoles,
   fractalNoise,
   GridLines,
   HalftoneDots,
   LineField,
-  Misregister,
   noiseProfile,
   PixelGrid,
-  RegistrationMarks,
-  RuleLine,
-  Ruler,
-  sphereShade,
   StepBlocks,
   WindowFrame,
 } from "./composition/patterns.js";

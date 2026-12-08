@@ -196,148 +196,11 @@ export const brief = (name: string) => {
   return words.join(" ").replace(/[.,;]+$/, "");
 };
 
-export const Title = <M>(h: H<M>, brand: Brand, size: number, width: number, style: Style = {}) => {
-  const { length } = brand.name;
-  return h.text
-    .style({
-      family: brandHeading(brand),
-      fontWeight: 700,
-      lineHeight: 1.06,
-      color: "ink",
-      width,
-      ...(length <= 48
-        ? { fontSize: size, fitSingleLine: true, fitMinScale: 0.3 }
-        : { fontSize: Math.min(size * 0.62, Math.max(11.5, (width * 2.1) / (0.54 * length))) }),
-      ...style,
-    })
-    .children(brand.name);
-};
-
-export const Plate = <M>(
-  h: H<M>,
-  brand: Brand,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-) =>
-  brand.logo === undefined
-    ? undefined
-    : h.view
-        .style({ ...at(x, y, width, height), justify: "center", align: "end" })
-        .children(Logo(h, brand.logo, width, height));
-
-export const Foot = <M>(h: H<M>, brand: Brand, style: Style = {}, rule: Style = {}) =>
-  h.footer
-    .style({ margin: [14, 0, 0, 0], ...style })
-    .children(Hairline(h, { margin: [0, 0, 8, 0], ...rule }), Footer(h, brand));
-
-export const NarrowFoot = <M>(h: H<M>, brand: Brand, style: Style = {}, rule: Style = {}) =>
-  h.footer
-    .style({ margin: [14, 0, 0, 0], gap: 1, ...style })
-    .children(
-      Hairline(h, { margin: [0, 0, 7, 0], ...rule }),
-      Legal(h, brand),
-      Address(h, brand),
-      Contacts(h, brand),
-      PageOf(h, { textAlign: "right", margin: [-10, 0, 0, 0] }),
-    );
-
-export const Meta = <M>(h: H<M>, brand: Brand, style: Style = {}, text: Style = {}) =>
-  h.row
-    .style({ gap: 14, align: "start", ...style })
-    .children(
-      h.view
-        .style({ basis: 1, grow: 1, gap: 1.5 })
-        .children(
-          Cnpj(h, brand, { color: "ink", fontWeight: 600, ...text }),
-          Address(h, brand, text),
-        ),
-      h.view
-        .style({ basis: 1, grow: 1, gap: 1.5 })
-        .children(...ContactLines(h, brand, { textAlign: "right", ...text })),
-    );
-
 export const photoSource = (photo: Uint8Array): DitherArt["source"] => ({
   kind: "image",
   bytes: photo,
   fit: "cover",
 });
-
-export const MONO = { family: "Plex Mono" } satisfies Style;
-
-export const flat = <M>(h: H<M>, box: Style, color: string, cell: number) =>
-  Art(h, box, {
-    source: { kind: "linear" },
-    palette: [color, WHITE],
-    method: "bayer2",
-    cell,
-    contrast: -1,
-    knockout: true,
-  });
-
-export const MetaCell = <M>(
-  h: H<M>,
-  label: string,
-  value: View.Content<M> | undefined,
-  style: Style = {},
-) =>
-  h.view
-    .style({
-      basis: 1,
-      grow: 1,
-      borderColor: "ink",
-      borderWidth: 0.5,
-      padding: [4, 6, 5, 6],
-      margin: [0, -0.5, -0.5, 0],
-      gap: 1.5,
-      ...style,
-    })
-    .children(
-      h.text
-        .style({ ...MONO, fontSize: 5.6, fontWeight: 700, letterSpacing: 1.1, color: "muted" })
-        .children(label),
-      value,
-    );
-
-export const MetaValue = <M>(h: H<M>, text: string | undefined, style: Style = {}) =>
-  h.text
-    .style({
-      ...MONO,
-      fontSize: 7.8,
-      color: "ink",
-      fitSingleLine: true,
-      fitMinScale: 0.5,
-      ...style,
-    })
-    .children(text ?? "-");
-
-export const LabelTag = <M>(
-  h: H<M>,
-  label: string,
-  value: string | undefined,
-  color: string,
-  text: Style = {},
-) =>
-  value === undefined
-    ? undefined
-    : h.row
-        .style({ gap: 6, align: "center" })
-        .children(
-          h.view
-            .style({ background: color, padding: [1.5, 4, 1.5, 4], shrink: 0 })
-            .children(
-              h.text
-                .style({ ...MONO, fontSize: 5.8, fontWeight: 700, letterSpacing: 1, color: WHITE })
-                .children(label),
-            ),
-          h.text
-            .style({ ...MONO, fontSize: 7.4, color: "ink", basis: 1, grow: 1, ...text })
-            .children(value),
-        );
-
-export const Caption = <M>(h: H<M>, style: Style = {}) =>
-  h.text.style({ ...MONO, fontSize: 7, color: "muted", letterSpacing: 0.3, ...style });
 
 export const halves = (text: string): readonly string[] => {
   const words = text.split(/\s+/);
@@ -372,42 +235,6 @@ export const PixelText = <M>(
     gamma: 10,
   });
 
-export const OutlinedPixels = <M>(
-  h: H<M>,
-  origin: readonly [number, number],
-  size: readonly [number, number],
-  source: GlyphArt["source"],
-  pitch: number,
-  color: string,
-  paper: string = WHITE,
-) => [
-  ...[
-    [-1, 0],
-    [1, 0],
-    [0, -1],
-    [0, 1],
-  ].map(([dx = 0, dy = 0]) =>
-    PixelText(
-      h,
-      at(origin[0] + dx * pitch, origin[1] + dy * pitch, size[0], size[1]),
-      source,
-      pitch,
-      color,
-    ),
-  ),
-  PixelText(
-    h,
-    at(origin[0], origin[1], size[0], size[1]),
-    source,
-    pitch,
-    paper,
-    { kind: "squares" },
-    pitch + 0.2,
-  ),
-];
-
-export const headline = (name: string, limit = 48) => (name.length <= limit ? name : brief(name));
-
 export const Poster = <M>(
   h: H<M>,
   lines: ReadonlyArray<string>,
@@ -433,7 +260,43 @@ export const Poster = <M>(
     ),
   );
 
-export const LegalName = <M>(h: H<M>, brand: Brand, shown: string, style: Style = {}) =>
-  shown.toLocaleUpperCase("pt-BR") === brand.name.toLocaleUpperCase("pt-BR")
-    ? undefined
-    : h.text.style({ fontSize: 8.5, lineHeight: 1.3, color: "ink", ...style }).children(brand.name);
+export const footTop = (height: number) => TALL - EDGE - height;
+
+export const footMargin = (height: number, gap = 26) => EDGE + height + gap;
+
+export const Imprint = <M>(
+  h: H<M>,
+  brand: Brand,
+  box: Style,
+  text: Style = {},
+  quiet: Style = text,
+) => {
+  const small = { fontSize: 7, lineHeight: 0.92 } satisfies Style;
+  return h.row
+    .style({ gap: 22, align: "start", ...box })
+    .children(
+      h.view
+        .style({ basis: 1, grow: 1.5 })
+        .children(
+          Note(h, { ...small, color: "ink", fontWeight: 600, ...text }).children(brand.name),
+          Cnpj(h, brand, { ...small, ...quiet }),
+        ),
+      h.view.style({ basis: 1, grow: 1.25 }).children(Address(h, brand, { ...small, ...quiet })),
+      h.view
+        .style({ basis: 1, grow: 1 })
+        .children(
+          ...ContactLines(h, brand, { ...small, textAlign: "right", ...quiet }),
+          PageOf(h, { ...small, textAlign: "right", ...text }),
+        ),
+    );
+};
+
+export const Byline = <M>(h: H<M>, brand: Brand, box: Style = {}, text: Style = {}) =>
+  h.row
+    .style({ gap: 16, align: "center", ...box })
+    .children(
+      h.view
+        .style({ basis: 1, grow: 1 })
+        .children(Tagline(h, brand, { fontSize: 10.5, color: "ink", ...text })),
+      brand.logo === undefined ? undefined : Logo(h, brand.logo, 120, 26),
+    );

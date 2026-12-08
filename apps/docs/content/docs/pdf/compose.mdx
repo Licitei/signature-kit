@@ -227,12 +227,8 @@ Os geradores abaixo devolvem formas para um `Drawing`. Não há imagem no PDF.
 | `DotGrid`, `LineField`, `GridLines` | Malhas de pontos, hachuras em qualquer ângulo e grades. |
 | `ContourLines`, `HalftoneDots` | Curvas de nível de um campo e retícula vetorial guiada por uma função de tom. |
 | `PixelGrid` | Grade de pontos ou quadrados acesos por uma função `lit(coluna, linha)`. Com `noiseProfile` desenha silhuetas e horizontes. |
-| `CellGrid` | Grade de células contornadas com algumas preenchidas, para figuras técnicas. |
 | `StepBlocks` | Mosaico de blocos em degraus ancorado em um canto. |
 | `WindowFrame` | Moldura de janela com barra de título listrada, caixa de fechar, barra de status e rolagem. |
-| `FeedHoles` | Furos de tração e picote de formulário contínuo. |
-| `Ruler`, `RuleLine` | Régua graduada e filetes contínuos, tracejados ou pontilhados. |
-| `Misregister` | Duas tintas sobrepostas com multiply e desalinhamento de registro. |
 
 ```ts
 import { ContourLines, DotGrid, Drawing, HalftoneDots } from "@signature-kit/engine/compose";

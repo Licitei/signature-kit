@@ -7,20 +7,15 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  CellGrid,
   compose,
   Dither,
   Document,
   Drawing,
-  FeedHoles,
   Glyphs,
   Layer,
-  Misregister,
   noiseProfile,
   Page,
   PixelGrid,
-  RuleLine,
-  Ruler,
   StepBlocks,
   Text,
   WindowFrame,
@@ -198,12 +193,23 @@ it.effect.skipIf(!available)(
     Effect.gen(function* () {
       const { text, pixel } = yield* render([
         Layer([
-          Drawing(
-            Misregister({ size: [100, 100], colors: ["#ff0000", "#0000ff"], offset: [20, 20] }),
+          Dither(
             {
-              width: 120,
-              height: 120,
+              source: { kind: "linear" },
+              palette: ["#0000ff", "#0000ff"],
+              blend: "multiply",
+              cell: 2,
             },
+            { width: 100, height: 100 },
+          ),
+          Dither(
+            {
+              source: { kind: "linear" },
+              palette: ["#ff0000", "#ff0000"],
+              blend: "multiply",
+              cell: 2,
+            },
+            { width: 100, height: 100, margin: [20, 0, 0, 20] },
           ),
           Dither(
             {
@@ -247,7 +253,7 @@ it.effect.skipIf(!available)(
       expect(Math.min(...profile)).toBeGreaterThanOrEqual(0);
       expect(Math.max(...profile)).toBeLessThanOrEqual(5);
       expect(noiseProfile({ count: 20, levels: 5, seed: 3 })).toEqual(profile);
-      const { text, pixel, count } = yield* render([
+      const { text, pixel } = yield* render([
         Layer([
           Drawing(
             [
@@ -275,42 +281,10 @@ it.effect.skipIf(!available)(
             ],
             { width: 100, height: 30 },
           ),
-          Drawing(
-            CellGrid({
-              columns: 4,
-              rows: 2,
-              size: 16,
-              gap: 4,
-              stroke: "#000000",
-              lit: [{ cell: 5, fill: "#00aa00" }],
-            }),
-            { width: 80, height: 40, margin: [40, 0, 0, 0] },
-          ),
           Drawing(StepBlocks({ steps: [3, 2, 1], unit: 20, fills: ["#aa00aa"] }), {
             width: 60,
             height: 60,
             margin: [40, 0, 0, 140],
-          }),
-          Drawing(
-            RuleLine({ length: 200, color: "#000000", weight: 2, style: "dashed", pitch: 20 }),
-            {
-              width: 200,
-              height: 4,
-              margin: [120, 0, 0, 0],
-            },
-          ),
-          Drawing(
-            RuleLine({ length: 200, color: "#000000", weight: 4, style: "dotted", pitch: 10 }),
-            {
-              width: 200,
-              height: 8,
-              margin: [140, 0, 0, 0],
-            },
-          ),
-          Drawing(Ruler({ length: 190, color: "#000000", width: 1 }), {
-            width: 200,
-            height: 14,
-            margin: [170, 0, 0, 5],
           }),
         ]),
       ]);
@@ -320,21 +294,15 @@ it.effect.skipIf(!available)(
       expect(pixel(45, 15)).toBe("255,255,255");
       expect(pixel(5, 25)).toBe("0,0,255");
       expect(pixel(15, 25)).toBe("255,255,255");
-      expect(pixel(30, 70)).toBe("0,170,0");
-      expect(pixel(10, 70)).toBe("255,255,255");
       expect(pixel(190, 50)).toBe("170,0,170");
       expect(pixel(150, 50)).toBe("170,0,170");
       expect(pixel(150, 90)).toBe("255,255,255");
       expect(pixel(190, 90)).toBe("170,0,170");
-      expect(pixel(5, 122)).toBe("0,0,0");
-      expect(pixel(17, 122)).toBe("255,255,255");
-      expect(count("0,0,0", [0, 140, 200, 150])).toBeGreaterThan(100);
-      expect(count("0,0,0", [0, 168, 200, 186])).toBeGreaterThan(60);
     }).pipe(Effect.provide(layer)),
 );
 
 for (const size of ["A4", "Letter", [612, 936]] satisfies ReadonlyArray<ComposePage["size"]>)
-  it.effect.skipIf(!available)(`frames a ${String(size)} page as a window with feed holes`, () =>
+  it.effect.skipIf(!available)(`frames a ${String(size)} page as a window`, () =>
     Effect.gen(function* () {
       const [wide, tall] = size === "A4" ? [595.28, 841.89] : size === "Letter" ? [612, 792] : size;
       const box: readonly [number, number] = [wide - 32, tall - 32];
@@ -342,11 +310,6 @@ for (const size of ["A4", "Letter", [612, 936]] satisfies ReadonlyArray<ComposeP
         [
           Layer([
             Drawing(WindowFrame({ size: box, bar: 26, status: 40, scroll: 12, color: "#000000" }), {
-              width: box[0],
-              height: box[1],
-              margin: [16, 0, 0, 16],
-            }),
-            Drawing(FeedHoles({ size: box, strip: 23, color: "#0000ff", width: 1 }), {
               width: box[0],
               height: box[1],
               margin: [16, 0, 0, 16],
@@ -364,7 +327,6 @@ for (const size of ["A4", "Letter", [612, 936]] satisfies ReadonlyArray<ComposeP
       expect(text.includes("/Width 100 /Height 20")).toBe(true);
       expect(pixel(8, 8)).toBe("255,255,255");
       expect(pixel(16, Math.round(tall / 2))).toBe("0,0,0");
-      expect(count("0,0,255", [16, 16, 60, 200])).toBeGreaterThan(40);
       expect(count("0,0,0", [0, 0, 15, height])).toBe(0);
     }).pipe(Effect.provide(layer)),
   );

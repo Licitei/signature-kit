@@ -5,24 +5,21 @@ import {
   at,
   Bar,
   BLACK,
+  brief,
+  Byline,
   EDGE,
-  Foot,
+  footMargin,
+  footTop,
   FULL,
-  halves,
-  headline,
+  Imprint,
   inks,
   INNER,
-  LegalName,
-  Meta,
   photoSource,
-  Plate,
   Poster,
   put,
   Running,
   SIDE,
-  Tagline,
   WHITE,
-  WIDE,
 } from "../pdf-letterhead-parts.js";
 import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
@@ -33,29 +30,33 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
   const mid = mixColor(ink.primary, WHITE, 0.4);
   const tones = [sky, mid, WHITE];
   const cell = 1.3;
-  const scene = (height: number, fade: boolean) => {
-    const dissolve = fade ? { fade: { angle: 90, from: 0.6, to: 0.93 } } : {};
-    const box = at(EDGE, EDGE, FULL, height);
-    return artwork.photo === undefined
+  const tall = 252;
+  const foot = 122;
+  const base = 58;
+  const shown = brief(brand.name);
+  const sky_ = at(EDGE, EDGE, FULL, tall);
+  const dissolve = { fade: { angle: 90, from: 0.52, to: 0.96 } };
+  const hero =
+    artwork.photo === undefined
       ? [
-          Art(h, box, {
+          Art(h, sky_, {
             source: { kind: "linear", angle: 90 },
             palette: tones,
             cell,
             gamma: 1.25,
             ...dissolve,
           }),
-          Art(h, at(EDGE, EDGE + height * 0.46, FULL, height * 0.54), {
+          Art(h, at(EDGE, EDGE + tall * 0.42, FULL, tall * 0.58), {
             source: { kind: "noise", seed: 23, scale: 340, octaves: 5, bands: 5 },
             palette: [sky, WHITE],
             cell,
             contrast: 1.4,
             brightness: 0.2,
             knockout: true,
-            fade: { angle: 90, from: fade ? 0.2 : 0.9, to: fade ? 0.78 : 1 },
+            fade: { angle: 90, from: 0.15, to: 0.8 },
           }),
-          Art(h, box, {
-            source: { kind: "radial", center: [0.72, 0.5], radius: (0.2 * height) / 300 + 0.04 },
+          Art(h, sky_, {
+            source: { kind: "radial", center: [0.76, 0.46], radius: 0.2 },
             palette: [ink.second, WHITE],
             cell,
             gamma: 4,
@@ -64,10 +65,10 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
           }),
         ]
       : [
-          Art(h, box, { source: photoSource(artwork.photo), palette: tones, cell, ...dissolve }),
+          Art(h, sky_, { source: photoSource(artwork.photo), palette: tones, cell, ...dissolve }),
           artwork.highlights === undefined
             ? undefined
-            : Art(h, box, {
+            : Art(h, sky_, {
                 source: photoSource(artwork.highlights),
                 palette: [ink.second, WHITE],
                 cell,
@@ -76,46 +77,51 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
                 ...dissolve,
               }),
         ];
-  };
-  const shown = headline(brand.name);
+  const ground = [
+    Art(h, at(EDGE, footTop(foot), FULL, foot - base), {
+      source: { kind: "linear", angle: 270 },
+      palette: [sky, WHITE],
+      cell,
+      gamma: 2.2,
+      knockout: true,
+    }),
+    Bar(h, { ...at(EDGE, footTop(base), FULL, base), background: sky }),
+    Imprint(
+      h,
+      brand,
+      put(SIDE, footTop(base) + 9, INNER),
+      { color: WHITE },
+      { color: mixColor(sky, WHITE, 0.72) },
+    ),
+  ];
+  const top = tall - 44;
   return {
-    margins: [84, SIDE, 34, SIDE],
-    firstMargins: [shown === brand.name ? 446 : 462, SIDE, 34, SIDE],
+    margins: [86, SIDE, footMargin(foot), SIDE],
+    firstMargins: [top + 138, SIDE, footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(
-          ...scene(312, true),
-          Poster(
-            h,
-            halves(shown),
-            INNER,
-            62,
-            { family: "Geist", color: sky, letterSpacing: -1.6 },
-            { ...at(SIDE, 264, INNER, 124), justify: "end" },
-          ),
+          ...hero,
           h.view
-            .style({ ...put(SIDE, 398, INNER - 150), gap: 2 })
+            .style({ ...put(SIDE, top, INNER), gap: 8 })
             .children(
-              LegalName(h, brand, shown, { fontWeight: 600 }),
-              Tagline(h, brand, { fontSize: 9.5, color: "ink" }),
+              Poster(h, [shown], INNER, 84, { family: "Geist", color: sky, letterSpacing: -2.6 }),
+              Byline(h, brand),
             ),
-          Plate(h, brand, WIDE - SIDE - 130, 392, 130, 30),
-          Bar(h, { ...at(SIDE, shown === brand.name ? 428 : 446, INNER, 1.4), background: sky }),
-          Bar(h, { ...at(SIDE, shown === brand.name ? 428 : 446, 56, 4), background: ink.second }),
+          ...ground,
         ),
       ),
       h.background(
         h.layer(
-          ...scene(30, false),
+          Bar(h, { ...at(SIDE, 42, 22, 3), background: ink.second }),
           Running(
             h,
             { ...brand, name: shown },
-            { ...put(SIDE, 56, INNER), color: sky, fontWeight: 700 },
+            { ...put(SIDE, 52, INNER), color: sky, fontWeight: 700 },
           ),
+          ...ground,
         ),
       ),
-      h.firstHeader.style({ margin: [0, 0, 22, 0] }).children(Meta(h, brand)),
-      Foot(h, brand, {}, { background: sky, height: 0.8 }),
     ],
   };
 };
