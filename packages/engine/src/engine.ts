@@ -584,7 +584,7 @@ export const pdfEngineLayer = Layer.effectContext(
     const core = Option.getOrUndefined(yield* Effect.serviceOption(SigningPdfCore)) ?? tools;
     if (core === undefined) return yield* Effect.die("Missing the PDF signing core");
     const useTools: Effect.Effect<PdfCoreService, LocalError | PdfCoreError> =
-      tools ?? Effect.fail(new LocalError({ code: "operationUnavailable" }));
+      tools ?? Effect.failSync(() => new LocalError({ code: "operationUnavailable" }));
     const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
     const lock = withQueueTiming(yield* Semaphore.make(1), telemetry, "local.queue.pdf");
     const cache = yield* ScopedCache.makeWith({
