@@ -1106,6 +1106,9 @@ impl<'ctx> Scanner<'ctx> {
             self.structure.valid = false;
             return true;
         }
+        if xref_offset == 0 {
+            return true;
+        }
         if self.structure.terminals.len() >= MAX_REVISIONS {
             self.structure.limit = true;
             self.structure.valid = false;
@@ -3364,6 +3367,35 @@ mod tests {
         ).unwrap();
         assert_eq!(chained.matches("startxref").count(), 1);
         assert!(!DocumentRevisions::new(chained.as_bytes()).single_revision());
+    }
+
+    #[test]
+    fn reads_linearized_first_page_trailers_with_a_zero_startxref() {
+        let header = "%PDF-1.7\n";
+        let linearization = "3 0 obj\n<< /Linearized 1 >>\nendobj\n";
+        let first_xref = header.len() + linearization.len();
+        let first_section = format!(
+            "{header}{linearization}xref\n3 1\n{:010} 00000 n \ntrailer\n<< /Root 1 0 R /Size 4 /Prev MAIN_XREF >>\nstartxref\n0\n%%EOF\n",
+            header.len()
+        );
+        let catalog = first_section.len();
+        let mut body =
+            format!("{first_section}1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        let pages = body.len();
+        body.push_str("2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        let main_xref = body.len();
+        write!(
+            body,
+            "xref\n0 3\n0000000000 65535 f \n{catalog:010} 00000 n \n{pages:010} 00000 n \ntrailer\n<< /Size 3 >>\nstartxref\n{first_xref}\n%%EOF\n"
+        )
+        .unwrap();
+        let pdf = body.replace("MAIN_XREF", &format!("{main_xref:9}"));
+        let revisions = DocumentRevisions::new(pdf.as_bytes());
+        assert!(revisions.complete());
+        let _index: RevisionIndex<'_> = revisions.index().unwrap();
+        assert!(revision_complete(pdf.as_bytes(), pdf.len()));
+        let only_marker = pdf.replace(&format!("startxref\n{first_xref}\n"), "startxref\n0\n");
+        assert!(!DocumentRevisions::new(only_marker.as_bytes()).complete());
     }
 
     fn compressed_field_pdf(fixture: Fixture) -> Vec<u8> {

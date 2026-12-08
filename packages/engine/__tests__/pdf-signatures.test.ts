@@ -8,7 +8,7 @@ import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Clock, Effect, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile, writeFile } from "node:fs/promises";
-import { verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
+import { rewriteWithQpdf, verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
 import {
   A1Sessions,
@@ -786,6 +786,47 @@ describe("local PDF signatures", () => {
       });
       expect(yield* Clock.currentTimeMillis).toBe(now.getTime());
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect.each([
+    ["an xref table", ["--linearize"]],
+    ["object streams", ["--linearize", "--object-streams=generate"]],
+  ] satisfies ReadonlyArray<readonly [string, ReadonlyArray<string>]>)(
+    "signs and co-signs a linearized PDF with %s",
+    ([, args]) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(now.getTime());
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const verification = yield* PdfVerification;
+        const a1 = yield* A1Sessions;
+        const linearized = yield* rewriteWithQpdf(yield* readPdfFixture(), args);
+        expect(new TextDecoder().decode(linearized.subarray(0, 1024))).toContain("/Linearized");
+        let revision = yield* documents.open(linearized);
+        for (const [index, holder] of (
+          ["ecpf", "ecnpj"] satisfies Array<"ecpf" | "ecnpj">
+        ).entries()) {
+          const session = yield* a1.open({ pfx: yield* fixture(holder), password });
+          const preparation = yield* pdf.prepare(revision, {
+            ...options(session, `Signer${index}`),
+            field: {
+              kind: "create",
+              name: `Signer${index}`,
+              page: 0,
+              rect: [32 + index * 200, 28, 222 + index * 200, 98],
+            },
+            appearance: { kind: "badge" },
+          });
+          revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+          yield* TestClock.adjust("1 minute");
+        }
+        expect((yield* verification.verify(revision)).signatures).toMatchObject([
+          { integrity: "valid", coverage: { kind: "partial" } },
+          { integrity: "valid", coverage: { kind: "wholeFile" } },
+        ]);
+        yield* verifyIndependently(yield* documents.export(revision.handle), 2);
+      }).pipe(Effect.provide(layer)),
+    30_000,
   );
 });
 
