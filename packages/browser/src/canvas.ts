@@ -2,14 +2,19 @@ import { Effect, Option, Schema } from "effect";
 import type { Scope } from "effect";
 
 import {
-  PDF_CORE_DEFAULT_PAGE_IMAGE_TYPE,
   PdfCoreError,
   PdfCoreErrorCodeValue,
   PdfCoreOperationValue,
-  PdfCorePaintOptionsSchema,
   PdfCoreSchemaNameValue,
 } from "@signature-kit/engine/wasm/config";
-import type { PdfCoreDisplayList, PdfCorePaintOptions } from "@signature-kit/engine/wasm/config";
+import {
+  PDF_CORE_DEFAULT_PAGE_IMAGE_TYPE,
+  PdfCorePaintOptionsSchema,
+} from "@signature-kit/engine/wasm/tool-schemas";
+import type {
+  PdfCoreDisplayList,
+  PdfCorePaintOptions,
+} from "@signature-kit/engine/wasm/tool-schemas";
 import { displayListViewport } from "@signature-kit/engine/wasm/display-list";
 import type { Matrix } from "@signature-kit/engine/wasm/display-list";
 
