@@ -553,6 +553,13 @@ class Encoder {
         wire.text(node.name);
         wire.byte(node.field ? 1 : 0);
         return;
+      case "rubric":
+        this.full = true;
+        wire.byte(4);
+        this.style(node.style);
+        wire.text(node.name);
+        wire.byte(2);
+        return;
       case "pageBreak":
         wire.byte(5);
         this.style(node.style);

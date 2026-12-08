@@ -224,8 +224,11 @@ export const SignatureField = (name: string, style: Style = {}): ComposeNode => 
   style: { height: 48, ...style },
 });
 
-export const Rubric = (name: string, style: Style = {}): ComposeNode =>
-  Anchor(name, { height: 22, ...style });
+export const Rubric = (name: string, style: Style = {}): ComposeNode => ({
+  kind: "rubric",
+  name,
+  style: { height: 22, ...style },
+});
 
 export const Layer = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
   kind: "layer",

@@ -584,6 +584,11 @@ const Leaf = Schema.Union([
     field: Schema.Boolean,
     name: Printable.check(Schema.isPattern(/^[^.]{1,160}$/)),
   }),
+  Schema.Struct({
+    ...StyleField,
+    kind: Schema.Literal("rubric"),
+    name: Printable.check(Schema.isPattern(/^[^.]{1,160}$/)),
+  }),
   Schema.Struct({ ...StyleField, kind: Schema.Literal("pageBreak") }),
   Schema.Struct({
     ...StyleField,

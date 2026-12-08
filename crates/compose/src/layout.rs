@@ -13,11 +13,11 @@ use crate::graphic::Graphic;
 use crate::guard::Guard;
 use crate::hyphen::Hyphenator;
 use crate::photo::Index as PhotoIndex;
+use crate::spec::{
+    Anchor, Field, Hyphens, Kind, Mark, Node, PathCommand, Run, Section, Style, TextStyle, Wrap,
+};
 #[cfg(feature = "typography")]
 use crate::spec::{Balance, Columns};
-use crate::spec::{
-    Field, Hyphens, Kind, Mark, Node, PathCommand, Run, Section, Style, TextStyle, Wrap,
-};
 use crate::text::{FontMetrics, Letter, Line, Typesetter, rejoin};
 use crate::vector::{Drawing, Segment};
 
@@ -48,7 +48,7 @@ enum Widows {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Paint<'doc> {
-    Anchor(&'doc str, bool),
+    Anchor(&'doc str, Anchor),
     Clip(&'doc [Segment], f64, Vec<Item<'doc>>),
     Dither(&'doc Art),
     Drawing(Rc<Drawing>),
