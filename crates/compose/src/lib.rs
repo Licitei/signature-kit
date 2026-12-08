@@ -63,31 +63,47 @@ where
     F: Fn(u32) -> Option<&'data [u8]>,
 {
     let document = spec::parse(request)?;
-    let faces: Vec<_> = document
-        .fonts
+    let assets = |ids: &[u32], missing: &'static str| {
+        ids.iter()
+            .map(|&id| asset(id).ok_or_else(|| Failure::request(missing)))
+            .collect::<Outcome<Vec<_>>>()
+    };
+    let fonts = assets(&document.fonts, "Invalid or unregistered OpenType font")?;
+    let images = assets(&document.images, "Unregistered image")?;
+    #[cfg(feature = "photo")]
+    let photos = assets(&document.photos, "Unregistered photo")?;
+    render(
+        &document,
+        &fonts,
+        &images,
+        #[cfg(feature = "photo")]
+        &photos,
+    )
+}
+
+fn render(
+    document: &spec::Document<'_>,
+    fonts: &[&[u8]],
+    pictures: &[&[u8]],
+    #[cfg(feature = "photo")] photos: &[&[u8]],
+) -> Outcome<Vec<u8>> {
+    let faces: Vec<_> = fonts
         .iter()
-        .map(|&id| {
-            asset(id)
-                .and_then(Face::parse)
+        .map(|bytes| {
+            Face::parse(bytes)
                 .ok_or_else(|| Failure::request("Invalid or unregistered OpenType font"))
         })
         .collect::<Outcome<_>>()?;
-    let images: Vec<_> = document
-        .images
+    let images: Vec<_> = pictures
         .iter()
-        .map(|&id| {
-            let bytes = asset(id).ok_or_else(|| Failure::request("Unregistered image"))?;
-            images::Image::parse(bytes)
-        })
+        .map(|bytes| images::Image::parse(bytes))
         .collect::<Outcome<_>>()?;
-    let sources: Vec<_> = document
-        .photos
+    #[cfg(feature = "photo")]
+    let sources: Vec<_> = photos
         .iter()
-        .map(|&id| {
-            let bytes = asset(id).ok_or_else(|| Failure::request("Unregistered photo"))?;
-            photo::Source::probe(bytes)
-        })
+        .map(|bytes| photo::Source::probe(bytes))
         .collect::<Outcome<_>>()?;
+    #[cfg(feature = "photo")]
     let photo_sizes: Vec<_> = document
         .photo_nodes
         .iter()
@@ -98,10 +114,14 @@ where
                 .ok_or_else(|| Failure::request("Unknown photo"))
         })
         .collect::<Outcome<_>>()?;
+    #[cfg(not(feature = "photo"))]
+    let (photo_nodes, photo_sizes, sources) = (&[], Vec::new(), Vec::new());
+    #[cfg(feature = "photo")]
+    let photo_nodes = &document.photo_nodes;
     let sizes: Vec<_> = images.iter().map(|image| image.size).collect();
-    let fonts: Vec<_> = faces.iter().map(text::FontMetrics::new).collect();
+    let metrics: Vec<_> = faces.iter().map(text::FontMetrics::new).collect();
     let layout = layout::Layout {
-        fonts: &fonts,
+        fonts: &metrics,
         images: &sizes,
         lines: RefCell::default(),
         photos: &photo_sizes,
@@ -118,7 +138,7 @@ where
         &faces,
         &images,
         pdf::Photos {
-            nodes: &document.photo_nodes,
+            nodes: photo_nodes,
             sources: &sources,
         },
         &document.links,

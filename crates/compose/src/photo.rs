@@ -15,6 +15,15 @@ pub(crate) const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_SIDE: u32 = 30_000;
 const MAX_OUTPUT_PIXELS: f64 = 16_000_000.0;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Index(pub(crate) usize);
+
+impl Index {
+    pub(crate) const fn get(&self) -> usize {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
     Jpeg,

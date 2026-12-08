@@ -334,7 +334,7 @@ impl Writer<'_> {
                 };
                 paint_image(out, page.height, area, *index, fit, image.size);
             }
-            Paint::Photo(index) => self.photo(out, page.height, area, *index)?,
+            Paint::Photo(index) => self.photo(out, page.height, area, index.get())?,
             Paint::Link(uri) => {
                 if !link_allowed(uri) {
                     return Err(Failure::request("Unsupported link URI"));

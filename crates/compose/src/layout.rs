@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::figure;
 use crate::graphic::Graphic;
+use crate::photo::Index as PhotoIndex;
 use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
 use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
 use crate::vector::{Drawing, Segment};
@@ -39,7 +40,7 @@ pub(crate) enum Paint<'doc> {
     Group(f64, Vec<Item<'doc>>),
     Image(u32, bool),
     Link(&'doc str),
-    Photo(usize),
+    Photo(PhotoIndex),
     Shape(Decoration, &'doc [PathCommand]),
     Text(Rc<Line>),
 }
@@ -475,7 +476,7 @@ impl Layout<'_, '_> {
                 Ok(block)
             }
             Kind::Graphic(graphic) => self.figure(graphic, width, fixed),
-            Kind::Photo(index) => self.photo_block(*index, width, fixed),
+            Kind::Photo(index) => self.photo_block(index, width, fixed),
             Kind::Drawing(drawing) => {
                 let natural = drawing
                     .view
@@ -833,10 +834,15 @@ impl Layout<'_, '_> {
         )
     }
 
-    fn photo_block<'doc>(&self, index: usize, width: f64, fixed: f64) -> Outcome<Block<'doc>> {
+    fn photo_block<'doc>(
+        &self,
+        index: &PhotoIndex,
+        width: f64,
+        fixed: f64,
+    ) -> Outcome<Block<'doc>> {
         let &[photo_width, photo_height] = self
             .photos
-            .get(index)
+            .get(index.get())
             .ok_or_else(|| Failure::request("Unknown photo"))?;
         let height = if fixed > 0.0_f64 {
             fixed
@@ -848,7 +854,7 @@ impl Layout<'_, '_> {
             height,
             items: Vec::new(),
         };
-        block.item(Paint::Photo(index));
+        block.item(Paint::Photo(index.clone()));
         Ok(block)
     }
 
