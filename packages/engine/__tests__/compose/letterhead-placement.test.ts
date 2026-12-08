@@ -121,7 +121,7 @@ const inkUnder = (
   return total === 0 ? 1 : ink / total;
 };
 
-const awaitingArtZones = new Set(["topBand", "photo", "chapada", "horizon", "stipple", "bitmap"]);
+const awaitingArtZones = new Set(["topBand", "photo", "horizon"]);
 
 const planned = Effect.fn(function* (design: LetterheadDesign) {
   const brand = yield* Schema.decodeUnknownEffect(Brand)(brands.logo);

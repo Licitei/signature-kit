@@ -1006,13 +1006,14 @@ const rubricPlan = (indexed: IndexedContext, options: RubricOptions): RubricPlan
   const margin = options.safeMargin ?? defaultSafeMargin;
   const offset = (options.signerIndex ?? 0) * (width + anchorGap);
   const corners = options.corners ?? ["bottomRight", "topRight", "bottomLeft", "topLeft"];
-  const avoid = options.avoid ?? [];
+  const avoidByPage = Arr.groupBy(options.avoid ?? [], (placement) => String(placement.page));
   const signaturePages = new Set(options.signaturePages);
   const pages = context.pages
     .filter((page) => !signaturePages.has(page.pageIndex))
     .map((page): { readonly placement?: SignaturePlacement; readonly notice?: RubricNotice } => {
       const override = options.overrides?.find((placement) => placement.page === page.pageIndex);
       if (override !== undefined) return { placement: clampPlacement(page, override, options) };
+      const avoid = avoidByPage[String(page.pageIndex)] ?? [];
       const placed = placedObstacles(indexed.fields(page.pageIndex), page, avoid);
       const zone = [...indexed.zones(page.pageIndex, "rubric")]
         .sort((left, right) =>
@@ -1020,11 +1021,7 @@ const rubricPlan = (indexed: IndexedContext, options: RubricOptions): RubricPlan
         )
         .filter((candidate) =>
           placed.every((rect) => !blocks(toVisible(page, candidate.rect), rect)),
-        )[
-        avoid.some((placement) => placement.page === page.pageIndex)
-          ? 0
-          : (options.signerIndex ?? 0)
-      ];
+        )[avoid.length > 0 ? 0 : (options.signerIndex ?? 0)];
       if (zone !== undefined)
         return { placement: { page: page.pageIndex, rect: normalizeBox(zone.rect) } };
       if (!indexed.known(page.pageIndex))
@@ -1830,23 +1827,18 @@ export const autoPlace = (
         (slots.length > signers.length && slot.source !== "field" ? 0.08 : 0);
       if (place(index, slot, "documentOrder", confidence)) return;
     }
-    const fallback = Arr.reduce(
-      [1, 0.8, 0.65],
-      Option.none<SignaturePlacement>(),
-      (found, scale) =>
-        Option.isSome(found)
-          ? found
-          : Option.flatMap(
-              suggestPlacement(context, {
-                size: { width: size.width * scale, height: size.height * scale },
-                safeMargin: margin,
-                avoid,
-                anchors: [],
-              }),
-              (suggestion) =>
-                suggestion._tag === "freeSpace" ? Option.some(suggestion.placement) : Option.none(),
-            ),
-    );
+    const last = context.pages.at(-1);
+    const fallback =
+      last === undefined || !indexed.known(last.pageIndex)
+        ? Option.none<SignaturePlacement>()
+        : Arr.reduce([1, 0.8, 0.65], Option.none<SignaturePlacement>(), (found, scale) =>
+            Option.isSome(found)
+              ? found
+              : Option.map(
+                  freeSpace(indexed, last, size.width * scale, size.height * scale, margin, avoid),
+                  (free) => ({ page: last.pageIndex, rect: fromVisible(last, free) }),
+                ),
+          );
     if (Option.isNone(fallback)) {
       warnings.push({ _tag: "noSpace", signer: index });
       return;
