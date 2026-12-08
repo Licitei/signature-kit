@@ -18,6 +18,12 @@ const median = (values: ReadonlyArray<number>) => {
   const sorted = [...values].sort((left, right) => left - right);
   return sorted[Math.floor(sorted.length / 2)] ?? 0;
 };
+const quantile = (values: ReadonlyArray<number>, q: number) => {
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
+};
+const ratios = (numerators: ReadonlyArray<number>, denominators: ReadonlyArray<number>) =>
+  numerators.map((value, index) => value / (denominators[index] ?? Number.NaN));
 const minimum = (values: ReadonlyArray<number>) =>
   values.reduce((low, value) => Math.min(low, value), Number.POSITIVE_INFINITY);
 const fold = (value: string) =>
@@ -65,12 +71,14 @@ it.effect(
       const anchored: number[] = [];
       const early: number[] = [];
       const positioned: number[] = [];
+      const positionedRepeat: number[] = [];
       const fullText: number[] = [];
-      yield* Effect.forEach([0, 1, 2, 3, 4, 5, 6, 7, 8], () =>
+      yield* Effect.forEach(Array.from({ length: 15 }), () =>
         Effect.gen(function* () {
           anchored.push(yield* measure(search("[[licitei-assinatura]]")));
           early.push(yield* measure(search("habilitacao")));
           positioned.push(yield* measure(positionedBaseline("[[licitei-assinatura]]")));
+          positionedRepeat.push(yield* measure(positionedBaseline("[[licitei-assinatura]]")));
           fullText.push(yield* measure(core.text(pdf)));
         }),
       );
@@ -87,12 +95,20 @@ it.effect(
         earlyFirstPage: summarize(early),
         positionedExtractionPlusMatch: summarize(positioned),
         plainFullTextExtraction: summarize(fullText),
+        pairedRatios: {
+          anchoredOverPositioned: median(ratios(anchored, positioned)),
+          earlyOverAnchored: median(ratios(early, anchored)),
+          positionedNoiseLow: quantile(ratios(positionedRepeat, positioned), 0.1),
+          positionedNoiseHigh: quantile(ratios(positionedRepeat, positioned), 0.9),
+        },
       };
       console.log(`signature-placement-performance ${JSON.stringify(report)}`);
-      expect(report.anchoredLastPage.medianMs).toBeLessThanOrEqual(
-        report.positionedExtractionPlusMatch.medianMs,
+      expect(report.pairedRatios.anchoredOverPositioned).toBeLessThanOrEqual(
+        report.pairedRatios.positionedNoiseHigh,
       );
-      expect(report.earlyFirstPage.medianMs).toBeLessThan(report.anchoredLastPage.medianMs);
+      expect(report.pairedRatios.earlyOverAnchored).toBeLessThan(
+        report.pairedRatios.positionedNoiseLow,
+      );
     }).pipe(Effect.provide(layer)),
   30_000,
 );

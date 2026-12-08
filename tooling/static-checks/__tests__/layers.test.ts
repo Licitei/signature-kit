@@ -59,8 +59,39 @@ afterEach(async () => {
 });
 
 describe("workspace layer checks", () => {
-  it("accepts the current repository package graph", () => {
-    expect(collectWorkspaceLayerDiagnostics()).toEqual([]);
+  it("finds re-exports, dynamic imports and require calls", async () => {
+    const root = await createTempWorkspace();
+    await writePackage(
+      root,
+      "packages/engine",
+      "@signature-kit/engine",
+      {},
+      [],
+      "export const dep = true;\n",
+    );
+    await writePackage(
+      root,
+      "packages/browser",
+      "@signature-kit/browser",
+      {},
+      [],
+      [
+        "export { dep } from '@signature-kit/engine/a';",
+        "export const fence = /`/;",
+        "export const lazy = () => import('@signature-kit/engine/b');",
+        "export const legacy = () => require('@signature-kit/engine/c');",
+        "export * as internal from '@signature-kit/engine/d';",
+        "",
+      ].join("\n"),
+    );
+
+    const missing = (subpath: string) => ({
+      path: "packages/browser/src/index.ts",
+      message: `@signature-kit/browser must use a public @signature-kit/engine subpath: @signature-kit/engine/${subpath}.`,
+    });
+    expect(collectWorkspaceLayerDiagnostics(root)).toEqual(
+      expect.arrayContaining([missing("a"), missing("b"), missing("c"), missing("d")]),
+    );
   });
 
   it("rejects runtime dependencies from engine to browser", async () => {

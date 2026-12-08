@@ -51,8 +51,6 @@ jobs:
     name: Build packages
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      NX_CACHE_DIRECTORY: ${{ github.workspace }}/.nx/cache
 
     steps:
       - name: Checkout

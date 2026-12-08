@@ -264,36 +264,14 @@
         }
       },
       "build": {
+        "cache": false,
         "dependsOn": [
           "...",
           "build-wasm"
         ],
-        "inputs": [
-          "...",
-          "{workspaceRoot}/Cargo.toml",
-          "{workspaceRoot}/Cargo.lock",
-          "{workspaceRoot}/rust-toolchain.toml",
-          "{workspaceRoot}/crates/pdf/Cargo.toml",
-          "{workspaceRoot}/crates/pdf/build.rs",
-          "{workspaceRoot}/crates/pdf/src/**/*",
-          "{workspaceRoot}/crates/pdf/data/**/*",
-          "{workspaceRoot}/crates/wasm/Cargo.toml",
-          "{workspaceRoot}/crates/wasm/src/**/*",
-          "{workspaceRoot}/crates/wasm/scripts/*.sh",
-          "{workspaceRoot}/bun.lock",
-          {
-            "runtime": "rustc --version"
-          },
-          "{workspaceRoot}/crates/font/**/*",
-          "{workspaceRoot}/crates/compose/**/*",
-          "{workspaceRoot}/crates/crypto/**/*",
-          "{workspaceRoot}/crates/der/**/*",
-          "{workspaceRoot}/crates/x509/**/*",
-          "{workspaceRoot}/crates/cms/**/*",
-          "{workspaceRoot}/crates/pkcs12/**/*",
-          "{projectRoot}/assets/fonts/**/*",
-          "{projectRoot}/scripts/build-compose-fonts.ts"
-        ]
+        "options": {
+          "command": "bun ../../scripts/prune-dist.mts && tsc --build tsconfig.json"
+        }
       },
       "npm-publish": {
         "executor": "nx:run-commands",
