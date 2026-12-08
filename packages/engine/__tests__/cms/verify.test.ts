@@ -1,12 +1,56 @@
 import { expect, layer } from "@effect/vitest";
 import * as asn1js from "asn1js";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Layer, Redacted, Result } from "effect";
+import { readFile } from "node:fs/promises";
 import * as pkijs from "pkijs";
 import { CmsOid } from "../../src/cms/config";
 import { inspectCms, signDetachedCms } from "../fixtures/detached-cms.js";
 import { verifyDetachedSignedData } from "../../src/cms/verify";
 import { webCryptoLayer } from "../../src/engine.js";
+import { Codecs } from "../../src/wasm/codecs.js";
 import { codecsTestLayer } from "../fixtures/codecs.js";
+
+const validationFixture = (name: string) =>
+  Effect.promise(
+    async () =>
+      new Uint8Array(
+        await readFile(
+          new URL(`../../../../tooling/testing/fixtures/validation/${name}`, import.meta.url),
+        ),
+      ),
+  );
+
+const withCrls = (cms: Uint8Array, crls: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const contentInfo = pkijs.ContentInfo.fromBER(new Uint8Array(cms).buffer);
+  const signed = new pkijs.SignedData({ schema: contentInfo.content });
+  signed.crls = crls.map((crl) => pkijs.CertificateRevocationList.fromBER(new Uint8Array(crl)));
+  contentInfo.content = signed.toSchema(true);
+  return new Uint8Array(contentInfo.toSchema().toBER(false));
+};
+
+const validationSignerCms = Effect.gen(function* () {
+  const codecs = yield* Codecs;
+  const opened = yield* codecs.pkcs12(
+    yield* validationFixture("signer.p12"),
+    Redacted.make("changeit"),
+  );
+  const signingKey = yield* Effect.promise(() =>
+    crypto.subtle.importKey(
+      "pkcs8",
+      new Uint8Array(opened.privateKey),
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"],
+    ),
+  );
+  const content = new TextEncoder().encode("revocation-checked CMS content");
+  const cms = yield* signDetachedCms({
+    content,
+    signingKey,
+    certificateDer: opened.certificate,
+  });
+  return { cms, content };
+});
 
 type CertificateFixture = {
   readonly certificate: pkijs.Certificate;
@@ -491,6 +535,71 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: tr
         expect(verification.valid).toBe(true);
         expect(verification.chainValid).toBe(true);
         expect(verification.revocationStatus).toBe("not_checked");
+      }),
+    );
+
+    it.effect("evaluates embedded CRLs and rejects a revoked signer chain", () =>
+      Effect.gen(function* () {
+        const { cms, content } = yield* validationSignerCms;
+        const ca = yield* validationFixture("ca.der");
+        const crl = yield* validationFixture("revoked-crl.der");
+
+        const unchecked = yield* verifyDetachedSignedData({ cms, content, trustedRoots: [ca] });
+        expect(unchecked.valid).toBe(true);
+        expect(unchecked.chainValid).toBe(true);
+        expect(unchecked.revocationStatus).toBe("not_checked");
+
+        const revoked = yield* verifyDetachedSignedData({
+          cms: withCrls(cms, [crl]),
+          content,
+          trustedRoots: [ca],
+        });
+        expect(revoked.valid).toBe(true);
+        expect(revoked.chainValid).toBe(false);
+        expect(revoked.revocationStatus).toBe("checked");
+      }),
+    );
+
+    it.effect("does not report unrelated embedded CRLs as checked", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const crl = yield* validationFixture("revoked-crl.der");
+
+        const verification = yield* verifyDetachedSignedData({
+          cms: withCrls(fixture.cms, [crl]),
+          content: fixture.content,
+          trustedRoots: [fixture.certificateDer],
+        });
+
+        expect(verification.valid).toBe(true);
+        expect(verification.chainValid).toBe(true);
+        expect(verification.revocationStatus).toBe("not_checked");
+      }),
+    );
+
+    it.effect("rejects a signed contentType attribute that differs from eContentType", () =>
+      Effect.gen(function* () {
+        const fixture = yield* createCmsFixture();
+        const { contentInfo, signed } = parseCms(fixture.cms);
+        const attribute = signed.signerInfos[0]?.signedAttrs?.attributes.find(
+          ({ type }) => type === "1.2.840.113549.1.9.3",
+        );
+        expect(attribute).toBeDefined();
+        if (attribute === undefined) return;
+        attribute.values = [new asn1js.ObjectIdentifier({ value: "1.2.840.113549.1.9.16.1.4" })];
+
+        const verification = yield* Effect.result(
+          verifyDetachedSignedData({
+            cms: encodeCms(contentInfo, signed),
+            content: fixture.content,
+          }),
+        );
+
+        expect(Result.isFailure(verification)).toBe(true);
+        if (Result.isFailure(verification)) {
+          expect(verification.failure.code).toBe("cms.VERIFY_ERROR");
+          expect(verification.failure.reason).toContain("contentType");
+        }
       }),
     );
 

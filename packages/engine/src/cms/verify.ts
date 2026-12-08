@@ -4,6 +4,7 @@ import { A1Hash } from "../a1-certificate.js";
 import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
+import { evaluateRevocation } from "../validation/revocation.js";
 import { Codecs, verifySignatureCheck } from "../wasm/codecs.js";
 import type { CodecsService, SignerReport } from "../wasm/codecs.js";
 import {
@@ -141,13 +142,26 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
       Boolean,
     );
   const revocation = { ocsp: [...report.revocation.ocsp], crls: [...report.revocation.crls] };
+  const revocationReport =
+    checkRevocation && chainValid && path.kind === "valid"
+      ? yield* evaluateRevocation(revocation, path.chain, at, { codecs, signature }).pipe(
+          Effect.mapError(
+            () =>
+              new CmsError({
+                code: CmsErrorCodeValue.verifyError,
+                reason: "Failed to evaluate the embedded revocation evidence.",
+                operation: CmsOperationValue.verify,
+              }),
+          ),
+        )
+      : undefined;
+  const revocationVerdict =
+    revocationReport?.kind === "verified" ? revocationReport.result.status : undefined;
   const result: CmsVerifyResult = {
     valid: yield* signatureValid(services, signer, valid.content, detached),
-    chainValid,
+    chainValid: chainValid && revocationVerdict !== "revoked",
     revocationStatus:
-      checkChain && checkRevocation && revocation.ocsp.length + revocation.crls.length > 0
-        ? "checked"
-        : "not_checked",
+      revocationVerdict === "good" || revocationVerdict === "revoked" ? "checked" : "not_checked",
     signerSerialNumber: signer.serialNumber,
   };
   yield* Effect.annotateCurrentSpan({
