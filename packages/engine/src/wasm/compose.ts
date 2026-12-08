@@ -8,6 +8,7 @@ import type { PdfCoreError } from "./config.js";
 
 const wasm = new URL("./compose.wasm", import.meta.url);
 const fullWasm = new URL("./compose-full.wasm", import.meta.url);
+const photoWasm = new URL("./compose-photo.wasm", import.meta.url);
 const Allocate = Schema.declare(
   (value): value is (length: number) => number => typeof value === "function",
 );
@@ -73,7 +74,7 @@ const decodeExports = (instance: WebAssembly.Instance) =>
 const assetLimit = 64 * 1024 * 1024;
 const requestLimit = 128 * 1024 * 1024;
 const registryCapacity = 512;
-const assetIdOffset = 12;
+const assetIdOffset = 16;
 
 type Engine = {
   readonly exports: Effect.Effect<typeof WasmExports.Type, ComposeError>;
@@ -224,6 +225,7 @@ const run = Effect.fnUntraced(function* (
 const make = (
   load: Effect.Effect<WebAssembly.Instance, ComposeError>,
   loadFull: Effect.Effect<WebAssembly.Instance, ComposeError>,
+  loadPhoto: Effect.Effect<WebAssembly.Instance, ComposeError>,
   readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
   mode: "file" | "browser" | "signing",
 ) =>
@@ -254,13 +256,16 @@ const make = (
             );
       const base = yield* engineOf(load);
       const full = yield* engineOf(loadFull);
+      const photo = yield* engineOf(loadPhoto);
       const permit = yield* Semaphore.make(1);
       return ComposeRuntime.of({
         fonts,
         badgeFonts,
         prewarmBadge: Effect.all([badgeFonts, base.exports], { concurrency: 2, discard: true }),
-        render: ({ request, assets, full: needsFull }) =>
-          permit.withPermit(run(needsFull ? full : base, request, assets, defaultBytes)),
+        render: ({ request, assets, full: needsFull, photo: needsPhoto }) =>
+          permit.withPermit(
+            run(needsPhoto ? photo : needsFull ? full : base, request, assets, defaultBytes),
+          ),
       });
     }),
   );
@@ -277,6 +282,7 @@ const fetchEngine = (url: URL, name: string) =>
 export const composeBrowserLayer = make(
   fetchEngine(wasm, "compose.wasm"),
   fetchEngine(fullWasm, "compose-full.wasm"),
+  fetchEngine(photoWasm, "compose-photo.wasm"),
   fetchFont,
   "browser",
 );
@@ -301,6 +307,12 @@ export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, P
           "Charts, SVG, codes and typography features are not available in the signing engine",
       }),
     ),
+    Effect.fail(
+      new ComposeError({
+        code: "composeFailed",
+        reason: "Photos are not available in the signing engine",
+      }),
+    ),
     fetchFont,
     "signing",
   );
@@ -321,6 +333,7 @@ export const composeFileLayer = Layer.unwrap(
     return make(
       readEngine(wasm, "compose.wasm"),
       readEngine(fullWasm, "compose-full.wasm"),
+      readEngine(photoWasm, "compose-photo.wasm"),
       (font) =>
         path.fromFileUrl(font).pipe(
           Effect.flatMap(fs.readFile),

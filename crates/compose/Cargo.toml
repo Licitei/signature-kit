@@ -12,7 +12,9 @@ rust-version = "1.92"
 publish = false
 
 [features]
+default = ["photo"]
 graphics = ["typography"]
+photo = []
 typography = []
 
 [dependencies]

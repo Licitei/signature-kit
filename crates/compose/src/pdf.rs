@@ -15,6 +15,7 @@ use crate::catalog::{self, Destination};
 use crate::draw::{Canvas, IDENTITY, Matrix, Resources, State, clip, concat};
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
+use crate::photo::{Index as PhotoIndex, Painter};
 use crate::spec::{
     Document, Field, FieldKind, LANGUAGE_ENGLISH, LANGUAGE_PORTUGUESE, PathCommand, TextStyle,
     link_allowed,
@@ -52,6 +53,7 @@ struct Writer<'data> {
     opacities: BTreeMap<u16, u32>,
     pages: Vec<u32>,
     pdf: Composition,
+    photos: Painter<'data>,
     references: &'data [&'data str],
     resources: Resources,
 }
@@ -485,6 +487,7 @@ impl Writer<'_> {
                 };
                 paint_image(out, page.height, area, *index, fit, image.size);
             }
+            Paint::Photo(index) => self.photo(out, page.height, area, index)?,
             Paint::Link(uri) => {
                 if !link_allowed(uri) {
                     return Err(Failure::request("Unsupported link URI"));
@@ -679,6 +682,20 @@ impl Writer<'_> {
         })
     }
 
+    fn photo(
+        &mut self,
+        out: &mut String,
+        height: f64,
+        area: Area,
+        index: &PhotoIndex,
+    ) -> Outcome<()> {
+        let (reference, shown) =
+            self.photos
+                .paint(&mut self.pdf, index, [area.width, area.height])?;
+        paint_photo(out, height, area, reference, shown);
+        Ok(())
+    }
+
     fn prefill(&mut self, index: usize) -> Outcome<()> {
         if !self.fitted_faces.insert(index) {
             return Ok(());
@@ -775,6 +792,7 @@ fn note_images(item: &Item<'_>, used: &mut BTreeSet<u32>) {
         | Paint::Field(_)
         | Paint::Link(_)
         | Paint::Mark(_)
+        | Paint::Photo(_)
         | Paint::Shape(..)
         | Paint::Text(_) => {}
     }
@@ -1056,6 +1074,23 @@ fn paint_image(
     );
 }
 
+fn paint_photo(out: &mut String, height: f64, area: Area, reference: u32, shown: [f64; 2]) {
+    let Area {
+        x,
+        y,
+        width,
+        height: box_height,
+    } = area;
+    let lower = height - y - box_height;
+    let [shown_width, shown_height] = shown;
+    let tx = x + (width - shown_width) * 0.5_f64;
+    let ty = lower + (box_height - shown_height) * 0.5_f64;
+    let _written: FmtResult = writeln!(
+        out,
+        "{x:.4} {lower:.4} {width:.4} {box_height:.4} re W n {shown_width:.4} 0 0 {shown_height:.4} {tx:.4} {ty:.4} cm /Ph{reference} Do"
+    );
+}
+
 pub(crate) fn pdf_rect(height: f64, area: Area) -> String {
     format!(
         "[{:.4} {:.4} {:.4} {:.4}]",
@@ -1070,6 +1105,7 @@ pub(crate) fn write(
     pages: &[Page<'_>],
     faces: &[Face<'_>],
     images: &[Image<'_>],
+    photos: Painter<'_>,
     document: &Document<'_>,
 ) -> Outcome<Vec<u8>> {
     let extension = &document.extension;
@@ -1103,6 +1139,7 @@ pub(crate) fn write(
         opacities: BTreeMap::new(),
         pages: Vec::new(),
         pdf: Composition::default(),
+        photos,
         references: &document.references,
         resources: Resources::default(),
     };
@@ -1256,6 +1293,9 @@ fn write_resources(
             let _written: FmtResult = write!(xobjects, "/Im{image} {reference} 0 R ");
         }
     }
+    for reference in writer.photos.objects() {
+        let _written: FmtResult = write!(xobjects, "/Ph{reference} {reference} 0 R ");
+    }
     let mut opacities = String::new();
     for (opacity, reference) in &writer.opacities {
         let _written: FmtResult = write!(opacities, "/GS{opacity} {reference} 0 R ");
@@ -1277,6 +1317,8 @@ mod tests {
 
     use alloc::collections::{BTreeMap, BTreeSet};
     use core::cell::RefCell;
+
+    use crate::photo::Painter;
     use core::slice;
     use std::collections::HashMap;
 
@@ -1354,6 +1396,7 @@ mod tests {
             opacities: BTreeMap::new(),
             pages: vec![1, 2],
             pdf: Composition::default(),
+            photos: Painter::default(),
             references: &[],
             resources: Resources::default(),
         }
@@ -1410,6 +1453,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         };
         then(&layout.section(section).expect("layout"))
     }
@@ -1555,6 +1599,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         };
         let pages = layout.section(&document).expect("layout");
         assert_eq!(layout.lines.borrow().len(), 3);
@@ -1694,6 +1739,10 @@ mod tests {
             images: Vec::new(),
             links: Vec::new(),
             metadata: ["Contrato", "Licitei", ""],
+            #[cfg(feature = "photo")]
+            photo_nodes: Vec::new(),
+            #[cfg(feature = "photo")]
+            photos: Vec::new(),
             references: vec!["dois"],
             sections: vec![page_section(Node {
                 kind: Kind::View(vec![
@@ -1756,6 +1805,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         };
         let pages: Vec<_> = document
             .sections
@@ -1763,7 +1813,7 @@ mod tests {
             .flat_map(|section| layout.section(section).expect("layout"))
             .collect();
         assert_eq!(pages.len(), 2);
-        let bytes = super::write(&pages, faces, &[], &document).expect("write");
+        let bytes = super::write(&pages, faces, &[], Painter::default(), &document).expect("write");
         let text = String::from_utf8_lossy(&bytes);
         for needle in [
             "/Type /Outlines",

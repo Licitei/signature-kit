@@ -7,6 +7,9 @@ import type {
   ListMarker,
   PathCommand,
   PathSegment,
+  PhotoAdjustments,
+  PhotoFocus,
+  PhotoSource,
   Style,
   TextStyle,
   VectorShape,
@@ -91,6 +94,28 @@ export class ImageElement<out Msg, out R = never> extends PdfVoid<Msg, R, "image
   }
   fit(value: "contain" | "cover"): this {
     return this.prop("fit", value);
+  }
+}
+
+export class PhotoElement<out Msg, out R = never> extends PdfVoid<Msg, R, "photo"> {
+  declare readonly "~With"?: PhotoElement<Msg, R | this["~Add"]>;
+  source(value: PhotoSource): this {
+    return this.prop("source", value);
+  }
+  fit(value: "contain" | "cover"): this {
+    return this.prop("fit", value);
+  }
+  focus(value: PhotoFocus): this {
+    return this.prop("focus", value);
+  }
+  dpi(value: number): this {
+    return this.prop("dpi", value);
+  }
+  quality(value: number): this {
+    return this.prop("quality", value);
+  }
+  adjustments(value: PhotoAdjustments): this {
+    return this.prop("adjustments", value);
   }
 }
 
@@ -278,6 +303,7 @@ export type Tags<Msg> = {
   readonly clip: View.Shorthand<ClipElement<Msg>>;
   readonly drawing: DrawingElement<Msg>;
   readonly image: ImageElement<Msg>;
+  readonly photo: PhotoElement<Msg>;
   readonly anchor: AnchorElement<Msg, never, "anchor">;
   readonly signature: AnchorElement<Msg, never, "signature">;
   readonly shape: ShapeElement<Msg>;
@@ -335,6 +361,7 @@ const tags: Tags<never> = {
   clip: View.shorthand(new ClipElement("clip")),
   drawing: new DrawingElement("drawing"),
   image: new ImageElement("image"),
+  photo: new PhotoElement("photo"),
   anchor: new AnchorElement("anchor"),
   signature: new AnchorElement("signature"),
   shape: new ShapeElement("shape"),
@@ -531,6 +558,17 @@ const lower = (
       }
       case "image":
         return { kind: "image", style, bytes: props.src, fit: props.fit ?? "contain" };
+      case "photo":
+        return {
+          kind: "photo",
+          style,
+          source: props.source,
+          ...optional("fit", props.fit),
+          ...optional("focus", props.focus),
+          ...optional("dpi", props.dpi),
+          ...optional("quality", props.quality),
+          ...optional("adjustments", props.adjustments),
+        };
       case "shape":
         return { kind: "shape", style, path: props.path ?? [] };
       case "svg":

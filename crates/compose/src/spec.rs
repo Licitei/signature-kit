@@ -6,6 +6,9 @@ use core::{iter::repeat_with, mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
 use crate::graphic::{self, Graphic};
+use crate::photo::Index as PhotoIndex;
+#[cfg(feature = "photo")]
+use crate::photo::{self, Photo};
 use crate::vector::{Drawing, Segment, drawing, segments};
 
 pub(crate) const FEATURE_LIGATURES: u8 = 1;
@@ -26,6 +29,10 @@ pub(crate) struct Document<'data> {
     pub(crate) images: Vec<u32>,
     pub(crate) links: Vec<&'data str>,
     pub(crate) metadata: [&'data str; 3],
+    #[cfg(feature = "photo")]
+    pub(crate) photo_nodes: Vec<Photo>,
+    #[cfg(feature = "photo")]
+    pub(crate) photos: Vec<u32>,
     pub(crate) references: Vec<&'data str>,
     pub(crate) sections: Vec<Section<'data>>,
 }
@@ -171,6 +178,11 @@ pub(crate) enum Kind<'data> {
         )
     )]
     Mark(Mark<'data>),
+    #[cfg_attr(
+        not(feature = "photo"),
+        expect(dead_code, reason = "photo nodes need the photo feature")
+    )]
+    Photo(PhotoIndex),
     Shape(Vec<PathCommand>),
     Table(usize, Vec<Node<'data>>),
     Text(Vec<Run<'data>>),
@@ -332,6 +344,8 @@ pub(crate) struct Reader<'data> {
     bytes: &'data [u8],
     links: Vec<&'data str>,
     nodes: usize,
+    #[cfg(feature = "photo")]
+    photos: Vec<Photo>,
     references: Vec<&'data str>,
     shapes: usize,
 }
@@ -390,11 +404,20 @@ impl<'data> Reader<'data> {
         }
         let font_count = self.count(64)?;
         let image_count = self.count(256)?;
+        #[cfg_attr(
+            not(feature = "photo"),
+            expect(unused_variables, reason = "photo ids need the photo feature")
+        )]
+        let photo_count = self.count(if cfg!(feature = "photo") { 64 } else { 0 })?;
         let fonts = repeat_with(|| self.word())
             .take(font_count)
             .collect::<Option<_>>()?;
         let images = repeat_with(|| self.word())
             .take(image_count)
+            .collect::<Option<_>>()?;
+        #[cfg(feature = "photo")]
+        let photos = repeat_with(|| self.word())
+            .take(photo_count)
             .collect::<Option<_>>()?;
         let metadata = [self.string()?, self.string()?, self.string()?];
         let sections = {
@@ -415,6 +438,10 @@ impl<'data> Reader<'data> {
             images,
             links: mem::take(&mut self.links),
             metadata,
+            #[cfg(feature = "photo")]
+            photo_nodes: mem::take(&mut self.photos),
+            #[cfg(feature = "photo")]
+            photos,
             references: mem::take(&mut self.references),
             sections,
         })
@@ -476,6 +503,38 @@ impl<'data> Reader<'data> {
         })
     }
 
+    #[cfg(feature = "typography")]
+    fn field(&mut self) -> Option<Kind<'data>> {
+        let kind = match self.byte()? {
+            0 => FieldKind::Text,
+            1 => FieldKind::Checkbox,
+            _ => return None,
+        };
+        let flags = self.byte()?;
+        if flags & !0b11 != 0 {
+            return None;
+        }
+        let name = self.string()?;
+        let value = self.string()?;
+        let size = self.number()?;
+        if name.is_empty() || name.contains('.') || name.chars().any(char::is_control) {
+            return None;
+        }
+        Some(Kind::Field(Field {
+            _available: Available(()),
+            checked: flags & 2 != 0,
+            kind,
+            lines: if flags & 1 == 0 {
+                Lines::Single
+            } else {
+                Lines::Multiple
+            },
+            name,
+            size,
+            value,
+        }))
+    }
+
     fn first(&mut self) -> Option<First<'data>> {
         let flags = self.byte()?;
         if flags & !0b1111 != 0 {
@@ -509,11 +568,29 @@ impl<'data> Reader<'data> {
         })
     }
 
+    #[cfg(feature = "typography")]
+    fn mark(&mut self) -> Option<Kind<'data>> {
+        let id = self.string()?;
+        let level = self.byte()?;
+        let title = self.string()?;
+        if !reference_allowed(id) || level > 6 {
+            return None;
+        }
+        Some(Kind::Mark(Mark {
+            _available: Available(()),
+            id,
+            level,
+            title,
+        }))
+    }
+
     pub(crate) const fn new(bytes: &'data [u8]) -> Self {
         Self {
             bytes,
             links: Vec::new(),
             nodes: 0,
+            #[cfg(feature = "photo")]
+            photos: Vec::new(),
             references: Vec::new(),
             shapes: 0,
         }
@@ -551,6 +628,15 @@ impl<'data> Reader<'data> {
             32 => Kind::Layer(self.children(next)?),
             33 => Kind::Clip(segments(self)?, self.children(next)?),
             34 => Kind::Drawing(Rc::new(drawing(self)?)),
+            #[cfg(feature = "photo")]
+            36 => {
+                let parsed = photo::parse(self)?;
+                if self.photos.len() >= 256 {
+                    return None;
+                }
+                self.photos.push(parsed);
+                Kind::Photo(PhotoIndex(self.photos.len().saturating_sub(1)))
+            }
             8 => {
                 let marker = self.number()?;
                 let count = self.count(10_000)?;
@@ -582,51 +668,9 @@ impl<'data> Reader<'data> {
                 })
             }
             #[cfg(feature = "typography")]
-            49 => {
-                let id = self.string()?;
-                let level = self.byte()?;
-                let title = self.string()?;
-                if !reference_allowed(id) || level > 6 {
-                    return None;
-                }
-                Kind::Mark(Mark {
-                    _available: Available(()),
-                    id,
-                    level,
-                    title,
-                })
-            }
+            49 => self.mark()?,
             #[cfg(feature = "typography")]
-            50 => {
-                let kind = match self.byte()? {
-                    0 => FieldKind::Text,
-                    1 => FieldKind::Checkbox,
-                    _ => return None,
-                };
-                let flags = self.byte()?;
-                if flags & !0b11 != 0 {
-                    return None;
-                }
-                let name = self.string()?;
-                let value = self.string()?;
-                let size = self.number()?;
-                if name.is_empty() || name.contains('.') || name.chars().any(char::is_control) {
-                    return None;
-                }
-                Kind::Field(Field {
-                    _available: Available(()),
-                    checked: flags & 2 != 0,
-                    kind,
-                    lines: if flags & 1 == 0 {
-                        Lines::Single
-                    } else {
-                        Lines::Multiple
-                    },
-                    name,
-                    size,
-                    value,
-                })
-            }
+            50 => self.field()?,
             20 => Kind::Graphic(graphic::parse(self.blob()?)?),
             _ => return None,
         };

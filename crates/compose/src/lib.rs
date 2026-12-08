@@ -24,6 +24,16 @@ mod hyphen;
 mod images;
 mod layout;
 mod pdf;
+#[cfg(feature = "photo")]
+mod photo;
+#[cfg(feature = "photo")]
+mod photo_adjust;
+#[cfg(not(feature = "photo"))]
+mod photo_disabled;
+#[cfg(feature = "photo")]
+mod photo_exif;
+#[cfg(feature = "photo")]
+mod photo_icc;
 #[cfg(not(feature = "typography"))]
 mod plain;
 mod spec;
@@ -33,6 +43,15 @@ mod text;
 #[cfg(feature = "typography")]
 mod typography;
 mod vector;
+#[cfg(feature = "photo")]
+mod webp;
+#[cfg(feature = "photo")]
+mod webp_lossless;
+#[cfg(feature = "photo")]
+mod webp_lossy;
+
+#[cfg(not(feature = "photo"))]
+use photo_disabled as photo;
 
 #[cfg(not(feature = "graphics"))]
 use disabled as graphic;
@@ -55,31 +74,70 @@ where
     F: Fn(u32) -> Option<&'data [u8]>,
 {
     let document = spec::parse(request)?;
-    let faces: Vec<_> = document
-        .fonts
+    let assets = |ids: &[u32], missing: &'static str| {
+        ids.iter()
+            .map(|&id| asset(id).ok_or_else(|| Failure::request(missing)))
+            .collect::<Outcome<Vec<_>>>()
+    };
+    let fonts = assets(&document.fonts, "Invalid or unregistered OpenType font")?;
+    let images = assets(&document.images, "Unregistered image")?;
+    #[cfg(feature = "photo")]
+    let photos = assets(&document.photos, "Unregistered photo")?;
+    render(
+        &document,
+        &fonts,
+        &images,
+        #[cfg(feature = "photo")]
+        &photos,
+    )
+}
+
+fn render(
+    document: &spec::Document<'_>,
+    fonts: &[&[u8]],
+    pictures: &[&[u8]],
+    #[cfg(feature = "photo")] photos: &[&[u8]],
+) -> Outcome<Vec<u8>> {
+    let faces: Vec<_> = fonts
         .iter()
-        .map(|&id| {
-            asset(id)
-                .and_then(Face::parse)
+        .map(|bytes| {
+            Face::parse(bytes)
                 .ok_or_else(|| Failure::request("Invalid or unregistered OpenType font"))
         })
         .collect::<Outcome<_>>()?;
-    let images: Vec<_> = document
-        .images
+    let images: Vec<_> = pictures
         .iter()
-        .map(|&id| {
-            let bytes = asset(id).ok_or_else(|| Failure::request("Unregistered image"))?;
-            images::Image::parse(bytes)
+        .map(|bytes| images::Image::parse(bytes))
+        .collect::<Outcome<_>>()?;
+    #[cfg(feature = "photo")]
+    let sources: Vec<_> = photos
+        .iter()
+        .map(|bytes| photo::Source::probe(bytes))
+        .collect::<Outcome<_>>()?;
+    #[cfg(feature = "photo")]
+    let photo_sizes: Vec<_> = document
+        .photo_nodes
+        .iter()
+        .map(|node| {
+            sources
+                .get(usize::try_from(node.source()).unwrap_or(usize::MAX))
+                .map(photo::Source::size)
+                .ok_or_else(|| Failure::request("Unknown photo"))
         })
         .collect::<Outcome<_>>()?;
+    #[cfg(feature = "photo")]
+    let painter = photo::Painter::new(&document.photo_nodes, &sources);
+    #[cfg(not(feature = "photo"))]
+    let (painter, photo_sizes) = (photo::Painter::default(), Vec::new());
     let sizes: Vec<_> = images.iter().map(|image| image.size).collect();
-    let fonts: Vec<_> = faces.iter().map(text::FontMetrics::new).collect();
+    let metrics: Vec<_> = faces.iter().map(text::FontMetrics::new).collect();
     let layout = layout::Layout {
-        fonts: &fonts,
+        fonts: &metrics,
         hyphenator: hyphen::Hyphenator::new(),
         images: &sizes,
         lines: RefCell::default(),
         notes: &document.extension.notes,
+        photos: &photo_sizes,
     };
     let mut pages = Vec::new();
     for section in &document.sections {
@@ -88,5 +146,15 @@ where
             return Err(Failure::limit("Too many composed pages"));
         }
     }
-    pdf::write(&pages, &faces, &images, &document)
+    pdf::write(&pages, &faces, &images, painter, document)
+}
+
+#[cfg(feature = "photo")]
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "the fuzz target only asserts that hostile photos never panic"
+)]
+#[inline]
+pub fn decode_photo_for_fuzzing(bytes: &[u8]) -> Outcome<[u32; 2]> {
+    photo::decode_for_fuzzing(bytes)
 }

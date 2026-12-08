@@ -13,6 +13,10 @@ libfuzzer-sys = "0.4"
 [dependencies.signature-kit-pdf-core]
 path = ".."
 
+[dependencies.signature-kit-compose]
+path = "../../compose"
+features = ["photo"]
+
 [[bin]]
 name = "markdown"
 path = "fuzz_targets/markdown.rs"
@@ -65,6 +69,13 @@ bench = false
 [[bin]]
 name = "decoders"
 path = "fuzz_targets/decoders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "photos"
+path = "fuzz_targets/photos.rs"
 test = false
 doc = false
 bench = false

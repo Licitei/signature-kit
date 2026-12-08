@@ -92,6 +92,7 @@ fn visit<'doc>(
         | Paint::Field(_)
         | Paint::Image(..)
         | Paint::Link(_)
+        | Paint::Photo(..)
         | Paint::Shape(..)
         | Paint::Text(_) => {}
     }

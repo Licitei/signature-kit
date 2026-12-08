@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use crate::figure;
 use crate::graphic::Graphic;
 use crate::hyphen::Hyphenator;
+use crate::photo::Index as PhotoIndex;
 #[cfg(feature = "typography")]
 use crate::spec::{Balance, Columns};
 use crate::spec::{
@@ -52,6 +53,7 @@ pub(crate) enum Paint<'doc> {
     Image(u32, bool),
     Link(&'doc str),
     Mark(&'doc Mark<'doc>),
+    Photo(PhotoIndex),
     Shape(Decoration, &'doc [PathCommand]),
     Text(Rc<Line>),
 }
@@ -91,6 +93,7 @@ pub(crate) struct Layout<'faces, 'data> {
     pub(crate) images: &'faces [[u32; 2]],
     pub(crate) lines: RefCell<HashMap<LineKey, Rc<[Rc<Line>]>>>,
     pub(crate) notes: &'faces [Node<'faces>],
+    pub(crate) photos: &'faces [[u32; 2]],
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
@@ -631,13 +634,10 @@ impl<'faces> Layout<'faces, '_> {
             }
             Kind::Graphic(graphic) => self.figure(graphic, width, fixed),
             Kind::Mark(mark) => Ok(Block::painted(width, 0.0_f64, Paint::Mark(mark))),
-            Kind::Field(field) => {
-                let natural = field.size * 1.9_f64;
-                let field_height = if fixed > 0.0_f64 { fixed } else { natural };
-                Ok(Block::painted(width, field_height, Paint::Field(field)))
-            }
+            Kind::Field(field) => Ok(field_block(field, width, fixed)),
             #[cfg(feature = "typography")]
             Kind::Columns(columns) => self.columns_block(columns, width, height),
+            Kind::Photo(index) => self.photo_block(index, width, fixed),
             Kind::Drawing(drawing) => {
                 let natural = drawing
                     .view
@@ -721,6 +721,7 @@ impl<'faces> Layout<'faces, '_> {
             }
             Kind::View(_)
             | Kind::Image(_, _)
+            | Kind::Photo(_)
             | Kind::Shape(_)
             | Kind::Graphic(_)
             | Kind::Anchor(_, _)
@@ -915,6 +916,7 @@ impl<'faces> Layout<'faces, '_> {
             Kind::View(_)
             | Kind::Text(_)
             | Kind::Image(_, _)
+            | Kind::Photo(_)
             | Kind::Shape(_)
             | Kind::Graphic(_)
             | Kind::Anchor(_, _)
@@ -1017,6 +1019,7 @@ impl<'faces> Layout<'faces, '_> {
             Kind::View(_)
             | Kind::Text(_)
             | Kind::Image(_, _)
+            | Kind::Photo(_)
             | Kind::Shape(_)
             | Kind::Graphic(_)
             | Kind::Anchor(_, _)
@@ -1075,6 +1078,30 @@ impl<'faces> Layout<'faces, '_> {
             spec.footer.as_ref().unwrap_or(&section.footer),
             spec.margins.unwrap_or(section.margins),
         )
+    }
+
+    fn photo_block<'doc>(
+        &self,
+        index: &PhotoIndex,
+        width: f64,
+        fixed: f64,
+    ) -> Outcome<Block<'doc>> {
+        let &[photo_width, photo_height] = self
+            .photos
+            .get(index.get())
+            .ok_or_else(|| Failure::request("Unknown photo"))?;
+        let height = if fixed > 0.0_f64 {
+            fixed
+        } else {
+            width * f64::from(photo_height) / f64::from(photo_width)
+        };
+        let mut block = Block {
+            width,
+            height,
+            items: Vec::new(),
+        };
+        block.item(Paint::Photo(index.clone()));
+        Ok(block)
     }
 
     fn place_variable<'doc>(&self, node: &'doc Node<'doc>, flow: &mut Flow<'doc>) -> Outcome<()> {
@@ -1830,6 +1857,7 @@ fn item_baseline(item: &Item<'_>) -> Option<f64> {
         | Paint::Image(..)
         | Paint::Link(_)
         | Paint::Mark(_)
+        | Paint::Photo(..)
         | Paint::Shape(..) => None,
     }
 }
@@ -1854,6 +1882,7 @@ fn collect_notes(item: &Item<'_>, ids: &mut Vec<u32>) {
         | Paint::Image(..)
         | Paint::Link(_)
         | Paint::Mark(_)
+        | Paint::Photo(..)
         | Paint::Shape(..) => {}
     }
 }
@@ -1885,6 +1914,12 @@ fn assemble_page<'doc>(
         items: page.items,
         size,
     }
+}
+
+fn field_block<'doc>(field: &'doc Field<'doc>, width: f64, fixed: f64) -> Block<'doc> {
+    let natural = field.size * 1.9_f64;
+    let field_height = if fixed > 0.0_f64 { fixed } else { natural };
+    Block::painted(width, field_height, Paint::Field(field))
 }
 
 fn cloned_items<'doc>(block: &Block<'doc>) -> Block<'doc> {
@@ -1957,6 +1992,7 @@ fn letters_of(items: &[Item<'_>]) -> Vec<Letter> {
         | Paint::Image(..)
         | Paint::Link(_)
         | Paint::Mark(_)
+        | Paint::Photo(..)
         | Paint::Shape(..) => None,
     }))
 }
@@ -2354,6 +2390,7 @@ mod tests {
                     | Paint::Group(..)
                     | Paint::Image(..)
                     | Paint::Link(_)
+                    | Paint::Photo(..)
                     | Paint::Text(_) => None,
                 }),
                 Paint::Anchor(..)
@@ -2363,6 +2400,7 @@ mod tests {
                 | Paint::Image(..)
                 | Paint::Link(_)
                 | Paint::Mark(_)
+                | Paint::Photo(..)
                 | Paint::Text(_) => None,
             })
             .collect()
@@ -2378,6 +2416,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         }
         .section(&document)
         .expect("layout");
@@ -2415,6 +2454,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         }
         .section(&document)
         .expect("layout");
@@ -2453,6 +2493,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         };
         let turned_section = section(Node {
             kind: Kind::View(Vec::new()),
@@ -2478,6 +2519,7 @@ mod tests {
                 | Paint::Mark(_)
                 | Paint::Image(..)
                 | Paint::Link(_)
+                | Paint::Photo(..)
                 | Paint::Shape(..)
                 | Paint::Text(_) => None,
             })
@@ -2538,6 +2580,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         };
         let mut indented = style();
         indented.indent = 24.0;
@@ -2568,6 +2611,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         }
         .section(&document)
         .expect("layout");
@@ -2593,6 +2637,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         };
         let items = repeat_with(|| {
             (
@@ -2666,6 +2711,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         }
         .section(&document)
         .expect("layout");
@@ -2693,6 +2739,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         }
         .section(&document)
         .expect("an oversized kept block still lays out");
@@ -2721,6 +2768,7 @@ mod tests {
             images: &[],
             lines: RefCell::default(),
             notes: &[],
+            photos: &[],
         }
         .section(&document)
         .expect("a margined column splits");

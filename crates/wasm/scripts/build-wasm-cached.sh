@@ -7,6 +7,7 @@ OUT="$OUT_DIR/signature-kit.wasm"
 SIGNING="$OUT_DIR/signature-kit-signing.wasm"
 COMPOSE="$OUT_DIR/compose.wasm"
 FULL="$OUT_DIR/compose-full.wasm"
+PHOTO="$OUT_DIR/compose-photo.wasm"
 
 cd "$ROOT"
 BINARYEN_MANIFEST="$(readlink -f packages/engine/node_modules/binaryen/package.json 2>/dev/null || true)"
@@ -26,18 +27,20 @@ if [[ "${1:-}" == "--key" ]]; then
 fi
 
 CACHE_DIR="${SIGNATURE_KIT_WASM_CACHE:-}"
-if [[ -n "$CACHE_DIR" && -f "$CACHE_DIR/$KEY.wasm" && -f "$CACHE_DIR/$KEY-signing.wasm" && -f "$CACHE_DIR/$KEY-compose.wasm" && -f "$CACHE_DIR/$KEY-compose-full.wasm" ]]; then
+if [[ -n "$CACHE_DIR" && -f "$CACHE_DIR/$KEY.wasm" && -f "$CACHE_DIR/$KEY-signing.wasm" && -f "$CACHE_DIR/$KEY-compose.wasm" && -f "$CACHE_DIR/$KEY-compose-full.wasm" && -f "$CACHE_DIR/$KEY-compose-photo.wasm" ]]; then
   mkdir -p "$(dirname "$OUT")"
   cp "$CACHE_DIR/$KEY.wasm" "$OUT"
   cp "$CACHE_DIR/$KEY-signing.wasm" "$SIGNING"
   cp "$CACHE_DIR/$KEY-compose.wasm" "$COMPOSE"
   cp "$CACHE_DIR/$KEY-compose-full.wasm" "$FULL"
+  cp "$CACHE_DIR/$KEY-compose-photo.wasm" "$PHOTO"
   echo "WASM artifacts restored from cache $KEY"
 else
   bash "$ROOT/crates/wasm/scripts/build-wasm.sh" --signing
   bash "$ROOT/crates/wasm/scripts/build-wasm.sh"
   bash "$ROOT/crates/wasm/scripts/build-wasm.sh" --compose
   bash "$ROOT/crates/wasm/scripts/build-wasm.sh" --compose-full
+  bash "$ROOT/crates/wasm/scripts/build-wasm.sh" --compose-photo
 fi
 
 bun packages/engine/scripts/build-compose-fonts.ts
@@ -48,4 +51,5 @@ if [[ -n "$CACHE_DIR" ]]; then
   cp "$SIGNING" "$CACHE_DIR/$KEY-signing.wasm"
   cp "$COMPOSE" "$CACHE_DIR/$KEY-compose.wasm"
   cp "$FULL" "$CACHE_DIR/$KEY-compose-full.wasm"
+  cp "$PHOTO" "$CACHE_DIR/$KEY-compose-photo.wasm"
 fi
