@@ -8,7 +8,7 @@ use signature_kit_pdf_core::write::Composition;
 use crate::layout::Area;
 use crate::vector::{Drawing, Gradient, Group, Paint, Segment, Shape, Source, Stop, Stroke, Tint};
 
-const BLENDS: [&str; 6] = [
+pub(crate) const BLENDS: [&str; 6] = [
     "Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten",
 ];
 pub(crate) const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -55,10 +55,14 @@ pub(crate) struct State {
 
 #[derive(Debug)]
 pub(crate) struct Trace {
-    bounds: [f64; 4],
+    pub(crate) bounds: [f64; 4],
+    #[cfg(feature = "art")]
+    length: f64,
     pub(crate) ops: String,
     pen: [f64; 2],
     start: [f64; 2],
+    #[cfg(feature = "art")]
+    twice: f64,
 }
 
 impl Canvas<'_> {
@@ -379,9 +383,13 @@ impl Default for Trace {
                 f64::NEG_INFINITY,
                 f64::NEG_INFINITY,
             ],
+            #[cfg(feature = "art")]
+            length: 0.0_f64,
             ops: String::new(),
             pen: [0.0_f64; 2],
             start: [0.0_f64; 2],
+            #[cfg(feature = "art")]
+            twice: 0.0_f64,
         }
     }
 }
@@ -456,15 +464,35 @@ impl Trace {
         }
     }
 
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.ops.push_str("h\n");
+        #[cfg(feature = "art")]
+        self.stride(self.start);
         self.pen = self.start;
     }
 
-    fn cubic(&mut self, [ax, ay, bx, by, x, y]: [f64; 6]) {
+    pub(crate) fn cubic(&mut self, [ax, ay, bx, by, x, y]: [f64; 6]) {
         self.reach(ax, ay);
         self.reach(bx, by);
         self.reach(x, y);
+        #[cfg(feature = "art")]
+        {
+            let [from_x, from_y] = self.pen;
+            for step in [0.25_f64, 0.5_f64, 0.75_f64, 1.0_f64] {
+                let rest = 1.0_f64 - step;
+                let weights = [
+                    rest * rest * rest,
+                    3.0_f64 * rest * rest * step,
+                    3.0_f64 * rest * step * step,
+                    step * step * step,
+                ];
+                let [first, second, third, fourth] = weights;
+                self.stride([
+                    first * from_x + second * ax + third * bx + fourth * x,
+                    first * from_y + second * ay + third * by + fourth * y,
+                ]);
+            }
+        }
         for value in [ax, ay, bx, by, x, y] {
             number(&mut self.ops, value);
         }
@@ -472,7 +500,7 @@ impl Trace {
         self.pen = [x, y];
     }
 
-    fn ellipse(&mut self, cx: f64, cy: f64, rx: f64, ry: f64) {
+    pub(crate) fn ellipse(&mut self, cx: f64, cy: f64, rx: f64, ry: f64) {
         let (kx, ky) = (rx * KAPPA, ry * KAPPA);
         self.start(cx + rx, cy);
         self.cubic([cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry]);
@@ -482,12 +510,22 @@ impl Trace {
         self.close();
     }
 
-    fn line(&mut self, x: f64, y: f64) {
+    pub(crate) fn line(&mut self, x: f64, y: f64) {
         self.reach(x, y);
+        #[cfg(feature = "art")]
+        self.stride([x, y]);
         number(&mut self.ops, x);
         number(&mut self.ops, y);
         self.ops.push_str("l\n");
         self.pen = [x, y];
+    }
+
+    #[cfg(feature = "art")]
+    pub(crate) fn measure(&self) -> [f64; 2] {
+        [
+            self.length,
+            (self.twice + cross(self.pen, self.start)).abs() * 0.5_f64,
+        ]
     }
 
     const fn reach(&mut self, x: f64, y: f64) {
@@ -495,7 +533,7 @@ impl Trace {
         self.bounds = [left.min(x), top.min(y), right.max(x), bottom.max(y)];
     }
 
-    fn rect(&mut self, [x, y, width, height, rx, ry]: [f64; 6]) {
+    pub(crate) fn rect(&mut self, [x, y, width, height, rx, ry]: [f64; 6]) {
         let horizontal = rx.min(width * 0.5_f64);
         let vertical = ry.min(height * 0.5_f64);
         if horizontal <= 0.0_f64 || vertical <= 0.0_f64 {
@@ -507,6 +545,11 @@ impl Trace {
             self.ops.push_str("re\n");
             self.pen = [x, y];
             self.start = [x, y];
+            #[cfg(feature = "art")]
+            self.tally(
+                (width.abs() + height.abs()) * 2.0_f64,
+                width * height * 2.0_f64,
+            );
             return;
         }
         let (right, bottom) = (x + width, y + height);
@@ -554,14 +597,36 @@ impl Trace {
         }
     }
 
-    fn start(&mut self, x: f64, y: f64) {
+    pub(crate) fn start(&mut self, x: f64, y: f64) {
         self.reach(x, y);
+        #[cfg(feature = "art")]
+        self.tally(0.0_f64, cross(self.pen, self.start));
         number(&mut self.ops, x);
         number(&mut self.ops, y);
         self.ops.push_str("m\n");
         self.pen = [x, y];
         self.start = [x, y];
     }
+
+    #[cfg(feature = "art")]
+    fn stride(&mut self, to: [f64; 2]) {
+        let [from_x, from_y] = self.pen;
+        let [to_x, to_y] = to;
+        let (across, down) = (to_x - from_x, to_y - from_y);
+        self.tally((across * across + down * down).sqrt(), cross(self.pen, to));
+        self.pen = to;
+    }
+
+    #[cfg(feature = "art")]
+    fn tally(&mut self, length: f64, twice: f64) {
+        self.length += length;
+        self.twice += twice;
+    }
+}
+
+#[cfg(feature = "art")]
+fn cross([from_x, from_y]: [f64; 2], [to_x, to_y]: [f64; 2]) -> f64 {
+    from_x * to_y - to_x * from_y
 }
 
 pub(crate) fn concat(first: Matrix, then: Matrix) -> Matrix {

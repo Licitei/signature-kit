@@ -2,13 +2,13 @@ import { Duration, Effect, Exit, FileSystem, Layer, Path, Schema, Semaphore } fr
 import { Base64 } from "effect/encoding";
 import { ComposeRuntime } from "../compose.js";
 import { ComposeError } from "../composition/config.js";
-import type { ComposeFont } from "../composition/config.js";
+import type { ComposeErrorCode, ComposeFont } from "../composition/config.js";
 import { Digest } from "effect/crypto";
 import type { PdfCoreError } from "./config.js";
 
 const wasm = new URL("./compose.wasm", import.meta.url);
 const fullWasm = new URL("./compose-full.wasm", import.meta.url);
-const photoWasm = new URL("./compose-photo.wasm", import.meta.url);
+const artWasm = new URL("./compose-art.wasm", import.meta.url);
 const Allocate = Schema.declare(
   (value): value is (length: number) => number => typeof value === "function",
 );
@@ -75,6 +75,10 @@ const assetLimit = 64 * 1024 * 1024;
 const requestLimit = 128 * 1024 * 1024;
 const registryCapacity = 512;
 const assetIdOffset = 16;
+const printSafeCodes = new Map<number, ComposeErrorCode>([
+  [14, "printEdgeExceeded"],
+  [15, "printCoverageExceeded"],
+]);
 
 type Engine = {
   readonly exports: Effect.Effect<typeof WasmExports.Type, ComposeError>;
@@ -224,7 +228,7 @@ const run = Effect.fnUntraced(function* (
   );
   if (status !== 0) {
     return yield* new ComposeError({
-      code: "composeFailed",
+      code: printSafeCodes.get(status) ?? "composeFailed",
       status,
       reason: new TextDecoder().decode(body),
     });
@@ -235,7 +239,7 @@ const run = Effect.fnUntraced(function* (
 const make = (
   load: Effect.Effect<WebAssembly.Instance, ComposeError>,
   loadFull: Effect.Effect<WebAssembly.Instance, ComposeError>,
-  loadPhoto: Effect.Effect<WebAssembly.Instance, ComposeError>,
+  loadArt: Effect.Effect<WebAssembly.Instance, ComposeError>,
   readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
   mode: "file" | "browser" | "signing",
 ) =>
@@ -267,21 +271,15 @@ const make = (
             );
       const base = yield* engineOf(load);
       const full = yield* engineOf(loadFull);
-      const photo = yield* engineOf(loadPhoto);
+      const art = yield* engineOf(loadArt);
       const permit = yield* Semaphore.make(1);
       return ComposeRuntime.of({
         fonts,
         badgeFonts,
         prewarmBadge: Effect.all([badgeFonts, base.exports], { concurrency: 2, discard: true }),
-        render: ({ request, assets, full: needsFull, photo: needsPhoto }) =>
+        render: ({ request, assets, full: needsFull, art: needsArt }) =>
           permit.withPermit(
-            run(
-              needsPhoto ? photo : needsFull ? full : base,
-              request,
-              assets,
-              defaultBytes,
-              digest,
-            ),
+            run(needsArt ? art : needsFull ? full : base, request, assets, defaultBytes, digest),
           ),
       });
     }),
@@ -299,7 +297,7 @@ const fetchEngine = (url: URL, name: string) =>
 export const composeBrowserLayer = make(
   fetchEngine(wasm, "compose.wasm"),
   fetchEngine(fullWasm, "compose-full.wasm"),
-  fetchEngine(photoWasm, "compose-photo.wasm"),
+  fetchEngine(artWasm, "compose-art.wasm"),
   fetchFont,
   "browser",
 );
@@ -350,7 +348,7 @@ export const composeFileLayer = Layer.unwrap(
     return make(
       readEngine(wasm, "compose.wasm"),
       readEngine(fullWasm, "compose-full.wasm"),
-      readEngine(photoWasm, "compose-photo.wasm"),
+      readEngine(artWasm, "compose-art.wasm"),
       (font) =>
         path.fromFileUrl(font).pipe(
           Effect.flatMap(fs.readFile),

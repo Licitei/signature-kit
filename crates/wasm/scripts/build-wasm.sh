@@ -24,9 +24,9 @@ elif [[ "${1:-}" == "--compose" ]]; then
 elif [[ "${1:-}" == "--compose-full" ]]; then
   OUT="$OUT_DIR/compose-full.wasm"
   FEATURES=(--no-default-features --features full)
-elif [[ "${1:-}" == "--compose-photo" ]]; then
-  OUT="$OUT_DIR/compose-photo.wasm"
-  FEATURES=(--no-default-features --features photo)
+elif [[ "${1:-}" == "--compose-art" ]]; then
+  OUT="$OUT_DIR/compose-art.wasm"
+  FEATURES=(--no-default-features --features art)
 elif [[ "${1:-}" == "--codecs" ]]; then
   OUT="$OUT_DIR/codecs.wasm"
   FEATURES=(--no-default-features --features codecs)

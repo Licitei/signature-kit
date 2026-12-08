@@ -6,6 +6,11 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
+#[cfg(feature = "art")]
+use crate::dither::{count, float};
+#[cfg(feature = "art")]
+use signature_kit_pdf_core::jpeg_gray;
+
 #[derive(Debug)]
 pub(crate) struct Image<'data> {
     colors: u32,
@@ -19,7 +24,60 @@ enum Data<'data> {
     Png(png::Image),
 }
 
+#[cfg(feature = "art")]
+#[derive(Debug)]
+pub(crate) struct Luma {
+    height: usize,
+    pixels: Vec<u8>,
+    width: usize,
+}
+
 impl<'data> Image<'data> {
+    #[cfg(feature = "art")]
+    pub(crate) fn luma(&self) -> Outcome<Luma> {
+        let decoded;
+        let image = match &self.data {
+            Data::Jpeg(bytes) => {
+                decoded = jpeg_gray::decode(bytes)?;
+                &decoded
+            }
+            Data::Png(image) => image,
+        };
+        let colors = usize::try_from(image.components).unwrap_or(1);
+        let step = colors.saturating_add(usize::from(image.alpha));
+        let pixels = image
+            .samples
+            .chunks_exact(step.max(1))
+            .map(|pixel| {
+                let gray = match pixel {
+                    [red, green, blue, ..] if colors == 3 => u32::from(*red)
+                        .saturating_mul(77)
+                        .saturating_add(u32::from(*green).saturating_mul(150))
+                        .saturating_add(u32::from(*blue).saturating_mul(29))
+                        .wrapping_shr(8),
+                    [value, ..] => u32::from(*value),
+                    [] => 255,
+                };
+                let alpha = if image.alpha {
+                    pixel.last().map_or(255, |value| u32::from(*value))
+                } else {
+                    255
+                };
+                let mixed = gray
+                    .saturating_mul(alpha)
+                    .saturating_add(255_u32.saturating_mul(255_u32.saturating_sub(alpha)))
+                    .checked_div(255)
+                    .unwrap_or(255);
+                u8::try_from(mixed).unwrap_or(u8::MAX)
+            })
+            .collect();
+        Ok(Luma {
+            height: usize::try_from(image.height).unwrap_or(0),
+            pixels,
+            width: usize::try_from(image.width).unwrap_or(0),
+        })
+    }
+
     pub(crate) fn parse(bytes: &'data [u8]) -> Outcome<Self> {
         if bytes.starts_with(b"\xFF\xD8") {
             let (size, colors) =
@@ -72,6 +130,48 @@ impl<'data> Image<'data> {
             }
         }
     }
+}
+
+#[cfg(feature = "art")]
+impl Luma {
+    pub(crate) fn mean(&self, left: f64, top: f64, right: f64, bottom: f64) -> f64 {
+        let last_x = self.width.saturating_sub(1);
+        let last_y = self.height.saturating_sub(1);
+        let from_x = count(left.max(0.0_f64).floor()).min(last_x);
+        let from_y = count(top.max(0.0_f64).floor()).min(last_y);
+        let to_x = count(right.ceil()).clamp(from_x.saturating_add(1), self.width);
+        let to_y = count(bottom.ceil()).clamp(from_y.saturating_add(1), self.height);
+        let mut total = 0_u64;
+        let mut samples = 0_u64;
+        for row in from_y..to_y {
+            let start = row.saturating_mul(self.width);
+            if let Some(line) = self
+                .pixels
+                .get(start.saturating_add(from_x)..start.saturating_add(to_x))
+            {
+                total = total.saturating_add(line.iter().map(|value| u64::from(*value)).sum());
+                samples = samples.saturating_add(u64::try_from(line.len()).unwrap_or(0));
+            }
+        }
+        if samples == 0 {
+            return 1.0_f64;
+        }
+        ratio(total, samples) / 255.0_f64
+    }
+
+    pub(crate) const fn size(&self) -> [f64; 2] {
+        [float(self.width), float(self.height)]
+    }
+}
+
+#[cfg(feature = "art")]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "pixel sums stay far below 2^52, where f64 is exact"
+)]
+const fn ratio(total: u64, samples: u64) -> f64 {
+    total as f64 / samples as f64
 }
 
 fn jpeg_geometry(mut bytes: &[u8]) -> Option<([u32; 2], u32)> {

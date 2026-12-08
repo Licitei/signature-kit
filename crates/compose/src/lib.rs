@@ -8,6 +8,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "art")]
+mod blue;
 mod catalog;
 #[cfg(feature = "graphics")]
 mod chart;
@@ -15,14 +17,26 @@ mod chart;
 mod codes;
 #[cfg(not(feature = "graphics"))]
 mod disabled;
+#[cfg(feature = "art")]
+mod dither;
+#[cfg(not(feature = "art"))]
+mod dither_disabled;
 mod draw;
 mod figure;
 #[cfg(feature = "graphics")]
 mod graphic;
+#[cfg(feature = "art")]
+mod guard;
 #[cfg(feature = "typography")]
 mod hyphen;
 mod images;
 mod layout;
+#[cfg(feature = "art")]
+mod mosaic;
+#[cfg(feature = "art")]
+mod noise;
+#[cfg(feature = "art")]
+mod outline;
 mod pdf;
 #[cfg(feature = "photo")]
 mod photo;
@@ -55,6 +69,8 @@ use photo_disabled as photo;
 
 #[cfg(not(feature = "graphics"))]
 use disabled as graphic;
+#[cfg(not(feature = "art"))]
+use dither_disabled as dither;
 #[cfg(not(feature = "typography"))]
 use plain as hyphen;
 #[cfg(not(feature = "typography"))]

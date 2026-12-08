@@ -93,7 +93,7 @@ impl Frame {
                 || horizontal > 2
                 || vertical > 2
                 || table > 3
-                || (!photo && (*count == 1 || index > 0) && sampling != 0x11)
+                || (!photo && index > 0 && sampling != 0x11)
                 || components
                     .iter()
                     .any(|previous: &Component| previous.id == id)

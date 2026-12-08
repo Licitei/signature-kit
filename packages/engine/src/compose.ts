@@ -9,6 +9,8 @@ import type {
   ComposeDocument,
   ComposeFont,
   ComposeNode,
+  DitherArt,
+  GlyphArt,
   ComposeOptions,
   ComposePage,
   Gradient,
@@ -28,9 +30,13 @@ import { encodeComposition } from "./composition/encode.js";
 
 export {
   ComposeError,
+  ComposeErrorCode,
+  composeErrorMessages,
+  ComposeErrorMessagesSchema,
   ComposeOptionsSchema,
   DocumentSchema,
   FirstPageSchema,
+  PrintSafeSchema,
   LinkUri,
   ListMarker,
   PhotoAdjustments,
@@ -45,10 +51,17 @@ export {
 export type {
   ComposeDocument,
   ComposeFont,
+  DitherArt,
+  DitherMethod,
+  DitherSource,
+  GlyphArt,
+  GlyphMarks,
   ComposeNode,
   ComposeOptions,
   ComposePage,
+  ComposeErrorMessages,
   FirstPage,
+  PrintSafe,
   Gradient,
   Inline,
   Matrix,
@@ -62,6 +75,7 @@ export type {
 } from "./composition/config.js";
 export { detectPhotoFormat } from "./composition/config.js";
 export { listLabel, rasterImage } from "./composition/encode.js";
+export { noiseProfile, PixelGrid } from "./composition/patterns.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
 
@@ -76,6 +90,7 @@ export const Page = (
   body: Stack(children),
   ...(options.background === undefined ? {} : { background: options.background }),
   ...(options.firstPage === undefined ? {} : { firstPage: options.firstPage }),
+  ...(options.printSafe === undefined ? {} : { printSafe: options.printSafe }),
 });
 
 export const Box = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
@@ -231,6 +246,18 @@ export const Drawing = (
   style: Style = {},
   frame: DrawingFrame = {},
 ): ComposeNode => ({ kind: "drawing", style, shapes, ...frame });
+
+export const Dither = (art: DitherArt, style: Style = {}): ComposeNode => ({
+  kind: "dither",
+  style,
+  ...art,
+});
+
+export const Glyphs = (art: GlyphArt, style: Style = {}): ComposeNode => ({
+  kind: "glyphs",
+  style,
+  ...art,
+});
 
 type Radii = number | readonly [number, number];
 

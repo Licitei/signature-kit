@@ -118,6 +118,9 @@ export const StyleSchema = Schema.Struct({
   width: Schema.optional(Dimension),
   wrap: Schema.optional(Schema.Boolean),
   fitSingleLine: Schema.optional(Schema.Boolean),
+  fitMinScale: Schema.optional(
+    Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 1 })),
+  ),
   hyphens: Schema.optional(Schema.Literals(["auto", "manual"])),
   textWrap: Schema.optional(Schema.Literals(["wrap", "pretty"])),
 });
@@ -463,6 +466,103 @@ const ListFields = {
   markerWidth: Schema.optional(Positive),
   markerStyle: Schema.optional(TextStyleSchema),
 };
+const Seed = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffffffff }));
+const Degrees = Schema.Finite.check(Schema.isBetween({ minimum: -360, maximum: 360 }));
+const ArtFace = {
+  family: Schema.optional(Schema.NonEmptyString),
+  fontWeight: Schema.optional(Weight),
+};
+const Anchor = Schema.Finite.check(Schema.isBetween({ minimum: -4, maximum: 5 }));
+export const DitherSource = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("image"),
+    bytes: Schema.Uint8Array,
+    fit: Schema.optional(Schema.Literals(["contain", "cover"])),
+  }),
+  Schema.Struct({ kind: Schema.Literal("linear"), angle: Schema.optional(Degrees) }),
+  Schema.Struct({
+    kind: Schema.Literal("radial"),
+    center: Schema.optional(Schema.Tuple([Anchor, Anchor])),
+    radius: Schema.optional(Positive),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("noise"),
+    seed: Schema.optional(Seed),
+    scale: Schema.optional(Positive),
+    octaves: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }))),
+    bands: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 64 }))),
+  }),
+  Schema.Struct({
+    ...ArtFace,
+    kind: Schema.Literal("text"),
+    text: Printable.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+    align: Schema.optional(Schema.Literals(["left", "center", "right"])),
+  }),
+]);
+export type DitherSource = typeof DitherSource.Type;
+export const DitherMethod = Schema.Literals([
+  "bayer2",
+  "bayer4",
+  "bayer8",
+  "blueNoise",
+  "floydSteinberg",
+  "atkinson",
+  "halftoneDots",
+  "halftoneLines",
+]);
+export type DitherMethod = typeof DitherMethod.Type;
+const ToneFields = {
+  brightness: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 1 }))),
+  contrast: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 4 }))),
+  gamma: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 10 }))),
+  blend: Schema.optional(BlendMode),
+};
+const FadeAnchor = Schema.Finite.check(Schema.isBetween({ minimum: -0.9, maximum: 2 }));
+const FadeReach = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 4 }));
+const DitherFields = {
+  ...ToneFields,
+  source: DitherSource,
+  palette: Schema.Array(Color).check(Schema.isMinLength(2), Schema.isMaxLength(16)),
+  method: Schema.optional(DitherMethod),
+  cell: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 200 }))),
+  angle: Schema.optional(Degrees),
+  period: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 2, maximum: 400 }))),
+  fade: Schema.optional(
+    Schema.Union([
+      Schema.Struct({ angle: Schema.optional(Degrees), from: Ratio, to: Ratio }),
+      Schema.Struct({
+        center: Schema.Tuple([FadeAnchor, FadeAnchor]),
+        radius: Schema.optional(Schema.Tuple([Positive, Positive])),
+        from: FadeReach,
+        to: FadeReach,
+      }),
+    ]),
+  ),
+  knockout: Schema.optional(Schema.Boolean),
+};
+export const DitherArt = Schema.Struct(DitherFields);
+export type DitherArt = typeof DitherArt.Type;
+const GlyphText = Printable.check(Schema.isMinLength(1), Schema.isMaxLength(512));
+const GlyphStep = Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 400 }));
+export const GlyphMarks = Schema.Union([
+  Schema.Struct({ ...ArtFace, kind: Schema.Literal("characters"), ramp: GlyphText }),
+  Schema.Struct({ ...ArtFace, kind: Schema.Literal("sequence"), text: GlyphText }),
+  Schema.Struct({ kind: Schema.Literal("dots") }),
+  Schema.Struct({ kind: Schema.Literal("squares") }),
+]);
+export type GlyphMarks = typeof GlyphMarks.Type;
+const GlyphFields = {
+  ...ToneFields,
+  source: DitherSource,
+  marks: GlyphMarks,
+  palette: Schema.Array(Color).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
+  size: GlyphStep,
+  pitch: Schema.optional(Schema.Tuple([GlyphStep, GlyphStep])),
+  threshold: Schema.optional(Ratio),
+  dither: Schema.optional(Schema.Boolean),
+};
+export const GlyphArt = Schema.Struct(GlyphFields);
+export type GlyphArt = typeof GlyphArt.Type;
 const Leaf = Schema.Union([
   Schema.Struct({ ...StyleField, kind: Schema.Literal("text"), runs: Schema.Array(Inline) }),
   Schema.Struct({
@@ -534,6 +634,8 @@ const Leaf = Schema.Union([
     shapes: Schema.Array(VectorShape),
     viewBox: Schema.optional(Schema.Tuple([Coordinate, Coordinate, Positive, Positive])),
   }),
+  Schema.Struct({ ...StyleField, ...DitherFields, kind: Schema.Literal("dither") }),
+  Schema.Struct({ ...StyleField, ...GlyphFields, kind: Schema.Literal("glyphs") }),
 ]);
 
 const ColumnsFields = {
@@ -598,6 +700,12 @@ export const FirstPageSchema = Schema.Struct({
 });
 export type FirstPage = typeof FirstPageSchema.Type;
 
+export const PrintSafeSchema = Schema.Struct({
+  edge: Schema.optional(Measure),
+  coverage: Schema.optional(Ratio),
+});
+export type PrintSafe = typeof PrintSafeSchema.Type;
+
 export const PageSchema = Schema.Struct({
   background: Schema.optional(NodeSchema),
   body: NodeSchema,
@@ -605,6 +713,7 @@ export const PageSchema = Schema.Struct({
   footer: NodeSchema,
   header: NodeSchema,
   margins: Edges,
+  printSafe: Schema.optional(PrintSafeSchema),
   size: Schema.Union([Schema.Literals(["A4", "Letter"]), Schema.Tuple([Positive, Positive])]),
 });
 export type ComposePage = typeof PageSchema.Type;
@@ -665,8 +774,42 @@ export const ComposeErrorCode = Schema.Literals([
   "wasmFailed",
   "composeFailed",
   "unsupportedImage",
+  "printEdgeExceeded",
+  "printCoverageExceeded",
 ]);
 export type ComposeErrorCode = (typeof ComposeErrorCode)["Type"];
+
+export const ComposeErrorMessageLocale = Schema.Literals(["en-US", "pt-BR"]);
+export type ComposeErrorMessageLocale = (typeof ComposeErrorMessageLocale)["Type"];
+export const ComposeErrorMessagesSchema = Schema.Record(
+  ComposeErrorMessageLocale,
+  Schema.Record(ComposeErrorCode, Schema.String),
+);
+export type ComposeErrorMessages = (typeof ComposeErrorMessagesSchema)["Type"];
+
+export const composeErrorMessages = {
+  "en-US": {
+    invalidDocument: "The document is not a valid composition.",
+    invalidFont: "A font is missing or cannot be used.",
+    assetLoadFailed: "A compose asset could not be loaded.",
+    wasmFailed: "The compose engine failed to run.",
+    composeFailed: "The document could not be composed.",
+    unsupportedImage: "The image format is not supported.",
+    printEdgeExceeded: "Background art extends beyond the print-safe edge.",
+    printCoverageExceeded: "Background art inks too much of the page body to print safely.",
+  },
+  "pt-BR": {
+    invalidDocument: "O documento não é uma composição válida.",
+    invalidFont: "Uma fonte está ausente ou não pode ser usada.",
+    assetLoadFailed: "Não foi possível carregar um recurso da composição.",
+    wasmFailed: "O motor de composição falhou ao executar.",
+    composeFailed: "Não foi possível compor o documento.",
+    unsupportedImage: "O formato da imagem não é suportado.",
+    printEdgeExceeded: "A arte de fundo ultrapassa a margem segura de impressão.",
+    printCoverageExceeded:
+      "A arte de fundo cobre tinta demais na área do texto para uma impressão segura.",
+  },
+} satisfies ComposeErrorMessages;
 
 export class ComposeError extends Schema.TaggedError<
   ComposeError,

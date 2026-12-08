@@ -1,11 +1,53 @@
 ---
 title: Papel timbrado
-description: "Monte propostas e declarações em papel timbrado com componentes Effect UI e nove modelos prontos."
+description: "Monte propostas e declarações em papel timbrado com componentes Effect UI e dezesseis modelos prontos."
 ---
 
 Os documentos são componentes [Effect UI](https://github.com/Effect-TS/ui). `@signature-kit/engine/pdf-ui` oferece os elementos do PDF: `document`, `page`, `header`, `footer`, `view`, `row`, `text`, `span`, `link`, `list`, `table`, `image`, `pageNumber`, `totalPages` e `signature`. `composeView` renderiza o componente, valida a árvore com Schema e compõe o PDF no motor WASM, com as fontes que o documento usa.
 
-`@signature-kit/engine/pdf-letterheads` aplica o papel timbrado a partir de um `Brand`. Há nove modelos:
+`@signature-kit/engine/pdf-letterheads` aplica o papel timbrado a partir de um `Brand`. Seis modelos usam pontilhado e padrões vetoriais do motor:
+
+| Modelo | Topo | Rodapé |
+| --- | --- | --- |
+| `chapada` | Paisagem pontilhada em cúpula, que dissolve no papel acima do nome. Aceita foto. | Meia-lua de pontilhado que nasce da borda inferior. |
+| `scanline` | O nome desenhado por linhas de varredura, com um sol de linhas na borda superior. | Sol de linhas que nasce da borda inferior. |
+| `horizon` | Nome grande com um meio sol de pontos na borda superior. | Serra de pontos em forma de colina. |
+| `stipple` | Nuvem de pontos estocásticos que sai pelo canto da folha. | Meia-lua de pontos sedimentados. |
+| `bitmap` | Meia-lua de bitmap de uma cor sobre o nome em caixa alta. Aceita foto. | Meia-lua de retícula. |
+| `riso` | Dois discos de meio-tom sobrepostos em duas tintas, cortados pela borda. | Dois meios discos de meio-tom. |
+
+Os modelos que aceitam foto recebem `artwork`, uma imagem PNG ou JPEG do usuário, convertida para tons e pontilhada com as cores da marca. `chapada` aceita também `highlights`, uma máscara pintada na cor secundária. Sem foto, cada um gera a própria arte.
+
+```ts
+Letterhead(h, { design: "bitmap", brand, artwork: photoBytes });
+```
+
+A arte vai até a borda física da folha: sangra 3 pt além do topo, do rodapé e das laterais que toca. Nenhuma arte termina em uma faixa reta sobre o branco. As bordas são curvas e a densidade do pontilhado cai ao longo delas até o papel. O texto mantém as margens normais.
+
+Cada modelo tem duas zonas de arte: o topo da primeira página e o rodapé de todas as páginas. Razão social, CNPJ, endereço, contatos e numeração aparecem uma única vez, no papel acima da arte do rodapé, dentro da margem inferior reservada por `footMargin`. As páginas seguintes têm um cabeçalho de uma linha. Os modelos usam células de pelo menos 1,1 pt e não colocam textura atrás do corpo do texto: a cobertura de tinta atrás do corpo é limitada a 8% em todos eles.
+
+Impressoras de escritório não imprimem até a borda. Para elas, passe `printSafe` com `edge`: a arte encolhe para dentro dessa borda e a engine verifica que nada passa dela.
+
+```ts
+Letterhead(h, { design: "chapada", brand, printSafe: { edge: 15.5, coverage: 0.08 } });
+```
+
+Cada modelo é um arquivo curto que só combina primitivos públicos de [`compose`](/docs/pdf/compose#dither) e os componentes de `pdf-ui`:
+
+| Primitivo | Modelos |
+| --- | --- |
+| Dither: foto (`image`) | `bitmap`, `chapada` |
+| Dither: gradiente `linear`/`radial` | `bitmap`, `chapada`, `riso`, `scanline`, `stipple` |
+| Dither: `noise` | `bitmap`, `chapada` |
+| Dither: fonte `text` | `scanline` |
+| Dither: `fade` com `center` (meia-lua) | `bitmap`, `chapada`, `scanline`, `stipple` |
+| Meios-tons (`halftoneDots`/`halftoneLines`) | `riso`, `scanline` |
+| Overprint `multiply` | `riso`, `stipple` |
+| `PixelGrid` + `noiseProfile` | `horizon` |
+| Título ajustado (`Poster`) | todos, menos `scanline` |
+| Folha e rodapé (`sheet`, `moon`, `Disc`, `Imprint`) | todos |
+
+Os demais são compostos apenas de texto e faixas:
 
 - `classic`
 - `topBand`
@@ -16,6 +58,7 @@ Os documentos são componentes [Effect UI](https://github.com/Effect-TS/ui). `@s
 - `ledger`
 - `corner`
 - `institutional`
+- `photo`
 
 ```ts
 import { Brand, brandTheme } from "@signature-kit/engine/letterheads";

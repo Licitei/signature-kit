@@ -1,11 +1,12 @@
 import { Effect, Match } from "effect";
-import { ComposeError, detectPhotoFormat } from "./config.js";
+import { BlendMode, ComposeError, detectPhotoFormat, DitherMethod } from "./config.js";
 import type {
   ComposeAttachment,
   ComposeDocument,
   ComposeFont,
   ComposeNode,
   ComposeOptions,
+  DitherSource,
   Inline,
   Language,
   ListMarker,
@@ -182,6 +183,7 @@ function writeStyle(wire: Wire, value: Style, colors: ReadonlyMap<string, number
   wire.number(dimension(value.basis));
   wire.number(value.lineHeight ?? 1.24);
   if (rotate !== 0) wire.number(rotate);
+  if (value.fitSingleLine === true) wire.number(value.fitMinScale ?? 0.8);
   if (extended) {
     for (const side of sides) wire.number(side ?? 0);
     wire.number(indent);
@@ -211,6 +213,8 @@ function faceKey(font: Pick<ComposeFont, "family" | "style" | "weight">): string
   return `${font.family}/${font.style}/${font.weight}`;
 }
 
+type ArtNode = Extract<ComposeNode, { kind: "dither" | "glyphs" }>;
+type ArtFace = Pick<TextStyle, "family" | "fontWeight">;
 type FaceRequest = Pick<ComposeFont, "family" | "style" | "weight">;
 
 export const nearestFace = <F extends FaceRequest>(
@@ -236,6 +240,7 @@ class Encoder {
   readonly wire = new Wire();
   readonly fonts: Uint8Array[] = [];
   readonly images: Uint8Array[] = [];
+  art = false;
   full = false;
   readonly photos: Uint8Array[] = [];
   private readonly fontIndexes = new Map<string, number>();
@@ -281,6 +286,74 @@ class Encoder {
     this.fontIndexes.set(key, index);
     this.fontIndexes.set(resolved, index);
     return index;
+  }
+
+  private *artFace(face: ArtFace, fallback: string) {
+    const family = face.family ?? fallback;
+    const weight = face.fontWeight ?? 400;
+    const index = this.face({ family, style: "normal", weight });
+    if (index === undefined) {
+      return yield* new ComposeError({
+        code: "invalidFont",
+        reason: `Missing font face ${family} ${weight} normal`,
+      });
+    }
+    return index;
+  }
+
+  private *source(source: DitherSource) {
+    if (source.kind === "image" && !rasterImage(source.bytes)) {
+      return yield* new ComposeError({
+        code: "unsupportedImage",
+        reason:
+          "Dither sources must be PNG or JPEG bytes; convert other formats at the application edge",
+      });
+    }
+    return undefined;
+  }
+
+  private *tone(node: ArtNode) {
+    const { wire } = this;
+    const { source } = node;
+    switch (source.kind) {
+      case "image":
+        wire.byte(0);
+        wire.word(this.image(source.bytes));
+        wire.byte(source.fit === "contain" ? 0 : 1);
+        break;
+      case "linear":
+        wire.byte(1);
+        wire.number(source.angle ?? 90);
+        break;
+      case "radial":
+        wire.byte(2);
+        wire.number(source.center?.[0] ?? 0.5);
+        wire.number(source.center?.[1] ?? 0.5);
+        wire.number(source.radius ?? 0.5);
+        break;
+      case "noise":
+        wire.byte(3);
+        wire.word(source.seed ?? 1);
+        wire.number(source.scale ?? 48);
+        wire.byte(source.octaves ?? 4);
+        wire.byte(source.bands ?? 0);
+        break;
+      case "text":
+        wire.byte(4);
+        wire.word(yield* this.artFace(source, this.family));
+        wire.byte(["left", "center", "right"].indexOf(source.align ?? "left"));
+        wire.text(source.text);
+        break;
+    }
+    if (node.kind === "dither") {
+      wire.byte(DitherMethod.literals.indexOf(node.method ?? "blueNoise"));
+      wire.number(node.cell ?? 1.5);
+      wire.number(node.angle ?? 45);
+      wire.number(node.period ?? 6);
+    }
+    wire.number(node.brightness ?? 0);
+    wire.number(node.contrast ?? 0);
+    wire.number(node.gamma ?? 1);
   }
 
   private *footnote(
@@ -433,7 +506,7 @@ class Encoder {
         wire.byte(node.fit === "cover" ? 1 : 0);
         return;
       case "photo": {
-        wire.byte(36);
+        wire.byte(37);
         this.style(node.style);
         wire.word(this.photo(node.source.bytes));
         wire.byte(node.fit === "contain" ? 0 : 1);
@@ -506,6 +579,64 @@ class Encoder {
         this.style(node.style);
         drawing(wire, node, this.colors);
         return;
+      case "dither": {
+        this.art = true;
+        yield* this.source(node.source);
+        wire.byte(35);
+        this.style(node.style);
+        yield* this.tone(node);
+        if (node.fade === undefined) wire.byte(0);
+        else {
+          wire.byte(1);
+          const round = "center" in node.fade ? node.fade : undefined;
+          wire.number("center" in node.fade ? node.fade.center[0] : (node.fade.angle ?? 90));
+          wire.number(node.fade.from);
+          wire.number(node.fade.to);
+          wire.number(round === undefined ? 0 : round.center[1] + 1);
+          wire.number(round?.radius?.[0] ?? 1);
+          wire.number(round?.radius?.[1] ?? 1);
+        }
+        wire.byte(node.knockout === true ? 1 : 0);
+        wire.byte(BlendMode.literals.indexOf(node.blend ?? "normal"));
+        wire.word(node.palette.length);
+        for (const entry of node.palette) wire.word(color(this.colors, entry) & 0xffffff);
+        return;
+      }
+      case "glyphs": {
+        this.art = true;
+        const { marks } = node;
+        yield* this.source(node.source);
+        wire.byte(36);
+        this.style(node.style);
+        yield* this.tone(node);
+        switch (marks.kind) {
+          case "characters":
+            wire.byte(0);
+            wire.word(yield* this.artFace(marks, "Plex Mono"));
+            wire.text(marks.ramp);
+            break;
+          case "sequence":
+            wire.byte(1);
+            wire.word(yield* this.artFace(marks, "Plex Mono"));
+            wire.text(marks.text);
+            break;
+          case "dots":
+            wire.byte(2);
+            break;
+          case "squares":
+            wire.byte(3);
+            break;
+        }
+        wire.number(node.size);
+        wire.number(node.pitch?.[0] ?? node.size * 0.6);
+        wire.number(node.pitch?.[1] ?? node.size);
+        wire.number(node.threshold ?? 0.5);
+        wire.byte(node.dither === true ? 1 : 0);
+        wire.byte(BlendMode.literals.indexOf(node.blend ?? "normal"));
+        wire.word(node.palette.length);
+        for (const entry of node.palette) wire.word(color(this.colors, entry) & 0xffffff);
+        return;
+      }
       case "link":
         wire.byte(7);
         this.style(node.style);
@@ -819,7 +950,10 @@ export const encodeComposition = Effect.fn(function* (
         first.footer !== undefined ||
         first.header !== undefined ||
         first.margins !== undefined);
-    wire.byte((page.background === undefined ? 0 : 1) | (hasFirst ? 2 : 0));
+    const guard = page.printSafe;
+    wire.byte(
+      (page.background === undefined ? 0 : 1) | (hasFirst ? 2 : 0) | (guard === undefined ? 0 : 4),
+    );
     if (page.background !== undefined) yield* encoder.node(page.background, {}, 0);
     if (first !== undefined && hasFirst) {
       wire.byte(
@@ -832,6 +966,11 @@ export const encodeComposition = Effect.fn(function* (
       if (first.header !== undefined) yield* encoder.node(first.header, {}, 0);
       if (first.footer !== undefined) yield* encoder.node(first.footer, {}, 0);
       if (first.background !== undefined) yield* encoder.node(first.background, {}, 0);
+    }
+    if (guard !== undefined) {
+      wire.number(guard.edge ?? -14_400);
+      wire.number(guard.coverage ?? -1);
+      encoder.art = true;
     }
   }
   yield* extension(encoder, options.metadata ?? {}, options.attachments ?? []);
@@ -852,7 +991,7 @@ export const encodeComposition = Effect.fn(function* (
   return {
     request: result.finish(),
     assets,
+    art: encoder.art || encoder.photos.length > 0,
     full: encoder.full,
-    photo: encoder.photos.length > 0,
   };
 });

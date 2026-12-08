@@ -86,6 +86,21 @@ const facesOf = (
       note({ ...appearance, ...node.markerStyle });
       for (const child of node.items) facesOf(child, appearance, found, family);
       return;
+    case "dither":
+    case "glyphs": {
+      const faces = [
+        node.source.kind === "text" ? { fallback: family, face: node.source } : undefined,
+        node.kind === "glyphs" &&
+        (node.marks.kind === "characters" || node.marks.kind === "sequence")
+          ? { fallback: "Plex Mono", face: node.marks }
+          : undefined,
+      ];
+      for (const entry of faces) {
+        if (entry !== undefined)
+          note({ family: entry.face.family ?? entry.fallback, fontWeight: entry.face.fontWeight });
+      }
+      return;
+    }
     case "plot":
       note(appearance);
       for (const axis of [node.left, node.bottom]) note({ ...appearance, ...axis.style });

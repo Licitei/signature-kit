@@ -4,17 +4,22 @@ import { Effect, Layer, Schema } from "effect";
 import { Digest } from "effect/crypto";
 import {
   ComposeRuntime,
+  Dither,
   Document,
+  Glyphs,
   Page,
   Paragraph,
   Stack,
   Table,
   Text,
 } from "../../dist/compose.js";
+import { Letterhead } from "../../dist/pdf-letterheads.js";
+import type { LetterheadDesign } from "../../dist/pdf-letterheads.js";
 import { component, renderDocument } from "../../dist/pdf-ui.js";
 import type { H } from "../../dist/pdf-ui.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { encodeComposition } from "../../src/composition/encode.js";
+import { brands } from "./letterhead-fixtures.js";
 import type {
   ComposeDocument,
   ComposeNode,
@@ -81,6 +86,61 @@ const typographic: ReadonlyArray<readonly [string, ComposeDocument, ComposeOptio
   ],
   ["graphics", page({ kind: "code", symbology: "qr", data: "SK", style: {} }), undefined],
 ];
+
+const artistic: ReadonlyArray<readonly [string, ComposeDocument]> = [
+  [
+    "dither",
+    page(
+      Dither(
+        {
+          source: { kind: "linear", angle: 90 },
+          method: "bayer4",
+          palette: ["#10344a", "#fafaf7"],
+        },
+        { width: 120, height: 60 },
+      ),
+    ),
+  ],
+  [
+    "glyph art",
+    page(
+      Glyphs(
+        {
+          source: { kind: "linear", angle: 0 },
+          marks: { kind: "dots" },
+          palette: ["#10344a"],
+          size: 6,
+          pitch: [6, 6],
+        },
+        { width: 120, height: 60 },
+      ),
+    ),
+  ],
+  [
+    "print-safe guard",
+    Document(Page([Text("Proposta")], { margins: 36, printSafe: { coverage: 0.08 } })),
+  ],
+];
+
+const letterhead = (design: LetterheadDesign) =>
+  renderDocument(
+    component({
+      name: "SelectedLetterhead",
+      props: Schema.Struct({}),
+      model: Schema.Struct({}),
+      message: Schema.Never,
+    }).make({
+      init: () => ({}),
+      update: ($) => $.model,
+      view: (h) =>
+        h.document(
+          Letterhead(h, { design, brand: { ...brands.logo, typography: undefined } }).children(
+            h.text.children("Proposta de preços"),
+          ),
+        ),
+    }),
+    {},
+  );
 
 type Headings = "plain" | "anchored" | "outlined" | "toc";
 
@@ -154,8 +214,57 @@ describe("compose engine selection", () => {
 
   it.effect.each(typographic)("selects the full engine for %s", ([, document, options]) =>
     Effect.gen(function* () {
-      const { full } = yield* encode(document, options);
+      const { art, full } = yield* encode(document, options);
       expect(full).toBe(true);
+      expect(art).toBe(false);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect.each(artistic)("selects the art engine for %s", ([, document]) =>
+    Effect.gen(function* () {
+      const { art } = yield* encode(document);
+      expect(art).toBe(true);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect.each(artistic)(
+    "rejects %s on the base and full engines with a typed failure",
+    ([, document]) =>
+      Effect.gen(function* () {
+        const runtime = yield* ComposeRuntime;
+        const input = yield* encode(document);
+        for (const full of [false, true]) {
+          const error = yield* Effect.flip(runtime.render({ ...input, art: false, full }));
+          expect(error._tag).toBe("ComposeError");
+          expect(error.code).toBe("composeFailed");
+        }
+        const pdf = yield* runtime.render(input);
+        expect(new TextDecoder("latin1").decode(pdf.subarray(0, 5))).toBe("%PDF-");
+      }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("selects the art engine for an art letterhead", () =>
+    Effect.gen(function* () {
+      const runtime = yield* ComposeRuntime;
+      const input = yield* encode(yield* letterhead("horizon"));
+      expect(input.art).toBe(true);
+      const pdf = yield* runtime.render(input);
+      expect(new TextDecoder("latin1").decode(pdf.subarray(0, 5))).toBe("%PDF-");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps a plain letterhead off the art engine", () =>
+    Effect.gen(function* () {
+      const { art } = yield* encode(yield* letterhead("classic"));
+      expect(art).toBe(false);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps a document with a table of contents on the full engine", () =>
+    Effect.gen(function* () {
+      const { art, full } = yield* encode(yield* proposal("toc"), proposalOptions);
+      expect(full).toBe(true);
+      expect(art).toBe(false);
     }).pipe(Effect.provide(layer)),
   );
 
@@ -175,6 +284,7 @@ describe("compose engine selection", () => {
       const runtime = yield* ComposeRuntime;
       const input = yield* encode(yield* proposal("plain"), proposalOptions);
       expect(input.full).toBe(false);
+      expect(input.art).toBe(false);
       const base = yield* runtime.render(input);
       const full = yield* runtime.render({ ...input, full: true });
       expect(full).toEqual(base);

@@ -127,7 +127,7 @@
     },
     "./compose.wasm": "./dist/wasm/compose.wasm",
     "./compose-full.wasm": "./dist/wasm/compose-full.wasm",
-    "./compose-photo.wasm": "./dist/wasm/compose-photo.wasm",
+    "./compose-art.wasm": "./dist/wasm/compose-art.wasm",
     "./codecs.wasm": "./dist/wasm/codecs.wasm",
     "./batches": {
       "types": "./dist/batches.d.ts",
@@ -156,6 +156,10 @@
     "./pdf-letterheads": {
       "types": "./dist/pdf-letterheads.d.ts",
       "import": "./dist/pdf-letterheads.js"
+    },
+    "./pdf-letterhead-parts": {
+      "types": "./dist/pdf-letterhead-parts.d.ts",
+      "import": "./dist/pdf-letterhead-parts.js"
     }
   },
   "publishConfig": {
@@ -221,7 +225,7 @@
           "{projectRoot}/dist/wasm/signature-kit-signing.wasm",
           "{projectRoot}/dist/wasm/compose.wasm",
           "{projectRoot}/dist/wasm/compose-full.wasm",
-          "{projectRoot}/dist/wasm/compose-photo.wasm",
+          "{projectRoot}/dist/wasm/compose-art.wasm",
           "{projectRoot}/dist/wasm/codecs.wasm",
           "{projectRoot}/dist/wasm/IBMPlexSans-Regular.ttf",
           "{projectRoot}/dist/wasm/IBMPlexSans-Medium.ttf",

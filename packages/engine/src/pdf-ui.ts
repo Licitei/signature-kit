@@ -4,9 +4,12 @@ import { composeDecoded, DocumentSchema } from "./compose.js";
 import type {
   ComposeNode,
   ComposeOptions,
+  DitherArt,
+  GlyphArt,
   ListMarker,
   PathCommand,
   PathSegment,
+  PrintSafe,
   PhotoAdjustments,
   PhotoFocus,
   PhotoSource,
@@ -57,6 +60,9 @@ export class PageElement<out Msg, out R = never> extends PdfElement<Msg, R, "pag
   }
   firstMargins(value: Edges): this {
     return this.prop("firstMargins", value);
+  }
+  printSafe(value: PrintSafe): this {
+    return this.prop("printSafe", value);
   }
 }
 
@@ -263,6 +269,20 @@ export class DrawingElement<out Msg, out R = never> extends PdfVoid<Msg, R, "dra
   }
 }
 
+export class DitherElement<out Msg, out R = never> extends PdfVoid<Msg, R, "dither"> {
+  declare readonly "~With"?: DitherElement<Msg, R | this["~Add"]>;
+  art(value: DitherArt): this {
+    return this.prop("art", value);
+  }
+}
+
+export class GlyphsElement<out Msg, out R = never> extends PdfVoid<Msg, R, "glyphs"> {
+  declare readonly "~With"?: GlyphsElement<Msg, R | this["~Add"]>;
+  art(value: GlyphArt): this {
+    return this.prop("art", value);
+  }
+}
+
 export class FragmentElement<out Msg, out R = never> extends PdfVoid<Msg, R, "fragment"> {
   declare readonly "~With"?: FragmentElement<Msg, R | this["~Add"]>;
   nodes(value: ReadonlyArray<ComposeNode>): this {
@@ -302,6 +322,8 @@ export type Tags<Msg> = {
   readonly list: View.Shorthand<ListElement<Msg>>;
   readonly clip: View.Shorthand<ClipElement<Msg>>;
   readonly drawing: DrawingElement<Msg>;
+  readonly dither: DitherElement<Msg>;
+  readonly glyphs: GlyphsElement<Msg>;
   readonly image: ImageElement<Msg>;
   readonly photo: PhotoElement<Msg>;
   readonly anchor: AnchorElement<Msg, never, "anchor">;
@@ -360,6 +382,8 @@ const tags: Tags<never> = {
   list: View.shorthand(new ListElement("list")),
   clip: View.shorthand(new ClipElement("clip")),
   drawing: new DrawingElement("drawing"),
+  dither: new DitherElement("dither"),
+  glyphs: new GlyphsElement("glyphs"),
   image: new ImageElement("image"),
   photo: new PhotoElement("photo"),
   anchor: new AnchorElement("anchor"),
@@ -519,6 +543,10 @@ const lower = (
           ...optional("viewBox", props.viewBox),
           ...optional("fit", props.fit),
         };
+      case "dither":
+        return { kind: "dither", style, ...record(props.art) };
+      case "glyphs":
+        return { kind: "glyphs", style, ...record(props.art) };
       case "text": {
         const runs: unknown[] = [];
         yield* inlines(node.children, {}, undefined, runs);
@@ -696,6 +724,7 @@ const section = (
       footer: bands.footer ?? stack({}, []),
       body: stack(page.props.style, yield* lowerAll(body)),
       ...optional("background", bands.background),
+      ...optional("printSafe", page.props.printSafe),
       ...(Object.keys(first).length === 0 ? {} : { firstPage: first }),
     };
   });

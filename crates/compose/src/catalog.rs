@@ -88,6 +88,7 @@ fn visit<'doc>(
             }
         }
         Paint::Anchor(..)
+        | Paint::Dither(_)
         | Paint::Drawing(_)
         | Paint::Field(_)
         | Paint::Image(..)

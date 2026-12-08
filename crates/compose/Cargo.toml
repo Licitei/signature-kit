@@ -13,6 +13,7 @@ publish = false
 
 [features]
 default = ["photo"]
+art = ["graphics"]
 graphics = ["typography"]
 photo = []
 typography = []

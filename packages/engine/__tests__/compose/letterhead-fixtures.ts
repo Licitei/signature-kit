@@ -321,12 +321,6 @@ export const proposal = (pages: number): readonly ComposeNode[] => [
     [
       Stack(
         [
-          Text("PROPOSTA COMERCIAL  ·  PREGÃO ELETRÔNICO Nº 90.014/2026", {
-            fontSize: "caption",
-            fontWeight: 700,
-            letterSpacing: 1.1,
-            color: "accent",
-          }),
           Heading("Proposta de preços", { fontSize: 22 }),
           Paragraph(
             [

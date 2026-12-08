@@ -1,22 +1,42 @@
-import type { View } from "@effect/ui";
 import { Match, Schema } from "effect";
-import type { Style, TextStyle } from "./compose.js";
+import type { PrintSafe, Style } from "./compose.js";
 import {
   brandHeading,
   brandPrimary,
   brandSecondary,
   brandTint,
   contactLinks,
-  fitLogo,
   initials,
-  legalLine,
   mixColor,
   textOn,
 } from "./letterheads.js";
-import type { Brand, BrandLogo, BrandPhoto } from "./letterheads.js";
+import type { Brand, BrandPhoto } from "./letterheads.js";
+import {
+  WHITE,
+  display,
+  upper,
+  centered,
+  Note,
+  Hairline,
+  Bar,
+  PageOf,
+  Contacts,
+  ContactLines,
+  Logo,
+  Monogram,
+  Name,
+  Tagline,
+  Legal,
+  Address,
+  Cnpj,
+  Running,
+  Footer,
+} from "./pdf-letterhead-parts.js";
+import { ArtDesign, artFrame, PhotoDesign } from "./letterheads/catalog.js";
+import type { Frame } from "./pdf-letterhead-parts.js";
 import type { H } from "./pdf-ui.js";
 
-export const LetterheadDesign = Schema.Literals([
+const ClassicDesign = Schema.Literals([
   "classic",
   "topBand",
   "sideStripe",
@@ -28,122 +48,16 @@ export const LetterheadDesign = Schema.Literals([
   "institutional",
   "photo",
 ]);
+export { ArtDesign, PhotoDesign };
+export const LetterheadDesign = Schema.Literals([...ClassicDesign.literals, ...ArtDesign.literals]);
 export type LetterheadDesign = typeof LetterheadDesign.Type;
 
 export type LetterheadProps = {
   readonly design: LetterheadDesign;
   readonly brand: Brand;
-};
-
-const WHITE = "#ffffff";
-const display = (name: string, size: number) =>
-  name.length > 90 ? size * 0.68 : name.length > 56 ? size * 0.8 : size;
-const upper = (value: string) => value.toLocaleUpperCase("pt-BR");
-const centered = { justify: "center", align: "center" } satisfies Style;
-const noteStyle = { fontSize: 7.5, lineHeight: 1.45, color: "muted" } satisfies Style;
-
-const Note = <M>(h: H<M>, style: Style = {}) => h.text.style({ ...noteStyle, ...style });
-
-const Hairline = <M>(h: H<M>, style: Style = {}) =>
-  h.shape.style({ background: "line", height: 0.5, ...style });
-
-const Bar = <M>(h: H<M>, style: Style) => h.shape.style(style);
-
-const PageOf = <M>(h: H<M>, style: Style = {}) =>
-  Note(h, { letterSpacing: 0.2, ...style }).children("Página ", h.pageNumber, " de ", h.totalPages);
-
-const Contacts = <M>(h: H<M>, brand: Brand, style: Style = {}, separator = "   ·   ") => {
-  const links = contactLinks(brand);
-  return links.length === 0
-    ? undefined
-    : Note(h, style).children(
-        ...links.flatMap(({ label, href }, index) => [
-          index === 0 ? "" : separator,
-          h.link.href(href).children(label),
-        ]),
-      );
-};
-
-const ContactLines = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
-  contactLinks(brand).map(({ label, href }) =>
-    Note(h, style).children(h.link.href(href).children(label)),
-  );
-
-const Logo = <M>(
-  h: H<M>,
-  logo: BrandLogo,
-  maxWidth: number,
-  maxHeight: number,
-  style: Style = {},
-) => h.image.src(logo.bytes).style({ ...fitLogo(logo, maxWidth, maxHeight), shrink: 0, ...style });
-
-const Monogram = <M>(h: H<M>, brand: Brand, size: number, box: Style, letters: TextStyle = {}) =>
-  h.view.style({ width: size, height: size, shrink: 0, ...centered, ...box }).children(
-    h.text
-      .style({
-        fontSize: size * 0.4,
-        fontWeight: 700,
-        letterSpacing: size * 0.02,
-        lineHeight: 1,
-        textAlign: "center",
-        ...letters,
-      })
-      .children(initials(brand.name)),
-  );
-
-const Name = <M>(h: H<M>, brand: Brand, size: number, style: Style = {}) =>
-  h.text
-    .style({
-      family: brandHeading(brand),
-      fontSize: display(brand.name, size),
-      fontWeight: 700,
-      lineHeight: 1.18,
-      color: "ink",
-      ...style,
-    })
-    .children(brand.name);
-
-const Tagline = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
-  brand.tagline === undefined
-    ? undefined
-    : h.text
-        .style({ fontSize: 8.5, color: "muted", lineHeight: 1.35, ...style })
-        .children(brand.tagline);
-
-const Legal = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
-  Note(h, { color: "ink", fontWeight: 500, ...style }).children(legalLine(brand));
-
-const Address = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
-  brand.address === undefined ? undefined : Note(h, style).children(brand.address);
-
-const Cnpj = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
-  brand.cnpj === undefined ? undefined : Note(h, style).children(`CNPJ ${brand.cnpj}`);
-
-const Running = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
-  h.text
-    .style({
-      fontSize: 7.5,
-      fontWeight: 600,
-      letterSpacing: 1.4,
-      color: "muted",
-      ...style,
-    })
-    .children(upper(brand.name));
-
-const Footer = <M>(h: H<M>, brand: Brand, page: Style = {}) =>
-  h.row
-    .style({ gap: 16, align: "end" })
-    .children(
-      h.view
-        .style({ basis: 1, grow: 1 })
-        .children(Legal(h, brand), Address(h, brand), Contacts(h, brand)),
-      h.view.style({ width: 90, shrink: 0 }).children(PageOf(h, { textAlign: "right", ...page })),
-    );
-
-type Frame<M> = {
-  readonly margins: readonly [number, number, number, number];
-  readonly firstMargins?: readonly [number, number, number, number];
-  readonly bands: ReadonlyArray<View.Content<M>>;
+  readonly artwork?: Uint8Array | undefined;
+  readonly highlights?: Uint8Array | undefined;
+  readonly printSafe?: PrintSafe | undefined;
 };
 
 const classic = <M>(h: H<M>, brand: Brand): Frame<M> => ({
@@ -815,7 +729,7 @@ const photographic = <M>(h: H<M>, brand: Brand): Frame<M> => {
   };
 };
 
-const frame = <M>(h: H<M>, { design, brand }: LetterheadProps): Frame<M> =>
+const classicFrame = <M>(h: H<M>, design: typeof ClassicDesign.Type, brand: Brand): Frame<M> =>
   Match.value(design).pipe(
     Match.when("classic", () => classic(h, brand)),
     Match.when("topBand", () => topBand(h, brand)),
@@ -830,9 +744,23 @@ const frame = <M>(h: H<M>, { design, brand }: LetterheadProps): Frame<M> =>
     Match.exhaustive,
   );
 
-export const Letterhead = <M>(h: H<M>, props: LetterheadProps) => {
-  const { margins, firstMargins, bands } = frame(h, props);
-  const page = h.page.margins(margins);
+const isArt = Schema.is(ArtDesign);
+const ART_PRINT_SAFE = { coverage: 0.08 } satisfies PrintSafe;
+
+export const Letterhead = <M>(
+  h: H<M>,
+  { design, brand, artwork, highlights, printSafe }: LetterheadProps,
+) => {
+  const { margins, firstMargins, bands } = isArt(design)
+    ? artFrame(h, design, brand, {
+        photo: artwork,
+        highlights,
+        inset: printSafe?.edge === undefined ? 0 : printSafe.edge + 0.5,
+      })
+    : classicFrame(h, design, brand);
+  const sized = h.page.margins(margins);
+  const guard = printSafe ?? (isArt(design) ? ART_PRINT_SAFE : undefined);
+  const page = guard === undefined ? sized : sized.printSafe(guard);
   return h.view.forward((body) =>
     (firstMargins === undefined ? page : page.firstMargins(firstMargins)).children(...bands, body),
   );

@@ -700,6 +700,7 @@ const fn label_style(text_align: u8) -> Style {
         basis: 0.0_f64,
         border: NO_COLOR,
         border_width: 0.0_f64,
+        fit: 0.8_f64,
         flags: 1,
         gap: 0.0_f64,
         grow: 0.0_f64,

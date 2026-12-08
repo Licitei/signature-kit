@@ -212,12 +212,12 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
 }
 
 impl Typesetter<'_, '_, '_> {
-    fn fit_line(&self, letters: Vec<Letter>, width: f64) -> Outcome<Line> {
+    fn fit_line(&self, letters: Vec<Letter>, width: f64, floor: f64) -> Outcome<Line> {
         let mut line = Line::default();
         for letter in letters {
             push(&mut line, &letter);
         }
-        let factor = (width / line.width).clamp(0.8_f64, 1.0_f64);
+        let factor = (width / line.width).max(floor).min(1.0_f64);
         if factor < 1.0_f64 {
             line.width *= factor;
             line.size *= factor;
@@ -371,7 +371,7 @@ impl Typesetter<'_, '_, '_> {
         if style.fit_single_line() {
             let first = paragraphs.into_iter().next().unwrap_or_default();
             let letters = self.shape(&first)?;
-            let line = self.fit_line(letters, width - indent)?;
+            let line = self.fit_line(letters, width - indent, style.fit)?;
             return Ok(vec![Rc::new(finish(
                 line,
                 style,

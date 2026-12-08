@@ -22,7 +22,7 @@ tools = ["pdf-abi"]
 pdf = ["tools"]
 compose = ["dep:signature-kit-compose"]
 full = ["compose", "signature-kit-compose/graphics", "signature-kit-compose/typography"]
-photo = ["full", "signature-kit-compose/photo"]
+art = ["full", "signature-kit-compose/art", "signature-kit-compose/photo"]
 codecs = [
     "dep:signature-kit-cms",
     "dep:signature-kit-crypto",

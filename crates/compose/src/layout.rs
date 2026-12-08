@@ -6,8 +6,11 @@ use core::{cell::RefCell, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
+use crate::dither::Art;
 use crate::figure;
 use crate::graphic::Graphic;
+#[cfg(feature = "art")]
+use crate::guard::Guard;
 use crate::hyphen::Hyphenator;
 use crate::photo::Index as PhotoIndex;
 #[cfg(feature = "typography")]
@@ -47,6 +50,7 @@ enum Widows {
 pub(crate) enum Paint<'doc> {
     Anchor(&'doc str, bool),
     Clip(&'doc [Segment], f64, Vec<Item<'doc>>),
+    Dither(&'doc Art),
     Drawing(Rc<Drawing>),
     Field(&'doc Field<'doc>),
     Group(f64, Vec<Item<'doc>>),
@@ -82,6 +86,8 @@ struct Block<'doc> {
 
 #[derive(Debug)]
 pub(crate) struct Page<'doc> {
+    #[cfg(feature = "art")]
+    pub(crate) guard: Option<Guard>,
     pub(crate) items: Vec<Item<'doc>>,
     pub(crate) size: [f64; 2],
 }
@@ -105,7 +111,7 @@ pub(crate) struct RunKey {
 
 #[derive(Debug, Eq, Hash, PartialEq)]
 pub(crate) struct LineKey {
-    fit_single_line: bool,
+    fit: u64,
     hyphens: Hyphens,
     indent: u64,
     line_height: u64,
@@ -157,6 +163,8 @@ struct Frame<'doc> {
     bottom: f64,
     capacity: f64,
     footer: Block<'doc>,
+    #[cfg(feature = "art")]
+    guard: Option<[f64; 2]>,
     header: Block<'doc>,
     left: f64,
     top: f64,
@@ -632,6 +640,7 @@ impl<'faces> Layout<'faces, '_> {
                     Paint::Image(*index, *cover),
                 ))
             }
+            Kind::Dither(art) => Ok(art_block(art, width, fixed)),
             Kind::Graphic(graphic) => self.figure(graphic, width, fixed),
             Kind::Mark(mark) => Ok(Block::painted(width, 0.0_f64, Paint::Mark(mark))),
             Kind::Field(field) => Ok(field_block(field, width, fixed)),
@@ -726,6 +735,7 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
+            | Kind::Dither(_)
             | Kind::Drawing(_)
             | Kind::Field(_)
             | Kind::Layer(_)
@@ -921,6 +931,7 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Graphic(_)
             | Kind::Anchor(_, _)
             | Kind::Clip(_, _)
+            | Kind::Dither(_)
             | Kind::Drawing(_)
             | Kind::Field(_)
             | Kind::Layer(_)
@@ -961,6 +972,8 @@ impl<'faces> Layout<'faces, '_> {
             bottom,
             capacity,
             footer: tail,
+            #[cfg(feature = "art")]
+            guard: section.guard,
             header: band,
             left,
             top,
@@ -1026,6 +1039,7 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Field(_)
             | Kind::Table(_, _)
             | Kind::Clip(_, _)
+            | Kind::Dither(_)
             | Kind::Drawing(_)
             | Kind::Layer(_)
             | Kind::Link(_, _) => {
@@ -1407,6 +1421,8 @@ impl<'faces> Layout<'faces, '_> {
                     height - bottom - footer.height,
                 );
                 Page {
+                    #[cfg(feature = "art")]
+                    guard: None,
                     size: section.size,
                     items: page.items,
                 }
@@ -1852,6 +1868,7 @@ fn item_baseline(item: &Item<'_>) -> Option<f64> {
             .find_map(item_baseline)
             .map(|offset| item.area.y + offset),
         Paint::Anchor(..)
+        | Paint::Dither(_)
         | Paint::Drawing(_)
         | Paint::Field(_)
         | Paint::Image(..)
@@ -1877,6 +1894,7 @@ fn collect_notes(item: &Item<'_>, ids: &mut Vec<u32>) {
             }
         }
         Paint::Anchor(..)
+        | Paint::Dither(_)
         | Paint::Drawing(_)
         | Paint::Field(_)
         | Paint::Image(..)
@@ -1903,6 +1921,18 @@ fn assemble_page<'doc>(
     if !frame.background.items.is_empty() {
         page.add(cloned_items(&frame.background), 0.0, 0.0);
     }
+    #[cfg(feature = "art")]
+    let guard = frame.guard.map(|[edge, coverage]| Guard {
+        backdrop: page.items.len(),
+        body: [
+            frame.left,
+            frame.top + frame.header.height,
+            frame.left + frame.width,
+            size[1] - frame.bottom - frame.footer.height,
+        ],
+        coverage,
+        edge,
+    });
     page.add(cloned_items(&frame.header), frame.left, frame.top);
     page.add(body, origin[0], origin[1]);
     page.add(
@@ -1911,9 +1941,17 @@ fn assemble_page<'doc>(
         size[1] - frame.bottom - frame.footer.height,
     );
     Page {
+        #[cfg(feature = "art")]
+        guard,
         items: page.items,
         size,
     }
+}
+
+fn art_block(art: &Art, width: f64, fixed: f64) -> Block<'_> {
+    let natural = width * 0.25_f64;
+    let art_height = if fixed > 0.0_f64 { fixed } else { natural };
+    Block::painted(width, art_height, Paint::Dither(art))
 }
 
 fn field_block<'doc>(field: &'doc Field<'doc>, width: f64, fixed: f64) -> Block<'doc> {
@@ -1986,6 +2024,7 @@ fn letters_of(items: &[Item<'_>]) -> Vec<Letter> {
         Paint::Text(line) => Some(line.as_ref()),
         Paint::Anchor(..)
         | Paint::Clip(..)
+        | Paint::Dither(_)
         | Paint::Drawing(_)
         | Paint::Field(_)
         | Paint::Group(..)
@@ -2207,6 +2246,7 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         basis,
         border,
         border_width,
+        fit,
         flags,
         gap,
         grow,
@@ -2259,7 +2299,11 @@ fn line_key(runs: &[Run<'_>], style: &Style, width: f64) -> LineKey {
         requested,
     );
     LineKey {
-        fit_single_line: style.fit_single_line(),
+        fit: if style.fit_single_line() {
+            fit.to_bits()
+        } else {
+            0
+        },
         hyphens: *hyphens,
         indent: indent.to_bits(),
         line_height: line_height.to_bits(),
@@ -2315,6 +2359,7 @@ mod tests {
             basis: 0.0,
             border: NO_COLOR,
             border_width: 0.0,
+            fit: 0.8,
             flags: 1,
             gap: 0.0,
             grow: 0.0,
@@ -2357,6 +2402,8 @@ mod tests {
             body,
             first: None,
             footer: band(0.0, NO_COLOR),
+            #[cfg(feature = "art")]
+            guard: None,
             header: band(0.0, NO_COLOR),
             margins: [10.0, 10.0, 10.0, 10.0],
             size: [200.0, 300.0],
@@ -2384,6 +2431,7 @@ mod tests {
                     )),
                     Paint::Anchor(..)
                     | Paint::Clip(..)
+                    | Paint::Dither(_)
                     | Paint::Drawing(_)
                     | Paint::Field(_)
                     | Paint::Mark(_)
@@ -2395,6 +2443,7 @@ mod tests {
                 }),
                 Paint::Anchor(..)
                 | Paint::Clip(..)
+                | Paint::Dither(_)
                 | Paint::Drawing(_)
                 | Paint::Field(_)
                 | Paint::Image(..)
@@ -2514,6 +2563,7 @@ mod tests {
                 Paint::Group(degrees, children) => Some((item.area, *degrees, children)),
                 Paint::Anchor(..)
                 | Paint::Clip(..)
+                | Paint::Dither(_)
                 | Paint::Drawing(_)
                 | Paint::Field(_)
                 | Paint::Mark(_)
