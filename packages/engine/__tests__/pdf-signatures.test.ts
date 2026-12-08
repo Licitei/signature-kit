@@ -1048,6 +1048,18 @@ describe("local PDF signatures", () => {
         counts.push(yield* validarLinks(yield* documents.export(revision.handle)));
       }
       expect(counts).toEqual([1, 1, 1]);
+      const { signatures } = yield* (yield* PdfVerification).verify(revision);
+      expect(signatures).toHaveLength(3);
+      for (const { integrity, changes } of signatures.slice(0, -1)) {
+        expect(integrity).toBe("valid");
+        expect(changes?.unknown).toEqual([]);
+        expect(changes?.pageContentChanged).toBe(false);
+        expect(
+          changes?.recognised.every(({ kind }) =>
+            ["signature", "signatureField", "widgetAppearance", "acroForm"].includes(kind),
+          ),
+        ).toBe(true);
+      }
       yield* verifyIndependently(yield* documents.export(revision.handle), 3);
     }).pipe(Effect.provide(layer)),
   );
