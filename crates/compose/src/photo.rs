@@ -153,6 +153,10 @@ pub(crate) enum Orientation {
 }
 
 impl Orientation {
+    const fn flips_rows(self) -> bool {
+        matches!(self, Self::FlipVertical | Self::Rotate180)
+    }
+
     const fn swaps(self) -> bool {
         matches!(
             self,
@@ -225,26 +229,65 @@ pub(crate) struct Source<'data> {
 }
 
 impl<'data> Source<'data> {
-    fn decode(&self, minimum: [u32; 2]) -> Outcome<Raster> {
-        let stored_minimum = if self.orientation.swaps() {
+    fn decode(&self, minimum: [u32; 2], rows: [f64; 2]) -> Outcome<Decoded> {
+        let swaps = self.orientation.swaps();
+        let stored_minimum = if swaps {
             [minimum[1], minimum[0]]
         } else {
             minimum
         };
-        let (raster, profile) = match self.format {
-            Format::Jpeg => pixels(codec::jpeg_pixels(self.bytes, stored_minimum)?)?,
-            Format::Png => pixels(codec::png_pixels(self.bytes)?)?,
+        let [first, last] = if swaps {
+            [0.0_f64, 1.0_f64]
+        } else if self.orientation.flips_rows() {
+            [1.0_f64 - rows[1], 1.0_f64 - rows[0]]
+        } else {
+            rows
+        };
+        let stored_height = f64::from(self.stored[1]);
+        let window = [
+            pixel_offset((first * stored_height).floor()),
+            pixel_count((last * stored_height).ceil()),
+        ];
+        let (raster, profile, top, full_height) = match self.format {
+            Format::Jpeg => {
+                let decoded = codec::jpeg_pixels(self.bytes, stored_minimum, window)?;
+                let (top, full_height) = (decoded.top, decoded.full_height);
+                let (raster, profile) = pixels(decoded)?;
+                (raster, profile, top, full_height)
+            }
+            Format::Png => {
+                let (raster, profile) = pixels(codec::png_pixels(self.bytes)?)?;
+                let height = raster.height;
+                (raster, profile, 0, height)
+            }
             Format::Webp => {
                 let decoded = webp::decode(self.bytes)?;
                 if exif::orientation(decoded.exif) != self.orientation {
                     return Err(Failure::request("WebP orientation changed between reads"));
                 }
-                (decoded.raster, decoded.icc.to_vec())
+                let height = decoded.raster.height;
+                (decoded.raster, decoded.icc.to_vec(), 0, height)
             }
         };
+        let band = raster.height;
+        let width = raster.width;
         let mut oriented = exif::orient(raster, self.orientation);
         icc::to_srgb(&mut oriented, &profile);
-        Ok(oriented)
+        let (full, shown_top) = if swaps {
+            ([full_height, width], 0)
+        } else if self.orientation.flips_rows() {
+            (
+                [width, full_height],
+                full_height.saturating_sub(top.saturating_add(band)),
+            )
+        } else {
+            ([width, full_height], top)
+        };
+        Ok(Decoded {
+            full,
+            raster: oriented,
+            top: shown_top,
+        })
     }
 
     pub(crate) fn probe(bytes: &'data [u8]) -> Outcome<Self> {
@@ -297,6 +340,13 @@ impl<'data> Source<'data> {
             [width, height]
         }
     }
+}
+
+#[derive(Debug)]
+struct Decoded {
+    full: [u32; 2],
+    raster: Raster,
+    top: u32,
 }
 
 #[derive(Debug)]
@@ -396,14 +446,24 @@ pub(crate) fn render(source: &Source<'_>, photo: &Photo, area: [f64; 2]) -> Outc
         pixel_count((image_width * ratio[0]).ceil()),
         pixel_count((image_height * ratio[1]).ceil()),
     ];
-    let decoded = source.decode(minimum)?;
+    let rows = [
+        crop_origin[1] / image_height,
+        (crop_origin[1] + crop_size[1]) / image_height,
+    ];
+    let Decoded {
+        full,
+        raster: decoded,
+        top,
+    } = source.decode(minimum, rows)?;
     let scale = [
-        f64::from(decoded.width) / image_width,
-        f64::from(decoded.height) / image_height,
+        f64::from(full[0]) / image_width,
+        f64::from(full[1]) / image_height,
     ];
     let origin = [
         pixel_offset((crop_origin[0] * scale[0]).floor()),
-        pixel_offset((crop_origin[1] * scale[1]).floor()),
+        pixel_offset((crop_origin[1] * scale[1]).floor())
+            .saturating_sub(top)
+            .min(decoded.height.saturating_sub(1)),
     ];
     let size = [
         pixel_count((crop_size[0] * scale[0]).round())
@@ -735,6 +795,65 @@ mod tests {
         assert_eq!([rendition.raster.width, rendition.raster.height], [16, 24]);
     }
 
+    fn oriented_jpeg(orientation: u8) -> Vec<u8> {
+        let size = [64_u32, 200_u32];
+        let samples: Vec<u8> = (0..size[1])
+            .flat_map(|y| {
+                (0..size[0]).flat_map(move |x| {
+                    [
+                        x.wrapping_mul(3),
+                        y,
+                        x.wrapping_mul(5).wrapping_add(y.wrapping_mul(7)),
+                    ]
+                    .map(|value| u8::try_from(value & 0xFF).unwrap_or(0))
+                })
+            })
+            .collect();
+        let jpeg = photo_encode::encode_jpeg(&samples, 3, size, 90).expect("encode");
+        let mut exif = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+        exif.extend_from_slice(&[orientation, 0, 0, 0, 0, 0]);
+        let length = u16::try_from(exif.len().saturating_add(2)).expect("segment");
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(&exif);
+        out.extend_from_slice(jpeg.get(2..).unwrap_or_default());
+        out
+    }
+
+    #[test]
+    fn jpeg_bands_match_crops_of_the_full_decode() {
+        for orientation in [1_u8, 3, 4, 6, 8] {
+            let bytes = oriented_jpeg(orientation);
+            let source = Source::probe(&bytes).expect("probe");
+            let [width, height] = source.size();
+            let full = source.decode([width, height], [0.0, 1.0]).expect("full");
+            assert_eq!(full.full, [width, height]);
+            assert_eq!(
+                [full.raster.width, full.raster.height, full.top],
+                [width, height, 0]
+            );
+            let swapped = width > height;
+            let area = if swapped { [40.0, 64.0] } else { [64.0, 40.0] };
+            for focus in [0.0, 0.07, 0.3, 0.5, 0.81, 1.0] {
+                let rendition =
+                    render(&source, &photo(true, [focus, focus], 72.0), area).expect("render");
+                let along = if swapped { width } else { height };
+                let start = (f64::from(along) * focus - 20.0).clamp(0.0, f64::from(along) - 40.0);
+                let offset = pixel_offset(start.floor());
+                let (origin, size) = if swapped {
+                    ([offset, 0], [40, 64])
+                } else {
+                    ([0, offset], [64, 40])
+                };
+                let expected = full.raster.crop(origin, size).expect("crop");
+                assert_eq!(
+                    rendition.raster.samples, expected.samples,
+                    "orientation {orientation} focus {focus}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn cover_crops_to_the_box_around_the_focus() {
         let source = Source::probe(WEBP).expect("probe");
@@ -744,8 +863,8 @@ mod tests {
         assert_eq!([left.raster.width, left.raster.height], [12, 24]);
         assert_eq!(left.shown, [12.0, 24.0]);
         assert_ne!(left.raster.samples, right.raster.samples);
-        let full = source.decode([40, 24]).expect("decode");
-        let edge = full.crop([28, 0], [12, 24]).expect("crop");
+        let full = source.decode([40, 24], [0.0, 1.0]).expect("decode");
+        let edge = full.raster.crop([28, 0], [12, 24]).expect("crop");
         assert_eq!(right.raster.samples, edge.samples);
     }
 

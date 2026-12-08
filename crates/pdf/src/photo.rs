@@ -12,7 +12,7 @@ use crate::jpeg_dct::{
     inverse, inverse_eighth, inverse_half, inverse_quarter, inverse_six, inverse_twelve,
 };
 use crate::jpeg_decode::{
-    Block, Decoder, MAX_PROGRESSIVE_BLOCKS, MAX_SAMPLES, Plane, RowEvent, marker, segment,
+    Block, Decoder, MAX_PHOTO_BLOCKS, MAX_SAMPLES, Plane, RowEvent, marker, segment,
 };
 use crate::num::widen;
 use crate::png::{self as png_core, ADAM7, Chunks, SIGNATURE, Transparency};
@@ -44,9 +44,11 @@ pub struct Header {
 pub struct Pixels {
     pub channels: u8,
     pub exif: Vec<u8>,
+    pub full_height: u32,
     pub height: u32,
     pub icc: Vec<u8>,
     pub samples: Vec<u8>,
+    pub top: u32,
     pub width: u32,
 }
 
@@ -372,7 +374,7 @@ pub fn jpeg_header(bytes: &[u8]) -> Outcome<Header> {
     clippy::missing_inline_in_public_items,
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
-pub fn jpeg_pixels(bytes: &[u8], minimum: [u32; 2]) -> Outcome<Pixels> {
+pub fn jpeg_pixels(bytes: &[u8], minimum: [u32; 2], rows: [u32; 2]) -> Outcome<Pixels> {
     let header = jpeg_header(bytes)?;
     let decoder = Decoder::photo(bytes)
         .ok_or_else(|| Failure::request("JPEG tables or frame are corrupt or unsupported"))?;
@@ -390,15 +392,7 @@ pub fn jpeg_pixels(bytes: &[u8], minimum: [u32; 2]) -> Outcome<Pixels> {
     if [luma.width, luma.height] != [header.width, header.height].map(widen) {
         return Err(Failure::request("JPEG frame disagrees with its header"));
     }
-    let reaches = |length: usize, side: usize, wanted: u32| {
-        u64::try_from((length * side).div_ceil(8)).unwrap_or(u64::MAX) >= u64::from(wanted)
-    };
-    let side = [1, 2, 4, 6]
-        .into_iter()
-        .find(|&side| {
-            reaches(luma.width, side, minimum[0]) && reaches(luma.height, side, minimum[1])
-        })
-        .unwrap_or(8);
+    let side = dct_side(luma, minimum);
     let width = (luma.width * side).div_ceil(8);
     let height = (luma.height * side).div_ceil(8);
     if u64::try_from(width * height).unwrap_or(u64::MAX) > MAX_PIXELS {
@@ -411,7 +405,7 @@ pub fn jpeg_pixels(bytes: &[u8], minimum: [u32; 2]) -> Outcome<Pixels> {
             .iter()
             .map(|plane| plane.horizontal * plane.vertical)
             .sum();
-        if units * per_unit > MAX_PROGRESSIVE_BLOCKS {
+        if units * per_unit > MAX_PHOTO_BLOCKS {
             return Err(Failure::limit(
                 "progressive JPEG exceeds the coefficient memory limit",
             ));
@@ -425,51 +419,75 @@ pub fn jpeg_pixels(bytes: &[u8], minimum: [u32; 2]) -> Outcome<Pixels> {
         .iter()
         .map(|&plane| Channel::new(plane, luma, side))
         .collect();
+    let [start, end] = rows.map(|row| widen(row).min(luma.height));
+    let top = (start * side / 8).min(height - 1);
+    let bottom = (end * side).div_ceil(8).clamp(top + 1, height);
+    let band = luma.vertical * side;
+    let first_band = (top / band).saturating_sub(1);
     let row_len = width * usize::from(channels);
-    let mut samples = vec![0; row_len * height];
+    let mut samples = vec![0; row_len * (bottom - top)];
     let mut written = 0;
-    decoder
-        .decode(|event| {
-            match event {
-                RowEvent::Block {
-                    block,
-                    index,
-                    quant,
-                    x,
-                    y,
-                } => lanes.get_mut(index)?.block(x, y, block, quant)?,
-                RowEvent::End(row) => {
-                    for lane in &mut lanes {
-                        lane.end(row);
-                    }
-                    while written < height && lanes.iter().all(|lane| lane.ready(written)) {
+    let mut current = 0;
+    let finished = decoder.decode(|event| {
+        match event {
+            RowEvent::Block {
+                block,
+                index,
+                quant,
+                x,
+                y,
+            } => {
+                if current >= first_band {
+                    lanes.get_mut(index)?.block(x, y, block, quant)?;
+                }
+            }
+            RowEvent::End(row) => {
+                for lane in &mut lanes {
+                    lane.end(row);
+                }
+                current = row + 1;
+                while written < bottom && lanes.iter().all(|lane| lane.ready(written)) {
+                    if written >= top {
                         for lane in &mut lanes {
                             lane.fill(written)?;
                         }
-                        let out = samples.get_mut(written * row_len..)?.get_mut(..row_len)?;
+                        let out = samples
+                            .get_mut((written - top) * row_len..)?
+                            .get_mut(..row_len)?;
                         convert(color, &lanes, out);
-                        written += 1;
                     }
-                    if written < height {
-                        for lane in &mut lanes {
-                            lane.trim(written);
-                        }
-                    }
+                    written += 1;
+                }
+                if written >= bottom {
+                    return None;
+                }
+                for lane in &mut lanes {
+                    lane.trim(written);
                 }
             }
-            Some(())
-        })
-        .ok_or_else(|| Failure::request("JPEG entropy data is corrupt or truncated"))?;
-    if written != height {
+        }
+        Some(())
+    });
+    if finished.is_none() && written < bottom {
+        return Err(Failure::request(
+            "JPEG entropy data is corrupt or truncated",
+        ));
+    }
+    if written != bottom {
         return Err(Failure::request("JPEG image ended before its last row"));
     }
+    let narrow = |value: usize| {
+        u32::try_from(value).map_err(|_overflow| Failure::limit("JPEG is too large"))
+    };
     Ok(Pixels {
         channels,
         exif,
-        height: u32::try_from(height).map_err(|_overflow| Failure::limit("JPEG is too tall"))?,
+        full_height: narrow(height)?,
+        height: narrow(bottom - top)?,
         icc,
         samples,
-        width: u32::try_from(width).map_err(|_overflow| Failure::limit("JPEG is too wide"))?,
+        top: narrow(top)?,
+        width: narrow(width)?,
     })
 }
 
@@ -579,11 +597,25 @@ pub fn png_pixels(bytes: &[u8]) -> Outcome<Pixels> {
     Ok(Pixels {
         channels: u8::try_from(channels).unwrap_or(4),
         exif: png_exif(&chunks),
+        full_height: header.height,
         height: header.height,
         icc: png_icc(chunks.icc),
         samples,
+        top: 0,
         width: header.width,
     })
+}
+
+fn dct_side(luma: Plane, minimum: [u32; 2]) -> usize {
+    let reaches = |length: usize, side: usize, wanted: u32| {
+        u64::try_from((length * side).div_ceil(8)).unwrap_or(u64::MAX) >= u64::from(wanted)
+    };
+    [1, 2, 4, 6]
+        .into_iter()
+        .find(|&side| {
+            reaches(luma.width, side, minimum[0]) && reaches(luma.height, side, minimum[1])
+        })
+        .unwrap_or(8)
 }
 
 fn png_chunks(bytes: &[u8]) -> Outcome<(png_core::Header, Chunks<'_>)> {
@@ -796,6 +828,7 @@ mod tests {
     use crate::jpeg_decode::ColorTransform;
     use crate::jpeg_transcode::transcode;
 
+    const ALL_ROWS: [u32; 2] = [0, u32::MAX];
     const FULL: [u32; 2] = [u32::MAX, u32::MAX];
     const ICC_FILE: &str =
         "/usr/share/blender/5.3/datafiles/colormanagement/icc/srgb_p3d65_display.icc";
@@ -976,7 +1009,7 @@ mod tests {
         if bytes.starts_with(&SIGNATURE) {
             png_pixels(bytes)
         } else {
-            jpeg_pixels(bytes, minimum)
+            jpeg_pixels(bytes, minimum, ALL_ROWS)
         }
     }
 
@@ -1123,7 +1156,7 @@ mod tests {
         let fraction = format!("{scale}/8");
         let reference = oracle("djpeg", &["-pnm", "-scale", &fraction], jpeg)?;
         let (size, channels, samples) = pnm(&reference);
-        let pixels = jpeg_pixels(jpeg, if scale == 8 { FULL } else { size }).unwrap();
+        let pixels = jpeg_pixels(jpeg, if scale == 8 { FULL } else { size }, ALL_ROWS).unwrap();
         assert_eq!([pixels.width, pixels.height], size, "scale {scale}");
         assert_eq!(pixels.channels, channels);
         Some(psnr(&pixels.samples, samples))
@@ -1185,7 +1218,7 @@ mod tests {
             assert_eq!(from_jpeg.icc, profile);
         }
         let bare = without_segments(jpeg.bytes, &[0xE1, 0xE2]);
-        let plain = jpeg_pixels(&bare, FULL).unwrap();
+        let plain = jpeg_pixels(&bare, FULL, ALL_ROWS).unwrap();
         assert_eq!(plain.samples, from_jpeg.samples);
         assert!(plain.exif.is_empty() && plain.icc.is_empty());
         let mut broken = without_segments(jpeg.bytes, &[0xE1]);
@@ -1194,7 +1227,10 @@ mod tests {
             .position(|window| window == ICC)
             .unwrap();
         broken[first + ICC.len() + 1] = 3;
-        assert_eq!(jpeg_pixels(&broken, FULL).unwrap().icc, Vec::<u8>::new());
+        assert_eq!(
+            jpeg_pixels(&broken, FULL, ALL_ROWS).unwrap().icc,
+            Vec::<u8>::new()
+        );
         let prefixed = with_chunk(VECTORS[5].bytes, *b"eXIf", &[EXIF, TIFF].concat());
         assert_eq!(png_pixels(&prefixed).unwrap().exif, TIFF);
     }
@@ -1241,12 +1277,53 @@ mod tests {
             ([38, 0], [37, 23]),
             (FULL, [37, 23]),
         ] {
-            let pixels = jpeg_pixels(jpeg, minimum).unwrap();
+            let pixels = jpeg_pixels(jpeg, minimum, ALL_ROWS).unwrap();
             assert_eq!([pixels.width, pixels.height], size, "{minimum:?}");
             assert_eq!(
                 pixels.samples.len(),
                 usize::try_from(size[0] * size[1] * 3).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn row_windows_match_the_full_decode() {
+        let ppm = photo(97, 211);
+        let codings: [&[&str]; 4] = [
+            &["-sample", "2x2"],
+            &["-sample", "1x1", "-progressive"],
+            &["-sample", "2x1", "-restart", "1"],
+            &["-grayscale"],
+        ];
+        for coding in codings {
+            let mut args = coding.to_vec();
+            args.extend_from_slice(&["-quality", "90"]);
+            let Some(jpeg) = oracle("cjpeg", &args, &ppm) else {
+                return;
+            };
+            for minimum in [FULL, [25, 0], [49, 0]] {
+                let full = jpeg_pixels(&jpeg, minimum, ALL_ROWS).unwrap();
+                assert_eq!([full.top, full.full_height], [0, full.height]);
+                for rows in [
+                    [0, 1],
+                    [0, 40],
+                    [37, 90],
+                    [100, 211],
+                    [210, 400],
+                    [500, 600],
+                ] {
+                    let band = jpeg_pixels(&jpeg, minimum, rows).unwrap();
+                    assert_eq!(band.full_height, full.height, "{args:?} {rows:?}");
+                    assert!(band.top + band.height <= full.height);
+                    let stride = usize::try_from(full.width).unwrap() * usize::from(full.channels);
+                    let start = usize::try_from(band.top).unwrap() * stride;
+                    assert_eq!(
+                        band.samples,
+                        full.samples[start..start + band.samples.len()],
+                        "{args:?} {minimum:?} {rows:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -1260,7 +1337,7 @@ mod tests {
         huge[sof + 5..sof + 9].copy_from_slice(&[0x27, 0x10, 0x27, 0x10]);
         assert_eq!(jpeg_header(&huge).unwrap().width, 10_000);
         assert_eq!(
-            jpeg_pixels(&huge, [0, 0]).unwrap_err().code,
+            jpeg_pixels(&huge, [0, 0], ALL_ROWS).unwrap_err().code,
             FailureCode::LimitExceeded
         );
         huge[sof + 5..sof + 9].fill(0xFF);
@@ -1289,7 +1366,7 @@ mod tests {
             FailureCode::LimitExceeded
         );
         for bytes in [&b""[..], b"\xFF\xD8", b"\x89PNG\r\n\x1a\n", b"GIF89a"] {
-            drop(jpeg_pixels(bytes, FULL).unwrap_err());
+            drop(jpeg_pixels(bytes, FULL, ALL_ROWS).unwrap_err());
             drop(png_pixels(bytes).unwrap_err());
         }
     }
@@ -1349,7 +1426,7 @@ mod tests {
             .position(|window| window.ends_with(b"Adobe"))
             .unwrap();
         plain[adobe - 1] = 0xEF;
-        let pixels = jpeg_pixels(&plain, FULL).unwrap();
+        let pixels = jpeg_pixels(&plain, FULL, ALL_ROWS).unwrap();
         let score = against_magick(&plain, &pixels).unwrap();
         assert!(
             score >= 30.0_f64,
@@ -1425,7 +1502,7 @@ mod tests {
                 let Some(jpeg) = oracle("magick", &args, &ppm) else {
                     return;
                 };
-                let pixels = jpeg_pixels(&jpeg, FULL).unwrap();
+                let pixels = jpeg_pixels(&jpeg, FULL, ALL_ROWS).unwrap();
                 let score = against_magick(&jpeg, &pixels).unwrap();
                 assert!(score >= 30.0_f64, "{width}x{height}: {score:.2} dB");
                 worst = worst.min(score);
@@ -1547,7 +1624,7 @@ mod tests {
             };
             for minimum in [[2480, 354], [1654, 236], FULL] {
                 let started = Instant::now();
-                let pixels = jpeg_pixels(&jpeg, minimum).unwrap();
+                let pixels = jpeg_pixels(&jpeg, minimum, ALL_ROWS).unwrap();
                 let elapsed = started.elapsed();
                 let scale = usize::try_from(pixels.width).unwrap() * 8 / 4000;
                 let score = against_djpeg(&jpeg, scale).unwrap();

@@ -8,7 +8,8 @@
 
 const LOOKAHEAD: u32 = 10;
 const LOOKUP_SIZE: usize = 1 << LOOKAHEAD;
-pub(crate) const MAX_PROGRESSIVE_BLOCKS: usize = (48 << 20) / size_of::<Block>();
+pub(crate) const MAX_PHOTO_BLOCKS: usize = (160 << 20) / size_of::<Block>();
+const MAX_PROGRESSIVE_BLOCKS: usize = (48 << 20) / size_of::<Block>();
 pub(crate) const MAX_SAMPLES: usize = 100_000_000;
 const UNSENT: u8 = 255;
 
@@ -620,7 +621,11 @@ impl<'data> Decoder<'data> {
                 self.frame.mcu_rows * self.frame.mcu_columns * plane.horizontal * plane.vertical
             })
             .sum();
-        if blocks > MAX_PROGRESSIVE_BLOCKS {
+        let limit = match self.tables.purpose {
+            Purpose::Photo => MAX_PHOTO_BLOCKS,
+            Purpose::Transcode => MAX_PROGRESSIVE_BLOCKS,
+        };
+        if blocks > limit {
             return None;
         }
         Some(
