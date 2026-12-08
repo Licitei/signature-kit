@@ -52,6 +52,7 @@ struct Search<'set, 'data> {
     at_millis: i64,
     budget: u32,
     candidates: &'set [Certificate<'data>],
+    eligible: Vec<usize>,
     leaf: &'set Certificate<'data>,
     roots: &'set [Certificate<'data>],
 }
@@ -97,6 +98,38 @@ impl fmt::Display for PathError {
 impl error::Error for PathError {}
 
 impl<'set, 'data> Search<'set, 'data> {
+    fn admit(&mut self) -> Result<(), PathError> {
+        let mut names = vec![self.leaf.issuer.raw];
+        let mut admitted = vec![false; self.candidates.len()];
+        let mut taken: Vec<&[u8]> = Vec::new();
+        let mut next = 0_usize;
+        while let Some(name) = names.get(next).copied() {
+            next = next.saturating_add(1);
+            for (candidate, slot) in self.candidates.iter().zip(admitted.iter_mut()) {
+                if candidate.subject.raw != name
+                    || taken.contains(&candidate.raw)
+                    || self.aliases_root(candidate)
+                {
+                    continue;
+                }
+                if taken.len() >= MAX_CANDIDATES {
+                    return Err(PathError::TooManyCandidates);
+                }
+                taken.push(candidate.raw);
+                *slot = true;
+                if !names.contains(&candidate.issuer.raw) {
+                    names.push(candidate.issuer.raw);
+                }
+            }
+        }
+        self.eligible = admitted
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &slot)| slot.then_some(index))
+            .collect();
+        Ok(())
+    }
+
     fn aliases_root(&self, certificate: &Certificate<'data>) -> bool {
         self.roots.iter().any(|root| {
             root.raw == certificate.raw
@@ -171,7 +204,7 @@ impl<'set, 'data> Search<'set, 'data> {
 
     fn issuers(&self, certificate: &Certificate<'data>, chain: &[Link]) -> Vec<Link> {
         let roots = (0..self.roots.len()).map(Link::Root);
-        let candidates = (0..self.candidates.len()).map(Link::Candidate);
+        let candidates = self.eligible.iter().copied().map(Link::Candidate);
         let mut preferred = Vec::new();
         let mut others = Vec::new();
         for link in roots.chain(candidates) {
@@ -179,7 +212,6 @@ impl<'set, 'data> Search<'set, 'data> {
                 continue;
             };
             if issuer.subject.raw != certificate.issuer.raw
-                || (matches!(link, Link::Candidate(_)) && self.aliases_root(issuer))
                 || chain.iter().any(|seen| {
                     *seen == link
                         || self
@@ -262,16 +294,15 @@ pub fn build_millis<'data>(
     roots: &[Certificate<'data>],
     at_millis: i64,
 ) -> Result<Path<'data>, PathError> {
-    if candidates.len() > MAX_CANDIDATES {
-        return Err(PathError::TooManyCandidates);
-    }
     let mut search = Search {
         at_millis,
         budget: SEARCH_BUDGET,
         candidates,
+        eligible: Vec::new(),
         leaf,
         roots,
     };
+    search.admit()?;
     let mut chain = vec![Link::Leaf];
     let anchor = search.walk(&mut chain)?;
     let mut checks = Vec::new();
