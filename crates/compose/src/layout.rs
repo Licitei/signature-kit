@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use crate::dither::Art;
 use crate::figure;
 use crate::graphic::Graphic;
+#[cfg(feature = "graphics")]
+use crate::guard::Guard;
 use crate::spec::{Kind, Node, PathCommand, Run, Section, Style, TextStyle};
 use crate::text::{FontMetrics, Letter, Line, lines as shape_lines, reflow};
 use crate::vector::{Drawing, Segment};
@@ -69,6 +71,8 @@ struct Block<'doc> {
 
 #[derive(Debug)]
 pub(crate) struct Page<'doc> {
+    #[cfg(feature = "graphics")]
+    pub(crate) guard: Option<Guard>,
     pub(crate) items: Vec<Item<'doc>>,
     pub(crate) size: [f64; 2],
 }
@@ -120,6 +124,8 @@ struct Frame<'doc> {
     bottom: f64,
     capacity: f64,
     footer: Block<'doc>,
+    #[cfg(feature = "graphics")]
+    guard: Option<[f64; 2]>,
     header: Block<'doc>,
     left: f64,
     top: f64,
@@ -745,6 +751,8 @@ impl Layout<'_, '_> {
             bottom,
             capacity,
             footer: tail,
+            #[cfg(feature = "graphics")]
+            guard: section.guard,
             header: band,
             left,
             top,
@@ -1126,6 +1134,8 @@ impl Layout<'_, '_> {
                     height - bottom - footer.height,
                 );
                 Page {
+                    #[cfg(feature = "graphics")]
+                    guard: None,
                     size: section.size,
                     items: page.items,
                 }
@@ -1458,6 +1468,18 @@ fn assemble_page<'doc>(
     if !frame.background.items.is_empty() {
         page.add(cloned_items(&frame.background), 0.0, 0.0);
     }
+    #[cfg(feature = "graphics")]
+    let guard = frame.guard.map(|[edge, coverage]| Guard {
+        backdrop: page.items.len(),
+        body: [
+            frame.left,
+            frame.top + frame.header.height,
+            frame.left + frame.width,
+            size[1] - frame.bottom - frame.footer.height,
+        ],
+        coverage,
+        edge,
+    });
     page.add(cloned_items(&frame.header), frame.left, frame.top);
     page.add(body, origin[0], origin[1]);
     page.add(
@@ -1466,6 +1488,8 @@ fn assemble_page<'doc>(
         size[1] - frame.bottom - frame.footer.height,
     );
     Page {
+        #[cfg(feature = "graphics")]
+        guard,
         items: page.items,
         size,
     }
@@ -1915,6 +1939,8 @@ mod tests {
             body,
             first: None,
             footer: band(0.0, NO_COLOR),
+            #[cfg(feature = "graphics")]
+            guard: None,
             header: band(0.0, NO_COLOR),
             margins: [10.0, 10.0, 10.0, 10.0],
             size: [200.0, 300.0],

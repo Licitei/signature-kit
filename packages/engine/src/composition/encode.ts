@@ -737,7 +737,10 @@ export const encodeComposition = Effect.fn(function* (
         first.footer !== undefined ||
         first.header !== undefined ||
         first.margins !== undefined);
-    wire.byte((page.background === undefined ? 0 : 1) | (hasFirst ? 2 : 0));
+    const guard = page.printSafe;
+    wire.byte(
+      (page.background === undefined ? 0 : 1) | (hasFirst ? 2 : 0) | (guard === undefined ? 0 : 4),
+    );
     if (page.background !== undefined) yield* encoder.node(page.background, {}, 0);
     if (first !== undefined && hasFirst) {
       wire.byte(
@@ -750,6 +753,11 @@ export const encodeComposition = Effect.fn(function* (
       if (first.header !== undefined) yield* encoder.node(first.header, {}, 0);
       if (first.footer !== undefined) yield* encoder.node(first.footer, {}, 0);
       if (first.background !== undefined) yield* encoder.node(first.background, {}, 0);
+    }
+    if (guard !== undefined) {
+      wire.number(guard.edge);
+      wire.number(guard.coverage ?? -1);
+      encoder.graphics = true;
     }
   }
   if (encoder.images.length > 256) {

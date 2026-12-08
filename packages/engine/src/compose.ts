@@ -23,9 +23,13 @@ import { encodeComposition } from "./composition/encode.js";
 
 export {
   ComposeError,
+  ComposeErrorCode,
+  composeErrorMessages,
+  ComposeErrorMessagesSchema,
   ComposeOptionsSchema,
   DocumentSchema,
   FirstPageSchema,
+  PrintSafeSchema,
   LinkUri,
   ListMarker,
   StyleSchema,
@@ -43,7 +47,9 @@ export type {
   ComposeNode,
   ComposeOptions,
   ComposePage,
+  ComposeErrorMessages,
   FirstPage,
+  PrintSafe,
   Gradient,
   Inline,
   Matrix,
@@ -58,7 +64,9 @@ export type {
 export { listLabel, rasterImage } from "./composition/encode.js";
 export {
   CellGrid,
+  cellNoise,
   ContourLines,
+  DimensionLine,
   DotGrid,
   FeedHoles,
   fractalNoise,
@@ -68,8 +76,10 @@ export {
   Misregister,
   noiseProfile,
   PixelGrid,
+  RegistrationMarks,
   RuleLine,
   Ruler,
+  sphereShade,
   StepBlocks,
   WindowFrame,
 } from "./composition/patterns.js";
@@ -87,6 +97,7 @@ export const Page = (
   body: Stack(children),
   ...(options.background === undefined ? {} : { background: options.background }),
   ...(options.firstPage === undefined ? {} : { firstPage: options.firstPage }),
+  ...(options.printSafe === undefined ? {} : { printSafe: options.printSafe }),
 });
 
 export const Box = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({

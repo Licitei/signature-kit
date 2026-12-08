@@ -99,7 +99,9 @@ export const StyleSchema = Schema.Struct({
   width: Schema.optional(Dimension),
   wrap: Schema.optional(Schema.Boolean),
   fitSingleLine: Schema.optional(Schema.Boolean),
-  fitMinScale: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 1 }))),
+  fitMinScale: Schema.optional(
+    Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 1 })),
+  ),
 });
 export type Style = typeof StyleSchema.Type;
 
@@ -554,6 +556,12 @@ export const FirstPageSchema = Schema.Struct({
 });
 export type FirstPage = typeof FirstPageSchema.Type;
 
+export const PrintSafeSchema = Schema.Struct({
+  edge: Measure,
+  coverage: Schema.optional(Ratio),
+});
+export type PrintSafe = typeof PrintSafeSchema.Type;
+
 export const PageSchema = Schema.Struct({
   background: Schema.optional(NodeSchema),
   body: NodeSchema,
@@ -561,6 +569,7 @@ export const PageSchema = Schema.Struct({
   footer: NodeSchema,
   header: NodeSchema,
   margins: Edges,
+  printSafe: Schema.optional(PrintSafeSchema),
   size: Schema.Union([Schema.Literals(["A4", "Letter"]), Schema.Tuple([Positive, Positive])]),
 });
 export type ComposePage = typeof PageSchema.Type;
@@ -608,8 +617,42 @@ export const ComposeErrorCode = Schema.Literals([
   "wasmFailed",
   "composeFailed",
   "unsupportedImage",
+  "printEdgeExceeded",
+  "printCoverageExceeded",
 ]);
 export type ComposeErrorCode = (typeof ComposeErrorCode)["Type"];
+
+export const ComposeErrorMessageLocale = Schema.Literals(["en-US", "pt-BR"]);
+export type ComposeErrorMessageLocale = (typeof ComposeErrorMessageLocale)["Type"];
+export const ComposeErrorMessagesSchema = Schema.Record(
+  ComposeErrorMessageLocale,
+  Schema.Record(ComposeErrorCode, Schema.String),
+);
+export type ComposeErrorMessages = (typeof ComposeErrorMessagesSchema)["Type"];
+
+export const composeErrorMessages = {
+  "en-US": {
+    invalidDocument: "The document is not a valid composition.",
+    invalidFont: "A font is missing or cannot be used.",
+    assetLoadFailed: "A compose asset could not be loaded.",
+    wasmFailed: "The compose engine failed to run.",
+    composeFailed: "The document could not be composed.",
+    unsupportedImage: "The image format is not supported.",
+    printEdgeExceeded: "Background art extends beyond the print-safe edge.",
+    printCoverageExceeded: "Background art inks too much of the page body to print safely.",
+  },
+  "pt-BR": {
+    invalidDocument: "O documento não é uma composição válida.",
+    invalidFont: "Uma fonte está ausente ou não pode ser usada.",
+    assetLoadFailed: "Não foi possível carregar um recurso da composição.",
+    wasmFailed: "O motor de composição falhou ao executar.",
+    composeFailed: "Não foi possível compor o documento.",
+    unsupportedImage: "O formato da imagem não é suportado.",
+    printEdgeExceeded: "A arte de fundo ultrapassa a margem segura de impressão.",
+    printCoverageExceeded:
+      "A arte de fundo cobre tinta demais na área do texto para uma impressão segura.",
+  },
+} satisfies ComposeErrorMessages;
 
 export class ComposeError extends Schema.TaggedError<
   ComposeError,

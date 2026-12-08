@@ -17,6 +17,8 @@ use crate::dither::Scene;
 #[cfg(feature = "graphics")]
 use crate::draw::BLENDS;
 use crate::draw::{Canvas, IDENTITY, Matrix, Resources, State, clip, concat};
+#[cfg(feature = "graphics")]
+use crate::guard::{self, Probe, Rect, Survey};
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 #[cfg(feature = "graphics")]
@@ -58,7 +60,11 @@ struct Writer<'data> {
     matrix: Matrix,
     opacities: BTreeMap<u16, u32>,
     pdf: Composition,
+    #[cfg(feature = "graphics")]
+    probe: Option<Probe>,
     resources: Resources,
+    #[cfg(feature = "graphics")]
+    surveys: Vec<(String, Survey)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -152,12 +158,32 @@ impl Writer<'_> {
         clippy::unused_self,
         reason = "mirrors the graphics build, where art is rasterised into the document"
     )]
-    const fn dither(&self, _out: &mut String, _height: f64, _area: Area, art: &Art) -> Outcome<()> {
+    const fn dither(
+        &self,
+        _out: &mut String,
+        _height: f64,
+        _area: Area,
+        _visible: f64,
+        art: &Art,
+    ) -> Outcome<()> {
         match art.0 {}
     }
 
     #[cfg(feature = "graphics")]
-    fn dither(&mut self, out: &mut String, height: f64, area: Area, art: &Art) -> Outcome<()> {
+    fn dither(
+        &mut self,
+        out: &mut String,
+        height: f64,
+        area: Area,
+        visible: f64,
+        art: &Art,
+    ) -> Outcome<()> {
+        let matrix = self.matrix;
+        let window = self
+            .probe
+            .as_ref()
+            .filter(|_| visible > 0.0_f64)
+            .map(|probe| probe.window(matrix));
         let scene = Scene {
             faces: self.faces,
             images: self.images,
@@ -188,21 +214,56 @@ impl Writer<'_> {
                     names: &mut self.artwork,
                     pdf: &mut self.pdf,
                 };
-                return mosaic.place(out, &mut sheet, scene, height, area);
+                let mut survey = window.map(Survey::new);
+                mosaic.place(out, &mut sheet, scene, height, area, survey.as_mut())?;
+                if let (Some(probe), Some(marks)) = (&mut self.probe, survey) {
+                    probe.absorb(matrix, &marks, visible)?;
+                }
+                return Ok(());
             }
             Art::Raster(dither) => dither,
         };
         let key = dither.key(area.width, area.height);
-        let (reference, [wide, tall]) = if let Some(known) = self.dithers.get(&key) {
-            *known
+        let spot = window.map(|bounds| {
+            let mut at = key.clone();
+            for value in bounds.into_iter().flatten().chain([area.x, area.y]) {
+                let _written: FmtResult = write!(at, "|{value:.2}");
+            }
+            at
+        });
+        let known = spot.as_ref().and_then(|at| {
+            self.surveys
+                .iter()
+                .find_map(|(place, survey)| (place == at).then_some(*survey))
+        });
+        let mut fresh = match (window, known) {
+            (Some(bounds), None) => Some(Survey::new(bounds)),
+            (None, _) | (_, Some(_)) => None,
+        };
+        let (reference, [wide, tall]) = if let Some(cached) = self.dithers.get(&key) {
+            if let Some(survey) = &mut fresh {
+                dither
+                    .raster(area.width, area.height, scene)?
+                    .survey(dither, area, survey);
+            }
+            *cached
         } else {
             let raster = dither.raster(area.width, area.height, scene)?;
+            if let Some(survey) = &mut fresh {
+                raster.survey(dither, area, survey);
+            }
             let reference = raster.write(&mut self.pdf, dither);
             let entry = (reference, raster.size(dither.cell));
             let _name: FmtResult = write!(self.artwork, "/D{reference} {reference} 0 R ");
             let _known: Option<(u32, [f64; 2])> = self.dithers.insert(key, entry);
             entry
         };
+        if let (Some(at), Some(survey)) = (spot, fresh) {
+            self.surveys.push((at, survey));
+        }
+        if let (Some(probe), Some(survey)) = (&mut self.probe, known.or(fresh)) {
+            probe.absorb(matrix, &survey, visible)?;
+        }
         let base = height - area.y - tall;
         if dither.stencil() {
             let color = dither.palette.first().copied().unwrap_or_default();
@@ -318,6 +379,55 @@ impl Writer<'_> {
         Ok(())
     }
 
+    #[cfg(feature = "graphics")]
+    fn inspect(&mut self, area: Area, visible: f64, paint: &Paint<'_>) -> Outcome<Option<Rect>> {
+        let matrix = self.matrix;
+        let Some(probe) = &mut self.probe else {
+            return Ok(None);
+        };
+        if visible <= 0.0_f64 {
+            return Ok(None);
+        }
+        match paint {
+            Paint::Clip(segments, _, _) => {
+                return Ok(Some(probe.narrow(matrix, guard::outline(area, segments))));
+            }
+            Paint::Drawing(drawing) => {
+                let mut survey = Survey::new(probe.window(matrix));
+                guard::drawing(&mut survey, area, drawing);
+                probe.absorb(matrix, &survey, visible)?;
+            }
+            Paint::Image(index, cover) => {
+                let pixels = self
+                    .images
+                    .get(usize::try_from(*index).unwrap_or(usize::MAX))
+                    .map_or([0, 0], |image| image.size);
+                let rect = if *cover {
+                    guard::frame(area)
+                } else {
+                    guard::image(area, pixels)
+                };
+                probe.paint(matrix, rect, guard::surface(rect) * visible)?;
+            }
+            Paint::Shape(fill, path) => {
+                if let Some((rect, ink)) = guard::shape(area, *fill, path) {
+                    probe.paint(matrix, rect, ink * visible)?;
+                }
+            }
+            Paint::Text(line) => {
+                if !line.letters.is_empty() {
+                    probe.paint(
+                        matrix,
+                        [area.x, area.y, area.x + line.width, area.y + line.height],
+                        0.0_f64,
+                    )?;
+                }
+            }
+            Paint::Anchor(..) | Paint::Dither(_) | Paint::Group(..) | Paint::Link(_) => {}
+        }
+        Ok(None)
+    }
+
     fn item(
         &mut self,
         out: &mut String,
@@ -349,6 +459,8 @@ impl Writer<'_> {
             }
             let _written: FmtResult = writeln!(out, "/GS{opacity} gs");
         }
+        #[cfg(feature = "graphics")]
+        let outer = self.inspect(area, visible, &item.paint)?;
         match &item.paint {
             Paint::Group(degrees, children) => {
                 let (matrix, inherited) = (self.matrix, self.inherited);
@@ -386,7 +498,7 @@ impl Writer<'_> {
                 }
                 self.inherited = inherited;
             }
-            Paint::Dither(dither) => self.dither(out, page.height, area, dither)?,
+            Paint::Dither(dither) => self.dither(out, page.height, area, visible, dither)?,
             Paint::Drawing(drawing) => {
                 Canvas {
                     matrix: self.matrix,
@@ -435,6 +547,10 @@ impl Writer<'_> {
                     self.inline_links(page, area, line, annotations)?;
                 }
             }
+        }
+        #[cfg(feature = "graphics")]
+        if let (Some(probe), Some(clipped)) = (&mut self.probe, outer) {
+            probe.restore(clipped);
         }
         out.push_str("Q\n");
         Ok(())
@@ -487,6 +603,11 @@ impl Writer<'_> {
             rule(out, self, baseline, from, x, style)?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "graphics")]
+    fn settle(&mut self) -> Outcome<()> {
+        self.probe.take().map_or(Ok(()), |probe| probe.verdict())
     }
 
     fn text(
@@ -595,6 +716,11 @@ impl Writer<'_> {
             self.paint_rules(out, y, area.x, line, &current, &total)?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "graphics")]
+    fn watch(&mut self, page: &Page<'_>) {
+        self.probe = page.guard.map(|guard| Probe::new(guard, page.size));
     }
 }
 
@@ -912,7 +1038,11 @@ pub(crate) fn write(
         matrix: IDENTITY,
         opacities: BTreeMap::new(),
         pdf: Composition::default(),
+        #[cfg(feature = "graphics")]
+        probe: None,
         resources: Resources::default(),
+        #[cfg(feature = "graphics")]
+        surveys: Vec::new(),
     };
     let root = writer.pdf.reserve();
     let parent = writer.pdf.reserve();
@@ -931,10 +1061,18 @@ pub(crate) fn write(
         };
         let mut contents = String::new();
         let mut annotations = Vec::new();
+        #[cfg(feature = "graphics")]
+        writer.watch(page);
         for item in &page.items {
+            #[cfg(feature = "graphics")]
+            if writer.probe.as_mut().is_some_and(Probe::spent) {
+                writer.settle()?;
+            }
             note_images(item, &mut used_images);
             writer.item(&mut contents, ctx, item, 0.0, 0.0, &mut annotations)?;
         }
+        #[cfg(feature = "graphics")]
+        writer.settle()?;
         let content = writer
             .pdf
             .stream("/Filter /FlateDecode", &zlib_compress(contents.as_bytes()));
@@ -994,6 +1132,186 @@ mod tests {
         clippy::default_numeric_fallback,
         reason = "paint fixture coordinates stay next to the assertion they describe"
     )]
+
+    #[cfg(feature = "graphics")]
+    mod print_safe {
+        use core::cell::RefCell;
+
+        use signature_kit_pdf_core::failure::{FailureCode, Outcome};
+
+        use super::style;
+        use crate::dither::{Art, Dither, Source};
+        use crate::layout::Layout;
+        use crate::pdf::write;
+        use crate::spec::{Kind, Node, Section, Style};
+
+        fn block(margin: [f64; 2], size: [f64; 2], rotate: f64) -> Node<'static> {
+            let [left, top] = margin;
+            let [width, height] = size;
+            Node {
+                kind: Kind::View(Vec::new()),
+                style: Style {
+                    background: 0x0011_2233,
+                    height,
+                    margin: [top, 0.0, 0.0, left],
+                    rotate,
+                    width,
+                    ..style()
+                },
+            }
+        }
+
+        fn compose(art: Node<'static>, guard: Option<[f64; 2]>) -> Outcome<Vec<u8>> {
+            let empty = || Node {
+                kind: Kind::View(Vec::new()),
+                style: Style {
+                    width: 0.0,
+                    ..style()
+                },
+            };
+            let document = Section {
+                background: Some(Node {
+                    kind: Kind::Layer(vec![art]),
+                    style: Style {
+                        width: 0.0,
+                        ..style()
+                    },
+                }),
+                body: empty(),
+                first: None,
+                footer: empty(),
+                guard,
+                header: empty(),
+                margins: [50.0; 4],
+                size: [600.0, 800.0],
+            };
+            let layout = Layout {
+                fonts: &[],
+                images: &[],
+                lines: RefCell::default(),
+            };
+            let pages = layout.section(&document)?;
+            write(&pages, &[], &[], &[], [""; 3])
+        }
+
+        fn ramp(palette: Vec<u32>) -> Dither {
+            Dither {
+                angle: 45.0,
+                blend: 0,
+                cell: 2.0,
+                fade: None,
+                knockout: false,
+                method: 3,
+                palette,
+                period: 6.0,
+                source: Source::Linear(0.0),
+                tone: [0.0, 0.0, 1.0],
+            }
+        }
+
+        fn raster(dither: Dither) -> Node<'static> {
+            Node {
+                kind: Kind::Dither(Box::new(Art::Raster(dither))),
+                style: Style {
+                    height: 700.0,
+                    margin: [50.0, 0.0, 0.0, 50.0],
+                    width: 500.0,
+                    ..style()
+                },
+            }
+        }
+
+        #[test]
+        fn art_inside_the_safe_edge_composes_and_art_past_it_fails() {
+            let inside = block([16.0, 16.0], [568.0, 40.0], 0.0);
+            let _pdf: Vec<u8> = compose(inside, Some([16.0, -1.0])).unwrap();
+            for margin in [[10.0, 16.0], [16.0, 10.0]] {
+                let failure =
+                    compose(block(margin, [100.0, 40.0], 0.0), Some([16.0, -1.0])).unwrap_err();
+                assert_eq!(failure.code, FailureCode::PrintEdgeExceeded);
+                assert!(failure.reason.contains("6.00 pt"), "{}", failure.reason);
+            }
+            let wide = compose(block([16.0, 16.0], [570.0, 40.0], 0.0), Some([16.0, -1.0]));
+            assert_eq!(wide.unwrap_err().code, FailureCode::PrintEdgeExceeded);
+            let tall = compose(block([16.0, 16.0], [40.0, 770.0], 0.0), Some([16.0, -1.0]));
+            assert_eq!(tall.unwrap_err().code, FailureCode::PrintEdgeExceeded);
+        }
+
+        #[test]
+        fn rotated_groups_are_checked_after_the_turn() {
+            let upright = || block([290.0, 50.0], [20.0, 700.0], 0.0);
+            let _straight: Vec<u8> = compose(upright(), Some([16.0, -1.0])).unwrap();
+            let turned = compose(
+                block([290.0, 50.0], [20.0, 700.0], 90.0),
+                Some([16.0, -1.0]),
+            );
+            assert_eq!(turned.unwrap_err().code, FailureCode::PrintEdgeExceeded);
+            let flat = compose(block([5.0, 390.0], [590.0, 20.0], 0.0), Some([16.0, -1.0]));
+            assert_eq!(flat.unwrap_err().code, FailureCode::PrintEdgeExceeded);
+            let _stood: Vec<u8> =
+                compose(block([5.0, 390.0], [590.0, 20.0], 90.0), Some([16.0, -1.0])).unwrap();
+            let _slanted: Vec<u8> = compose(
+                block([200.0, 300.0], [200.0, 200.0], 45.0),
+                Some([16.0, -1.0]),
+            )
+            .unwrap();
+            let slanted = compose(
+                block([150.0, 20.0], [300.0, 300.0], 45.0),
+                Some([16.0, -1.0]),
+            );
+            assert_eq!(slanted.unwrap_err().code, FailureCode::PrintEdgeExceeded);
+        }
+
+        #[test]
+        fn dither_ink_behind_the_body_is_limited_by_the_coverage() {
+            let half = || raster(ramp(vec![0, 0x00ff_ffff]));
+            let failure = compose(half(), Some([16.0, 0.08])).unwrap_err();
+            assert_eq!(failure.code, FailureCode::PrintCoverageExceeded);
+            assert!(failure.reason.contains("8.0%"), "{}", failure.reason);
+            let _roomy: Vec<u8> = compose(half(), Some([16.0, 0.6])).unwrap();
+            let _unlimited: Vec<u8> = compose(half(), Some([16.0, -1.0])).unwrap();
+            let solid = compose(
+                raster(ramp(vec![0x0011_1111, 0x0022_2222])),
+                Some([16.0, 0.6]),
+            );
+            assert_eq!(solid.unwrap_err().code, FailureCode::PrintCoverageExceeded);
+            let _knocked: Vec<u8> = compose(
+                raster(Dither {
+                    knockout: true,
+                    ..ramp(vec![0x0011_1111, 0x0022_2222])
+                }),
+                Some([16.0, 0.6]),
+            )
+            .unwrap();
+            let _paper: Vec<u8> = compose(
+                raster(ramp(vec![0x00ff_ffff, 0x00fa_fafa])),
+                Some([16.0, 0.0]),
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn shapes_count_their_overlap_with_the_body_and_their_opacity() {
+            let band = |height: f64, opacity: f64| {
+                let mut node = block([50.0, 16.0], [500.0, height], 0.0);
+                node.style.opacity = opacity;
+                node
+            };
+            let _above: Vec<u8> = compose(band(34.0, 1.0), Some([16.0, 0.0])).unwrap();
+            let _thin: Vec<u8> = compose(band(34.0 + 56.0, 1.0), Some([16.0, 0.08])).unwrap();
+            let thick = compose(band(34.0 + 58.0, 1.0), Some([16.0, 0.08]));
+            assert_eq!(thick.unwrap_err().code, FailureCode::PrintCoverageExceeded);
+            let _faint: Vec<u8> = compose(band(734.0, 0.08), Some([16.0, 0.08])).unwrap();
+            let strong = compose(band(734.0, 0.1), Some([16.0, 0.08]));
+            assert_eq!(strong.unwrap_err().code, FailureCode::PrintCoverageExceeded);
+        }
+
+        #[test]
+        fn a_section_without_a_guard_is_not_checked() {
+            let _bleed: Vec<u8> = compose(block([0.0, 0.0], [600.0, 800.0], 0.0), None).unwrap();
+            let _dense: Vec<u8> = compose(raster(ramp(vec![0, 0])), None).unwrap();
+        }
+    }
 
     use alloc::collections::{BTreeMap, BTreeSet};
     use core::cell::RefCell;
@@ -1065,7 +1383,11 @@ mod tests {
             matrix: IDENTITY,
             opacities: BTreeMap::new(),
             pdf: Composition::default(),
+            #[cfg(feature = "graphics")]
+            probe: None,
             resources: Resources::default(),
+            #[cfg(feature = "graphics")]
+            surveys: Vec::new(),
         };
         let mut contents = String::new();
         let mut annotations = Vec::new();
@@ -1093,6 +1415,8 @@ mod tests {
                 kind: Kind::View(Vec::new()),
                 style: style(),
             },
+            #[cfg(feature = "graphics")]
+            guard: None,
             header: Node {
                 kind: Kind::View(Vec::new()),
                 style: style(),
@@ -1206,6 +1530,8 @@ mod tests {
                 kind: Kind::View(Vec::new()),
                 style: style(),
             },
+            #[cfg(feature = "graphics")]
+            guard: None,
             header: Node {
                 kind: Kind::View(Vec::new()),
                 style: style(),

@@ -10,7 +10,9 @@ use signature_kit_pdf_core::{
 
 use signature_kit_font::sfnt::Face;
 
+use crate::guard::{Survey, pale};
 use crate::images::{Image, Luma};
+use crate::layout::Area;
 use crate::mosaic::{self, Mosaic};
 use crate::noise::{blue, fbm};
 use crate::outline::coverage;
@@ -255,6 +257,46 @@ impl Dither {
 impl Raster {
     pub(crate) fn size(&self, cell: f64) -> [f64; 2] {
         [float(self.columns) * cell, float(self.rows) * cell]
+    }
+
+    pub(crate) fn survey(&self, dither: &Dither, area: Area, survey: &mut Survey) {
+        let last = dither.palette.len().saturating_sub(1);
+        let inked: Vec<bool> = dither
+            .palette
+            .iter()
+            .enumerate()
+            .map(|(index, color)| !(pale(*color) || dither.knockout && index == last))
+            .collect();
+        let bits = usize::from(self.bits);
+        let stride = self
+            .columns
+            .saturating_mul(bits)
+            .saturating_add(7)
+            .wrapping_shr(3);
+        let mask = 0xff_u8.wrapping_shr(u32::from(8_u8.saturating_sub(self.bits)));
+        let (right, bottom) = (area.x + area.width, area.y + area.height);
+        for row in 0..self.rows {
+            let top = area.y + float(row) * dither.cell;
+            let low = (top + dither.cell).min(bottom);
+            for column in 0..self.columns {
+                let bit = column.saturating_mul(bits);
+                let shift = 8_usize.saturating_sub(bits).saturating_sub(bit & 7);
+                let index = self
+                    .data
+                    .get(
+                        row.saturating_mul(stride)
+                            .saturating_add(bit.wrapping_shr(3)),
+                    )
+                    .map_or(0, |byte| {
+                        byte.wrapping_shr(u32::try_from(shift).unwrap_or_default()) & mask
+                    });
+                if inked.get(usize::from(index)).copied().unwrap_or_default() {
+                    let left = area.x + float(column) * dither.cell;
+                    let far = (left + dither.cell).min(right);
+                    survey.note([left, top, far, low], (far - left) * (low - top));
+                }
+            }
+        }
     }
 
     pub(crate) fn write(&self, pdf: &mut Composition, dither: &Dither) -> u32 {
@@ -516,7 +558,7 @@ fn sample(pixels: &Luma, grid: Grid, fit: Fit, column: usize, row: usize) -> f64
 
 #[cfg(test)]
 mod tests {
-    use super::{Dither, Raster, Scene, Source, bayer};
+    use super::{Area, Dither, Raster, Scene, Source, Survey, bayer};
 
     const EMPTY: Scene<'_, '_> = Scene {
         faces: &[],
@@ -604,6 +646,59 @@ mod tests {
                 .iter()
                 .all(|byte| byte & 0x55 == 0 || byte & 0xaa != 0)
         );
+    }
+
+    #[test]
+    fn surveys_count_inked_cells_and_skip_paper_and_knocked_out_entries() {
+        let area = Area {
+            height: 50.0_f64,
+            width: 100.0_f64,
+            x: 20.0_f64,
+            y: 30.0_f64,
+        };
+        let inked = |dither: &Dither, window: [f64; 4]| {
+            let mut survey = Survey::new(Some(window));
+            dither
+                .raster(area.width, area.height, EMPTY)
+                .unwrap()
+                .survey(dither, area, &mut survey);
+            survey
+        };
+        let whole = [20.0_f64, 30.0_f64, 120.0_f64, 80.0_f64];
+        let ramp = inked(&linear(3, vec![0, 0x00ff_ffff]), whole);
+        assert!(
+            (2_000.0_f64..3_000.0_f64).contains(&ramp.total),
+            "{}",
+            ramp.total
+        );
+        assert!((ramp.total - ramp.inside).abs() < 1e-6_f64);
+        assert!(ramp.bounds[0] >= 20.0_f64 && ramp.bounds[2] <= 120.0_f64);
+        let dark = inked(
+            &linear(3, vec![0, 0x00ff_ffff]),
+            [20.0_f64, 30.0_f64, 70.0_f64, 80.0_f64],
+        );
+        let light = inked(
+            &linear(3, vec![0, 0x00ff_ffff]),
+            [70.0_f64, 30.0_f64, 120.0_f64, 80.0_f64],
+        );
+        assert!(dark.inside > light.inside * 2.0_f64);
+        assert!((dark.inside + light.inside - ramp.total).abs() < 1e-6_f64);
+        let solid = inked(&linear(3, vec![0x0011_1111, 0x0022_2222]), whole);
+        assert!((solid.total - 5_000.0_f64).abs() < 1e-6_f64);
+        let mut cut = linear(3, vec![0x0011_1111, 0x0022_2222]);
+        cut.knockout = true;
+        let knocked = inked(&cut, whole);
+        assert!((knocked.total - ramp.total).abs() < 1e-6_f64);
+        let paper = inked(&linear(3, vec![0x00ff_ffff, 0x00f4_f4f4]), whole);
+        assert!(paper.total.abs() < 1e-9_f64);
+        let shades = inked(&linear(3, vec![0, 0x0000_00ff, 0x00ff_ffff]), whole);
+        assert!(shades.total > ramp.total && shades.total < 5_000.0_f64);
+        let mut coarse = linear(3, vec![0, 0]);
+        coarse.cell = 8.0_f64;
+        let clipped = inked(&coarse, whole);
+        assert!((clipped.total - 5_000.0_f64).abs() < 1e-6_f64);
+        assert!((clipped.bounds[2] - 120.0_f64).abs() < 1e-9_f64);
+        assert!((clipped.bounds[3] - 80.0_f64).abs() < 1e-9_f64);
     }
 
     #[test]

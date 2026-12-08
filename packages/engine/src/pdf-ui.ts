@@ -9,6 +9,7 @@ import type {
   ListMarker,
   PathCommand,
   PathSegment,
+  PrintSafe,
   Style,
   TextStyle,
   VectorShape,
@@ -56,6 +57,9 @@ export class PageElement<out Msg, out R = never> extends PdfElement<Msg, R, "pag
   }
   firstMargins(value: Edges): this {
     return this.prop("firstMargins", value);
+  }
+  printSafe(value: PrintSafe): this {
+    return this.prop("printSafe", value);
   }
 }
 
@@ -491,6 +495,7 @@ const section = (
       footer: bands.footer ?? stack({}, []),
       body: stack(page.props.style, yield* lowerAll(body)),
       ...optional("background", bands.background),
+      ...optional("printSafe", page.props.printSafe),
       ...(Object.keys(first).length === 0 ? {} : { firstPage: first }),
     };
   });

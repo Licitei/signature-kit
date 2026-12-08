@@ -1,3 +1,4 @@
+use core::f64::consts::PI;
 use core::fmt::{Result as FmtResult, Write as _};
 use core::iter::repeat_with;
 use std::collections::HashMap;
@@ -9,6 +10,7 @@ use signature_kit_pdf_core::{
 };
 
 use crate::dither::{Grid, Scene, Source, count, float, source, tone, tones};
+use crate::guard::{Survey, pale};
 use crate::layout::Area;
 use crate::noise::blue;
 use crate::outline::form;
@@ -89,7 +91,7 @@ impl Mosaic {
         scene: Scene<'_, '_>,
         cell: usize,
         value: f64,
-    ) -> Option<u32> {
+    ) -> Option<(u32, f64)> {
         let jitter = |levels: f64| {
             let scaled = value * levels;
             let base = scaled.floor();
@@ -104,11 +106,13 @@ impl Mosaic {
             }
         };
         let [wide, tall] = self.pitch;
+        let stamp = wide * self.size * 0.25_f64;
         match &self.marks {
             Marks::Characters(font, ramp) => {
                 let top = float(ramp.len().saturating_sub(1));
                 let character = *ramp.get(count(jitter(top).clamp(0.0_f64, top)))?;
                 self.glyph(sheet, scene, *font, character)
+                    .map(|reference| (reference, stamp))
             }
             Marks::Sequence(font, text) => {
                 if value >= self.cutoff {
@@ -116,6 +120,7 @@ impl Mosaic {
                 }
                 let character = *text.get(cell.checked_rem(text.len())?)?;
                 self.glyph(sheet, scene, *font, character)
+                    .map(|reference| (reference, stamp))
             }
             Marks::Dots | Marks::Squares => {
                 let top = f64::from(SHAPE_LEVELS);
@@ -125,10 +130,11 @@ impl Mosaic {
                 }
                 let round = matches!(self.marks, Marks::Dots);
                 let key = format!("s|{round}|{level}|{wide:.3}|{tall:.3}|{:.3}", self.size);
-                if let Some(&(known, _)) = sheet.forms.get(&key) {
-                    return Some(known);
-                }
                 let reach = (float(level) / top).sqrt() * self.size * 0.5_f64;
+                let spot = reach * reach * if round { PI } else { 4.0_f64 };
+                if let Some(&(known, _)) = sheet.forms.get(&key) {
+                    return Some((known, spot));
+                }
                 let mut body = String::new();
                 let _path: FmtResult = if round {
                     let bend = reach * KAPPA;
@@ -153,7 +159,7 @@ impl Mosaic {
                     ),
                     &zlib_compress(body.as_bytes()),
                 );
-                Some(self.keep(sheet, key, reference))
+                Some((self.keep(sheet, key, reference), spot))
             }
         }
     }
@@ -165,6 +171,7 @@ impl Mosaic {
         scene: Scene<'_, '_>,
         height: f64,
         area: Area,
+        mut survey: Option<&mut Survey>,
     ) -> Outcome<()> {
         let [wide, tall] = self.pitch;
         let columns = count((area.width / wide + 0.001_f64).floor()).max(1);
@@ -189,12 +196,19 @@ impl Mosaic {
             for column in 0..columns {
                 let cell = row.saturating_mul(columns).saturating_add(column);
                 let value = values.get(cell).copied().unwrap_or(1.0_f64);
-                let Some(reference) = self.mark(sheet, scene, cell, value) else {
+                let Some((reference, spot)) = self.mark(sheet, scene, cell, value) else {
                     continue;
                 };
                 let shade =
                     count((value * shades).floor()).min(self.palette.len().saturating_sub(1));
                 let color = self.palette.get(shade).copied().unwrap_or_default();
+                if let Some(tally) = survey.as_mut()
+                    && !pale(color)
+                {
+                    let left = area.x + float(column) * wide;
+                    let top = area.y + float(row) * tall;
+                    tally.note([left, top, left + wide, top + tall], spot);
+                }
                 if inked != Some(color) {
                     let [_, red, green, blue] =
                         color.to_be_bytes().map(|part| f64::from(part) / 255.0_f64);
@@ -273,4 +287,85 @@ pub(crate) fn parse(reader: &mut Reader<'_>) -> Option<Mosaic> {
         source,
         tone,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use signature_kit_pdf_core::write::Composition;
+
+    use super::{Marks, Mosaic, Sheet};
+    use crate::dither::{Scene, Source};
+    use crate::guard::Survey;
+    use crate::layout::Area;
+
+    fn marks(mosaic: &Mosaic, window: Option<[f64; 4]>) -> (Survey, String) {
+        let mut forms = HashMap::new();
+        let mut names = String::new();
+        let mut pdf = Composition::default();
+        let mut sheet = Sheet {
+            forms: &mut forms,
+            names: &mut names,
+            pdf: &mut pdf,
+        };
+        let mut survey = Survey::new(window);
+        let mut out = String::new();
+        mosaic
+            .place(
+                &mut out,
+                &mut sheet,
+                Scene {
+                    faces: &[],
+                    images: &[],
+                },
+                400.0_f64,
+                Area {
+                    height: 100.0_f64,
+                    width: 200.0_f64,
+                    x: 40.0_f64,
+                    y: 60.0_f64,
+                },
+                Some(&mut survey),
+            )
+            .unwrap();
+        (survey, out)
+    }
+
+    fn squares(color: u32) -> Mosaic {
+        Mosaic {
+            blend: 0,
+            cutoff: 0.5_f64,
+            marks: Marks::Squares,
+            mixed: false,
+            palette: vec![color],
+            pitch: [10.0_f64, 10.0_f64],
+            size: 8.0_f64,
+            source: Source::Linear(0.0_f64),
+            tone: [0.0_f64, 0.0_f64, 1.0_f64],
+        }
+    }
+
+    #[test]
+    fn surveys_sum_the_placed_marks_and_ignore_paper_marks() {
+        let whole = [40.0_f64, 60.0_f64, 240.0_f64, 160.0_f64];
+        let (all, out) = marks(&squares(0), Some(whole));
+        let placed = f64::from(u32::try_from(out.matches(" Do").count()).unwrap());
+        assert!(placed > 100.0_f64 && placed <= 200.0_f64, "{placed}");
+        assert!(all.total > placed * 4.0_f64 && all.total <= placed * 64.0_f64);
+        assert!((all.total - all.inside).abs() < 1e-6_f64);
+        assert!(all.bounds[0] >= 40.0_f64 && all.bounds[2] <= 240.0_f64);
+        assert!(all.bounds[1] >= 60.0_f64 && all.bounds[3] <= 160.0_f64);
+        let (left, _) = marks(
+            &squares(0),
+            Some([40.0_f64, 60.0_f64, 140.0_f64, 160.0_f64]),
+        );
+        assert!(left.inside > all.total * 0.5_f64 && left.inside < all.total);
+        let (turned, _) = marks(&squares(0), None);
+        assert!((turned.total - all.total).abs() < 1e-6_f64);
+        assert!(turned.inside.abs() < 1e-9_f64);
+        let (paper, blank) = marks(&squares(0x00ff_ffff), Some(whole));
+        assert!(paper.total.abs() < 1e-9_f64);
+        assert_eq!(blank.matches(" Do").count(), out.matches(" Do").count());
+    }
 }

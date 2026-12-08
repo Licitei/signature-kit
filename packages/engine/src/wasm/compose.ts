@@ -2,7 +2,7 @@ import { Duration, Effect, Exit, FileSystem, Layer, Path, Schema, Semaphore } fr
 import { Base64 } from "effect/encoding";
 import { ComposeRuntime } from "../compose.js";
 import { ComposeError } from "../composition/config.js";
-import type { ComposeFont } from "../composition/config.js";
+import type { ComposeErrorCode, ComposeFont } from "../composition/config.js";
 import { sha256 } from "../crypto/primitives/sha256.js";
 import type { PdfCoreError } from "./config.js";
 
@@ -74,6 +74,10 @@ const assetLimit = 64 * 1024 * 1024;
 const requestLimit = 128 * 1024 * 1024;
 const registryCapacity = 512;
 const assetIdOffset = 12;
+const printSafeCodes = new Map<number, ComposeErrorCode>([
+  [14, "printEdgeExceeded"],
+  [15, "printCoverageExceeded"],
+]);
 
 type Engine = {
   readonly exports: Effect.Effect<typeof WasmExports.Type, ComposeError>;
@@ -213,7 +217,7 @@ const run = Effect.fnUntraced(function* (
   );
   if (status !== 0) {
     return yield* new ComposeError({
-      code: "composeFailed",
+      code: printSafeCodes.get(status) ?? "composeFailed",
       status,
       reason: new TextDecoder().decode(body),
     });

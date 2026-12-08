@@ -22,6 +22,8 @@ mod draw;
 mod figure;
 #[cfg(feature = "graphics")]
 mod graphic;
+#[cfg(feature = "graphics")]
+mod guard;
 mod images;
 mod layout;
 #[cfg(feature = "graphics")]

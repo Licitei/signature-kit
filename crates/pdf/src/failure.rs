@@ -19,6 +19,8 @@ pub enum FailureCode {
     InvalidRequest,
     LimitExceeded,
     PageOutOfRange,
+    PrintCoverageExceeded,
+    PrintEdgeExceeded,
     SignedPdf,
     UnsupportedFeature,
 }
@@ -40,6 +42,8 @@ impl From<FailureCode> for u32 {
             FailureCode::FieldSigned => 11,
             FailureCode::PageOutOfRange => 12,
             FailureCode::IncompleteRevision => 13,
+            FailureCode::PrintEdgeExceeded => 14,
+            FailureCode::PrintCoverageExceeded => 15,
         }
     }
 }

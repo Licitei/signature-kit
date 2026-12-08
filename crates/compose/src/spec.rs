@@ -30,6 +30,8 @@ pub(crate) struct Section<'data> {
     pub(crate) body: Node<'data>,
     pub(crate) first: Option<First<'data>>,
     pub(crate) footer: Node<'data>,
+    #[cfg(feature = "graphics")]
+    pub(crate) guard: Option<[f64; 2]>,
     pub(crate) header: Node<'data>,
     pub(crate) margins: [f64; 4],
     pub(crate) size: [f64; 2],
@@ -427,7 +429,7 @@ impl<'data> Reader<'data> {
         let footer = self.node(0)?;
         let body = self.node(0)?;
         let flags = self.byte()?;
-        if flags & !0b11 != 0 {
+        if flags & !0b111 != 0 {
             return None;
         }
         let background = if flags & 1 == 0 {
@@ -440,11 +442,28 @@ impl<'data> Reader<'data> {
         } else {
             Some(self.first()?)
         };
+        #[cfg(feature = "graphics")]
+        let guard = if flags & 4 == 0 {
+            None
+        } else {
+            let edge = self.number()?;
+            let coverage = self.number()?;
+            if edge < 0.0_f64 || coverage > 1.0_f64 {
+                return None;
+            }
+            Some([edge, coverage])
+        };
+        #[cfg(not(feature = "graphics"))]
+        if flags & 4 != 0 {
+            let _guard: &[u8] = self.take(16)?;
+        }
         Some(Section {
             background,
             body,
             first,
             footer,
+            #[cfg(feature = "graphics")]
+            guard,
             header,
             margins,
             size,
@@ -538,4 +557,70 @@ pub(crate) fn parse(bytes: &[u8]) -> Outcome<Document<'_>> {
     Reader::new(bytes)
         .document()
         .ok_or_else(|| Failure::request("Invalid compose request"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+
+    fn request(flags: u8, tail: &[f64]) -> Vec<u8> {
+        let mut bytes = b"SKC2".to_vec();
+        let word = |out: &mut Vec<u8>, value: u32| out.extend_from_slice(&value.to_le_bytes());
+        let number = |out: &mut Vec<u8>, value: f64| out.extend_from_slice(&value.to_le_bytes());
+        for value in [0, 0, 0, 0, 0, 1] {
+            word(&mut bytes, value);
+        }
+        for value in [600.0_f64, 800.0_f64, 50.0_f64, 50.0_f64, 50.0_f64, 50.0_f64] {
+            number(&mut bytes, value);
+        }
+        for _band in 0..3_u8 {
+            bytes.extend_from_slice(&[0, 1, 0, 0, 0]);
+            word(&mut bytes, u32::MAX);
+            word(&mut bytes, u32::MAX);
+            for _measure in 0..22_u8 {
+                number(&mut bytes, 0.0_f64);
+            }
+            word(&mut bytes, 0);
+        }
+        bytes.push(flags);
+        for value in tail {
+            number(&mut bytes, *value);
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_print_safe_guard_follows_the_section_flags_in_every_build() {
+        let requests = [
+            request(0, &[]),
+            request(4, &[16.0_f64, 0.08_f64]),
+            request(4, &[16.0_f64, -1.0_f64]),
+        ];
+        let [plain, guarded, open] = requests.each_ref().map(|bytes| parse(bytes).unwrap());
+        assert_eq!(plain.sections.len(), 1);
+        #[cfg(feature = "graphics")]
+        {
+            let guards = [&plain, &guarded, &open].map(|document| {
+                document
+                    .sections
+                    .first()
+                    .and_then(|section| section.guard)
+                    .map(|guard| guard.map(f64::to_bits))
+            });
+            assert_eq!(
+                guards,
+                [
+                    None,
+                    Some([16.0_f64, 0.08_f64].map(f64::to_bits)),
+                    Some([16.0_f64, -1.0_f64].map(f64::to_bits)),
+                ]
+            );
+            let _negative = parse(&request(4, &[-1.0_f64, 0.08_f64])).unwrap_err();
+            let _excess = parse(&request(4, &[16.0_f64, 1.5_f64])).unwrap_err();
+        }
+        assert_eq!(guarded.sections.len() + open.sections.len(), 2);
+        let _truncated = parse(&request(4, &[16.0_f64])).unwrap_err();
+        let _trailing = parse(&request(0, &[16.0_f64, 0.08_f64])).unwrap_err();
+        let _unknown = parse(&request(8, &[])).unwrap_err();
+    }
 }
