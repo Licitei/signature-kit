@@ -28,6 +28,8 @@ const page: PlacementPage = {
 
 const context: PlacementContext = {
   pages: [page],
+  rules: [],
+  images: [],
   textPages: [0],
   textLimited: false,
   text: [

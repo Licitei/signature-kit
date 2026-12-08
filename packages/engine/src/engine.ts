@@ -521,7 +521,7 @@ export const webCryptoLayer = Layer.mergeAll(
   Signature.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
 );
 
-export type PdfLayout = Pick<PdfCoreInspection, "pages" | "text"> & {
+export type PdfLayout = Pick<PdfCoreInspection, "pages" | "text" | "graphics"> & {
   readonly textLimited: boolean;
 };
 
@@ -644,15 +644,26 @@ export const pdfEngineLayer = Layer.effectContext(
         const layout: PdfRevision["layout"] = (pageIndexes) =>
           core.pipe(
             Effect.flatMap((backend) =>
-              backend.inspect(bytes(), { links: false, text: true, pageIndexes }),
+              backend.inspect(bytes(), { links: false, text: true, graphics: true, pageIndexes }),
             ),
-            Effect.map(({ pages, text }) => ({ pages, text, textLimited: false })),
+            Effect.map(({ pages, text, graphics }) => ({
+              pages,
+              text,
+              graphics,
+              textLimited: false,
+            })),
             Effect.mapError(
               ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
             ),
             Effect.catchIf(
               ({ pdfCode }) => pdfCode === PdfCoreErrorCodeValue.limitExceeded,
-              () => Effect.map(inspection, ({ pages }) => ({ pages, text: [], textLimited: true })),
+              () =>
+                Effect.map(inspection, ({ pages }) => ({
+                  pages,
+                  text: [],
+                  graphics: [],
+                  textLimited: true,
+                })),
             ),
           );
         const digest: PdfRevision["digest"] = (hash, before, after) =>

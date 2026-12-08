@@ -190,6 +190,8 @@ export const FLAG_PAGE_INDEXES = 4;
 
 const FLAG_RUNS = 32;
 
+const FLAG_GRAPHICS = 512;
+
 const FIND_CASE_INSENSITIVE_FLAG = 1;
 
 const FIND_ACCENT_INSENSITIVE_FLAG = 2;
@@ -223,6 +225,12 @@ const LINK_RECORD_BYTES = 48;
 const TEXT_PAGE_HEADER_BYTES = 16;
 
 const TEXT_ITEM_FLOATS = 5;
+
+const GRAPHICS_PAGE_HEADER_BYTES = 16;
+
+const RULING_FLOATS = 5;
+
+const IMAGE_FLOATS = 4;
 
 export const MAX_UINT32 = 0xffff_ffff;
 
@@ -749,10 +757,29 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
           cursor = align8(blobAt + textLength);
         }
 
+        const graphicsCount = cursor < block.length ? view.getUint32(cursor, true) : 0;
+        cursor += 8;
+        const floats = (at: number, length: number) =>
+          new Float64Array(block.memory, block.pointer + at, length).slice();
+        const graphics = [];
+        for (let index = 0; index < graphicsCount; index += 1) {
+          const rulingCount = view.getUint32(cursor + 4, true);
+          const imageCount = view.getUint32(cursor + 8, true);
+          const rulingsAt = cursor + GRAPHICS_PAGE_HEADER_BYTES;
+          const imagesAt = rulingsAt + rulingCount * RULING_FLOATS * Float64Array.BYTES_PER_ELEMENT;
+          graphics.push({
+            pageIndex: view.getUint32(cursor, true),
+            rulings: floats(rulingsAt, rulingCount * RULING_FLOATS),
+            images: floats(imagesAt, imageCount * IMAGE_FLOATS),
+          });
+          cursor = imagesAt + imageCount * IMAGE_FLOATS * Float64Array.BYTES_PER_ELEMENT;
+        }
+
         return yield* Schema.decodeUnknownEffect(PdfCoreInspectionSchema)({
           pages,
           links,
           text,
+          graphics,
         }).pipe(
           Effect.mapError(
             (issue) =>
@@ -789,6 +816,7 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
         (options.text ? FLAG_TEXT : 0) |
         (options.links ? FLAG_LINKS : 0) |
         (options.runs === true ? FLAG_RUNS : 0) |
+        (options.graphics === true ? FLAG_GRAPHICS : 0) |
         (options.pageIndexes === undefined ? 0 : FLAG_PAGE_INDEXES);
       const inspection = yield* readBlock(
         PdfCoreOperationValue.inspect,
