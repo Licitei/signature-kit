@@ -158,12 +158,12 @@ pub fn build_detached(request: &DetachedRequest<'_>) -> Result<DetachedTemplate,
     let mut certificates = Vec::with_capacity(request.chain.len().saturating_add(1));
     certificates.push(signer.clone());
     for certificate in request.chain {
-        certificates.push(
-            canonical(certificate, Tag::SEQUENCE)
-                .map_err(|source| Error::asn1(ErrorCode::Decode, CERTIFICATES, source))?,
-        );
+        let encoded = canonical(certificate, Tag::SEQUENCE)
+            .map_err(|source| Error::asn1(ErrorCode::Decode, CERTIFICATES, source))?;
+        let index = certificates
+            .partition_point(|existing: &Vec<u8>| compare_der(existing, &encoded).is_le());
+        certificates.insert(index, encoded);
     }
-    certificates.sort_by(|left, right| compare_der(left, right));
     let certificate_hash = HashAlgorithm::Sha256.digest(&signer);
     let signed_attributes = signed_attributes(request, certificate_hash.as_bytes())
         .map_err(|source| Error::asn1(ErrorCode::Encode, SIGNED_ATTRIBUTES, source))?;

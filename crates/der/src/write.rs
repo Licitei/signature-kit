@@ -172,9 +172,13 @@ impl Writer {
         let content = self.buffer.split_off(start);
         self.header(Tag::SET, content.len());
         match split_elements(&content) {
-            Some(mut elements) => {
-                elements.sort_unstable();
+            Some(elements) => {
+                let mut sorted: Vec<&[u8]> = Vec::with_capacity(elements.len());
                 for element in elements {
+                    let index = sorted.partition_point(|existing| *existing <= element);
+                    sorted.insert(index, element);
+                }
+                for element in sorted {
                     self.buffer.extend_from_slice(element);
                 }
             }
