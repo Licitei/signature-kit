@@ -8,6 +8,7 @@ import {
   RevisionRef,
 } from "@signature-kit/engine/rpc";
 import type { BatchItem, BatchSnapshot, PdfPrepareOptions } from "@signature-kit/engine/rpc";
+import { mergePlacementContext } from "@signature-kit/engine/placement";
 import { Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
 import { captureDocsEvent } from "../analytics";
 import { describeError } from "../tool-client";
@@ -17,8 +18,9 @@ import {
   SignerMessage,
   fieldSpec,
   initialPlacement,
-  maxLogoBytes,
+  placeDocument,
   signatureFieldName,
+  maxLogoBytes,
 } from "./state";
 import type { BatchItemUpdate, BatchOutcome, ResultState, SignerDocument } from "./state";
 
@@ -39,6 +41,7 @@ const SignerItem = Schema.Struct({
   id: Schema.String,
   revision: RevisionRef,
   placement: Placement,
+  fieldName: Schema.String,
 });
 
 const batchState: Record<BatchItem["state"], ResultState> = {
@@ -89,8 +92,22 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
             Effect.gen(function* () {
               const client = yield* LocalClient;
               const revision = yield* client.openDocument(bytes);
-              const context = yield* client.pdfPlacementContext(revision);
-              return { revision, context };
+              const first = yield* client.pdfPlacementContext(revision, [0]);
+              const last = Math.max(first.pages.length - 1, 0);
+              const context =
+                last === 0
+                  ? first
+                  : mergePlacementContext(
+                      first,
+                      yield* client.pdfPlacementContext(revision, [last]),
+                    );
+              const fields = yield* client.pdfSignatureFields(revision);
+              return {
+                revision,
+                context,
+                scanned: last === 0 ? [0] : [0, last],
+                fieldNames: fields.fields.map((field) => field.name),
+              };
             }),
           );
           const pages = render
@@ -98,15 +115,21 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
                 engine.pageImage(group, opened.revision.handle, page.pageIndex),
               )
             : [];
-          const document: SignerDocument = {
-            id: opened.revision.handle,
-            name: file.name,
-            revision: opened.revision,
-            context: opened.context,
-            pages,
-            placement: initialPlacement(opened.context),
-            preview: null,
-          };
+          const document: SignerDocument = placeDocument(
+            {
+              id: opened.revision.handle,
+              name: file.name,
+              revision: opened.revision,
+              context: opened.context,
+              scanned: opened.scanned,
+              fieldNames: opened.fieldNames,
+              pages,
+              placement: null,
+              summary: null,
+              preview: null,
+            },
+            initialPlacement(opened.context),
+          );
           return document;
         });
       return ({ files, render, group }) =>
@@ -135,6 +158,24 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
             ),
           ),
           Effect.onInterrupt(() => engine.revoke(group)),
+        );
+    }),
+  );
+}
+
+export class LoadPageText extends Command.Service<LoadPageText>()("signer/LoadPageText", {
+  args: { id: Schema.String, revision: RevisionRef, page: Schema.Int },
+  success: SignerMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const engine = yield* SignerEngine;
+      return ({ id, revision, page }) =>
+        engine.use(LocalClient.use((client) => client.pdfPlacementContext(revision, [page]))).pipe(
+          Effect.match({
+            onSuccess: (context) => SignerMessage.LoadedPageText({ id, pages: [page], context }),
+            onFailure: () => SignerMessage.FailedPageText({ id, page }),
+          }),
         );
     }),
   );
@@ -315,7 +356,7 @@ export class PreparePreview extends Command.Service<PreparePreview>()("signer/Pr
                   const client = yield* LocalClient;
                   return yield* client.preparePdf(item.revision, {
                     session,
-                    field: fieldSpec(item.placement),
+                    field: fieldSpec(item.placement, item.fieldName),
                     appearance,
                     policy,
                   });
@@ -437,7 +478,11 @@ export class PrepareBatch extends Command.Service<PrepareBatch>()("signer/Prepar
                 documents: [first, ...rest],
                 session,
                 template: {
-                  field: { kind: "anchor", name: signatureFieldName, anchor: "signature" },
+                  field: {
+                    kind: "anchor",
+                    name: documents[0]?.fieldName ?? signatureFieldName,
+                    anchor: "signature",
+                  },
                   appearance,
                   policy,
                 },
@@ -605,6 +650,7 @@ export class DownloadSigned extends Command.Service<DownloadSigned>()("signer/Do
 export const signerCommandsLayer = Layer.mergeAll(
   TrackSigner.layer,
   OpenDocuments.layer,
+  LoadPageText.layer,
   ReleaseDocuments.layer,
   RevokeUrls.layer,
   CancelBatch.layer,

@@ -10,6 +10,7 @@ import {
   PlacementBox,
   PlacementContext,
   clampPlacement,
+  mergePlacementContext,
   movePlacement,
   pdfToViewer,
   placementWarnings,
@@ -86,13 +87,27 @@ export const Preview = Schema.Struct({
 });
 export type Preview = typeof Preview.Type;
 
+export const PlacementNotice = Schema.Literals(["textUnavailable"]);
+export type PlacementNotice = typeof PlacementNotice.Type;
+
+export const PlacementSummary = Schema.Struct({
+  tone: Schema.Literals(["info", "success", "warning"]),
+  text: Schema.String,
+  position: Schema.String,
+  notice: Schema.NullOr(PlacementNotice),
+});
+export type PlacementSummary = typeof PlacementSummary.Type;
+
 export const SignerDocument = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   revision: RevisionRef,
   context: PlacementContext,
+  scanned: Schema.Array(Schema.Int),
+  fieldNames: Schema.Array(Schema.String),
   pages: Schema.Array(PageView),
   placement: Schema.NullOr(Placement),
+  summary: Schema.NullOr(PlacementSummary),
   preview: Schema.NullOr(Preview),
 });
 export type SignerDocument = typeof SignerDocument.Type;
@@ -181,6 +196,12 @@ export const SignerMessage = UiSchema.TaggedEnum({
   RemovedDocument: {},
   ShowedPreviousPage: {},
   ShowedNextPage: {},
+  LoadedPageText: {
+    id: Schema.String,
+    pages: Schema.Array(Schema.Int),
+    context: PlacementContext,
+  },
+  FailedPageText: { id: Schema.String, page: Schema.Int },
   PressedPage: PagePoint.fields,
   MovedPagePointer: { ...PagePoint.fields, buttons: Schema.Int },
   ReleasedPage: PagePoint.fields,
@@ -228,6 +249,11 @@ export const signatureFieldName = "SignatureKit";
 
 const pageOf = (context: PlacementContext, index: number) =>
   context.pages.find((page) => page.pageIndex === index);
+
+const pageContext = (context: PlacementContext, index: number): PlacementContext => ({
+  ...context,
+  pages: context.pages.filter((page) => page.pageIndex === index),
+});
 
 type PlacementSource = Pick<SignerDocument, "context" | "placement">;
 
@@ -281,7 +307,7 @@ export const snapToContext = (
   context: PlacementContext,
   placement: SignaturePlacement,
 ): Placement => {
-  const result = snapPlacement(context, placement);
+  const result = snapPlacement(pageContext(context, placement.page), placement);
   const zone: SnapTarget = "zone";
   const snap: SnapTarget | null = Option.isSome(result.zone)
     ? zone
@@ -405,7 +431,7 @@ export const nudgePlacement = (
 };
 
 export const automaticPlacement = (context: PlacementContext): Option.Option<Placement> =>
-  Option.map(suggestPlacement(context, { size: stampSize(), newPage: false }), (suggestion) =>
+  Option.map(suggestPlacement(context, { size: stampSize() }), (suggestion) =>
     settle(
       context,
       suggestion.placement,
@@ -413,7 +439,6 @@ export const automaticPlacement = (context: PlacementContext): Option.Option<Pla
         zone: (): SnapTarget | null => "zone",
         anchor: ({ anchor }): SnapTarget | null => anchor.kind,
         freeSpace: (): SnapTarget | null => null,
-        newPage: (): SnapTarget | null => null,
       }),
     ),
   );
@@ -478,24 +503,84 @@ const warningText = (warning: PlacementWarning) =>
       ),
   });
 
-export const describePlacement = (document: PlacementSource, placement: Placement) => {
-  const page = pageOf(document.context, placement.page);
-  const warnings = [...new Set(placementWarnings(document.context, placement).map(warningText))];
+const noticeText = (notice: PlacementNotice) =>
+  Match.value(notice).pipe(
+    Match.when(
+      "textUnavailable",
+      () => "Texto da página não analisado; alertas de sobreposição indisponíveis",
+    ),
+    Match.exhaustive,
+  );
+
+export const summarizePlacement = (
+  context: PlacementContext,
+  placement: Placement,
+): PlacementSummary => {
+  const page = pageOf(context, placement.page);
+  const warnings = [...new Set(placementWarnings(context, placement).map(warningText))];
+  const notice: PlacementNotice | null = context.textPages.includes(placement.page)
+    ? null
+    : "textUnavailable";
+  const snap = placement.snap === null ? null : snapText(placement.snap, placement.existing);
+  const parts = [
+    ...(snap === null ? [] : [snap]),
+    ...warnings,
+    ...(notice === null ? [] : [noticeText(notice)]),
+    ...(snap === null && warnings.length === 0 && notice === null ? ["Sem sobreposições"] : []),
+  ];
   const rect = page === undefined ? null : pdfToViewer(page, unitViewport, placement.rect);
-  const position =
-    rect === null
-      ? `Página ${placement.page + 1}`
-      : `Página ${placement.page + 1}, ${Math.round(rect.x)} pt da esquerda e ${Math.round(rect.y)} pt do topo, ${Math.round(rect.width)} por ${Math.round(rect.height)} pt`;
   return {
-    snap: placement.snap === null ? null : snapText(placement.snap, placement.existing),
-    warnings,
-    position,
+    tone: warnings.length > 0 || notice !== null ? "warning" : snap === null ? "info" : "success",
+    text: `${parts.join(". ")}.`,
+    position:
+      rect === null
+        ? `Página ${placement.page + 1}`
+        : `Página ${placement.page + 1}, ${Math.round(rect.x)} pt da esquerda e ${Math.round(rect.y)} pt do topo, ${Math.round(rect.width)} por ${Math.round(rect.height)} pt`,
+    notice,
   };
 };
 
-export const fieldSpec = (placement: Placement): PdfPrepareOptions["field"] =>
+export const placeDocument = <D extends Pick<SignerDocument, "context" | "placement" | "summary">>(
+  document: D,
+  placement: Placement | null,
+): D => ({
+  ...document,
+  placement,
+  summary: placement === null ? null : summarizePlacement(document.context, placement),
+});
+
+export const withPageText = <
+  D extends Pick<SignerDocument, "context" | "placement" | "summary" | "scanned">,
+>(
+  document: D,
+  context: PlacementContext,
+  requested: ReadonlyArray<number>,
+): D =>
+  placeDocument(
+    {
+      ...document,
+      context: mergePlacementContext(document.context, context),
+      scanned: [...new Set([...document.scanned, ...requested])],
+    },
+    document.placement,
+  );
+
+export const needsPageText = (document: Pick<SignerDocument, "scanned">, page: number) =>
+  !document.scanned.includes(page);
+
+export const uniqueFieldName = (names: ReadonlyArray<string>) => {
+  const taken = new Set(names);
+  if (!taken.has(signatureFieldName)) return signatureFieldName;
+  const suffix =
+    Array.from({ length: taken.size + 1 }, (_, index) => index + 2).find(
+      (index) => !taken.has(`${signatureFieldName}-${index}`),
+    ) ?? taken.size + 2;
+  return `${signatureFieldName}-${suffix}`;
+};
+
+export const fieldSpec = (placement: Placement, name: string): PdfPrepareOptions["field"] =>
   placement.existing === null
-    ? { kind: "create", name: signatureFieldName, page: placement.page, rect: placement.rect }
+    ? { kind: "create", name, page: placement.page, rect: placement.rect }
     : { kind: "existing", name: placement.existing };
 
 export const isPdf = (file: File) =>

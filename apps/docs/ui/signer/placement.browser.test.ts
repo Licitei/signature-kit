@@ -67,10 +67,7 @@ const signedField = (bytes: Uint8Array) =>
       const revision = yield* client.openDocument(bytes);
       const verification = yield* client.verifyPdf(revision);
       const context = yield* client.pdfPlacementContext(revision);
-      return {
-        verification,
-        field: context.fields.find((field) => field.name === "SignatureKit" && field.signed),
-      };
+      return { verification, fields: context.fields };
     }),
   );
 
@@ -127,48 +124,71 @@ const screen = (panel: HTMLElement, page: PlacementPage) => {
   return { bounds, zoom };
 };
 
-const centerOnScreen = (panel: HTMLElement, page: PlacementPage, rect: PlacementBox) => {
-  const { bounds, zoom } = screen(panel, page);
+const centerOnPage = (panel: HTMLElement, page: PlacementPage, rect: PlacementBox) => {
+  const { zoom } = screen(panel, page);
   const view = pdfToViewer(page, { zoom }, rect);
-  return { x: bounds.left + view.x + view.width / 2, y: bounds.top + view.y + view.height / 2 };
+  return { x: view.x + view.width / 2, y: view.y + view.height / 2 };
 };
-
-const pointer = (
-  type: string,
-  point: { readonly x: number; readonly y: number },
-  buttons: number,
-) =>
-  new PointerEvent(type, {
-    bubbles: true,
-    cancelable: true,
-    pointerId: 7,
-    isPrimary: true,
-    button: 0,
-    buttons,
-    clientX: point.x,
-    clientY: point.y,
-  });
-
-const nextFrame = Effect.promise(() => new Promise((resolve) => requestAnimationFrame(resolve)));
 
 const dragMarker = (
   panel: HTMLElement,
   page: PlacementPage,
   to: { readonly x: number; readonly y: number },
-) =>
+  target?: Element,
+) => {
+  const element = required(panel.querySelector("[data-signer-page]"), "page");
+  return Effect.promise(() =>
+    userEvent.dragAndDrop(element, target ?? element, {
+      sourcePosition: centerOnPage(panel, page, rectOf(panel)),
+      targetPosition: to,
+    }),
+  );
+};
+
+const loadCertificate = (panel: HTMLElement, pfx: Uint8Array) =>
   Effect.gen(function* () {
-    const target = required(panel.querySelector("[data-signer-page]"), "page");
-    const from = centerOnScreen(panel, page, rectOf(panel));
-    target.dispatchEvent(pointer("pointerdown", from, 1));
-    yield* nextFrame;
-    target.dispatchEvent(
-      pointer("pointermove", { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }, 1),
+    choose(panel.querySelector<HTMLInputElement>("#signer-certificate"), [
+      new File([new Uint8Array(pfx)], "certificate.p12"),
+    ]);
+    const password = required(
+      panel.querySelector<HTMLInputElement>("#signer-password"),
+      "password",
     );
-    yield* nextFrame;
-    target.dispatchEvent(pointer("pointermove", to, 1));
-    yield* nextFrame;
-    target.dispatchEvent(pointer("pointerup", to, 0));
-    yield* nextFrame;
+    password.value = "changeit";
+    required(
+      panel.querySelector<HTMLFormElement>('form[aria-label="Certificado"]'),
+      "certificate form",
+    ).requestSubmit();
+    yield* Effect.promise(() =>
+      expect
+        .poll(() => panel.querySelector("#signer-status")?.textContent ?? "", { timeout: 60000 })
+        .toContain("Certificado carregado"),
+    );
+  });
+
+const waitReady = (panel: HTMLElement) =>
+  Effect.promise(() =>
+    expect.poll(() => panel.dataset.signerReady, { timeout: 60000 }).toBe("true"),
+  );
+
+const signedDownload = (panel: HTMLElement) =>
+  Effect.gen(function* () {
+    yield* waitReady(panel);
+    const sign = required(
+      Array.from(
+        panel.querySelectorAll<HTMLButtonElement>('section[aria-label="Assinar"] button'),
+      ).find((button) => button.textContent?.trim().endsWith("Assinar")),
+      "sign button",
+    );
+    yield* Effect.promise(() => userEvent.click(sign));
+    yield* waitFor(
+      () => panel.querySelector<HTMLAnchorElement>("[data-signer-result] a[download]")?.href,
+    );
+    const link = required(
+      panel.querySelector<HTMLAnchorElement>("[data-signer-result] a[download]"),
+      "signed download",
+    );
+    return yield* Effect.promise(() => load(link.href));
   });
 
 const pageOf = (context: PlacementContext) => required(context.pages[0], "page geometry");
@@ -200,25 +220,24 @@ it("drags, snaps, resizes and signs where the stamp is shown", async () => {
           "Completa tab",
         );
         yield* Effect.promise(() => userEvent.click(complete));
-        choose(panel.querySelector<HTMLInputElement>("#signer-certificate"), [
-          new File([new Uint8Array(pfx)], "certificate.p12"),
-        ]);
-        const password = required(
-          panel.querySelector<HTMLInputElement>("#signer-password"),
-          "password",
-        );
-        password.value = "changeit";
-        required(
-          panel.querySelector<HTMLFormElement>('form[aria-label="Certificado"]'),
-          "certificate form",
-        ).requestSubmit();
-        yield* waitFor(() => panel.querySelector("[data-signer-identity]")?.textContent ?? "");
+        yield* loadCertificate(panel, pfx);
         choose(panel.querySelector<HTMLInputElement>("#signer-documents"), [
           new File([new Uint8Array(composed.bytes)], "contrato.pdf", { type: "application/pdf" }),
         ]);
-        yield* waitFor(() => panel.querySelector("[data-signer-marker]"));
+        yield* Effect.promise(() =>
+          expect
+            .poll(
+              () =>
+                panel.querySelector("[data-signer-marker]") === null
+                  ? (panel.querySelector("#signer-status")?.textContent ?? "")
+                  : "placed",
+              { timeout: 60000 },
+            )
+            .toBe("placed"),
+        );
 
-        yield* dragMarker(panel, page, centerOnScreen(panel, page, paragraph.rect));
+        yield* waitReady(panel);
+        yield* dragMarker(panel, page, centerOnPage(panel, page, paragraph.rect));
         yield* Effect.promise(() =>
           expect.poll(() => statusOf(panel)).toContain("Sobrepõe texto do documento"),
         );
@@ -229,10 +248,10 @@ it("drags, snaps, resizes and signs where the stamp is shown", async () => {
         const stamp = rectOf(panel);
         const height = stamp[3] - stamp[1];
         const lineView = pdfToViewer(page, { zoom: 1 }, line.rect);
-        const { bounds, zoom } = screen(panel, page);
+        const { zoom } = screen(panel, page);
         yield* dragMarker(panel, page, {
-          x: bounds.left + (lineView.x + lineView.width / 2 + 6) * zoom,
-          y: bounds.top + (lineView.y + lineView.height * 0.8 - height / 2 - 4) * zoom,
+          x: (lineView.x + lineView.width / 2 + 6) * zoom,
+          y: (lineView.y + lineView.height * 0.8 - height / 2 - 4) * zoom,
         });
         yield* Effect.promise(() =>
           expect
@@ -264,32 +283,43 @@ it("drags, snaps, resizes and signs where the stamp is shown", async () => {
           6,
         );
 
-        yield* Effect.promise(() =>
-          expect.poll(() => panel.dataset.signerReady, { timeout: 60000 }).toBe("true"),
+        const signed = yield* signedDownload(panel);
+        const first = yield* signedField(signed);
+        expect(first.verification.signatures.at(-1)?.integrity).toBe("valid");
+        const widget = required(
+          first.fields.find((field) => field.name === "SignatureKit" && field.signed),
+          "signed widget",
         );
-        const sign = required(
-          Array.from(
-            panel.querySelectorAll<HTMLButtonElement>('section[aria-label="Assinar"] button'),
-          ).find((button) => button.textContent?.trim().endsWith("Assinar")),
-          "sign button",
-        );
-        yield* Effect.promise(() => userEvent.click(sign));
-        yield* waitFor(
-          () => panel.querySelector<HTMLAnchorElement>("[data-signer-result] a[download]")?.href,
-        );
-        const link = required(
-          panel.querySelector<HTMLAnchorElement>("[data-signer-result] a[download]"),
-          "signed download",
-        );
-        const signed = yield* Effect.promise(() => load(link.href));
-        const { verification, field } = yield* signedField(signed);
-        expect(verification.signatures.at(-1)?.integrity).toBe("valid");
-        const widget = required(field, "signed widget");
         expect(widget.page).toBe(0);
         widget.rect.forEach((value, index) => {
           expect(Math.abs(value - (grown[index] ?? Number.NaN))).toBeLessThanOrEqual(0.01);
         });
+
+        yield* loadCertificate(panel, pfx);
+        choose(panel.querySelector<HTMLInputElement>("#signer-documents"), [
+          new File([new Uint8Array(signed)], "contrato-assinado.pdf", {
+            type: "application/pdf",
+          }),
+        ]);
+        yield* waitReady(panel);
+        const legend = required(
+          panel.querySelector('section[aria-label="Posição e carimbo"] h3'),
+          "placement legend",
+        );
+        yield* dragMarker(panel, page, { x: 4, y: 4 }, legend);
+        yield* waitReady(panel);
+        const resigned = yield* signedField(yield* signedDownload(panel));
+        expect(resigned.verification.signatures).toHaveLength(2);
+        expect(
+          resigned.verification.signatures.every((signature) => signature.integrity === "valid"),
+        ).toBe(true);
+        expect(
+          resigned.fields
+            .filter((field) => field.signed)
+            .map((field) => field.name)
+            .toSorted(),
+        ).toEqual(["SignatureKit", "SignatureKit-2"]);
       }),
-    ).pipe(Effect.timeout("170 seconds")),
+    ).pipe(Effect.timeout("240 seconds")),
   );
-}, 175000);
+}, 245000);

@@ -4,16 +4,20 @@ import { Option } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   automaticPlacement,
-  describePlacement,
   dragPlacement,
   fieldSpec,
+  needsPageText,
+  placeDocument,
+  summarizePlacement,
+  uniqueFieldName,
+  withPageText,
   initialPlacement,
   markerStyle,
   nudgePlacement,
   placeAt,
   placeAtCenter,
 } from "./state";
-import type { Placement } from "./state";
+import type { Placement, SignerDocument } from "./state";
 
 const page: PlacementPage = {
   pageIndex: 0,
@@ -24,6 +28,8 @@ const page: PlacementPage = {
 
 const context: PlacementContext = {
   pages: [page],
+  textPages: [0],
+  textLimited: false,
   text: [
     { page: 0, rect: [52, 500, 540, 512], text: "Cláusula primeira do contrato de prestação" },
     { page: 0, rect: [180, 120, 320, 132], text: "______________" },
@@ -72,16 +78,24 @@ describe("signer placement", () => {
   it("snaps onto a signature line under the pointer", () => {
     const placement = placed(context, { x: 250, y: 684, width: 595 });
     expect(placement.snap).toBe("signatureLine");
-    expect(describePlacement({ context, placement }, placement).snap).toBe(
-      "Encaixado na linha de assinatura",
-    );
+    expect(summarizePlacement(context, placement)).toMatchObject({
+      tone: "success",
+      text: "Encaixado na linha de assinatura.",
+      notice: null,
+    });
   });
 
   it("warns in Portuguese when the stamp covers body text", () => {
     const placement = placed(context, { x: 297.5, y: 336, width: 595 });
-    const summary = describePlacement({ context, placement }, placement);
-    expect(summary.snap).toBeNull();
-    expect(summary.warnings).toEqual(["Sobrepõe texto do documento"]);
+    expect(summarizePlacement(context, placement)).toMatchObject({
+      tone: "warning",
+      text: "Sobrepõe texto do documento.",
+      notice: null,
+    });
+    expect(summarizePlacement(empty, placement)).toMatchObject({
+      tone: "info",
+      text: "Sem sobreposições.",
+    });
   });
 
   it("moves with arrows and resizes with Shift keeping the stamp aspect", () => {
@@ -132,11 +146,15 @@ describe("signer placement", () => {
       rect: [300, 80, 500, 140],
     });
     if (automatic === null) return expect.fail("Missing automatic placement");
-    expect(fieldSpec(automatic)).toEqual({ kind: "existing", name: "Contratante" });
-    expect(describePlacement({ context: withField, placement: automatic }, automatic)).toEqual({
-      snap: "Encaixado no campo de assinatura Contratante",
-      warnings: [],
+    expect(fieldSpec(automatic, "SignatureKit")).toEqual({
+      kind: "existing",
+      name: "Contratante",
+    });
+    expect(summarizePlacement(withField, automatic)).toEqual({
+      tone: "success",
+      text: "Encaixado no campo de assinatura Contratante.",
       position: "Página 1, 300 pt da esquerda e 702 pt do topo, 200 por 60 pt",
+      notice: null,
     });
     const moved = dragPlacement({ context: withField, placement: automatic }, automatic, {
       handle: "move",
@@ -145,9 +163,9 @@ describe("signer placement", () => {
       width: 595,
     });
     expect(moved.existing).toBeNull();
-    expect(fieldSpec(moved)).toEqual({
+    expect(fieldSpec(moved, "SignatureKit-2")).toEqual({
       kind: "create",
-      name: "SignatureKit",
+      name: "SignatureKit-2",
       page: 0,
       rect: moved.rect,
     });
@@ -167,5 +185,38 @@ describe("signer placement", () => {
     expect(fallback?.page).toBe(0);
     expect(fallback === null ? 0 : widthOf(fallback)).toBeCloseTo(stampSize().width, 6);
     expect(initialPlacement({ ...empty, pages: [] })).toBeNull();
+  });
+
+  it("does not claim a clear page when its text was not analysed", () => {
+    const unknown: PlacementContext = { ...context, text: [], textPages: [], textLimited: true };
+    const placement = placed(empty, { x: 297.5, y: 336, width: 595 });
+    const summary = summarizePlacement(unknown, placement);
+    expect(summary.notice).toBe("textUnavailable");
+    expect(summary.tone).toBe("warning");
+    expect(summary.text).toBe(
+      "Texto da página não analisado; alertas de sobreposição indisponíveis.",
+    );
+    expect(summary.text).not.toContain("Sem sobreposições");
+    const source: Pick<SignerDocument, "context" | "placement" | "summary" | "scanned"> = {
+      context: unknown,
+      placement: null,
+      summary: null,
+      scanned: [0],
+    };
+    const document = placeDocument(source, placement);
+    expect(document.summary?.notice).toBe("textUnavailable");
+    const analysed = withPageText(document, context, [0]);
+    expect(analysed.summary).toMatchObject({ text: "Sobrepõe texto do documento.", notice: null });
+    expect(needsPageText(analysed, 0)).toBe(false);
+    expect(needsPageText(analysed, 1)).toBe(true);
+  });
+
+  it("names a new signature field apart from the fields already in the PDF", () => {
+    expect(uniqueFieldName([])).toBe("SignatureKit");
+    expect(uniqueFieldName(["Contratante"])).toBe("SignatureKit");
+    expect(uniqueFieldName(["SignatureKit"])).toBe("SignatureKit-2");
+    expect(uniqueFieldName(["SignatureKit", "SignatureKit-2", "SignatureKit-4"])).toBe(
+      "SignatureKit-3",
+    );
   });
 });

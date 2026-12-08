@@ -1,6 +1,6 @@
 import { Command, Component, Mount } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Layer, Match, Option, Redacted, Stream } from "effect";
+import { Effect, Layer, Match, Option, Redacted, Stream } from "effect";
 import { Accordion, toggleExpanded } from "../fluid/components/accordion";
 import { Banner } from "../fluid/components/banner";
 import { Button } from "../fluid/components/button";
@@ -15,6 +15,7 @@ import { signing } from "../styles/signing";
 import {
   CancelBatch,
   DownloadSigned,
+  LoadPageText,
   OpenCertificate,
   OpenDocuments,
   PrepareBatch,
@@ -36,10 +37,13 @@ import {
   SignerProps,
   automaticPlacement,
   defaultAccent,
-  describePlacement,
   dragPlacement,
   gripAt,
   isPdf,
+  needsPageText,
+  placeDocument,
+  uniqueFieldName,
+  withPageText,
   markerStyle,
   maxDocuments,
   nudgePlacement,
@@ -73,6 +77,11 @@ const PlacementPointer = Mount.makeStream(
       [
         Stream.fromEventListener<PointerEvent>(node, "pointerdown").pipe(
           Stream.filter((event) => event.button === 0),
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.isTrusted) node.setPointerCapture(event.pointerId);
+            }),
+          ),
           Stream.map((event): PagePointer => ({ _tag: "pressed", ...pagePoint(node, event) })),
         ),
         Stream.fromEventListener<PointerEvent>(node, "pointermove").pipe(
@@ -106,7 +115,8 @@ type SignerCommand =
   | ReturnType<typeof OpenDocuments.make>
   | ReturnType<typeof ReleaseDocuments.make>
   | ReturnType<typeof RevokeUrls.make>
-  | ReturnType<typeof PreparePreview.make>;
+  | ReturnType<typeof PreparePreview.make>
+  | ReturnType<typeof LoadPageText.make>;
 
 type Plan = { readonly model: SignerModel; readonly commands: ReadonlyArray<SignerCommand> };
 
@@ -157,7 +167,14 @@ const preview = (plan: Plan, preset: SignerPreset): Plan => {
   const generation = model.generation + 1;
   const pending = model.documents.flatMap((document) =>
     document.preview === null && document.placement !== null
-      ? [{ id: document.id, revision: document.revision, placement: document.placement }]
+      ? [
+          {
+            id: document.id,
+            revision: document.revision,
+            placement: document.placement,
+            fieldName: uniqueFieldName(document.fieldNames),
+          },
+        ]
       : [],
   );
   if (preset === "lote" || model.session === null || pending.length === 0)
@@ -193,11 +210,28 @@ const withPlacement = (
 ): SignerModel => ({
   ...model,
   documents: model.documents.map((document, position) =>
-    position === index ? { ...document, placement } : document,
+    position === index ? placeDocument(document, placement) : document,
   ),
 });
 
 const selectedDocument = (model: SignerModel) => model.documents[model.selected];
+
+const requestPageText = (model: SignerModel): Plan => {
+  const document = selectedDocument(model);
+  if (document === undefined || !needsPageText(document, model.page))
+    return { model, commands: [] };
+  return {
+    model: {
+      ...model,
+      documents: model.documents.map((item) =>
+        item.id === document.id ? { ...item, scanned: [...item.scanned, model.page] } : item,
+      ),
+    },
+    commands: [
+      LoadPageText.make({ id: document.id, revision: document.revision, page: model.page }),
+    ],
+  };
+};
 
 const placed = (
   model: SignerModel,
@@ -531,32 +565,10 @@ const appearanceView = SignerDef.fragment((h, model: SignerModel) =>
 const placementOnPage = (document: SignerDocument, page: number) =>
   document.placement !== null && document.placement.page === page ? document.placement : null;
 
-const placementStatus = (
-  document: SignerDocument,
-  placement: Placement | null,
-): {
-  readonly tone: "info" | "success" | "warning";
-  readonly text: string;
-  readonly position: string | null;
-} => {
-  if (placement === null)
-    return {
-      tone: "info",
-      text: "Clique na página ou pressione Enter para posicionar a assinatura aqui.",
-      position: null,
-    };
-  const summary = describePlacement(document, placement);
-  const parts = [
-    ...(summary.snap === null ? [] : [summary.snap]),
-    ...summary.warnings,
-    ...(summary.snap === null && summary.warnings.length === 0 ? ["Sem sobreposições"] : []),
-  ];
-  return {
-    tone: summary.warnings.length > 0 ? "warning" : summary.snap === null ? "info" : "success",
-    text: `${parts.join(". ")}.`,
-    position: summary.position,
-  };
-};
+const idleStatus = "Clique na página ou pressione Enter para posicionar a assinatura aqui.";
+
+const placementStatus = (document: SignerDocument, page: number) =>
+  placementOnPage(document, page) === null ? null : document.summary;
 
 const pageView = SignerDef.fragment((h, model: SignerModel, document: SignerDocument) => {
   const page = model.page;
@@ -568,15 +580,15 @@ const pageView = SignerDef.fragment((h, model: SignerModel, document: SignerDocu
       : view.image;
   const placement = placementOnPage(document, page);
   const style = placement === null ? null : markerStyle(document, placement);
-  const status = placementStatus(document, placement);
+  const status = placementStatus(document, page);
   const label = `Página ${page + 1} de ${pageCount(document)}`;
-  const position = status.position === null ? "" : `${status.position}. `;
+  const described = status === null ? idleStatus : `${status.position}. ${status.text}`;
   return h.div
     .attr("class", cx(signing.documentPage, locked(model) && signing.documentLocked))
     .attrs({
       role: "button",
       tabindex: "0",
-      "aria-label": `Posicionar assinatura, ${label}. ${position}${status.text} Arraste o carimbo para mover e o canto para redimensionar. Setas movem, Shift com setas redimensiona e Enter encaixa.`,
+      "aria-label": `Posicionar assinatura, ${label}. ${described} Arraste o carimbo para mover e o canto para redimensionar. Setas movem, Shift com setas redimensiona e Enter encaixa.`,
       "aria-disabled": locked(model) ? "true" : "false",
       "data-signer-page": String(page),
     })
@@ -607,13 +619,13 @@ const pageView = SignerDef.fragment((h, model: SignerModel, document: SignerDocu
 
 const placementStatusView = SignerDef.fragment(
   (h, model: SignerModel, document: SignerDocument) => {
-    const status = placementStatus(document, placementOnPage(document, model.page));
+    const status = placementStatus(document, model.page);
     return Banner(h, {
       key: "signer-placement-status",
       props: {
         id: "signer-placement-status",
-        title: status.text,
-        status: status.tone,
+        title: status?.text ?? idleStatus,
+        status: status?.tone ?? "info",
         role: "status",
         actions: false,
         size: "compact",
@@ -959,10 +971,12 @@ const SignerNoDeps = SignerDef.make({
     SelectedDocument: ($, { value }) => {
       const selected = $.model.documents.findIndex((document) => document.id === value);
       if (selected < 0) return $;
-      return $.evolve({
+      const plan = requestPageText({
+        ...$.model,
         selected,
         page: $.model.documents[selected]?.placement?.page ?? 0,
       });
+      return $.set(plan.model).run(...plan.commands);
     },
     RemovedDocument: ($) => {
       const document = selectedDocument($.model);
@@ -982,13 +996,27 @@ const SignerNoDeps = SignerDef.make({
         track("pdf_signer_document_removed", { remaining_count: documents.length }),
       );
     },
-    ShowedPreviousPage: ($) => $.evolve({ page: (page) => Math.max(0, page - 1) }),
+    ShowedPreviousPage: ($) => {
+      const plan = requestPageText({ ...$.model, page: Math.max(0, $.model.page - 1) });
+      return $.set(plan.model).run(...plan.commands);
+    },
     ShowedNextPage: ($) => {
       const document = selectedDocument($.model);
-      return document === undefined
-        ? $
-        : $.evolve({ page: (page) => Math.min(pageCount(document) - 1, page + 1) });
+      if (document === undefined) return $;
+      const plan = requestPageText({
+        ...$.model,
+        page: Math.min(pageCount(document) - 1, $.model.page + 1),
+      });
+      return $.set(plan.model).run(...plan.commands);
     },
+    LoadedPageText: ($, { id, pages, context }) =>
+      $.evolve({
+        documents: (documents) =>
+          documents.map((document) =>
+            document.id === id ? withPageText(document, context, pages) : document,
+          ),
+      }),
+    FailedPageText: ($) => $,
     PressedPage: ($, point) => {
       const document = selectedDocument($.model);
       if (document === undefined || locked($.model)) return $;
@@ -1074,7 +1102,7 @@ const SignerNoDeps = SignerDef.make({
           const suggestion = suggestions[index];
           return suggestion === undefined || Option.isNone(suggestion)
             ? document
-            : { ...document, placement: suggestion.value };
+            : placeDocument(document, suggestion.value);
         }),
         status:
           missing === 0
@@ -1167,10 +1195,18 @@ const SignerNoDeps = SignerDef.make({
         return $.evolve({
           status: failure(`Adicione de 1 a ${maxDocuments} PDFs.`),
         }).run(track("pdf_signer_sign_blocked", { reason: "no_documents" }));
+      const fieldName = uniqueFieldName(model.documents.flatMap((document) => document.fieldNames));
       const placed = model.documents.flatMap((document) =>
         document.placement === null
           ? []
-          : [{ id: document.id, revision: document.revision, placement: document.placement }],
+          : [
+              {
+                id: document.id,
+                revision: document.revision,
+                placement: document.placement,
+                fieldName,
+              },
+            ],
       );
       if (placed.length !== model.documents.length)
         return $.evolve({
