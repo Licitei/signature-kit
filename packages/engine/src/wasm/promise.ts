@@ -2,7 +2,7 @@ import { Effect, Exit, Scope } from "effect";
 
 import { pdfCoreBrowserModule } from "./browser.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
-import type { PdfCoreLazyOptions, PdfCoreLazyStats } from "./config.js";
+import type { PdfCoreLazyOptions, PdfCoreLazyStats } from "./tool-schemas.js";
 import { makePdfCore } from "./pdf-core.js";
 import type { PdfCoreLazyDocument, PdfCoreService } from "./pdf-core.js";
 

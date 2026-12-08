@@ -10,11 +10,10 @@ import type { A1SessionBinding, PdfSignatureBadge } from "./rpc-signing.js";
 const legalBasis = "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)";
 const verificationLabel = "Verifique em validar.iti.gov.br";
 const verificationUrl = "https://validar.iti.gov.br";
-const signingTime = new Intl.DateTimeFormat("pt-BR", {
-  dateStyle: "short",
-  timeStyle: "short",
-  timeZone: "UTC",
-});
+const twoDigits = (value: number) => String(value).padStart(2, "0");
+
+export const formatBadgeSigningTime = (value: Date): string =>
+  `${twoDigits(value.getUTCDate())}/${twoDigits(value.getUTCMonth() + 1)}/${String(value.getUTCFullYear()).padStart(4, "0")}, ${twoDigits(value.getUTCHours())}:${twoDigits(value.getUTCMinutes())}`;
 
 export const formatBadgeDocumentId = (value: string): string | undefined => {
   const digits = value.replaceAll(/\D/g, "");
@@ -97,7 +96,7 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
     );
     const organization = copy(content?.organization ?? profile.organization ?? "");
     const issuer = copy(content?.issuerName ?? profile.issuerName);
-    const time = `${signingTime.format(content?.signingTime ?? preparedAt)} (UTC+00:00)`;
+    const time = `${formatBadgeSigningTime(content?.signingTime ?? preparedAt)} (UTC+00:00)`;
     const basis = copy(
       content?.legalBasis ??
         (profile.holderKind === "other" ? "Assinatura eletrônica" : legalBasis),

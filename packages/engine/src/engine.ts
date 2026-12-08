@@ -5,18 +5,16 @@ import { Codecs } from "./wasm/codecs.js";
 import type { CodecsService } from "./wasm/codecs.js";
 import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
+import type { PdfCoreError, PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
 import type {
   PdfCoreDisplayList,
-  PdfCoreInspection,
-  PdfCoreError,
   PdfCoreOptimizeOptions,
   PdfCoreOptimizeResult,
-  PdfCoreSignatureFields,
   PdfCoreSplitOptions,
   PdfCoreSplitPlan,
   PdfCoreTransformOptions,
   PdfCoreTransformSteps,
-} from "./wasm/config.js";
+} from "./wasm/tool-schemas.js";
 import type { PdfCoreService } from "./wasm/pdf-core.js";
 import {
   PdfCore,
@@ -591,7 +589,7 @@ export const pdfEngineLayer = Layer.effectContext(
     const core = Option.getOrUndefined(yield* Effect.serviceOption(SigningPdfCore)) ?? tools;
     if (core === undefined) return yield* Effect.die("Missing the PDF signing core");
     const useTools: Effect.Effect<PdfCoreService, LocalError | PdfCoreError> =
-      tools ?? Effect.fail(new LocalError({ code: "operationUnavailable" }));
+      tools ?? Effect.failSync(() => new LocalError({ code: "operationUnavailable" }));
     const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
     const lock = withQueueTiming(yield* Semaphore.make(1), telemetry, "local.queue.pdf");
     const cache = yield* ScopedCache.makeWith({

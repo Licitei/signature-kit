@@ -2,12 +2,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type { PdfCoreObjectRef } from "../src/wasm/config.ts";
 import type {
   PdfCoreEditOperation,
   PdfCoreEditTarget,
   PdfCoreFontMetrics,
-  PdfCoreObjectRef,
-} from "../src/wasm/config.ts";
+} from "../src/wasm/tool-schemas.ts";
 import { PdfCore, pdfCoreLayer } from "../src/wasm/pdf-core.ts";
 import { Effect } from "effect";
 
