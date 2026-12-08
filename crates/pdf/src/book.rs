@@ -1,6 +1,6 @@
 use crate::document::{Document, Page, PageRequest};
 use crate::failure::{Failure, Outcome};
-use crate::inspection::{Limits, LinkInfo};
+use crate::inspection::{Graphics, Limits, LinkInfo};
 use crate::layout::{Band, prose_layout, running_key};
 use crate::markdown::{
     MdBlock, MdItem, Words, book_blocks, book_furniture, book_seam, document_metrics, render_page,
@@ -78,6 +78,7 @@ impl Book<'_, '_> {
         let data = document.transient_content(page)?;
         self.phase(Phase::Extract);
         let capture = Capture {
+            graphics: Graphics::Skip,
             reposition: Reposition::Split,
             split_style: true,
             structure: true,
