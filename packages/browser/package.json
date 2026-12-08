@@ -93,6 +93,12 @@
   },
   "nx": {
     "targets": {
+      "build": {
+        "cache": false,
+        "options": {
+          "command": "bun ../../scripts/prune-dist.mts && tsc --build tsconfig.json"
+        }
+      },
       "npm-publish": {
         "executor": "nx:run-commands",
         "options": {
