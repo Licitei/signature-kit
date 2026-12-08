@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use crate::dither::Art;
 use crate::figure;
 use crate::graphic::Graphic;
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 use crate::guard::Guard;
 use crate::hyphen::Hyphenator;
 use crate::photo::Index as PhotoIndex;
@@ -86,7 +86,7 @@ struct Block<'doc> {
 
 #[derive(Debug)]
 pub(crate) struct Page<'doc> {
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     pub(crate) guard: Option<Guard>,
     pub(crate) items: Vec<Item<'doc>>,
     pub(crate) size: [f64; 2],
@@ -163,7 +163,7 @@ struct Frame<'doc> {
     bottom: f64,
     capacity: f64,
     footer: Block<'doc>,
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     guard: Option<[f64; 2]>,
     header: Block<'doc>,
     left: f64,
@@ -972,7 +972,7 @@ impl<'faces> Layout<'faces, '_> {
             bottom,
             capacity,
             footer: tail,
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             guard: section.guard,
             header: band,
             left,
@@ -1421,7 +1421,7 @@ impl<'faces> Layout<'faces, '_> {
                     height - bottom - footer.height,
                 );
                 Page {
-                    #[cfg(feature = "graphics")]
+                    #[cfg(feature = "art")]
                     guard: None,
                     size: section.size,
                     items: page.items,
@@ -1921,7 +1921,7 @@ fn assemble_page<'doc>(
     if !frame.background.items.is_empty() {
         page.add(cloned_items(&frame.background), 0.0, 0.0);
     }
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     let guard = frame.guard.map(|[edge, coverage]| Guard {
         backdrop: page.items.len(),
         body: [
@@ -1941,7 +1941,7 @@ fn assemble_page<'doc>(
         size[1] - frame.bottom - frame.footer.height,
     );
     Page {
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         guard,
         items: page.items,
         size,
@@ -2402,7 +2402,7 @@ mod tests {
             body,
             first: None,
             footer: band(0.0, NO_COLOR),
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             guard: None,
             header: band(0.0, NO_COLOR),
             margins: [10.0, 10.0, 10.0, 10.0],

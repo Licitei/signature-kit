@@ -13,16 +13,16 @@ use signature_kit_pdf_core::{
 
 use crate::catalog::{self, Destination};
 use crate::dither::Art;
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 use crate::dither::Scene;
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 use crate::draw::BLENDS;
 use crate::draw::{Canvas, IDENTITY, Matrix, Resources, State, clip, concat};
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 use crate::guard::{self, Probe, Rect, Survey};
 use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 use crate::mosaic::Sheet;
 use crate::photo::{Index as PhotoIndex, Painter};
 use crate::spec::{
@@ -48,10 +48,10 @@ enum ImageFit {
 #[derive(Debug)]
 struct Writer<'data> {
     adjustments: HashMap<u64, String>,
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     artwork: String,
     destinations: BTreeMap<&'data str, Destination>,
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     dithers: HashMap<String, (u32, [f64; 2])>,
     faces: &'data [Face<'data>],
     fields: BTreeMap<String, u32>,
@@ -67,11 +67,11 @@ struct Writer<'data> {
     pages: Vec<u32>,
     pdf: Composition,
     photos: Painter<'data>,
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     probe: Option<Probe>,
     references: &'data [&'data str],
     resources: Resources,
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     surveys: Vec<(String, Survey)>,
 }
 
@@ -203,7 +203,7 @@ impl Writer<'_> {
         Ok(Some(catalog::explicit(&self.pages, *target)))
     }
 
-    #[cfg(not(feature = "graphics"))]
+    #[cfg(not(feature = "art"))]
     #[expect(
         clippy::unused_self,
         reason = "mirrors the graphics build, where art is rasterised into the document"
@@ -219,7 +219,7 @@ impl Writer<'_> {
         match art.0 {}
     }
 
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     fn dither(
         &mut self,
         out: &mut String,
@@ -537,7 +537,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     fn inspect(&mut self, area: Area, visible: f64, paint: &Paint<'_>) -> Outcome<Option<Rect>> {
         let matrix = self.matrix;
         let Some(probe) = &mut self.probe else {
@@ -626,7 +626,7 @@ impl Writer<'_> {
             }
             let _written: FmtResult = writeln!(out, "/GS{opacity} gs");
         }
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         let outer = self.inspect(area, visible, &item.paint)?;
         match &item.paint {
             Paint::Group(degrees, children) => {
@@ -718,7 +718,7 @@ impl Writer<'_> {
                 }
             }
         }
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         if let (Some(probe), Some(clipped)) = (&mut self.probe, outer) {
             probe.restore(clipped);
         }
@@ -922,7 +922,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     fn settle(&mut self) -> Outcome<()> {
         self.probe.take().map_or(Ok(()), |probe| probe.verdict())
     }
@@ -972,7 +972,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     fn watch(&mut self, page: &Page<'_>) {
         self.probe = page.guard.map(|guard| Probe::new(guard, page.size));
     }
@@ -1342,10 +1342,10 @@ pub(crate) fn write(
     }
     let mut writer = Writer {
         adjustments: HashMap::new(),
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         artwork: String::new(),
         destinations,
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         dithers: HashMap::new(),
         faces,
         fields: BTreeMap::new(),
@@ -1361,11 +1361,11 @@ pub(crate) fn write(
         pages: Vec::new(),
         pdf: Composition::default(),
         photos,
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         probe: None,
         references: &document.references,
         resources: Resources::default(),
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         surveys: Vec::new(),
     };
     let root = writer.pdf.reserve();
@@ -1483,17 +1483,17 @@ fn write_pages(
         };
         let mut contents = String::new();
         let mut annotations = Vec::new();
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         writer.watch(page);
         for item in &page.items {
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             if writer.probe.as_mut().is_some_and(Probe::spent) {
                 writer.settle()?;
             }
             note_images(item, &mut used_images);
             writer.item(&mut contents, ctx, item, 0.0, 0.0, &mut annotations)?;
         }
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         writer.settle()?;
         let content = writer
             .pdf
@@ -1534,9 +1534,9 @@ fn write_resources(
         let _written: FmtResult = write!(opacities, "/GS{opacity} {reference} 0 R ");
     }
     let [states, patterns] = writer.resources.entries();
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     let artwork = mem::take(&mut writer.artwork);
-    #[cfg(not(feature = "graphics"))]
+    #[cfg(not(feature = "art"))]
     let artwork = "";
     writer.pdf.set(
         resources,
@@ -1552,7 +1552,7 @@ mod tests {
         reason = "paint fixture coordinates stay next to the assertion they describe"
     )]
 
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     mod print_safe {
         use core::cell::RefCell;
 
@@ -1818,10 +1818,10 @@ mod tests {
     fn writer<'data>(faces: &'data [Face<'data>]) -> Writer<'data> {
         Writer {
             adjustments: HashMap::new(),
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             artwork: String::new(),
             destinations: BTreeMap::new(),
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             dithers: HashMap::new(),
             faces,
             fields: BTreeMap::new(),
@@ -1837,11 +1837,11 @@ mod tests {
             pages: vec![1, 2],
             pdf: Composition::default(),
             photos: Painter::default(),
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             probe: None,
             references: &[],
             resources: Resources::default(),
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             surveys: Vec::new(),
         }
     }
@@ -1877,7 +1877,7 @@ mod tests {
                 kind: Kind::View(Vec::new()),
                 style: style(),
             },
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             guard: None,
             header: Node {
                 kind: Kind::View(Vec::new()),
@@ -2032,7 +2032,7 @@ mod tests {
                 kind: Kind::View(Vec::new()),
                 style: style(),
             },
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             guard: None,
             header: Node {
                 kind: Kind::View(Vec::new()),

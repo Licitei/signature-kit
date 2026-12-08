@@ -5,7 +5,7 @@ use core::hash::{Hash, Hasher};
 use core::{iter::repeat_with, mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
-use crate::dither::{Art, parse as art};
+use crate::dither::{Held, parse as art};
 use crate::graphic::{self, Graphic};
 use crate::photo::Index as PhotoIndex;
 #[cfg(feature = "photo")]
@@ -139,7 +139,7 @@ pub(crate) struct Section<'data> {
     pub(crate) body: Node<'data>,
     pub(crate) first: Option<First<'data>>,
     pub(crate) footer: Node<'data>,
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     pub(crate) guard: Option<[f64; 2]>,
     pub(crate) header: Node<'data>,
     pub(crate) margins: [f64; 4],
@@ -159,7 +159,7 @@ pub(crate) enum Kind<'data> {
     Clip(Vec<Segment>, Vec<Node<'data>>),
     #[cfg(feature = "typography")]
     Columns(Columns<'data>),
-    Dither(Box<Art>),
+    Dither(Held),
     Drawing(Rc<Drawing>),
     #[cfg_attr(
         not(feature = "typography"),
@@ -639,7 +639,7 @@ impl<'data> Reader<'data> {
             32 => Kind::Layer(self.children(next)?),
             33 => Kind::Clip(segments(self)?, self.children(next)?),
             34 => Kind::Drawing(Rc::new(drawing(self)?)),
-            35 | 36 => Kind::Dither(Box::new(art(self, tag)?)),
+            35 | 36 => art(self, tag).map(Kind::Dither)?,
             #[cfg(feature = "photo")]
             37 => {
                 let parsed = photo::parse(self)?;
@@ -811,7 +811,7 @@ impl<'data> Reader<'data> {
         } else {
             Some(self.first()?)
         };
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         let guard = if flags & 4 == 0 {
             None
         } else {
@@ -822,16 +822,16 @@ impl<'data> Reader<'data> {
             }
             Some([edge, coverage])
         };
-        #[cfg(not(feature = "graphics"))]
+        #[cfg(not(feature = "art"))]
         if flags & 4 != 0 {
-            let _guard: &[u8] = self.take(16)?;
+            return None;
         }
         Some(Section {
             background,
             body,
             first,
             footer,
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             guard,
             header,
             margins,
@@ -986,18 +986,17 @@ mod tests {
     }
 
     #[test]
-    fn a_print_safe_guard_follows_the_section_flags_in_every_build() {
-        let requests = [
-            request(0, &[]),
-            request(4, &[16.0_f64, 0.08_f64]),
-            request(4, &[16.0_f64, -1.0_f64]),
-        ];
-        let [plain, guarded, open] = requests.each_ref().map(|bytes| parse(bytes).unwrap());
+    fn a_print_safe_guard_is_read_by_the_art_engine_and_refused_elsewhere() {
+        let bare = request(0, &[]);
+        let plain = parse(&bare).unwrap();
         assert_eq!(plain.sections.len(), 1);
-        #[cfg(feature = "graphics")]
+        let guarded = request(4, &[16.0_f64, 0.08_f64]);
+        let open = request(4, &[-14_400.0_f64, 0.08_f64]);
+        #[cfg(feature = "art")]
         {
-            let guards = [&plain, &guarded, &open].map(|document| {
-                document
+            let guards = [&guarded, &open].map(|bytes| {
+                parse(bytes)
+                    .unwrap()
                     .sections
                     .first()
                     .and_then(|section| section.guard)
@@ -1006,20 +1005,23 @@ mod tests {
             assert_eq!(
                 guards,
                 [
-                    None,
                     Some([16.0_f64, 0.08_f64].map(f64::to_bits)),
-                    Some([16.0_f64, -1.0_f64].map(f64::to_bits)),
+                    Some([-14_400.0_f64, 0.08_f64].map(f64::to_bits)),
                 ]
             );
-            let open_edge = request(4, &[-14_400.0_f64, 0.08_f64]);
-            let bleed = parse(&open_edge).unwrap();
-            assert_eq!(
-                bleed.sections.first().and_then(|section| section.guard),
-                Some([-14_400.0_f64, 0.08_f64])
+            assert!(
+                plain
+                    .sections
+                    .first()
+                    .is_some_and(|section| section.guard.is_none())
             );
             let _excess = parse(&request(4, &[16.0_f64, 1.5_f64])).unwrap_err();
         }
-        assert_eq!(guarded.sections.len() + open.sections.len(), 2);
+        #[cfg(not(feature = "art"))]
+        {
+            let _guarded = parse(&guarded).unwrap_err();
+            let _open = parse(&open).unwrap_err();
+        }
         let _truncated = parse(&request(4, &[16.0_f64])).unwrap_err();
         let _trailing = parse(&request(0, &[16.0_f64, 0.08_f64])).unwrap_err();
         let _unknown = parse(&request(8, &[])).unwrap_err();

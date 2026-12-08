@@ -15,4 +15,4 @@ packages:
 
 `Page` accepts `printSafe: { edge, coverage }`, both optional. The engine then rejects a background that inks past the unprinted edge (`printEdgeExceeded`) or covers more of the body area than allowed (`printCoverageExceeded`). The art letterheads apply `{ coverage: 0.08 }` by default; pass `printSafe` with an `edge` to pull the art inside the area an office printer reaches.
 
-Dither and glyph art compile behind the compose crate's `graphics` feature and run in `compose-full.wasm`.
+Dither, glyph art and the print-safe guard compile behind the compose crate's `art` feature and run in `compose-art.wasm`, the top engine that also holds photos (it replaces `compose-photo.wasm`). The runtime loads it only for documents that contain one of these nodes or a `printSafe` option; `compose.wasm` and `compose-full.wasm` do not include this code and reject such documents with a `ComposeError`.

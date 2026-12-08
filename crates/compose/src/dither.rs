@@ -20,6 +20,8 @@ use crate::spec::Reader;
 
 const MAX_CELLS: usize = 2_000_000;
 
+pub(crate) type Held = Box<Art>;
+
 #[derive(Debug)]
 pub(crate) enum Art {
     Mosaic(Mosaic),
@@ -371,10 +373,10 @@ const fn level(value: f64) -> u8 {
     value as u8
 }
 
-pub(crate) fn parse(reader: &mut Reader<'_>, kind: u8) -> Option<Art> {
+pub(crate) fn parse(reader: &mut Reader<'_>, kind: u8) -> Option<Held> {
     match kind {
-        35 => raster(reader).map(Art::Raster),
-        36 => mosaic::parse(reader).map(Art::Mosaic),
+        35 => raster(reader).map(|dither| Box::new(Art::Raster(dither))),
+        36 => mosaic::parse(reader).map(|mosaic| Box::new(Art::Mosaic(mosaic))),
         _ => None,
     }
 }

@@ -240,6 +240,7 @@ class Encoder {
   readonly wire = new Wire();
   readonly fonts: Uint8Array[] = [];
   readonly images: Uint8Array[] = [];
+  art = false;
   full = false;
   readonly photos: Uint8Array[] = [];
   private readonly fontIndexes = new Map<string, number>();
@@ -579,7 +580,7 @@ class Encoder {
         drawing(wire, node, this.colors);
         return;
       case "dither": {
-        this.full = true;
+        this.art = true;
         yield* this.source(node.source);
         wire.byte(35);
         this.style(node.style);
@@ -602,7 +603,7 @@ class Encoder {
         return;
       }
       case "glyphs": {
-        this.full = true;
+        this.art = true;
         const { marks } = node;
         yield* this.source(node.source);
         wire.byte(36);
@@ -969,7 +970,7 @@ export const encodeComposition = Effect.fn(function* (
     if (guard !== undefined) {
       wire.number(guard.edge ?? -14_400);
       wire.number(guard.coverage ?? -1);
-      encoder.full = true;
+      encoder.art = true;
     }
   }
   yield* extension(encoder, options.metadata ?? {}, options.attachments ?? []);
@@ -990,7 +991,7 @@ export const encodeComposition = Effect.fn(function* (
   return {
     request: result.finish(),
     assets,
+    art: encoder.art || encoder.photos.length > 0,
     full: encoder.full,
-    photo: encoder.photos.length > 0,
   };
 });

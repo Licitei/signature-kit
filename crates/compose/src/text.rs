@@ -217,7 +217,7 @@ impl Typesetter<'_, '_, '_> {
         for letter in letters {
             push(&mut line, &letter);
         }
-        let factor = (width / line.width).clamp(floor, 1.0_f64);
+        let factor = (width / line.width).max(floor).min(1.0_f64);
         if factor < 1.0_f64 {
             line.width *= factor;
             line.size *= factor;

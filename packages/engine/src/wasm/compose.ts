@@ -8,7 +8,7 @@ import type { PdfCoreError } from "./config.js";
 
 const wasm = new URL("./compose.wasm", import.meta.url);
 const fullWasm = new URL("./compose-full.wasm", import.meta.url);
-const photoWasm = new URL("./compose-photo.wasm", import.meta.url);
+const artWasm = new URL("./compose-art.wasm", import.meta.url);
 const Allocate = Schema.declare(
   (value): value is (length: number) => number => typeof value === "function",
 );
@@ -229,7 +229,7 @@ const run = Effect.fnUntraced(function* (
 const make = (
   load: Effect.Effect<WebAssembly.Instance, ComposeError>,
   loadFull: Effect.Effect<WebAssembly.Instance, ComposeError>,
-  loadPhoto: Effect.Effect<WebAssembly.Instance, ComposeError>,
+  loadArt: Effect.Effect<WebAssembly.Instance, ComposeError>,
   readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
   mode: "file" | "browser" | "signing",
 ) =>
@@ -260,15 +260,15 @@ const make = (
             );
       const base = yield* engineOf(load);
       const full = yield* engineOf(loadFull);
-      const photo = yield* engineOf(loadPhoto);
+      const art = yield* engineOf(loadArt);
       const permit = yield* Semaphore.make(1);
       return ComposeRuntime.of({
         fonts,
         badgeFonts,
         prewarmBadge: Effect.all([badgeFonts, base.exports], { concurrency: 2, discard: true }),
-        render: ({ request, assets, full: needsFull, photo: needsPhoto }) =>
+        render: ({ request, assets, full: needsFull, art: needsArt }) =>
           permit.withPermit(
-            run(needsPhoto ? photo : needsFull ? full : base, request, assets, defaultBytes),
+            run(needsArt ? art : needsFull ? full : base, request, assets, defaultBytes),
           ),
       });
     }),
@@ -286,7 +286,7 @@ const fetchEngine = (url: URL, name: string) =>
 export const composeBrowserLayer = make(
   fetchEngine(wasm, "compose.wasm"),
   fetchEngine(fullWasm, "compose-full.wasm"),
-  fetchEngine(photoWasm, "compose-photo.wasm"),
+  fetchEngine(artWasm, "compose-art.wasm"),
   fetchFont,
   "browser",
 );
@@ -337,7 +337,7 @@ export const composeFileLayer = Layer.unwrap(
     return make(
       readEngine(wasm, "compose.wasm"),
       readEngine(fullWasm, "compose-full.wasm"),
-      readEngine(photoWasm, "compose-photo.wasm"),
+      readEngine(artWasm, "compose-art.wasm"),
       (font) =>
         path.fromFileUrl(font).pipe(
           Effect.flatMap(fs.readFile),

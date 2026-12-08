@@ -6,9 +6,9 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 use crate::dither::{count, float};
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 use signature_kit_pdf_core::jpeg_gray;
 
 #[derive(Debug)]
@@ -24,7 +24,7 @@ enum Data<'data> {
     Png(png::Image),
 }
 
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 #[derive(Debug)]
 pub(crate) struct Luma {
     height: usize,
@@ -33,7 +33,7 @@ pub(crate) struct Luma {
 }
 
 impl<'data> Image<'data> {
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     pub(crate) fn luma(&self) -> Outcome<Luma> {
         let decoded;
         let image = match &self.data {
@@ -132,7 +132,7 @@ impl<'data> Image<'data> {
     }
 }
 
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 impl Luma {
     pub(crate) fn mean(&self, left: f64, top: f64, right: f64, bottom: f64) -> f64 {
         let last_x = self.width.saturating_sub(1);
@@ -164,7 +164,7 @@ impl Luma {
     }
 }
 
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,

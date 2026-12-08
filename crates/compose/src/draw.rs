@@ -56,12 +56,12 @@ pub(crate) struct State {
 #[derive(Debug)]
 pub(crate) struct Trace {
     pub(crate) bounds: [f64; 4],
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     length: f64,
     pub(crate) ops: String,
     pen: [f64; 2],
     start: [f64; 2],
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     twice: f64,
 }
 
@@ -383,12 +383,12 @@ impl Default for Trace {
                 f64::NEG_INFINITY,
                 f64::NEG_INFINITY,
             ],
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             length: 0.0_f64,
             ops: String::new(),
             pen: [0.0_f64; 2],
             start: [0.0_f64; 2],
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             twice: 0.0_f64,
         }
     }
@@ -466,7 +466,7 @@ impl Trace {
 
     pub(crate) fn close(&mut self) {
         self.ops.push_str("h\n");
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         self.stride(self.start);
         self.pen = self.start;
     }
@@ -475,7 +475,7 @@ impl Trace {
         self.reach(ax, ay);
         self.reach(bx, by);
         self.reach(x, y);
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         {
             let [from_x, from_y] = self.pen;
             for step in [0.25_f64, 0.5_f64, 0.75_f64, 1.0_f64] {
@@ -512,7 +512,7 @@ impl Trace {
 
     pub(crate) fn line(&mut self, x: f64, y: f64) {
         self.reach(x, y);
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         self.stride([x, y]);
         number(&mut self.ops, x);
         number(&mut self.ops, y);
@@ -520,7 +520,7 @@ impl Trace {
         self.pen = [x, y];
     }
 
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     pub(crate) fn measure(&self) -> [f64; 2] {
         [
             self.length,
@@ -545,7 +545,7 @@ impl Trace {
             self.ops.push_str("re\n");
             self.pen = [x, y];
             self.start = [x, y];
-            #[cfg(feature = "graphics")]
+            #[cfg(feature = "art")]
             self.tally(
                 (width.abs() + height.abs()) * 2.0_f64,
                 width * height * 2.0_f64,
@@ -599,7 +599,7 @@ impl Trace {
 
     pub(crate) fn start(&mut self, x: f64, y: f64) {
         self.reach(x, y);
-        #[cfg(feature = "graphics")]
+        #[cfg(feature = "art")]
         self.tally(0.0_f64, cross(self.pen, self.start));
         number(&mut self.ops, x);
         number(&mut self.ops, y);
@@ -608,7 +608,7 @@ impl Trace {
         self.start = [x, y];
     }
 
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     fn stride(&mut self, to: [f64; 2]) {
         let [from_x, from_y] = self.pen;
         let [to_x, to_y] = to;
@@ -617,14 +617,14 @@ impl Trace {
         self.pen = to;
     }
 
-    #[cfg(feature = "graphics")]
+    #[cfg(feature = "art")]
     fn tally(&mut self, length: f64, twice: f64) {
         self.length += length;
         self.twice += twice;
     }
 }
 
-#[cfg(feature = "graphics")]
+#[cfg(feature = "art")]
 fn cross([from_x, from_y]: [f64; 2], [to_x, to_y]: [f64; 2]) -> f64 {
     from_x * to_y - to_x * from_y
 }
