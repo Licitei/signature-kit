@@ -618,6 +618,7 @@ it("pairs cold signing starts and records worker entry and timer hops", async ()
 }, 180_000);
 
 it("measures cold and warm single signatures and batches in a Chromium worker", async () => {
+  await (commands as any).armHangDump?.(Number(import.meta.env.VITE_HANG_DUMP_AFTER ?? 400));
   const program = Effect.gen(function* () {
     const client = yield* LocalClient;
     const corpus = yield* fixtures.pipe(phase("fixtures", "1 minute"));

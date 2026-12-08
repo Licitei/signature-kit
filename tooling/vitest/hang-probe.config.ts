@@ -2,6 +2,7 @@ import { appendFileSync } from "node:fs";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
 import base from "./browser-performance.config.ts";
+import { armHangDump } from "./hang-dump.ts";
 
 const logFile = process.env.HANG_LOG ?? "/tmp/hang-commands.log";
 let seq = 0;
@@ -32,10 +33,10 @@ export default defineConfig({
     ...base.test,
     browser: {
       ...base.test?.browser,
-      commands: wrap(base.test?.browser?.commands ?? {}),
+      commands: { ...wrap(base.test?.browser?.commands ?? {}), armHangDump },
       provider: playwright({
         launchOptions: {
-          args: [`--remote-debugging-port=${process.env.HANG_PROBE_PORT ?? "9333"}`],
+          args: process.env.HANG_PROBE_PORT === undefined ? [] : [`--remote-debugging-port=${process.env.HANG_PROBE_PORT}`],
         },
       }),
     },
