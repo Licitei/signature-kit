@@ -37,19 +37,21 @@ export const CmsErrorMessagesSchema = Schema.Record(
 );
 export type CmsErrorMessages = (typeof CmsErrorMessagesSchema)["Type"];
 
+const cmsErrorMessagesEnUs = {
+  "cms.ENCODE_ERROR": "Failed to encode CMS SignedData.",
+  "cms.DECODE_ERROR": "Failed to decode CMS/DER input.",
+  "cms.SIGN_ERROR": "Failed to produce the CMS signature.",
+  "cms.VERIFY_ERROR": "Failed to verify the CMS SignedData.",
+  "cms.DIGEST_MISMATCH": "CMS message digest does not match the content.",
+  "cms.CHAIN_ERROR": "Certificate chain validation failed.",
+  "cms.UNSUPPORTED_ALGORITHM": "Unsupported CMS algorithm.",
+  "cms.TIMESTAMP_ERROR": "RFC 3161 timestamp request failed.",
+  "cms.POLICY_ERROR": "ICP-Brasil policy resolution failed.",
+  "cms.UNKNOWN": "Unknown CMS failure.",
+} satisfies Record<CmsErrorCode, string>;
+
 export const cmsErrorMessages = {
-  "en-US": {
-    "cms.ENCODE_ERROR": "Failed to encode CMS SignedData.",
-    "cms.DECODE_ERROR": "Failed to decode CMS/DER input.",
-    "cms.SIGN_ERROR": "Failed to produce the CMS signature.",
-    "cms.VERIFY_ERROR": "Failed to verify the CMS SignedData.",
-    "cms.DIGEST_MISMATCH": "CMS message digest does not match the content.",
-    "cms.CHAIN_ERROR": "Certificate chain validation failed.",
-    "cms.UNSUPPORTED_ALGORITHM": "Unsupported CMS algorithm.",
-    "cms.TIMESTAMP_ERROR": "RFC 3161 timestamp request failed.",
-    "cms.POLICY_ERROR": "ICP-Brasil policy resolution failed.",
-    "cms.UNKNOWN": "Unknown CMS failure.",
-  },
+  "en-US": cmsErrorMessagesEnUs,
   "pt-BR": {
     "cms.ENCODE_ERROR": "Não foi possível codificar o CMS SignedData.",
     "cms.DECODE_ERROR": "Não foi possível decodificar a entrada CMS/DER.",
@@ -188,7 +190,7 @@ export class CmsError extends Schema.TaggedError<CmsError, { readonly brand: uni
   },
 ) {
   get message(): string {
-    const defaultMessage = cmsErrorMessages["en-US"][this.code];
+    const defaultMessage = cmsErrorMessagesEnUs[this.code];
     return cmsErrorReasonOverridableByCode[this.code]
       ? (this.reason ?? defaultMessage)
       : defaultMessage;

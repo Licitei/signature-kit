@@ -1,4 +1,4 @@
-import type { PdfCoreBookRange } from "../dist/wasm/config.js";
+import type { PdfCoreBookRange } from "../dist/wasm/tool-schemas.js";
 
 const HEADER = 24;
 const XREF_RECORD = 8;

@@ -5,17 +5,16 @@ import { Codecs } from "./wasm/codecs.js";
 import type { CodecsService } from "./wasm/codecs.js";
 import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
+import type { PdfCoreError, PdfCoreSignatureFields } from "./wasm/config.js";
 import type {
   PdfCoreDisplayList,
-  PdfCoreError,
   PdfCoreOptimizeOptions,
   PdfCoreOptimizeResult,
-  PdfCoreSignatureFields,
   PdfCoreSplitOptions,
   PdfCoreSplitPlan,
   PdfCoreTransformOptions,
   PdfCoreTransformSteps,
-} from "./wasm/config.js";
+} from "./wasm/tool-schemas.js";
 import type { PdfCoreService } from "./wasm/pdf-core.js";
 import {
   PdfCore,
