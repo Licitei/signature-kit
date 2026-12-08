@@ -106,7 +106,10 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
                 revision,
                 context,
                 scanned: last === 0 ? [0] : [0, last],
-                fieldNames: fields.fields.map((field) => field.name),
+                fieldNames: [
+                  ...fields.fields.map((field) => field.name),
+                  ...(fields.otherNames ?? []),
+                ],
               };
             }),
           );

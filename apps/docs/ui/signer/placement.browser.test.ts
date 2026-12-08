@@ -45,6 +45,7 @@ const Contract = pdfComponent({
         h.view.style({ height: 180 }),
         h.text.children("______________________________"),
         h.text.children("Assinatura do contratante"),
+        h.textField.name("SignatureKit").style({ height: 22, width: 200, margin: [40, 0, 0, 0] }),
       ),
     ),
 });
@@ -287,7 +288,7 @@ it("drags, snaps, resizes and signs where the stamp is shown", async () => {
         const first = yield* signedField(signed);
         expect(first.verification.signatures.at(-1)?.integrity).toBe("valid");
         const widget = required(
-          first.fields.find((field) => field.name === "SignatureKit" && field.signed),
+          first.fields.find((field) => field.name === "SignatureKit-2" && field.signed),
           "signed widget",
         );
         expect(widget.page).toBe(0);
@@ -318,7 +319,7 @@ it("drags, snaps, resizes and signs where the stamp is shown", async () => {
             .filter((field) => field.signed)
             .map((field) => field.name)
             .toSorted(),
-        ).toEqual(["SignatureKit", "SignatureKit-2"]);
+        ).toEqual(["SignatureKit-2", "SignatureKit-3"]);
       }),
     ).pipe(Effect.timeout("240 seconds")),
   );
