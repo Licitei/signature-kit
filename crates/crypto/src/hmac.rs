@@ -59,6 +59,10 @@ impl Hmac {
         wipe(&mut block);
         Self { inner, outer }
     }
+
+    pub(crate) fn sha256_states(&self) -> Option<([u32; 8], [u32; 8])> {
+        self.inner.sha256_state().zip(self.outer.sha256_state())
+    }
 }
 
 impl Drop for Hmac {

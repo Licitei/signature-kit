@@ -2,6 +2,7 @@ use crate::error::{Error, ErrorCode};
 use crate::hash::{Hash, Hasher, MAX_OUTPUT_LEN};
 use crate::hmac::Hmac;
 use crate::secret::{SecretBytes, wipe};
+use crate::sha2::sha256_hmac_iterate;
 
 pub const MAX_DERIVED_KEY_LEN: usize = 1024;
 pub const MAX_KDF_ITERATIONS: u64 = 10_000_000;
@@ -111,6 +112,7 @@ pub fn pbkdf2(
 ) -> Result<SecretBytes, Error> {
     budget.consume(iterations, key_len, hash)?;
     let prf = Hmac::new(hash, password);
+    let mut states = prf.sha256_states();
     let mut output = SecretBytes::from_vec(Vec::with_capacity(key_len));
     let mut block = [0_u8; MAX_OUTPUT_LEN];
     let mut index = 0_u32;
@@ -120,14 +122,22 @@ pub fn pbkdf2(
         for (slot, &byte) in block.iter_mut().zip(chain.as_bytes()) {
             *slot = byte;
         }
-        for _ in 1..iterations {
-            chain = prf.compute(&[chain.as_bytes()]);
-            for (slot, &byte) in block.iter_mut().zip(chain.as_bytes()) {
-                *slot ^= byte;
+        if let Some((inner, outer)) = &states {
+            sha256_hmac_iterate(inner, outer, &mut block, iterations.saturating_sub(1));
+        } else {
+            for _ in 1..iterations {
+                chain = prf.compute(&[chain.as_bytes()]);
+                for (slot, &byte) in block.iter_mut().zip(chain.as_bytes()) {
+                    *slot ^= byte;
+                }
             }
         }
         let take = key_len.saturating_sub(output.len()).min(hash.output_len());
         output.extend(block.get(..take).unwrap_or_default());
+    }
+    if let Some((inner, outer)) = &mut states {
+        wipe(inner);
+        wipe(outer);
     }
     wipe(&mut block);
     Ok(output)
@@ -195,6 +205,7 @@ mod tests {
     };
     use crate::error::ErrorCode;
     use crate::hash::Hash;
+    use crate::hmac::Hmac;
     use crate::test_support::{hex, unhex};
 
     fn derive(hash: Hash, password: &[u8], salt: &[u8], iterations: u64, len: usize) -> String {
@@ -248,6 +259,27 @@ mod tests {
             derive(Hash::Sha256, b"passwd", b"salt", 1, 64),
             "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783"
         );
+    }
+
+    #[test]
+    fn pbkdf2_sha256_matches_the_hmac_chain() {
+        let password = [0x5a_u8; 80];
+        let prf = Hmac::new(Hash::Sha256, &password);
+        let mut expected = Vec::new();
+        for index in 1_u32..=2 {
+            let mut chain = prf.compute(&[b"salt", &index.to_be_bytes()]);
+            let mut block = chain.as_bytes().to_vec();
+            for _ in 1_u32..3 {
+                chain = prf.compute(&[chain.as_bytes()]);
+                for (slot, byte) in block.iter_mut().zip(chain.as_bytes()) {
+                    *slot ^= byte;
+                }
+            }
+            expected.extend(block);
+        }
+        let mut budget = KdfBudget::default();
+        let derived = pbkdf2(Hash::Sha256, &password, b"salt", 3, 50, &mut budget).unwrap();
+        assert_eq!(derived.expose(), &expected[..50]);
     }
 
     fn pkcs12(

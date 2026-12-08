@@ -145,6 +145,13 @@ impl Hasher {
         Self { engine, hash }
     }
 
+    pub(crate) const fn sha256_state(&self) -> Option<[u32; 8]> {
+        match &self.engine {
+            Engine::Sha256(engine) => Some(engine.state()),
+            Engine::Sha1(_) | Engine::Sha512(_) => None,
+        }
+    }
+
     #[inline]
     pub fn update(&mut self, data: &[u8]) {
         match &mut self.engine {

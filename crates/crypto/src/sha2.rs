@@ -2,14 +2,23 @@ use crate::block::{Blocks, padded};
 use crate::secret::wipe;
 
 macro_rules! sha2 {
-    ($name:ident, $compress:ident, $blocks:ident, $word:ty, $length:ty, $block:literal, $size:literal, $state_size:literal, $rounds:literal,
+    ($name:ident, $compress:ident, $compress_words:ident, $blocks:ident, $word:ty, $length:ty, $block:literal, $size:literal, $state_size:literal, $rounds:literal,
      $constants:ident, [$s0a:expr, $s0b:expr, $s0c:expr], [$s1a:expr, $s1b:expr, $s1c:expr],
      [$s2a:expr, $s2b:expr, $s2c:expr], [$s3a:expr, $s3b:expr, $s3c:expr]) => {
         #[inline(never)]
         fn $compress(hash: &mut [$word; 8], block: &[u8; $block]) {
-            let mut words = [0; $rounds];
+            let mut words = [0; 16];
             for (word, chunk) in words.iter_mut().zip(block.as_chunks::<$size>().0) {
                 *word = <$word>::from_be_bytes(*chunk);
+            }
+            $compress_words(hash, &words);
+        }
+
+        #[inline(never)]
+        fn $compress_words(hash: &mut [$word; 8], block: &[$word; 16]) {
+            let mut words = [0; $rounds];
+            for (word, &value) in words.iter_mut().zip(block) {
+                *word = value;
             }
             for index in 16_usize..$rounds {
                 let get = |back| words.get(index.saturating_sub(back)).copied().unwrap_or(0);
@@ -346,6 +355,10 @@ impl Sha256 {
         }
     }
 
+    pub(crate) const fn state(&self) -> [u32; 8] {
+        self.state
+    }
+
     pub(crate) fn update(&mut self, data: &[u8]) {
         let state = &mut self.state;
         self.blocks
@@ -401,6 +414,7 @@ impl Sha512 {
 sha2!(
     sha256_words,
     sha256_compress,
+    sha256_compress_words,
     sha256_blocks,
     u32,
     u64,
@@ -417,6 +431,7 @@ sha2!(
 sha2!(
     sha512_words,
     sha512_compress,
+    sha512_compress_words,
     sha512_blocks,
     u64,
     u128,
@@ -474,26 +489,68 @@ pub fn sha512_parts(parts: &[&[u8]], variant: Sha512Variant) -> Vec<u8> {
         .collect()
 }
 
+pub(crate) fn sha256_hmac_iterate(
+    inner: &[u32; 8],
+    outer: &[u32; 8],
+    output: &mut [u8],
+    count: u64,
+) {
+    let mut block = [0_u32; 16];
+    let mut sum = [0_u32; 8];
+    for (slot, chunk) in sum.iter_mut().zip(output.as_chunks::<4>().0) {
+        *slot = u32::from_be_bytes(*chunk);
+    }
+    if let Some(head) = block.first_chunk_mut::<8>() {
+        *head = sum;
+    }
+    if let Some(slot) = block.get_mut(8) {
+        *slot = 0x8000_0000;
+    }
+    if let Some(slot) = block.last_mut() {
+        *slot = 768;
+    }
+    for _ in 0..count {
+        let mut state = *inner;
+        sha256_compress_words(&mut state, &block);
+        if let Some(head) = block.first_chunk_mut::<8>() {
+            *head = state;
+        }
+        state = *outer;
+        sha256_compress_words(&mut state, &block);
+        if let Some(head) = block.first_chunk_mut::<8>() {
+            *head = state;
+        }
+        for (slot, word) in sum.iter_mut().zip(state) {
+            *slot ^= word;
+        }
+    }
+    for (slot, word) in output.as_chunks_mut::<4>().0.iter_mut().zip(sum) {
+        *slot = word.to_be_bytes();
+    }
+    wipe(&mut block);
+    wipe(&mut sum);
+}
+
 pub(crate) fn sha256_iterate(digest: &mut [u8], count: u64) {
-    let mut block = [0_u8; 64];
-    if let Some(slot) = block.get_mut(..32) {
-        slot.copy_from_slice(digest.get(..32).unwrap_or(&[0; 32]));
+    let mut block = [0_u32; 16];
+    for (slot, chunk) in block.iter_mut().zip(digest.as_chunks::<4>().0) {
+        *slot = u32::from_be_bytes(*chunk);
     }
-    if let Some(slot) = block.get_mut(32) {
-        *slot = 0x80;
+    if let Some(slot) = block.get_mut(8) {
+        *slot = 0x8000_0000;
     }
-    if let Some(slot) = block.last_chunk_mut::<2>() {
-        *slot = 256_u16.to_be_bytes();
+    if let Some(slot) = block.last_mut() {
+        *slot = 256;
     }
     for _ in 0..count {
         let mut state = SHA256_INITIAL;
-        sha256_compress(&mut state, &block);
-        for (slot, word) in block.as_chunks_mut::<4>().0.iter_mut().zip(state) {
-            *slot = word.to_be_bytes();
+        sha256_compress_words(&mut state, &block);
+        if let Some(head) = block.first_chunk_mut::<8>() {
+            *head = state;
         }
     }
-    for (slot, &byte) in digest.iter_mut().zip(&block) {
-        *slot = byte;
+    for (slot, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(block) {
+        *slot = word.to_be_bytes();
     }
     wipe(&mut block);
 }
