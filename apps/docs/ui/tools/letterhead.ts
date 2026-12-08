@@ -1,6 +1,7 @@
-import { Command, Component, UiSchema } from "@effect/ui";
+import { Command, Component, Mount, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
+import { detectPhotoFormat, PhotoFocus, photoSource } from "@signature-kit/engine/compose";
 import { FontFamily, FontLibrary, withFonts } from "@signature-kit/engine/fonts";
 import { Brand, brandTheme, Cnpj } from "@signature-kit/engine/letterheads";
 import { DocumentHeader, ProposalItems, SignatureBlock } from "@signature-kit/engine/pdf-blocks";
@@ -8,8 +9,12 @@ import { Letterhead, LetterheadDesign } from "@signature-kit/engine/pdf-letterhe
 import { component as pdfComponent, renderDocument } from "@signature-kit/engine/pdf-ui";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { LocalError } from "@signature-kit/engine/rpc";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Effect, Layer, Option, Schema, Stream } from "effect";
+import { Accordion, toggleExpanded } from "../fluid/components/accordion";
+import type { Options as AccordionOptions } from "../fluid/components/accordion";
+import { Button } from "../fluid/components/button";
 import { Field, FieldLabel } from "../fluid/components/field";
+import { Slider } from "../fluid/components/slider";
 import { Input } from "../fluid/components/input";
 import { Select } from "../fluid/components/select";
 import { cx } from "../styles";
@@ -62,6 +67,44 @@ const Settings = Schema.Struct({
 type Settings = typeof Settings.Type;
 const SettingField = Schema.Literals(["design", "heading", "body", "sample"]);
 type SettingField = typeof SettingField.Type;
+const Tuning = Schema.Struct({
+  exposure: Schema.Finite,
+  brightness: Schema.Finite,
+  contrast: Schema.Finite,
+  saturation: Schema.Finite,
+  gamma: Schema.Finite,
+  sharpen: Schema.Finite,
+  vignette: Schema.Finite,
+  blur: Schema.Finite,
+  posterize: Schema.Finite,
+  edges: Schema.Finite,
+  grayscale: Schema.Boolean,
+  duotone: Schema.Boolean,
+});
+type Tuning = typeof Tuning.Type;
+const TuningField = Schema.Literals([
+  "exposure",
+  "brightness",
+  "contrast",
+  "saturation",
+  "gamma",
+  "sharpen",
+  "vignette",
+  "blur",
+  "posterize",
+]);
+type TuningField = typeof TuningField.Type;
+const PhotoPreset = Schema.Literals(["natural", "soft", "mono", "duotone", "engraving", "custom"]);
+type PhotoPreset = typeof PhotoPreset.Type;
+const PhotoLook = Schema.Struct({ focus: PhotoFocus, tuning: Tuning });
+const ChosenPhoto = Schema.Struct({
+  name: Schema.String,
+  thumb: Schema.String,
+  focus: PhotoFocus,
+  preset: PhotoPreset,
+  tuning: Tuning,
+});
+type ChosenPhoto = typeof ChosenPhoto.Type;
 
 const Message = UiSchema.TaggedEnum({
   Warmed: { ok: Schema.Boolean },
@@ -69,7 +112,16 @@ const Message = UiSchema.TaggedEnum({
   ChangedField: { field: BrandField, value: Schema.String },
   ChangedSetting: { setting: SettingField, value: Schema.String },
   ChoseLogo: { files: Schema.Array(Schema.instanceOf(File)) },
+  ChosePhoto: { files: Schema.Array(Schema.instanceOf(File)) },
+  UsedSamplePhoto: {},
+  KeptPhoto: { name: Schema.String, thumb: Schema.String },
+  RemovedPhoto: {},
+  MovedFocus: { x: Schema.Finite, y: Schema.Finite },
+  PickedPreset: { preset: PhotoPreset },
+  ChangedTuning: { field: TuningField, value: Schema.Finite },
+  ToggledAdjustments: { value: Schema.String },
   ChangedDrag: { over: Schema.Boolean },
+  ChangedPhotoDrag: { over: Schema.Boolean },
   Rendered: { preview: Schema.String, pdf: Schema.String },
   Failed: { message: Schema.String },
 });
@@ -80,7 +132,11 @@ const Model = Schema.Struct({
   form: BrandForm,
   settings: Settings,
   logo: Schema.NullOr(Schema.String),
+  photo: Schema.NullOr(ChosenPhoto),
+  designPicked: Schema.Boolean,
+  expanded: Schema.Array(Schema.String),
   over: Schema.Boolean,
+  photoOver: Schema.Boolean,
   preview: Schema.NullOr(Schema.String),
   pdf: Schema.NullOr(Schema.String),
   problem: Schema.NullOr(Schema.String),
@@ -96,7 +152,106 @@ const designs: ReadonlyArray<{ readonly value: LetterheadDesign; readonly label:
   { value: "ledger", label: "Grade" },
   { value: "corner", label: "Canto" },
   { value: "institutional", label: "Institucional" },
+  { value: "photo", label: "Fotografia" },
 ];
+
+const neutral: Tuning = {
+  exposure: 0,
+  brightness: 0,
+  contrast: 0,
+  saturation: 0,
+  gamma: 1,
+  sharpen: 0,
+  vignette: 0,
+  blur: 0,
+  posterize: 0,
+  edges: 0,
+  grayscale: false,
+  duotone: false,
+};
+
+const presets: ReadonlyArray<{
+  readonly value: Exclude<PhotoPreset, "custom">;
+  readonly label: string;
+  readonly tuning: Tuning;
+}> = [
+  { value: "natural", label: "Natural", tuning: neutral },
+  {
+    value: "soft",
+    label: "Suave",
+    tuning: { ...neutral, exposure: 0.2, contrast: -0.2, saturation: -0.3, vignette: 0.2 },
+  },
+  { value: "mono", label: "P&B", tuning: { ...neutral, contrast: 0.15, grayscale: true } },
+  {
+    value: "duotone",
+    label: "Duotone da marca",
+    tuning: { ...neutral, contrast: 0.1, duotone: true },
+  },
+  {
+    value: "engraving",
+    label: "Gravura",
+    tuning: { ...neutral, contrast: 0.45, sharpen: 1.5, edges: 0.5, grayscale: true },
+  },
+];
+
+const sliders: ReadonlyArray<{
+  readonly field: TuningField;
+  readonly label: string;
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly steps?: ReadonlyArray<number>;
+  readonly format?: (value: number) => string;
+}> = [
+  { field: "exposure", label: "Exposição", min: -2, max: 2, step: 0.1 },
+  { field: "brightness", label: "Brilho", min: -1, max: 1, step: 0.05 },
+  { field: "contrast", label: "Contraste", min: -1, max: 1, step: 0.05 },
+  { field: "saturation", label: "Saturação", min: -1, max: 1, step: 0.05 },
+  { field: "gamma", label: "Gama", min: 0.4, max: 2.4, step: 0.1 },
+  { field: "sharpen", label: "Nitidez", min: 0, max: 4, step: 0.25 },
+  { field: "vignette", label: "Vinheta", min: 0, max: 1, step: 0.05 },
+  { field: "blur", label: "Desfoque", min: 0, max: 16, step: 0.5 },
+  {
+    field: "posterize",
+    label: "Posterização",
+    steps: [0, 2, 3, 4, 6, 8, 12, 16],
+    format: (value) => (value === 0 ? "Não" : `${value} tons`),
+  },
+];
+
+const adjustmentsGroup = "ajustes";
+const adjustmentsAccordion = {
+  items: [{ value: adjustmentsGroup, label: "Ajustes" }],
+  type: "single",
+  collapsible: true,
+} satisfies AccordionOptions;
+
+const tint = (hex: string, amount: number) => {
+  const channel = (offset: number) => {
+    const value = Number.parseInt(hex.slice(offset, offset + 2), 16);
+    return Math.round(value + (255 - value) * amount)
+      .toString(16)
+      .padStart(2, "0");
+  };
+  return `#${channel(1)}${channel(3)}${channel(5)}`;
+};
+
+const adjustmentsOf = (tuning: Tuning, primary: string) => ({
+  ...(tuning.exposure === 0 ? {} : { exposure: tuning.exposure }),
+  ...(tuning.brightness === 0 ? {} : { brightness: tuning.brightness }),
+  ...(tuning.contrast === 0 ? {} : { contrast: tuning.contrast }),
+  ...(tuning.saturation === 0 ? {} : { saturation: tuning.saturation }),
+  ...(tuning.gamma === 1 ? {} : { gamma: tuning.gamma }),
+  ...(tuning.sharpen === 0 ? {} : { sharpen: { amount: tuning.sharpen } }),
+  ...(tuning.vignette === 0 ? {} : { vignette: { amount: tuning.vignette } }),
+  ...(tuning.blur === 0 ? {} : { blur: tuning.blur }),
+  ...(tuning.posterize < 2 ? {} : { posterize: tuning.posterize }),
+  ...(tuning.edges === 0 ? {} : { edges: tuning.edges }),
+  ...(tuning.grayscale ? { grayscale: true } : {}),
+  ...(tuning.duotone ? { tone: [primary, tint(primary, 0.86)] } : {}),
+});
+
+const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
 const fonts: ReadonlyArray<{ readonly value: FontFamily; readonly label: string }> = [
   { value: "Plex Sans", label: "IBM Plex Sans" },
@@ -121,6 +276,8 @@ const settingLabels: ReadonlyArray<{ readonly setting: SettingField; readonly la
 ];
 
 const logoSlot = "logo";
+const photoSlot = "photo";
+const samplePhoto = { href: "/photos/canteiro-de-obras.webp", name: "canteiro-de-obras.webp" };
 
 const SampleDocument = pdfComponent({
   name: "LetterheadSample",
@@ -228,6 +385,105 @@ class KeepLogo extends Command.Service<KeepLogo>()("docs/letterhead/KeepLogo", {
   );
 }
 
+const rejectedPhoto = "Use uma foto em JPEG, PNG ou WebP.";
+
+const keepPhoto = (
+  files: ChosenFiles["Service"],
+  urls: ObjectUrls["Service"],
+  file: File,
+  previous: string | null,
+) =>
+  Effect.gen(function* () {
+    const bytes = yield* fileBytes(file);
+    if (detectPhotoFormat(bytes) === undefined) return Message.Failed({ message: rejectedPhoto });
+    yield* files.put(photoSlot, file);
+    yield* urls.revoke(previous === null ? [] : [previous]);
+    return Message.KeptPhoto({ name: file.name, thumb: yield* urls.make(file) });
+  }).pipe(Effect.orElseSucceed(() => Message.Failed({ message: rejectedPhoto })));
+
+class KeepPhoto extends Command.Service<KeepPhoto>()("docs/letterhead/KeepPhoto", {
+  args: { file: Schema.instanceOf(File), previous: Schema.NullOr(Schema.String) },
+  success: Message,
+  mode: "switch",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const files = yield* ChosenFiles;
+      const urls = yield* ObjectUrls;
+      return ({ file, previous }) => keepPhoto(files, urls, file, previous);
+    }),
+  );
+}
+
+class LoadSamplePhoto extends Command.Service<LoadSamplePhoto>()(
+  "docs/letterhead/LoadSamplePhoto",
+  { args: { previous: Schema.NullOr(Schema.String) }, success: Message, mode: "switch" },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const files = yield* ChosenFiles;
+      const urls = yield* ObjectUrls;
+      return ({ previous }) =>
+        Effect.tryPromise({
+          try: async () => {
+            const response = await fetch(samplePhoto.href);
+            return response.ok ? await response.blob() : undefined;
+          },
+          catch: () => new LocalError({ code: "pdfReadFailed" }),
+        }).pipe(
+          Effect.flatMap((blob) =>
+            blob === undefined
+              ? Effect.succeed(
+                  Message.Failed({ message: "Não foi possível carregar a foto de exemplo." }),
+                )
+              : keepPhoto(
+                  files,
+                  urls,
+                  new File([blob], samplePhoto.name, { type: blob.type }),
+                  previous,
+                ),
+          ),
+          Effect.orElseSucceed(() =>
+            Message.Failed({ message: "Não foi possível carregar a foto de exemplo." }),
+          ),
+        );
+    }),
+  );
+}
+
+class DropPhoto extends Command.Service<DropPhoto>()("docs/letterhead/DropPhoto", {
+  args: { thumb: Schema.String },
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const files = yield* ChosenFiles;
+      const urls = yield* ObjectUrls;
+      return ({ thumb }) => files.drop(photoSlot).pipe(Effect.andThen(urls.revoke([thumb])));
+    }),
+  );
+}
+
+const FocusPointer = Mount.makeStream("LetterheadFocusPointer", { args: {} }, (node: HTMLElement) =>
+  Stream.fromEventListener<MouseEvent>(node, "click").pipe(
+    Stream.map((event) => {
+      const bounds = node.getBoundingClientRect();
+      return {
+        x: (event.clientX - bounds.left) / bounds.width,
+        y: (event.clientY - bounds.top) / bounds.height,
+      };
+    }),
+  ),
+);
+
+const focusKey = (focus: { readonly x: number; readonly y: number }, key: string) => {
+  const step = 0.05;
+  if (key === "ArrowLeft") return Message.MovedFocus({ x: focus.x - step, y: focus.y });
+  if (key === "ArrowRight") return Message.MovedFocus({ x: focus.x + step, y: focus.y });
+  if (key === "ArrowUp") return Message.MovedFocus({ x: focus.x, y: focus.y - step });
+  if (key === "ArrowDown") return Message.MovedFocus({ x: focus.x, y: focus.y + step });
+  return undefined;
+};
+
 const logoOf = (file: File) =>
   Effect.gen(function* () {
     const bytes = yield* fileBytes(file);
@@ -246,6 +502,7 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
   args: {
     form: BrandForm,
     settings: Settings,
+    photo: Schema.NullOr(PhotoLook),
     previous: Schema.Array(Schema.String),
   },
   success: Message,
@@ -257,7 +514,7 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
       const files = yield* ChosenFiles;
       const urls = yield* ObjectUrls;
       const library = yield* FontLibrary;
-      return ({ form, settings, previous }) =>
+      return ({ form, settings, photo, previous }) =>
         Effect.gen(function* () {
           yield* Effect.sleep("200 millis");
           const cnpjText = form.cnpj.trim();
@@ -273,6 +530,15 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
           const logo = Option.isSome(logoFile)
             ? yield* logoOf(logoFile.value).pipe(Effect.option)
             : Option.none();
+          const photoFile = photo === null ? Option.none() : yield* files.get(photoSlot);
+          const brandPhoto =
+            photo === null || Option.isNone(photoFile)
+              ? undefined
+              : {
+                  source: yield* photoSource(yield* fileBytes(photoFile.value)),
+                  focus: photo.focus,
+                  adjustments: adjustmentsOf(photo.tuning, form.color),
+                };
           const brand = yield* Schema.decodeUnknownEffect(Brand)({
             name: form.name.trim(),
             cnpj: cnpj.value,
@@ -286,6 +552,7 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
             typography: { heading: settings.heading, body: settings.body },
             tagline: optional(form.tagline),
             logo: Option.getOrUndefined(logo),
+            photo: brandPhoto,
           }).pipe(Effect.option);
           if (Option.isNone(brand))
             return Message.Failed({ message: "Preencha o nome da empresa." });
@@ -319,7 +586,7 @@ class RenderLetterhead extends Command.Service<RenderLetterhead>()("docs/letterh
             Effect.succeed(
               Message.Failed({
                 message:
-                  "Não foi possível montar o documento com esses dados. Revise o logo e os campos.",
+                  "Não foi possível montar o documento com esses dados. Revise o logo, a foto e os campos.",
               }),
             ),
           ),
@@ -368,6 +635,32 @@ const fields: ReadonlyArray<{
 const previousOf = (model: { readonly preview: string | null; readonly pdf: string | null }) =>
   [model.preview, model.pdf].flatMap((url) => (url === null ? [] : [url]));
 
+type Model = typeof Model.Type;
+
+const rendering = (model: Model) =>
+  RenderLetterhead.make({
+    form: model.form,
+    settings: model.settings,
+    photo: model.photo === null ? null : { focus: model.photo.focus, tuning: model.photo.tuning },
+    previous: previousOf(model),
+  });
+
+const initialModel: Model = {
+  engine: "starting",
+  state: "working",
+  form: initialForm,
+  settings: initialSettings,
+  logo: null,
+  photo: null,
+  designPicked: false,
+  expanded: [],
+  over: false,
+  photoOver: false,
+  preview: null,
+  pdf: null,
+  problem: null,
+};
+
 const LetterheadDef = Html.component({
   name: "LetterheadTool",
   props: Schema.Struct({}),
@@ -375,22 +668,121 @@ const LetterheadDef = Html.component({
   message: Message,
 });
 
-const LetterheadView = LetterheadDef.make({
-  init: ($) =>
-    $.set({
-      engine: "starting",
-      state: "working",
-      form: initialForm,
-      settings: initialSettings,
-      logo: null,
-      over: false,
-      preview: null,
-      pdf: null,
-      problem: null,
-    }).run(
-      Warm.make(),
-      RenderLetterhead.make({ form: initialForm, settings: initialSettings, previous: [] }),
+const photoEditor = LetterheadDef.fragment(
+  (h, photo: ChosenPhoto, expanded: ReadonlyArray<string>) =>
+    h.div.attr("class", cx(kit.photo)).children(
+      h.div
+        .attr("class", cx(kit.focusFrame))
+        .attrs({
+          role: "button",
+          tabindex: "0",
+          "aria-label":
+            "Ponto de foco da foto. Clique na foto ou use as setas para escolher a parte que aparece no cabeçalho.",
+          "data-photo-focus": `${photo.focus.x.toFixed(2)},${photo.focus.y.toFixed(2)}`,
+        })
+        .onMount(FocusPointer({}).pipe(Mount.map(({ x, y }) => Message.MovedFocus({ x, y }))))
+        .on("keydown", ({ key }) => focusKey(photo.focus, key), { preventDefault: true })
+        .children(
+          h.img
+            .attr("class", cx(kit.focusImage))
+            .attr("src", photo.thumb)
+            .attr("alt", "")
+            .attr("draggable", "false"),
+          h.span
+            .attr("class", cx(kit.focusMarker))
+            .attr("aria-hidden", "true")
+            .style({ left: `${photo.focus.x * 100}%`, top: `${photo.focus.y * 100}%` }),
+        ),
+      h.p
+        .attr("class", cx(kit.note))
+        .children("Toque na foto para escolher o ponto que fica sempre visível."),
+      h.div
+        .attr("class", cx(kit.actions))
+        .attr("role", "group")
+        .attr("aria-label", "Estilo da foto")
+        .children(
+          ...presets.map(({ value, label }) =>
+            Button(h, {
+              variant: "secondary",
+              size: "sm",
+              active: photo.preset === value,
+              children: label,
+              onPress: Message.PickedPreset({ preset: value }),
+            })
+              .key(value)
+              .attr("aria-pressed", photo.preset === value ? "true" : "false")
+              .attr("data-photo-preset", value),
+          ),
+        ),
+      Accordion(h, {
+        id: "tool-letterhead-adjustments",
+        ...adjustmentsAccordion,
+        size: "compact",
+        expanded,
+        onPress: (value) => Message.ToggledAdjustments({ value }),
+        renderContent: () =>
+          h.div.attr("class", cx(kit.controls)).children(
+            ...sliders.map(({ field, label, min, max, step, steps, format }) =>
+              Slider(h, {
+                key: field,
+                props: {
+                  id: `tool-letterhead-${field}`,
+                  label,
+                  value: photo.tuning[field],
+                  min,
+                  max,
+                  step,
+                  steps,
+                  formatValue: format,
+                  showValue: true,
+                },
+                onEmit: { RequestedValue: ({ value }) => Message.ChangedTuning({ field, value }) },
+              }),
+            ),
+          ),
+      }),
+      h.div.attr("class", cx(kit.actions)).children(
+        Button(h, {
+          variant: "tertiary",
+          size: "sm",
+          children: "Remover foto",
+          onPress: Message.RemovedPhoto(),
+        }).attr("data-photo-remove", ""),
+      ),
     ),
+);
+
+const photoView = LetterheadDef.fragment((h, model: Model) =>
+  h.div
+    .attr("class", cx(kit.photo))
+    .attr("data-letterhead-photo", "")
+    .children(
+      fileDrop(h, {
+        id: "tool-letterhead-photo",
+        accept: "image/jpeg,image/png,image/webp",
+        glyph: "image",
+        title: model.photo?.name ?? "Foto (opcional)",
+        hint: "JPEG, PNG ou WebP. A foto fica no seu navegador.",
+        action: model.photo === null ? "Escolher" : "Trocar",
+        over: model.photoOver,
+        onFiles: (files) => Message.ChosePhoto({ files }),
+        onOver: (over) => Message.ChangedPhotoDrag({ over }),
+      }),
+      model.photo === null
+        ? h.div.attr("class", cx(kit.actions)).children(
+            Button(h, {
+              variant: "tertiary",
+              size: "sm",
+              children: "Usar foto de exemplo",
+              onPress: Message.UsedSamplePhoto(),
+            }).attr("data-photo-sample", ""),
+          )
+        : photoEditor(h, model.photo, model.expanded),
+    ),
+);
+
+const LetterheadView = LetterheadDef.make({
+  init: ($) => $.set(initialModel).run(Warm.make(), rendering(initialModel)),
   update: {
     Warmed: ($, { ok }) => $.evolve({ engine: ok ? "ready" : "failed" }),
     EngineFailed: ($) =>
@@ -400,20 +792,27 @@ const LetterheadView = LetterheadDef.make({
         problem: "Não foi possível iniciar a ferramenta. Recarregue a página e tente novamente.",
       }),
     ChangedDrag: ($, { over }) => $.evolve({ over }),
+    ChangedPhotoDrag: ($, { over }) => $.evolve({ photoOver: over }),
     ChangedField: ($, { field, value }) => {
-      const form = { ...$.model.form, [field]: value };
-      return $.evolve({ form, state: "working" }).run(
-        RenderLetterhead.make({ form, settings: $.model.settings, previous: previousOf($.model) }),
-      );
+      const model: Model = {
+        ...$.model,
+        form: { ...$.model.form, [field]: value },
+        state: "working",
+      };
+      return $.set(model).run(rendering(model));
     },
     ChangedSetting: ($, { setting, value }) => {
       const settings = Schema.decodeUnknownOption(Settings)({
         ...$.model.settings,
         [setting]: value,
       }).pipe(Option.getOrElse(() => $.model.settings));
-      return $.evolve({ settings, state: "working" }).run(
-        RenderLetterhead.make({ form: $.model.form, settings, previous: previousOf($.model) }),
-      );
+      const model: Model = {
+        ...$.model,
+        settings,
+        designPicked: $.model.designPicked || setting === "design",
+        state: "working",
+      };
+      return $.set(model).run(rendering(model));
     },
     ChoseLogo: ($, { files }) => {
       const [file] = files;
@@ -426,13 +825,83 @@ const LetterheadView = LetterheadDef.make({
         });
       return $.evolve({ over: false, logo: file.name, state: "working" }).run(
         KeepLogo.make({ file }),
-        RenderLetterhead.make({
-          form: $.model.form,
-          settings: $.model.settings,
-          previous: previousOf($.model),
-        }),
+        rendering($.model),
       );
     },
+    ChosePhoto: ($, { files }) => {
+      const [file] = files;
+      if (file === undefined) return $.evolve({ photoOver: false });
+      return $.evolve({ photoOver: false, state: "working" }).run(
+        KeepPhoto.make({ file, previous: $.model.photo?.thumb ?? null }),
+      );
+    },
+    UsedSamplePhoto: ($) =>
+      $.evolve({ state: "working" }).run(
+        LoadSamplePhoto.make({ previous: $.model.photo?.thumb ?? null }),
+      ),
+    KeptPhoto: ($, { name, thumb }) => {
+      const model: Model = {
+        ...$.model,
+        photo: {
+          name,
+          thumb,
+          focus: { x: 0.5, y: 0.5 },
+          preset: $.model.photo?.preset ?? "natural",
+          tuning: $.model.photo?.tuning ?? neutral,
+        },
+        settings: $.model.designPicked
+          ? $.model.settings
+          : { ...$.model.settings, design: "photo" },
+        state: "working",
+      };
+      return $.set(model).run(rendering(model));
+    },
+    RemovedPhoto: ($) => {
+      if ($.model.photo === null) return $;
+      const model: Model = {
+        ...$.model,
+        photo: null,
+        settings: $.model.designPicked
+          ? $.model.settings
+          : { ...$.model.settings, design: initialSettings.design },
+        state: "working",
+      };
+      return $.set(model).run(DropPhoto.make({ thumb: $.model.photo.thumb }), rendering(model));
+    },
+    MovedFocus: ($, { x, y }) => {
+      if ($.model.photo === null) return $;
+      const model: Model = {
+        ...$.model,
+        photo: { ...$.model.photo, focus: { x: clamp(x), y: clamp(y) } },
+        state: "working",
+      };
+      return $.set(model).run(rendering(model));
+    },
+    PickedPreset: ($, { preset }) => {
+      const picked = presets.find((item) => item.value === preset);
+      if ($.model.photo === null || picked === undefined) return $;
+      const model: Model = {
+        ...$.model,
+        photo: { ...$.model.photo, preset, tuning: picked.tuning },
+        state: "working",
+      };
+      return $.set(model).run(rendering(model));
+    },
+    ChangedTuning: ($, { field, value }) => {
+      if ($.model.photo === null) return $;
+      const model: Model = {
+        ...$.model,
+        photo: {
+          ...$.model.photo,
+          preset: "custom",
+          tuning: { ...$.model.photo.tuning, [field]: value },
+        },
+        state: "working",
+      };
+      return $.set(model).run(rendering(model));
+    },
+    ToggledAdjustments: ($, { value }) =>
+      $.evolve({ expanded: (expanded) => toggleExpanded(expanded, value, adjustmentsAccordion) }),
     Rendered: ($, { preview, pdf }) => $.evolve({ state: "done", preview, pdf, problem: null }),
     Failed: ($, { message }) => $.evolve({ state: "failed", problem: message }),
   },
@@ -445,7 +914,7 @@ const LetterheadView = LetterheadDef.make({
       .attr("data-engine", model.engine)
       .children(
         h.h2.attr("class", cx(kit.heading)).children("Criar papel timbrado em PDF"),
-        privacyNote(h, "Os dados e o logo ficam no seu navegador. Nada é enviado."),
+        privacyNote(h, "Os dados, o logo e a foto ficam no seu navegador. Nada é enviado."),
         h.div.attr("class", cx(kit.split)).children(
           h.div.attr("class", cx(kit.controls)).children(
             ...settingLabels.map(({ setting, label }) =>
@@ -502,6 +971,7 @@ const LetterheadView = LetterheadDef.make({
               onFiles: (files) => Message.ChoseLogo({ files }),
               onOver: (over) => Message.ChangedDrag({ over }),
             }),
+            photoView(h, model),
           ),
           h.div
             .attr("class", cx(kit.column))
@@ -532,7 +1002,14 @@ const LetterheadView = LetterheadDef.make({
 
 export const LetterheadTool = Component.provide(
   LetterheadView,
-  Layer.mergeAll(Warm.layer, KeepLogo.layer, RenderLetterhead.layer).pipe(
+  Layer.mergeAll(
+    Warm.layer,
+    KeepLogo.layer,
+    KeepPhoto.layer,
+    LoadSamplePhoto.layer,
+    DropPhoto.layer,
+    RenderLetterhead.layer,
+  ).pipe(
     // [allow-provide: docs tool component assembly]
     Layer.provide([toolClientLayer, ChosenFiles.layer, ObjectUrls.layer, fontLibraryBrowserLayer]),
   ),

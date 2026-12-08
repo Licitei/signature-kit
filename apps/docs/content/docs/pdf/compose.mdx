@@ -118,3 +118,34 @@ const mark = Drawing(
 <Callout type="info" title="Papel timbrado">
   Para propostas e ofícios com a identidade da empresa, use os modelos prontos de [papel timbrado](/docs/pdf/letterheads).
 </Callout>
+
+## Fotos [#photos]
+
+`Photo` coloca qualquer foto do usuário no documento: paisagem, obra, produto ou equipe. O formato vem da assinatura dos bytes, não da extensão: JPEG (baseline, progressivo, CMYK e YCCK), PNG (paleta, 16 bits, transparência) e WebP (com e sem perda, com transparência).
+
+```ts
+import { Effect } from "effect";
+import { Photo, photoSource } from "@signature-kit/engine/compose";
+
+const header = Effect.map(photoSource(bytes), (source) =>
+  Photo(
+    source,
+    {
+      fit: "cover",
+      focus: { x: 0.62, y: 0.4 },
+      dpi: 200,
+      quality: 80,
+      adjustments: { contrast: 0.15, saturation: -0.2, vignette: { amount: 0.3 } },
+    },
+    { height: 120 },
+  ),
+);
+```
+
+- `fit: "cover"` recorta a foto para preencher a caixa e mantém o ponto focal (`focus`, de 0 a 1 em cada eixo) visível; `"contain"` mostra a foto inteira dentro da caixa.
+- A orientação EXIF é aplicada e um perfil ICC embutido (Display P3, Adobe RGB ou outro perfil matriz) é convertido para sRGB.
+- Antes de embutir, a foto é recortada e reamostrada para o tamanho impresso na resolução `dpi` (padrão 200). Uma foto de 12 MP num cabeçalho de 3 cm vira poucos milhares de pixels. O JPEG é decodificado já reduzido no domínio DCT.
+- A foto ajustada é gravada como JPEG com `quality` (padrão 82), ou como imagem indexada sem perda quando tem até 256 cores (depois de `posterize` ou de um `tone` com poucas cores).
+- `adjustments`: `exposure` (em stops), `levels` (`black`, `white`), `brightness`, `contrast`, `gamma`, `curve` (até 16 pontos), `saturation`, `grayscale`, `tone` (duas ou três cores para duotone ou tritone, aceita tokens da paleta), `blur`, `sharpen` (`amount`, `radius`), `edges` (realce de borda, bom antes de um dither), `vignette` (`amount`, `softness`) e `posterize` (2 a 64 níveis). Os raios são em pixels da saída.
+- Em `pdf-ui`, use `h.photo.source(source).fit("cover").focus({ x, y }).adjustments({ ... })`.
+
