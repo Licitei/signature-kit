@@ -1467,9 +1467,8 @@ fn ensure_first_signature(
     tree: &FieldTree<'_, '_>,
     certification: Certification,
 ) -> Outcome<()> {
-    prior_signature(revision, document, tree, certification).map_or(Ok(()), |reason| {
-        Err(Failure::request(reason))
-    })
+    prior_signature(revision, document, tree, certification)
+        .map_or(Ok(()), |reason| Err(Failure::request(reason)))
 }
 
 fn prior_signature(
@@ -1810,10 +1809,18 @@ fn prepare_update(
     if request.appearance.is_some() && widgets.is_empty() {
         return Err(Failure::request("visible signature field has no widget"));
     }
-    let links = if prior_signature(revision, &document, &tree, certification).is_some() {
-        LinkImport::Drop
-    } else {
+    let unsigned_single_revision = matches!(certification, Certification::Uncertified)
+        && !tree
+            .fields
+            .iter()
+            .any(|existing| existing.signature && existing.value.is_some())
+        && revision.single_revision();
+    let links = if unsigned_single_revision
+        || prior_signature(revision, &document, &tree, certification).is_none()
+    {
         LinkImport::Keep
+    } else {
+        LinkImport::Drop
     };
     for widget in &widgets {
         write_widget(
