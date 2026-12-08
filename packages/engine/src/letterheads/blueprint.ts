@@ -1,137 +1,167 @@
-import { GridLines } from "../compose.js";
-import type { PathSegment, Style, VectorShape } from "../compose.js";
-import { mixColor } from "../letterheads.js";
+import { DimensionLine, GridLines, RegistrationMarks, Ruler } from "../compose.js";
+import type { Style } from "../compose.js";
 import type { Brand } from "../letterheads.js";
-import { Art, at, Bar, Contacts, inks, INNER, Legal, Lines, Meta, PageOf, Plate, put, Running, SIDE, TALL, Title, upper, WHITE, WIDE } from "../pdf-letterhead-parts.js";
+import {
+  Address,
+  at,
+  Bar,
+  brief,
+  ContactLines,
+  inks,
+  INNER,
+  Legal,
+  Lines,
+  Logo,
+  Meta,
+  MONO,
+  PageOf,
+  Poster,
+  put,
+  Running,
+  SIDE,
+  TALL,
+  upper,
+  WHITE,
+  WIDE,
+} from "../pdf-letterhead-parts.js";
 import type { Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
 
 export const blueprint = <M>(h: H<M>, brand: Brand): Frame<M> => {
   const ink = inks(brand);
-  const mono = { family: "Plex Mono" } satisfies Style;
   const edge = 22;
-  const corners: ReadonlyArray<readonly [number, number]> = [
-    [0, 0],
-    [WIDE - edge * 2, 0],
-    [0, TALL - edge * 2],
-    [WIDE - edge * 2, TALL - edge * 2],
+  const wide = WIDE - edge * 2;
+  const tall = TALL - edge * 2;
+  const grid = (height: number, color: string, fine: number, coarse: number) => [
+    ...GridLines({ size: [wide, height], spacing: 8.504, color, width: 0.2, opacity: fine }),
+    ...GridLines({ size: [wide, height], spacing: 42.52, color, width: 0.35, opacity: coarse }),
   ];
-  const sheet = (): VectorShape[] => [
-    ...GridLines({
-      size: [WIDE - edge * 2, TALL - edge * 2],
-      spacing: 8.504,
-      color: mixColor(ink.primary, WHITE, 0.92),
-      width: 0.2,
-    }),
-    ...GridLines({
-      size: [WIDE - edge * 2, TALL - edge * 2],
-      spacing: 42.52,
-      color: mixColor(ink.primary, WHITE, 0.84),
-      width: 0.3,
-    }),
-    {
-      kind: "rect",
-      origin: [0, 0],
-      size: [WIDE - edge * 2, TALL - edge * 2],
-      paint: { stroke: ink.primary, strokeWidth: 0.9 },
-    },
-    {
-      kind: "path",
-      paint: { stroke: ink.primary, strokeWidth: 0.5 },
-      segments: corners.flatMap(([x, y]): PathSegment[] => [
-        { kind: "move", to: [x - 5, y] },
-        { kind: "line", to: [x + 5, y] },
-        { kind: "move", to: [x, y - 5] },
-        { kind: "line", to: [x, y + 5] },
-      ]),
-    },
-  ];
-  const hatch = (height: number) =>
-    Art(h, at(edge, edge, WIDE - edge * 2, height), {
-      source: { kind: "linear", angle: 0 },
-      palette: [ink.primary, WHITE],
-      method: "halftoneLines",
-      cell: 1.15,
-      period: 5,
-      angle: 45,
-      gamma: 0.7,
-      knockout: true,
-    });
-  const dimension = (width: number): VectorShape[] => [
-    {
-      kind: "path",
-      paint: { stroke: ink.primary, strokeWidth: 0.5 },
-      segments: [
-        { kind: "move", to: [0, 0] },
-        { kind: "line", to: [0, 10] },
-        { kind: "move", to: [width, 0] },
-        { kind: "line", to: [width, 10] },
-        { kind: "move", to: [0, 5] },
-        { kind: "line", to: [width, 5] },
-        { kind: "move", to: [5, 2.5] },
-        { kind: "line", to: [0, 5] },
-        { kind: "line", to: [5, 7.5] },
-        { kind: "move", to: [width - 5, 2.5] },
-        { kind: "line", to: [width, 5] },
-        { kind: "line", to: [width - 5, 7.5] },
-      ],
-    },
+  const sheet = (panel: number) => [
+    Lines(h, at(edge, edge, wide, tall), [
+      ...grid(tall, ink.primary, 0.22, 0.4),
+      {
+        kind: "rect",
+        origin: [0, 0],
+        size: [wide, tall],
+        paint: { stroke: ink.primary, strokeWidth: 0.9 },
+      },
+      ...RegistrationMarks({ size: [wide, tall], color: ink.primary, arm: 5 }),
+    ]),
+    Bar(h, { ...at(SIDE - 12, edge, INNER + 24, tall - 12), background: WHITE }),
+    Bar(h, { ...at(edge, edge, wide, panel), background: ink.primary }),
+    Lines(h, at(edge, edge, wide, panel), grid(panel, WHITE, 0.22, 0.42)),
   ];
   const cell = {
     borderColor: ink.primary,
-    borderWidth: 0.8,
+    borderWidth: 0.9,
     background: WHITE,
     padding: [4, 6, 5, 6],
-    margin: [0, -0.8, 0, 0],
+    margin: [0, -0.9, 0, 0],
     gap: 1.5,
   } satisfies Style;
-  const label = { ...mono, fontSize: 5.4, letterSpacing: 0.9, color: ink.primary } satisfies Style;
+  const label = {
+    ...MONO,
+    fontSize: 5.4,
+    fontWeight: 700,
+    letterSpacing: 0.9,
+    color: ink.primary,
+  } satisfies Style;
+  const shown = upper(brief(brand.name));
+  const span = INNER - 24;
   return {
     margins: [84, SIDE, 40, SIDE],
     firstMargins: [262, SIDE, 40, SIDE],
     bands: [
       h.firstBackground(
         h.layer(
-          Lines(h, at(edge, edge, WIDE - edge * 2, TALL - edge * 2), sheet()),
-          hatch(84),
-          Bar(h, { ...at(SIDE - 8, 124, INNER + 16, 92), background: WHITE }),
-          Title(h, brand, 34, INNER - 140, {
-            ...put(SIDE, 130, INNER - 140),
-            ...mono,
-            color: ink.deep,
-            letterSpacing: -0.6,
-          }),
-          Plate(h, brand, WIDE - SIDE - 124, 128, 124, 38),
-          Lines(h, at(SIDE, 176, INNER, 10), dimension(INNER)),
+          ...sheet(212),
+          Lines(
+            h,
+            at(edge + 12, edge, wide - 12, 12),
+            Ruler({ length: wide - 12, color: WHITE, width: 0.5 }),
+          ),
           h.text
-            .style({ ...put(SIDE, 190, INNER), ...label, fontSize: 6.4, textAlign: "center" })
+            .style({ ...put(SIDE + 24, 52, 300), ...label, color: WHITE, fontSize: 6.4 })
             .children(upper(brand.tagline ?? "Folha timbrada")),
+          brand.logo === undefined
+            ? undefined
+            : h.view
+                .style({
+                  ...at(WIDE - SIDE - 112, 46, 112, 30),
+                  background: WHITE,
+                  padding: 5,
+                  justify: "center",
+                  align: "center",
+                })
+                .children(Logo(h, brand.logo, 102, 20)),
+          Lines(
+            h,
+            at(SIDE, 96, 10, 76),
+            DimensionLine({ length: 76, color: WHITE, vertical: true, width: 0.6 }),
+          ),
+          h.view
+            .style({ ...at(SIDE + 24, 96, span, 76), justify: "center" })
+            .children(Poster(h, [shown], span, 78, { ...MONO, color: WHITE, letterSpacing: -1.5 })),
+          Lines(
+            h,
+            at(SIDE + 24, 182, span, 10),
+            DimensionLine({ length: span, color: WHITE, width: 0.6 }),
+          ),
+          h.text
+            .style({
+              ...put(SIDE + 24, 198, span),
+              ...label,
+              color: WHITE,
+              fontSize: 6.6,
+              textAlign: "center",
+              fitSingleLine: true,
+              fitMinScale: 0.4,
+            })
+            .children(upper(brand.name)),
         ),
       ),
       h.background(
         h.layer(
-          Lines(h, at(edge, edge, WIDE - edge * 2, TALL - edge * 2), sheet()),
-          hatch(26),
-          Running(h, brand, { ...put(SIDE, 58, INNER), ...mono, color: ink.deep }),
+          ...sheet(40),
+          Running(h, brand, {
+            ...put(SIDE, 38, INNER),
+            ...MONO,
+            color: WHITE,
+            fitSingleLine: true,
+            fitMinScale: 0.45,
+          }),
         ),
       ),
       h.firstHeader
-        .style({ margin: [-36, 0, 22, 0], background: WHITE })
-        .children(Meta(h, brand, {}, mono)),
-      h.footer.style({ margin: [14, 0, 0, 0], ...mono }).children(
-        h.row.style({ align: "stretch", margin: [0, 0.8, 0, 0] }).children(
+        .style({ margin: [0, 0, 22, 0], background: WHITE })
+        .children(Meta(h, brand, {}, MONO)),
+      h.footer.style({ margin: [14, 0, 0, 0], ...MONO }).children(
+        h.view
+          .style({ ...cell, margin: [0, 0, -0.9, 0] })
+          .children(h.text.style(label).children("EMPRESA"), Legal(h, brand)),
+        h.row.style({ align: "stretch", margin: [0, 0.9, 0, 0] }).children(
+          brand.address === undefined
+            ? undefined
+            : h.view
+                .style({ ...cell, basis: 1, grow: 1, height: 54 })
+                .children(h.text.style(label).children("SEDE"), Address(h, brand)),
+          brand.contact === undefined
+            ? undefined
+            : h.view
+                .style({ ...cell, basis: 1, grow: 1, height: 54 })
+                .children(h.text.style(label).children("CONTATO"), ...ContactLines(h, brand)),
           h.view
-            .style({ ...cell, basis: 1, grow: 1 })
+            .style({
+              ...cell,
+              basis: 104,
+              grow: brand.address === undefined ? 1 : 0,
+              shrink: 0,
+              height: 54,
+              background: ink.primary,
+            })
             .children(
-              h.text.style(label).children("EMPRESA"),
-              Legal(h, brand),
-              Contacts(h, brand),
-            ),
-          h.view
-            .style({ ...cell, width: 118, shrink: 0 })
-            .children(
-              h.text.style(label).children("FOLHA"),
-              PageOf(h, { color: "ink", fontWeight: 600 }),
+              h.text.style({ ...label, color: WHITE }).children("FOLHA"),
+              PageOf(h, { color: WHITE, fontWeight: 700, fontSize: 8, letterSpacing: 0 }),
             ),
         ),
       ),

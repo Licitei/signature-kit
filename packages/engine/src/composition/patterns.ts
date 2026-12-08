@@ -402,6 +402,110 @@ export const noiseProfile = (options: NoiseProfileInput): number[] => {
   });
 };
 
+export const cellNoise = (column: number, row: number, seed = 1): number =>
+  lattice(column, row, seed);
+
+type SphereShadeInput = {
+  readonly light?: readonly [number, number, number];
+  readonly ambient?: number;
+  readonly radius?: number;
+  readonly center?: readonly [number, number];
+};
+
+export const sphereShade = (options: SphereShadeInput = {}): Field => {
+  const [lx, ly, lz] = options.light ?? [-0.5, -0.6, 0.62];
+  const length = Math.hypot(lx, ly, lz) || 1;
+  const ambient = options.ambient ?? 0.06;
+  const radius = options.radius ?? 0.5;
+  const [cx, cy] = options.center ?? [0.5, 0.5];
+  return (x, y) => {
+    const dx = (x - cx) / radius;
+    const dy = (y - cy) / radius;
+    const inside = 1 - dx * dx - dy * dy;
+    if (inside <= 0) return 0;
+    const facing = (dx * lx + dy * ly + Math.sqrt(inside) * lz) / length;
+    return ambient + (1 - ambient) * Math.max(0, facing);
+  };
+};
+
+type DimensionLineInput = {
+  readonly length: number;
+  readonly color: string;
+  readonly width?: number;
+  readonly arrow?: number;
+  readonly reach?: number;
+  readonly vertical?: boolean;
+};
+
+export const DimensionLine = (options: DimensionLineInput): VectorShape[] => {
+  const { length } = options;
+  const arrow = options.arrow ?? 5;
+  const reach = options.reach ?? 10;
+  const middle = reach * 0.5;
+  const point = (along: number, across: number): [number, number] =>
+    options.vertical === true ? [across, along] : [along, across];
+  const head = (tip: number, back: number): PathSegment[] => [
+    { kind: "move", to: point(back, middle - arrow * 0.5) },
+    { kind: "line", to: point(tip, middle) },
+    { kind: "line", to: point(back, middle + arrow * 0.5) },
+  ];
+  return [
+    {
+      kind: "path",
+      paint: { stroke: options.color, strokeWidth: options.width ?? 0.5 },
+      segments: [
+        { kind: "move", to: point(0, 0) },
+        { kind: "line", to: point(0, reach) },
+        { kind: "move", to: point(length, 0) },
+        { kind: "line", to: point(length, reach) },
+        { kind: "move", to: point(0, middle) },
+        { kind: "line", to: point(length, middle) },
+        ...head(0, arrow),
+        ...head(length, length - arrow),
+      ],
+    },
+  ];
+};
+
+type RegistrationMarksInput = {
+  readonly size: Size;
+  readonly color: string;
+  readonly arm?: number;
+  readonly ring?: number;
+  readonly width?: number;
+};
+
+export const RegistrationMarks = (options: RegistrationMarksInput): VectorShape[] => {
+  const [wide, tall] = options.size;
+  const arm = options.arm ?? 5;
+  const ring = options.ring ?? 0;
+  const paint: ShapePaint = { stroke: options.color, strokeWidth: options.width ?? 0.5 };
+  const spots: ReadonlyArray<readonly [number, number]> = [
+    [0, 0],
+    [wide, 0],
+    [0, tall],
+    [wide, tall],
+  ];
+  return [
+    {
+      kind: "path",
+      paint,
+      segments: spots.flatMap(([x, y]) => [
+        ...rule(x - arm, y, x + arm, y),
+        ...rule(x, y - arm, x, y + arm),
+      ]),
+    },
+    ...(ring > 0
+      ? spots.map(([x, y]): VectorShape => ({
+          kind: "ellipse",
+          center: [x, y],
+          radius: ring,
+          paint,
+        }))
+      : []),
+  ];
+};
+
 type CellGridInput = {
   readonly columns: number;
   readonly rows: number;
@@ -547,14 +651,12 @@ export const FeedHoles = (options: FeedHolesInput): VectorShape[] => {
       segments: [...rule(strip, 0, strip, tall), ...rule(wide - strip, 0, wide - strip, tall)],
     },
     ...Array.from({ length: count }, (_, hole) =>
-      [strip * 0.5, wide - strip * 0.5].map(
-        (x): VectorShape => ({
-          kind: "ellipse",
-          center: [x, spacing * 0.5 + hole * spacing],
-          radius: options.radius ?? 5.6,
-          paint: { stroke: color, strokeWidth: width },
-        }),
-      ),
+      [strip * 0.5, wide - strip * 0.5].map((x): VectorShape => ({
+        kind: "ellipse",
+        center: [x, spacing * 0.5 + hole * spacing],
+        radius: options.radius ?? 5.6,
+        paint: { stroke: color, strokeWidth: width },
+      })),
     ).flat(),
   ];
 };

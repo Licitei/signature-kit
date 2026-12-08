@@ -156,10 +156,20 @@ describe.each(LetterheadDesign.literals)("%s letterhead", (design) => {
       const pages = yield* core.text(pdf, { dropRunningHeaders: false });
       const [first = "", second = ""] = pages;
       const flat = (text: string) => text.replace(/\s+/g, " ");
-      const words = (text: string) => new Set(text.split(/\s+/).filter((word) => word.length > 0));
+      const words = (text: string) =>
+        new Set(
+          text
+            .toLocaleLowerCase("pt-BR")
+            .split(/\s+/)
+            .filter((word) => word.length > 0),
+        );
+      const squash = (text: string) => text.toLocaleLowerCase("pt-BR").replace(/\s+/g, "");
       const holds = (text: string, phrase: string) => {
         const present = words(text);
-        return [...words(phrase)].every((word) => present.has(word));
+        return (
+          [...words(phrase)].every((word) => present.has(word)) ||
+          squash(text).includes(squash(phrase))
+        );
       };
       for (const page of [first, second]) {
         expect(holds(page, brand.name), brand.name).toBe(true);
@@ -169,7 +179,9 @@ describe.each(LetterheadDesign.literals)("%s letterhead", (design) => {
       expect(flat(second)).toContain(`Página 2 de ${total}`);
       if (brand.tagline !== undefined) {
         expect(holds(first, brand.tagline), brand.tagline).toBe(true);
-        expect(flat(second)).not.toContain(flat(brand.tagline));
+        expect(flat(second).toLocaleLowerCase("pt-BR")).not.toContain(
+          flat(brand.tagline).toLocaleLowerCase("pt-BR"),
+        );
       }
       const uris = new Set(inspection.links.map(({ uri }) => uri));
       for (const { href } of contactLinks(brand)) expect(uris.has(href), href).toBe(true);

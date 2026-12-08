@@ -95,7 +95,12 @@ export const Tagline = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
         .children(brand.tagline);
 
 export const Legal = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
-  Note(h, { color: "ink", fontWeight: 500, ...style }).children(legalLine(brand));
+  brand.cnpj === undefined || brand.name.length <= 60
+    ? Note(h, { color: "ink", fontWeight: 500, ...style }).children(legalLine(brand))
+    : h.view.children(
+        Note(h, { color: "ink", fontWeight: 500, ...style }).children(brand.name),
+        Note(h, { color: "ink", fontWeight: 500, ...style }).children(`CNPJ ${brand.cnpj}`),
+      );
 
 export const Address = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
   brand.address === undefined ? undefined : Note(h, style).children(brand.address);
@@ -150,7 +155,10 @@ export const at = (x: number, y: number, width: number, height: number): Style =
   margin: [y, 0, 0, x],
 });
 
-export const put = (x: number, y: number, width: number): Style => ({ width, margin: [y, 0, 0, x] });
+export const put = (x: number, y: number, width: number): Style => ({
+  width,
+  margin: [y, 0, 0, x],
+});
 
 export const Art = <M>(h: H<M>, box: Style, art: DitherArt) => h.dither.style(box).art(art);
 
@@ -205,7 +213,14 @@ export const Title = <M>(h: H<M>, brand: Brand, size: number, width: number, sty
     .children(brand.name);
 };
 
-export const Plate = <M>(h: H<M>, brand: Brand, x: number, y: number, width: number, height: number) =>
+export const Plate = <M>(
+  h: H<M>,
+  brand: Brand,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+) =>
   brand.logo === undefined
     ? undefined
     : h.view
@@ -261,7 +276,6 @@ export const flat = <M>(h: H<M>, box: Style, color: string, cell: number) =>
     knockout: true,
   });
 
-
 export const MetaCell = <M>(
   h: H<M>,
   label: string,
@@ -288,7 +302,14 @@ export const MetaCell = <M>(
 
 export const MetaValue = <M>(h: H<M>, text: string | undefined, style: Style = {}) =>
   h.text
-    .style({ ...MONO, fontSize: 7.8, color: "ink", fitSingleLine: true, fitMinScale: 0.5, ...style })
+    .style({
+      ...MONO,
+      fontSize: 7.8,
+      color: "ink",
+      fitSingleLine: true,
+      fitMinScale: 0.5,
+      ...style,
+    })
     .children(text ?? "-");
 
 export const LabelTag = <M>(
@@ -300,18 +321,119 @@ export const LabelTag = <M>(
 ) =>
   value === undefined
     ? undefined
-    : h.row.style({ gap: 6, align: "center" }).children(
-        h.view
-          .style({ background: color, padding: [1.5, 4, 1.5, 4], shrink: 0 })
-          .children(
-            h.text
-              .style({ ...MONO, fontSize: 5.8, fontWeight: 700, letterSpacing: 1, color: WHITE })
-              .children(label),
-          ),
-        h.text
-          .style({ ...MONO, fontSize: 7.4, color: "ink", basis: 1, grow: 1, ...text })
-          .children(value),
-      );
+    : h.row
+        .style({ gap: 6, align: "center" })
+        .children(
+          h.view
+            .style({ background: color, padding: [1.5, 4, 1.5, 4], shrink: 0 })
+            .children(
+              h.text
+                .style({ ...MONO, fontSize: 5.8, fontWeight: 700, letterSpacing: 1, color: WHITE })
+                .children(label),
+            ),
+          h.text
+            .style({ ...MONO, fontSize: 7.4, color: "ink", basis: 1, grow: 1, ...text })
+            .children(value),
+        );
 
 export const Caption = <M>(h: H<M>, style: Style = {}) =>
   h.text.style({ ...MONO, fontSize: 7, color: "muted", letterSpacing: 0.3, ...style });
+
+export const halves = (text: string): readonly string[] => {
+  const words = text.split(/\s+/);
+  const cuts = words.slice(1).map((_, index) => {
+    const head = words.slice(0, index + 1).join(" ");
+    const tail = words.slice(index + 1).join(" ");
+    return { head, tail, longest: Math.max(head.length, tail.length) };
+  });
+  const best = cuts.reduce(
+    (least, cut) => (least === undefined || cut.longest < least.longest ? cut : least),
+    cuts[0],
+  );
+  return best === undefined ? [text] : [best.head, best.tail];
+};
+
+export const PixelText = <M>(
+  h: H<M>,
+  box: Style,
+  source: GlyphArt["source"],
+  pitch: number,
+  color: string,
+  marks: GlyphArt["marks"] = { kind: "squares" },
+  size = pitch,
+) =>
+  Mosaic(h, box, {
+    source,
+    marks,
+    palette: [color],
+    size,
+    pitch: [pitch, pitch],
+    contrast: 4,
+    gamma: 10,
+  });
+
+export const OutlinedPixels = <M>(
+  h: H<M>,
+  origin: readonly [number, number],
+  size: readonly [number, number],
+  source: GlyphArt["source"],
+  pitch: number,
+  color: string,
+  paper: string = WHITE,
+) => [
+  ...[
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [0, 1],
+  ].map(([dx = 0, dy = 0]) =>
+    PixelText(
+      h,
+      at(origin[0] + dx * pitch, origin[1] + dy * pitch, size[0], size[1]),
+      source,
+      pitch,
+      color,
+    ),
+  ),
+  PixelText(
+    h,
+    at(origin[0], origin[1], size[0], size[1]),
+    source,
+    pitch,
+    paper,
+    { kind: "squares" },
+    pitch + 0.2,
+  ),
+];
+
+export const headline = (name: string, limit = 48) => (name.length <= limit ? name : brief(name));
+
+export const Poster = <M>(
+  h: H<M>,
+  lines: ReadonlyArray<string>,
+  width: number,
+  cap: number,
+  text: Style = {},
+  box: Style = {},
+) =>
+  h.view.style({ width, ...box }).children(
+    ...lines.map((line) =>
+      h.text
+        .style({
+          fontWeight: 700,
+          lineHeight: 0.98,
+          color: "ink",
+          width,
+          fontSize: cap,
+          fitSingleLine: true,
+          fitMinScale: 0.05,
+          ...text,
+        })
+        .children(line),
+    ),
+  );
+
+export const LegalName = <M>(h: H<M>, brand: Brand, shown: string, style: Style = {}) =>
+  shown.toLocaleUpperCase("pt-BR") === brand.name.toLocaleUpperCase("pt-BR")
+    ? undefined
+    : h.text.style({ fontSize: 8.5, lineHeight: 1.3, color: "ink", ...style }).children(brand.name);

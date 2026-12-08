@@ -1,6 +1,30 @@
-import { Misregister } from "../compose.js";
+import { Misregister, RegistrationMarks } from "../compose.js";
+import { contrastRatio } from "../letterheads.js";
 import type { Brand } from "../letterheads.js";
-import { Art, at, Bar, EDGE, Foot, FULL, inks, INNER, Lines, Meta, photoSource, Plate, put, Running, SIDE, Tagline, Title, WHITE, WIDE } from "../pdf-letterhead-parts.js";
+import {
+  Art,
+  at,
+  Bar,
+  BLACK,
+  EDGE,
+  Foot,
+  FULL,
+  halves,
+  headline,
+  inks,
+  INNER,
+  LegalName,
+  Lines,
+  Meta,
+  photoSource,
+  Plate,
+  put,
+  SIDE,
+  Tagline,
+  upper,
+  WHITE,
+  WIDE,
+} from "../pdf-letterhead-parts.js";
 import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
 
@@ -8,91 +32,151 @@ export const riso = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const first = ink.primary;
   const second = ink.second;
-  const tall = 196;
-  const plates =
-    artwork.photo === undefined
-      ? [
-          Art(h, at(WIDE - EDGE - 330, EDGE, 330, tall), {
-            source: { kind: "radial", center: [0.7, 0.1], radius: 0.6 },
-            palette: [second, WHITE],
-            cell: 1.2,
-            gamma: 3,
-            knockout: true,
-          }),
-          Art(h, at(EDGE, EDGE + 44, FULL, tall - 44), {
-            source: { kind: "linear", angle: 180 },
-            palette: [first, WHITE],
-            method: "halftoneDots",
-            cell: 1.15,
-            period: 6,
-            angle: 24,
-            gamma: 0.8,
-            knockout: true,
-            blend: "multiply",
-          }),
-        ]
-      : [
-          Art(h, at(EDGE, EDGE, FULL - 5, tall), {
-            source: photoSource(artwork.photo),
-            palette: [second, WHITE],
-            method: "halftoneDots",
-            cell: 1.15,
-            period: 4.6,
-            angle: 75,
-            brightness: 0.12,
-            knockout: true,
-          }),
-          Art(h, at(EDGE + 5, EDGE + 4, FULL - 5, tall), {
-            source: photoSource(artwork.photo),
-            palette: [first, WHITE],
-            method: "halftoneDots",
-            cell: 1.15,
-            period: 4.6,
-            angle: 15,
-            contrast: 0.35,
-            knockout: true,
-            blend: "multiply",
-          }),
-        ];
+  const tall = 262;
+  const plate = (
+    x: number,
+    y: number,
+    color: string,
+    angle: number,
+    tone: number,
+    blend: boolean,
+  ) =>
+    Art(h, at(x, y, FULL - 10, tall), {
+      source:
+        artwork.photo === undefined
+          ? { kind: "noise", seed: 9, scale: 300, octaves: 4 }
+          : photoSource(artwork.photo),
+      palette: [color, WHITE],
+      method: "halftoneDots",
+      cell: 1.2,
+      period: 6.4,
+      angle,
+      brightness: artwork.photo === undefined ? tone + 0.16 : tone,
+      contrast: artwork.photo === undefined ? 1 : 0.2,
+      gamma: artwork.photo === undefined ? 1 : 0.6,
+      knockout: true,
+      ...(blend ? { blend: "multiply" } : {}),
+    });
+  const grain = (x: number, y: number, width: number, height: number) =>
+    Art(h, at(x, y, width, height), {
+      source: { kind: "linear" },
+      palette: [WHITE, BLACK],
+      method: "blueNoise",
+      cell: 1.2,
+      contrast: -1,
+      brightness: 0.45,
+      knockout: true,
+    });
   const loose = (x: number, y: number, color: string) =>
-    Bar(h, { ...at(x, y, 5.7, 5.7), background: color });
+    Bar(h, { ...at(x, y, 9, 9), background: color });
+  const shown = headline(brand.name);
+  const words = halves(upper(shown));
+  const label = (
+    line: string,
+    x: number,
+    y: number,
+    width: number,
+    colors: readonly [string, string],
+  ) => {
+    const size = Math.min(58, (width - 28) / (0.66 * line.length));
+    const height = size * 1.22;
+    return [
+      h.layer(
+        Bar(h, { ...at(x + 5, y + 5, width, height), background: colors[0] }),
+        Bar(h, { ...at(x, y, width, height), background: colors[1] }),
+      ),
+      h.view
+        .style({ ...at(x, y, width, height), justify: "center", padding: [0, 14, 0, 14] })
+        .children(
+          h.text
+            .style({
+              family: "Geist",
+              fontWeight: 700,
+              fontSize: size,
+              lineHeight: 1,
+              letterSpacing: -size * 0.03,
+              color: contrastRatio(colors[1], WHITE) >= 2.6 ? WHITE : ink.night,
+              fitSingleLine: true,
+              fitMinScale: 0.2,
+            })
+            .children(line),
+        ),
+      height,
+    ] satisfies [unknown, unknown, number];
+  };
+  const upperBox = label(words[0] ?? shown, EDGE + 14, 196, 464, [second, first]);
+  const lowerBox =
+    words[1] === undefined
+      ? undefined
+      : label(words[1], WIDE - EDGE - 14 - 464, 196 + upperBox[2] + 8, 464, [first, second]);
+  const base = 196 + upperBox[2] + 8 + (lowerBox?.[2] ?? 0);
   return {
-    margins: [84, SIDE, 34, SIDE],
-    firstMargins: [352, SIDE, 34, SIDE],
+    margins: [92, SIDE, 34, SIDE],
+    firstMargins: [base + (shown === brand.name ? 62 : 84), SIDE, 34, SIDE],
     bands: [
       h.firstBackground(
         h.layer(
-          ...plates,
-          Lines(h, at(SIDE, 222, INNER + 2, 70), Misregister({ size: [INNER, 66], colors: [second, first] })),
+          Lines(h, at(WIDE - EDGE - 250, EDGE, 250, 250), [
+            { kind: "ellipse", center: [125, 125], radius: 125, paint: { fill: second } },
+          ]),
+          plate(EDGE, EDGE + 6, second, 75, 0.24, false),
+          plate(EDGE + 10, EDGE, first, 15, 0.1, true),
+          grain(EDGE, EDGE, FULL, tall + 6),
+          Lines(
+            h,
+            at(EDGE + 6, EDGE + 6, FULL - 12, base + 26),
+            RegistrationMarks({ size: [FULL - 12, base + 26], color: BLACK, arm: 6, ring: 3.2 }),
+          ),
+          upperBox[0],
+          upperBox[1],
+          lowerBox?.[0],
+          lowerBox?.[1],
+          loose(EDGE + 14 + 464 + 13, 196, first),
+          loose(EDGE + 14 + 464 + 22, 205, second),
+          loose(EDGE + 14 + 464 + 40, 196, second),
+          loose(WIDE - EDGE - 14 - 464 - 22, base - 9, first),
+          loose(WIDE - EDGE - 14 - 464 - 31, base - 18, second),
+          loose(WIDE - EDGE - 14 - 464 - 49, base - 9, first),
           h.view
-            .style({ ...at(SIDE, 222, INNER, 66), justify: "center", padding: [0, 16, 0, 16] })
+            .style({ ...put(SIDE, base + 22, INNER - 150), gap: 2 })
             .children(
-              Title(h, brand, 40, INNER - 32, {
-                family: "Geist",
-                letterSpacing: -1.1,
-                color: WHITE,
-              }),
+              LegalName(h, brand, shown, { fontWeight: 600 }),
+              Tagline(h, brand, { fontSize: 9.5, color: "ink" }),
             ),
-          loose(WIDE - SIDE - 5.7, 296, second),
-          loose(WIDE - SIDE - 11.4, 301.7, first),
-          loose(WIDE - SIDE - 22.8, 296, first),
-          loose(SIDE - 11.4, 222, second),
-          loose(SIDE - 17.1, 233.4, first),
-          Tagline(h, brand, { ...put(SIDE, 302, INNER - 190), fontSize: 9.5, color: "ink" }),
-          Plate(h, brand, WIDE - SIDE - 170, 300, 130, 30),
+          Plate(h, brand, WIDE - SIDE - 130, base + 18, 130, 30),
         ),
       ),
       h.background(
         h.layer(
-          Lines(h, at(SIDE, 34, 222, 26), Misregister({ size: [220, 22], colors: [second, first], offset: [1.4, 1.4] })),
-          Running(h, brand, {
-            ...put(SIDE + 8, 41, 204),
-            color: WHITE,
-            fitSingleLine: true,
-            fitMinScale: 0.4,
-          }),
-          loose(SIDE + 228, 34, second),
-          loose(SIDE + 233.7, 39.7, first),
+          Lines(
+            h,
+            at(SIDE, 30, 266, 32),
+            Misregister({ size: [260, 26], colors: [second, first], offset: [3, 3] }),
+          ),
+          h.text
+            .style({
+              ...put(SIDE + 10, 37.5, 240),
+              family: "Geist",
+              color: WHITE,
+              fontWeight: 700,
+              fontSize: 9.5,
+              letterSpacing: 0.6,
+              fitSingleLine: true,
+              fitMinScale: 0.4,
+            })
+            .children(upper(shown)),
+          loose(SIDE + 272, 30, second),
+          loose(SIDE + 281, 39, first),
+          loose(SIDE + 299, 30, first),
+          Lines(h, at(WIDE - SIDE - 30, 28, 30, 30), [
+            { kind: "ellipse", center: [15, 15], radius: 15, paint: { fill: second } },
+            {
+              kind: "ellipse",
+              center: [9, 19],
+              radius: 11,
+              paint: { fill: first, blend: "multiply" },
+            },
+          ]),
         ),
       ),
       h.firstHeader.style({ margin: [0, 0, 22, 0] }).children(Meta(h, brand)),

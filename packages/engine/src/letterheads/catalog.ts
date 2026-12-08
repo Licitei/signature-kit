@@ -11,9 +11,9 @@ import { charfield } from "./charfield.js";
 import { command } from "./command.js";
 import { datasheet } from "./datasheet.js";
 import { dotseal } from "./dotseal.js";
-import { editorial } from "./editorial.js";
 import { emblem } from "./emblem.js";
 import { figure } from "./figure.js";
+import { gazette } from "./gazette.js";
 import { glyphband } from "./glyphband.js";
 import { hatchrule } from "./hatchrule.js";
 import { horizon } from "./horizon.js";
@@ -42,7 +42,7 @@ export const ArtDesign = Schema.Literals([
   "datasheet",
   "monogram",
   "bitmap",
-  "editorial",
+  "gazette",
   "horizon",
   "blocks",
   "riso",
@@ -65,7 +65,7 @@ export const PhotoDesign = Schema.Literals([
   "chapada",
   "emblem",
   "bitmap",
-  "editorial",
+  "gazette",
   "riso",
   "cartridge",
 ]);
@@ -85,7 +85,7 @@ const frames: {
   datasheet,
   monogram,
   bitmap,
-  editorial,
+  gazette,
   horizon,
   blocks,
   riso,

@@ -194,7 +194,7 @@ it.effect.skipIf(!available)("keeps a full-width procedural band small", () =>
         [
           Dither(
             {
-              source: { kind: "ridges", seed: 7, layers: 4, sky: 0.26, light: 1 },
+              source: { kind: "noise", seed: 7, scale: 120, octaves: 4, bands: 6 },
               palette: ["#071c26", "#0b5275", "#f66013", "#ffffff"],
               cell: 1.3,
               fade: { from: 0.6, to: 0.98 },
