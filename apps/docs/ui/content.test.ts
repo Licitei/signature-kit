@@ -71,7 +71,7 @@ describe("Effect UI content", () => {
       "Referência",
     ]);
     const links = groups.flatMap((group) => group.links);
-    expect(links).toHaveLength(13);
+    expect(links).toHaveLength(14);
     expect(links.some((link) => link.href === "/docs/pdf/compose")).toBe(true);
     expect(links.some((link) => link.href === "/docs/signing/batch")).toBe(true);
     expect(links.every((link) => !/^\/(en-US|pt-BR)\//.test(link.href))).toBe(true);
