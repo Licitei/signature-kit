@@ -93,6 +93,12 @@
   },
   "nx": {
     "targets": {
+      "build": {
+        "cache": false,
+        "options": {
+          "command": "rm -rf dist .cache/tsbuildinfo.json && tsc --build tsconfig.json"
+        }
+      },
       "npm-publish": {
         "executor": "nx:run-commands",
         "options": {
