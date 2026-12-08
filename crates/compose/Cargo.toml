@@ -12,7 +12,10 @@ rust-version = "1.92"
 publish = false
 
 [features]
-graphics = []
+default = ["photo"]
+graphics = ["typography"]
+photo = []
+typography = []
 
 [dependencies]
 signature-kit-font = { path = "../font" }

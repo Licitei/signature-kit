@@ -47,7 +47,18 @@ const FontStyle = Schema.Literals(["normal", "italic"]);
 const Weight = Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 900 }));
 export const TextDecoration = Schema.Literals(["underline", "lineThrough"]);
 const Hex = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
-export const LinkUri = Printable.check(Schema.isPattern(/^(https?:\/\/|mailto:|tel:).+$/));
+export const AnchorId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/));
+export const LinkUri = Printable.check(
+  Schema.isPattern(/^(?:(?:https?:\/\/|mailto:|tel:).+|#[A-Za-z0-9_.:-]{1,128})$/),
+);
+export const Language = Schema.Literals(["pt-BR", "en-US"]);
+export type Language = typeof Language.Type;
+export const NumericVariant = Schema.Literals([
+  "tabular-nums",
+  "proportional-nums",
+  "oldstyle-nums",
+  "lining-nums",
+]);
 
 export const TextStyleSchema = Schema.Struct({
   color: Schema.optional(Color),
@@ -59,6 +70,14 @@ export const TextStyleSchema = Schema.Struct({
     Schema.Finite.check(Schema.isBetween({ minimum: -3, maximum: 20 })),
   ),
   textDecoration: Schema.optional(TextDecoration),
+  baselineShift: Schema.optional(
+    Schema.Finite.check(Schema.isBetween({ minimum: -100, maximum: 100 })),
+  ),
+  fontKerning: Schema.optional(Schema.Literals(["normal", "none"])),
+  fontVariantCaps: Schema.optional(Schema.Literals(["normal", "small-caps", "all-small-caps"])),
+  fontVariantLigatures: Schema.optional(Schema.Literals(["none", "common-ligatures"])),
+  fontVariantNumeric: Schema.optional(Schema.Array(NumericVariant)),
+  lang: Schema.optional(Language),
 });
 export type TextStyle = typeof TextStyleSchema.Type;
 
@@ -99,6 +118,8 @@ export const StyleSchema = Schema.Struct({
   width: Schema.optional(Dimension),
   wrap: Schema.optional(Schema.Boolean),
   fitSingleLine: Schema.optional(Schema.Boolean),
+  hyphens: Schema.optional(Schema.Literals(["auto", "manual"])),
+  textWrap: Schema.optional(Schema.Literals(["wrap", "pretty"])),
 });
 export type Style = typeof StyleSchema.Type;
 
@@ -112,7 +133,23 @@ const Control = Schema.Struct({
   kind: Schema.Literals(["hardBreak", "softBreak", "pageNumber", "totalPages"]),
   style: Schema.optional(TextStyleSchema),
 });
-export const Inline = Schema.Union([Schema.String, Span, Control]);
+const PageReference = Schema.Struct({
+  kind: Schema.Literal("pageRef"),
+  target: AnchorId,
+  style: Schema.optional(TextStyleSchema),
+});
+const Leader = Schema.Struct({
+  kind: Schema.Literal("leader"),
+  character: Schema.optional(Schema.String.check(Schema.isPattern(/^[^\s]$/u))),
+  style: Schema.optional(TextStyleSchema),
+});
+const FootnoteText = Schema.Union([Schema.String, Span]);
+const Footnote = Schema.Struct({
+  kind: Schema.Literal("footnote"),
+  content: Schema.Array(FootnoteText).check(Schema.isMinLength(1)),
+  style: Schema.optional(TextStyleSchema),
+});
+export const Inline = Schema.Union([Schema.String, Span, Control, PageReference, Leader, Footnote]);
 export type Inline = typeof Inline.Type;
 
 const Point = Schema.Tuple([Measure, Measure]);
@@ -359,6 +396,65 @@ export const ListMarker = Schema.Literals([
   "none",
 ]);
 export type ListMarker = typeof ListMarker.Type;
+const startsWith = (bytes: Uint8Array, signature: readonly number[], offset = 0) =>
+  signature.every((value, index) => bytes[offset + index] === value);
+export const PhotoFormat = Schema.Literals(["jpeg", "png", "webp"]);
+export type PhotoFormat = typeof PhotoFormat.Type;
+export const detectPhotoFormat = (bytes: Uint8Array): PhotoFormat | undefined =>
+  startsWith(bytes, [0xff, 0xd8, 0xff])
+    ? "jpeg"
+    : startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      ? "png"
+      : startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) &&
+          startsWith(bytes, [0x57, 0x45, 0x42, 0x50], 8)
+        ? "webp"
+        : undefined;
+export const PhotoSource = Schema.Struct({
+  bytes: Schema.Uint8Array,
+  format: PhotoFormat,
+}).check(
+  Schema.makeFilter((source: { readonly bytes: Uint8Array; readonly format: PhotoFormat }) =>
+    detectPhotoFormat(source.bytes) === source.format
+      ? true
+      : "Photo bytes do not carry the signature of the declared format",
+  ),
+);
+export type PhotoSource = typeof PhotoSource.Type;
+const Signed = Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 1 }));
+export const PhotoFocus = Schema.Struct({ x: Ratio, y: Ratio });
+export type PhotoFocus = typeof PhotoFocus.Type;
+export const PhotoAdjustments = Schema.Struct({
+  exposure: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -4, maximum: 4 }))),
+  brightness: Schema.optional(Signed),
+  contrast: Schema.optional(Signed),
+  gamma: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 10 }))),
+  levels: Schema.optional(Schema.Struct({ black: Ratio, white: Ratio })),
+  curve: Schema.optional(
+    Schema.Array(Schema.Struct({ x: Ratio, y: Ratio })).check(Schema.isMaxLength(16)),
+  ),
+  saturation: Schema.optional(Signed),
+  grayscale: Schema.optional(Schema.Boolean),
+  sharpen: Schema.optional(
+    Schema.Struct({
+      amount: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 4 })),
+      radius: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.5, maximum: 8 }))),
+    }),
+  ),
+  edges: Schema.optional(Ratio),
+  blur: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 16 }))),
+  vignette: Schema.optional(Schema.Struct({ amount: Ratio, softness: Schema.optional(Ratio) })),
+  posterize: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 64 }))),
+  tone: Schema.optional(Schema.Array(Color).check(Schema.isMinLength(2), Schema.isMaxLength(3))),
+});
+export type PhotoAdjustments = typeof PhotoAdjustments.Type;
+export const PhotoPlacement = Schema.Struct({
+  fit: Schema.optional(Schema.Literals(["cover", "contain"])),
+  focus: Schema.optional(PhotoFocus),
+  dpi: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 36, maximum: 1200 }))),
+  quality: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+  adjustments: Schema.optional(PhotoAdjustments),
+});
+export type PhotoPlacement = typeof PhotoPlacement.Type;
 const ListFields = {
   ...StyleField,
   kind: Schema.Literal("list"),
@@ -375,6 +471,12 @@ const Leaf = Schema.Union([
     bytes: Schema.Uint8Array,
     fit: Schema.Literals(["contain", "cover"]),
   }),
+  Schema.Struct({
+    ...StyleField,
+    ...PhotoPlacement.fields,
+    kind: Schema.Literal("photo"),
+    source: PhotoSource,
+  }),
   Schema.Struct({ ...StyleField, kind: Schema.Literal("shape"), path: Schema.Array(PathCommand) }),
   Schema.Struct({
     ...StyleField,
@@ -383,6 +485,23 @@ const Leaf = Schema.Union([
     name: Printable.check(Schema.isPattern(/^[^.]{1,160}$/)),
   }),
   Schema.Struct({ ...StyleField, kind: Schema.Literal("pageBreak") }),
+  Schema.Struct({
+    ...StyleField,
+    kind: Schema.Literal("mark"),
+    id: AnchorId,
+    level: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }))),
+    title: Schema.optional(Printable),
+  }),
+  Schema.Struct({
+    ...StyleField,
+    kind: Schema.Literal("field"),
+    fieldType: Schema.Literals(["text", "checkbox"]),
+    name: Printable.check(Schema.isPattern(/^[^.]{1,160}$/)),
+    value: Schema.optional(Printable),
+    checked: Schema.optional(Schema.Boolean),
+    multiline: Schema.optional(Schema.Boolean),
+    fontSize: Schema.optional(Positive.check(Schema.isLessThanOrEqualTo(72))),
+  }),
   Schema.Struct({
     ...StyleField,
     kind: Schema.Literal("svg"),
@@ -417,8 +536,17 @@ const Leaf = Schema.Union([
   }),
 ]);
 
+const ColumnsFields = {
+  ...StyleField,
+  kind: Schema.Literal("columns"),
+  count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 })),
+  columnGap: Schema.optional(Space),
+  balance: Schema.optional(Schema.Boolean),
+};
+
 export type ComposeNode =
   | typeof Leaf.Type
+  | (Schema.Struct.Type<typeof ColumnsFields> & { readonly children: readonly ComposeNode[] })
   | (Schema.Struct.Type<typeof ViewFields> & { readonly children: readonly ComposeNode[] })
   | (Schema.Struct.Type<typeof TableFields> & {
       readonly header: readonly ComposeNode[];
@@ -429,7 +557,7 @@ export type ComposeNode =
   | (Schema.Struct.Type<typeof ClipFields> & { readonly children: readonly ComposeNode[] })
   | (Schema.Struct.Type<typeof ListFields> & { readonly items: readonly ComposeNode[] });
 
-export const NodeSchema = Schema.Union([
+export const NodeSchema: Schema.Codec<ComposeNode> = Schema.Union([
   Leaf,
   Schema.Struct({
     ...ViewFields,
@@ -455,6 +583,10 @@ export const NodeSchema = Schema.Union([
   Schema.Struct({
     ...ListFields,
     items: Schema.Array(Schema.suspend((): Schema.Codec<ComposeNode> => NodeSchema)),
+  }),
+  Schema.Struct({
+    ...ColumnsFields,
+    children: Schema.Array(Schema.suspend((): Schema.Codec<ComposeNode> => NodeSchema)),
   }),
 ]);
 
@@ -482,11 +614,23 @@ export const DocumentSchema = Schema.Struct({
 });
 export type ComposeDocument = typeof DocumentSchema.Type;
 
+const PdfDate = Schema.String.check(Schema.isPattern(/^D:\d{14}Z$/));
 export const ComposeMetadata = Schema.Struct({
   title: Schema.optional(Schema.String),
   author: Schema.optional(Schema.String),
-  createdAt: Schema.optional(Schema.String.check(Schema.isPattern(/^D:\d{14}Z$/))),
+  createdAt: Schema.optional(PdfDate),
+  subject: Schema.optional(Schema.String),
+  keywords: Schema.optional(Schema.Array(Printable)),
+  language: Schema.optional(Language),
 });
+export const ComposeAttachment = Schema.Struct({
+  name: Printable.check(Schema.isPattern(/^[^/\\]{1,160}$/)),
+  bytes: Schema.Uint8Array,
+  mediaType: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/)),
+  description: Schema.optional(Printable),
+  modifiedAt: Schema.optional(PdfDate),
+});
+export type ComposeAttachment = typeof ComposeAttachment.Type;
 export const ComposeFont = Schema.Struct({
   family: Schema.NonEmptyString,
   weight: Weight,
@@ -507,6 +651,7 @@ export const ThemeSchema = Schema.Struct({
 export type Theme = typeof ThemeSchema.Type;
 
 export const ComposeOptionsSchema = Schema.Struct({
+  attachments: Schema.optional(Schema.Array(ComposeAttachment).check(Schema.isMaxLength(64))),
   fonts: Schema.optional(Schema.Array(ComposeFont).check(Schema.isMaxLength(60))),
   metadata: Schema.optional(ComposeMetadata),
   theme: Schema.optional(ThemeSchema),

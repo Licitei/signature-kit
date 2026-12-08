@@ -21,10 +21,11 @@ signing = ["pdf-abi", "compose"]
 tools = ["pdf-abi"]
 pdf = ["tools"]
 compose = ["dep:signature-kit-compose"]
-graphics = ["compose", "signature-kit-compose/graphics"]
+full = ["compose", "signature-kit-compose/graphics", "signature-kit-compose/typography"]
+photo = ["full", "signature-kit-compose/photo"]
 
 [dependencies]
-signature-kit-compose = { path = "../compose", optional = true }
+signature-kit-compose = { path = "../compose", optional = true, default-features = false }
 signature-kit-pdf-core = { path = "../pdf", optional = true }
 
 [lints]

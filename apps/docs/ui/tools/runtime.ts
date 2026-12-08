@@ -57,6 +57,7 @@ export class ChosenFiles extends Context.Service<
   {
     readonly put: (slot: string, file: File) => Effect.Effect<void>;
     readonly get: (slot: string) => Effect.Effect<Option.Option<File>>;
+    readonly drop: (slot: string) => Effect.Effect<void>;
   }
 >()("docs/ChosenFiles") {
   static readonly layer = Layer.effect(
@@ -66,6 +67,7 @@ export class ChosenFiles extends Context.Service<
       return {
         put: (slot, file) => Ref.update(files, HashMap.set(slot, file)),
         get: (slot) => Ref.get(files).pipe(Effect.map(HashMap.get(slot))),
+        drop: (slot) => Ref.update(files, HashMap.remove(slot)),
       };
     }),
   );

@@ -12,8 +12,8 @@ enum LocaFormat {
 
 #[derive(Debug, Default)]
 pub struct GlyphSet {
-    chars: BTreeMap<char, u16>,
-    entries: Vec<(char, u16)>,
+    cids: BTreeMap<u16, Vec<(String, u16)>>,
+    entries: Vec<(String, u16)>,
 }
 
 #[derive(Debug)]
@@ -28,14 +28,23 @@ pub struct Subset {
 
 impl GlyphSet {
     #[inline]
-    pub fn cid(&mut self, character: char, glyph: u16) -> Option<u16> {
-        if let Some(cid) = self.chars.get(&character) {
-            return Some(*cid);
+    pub fn cid(&mut self, text: &str, glyph: u16) -> Option<u16> {
+        if text.is_empty() || text.chars().nth(16).is_some() {
+            return None;
         }
-
+        if let Some(cid) = self
+            .cids
+            .get(&glyph)
+            .and_then(|known| known.iter().find(|entry| entry.0 == text))
+        {
+            return Some(cid.1);
+        }
         let cid = u16::try_from(self.entries.len().checked_add(1)?).ok()?;
-        let _previous: Option<u16> = self.chars.insert(character, cid);
-        self.entries.push((character, glyph));
+        self.cids
+            .entry(glyph)
+            .or_default()
+            .push((String::from(text), cid));
+        self.entries.push((String::from(text), glyph));
         Some(cid)
     }
 
@@ -76,14 +85,11 @@ impl GlyphSet {
             .table(*b"head")
             .and_then(|table| read_u32(table, 8))
             .unwrap_or_default();
-        let mut hash = self
-            .entries
-            .iter()
-            .fold(checksum, |tag, &(character, glyph)| {
-                tag.wrapping_mul(16_777_619)
-                    ^ u32::from(character).rotate_left(16)
-                    ^ u32::from(glyph)
-            });
+        let mut hash = self.entries.iter().fold(checksum, |tag, (text, glyph)| {
+            text.chars().fold(tag, |hash, character| {
+                hash.wrapping_mul(16_777_619) ^ u32::from(character).rotate_left(16)
+            }) ^ u32::from(*glyph)
+        });
         let mut tag = [b'A'; 6];
         for letter in &mut tag {
             *letter = letter.saturating_add(
@@ -95,19 +101,19 @@ impl GlyphSet {
     }
 }
 
-fn to_unicode(entries: &[(char, u16)]) -> Option<String> {
+fn to_unicode(entries: &[(String, u16)]) -> Option<String> {
     let mut result = String::from(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /SignatureKit-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
     );
     for (index, chunk) in entries.chunks(100).enumerate() {
         writeln!(result, "{} beginbfchar", chunk.len()).ok()?;
-        for (offset, &(character, _)) in chunk.iter().enumerate() {
+        for (offset, (text, _)) in chunk.iter().enumerate() {
             let cid = index
                 .saturating_mul(100)
                 .saturating_add(offset)
                 .saturating_add(1);
             write!(result, "<{cid:04X}> <").ok()?;
-            for unit in character.encode_utf16(&mut [0_u16; 2]) {
+            for unit in text.encode_utf16() {
                 write!(result, "{unit:04X}").ok()?;
             }
             result.push_str(">\n");
@@ -118,7 +124,7 @@ fn to_unicode(entries: &[(char, u16)]) -> Option<String> {
     Some(result)
 }
 
-fn subset_glyf(face: &Face<'_>, entries: &[(char, u16)], name: &str) -> Option<Vec<u8>> {
+fn subset_glyf(face: &Face<'_>, entries: &[(String, u16)], name: &str) -> Option<Vec<u8>> {
     let mut head = face.table(*b"head")?.to_vec();
     let format = if read_u16(&head, 50)? == 0 {
         LocaFormat::Short
@@ -176,9 +182,16 @@ fn subset_glyf(face: &Face<'_>, entries: &[(char, u16)], name: &str) -> Option<V
     encode_sfnt(&tables)
 }
 
-fn subset_cmap(entries: &[(char, u16)]) -> Option<Vec<u8>> {
-    let mut groups = entries.to_vec();
-    groups.sort_unstable();
+fn subset_cmap(entries: &[(String, u16)]) -> Option<Vec<u8>> {
+    let mut groups: Vec<(char, u16)> = Vec::with_capacity(entries.len());
+    for (text, glyph) in entries {
+        let mut chars = text.chars();
+        if let (Some(character), None) = (chars.next(), chars.next())
+            && let Err(at) = groups.binary_search_by_key(&character, |entry| entry.0)
+        {
+            groups.insert(at, (character, *glyph));
+        }
+    }
     let count = u32::try_from(groups.len()).ok()?;
     let mut bytes = Vec::new();
     for word in [0_u16, 1, 3, 10] {
@@ -323,8 +336,8 @@ mod tests {
             let face = Face::parse(bytes)?;
             let mut glyphs = GlyphSet::default();
             let glyph = face.glyph('\u{e7}')?;
-            let cid = glyphs.cid('\u{e7}', glyph)?;
-            let supplementary = glyphs.cid('\u{1F642}', glyph)?;
+            let cid = glyphs.cid("\u{e7}", glyph)?;
+            let supplementary = glyphs.cid("\u{1F642}", glyph)?;
             let subset = glyphs.subset(&face, "SIGKIT+Test")?;
             let smaller = Face::parse(&subset.program)?;
             let cmap = str::from_utf8(&subset.cmap).ok()?;
@@ -339,5 +352,70 @@ mod tests {
             ))
         };
         assert_eq!(round_trip(), Some((1, 2, true, true, true, true, true)));
+    }
+}
+
+#[cfg(test)]
+mod ligature_tests {
+    use core::str;
+
+    use super::*;
+    use crate::cff::{Index, dict_values, parse_dict};
+
+    fn round_trip(bytes: &[u8]) -> Option<(bool, bool, bool, bool, bool)> {
+        let face = Face::parse(bytes)?;
+        let eff = face.glyph('f')?;
+        let dot = face.glyph('i')?;
+        let (ligature, consumed) = face.ligature(&face.substitutions(), *b"liga", &[eff, dot])?;
+        let mut glyphs = GlyphSet::default();
+        let first = glyphs.cid("f", eff)?;
+        let joined = glyphs.cid("fi", ligature)?;
+        let again = glyphs.cid("fi", ligature)?;
+        let subset = glyphs.subset(&face, "SIGKIT+Ligature")?;
+        let cmap = str::from_utf8(&subset.cmap).ok()?;
+        let width = face.width(ligature)?;
+        let kept = if subset.cff {
+            let program = &subset.program;
+            let names = Index::parse(program, usize::from(*program.get(2)?))?;
+            let tops = Index::parse(program, names.end())?;
+            let top = parse_dict(tops.get(program, 0)?);
+            let at = *dict_values(&top, 17)?.first()?;
+            let charstrings = Index::parse(program, format!("{at:.0}").parse().ok()?)?;
+            charstrings.count() == 3
+        } else {
+            let smaller = Face::parse(&subset.program)?;
+            smaller.glyph('f') == Some(eff) && smaller.width(ligature)?.to_bits() == width.to_bits()
+        };
+        Some((
+            consumed == 2 && first == 1 && joined == 2 && again == 2,
+            cmap.contains("<0002> <00660069>"),
+            cmap.contains("<0001> <0066>"),
+            subset.widths.get(1).map(|value| value.to_bits()) == Some(width.to_bits()),
+            kept,
+        ))
+    }
+
+    #[test]
+    fn ligatures_keep_glyph_data_and_multi_character_unicode() {
+        let glyf = include_bytes!("../../../packages/engine/assets/fonts/IBMPlexSerif-Regular.ttf");
+        let cff = include_bytes!("../../../packages/engine/assets/fonts/IBMPlexSans-Italic.otf");
+        assert_eq!(round_trip(glyf), Some((true, true, true, true, true)));
+        assert_eq!(round_trip(cff), Some((true, true, true, true, true)));
+    }
+
+    #[test]
+    fn same_glyph_with_two_texts_keeps_two_cids_and_one_cmap_entry() {
+        let check = || {
+            let bytes =
+                include_bytes!("../../../packages/engine/assets/fonts/IBMPlexSans-Regular.ttf");
+            let face = Face::parse(bytes)?;
+            let space = face.glyph(' ')?;
+            let mut glyphs = GlyphSet::default();
+            let plain = glyphs.cid(" ", space)?;
+            let hard = glyphs.cid("\u{a0}", space)?;
+            let cmap = subset_cmap(&glyphs.entries)?;
+            Some((plain, hard, glyphs.cid("", space), cmap.len()))
+        };
+        assert_eq!(check(), Some((1, 2, None, 16 + 12 + 24)));
     }
 }

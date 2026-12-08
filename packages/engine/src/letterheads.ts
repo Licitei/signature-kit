@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Hex } from "effect/encoding";
 import type { Theme } from "./compose.js";
+import { PhotoAdjustments, PhotoFocus, PhotoSource } from "./composition/config.js";
 import { FontFamily } from "./fonts.js";
 
 const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
@@ -49,12 +50,20 @@ export const BrandTypography = Schema.Struct({
   heading: Schema.optional(FontFamily),
   body: Schema.optional(FontFamily),
 });
+export const BrandPhoto = Schema.Struct({
+  source: PhotoSource,
+  focus: Schema.optional(PhotoFocus),
+  adjustments: Schema.optional(PhotoAdjustments),
+  credit: Schema.optional(Schema.NonEmptyString),
+});
+export type BrandPhoto = typeof BrandPhoto.Type;
 export const Brand = Schema.Struct({
   name: Schema.NonEmptyString,
   cnpj: Schema.optional(Cnpj),
   address: Schema.optional(Schema.NonEmptyString),
   contact: Schema.optional(BrandContact),
   logo: Schema.optional(BrandLogo),
+  photo: Schema.optional(BrandPhoto),
   colors: Schema.optional(BrandColors),
   typography: Schema.optional(BrandTypography),
   tagline: Schema.optional(Schema.NonEmptyString),
