@@ -31,7 +31,7 @@ pub(crate) struct Dither {
     pub(crate) angle: f64,
     pub(crate) blend: u8,
     pub(crate) cell: f64,
-    pub(crate) fade: Option<[f64; 3]>,
+    pub(crate) fade: Option<[[f64; 3]; 2]>,
     pub(crate) knockout: bool,
     pub(crate) method: u8,
     pub(crate) palette: Vec<u32>,
@@ -132,7 +132,7 @@ impl Dither {
     }
 
     fn dissolve(&self, indices: &mut [u8], grid: Grid) {
-        let Some([angle, from, to]) = self.fade else {
+        let Some([[angle, from, to], [round, wide, tall]]) = self.fade else {
             return;
         };
         let paper = level(f64::from(
@@ -146,7 +146,12 @@ impl Dither {
             let row = at.checked_div(grid.columns).unwrap_or_default();
             let fx = (float(column) + 0.5_f64) * grid.cell / grid.width;
             let fy = (float(row) + 0.5_f64) * grid.rise / grid.height;
-            let along = ((fx - 0.5_f64) * cos + (fy - 0.5_f64) * sin) / extent + 0.5_f64;
+            let along = if round > 0.0_f64 {
+                let (dx, dy) = ((fx - angle) / wide, (fy - round + 1.0_f64) / tall);
+                (dx * dx + dy * dy).sqrt()
+            } else {
+                ((fx - 0.5_f64) * cos + (fy - 0.5_f64) * sin) / extent + 0.5_f64
+            };
             let amount = ((along - from) / span).clamp(0.0_f64, 1.0_f64);
             let eased = amount * amount * (3.0_f64 - 2.0_f64 * amount);
             if eased > blue(column.saturating_add(19), row.saturating_add(37)) {
@@ -383,7 +388,10 @@ fn raster(reader: &mut Reader<'_>) -> Option<Dither> {
     let tone = tone(reader)?;
     let fade = match reader.byte()? {
         0 => None,
-        1 => Some([reader.number()?, reader.number()?, reader.number()?]),
+        1 => {
+            let mut triple = || Some([reader.number()?, reader.number()?, reader.number()?]);
+            Some([triple()?, triple()?])
+        }
         _ => return None,
     };
     let knockout = reader.byte()? != 0;
@@ -636,7 +644,7 @@ mod tests {
     fn fades_dissolve_into_the_last_palette_entry() {
         let mut dither = linear(3, vec![0, 0x0000_00ff, 0x00ff_ffff]);
         dither.tone = [-1.0_f64, 0.0_f64, 1.0_f64];
-        dither.fade = Some([90.0_f64, 0.25_f64, 0.75_f64]);
+        dither.fade = Some([[90.0_f64, 0.25_f64, 0.75_f64], [0.0_f64, 1.0_f64, 1.0_f64]]);
         let raster = dither.raster(32.0_f64, 32.0_f64, EMPTY).unwrap();
         assert!(raster.data.iter().take(64).all(|byte| *byte == 0));
         assert!(raster.data.iter().skip(192).all(|byte| *byte == 0xaa));
@@ -645,6 +653,24 @@ mod tests {
                 .data
                 .iter()
                 .all(|byte| byte & 0x55 == 0 || byte & 0xaa != 0)
+        );
+    }
+
+    #[test]
+    fn round_fades_dissolve_outward_from_their_centre() {
+        let mut dither = linear(3, vec![0, 0x00ff_ffff]);
+        dither.tone = [-1.0_f64, 0.0_f64, 1.0_f64];
+        dither.fade = Some([[0.5_f64, 0.25_f64, 0.5_f64], [2.0_f64, 1.0_f64, 1.0_f64]]);
+        let raster = dither.raster(32.0_f64, 32.0_f64, EMPTY).unwrap();
+        assert_eq!((raster.bits, raster.data.len()), (1, 128));
+        assert!(raster.data.iter().take(64).all(|byte| *byte == 0xff));
+        assert!(raster.data.iter().skip(125).take(2).all(|byte| *byte == 0));
+        assert!(
+            raster
+                .data
+                .iter()
+                .skip(64)
+                .any(|byte| *byte != 0 && *byte != 0xff)
         );
     }
 

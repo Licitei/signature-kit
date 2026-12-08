@@ -484,9 +484,13 @@ class Encoder {
         if (node.fade === undefined) wire.byte(0);
         else {
           wire.byte(1);
-          wire.number(node.fade.angle ?? 90);
+          const round = "center" in node.fade ? node.fade : undefined;
+          wire.number("center" in node.fade ? node.fade.center[0] : (node.fade.angle ?? 90));
           wire.number(node.fade.from);
           wire.number(node.fade.to);
+          wire.number(round === undefined ? 0 : round.center[1] + 1);
+          wire.number(round?.radius?.[0] ?? 1);
+          wire.number(round?.radius?.[1] ?? 1);
         }
         wire.byte(node.knockout === true ? 1 : 0);
         wire.byte(BlendMode.literals.indexOf(node.blend ?? "normal"));
@@ -800,7 +804,7 @@ export const encodeComposition = Effect.fn(function* (
       if (first.background !== undefined) yield* encoder.node(first.background, {}, 0);
     }
     if (guard !== undefined) {
-      wire.number(guard.edge);
+      wire.number(guard.edge ?? -14_400);
       wire.number(guard.coverage ?? -1);
       encoder.graphics = true;
     }

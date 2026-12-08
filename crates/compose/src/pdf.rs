@@ -61,9 +61,9 @@ struct Writer<'data> {
     matrix: Matrix,
     opacities: BTreeMap<u16, u32>,
     pdf: Composition,
+    photos: Painter<'data>,
     #[cfg(feature = "graphics")]
     probe: Option<Probe>,
-    photos: Painter<'data>,
     resources: Resources,
     #[cfg(feature = "graphics")]
     surveys: Vec<(String, Survey)>,
@@ -612,11 +612,6 @@ impl Writer<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "graphics")]
-    fn settle(&mut self) -> Outcome<()> {
-        self.probe.take().map_or(Ok(()), |probe| probe.verdict())
-    }
-
     fn photo(
         &mut self,
         out: &mut String,
@@ -629,6 +624,11 @@ impl Writer<'_> {
                 .paint(&mut self.pdf, index, [area.width, area.height])?;
         paint_photo(out, height, area, reference, shown);
         Ok(())
+    }
+
+    #[cfg(feature = "graphics")]
+    fn settle(&mut self) -> Outcome<()> {
+        self.probe.take().map_or(Ok(()), |probe| probe.verdict())
     }
 
     fn text(
@@ -1078,9 +1078,9 @@ pub(crate) fn write(
         matrix: IDENTITY,
         opacities: BTreeMap::new(),
         pdf: Composition::default(),
+        photos,
         #[cfg(feature = "graphics")]
         probe: None,
-        photos,
         resources: Resources::default(),
         #[cfg(feature = "graphics")]
         surveys: Vec::new(),
@@ -1431,9 +1431,9 @@ mod tests {
             matrix: IDENTITY,
             opacities: BTreeMap::new(),
             pdf: Composition::default(),
+            photos: Painter::default(),
             #[cfg(feature = "graphics")]
             probe: None,
-            photos: Painter::default(),
             resources: Resources::default(),
             #[cfg(feature = "graphics")]
             surveys: Vec::new(),

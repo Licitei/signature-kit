@@ -480,6 +480,8 @@ const ToneFields = {
   gamma: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 10 }))),
   blend: Schema.optional(BlendMode),
 };
+const FadeAnchor = Schema.Finite.check(Schema.isBetween({ minimum: -0.9, maximum: 2 }));
+const FadeReach = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 4 }));
 const DitherFields = {
   ...ToneFields,
   source: DitherSource,
@@ -488,7 +490,17 @@ const DitherFields = {
   cell: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 200 }))),
   angle: Schema.optional(Degrees),
   period: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 2, maximum: 400 }))),
-  fade: Schema.optional(Schema.Struct({ angle: Schema.optional(Degrees), from: Ratio, to: Ratio })),
+  fade: Schema.optional(
+    Schema.Union([
+      Schema.Struct({ angle: Schema.optional(Degrees), from: Ratio, to: Ratio }),
+      Schema.Struct({
+        center: Schema.Tuple([FadeAnchor, FadeAnchor]),
+        radius: Schema.optional(Schema.Tuple([Positive, Positive])),
+        from: FadeReach,
+        to: FadeReach,
+      }),
+    ]),
+  ),
   knockout: Schema.optional(Schema.Boolean),
 };
 export const DitherArt = Schema.Struct(DitherFields);
@@ -622,7 +634,7 @@ export const FirstPageSchema = Schema.Struct({
 export type FirstPage = typeof FirstPageSchema.Type;
 
 export const PrintSafeSchema = Schema.Struct({
-  edge: Measure,
+  edge: Schema.optional(Measure),
   coverage: Schema.optional(Ratio),
 });
 export type PrintSafe = typeof PrintSafeSchema.Type;

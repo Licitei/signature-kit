@@ -486,7 +486,7 @@ impl<'data> Reader<'data> {
         } else {
             let edge = self.number()?;
             let coverage = self.number()?;
-            if edge < 0.0_f64 || coverage > 1.0_f64 {
+            if coverage > 1.0_f64 {
                 return None;
             }
             Some([edge, coverage])
@@ -653,7 +653,12 @@ mod tests {
                     Some([16.0_f64, -1.0_f64].map(f64::to_bits)),
                 ]
             );
-            let _negative = parse(&request(4, &[-1.0_f64, 0.08_f64])).unwrap_err();
+            let open_edge = request(4, &[-14_400.0_f64, 0.08_f64]);
+            let bleed = parse(&open_edge).unwrap();
+            assert_eq!(
+                bleed.sections.first().and_then(|section| section.guard),
+                Some([-14_400.0_f64, 0.08_f64])
+            );
             let _excess = parse(&request(4, &[16.0_f64, 1.5_f64])).unwrap_err();
         }
         assert_eq!(guarded.sections.len() + open.sections.len(), 2);

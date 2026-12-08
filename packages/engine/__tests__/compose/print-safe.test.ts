@@ -208,6 +208,18 @@ it.effect("keeps unguarded pages unchecked and validates the option", () =>
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("limits coverage alone so art can bleed off the page", () =>
+  Effect.gen(function* () {
+    const guard = { coverage: 0.08 };
+    const bleeding = [band(-3, -3, 601.28, 24), band(-3, 820.89, 601.28, 24)];
+    expect(isPdf(yield* render("A4", bleeding, guard))).toBe(true);
+    const failure = yield* render("A4", [screen(595.28, 841.89, 0)], guard).pipe(Effect.flip);
+    expect(failure.code).toBe("printCoverageExceeded");
+    const edged = yield* render("A4", bleeding, { edge, coverage: 0.08 }).pipe(Effect.flip);
+    expect(edged.code).toBe("printEdgeExceeded");
+  }).pipe(Effect.provide(layer)),
+);
+
 const view = (render: (h: H<never>) => PdfElement<never, never, "page">) =>
   component({
     name: "PrintSafeFixture",

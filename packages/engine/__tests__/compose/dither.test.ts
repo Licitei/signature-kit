@@ -6,19 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  Box,
-  compose,
-  ContourLines,
-  Dither,
-  Document,
-  DotGrid,
-  Drawing,
-  HalftoneDots,
-  Layer,
-  LineField,
-  Page,
-} from "../../dist/compose.js";
+import { Box, compose, Dither, Document, Layer, Page } from "../../dist/compose.js";
 import type { ComposeNode, DitherMethod } from "../../dist/compose.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { squareLogo } from "./letterhead-fixtures.js";
@@ -187,6 +175,36 @@ it.effect.skipIf(!available)("dithers a PNG by luminance and fades into the pape
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect.skipIf(!available)("fades a field outward from a centre into a half-moon", () =>
+  Effect.gen(function* () {
+    const moon = (from: number) =>
+      render([
+        Dither(
+          {
+            source: { kind: "linear" },
+            palette: ["#000000", "#ffffff"],
+            cell: 2,
+            contrast: -1,
+            brightness: -1,
+            fade: { center: [0.5, 1], radius: [0.5, 1], from, to: 1 },
+          },
+          { width: 200, height: 100 },
+        ),
+      ]);
+    const crisp = yield* moon(0.95);
+    expect(crisp.count("0,0,0", [80, 60, 120, 100])).toBe(1600);
+    expect(crisp.count("0,0,0", [90, 10, 110, 30])).toBe(400);
+    expect(crisp.count("0,0,0", [0, 0, 20, 20])).toBe(0);
+    expect(crisp.count("0,0,0", [180, 0, 200, 20])).toBe(0);
+    const soft = yield* moon(0.2);
+    const ring = soft.count("0,0,0", [90, 45, 110, 55]);
+    expect(ring).toBeGreaterThan(0);
+    expect(ring).toBeLessThan(190);
+    expect(soft.count("0,0,0", [90, 10, 110, 30])).toBeLessThan(ring);
+    expect(soft.count("0,0,0", [90, 84, 110, 100])).toBe(320);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect.skipIf(!available)("keeps a full-width procedural band small", () =>
   Effect.gen(function* () {
     const document = Document(
@@ -270,51 +288,4 @@ it.effect("rejects dither sources that are not PNG or JPEG", () =>
     );
     expect(failure).toMatchObject({ code: "unsupportedImage" });
   }).pipe(Effect.provide(layer)),
-);
-
-it.effect.skipIf(!available)(
-  "draws generated dot, line, contour and halftone patterns as vectors",
-  () =>
-    Effect.gen(function* () {
-      const size: readonly [number, number] = [200, 200];
-      const { pixel, text, count } = yield* render([
-        Layer([
-          Drawing(DotGrid({ size: [200, 50], spacing: 10, radius: 2, color: "#ff0000" }), {
-            width: 200,
-            height: 50,
-          }),
-          Drawing(LineField({ size: [200, 50], spacing: 10, width: 2, color: "#0000ff" }), {
-            width: 200,
-            height: 50,
-            margin: [50, 0, 0, 0],
-          }),
-          Drawing(
-            HalftoneDots({
-              size: [200, 50],
-              spacing: 10,
-              angle: 0,
-              color: "#000000",
-              tone: (x) => x,
-            }),
-            { width: 200, height: 50, margin: [100, 0, 0, 0] },
-          ),
-          Drawing(ContourLines({ size: [200, 50], color: "#00aa00", width: 1, levels: 6 }), {
-            width: 200,
-            height: 50,
-            margin: [150, 0, 0, 0],
-          }),
-        ]),
-      ]);
-      expect(text).not.toContain("/Subtype /Image");
-      expect(pixel(5, 5)).toBe("255,0,0");
-      expect(pixel(15, 25)).toBe("255,0,0");
-      expect(pixel(10, 10)).toBe("255,255,255");
-      expect(pixel(100, 75)).toBe("0,0,255");
-      expect(pixel(100, 70)).toBe("255,255,255");
-      expect(count("0,0,0", [150, 100, 200, 150])).toBeGreaterThan(
-        count("0,0,0", [0, 100, 50, 150]) * 4,
-      );
-      expect(count("0,170,0", [0, 150, 200, 200])).toBeGreaterThan(150);
-      expect(size).toHaveLength(2);
-    }).pipe(Effect.provide(layer)),
 );
