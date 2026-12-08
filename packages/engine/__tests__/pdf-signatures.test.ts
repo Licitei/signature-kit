@@ -23,7 +23,7 @@ import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.j
 import { badgeVariant, formatBadgeDocumentId } from "../src/signature-badge.js";
 import type { A1Hash } from "../src/a1-certificate.js";
 import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
-import type { PdfCoreEditOperation } from "../src/wasm/config.js";
+import type { PdfCoreEditOperation, PdfCoreNewSignatureFields } from "../src/wasm/config.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
@@ -827,6 +827,58 @@ describe("local PDF signatures", () => {
         yield* verifyIndependently(yield* documents.export(revision.handle), 2);
       }).pipe(Effect.provide(layer)),
     30_000,
+  );
+
+  it.effect(
+    "keeps every earlier signature valid across ten sequential signers",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(now.getTime());
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const verification = yield* PdfVerification;
+        const a1 = yield* A1Sessions;
+        const names = Array.from({ length: 10 }, (_, index) => `Signatario${index + 1}`);
+        const field = (index: number): PdfCoreNewSignatureFields[number] => ({
+          name: `Signatario${index + 1}`,
+          page: 0,
+          rect: [
+            32 + (index % 2) * 270,
+            28 + Math.floor(index / 2) * 60,
+            282 + (index % 2) * 270,
+            80 + Math.floor(index / 2) * 60,
+          ],
+        });
+        let revision = yield* pdf.addFields(yield* documents.open(yield* readPdfFixture()), [
+          field(0),
+          ...names.slice(1).map((_, index) => field(index + 1)),
+        ]);
+        for (const [index, name] of names.entries()) {
+          const session = yield* a1.open({
+            pfx: yield* fixture(index % 2 === 0 ? "ecpf" : "ecnpj"),
+            password,
+          });
+          const preparation = yield* pdf.prepare(revision, {
+            ...options(session, name),
+            field: { kind: "existing", name },
+            appearance: { kind: "badge" },
+          });
+          revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+          const report = yield* verification.verify(revision);
+          expect(report.signatures).toHaveLength(index + 1);
+          expect(
+            report.signatures.every(
+              ({ integrity, changes }) =>
+                integrity === "valid" && changes?.pageContentChanged !== true,
+            ),
+          ).toBe(true);
+          yield* TestClock.adjust("1 minute");
+        }
+        const fields = (yield* pdf.fields(revision)).fields;
+        expect(fields.filter(({ signature }) => signature !== undefined)).toHaveLength(10);
+        yield* verifyIndependently(yield* documents.export(revision.handle), 10);
+      }).pipe(Effect.provide(layer)),
+    60_000,
   );
 
   it.effect("adds the badge verification link only with the first signature", () =>

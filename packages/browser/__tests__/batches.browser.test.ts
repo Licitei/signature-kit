@@ -117,6 +117,71 @@ it("recovers committed receipts after a tab reload and enforces a same-origin ta
   await commands.runBatchResume();
 }, 120_000);
 
+it("resumes a cancelled batch of 120 under its resume id without signing twice", async () => {
+  const count = 120;
+  const resumeId = crypto.randomUUID();
+  const program = Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const session = yield* beginSession;
+    const reviewed = yield* prepareContracts(count, session, resumeId);
+    expect(reviewed.items.every(({ state }) => state === "ready")).toBe(true);
+    yield* client.confirmBatch(resumeId, yield* reviewedSelection(reviewed.items));
+    yield* client.batchEvents(resumeId).pipe(
+      Stream.takeUntil(
+        (event) => event._tag === "itemStateChanged" && event.item.state === "signed",
+      ),
+      Stream.runDrain,
+    );
+    yield* client.cancelBatch(resumeId);
+    yield* client.batchEvents(resumeId).pipe(Stream.runDrain);
+    const cancelled = yield* client.batchSnapshot(resumeId);
+    expect(cancelled.state).toBe("cancelled");
+    const committed = new Map<string, string>();
+    for (const { itemId, receipt } of cancelled.items) {
+      if (receipt !== undefined) committed.set(itemId, receipt.receiptId);
+    }
+    expect(committed.size).toBeGreaterThan(0);
+    expect(committed.size).toBeLessThan(count);
+    yield* client.releaseBatch(resumeId);
+
+    yield* collectSpans;
+    const resumed = yield* prepareContracts(count, session, resumeId);
+    expect(resumed.progress.signed).toBe(committed.size);
+    for (const [itemId, receiptId] of committed) {
+      expect(resumed.items.find((item) => item.itemId === itemId)?.receipt?.receiptId).toBe(
+        receiptId,
+      );
+    }
+    yield* client.confirmBatch(resumeId, yield* reviewedSelection(resumed.items));
+    yield* client.batchEvents(resumeId).pipe(Stream.runDrain);
+    const completed = yield* client.batchSnapshot(resumeId);
+    expect(completed.state).toBe("completed");
+    expect(completed.progress.signed).toBe(count);
+    const signs = (yield* collectSpans).filter(({ name }) => name === "local.a1.sign").length;
+    expect(signs).toBe(count - committed.size);
+    const integrity = yield* Effect.forEach(completed.items, ({ receipt }) =>
+      receipt === undefined
+        ? Effect.succeed("missing")
+        : client
+            .verifyPdf(receipt.signedRevision)
+            .pipe(Effect.map(({ signatures }) => signatures.map((s) => s.integrity).join())),
+    );
+    expect(new Set(integrity)).toEqual(new Set(["valid"]));
+    yield* client.releaseBatch(resumeId);
+    yield* client.deleteBatch(resumeId);
+  });
+  await Effect.runPromise(
+    Effect.scoped(program).pipe(
+      Effect.provide(
+        localClientLayer(
+          () =>
+            new Worker(new URL("./batch-resume.worker.ts", import.meta.url), { type: "module" }),
+        ).pipe(Layer.provideMerge(batchTelemetry)),
+      ),
+    ),
+  );
+}, 240_000);
+
 it("signs batches across a signing worker pool and drains every worker on cancel", async () => {
   const program = Effect.gen(function* () {
     const client = yield* LocalClient;
