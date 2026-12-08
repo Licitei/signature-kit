@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import * as ts from "typescript";
-import { parseSourceFile } from "./source-context";
 
 export type WorkspaceLayer = "engine" | "browser" | "apps";
 
@@ -302,35 +301,8 @@ const sourceFilePaths = (directory: string, excludedPath: string): readonly stri
   });
 };
 
-const importSpecifiers = (source: string, path = "fixture.ts"): readonly string[] => {
-  const sourceFile = parseSourceFile(path, source);
-  const specifiers: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isExportDeclaration(node) &&
-      node.moduleSpecifier !== undefined &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
-      specifiers.push(node.moduleSpecifier.text);
-    }
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-      specifiers.push(node.moduleSpecifier.text);
-    }
-    if (
-      ts.isCallExpression(node) &&
-      node.arguments.length === 1 &&
-      node.arguments[0] !== undefined &&
-      ts.isStringLiteral(node.arguments[0]) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === "require"))
-    ) {
-      specifiers.push(node.arguments[0].text);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return specifiers;
-};
+const importSpecifiers = (source: string): readonly string[] =>
+  ts.preProcessFile(source, true, true).importedFiles.map((file) => file.fileName);
 
 const packageForRelativePath = (
   packages: readonly WorkspacePackage[],
@@ -562,7 +534,7 @@ const importDiagnostics = (
   ).flatMap((absoluteSourcePath) => {
     const sourcePath = normalizePath(relative(rootDirectory, absoluteSourcePath));
     const source = readFileSync(absoluteSourcePath, "utf8");
-    return importSpecifiers(source, sourcePath).flatMap((specifier) => [
+    return importSpecifiers(source).flatMap((specifier) => [
       ...packageImportDiagnostics(workspacePackage, packagesByName, sourcePath, specifier),
       ...relativeImportDiagnostics(
         rootDirectory,
