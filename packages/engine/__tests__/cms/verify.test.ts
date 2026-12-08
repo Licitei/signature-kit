@@ -28,6 +28,110 @@ const withCrls = (cms: Uint8Array, crls: ReadonlyArray<Uint8Array>): Uint8Array 
   return new Uint8Array(contentInfo.toSchema().toBER(false));
 };
 
+type Authority = {
+  readonly certificate: pkijs.Certificate;
+  readonly der: Uint8Array;
+  readonly key: CryptoKey;
+};
+
+const rsaKeyPair = () =>
+  crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 1024,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+
+const commonName = (value: string) =>
+  pkijs.AttributeTypeAndValue.fromBER(
+    new asn1js.Sequence({
+      value: [new asn1js.ObjectIdentifier({ value: "2.5.4.3" }), new asn1js.Utf8String({ value })],
+    }).toBER(false),
+  );
+
+const issueCertificate = async (
+  name: string,
+  serial: number,
+  issuer: Authority | undefined,
+  authority: boolean,
+): Promise<Authority> => {
+  const keys = await rsaKeyPair();
+  const certificate = new pkijs.Certificate();
+  certificate.version = 2;
+  certificate.serialNumber = new asn1js.Integer({ value: serial });
+  certificate.subject.typesAndValues.push(commonName(name));
+  certificate.issuer.typesAndValues.push(
+    ...(issuer?.certificate.subject.typesAndValues ?? [commonName(name)]),
+  );
+  certificate.notBefore.value = new Date("2020-01-01T00:00:00.000Z");
+  certificate.notAfter.value = new Date("2040-01-01T00:00:00.000Z");
+  await certificate.subjectPublicKeyInfo.importKey(keys.publicKey);
+  if (authority) {
+    const constraints = new pkijs.BasicConstraints({ cA: true });
+    certificate.extensions = [
+      new pkijs.Extension({
+        extnID: "2.5.29.19",
+        critical: true,
+        extnValue: constraints.toSchema().toBER(false),
+        parsedValue: constraints,
+      }),
+    ];
+  }
+  await certificate.sign(issuer?.key ?? keys.privateKey, "SHA-256");
+  return {
+    certificate,
+    der: new Uint8Array(certificate.toSchema().toBER(false)),
+    key: keys.privateKey,
+  };
+};
+
+const issueCrl = async (issuer: Authority, revokedSerials: ReadonlyArray<number>) => {
+  const crl = new pkijs.CertificateRevocationList();
+  crl.version = 1;
+  crl.issuer.typesAndValues.push(...issuer.certificate.subject.typesAndValues);
+  crl.thisUpdate = new pkijs.Time({ type: 0, value: new Date("2022-01-01T00:00:00.000Z") });
+  crl.nextUpdate = new pkijs.Time({ type: 0, value: new Date("2039-01-01T00:00:00.000Z") });
+  if (revokedSerials.length > 0) {
+    crl.revokedCertificates = revokedSerials.map(
+      (serial) =>
+        new pkijs.RevokedCertificate({
+          userCertificate: new asn1js.Integer({ value: serial }),
+          revocationDate: new pkijs.Time({
+            type: 0,
+            value: new Date("2021-01-01T00:00:00.000Z"),
+          }),
+        }),
+    );
+  }
+  await crl.sign(issuer.key, "SHA-256");
+  return new Uint8Array(crl.toSchema(true).toBER(false));
+};
+
+const intermediateChainCms = Effect.gen(function* () {
+  const root = yield* Effect.promise(() => issueCertificate("Chain Root", 1, undefined, true));
+  const intermediate = yield* Effect.promise(() =>
+    issueCertificate("Chain Intermediate", 2, root, true),
+  );
+  const leaf = yield* Effect.promise(() => issueCertificate("Chain Leaf", 3, intermediate, false));
+  const content = new TextEncoder().encode("intermediate revocation content");
+  const cms = yield* signDetachedCms({
+    content,
+    signingKey: leaf.key,
+    certificateDer: leaf.der,
+    chainDer: [intermediate.der],
+  });
+  const crls = yield* Effect.promise(async () => ({
+    rootGood: await issueCrl(root, []),
+    rootRevokesIntermediate: await issueCrl(root, [2]),
+    intermediateGood: await issueCrl(intermediate, []),
+  }));
+  return { cms, content, root: root.der, crls };
+});
+
 const validationSignerCms = Effect.gen(function* () {
   const codecs = yield* Codecs;
   const opened = yield* codecs.pkcs12(
@@ -538,6 +642,40 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: tr
       }),
     );
 
+    it.effect("checks revocation for every certificate below the trust anchor", () =>
+      Effect.gen(function* () {
+        const { cms, content, root, crls } = yield* intermediateChainCms;
+        const verify = (evidence: ReadonlyArray<Uint8Array>) =>
+          verifyDetachedSignedData({
+            cms: withCrls(cms, evidence),
+            content,
+            trustedRoots: [root],
+          });
+
+        expect(yield* verify([crls.intermediateGood, crls.rootGood])).toMatchObject({
+          valid: true,
+          chainValid: true,
+          revocationStatus: "checked",
+        });
+        expect(yield* verify([crls.intermediateGood])).toMatchObject({
+          chainValid: true,
+          revocationStatus: "partial",
+        });
+        expect(yield* verify([crls.intermediateGood, crls.rootRevokesIntermediate])).toMatchObject({
+          valid: true,
+          chainValid: false,
+          revocationStatus: "revoked",
+        });
+        const tampered = new Uint8Array(crls.rootGood);
+        tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 0xff;
+        expect(yield* verify([crls.intermediateGood, tampered])).toMatchObject({
+          valid: true,
+          chainValid: true,
+          revocationStatus: "failed",
+        });
+      }),
+    );
+
     it.effect("evaluates embedded CRLs and rejects a revoked signer chain", () =>
       Effect.gen(function* () {
         const { cms, content } = yield* validationSignerCms;
@@ -556,7 +694,7 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: tr
         });
         expect(revoked.valid).toBe(true);
         expect(revoked.chainValid).toBe(false);
-        expect(revoked.revocationStatus).toBe("checked");
+        expect(revoked.revocationStatus).toBe("revoked");
       }),
     );
 
