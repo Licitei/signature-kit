@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+PATH="$PATH:$HOME/.cargo/bin"
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
 prove() {
