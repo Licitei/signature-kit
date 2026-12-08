@@ -1,12 +1,27 @@
 import { Effect } from "effect";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
+
+export const rewriteWithQpdf = (pdf: Uint8Array, args: ReadonlyArray<string>) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-qpdf-"))),
+        (path) => Effect.promise(() => rm(path, { force: true, recursive: true })),
+      );
+      const input = join(dir, "input.pdf");
+      const output = join(dir, "output.pdf");
+      yield* Effect.promise(() => writeFile(input, pdf));
+      yield* Effect.promise(() => run("qpdf", [...args, input, output]));
+      return new Uint8Array(yield* Effect.promise(() => readFile(output)));
+    }),
+  );
 
 export const verifyIndependently = (pdf: Uint8Array, count: number) =>
   Effect.scoped(

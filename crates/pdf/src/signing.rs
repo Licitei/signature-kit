@@ -1467,15 +1467,23 @@ fn ensure_first_signature(
     tree: &FieldTree<'_, '_>,
     certification: Certification,
 ) -> Outcome<()> {
+    prior_signature(revision, document, tree, certification)
+        .map_or(Ok(()), |reason| Err(Failure::request(reason)))
+}
+
+fn prior_signature(
+    revision: &DocumentRevisions<'_>,
+    document: &Document<'_>,
+    tree: &FieldTree<'_, '_>,
+    certification: Certification,
+) -> Option<&'static str> {
     if matches!(certification, Certification::Certified)
         || tree
             .fields
             .iter()
             .any(|field| field.signature && field.value.is_some())
     {
-        return Err(Failure::request(
-            "DocMDP certification must be the first signature",
-        ));
+        return Some("DocMDP certification must be the first signature");
     }
     let trimmed;
     let report = if document.bytes().len() == revision.bytes().len() {
@@ -1484,12 +1492,8 @@ fn ensure_first_signature(
         trimmed = DocumentRevisions::new(document.bytes());
         trimmed.verification()
     };
-    if report.failure.is_some() || !report.dictionaries.is_empty() {
-        return Err(Failure::request(
-            "DocMDP certification requires a document without previous signatures",
-        ));
-    }
-    Ok(())
+    (report.failure.is_some() || !report.dictionaries.is_empty())
+        .then_some("DocMDP certification requires a document without previous signatures")
 }
 
 pub(crate) fn signature_policies(
@@ -1805,6 +1809,19 @@ fn prepare_update(
     if request.appearance.is_some() && widgets.is_empty() {
         return Err(Failure::request("visible signature field has no widget"));
     }
+    let unsigned_single_revision = matches!(certification, Certification::Uncertified)
+        && !tree
+            .fields
+            .iter()
+            .any(|existing| existing.signature && existing.value.is_some())
+        && revision.single_revision();
+    let links = if unsigned_single_revision
+        || prior_signature(revision, &document, &tree, certification).is_none()
+    {
+        LinkImport::Keep
+    } else {
+        LinkImport::Drop
+    };
     for widget in &widgets {
         write_widget(
             &mut store,
@@ -1813,11 +1830,7 @@ fn prepare_update(
             request.appearance.as_ref(),
             &tree,
             limits,
-            if permission == Some(2) {
-                LinkImport::Drop
-            } else {
-                LinkImport::Keep
-            },
+            links,
         )?;
     }
     dict_of(store.object_mut(field)?)?.insert(b"V", Object::Ref(signature));
