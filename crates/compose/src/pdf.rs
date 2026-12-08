@@ -23,6 +23,7 @@ use crate::images::Image;
 use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 #[cfg(feature = "graphics")]
 use crate::mosaic::Sheet;
+use crate::photo::{Index as PhotoIndex, Painter};
 use crate::spec::{PathCommand, TextStyle, link_allowed};
 use crate::text::{Letter, Line, Symbol, glyph};
 
@@ -62,6 +63,7 @@ struct Writer<'data> {
     pdf: Composition,
     #[cfg(feature = "graphics")]
     probe: Option<Probe>,
+    photos: Painter<'data>,
     resources: Resources,
     #[cfg(feature = "graphics")]
     surveys: Vec<(String, Survey)>,
@@ -409,6 +411,10 @@ impl Writer<'_> {
                 };
                 probe.paint(matrix, rect, guard::surface(rect) * visible)?;
             }
+            Paint::Photo(_) => {
+                let rect = guard::frame(area);
+                probe.paint(matrix, rect, guard::surface(rect) * visible)?;
+            }
             Paint::Shape(fill, path) => {
                 if let Some((rect, ink)) = guard::shape(area, *fill, path) {
                     probe.paint(matrix, rect, ink * visible)?;
@@ -525,6 +531,7 @@ impl Writer<'_> {
                 };
                 paint_image(out, page.height, area, *index, fit, image.size);
             }
+            Paint::Photo(index) => self.photo(out, page.height, area, index)?,
             Paint::Link(uri) => {
                 if !link_allowed(uri) {
                     return Err(Failure::request("Unsupported link URI"));
@@ -608,6 +615,20 @@ impl Writer<'_> {
     #[cfg(feature = "graphics")]
     fn settle(&mut self) -> Outcome<()> {
         self.probe.take().map_or(Ok(()), |probe| probe.verdict())
+    }
+
+    fn photo(
+        &mut self,
+        out: &mut String,
+        height: f64,
+        area: Area,
+        index: &PhotoIndex,
+    ) -> Outcome<()> {
+        let (reference, shown) =
+            self.photos
+                .paint(&mut self.pdf, index, [area.width, area.height])?;
+        paint_photo(out, height, area, reference, shown);
+        Ok(())
     }
 
     fn text(
@@ -747,6 +768,7 @@ fn note_images(item: &Item<'_>, used: &mut BTreeSet<u32>) {
         | Paint::Dither(_)
         | Paint::Drawing(_)
         | Paint::Link(_)
+        | Paint::Photo(_)
         | Paint::Shape(..)
         | Paint::Text(_) => {}
     }
@@ -1007,6 +1029,23 @@ fn paint_image(
     );
 }
 
+fn paint_photo(out: &mut String, height: f64, area: Area, reference: u32, shown: [f64; 2]) {
+    let Area {
+        x,
+        y,
+        width,
+        height: box_height,
+    } = area;
+    let lower = height - y - box_height;
+    let [shown_width, shown_height] = shown;
+    let tx = x + (width - shown_width) * 0.5_f64;
+    let ty = lower + (box_height - shown_height) * 0.5_f64;
+    let _written: FmtResult = writeln!(
+        out,
+        "{x:.4} {lower:.4} {width:.4} {box_height:.4} re W n {shown_width:.4} 0 0 {shown_height:.4} {tx:.4} {ty:.4} cm /Ph{reference} Do"
+    );
+}
+
 fn pdf_rect(height: f64, area: Area) -> String {
     format!(
         "[{:.4} {:.4} {:.4} {:.4}]",
@@ -1021,6 +1060,7 @@ pub(crate) fn write(
     pages: &[Page<'_>],
     faces: &[Face<'_>],
     images: &[Image<'_>],
+    photos: Painter<'_>,
     links: &[&str],
     metadata: [&str; 3],
 ) -> Outcome<Vec<u8>> {
@@ -1040,6 +1080,7 @@ pub(crate) fn write(
         pdf: Composition::default(),
         #[cfg(feature = "graphics")]
         probe: None,
+        photos,
         resources: Resources::default(),
         #[cfg(feature = "graphics")]
         surveys: Vec::new(),
@@ -1094,6 +1135,9 @@ pub(crate) fn write(
             let _written: FmtResult = write!(xobjects, "/Im{image} {reference} 0 R ");
         }
     }
+    for reference in writer.photos.objects() {
+        let _written: FmtResult = write!(xobjects, "/Ph{reference} {reference} 0 R ");
+    }
     let mut opacities = String::new();
     for (opacity, reference) in &writer.opacities {
         let _written: FmtResult = write!(opacities, "/GS{opacity} {reference} 0 R ");
@@ -1143,6 +1187,7 @@ mod tests {
         use crate::dither::{Art, Dither, Source};
         use crate::layout::Layout;
         use crate::pdf::write;
+        use crate::photo::Painter;
         use crate::spec::{Kind, Node, Section, Style};
 
         fn block(margin: [f64; 2], size: [f64; 2], rotate: f64) -> Node<'static> {
@@ -1189,9 +1234,10 @@ mod tests {
                 fonts: &[],
                 images: &[],
                 lines: RefCell::default(),
+                photos: &[],
             };
             let pages = layout.section(&document)?;
-            write(&pages, &[], &[], &[], [""; 3])
+            write(&pages, &[], &[], Painter::default(), &[], [""; 3])
         }
 
         fn ramp(palette: Vec<u32>) -> Dither {
@@ -1315,6 +1361,8 @@ mod tests {
 
     use alloc::collections::{BTreeMap, BTreeSet};
     use core::cell::RefCell;
+
+    use crate::photo::Painter;
     use core::slice;
     use std::collections::HashMap;
 
@@ -1385,6 +1433,7 @@ mod tests {
             pdf: Composition::default(),
             #[cfg(feature = "graphics")]
             probe: None,
+            photos: Painter::default(),
             resources: Resources::default(),
             #[cfg(feature = "graphics")]
             surveys: Vec::new(),
@@ -1428,6 +1477,7 @@ mod tests {
             fonts: &metrics,
             images: &[],
             lines: RefCell::default(),
+            photos: &[],
         }
         .section(&document)
         .expect("layout");
@@ -1543,6 +1593,7 @@ mod tests {
             fonts: &metrics,
             images: &[],
             lines: RefCell::default(),
+            photos: &[],
         };
         let pages = layout.section(&document).expect("layout");
         assert_eq!(layout.lines.borrow().len(), 3);

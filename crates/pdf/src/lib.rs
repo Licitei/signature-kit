@@ -48,6 +48,8 @@ pub mod optimize;
 mod optimize_jpeg;
 mod pdf_cipher;
 pub mod pdf_hash;
+pub mod photo;
+pub mod photo_encode;
 pub mod png;
 pub mod render;
 mod resample;

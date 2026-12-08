@@ -5,6 +5,9 @@ use signature_kit_pdf_core::failure::{Failure, Outcome};
 
 use crate::dither::{Art, parse as art};
 use crate::graphic::{self, Graphic};
+use crate::photo::Index as PhotoIndex;
+#[cfg(feature = "photo")]
+use crate::photo::{self, Photo};
 use crate::vector::{Drawing, Segment, drawing, segments};
 
 #[derive(Debug)]
@@ -13,6 +16,10 @@ pub(crate) struct Document<'data> {
     pub(crate) images: Vec<u32>,
     pub(crate) links: Vec<&'data str>,
     pub(crate) metadata: [&'data str; 3],
+    #[cfg(feature = "photo")]
+    pub(crate) photo_nodes: Vec<Photo>,
+    #[cfg(feature = "photo")]
+    pub(crate) photos: Vec<u32>,
     pub(crate) sections: Vec<Section<'data>>,
 }
 
@@ -55,6 +62,11 @@ pub(crate) enum Kind<'data> {
     Layer(Vec<Node<'data>>),
     Link(&'data str, Vec<Node<'data>>),
     List(f64, Vec<(Node<'data>, Node<'data>)>),
+    #[cfg_attr(
+        not(feature = "photo"),
+        expect(dead_code, reason = "photo nodes need the photo feature")
+    )]
+    Photo(PhotoIndex),
     Shape(Vec<PathCommand>),
     Table(usize, Vec<Node<'data>>),
     Text(Vec<Run<'data>>),
@@ -176,6 +188,8 @@ pub(crate) struct Reader<'data> {
     bytes: &'data [u8],
     links: Vec<&'data str>,
     nodes: usize,
+    #[cfg(feature = "photo")]
+    photos: Vec<Photo>,
     shapes: usize,
 }
 
@@ -233,11 +247,20 @@ impl<'data> Reader<'data> {
         }
         let font_count = self.count(64)?;
         let image_count = self.count(256)?;
+        #[cfg_attr(
+            not(feature = "photo"),
+            expect(unused_variables, reason = "photo ids need the photo feature")
+        )]
+        let photo_count = self.count(if cfg!(feature = "photo") { 64 } else { 0 })?;
         let fonts = repeat_with(|| self.word())
             .take(font_count)
             .collect::<Option<_>>()?;
         let images = repeat_with(|| self.word())
             .take(image_count)
+            .collect::<Option<_>>()?;
+        #[cfg(feature = "photo")]
+        let photos = repeat_with(|| self.word())
+            .take(photo_count)
             .collect::<Option<_>>()?;
         let metadata = [self.string()?, self.string()?, self.string()?];
         let sections = {
@@ -250,6 +273,10 @@ impl<'data> Reader<'data> {
             images,
             links: mem::take(&mut self.links),
             metadata,
+            #[cfg(feature = "photo")]
+            photo_nodes: mem::take(&mut self.photos),
+            #[cfg(feature = "photo")]
+            photos,
             sections,
         })
     }
@@ -301,6 +328,8 @@ impl<'data> Reader<'data> {
             bytes,
             links: Vec::new(),
             nodes: 0,
+            #[cfg(feature = "photo")]
+            photos: Vec::new(),
             shapes: 0,
         }
     }
@@ -338,6 +367,15 @@ impl<'data> Reader<'data> {
             33 => Kind::Clip(segments(self)?, self.children(next)?),
             34 => Kind::Drawing(Rc::new(drawing(self)?)),
             35 | 36 => Kind::Dither(Box::new(art(self, tag)?)),
+            #[cfg(feature = "photo")]
+            37 => {
+                let parsed = photo::parse(self)?;
+                if self.photos.len() >= 256 {
+                    return None;
+                }
+                self.photos.push(parsed);
+                Kind::Photo(PhotoIndex(self.photos.len().saturating_sub(1)))
+            }
             8 => {
                 let marker = self.number()?;
                 let count = self.count(10_000)?;
@@ -567,7 +605,7 @@ mod tests {
         let mut bytes = b"SKC2".to_vec();
         let word = |out: &mut Vec<u8>, value: u32| out.extend_from_slice(&value.to_le_bytes());
         let number = |out: &mut Vec<u8>, value: f64| out.extend_from_slice(&value.to_le_bytes());
-        for value in [0, 0, 0, 0, 0, 1] {
+        for value in [0, 0, 0, 0, 0, 0, 1] {
             word(&mut bytes, value);
         }
         for value in [600.0_f64, 800.0_f64, 50.0_f64, 50.0_f64, 50.0_f64, 50.0_f64] {

@@ -101,6 +101,7 @@ Cada modelo coloca o timbre completo na primeira página e um cabeçalho reduzid
 - Só `name` é obrigatório. Os demais campos são opcionais e têm padrões.
 - `Brand` valida os dígitos verificadores do CNPJ, inclusive no formato alfanumérico.
 - `logo.width` e `logo.height` são o tamanho intrínseco da imagem em pixels. Use PNG ou JPEG; converta WebP antes, no seu aplicativo.
+- `photo` recebe uma foto da empresa (`source` de `photoSource`, `focus`, `adjustments` e um `credit` opcional, impresso no rodapé). O modelo `photo` usa a foto como faixa no topo da primeira página e uma tira fina nas seguintes; sem foto, a faixa usa a cor primária. Para os seus modelos, `BrandPhotoBand` desenha a foto da marca em qualquer caixa. Veja [fotos no compose](/docs/pdf/compose#photos).
 - `colors.primary`, `secondary` e `neutral` alimentam os tokens da paleta quando você passa `brandTheme(brand)` em `theme`.
 - `typography.heading` e `typography.body` escolhem entre `Plex Sans`, `Plex Serif`, `Plex Mono` e `Geist`.
 - As fontes vêm do serviço `FontLibrary`; forneça `fontLibraryFileLayer` ou `fontLibraryBrowserLayer` (de `@signature-kit/engine/wasm/fonts`). Só as faces usadas são carregadas e embutidas em subconjunto.

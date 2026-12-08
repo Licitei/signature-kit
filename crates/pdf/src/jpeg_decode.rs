@@ -8,8 +8,9 @@
 
 const LOOKAHEAD: u32 = 10;
 const LOOKUP_SIZE: usize = 1 << LOOKAHEAD;
+pub(crate) const MAX_PHOTO_BLOCKS: usize = (160 << 20) / size_of::<Block>();
 const MAX_PROGRESSIVE_BLOCKS: usize = (48 << 20) / size_of::<Block>();
-const MAX_SAMPLES: usize = 100_000_000;
+pub(crate) const MAX_SAMPLES: usize = 100_000_000;
 const UNSENT: u8 = 255;
 
 pub(crate) type Block = [i16; 64];
@@ -24,6 +25,13 @@ pub(crate) enum ColorTransform {
 enum Coding {
     Progressive,
     Sequential,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Purpose {
+    Photo,
+    #[default]
+    Transcode,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,7 +60,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    fn parse(data: &[u8], coding: Coding) -> Option<Self> {
+    fn parse(data: &[u8], coding: Coding, purpose: Purpose) -> Option<Self> {
         let [
             8,
             height_hi,
@@ -67,7 +75,7 @@ impl Frame {
         };
         let width = usize::from(u16::from_be_bytes([*width_hi, *width_lo]));
         let height = usize::from(u16::from_be_bytes([*height_hi, *height_lo]));
-        if !matches!(count, 1 | 3)
+        if !(matches!(count, 1 | 3) || (*count == 4 && purpose == Purpose::Photo))
             || width == 0
             || height == 0
             || width * height > MAX_SAMPLES
@@ -75,30 +83,25 @@ impl Frame {
         {
             return None;
         }
+        let photo = purpose == Purpose::Photo;
         let mut components = Vec::with_capacity(usize::from(*count));
         for (index, &[id, sampling, table]) in entries.as_chunks::<3>().0.iter().enumerate() {
-            let single = *count == 1;
-            let horizontal = if single {
-                usize::from(sampling >> 4_i32 != 0)
-            } else {
-                usize::from(sampling >> 4_i32)
-            };
-            let vertical = if single {
-                usize::from(sampling & 15 != 0)
-            } else {
-                usize::from(sampling & 15)
-            };
+            let mut horizontal = usize::from(sampling >> 4_i32);
+            let mut vertical = usize::from(sampling & 15);
             if horizontal == 0
                 || vertical == 0
                 || horizontal > 2
                 || vertical > 2
                 || table > 3
-                || (index > 0 && sampling != 0x11)
+                || (!photo && index > 0 && sampling != 0x11)
                 || components
                     .iter()
                     .any(|previous: &Component| previous.id == id)
             {
                 return None;
+            }
+            if *count == 1 {
+                (horizontal, vertical) = (1, 1);
             }
             components.push(Component {
                 id,
@@ -111,17 +114,24 @@ impl Frame {
                 quant: usize::from(table),
             });
         }
-        let luma = components.first()?.plane;
-        for component in components.iter_mut().skip(1) {
-            component.plane.width = width.div_ceil(luma.horizontal);
-            component.plane.height = height.div_ceil(luma.vertical);
+        let horizontal = components
+            .iter()
+            .map(|component| component.plane.horizontal)
+            .max()?;
+        let vertical = components
+            .iter()
+            .map(|component| component.plane.vertical)
+            .max()?;
+        for component in &mut components {
+            component.plane.width = (width * component.plane.horizontal).div_ceil(horizontal);
+            component.plane.height = (height * component.plane.vertical).div_ceil(vertical);
         }
         Some(Self {
             components,
             height,
             width,
-            mcu_columns: width.div_ceil(luma.horizontal * 8),
-            mcu_rows: height.div_ceil(luma.vertical * 8),
+            mcu_columns: width.div_ceil(horizontal * 8),
+            mcu_rows: height.div_ceil(vertical * 8),
             progressive: matches!(coding, Coding::Progressive),
         })
     }
@@ -359,8 +369,10 @@ struct Tables<'data> {
     ac: [Option<Huffman>; 4],
     adobe: Option<u8>,
     dc: [Option<Huffman>; 4],
+    exif: Option<&'data [u8]>,
     icc: Vec<&'data [u8]>,
     jfif: bool,
+    purpose: Purpose,
     quant: [Option<[u8; 64]>; 4],
     restart: usize,
 }
@@ -401,7 +413,14 @@ impl<'data> Tables<'data> {
             0xe0 if data.starts_with(b"JFIF\0") => self.jfif = true,
             0xee if data.starts_with(b"Adobe") => self.adobe = Some(*data.get(11)?),
             0xe2 if data.starts_with(b"ICC_PROFILE\0") => self.icc.push(data),
-            0xe1 if data.starts_with(b"Exif\0\0") => return None,
+            0xe1 if data.starts_with(b"Exif\0\0") => match self.purpose {
+                Purpose::Photo => {
+                    if self.exif.is_none() {
+                        self.exif = data.get(6..);
+                    }
+                }
+                Purpose::Transcode => return None,
+            },
             0xe0..=0xef | 0xfe => (),
             _ => return None,
         }
@@ -412,7 +431,7 @@ impl<'data> Tables<'data> {
 #[derive(Debug)]
 struct ScanState<'data, 'tables> {
     bits: Entropy<'data>,
-    dc: [i16; 3],
+    dc: [i16; 4],
     eob: u32,
     restart_index: u8,
     tables: &'tables Tables<'data>,
@@ -539,7 +558,7 @@ impl<'data, 'tables> ScanState<'data, 'tables> {
         Self {
             bits: Entropy::new(data),
             tables,
-            dc: [0; 3],
+            dc: [0; 4],
             eob: 0,
             until_restart: tables.restart,
             restart_index: 0,
@@ -561,7 +580,7 @@ impl<'data, 'tables> ScanState<'data, 'tables> {
                 }
                 self.restart_index = (self.restart_index + 1) & 7;
                 self.until_restart = self.tables.restart;
-                self.dc = [0; 3];
+                self.dc = [0; 4];
             }
             self.until_restart -= 1;
         }
@@ -590,6 +609,10 @@ pub(crate) struct Decoder<'data> {
 }
 
 impl<'data> Decoder<'data> {
+    pub(crate) const fn buffered(&self) -> bool {
+        self.frame.progressive || self.scan.components.len() != self.frame.components.len()
+    }
+
     fn coefficient_grids(&self) -> Option<Vec<Grid>> {
         let blocks: usize = self
             .frame
@@ -598,7 +621,11 @@ impl<'data> Decoder<'data> {
                 self.frame.mcu_rows * self.frame.mcu_columns * plane.horizontal * plane.vertical
             })
             .sum();
-        if blocks > MAX_PROGRESSIVE_BLOCKS {
+        let limit = match self.tables.purpose {
+            Purpose::Photo => MAX_PHOTO_BLOCKS,
+            Purpose::Transcode => MAX_PROGRESSIVE_BLOCKS,
+        };
+        if blocks > limit {
             return None;
         }
         Some(
@@ -636,6 +663,10 @@ impl<'data> Decoder<'data> {
                 .iter()
                 .map(|component| component.id)
                 .eq(1..4)
+    }
+
+    pub(crate) fn component_ids(&self) -> impl Iterator<Item = u8> + '_ {
+        self.frame.components.iter().map(|component| component.id)
     }
 
     pub(crate) fn decode(
@@ -704,7 +735,9 @@ impl<'data> Decoder<'data> {
         grids: &[Grid],
         mut event: impl FnMut(RowEvent<'_>) -> Option<()>,
     ) -> Option<()> {
-        if !self.compatible_color() || grids.iter().any(|grid| grid.levels[0] == UNSENT) {
+        if (self.tables.purpose == Purpose::Transcode && !self.compatible_color())
+            || grids.iter().any(|grid| grid.levels[0] == UNSENT)
+        {
             return None;
         }
         for row in 0..self.frame.mcu_rows {
@@ -730,6 +763,10 @@ impl<'data> Decoder<'data> {
         Some(())
     }
 
+    pub(crate) const fn exif(&self) -> Option<&'data [u8]> {
+        self.tables.exif
+    }
+
     pub(crate) fn icc(&self) -> &[&'data [u8]] {
         &self.tables.icc
     }
@@ -738,10 +775,24 @@ impl<'data> Decoder<'data> {
         self.tables.quant[self.frame.components.first()?.quant].as_ref()
     }
 
+    pub(crate) const fn markers(&self) -> (Option<u8>, bool) {
+        (self.tables.adobe, self.tables.jfif)
+    }
+
     pub(crate) fn new(bytes: &'data [u8], transform: ColorTransform) -> Option<Self> {
+        let decoder = Self::parse(bytes, Purpose::Transcode)?;
+        (decoder.compatible_color()
+            && (matches!(transform, ColorTransform::YCbCr) || decoder.frame.components.len() == 1))
+            .then_some(decoder)
+    }
+
+    fn parse(bytes: &'data [u8], purpose: Purpose) -> Option<Self> {
         let mut data = bytes.strip_prefix(&[255, 216])?;
         let mut frame = None;
-        let mut tables = Tables::default();
+        let mut tables = Tables {
+            purpose,
+            ..Tables::default()
+        };
         loop {
             let code = marker(&mut data)?;
             let body = segment(&mut data)?;
@@ -752,25 +803,25 @@ impl<'data> Decoder<'data> {
                     } else {
                         Coding::Sequential
                     };
-                    frame = Some(Frame::parse(body, coding)?);
+                    frame = Some(Frame::parse(body, coding, purpose)?);
                 }
                 0xda => {
                     let image = frame?;
                     let scan = Scan::parse(body, &image)?;
-                    let decoder = Self {
+                    return Some(Self {
                         frame: image,
                         data,
                         scan,
                         tables,
-                    };
-                    return (decoder.compatible_color()
-                        && (matches!(transform, ColorTransform::YCbCr)
-                            || decoder.frame.components.len() == 1))
-                        .then_some(decoder);
+                    });
                 }
                 _ => tables.segment(code, body)?,
             }
         }
+    }
+
+    pub(crate) fn photo(bytes: &'data [u8]) -> Option<Self> {
+        Self::parse(bytes, Purpose::Photo)
     }
 
     fn read_scan(&mut self, grids: &mut [Grid]) -> Option<()> {
@@ -870,7 +921,7 @@ struct Grid {
     stride: usize,
 }
 
-fn marker(data: &mut &[u8]) -> Option<u8> {
+pub(crate) fn marker(data: &mut &[u8]) -> Option<u8> {
     let mut tail = data.strip_prefix(&[255])?;
     while let Some(rest) = tail.strip_prefix(&[255]) {
         tail = rest;
@@ -880,7 +931,7 @@ fn marker(data: &mut &[u8]) -> Option<u8> {
     Some(code)
 }
 
-fn segment<'data>(data: &mut &'data [u8]) -> Option<&'data [u8]> {
+pub(crate) fn segment<'data>(data: &mut &'data [u8]) -> Option<&'data [u8]> {
     let (header, tail) = data.split_first_chunk::<2>()?;
     let length = usize::from(u16::from_be_bytes(*header)).checked_sub(2)?;
     let (body, rest) = tail.split_at_checked(length)?;

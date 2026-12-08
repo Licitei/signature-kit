@@ -3,12 +3,12 @@ use crate::filters::paeth_filter;
 use crate::inflate::inflate;
 use crate::num::{read_u32, widen};
 
-const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+pub(crate) const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const MAX_INPUT: usize = 16 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_INFLATED: u64 = 64 * 1024 * 1024;
 const MAX_CHUNKS: usize = 4096;
-const ADAM7: [[u32; 4]; 7] = [
+pub(crate) const ADAM7: [[u32; 4]; 7] = [
     [0, 0, 8, 8],
     [4, 0, 8, 8],
     [0, 4, 4, 8],
@@ -32,27 +32,29 @@ pub struct Image {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Transparency {
+pub(crate) enum Transparency {
     Gray(u16),
     None,
     Palette,
     Rgb([u16; 3]),
 }
 
-struct Header {
-    channels: u32,
-    color: u8,
-    depth: u8,
-    height: u32,
-    interlaced: bool,
-    width: u32,
+pub(crate) struct Header {
+    pub(crate) channels: u32,
+    pub(crate) color: u8,
+    pub(crate) depth: u8,
+    pub(crate) height: u32,
+    pub(crate) interlaced: bool,
+    pub(crate) width: u32,
 }
 
-struct Chunks<'data> {
-    idat: Vec<&'data [u8]>,
-    palette: &'data [u8],
-    palette_alpha: &'data [u8],
-    transparency: Transparency,
+pub(crate) struct Chunks<'data> {
+    pub(crate) exif: &'data [u8],
+    pub(crate) icc: &'data [u8],
+    pub(crate) idat: Vec<&'data [u8]>,
+    pub(crate) palette: &'data [u8],
+    pub(crate) palette_alpha: &'data [u8],
+    pub(crate) transparency: Transparency,
 }
 
 struct Raster<'header> {
@@ -168,11 +170,11 @@ impl Raster<'_> {
 }
 
 impl Header {
-    fn bits_per_pixel(&self) -> u64 {
+    pub(crate) fn bits_per_pixel(&self) -> u64 {
         u64::from(self.channels).saturating_mul(u64::from(self.depth))
     }
 
-    fn filtered_len(&self, width: u32, height: u32) -> u64 {
+    pub(crate) fn filtered_len(&self, width: u32, height: u32) -> u64 {
         if width == 0 || height == 0 {
             return 0;
         }
@@ -181,7 +183,7 @@ impl Header {
             .saturating_mul(u64::from(height))
     }
 
-    fn inflated_len(&self) -> u64 {
+    pub(crate) fn inflated_len(&self) -> u64 {
         if !self.interlaced {
             return self.filtered_len(self.width, self.height);
         }
@@ -207,7 +209,7 @@ pub fn decode(png: &[u8]) -> Outcome<Image> {
     if png.len() > MAX_INPUT || png.get(..8) != Some(SIGNATURE.as_slice()) {
         return Err(Failure::request("not a PNG image"));
     }
-    let header = header(png)?;
+    let header = header(png, MAX_PIXELS)?;
     let chunks = chunks(png, &header)?;
     let expected = header.inflated_len();
     if expected > MAX_INFLATED {
@@ -309,7 +311,7 @@ pub fn decode(png: &[u8]) -> Outcome<Image> {
     })
 }
 
-fn header(png: &[u8]) -> Outcome<Header> {
+pub(crate) fn header(png: &[u8], max_pixels: u64) -> Outcome<Header> {
     let ihdr = png
         .get(8..33)
         .ok_or_else(|| Failure::request("PNG header is truncated"))?;
@@ -333,7 +335,7 @@ fn header(png: &[u8]) -> Outcome<Header> {
             "unsupported PNG compression, filter or interlace",
         ));
     }
-    if width == 0 || height == 0 || u64::from(width).saturating_mul(u64::from(height)) > MAX_PIXELS
+    if width == 0 || height == 0 || u64::from(width).saturating_mul(u64::from(height)) > max_pixels
     {
         return Err(Failure::limit("PNG image dimensions are out of range"));
     }
@@ -347,8 +349,10 @@ fn header(png: &[u8]) -> Outcome<Header> {
     })
 }
 
-fn chunks<'data>(png: &'data [u8], header: &Header) -> Outcome<Chunks<'data>> {
+pub(crate) fn chunks<'data>(png: &'data [u8], header: &Header) -> Outcome<Chunks<'data>> {
     let mut found = Chunks {
+        exif: &[],
+        icc: &[],
         idat: Vec::new(),
         palette: &[],
         palette_alpha: &[],
@@ -367,6 +371,8 @@ fn chunks<'data>(png: &'data [u8], header: &Header) -> Outcome<Chunks<'data>> {
             .ok_or_else(|| Failure::request("PNG chunk is truncated"))?;
         match kind {
             b"IDAT" => found.idat.push(data),
+            b"eXIf" if found.exif.is_empty() => found.exif = data,
+            b"iCCP" if found.icc.is_empty() => found.icc = data,
             b"PLTE" => found.palette = data,
             b"tRNS" => {
                 found.transparency = match header.color {
@@ -398,7 +404,7 @@ fn chunks<'data>(png: &'data [u8], header: &Header) -> Outcome<Chunks<'data>> {
     Err(Failure::limit("PNG image has too many chunks"))
 }
 
-fn unfilter(data: &mut [u8], width: u32, header: &Header) -> Outcome<()> {
+pub(crate) fn unfilter(data: &mut [u8], width: u32, header: &Header) -> Outcome<()> {
     let bits = header.bits_per_pixel();
     let row_len = usize::try_from(row_bytes(width, bits)).unwrap_or(usize::MAX);
     let pixel = usize::try_from(bits.div_ceil(8)).unwrap_or(1).max(1);
@@ -453,14 +459,14 @@ fn be_u32(data: &[u8], at: usize) -> u32 {
     read_u32(data, at).unwrap_or(0)
 }
 
-fn extent(length: u32, start: u32, step: u32) -> u32 {
+pub(crate) fn extent(length: u32, start: u32, step: u32) -> u32 {
     if length <= start {
         return 0;
     }
     length.saturating_sub(start).div_ceil(step.max(1))
 }
 
-fn row_bytes(width: u32, bits_per_pixel: u64) -> u64 {
+pub(crate) fn row_bytes(width: u32, bits_per_pixel: u64) -> u64 {
     u64::from(width).saturating_mul(bits_per_pixel).div_ceil(8)
 }
 

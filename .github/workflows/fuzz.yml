@@ -75,7 +75,13 @@ jobs:
       - name: Seed the corpus with the PDF fixtures
         run: |
           mkdir -p "crates/pdf/fuzz/corpus/${{ matrix.target }}"
-          cp -n crates/pdf/tests/fixtures/pdf/*.pdf "crates/pdf/fuzz/corpus/${{ matrix.target }}/"
+          if [ "${{ matrix.target }}" = "photos" ]; then
+            find crates/pdf/tests/fixtures/jpeg crates/pdf/tests/fixtures/photo crates/compose/tests/fixtures \
+              -type f \( -name '*.jpg' -o -name '*.png' -o -name '*.webp' \) \
+              -exec cp -n {} "crates/pdf/fuzz/corpus/${{ matrix.target }}/" \;
+          else
+            cp -n crates/pdf/tests/fixtures/pdf/*.pdf "crates/pdf/fuzz/corpus/${{ matrix.target }}/"
+          fi
 
       - name: Fuzz ${{ matrix.target }}
         working-directory: crates/pdf

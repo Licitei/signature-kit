@@ -8,6 +8,7 @@ import type { PdfCoreError } from "./config.js";
 
 const wasm = new URL("./compose.wasm", import.meta.url);
 const graphicsWasm = new URL("./compose-graphics.wasm", import.meta.url);
+const photoWasm = new URL("./compose-photo.wasm", import.meta.url);
 const Allocate = Schema.declare(
   (value): value is (length: number) => number => typeof value === "function",
 );
@@ -73,7 +74,7 @@ const decodeExports = (instance: WebAssembly.Instance) =>
 const assetLimit = 64 * 1024 * 1024;
 const requestLimit = 128 * 1024 * 1024;
 const registryCapacity = 512;
-const assetIdOffset = 12;
+const assetIdOffset = 16;
 const printSafeCodes = new Map<number, ComposeErrorCode>([
   [14, "printEdgeExceeded"],
   [15, "printCoverageExceeded"],
@@ -228,6 +229,7 @@ const run = Effect.fnUntraced(function* (
 const make = (
   load: Effect.Effect<WebAssembly.Instance, ComposeError>,
   loadGraphics: Effect.Effect<WebAssembly.Instance, ComposeError>,
+  loadPhoto: Effect.Effect<WebAssembly.Instance, ComposeError>,
   readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
   mode: "file" | "browser" | "signing",
 ) =>
@@ -258,13 +260,21 @@ const make = (
             );
       const base = yield* engineOf(load);
       const graphics = yield* engineOf(loadGraphics);
+      const photo = yield* engineOf(loadPhoto);
       const permit = yield* Semaphore.make(1);
       return ComposeRuntime.of({
         fonts,
         badgeFonts,
         prewarmBadge: Effect.all([badgeFonts, base.exports], { concurrency: 2, discard: true }),
-        render: ({ request, assets, graphics: needsGraphics }) =>
-          permit.withPermit(run(needsGraphics ? graphics : base, request, assets, defaultBytes)),
+        render: ({ request, assets, graphics: needsGraphics, photo: needsPhoto }) =>
+          permit.withPermit(
+            run(
+              needsPhoto ? photo : needsGraphics ? graphics : base,
+              request,
+              assets,
+              defaultBytes,
+            ),
+          ),
       });
     }),
   );
@@ -281,6 +291,7 @@ const fetchEngine = (url: URL, name: string) =>
 export const composeBrowserLayer = make(
   fetchEngine(wasm, "compose.wasm"),
   fetchEngine(graphicsWasm, "compose-graphics.wasm"),
+  fetchEngine(photoWasm, "compose-photo.wasm"),
   fetchFont,
   "browser",
 );
@@ -304,6 +315,12 @@ export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, P
         reason: "Charts, SVG and codes are not available in the signing engine",
       }),
     ),
+    Effect.fail(
+      new ComposeError({
+        code: "composeFailed",
+        reason: "Photos are not available in the signing engine",
+      }),
+    ),
     fetchFont,
     "signing",
   );
@@ -324,6 +341,7 @@ export const composeFileLayer = Layer.unwrap(
     return make(
       readEngine(wasm, "compose.wasm"),
       readEngine(graphicsWasm, "compose-graphics.wasm"),
+      readEngine(photoWasm, "compose-photo.wasm"),
       (font) =>
         path.fromFileUrl(font).pipe(
           Effect.flatMap(fs.readFile),

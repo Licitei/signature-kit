@@ -22,6 +22,30 @@ const INVERSE: [[i32; 8]; 8] = [
     [1448, -2009, 1892, -1703, 1448, -1138, 784, -400],
 ];
 
+const SIX: [[i32; 6]; 6] = [
+    [1448, 1978, 1774, 1448, 1024, 530],
+    [1448, 1448, 0, -1448, -2048, -1448],
+    [1448, 530, -1774, -1448, 1024, 1978],
+    [1448, -530, -1774, 1448, 1024, -1978],
+    [1448, -1448, 0, 1448, -2048, 1448],
+    [1448, -1978, 1774, -1448, 1024, -530],
+];
+
+const TWELVE: [[i32; 8]; 12] = [
+    [1448, 2030, 1978, 1892, 1774, 1625, 1448, 1247],
+    [1448, 1892, 1448, 784, 0, -784, -1448, -1892],
+    [1448, 1625, 530, -784, -1774, -2030, -1448, -267],
+    [1448, 1247, -530, -1892, -1774, -267, 1448, 2030],
+    [1448, 784, -1448, -1892, 0, 1892, 1448, -784],
+    [1448, 267, -1978, -784, 1774, 1247, -1448, -1625],
+    [1448, -267, -1978, 784, 1774, -1247, -1448, 1625],
+    [1448, -784, -1448, 1892, 0, -1892, 1448, 784],
+    [1448, -1247, -530, 1892, -1774, 267, 1448, -2030],
+    [1448, -1625, 530, 784, -1774, 2030, -1448, 267],
+    [1448, -1892, 1448, -784, 0, 784, -1448, 1892],
+    [1448, -2030, 1978, -1892, 1774, -1625, 1448, -1247],
+];
+
 const FORWARD_SCALE: [i32; 64] = [
     0x4000, 22725, 21407, 19266, 0x4000, 12873, 8867, 4520, 22725, 31521, 29692, 26722, 22725,
     17855, 12299, 6270, 21407, 29692, 27969, 25172, 21407, 16819, 11585, 5906, 19266, 26722, 25172,
@@ -109,6 +133,56 @@ pub(crate) fn inverse_quarter(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64
 
 pub(crate) fn inverse_eighth(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {
     inverse_box::<1>(block, quant)
+}
+
+pub(crate) fn inverse_six(block: &Block, quant: &[u8; 64]) -> Option<[u8; 144]> {
+    inverse_cosine(block, quant, &SIX)
+}
+
+pub(crate) fn inverse_twelve(block: &Block, quant: &[u8; 64]) -> Option<[u8; 144]> {
+    inverse_cosine(block, quant, &TWELVE)
+}
+
+fn inverse_cosine<const SIDE: usize, const TERMS: usize>(
+    block: &Block,
+    quant: &[u8; 64],
+    basis: &[[i32; TERMS]; SIDE],
+) -> Option<[u8; 144]> {
+    let mut natural = [0_i32; 64];
+    for ((&index, &coefficient), &step) in ZIGZAG.iter().zip(block).zip(quant) {
+        let value = i32::from(coefficient) * i32::from(step);
+        if !(-0x8000_i32..=0x7fff_i32).contains(&value) {
+            return None;
+        }
+        natural[index] = value;
+    }
+    let mut output = [0; 144];
+    if natural[1..].iter().all(|&value| value == 0_i32) {
+        output[..SIDE * SIDE].fill(sample((natural[0] + 4_i32) >> 3_i32));
+        return Some(output);
+    }
+    let mut rows = [[0_i32; SIDE]; TERMS];
+    for (row, values) in rows.iter_mut().zip(natural.as_chunks::<8>().0) {
+        for (target, weights) in row.iter_mut().zip(basis) {
+            let sum: i32 = values
+                .iter()
+                .zip(weights)
+                .map(|(value, weight)| value * weight)
+                .sum();
+            *target = (sum + 2_048_i32) >> 12_i32;
+        }
+    }
+    for x in 0..SIDE {
+        for (y, weights) in basis.iter().enumerate() {
+            let sum: i32 = rows
+                .iter()
+                .zip(weights)
+                .map(|(row, weight)| row[x] * weight)
+                .sum();
+            output[y * SIDE + x] = sample((sum + 2_048_i32) >> 12_i32);
+        }
+    }
+    Some(output)
 }
 
 fn inverse_box<const SIDE: usize>(block: &Block, quant: &[u8; 64]) -> Option<[u8; 64]> {

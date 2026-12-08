@@ -362,6 +362,65 @@ export const ListMarker = Schema.Literals([
   "none",
 ]);
 export type ListMarker = typeof ListMarker.Type;
+const startsWith = (bytes: Uint8Array, signature: readonly number[], offset = 0) =>
+  signature.every((value, index) => bytes[offset + index] === value);
+export const PhotoFormat = Schema.Literals(["jpeg", "png", "webp"]);
+export type PhotoFormat = typeof PhotoFormat.Type;
+export const detectPhotoFormat = (bytes: Uint8Array): PhotoFormat | undefined =>
+  startsWith(bytes, [0xff, 0xd8, 0xff])
+    ? "jpeg"
+    : startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      ? "png"
+      : startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) &&
+          startsWith(bytes, [0x57, 0x45, 0x42, 0x50], 8)
+        ? "webp"
+        : undefined;
+export const PhotoSource = Schema.Struct({
+  bytes: Schema.Uint8Array,
+  format: PhotoFormat,
+}).check(
+  Schema.makeFilter((source: { readonly bytes: Uint8Array; readonly format: PhotoFormat }) =>
+    detectPhotoFormat(source.bytes) === source.format
+      ? true
+      : "Photo bytes do not carry the signature of the declared format",
+  ),
+);
+export type PhotoSource = typeof PhotoSource.Type;
+const Signed = Schema.Finite.check(Schema.isBetween({ minimum: -1, maximum: 1 }));
+export const PhotoFocus = Schema.Struct({ x: Ratio, y: Ratio });
+export type PhotoFocus = typeof PhotoFocus.Type;
+export const PhotoAdjustments = Schema.Struct({
+  exposure: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: -4, maximum: 4 }))),
+  brightness: Schema.optional(Signed),
+  contrast: Schema.optional(Signed),
+  gamma: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 10 }))),
+  levels: Schema.optional(Schema.Struct({ black: Ratio, white: Ratio })),
+  curve: Schema.optional(
+    Schema.Array(Schema.Struct({ x: Ratio, y: Ratio })).check(Schema.isMaxLength(16)),
+  ),
+  saturation: Schema.optional(Signed),
+  grayscale: Schema.optional(Schema.Boolean),
+  sharpen: Schema.optional(
+    Schema.Struct({
+      amount: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 4 })),
+      radius: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.5, maximum: 8 }))),
+    }),
+  ),
+  edges: Schema.optional(Ratio),
+  blur: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 16 }))),
+  vignette: Schema.optional(Schema.Struct({ amount: Ratio, softness: Schema.optional(Ratio) })),
+  posterize: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 64 }))),
+  tone: Schema.optional(Schema.Array(Color).check(Schema.isMinLength(2), Schema.isMaxLength(3))),
+});
+export type PhotoAdjustments = typeof PhotoAdjustments.Type;
+export const PhotoPlacement = Schema.Struct({
+  fit: Schema.optional(Schema.Literals(["cover", "contain"])),
+  focus: Schema.optional(PhotoFocus),
+  dpi: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 36, maximum: 1200 }))),
+  quality: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+  adjustments: Schema.optional(PhotoAdjustments),
+});
+export type PhotoPlacement = typeof PhotoPlacement.Type;
 const ListFields = {
   ...StyleField,
   kind: Schema.Literal("list"),
@@ -462,6 +521,12 @@ const Leaf = Schema.Union([
     kind: Schema.Literal("image"),
     bytes: Schema.Uint8Array,
     fit: Schema.Literals(["contain", "cover"]),
+  }),
+  Schema.Struct({
+    ...StyleField,
+    ...PhotoPlacement.fields,
+    kind: Schema.Literal("photo"),
+    source: PhotoSource,
   }),
   Schema.Struct({ ...StyleField, kind: Schema.Literal("shape"), path: Schema.Array(PathCommand) }),
   Schema.Struct({
