@@ -8,6 +8,7 @@ import {
   Option,
   Redacted,
   Ref,
+  Result,
   Schema,
   Stream,
   Tracer,
@@ -56,6 +57,9 @@ import type {
   PdfVerifyOptions,
   PreparationId,
   RevisionRef,
+  ValidationError,
+  ValidationOptions,
+  ValidationReport,
 } from "@signature-kit/engine/rpc";
 
 export class LocalClient extends Context.Service<
@@ -141,6 +145,10 @@ export class LocalClient extends Context.Service<
       revision: RevisionRef,
       options?: PdfVerifyOptions,
     ) => Effect.Effect<PdfVerificationReport, LocalError>;
+    readonly validatePdf: (
+      revision: RevisionRef,
+      options: ValidationOptions,
+    ) => Effect.Effect<ValidationReport, LocalError | ValidationError>;
   }
 >()("@signature-kit/browser/LocalClient") {}
 
@@ -338,6 +346,13 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             releaseBatch: (batchId) => call(() => rpc.BatchRelease({ batchId })),
             deleteBatch: (batchId) => call(() => rpc.BatchDelete({ batchId })),
             verifyPdf: (revision, options = {}) => call(() => rpc.PdfVerify({ revision, options })),
+            validatePdf: (revision, options) =>
+              call(() =>
+                rpc.PdfValidate({ revision, options }).pipe(
+                  Effect.map(Result.succeed),
+                  Effect.catchTag("ValidationError", (error) => Effect.succeed(Result.fail(error))),
+                ),
+              ).pipe(Effect.flatMap(Effect.fromResult)),
           });
         }),
       ).pipe(
