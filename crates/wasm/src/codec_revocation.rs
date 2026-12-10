@@ -44,6 +44,10 @@ const fn within(at: i64, start: i64, end: Option<i64>) -> bool {
     }
 }
 
+const fn covers(at: i64, start: i64, end: Option<i64>) -> bool {
+    at <= millis(start) || within(at, start, end)
+}
+
 fn subject(input: &[u8]) -> Result<(&[u8], Subject<'_>), Fail> {
     let mut fields = Input::new(input);
     let evidence = fields.bytes()?;
@@ -128,7 +132,7 @@ pub(crate) fn ocsp(input: &[u8]) -> Result<Output, Fail> {
     }
     let found = single(&basic, &subject)?;
     let produced = millis(basic.produced_at);
-    if !within(subject.at, found.this_update, found.next_update)
+    if !covers(subject.at, found.this_update, found.next_update)
         || !within(produced, found.this_update, found.next_update)
     {
         return Err(reject(OUTSIDE_VALIDITY));
@@ -179,7 +183,7 @@ pub(crate) fn crl(input: &[u8]) -> Result<Output, Fail> {
     if list.issuer.raw != subject.issuer.subject.raw {
         return Err(reject(CERTIFICATE_MISMATCH));
     }
-    if !within(subject.at, list.this_update, list.next_update) {
+    if !covers(subject.at, list.this_update, list.next_update) {
         return Err(reject(OUTSIDE_VALIDITY));
     }
     if crl_scope(&list) {

@@ -1,5 +1,8 @@
 import { Schema } from "effect";
 
+export const PdfLtvLevel = Schema.Literals(["B-B", "B-T", "B-LT", "B-LTA"]);
+export type PdfLtvLevel = (typeof PdfLtvLevel)["Type"];
+
 export const RevocationReason = Schema.Literals([
   "untrustedIssuer",
   "malformedEvidence",
@@ -41,7 +44,7 @@ export class RevocationError extends Schema.TaggedError<
   code: RevocationReason,
 }) {}
 
-const EvidenceOperation = Schema.Literals(["ocsp", "crl", "timestamp"]);
+const EvidenceOperation = Schema.Literals(["ocsp", "crl", "timestamp", "certificate"]);
 export type EvidenceOperation = (typeof EvidenceOperation)["Type"];
 const EvidenceFetchCode = Schema.Literals([
   "invalidUrl",

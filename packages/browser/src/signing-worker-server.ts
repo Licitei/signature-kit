@@ -99,6 +99,7 @@ const unavailableRpcs = RpcGroup.make(
   Rpc.make("PdfRenderPage", { payload: Schema.Unknown, error: LocalError }),
   Rpc.make("PdfVerify", { payload: Schema.Unknown, error: LocalError }),
   Rpc.make("PdfCompare", { payload: Schema.Unknown, error: LocalError }),
+  Rpc.make("PdfValidate", { payload: Schema.Unknown, error: LocalError }),
 );
 const signingWorkerRpcs = SigningRpcs.merge(unavailableRpcs);
 const unavailableHandlersLayer = unavailableRpcs.toLayer(
@@ -110,6 +111,7 @@ const unavailableHandlersLayer = unavailableRpcs.toLayer(
     PdfRenderPage: unavailable,
     PdfVerify: unavailable,
     PdfCompare: unavailable,
+    PdfValidate: unavailable,
   }),
 );
 
@@ -130,6 +132,7 @@ export const LocalWorkerOptionsSchema = Schema.Struct({
   signingHelperTimeout: Schema.optional(Schema.Duration),
   telemetry: Schema.optional(TelemetryOptionsSchema),
   tracing: Schema.optional(Schema.Boolean),
+  validationNetwork: Schema.optional(Schema.Boolean),
 });
 export type LocalWorkerOptions = (typeof LocalWorkerOptionsSchema)["Type"] & {
   readonly createSigningHelper?: () => Worker;

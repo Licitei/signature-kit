@@ -18,3 +18,4 @@ the external incremental save and changes the producer metadata.
 - `unknown.pdf` adds an object outside the known change categories.
 - `external.pdf` retains both valid signatures after PyMuPDF saves incrementally.
 - `integrity-failure.pdf` has a modified byte in the second signature's padding.
+- `forged-root.der` copies the root's name with a different key, to model a forged trust anchor.

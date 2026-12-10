@@ -1,12 +1,10 @@
 import { Effect, Schema, SchemaIssue } from "effect";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
-import type { DitherMethod, PhotoFormat, Theme } from "./composition/config.js";
 import { ComposeRuntime, composeSignatureBadge, renderComposition } from "./composition/runtime.js";
 import type { ComposeRuntimeService } from "./composition/runtime.js";
 import { ComposeOptionsSchema, DocumentSchema } from "./composition/schemas.js";
 import type {
   ComposeDocument,
-  ComposeFont,
   ComposeNode,
   DitherArt,
   GlyphArt,
