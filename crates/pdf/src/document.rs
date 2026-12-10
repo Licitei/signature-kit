@@ -28,6 +28,8 @@ const HEADER_PROBE: usize = 1024;
 const HEAD_PROBE: usize = 4096;
 pub(crate) const STARTXREF_PROBE: usize = 4096;
 pub(crate) const MAX_SECTIONS: usize = 4096;
+const MAX_DENSE_GAP: usize = 4096;
+const MAX_OBJECT_STREAM_ENTRIES: usize = 0x0001_0000;
 const MAX_REF_CHAIN: usize = 32;
 const MAX_LENGTH_DEPTH: u32 = 4;
 const MAX_DEEP_RESOLVE: usize = 8;
@@ -190,25 +192,164 @@ impl Inherited {
     }
 }
 
+#[derive(Clone, Copy)]
+enum WriteMode {
+    KeepExisting,
+    Overwrite,
+}
+
+#[derive(Debug, Default)]
+struct ObjectTable {
+    dense: Vec<Entry>,
+    max_len: usize,
+    populated: usize,
+    sparse: HashMap<u32, Entry>,
+}
+
+impl ObjectTable {
+    const fn dense_len(&self) -> usize {
+        self.dense.len()
+    }
+
+    fn from_dense(dense: Vec<Entry>) -> Self {
+        let populated = dense
+            .iter()
+            .filter(|entry| !matches!(entry, Entry::Unset))
+            .count();
+        let max_len = dense.len();
+        Self {
+            dense,
+            max_len,
+            populated,
+            sparse: HashMap::new(),
+        }
+    }
+
+    fn get(&self, number: u32) -> Entry {
+        let index = widen(number);
+        self.dense.get(index).map_or_else(
+            || self.sparse.get(&number).copied().unwrap_or(Entry::Unset),
+            |entry| *entry,
+        )
+    }
+
+    fn insert(&mut self, number: u32, entry: Entry, mode: WriteMode, bound: usize) -> Outcome<()> {
+        let overwrite = matches!(mode, WriteMode::Overwrite);
+        let index = widen(number);
+        if index >= bound {
+            return Err(Failure::limit("object number exceeds limit"));
+        }
+        if let Some(slot) = self.dense.get_mut(index) {
+            if *slot == Entry::Unset {
+                if self.populated >= bound {
+                    return Err(Failure::limit("cross-reference table exceeds object limit"));
+                }
+                self.populated = self.populated.saturating_add(1);
+                *slot = entry;
+            } else if overwrite {
+                *slot = entry;
+            }
+        } else if index <= self.dense.len().saturating_add(MAX_DENSE_GAP) {
+            let existing = self.sparse.remove(&number);
+            if existing.is_none() && self.populated >= bound {
+                return Err(Failure::limit("cross-reference table exceeds object limit"));
+            }
+            self.dense.resize(index.saturating_add(1), Entry::Unset);
+            if !self.sparse.is_empty() {
+                let dense = &mut self.dense;
+                self.sparse.retain(|&key, &mut value| {
+                    let pos = widen(key);
+                    dense.get_mut(pos).is_none_or(|slot| {
+                        *slot = value;
+                        false
+                    })
+                });
+            }
+            if let Some(slot) = self.dense.get_mut(index) {
+                if let Some(previous) = existing {
+                    *slot = if overwrite || previous == Entry::Unset {
+                        entry
+                    } else {
+                        previous
+                    };
+                } else {
+                    self.populated = self.populated.saturating_add(1);
+                    *slot = entry;
+                }
+            }
+        } else if let Some(slot) = self.sparse.get_mut(&number) {
+            if *slot == Entry::Unset {
+                self.populated = self.populated.saturating_add(1);
+                *slot = entry;
+            } else if overwrite {
+                *slot = entry;
+            }
+        } else {
+            if self.populated >= bound {
+                return Err(Failure::limit("cross-reference table exceeds object limit"));
+            }
+            self.populated = self.populated.saturating_add(1);
+            let _: Option<Entry> = self.sparse.insert(number, entry);
+        }
+        self.max_len = self.max_len.max(index.saturating_add(1));
+        Ok(())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.dense.is_empty() && self.sparse.is_empty()
+    }
+
+    fn is_sparse(&self) -> bool {
+        !self.sparse.is_empty()
+    }
+
+    const fn len(&self) -> usize {
+        self.max_len
+    }
+}
+
 #[derive(Default)]
 struct Scan {
     catalogs: Vec<u32>,
     object_streams: Vec<(u32, usize)>,
-    table: Vec<Entry>,
+    table: ObjectTable,
     trailers: Vec<Dict>,
 }
 
 #[derive(Debug)]
 pub(crate) struct DocumentCache {
     objects: RefCell<Vec<Option<Rc<Object>>>>,
+    sparse_objects: RefCell<HashMap<u32, Rc<Object>>>,
     streams: RefCell<HashMap<u32, Rc<ObjectStream>>>,
 }
 
 impl DocumentCache {
+    fn get_object(&self, number: u32) -> Option<Rc<Object>> {
+        let index = widen(number);
+        let objects = self.objects.borrow();
+        if index < objects.len() {
+            objects.get(index).and_then(Clone::clone)
+        } else {
+            self.sparse_objects.borrow().get(&number).cloned()
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             objects: RefCell::new(Vec::new()),
+            sparse_objects: RefCell::new(HashMap::new()),
             streams: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn put_object(&self, number: u32, object: Rc<Object>) {
+        let index = widen(number);
+        let mut objects = self.objects.borrow_mut();
+        if let Some(slot) = objects.get_mut(index) {
+            *slot = Some(object);
+        } else {
+            drop(objects);
+            drop(self.sparse_objects.borrow_mut().insert(number, object));
         }
     }
 }
@@ -224,6 +365,7 @@ struct SparseDocument<'data> {
 pub struct Document<'data> {
     bytes: &'data [u8],
     cache: DocumentCache,
+    decoded_stream_bytes: Cell<usize>,
     depth: Cell<u32>,
     encryption: RefCell<Option<Encryption>>,
     indexed: bool,
@@ -231,7 +373,7 @@ pub struct Document<'data> {
     repaired: Cell<bool>,
     shift: Cell<usize>,
     sparse: Option<SparseDocument<'data>>,
-    table: RefCell<Vec<Entry>>,
+    table: RefCell<ObjectTable>,
     trailer: RefCell<Dict>,
 }
 
@@ -278,7 +420,14 @@ impl<'data> Document<'data> {
                 "book index requires an intact unencrypted PDF",
             ));
         }
-        Ok(self.table.borrow())
+        let table = self.table.borrow();
+        if table.is_sparse() {
+            return Err(Failure::new(
+                FailureCode::UnsupportedFeature,
+                "book index requires a compact cross-reference table",
+            ));
+        }
+        Ok(Ref::map(table, |inner| &inner.dense))
     }
 
     pub(crate) fn book_page(
@@ -362,14 +511,16 @@ impl<'data> Document<'data> {
     }
 
     fn entry(&self, number: u32) -> Entry {
-        let index = widen(number);
-        self.sparse
-            .as_ref()
-            .map_or_else(
-                || self.table.borrow().get(index).copied(),
-                |sparse| sparse.table.get(index).copied(),
-            )
-            .unwrap_or(Entry::Unset)
+        self.sparse.as_ref().map_or_else(
+            || self.table.borrow().get(number),
+            |sparse| {
+                sparse
+                    .table
+                    .get(widen(number))
+                    .copied()
+                    .unwrap_or(Entry::Unset)
+            },
+        )
     }
 
     pub(crate) fn follow(&self, object: &Object) -> Outcome<Rc<Object>> {
@@ -395,7 +546,7 @@ impl<'data> Document<'data> {
         Ok(Rc::new(Object::Null))
     }
 
-    fn index_object_streams(&self, object_streams: Vec<(u32, usize)>) -> Vec<u32> {
+    fn index_object_streams(&self, object_streams: Vec<(u32, usize)>) -> Outcome<Vec<u32>> {
         let bound = self.object_bound();
         let mut compressed: Vec<u32> = Vec::new();
         let mut seen: HashSet<u32> = HashSet::new();
@@ -403,53 +554,50 @@ impl<'data> Document<'data> {
             if !seen.insert(number) {
                 continue;
             }
-            let Ok(stream) = self.object_stream(number) else {
-                continue;
+            let stream = match self.object_stream(number) {
+                Ok(stream) => stream,
+                Err(failure) if failure.code == FailureCode::LimitExceeded => return Err(failure),
+                Err(_) => continue,
             };
             let mut table = self.table.borrow_mut();
             for (index, (member, _)) in stream.entries.iter().enumerate() {
-                let slot_index = widen(*member);
-                if slot_index >= bound {
+                if widen(*member) >= bound {
                     continue;
                 }
-                if table.len() <= slot_index {
-                    table.resize(slot_index.saturating_add(1), Entry::Unset);
-                }
-                let Some(slot) = table.get_mut(slot_index) else {
-                    continue;
-                };
-                let replace = match *slot {
+                let replace = match table.get(*member) {
                     Entry::Unset | Entry::Free | Entry::Compressed { .. } => true,
                     Entry::Offset(existing) => existing < offset,
                 };
                 if replace {
-                    *slot = Entry::Compressed {
+                    let entry = Entry::Compressed {
                         stream: number,
                         index: u32::try_from(index).unwrap_or(u32::MAX),
                     };
+                    table.insert(*member, entry, WriteMode::Overwrite, bound)?;
                     compressed.push(*member);
                 }
             }
+            let dense_len = table.dense_len();
             drop(table);
-            let len = self.table.borrow().len();
             let mut cache = self.cache.objects.borrow_mut();
-            if cache.len() < len {
-                cache.resize(len, None);
+            if cache.len() < dense_len {
+                cache.resize(dense_len, None);
             }
         }
-        compressed
+        Ok(compressed)
     }
 
     pub(crate) fn indexed(bytes: &'data [u8], limits: &Limits, table: Vec<Entry>) -> Self {
         let mut document = Self::new(bytes, limits);
         document.indexed = true;
         document.shift.set(0);
-        document.install(table, Dict::default());
+        document.install(ObjectTable::from_dense(table), Dict::default());
         document
     }
 
-    fn install(&self, table: Vec<Entry>, trailer: Dict) {
-        *self.cache.objects.borrow_mut() = vec![None; table.len()];
+    fn install(&self, table: ObjectTable, trailer: Dict) {
+        *self.cache.objects.borrow_mut() = vec![None; table.dense_len()];
+        self.cache.sparse_objects.borrow_mut().clear();
         *self.table.borrow_mut() = table;
         *self.trailer.borrow_mut() = trailer;
         self.cache.streams.borrow_mut().clear();
@@ -574,9 +722,8 @@ impl<'data> Document<'data> {
     }
 
     fn load_with(&self, reference: ObjRef, retention: Retention) -> Outcome<Rc<Object>> {
-        let index = widen(reference.number);
-        let cache = &self.cache().objects;
-        if let Some(hit) = cache.borrow().get(index).and_then(Clone::clone) {
+        let cache = self.cache();
+        if let Some(hit) = cache.get_object(reference.number) {
             return Ok(hit);
         }
         let before = self.pending_reads();
@@ -601,10 +748,8 @@ impl<'data> Document<'data> {
         match loaded {
             Ok(object) => {
                 let shared_object = Rc::new(object);
-                if matches!(retention, Retention::Retain)
-                    && let Some(slot) = cache.borrow_mut().get_mut(index)
-                {
-                    *slot = Some(Rc::clone(&shared_object));
+                if matches!(retention, Retention::Retain) {
+                    cache.put_object(reference.number, Rc::clone(&shared_object));
                 }
                 Ok(shared_object)
             }
@@ -629,9 +774,10 @@ impl<'data> Document<'data> {
             shift: Cell::new(header_shift(bytes)),
             limits: *limits,
             sparse: None,
-            table: RefCell::new(Vec::new()),
+            table: RefCell::new(ObjectTable::default()),
             trailer: RefCell::new(Dict::default()),
             cache: DocumentCache::new(),
+            decoded_stream_bytes: Cell::new(0),
             repaired: Cell::new(false),
             depth: Cell::new(0),
             encryption: RefCell::new(None),
@@ -660,7 +806,6 @@ impl<'data> Document<'data> {
         let Object::Stream(stream) = &*object else {
             return Err(Failure::invalid("object stream expected"));
         };
-        let data = self.stream_data(stream)?;
         let integer = |key: &[u8]| -> Outcome<Option<i64>> {
             let Some(value) = stream.dict.get(key) else {
                 return Ok(None);
@@ -673,26 +818,45 @@ impl<'data> Document<'data> {
         let first = integer(b"First")?
             .and_then(|value| usize::try_from(value).ok())
             .ok_or_else(|| Failure::invalid("object stream without /First"))?;
-        if count > self.limits.max_objects || count > data.len() {
+        if count > MAX_OBJECT_STREAM_ENTRIES || count > self.limits.max_objects {
             return Err(Failure::limit("object stream too large"));
         }
-        let mut entries = Vec::with_capacity(count);
+        let data = self.stream_data(stream)?;
+        let header = data
+            .get(..first)
+            .ok_or_else(|| Failure::invalid("object stream /First exceeds stream length"))?;
+        if count.saturating_mul(4) > header.len().saturating_add(1) {
+            return Err(Failure::invalid("object stream /N exceeds header length"));
+        }
+        let body_len = data.len().saturating_sub(first);
+        let mut entries = Vec::new();
         let mut pos = 0_usize;
+        let mut previous_offset: Option<usize> = None;
         for _ in 0..count {
-            pos = skip_whitespace_at(&data, pos);
-            let Some(member) = read_unsigned(&data, &mut pos) else {
-                break;
-            };
-            pos = skip_whitespace_at(&data, pos);
-            let Some(relative) = read_unsigned(&data, &mut pos) else {
-                break;
-            };
-            let (Ok(member_u32), Ok(relative_u32)) =
-                (u32::try_from(member), usize::try_from(relative))
-            else {
-                break;
-            };
-            entries.push((member_u32, relative_u32));
+            pos = skip_whitespace_at(header, pos);
+            let member = read_unsigned(header, &mut pos)
+                .ok_or_else(|| Failure::invalid("truncated object stream header"))?;
+            pos = skip_whitespace_at(header, pos);
+            let relative = read_unsigned(header, &mut pos)
+                .ok_or_else(|| Failure::invalid("truncated object stream header"))?;
+            let member_u32 = u32::try_from(member)
+                .ok()
+                .filter(|&value| value > 0)
+                .ok_or_else(|| Failure::invalid("invalid object number in object stream"))?;
+            let relative_usize = usize::try_from(relative)
+                .map_err(|_overflow| Failure::invalid("invalid object offset in object stream"))?;
+            if relative_usize >= body_len {
+                return Err(Failure::invalid("object stream offset out of range"));
+            }
+            if previous_offset.is_some_and(|prev| relative_usize < prev) {
+                return Err(Failure::invalid("object stream offsets are not monotonic"));
+            }
+            previous_offset = Some(relative_usize);
+            entries.push((member_u32, relative_usize));
+        }
+        pos = skip_whitespace_at(header, pos);
+        if pos != header.len() {
+            return Err(Failure::invalid("malformed trailing object stream header"));
         }
         let parsed = Rc::new(ObjectStream {
             data,
@@ -729,10 +893,10 @@ impl<'data> Document<'data> {
             return Err(Failure::limit("pdf exceeds size limit"));
         }
         let document = Self::new(bytes, limits);
-        if document.read_xref_chain().is_err() {
-            document.rebuild()?;
-        } else {
-            document.unlock()?;
+        match document.read_xref_chain() {
+            Ok(()) => document.unlock()?,
+            Err(failure) if failure.code == FailureCode::LimitExceeded => return Err(failure),
+            Err(_) => document.rebuild()?,
         }
         if !document.root_valid() && !document.repaired.get() {
             document.rebuild()?;
@@ -977,8 +1141,14 @@ impl<'data> Document<'data> {
             let count = read_unsigned(data, &mut pos)
                 .ok_or_else(|| Failure::invalid("bad xref subsection"))?;
             let remaining = data.len().saturating_sub(pos);
-            if usize::try_from(count).map_or(true, |inner_count| inner_count > remaining) {
+            let Ok(entry_count) = usize::try_from(count) else {
                 return Err(Failure::invalid("xref subsection exceeds file"));
+            };
+            if entry_count > remaining {
+                return Err(Failure::invalid("xref subsection exceeds file"));
+            }
+            if entries.len().saturating_add(entry_count) > self.limits.max_objects {
+                return Err(Failure::limit("cross-reference table exceeds object limit"));
             }
             for index in 0..count {
                 pos = skip_whitespace_at(data, pos);
@@ -1131,6 +1301,11 @@ impl<'data> Document<'data> {
                     },
                     _ => continue,
                 };
+                if entries.len() >= self.limits.max_objects {
+                    return Err(Failure::limit(
+                        "cross-reference stream exceeds object limit",
+                    ));
+                }
                 entries.push((number, entry));
             }
         }
@@ -1144,7 +1319,8 @@ impl<'data> Document<'data> {
     fn read_xref_chain(&self) -> Outcome<()> {
         let start =
             find_startxref(self.bytes).ok_or_else(|| Failure::invalid("missing startxref"))?;
-        let mut table: Vec<Entry> = Vec::new();
+        let bound = self.object_bound();
+        let mut table = ObjectTable::default();
         let mut trailer: Option<Dict> = None;
         let mut visited: HashSet<usize> = HashSet::new();
         let mut next = Some(start);
@@ -1153,12 +1329,22 @@ impl<'data> Document<'data> {
                 break;
             }
             let section = self.read_section(offset)?;
-            if let Some(hybrid) = section.hybrid
-                && let Ok(extra) = self.read_section(hybrid)
-            {
-                apply_entries(&mut table, extra.entries, self.object_bound());
+            if let Some(hybrid) = section.hybrid {
+                match self.read_section(hybrid) {
+                    Ok(extra) => {
+                        for (number, entry) in extra.entries {
+                            table.insert(number, entry, WriteMode::KeepExisting, bound)?;
+                        }
+                    }
+                    Err(failure) if failure.code == FailureCode::LimitExceeded => {
+                        return Err(failure);
+                    }
+                    Err(_) => {}
+                }
             }
-            apply_entries(&mut table, section.entries, self.object_bound());
+            for (number, entry) in section.entries {
+                table.insert(number, entry, WriteMode::KeepExisting, bound)?;
+            }
             next = previous_section(&section.trailer);
             merge_section_trailer(&mut trailer, section.trailer);
         }
@@ -1184,7 +1370,7 @@ impl<'data> Document<'data> {
         let scan = self.scan_objects();
         self.install(scan.table, merged_trailer(&scan.trailers));
         self.unlock()?;
-        let compressed = self.index_object_streams(scan.object_streams);
+        let compressed = self.index_object_streams(scan.object_streams)?;
         if self.root_valid() {
             return Ok(());
         }
@@ -1327,12 +1513,10 @@ impl<'data> Document<'data> {
         let number = parsed.obj_ref.number;
         let index = widen(number);
         if index < bound {
-            if scan.table.len() <= index {
-                scan.table.resize(index.saturating_add(1), Entry::Unset);
-            }
-            if let Some(slot) = scan.table.get_mut(index) {
-                *slot = Entry::Offset(start);
-            }
+            drop(
+                scan.table
+                    .insert(number, Entry::Offset(start), WriteMode::Overwrite, bound),
+            );
         }
         if let Some(dict) = parsed.object.as_dict() {
             if name_is(dict, b"Type", b"Catalog") {
@@ -1477,12 +1661,7 @@ impl<'data> Document<'data> {
         let Object::Ref(reference) = object else {
             return Ok(subtype(object));
         };
-        let cached = self
-            .cache()
-            .objects
-            .borrow()
-            .get(widen(reference.number))
-            .and_then(Clone::clone);
+        let cached = self.cache().get_object(reference.number);
         if let Some(hit) = cached {
             return Ok(subtype(&hit));
         }
@@ -1813,24 +1992,36 @@ impl Document<'_> {
         } else {
             stream.encoded_bytes(self.bytes)?
         };
-        let max = self.limits.max_decoded_stream_bytes;
-        let Some(filter) = stream.dict.get(b"Filter") else {
-            return filters::decode_stream(&stream.dict, raw, max, prefix);
+        let total_budget = self.limits.max_total_decoded_stream_bytes;
+        let used = self.decoded_stream_bytes.get();
+        let Some(remaining) = total_budget.checked_sub(used) else {
+            return Err(Failure::limit("decoded stream bytes exceed document limit"));
         };
-        let mut resolved = Dict::default();
-        resolved
-            .entries
-            .push((b"Filter".to_vec(), self.resolve_deep(filter, 0)?));
-        if let Some(parms) = stream
-            .dict
-            .get(b"DecodeParms")
-            .or_else(|| stream.dict.get(b"DP"))
-        {
+        let max = self.limits.max_decoded_stream_bytes.min(remaining);
+        let decoded = if let Some(filter) = stream.dict.get(b"Filter") {
+            let mut resolved = Dict::default();
             resolved
                 .entries
-                .push((b"DecodeParms".to_vec(), self.resolve_deep(parms, 0)?));
-        }
-        filters::decode_stream(&resolved, raw, max, prefix)
+                .push((b"Filter".to_vec(), self.resolve_deep(filter, 0)?));
+            if let Some(parms) = stream
+                .dict
+                .get(b"DecodeParms")
+                .or_else(|| stream.dict.get(b"DP"))
+            {
+                resolved
+                    .entries
+                    .push((b"DecodeParms".to_vec(), self.resolve_deep(parms, 0)?));
+            }
+            filters::decode_stream(&resolved, raw, max, prefix)?
+        } else {
+            filters::decode_stream(&stream.dict, raw, max, prefix)?
+        };
+        let next = used
+            .checked_add(decoded.len())
+            .filter(|&total| total <= total_budget)
+            .ok_or_else(|| Failure::limit("decoded stream bytes exceed document limit"))?;
+        self.decoded_stream_bytes.set(next);
+        Ok(decoded)
     }
 }
 
@@ -1859,9 +2050,14 @@ pub(crate) fn merge_section_trailer(trailer: &mut Option<Dict>, section: Dict) {
 }
 
 pub(crate) fn apply_entries(table: &mut Vec<Entry>, entries: Vec<(u32, Entry)>, bound: usize) {
+    let dense_limit = table
+        .len()
+        .saturating_add(entries.len())
+        .saturating_add(MAX_DENSE_GAP)
+        .min(bound);
     for (number, entry) in entries {
         let index = widen(number);
-        if index >= bound {
+        if index >= dense_limit {
             continue;
         }
         if table.len() <= index {
@@ -3740,5 +3936,172 @@ mod tests {
             started_3.elapsed()
         );
         assert_eq!(count, widen(pages));
+    }
+
+    #[test]
+    fn rejects_crafted_object_stream_header_and_huge_n() {
+        let base = object_stream_pdf(XrefLayout::Stream).bytes;
+
+        let huge_n = replace(&base, b"/N 3 ", b"/N 10000000 ");
+        let huge_n_err = Document::open(&huge_n, &Limits::default()).unwrap_err();
+        assert_eq!(huge_n_err.code, FailureCode::LimitExceeded);
+
+        let build_bad_objstm = |count: usize, first: usize, header: &str, body: &str| {
+            let data = format!("{header}{body}");
+            let mut bytes = b"%PDF-1.5\n".to_vec();
+            let objstm_offset = bytes.len();
+            bytes.extend_from_slice(
+                format!(
+                    "5 0 obj\n{}\nendobj\n",
+                    stream_object(&format!("/Type /ObjStm /N {count} /First {first}"), &data)
+                )
+                .as_bytes(),
+            );
+            let xref_offset = bytes.len();
+            let mut rows = Vec::new();
+            let row = |sink: &mut Vec<u8>, kind: u64, second: u64, third: u64| {
+                sink.extend(be(kind, 1));
+                sink.extend(be(second, 4));
+                sink.extend(be(third, 1));
+            };
+            row(&mut rows, 0, 0, 0);
+            row(&mut rows, 2, 5, 0);
+            row(&mut rows, 2, 5, 1);
+            row(&mut rows, 1, u64::try_from(objstm_offset).unwrap(), 0);
+            row(&mut rows, 1, u64::try_from(xref_offset).unwrap(), 0);
+            let mut section = format!(
+                "6 0 obj\n<< /Type /XRef /Size 7 /W [1 4 1] /Index [0 3 5 2] /Root 1 0 R /Length {} >>\nstream\n",
+                rows.len()
+            )
+            .into_bytes();
+            section.extend_from_slice(&rows);
+            section.extend_from_slice(b"\nendstream\nendobj\n");
+            bytes.extend_from_slice(&section);
+            bytes.extend_from_slice(format!("startxref\n{xref_offset}\n%%EOF\n").as_bytes());
+            bytes
+        };
+
+        let first_oob = build_bad_objstm(1, 99_999, "1 0 ", &format!("{CATALOG}\n"));
+        let first_oob_err = Document::open(&first_oob, &Limits::default()).unwrap_err();
+        assert_eq!(first_oob_err.code, FailureCode::InvalidPdf);
+
+        let non_monotonic = build_bad_objstm(2, 9, "1 10 2 0 ", &format!("{CATALOG}\n{PAGES}\n"));
+        let non_monotonic_err = Document::open(&non_monotonic, &Limits::default()).unwrap_err();
+        assert_eq!(non_monotonic_err.code, FailureCode::InvalidPdf);
+
+        let trailing_junk = build_bad_objstm(1, 9, "1 0 junk ", &format!("{CATALOG}\n"));
+        let trailing_junk_err = Document::open(&trailing_junk, &Limits::default()).unwrap_err();
+        assert_eq!(trailing_junk_err.code, FailureCode::InvalidPdf);
+
+        let truncated = build_bad_objstm(2, 6, "1 0   ", &format!("{CATALOG}\n"));
+        let truncated_err = Document::open(&truncated, &Limits::default()).unwrap_err();
+        assert_eq!(truncated_err.code, FailureCode::InvalidPdf);
+    }
+
+    #[test]
+    fn bounds_memory_for_sparse_high_object_numbers() {
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let catalog_offset = bytes.len();
+        bytes.extend_from_slice(format!("1 0 obj\n{CATALOG}\nendobj\n").as_bytes());
+        let pages_offset = bytes.len();
+        bytes.extend_from_slice(format!("2 0 obj\n{PAGES}\nendobj\n").as_bytes());
+        let page_offset = bytes.len();
+        bytes.extend_from_slice(format!("3 0 obj\n{PAGE}\nendobj\n").as_bytes());
+        let sparse_offset = bytes.len();
+        bytes.extend_from_slice(b"7999999 0 obj\n<< /Length 0 >>\nendobj\n");
+        let xref = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "xref\n0 4\n0000000000 65535 f \n{catalog_offset:010} 00000 n \n{pages_offset:010} 00000 n \n{page_offset:010} 00000 n \n7999999 1\n{sparse_offset:010} 00000 n \ntrailer\n<< /Size 8000000 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let error = Document::open(&bytes, &Limits::default()).unwrap_err();
+        assert_eq!(error.code, FailureCode::LimitExceeded);
+
+        let mut sparse_within_bound = b"%PDF-1.7\n".to_vec();
+        sparse_within_bound.extend(iter::repeat_n(b'%', 16 * 1024));
+        sparse_within_bound.push(b'\n');
+        let catalog_pos = sparse_within_bound.len();
+        sparse_within_bound.extend_from_slice(format!("1 0 obj\n{CATALOG}\nendobj\n").as_bytes());
+        let tree_pos = sparse_within_bound.len();
+        sparse_within_bound.extend_from_slice(format!("2 0 obj\n{PAGES}\nendobj\n").as_bytes());
+        let leaf_pos = sparse_within_bound.len();
+        sparse_within_bound.extend_from_slice(
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 100000 0 R >>\nendobj\n",
+        );
+        let stream_pos = sparse_within_bound.len();
+        sparse_within_bound.extend_from_slice(
+            format!(
+                "100000 0 obj\n{}\nendobj\n",
+                stream_object("", "BT /F1 12 Tf (Sparse) Tj ET")
+            )
+            .as_bytes(),
+        );
+        let hi_xref = sparse_within_bound.len();
+        sparse_within_bound.extend_from_slice(
+            format!(
+                "xref\n0 4\n0000000000 65535 f \n{catalog_pos:010} 00000 n \n{tree_pos:010} 00000 n \n{leaf_pos:010} 00000 n \n100000 1\n{stream_pos:010} 00000 n \ntrailer\n<< /Size 100001 /Root 1 0 R >>\nstartxref\n{hi_xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let document = Document::open(&sparse_within_bound, &Limits::default()).unwrap();
+        assert!(document.table.borrow().dense_len() < 16);
+        assert!(document.cache.objects.borrow().len() < 16);
+        let pages = document.pages().unwrap();
+        assert_eq!(
+            document.content(&pages[0]).unwrap(),
+            b"BT /F1 12 Tf (Sparse) Tj ET"
+        );
+
+        let mut lazy_table = Vec::new();
+        apply_entries(
+            &mut lazy_table,
+            vec![(7_999_999, Entry::Offset(10))],
+            8_000_000,
+        );
+        assert_eq!(lazy_table.len(), 0);
+    }
+
+    #[test]
+    fn enforces_cumulative_decoded_stream_budget() {
+        let chunk = "BT /F1 12 Tf (0123456789012345678901234567890123456789) Tj ET";
+        let objects = vec![
+            (1, CATALOG.to_owned()),
+            (
+                2,
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_owned(),
+            ),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 6 0 R >>"
+                    .to_owned(),
+            ),
+            (
+                4,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 7 0 R >>"
+                    .to_owned(),
+            ),
+            (
+                5,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 8 0 R >>"
+                    .to_owned(),
+            ),
+            (6, stream_object("", chunk)),
+            (7, stream_object("", chunk)),
+            (8, stream_object("", chunk)),
+        ];
+        let bytes = build_classic(&objects, "", 0).bytes;
+        let limits = Limits {
+            max_decoded_stream_bytes: 100,
+            max_total_decoded_stream_bytes: 150,
+            ..Limits::default()
+        };
+        let document = Document::open(&bytes, &limits).unwrap();
+        let pages = document.pages().unwrap();
+        assert_eq!(document.content(&pages[0]).unwrap(), chunk.as_bytes());
+        assert_eq!(document.content(&pages[1]).unwrap(), chunk.as_bytes());
+        let error = document.content(&pages[2]).unwrap_err();
+        assert_eq!(error.code, FailureCode::LimitExceeded);
     }
 }

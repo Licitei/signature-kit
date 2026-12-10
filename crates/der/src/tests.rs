@@ -590,13 +590,13 @@ fn utc_times_follow_the_typescript_rules() {
         utc_time(der(&bytes))
     };
     assert_eq!(utc(b"261207120000Z").unwrap(), 1_796_644_800);
-    assert_eq!(utc(b"2612071200Z").unwrap(), 1_796_644_800);
-    assert_eq!(utc(b"261207120000.5Z").unwrap(), 1_796_644_800);
     assert_eq!(utc(b"500101000000Z").unwrap(), -631_152_000);
     assert_eq!(utc(b"491231235959Z").unwrap(), 2_524_607_999);
     assert_eq!(utc(b"240229000000Z").unwrap(), 1_709_164_800);
     for invalid in [
         &b"261207120000"[..],
+        b"2612071200Z",
+        b"261207120000.5Z",
         b"261207120000+0300",
         b"261307120000Z",
         b"260007120000Z",
@@ -643,6 +643,27 @@ fn generalized_times_keep_milliseconds() {
     );
     assert_eq!(
         failure(generalized(b"2026120712Z")),
+        Some(Reason::InvalidTime)
+    );
+    assert_eq!(
+        failure(generalized(b"202612071200Z")),
+        Some(Reason::InvalidTime)
+    );
+    let strict_generalized = |text: &[u8]| {
+        let mut bytes = vec![0x18, u8::try_from(text.len()).unwrap()];
+        bytes.extend_from_slice(text);
+        strict_generalized_time(der(&bytes))
+    };
+    assert_eq!(
+        strict_generalized(b"20501231235959Z").unwrap(),
+        2_556_143_999
+    );
+    assert_eq!(
+        failure(strict_generalized(b"205012312359Z")),
+        Some(Reason::InvalidTime)
+    );
+    assert_eq!(
+        failure(strict_generalized(b"20501231235959.5Z")),
         Some(Reason::InvalidTime)
     );
     let utc = [

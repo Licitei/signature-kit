@@ -7,8 +7,8 @@ use signature_kit_der::{
 use crate::algorithm::HashAlgorithm;
 use crate::error::{Error, ErrorCode};
 use crate::oids::{
-    CONTENT_TYPE, MESSAGE_DIGEST, REVOCATION_ARCHIVAL, SIGNING_CERTIFICATE, SIGNING_CERTIFICATE_V2,
-    SIGNING_TIME, TIMESTAMP_TOKEN, TST_INFO,
+    CONTENT_TYPE, MESSAGE_DIGEST, REVOCATION_ARCHIVAL, SIGNATURE_POLICY, SIGNING_CERTIFICATE,
+    SIGNING_CERTIFICATE_V2, SIGNING_TIME, TIMESTAMP_TOKEN, TST_INFO,
 };
 use crate::signed_data::SignerInfo;
 
@@ -26,6 +26,22 @@ pub struct Attribute<'data> {
 pub struct EssCertificateHash<'data> {
     pub algorithm: HashAlgorithm,
     pub hash: Cow<'data, [u8]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct SignaturePolicy<'data> {
+    pub hash: Option<Cow<'data, [u8]>>,
+    pub hash_algorithm: Option<HashAlgorithm>,
+    pub oid: Oid<'data>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum SigningCertificate<'data> {
+    Absent,
+    Invalid,
+    Present(EssCertificateHash<'data>),
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -46,17 +62,30 @@ pub struct SignedAttributes<'data> {
 impl<'data> Attribute<'data> {
     /// # Errors
     ///
-    /// Returns a decode error when an OBJECT IDENTIFIER inside a value is invalid.
-    #[inline]
-    pub fn signature_policy_id(&self) -> Result<Option<Oid<'data>>, Error> {
+    /// Returns a decode error when an OBJECT IDENTIFIER or hash value inside a policy attribute is
+    /// invalid.
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+    )]
+    pub fn signature_policy(&self) -> Result<Option<SignaturePolicy<'data>>, Error> {
         for value in &self.values {
-            let found = first_oid(*value)
-                .map_err(|source| Error::asn1(ErrorCode::Decode, ATTRIBUTE_VALUE, source))?;
-            if found.is_some() {
-                return Ok(found);
+            if let Some(found) = parse_signature_policy(*value)
+                .map_err(|source| Error::asn1(ErrorCode::Decode, ATTRIBUTE_VALUE, source))?
+            {
+                return Ok(Some(found));
             }
         }
         Ok(None)
+    }
+
+    /// # Errors
+    ///
+    /// Returns a decode error when an OBJECT IDENTIFIER inside a value is invalid.
+    #[inline]
+    pub fn signature_policy_id(&self) -> Result<Option<Oid<'data>>, Error> {
+        self.signature_policy()
+            .map(|found| found.map(|policy| policy.oid))
     }
 
     /// # Errors
@@ -104,10 +133,48 @@ impl<'data> SignerInfo<'data> {
         }
     }
 
+    /// # Errors
+    ///
+    /// Returns a decode error when the signed signature policy attribute contains an invalid OID.
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+    )]
+    pub fn signature_policy(&self) -> Result<Option<SignaturePolicy<'data>>, Error> {
+        let Some(attribute) = self
+            .signed()
+            .iter()
+            .find(|attribute| attribute.oid == SIGNATURE_POLICY)
+        else {
+            return Ok(None);
+        };
+        attribute.signature_policy()
+    }
+
     fn signed(&self) -> &[Attribute<'data>] {
         self.signed_attributes
             .as_ref()
             .map_or(&[], |signed| signed.attributes.as_slice())
+    }
+
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+    )]
+    #[must_use]
+    pub fn signing_certificate(&self) -> SigningCertificate<'data> {
+        let mut certificates = self.signed().iter().filter(|attribute| {
+            attribute.oid == SIGNING_CERTIFICATE || attribute.oid == SIGNING_CERTIFICATE_V2
+        });
+        match (certificates.next(), certificates.next()) {
+            (None, _) => SigningCertificate::Absent,
+            (Some(attribute), None) => match attribute.values.as_slice() {
+                [value] => ess_certificate_hash(attribute.oid, *value)
+                    .map_or(SigningCertificate::Invalid, SigningCertificate::Present),
+                _ => SigningCertificate::Invalid,
+            },
+            (Some(_), Some(_)) => SigningCertificate::Invalid,
+        }
     }
 
     #[inline]
@@ -233,6 +300,12 @@ fn ess_certificate_hash<'data>(
     let mut fields = sequence_children(entry)?;
     let first = fields.next().ok()??;
     if kind == SIGNING_CERTIFICATE {
+        let second = fields.next().ok()?;
+        if second.is_some_and(|issuer_serial| !Tag::SEQUENCE.matches(issuer_serial))
+            || !fields.is_empty()
+        {
+            return None;
+        }
         return Some(EssCertificateHash {
             algorithm: HashAlgorithm::Sha1,
             hash: universal_octets(first)?,
@@ -240,14 +313,22 @@ fn ess_certificate_hash<'data>(
     }
     let second = fields.next().ok()?;
     let third = fields.next().ok()?;
-    if third.is_some() && !fields.is_empty() {
+    if !fields.is_empty() {
         return None;
     }
     if let Some(hash) = universal_octets(first) {
+        if third.is_some()
+            || second.is_some_and(|issuer_serial| !Tag::SEQUENCE.matches(issuer_serial))
+        {
+            return None;
+        }
         return Some(EssCertificateHash {
             algorithm: HashAlgorithm::Sha256,
             hash,
         });
+    }
+    if third.is_some_and(|issuer_serial| !Tag::SEQUENCE.matches(issuer_serial)) {
+        return None;
     }
     let mut identifier = sequence_children(first)?;
     let algorithm = identifier.next().ok()??;
@@ -262,6 +343,58 @@ fn ess_certificate_hash<'data>(
         algorithm: HashAlgorithm::from_oid(oid(algorithm).ok()?)?,
         hash: universal_octets(second?)?,
     })
+}
+
+fn parse_signature_policy(
+    value: Tlv<'_>,
+) -> Result<Option<SignaturePolicy<'_>>, signature_kit_der::Error> {
+    if !Tag::SEQUENCE.matches(value) {
+        return first_oid(value).map(|found| {
+            found.map(|oid_value| SignaturePolicy {
+                hash: None,
+                hash_algorithm: None,
+                oid: oid_value,
+            })
+        });
+    }
+    let mut fields = Reader::children(value)?;
+    let Some(first) = fields.next()? else {
+        return Ok(None);
+    };
+    if !Tag::OID.matches(first) {
+        return first_oid(first).map(|found| {
+            found.map(|oid_value| SignaturePolicy {
+                hash: None,
+                hash_algorithm: None,
+                oid: oid_value,
+            })
+        });
+    }
+    let policy_oid = oid(first)?;
+    let (hash_algorithm, hash) = if let Some(hash_node) = fields.next()?
+        && let Some(mut hash_fields) = sequence_children(hash_node)
+        && let (Ok(Some(alg_node)), Ok(Some(digest_node))) =
+            (hash_fields.next(), hash_fields.next())
+        && hash_fields.is_empty()
+        && let Some(mut alg_fields) = sequence_children(alg_node)
+        && let (Ok(Some(alg_oid)), Ok(parameters)) = (alg_fields.next(), alg_fields.next())
+        && alg_fields.is_empty()
+        && parameters.is_none_or(|parameter| null(parameter).is_ok())
+        && Tag::OID.matches(alg_oid)
+        && let Some(digest_bytes) = universal_octets(digest_node)
+    {
+        (
+            oid(alg_oid).ok().and_then(HashAlgorithm::from_oid),
+            Some(digest_bytes),
+        )
+    } else {
+        (None, None)
+    };
+    Ok(Some(SignaturePolicy {
+        hash,
+        hash_algorithm,
+        oid: policy_oid,
+    }))
 }
 
 fn first_oid(value: Tlv<'_>) -> Result<Option<Oid<'_>>, signature_kit_der::Error> {

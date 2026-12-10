@@ -6,6 +6,8 @@ import {
   CmsVerifyResultSchema,
   hashAlgorithmOid,
 } from "../../src/cms/config";
+import { IcpBrasilPadesPolicy } from "../../src/cms/icp-brasil";
+import { inspectDetachedSignedData } from "../../src/cms/inspect";
 import { digestAlgorithm } from "../../src/crypto/config";
 import { Codecs } from "../../src/wasm/codecs";
 import type { CodecsService, DetachedTemplateRequest } from "../../src/wasm/codecs";
@@ -87,28 +89,77 @@ describe("CMS contracts", () => {
         CmsOid.signingCertificateV2,
       ]);
       expect(
-        containsBytes(
-          attributes.der,
-          Uint8Array.of(0x30, 38, 0x30, 36, 0x30, 34, 0x04, 32, ...certificateSha256),
-        ),
+        containsBytes(attributes.der, Uint8Array.of(0x04, 32, ...certificateSha256, 0x30)),
       ).toBe(true);
     }).pipe(Effect.provide(codecsTestLayer)),
   );
 
-  it.effect("adds ICP-Brasil signature policy attribute when policy metadata is present", () =>
+  it.effect("adds ICP-Brasil signature policy attribute and verifies SigPolicyHash", () =>
     Effect.gen(function* () {
       const codecs = yield* Codecs;
-      const policyHash = new Uint8Array(32).fill(0x33);
-      const attributes = yield* signedAttributes(codecs, yield* signerCertificate, {
-        oid: "2.16.76.1.7.1.11.1.1",
-        hash: "sha256",
-        digest: policyHash,
-        uri: "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_1.der",
+      const certificate = yield* signerCertificate;
+      const official = IcpBrasilPadesPolicy.adRbV11;
+      const validTemplate = yield* codecs.detached(
+        {
+          certificate,
+          chain: [],
+          hash: "sha256",
+          messageDigest: new Uint8Array(32).fill(0x11),
+          signingTime: undefined,
+          policy: {
+            oid: official.policyOid,
+            hash: official.policyHashAlgorithm,
+            digest: official.policyHash,
+            uri: official.policyUri,
+          },
+        },
+        CmsOperationValue.attributes,
+      );
+      const validInspection = yield* inspectDetachedSignedData(
+        { cms: validTemplate.template },
+        codecs,
+      );
+      const validPolicyAttr = validInspection.signedAttributes.find(
+        ({ type }) => type === CmsOid.signaturePolicy,
+      );
+      expect(validPolicyAttr).toMatchObject({
+        signaturePolicyId: official.policyOid,
+        signaturePolicyHashAlgorithm: "sha256",
+        signaturePolicyHash: official.policyHash,
+        signaturePolicyHashValid: true,
       });
 
-      expect(attributes.types).toContain(CmsOid.signaturePolicy);
-      expect(attributes.policyIds).toEqual(["2.16.76.1.7.1.11.1.1"]);
-      expect(containsBytes(attributes.der, policyHash)).toBe(true);
+      const tamperedHash = new Uint8Array(32).fill(0x33);
+      const tamperedTemplate = yield* codecs.detached(
+        {
+          certificate,
+          chain: [],
+          hash: "sha256",
+          messageDigest: new Uint8Array(32).fill(0x11),
+          signingTime: undefined,
+          policy: {
+            oid: official.policyOid,
+            hash: "sha256",
+            digest: tamperedHash,
+            uri: official.policyUri,
+          },
+        },
+        CmsOperationValue.attributes,
+      );
+      const tamperedInspection = yield* inspectDetachedSignedData(
+        { cms: tamperedTemplate.template },
+        codecs,
+      );
+      const tamperedPolicyAttr = tamperedInspection.signedAttributes.find(
+        ({ type }) => type === CmsOid.signaturePolicy,
+      );
+      expect(tamperedPolicyAttr).toMatchObject({
+        signaturePolicyId: official.policyOid,
+        signaturePolicyHashAlgorithm: "sha256",
+        signaturePolicyHash: tamperedHash,
+        signaturePolicyHashValid: false,
+      });
+      expect(containsBytes(tamperedTemplate.signedAttributes, tamperedHash)).toBe(true);
     }).pipe(Effect.provide(codecsTestLayer)),
   );
 

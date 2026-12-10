@@ -1,6 +1,9 @@
 use alloc::borrow::Cow;
 
-use signature_kit_cms::{self as cms, HashAlgorithm, SignedData, SignerIdentifier, SignerInfo};
+use signature_kit_cms::{
+    self as cms, EssCertificateHash, HashAlgorithm, SignedData, SignerIdentifier, SignerInfo,
+    SigningCertificate,
+};
 use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Mode};
 use signature_kit_x509::path::{self, Link};
@@ -144,11 +147,8 @@ fn signer_algorithm(signer: &SignerInfo<'_>, digest: Option<Hash>) -> SignatureA
         .unwrap_or(SignatureAlgorithm::Unsupported)
 }
 
-fn find_signer<'set, 'data>(
-    signer: &SignerInfo<'_>,
-    certificates: &'set [Certificate<'data>],
-) -> Option<&'set Certificate<'data>> {
-    certificates.iter().find(|certificate| match &signer.sid {
+fn matches_sid(signer: &SignerInfo<'_>, certificate: &Certificate<'_>) -> bool {
+    match &signer.sid {
         SignerIdentifier::IssuerAndSerial { issuer, serial } => {
             certificate.issuer.raw == *issuer && certificate.serial.bytes() == serial.bytes()
         }
@@ -159,7 +159,27 @@ fn find_signer<'set, 'data>(
             )
         }
         _ => false,
-    })
+    }
+}
+
+fn find_signer<'set, 'data>(
+    signer: &SignerInfo<'_>,
+    certificates: &'set [Certificate<'data>],
+    ess: Option<&EssCertificateHash<'_>>,
+) -> Option<&'set Certificate<'data>> {
+    let mut first = None;
+    for certificate in certificates {
+        if !matches_sid(signer, certificate) {
+            continue;
+        }
+        if ess.is_some_and(|binding| binding.matches(certificate.raw)) {
+            return Some(certificate);
+        }
+        if first.is_none() {
+            first = Some(certificate);
+        }
+    }
+    first
 }
 
 fn attributes(out: &mut Output, signer: &SignerInfo<'_>) -> Result<(), Fail> {
@@ -167,25 +187,21 @@ fn attributes(out: &mut Output, signer: &SignerInfo<'_>) -> Result<(), Fail> {
         .signed_attributes
         .as_ref()
         .map_or(&[][..], |signed| signed.attributes.as_slice());
-    let mut entries = Vec::with_capacity(list.len());
+    out.u32(u32::try_from(list.len()).unwrap_or(u32::MAX));
     for attribute in list {
-        let found: Vec<String> = attribute
-            .value_oids()?
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let found = attribute.value_oids()?;
         let policy = if attribute.oid == SIGNATURE_POLICY {
             attribute.signature_policy_id()?.map(|oid| oid.to_string())
         } else {
             None
         };
-        entries.push((attribute.oid.to_string(), found, policy));
+        out.text(&attribute.oid.to_string());
+        out.u32(u32::try_from(found.len()).unwrap_or(u32::MAX));
+        for oid in &found {
+            out.text(&oid.to_string());
+        }
+        out.optional_bytes(policy.as_deref().map(str::as_bytes));
     }
-    out.list(&entries, |writer, (kind, found, policy)| {
-        writer.text(kind);
-        writer.list(found, |inner, oid| inner.text(oid));
-        writer.optional_bytes(policy.as_deref().map(str::as_bytes));
-    });
     Ok(())
 }
 
@@ -214,7 +230,12 @@ fn chain(
         out.u32(PATH_SKIPPED);
         return Ok(());
     };
-    match path::build_millis(certificate, candidates, &roots, request.at) {
+    let usage = if request.flags & FLAG_TIMESTAMP != 0 {
+        path::LeafUsage::Any
+    } else {
+        path::LeafUsage::DocumentSigning
+    };
+    match path::build_with_usage_millis(certificate, candidates, &roots, request.at, usage) {
         Ok(found) => {
             out.u32(PATH_VALID);
             let links: Vec<&[u8]> = found
@@ -287,7 +308,16 @@ fn signer_section(
     out.list(&signer.timestamp_tokens(), |writer, token| {
         writer.bytes(token);
     });
-    let found = find_signer(signer, certificates);
+    let timestamp = request.flags & FLAG_TIMESTAMP != 0;
+    let ts_ess = timestamp.then(|| signer.timestamp_signing_certificate());
+    let doc_ess = (!timestamp).then(|| signer.signing_certificate());
+    let ess_hash = match (&ts_ess, &doc_ess) {
+        (Some(Ok(Some(binding))), _) | (_, Some(SigningCertificate::Present(binding))) => {
+            Some(binding)
+        }
+        _ => None,
+    };
+    let found = find_signer(signer, certificates, ess_hash);
     out.optional_bytes(found.map(|certificate| certificate.raw));
     out.optional_bytes(
         found
@@ -317,12 +347,28 @@ fn signer_section(
         _ => 0,
     };
     out.u32(digest_match);
-    let ess = match signer.timestamp_signing_certificate() {
-        Err(_) => 0,
-        Ok(Some(binding)) if found.is_some_and(|certificate| binding.matches(certificate.raw)) => 1,
-        Ok(_) => 2,
+    let ess = match (ts_ess, doc_ess) {
+        (Some(Err(_)), _) | (_, Some(SigningCertificate::Absent)) | (None, None) => 0,
+        (Some(Ok(Some(binding))), _) | (_, Some(SigningCertificate::Present(binding)))
+            if found.is_some_and(|certificate| binding.matches(certificate.raw)) =>
+        {
+            1
+        }
+        _ => 2,
     };
     out.u32(ess);
+    let policy = signer.signature_policy()?;
+    out.flag(policy.is_some());
+    if let Some(found_policy) = policy {
+        out.text(&found_policy.oid.to_string());
+        out.u32(
+            found_policy
+                .hash_algorithm
+                .and_then(engine_hash)
+                .map_or(0, hash_code),
+        );
+        out.optional_bytes(found_policy.hash.as_deref());
+    }
     if request.flags & FLAG_INSPECT != 0 {
         attributes(out, signer)?;
     }

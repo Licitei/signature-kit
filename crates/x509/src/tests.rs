@@ -4,7 +4,10 @@ use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Form, Mode, Tag, Writer};
 
 use super::*;
-use crate::path::{Link, MAX_CANDIDATES, MAX_LENGTH, PathError, build, build_millis};
+use crate::path::{
+    LeafUsage, Link, MAX_CANDIDATES, MAX_LENGTH, PathError, build, build_millis,
+    build_with_usage_millis,
+};
 
 const COSIGN_ECNPJ: &[u8] = include_bytes!("../tests/fixtures/cosign-ecnpj.der");
 const COSIGN_ECPF: &[u8] = include_bytes!("../tests/fixtures/cosign-ecpf.der");
@@ -462,8 +465,49 @@ fn info_reproduces_typescript_validity_rules() {
         &subject,
         None,
     );
-    let without_seconds = Info::parse(&without_seconds_bytes).unwrap();
-    assert_eq!(without_seconds.validity.not_before, 1_704_067_200);
+    assert_eq!(
+        Info::parse(&without_seconds_bytes).unwrap_err().code,
+        ErrorCode::X509ParseFailed
+    );
+    assert_eq!(
+        Certificate::parse(&without_seconds_bytes).unwrap_err().code,
+        ErrorCode::X509ParseFailed
+    );
+    let utc_fraction_bytes = minimal(
+        &utc_validity("240101000000.5Z", "250101000000Z"),
+        &issuer,
+        &subject,
+        None,
+    );
+    assert_eq!(
+        Certificate::parse(&utc_fraction_bytes).unwrap_err().code,
+        ErrorCode::X509ParseFailed
+    );
+    let generalized_without_seconds = minimal(
+        &sequence(&[&tlv(24, b"205002280102Z"), &tlv(24, b"20510228010203Z")]),
+        &issuer,
+        &subject,
+        None,
+    );
+    assert_eq!(
+        Certificate::parse(&generalized_without_seconds)
+            .unwrap_err()
+            .code,
+        ErrorCode::X509ParseFailed
+    );
+    let generalized_fraction = minimal(
+        &sequence(&[
+            &tlv(24, b"20500228010203.25Z"),
+            &tlv(24, b"20510228010203Z"),
+        ]),
+        &issuer,
+        &subject,
+        None,
+    );
+    assert_eq!(
+        Certificate::parse(&generalized_fraction).unwrap_err().code,
+        ErrorCode::X509ParseFailed
+    );
     let generalized_bytes = minimal(
         &sequence(&[&tlv(24, b"20500228010203Z"), &tlv(24, b"20510228010203Z")]),
         &issuer,
@@ -2126,5 +2170,91 @@ fn path_ignores_duplicate_and_unrelated_candidates() {
     assert_eq!(
         path.chain,
         vec![Link::Leaf, Link::Candidate(400), Link::Root(0)]
+    );
+}
+
+#[test]
+fn path_enforces_leaf_document_signing_key_usage() {
+    let ca = Certificate::parse(VALIDATION_CA).unwrap();
+    let key_usage_ext = |bits: &[u8]| {
+        let value = tlv(0x03, bits);
+        sequence(&[
+            &tlv(0x06, &oids::KEY_USAGE),
+            &tlv(0x01, &[0xff]),
+            &tlv(0x04, &value),
+        ])
+    };
+    let encipherment_only_bytes = with_extensions(VALIDATION_SIGNER, &[&key_usage_ext(&[5, 0x20])]);
+    let encipherment_only = Certificate::parse(&encipherment_only_bytes).unwrap();
+    assert_eq!(
+        build_with_usage_millis(
+            &encipherment_only,
+            &[],
+            slice::from_ref(&ca),
+            VALIDATION_AT.saturating_mul(1_000),
+            LeafUsage::DocumentSigning,
+        )
+        .unwrap_err(),
+        PathError::SigningKeyUsageMissing
+    );
+    let content_commitment_bytes =
+        with_extensions(VALIDATION_SIGNER, &[&key_usage_ext(&[6, 0x40])]);
+    let content_commitment = Certificate::parse(&content_commitment_bytes).unwrap();
+    assert_eq!(
+        build_with_usage_millis(
+            &content_commitment,
+            &[],
+            slice::from_ref(&ca),
+            VALIDATION_AT.saturating_mul(1_000),
+            LeafUsage::DocumentSigning,
+        )
+        .unwrap()
+        .chain,
+        [Link::Leaf, Link::Root(0)]
+    );
+    let no_key_usage_bytes = with_extensions(VALIDATION_SIGNER, &[]);
+    let no_key_usage = Certificate::parse(&no_key_usage_bytes).unwrap();
+    assert_eq!(
+        build_with_usage_millis(
+            &no_key_usage,
+            &[],
+            slice::from_ref(&ca),
+            VALIDATION_AT.saturating_mul(1_000),
+            LeafUsage::DocumentSigning,
+        )
+        .unwrap()
+        .chain,
+        [Link::Leaf, Link::Root(0)]
+    );
+}
+
+#[test]
+fn parses_issuing_distribution_point_fields() {
+    let uri = b"http://ac.example/crl.der";
+    let dp_name = context(0, &[&context(0, &[&tlv(0x86, uri)])]);
+    let raw = sequence(&[&dp_name, &tlv(0x81, &[0xff])]);
+    let parsed = IssuingDistributionPoint::parse(&raw).unwrap();
+    assert_eq!(
+        parsed.distribution_point_uris(),
+        Some(&[uri.as_slice()][..])
+    );
+    assert!(!parsed.has_non_uri_distribution_point());
+    assert!(parsed.only_contains_user_certs());
+    assert!(!parsed.only_contains_ca_certs());
+    assert!(!parsed.only_some_reasons());
+    assert!(!parsed.is_indirect_crl());
+    assert!(!parsed.only_contains_attribute_certs());
+
+    let indirect = sequence(&[&tlv(0x84, &[0xff])]);
+    assert!(
+        IssuingDistributionPoint::parse(&indirect)
+            .unwrap()
+            .is_indirect_crl()
+    );
+    let reasons = sequence(&[&tlv(0x83, &[0x01, 0x80])]);
+    assert!(
+        IssuingDistributionPoint::parse(&reasons)
+            .unwrap()
+            .only_some_reasons()
     );
 }

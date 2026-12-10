@@ -12,6 +12,7 @@ pub struct Limits {
     pub max_pages: usize,
     pub max_pdf_bytes: usize,
     pub max_text_bytes: usize,
+    pub max_total_decoded_stream_bytes: usize,
 }
 
 impl Default for Limits {
@@ -27,6 +28,7 @@ impl Default for Limits {
             max_items: 100_000,
             max_text_bytes: 4 * 1024 * 1024,
             max_decoded_stream_bytes: 256 * 1024 * 1024,
+            max_total_decoded_stream_bytes: 256 * 1024 * 1024,
             max_objects: 8_000_000,
             max_nesting: 64,
         }

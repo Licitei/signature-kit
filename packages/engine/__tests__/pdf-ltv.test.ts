@@ -2,6 +2,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer, Redacted } from "effect";
+import { Digest } from "effect/crypto";
+import { Hex } from "effect/encoding";
 import { FetchHttpClient } from "effect/http";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -442,4 +444,176 @@ it.live("trusts a signature whose DSS carries the certificates of 120 other sign
     const [signature] = (yield* verification.verify(revision, { trust: [ca] })).signatures;
     expect(signature).toMatchObject({ integrity: "valid", trust: "trusted" });
   }).pipe(Effect.provide(layer)),
+);
+
+const latin1Decode = (bytes: Uint8Array) => new TextDecoder("latin1").decode(bytes);
+const latin1Encode = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0) & 0xff);
+
+it.live(
+  "reports mdpViolation when an approval signature is piggybacked into a valid DocTimeStamp revision under P=1",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const servers = yield* localEvidenceServers;
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const verification = yield* PdfVerification;
+        const a1 = yield* A1Sessions;
+        const digest = yield* Digest.Digest;
+        const ca = yield* validationFixture("ca.der");
+        const source = yield* documents.open(yield* cosignFixture("sent.pdf"));
+        const session = yield* a1.open({
+          pfx: Redacted.make(yield* validationFixture("signer.p12")),
+          password: Redacted.make("changeit"),
+        });
+        const prepared = yield* pdf.prepare(source, {
+          ...existingField(session, "Contratante"),
+          docMdp: 1,
+        });
+        const certified = (yield* pdf.confirm(prepared.preparationId)).signedRevision;
+        const timestamped = yield* documentTimestamp(certified, servers.tsaUrl);
+        const certifiedBytes = yield* documents.read(certified);
+        const timestampedBytes = yield* documents.read(timestamped);
+
+        const baseLen = certifiedBytes.byteLength;
+        const incText = latin1Decode(timestampedBytes.subarray(baseLen));
+        const xrefIndex = incText.lastIndexOf("\nxref\n");
+        const prevMatch = /\/Prev\s+(\d+)/u.exec(incText.slice(xrefIndex));
+        const rootMatch = /\/Root\s+(\d+\s+\d+\s+R)/u.exec(incText.slice(xrefIndex));
+        const sizeMatch = /\/Size\s+(\d+)/u.exec(incText.slice(xrefIndex));
+        const rawObjects = [
+          ...incText.slice(0, xrefIndex).matchAll(/(\d+)\s+0\s+obj\b[\s\S]*?\bendobj/gu),
+        ];
+        const tsFieldObj = rawObjects.find((match) =>
+          /\/T\s*\(DocTimeStamp-\d+\)/u.test(match[0] ?? ""),
+        );
+        const pageRefMatch = /\/P\s+(\d+\s+0\s+R)/u.exec(tsFieldObj?.[0] ?? "");
+        if (
+          xrefIndex < 0 ||
+          prevMatch?.[1] === undefined ||
+          rootMatch?.[1] === undefined ||
+          sizeMatch?.[1] === undefined ||
+          tsFieldObj?.[1] === undefined ||
+          pageRefMatch?.[1] === undefined
+        ) {
+          return yield* Effect.die("Unexpected DocTimeStamp incremental revision layout.");
+        }
+        const tsFieldNum = tsFieldObj[1];
+        const pageRef = pageRefMatch[1];
+        const nextNum = Number(sizeMatch[1]) + 2;
+        const piggySigNum = nextNum;
+        const piggyFieldNum = nextNum + 1;
+
+        const objectsSection = incText
+          .slice(0, xrefIndex)
+          .replaceAll(`${tsFieldNum} 0 R`, `${tsFieldNum} 0 R ${piggyFieldNum} 0 R`);
+
+        const objectEntries: Array<{ readonly num: number; readonly body: string }> = [];
+        for (const match of objectsSection.matchAll(/(\d+)\s+0\s+obj\b[\s\S]*?\bendobj/gu)) {
+          const num = Number(match[1]);
+          const body = match[0];
+          if (body !== undefined && Number.isFinite(num)) {
+            objectEntries.push({ num, body });
+          }
+        }
+        objectEntries.push(
+          {
+            num: piggySigNum,
+            body: `${piggySigNum} 0 obj\n<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached /ByteRange [0 10 20 10] /Contents <00> >>\nendobj`,
+          },
+          {
+            num: piggyFieldNum,
+            body: `${piggyFieldNum} 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Sig /T (Piggybacked) /V ${piggySigNum} 0 R /Rect [0 0 0 0] /F 132 /P ${pageRef} >>\nendobj`,
+          },
+        );
+        objectEntries.sort((left, right) => left.num - right.num);
+
+        let appendixText = "\n";
+        let tsObjOffset = -1;
+        const offsets: Array<{ readonly num: number; readonly offset: number }> = [];
+        for (const entry of objectEntries) {
+          const isTs = entry.body.includes("/Type /DocTimeStamp");
+          const patchedBody = isTs
+            ? entry.body.replace(
+                /\/ByteRange\s*\[[^\]]*\]/u,
+                "/ByteRange [0000000000 0000000000 0000000000 0000000000]",
+              )
+            : entry.body;
+          if (isTs) tsObjOffset = appendixText.length;
+          offsets.push({ num: entry.num, offset: baseLen + appendixText.length });
+          appendixText += `${patchedBody}\n`;
+        }
+        const xrefOffset = baseLen + appendixText.length;
+        appendixText += "xref\n";
+        for (const { num, offset } of offsets) {
+          appendixText += `${num} 1\n${String(offset).padStart(10, "0")} 00000 n \n`;
+        }
+        appendixText += `trailer\n<< /Size ${piggyFieldNum + 1} /Root ${rootMatch[1]} /Prev ${prevMatch[1]} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+        const contentsTag = appendixText.indexOf("/Contents <", tsObjOffset);
+        const openAngle = appendixText.indexOf("<", contentsTag);
+        const closeAngle = appendixText.indexOf(">", openAngle);
+        const byteRangeStart = appendixText.indexOf("/ByteRange [", tsObjOffset);
+        const byteRangeEnd = appendixText.indexOf("]", byteRangeStart);
+        if (
+          tsObjOffset < 0 ||
+          contentsTag < 0 ||
+          openAngle < 0 ||
+          closeAngle < 0 ||
+          byteRangeStart < 0 ||
+          byteRangeEnd < 0
+        ) {
+          return yield* Effect.die("Could not locate DocTimeStamp ByteRange or Contents.");
+        }
+        const totalLength = baseLen + appendixText.length;
+        const absOpen = baseLen + openAngle;
+        const absAfterClose = baseLen + closeAngle + 1;
+        const rangeText = `/ByteRange [${[0, absOpen, absAfterClose, totalLength - absAfterClose]
+          .map((value) => String(value).padStart(10, "0"))
+          .join(" ")}]`;
+        const hexCapacity = closeAngle - openAngle - 1;
+        const templateAppendix =
+          appendixText.slice(0, byteRangeStart) +
+          rangeText +
+          appendixText.slice(byteRangeEnd + 1, openAngle + 1) +
+          "0".repeat(hexCapacity) +
+          appendixText.slice(closeAngle);
+
+        const combined = new Uint8Array(baseLen + templateAppendix.length);
+        combined.set(certifiedBytes, 0);
+        combined.set(latin1Encode(templateAppendix), baseLen);
+        const signedPayload = new Uint8Array(absOpen + (totalLength - absAfterClose));
+        signedPayload.set(combined.subarray(0, absOpen), 0);
+        signedPayload.set(combined.subarray(absAfterClose), absOpen);
+        const imprint = yield* digest.digest(Digest.sha256, signedPayload);
+        const token = yield* requestTimestampForImprint({
+          imprint,
+          tsaUrl: servers.tsaUrl,
+          trustedRoots: [ca],
+          hashAlgorithm: "sha256",
+        });
+        const tokenHex = Hex.encode(token);
+        const paddedHex = tokenHex.padEnd(hexCapacity, "0");
+        combined.set(latin1Encode(paddedHex), absOpen + 1);
+
+        const piggybacked = yield* documents.open(combined);
+        const report = yield* verification.verify(piggybacked, {
+          trust: [ca],
+          tsaTrust: [ca],
+          at: new Date(Date.now() + 60_000),
+        });
+        const tsSig = report.signatures.find(({ kind }) => kind === "documentTimestamp");
+        expect(tsSig).toMatchObject({ integrity: "valid", trust: "trusted" });
+        const [certifiedSig] = report.signatures;
+        expect(certifiedSig?.mdp?.docMdp).toBe(1);
+        expect(certifiedSig?.mdp?.violations.map(({ kind }) => kind)).toEqual(
+          expect.arrayContaining(["signature", "signatureField"]),
+        );
+        const comparison = yield* verification.compare(certified, piggybacked, {
+          trust: [ca],
+          tsaTrust: [ca],
+        });
+        expect(comparison.reasons).toContain("mdpViolation");
+      }),
+    ).pipe(Effect.provide(layer)),
 );

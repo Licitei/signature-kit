@@ -782,5 +782,146 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: tr
         expect(error).toMatchObject({ code: "cms.DECODE_ERROR" });
       }),
     );
+
+    it.effect("rejects a keyEncipherment-only leaf certificate for document signing", () =>
+      Effect.gen(function* () {
+        const root = yield* Effect.promise(() => issueCertificate("KU Root", 1, undefined, true));
+        const encipherLeaf = yield* Effect.promise(async () => {
+          const keys = await rsaKeyPair();
+          const certificate = new pkijs.Certificate();
+          certificate.version = 2;
+          certificate.serialNumber = new asn1js.Integer({ value: 42 });
+          certificate.subject.typesAndValues.push(commonName("Encipher Only Leaf"));
+          certificate.issuer.typesAndValues.push(...root.certificate.subject.typesAndValues);
+          certificate.notBefore.value = new Date("2020-01-01T00:00:00.000Z");
+          certificate.notAfter.value = new Date("2040-01-01T00:00:00.000Z");
+          await certificate.subjectPublicKeyInfo.importKey(keys.publicKey);
+          const keyUsage = new asn1js.BitString({
+            valueHex: Uint8Array.of(0x20).buffer,
+            unusedBits: 5,
+          });
+          certificate.extensions = [
+            new pkijs.Extension({
+              extnID: "2.5.29.15",
+              critical: true,
+              extnValue: keyUsage.toBER(false),
+            }),
+          ];
+          await certificate.sign(root.key, "SHA-256");
+          return {
+            der: new Uint8Array(certificate.toSchema().toBER(false)),
+            key: keys.privateKey,
+          };
+        });
+        const content = new TextEncoder().encode("key usage enforcement content");
+        const cms = yield* signDetachedCms({
+          content,
+          signingKey: encipherLeaf.key,
+          certificateDer: encipherLeaf.der,
+        });
+        const verification = yield* verifyDetachedSignedData({
+          cms,
+          content,
+          trustedRoots: [root.der],
+        });
+        expect(verification.valid).toBe(true);
+        expect(verification.chainValid).toBe(false);
+        const codecs = yield* Codecs;
+        const report = yield* codecs.signedData(
+          { cms, roots: [root.der], at: new Date("2026-06-01T00:00:00.000Z") },
+          "cms.verify",
+        );
+        expect(report.signer?.path).toEqual({ kind: "failed", reason: "signingKeyUsageMissing" });
+      }),
+    );
+
+    it.effect("enforces ESSCertIDv2 certificate binding on detached CMS signatures", () =>
+      Effect.gen(function* () {
+        const root = yield* Effect.promise(() => issueCertificate("ESS Root", 1, undefined, true));
+        const leaf = yield* Effect.promise(() => issueCertificate("ESS Leaf", 7, root, false));
+        const decoy = yield* Effect.promise(() => issueCertificate("ESS Decoy", 7, root, false));
+        const content = new TextEncoder().encode("ESS binding enforcement content");
+        const cms = yield* signDetachedCms({
+          content,
+          signingKey: leaf.key,
+          certificateDer: leaf.der,
+        });
+
+        const codecs = yield* Codecs;
+        const boundReport = yield* codecs.signedData(
+          { cms, roots: [root.der], at: new Date("2026-06-01T00:00:00.000Z") },
+          "cms.verify",
+        );
+        expect(boundReport.signer?.ess).toBe("bound");
+
+        const withDecoyFirst = yield* Effect.sync(() => {
+          const contentInfo = pkijs.ContentInfo.fromBER(new Uint8Array(cms).buffer);
+          const signed = new pkijs.SignedData({ schema: contentInfo.content });
+          signed.certificates = [
+            pkijs.Certificate.fromBER(new Uint8Array(decoy.der).buffer),
+            pkijs.Certificate.fromBER(new Uint8Array(leaf.der).buffer),
+          ];
+          contentInfo.content = signed.toSchema(true);
+          return new Uint8Array(contentInfo.toSchema().toBER(false));
+        });
+        const disambiguated = yield* verifyDetachedSignedData({
+          cms: withDecoyFirst,
+          content,
+          trustedRoots: [root.der],
+        });
+        expect(disambiguated.valid).toBe(true);
+        expect(disambiguated.chainValid).toBe(true);
+
+        const mismatchedEss = yield* Effect.promise(async () => {
+          const contentInfo = pkijs.ContentInfo.fromBER(new Uint8Array(cms).buffer);
+          const signed = new pkijs.SignedData({ schema: contentInfo.content });
+          const signerInfo = signed.signerInfos[0];
+          const signedAttrs = signerInfo?.signedAttrs;
+          if (signerInfo === undefined || signedAttrs === undefined) {
+            return new Uint8Array(0);
+          }
+          const essAttr = signedAttrs.attributes.find(
+            ({ type }) => type === CmsOid.signingCertificateV2,
+          );
+          if (essAttr !== undefined) {
+            essAttr.values = [
+              new asn1js.Sequence({
+                value: [
+                  new asn1js.Sequence({
+                    value: [
+                      new asn1js.Sequence({
+                        value: [
+                          new asn1js.OctetString({ valueHex: new Uint8Array(32).fill(0xaa) }),
+                        ],
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+            ];
+          }
+          const attrsDer = new Uint8Array(signedAttrs.toSchema().toBER(false));
+          attrsDer[0] = 0x31;
+          const resigned = new Uint8Array(
+            await crypto.subtle.sign({ name: "RSASSA-PKCS1-v1_5" }, leaf.key, attrsDer),
+          );
+          signerInfo.signature = new asn1js.OctetString({ valueHex: resigned });
+          contentInfo.content = signed.toSchema(true);
+          return new Uint8Array(contentInfo.toSchema().toBER(false));
+        });
+        const mismatchReport = yield* codecs.signedData(
+          { cms: mismatchedEss, roots: [root.der], at: new Date("2026-06-01T00:00:00.000Z") },
+          "cms.verify",
+        );
+        expect(mismatchReport.signer?.ess).toBe("unbound");
+        const mismatchVerify = yield* verifyDetachedSignedData({
+          cms: mismatchedEss,
+          content,
+          trustedRoots: [root.der],
+        });
+        expect(mismatchVerify.valid).toBe(false);
+        expect(mismatchVerify.chainValid).toBe(false);
+      }),
+    );
   },
 );

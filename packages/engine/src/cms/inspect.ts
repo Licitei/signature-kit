@@ -1,11 +1,16 @@
 import { Clock, Effect, Schema } from "effect";
+import { HashAlgorithmSchema } from "../crypto/config.js";
 import type { CodecsService } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOid, CmsOperationValue } from "./config.js";
+import { verifyIcpBrasilPolicyHash } from "./icp-brasil.js";
 
 export const CmsSignedAttributeSchema = Schema.Struct({
   type: Schema.NonEmptyString,
   valueOids: Schema.Array(Schema.String),
   signaturePolicyId: Schema.optional(Schema.NullOr(Schema.NonEmptyString)),
+  signaturePolicyHashAlgorithm: Schema.optional(HashAlgorithmSchema),
+  signaturePolicyHash: Schema.optional(Schema.Uint8Array),
+  signaturePolicyHashValid: Schema.optional(Schema.Boolean),
 });
 export type CmsSignedAttribute = (typeof CmsSignedAttributeSchema)["Type"];
 
@@ -59,10 +64,36 @@ export const inspectDetachedSignedData = Effect.fn(CmsOperationValue.parse)(func
   return {
     signerCommonName: signer.certificate === undefined ? null : signer.commonName,
     signerCertificateDer: signer.certificate ?? null,
-    signedAttributes: signer.attributes.map((attribute) => ({
-      type: attribute.type,
-      valueOids: attribute.valueOids,
-      signaturePolicyId: attribute.type === CmsOid.signaturePolicy ? attribute.policyId : undefined,
-    })),
+    signedAttributes: signer.attributes.map((attribute) => {
+      if (attribute.type !== CmsOid.signaturePolicy) {
+        return {
+          type: attribute.type,
+          valueOids: attribute.valueOids,
+          signaturePolicyId: undefined,
+        };
+      }
+      const matchedPolicy =
+        signer.policy !== undefined && signer.policy.oid === attribute.policyId
+          ? signer.policy
+          : undefined;
+      const policyHashValid =
+        attribute.policyId === null
+          ? undefined
+          : verifyIcpBrasilPolicyHash(
+              attribute.policyId,
+              matchedPolicy?.hashAlgorithm,
+              matchedPolicy?.hash,
+            );
+      return {
+        type: attribute.type,
+        valueOids: attribute.valueOids,
+        signaturePolicyId: attribute.policyId,
+        ...(matchedPolicy?.hashAlgorithm === undefined
+          ? {}
+          : { signaturePolicyHashAlgorithm: matchedPolicy.hashAlgorithm }),
+        ...(matchedPolicy?.hash === undefined ? {} : { signaturePolicyHash: matchedPolicy.hash }),
+        ...(policyHashValid === undefined ? {} : { signaturePolicyHashValid: policyHashValid }),
+      };
+    }),
   } satisfies CmsSignedDataInspection;
 });

@@ -1,3 +1,5 @@
+import { bytesEqual } from "../bytes.js";
+import type { HashAlgorithm } from "../crypto/config.js";
 import type { IcpBrasilPolicy } from "./config.js";
 
 const ICP_BRASIL_AD_RB_V11_POLICY_HASH = Uint8Array.of(
@@ -45,4 +47,18 @@ export const IcpBrasilPadesPolicy: { readonly adRbV11: IcpBrasilPolicy } = {
     policyHashAlgorithm: "sha256",
     policyUri: ICP_BRASIL_AD_RB_V11_POLICY_URI,
   },
+};
+
+export const verifyIcpBrasilPolicyHash = (
+  oid: string,
+  hashAlgorithm: HashAlgorithm | undefined,
+  hash: Uint8Array | undefined,
+): boolean | undefined => {
+  const known = IcpBrasilPadesPolicy.adRbV11;
+  if (oid !== known.policyOid) return undefined;
+  return (
+    hashAlgorithm === known.policyHashAlgorithm &&
+    hash !== undefined &&
+    bytesEqual(hash, known.policyHash)
+  );
 };

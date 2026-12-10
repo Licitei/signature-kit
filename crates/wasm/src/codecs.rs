@@ -42,6 +42,11 @@ pub(crate) struct Output {
 }
 
 impl Fail {
+    #[cfg(test)]
+    pub(crate) const fn code(&self) -> &'static str {
+        self.code
+    }
+
     pub(crate) const fn new(code: &'static str, reason: &'static str) -> Self {
         Self {
             asn1: None,

@@ -220,9 +220,8 @@ pub(crate) fn certificate_time(tlv: Tlv<'_>) -> Result<i64, Error> {
     }
     match tlv.number() {
         23 => der::utc_time(tlv).map_err(|_invalid| Error::x509(UNSUPPORTED)),
-        24 => der::generalized_time(tlv)
+        24 => der::strict_generalized_time(tlv)
             .ok()
-            .map(|time| time.seconds)
             .filter(|seconds| *seconds >= GENERALIZED_TIME_FLOOR)
             .ok_or(Error::x509(UNSUPPORTED)),
         _ => Err(Error::x509(UNSUPPORTED)),

@@ -182,47 +182,55 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer))("certificates", (it) => {
     }),
   );
 
-  it.effect("accepts documented UTCTime seconds omission and rejects impossible dates", () =>
-    Effect.gen(function* () {
-      const utcWithoutSeconds = yield* parseX509(
-        minimalX509(validity(time(23, "2401010000Z"), time(23, "250101000000Z"))),
-      );
-      const generalizedTime = yield* parseX509(
-        minimalX509(validity(time(24, "20500228010203Z"), time(24, "20510228010203Z"))),
-      );
-
-      expect(utcWithoutSeconds.validity.notBefore.toISOString()).toBe("2024-01-01T00:00:00.000Z");
-      expect(generalizedTime.validity.notBefore.toISOString()).toBe("2050-02-28T01:02:03.000Z");
-
-      const malformedTimes = [
-        "241301000000Z",
-        "240231000000Z",
-        "240101240000Z",
-        "240101006000Z",
-        "240101000060Z",
-        "240101000000",
-        "240101000000Z ",
-        "240101000000+0000",
-        "240101000000+2460",
-      ];
-      for (const malformed of malformedTimes) {
-        const result = yield* Effect.result(
-          parseX509(minimalX509(validity(time(23, malformed), time(23, "250101000000Z")))),
+  it.effect(
+    "rejects missing or fractional seconds and impossible dates in X.509 validity times",
+    () =>
+      Effect.gen(function* () {
+        const generalizedTime = yield* parseX509(
+          minimalX509(validity(time(24, "20500228010203Z"), time(24, "20510228010203Z"))),
         );
-        expect(Result.isFailure(result), malformed).toBe(true);
-        if (Result.isFailure(result)) {
-          expect(result.failure.code).toBe("certificates.X509_PARSE_FAILED");
-        }
-      }
 
-      const invalidGeneralizedYear = yield* Effect.result(
-        parseX509(minimalX509(validity(time(24, "20490101000000Z"), time(24, "20500101000000Z")))),
-      );
-      expect(Result.isFailure(invalidGeneralizedYear)).toBe(true);
-      if (Result.isFailure(invalidGeneralizedYear)) {
-        expect(invalidGeneralizedYear.failure.code).toBe("certificates.X509_PARSE_FAILED");
-      }
-    }),
+        expect(generalizedTime.validity.notBefore.toISOString()).toBe("2050-02-28T01:02:03.000Z");
+
+        const malformedTimes = [
+          "2401010000Z",
+          "240101000000.5Z",
+          "241301000000Z",
+          "240231000000Z",
+          "240101240000Z",
+          "240101006000Z",
+          "240101000060Z",
+          "240101000000",
+          "240101000000Z ",
+          "240101000000+0000",
+          "240101000000+2460",
+        ];
+        for (const malformed of malformedTimes) {
+          const result = yield* Effect.result(
+            parseX509(minimalX509(validity(time(23, malformed), time(23, "250101000000Z")))),
+          );
+          expect(Result.isFailure(result), malformed).toBe(true);
+          if (Result.isFailure(result)) {
+            expect(result.failure.code).toBe("certificates.X509_PARSE_FAILED");
+          }
+        }
+
+        for (const malformedGeneralized of [
+          "20490101000000Z",
+          "205001010000Z",
+          "20500101000000.5Z",
+        ]) {
+          const result = yield* Effect.result(
+            parseX509(
+              minimalX509(validity(time(24, malformedGeneralized), time(24, "20510101000000Z"))),
+            ),
+          );
+          expect(Result.isFailure(result), malformedGeneralized).toBe(true);
+          if (Result.isFailure(result)) {
+            expect(result.failure.code).toBe("certificates.X509_PARSE_FAILED");
+          }
+        }
+      }),
   );
   it.effect("rejects malformed validity and explicit version structures", () =>
     Effect.gen(function* () {
