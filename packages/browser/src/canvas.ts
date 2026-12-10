@@ -1,5 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import type { Scope } from "effect";
+import { Digest } from "effect/crypto";
 
 import {
   PdfCoreError,
@@ -26,6 +27,28 @@ export type PdfCorePageImage = {
   readonly width: number;
   readonly height: number;
   readonly image: Blob;
+};
+export const DisplayListImageCacheOptionsSchema = Schema.Struct({
+  maxEntries: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  maxBytes: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+});
+export type DisplayListImageCacheOptions = typeof DisplayListImageCacheOptionsSchema.Type;
+export type DisplayListImageCacheStats = {
+  readonly entries: number;
+  readonly bytes: number;
+  readonly hits: number;
+  readonly misses: number;
+  readonly evictions: number;
+};
+export type DisplayListImageCache = {
+  readonly acquire: (
+    image: ImageOp,
+    bytes: Uint8Array,
+    maskBytes: Uint8Array | undefined,
+    decode: Effect.Effect<Option.Option<PdfCoreImageSource>, PdfCoreError>,
+  ) => Effect.Effect<Option.Option<PdfCoreImageSource>, PdfCoreError, Scope.Scope>;
+  readonly clear: Effect.Effect<void>;
+  readonly stats: Effect.Effect<DisplayListImageCacheStats>;
 };
 
 type GradientSpec = {
@@ -99,6 +122,8 @@ const TEXT_STROKE = 32;
 const TEXT_SIZE = 100;
 const MAX_CANVAS_SIDE = 16_384;
 const MAX_CANVAS_AREA = 16_384 * 16_384;
+const DEFAULT_IMAGE_CACHE_MAX_ENTRIES = 64;
+const DEFAULT_IMAGE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 
 const CAPS: ReadonlyArray<CanvasLineCap> = ["butt", "round", "square"];
 const JOINS: ReadonlyArray<CanvasLineJoin> = ["miter", "round", "bevel"];
@@ -723,9 +748,180 @@ const paintOps = (
   return !reader.failed;
 };
 
+const objectTag = (value: unknown) => Object.prototype.toString.call(value);
+
+const isArrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
+  objectTag(bytes.buffer) === "[object ArrayBuffer]";
+
+const blobBytes = (bytes: Uint8Array): Uint8Array<ArrayBuffer> =>
+  isArrayBufferBytes(bytes) ? bytes : new Uint8Array(bytes);
+
+const clampedBytes = (bytes: Uint8Array): Uint8ClampedArray<ArrayBuffer> =>
+  isArrayBufferBytes(bytes)
+    ? new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8ClampedArray(bytes);
+
+const closeImageSource = (source: PdfCoreImageSource): void => {
+  if ("close" in source) {
+    source.close();
+  } else {
+    source.width = 0;
+    source.height = 0;
+  }
+};
+
+type CachedImageEntry = {
+  readonly source: PdfCoreImageSource;
+  readonly bytes: number;
+  refs: number;
+  evicted: boolean;
+};
+
+export const makeDisplayListImageCache = (
+  rawOptions: DisplayListImageCacheOptions = {},
+): Effect.Effect<DisplayListImageCache, PdfCoreError, Scope.Scope | Digest.Digest> =>
+  Effect.gen(function* () {
+    const options = yield* Schema.decodeUnknownEffect(DisplayListImageCacheOptionsSchema)(
+      rawOptions,
+    ).pipe(
+      Effect.mapError(
+        (issue) =>
+          new PdfCoreError({
+            code: PdfCoreErrorCodeValue.invalidOptions,
+            operation: PdfCoreOperationValue.paint,
+            schemaName: PdfCoreSchemaNameValue.paintOptions,
+            issueMessage: String(issue),
+          }),
+      ),
+    );
+    const digest = yield* Digest.Digest;
+    const maxEntries = options.maxEntries ?? DEFAULT_IMAGE_CACHE_MAX_ENTRIES;
+    const maxBytes = options.maxBytes ?? DEFAULT_IMAGE_CACHE_MAX_BYTES;
+    const entries = new Map<string, CachedImageEntry>();
+    let totalBytes = 0;
+    let hits = 0;
+    let misses = 0;
+    let evictions = 0;
+    let closed = false;
+
+    const releaseEntry = (entry: CachedImageEntry): void => {
+      entry.evicted = true;
+      if (entry.refs === 0) closeImageSource(entry.source);
+    };
+
+    const evictOverflow = (protectedKey: string): void => {
+      for (const [candidateKey, candidate] of entries) {
+        if (entries.size <= maxEntries && totalBytes <= maxBytes) break;
+        if (candidateKey === protectedKey) continue;
+        entries.delete(candidateKey);
+        totalBytes -= candidate.bytes;
+        evictions += 1;
+        releaseEntry(candidate);
+      }
+    };
+
+    const clearAll = (markClosed: boolean): void => {
+      if (markClosed) closed = true;
+      for (const entry of entries.values()) {
+        releaseEntry(entry);
+      }
+      entries.clear();
+      totalBytes = 0;
+    };
+
+    yield* Effect.addFinalizer(() => Effect.sync(() => clearAll(true)));
+
+    const hashBytes = (bytes: Uint8Array): Effect.Effect<string, PdfCoreError> =>
+      digest.digestHex(Digest.sha256, bytes).pipe(
+        Effect.mapError(
+          () =>
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.paintFailed,
+              operation: PdfCoreOperationValue.paint,
+              reason: "An image cache key could not be hashed.",
+            }),
+        ),
+      );
+
+    const cacheKey = (
+      image: ImageOp,
+      bytes: Uint8Array,
+      maskBytes: Uint8Array | undefined,
+    ): Effect.Effect<string, PdfCoreError> =>
+      Effect.gen(function* () {
+        const imageHash = yield* hashBytes(bytes);
+        const maskHash = maskBytes === undefined ? "" : yield* hashBytes(maskBytes);
+        const matteKey = image.matte === undefined ? "" : image.matte.join(",");
+        return `${image.jpeg ? 1 : 0}:${image.width}x${image.height}:${imageHash}:${image.maskJpeg ? 1 : 0}:${image.maskWidth}x${image.maskHeight}:${matteKey}:${maskHash}`;
+      });
+
+    return {
+      acquire: (image, bytes, maskBytes, decode) =>
+        Effect.acquireRelease(
+          Effect.gen(function* () {
+            const key = yield* cacheKey(image, bytes, maskBytes);
+            const existing = entries.get(key);
+            if (existing !== undefined && !closed) {
+              entries.delete(key);
+              entries.set(key, existing);
+              existing.refs += 1;
+              hits += 1;
+              return Option.some(existing);
+            }
+            misses += 1;
+            const decoded = yield* decode;
+            if (Option.isNone(decoded)) return Option.none<CachedImageEntry>();
+            const source = decoded.value;
+            const pixelBytes = source.width * source.height * 4;
+            if (closed || pixelBytes > maxBytes) {
+              return Option.some<CachedImageEntry>({
+                source,
+                bytes: pixelBytes,
+                refs: 1,
+                evicted: true,
+              });
+            }
+            const duplicate = entries.get(key);
+            if (duplicate !== undefined) {
+              closeImageSource(source);
+              entries.delete(key);
+              entries.set(key, duplicate);
+              duplicate.refs += 1;
+              return Option.some(duplicate);
+            }
+            const entry: CachedImageEntry = {
+              source,
+              bytes: pixelBytes,
+              refs: 1,
+              evicted: false,
+            };
+            entries.set(key, entry);
+            totalBytes += pixelBytes;
+            evictOverflow(key);
+            return Option.some(entry);
+          }),
+          (maybeEntry) =>
+            Effect.sync(() => {
+              if (Option.isNone(maybeEntry)) return;
+              const entry = maybeEntry.value;
+              entry.refs -= 1;
+              if (entry.evicted && entry.refs === 0) closeImageSource(entry.source);
+            }),
+        ).pipe(Effect.map(Option.map((entry) => entry.source))),
+      clear: Effect.sync(() => clearAll(false)),
+      stats: Effect.sync(() => ({
+        entries: entries.size,
+        bytes: totalBytes,
+        hits,
+        misses,
+        evictions,
+      })),
+    };
+  });
+
 const decodeJpeg = (bytes: Uint8Array): Effect.Effect<ImageBitmap, PdfCoreError> =>
   Effect.tryPromise({
-    try: () => createImageBitmap(new Blob([bytes.slice()], { type: "image/jpeg" })),
+    try: () => createImageBitmap(new Blob([blobBytes(bytes)], { type: "image/jpeg" })),
     catch: () =>
       new PdfCoreError({
         code: PdfCoreErrorCodeValue.paintFailed,
@@ -826,8 +1022,7 @@ const decodeImage = (
   image.jpeg
     ? decodeJpeg(bytes).pipe(Effect.option)
     : Effect.tryPromise({
-        try: () =>
-          createImageBitmap(new ImageData(new Uint8ClampedArray(bytes), image.width, image.height)),
+        try: () => createImageBitmap(new ImageData(clampedBytes(bytes), image.width, image.height)),
         catch: () =>
           new PdfCoreError({
             code: PdfCoreErrorCodeValue.paintFailed,
@@ -836,8 +1031,34 @@ const decodeImage = (
           }),
       }).pipe(Effect.asSome);
 
+const decodeImageSource = (
+  image: ImageOp,
+  bytes: Uint8Array,
+  maskBytes: Uint8Array | undefined,
+): Effect.Effect<Option.Option<PdfCoreImageSource>, PdfCoreError> =>
+  Effect.gen(function* () {
+    const alpha = maskBytes === undefined ? undefined : yield* maskAlpha(image, maskBytes);
+    if (alpha === undefined || alpha.byteLength < image.maskWidth * image.maskHeight) {
+      return yield* decodeImage(image, bytes);
+    }
+    return yield* Effect.acquireUseRelease(
+      decodeImage(image, bytes),
+      (bitmap) =>
+        Option.isNone(bitmap)
+          ? Effect.succeed(Option.none<PdfCoreImageSource>())
+          : maskedImage(bitmap.value, image, alpha).pipe(Effect.asSome),
+      releaseBitmap,
+    );
+  });
+
+const releaseImageSource = (source: Option.Option<PdfCoreImageSource>): Effect.Effect<void> =>
+  Effect.sync(() => {
+    if (Option.isSome(source)) closeImageSource(source.value);
+  });
+
 export const prepareDisplayListImages = (
   list: PdfCoreDisplayList,
+  cache?: DisplayListImageCache,
 ): Effect.Effect<ReadonlyMap<number, PdfCoreImageSource>, PdfCoreError, Scope.Scope> =>
   Effect.gen(function* () {
     const prepared = new Map<number, PdfCoreImageSource>();
@@ -847,21 +1068,19 @@ export const prepareDisplayListImages = (
       if (bytes === undefined || image.width === 0 || image.height === 0) continue;
       if (!image.jpeg && bytes.byteLength !== image.width * image.height * 4) continue;
       const maskBytes = image.mask === NO_BLOB ? undefined : list.blobs[image.mask];
-      const alpha = maskBytes === undefined ? undefined : yield* maskAlpha(image, maskBytes);
-      if (alpha === undefined || alpha.byteLength < image.maskWidth * image.maskHeight) {
-        const bitmap = yield* Effect.acquireRelease(decodeImage(image, bytes), releaseBitmap);
-        if (Option.isSome(bitmap)) prepared.set(image.blob, bitmap.value);
-        continue;
-      }
-      const masked = yield* Effect.acquireUseRelease(
-        decodeImage(image, bytes),
-        (bitmap) =>
-          Option.isNone(bitmap)
-            ? Effect.succeed(Option.none<PdfCoreImageSource>())
-            : maskedImage(bitmap.value, image, alpha).pipe(Effect.asSome),
-        releaseBitmap,
-      );
-      if (Option.isSome(masked)) prepared.set(image.blob, masked.value);
+      const decoded =
+        cache === undefined
+          ? yield* Effect.acquireRelease(
+              decodeImageSource(image, bytes, maskBytes),
+              releaseImageSource,
+            )
+          : yield* cache.acquire(
+              image,
+              bytes,
+              maskBytes,
+              decodeImageSource(image, bytes, maskBytes),
+            );
+      if (Option.isSome(decoded)) prepared.set(image.blob, decoded.value);
     }
     return prepared;
   });

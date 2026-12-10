@@ -939,7 +939,7 @@ pub(crate) fn segment<'data>(data: &mut &'data [u8]) -> Option<&'data [u8]> {
     Some(body)
 }
 
-const fn has_stuffed_byte(chunk: [u8; 4]) -> bool {
+pub(crate) const fn has_stuffed_byte(chunk: [u8; 4]) -> bool {
     let inverted = !u32::from_be_bytes(chunk);
     inverted.wrapping_sub(0x0101_0101) & !inverted & 0x8080_8080 != 0
 }

@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { Digest } from "effect/crypto";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import standardFontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
@@ -9,6 +10,7 @@ import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
 import { displayListViewport } from "@signature-kit/engine/wasm/display-list";
 import {
   displayListImageBlobs,
+  makeDisplayListImageCache,
   paintDisplayList,
   prepareDisplayListImages,
   renderDisplayListImage,
@@ -397,5 +399,89 @@ describe("pdf-core page rendering", () => {
     expect(image.height).toBe(396);
     const signature = new Uint8Array(await image.image.slice(0, 4).arrayBuffer());
     expect(Array.from(signature)).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  }, 30_000);
+
+  it("reuses cached ImageBitmaps across pages and closes them when the cache scope closes", async () => {
+    const url = fixtures["../../../crates/pdf/tests/fixtures/pdf/render/images.pdf"];
+    if (url === undefined) return expect.fail("images fixture missing");
+    const [list] = await renderList(await fetchBytes(url));
+    if (list === undefined) return expect.fail("missing display list");
+    const firstPass: Array<PdfCoreImageSource> = [];
+    const secondPass: Array<PdfCoreImageSource> = [];
+    const stats = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cache = yield* makeDisplayListImageCache();
+          yield* prepareDisplayListImages(list, cache).pipe(
+            Effect.tap((images) => Effect.sync(() => firstPass.push(...images.values()))),
+            Effect.scoped,
+          );
+          for (const source of firstPass) {
+            expect(source.width).toBeGreaterThan(0);
+            expect(source.height).toBeGreaterThan(0);
+          }
+          yield* prepareDisplayListImages(list, cache).pipe(
+            Effect.tap((images) => Effect.sync(() => secondPass.push(...images.values()))),
+            Effect.scoped,
+          );
+          return yield* cache.stats;
+        }),
+      ).pipe(Effect.provide(Digest.layerWebCrypto)),
+    );
+    expect(firstPass.length).toBeGreaterThanOrEqual(3);
+    expect(secondPass).toHaveLength(firstPass.length);
+    for (let index = 0; index < firstPass.length; index += 1) {
+      expect(secondPass[index]).toBe(firstPass[index]);
+      expect(firstPass[index]?.width).toBe(0);
+      expect(firstPass[index]?.height).toBe(0);
+    }
+    expect(stats.misses).toBe(firstPass.length);
+    expect(stats.hits).toBe(firstPass.length);
+    expect(stats.entries).toBe(firstPass.length);
+  }, 30_000);
+
+  it("evicts bounded ImageBitmap cache entries safely without detaching in-flight paints", async () => {
+    const url = fixtures["../../../crates/pdf/tests/fixtures/pdf/render/images.pdf"];
+    if (url === undefined) return expect.fail("images fixture missing");
+    const [list] = await renderList(await fetchBytes(url));
+    if (list === undefined) return expect.fail("missing display list");
+    const captured: Array<PdfCoreImageSource> = [];
+    const stats = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cache = yield* makeDisplayListImageCache({ maxEntries: 1 });
+          const viewport = displayListViewport(list);
+          const canvas = new OffscreenCanvas(viewport.width, viewport.height);
+          const context = canvas.getContext("2d");
+          if (context === null) return yield* Effect.die("2D context unavailable");
+          yield* prepareDisplayListImages(list, cache).pipe(
+            Effect.tap((images) =>
+              Effect.gen(function* () {
+                for (const source of images.values()) {
+                  expect(source.width).toBeGreaterThan(0);
+                  captured.push(source);
+                }
+                yield* paintDisplayList(context, list, images);
+              }),
+            ),
+            Effect.scoped,
+          );
+          const afterPage = yield* cache.stats;
+          expect(afterPage.entries).toBe(1);
+          expect(afterPage.evictions).toBeGreaterThanOrEqual(2);
+          for (const source of captured.slice(0, -1)) {
+            expect(source.width).toBe(0);
+            expect(source.height).toBe(0);
+          }
+          expect(captured.at(-1)?.width).toBeGreaterThan(0);
+          return afterPage;
+        }),
+      ).pipe(Effect.provide(Digest.layerWebCrypto)),
+    );
+    expect(stats.entries).toBe(1);
+    for (const source of captured) {
+      expect(source.width).toBe(0);
+      expect(source.height).toBe(0);
+    }
   }, 30_000);
 });

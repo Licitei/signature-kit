@@ -15,6 +15,7 @@ use crate::failure::{Failure, Outcome};
 use crate::inspection::Limits;
 use crate::num::{sort_unstable_with, widen};
 use crate::object::{Dict, ObjRef, Object, Resolver as _};
+use crate::render::{RenderSession, RenderedPage, opened_render};
 use crate::syntax::{
     find_bytes, is_regular, is_whitespace, keyword_at, parse_indirect_object, parse_object_header,
     read_unsigned, skip_whitespace_at,
@@ -590,6 +591,7 @@ pub struct Lazy {
     phase: Phase,
     render: bool,
     rounds: Cell<usize>,
+    session: RenderSession,
     sparse: Sparse,
     stalled: Cell<bool>,
 }
@@ -843,6 +845,7 @@ impl Lazy {
             phase: Phase::Probe,
             render: false,
             rounds: Cell::new(0),
+            session: RenderSession::default(),
             sparse: Sparse {
                 backlog: RefCell::new(Vec::new()),
                 complete: false,
@@ -977,12 +980,65 @@ impl Lazy {
             self.cache = DocumentCache::new();
             self.frontier = None;
             self.index = Index::default();
+            self.session.clear();
         }
         let wanted = 0..self.sparse.size;
         Plan::Full(
             self.sparse
                 .round(self.sparse.ranges(slice::from_ref(&wanted), 0)),
         )
+    }
+
+    #[expect(
+        clippy::missing_errors_doc,
+        reason = "the TypeScript bindings document the public error contract"
+    )]
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "release LTO chooses inlining across the internal Rust boundary"
+    )]
+    pub fn render(&mut self, scale: f64, limits: &Limits) -> Outcome<Option<Vec<RenderedPage>>> {
+        let pending = match self.phase {
+            Phase::Probe => PendingReads::Abort,
+            Phase::Prefetch => PendingReads::Continue,
+        };
+        let trailer = self
+            .index
+            .trailer
+            .as_ref()
+            .ok_or_else(|| Failure::invalid("missing lazy trailer"))?;
+        let document = Document::sparse(
+            &self.sparse,
+            &self.index.table,
+            trailer,
+            &self.cache,
+            limits,
+            pending,
+        )?;
+        let frontier = self
+            .frontier
+            .as_ref()
+            .filter(|frontier| frontier.ready())
+            .ok_or_else(|| Failure::invalid("lazy plan is not ready"))?;
+        let result = opened_render(
+            &document,
+            &borrow_pages(&frontier.pages),
+            scale,
+            limits,
+            &mut self.session,
+        );
+        if document.was_repaired() {
+            self.sparse.missing.get_mut().clear();
+            self.session.clear();
+            self.stalled.set(true);
+            return Ok(None);
+        }
+        if self.needs_ranges() {
+            self.session.clear();
+            return Ok(None);
+        }
+        self.rounds.set(0);
+        result.map(Some)
     }
 
     pub(crate) fn round_cap(&self) -> usize {
@@ -1000,17 +1056,24 @@ impl Lazy {
                 .min(self.sparse.size)
     }
 
+    #[cfg(test)]
+    const fn session(&self) -> &RenderSession {
+        &self.session
+    }
+
     #[expect(
         clippy::missing_inline_in_public_items,
         reason = "release LTO chooses inlining across the internal Rust boundary"
     )]
     pub fn trim(&mut self, limit: usize) -> usize {
+        self.session.trim(limit);
         let cached = self.sparse.cached_bytes();
         if cached <= limit || self.fallback && cached == self.sparse.size {
             return cached;
         }
         self.cache = DocumentCache::new();
         self.frontier = None;
+        self.session.clear();
         self.sparse.missing.get_mut().clear();
         let prefix = self
             .sparse
@@ -1192,6 +1255,7 @@ mod tests {
     use crate::inspection::Limits;
     use crate::layout::{TextOptions, document_text, opened_text, text_limits};
     use crate::num::widen;
+    use crate::render::render_pages;
     use crate::test_pdf::{build, stream_object};
     use core::ops::Range;
 
@@ -1854,5 +1918,123 @@ mod tests {
         );
         assert_eq!(pages.len(), 40);
         assert!(rounds <= 12, "page walk took {rounds} rounds");
+    }
+
+    #[test]
+    fn persistent_render_session_reuses_shared_resources_deterministically_and_clears_on_trim() {
+        let form = stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 20 20]",
+            "/CS0 cs 1 scn 0 0 10 10 re f",
+        );
+        let image_bytes = "ABCDEFGHIJKL";
+        let image = stream_object(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB",
+            image_bytes,
+        );
+        let resources = "<< /Font << /F1 6 0 R >> /ColorSpace << /CS0 7 0 R >> /XObject << /Fm0 8 0 R /Im0 9 0 R >> >>";
+        let content = stream_object(
+            "",
+            "BT /F1 12 Tf 10 80 Td (Shared) Tj ET /Fm0 Do q 20 0 0 20 30 30 cm /Im0 Do Q",
+        );
+        let bytes = build(&[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (
+                2,
+                "<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] /MediaBox [0 0 200 100] >>"
+                    .to_owned(),
+            ),
+            (
+                3,
+                format!("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Resources {resources} >>"),
+            ),
+            (
+                4,
+                format!("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Resources {resources} >>"),
+            ),
+            (
+                5,
+                format!("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Resources {resources} >>"),
+            ),
+            (
+                6,
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            ),
+            (
+                7,
+                "[/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>]".to_owned(),
+            ),
+            (8, form),
+            (9, image),
+            (10, content),
+        ]);
+        let limits = Limits::default();
+        let mut lazy = Lazy::new(
+            bytes.len(),
+            Tuning {
+                gap: 0,
+                probe: 128,
+                round_bytes: 1 << 20,
+            },
+        );
+        let render_one = |doc: &mut Lazy, page_index: u32| {
+            let selection = [page_index];
+            let request = PageRequest::Indexes(Some(selection.as_slice()));
+            for _ in 0_i32..64_i32 {
+                match doc.plan_with_recovery(request, Purpose::Render, &limits, Recovery::Lazy) {
+                    Plan::Need(ranges) => {
+                        for range in ranges {
+                            assert!(doc.feed(range.start, &bytes[range.clone()]));
+                        }
+                    }
+                    Plan::Ready => {
+                        if let Some(pages) = doc.render(1.0, &limits).unwrap() {
+                            return pages;
+                        }
+                    }
+                    Plan::Full(_) | Plan::Fallback | Plan::Failed(_) => {
+                        panic!("unexpected lazy plan")
+                    }
+                }
+            }
+            panic!("lazy render did not settle");
+        };
+        for page_index in 0_u32..3_u32 {
+            let warm = render_one(&mut lazy, page_index);
+            let selection = [page_index];
+            let cold = render_pages(
+                &bytes,
+                PageRequest::Indexes(Some(selection.as_slice())),
+                1.0,
+                &limits,
+            )
+            .unwrap();
+            assert_eq!(warm.len(), 1);
+            assert_eq!(cold.len(), 1);
+            assert_eq!(warm[0].page_index, cold[0].page_index);
+            assert_eq!(warm[0].rotate, cold[0].rotate);
+            assert_eq!(warm[0].view, cold[0].view);
+            assert_eq!(warm[0].list.ops, cold[0].list.ops);
+            assert_eq!(warm[0].list.blobs, cold[0].list.blobs);
+            assert!(lazy.trim(2 * 1024 * 1024) <= bytes.len());
+        }
+        let (fonts, _outlines, images, spaces, streams) = lazy.session().counts();
+        assert_eq!(fonts, 1);
+        assert_eq!(images, 1);
+        assert_eq!(spaces, 1);
+        assert_eq!(streams, 1);
+
+        assert_eq!(lazy.trim(0), 0);
+        assert_eq!(lazy.session().counts(), (0, 0, 0, 0, 0));
+
+        let after_trim = render_one(&mut lazy, 2);
+        let cold_last = render_pages(
+            &bytes,
+            PageRequest::Indexes(Some(&[2_u32][..])),
+            1.0,
+            &limits,
+        )
+        .unwrap();
+        assert_eq!(after_trim[0].list.ops, cold_last[0].list.ops);
+        assert_eq!(after_trim[0].list.blobs, cold_last[0].list.blobs);
     }
 }
