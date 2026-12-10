@@ -143,7 +143,11 @@ export const encodePrepareSignature = (request: PdfCorePrepareSignatureRequest):
   if (request.rubric !== undefined) {
     writer.text(request.rubric.name);
     writer.text(request.rubric.caption);
-    writer.bytes(request.rubric.pdf);
+    writer.u32(request.rubric.marks.length);
+    for (const mark of request.rubric.marks) {
+      [0, 0, mark.width, mark.height].forEach(writer.f64);
+      writer.bytes(mark.pdf);
+    }
   }
   return writer.finish();
 };
@@ -257,11 +261,12 @@ export const decodeSignatureFields = (bytes: Uint8Array) => {
   const docMdp = reader.u32() || undefined;
   const revisions = reader.list(4, () => reader.u32());
   const fields = reader.list(20, () => readField(reader));
-  const rubrics = reader.list(12, () => ({
-    name: reader.text(),
-    stamped: reader.u32() !== 0,
-    widgets: readWidgets(reader),
-  }));
+  const rubrics = reader.list(16, () => {
+    const name = reader.text();
+    const stamped = reader.u32() !== 0;
+    const revisionEnd = reader.u32() || undefined;
+    return { name, stamped, revisionEnd, widgets: readWidgets(reader) };
+  });
   const rotatedPages = reader.list(8, () => ({ page: reader.u32(), rotate: reader.u32() }));
   const otherNames = reader.list(4, () => reader.text());
   return reader.done()

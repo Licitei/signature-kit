@@ -33,6 +33,9 @@ export type Signatories = typeof Signatories.Type;
 export const signatureFieldName = (id: SignatoryId) => `signature-${id}`;
 export const rubricFieldName = (id: SignatoryId) => `rubric-${id}`;
 
+export const rubricSignatureName = (rubric: string) =>
+  rubric.startsWith("rubric-") ? `signature-${rubric.slice("rubric-".length)}` : undefined;
+
 export const SIGNATURE_FIELD_SIZE = { width: 208, height: 74 };
 
 export type SignatoryProgress = {
@@ -42,6 +45,7 @@ export type SignatoryProgress = {
   readonly signaturePage: number | undefined;
   readonly rubricPages: ReadonlyArray<number>;
   readonly rubricated: boolean;
+  readonly rubricForeign: boolean;
 };
 
 export const signatoryProgress = (
@@ -51,6 +55,12 @@ export const signatoryProgress = (
   ids.map((id) => {
     const field = report.fields.find(({ name }) => name === signatureFieldName(id));
     const rubric = report.rubrics.find(({ name }) => name === rubricFieldName(id));
+    const signedEnd = field?.signature?.revisionEnd;
+    const own =
+      rubric !== undefined &&
+      rubric.stamped &&
+      signedEnd !== undefined &&
+      rubric.revisionEnd === signedEnd;
     return {
       id,
       declared: field !== undefined,
@@ -59,6 +69,7 @@ export const signatoryProgress = (
       rubricPages: (rubric?.widgets ?? []).flatMap(({ page }) =>
         page === undefined ? [] : [page],
       ),
-      rubricated: rubric === undefined || rubric.stamped,
+      rubricated: rubric === undefined || own,
+      rubricForeign: rubric !== undefined && rubric.stamped && !own,
     };
   });

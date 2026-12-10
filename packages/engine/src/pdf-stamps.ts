@@ -6,15 +6,18 @@ import { initials, mixColor } from "./letterheads.js";
 import { component, composeView } from "./pdf-ui.js";
 import type { H } from "./pdf-ui.js";
 import type { PdfPrepareOptions, PdfSignatureFields } from "./rpc-signing.js";
-import { rubricFieldName, signatureFieldName } from "./signatories.js";
-import type { SignatoryId } from "./signatories.js";
+import { rubricFieldName, SIGNATURE_FIELD_SIZE, signatureFieldName } from "./signatories.js";
+import type { Signatory, SignatoryId } from "./signatories.js";
+import { maskDocument, previewFacts, stampText } from "./stamp-facts.js";
+import type { DeclaredSignatory, StampFacts, StampTimeZone } from "./stamp-facts.js";
+import { PdfCore } from "./wasm/pdf-signing-core.js";
 import {
   handwritingPath,
+  RUBRIC_SIZE,
   splitName,
   stampColors,
   stampLines,
   stampPresets,
-  stampText,
 } from "./stamp.js";
 import type {
   StampArt,
@@ -22,6 +25,7 @@ import type {
   StampConfig,
   StampData,
   StampFade,
+  StampFields,
   StampLine,
   StampPreset,
   StampSize,
@@ -150,7 +154,7 @@ export const Handwriting = <M>(
         ? h.image.src(bytes).fit("contain").style({ width, height })
         : h.photo.source({ bytes, format }).fit("contain").style({ width, height });
     }),
-    Match.when({ kind: "typed" }, ({ font, text }): View.Input<M, never> =>
+    Match.when({ kind: "typed" }, ({ font }): View.Input<M, never> =>
       h.view.style({ width, height, justify: "center" }).children(
         h.text
           .style({
@@ -163,7 +167,7 @@ export const Handwriting = <M>(
             textAlign: "center",
             width,
           })
-          .children(stampText(text ?? data.name)),
+          .children(stampText(data.name)),
       ),
     ),
     Match.exhaustive,
@@ -730,11 +734,6 @@ export type StampFit = typeof StampFit.Type;
 
 const SHRINK = [1, 1.25, 1.6, 2, 2.6, 3.4];
 
-const pages = (bytes: Uint8Array) => {
-  const text = new TextDecoder("latin1").decode(bytes);
-  return text.match(/\/Type \/Page\b(?!s)/g)?.length ?? 0;
-};
-
 const sheet = (source: StampSource, props: StampProps) =>
   component({
     name: "SignatureStamp",
@@ -770,6 +769,7 @@ export const composeStamp = Effect.fn("composeStamp")(function* (
   props: StampProps,
   fit: StampFit = "strict",
 ) {
+  const core = yield* PdfCore;
   const { width, height } = props.size;
   if (!(width >= 8 && height >= 6 && width <= 1200 && height <= 1200)) {
     return yield* new ComposeError({
@@ -780,7 +780,16 @@ export const composeStamp = Effect.fn("composeStamp")(function* (
   for (const scale of fit === "shrink" ? SHRINK : [1]) {
     const size = { width: width * scale, height: height * scale };
     const bytes = yield* composeView(sheet(view, { ...props, size }), {});
-    if (pages(bytes) === 1) return bytes;
+    const { pages } = yield* core.inspect(bytes, { text: false, links: false }).pipe(
+      Effect.mapError(
+        ({ code }) =>
+          new ComposeError({
+            code: "invalidDocument",
+            reason: `The composed stamp could not be read (${code})`,
+          }),
+      ),
+    );
+    if (pages.length === 1) return bytes;
   }
   return yield* new ComposeError({
     code: "invalidDocument",
@@ -791,7 +800,10 @@ export const composeStamp = Effect.fn("composeStamp")(function* (
 export type SignatoryStampProps = {
   readonly report: PdfSignatureFields;
   readonly id: SignatoryId;
-  readonly data: StampData;
+  readonly facts: StampFacts;
+  readonly fields?: StampFields | undefined;
+  readonly signatory?: DeclaredSignatory | undefined;
+  readonly timeZone?: StampTimeZone | undefined;
   readonly stamp?: StampSource | undefined;
   readonly rubric?: StampSource | undefined;
   readonly fit?: StampFit | undefined;
@@ -813,7 +825,8 @@ const extent = (
 export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
   input: SignatoryStampProps,
 ) {
-  const { report, id, data, fit } = input;
+  const { report, id, facts, fit, signatory, timeZone } = input;
+  const data = { ...facts, ...input.fields };
   const name = signatureFieldName(id);
   const field = report.fields.find((candidate) => candidate.name === name);
   const size = extent(report, field?.widgets[0] ?? {});
@@ -823,22 +836,156 @@ export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
       reason: `The document declares no visible signature field for ${id}`,
     });
   }
-  const zone = report.rubrics.find(
-    (candidate) => candidate.name === rubricFieldName(id) && !candidate.stamped,
+  const zone = report.rubrics.find((candidate) => candidate.name === rubricFieldName(id));
+  const slots = new Map(
+    (zone?.widgets ?? []).flatMap((widget) => {
+      const slot = extent(report, widget);
+      return slot === undefined
+        ? []
+        : [
+            [`${Math.round(slot.width)}x${Math.round(slot.height)}`, slot] satisfies [
+              string,
+              StampSize,
+            ],
+          ];
+    }),
   );
-  const slot = extent(report, zone?.widgets[0] ?? {});
   const stamp = yield* composeStamp(input.stamp ?? stampViews.classic, { data, size }, fit);
-  const rubric =
-    zone === undefined || slot === undefined
-      ? undefined
-      : {
-          name: zone.name,
-          caption: initials(data.name),
-          pdf: yield* composeStamp(input.rubric ?? RubricMark(), { data, size: slot }, fit),
-        };
+  const marks = yield* Effect.forEach([...slots.values()], (slot) =>
+    Effect.map(composeStamp(input.rubric ?? RubricMark(), { data, size: slot }, fit), (pdf) => ({
+      width: slot.width,
+      height: slot.height,
+      pdf,
+    })),
+  );
   return {
     field: { kind: "existing", name },
-    appearance: { kind: "stamp", pdf: stamp },
-    ...(rubric === undefined ? {} : { rubric }),
-  } satisfies Pick<PdfPrepareOptions, "field" | "appearance" | "rubric">;
+    appearance: {
+      kind: "stamp",
+      pdf: stamp,
+      signedAt: facts.signedAt,
+      ...(timeZone === undefined ? {} : { timeZone }),
+    },
+    ...(zone === undefined || marks.length === 0 ? {} : { rubric: { name: zone.name, marks } }),
+    ...(signatory === undefined ? {} : { signatory }),
+  } satisfies Pick<PdfPrepareOptions, "field" | "appearance" | "rubric" | "signatory">;
 });
+
+export type SignaturePreview = {
+  readonly stamp: StampSource;
+  readonly rubric?: StampSource | undefined;
+  readonly signedAt: Date;
+  readonly issuer?: string | undefined;
+};
+
+const previewData = (signatory: Signatory, preview: SignaturePreview): StampData => ({
+  ...previewFacts(signatory, preview.signedAt),
+  ...(preview.issuer === undefined ? {} : { issuer: preview.issuer }),
+  ...(signatory.role === undefined ? {} : { role: signatory.role }),
+});
+
+export type SignaturePanelProps = {
+  readonly preview?: SignaturePreview | undefined;
+  readonly signatories: ReadonlyArray<Signatory>;
+  readonly place?: string | undefined;
+  readonly fieldSize?: StampSize | undefined;
+  readonly style?: Style | undefined;
+};
+
+export const signatureColumns = (count: number) => (count <= 1 ? 1 : 2);
+
+export const RUBRIC_GAP = 6;
+const PANEL_GAP = 22;
+const PANEL_TOP = 26;
+const CELL_TEXT = 52;
+
+export const signaturePanelHeight = (count: number, size: StampSize = SIGNATURE_FIELD_SIZE) => {
+  const rows = Math.ceil(count / signatureColumns(count));
+  return PANEL_TOP + PANEL_GAP + rows * (size.height + CELL_TEXT) + (rows - 1) * PANEL_GAP;
+};
+
+const caption = {
+  fontSize: 8,
+  color: "muted",
+  lineHeight: 1.35,
+  textAlign: "center",
+} satisfies Style;
+
+export const SignatureCell = <M>(
+  h: H<M>,
+  signatory: Signatory,
+  size: StampSize,
+  preview?: SignaturePreview,
+) => {
+  const document = signatory.document === undefined ? undefined : maskDocument(signatory.document);
+  const digits = signatory.document?.replace(/\D/g, "").length;
+  return h.view.style({ width: size.width, shrink: 0, keepTogether: true }).children(
+    preview === undefined
+      ? h.signature.name(signatureFieldName(signatory.id)).style(size)
+      : h.view
+          .style(size)
+          .children(stampView(preview.stamp)(h, { data: previewData(signatory, preview), size })),
+    h.shape.style({ background: "ink", height: 0.6, margin: [3, 0, 5, 0] }),
+    h.text
+      .style({
+        fontSize: 9,
+        fontWeight: 600,
+        color: "ink",
+        lineHeight: 1.25,
+        textAlign: "center",
+      })
+      .children(signatory.name),
+    signatory.role === undefined ? undefined : h.text.style(caption).children(signatory.role),
+    signatory.organization === undefined
+      ? undefined
+      : h.text.style(caption).children(signatory.organization),
+    document === undefined
+      ? undefined
+      : h.text
+          .style({ ...caption, fontVariantNumeric: ["tabular-nums"] })
+          .children(`${digits === 14 ? "CNPJ" : "CPF"} ${document}`),
+  );
+};
+
+export const SignaturePanel = <M>(h: H<M>, props: SignaturePanelProps) => {
+  const size = props.fieldSize ?? SIGNATURE_FIELD_SIZE;
+  const columns = signatureColumns(props.signatories.length);
+  const rows = Array.from({ length: Math.ceil(props.signatories.length / columns) }, (_, index) =>
+    props.signatories.slice(index * columns, index * columns + columns),
+  );
+  return h.view
+    .style({ keepTogether: true, gap: PANEL_GAP, margin: [PANEL_TOP, 0, 0, 0], ...props.style })
+    .children(
+      props.place === undefined
+        ? undefined
+        : h.text.style({ fontSize: 10, color: "ink", textAlign: "right" }).children(props.place),
+      ...rows.map((row) =>
+        h.row
+          .style({
+            justify: row.length === 1 ? "center" : "space-around",
+            align: "start",
+            keepTogether: true,
+          })
+          .children(...row.map((signatory) => SignatureCell(h, signatory, size, props.preview))),
+      ),
+    );
+};
+
+export const RubricStrip = <M>(
+  h: H<M>,
+  signatories: ReadonlyArray<Signatory>,
+  style: Style = {},
+  preview?: SignaturePreview,
+) =>
+  h.row.style({ justify: "end", gap: RUBRIC_GAP, ...style }).children(
+    ...signatories.map((signatory) =>
+      preview === undefined
+        ? h.rubric.name(rubricFieldName(signatory.id)).style({ ...RUBRIC_SIZE, shrink: 0 })
+        : h.view.style({ ...RUBRIC_SIZE, shrink: 0 }).children(
+            stampView(preview.rubric ?? RubricMark())(h, {
+              data: previewData(signatory, preview),
+              size: RUBRIC_SIZE,
+            }),
+          ),
+    ),
+  );

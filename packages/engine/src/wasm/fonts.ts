@@ -3,7 +3,7 @@ import { ComposeError } from "../composition/config.js";
 import { FontLibrary } from "../fonts.js";
 import type { FontFace } from "../fonts.js";
 
-export const bundledFonts = [
+const bundled = [
   {
     family: "Plex Sans",
     weight: 400,
@@ -113,8 +113,6 @@ export const bundledFonts = [
     url: new URL("./MrDafoe-Regular.ttf", import.meta.url),
   },
 ] satisfies ReadonlyArray<FontFace & { readonly url: URL }>;
-
-const bundled = bundledFonts;
 
 const keyOf = (face: FontFace) => `${face.family}/${face.style}/${face.weight}`;
 

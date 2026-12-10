@@ -22,16 +22,21 @@ import { composeView } from "../dist/pdf-ui.js";
 import { SIGNATURE_FIELD_SIZE, signatureFieldName } from "../dist/signatories.js";
 import {
   handwritingPath,
-  maskDocument,
   RUBRIC_SIZE,
   StampArtStyle,
   stampColors,
   StampConfigSchema,
-  StampConfigJson,
   stampPresets,
   stampSize,
-  stampTime,
 } from "../dist/stamp.js";
+import {
+  maskDocument,
+  signatoryMatches,
+  signerFacts,
+  stampTextIssue,
+  stampTime,
+  StampTimeZone,
+} from "../dist/stamp-facts.js";
 import type { StampConfig, StampData, StampFade, StampPreset } from "../dist/stamp.js";
 import { brands } from "./compose/letterhead-fixtures.js";
 import { Signable, signers } from "./compose/signable-fixtures.js";
@@ -49,10 +54,11 @@ import type { Box, Word } from "./fixtures/signable.js";
 
 const data: StampData = {
   name: "Maria Aparecida de Souza",
-  document: "12345678909",
+  document: "***.456.789-**",
   role: "Sócia-administradora",
   organization: "Axen Engenharia",
   issuer: "AC SOLUTI Multipla v5",
+  level: "icpBrasil",
   signedAt: new Date("2026-12-08T13:15:00.000Z"),
   reason: "Aprovação do contrato",
   location: "São Paulo/SP",
@@ -131,9 +137,10 @@ describe("stamp configuration", () => {
           bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2]),
         },
       } satisfies StampConfig;
-      const text = JSON.stringify(yield* Schema.encodeEffect(StampConfigJson)(config));
+      const codec = Schema.toCodecJson(StampConfigSchema);
+      const text = JSON.stringify(yield* Schema.encodeEffect(codec)(config));
       const parsed: unknown = JSON.parse(text);
-      expect(yield* Schema.decodeUnknownEffect(StampConfigJson)(parsed)).toEqual(config);
+      expect(yield* Schema.decodeUnknownEffect(codec)(parsed)).toEqual(config);
     }),
   );
 
@@ -143,6 +150,57 @@ describe("stamp configuration", () => {
     expect(maskDocument("123")).toBeUndefined();
     expect(stampTime(data.signedAt)).toBe("08/12/2026, 10:15 (UTC-03:00)");
     expect(stampTime(data.signedAt, "UTC")).toBe("08/12/2026, 13:15 (UTC+00:00)");
+  });
+
+  it("derives the stamp facts from the certificate identity alone", () => {
+    const person = {
+      holderKind: "e-cpf",
+      subjectName: "MARIA APARECIDA DE SOUZA:12345678909",
+      issuerName: "AC Exemplo v5",
+      organization: null,
+      brazilian: { cpf: "12345678909", cnpj: null },
+    } satisfies Parameters<typeof signerFacts>[0];
+    const at = new Date("2026-12-08T13:15:42.900Z");
+    const facts = signerFacts(person, at);
+    expect(facts).toEqual({
+      name: "MARIA APARECIDA DE SOUZA",
+      document: "***.456.789-**",
+      issuer: "AC Exemplo v5",
+      level: "icpBrasil",
+      signedAt: new Date("2026-12-08T13:15:42.000Z"),
+    });
+    const plain = signerFacts(
+      { ...person, holderKind: "other", brazilian: { cpf: null, cnpj: null } },
+      at,
+    );
+    expect(plain.level).toBe("electronic");
+    expect(plain.document).toBeUndefined();
+    expect(signatoryMatches({ name: "Outra Pessoa", document: "123.456.789-09" }, person)).toBe(
+      true,
+    );
+    expect(signatoryMatches({ name: "Maria Aparecida de Souza" }, person)).toBe(true);
+    expect(signatoryMatches({ name: "Alice Lima", document: "987.654.321-00" }, person)).toBe(
+      false,
+    );
+    expect(signatoryMatches({ name: "Alice Lima" }, person)).toBe(false);
+    const shown =
+      "MARIA APARECIDA\nDE SOUZA ***.456.789-** Assinado em 08/12/2026, 10:15 (UTC-03:00)";
+    expect(stampTextIssue(shown, facts, undefined, true)).toBeUndefined();
+    expect(stampTextIssue(shown.replace("MARIA", "ALICE"), facts, undefined, true)).toBe("name");
+    expect(stampTextIssue(shown.replace("456", "111"), facts, undefined, true)).toBe("document");
+    expect(stampTextIssue(shown.replace("10:15", "09:15"), facts, undefined, true)).toBe("time");
+    expect(stampTextIssue(shown, facts, "UTC", true)).toBe("time");
+    expect(stampTextIssue(`${shown} ICP-Brasil`, facts, undefined, true)).toBeUndefined();
+    expect(stampTextIssue(`${shown} ICP-Brasil`, plain, undefined, false)).toBe("document");
+    expect(stampTextIssue("ST ICP-Brasil", plain, undefined, false)).toBe("level");
+    expect(Schema.decodeUnknownResult(StampTimeZone)("America/Sao_Paulo")._tag).toBe("Success");
+    expect(Schema.decodeUnknownResult(StampTimeZone)("Mars/Olympus")._tag).toBe("Failure");
+    expect(
+      Schema.decodeUnknownResult(StampConfigSchema)({
+        ...stampPresets.classic,
+        timeZone: "Mars/Olympus",
+      })._tag,
+    ).toBe("Failure");
   });
 
   it("turns drawn strokes into closed, bounded outlines", () => {
@@ -363,7 +421,11 @@ describe("art stamps", () => {
             }),
           ),
         );
-        const look = { stamp: stampViews.stipple, rubric: rubricSource(stampPresets.stipple) };
+        const Wide: StampView = (h, { size }) =>
+          h.view
+            .style({ ...size, justify: "center" })
+            .children(h.text.style({ fontSize: 7, textAlign: "center" }).children("visto"));
+        const look = { stamp: stampViews.stipple, rubric: Wide };
         const signed = yield* exported(
           yield* signAs(yield* documents.open(turned), { signatory: first, ...look }),
         );
@@ -373,14 +435,14 @@ describe("art stamps", () => {
         const time = last.find(({ text }) => text === "Assinado");
         if (time === undefined) return yield* Effect.die("stamp text");
         const name = last.find(
-          ({ text, box }) => text === "Maria" && Math.abs(box[0] - time.box[0]) < 1,
+          ({ text, box }) => text === "SignatureKit" && Math.abs(box[0] - time.box[0]) < 1,
         );
         if (name === undefined) return yield* Effect.die("stamp name");
         for (const word of [name, time]) {
           expect(word.box[2] - word.box[0]).toBeGreaterThan(word.box[3] - word.box[1]);
         }
         expect(time.box[3]).toBeLessThan(name.box[3]);
-        const initials = found.filter(({ page, text }) => page === 0 && text === "MA");
+        const initials = found.filter(({ page, text }) => page === 0 && text === "visto");
         expect(initials.length).toBeGreaterThanOrEqual(1);
         for (const word of initials) {
           expect(word.box[2] - word.box[0]).toBeGreaterThan(word.box[3] - word.box[1]);
@@ -439,7 +501,7 @@ describe("art stamps", () => {
               expect(size(word), `${style}: "${word.text}"`).toBeGreaterThanOrEqual(floor);
             }
             const within = stamped.map(({ text }) => text).join(" ");
-            expect(within, style).toContain(signatory.name.split(" ")[0]);
+            expect(within, style).toContain("SignatureKit Test");
             expect(within, style).toContain("Assinado em");
           }
         }
@@ -523,7 +585,7 @@ describe("signed stamps", () => {
         }
         const text = yield* plainText(bytes);
         expect(text).toContain("Selo próprio");
-        expect(text.match(/rub [MA]/g)?.length).toBeGreaterThanOrEqual(2);
+        expect(text.match(/rub S/g)?.length).toBeGreaterThanOrEqual(2);
       }).pipe(Effect.provide(signableLayer)),
     60_000,
   );
@@ -559,7 +621,9 @@ describe("signed stamps", () => {
           const two = yield* signAs(one, { signatory: second, ...look });
           const signed = yield* exported(two);
           expect(yield* signatureReport(signed)).toEqual({ valid: 2, coversWhole: true });
-          expect(yield* plainText(signed)).toContain("Maria Aparecida de Souza");
+          const text = yield* plainText(signed);
+          expect(text).toContain("SignatureKit Test Person");
+          expect(text).toContain("SignatureKit Test Company");
         }
       }).pipe(Effect.provide(signableLayer)),
     120_000,

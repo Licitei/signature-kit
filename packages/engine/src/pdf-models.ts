@@ -3,10 +3,10 @@ import type { Style } from "./compose.js";
 import { DocumentHeader, DocumentMeta, ProposalItems, ProposalItemsProps } from "./pdf-blocks.js";
 import { Letterhead } from "./pdf-letterheads.js";
 import type { LetterheadProps } from "./pdf-letterheads.js";
-import { SignaturePanel } from "./pdf-signatories.js";
+import { SignaturePanel } from "./pdf-stamps.js";
 import type { H } from "./pdf-ui.js";
 import { Signatories } from "./signatories.js";
-import { maskDocument } from "./stamp.js";
+import { maskDocument } from "./stamp-facts.js";
 
 const Line = Schema.NonEmptyString;
 

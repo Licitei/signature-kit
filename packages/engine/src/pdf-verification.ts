@@ -11,7 +11,8 @@ import { digestByteRange, loadRevision } from "./revision-hash.js";
 import type { RevisionHash } from "./revision-hash.js";
 import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
 import { isSigningChangeKind, PdfCoreErrorCodeValue } from "./wasm/config.js";
-import type { PdfCoreRevisionChanges } from "./wasm/config.js";
+import type { PdfCoreRevisionChanges, PdfCoreSignatureFields } from "./wasm/config.js";
+import { rubricSignatureName } from "./signatories.js";
 import { Cache, Clock, Context, Effect, Layer, Option, Result, Schema } from "effect";
 import { Documents, PdfEngine } from "./engine.js";
 import { A1Hash } from "./a1-certificate.js";
@@ -161,7 +162,7 @@ const reportPolicy = (
           (isSigningChangeKind(kind) &&
             signingEnds.has(revisionEnd) &&
             change.change !== "removed") ||
-          (docMdp === 3 && kind === "annotation")));
+          (docMdp === 3 && (kind === "annotation" || kind === "link"))));
     if (fieldViolation || !docPermits) violations.push(change);
     else permittedChanges.push(change);
   }
@@ -233,6 +234,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
 ): Effect.fn.Return<
   PdfVerificationReport & {
     readonly revisions: readonly number[];
+    readonly rubrics: PdfCoreSignatureFields["rubrics"];
   },
   LocalError
 > {
@@ -538,7 +540,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
         };
       }),
   );
-  return { signatures, revisions: fields.revisions };
+  return { signatures, revisions: fields.revisions, rubrics: fields.rubrics };
 });
 
 export const verifyPdfRevision = (
@@ -577,7 +579,11 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
     : Option.none();
   const sentPreserved = Option.isSome(baseline);
   const changes = sentPreserved ? reportChanges(baseline.value) : undefined;
-  const { signatures: allSignatures, revisions } = yield* readVerification(
+  const {
+    signatures: allSignatures,
+    revisions,
+    rubrics,
+  } = yield* readVerification(
     signing,
     services,
     returned,
@@ -608,11 +614,28 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
   );
   const hasNewSignature = signatures.some(({ kind }) => kind === "signature");
   const pageContentChanged = changes?.pageContentChanged ?? false;
+  const ownRubric = (name: string | undefined, revisionEnd: number) =>
+    name !== undefined &&
+    rubrics.some((rubric) => rubric.name === name && rubric.revisionEnd === revisionEnd) &&
+    signatures.some(
+      ({ kind, integrity, coverage, fieldName }) =>
+        kind === "signature" &&
+        integrity === "valid" &&
+        coverage.revisionEnd === revisionEnd &&
+        fieldName === rubricSignatureName(name),
+    );
   const unexpected =
     changes?.recognised.some(
-      ({ kind, change, revisionEnd }) =>
+      ({ kind, change, revisionEnd, fieldNames }) =>
         change === "removed" ||
         (kind !== "dss" &&
+          !(
+            kind === "formValue" &&
+            change === "modified" &&
+            fieldNames.length === 1 &&
+            ownRubric(fieldNames[0], revisionEnd)
+          ) &&
+          !(kind === "link" && signedEnds.has(revisionEnd)) &&
           !(kind === "docTimeStamp" && timestampEnds.has(revisionEnd)) &&
           !(isSigningChangeKind(kind) && signedEnds.has(revisionEnd))),
     ) ?? false;

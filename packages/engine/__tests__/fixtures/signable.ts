@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Clock, Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 import { Digest } from "effect/crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -54,6 +54,8 @@ const fixture = (name: string) =>
       ),
   );
 
+export const trustRoot = fixture("root.der");
+
 export const openSession = (holder: "ecpf" | "ecnpj") =>
   Effect.gen(function* () {
     const a1 = yield* A1Sessions;
@@ -66,29 +68,27 @@ export const openSession = (holder: "ecpf" | "ecnpj") =>
 export type SignStep = {
   readonly signatory: Signatory;
   readonly holder?: "ecpf" | "ecnpj";
+  readonly declared?: boolean;
   readonly stamp?: StampSource;
   readonly rubric?: StampSource;
   readonly fit?: StampFit;
   readonly options?: Partial<PdfPrepareOptions>;
 };
 
-export const signAs = (revision: RevisionRef, step: SignStep) =>
+export const prepareAs = (revision: RevisionRef, step: SignStep) =>
   Effect.gen(function* () {
     const pdf = yield* PdfSignatures;
     const holder =
       step.holder ?? (step.signatory.document?.replace(/\D/g, "").length === 14 ? "ecnpj" : "ecpf");
     const session = yield* openSession(holder);
     const { signatory } = step;
+    const facts = yield* pdf.stampFacts(session);
     const appearance = yield* signatoryAppearance({
       report: yield* pdf.fields(revision),
       id: signatory.id,
-      data: {
-        name: signatory.name,
-        signedAt: new Date(yield* Clock.currentTimeMillis),
-        issuer: session.profile.issuerName,
-        ...(signatory.document === undefined ? {} : { document: signatory.document }),
-        ...(signatory.role === undefined ? {} : { role: signatory.role }),
-      },
+      facts,
+      fields: signatory.role === undefined ? {} : { role: signatory.role },
+      signatory: step.declared === true ? signatory : undefined,
       stamp: step.stamp,
       rubric: step.rubric,
       fit: step.fit,
@@ -99,6 +99,13 @@ export const signAs = (revision: RevisionRef, step: SignStep) =>
       ...appearance,
       ...step.options,
     });
+    return { prepared, facts };
+  });
+
+export const signAs = (revision: RevisionRef, step: SignStep) =>
+  Effect.gen(function* () {
+    const pdf = yield* PdfSignatures;
+    const { prepared } = yield* prepareAs(revision, step);
     return (yield* pdf.confirm(prepared.preparationId)).signedRevision;
   });
 

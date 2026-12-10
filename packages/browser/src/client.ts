@@ -25,6 +25,7 @@ import {
 } from "@signature-kit/engine/rpc";
 import type {
   A1OpenInput,
+  A1SessionBinding,
   DocumentOpenOptions,
   BatchEvent,
   BatchItemIds,
@@ -56,6 +57,7 @@ import type {
   PdfVerifyOptions,
   PreparationId,
   RevisionRef,
+  StampFacts,
 } from "@signature-kit/engine/rpc";
 
 export class LocalClient extends Context.Service<
@@ -93,6 +95,7 @@ export class LocalClient extends Context.Service<
     readonly pdfSignatureFields: (
       revision: RevisionRef,
     ) => Effect.Effect<PdfSignatureFields, LocalError>;
+    readonly pdfStampFacts: (session: A1SessionBinding) => Effect.Effect<StampFacts, LocalError>;
     readonly addPdfSignatureFields: (
       revision: RevisionRef,
       fields: PdfNewSignatureFields,
@@ -288,6 +291,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
                       rpc.TelemetryDrain(undefined).pipe(Effect.withTracerEnabled(false)),
                     ).pipe(Effect.flatMap(telemetry.receive)),
             pdfSignatureFields: (revision) => call(() => rpc.PdfSignatureFields({ revision })),
+            pdfStampFacts: (session) => call(() => rpc.PdfStampFacts({ session })),
             addPdfSignatureFields: (revision, fields) =>
               call(() => rpc.PdfAddSignatureFields({ revision, fields })),
             pdfPlacementContext: (revision, pageIndexes) =>

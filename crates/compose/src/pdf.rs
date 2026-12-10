@@ -960,8 +960,14 @@ impl Writer<'_> {
                 field
             }
         };
+        let ordinal = self
+            .rubrics
+            .iter()
+            .filter(|&&(owner, _)| owner == field)
+            .count()
+            .saturating_add(1);
         let widget = self.pdf.add(format!(
-            "<< /Type /Annot /Subtype /Widget /F 4 /Parent {field} 0 R /P {} 0 R /Rect {} /AP << /N {slot} 0 R >> >>",
+            "<< /Type /Annot /Subtype /Widget /T ({ordinal}) /F 4 /Parent {field} 0 R /P {} 0 R /Rect {} /AP << /N {slot} 0 R >> >>",
             page.reference,
             pdf_rect(page.height, area).replace(".0000", "")
         ));

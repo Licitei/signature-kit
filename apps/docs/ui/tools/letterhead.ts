@@ -10,9 +10,8 @@ import {
   LetterheadDesign,
   letterheadStamp,
 } from "@signature-kit/engine/pdf-letterheads";
-import { SignaturePanel } from "@signature-kit/engine/pdf-signatories";
-import type { SignaturePreview } from "@signature-kit/engine/pdf-signatories";
-import { rubricSource, stampSource } from "@signature-kit/engine/pdf-stamps";
+import { rubricSource, SignaturePanel, stampSource } from "@signature-kit/engine/pdf-stamps";
+import type { SignaturePreview } from "@signature-kit/engine/pdf-stamps";
 import { component as pdfComponent, renderDocument } from "@signature-kit/engine/pdf-ui";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { LocalError } from "@signature-kit/engine/rpc";

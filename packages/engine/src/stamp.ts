@@ -2,6 +2,7 @@ import { Match, Schema } from "effect";
 import type { PathCommand } from "./compose.js";
 import { FontFamily, ScriptFamily } from "./fonts.js";
 import { contrastRatio } from "./letterheads.js";
+import { StampFactsSchema, StampTimeZone, stampText, stampTime } from "./stamp-facts.js";
 
 const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
 const Label = Schema.NonEmptyString.check(Schema.isMaxLength(160));
@@ -41,7 +42,6 @@ export const StampHandwriting = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("typed"),
     font: ScriptFamily,
-    text: Schema.optional(Label),
   }),
 ]);
 export type StampHandwriting = typeof StampHandwriting.Type;
@@ -113,7 +113,7 @@ export const StampConfigSchema = Schema.Struct({
   width: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 48, maximum: 420 }))),
   aspect: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 6 }))),
   role: Schema.optional(Label),
-  timeZone: Schema.optional(Schema.NonEmptyString),
+  timeZone: Schema.optional(StampTimeZone),
   verificationUrl: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\/[^\s]+$/))),
   qr: Schema.optional(Schema.Boolean),
   art: Schema.optional(StampArt),
@@ -128,30 +128,16 @@ export const StampConfigSchema = Schema.Struct({
 );
 export type StampConfig = typeof StampConfigSchema.Type;
 
-export const StampConfigJson = Schema.Struct({
-  ...StampConfigSchema.fields,
-  handwriting: Schema.optional(
-    Schema.Union([
-      StampHandwriting.members[0],
-      Schema.Struct({ kind: Schema.Literal("image"), bytes: Schema.Uint8ArrayFromBase64 }),
-      StampHandwriting.members[2],
-    ]),
-  ),
-  art: Schema.optional(
-    Schema.Struct({ ...StampArtFields, photo: Schema.optional(Schema.Uint8ArrayFromBase64) }),
-  ),
+export const StampFieldsSchema = Schema.Struct({
+  role: Schema.optional(Label),
+  reason: Schema.optional(Label),
+  location: Schema.optional(Label),
 });
+export type StampFields = typeof StampFieldsSchema.Type;
 
 export const StampDataSchema = Schema.Struct({
-  name: Schema.NonEmptyString,
-  document: Schema.optional(Schema.String),
-  role: Schema.optional(Schema.String),
-  organization: Schema.optional(Schema.String),
-  issuer: Schema.optional(Schema.String),
-  signedAt: Schema.Date,
-  reason: Schema.optional(Schema.String),
-  location: Schema.optional(Schema.String),
-  qualified: Schema.optional(Schema.Boolean),
+  ...StampFactsSchema.fields,
+  ...StampFieldsSchema.fields,
 });
 export type StampData = typeof StampDataSchema.Type;
 
@@ -273,38 +259,6 @@ export const stampSize = (config: Pick<StampConfig, "layout" | "width" | "aspect
   return { width, height: Math.round((width / aspect) * 100) / 100 };
 };
 
-export const maskDocument = (value: string): string | undefined => {
-  const digits = value.replaceAll(/\D/g, "");
-  if (digits.length === 11) return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
-  if (digits.length === 14)
-    return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`;
-  return undefined;
-};
-
-export const stampText = (value: string): string =>
-  value
-    .normalize("NFC")
-    .replaceAll(/[\s\p{Cc}]+/gu, " ")
-    .trim()
-    .replaceAll(
-      /(?<!\d)(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11})(?!\d)/g,
-      (cpf) => maskDocument(cpf) ?? "",
-    );
-
-export const stampTime = (signedAt: Date, timeZone = "America/Sao_Paulo"): string => {
-  const parts = new Intl.DateTimeFormat("pt-BR", {
-    dateStyle: "short",
-    timeStyle: "short",
-    timeZone,
-  }).format(signedAt);
-  const zone =
-    new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" })
-      .formatToParts(signedAt)
-      .find(({ type }) => type === "timeZoneName")?.value ?? "GMT";
-  const offset = zone === "GMT" ? "UTC+00:00" : zone.replace("GMT", "UTC");
-  return `${parts} (${offset})`;
-};
-
 export const splitName = (text: string): readonly string[] => {
   const words = text.split(" ");
   if (words.length < 2) return [text];
@@ -333,14 +287,15 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
   const fine = compact ? 4.8 : 5.3;
   const url = config.verificationUrl ?? "https://validar.iti.gov.br";
   const role = config.role ?? data.role;
-  const document = data.document === undefined ? undefined : maskDocument(data.document);
   const build = (field: StampField): ReadonlyArray<Omit<StampLine, "field">> =>
     Match.value(field).pipe(
       Match.when("name", () => [
         { text: stampText(data.name), size: compact ? 7.6 : 9.4, color: colors.ink, weight: 600 },
       ]),
       Match.when("document", () => {
-        const text = [document, stampText(data.organization ?? "")].filter(Boolean).join(" · ");
+        const text = [data.document, stampText(data.organization ?? "")]
+          .filter(Boolean)
+          .join(" · ");
         return text === "" ? [] : [{ text, size: detail, color: colors.ink }];
       }),
       Match.when("role", () =>
@@ -366,7 +321,7 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
           : [{ text: `Local: ${stampText(data.location)}`, size: detail, color: colors.muted }],
       ),
       Match.when("issuer", () =>
-        data.issuer === undefined || stampText(data.issuer) === ""
+        stampText(data.issuer) === ""
           ? []
           : [
               {
@@ -379,9 +334,9 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
       Match.when("icpBrasil", () => [
         {
           text:
-            data.qualified === false
-              ? "Assinatura eletrônica"
-              : "ICP-Brasil · MP 2.200-2/2001 · Lei 14.063/2020",
+            data.level === "icpBrasil"
+              ? "ICP-Brasil · MP 2.200-2/2001 · Lei 14.063/2020"
+              : "Assinatura eletrônica",
           size: fine,
           color: colors.muted,
         },

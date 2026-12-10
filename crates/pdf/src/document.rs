@@ -703,6 +703,17 @@ impl<'data> Document<'data> {
         Ok(parsed)
     }
 
+    pub(crate) fn offset(&self, reference: ObjRef) -> Option<usize> {
+        match self.entry(reference.number) {
+            Entry::Offset(offset) => Some(offset),
+            Entry::Compressed { stream, .. } => match self.entry(stream) {
+                Entry::Offset(offset) => Some(offset),
+                Entry::Compressed { .. } | Entry::Free | Entry::Unset => None,
+            },
+            Entry::Free | Entry::Unset => None,
+        }
+    }
+
     #[expect(
         clippy::missing_errors_doc,
         reason = "the TypeScript bindings document the public error contract"

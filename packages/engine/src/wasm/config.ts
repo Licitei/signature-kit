@@ -513,7 +513,9 @@ export const PdfCorePrepareSignatureRequestSchema = Schema.Struct({
     Schema.Struct({
       name: pdfSignatureNameSchema,
       caption: Schema.String.check(Schema.isMaxLength(64)),
-      pdf: Schema.Uint8Array,
+      marks: Schema.Array(
+        Schema.Struct({ width: Schema.Finite, height: Schema.Finite, pdf: Schema.Uint8Array }),
+      ),
     }),
   ),
 });
@@ -578,6 +580,7 @@ export const PdfCoreSignatureFieldsSchema = Schema.Struct({
     Schema.Struct({
       name: Schema.String,
       stamped: Schema.Boolean,
+      revisionEnd: Schema.optional(byteOffsetSchema),
       widgets: Schema.Array(
         Schema.Struct({
           ref: Schema.optional(PdfCoreObjectRefSchema),
@@ -606,6 +609,7 @@ export const PdfCoreRevisionChangeKindSchema = Schema.Literals([
   "catalogOther",
   "unknown",
   "formValue",
+  "link",
 ]);
 export const PdfCoreSigningChangeKindSchema = PdfCoreRevisionChangeKindSchema.pick([
   "signature",

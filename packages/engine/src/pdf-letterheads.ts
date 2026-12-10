@@ -41,12 +41,17 @@ import {
 import { ArtDesign, artFrame, artZone, PhotoDesign } from "./letterheads/catalog.js";
 import type { Frame } from "./pdf-letterhead-parts.js";
 import type { H } from "./pdf-ui.js";
-import type { SignaturePreview } from "./pdf-signatories.js";
-import { RUBRIC_GAP, RubricStrip, signaturePanelHeight } from "./pdf-signatories.js";
+
 import { RUBRIC_SIZE, stampColors, stampPresets } from "./stamp.js";
 import type { StampConfig } from "./stamp.js";
-import { rubricSource, stampSource } from "./pdf-stamps.js";
-import type { StampSource } from "./pdf-stamps.js";
+import {
+  RUBRIC_GAP,
+  RubricStrip,
+  rubricSource,
+  signaturePanelHeight,
+  stampSource,
+} from "./pdf-stamps.js";
+import type { SignaturePreview, StampSource } from "./pdf-stamps.js";
 import type { PlacementZone, PlacementZoneKind } from "./placement.js";
 import type { Signatory } from "./signatories.js";
 import type { View } from "@effect/ui";

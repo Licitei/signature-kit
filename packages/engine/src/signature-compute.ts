@@ -42,6 +42,7 @@ export const PrepareComputeInputSchema = Schema.Struct({
   date: Schema.String,
   profile: Schema.optional(A1SigningProfile),
   signedAt: Schema.optional(Schema.Date),
+  rubricCaption: Schema.optional(Schema.String),
   contentsCapacity: PdfCorePrepareSignatureRequestSchema.fields.contentsCapacity,
   hash: Schema.optional(A1Hash),
 });
@@ -271,7 +272,7 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
       ({ kind, change }) =>
         change === "removed" ||
         (!isSigningChangeKind(kind) &&
-          !(kind === "annotation" && prepared.hasBadge === true) &&
+          !(kind === "link" && prepared.hasBadge === true) &&
           !(kind === "formValue" && prepared.hasRubric === true)),
     ) ||
     !changes.changes.some(
@@ -308,14 +309,21 @@ export const makeLocalCompute = Effect.fn(function* (
         );
         appearance = { kind: "vector", pdf: vector };
       }
-      if (options.appearance.kind === "stamp" && widget.kind === "visible") {
+      if (options.appearance.kind === "stamp") {
+        if (widget.kind !== "visible" || size === undefined || size[0] <= 0 || size[1] <= 0) {
+          return yield* new LocalError({ code: "stampNeedsVisibleField" });
+        }
         appearance = { kind: "vector", pdf: options.appearance.pdf };
       }
-      const rubric = options.rubric;
+      const requested = options.rubric;
+      const rubric =
+        requested === undefined
+          ? undefined
+          : { ...requested, caption: (input.rubricCaption ?? "").slice(0, 64) };
       if (rubric !== undefined) {
         const zone = report.rubrics.find(({ name }) => name === rubric.name);
         if (zone === undefined) return yield* new LocalError({ code: "fieldNotFound" });
-        if (zone.stamped) return yield* new LocalError({ code: "fieldSigned" });
+        if (zone.stamped) return yield* new LocalError({ code: "rubricForeignValue" });
       }
       const signing = yield* revision.signing;
       const prepared = yield* signing

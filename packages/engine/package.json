@@ -185,10 +185,6 @@
       "types": "./dist/pdf-stamps.d.ts",
       "import": "./dist/pdf-stamps.js"
     },
-    "./pdf-signatories": {
-      "types": "./dist/pdf-signatories.d.ts",
-      "import": "./dist/pdf-signatories.js"
-    },
     "./pdf-models": {
       "types": "./dist/pdf-models.d.ts",
       "import": "./dist/pdf-models.js"

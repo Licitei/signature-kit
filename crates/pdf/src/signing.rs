@@ -23,6 +23,8 @@ use signature_kit_crypto::sha2::{Sha512Variant, sha256_parts, sha512_parts};
 const REQUEST_MAGIC: u32 = 0x5250_5350;
 const MAX_APPEARANCE_LINES: u32 = 1024;
 const PUSH_BUTTON: i64 = 0x0001_0000;
+const MAX_RUBRIC_MARKS: u32 = 8;
+const RUBRIC_PREFIX: &str = "rubric-";
 const MAX_COORDINATE: f64 = 1_000_000.0;
 const RANGE_WIDTH: usize = 10;
 const RANGE_START: &[u8] = b"/ByteRange [";
@@ -50,6 +52,7 @@ pub struct SignatureFields {
 )]
 pub struct RubricField {
     pub name: String,
+    pub revision_end: Option<usize>,
     pub stamped: bool,
     pub widgets: Vec<Widget>,
 }
@@ -147,10 +150,10 @@ pub(crate) struct RevisionField {
 
 #[derive(Debug)]
 struct Field {
-    button: bool,
     lock: Option<Object>,
     name: String,
     reference: Option<ObjRef>,
+    rubric: bool,
     signature: bool,
     terminal: bool,
     value: Option<Object>,
@@ -218,8 +221,8 @@ struct Request<'data> {
 #[derive(Debug)]
 struct Rubric<'data> {
     caption: &'data str,
+    marks: Vec<([f64; 2], &'data [u8])>,
     name: &'data str,
-    vector: &'data [u8],
 }
 
 #[derive(Debug)]
@@ -348,10 +351,21 @@ impl<'data> Request<'data> {
         let lock = read_lock(&mut reader)?;
         let appearance = read_appearance(&mut reader)?;
         let rubric = if reader.flag()? {
+            let name = read_field_name(&mut reader)?;
+            let caption = reader.text()?;
+            let count = reader.u32()?;
+            if count == 0 || count > MAX_RUBRIC_MARKS {
+                return Err(Failure::request("a rubric needs one to eight marks"));
+            }
+            let mut marks = Vec::new();
+            for _ in 0..count {
+                let [_, _, width, height] = reader.coordinates(MAX_COORDINATE)?;
+                marks.push(([width, height], reader.bytes()?));
+            }
             Some(Rubric {
-                name: read_field_name(&mut reader)?,
-                caption: reader.text()?,
-                vector: reader.bytes()?,
+                caption,
+                marks,
+                name,
             })
         } else {
             None
@@ -481,10 +495,15 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
         let signature = kind
             .as_deref()
             .map_or(parent.signature, |found| found == b"Sig");
-        let button = kind.as_deref() == Some(b"Btn")
-            && resolved(self.document, dict, b"Ff")?
-                .and_then(|flags| flags.as_integer())
-                .is_some_and(|flags| flags & PUSH_BUTTON != 0);
+        let flags = resolved(self.document, dict, b"Ff")?
+            .and_then(|flags| flags.as_integer())
+            .unwrap_or(0);
+        let rubric = kind.as_deref() == Some(b"Btn")
+            && flags & PUSH_BUTTON != 0
+            && flags & 1 != 0
+            && dict.get(b"A").is_none()
+            && dict.get(b"AA").is_none()
+            && name.starts_with(RUBRIC_PREFIX);
         let value = dict
             .get(b"V")
             .filter(|item| !matches!(item, Object::Null))
@@ -500,7 +519,7 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
             let child_dict = child
                 .as_dict()
                 .ok_or_else(|| Failure::invalid("invalid AcroForm kid"))?;
-            if child_dict.get(b"T").is_none()
+            if (child_dict.get(b"T").is_none() || (rubric && child_dict.get(b"Kids").is_none()))
                 && child_dict.get(b"FT").is_none()
                 && named(self.document, child_dict, b"Subtype", b"Widget")?
             {
@@ -528,10 +547,10 @@ impl<'doc, 'data> FieldTree<'doc, 'data> {
             }
         }
         self.fields.push(Field {
-            button,
             lock: dict.get(b"Lock").cloned(),
             name,
             reference: object.as_reference(),
+            rubric,
             signature,
             terminal,
             value: value.cloned().or(widget_value),
@@ -1045,10 +1064,18 @@ pub fn signature_fields_in(
     let rotated_pages = take(&mut tree.rotated_pages);
     let mut other_names = Vec::new();
     let mut rubrics = Vec::new();
+    let ends = index.ends();
     for field in tree.fields {
-        if field.button && field.terminal {
+        if field.rubric && field.terminal {
             other_names.push(field.name.clone());
+            let revision_end = field
+                .value
+                .as_ref()
+                .and(field.reference)
+                .and_then(|reference| document.offset(reference))
+                .and_then(|offset| ends.iter().copied().find(|&end| end > offset));
             rubrics.push(RubricField {
+                revision_end,
                 stamped: field.value.is_some(),
                 name: field.name,
                 widgets: field.widgets,
@@ -1084,7 +1111,7 @@ pub fn signature_fields_in(
         doc_mdp: permission,
         fields,
         other_names,
-        revisions: index.ends(),
+        revisions: ends,
         rotated_pages,
         rubrics,
     })
@@ -1101,18 +1128,12 @@ fn stamp_rubric(
     let (field, owner) = tree
         .fields
         .iter()
-        .filter(|field| field.button && field.terminal && field.value.is_none())
+        .filter(|field| field.rubric && field.terminal && field.value.is_none())
         .filter(|field| field.name == rubric.name)
         .find_map(|field| Some((field, field.reference?)))
         .ok_or_else(|| Failure::new(FailureCode::FieldNotFound, "signature field is missing"))?;
     dict_of(store.object_mut(owner)?)?.insert(b"V", pdf_text(rubric.caption));
-    let spec = Appearance {
-        border: None,
-        image: None,
-        lines: Vec::new(),
-        vector: Some(rubric.vector),
-    };
-    let mut form = None;
+    let mut forms: Vec<((u32, usize), ObjRef)> = Vec::new();
     for widget in &field.widgets {
         let (Some(reference), Some(rect), Some(page)) =
             (widget.reference, widget.rect, widget.page)
@@ -1123,11 +1144,28 @@ fn stamp_rubric(
             store.page_rotate(page),
             [rect[2] - rect[0], rect[3] - rect[1]],
         );
-        let normal = match form {
-            Some((rotate, found)) if rotate == frame.rotate => found,
-            _ => write_appearance(store, objects, rect, &frame, &spec, limits, tree)?.form,
+        let mark = rubric
+            .marks
+            .iter()
+            .position(|(size, _)| {
+                (size[0] - frame.size[0]).abs() < 0.5_f64
+                    && (size[1] - frame.size[1]).abs() < 0.5_f64
+            })
+            .ok_or_else(|| Failure::request("no rubric mark matches a widget size"))?;
+        let key = (frame.rotate, mark);
+        let normal = if let Some(&(_, found)) = forms.iter().find(|(known, _)| *known == key) {
+            found
+        } else {
+            let spec = Appearance {
+                border: None,
+                image: None,
+                lines: Vec::new(),
+                vector: rubric.marks.get(mark).map(|&(_, vector)| vector),
+            };
+            let form = write_appearance(store, objects, rect, &frame, &spec, limits, tree)?.form;
+            forms.push((key, form));
+            form
         };
-        form = Some((frame.rotate, normal));
         let dict = dict_of(store.object_mut(reference)?)?;
         dict.insert(
             b"AP",

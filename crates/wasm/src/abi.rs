@@ -1355,6 +1355,7 @@ fn encode_signature_fields(report: &SignatureFields) -> Outcome<Writer> {
     for rubric in &report.rubrics {
         sized_bytes(&mut out, rubric.name.as_bytes())?;
         out.u32(u32::from(rubric.stamped));
+        out.u32(len32(rubric.revision_end.unwrap_or(0))?);
         encode_widgets(&mut out, &rubric.widgets)?;
     }
     out.u32(len32(report.rotated_pages.len())?);
