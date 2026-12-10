@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Digest } from "effect/crypto";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Effect, Layer } from "effect";
@@ -8,7 +8,7 @@ import { compose, Document, Page, Text } from "../../dist/compose.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import type { PdfCoreFindTextOptions } from "../../src/wasm/config.js";
 
-const layer = Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
+const testLayer = Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 
@@ -41,7 +41,7 @@ const located = (options: PdfCoreFindTextOptions) =>
     })),
   );
 
-describe("findText", () => {
+layer(testLayer)("findText", (it) => {
   it.effect(
     "selects the first, last and indexed occurrence across pages",
     () =>
@@ -69,7 +69,7 @@ describe("findText", () => {
 
         const third = yield* located({ ...query, occurrence: { kind: "index", index: 3 } });
         expect(third.matches).toEqual([thirdAll]);
-      }).pipe(Effect.provide(layer)),
+      }),
     15_000,
   );
 
@@ -90,7 +90,7 @@ describe("findText", () => {
 
         const exact = yield* located({ query: "ASSINATURA", occurrence: { kind: "all" } });
         expect(exact.matches.map((match) => match.pageIndex)).toEqual([2]);
-      }).pipe(Effect.provide(layer)),
+      }),
     15_000,
   );
 
@@ -119,7 +119,7 @@ describe("findText", () => {
           occurrence: { kind: "first" },
         });
         expect(accent.matches.map((match) => match.pageIndex)).toEqual([0]);
-      }).pipe(Effect.provide(layer)),
+      }),
     15_000,
   );
 });

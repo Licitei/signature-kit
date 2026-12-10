@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import type { PdfCoreTransformSteps } from "../../dist/wasm/tool-schemas.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 
-const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const testLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const encoder = new TextEncoder();
 
 const buildPdf = (objects: ReadonlyArray<string>): Uint8Array => {
@@ -66,7 +66,7 @@ const checkWithQpdf = Effect.fn(function* (parts: ReadonlyArray<Uint8Array>) {
   expect(failures).toEqual([]);
 });
 
-describe("pdf page toolbox", () => {
+layer(testLayer)("pdf page toolbox", (it) => {
   it.effect("reorders, rotates, and crops pages", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;
@@ -101,7 +101,7 @@ describe("pdf page toolbox", () => {
         ]),
       );
       expect(outside.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("flattens a widget and rejects a signature", () =>
@@ -142,7 +142,7 @@ describe("pdf page toolbox", () => {
       expect(rejectedSplit.code).toBe(PdfCoreErrorCodeValue.signedPdf);
       const opened = yield* core.transform(signed, [], { invalidateSignatures: true });
       expect((yield* core.document(opened)).pages.length).toBeGreaterThan(0);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("splits into documents that parse again", () =>
@@ -163,7 +163,7 @@ describe("pdf page toolbox", () => {
         ranges: [{ start: 1, end: 1 }],
       });
       expect(yield* core.text(ranged[0]?.bytes ?? new Uint8Array())).toEqual(["Second"]);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("covers the remaining page steps", () =>
@@ -216,7 +216,7 @@ describe("pdf page toolbox", () => {
       const prunedText = new TextDecoder().decode(pruned);
       expect(prunedText.includes("AlphaOutline")).toBe(false);
       expect(prunedText.includes("/Subtype /Link")).toBe(false);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("reports a page that cannot fit the byte budget", () =>
@@ -244,6 +244,6 @@ describe("pdf page toolbox", () => {
         expect(overBudget).toBe(true);
         expect((yield* core.document(bytes)).pages).toHaveLength(1);
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 });

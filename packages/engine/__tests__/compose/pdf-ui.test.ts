@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Digest } from "effect/crypto";
-import { expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
@@ -25,7 +25,7 @@ import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { squareLogo, wideLogo } from "./letterhead-fixtures.js";
 
-const layer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
+const testLayer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const tools = ["qpdf", "pdffonts", "pdftotext", "pdftoppm"];
@@ -131,355 +131,357 @@ const Proposal = component({
   },
 });
 
-it.effect.skipIf(!available)(
-  "renders a multi-page proposal with repeated headers and a findable anchor",
-  () =>
+layer(testLayer)((it) => {
+  it.effect.skipIf(!available)(
+    "renders a multi-page proposal with repeated headers and a findable anchor",
+    () =>
+      Effect.gen(function* () {
+        const pdf = yield* composeView(Proposal, { count: 36 });
+        const core = yield* PdfCore;
+        const pages = yield* core.text(pdf, { dropRunningHeaders: false });
+        expect(pages.length).toBe(3);
+        for (const page of pages) expect(page).toContain("Descrição");
+        const text = yield* validate(pdf, pages.length);
+        expect(text).toContain("Valor global");
+        expect(text).toMatch(/R\$\s?[\d.]+,\d{2}/);
+        expect(text).toContain("3/3");
+        const found = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const session = yield* core.openSigningDocument([pdf]);
+            return yield* session.findText({ query: "assinatura-proponente" });
+          }),
+        );
+        expect(found.matches.map(({ pageIndex }) => pageIndex)).toEqual([2]);
+      }),
+  );
+
+  it.effect("renders a three-page proposal fast", () =>
     Effect.gen(function* () {
-      const pdf = yield* composeView(Proposal, { count: 36 });
-      const core = yield* PdfCore;
-      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
-      expect(pages.length).toBe(3);
-      for (const page of pages) expect(page).toContain("Descrição");
-      const text = yield* validate(pdf, pages.length);
-      expect(text).toContain("Valor global");
-      expect(text).toMatch(/R\$\s?[\d.]+,\d{2}/);
-      expect(text).toContain("3/3");
-      const found = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const session = yield* core.openSigningDocument([pdf]);
-          return yield* session.findText({ query: "assinatura-proponente" });
-        }),
-      );
-      expect(found.matches.map(({ pageIndex }) => pageIndex)).toEqual([2]);
-    }).pipe(Effect.provide(layer)),
-);
+      const props = { count: 36 };
+      for (let index = 0; index < 3; index++) yield* composeView(Proposal, props);
+      const samples: number[] = [];
+      for (let index = 0; index < 9; index++) {
+        const start = performance.now();
+        yield* composeView(Proposal, props);
+        samples.push(performance.now() - start);
+      }
+      samples.sort((left, right) => left - right);
+      expect(samples[4]).toBeLessThan(250);
+    }),
+  );
 
-it.effect("renders a three-page proposal fast", () =>
-  Effect.gen(function* () {
-    const props = { count: 36 };
-    for (let index = 0; index < 3; index++) yield* composeView(Proposal, props);
-    const samples: number[] = [];
-    for (let index = 0; index < 9; index++) {
-      const start = performance.now();
-      yield* composeView(Proposal, props);
-      samples.push(performance.now() - start);
-    }
-    samples.sort((left, right) => left - right);
-    expect(samples[4]).toBeLessThan(250);
-  }).pipe(Effect.provide(layer)),
-);
-
-it.effect.skipIf(!available)("renders a product catalog grid with images", () =>
-  Effect.gen(function* () {
-    const Catalog = view((h) =>
-      h.page.margins(40).children(
-        DocumentHeader(h, { title: "Catálogo de produtos" }),
-        CatalogGrid(h, {
-          columns: 3,
-          entries: Array.from({ length: 11 }, (_, index) => ({
-            title: `Produto ${index + 1}`,
-            description: "Aço carbono, pintura epóxi",
-            caption: `Lote ${(index % 3) + 1}`,
-            image: (index % 2 === 0 ? squareLogo : wideLogo).bytes,
-          })),
-        }),
-      ),
-    );
-    const pdf = yield* composeView(Catalog, {});
-    const core = yield* PdfCore;
-    const pages = yield* core.text(pdf, { dropRunningHeaders: false });
-    const text = yield* validate(pdf, pages.length);
-    for (let index = 1; index <= 11; index++) expect(text).toContain(`Produto ${index}`);
-  }).pipe(Effect.provide(layer)),
-);
-
-it.effect.skipIf(!available)(
-  "renders a one-page statement with indented justified paragraphs",
-  () =>
+  it.effect.skipIf(!available)("renders a product catalog grid with images", () =>
     Effect.gen(function* () {
-      const Statement = view((h) =>
-        h.page.margins(72).children(
-          h.text
-            .style({
-              fontSize: 14,
-              fontWeight: 700,
-              textAlign: "center",
-              margin: [0, 0, 24, 0],
-            })
-            .children("Declaração de cumprimento de requisitos"),
-          ...[1, 2, 3].map((index) =>
-            h.text
-              .style({
-                textAlign: "justify",
-                textIndent: 40,
-                lineHeight: 1.6,
-                margin: [0, 0, 10, 0],
-              })
-              .children(
-                `Parágrafo ${index}: a licitante declara, sob as penas da lei, que cumpre plenamente os requisitos de habilitação e que as informações prestadas são verdadeiras.`,
-              ),
-          ),
-          SignatureBlock(h, {
-            anchor: "assinatura-declarante",
-            name: "João Exemplo",
-            field: true,
+      const Catalog = view((h) =>
+        h.page.margins(40).children(
+          DocumentHeader(h, { title: "Catálogo de produtos" }),
+          CatalogGrid(h, {
+            columns: 3,
+            entries: Array.from({ length: 11 }, (_, index) => ({
+              title: `Produto ${index + 1}`,
+              description: "Aço carbono, pintura epóxi",
+              caption: `Lote ${(index % 3) + 1}`,
+              image: (index % 2 === 0 ? squareLogo : wideLogo).bytes,
+            })),
           }),
         ),
       );
-      const pdf = yield* composeView(Statement, {});
-      const text = yield* validate(pdf, 1);
-      expect(text).toContain("Parágrafo 3");
+      const pdf = yield* composeView(Catalog, {});
       const core = yield* PdfCore;
-      const fields = yield* core.signatureFields(pdf);
-      expect(fields.fields.map(({ name }) => name)).toEqual(["assinatura-declarante"]);
-    }).pipe(Effect.provide(layer)),
-);
+      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
+      const text = yield* validate(pdf, pages.length);
+      for (let index = 1; index <= 11; index++) expect(text).toContain(`Produto ${index}`);
+    }),
+  );
 
-it.effect.skipIf(!available)(
-  "renders a legal piece from Tiptap JSON inside an Effect UI page",
-  () =>
-    Effect.gen(function* () {
-      const nodes = yield* richText({
-        type: "doc",
-        content: [
-          {
-            type: "heading",
-            attrs: { level: 1 },
-            content: [{ type: "text", text: "Recurso administrativo" }],
-          },
-          ...Array.from({ length: 24 }, (_, index) => ({
-            type: "paragraph",
-            content: [
-              { type: "text", text: `${index + 1}. `, marks: [{ type: "bold" }] },
-              {
-                type: "text",
-                text: "A decisão recorrida contraria o edital e a jurisprudência consolidada, razão pela qual deve ser reformada para restabelecer a isonomia entre os licitantes.",
-              },
-            ],
-          })),
-          {
-            type: "orderedList",
-            content: ["Conhecer o recurso", "Dar-lhe provimento"].map((text) => ({
-              type: "listItem",
-              content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  it.effect.skipIf(!available)(
+    "renders a one-page statement with indented justified paragraphs",
+    () =>
+      Effect.gen(function* () {
+        const Statement = view((h) =>
+          h.page.margins(72).children(
+            h.text
+              .style({
+                fontSize: 14,
+                fontWeight: 700,
+                textAlign: "center",
+                margin: [0, 0, 24, 0],
+              })
+              .children("Declaração de cumprimento de requisitos"),
+            ...[1, 2, 3].map((index) =>
+              h.text
+                .style({
+                  textAlign: "justify",
+                  textIndent: 40,
+                  lineHeight: 1.6,
+                  margin: [0, 0, 10, 0],
+                })
+                .children(
+                  `Parágrafo ${index}: a licitante declara, sob as penas da lei, que cumpre plenamente os requisitos de habilitação e que as informações prestadas são verdadeiras.`,
+                ),
+            ),
+            SignatureBlock(h, {
+              anchor: "assinatura-declarante",
+              name: "João Exemplo",
+              field: true,
+            }),
+          ),
+        );
+        const pdf = yield* composeView(Statement, {});
+        const text = yield* validate(pdf, 1);
+        expect(text).toContain("Parágrafo 3");
+        const core = yield* PdfCore;
+        const fields = yield* core.signatureFields(pdf);
+        expect(fields.fields.map(({ name }) => name)).toEqual(["assinatura-declarante"]);
+      }),
+  );
+
+  it.effect.skipIf(!available)(
+    "renders a legal piece from Tiptap JSON inside an Effect UI page",
+    () =>
+      Effect.gen(function* () {
+        const nodes = yield* richText({
+          type: "doc",
+          content: [
+            {
+              type: "heading",
+              attrs: { level: 1 },
+              content: [{ type: "text", text: "Recurso administrativo" }],
+            },
+            ...Array.from({ length: 24 }, (_, index) => ({
+              type: "paragraph",
+              content: [
+                { type: "text", text: `${index + 1}. `, marks: [{ type: "bold" }] },
+                {
+                  type: "text",
+                  text: "A decisão recorrida contraria o edital e a jurisprudência consolidada, razão pela qual deve ser reformada para restabelecer a isonomia entre os licitantes.",
+                },
+              ],
             })),
-          },
-        ],
-      });
-      const Legal = view((h) => h.page.margins(64).children(h.fragment.nodes(nodes)));
-      const pdf = yield* composeView(Legal, {});
-      const core = yield* PdfCore;
-      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
-      expect(pages.length).toBeGreaterThan(1);
-      const text = yield* validate(pdf, pages.length);
-      expect(text).toContain("2. Dar-lhe provimento");
-    }).pipe(Effect.provide(layer)),
-);
+            {
+              type: "orderedList",
+              content: ["Conhecer o recurso", "Dar-lhe provimento"].map((text) => ({
+                type: "listItem",
+                content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+              })),
+            },
+          ],
+        });
+        const Legal = view((h) => h.page.margins(64).children(h.fragment.nodes(nodes)));
+        const pdf = yield* composeView(Legal, {});
+        const core = yield* PdfCore;
+        const pages = yield* core.text(pdf, { dropRunningHeaders: false });
+        expect(pages.length).toBeGreaterThan(1);
+        const text = yield* validate(pdf, pages.length);
+        expect(text).toContain("2. Dar-lhe provimento");
+      }),
+  );
 
-it.effect.skipIf(!available)(
-  "renders a session report with KPI cards and a repeated table header",
-  () =>
-    Effect.gen(function* () {
-      const Report = view((h) =>
-        h.page
-          .size("A4")
-          .margins(40)
-          .children(
-            DocumentHeader(h, { reference: "Sessão pública", title: "Relatório da disputa" }),
-            h.row.style({ gap: 10, margin: [0, 0, 16, 0] }).children(
-              ...["Lances: 412", "Participantes: 18", "Economia: 23,4%"].map((label) =>
-                h.view
-                  .style({
-                    basis: 1,
-                    grow: 1,
-                    padding: 10,
-                    background: "paper",
-                    borderRadius: 4,
-                  })
-                  .children(h.text.style({ fontWeight: 700 }).children(label)),
-              ),
-            ),
-            h.table.children(
-              h.thead(
-                h.row
-                  .style({ background: "paper", padding: 4 })
-                  .children(
-                    h.text.style({ basis: 1, grow: 1, fontWeight: 700 }).children("Fornecedor"),
-                    h.text
-                      .style({ width: 120, textAlign: "right", fontWeight: 700 })
-                      .children("Lance"),
-                  ),
-              ),
-              ...Array.from({ length: 90 }, (_, index) =>
-                h.row
-                  .style({ padding: 4, borderBottomWidth: 0.5, borderColor: "line" })
-                  .children(
-                    h.text.style({ basis: 1, grow: 1 }).children(`Fornecedor ${index + 1}`),
-                    h.text
-                      .style({ width: 120, textAlign: "right" })
-                      .children(`R$ ${1000 - index},00`),
-                  ),
-              ),
-            ),
-          ),
-      );
-      const pdf = yield* composeView(Report, {});
-      const core = yield* PdfCore;
-      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
-      expect(pages.length).toBeGreaterThan(2);
-      for (const page of pages) expect(page).toMatch(/Fornecedor\s+Lance/);
-      yield* validate(pdf, pages.length);
-    }).pipe(Effect.provide(layer)),
-);
-
-it.effect.skipIf(!available)(
-  "renders a contract with clauses, lists and two signature fields",
-  () =>
-    Effect.gen(function* () {
-      const Contract = view((h) =>
-        h.page.margins(56).children(
-          DocumentHeader(h, { title: "Contrato de licença de software" }),
-          ...Array.from({ length: 9 }, (_, index) =>
-            h.view
-              .style({ gap: 4, margin: [0, 0, 12, 0] })
-              .children(
-                h.text
-                  .style({ fontWeight: 700, keepWithNext: true })
-                  .children(`Cláusula ${index + 1}ª`),
-                h.text
-                  .style({ textAlign: "justify" })
-                  .children(
-                    "As partes ajustam as obrigações a seguir, que serão cumpridas de boa-fé durante toda a vigência deste instrumento, com observância da legislação aplicável.",
-                  ),
-                h.list
-                  .marker("lowerAlpha")
-                  .children(
-                    h.item(h.text("disponibilizar o acesso à plataforma")),
-                    h.item(h.text("prestar suporte em dias úteis")),
-                  ),
-              ),
-          ),
-          h.row.style({ gap: 24 }).children(
-            h.view.style({ basis: 1, grow: 1 }).children(
-              SignatureBlock(h, {
-                anchor: "contratante",
-                name: "Contratante",
-                field: true,
-              }),
-            ),
-            h.view
-              .style({ basis: 1, grow: 1 })
-              .children(
-                SignatureBlock(h, { anchor: "contratada", name: "Contratada", field: true }),
-              ),
-          ),
-        ),
-      );
-      const pdf = yield* composeView(Contract, {});
-      const core = yield* PdfCore;
-      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
-      const text = yield* validate(pdf, pages.length);
-      expect(text).toContain("b) prestar suporte");
-      const fields = yield* core.signatureFields(pdf);
-      expect(fields.fields.map(({ name }) => name).sort()).toEqual(["contratada", "contratante"]);
-    }).pipe(Effect.provide(layer)),
-);
-
-it.effect("renders a weekly agenda with linked events", () =>
-  Effect.gen(function* () {
-    const Agenda = view((h) =>
-      h.page
-        .margins(48)
-        .children(
-          DocumentHeader(h, { title: "Agenda da semana" }),
-          ...["Segunda", "Terça", "Quarta"].map((day, index) =>
-            h.view
-              .style({ margin: [0, 0, 10, 0] })
-              .children(
-                h.text.style({ fontWeight: 700, keepWithNext: true }).children(day),
-                h.text.children(
-                  "Sessão pública às 9h — ",
-                  h.link
-                    .href(`https://exemplo.gov.br/pregao/${index + 1}`)
-                    .children("abrir edital"),
+  it.effect.skipIf(!available)(
+    "renders a session report with KPI cards and a repeated table header",
+    () =>
+      Effect.gen(function* () {
+        const Report = view((h) =>
+          h.page
+            .size("A4")
+            .margins(40)
+            .children(
+              DocumentHeader(h, { reference: "Sessão pública", title: "Relatório da disputa" }),
+              h.row.style({ gap: 10, margin: [0, 0, 16, 0] }).children(
+                ...["Lances: 412", "Participantes: 18", "Economia: 23,4%"].map((label) =>
+                  h.view
+                    .style({
+                      basis: 1,
+                      grow: 1,
+                      padding: 10,
+                      background: "paper",
+                      borderRadius: 4,
+                    })
+                    .children(h.text.style({ fontWeight: 700 }).children(label)),
                 ),
               ),
-          ),
-        ),
-    );
-    const pdf = yield* composeView(Agenda, {});
-    const core = yield* PdfCore;
-    const inspection = yield* core.inspect(pdf, { text: false, links: true });
-    expect(inspection.links.map(({ uri }) => uri)).toEqual([
-      "https://exemplo.gov.br/pregao/1",
-      "https://exemplo.gov.br/pregao/2",
-      "https://exemplo.gov.br/pregao/3",
-    ]);
-  }).pipe(Effect.provide(layer)),
-);
-
-it.effect.skipIf(!available)("lowers layers, clips and drawings to the vector nodes", () =>
-  Effect.gen(function* () {
-    const shapes = [
-      RectShape([0, 0], [100, 40], {
-        fill: LinearGradient(
-          [0, 0],
-          [100, 0],
-          [
-            { offset: 0, color: "#0b5275" },
-            { offset: 1, color: "#f66013" },
-          ],
-        ),
+              h.table.children(
+                h.thead(
+                  h.row
+                    .style({ background: "paper", padding: 4 })
+                    .children(
+                      h.text.style({ basis: 1, grow: 1, fontWeight: 700 }).children("Fornecedor"),
+                      h.text
+                        .style({ width: 120, textAlign: "right", fontWeight: 700 })
+                        .children("Lance"),
+                    ),
+                ),
+                ...Array.from({ length: 90 }, (_, index) =>
+                  h.row
+                    .style({ padding: 4, borderBottomWidth: 0.5, borderColor: "line" })
+                    .children(
+                      h.text.style({ basis: 1, grow: 1 }).children(`Fornecedor ${index + 1}`),
+                      h.text
+                        .style({ width: 120, textAlign: "right" })
+                        .children(`R$ ${1000 - index},00`),
+                    ),
+                ),
+              ),
+            ),
+        );
+        const pdf = yield* composeView(Report, {});
+        const core = yield* PdfCore;
+        const pages = yield* core.text(pdf, { dropRunningHeaders: false });
+        expect(pages.length).toBeGreaterThan(2);
+        for (const page of pages) expect(page).toMatch(/Fornecedor\s+Lance/);
+        yield* validate(pdf, pages.length);
       }),
-      EllipseShape([50, 20], [12, 12], { fill: "#ffffff", fillOpacity: 0.6 }),
-    ];
-    const Art = view((h) =>
-      h.page
-        .margins(48)
-        .children(
-          h.background(
-            h.layer(
-              h.drawing
-                .style({ width: 595, height: 120 })
-                .shapes(shapes)
-                .viewBox([0, 0, 100, 40])
-                .fit("stretch"),
-              h.clip
-                .style({ width: 80, height: 80, margin: [140, 0, 0, 48], borderRadius: 40 })
-                .children(h.view.style({ height: 80, background: "#0b5275" }).children()),
+  );
+
+  it.effect.skipIf(!available)(
+    "renders a contract with clauses, lists and two signature fields",
+    () =>
+      Effect.gen(function* () {
+        const Contract = view((h) =>
+          h.page.margins(56).children(
+            DocumentHeader(h, { title: "Contrato de licença de software" }),
+            ...Array.from({ length: 9 }, (_, index) =>
+              h.view
+                .style({ gap: 4, margin: [0, 0, 12, 0] })
+                .children(
+                  h.text
+                    .style({ fontWeight: 700, keepWithNext: true })
+                    .children(`Cláusula ${index + 1}ª`),
+                  h.text
+                    .style({ textAlign: "justify" })
+                    .children(
+                      "As partes ajustam as obrigações a seguir, que serão cumpridas de boa-fé durante toda a vigência deste instrumento, com observância da legislação aplicável.",
+                    ),
+                  h.list
+                    .marker("lowerAlpha")
+                    .children(
+                      h.item(h.text("disponibilizar o acesso à plataforma")),
+                      h.item(h.text("prestar suporte em dias úteis")),
+                    ),
+                ),
+            ),
+            h.row.style({ gap: 24 }).children(
+              h.view.style({ basis: 1, grow: 1 }).children(
+                SignatureBlock(h, {
+                  anchor: "contratante",
+                  name: "Contratante",
+                  field: true,
+                }),
+              ),
+              h.view
+                .style({ basis: 1, grow: 1 })
+                .children(
+                  SignatureBlock(h, { anchor: "contratada", name: "Contratada", field: true }),
+                ),
             ),
           ),
-          h.text("Conteúdo sobre a arte"),
-        ),
-    );
-    const document = yield* renderDocument(Art, {});
-    const [background] =
-      document.pages[0]?.background?.kind === "view" ? document.pages[0].background.children : [];
-    expect(background).toMatchObject({
-      kind: "layer",
-      children: [
-        { kind: "drawing", fit: "stretch", viewBox: [0, 0, 100, 40], shapes },
-        { kind: "clip", path: [], children: [{ kind: "view" }] },
-      ],
-    });
-    const pdf = yield* composeView(Art, {});
-    expect(yield* validate(pdf, 1)).toContain("Conteúdo sobre a arte");
-    expect(Buffer.from(pdf).toString("latin1")).toContain("/ShadingType 2");
-  }).pipe(Effect.provide(layer)),
-);
+        );
+        const pdf = yield* composeView(Contract, {});
+        const core = yield* PdfCore;
+        const pages = yield* core.text(pdf, { dropRunningHeaders: false });
+        const text = yield* validate(pdf, pages.length);
+        expect(text).toContain("b) prestar suporte");
+        const fields = yield* core.signatureFields(pdf);
+        expect(fields.fields.map(({ name }) => name).sort()).toEqual(["contratada", "contratante"]);
+      }),
+  );
 
-it.effect("rejects invalid nesting and content outside a page", () =>
-  Effect.gen(function* () {
-    const Nested = view((h) => h.page.children(h.text.children(h.view(h.text("dentro")))));
-    const nested = yield* Effect.flip(renderDocument(Nested, {}));
-    expect(nested).toMatchObject({ code: "invalidDocument" });
-    expect(nested.reason).toContain("<view> cannot be placed inside text");
-    const Loose = view((h) => h.text("solto"));
-    const loose = yield* Effect.flip(renderDocument(Loose, {}));
-    expect(loose.reason).toContain("<text> must be inside a page");
-    const BadStyle = view((h) => h.page.children(h.text.style({ fontSize: -4 }).children("x")));
-    expect(yield* Effect.flip(renderDocument(BadStyle, {}))).toMatchObject({
-      code: "invalidDocument",
-    });
-  }),
-);
+  it.effect("renders a weekly agenda with linked events", () =>
+    Effect.gen(function* () {
+      const Agenda = view((h) =>
+        h.page
+          .margins(48)
+          .children(
+            DocumentHeader(h, { title: "Agenda da semana" }),
+            ...["Segunda", "Terça", "Quarta"].map((day, index) =>
+              h.view
+                .style({ margin: [0, 0, 10, 0] })
+                .children(
+                  h.text.style({ fontWeight: 700, keepWithNext: true }).children(day),
+                  h.text.children(
+                    "Sessão pública às 9h — ",
+                    h.link
+                      .href(`https://exemplo.gov.br/pregao/${index + 1}`)
+                      .children("abrir edital"),
+                  ),
+                ),
+            ),
+          ),
+      );
+      const pdf = yield* composeView(Agenda, {});
+      const core = yield* PdfCore;
+      const inspection = yield* core.inspect(pdf, { text: false, links: true });
+      expect(inspection.links.map(({ uri }) => uri)).toEqual([
+        "https://exemplo.gov.br/pregao/1",
+        "https://exemplo.gov.br/pregao/2",
+        "https://exemplo.gov.br/pregao/3",
+      ]);
+    }),
+  );
+
+  it.effect.skipIf(!available)("lowers layers, clips and drawings to the vector nodes", () =>
+    Effect.gen(function* () {
+      const shapes = [
+        RectShape([0, 0], [100, 40], {
+          fill: LinearGradient(
+            [0, 0],
+            [100, 0],
+            [
+              { offset: 0, color: "#0b5275" },
+              { offset: 1, color: "#f66013" },
+            ],
+          ),
+        }),
+        EllipseShape([50, 20], [12, 12], { fill: "#ffffff", fillOpacity: 0.6 }),
+      ];
+      const Art = view((h) =>
+        h.page
+          .margins(48)
+          .children(
+            h.background(
+              h.layer(
+                h.drawing
+                  .style({ width: 595, height: 120 })
+                  .shapes(shapes)
+                  .viewBox([0, 0, 100, 40])
+                  .fit("stretch"),
+                h.clip
+                  .style({ width: 80, height: 80, margin: [140, 0, 0, 48], borderRadius: 40 })
+                  .children(h.view.style({ height: 80, background: "#0b5275" }).children()),
+              ),
+            ),
+            h.text("Conteúdo sobre a arte"),
+          ),
+      );
+      const document = yield* renderDocument(Art, {});
+      const [background] =
+        document.pages[0]?.background?.kind === "view" ? document.pages[0].background.children : [];
+      expect(background).toMatchObject({
+        kind: "layer",
+        children: [
+          { kind: "drawing", fit: "stretch", viewBox: [0, 0, 100, 40], shapes },
+          { kind: "clip", path: [], children: [{ kind: "view" }] },
+        ],
+      });
+      const pdf = yield* composeView(Art, {});
+      expect(yield* validate(pdf, 1)).toContain("Conteúdo sobre a arte");
+      expect(Buffer.from(pdf).toString("latin1")).toContain("/ShadingType 2");
+    }),
+  );
+
+  it.effect("rejects invalid nesting and content outside a page", () =>
+    Effect.gen(function* () {
+      const Nested = view((h) => h.page.children(h.text.children(h.view(h.text("dentro")))));
+      const nested = yield* Effect.flip(renderDocument(Nested, {}));
+      expect(nested).toMatchObject({ code: "invalidDocument" });
+      expect(nested.reason).toContain("<view> cannot be placed inside text");
+      const Loose = view((h) => h.text("solto"));
+      const loose = yield* Effect.flip(renderDocument(Loose, {}));
+      expect(loose.reason).toContain("<text> must be inside a page");
+      const BadStyle = view((h) => h.page.children(h.text.style({ fontSize: -4 }).children("x")));
+      expect(yield* Effect.flip(renderDocument(BadStyle, {}))).toMatchObject({
+        code: "invalidDocument",
+      });
+    }),
+  );
+});

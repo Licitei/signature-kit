@@ -17,7 +17,7 @@
     "typecheck:docs": "nx run @signature-kit/docs:types:check --excludeTaskDependencies",
     "test:rust": "cargo test --workspace --locked && cargo test -p signature-kit-compose --all-features --locked",
     "test": "bun run test:rust && bun run test:unit",
-    "test:unit": "bun run --cwd apps/docs build && vitest run --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*' --exclude '**/*.performance.test.*' --exclude '**/*.formal.test.*'",
+    "test:unit": "nx run @signature-kit/docs:build --output-style=static && vitest run --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*' --exclude '**/*.performance.test.*' --exclude '**/*.formal.test.*'",
     "test:formal": "bun run test:formal:ts && bun run test:formal:rust",
     "test:formal:ts": "vitest run --config tooling/vitest/formal.config.ts",
     "test:formal:rust": "sh tooling/formal/kani.sh",

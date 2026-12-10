@@ -2,12 +2,13 @@ import { afterEach, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL("./wasm-cache.sh", import.meta.url));
+const buildCachedScript = fileURLToPath(new URL("./build-wasm-cached.sh", import.meta.url));
 const names = ["one.wasm", "two.wasm", "three.wasm"];
 const roots: string[] = [];
 
@@ -60,3 +61,94 @@ it("publishes one complete entry when writers race and never restores a partial 
     expect(await readdir(directory)).toEqual(["key"]);
   }
 }, 30_000);
+
+const seedFile = async (root: string, relativePath: string, content: string) => {
+  const target = join(root, relativePath);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, content);
+};
+
+const variantKeys = async (root: string): Promise<Map<string, string>> => {
+  const { stdout } = await run("bash", [buildCachedScript, "--keys"], {
+    env: { ...process.env, SIGNATURE_KIT_WASM_ROOT: root },
+  });
+  const map = new Map<string, string>();
+  for (const line of stdout.trim().split("\n")) {
+    const [variant, key] = line.split(" ");
+    if (variant !== undefined && key !== undefined) {
+      map.set(variant, key);
+    }
+  }
+  return map;
+};
+
+it("isolates per-variant cache keys to the crates each variant depends on", async () => {
+  const root = await mkdtemp(join(tmpdir(), "signature-kit-wasm-keys-"));
+  roots.push(root);
+  const initialFiles = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "crates/wasm/Cargo.toml",
+    "crates/wasm/src/lib.rs",
+    "crates/wasm/scripts/build-wasm.sh",
+    "crates/wasm/scripts/build-wasm-cached.sh",
+    "crates/wasm/scripts/wasm-cache.sh",
+    "crates/pdf/Cargo.toml",
+    "crates/pdf/build.rs",
+    "crates/pdf/src/lib.rs",
+    "crates/pdf/data/cmap.txt",
+    "crates/font/Cargo.toml",
+    "crates/font/src/lib.rs",
+    "crates/compose/Cargo.toml",
+    "crates/compose/src/lib.rs",
+    "crates/compose/data/hyph.bin",
+    "crates/compose/tests/integration.rs",
+    "crates/crypto/Cargo.toml",
+    "crates/crypto/src/lib.rs",
+    "crates/cms/Cargo.toml",
+    "crates/cms/src/lib.rs",
+    "crates/der/Cargo.toml",
+    "crates/der/src/lib.rs",
+    "crates/pkcs12/Cargo.toml",
+    "crates/pkcs12/src/lib.rs",
+    "crates/x509/Cargo.toml",
+    "crates/x509/src/lib.rs",
+  ];
+  await Promise.all(initialFiles.map((file) => seedFile(root, file, `v1:${file}`)));
+
+  const base = await variantKeys(root);
+  expect(base.size).toBe(6);
+  expect(new Set(base.values()).size).toBe(6);
+
+  await seedFile(root, "crates/compose/tests/integration.rs", "v2:test-only");
+  expect(await variantKeys(root)).toEqual(base);
+
+  await seedFile(root, "crates/compose/src/lib.rs", "v2:compose");
+  const afterCompose = await variantKeys(root);
+  expect(afterCompose.get("signature-kit.wasm")).toBe(base.get("signature-kit.wasm"));
+  expect(afterCompose.get("codecs.wasm")).toBe(base.get("codecs.wasm"));
+  expect(afterCompose.get("compose.wasm")).not.toBe(base.get("compose.wasm"));
+  expect(afterCompose.get("compose-full.wasm")).not.toBe(base.get("compose-full.wasm"));
+  expect(afterCompose.get("compose-art.wasm")).not.toBe(base.get("compose-art.wasm"));
+  expect(afterCompose.get("signature-kit-signing.wasm")).not.toBe(
+    base.get("signature-kit-signing.wasm"),
+  );
+
+  await seedFile(root, "crates/cms/src/lib.rs", "v2:cms");
+  const afterCms = await variantKeys(root);
+  expect(afterCms.get("codecs.wasm")).not.toBe(afterCompose.get("codecs.wasm"));
+  expect(afterCms.get("signature-kit.wasm")).toBe(afterCompose.get("signature-kit.wasm"));
+  expect(afterCms.get("signature-kit-signing.wasm")).toBe(
+    afterCompose.get("signature-kit-signing.wasm"),
+  );
+  expect(afterCms.get("compose.wasm")).toBe(afterCompose.get("compose.wasm"));
+  expect(afterCms.get("compose-full.wasm")).toBe(afterCompose.get("compose-full.wasm"));
+  expect(afterCms.get("compose-art.wasm")).toBe(afterCompose.get("compose-art.wasm"));
+
+  await seedFile(root, "crates/pdf/src/lib.rs", "v2:pdf");
+  const afterPdf = await variantKeys(root);
+  expect(afterPdf.get("codecs.wasm")).toBe(afterCms.get("codecs.wasm"));
+  expect(afterPdf.get("signature-kit.wasm")).not.toBe(afterCms.get("signature-kit.wasm"));
+  expect(afterPdf.get("compose.wasm")).not.toBe(afterCms.get("compose.wasm"));
+});

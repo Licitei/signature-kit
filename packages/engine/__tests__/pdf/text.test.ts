@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
@@ -9,7 +9,7 @@ import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { PDF_CORE_FIXTURES_DIR, type CorpusFixtureName } from "./corpus.ts";
 
-const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const testLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 
 const readFixture = (name: CorpusFixtureName): Uint8Array =>
   new Uint8Array(readFileSync(join(PDF_CORE_FIXTURES_DIR, name)));
@@ -27,7 +27,7 @@ const encryptedFixture = (): Uint8Array => {
   return encoder.encode(pdf);
 };
 
-describe("PdfCore.text", () => {
+layer(testLayer)("PdfCore.text", (it) => {
   it.effect("returns reading-order text for every page", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;
@@ -38,7 +38,7 @@ describe("PdfCore.text", () => {
       expect(pages[0]).toContain("Habilitação — folha 1");
       expect(pages[0]).toContain("Página 1: bloco sobre qualificação técnica");
       expect(pages[149]).toContain("folha 150");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("drops repeated running headers by default", () =>
@@ -53,7 +53,7 @@ describe("PdfCore.text", () => {
       expect(pages[149]).not.toContain("folha 150");
       const kept = yield* core.text(bytes, { dropRunningHeaders: false });
       expect(kept[1]).toContain("folha 2");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("decodes accented text and keeps paragraphs apart", () =>
@@ -63,7 +63,7 @@ describe("PdfCore.text", () => {
       expect(page).toContain("Declaração de habilitação — corpus SignatureKit");
       expect(page).toContain("Ação, coração, situação e à margem do edital.");
       expect(page).toContain("CPF 123.456.789-09 e CNPJ 12.345.678/0001-95.");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("reads rotated pages in the visible orientation", () =>
@@ -71,7 +71,7 @@ describe("PdfCore.text", () => {
       const core = yield* PdfCore;
       const pages = yield* core.text(readFixture("rotated-cropped.pdf"));
       expect(pages).toEqual(["Página com rotação 90°", "Página com rotação 270°"]);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("selects pages by index in the requested order without duplicates", () =>
@@ -84,7 +84,7 @@ describe("PdfCore.text", () => {
       expect(pages).toHaveLength(2);
       expect(pages[0]).toContain("folha 5");
       expect(pages[1]).toContain("folha 2");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("recovers text when startxref is corrupt but the body is intact", () =>
@@ -93,7 +93,7 @@ describe("PdfCore.text", () => {
       expect(yield* core.text(readFixture("broken-xref.pdf"))).toEqual([
         "PDF válido com startxref corrompido.",
       ]);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects out-of-range page indexes and invalid options", () =>
@@ -109,7 +109,7 @@ describe("PdfCore.text", () => {
       );
       expect(invalid.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
       expect(invalid.schemaName).toBe("PdfCoreTextOptions");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("fails with typed errors for invalid and encrypted documents", () =>
@@ -119,7 +119,7 @@ describe("PdfCore.text", () => {
       expect(invalid.code).toBe(PdfCoreErrorCodeValue.invalidPdf);
       const encrypted = yield* Effect.flip(core.text(encryptedFixture()));
       expect(encrypted.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("stays usable after repeated calls", () =>
@@ -130,6 +130,6 @@ describe("PdfCore.text", () => {
       for (let round = 0; round < 20; round += 1) {
         expect(yield* core.text(bytes)).toEqual(first);
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 });
