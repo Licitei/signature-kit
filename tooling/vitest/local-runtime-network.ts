@@ -1,5 +1,6 @@
 import { defineBrowserCommand } from "@vitest/browser-playwright";
-import type { BrowserContext, Request, Route } from "playwright";
+import { Duration, Effect } from "effect";
+import type { BrowserContext, CDPSession, Page, Request } from "playwright";
 
 declare module "vitest/browser" {
   interface BrowserCommands {
@@ -8,16 +9,48 @@ declare module "vitest/browser" {
   }
 }
 
-const abortRequest = (route: Route) => route.abort();
+const commandDeadline = Duration.seconds(10);
+const blocks = new WeakMap<Page, CDPSession>();
 
-export const blockLocalRuntimeNetwork = defineBrowserCommand(async ({ page }, blocked: boolean) => {
-  const context = page.context();
-  if (blocked) {
-    await context.route("**/*", abortRequest);
-  } else {
-    await context.unroute("**/*", abortRequest);
-  }
-});
+const answered = <A>(operation: string, send: () => Promise<A>) =>
+  Effect.promise(send).pipe(
+    Effect.timeoutOrElse({
+      duration: commandDeadline,
+      orElse: () =>
+        Effect.die(`${operation} did not answer within ${Duration.format(commandDeadline)}`),
+    }),
+  );
+
+const block = (page: Page) =>
+  Effect.gen(function* () {
+    if (blocks.has(page)) return;
+    const session = yield* answered("CDP session", () => page.context().newCDPSession(page));
+    blocks.set(page, session);
+    session.on("Fetch.requestPaused", ({ requestId }) => {
+      void session
+        .send("Fetch.failRequest", { requestId, errorReason: "Failed" })
+        .catch(() => undefined);
+    });
+    yield* answered("Network.enable", () => session.send("Network.enable"));
+    yield* answered("Network.setCacheDisabled", () =>
+      session.send("Network.setCacheDisabled", { cacheDisabled: true }),
+    );
+    yield* answered("Fetch.enable", () =>
+      session.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }),
+    );
+  });
+
+const unblock = (page: Page) =>
+  Effect.gen(function* () {
+    const session = blocks.get(page);
+    if (session === undefined) return;
+    blocks.delete(page);
+    yield* answered("CDP session detach", () => session.detach());
+  });
+
+export const blockLocalRuntimeNetwork = defineBrowserCommand(({ page }, blocked: boolean) =>
+  Effect.runPromise(blocked ? block(page) : unblock(page)),
+);
 
 const tracked = new WeakMap<
   BrowserContext,
