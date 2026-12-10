@@ -40,7 +40,7 @@ it.effect(
     Effect.gen(function* () {
       const core = yield* PdfCore;
       const pdf = yield* fixture;
-      const measure = <A>(operation: Effect.Effect<A, unknown>) =>
+      const measure = <A, E>(operation: Effect.Effect<A, E>) =>
         Effect.gen(function* () {
           const started = performance.now();
           yield* operation;

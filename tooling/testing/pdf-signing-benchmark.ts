@@ -1,10 +1,14 @@
 import { Effect } from "effect";
-import type { A1SessionBinding, PdfPrepareOptions } from "@signature-kit/engine/rpc";
-import type { PdfCoreEditOperation } from "@signature-kit/engine/wasm/tool-schemas";
-import type { PdfCoreService } from "@signature-kit/engine/wasm/pdf-core";
+import type { A1SessionBinding, PdfPrepareOptions } from "../../packages/engine/src/rpc.js";
+import type { PdfCoreError } from "../../packages/engine/src/wasm/config.js";
+import type { PdfCoreEditOperation } from "../../packages/engine/src/wasm/tool-schemas.js";
+import type { PdfCoreService } from "../../packages/engine/src/wasm/pdf-core.js";
 
 const encoder = new TextEncoder();
-const syntheticPdf = (core: PdfCoreService, pages: number) =>
+const syntheticPdf = (
+  core: PdfCoreService,
+  pages: number,
+): Effect.Effect<Uint8Array, PdfCoreError> =>
   Effect.gen(function* () {
     const pdf = yield* core.create({
       pages: [
@@ -40,7 +44,7 @@ const syntheticPdf = (core: PdfCoreService, pages: number) =>
     return yield* core.edit(pdf, operations, { mode: "rewrite" });
   });
 
-const largePdf = (core: PdfCoreService) =>
+const largePdf = (core: PdfCoreService): Effect.Effect<Uint8Array, PdfCoreError> =>
   Effect.gen(function* () {
     const pdf = yield* syntheticPdf(core, 20);
     const { nextObjectNumber } = yield* core.document(pdf);

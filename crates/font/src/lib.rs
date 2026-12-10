@@ -1,10 +1,4 @@
-#![cfg_attr(
-    test,
-    expect(
-        dead_code_pub_in_binary,
-        reason = "the font crate is shared with the PDF and composition libraries"
-    )
-)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

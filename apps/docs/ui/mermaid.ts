@@ -2,6 +2,8 @@ import { Component, Mount, type View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Effect } from "effect";
 
+let nextMermaidId = 0;
+
 export const MermaidMount = Mount.make("MermaidMount", { args: {} }, (node: HTMLElement) =>
   Effect.gen(function* () {
     const resource = yield* Effect.sync(() => {
@@ -10,7 +12,8 @@ export const MermaidMount = Mount.make("MermaidMount", { args: {} }, (node: HTML
       workspace.style.position = "absolute";
       workspace.style.visibility = "hidden";
       node.append(workspace);
-      return { workspace, active: true };
+      nextMermaidId += 1;
+      return { workspace, active: true, id: `mermaid-${nextMermaidId}` };
     });
     const dispose = Effect.sync(() => {
       resource.active = false;
@@ -24,11 +27,7 @@ export const MermaidMount = Mount.make("MermaidMount", { args: {} }, (node: HTML
           node.setAttribute("data-mermaid-state", "rendering");
           node.setAttribute("aria-busy", "true");
           mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
-          const result = await mermaid.render(
-            `mermaid-${crypto.randomUUID()}`,
-            source,
-            resource.workspace,
-          );
+          const result = await mermaid.render(resource.id, source, resource.workspace);
           if (resource.active) {
             const output = node.querySelector("[data-mermaid-output]");
             const fallback = node.querySelector("[data-mermaid-fallback]");

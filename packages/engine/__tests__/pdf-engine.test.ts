@@ -149,7 +149,7 @@ it.effect("measures reopening versus keeping the parsed document between renders
       { name: "habilitacao-150", bytes: habilitacao },
     ];
     const pages = Array.from({ length: 40 }, (_, index) => index + 1);
-    const time = (operation: (pageIndex: number) => Effect.Effect<unknown, unknown>) =>
+    const time = <A, E>(operation: (pageIndex: number) => Effect.Effect<A, E>) =>
       Effect.gen(function* () {
         const start = performance.now();
         yield* Effect.forEach(pages, operation, { discard: true });

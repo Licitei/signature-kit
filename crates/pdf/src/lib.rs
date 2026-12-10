@@ -1,10 +1,4 @@
-#![cfg_attr(
-    test,
-    expect(
-        dead_code_pub_in_binary,
-        reason = "the WASM ABI tests link a separate crate"
-    )
-)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

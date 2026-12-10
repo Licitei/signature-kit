@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![expect(
     clippy::module_name_repetitions,
     reason = "primitives are named after their algorithm, which also names their module"
