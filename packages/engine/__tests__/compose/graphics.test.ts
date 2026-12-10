@@ -147,6 +147,20 @@ layer(testLayer)("graphics rendering", (it) => {
       ).pipe(Effect.flip);
       expect(failure._tag).toBe("ComposeError");
       expect(failure.reason).toContain("SVG");
+      for (const body of [
+        '<mask id="m"><rect width="1" height="1"/></mask>',
+        '<filter id="f"/>',
+        '<pattern id="p"><rect width="1" height="1"/></pattern>',
+        '<marker id="k"><path d="M0 0L1 1"/></marker>',
+        '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>',
+        "<script>alert(1)</script>",
+      ]) {
+        const rejected = yield* compose(
+          Document(Page([Svg(`<svg viewBox="0 0 10 10">${body}</svg>`)])),
+        ).pipe(Effect.flip);
+        expect(rejected._tag).toBe("ComposeError");
+        expect(rejected.reason).toContain("SVG");
+      }
     }),
   );
 

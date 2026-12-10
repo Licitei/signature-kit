@@ -473,6 +473,10 @@ impl FontProgram {
         )
     }
 
+    pub(crate) const fn data_len(&self) -> usize {
+        self.data.len()
+    }
+
     pub(crate) fn font_matrix(&self, gid: u16) -> [f64; 6] {
         match &self.outlines {
             Outlines::Cff(cff) => cff.font_matrix(gid),

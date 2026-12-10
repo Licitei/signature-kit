@@ -120,7 +120,7 @@ Delivery order is fixed:
 ## Runtime
 
 - Web Worker is the reference runtime; Node runs the same engine for tests.
-- The browser worker starts fetching and compiling the PDF engine it needs when the worker is created. Compilation does not block the handshake or the first RPC. The module is instantiated on the first PDF operation. A page that goes offline after the worker has started can still sign.
+- The browser worker starts fetching and compiling the PDF engine it needs when the worker is created, while the `Hello` protocol handshake returns immediately without blocking on WASM download or compilation. The module is instantiated on the first PDF operation or during `prewarm()`. Await `prewarm()` (or the first operation) before going offline to guarantee that the WASM modules and signing helpers are loaded and ready to sign without network access.
 - RPC is Effect `RpcGroup` with Schema-encoded requests, typed errors and a
   protocol version handshake. Abrupt worker death surfaces as a typed failure;
   orderly shutdown drains in-flight work.

@@ -207,7 +207,9 @@ fn inverse_box<const SIDE: usize>(block: &Block, quant: &[u8; 64]) -> Option<[u8
     let weights = const { box_weights::<SIDE>() };
     let mut horizontal = [[0_i32; SIDE]; 8];
     for (row, values) in horizontal.iter_mut().zip(natural.as_chunks::<8>().0) {
-        *row = inverse_axis(values, &weights);
+        if values.iter().any(|&value| value != 0_i32) {
+            *row = inverse_axis(values, &weights);
+        }
     }
     let mut output = [0; 64];
     for x in 0..SIDE {

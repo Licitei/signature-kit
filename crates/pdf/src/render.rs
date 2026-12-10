@@ -8,6 +8,7 @@ use crate::document::{Document, Page, PageRequest, borrow_pages};
 use crate::failure::{Failure, Outcome};
 use crate::filters;
 use crate::font::{Font, Glyph};
+use crate::fontprog::FontProgram;
 use crate::image::{Decoded, ImageContext, ImageInput, Pixels, decode_image, image_filter};
 use crate::inspection::Limits;
 use crate::num::{bounded, f64_to_i64, f64_to_usize, unit_to_u8};
@@ -17,6 +18,7 @@ use crate::syntax::{ContentLexer, Operand};
 use crate::text::tail_numbers;
 use alloc::rc::Rc;
 use core::cell::RefCell;
+use core::fmt;
 use core::mem;
 use core::ops::Deref;
 use std::collections::{HashMap, HashSet};
@@ -34,6 +36,7 @@ const MAX_CACHED_OUTLINES: usize = 1 << 16;
 const MAX_CACHED_IMAGE_BYTES: usize = 96 << 20;
 const MAX_CACHED_STREAM_BYTES: usize = 64 << 20;
 const MAX_CACHED_SPACES: usize = 4096;
+const MAX_SEEN_IMAGES: usize = 0x4000;
 const MAX_OUTLINE_WORK: usize = 16_000_000;
 const MAX_MARKED_CONTENT: usize = 1024;
 const MAX_VISIBILITY_DEPTH: usize = 8;
@@ -65,7 +68,12 @@ pub struct RenderedPage {
 }
 
 #[derive(Default)]
-pub(crate) struct RenderSession {
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the internal ABI retains the existing PDF render session name"
+)]
+pub struct RenderSession {
+    font_bytes: usize,
     fonts: HashMap<ObjRef, Rc<RenderFont>>,
     image_bytes: usize,
     images: HashMap<ImageKey, Rc<Decoded>>,
@@ -75,6 +83,77 @@ pub(crate) struct RenderSession {
     spaces: HashMap<ObjRef, Rc<ColorSpace>>,
     stream_bytes: usize,
     streams: HashMap<ObjRef, Rc<[u8]>>,
+}
+
+impl fmt::Debug for RenderSession {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenderSession")
+            .field("font_bytes", &self.font_bytes)
+            .field("fonts", &self.fonts.len())
+            .field("image_bytes", &self.image_bytes)
+            .field("images", &self.images.len())
+            .field("next_font", &self.next_font)
+            .field("outlines", &self.outlines.len())
+            .field("seen", &self.seen.len())
+            .field("spaces", &self.spaces.len())
+            .field("stream_bytes", &self.stream_bytes)
+            .field("streams", &self.streams.len())
+            .finish()
+    }
+}
+
+impl RenderSession {
+    const fn cached_bytes(&self) -> usize {
+        self.image_bytes
+            .saturating_add(self.stream_bytes)
+            .saturating_add(self.font_bytes)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.font_bytes = 0;
+        self.fonts.clear();
+        self.image_bytes = 0;
+        self.images.clear();
+        self.next_font = 0;
+        self.outlines.clear();
+        self.seen.clear();
+        self.spaces.clear();
+        self.stream_bytes = 0;
+        self.streams.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn counts(&self) -> (usize, usize, usize, usize, usize) {
+        (
+            self.fonts.len(),
+            self.outlines.len(),
+            self.images.len(),
+            self.spaces.len(),
+            self.streams.len(),
+        )
+    }
+
+    pub(crate) fn trim(&mut self, limit: usize) {
+        if limit == 0 {
+            self.clear();
+            return;
+        }
+        if self.cached_bytes() > limit {
+            self.images.clear();
+            self.image_bytes = 0;
+        }
+        if self.cached_bytes() > limit {
+            self.streams.clear();
+            self.stream_bytes = 0;
+        }
+        if self.cached_bytes() > limit {
+            self.font_bytes = 0;
+            self.fonts.clear();
+            self.next_font = 0;
+            self.outlines.clear();
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -400,6 +479,7 @@ struct Renderer<'doc, 'data> {
     list: DisplayList,
     named_spaces: NamedSpaces,
     next_glyph: u32,
+    next_local_font: u32,
     operator_limit: usize,
     operators: usize,
     outline_work: usize,
@@ -747,7 +827,8 @@ impl Renderer<'_, '_> {
         {
             return known.checked_sub(2);
         }
-        let outline = if let Some(cached) = self.session.outlines.get(&key) {
+        let cacheable = font_slot < MAX_CACHED_FONTS;
+        let outline = if cacheable && let Some(cached) = self.session.outlines.get(&key) {
             Rc::clone(cached)
         } else {
             let mut path = PathData::default();
@@ -761,7 +842,7 @@ impl Renderer<'_, '_> {
             }
             self.truncated |= exhausted;
             let shared = Rc::new(path);
-            if !exhausted && self.session.outlines.len() < MAX_CACHED_OUTLINES {
+            if cacheable && !exhausted && self.session.outlines.len() < MAX_CACHED_OUTLINES {
                 drop(self.session.outlines.insert(key, Rc::clone(&shared)));
             }
             shared
@@ -876,7 +957,16 @@ impl Renderer<'_, '_> {
             self.list.op_u8(OP_FILL, RULE_NONZERO);
             return;
         };
-        let repeated = key.is_some_and(|inner| !self.session.seen.insert(inner));
+        let repeated = key.is_some_and(|inner| {
+            if self.session.seen.contains(&inner) {
+                true
+            } else {
+                if self.session.seen.len() < MAX_SEEN_IMAGES {
+                    let _: bool = self.session.seen.insert(inner);
+                }
+                false
+            }
+        });
         let size = decoded_bytes(&found);
         if let Some(inner) = key
             && repeated
@@ -981,35 +1071,43 @@ impl Renderer<'_, '_> {
 
     fn inline_image(&mut self, dict: Dict, data: &[u8], frame: &Frame, state: &GState) {
         let normalized = normalized_inline(dict);
-        let mut filters_only = normalized.clone();
-        let (filter, _) = image_filter(self.document, &normalized);
-        if filter.is_some()
-            && let Some(Object::Array(items)) = normalized.get(b"Filter")
-        {
-            let trimmed: Vec<Object> = items
-                .get(..items.len().saturating_sub(1))
-                .unwrap_or_default()
-                .to_vec();
-            filters_only.insert(b"Filter", Object::Array(trimmed));
-        } else if filter.is_some() {
-            filters_only.insert(b"Filter", Object::Null);
-        }
-        let decoded = if filters_only
-            .get(b"Filter")
-            .is_some_and(|value| !matches!(value, Object::Null))
-        {
-            filters::decode_stream(
-                &filters_only,
-                data,
-                self.limits.max_decoded_stream_bytes,
-                None,
-            )
-            .ok()
+        let decoded;
+        let bytes = if normalized.get(b"Filter").is_none() {
+            data
         } else {
-            Some(data.to_vec())
+            let mut filters_only = normalized.clone();
+            let (filter, _) = image_filter(self.document, &normalized);
+            if filter.is_some()
+                && let Some(Object::Array(items)) = normalized.get(b"Filter")
+            {
+                let trimmed: Vec<Object> = items
+                    .get(..items.len().saturating_sub(1))
+                    .unwrap_or_default()
+                    .to_vec();
+                filters_only.insert(b"Filter", Object::Array(trimmed));
+            } else if filter.is_some() {
+                filters_only.insert(b"Filter", Object::Null);
+            }
+            let needs_decode = match filters_only.get(b"Filter") {
+                Some(Object::Array(items)) => !items.is_empty(),
+                Some(Object::Null) | None => false,
+                Some(_) => true,
+            };
+            if needs_decode {
+                decoded = filters::decode_stream(
+                    &filters_only,
+                    data,
+                    self.limits.max_decoded_stream_bytes,
+                    None,
+                )
+                .ok()
+                .unwrap_or_default();
+                decoded.as_slice()
+            } else {
+                data
+            }
         };
-        let bytes = decoded.unwrap_or_default();
-        self.draw_image(None, &normalized, &ImageData::Inline(&bytes), frame, state);
+        self.draw_image(None, &normalized, &ImageData::Inline(bytes), frame, state);
     }
 
     fn load_font(&mut self, origin: Option<ObjRef>, object: &Object) -> Option<Rc<RenderFont>> {
@@ -1072,16 +1170,25 @@ impl Renderer<'_, '_> {
             }
             Face::Fallback(u32::from(flags))
         };
+        let cacheable = origin.is_some() && self.session.fonts.len() < MAX_CACHED_FONTS;
+        let id = if cacheable {
+            let assigned = self.session.next_font;
+            self.session.next_font = self.session.next_font.saturating_add(1);
+            assigned
+        } else {
+            let assigned = self.next_local_font;
+            self.next_local_font = self.next_local_font.saturating_add(1);
+            assigned
+        };
+        let program_bytes = font.program().map_or(0, FontProgram::data_len);
         let render_font = Rc::new(RenderFont {
             face,
             font,
             gids: RefCell::default(),
-            id: self.session.next_font,
+            id,
         });
-        self.session.next_font = self.session.next_font.saturating_add(1);
-        if let Some(reference) = origin
-            && self.session.fonts.len() < MAX_CACHED_FONTS
-        {
+        if cacheable && let Some(reference) = origin {
+            self.session.font_bytes = self.session.font_bytes.saturating_add(program_bytes);
             drop(
                 self.session
                     .fonts
@@ -1849,7 +1956,10 @@ impl Renderer<'_, '_> {
         {
             return Rc::clone(found);
         }
-        let data: Rc<[u8]> = Rc::from(self.document.stream_data(stream).unwrap_or_default());
+        let Ok(raw) = self.document.stream_data(stream) else {
+            return Rc::from([]);
+        };
+        let data: Rc<[u8]> = Rc::from(raw);
         if let Some(inner) = reference
             && self.session.stream_bytes.saturating_add(data.len()) <= MAX_CACHED_STREAM_BYTES
         {
@@ -2234,6 +2344,7 @@ pub fn opened_render(
     selected: &[(usize, &Page)],
     scale: f64,
     limits: &Limits,
+    session: &mut RenderSession,
 ) -> Outcome<Vec<RenderedPage>> {
     if !scale.is_finite() || scale <= 0.0_f64 || scale > 64.0_f64 {
         return Err(Failure::invalid("render scale out of range"));
@@ -2247,7 +2358,7 @@ pub fn opened_render(
             scale,
         },
         limits,
-        &mut RenderSession::default(),
+        session,
     )
 }
 
@@ -2307,6 +2418,7 @@ fn render_page(target: &PageTarget<'_, '_>, session: &mut RenderSession) -> Outc
         list: DisplayList::default(),
         named_spaces: HashMap::new(),
         next_glyph: 0,
+        next_local_font: u32::try_from(MAX_CACHED_FONTS).unwrap_or(1024),
         operator_limit: target.operator_limit,
         operators: 0,
         outline_work: MAX_OUTLINE_WORK,
@@ -3025,5 +3137,55 @@ mod tests {
                 2
             );
         }
+    }
+
+    #[test]
+    fn unfiltered_inline_image_renders_exact_pixels() {
+        let mut content = b"q 20 0 0 20 10 10 cm BI /W 2 /H 2 /BPC 8 /CS /RGB ID ".to_vec();
+        content.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 128, 64, 32]);
+        content.extend_from_slice(b" EI Q");
+        let content_len = content.len();
+        let mut stream_body = format!("<< /Length {content_len} >>\nstream\n").into_bytes();
+        stream_body.extend_from_slice(&content);
+        stream_body.extend_from_slice(b"\nendstream");
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>".to_vec(),
+            stream_body,
+        ];
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let pages =
+            render_pages(&pdf, PageRequest::Indexes(None), 1.0, &Limits::default()).unwrap();
+        assert_eq!(pages.len(), 1);
+        let ops = decode(&pages[0].list);
+        assert!(ops.contains(&Op::Image(false, 0, 2, 2)));
+        assert_eq!(
+            pages[0].list.blobs[0],
+            vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 128, 64, 32, 255
+            ]
+        );
     }
 }
