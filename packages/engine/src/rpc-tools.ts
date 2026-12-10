@@ -2,7 +2,8 @@ import { Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
-import { RevocationReport } from "./validation/config.js";
+import { PdfLtvLevel, RevocationReport } from "./validation/config.js";
+import { ValidationError, ValidationOptionsSchema, ValidationReport } from "./validation/report.js";
 import { BrazilianFieldsSchema, CertificateErrorCodeSchema } from "./certificates/config.js";
 import { Asn1ErrorCodeSchema } from "./asn1.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
@@ -112,8 +113,8 @@ const PdfReportedChanges = Schema.Struct({
   pageContentChanged: Schema.Boolean,
 });
 
-export const PdfLtvLevel = Schema.Literals(["B-B", "B-T", "B-LT", "B-LTA"]);
-export type PdfLtvLevel = (typeof PdfLtvLevel)["Type"];
+export { PdfLtvLevel };
+export * from "./validation/report.js";
 
 const PdfSignatureVerification = Schema.Struct({
   fieldName: Schema.optional(Schema.String),
@@ -247,5 +248,10 @@ export const ToolsRpcs = RpcGroup.make(
     payload: { sent: RevisionRef, returned: RevisionRef, options: PdfVerifyOptionsSchema },
     success: ComparisonReport,
     error: LocalError,
+  }),
+  Rpc.make("PdfValidate", {
+    payload: { revision: RevisionRef, options: ValidationOptionsSchema },
+    success: ValidationReport,
+    error: Schema.Union([LocalError, ValidationError]),
   }),
 );

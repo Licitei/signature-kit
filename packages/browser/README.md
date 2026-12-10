@@ -156,7 +156,9 @@ hashes its bytes only once, for the ByteRange digest.
 Use `releasePdf(preparationId)` to discard the preparation or its retained receipt. Release the
 source, preview, and signed document handles independently with `releaseDocument`. An open PDF
 can be inspected with `pdfSignatureFields` and verified with `verifyPdf`. Trust evaluation
-requires explicit DER roots and accepts an optional evaluation date.
+requires explicit DER roots and accepts an optional evaluation date. `validatePdf` returns a
+`ValidationReport` checked against the ICP-Brasil trust store; online revocation checks need
+`validationNetwork: true` in the `localWorker` options.
 
 Open both the sent and returned PDFs and call `comparePdf(sent, returned, { trust, at })`.
 The report identifies the preserved revision, new signatures, their coverage and trust, and
@@ -179,7 +181,7 @@ module with its signing helpers. The module composes vector signature badges and
 subsets their fonts. The same `LocalRpcs` protocol covers documents, inspection,
 A1 sessions, signature fields, preparation, confirmation, batches, and telemetry.
 The signing-only worker returns `operationUnavailable` for `composePdf`,
-`renderPage`, `optimizePdf`, `transformPdf`, `splitPdf`, `verifyPdf`, and `comparePdf`.
+`renderPage`, `optimizePdf`, `transformPdf`, `splitPdf`, `verifyPdf`, `comparePdf`, and `validatePdf`.
 
 ```ts
 import SigningWorker from "@signature-kit/browser/signing-worker?worker";
