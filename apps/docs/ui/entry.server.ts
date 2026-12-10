@@ -290,10 +290,22 @@ export const serveRequest = (request: Request, assets: PageAssets): Promise<Resp
   // effect-boundary: the self-contained server bundle carries its own Effect runtime [allow-run: Bun host boundary]
   Effect.runPromise(handleServerRequest(request, assets));
 
+class MalformedRequestPathError extends Schema.TaggedError<
+  MalformedRequestPathError,
+  { readonly brand: unique symbol }
+>()("MalformedRequestPathError", {}) {}
+
 export const decodeRequestPath = (path: string): string | undefined =>
   Option.getOrUndefined(
     // [allow-run: Bun host boundary]
-    Effect.runSync(Effect.option(Effect.try(() => decodeURIComponent(path)))),
+    Effect.runSync(
+      Effect.option(
+        Effect.try({
+          try: () => decodeURIComponent(path),
+          catch: () => new MalformedRequestPathError({}),
+        }),
+      ),
+    ),
   );
 
 export const renderPageHtml = (path: string, assets: PageAssets): Promise<string> =>

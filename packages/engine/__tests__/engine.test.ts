@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { parsePkcs12 } from "../src/crypto/pkcs12.js";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { createHash, verify, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { readSigningFixture } from "../../../tooling/testing/fixtures.ts";
@@ -197,7 +197,11 @@ describe("local A1 sessions", () => {
       const error = yield* Effect.flip(
         Effect.tryPromise({
           try: () => crypto.subtle.exportKey("pkcs8", key),
-          catch: (cause) => cause,
+          catch: (cause) =>
+            Option.getOrElse(
+              Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }))(cause),
+              () => ({ name: "UnknownError" }),
+            ),
         }),
       );
       expect(error).toMatchObject({ name: "InvalidAccessError" });

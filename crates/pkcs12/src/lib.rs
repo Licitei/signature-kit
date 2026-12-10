@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![expect(
     clippy::pub_use,
     reason = "the crate exposes one flat API over private modules"
