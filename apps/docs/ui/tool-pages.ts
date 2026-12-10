@@ -722,8 +722,8 @@ const tool = {
     href: "/rubricar-pdf",
   },
   verify: {
-    label: "Verificar assinatura de PDF",
-    hint: "Veja quem assinou e se o arquivo mudou.",
+    label: "Validar assinatura de PDF",
+    hint: "Veredito, cadeia ICP-Brasil e revisões.",
     href: "/verificar-assinatura-pdf",
   },
   certificate: {
@@ -1061,21 +1061,21 @@ const verifyPage: ToolPage = {
   path: "verificar-assinatura-pdf",
   tone: "light",
   kind: "verify",
-  anchor: "verificar",
-  title: "Verificar assinatura digital de PDF online, grátis",
+  anchor: "validar",
+  title: "Validar assinatura digital de PDF online, grátis",
   description:
-    "Verifique a assinatura digital de um PDF no navegador: veja quem assinou, o CPF ou CNPJ, o emissor do certificado e se o arquivo foi alterado.",
-  social: "Verificar assinatura de PDF",
+    "Valide a assinatura digital de um PDF no navegador: veredito, cadeia ICP-Brasil, revisões, relatório em PDF e a versão assinada de cada signatário.",
+  social: "Validar assinatura de PDF",
   nav: { label: tool.verify.label, hint: tool.verify.hint, glyph: "search" },
-  eyebrow: "Verificador de assinatura de PDF",
-  heading: "Verifique a assinatura digital de um PDF.",
-  lead: "Solte um PDF assinado e veja quem assinou, com qual certificado e se o conteúdo mudou depois da assinatura. A leitura acontece no seu navegador.",
+  eyebrow: "Validador de assinatura de PDF",
+  heading: "Valide a assinatura digital de um PDF.",
+  lead: "Solte um PDF assinado e veja o veredito de cada assinatura, a cadeia de certificação, as revisões do arquivo e onde cada assinatura aparece na página. Tudo roda no seu navegador.",
   facts: [
     { glyph: "lock", text: "O PDF não sai do seu dispositivo" },
-    { glyph: "search", text: "Signatário, CPF ou CNPJ e emissor do certificado" },
-    { glyph: "check", text: "Integridade conferida assinatura por assinatura" },
+    { glyph: "search", text: "Cadeia ICP-Brasil, revogação embutida e carimbo do tempo" },
+    { glyph: "check", text: "Relatório em PDF e versão assinada de cada signatário" },
   ],
-  stepsTitle: "Como verificar a assinatura de um PDF",
+  stepsTitle: "Como validar a assinatura de um PDF",
   stepsLead: "Não precisa de cadastro nem de certificado.",
   steps: [
     {
@@ -1083,50 +1083,50 @@ const verifyPage: ToolPage = {
       body: "Arraste o arquivo ou escolha no computador. Ele é lido localmente, sem upload.",
     },
     {
-      title: "Confira cada assinatura",
-      body: "A página lista o signatário, o CPF ou CNPJ, o emissor e a validade do certificado.",
+      title: "Leia o veredito",
+      body: "O documento recebe um veredito geral, e cada assinatura ganha um cartão com signatário, certificado, cadeia, revogação e alterações posteriores.",
     },
     {
-      title: "Veja se o arquivo mudou",
-      body: "Cada assinatura informa se o conteúdo coberto por ela continua igual ao que foi assinado.",
+      title: "Confira as revisões",
+      body: "A linha do tempo mostra cada revisão do PDF, e a página destaca o campo de cada assinatura.",
     },
     {
-      title: "Valide no ITI quando precisar",
-      body: "Para um relatório oficial de conformidade com a ICP-Brasil, envie o PDF ao Validar do ITI.",
+      title: "Baixe o relatório",
+      body: "Baixe o relatório de validação em PDF ou a versão do arquivo exatamente como estava quando cada pessoa assinou.",
     },
   ],
-  outcomesTitle: "O que a verificação mostra",
+  outcomesTitle: "O que a validação mostra",
   outcomes: [
     {
-      title: "Quem assinou",
-      body: "Nome do titular e CPF ou CNPJ gravados no certificado.",
+      title: "Veredito",
+      body: "Válida, válida com ressalvas, inválida ou indeterminada, com o motivo de cada resultado.",
     },
     {
-      title: "Integridade",
-      body: "Se o trecho do PDF coberto pela assinatura continua exatamente como foi assinado.",
+      title: "Cadeia e revogação",
+      body: "Se o certificado chega a uma AC Raiz da ICP-Brasil e o que os dados de revogação embutidos dizem.",
     },
     {
-      title: "Certificado",
-      body: "Emissor e período de validade do certificado usado na assinatura.",
+      title: "Revisões",
+      body: "O que mudou depois de cada assinatura e se essas mudanças eram permitidas.",
     },
     {
-      title: "Data informada",
-      body: "A data registrada na assinatura, que vem do relógio de quem assinou.",
+      title: "Versão assinada",
+      body: "Os bytes do PDF no momento de cada assinatura, para comparar com a versão final.",
     },
   ],
   aside: {
-    title: "Verificação local e validação oficial",
-    lead: "Conferir a integridade mostra que o arquivo não mudou depois de assinado. A validade jurídica da assinatura qualificada depende também da cadeia de certificação da ICP-Brasil e da situação do certificado, e quem atesta isso é o Validar do ITI.",
+    title: "Validação local e validação oficial",
+    lead: "Esta página valida a assinatura no seu navegador, sem servidor. A consulta online de revogação (OCSP e LCR) precisa de um servidor ou proxy, e o relatório oficial de conformidade com a ICP-Brasil é emitido pelo Validar do ITI.",
     link: { label: "Abrir o Validar do ITI →", href: "https://validar.iti.gov.br" },
     items: [
       {
         title: "O que esta página confere",
-        body: "A integridade do conteúdo assinado, os dados do signatário e a validade declarada no certificado.",
+        body: "Integridade, cadeia até a AC Raiz da ICP-Brasil, revogação embutida, carimbo do tempo, política e alterações entre revisões.",
         current: true,
       },
       {
-        title: "O que ela não confere",
-        body: "A cadeia até a AC Raiz da ICP-Brasil, a revogação do certificado e o carimbo do tempo.",
+        title: "O que ela não consulta",
+        body: "Os servidores OCSP e LCR das ACs. O navegador bloqueia essas respostas, então uma revogação que não está no PDF fica sem confirmação.",
         current: false,
       },
       {
@@ -1136,47 +1136,48 @@ const verifyPage: ToolPage = {
       },
     ],
   },
-  faqLead: "Quer verificar assinaturas dentro do seu sistema? A biblioteca faz a mesma checagem.",
+  faqLead:
+    "Quer validar assinaturas dentro do seu sistema? A biblioteca entrega o mesmo relatório.",
   faqLink: { label: "Ver a documentação →", href: docs.overview.href },
   faqs: [
     {
-      question: "A verificação desta página tem valor jurídico?",
+      question: "A validação desta página tem valor jurídico?",
       answer:
-        "Não. Ela mostra se o arquivo foi alterado e quem consta como signatário, mas não valida a cadeia da ICP-Brasil nem a revogação do certificado. Para isso, use o Validar do ITI (validar.iti.gov.br).",
+        "Ela aplica as regras de validação, mas não substitui o relatório de conformidade oficial. Para isso, use o Validar do ITI (validar.iti.gov.br).",
     },
     {
       question: "O PDF é enviado para algum servidor?",
-      answer: "Não. O arquivo é lido e verificado na memória do seu navegador.",
+      answer: "Não. O arquivo é lido e validado na memória do seu navegador.",
     },
     {
-      question: "O que significa “Íntegra”?",
+      question: "Por que a assinatura aparece como “Indeterminada”?",
       answer:
-        "Que o trecho do PDF coberto pela assinatura é exatamente o que foi assinado. Qualquer alteração nesse trecho faz a assinatura aparecer como inválida.",
+        "Porque falta uma prova para decidir, como uma cadeia que não chega a uma AC Raiz da ICP-Brasil ou uma revogação que não pode ser confirmada sem consulta online.",
     },
     {
-      question: "E “Cobertura parcial”?",
+      question: "Por que a validação é offline?",
       answer:
-        "A assinatura confere, mas não cobre o arquivo até o fim ou não termina em uma revisão completa do PDF. Pode haver conteúdo incluído depois dela.",
+        "Os servidores OCSP e LCR das ACs da ICP-Brasil não aceitam chamadas feitas direto do navegador. A página usa os dados de revogação embutidos no PDF. A validação online precisa de um servidor ou proxy.",
     },
     {
-      question: "Funciona com PDFs assinados em outros sistemas?",
+      question: "O que é a versão assinada?",
       answer:
-        "Sim, desde que a assinatura esteja embutida no PDF. Arquivos com carimbo do tempo de documento (DocTimeStamp) ainda não são verificados aqui. Nesse caso, use o Validar do ITI.",
+        "É o PDF exatamente como estava quando aquela pessoa assinou. Revisões feitas depois, como outra assinatura, não aparecem nela.",
     },
     {
-      question: "Por que a data aparece como “informada”?",
+      question: "Por que a data pode aparecer como “declarada”?",
       answer:
-        "Porque ela vem do relógio do computador de quem assinou. Só um carimbo do tempo emitido por uma autoridade comprova o momento da assinatura.",
+        "Sem carimbo do tempo, a data vem do relógio do computador de quem assinou. Só um carimbo do tempo emitido por uma autoridade comprova o momento da assinatura.",
     },
     {
-      question: "Posso verificar um PDF com várias assinaturas?",
+      question: "Posso validar um PDF com várias assinaturas?",
       answer: "Sim. Cada assinatura aparece em um cartão, na ordem em que foi aplicada.",
     },
   ],
   related: [blog.validar, tool.sign, tool.certificate, docs.overview],
   app: {
-    name: "Verificador de assinatura de PDF do SignatureKit",
-    howTo: "Como verificar a assinatura digital de um PDF",
+    name: "Validador de assinatura de PDF do SignatureKit",
+    howTo: "Como validar a assinatura digital de um PDF",
     totalTime: "PT1M",
   },
 };

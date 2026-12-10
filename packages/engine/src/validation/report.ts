@@ -29,6 +29,7 @@ export const EtsiSubIndication = Schema.Literals([
   "CHAIN_CONSTRAINTS_FAILURE",
   "CERTIFICATE_CHAIN_GENERAL_FAILURE",
   "CRYPTO_CONSTRAINTS_FAILURE",
+  "CRYPTO_CONSTRAINTS_FAILURE_NO_POE",
   "NO_SIGNING_CERTIFICATE_FOUND",
   "NO_CERTIFICATE_CHAIN_FOUND",
   "REVOKED_NO_POE",
@@ -114,7 +115,7 @@ export const validationSeverities = {
   certificateNotYetValid: "error",
   certificateOutOfBoundsNoProof: "indeterminate",
   certificateExpiredSinceSigning: "info",
-  certificateNotForSigning: "warning",
+  certificateNotForSigning: "indeterminate",
   revoked: "error",
   revokedNoProof: "indeterminate",
   revokedAfterSigning: "warning",
@@ -127,8 +128,8 @@ export const validationSeverities = {
   timestampUntrusted: "warning",
   noTimestamp: "info",
   claimedTimeMismatch: "warning",
-  weakDigestAlgorithm: "warning",
-  weakKey: "warning",
+  weakDigestAlgorithm: "indeterminate",
+  weakKey: "indeterminate",
   mdpViolation: "error",
   pageContentChangedAfterSigning: "error",
   unknownObjectsAfterSigning: "error",
@@ -557,6 +558,11 @@ export const ValidationOptionsSchema = Schema.Struct({
     Schema.Struct({
       timeout: Schema.optional(Schema.Duration),
       maxFetches: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 64 }))),
+      hosts: Schema.optional(
+        Schema.Array(
+          Schema.String.check(Schema.isPattern(/^(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*$/)),
+        ).check(Schema.isMaxLength(256)),
+      ),
     }),
   ),
 });

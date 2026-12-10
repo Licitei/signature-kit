@@ -161,6 +161,8 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
       signatureValue: undefined,
       outcome: rejected,
       pathFailure: undefined,
+      signerReport: signer,
+      cmsCertificates: report.certificates,
     };
   }
   const checkChain = roots.length > 0;
@@ -224,6 +226,8 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     signatureValue: signer.signature,
     outcome,
     pathFailure: path.kind === "failed" ? path.reason : undefined,
+    signerReport: signer,
+    cmsCertificates: report.certificates,
   };
 });
 

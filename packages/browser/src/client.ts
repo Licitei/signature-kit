@@ -8,7 +8,6 @@ import {
   Option,
   Redacted,
   Ref,
-  Result,
   Schema,
   Stream,
   Tracer,
@@ -158,13 +157,13 @@ const LocalClientOptionsSchema = Schema.Struct({
 });
 export type LocalClientOptions = (typeof LocalClientOptionsSchema)["Type"];
 
-const withDeadline =
+const rpcUnavailable = ({ reason }: RpcClientError) =>
+  Effect.fail(new LocalError({ code: "workerUnavailable", workerReason: reason._tag }));
+
+const withTimeout =
   (duration: Duration.Input) =>
-  <A>(effect: Effect.Effect<A, LocalError | RpcClientError>): Effect.Effect<A, LocalError> =>
+  <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E | LocalError> =>
     effect.pipe(
-      Effect.catchTag("RpcClientError", ({ reason }) =>
-        Effect.fail(new LocalError({ code: "workerUnavailable", workerReason: reason._tag })),
-      ),
       Effect.timeoutOrElse({
         duration,
         orElse: () =>
@@ -185,7 +184,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
         }),
         (worker) => Effect.sync(() => worker.terminate()),
       );
-      const send = withDeadline(options.requestTimeout ?? "30 seconds");
+      const deadline = withTimeout(options.requestTimeout ?? "30 seconds");
       return Layer.effect(
         LocalClient,
         Effect.gen(function* () {
@@ -200,7 +199,13 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             instanceId,
             version,
             telemetry: workerTelemetry,
-          } = yield* trace(send(rpc.Hello({ version: PROTOCOL_VERSION })));
+          } = yield* trace(
+            deadline(
+              rpc
+                .Hello({ version: PROTOCOL_VERSION })
+                .pipe(Effect.catchTag("RpcClientError", rpcUnavailable)),
+            ),
+          );
           if (version !== PROTOCOL_VERSION || workerTelemetry !== (telemetry !== undefined))
             return yield* new LocalError({ code: "protocolMismatch" });
 
@@ -233,12 +238,14 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
               closing && count === 0 ? Deferred.succeed(drained, undefined) : Effect.void,
             ),
           );
-          const call = <A>(request: () => Effect.Effect<A, LocalError | RpcClientError>) =>
+          const run = <A, E>(request: () => Effect.Effect<A, E>) =>
             Effect.acquireUseRelease(
               admit,
-              () => trace(send(request())),
+              () => trace(deadline(request())),
               () => settle,
             );
+          const call = <A>(request: () => Effect.Effect<A, LocalError | RpcClientError>) =>
+            run(() => request().pipe(Effect.catchTag("RpcClientError", rpcUnavailable)));
 
           if (options.prewarmOnIdle === true) {
             yield* Effect.callback<void>((resume, signal) => {
@@ -347,12 +354,11 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             deleteBatch: (batchId) => call(() => rpc.BatchDelete({ batchId })),
             verifyPdf: (revision, options = {}) => call(() => rpc.PdfVerify({ revision, options })),
             validatePdf: (revision, options) =>
-              call(() =>
-                rpc.PdfValidate({ revision, options }).pipe(
-                  Effect.map(Result.succeed),
-                  Effect.catchTag("ValidationError", (error) => Effect.succeed(Result.fail(error))),
-                ),
-              ).pipe(Effect.flatMap(Effect.fromResult)),
+              run(() =>
+                rpc
+                  .PdfValidate({ revision, options })
+                  .pipe(Effect.catchTag("RpcClientError", rpcUnavailable)),
+              ),
           });
         }),
       ).pipe(

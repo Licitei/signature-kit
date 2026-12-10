@@ -589,7 +589,8 @@ const publicKeyKinds = ["unsupported", "rsa", "ec"] satisfies ReadonlyArray<
 
 const readCertificateProfile = Effect.fnUntraced(function* (read: Reader) {
   const signatureAlgorithmOid = yield* read.text();
-  const kind = publicKeyKinds[read.u32()] ?? "unsupported";
+  const kind = publicKeyKinds[read.u32()];
+  if (kind === undefined) return yield* Effect.die("Unknown public key kind in the codec report.");
   const bits = read.u32();
   const policies = yield* read.list(read.text);
   const ocspUrls = yield* read.list(read.text);

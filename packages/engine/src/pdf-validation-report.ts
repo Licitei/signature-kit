@@ -59,6 +59,8 @@ const copy = {
     signatures: "Assinaturas",
     signature: (index: number) => `ASSINATURA ${String(index + 1).padStart(2, "0")}`,
     signedAt: "Assinado em",
+    legal: "Lei 14.063",
+    policy: "Política",
     chain: "Cadeia de certificação",
     findings: "Constatações",
     timeline: "Linha do tempo do documento",
@@ -84,6 +86,8 @@ const copy = {
     signatures: "Signatures",
     signature: (index: number) => `SIGNATURE ${String(index + 1).padStart(2, "0")}`,
     signedAt: "Signed at",
+    legal: "Law 14.063",
+    policy: "Policy",
     chain: "Certification chain",
     findings: "Findings",
     timeline: "Document timeline",
@@ -187,8 +191,8 @@ const signatureCard = <M>(
         .style({ gap: 12 })
         .children(
           pair(h, text.signedAt, `${summary.signedAt} — ${summary.timeSource}`, { grow: 2 }),
-          summary.legalLevel === undefined ? undefined : pair(h, "Lei 14.063", summary.legalLevel),
-          summary.policy === undefined ? undefined : pair(h, "Política", summary.policy),
+          summary.legalLevel === undefined ? undefined : pair(h, text.legal, summary.legalLevel),
+          summary.policy === undefined ? undefined : pair(h, text.policy, summary.policy),
         ),
       h.view
         .style({ borderTopWidth: 0.5, borderColor: "line", padding: [8, 0, 0, 0], gap: 7 })

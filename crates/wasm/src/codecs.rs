@@ -368,15 +368,10 @@ fn x509_profile(out: &mut Output, certificate: &Certificate<'_>) {
     out.text(&certificate.signature_algorithm_id.oid.to_string());
     let (kind, bits) = match certificate.spki.key {
         PublicKey::Rsa { modulus_bits } => (1, modulus_bits),
-        PublicKey::Ec { curve } => (
-            2,
-            match curve {
-                Curve::P256 => 256,
-                Curve::P384 => 384,
-                Curve::P521 | _ => 521,
-            },
-        ),
-        PublicKey::Unsupported | _ => (0, 0),
+        PublicKey::Ec { curve: Curve::P256 } => (2, 256),
+        PublicKey::Ec { curve: Curve::P384 } => (2, 384),
+        PublicKey::Ec { curve: Curve::P521 } => (2, 521),
+        PublicKey::Ec { .. } | PublicKey::Unsupported | _ => (0, 0),
     };
     out.u32(kind);
     out.u32(bits);

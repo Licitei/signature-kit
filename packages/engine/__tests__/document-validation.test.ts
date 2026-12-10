@@ -5,6 +5,8 @@ import { Effect, Layer, Schema } from "effect";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../src/engine.js";
+import { reportPolicy } from "../src/pdf-verification.js";
+import type { PdfCoreRevisionChanges } from "../src/wasm/config.js";
 import {
   ValidationReport,
   decodeValidationReport,
@@ -157,4 +159,86 @@ describe("validateDocument", () => {
       });
     }).pipe(Effect.provide(withStore(customStore(root)))),
   );
+});
+
+describe("reportPolicy", () => {
+  const ref = (number: number) => ({ number, generation: 0 });
+  const policy = {
+    byteRange: [0, 10, 20, 30] satisfies [number, number, number, number],
+    fieldName: "Contratante",
+    fieldLocks: [],
+  };
+  const changes = (
+    entries: ReadonlyArray<{
+      readonly kind: PdfCoreRevisionChanges["changes"][number]["kind"];
+      readonly change: "added" | "modified" | "removed";
+      readonly fieldNames: ReadonlyArray<string>;
+    }>,
+  ): PdfCoreRevisionChanges => ({
+    fromRevisionIndex: 1,
+    changes: entries.map((entry, index) => ({ ...entry, ref: ref(index + 10), revisionEnd: 900 })),
+    policies: [],
+    pageContentChanged: false,
+  });
+  const fields = ["Contratante", "Contratada"];
+
+  it("permits a document timestamp revision that only adds its own field", () => {
+    const classified = reportPolicy(
+      { ...policy, docMdp: 1 },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "widgetAppearance", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "acroForm", change: "modified", fieldNames: [] },
+        { kind: "dss", change: "added", fieldNames: [] },
+      ]),
+      fields,
+    );
+    expect(classified?.violations).toEqual([]);
+  });
+
+  it("rejects a timestamp revision that also rewrites an existing signature widget", () => {
+    const classified = reportPolicy(
+      { ...policy, docMdp: 1 },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "modified", fieldNames: ["Contratante"] },
+        { kind: "widgetAppearance", change: "modified", fieldNames: ["Contratante"] },
+      ]),
+      fields,
+    );
+    expect(classified?.violations.map(({ kind }) => kind)).toEqual([
+      "signatureField",
+      "widgetAppearance",
+    ]);
+  });
+
+  it("lets a later signature fill only its own field under P=2", () => {
+    const own = reportPolicy(
+      { ...policy, docMdp: 2 },
+      changes([
+        { kind: "signature", change: "added", fieldNames: ["Contratada"] },
+        { kind: "signatureField", change: "modified", fieldNames: ["Contratada"] },
+        { kind: "widgetAppearance", change: "modified", fieldNames: ["Contratada"] },
+        { kind: "acroForm", change: "modified", fieldNames: [] },
+      ]),
+      fields,
+    );
+    expect(own?.violations).toEqual([]);
+    const other = reportPolicy(
+      { ...policy, docMdp: 2 },
+      changes([
+        { kind: "signature", change: "added", fieldNames: ["Contratada"] },
+        { kind: "widgetAppearance", change: "modified", fieldNames: ["Contratante"] },
+      ]),
+      fields,
+    );
+    expect(other?.violations.map(({ fieldNames }) => fieldNames)).toEqual([["Contratante"]]);
+    const repainted = reportPolicy(
+      { ...policy, docMdp: 2 },
+      changes([{ kind: "widgetAppearance", change: "modified", fieldNames: ["Contratante"] }]),
+      fields,
+    );
+    expect(repainted?.violations).toHaveLength(1);
+  });
 });

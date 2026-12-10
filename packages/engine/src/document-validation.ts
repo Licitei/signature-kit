@@ -27,7 +27,6 @@ import { icpBrasilTrustStoreSource } from "./validation/icp-brasil-roots.js";
 import {
   ValidationError,
   ValidationOptionsSchema,
-  ValidationReport,
   validationSeverities,
   VALIDATION_REPORT_VERSION,
 } from "./validation/report.js";
@@ -43,6 +42,7 @@ import type {
   ValidationIssue,
   ValidationMode,
   ValidationOptions,
+  ValidationReport,
   ValidationRevision,
   ValidationRevocation,
   ValidationStatus,
@@ -54,7 +54,7 @@ import { loadTrustStore, TrustStore, trustStoreLayer } from "./validation/trust-
 import type { TrustAnchor } from "./validation/trust-store.js";
 import { matchVerificationLink, parseVerificationLink } from "./verification-link.js";
 import { Codecs } from "./wasm/codecs.js";
-import type { CodecCertificate, CodecsService, SignerReport } from "./wasm/codecs.js";
+import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
 import type { PdfCoreRevisionChanges, PdfCoreSignatureFields } from "./wasm/config.js";
 
 export * from "./validation/report.js";
@@ -75,6 +75,7 @@ type FetchedEvidence = {
   readonly crls: Uint8Array[];
   readonly failures: Set<number>;
   readonly fetchedAt: Date;
+  readonly remaining: number;
 };
 
 type CertificateDetails = {
@@ -86,6 +87,7 @@ type CertificateDetails = {
 type Network = {
   readonly fetcher: EvidenceFetcher["Service"];
   readonly timeoutMillis: number;
+  readonly hosts: ReadonlyArray<string> | undefined;
   readonly crls: Cache.Cache<string, Uint8Array, EvidenceFetchError>;
   readonly issuers: Cache.Cache<string, Uint8Array, EvidenceFetchError>;
 };
@@ -97,6 +99,9 @@ const issue = (code: ValidationCode): ValidationIssue => ({
 
 const modificationCodes = new Set<ValidationCode>([
   "forgedTrustAnchor",
+  "modifiedAfterSigning",
+  "trailingBytes",
+  "unknownChangesAfterSigning",
   "mdpViolation",
   "pageContentChangedAfterSigning",
   "unknownObjectsAfterSigning",
@@ -123,33 +128,44 @@ const subIndications: Partial<Record<ValidationCode, EtsiSubIndication>> = {
   noSignatures: "SIGNED_DATA_NOT_FOUND",
   unreadableDocument: "FORMAT_FAILURE",
   mdpViolation: "SIG_CONSTRAINTS_FAILURE",
+  pageContentChangedAfterSigning: "SIG_CONSTRAINTS_FAILURE",
+  unknownObjectsAfterSigning: "SIG_CONSTRAINTS_FAILURE",
+  forbiddenChangesAfterSigning: "SIG_CONSTRAINTS_FAILURE",
+  unknownChangesAfterSigning: "SIG_CONSTRAINTS_FAILURE",
+  modifiedAfterSigning: "SIG_CONSTRAINTS_FAILURE",
+  trailingBytes: "SIG_CONSTRAINTS_FAILURE",
+  weakDigestAlgorithm: "CRYPTO_CONSTRAINTS_FAILURE_NO_POE",
+  weakKey: "CRYPTO_CONSTRAINTS_FAILURE_NO_POE",
+  certificateNotForSigning: "CHAIN_CONSTRAINTS_FAILURE",
+  unsupportedSignatureFormat: "FORMAT_FAILURE",
 };
 
 const severityRank = { error: 3, indeterminate: 2, warning: 1, info: 0 };
+
+type TrustIndex = {
+  readonly store: TrustStore["Service"];
+  readonly roots: ReadonlyArray<Uint8Array>;
+  readonly anchorDigests: ReadonlyMap<string, TrustAnchor>;
+  readonly anchorSubjects: ReadonlySet<string>;
+};
 
 const decide = (
   issues: ReadonlyArray<ValidationIssue>,
   passed: ValidationCode,
 ): ValidationVerdict => {
-  const ranked = [...issues].sort((a, b) => severityRank[b.severity] - severityRank[a.severity]);
-  const etsi = ranked.filter(
-    ({ code }) =>
-      !modificationCodes.has(code) || code === "mdpViolation" || code === "forgedTrustAnchor",
-  );
-  const top = etsi[0];
+  const top = [...issues].sort((a, b) => severityRank[b.severity] - severityRank[a.severity])[0];
   const indication: EtsiIndication =
     top?.severity === "error" && !modificationCodes.has(top.code)
       ? "TOTAL-FAILED"
       : top?.severity === "error" || top?.severity === "indeterminate"
         ? "INDETERMINATE"
         : "TOTAL-PASSED";
-  const decisive = ranked[0];
   const status: ValidationStatus =
-    decisive?.severity === "error"
+    top?.severity === "error"
       ? "invalid"
-      : decisive?.severity === "indeterminate"
+      : top?.severity === "indeterminate"
         ? "indeterminate"
-        : decisive?.severity === "warning"
+        : top?.severity === "warning"
           ? "validWithWarnings"
           : "valid";
   const subIndication =
@@ -158,13 +174,21 @@ const decide = (
     status,
     indication,
     ...(subIndication === undefined ? {} : { subIndication }),
-    reason: decisive !== undefined && decisive.severity !== "info" ? decisive.code : passed,
+    reason: top !== undefined && top.severity !== "info" ? top.code : passed,
   };
 };
 
 const maskCpf = (cpf: string) => `***.${cpf.slice(3, 6)}.${cpf.slice(6, 9)}-**`;
 const maskCnpj = (cnpj: string) =>
   `${cnpj.slice(0, 2)}.${cnpj.slice(2, 5)}.${cnpj.slice(5, 8)}/${cnpj.slice(8, 12)}-**`;
+
+const maskIdentifiers = (text: string) =>
+  text
+    .replace(/:(?:\d{14}|\d{11})(?=$|[,;+])/g, "")
+    .replace(/(?<!\d)\d{14}(?!\d)/g, maskCnpj)
+    .replace(/(?<!\d)\d{11}(?!\d)/g, maskCpf);
+
+const maskName = (text: string | null) => (text === null ? null : maskIdentifiers(text));
 
 const signerDocument = (
   cpf: string | null,
@@ -179,19 +203,11 @@ const signerDocument = (
 const isWhitespace = (byte: number) =>
   byte === 0 || byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32;
 
-const changeCategory = (
-  kind: PdfCoreRevisionChanges["changes"][number]["kind"],
-  rubricNames: ReadonlySet<string>,
-  fieldNames: ReadonlyArray<string>,
-): ChangeCategory =>
+const changeCategory = (kind: PdfCoreRevisionChanges["changes"][number]["kind"]): ChangeCategory =>
   Match.value(kind).pipe(
     Match.withReturnType<ChangeCategory>(),
     Match.when("signature", () => "signature"),
-    Match.whenOr("signatureField", "widgetAppearance", "acroForm", () =>
-      fieldNames.length > 0 && fieldNames.every((name) => rubricNames.has(name))
-        ? "rubric"
-        : "signatureField",
-    ),
+    Match.whenOr("signatureField", "widgetAppearance", "acroForm", () => "signatureField"),
     Match.when("formValue", () => "formFill"),
     Match.when("annotation", () => "annotation"),
     Match.when("dss", () => "validationData"),
@@ -208,11 +224,10 @@ const groupChanges = (
     readonly permitted: boolean;
   }>,
   revisions: ReadonlyArray<number>,
-  rubricNames: ReadonlySet<string>,
 ): ValidationChange[] => {
   const groups = new Map<string, ValidationChange>();
   for (const { change, permitted } of entries) {
-    const category = changeCategory(change.kind, rubricNames, change.fieldNames);
+    const category = changeCategory(change.kind);
     const revisionIndex = Math.max(0, revisions.indexOf(change.revisionEnd));
     const key = `${revisionIndex}:${category}:${change.change}:${permitted}`;
     const current = groups.get(key);
@@ -228,29 +243,18 @@ const groupChanges = (
   return [...groups.values()].sort((a, b) => a.revisionIndex - b.revisionIndex);
 };
 
-const linkRevocation = Effect.fn(function* (
-  evidence: { readonly ocsp: ReadonlyArray<Uint8Array>; readonly crls: ReadonlyArray<Uint8Array> },
-  certificate: Uint8Array,
-  issuer: Uint8Array,
-  times: ReadonlyArray<Date>,
-  services: VerificationServices,
-) {
-  let fallback: RevocationReport = { kind: "notChecked" };
-  for (const at of times) {
-    const report = yield* evaluateRevocation(evidence, [certificate, issuer], at, services).pipe(
-      Effect.orElseSucceed((): RevocationReport => ({ kind: "notChecked" })),
-    );
-    if (report.kind === "verified") return { report, at };
-    if (fallback.kind === "notChecked") fallback = report;
-  }
-  return { report: fallback, at: undefined };
-});
-
 type LinkOutcome = {
   readonly report: RevocationReport;
   readonly at: Date | undefined;
   readonly origin: "embedded" | "fetched" | undefined;
 };
+
+const outcomeRank = ({ report }: LinkOutcome) =>
+  report.kind === "verified"
+    ? { revoked: 0, good: 1, unknown: 2 }[report.result.status]
+    : report.kind === "embeddedEvidence"
+      ? 3
+      : 4;
 
 const evaluateLink = Effect.fn(function* (
   embedded: SignatureEvidence["revocation"],
@@ -261,25 +265,49 @@ const evaluateLink = Effect.fn(function* (
   fetchedTimes: ReadonlyArray<Date>,
   services: VerificationServices,
 ): Effect.fn.Return<LinkOutcome> {
-  const inside = yield* linkRevocation(embedded, certificate, issuer, times, services);
-  if (inside.report.kind === "verified") return { ...inside, origin: "embedded" };
-  const outside = yield* linkRevocation(fetched, certificate, issuer, fetchedTimes, services);
-  if (outside.report.kind === "verified") return { ...outside, origin: "fetched" };
-  return { ...inside, origin: undefined };
+  const attempt = (
+    evidence: SignatureEvidence["revocation"],
+    at: Date,
+    origin: "embedded" | "fetched",
+  ) => ({ evidence, at, origin });
+  const attempts = [
+    ...times.map((at) => attempt(embedded, at, "embedded")),
+    ...fetchedTimes.map((at) => attempt(fetched, at, "fetched")),
+  ];
+  const outcomes = yield* Effect.forEach(attempts, ({ evidence, at, origin }) =>
+    evaluateRevocation(evidence, [certificate, issuer], at, services).pipe(
+      Effect.orElseSucceed((): RevocationReport => ({ kind: "notChecked" })),
+      Effect.map((report): LinkOutcome => ({ report, at, origin })),
+    ),
+  );
+  const best = [...outcomes].sort((left, right) => outcomeRank(left) - outcomeRank(right))[0];
+  return best === undefined || best.report.kind === "notChecked"
+    ? { report: { kind: "notChecked" }, at: undefined, origin: undefined }
+    : best.report.kind === "verified"
+      ? best
+      : { ...best, at: undefined, origin: undefined };
 });
 
-const inspectCms = (codecs: CodecsService, cms: Uint8Array, at: Date) =>
-  codecs.signedData({ cms, at, inspect: true }, "cms.parse").pipe(Effect.option);
-
-const describeCertificate = Effect.fn(function* (
+const describeCertificates = Effect.fn(function* (
   codecs: CodecsService,
   digest: Digest.Digest["Service"],
-  der: Uint8Array,
+  ders: ReadonlyArray<Uint8Array>,
 ) {
-  const info = yield* codecs.certificate(der).pipe(Effect.option);
-  if (Option.isNone(info)) return undefined;
-  const sha256 = Hex.encode(yield* digest.digest(Digest.sha256, der).pipe(Effect.orDie));
-  return { der, info: info.value, sha256 } satisfies CertificateDetails;
+  const byDigest = new Map<string, CertificateDetails | undefined>();
+  const digests: string[] = [];
+  for (const der of ders) {
+    const sha256 = Hex.encode(yield* digest.digest(Digest.sha256, der).pipe(Effect.orDie));
+    digests.push(sha256);
+    if (byDigest.has(sha256)) continue;
+    const info = yield* codecs.certificate(der).pipe(Effect.option);
+    byDigest.set(
+      sha256,
+      Option.isSome(info)
+        ? ({ der, info: info.value, sha256 } satisfies CertificateDetails)
+        : undefined,
+    );
+  }
+  return { byDigest, digests };
 });
 
 const displayChain = (
@@ -306,9 +334,9 @@ const certificateEntry = (
   role: ValidationCertificate["role"],
   anchor: TrustAnchor | undefined,
 ): ValidationCertificate => ({
-  subject: details.info.subject.raw,
-  commonName: details.info.subject.commonName,
-  issuer: details.info.issuer.raw,
+  subject: maskIdentifiers(details.info.subject.raw),
+  commonName: maskName(details.info.subject.commonName),
+  issuer: maskIdentifiers(details.info.issuer.raw),
   serialNumber: details.info.serialNumber,
   notBefore: details.info.notBefore,
   notAfter: details.info.notAfter,
@@ -328,10 +356,10 @@ const pathFailureCode = (
       ({ info }) =>
         info.notAfter.getTime() < time.getTime() || info.notBefore.getTime() > time.getTime(),
     );
-    if (!proven) return "certificateOutOfBoundsNoProof";
-    return outside !== undefined && outside.info.notBefore.getTime() > time.getTime()
-      ? "certificateNotYetValid"
-      : "certificateExpired";
+    if (outside !== undefined && outside.info.notBefore.getTime() > time.getTime()) {
+      return "certificateNotYetValid";
+    }
+    return proven ? "certificateExpired" : "certificateOutOfBoundsNoProof";
   }
   if (failure === "tooLong" || failure === "tooManyCandidates") return "chainGeneralFailure";
   if (failure === undefined || failure === "issuerNotFound") return "chainUntrusted";
@@ -357,10 +385,19 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
     remaining -= 1;
     return true;
   };
+  const allowed = (candidate: string) => {
+    if (!/^https?:\/\//.test(candidate) || !URL.canParse(candidate)) return false;
+    const host = new URL(candidate).hostname.toLowerCase();
+    return (
+      network.hosts === undefined ||
+      network.hosts.some((pattern) =>
+        pattern.startsWith("*.") ? host.endsWith(pattern.slice(1)) : host === pattern,
+      )
+    );
+  };
   for (const [index, entry] of signatures.entries()) {
     if (entry === undefined) continue;
-    const report = yield* inspectCms(services.codecs, entry.cms, at);
-    const signerDer = Option.getOrUndefined(report)?.signer?.certificate;
+    const signerDer = entry.signerReport.certificate;
     if (signerDer === undefined) continue;
     let path = entry.certificatePath;
     if (path.length === 0 && entry.pathFailure === "issuerNotFound") {
@@ -368,7 +405,7 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
       for (let hop = 0; hop < 4; hop += 1) {
         const info = yield* services.codecs.certificate(current).pipe(Effect.option);
         const urls = Option.getOrUndefined(info)?.profile?.caIssuerUrls ?? [];
-        const url = urls.find((candidate) => /^https?:\/\//.test(candidate));
+        const url = urls.find(allowed);
         if (url === undefined || !take()) break;
         const body = yield* Cache.get(network.issuers, url).pipe(
           Effect.timeout(Duration.millis(network.timeoutMillis)),
@@ -381,8 +418,11 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
         const direct = yield* services.codecs.certificate(body.value).pipe(Effect.option);
         const certificates = Option.isSome(direct)
           ? [body.value]
-          : (Option.getOrUndefined(yield* inspectCms(services.codecs, body.value, at))
-              ?.certificates ?? []);
+          : (Option.getOrUndefined(
+              yield* services.codecs
+                .signedData({ cms: body.value, at, inspect: true }, "cms.parse")
+                .pipe(Effect.option),
+            )?.certificates ?? []);
         if (certificates.length === 0) break;
         fetched.certificates.push(...certificates);
         const issuer = certificates.find((candidate) => candidate !== current);
@@ -396,20 +436,20 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
       const certificate = path[link];
       const issuer = path[link + 1];
       if (certificate === undefined || issuer === undefined) continue;
-      const known = yield* linkRevocation(
+      const known = yield* evaluateRevocation(
         {
           ocsp: [...entry.revocation.ocsp, ...fetched.ocsp],
           crls: [...entry.revocation.crls, ...fetched.crls],
         },
-        certificate,
-        issuer,
-        [at],
+        [certificate, issuer],
+        at,
         services,
-      );
-      if (known.report.kind === "verified" && known.report.result.status !== "unknown") continue;
+      ).pipe(Effect.orElseSucceed((): RevocationReport => ({ kind: "notChecked" })));
+      if (known.kind === "verified" && known.result.status !== "unknown") continue;
       const info = yield* services.codecs.certificate(certificate).pipe(Effect.option);
       const profile = Option.getOrUndefined(info)?.profile;
-      const ocspUrl = profile?.ocspUrls.find((candidate) => /^https?:\/\//.test(candidate));
+      const ocspUrl = profile?.ocspUrls.find(allowed);
+      const crlUrl = profile?.crlUrls.find(allowed);
       let resolved = false;
       if (ocspUrl !== undefined && take()) {
         const response = yield* services.codecs.ocspRequest(certificate, issuer).pipe(
@@ -423,20 +463,17 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
           resolved = true;
         }
       }
-      if (!resolved) {
-        const crlUrl = profile?.crlUrls.find((candidate) => /^https?:\/\//.test(candidate));
-        if (crlUrl !== undefined && take()) {
-          const crl = yield* Cache.get(network.crls, crlUrl).pipe(
-            Effect.timeout(Duration.millis(network.timeoutMillis)),
-            Effect.option,
-          );
-          if (Option.isSome(crl)) {
-            fetched.crls.push(crl.value);
-            resolved = true;
-          }
+      if (!resolved && crlUrl !== undefined && take()) {
+        const crl = yield* Cache.get(network.crls, crlUrl).pipe(
+          Effect.timeout(Duration.millis(network.timeoutMillis)),
+          Effect.option,
+        );
+        if (Option.isSome(crl)) {
+          fetched.crls.push(crl.value);
+          resolved = true;
         }
       }
-      if (!resolved && (ocspUrl !== undefined || (profile?.crlUrls.length ?? 0) > 0)) {
+      if (!resolved && (ocspUrl !== undefined || crlUrl !== undefined)) {
         fetched.failures.add(index);
       }
     }
@@ -444,24 +481,24 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
   return {
     ...fetched,
     fetchedAt: new Date(yield* Clock.currentTimeMillis),
+    remaining,
   } satisfies FetchedEvidence;
 });
 
 type SignatureContext = {
   readonly index: number;
+  readonly pdf: Uint8Array;
+  readonly sha256: string;
   readonly verification: PdfSignatureVerification;
   readonly evidence: SignatureEvidence | undefined;
   readonly changes: PdfCoreRevisionChanges | undefined;
   readonly fields: PdfCoreSignatureFields;
+  readonly fieldNames: ReadonlyArray<string>;
   readonly revisions: ReadonlyArray<number>;
-  readonly byteLength: number;
   readonly validatedAt: Date;
-  readonly anchors: ReadonlyArray<TrustAnchor>;
   readonly anchorDigests: ReadonlyMap<string, TrustAnchor>;
   readonly anchorSubjects: ReadonlySet<string>;
   readonly fetched: FetchedEvidence | undefined;
-  readonly mode: ValidationMode;
-  readonly rubricNames: ReadonlySet<string>;
 };
 
 const signatureReport = Effect.fn("validation.signature")(function* (
@@ -520,11 +557,8 @@ const signatureReport = Effect.fn("validation.signature")(function* (
           : "validationTime",
   };
 
-  const report =
-    evidence === undefined
-      ? undefined
-      : Option.getOrUndefined(yield* inspectCms(services.codecs, evidence.cms, bestSignatureTime));
-  const signerReport: SignerReport | undefined = report?.signer;
+  const signerReport = evidence?.signerReport;
+  const isSignature = verification.kind === "signature";
 
   const integrity: SignatureValidation["integrity"] = {
     status:
@@ -533,37 +567,64 @@ const signatureReport = Effect.fn("validation.signature")(function* (
         : verification.integrity === "unsupported"
           ? "unsupported"
           : "broken",
+    ...(evidence === undefined
+      ? {}
+      : {
+          byteRange: [
+            evidence.byteRange[0],
+            evidence.byteRange[1],
+            evidence.byteRange[2],
+            evidence.byteRange[3],
+          ],
+          ...(evidence.subFilter === undefined ? {} : { subFilter: evidence.subFilter }),
+        }),
     ...(signerReport?.digest === undefined ? {} : { digestAlgorithm: signerReport.digest }),
   };
   if (verification.coverage.kind === "invalid") issues.push("byteRangeInvalid");
-  else if (verification.integrity === "unsupported") issues.push("unsupportedSignatureFormat");
+  else if (!isSignature) {
+    const stamp = verification.timestampEvidence;
+    issues.push(
+      stamp.kind === "verified"
+        ? "documentTimestampValid"
+        : stamp.kind === "unverified"
+          ? stamp.reason === "tsaTrustMissing"
+            ? "chainUntrusted"
+            : "signatureMismatch"
+          : "signatureDataMalformed",
+    );
+  } else if (verification.integrity === "unsupported") issues.push("unsupportedSignatureFormat");
   else if (verification.integrity === "invalid") {
     issues.push(
       evidence === undefined
-        ? verification.kind === "documentTimestamp"
-          ? "documentTimestampInvalid"
-          : "signatureDataMalformed"
+        ? "signatureDataMalformed"
         : evidence.outcome === "digestMismatch"
           ? "digestMismatch"
           : "signatureMismatch",
     );
   }
 
+  const signerDer = signerReport?.certificate;
+  const poolDers = [
+    ...(evidence?.cmsCertificates ?? []),
+    ...(evidence?.certificates ?? []),
+    ...(context.fetched?.certificates ?? []),
+  ];
+  const pathDers = evidence?.certificatePath ?? [];
+  const described = yield* describeCertificates(services.codecs, services.digest, [
+    ...(signerDer === undefined ? [] : [signerDer]),
+    ...poolDers,
+    ...pathDers,
+  ]);
+  const signerOffset = signerDer === undefined ? 0 : 1;
   const signerDetails =
-    signerReport?.certificate === undefined
-      ? undefined
-      : yield* describeCertificate(services.codecs, services.digest, signerReport.certificate);
-  const pool = yield* Effect.forEach(
-    [
-      ...(report?.certificates ?? []),
-      ...(evidence?.certificates ?? []),
-      ...(context.fetched?.certificates ?? []),
-    ],
-    (der) => describeCertificate(services.codecs, services.digest, der),
-  ).pipe(Effect.map((entries) => entries.flatMap((entry) => (entry === undefined ? [] : [entry]))));
-  const trustedPath = yield* Effect.forEach(evidence?.certificatePath ?? [], (der) =>
-    describeCertificate(services.codecs, services.digest, der),
-  ).pipe(Effect.map((entries) => entries.flatMap((entry) => (entry === undefined ? [] : [entry]))));
+    signerDer === undefined ? undefined : described.byDigest.get(described.digests[0] ?? "");
+  const resolveList = (start: number, length: number) =>
+    described.digests.slice(start, start + length).flatMap((digestHex) => {
+      const details = described.byDigest.get(digestHex);
+      return details === undefined ? [] : [details];
+    });
+  const pool = resolveList(signerOffset, poolDers.length);
+  const trustedPath = resolveList(signerOffset + poolDers.length, pathDers.length);
   const anchorDetails = trustedPath.at(-1);
   const anchor =
     anchorDetails === undefined ? undefined : context.anchorDigests.get(anchorDetails.sha256);
@@ -585,15 +646,13 @@ const signatureReport = Effect.fn("validation.signature")(function* (
     ),
   );
 
-  const isSignature = verification.kind === "signature";
   const intact = verification.integrity === "valid";
   if (isSignature && intact) {
     if (signerDetails === undefined) issues.push("signerCertificateMissing");
     else if (!trusted) {
-      const candidates = displayChain(signerDetails, pool);
-      const top = candidates.at(-1);
+      const top = shownChain.at(-1);
       const forged =
-        candidates.some(
+        shownChain.some(
           (details) =>
             context.anchorSubjects.has(details.info.subject.raw) &&
             !context.anchorDigests.has(details.sha256),
@@ -605,7 +664,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
       issues.push(
         forged
           ? "forgedTrustAnchor"
-          : pathFailureCode(evidence?.pathFailure, candidates, bestSignatureTime, proven),
+          : pathFailureCode(evidence?.pathFailure, shownChain, bestSignatureTime, proven),
       );
     }
   }
@@ -744,6 +803,9 @@ const signatureReport = Effect.fn("validation.signature")(function* (
     changes: [],
     pageContentChanged: false,
   };
+  if (changes === undefined && verification.coverage.kind !== "invalid" && intact) {
+    issues.push("unknownChangesAfterSigning");
+  }
   if (changes !== undefined && verification.coverage.kind !== "invalid") {
     const classified = reportPolicy(
       {
@@ -753,6 +815,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
         docMdp: policyEntry?.docMdp ?? 2,
       },
       changes,
+      context.fieldNames,
     );
     const permitted = classified?.permittedChanges ?? [];
     const violations = classified?.violations ?? [];
@@ -760,7 +823,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
       ...permitted.map((change) => ({ change, permitted: true })),
       ...violations.map((change) => ({ change, permitted: false })),
     ];
-    const grouped = groupChanges(entries, context.revisions, context.rubricNames);
+    const grouped = groupChanges(entries, context.revisions);
     const forbidden = violations.length > 0 || changes.pageContentChanged;
     modifications = {
       ...(policyEntry?.docMdp === undefined ? {} : { docMdp: policyEntry.docMdp }),
@@ -780,7 +843,6 @@ const signatureReport = Effect.fn("validation.signature")(function* (
       );
     }
     if (permitted.length > 0) issues.push("permittedChangesAfterSigning");
-    if (grouped.some(({ category }) => category === "rubric")) issues.push("rubricsAfterSigning");
   }
   if (laterRevisions > 0) issues.push("laterRevisions");
 
@@ -795,10 +857,18 @@ const signatureReport = Effect.fn("validation.signature")(function* (
   const selfContained = missing.every((item) => item === "archiveTimestamp");
   if (isSignature && intact && trusted && !selfContained) issues.push("ltvIncomplete");
 
-  if (verification.kind === "documentTimestamp" && verification.integrity === "valid") {
-    issues.push("documentTimestampValid");
-  }
   if (isSignature && issues.length === 0 && intact) issues.push("signatureIntact");
+
+  const revisionSha256 =
+    revisionEnd === undefined || integrity.status !== "intact"
+      ? undefined
+      : revisionEnd === context.pdf.byteLength
+        ? context.sha256
+        : Hex.encode(
+            yield* services.digest
+              .digest(Digest.sha256, context.pdf.subarray(0, revisionEnd))
+              .pipe(Effect.orDie),
+          );
 
   const unique = [...new Set(issues)].map(issue);
   const icpBrasilType =
@@ -815,6 +885,10 @@ const signatureReport = Effect.fn("validation.signature")(function* (
         ? undefined
         : "simple";
 
+  const verdict = decide(
+    unique,
+    verification.kind === "documentTimestamp" ? "documentTimestampValid" : "signatureIntact",
+  );
   return {
     index: context.index,
     kind: verification.kind,
@@ -822,18 +896,15 @@ const signatureReport = Effect.fn("validation.signature")(function* (
     ...(widget?.page === undefined || widget.rect === undefined
       ? {}
       : { widget: { page: widget.page, rect: widget.rect } }),
-    verdict: decide(
-      unique,
-      verification.kind === "documentTimestamp" ? "documentTimestampValid" : "signatureIntact",
-    ),
+    verdict,
     ...(signerDetails === undefined
       ? {}
       : {
           signer: {
-            name: signerDetails.info.subject.commonName,
+            name: maskName(signerDetails.info.subject.commonName),
             holderKind: signerDetails.info.holderKind,
             ...signerDocument(cpf, cnpj),
-            organization: signerDetails.info.subject.organization,
+            organization: maskName(signerDetails.info.subject.organization),
             email:
               signerDetails.info.subjectAltName
                 ?.split(", ")
@@ -848,7 +919,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
       ? { status: "trusted", anchor: anchor.id, anchorKind: anchor.kind }
       : { status: "untrusted" },
     ...(policy === undefined ? {} : { policy }),
-    ...(legalLevel === undefined ? {} : { legalLevel }),
+    ...(legalLevel === undefined || verdict.status === "invalid" ? {} : { legalLevel }),
     time,
     integrity,
     coverage: {
@@ -860,6 +931,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
             : "invalid",
       ...(revisionIndex === undefined || revisionIndex < 0 ? {} : { revisionIndex }),
       ...(revisionEnd === undefined ? {} : { revisionEnd }),
+      ...(revisionSha256 === undefined ? {} : { revisionSha256 }),
       ...(verification.coverage.bytesAfter === undefined
         ? {}
         : { bytesAfter: verification.coverage.bytesAfter }),
@@ -886,7 +958,6 @@ const revisionTimeline = (
   revisions: ReadonlyArray<number>,
   changes: PdfCoreRevisionChanges | undefined,
   signatures: ReadonlyArray<SignatureValidation>,
-  rubricNames: ReadonlySet<string>,
 ): ValidationRevision[] => {
   const forbidden = new Set(
     signatures.flatMap(({ modifications }) =>
@@ -910,7 +981,7 @@ const revisionTimeline = (
     const counts = new Map<RevisionEvent["kind"], number>();
     for (const change of changes?.changes ?? []) {
       if (change.revisionEnd !== end) continue;
-      const category = changeCategory(change.kind, rubricNames, change.fieldNames);
+      const category = changeCategory(change.kind);
       const kind = Match.value(category).pipe(
         Match.withReturnType<RevisionEvent["kind"] | undefined>(),
         Match.whenOr("signature", "documentTimestamp", () => undefined),
@@ -958,8 +1029,9 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   checkpoint: Parameters<typeof readVerification>[4],
   input: unknown,
   services: VerificationServices,
+  trustIndex: Effect.Effect<TrustIndex>,
   store: TrustStore["Service"],
-  network: Omit<Network, "timeoutMillis"> | undefined,
+  network: Omit<Network, "timeoutMillis" | "hosts"> | undefined,
 ) {
   const options = yield* Schema.decodeUnknownEffect(ValidationOptionsSchema)(input).pipe(
     Effect.mapError(
@@ -971,19 +1043,12 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   }
   const validatedAt = options.at ?? new Date(yield* Clock.currentTimeMillis);
   const sha256 = Hex.encode(yield* services.digest.digest(Digest.sha256, pdf).pipe(Effect.orDie));
-  const anchors = store.anchors;
-  const anchorDigests = new Map(anchors.map((anchor) => [anchor.sha256, anchor]));
-  const roots = anchors.map(({ certificate }) => certificate);
-  const anchorSubjects = new Set(
-    (yield* Effect.forEach(roots, (der) =>
-      describeCertificate(services.codecs, services.digest, der),
-    )).flatMap((details) => (details === undefined ? [] : [details.info.subject.raw])),
-  );
-  const verifyOptions = { trust: roots, tsaTrust: roots, at: validatedAt };
   const signing = yield* source.pipe(Effect.option);
   if (Option.isNone(signing)) {
     return unreadableReport(sha256, pdf.byteLength, validatedAt, options.mode, store);
   }
+  const { roots, anchorDigests, anchorSubjects } = yield* trustIndex;
+  const verifyOptions = { trust: roots, tsaTrust: roots, at: validatedAt };
   const first = yield* readVerification(
     signing.value,
     services,
@@ -999,7 +1064,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   if (options.mode === "online" && network !== undefined) {
     const timeoutMillis = Duration.toMillis(options.network?.timeout ?? DEFAULT_TIMEOUT);
     fetched = yield* fetchOnline(
-      { ...network, timeoutMillis },
+      { ...network, timeoutMillis, hosts: options.network?.hosts },
       services,
       pass.evidence,
       options.network?.maxFetches ?? DEFAULT_MAX_FETCHES,
@@ -1021,18 +1086,19 @@ const validatePdf = Effect.fn("validation.validate")(function* (
       if (Result.isSuccess(second)) {
         pass = second.success;
         const more = yield* fetchOnline(
-          { ...network, timeoutMillis },
+          { ...network, timeoutMillis, hosts: options.network?.hosts },
           services,
           pass.evidence,
-          options.network?.maxFetches ?? DEFAULT_MAX_FETCHES,
+          fetched.remaining,
           validatedAt,
         );
         fetched = {
           certificates: fetched.certificates,
           ocsp: [...fetched.ocsp, ...more.ocsp],
           crls: [...fetched.crls, ...more.crls],
-          failures: more.failures,
+          failures: new Set([...fetched.failures, ...more.failures]),
           fetchedAt: more.fetchedAt,
+          remaining: more.remaining,
         };
       }
     }
@@ -1043,51 +1109,27 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     firstEnd === undefined
       ? undefined
       : Option.getOrUndefined(yield* signing.value.changes(firstEnd).pipe(Effect.option));
-  const rubricNames = new Set<string>();
+  const fieldNames = pass.fields.fields.map(({ name }) => name);
   const signatures = yield* Effect.forEach(pass.signatures, (verification, index) =>
-    Effect.gen(function* () {
-      const end = verification.coverage.revisionEnd;
-      const changes =
-        end === undefined
-          ? undefined
-          : Option.getOrUndefined(yield* signing.value.changes(end).pipe(Effect.option));
-      return yield* signatureReport(
-        {
-          index,
-          verification,
-          evidence: pass.evidence[index],
-          changes,
-          fields: pass.fields,
-          revisions,
-          byteLength: pdf.byteLength,
-          validatedAt,
-          anchors,
-          anchorDigests,
-          anchorSubjects,
-          fetched,
-          mode: options.mode,
-          rubricNames,
-        },
-        services,
-      );
-    }),
+    signatureReport(
+      {
+        index,
+        pdf,
+        sha256,
+        verification,
+        evidence: pass.evidence[index],
+        changes: pass.changes[index],
+        fields: pass.fields,
+        fieldNames,
+        revisions,
+        validatedAt,
+        anchorDigests,
+        anchorSubjects,
+        fetched,
+      },
+      services,
+    ),
   );
-  const hashed = yield* Effect.forEach(signatures, (signature) => {
-    const end = signature.coverage.revisionEnd;
-    if (end === undefined || signature.integrity.status !== "intact") {
-      return Effect.succeed(signature);
-    }
-    const revisionSha256 =
-      end === pdf.byteLength
-        ? Effect.succeed(sha256)
-        : services.digest
-            .digest(Digest.sha256, pdf.subarray(0, end))
-            .pipe(Effect.orDie, Effect.map(Hex.encode));
-    return Effect.map(revisionSha256, (value) => ({
-      ...signature,
-      coverage: { ...signature.coverage, revisionSha256: value },
-    }));
-  });
   const documentIssues: ValidationCode[] = [];
   const signed = signatures.filter(({ kind }) => kind === "signature");
   if (signed.length === 0) documentIssues.push("noSignatures");
@@ -1110,7 +1152,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     verdict.status === "valid" ? [] : [issue(verdict.reason)],
   );
   const verdict = decide([...issues, ...signatureIssues], "signatureIntact");
-  return yield* Schema.decodeUnknownEffect(ValidationReport)({
+  return {
     format: "signature-kit/validation-report",
     version: VALIDATION_REPORT_VERSION,
     document: { sha256, byteLength: pdf.byteLength, revisionCount: revisions.length },
@@ -1118,10 +1160,10 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     mode: options.mode,
     trustStore: { id: store.id, version: store.version },
     verdict,
-    signatures: hashed,
-    revisions: revisionTimeline(revisions, allChanges, signatures, rubricNames),
+    signatures,
+    revisions: revisionTimeline(revisions, allChanges, signatures),
     issues,
-  } satisfies ValidationReport).pipe(Effect.orDie);
+  } satisfies ValidationReport;
 });
 
 export class DocumentValidation extends Context.Service<
@@ -1149,6 +1191,19 @@ export const documentValidationLayer = Layer.effect(
       digest: yield* Digest.Digest,
       signature: yield* Signature.Signature,
     };
+    const trustIndex = yield* Effect.cached(
+      Effect.gen(function* () {
+        const roots = store.anchors.map(({ certificate }) => certificate);
+        const anchorDigests = new Map(store.anchors.map((anchor) => [anchor.sha256, anchor]));
+        const subjects = yield* Effect.forEach(roots, (der) =>
+          services.codecs.certificate(der).pipe(Effect.option),
+        );
+        const anchorSubjects = new Set(
+          subjects.flatMap((info) => (Option.isSome(info) ? [info.value.subject.raw] : [])),
+        );
+        return { store, roots, anchorDigests, anchorSubjects } satisfies TrustIndex;
+      }),
+    );
     const fetcher = yield* Effect.serviceOption(EvidenceFetcher);
     const network = Option.isNone(fetcher)
       ? undefined
@@ -1164,7 +1219,16 @@ export const documentValidationLayer = Layer.effect(
           }),
         };
     const unreadable = (pdf: Uint8Array, options: ValidationOptions) =>
-      validatePdf(pdf, Effect.fail("unreadable"), undefined, options, services, store, network);
+      validatePdf(
+        pdf,
+        Effect.fail("unreadable"),
+        undefined,
+        options,
+        services,
+        trustIndex,
+        store,
+        network,
+      );
     const validate = Effect.fn("validation.document")(function* (
       revision: RevisionRef,
       options: ValidationOptions,
@@ -1179,6 +1243,7 @@ export const documentValidationLayer = Layer.effect(
             bytes.hash.checkpoint,
             options,
             services,
+            trustIndex,
             store,
             network,
           ),
