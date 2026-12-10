@@ -44,7 +44,7 @@ export type Truth = Bool<"formal">;
 export const exactRational = (value: number) => {
   let numerator = value;
   let denominator = 1n;
-  while (!Number.isInteger(numerator)) {
+  while (Number.isFinite(numerator) && !Number.isInteger(numerator)) {
     numerator *= 2;
     denominator *= 2n;
   }
@@ -80,7 +80,8 @@ export const modelNumber = (model: Model<"formal">, term: Real): number => {
   const [numerator = Number.NaN, denominator = 1] = (text.match(/\d+(?:\.\d+)?/gu) ?? []).map(
     Number,
   );
-  return ((text.startsWith("(-") ? -1 : 1) * numerator) / denominator;
+  const sign = (text.match(/\(-/gu)?.length ?? 0) % 2 === 1 ? -1 : 1;
+  return (sign * numerator) / denominator;
 };
 
 export type Verdict =

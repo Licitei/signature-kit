@@ -40,7 +40,7 @@ jobs:
           rust=true
           if [[ "$EVENT" == "pull_request" ]]; then
             if files="$(gh api --paginate "repos/$REPO/pulls/$PULL_REQUEST/files" --jq '.[].filename')"; then
-              if ! grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|\.github/)' <<<"$files"; then
+              if ! grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|\.github/|tooling/formal/kani)' <<<"$files"; then
                 rust=false
               fi
             fi
