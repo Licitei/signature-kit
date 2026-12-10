@@ -64,22 +64,14 @@ const cases = LetterheadDesign.literals.flatMap((design) =>
   brandNames.map((brand) => ({ design, brand })),
 );
 
-const artWithoutZones = new Set([
-  "topBand",
-  "photo",
-  "chapada",
-  "horizon",
-  "stipple",
-  "bitmap",
-  "scanline",
-]);
+const artWithoutZones = new Set(["topBand", "photo", "horizon"]);
 const knownArtCollision = ({
   design,
   brand,
 }: {
   readonly design: string;
   readonly brand: string;
-}) => artWithoutZones.has(design) || (design === "minimal" && brand !== "noLogo");
+}) => artWithoutZones.has(design) || (design === "bitmap" && brand !== "noLogo");
 
 const plan = Effect.fn(function* (
   design: LetterheadDesign,

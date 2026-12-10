@@ -167,6 +167,8 @@ const contextOf = (
   return {
     pages,
     text: items,
+    rules: [],
+    images: [],
     textPages: [0, 1],
     textLimited: false,
     fields: [
