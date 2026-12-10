@@ -26,6 +26,7 @@ import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { signingCorpus } from "../../../tooling/testing/pdf-signing-benchmark.js";
 import { LocalClient, localClientLayer } from "../src/client.js";
 import { batchTelemetry } from "./batch-page.js";
+import { phase } from "./phase.js";
 
 const poolSize = inject("benchmarkWorkers");
 const plainWorker = (workers: number) => () =>
@@ -157,19 +158,6 @@ const memorySampler = Effect.gen(function* () {
     }),
   };
 });
-
-const phase =
-  (name: string, deadline: Duration.Input) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.timeoutOrElse({
-        duration: deadline,
-        orElse: () =>
-          Effect.die(
-            `Phase "${name}" exceeded ${Duration.format(Duration.fromInputUnsafe(deadline))}`,
-          ),
-      }),
-    );
 
 const now = Effect.sync(() => performance.now());
 const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -812,26 +800,26 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
   const result = await Effect.runPromise(
     Effect.gen(function* () {
       const measured = yield* Effect.scoped(program).pipe(
-        phase("measured program", "5 minutes"),
         Effect.provide(
           localClientLayer(plainWorker(poolSize), { requestTimeout: Duration.seconds(120) }),
         ),
+        phase("measured program", "5 minutes"),
       );
       const stages = yield* Effect.scoped(traced).pipe(
-        phase("traced stages", "2 minutes"),
         Effect.provide(
           localClientLayer(tracedWorker, { requestTimeout: Duration.seconds(120) }).pipe(
             Layer.provideMerge(batchTelemetry),
           ),
         ),
+        phase("traced stages", "2 minutes"),
       );
       const batchItems = yield* Effect.scoped(tracedBatches).pipe(
-        phase("traced batches", "2 minutes"),
         Effect.provide(
           localClientLayer(tracedWorker, { requestTimeout: Duration.seconds(120) }).pipe(
             Layer.provideMerge(batchTelemetry),
           ),
         ),
+        phase("traced batches", "2 minutes"),
       );
       const poolScaling = yield* scaling.pipe(phase("pool scaling", "3 minutes"));
       return {
@@ -965,6 +953,7 @@ it("compares vector badge and text-only signing in paired Chromium trials", asyn
       Effect.provide(
         localClientLayer(plainWorker(poolSize), { requestTimeout: Duration.seconds(120) }),
       ),
+      phase("badge comparison", "10 minutes"),
     ),
   );
   const json = JSON.stringify(results, null, 2);

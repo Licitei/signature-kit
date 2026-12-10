@@ -12,7 +12,7 @@ use crate::fontprog::{GlyphMetrics, parse_font_program};
 use crate::function::Function;
 use crate::glyph::parse_type1;
 use crate::inflate::{inflate, inflate_prefix};
-use crate::inspection::{InspectOptions, Limits};
+use crate::inspection::{Graphics, InspectOptions, Limits};
 use crate::jpeg_decode::{ColorTransform, Decoder};
 use crate::jpeg_transcode::transcode;
 use crate::layout::{self, TextOptions};
@@ -81,6 +81,11 @@ pub fn markdown(data: &[u8]) {
 pub fn inspect(data: &[u8]) {
     let bits = selector(data);
     let options = InspectOptions {
+        graphics: if bits & 16 == 16 {
+            Graphics::Collect
+        } else {
+            Graphics::Skip
+        },
         links: bits & 1 == 1,
         page_indexes: (bits & 8 == 8).then(|| vec![0, 1, 7]),
         runs: bits & 2 == 2,

@@ -15,6 +15,7 @@
   },
   "include": [
     "packages/**/__tests__/**/*.ts",
+    "tooling/formal/**/*.ts",
     "tooling/static-checks/**/*.ts",
     "tooling/testing/**/*.ts",
     "tooling/vitest/**/*.ts"

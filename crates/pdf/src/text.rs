@@ -13,7 +13,7 @@ use crate::document::{Document, Page, Transient};
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::font::{Font, Glyph, embedded_style, push_piece};
 use crate::fontprog::FontStyle;
-use crate::inspection::{Limits, TextItem};
+use crate::inspection::{Graphics, Limits, TextItem};
 use crate::object::{Dict, ObjRef, Object, Resolver as _};
 use crate::syntax::{ContentLexer, Operand};
 
@@ -425,6 +425,7 @@ struct Interpreter<'doc, 'data, 'scan> {
     forms: FormCache,
     generation: u32,
     glyphs: Vec<Glyph>,
+    images: Vec<[f64; 4]>,
     items: Vec<Run>,
     limits: &'doc Limits,
     max_depth: usize,
@@ -468,14 +469,22 @@ pub(crate) enum Reposition {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Capture {
+    pub graphics: Graphics,
     pub reposition: Reposition,
     pub skip_rulings: bool,
     pub split_style: bool,
     pub structure: bool,
 }
 
+impl Capture {
+    pub(crate) const fn collects_graphics(self) -> bool {
+        matches!(self.graphics, Graphics::Collect)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct PageContent {
+    pub images: Vec<[f64; 4]>,
     pub rulings: Vec<Ruling>,
     pub runs: Vec<Run>,
     pub text: String,
@@ -697,18 +706,7 @@ impl Interpreter<'_, '_, '_> {
             return Ok(());
         };
         if subtype != b"Form" {
-            match (self.scan.as_deref_mut(), reference) {
-                (Some(scan), _) if subtype == b"Image" => {
-                    scan.image(
-                        transformed_bounds(&state.ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64),
-                        self.clip,
-                    );
-                }
-                (None, Some(inner_reference)) => {
-                    let _: bool = self.skipped.insert(inner_reference);
-                }
-                _ => {}
-            }
+            self.paint_xobject(&subtype, reference, &state.ctm);
             return Ok(());
         }
         let Ok(resolved) = self.document.follow_transient(entry) else {
@@ -722,7 +720,11 @@ impl Interpreter<'_, '_, '_> {
             Some(data) => (Some(data), Vec::new()),
             None => match self.document.stream_data(stream) {
                 Ok(data) => match reference {
-                    Some(known) if self.scan.is_none() && scan_shows(&data) == Shows::Nothing => {
+                    Some(known)
+                        if self.scan.is_none()
+                            && !self.capture.collects_graphics()
+                            && scan_shows(&data) == Shows::Nothing =>
+                    {
                         let _: bool = self.skipped.insert(known);
                         (None, data)
                     }
@@ -757,7 +759,7 @@ impl Interpreter<'_, '_, '_> {
         let mut inner_state = state.clone();
         inner_state.ctm = multiply(&form_matrix, &state.ctm);
         let outer_clip = self.clip;
-        if self.capture.structure
+        if (self.capture.structure || self.capture.collects_graphics())
             && let Some(bounds) = stream
                 .dict
                 .get(b"BBox")
@@ -1044,6 +1046,24 @@ impl Interpreter<'_, '_, '_> {
         graphics(scan, code, curves)
     }
 
+    fn paint_xobject(&mut self, subtype: &[u8], reference: Option<ObjRef>, ctm: &Matrix) {
+        if subtype == b"Image" {
+            self.push_image(ctm);
+        }
+        match (self.scan.as_deref_mut(), reference) {
+            (Some(scan), _) if subtype == b"Image" => {
+                scan.image(
+                    transformed_bounds(ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64),
+                    self.clip,
+                );
+            }
+            (None, Some(inner_reference)) if !self.capture.collects_graphics() => {
+                let _: bool = self.skipped.insert(inner_reference);
+            }
+            _ => {}
+        }
+    }
+
     fn path_operator(
         &mut self,
         code: u32,
@@ -1051,7 +1071,7 @@ impl Interpreter<'_, '_, '_> {
         state: &GState,
         path: &mut PathBuilder,
     ) -> bool {
-        if !self.capture.structure {
+        if !self.capture.structure && !self.capture.collects_graphics() {
             return false;
         }
         match code {
@@ -1161,7 +1181,8 @@ impl Interpreter<'_, '_, '_> {
                 step_y = 0.0_f64;
             }
             let end = at(pen_x + step_x, pen_y + step_y);
-            let in_form = usable && !self.clip.is_some_and(|clip| outside(bounds, clip));
+            let in_form = usable
+                && !(self.capture.structure && self.clip.is_some_and(|clip| outside(bounds, clip)));
             if DIAGNOSTICS {
                 self.diagnose_glyph(glyph_text, in_form.then_some(bounds), state);
             } else if in_form {
@@ -1219,6 +1240,24 @@ impl Interpreter<'_, '_, '_> {
         Ok(())
     }
 
+    fn push_image(&mut self, ctm: &Matrix) {
+        if !self.capture.collects_graphics() || self.images.len() >= self.ruling_cap {
+            return;
+        }
+        let bounds = transformed_bounds(ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64);
+        let [x0, y0, x1, y1] = self.clip.map_or(bounds, |clip| {
+            [
+                bounds[0].max(clip[0]),
+                bounds[1].max(clip[1]),
+                bounds[2].min(clip[2]),
+                bounds[3].min(clip[3]),
+            ]
+        });
+        if x0 <= x1 && y0 <= y1 && [x0, y0, x1, y1].iter().all(|value| value.is_finite()) {
+            self.images.push([x0, y0, x1, y1]);
+        }
+    }
+
     fn push_ruling(&mut self, segment: [f64; 4], width: f64) {
         if self.rulings.len() >= self.ruling_cap {
             return;
@@ -1267,7 +1306,7 @@ impl Interpreter<'_, '_, '_> {
             .budget
             .checked_sub(data.len())
             .ok_or_else(|| Failure::limit("content streams exceed limit"))?;
-        if self.scan.is_none() {
+        if self.scan.is_none() && !self.capture.collects_graphics() {
             match scan_shows(data) {
                 Shows::Text => {}
                 Shows::Forms if scope.has_forms(self.document) => {}
@@ -1286,14 +1325,15 @@ impl Interpreter<'_, '_, '_> {
         while let Some(Ok(name)) = lexer.operator(&mut operands, MAX_OPERANDS) {
             let code = op(name);
             match code {
-                OP_END_IMAGE if self.scan.is_some() => {
-                    if lexer.take_inline_image().is_some()
-                        && let Some(scan) = self.scan.as_deref_mut()
-                    {
-                        scan.image(
-                            transformed_bounds(&state.ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64),
-                            self.clip,
-                        );
+                OP_END_IMAGE if self.scan.is_some() || self.capture.collects_graphics() => {
+                    if lexer.take_inline_image().is_some() {
+                        self.push_image(&state.ctm);
+                        if let Some(scan) = self.scan.as_deref_mut() {
+                            scan.image(
+                                transformed_bounds(&state.ctm, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64),
+                                self.clip,
+                            );
+                        }
                     }
                 }
                 OP_SAVE => {
@@ -1971,6 +2011,7 @@ pub(crate) fn interpret_content(
         items: Vec::new(),
         text: String::new(),
         glyphs: Vec::new(),
+        images: Vec::new(),
         decoded: String::new(),
         pending: PendingRun::default(),
         capture,
@@ -2020,6 +2061,7 @@ pub(crate) fn interpret_content(
         runs: interpreter.items,
         text: interpreter.text,
         rulings: interpreter.rulings,
+        images: interpreter.images,
     })
 }
 
@@ -2287,6 +2329,7 @@ mod tests {
         session: &mut Session,
     ) -> Outcome<PageContent> {
         let capture = Capture {
+            graphics: Graphics::Skip,
             reposition,
             structure: false,
             split_style: false,
@@ -2584,6 +2627,7 @@ mod tests {
         let document = Document::open(bytes, &limits).unwrap();
         let pages = document.pages().unwrap();
         let capture = Capture {
+            graphics: Graphics::Skip,
             reposition: Reposition::Split,
             structure: true,
             split_style: false,
@@ -2696,6 +2740,7 @@ mod tests {
         let document = Document::open(bytes, &limits).unwrap();
         let pages = document.pages().unwrap();
         let capture = Capture {
+            graphics: Graphics::Skip,
             reposition: Reposition::Split,
             structure: false,
             split_style: false,
@@ -2780,6 +2825,7 @@ mod tests {
         let document = Document::open(&bytes, &limits).unwrap();
         let pages = document.pages().unwrap();
         let capture = Capture {
+            graphics: Graphics::Skip,
             reposition: Reposition::Split,
             structure: true,
             split_style: false,
@@ -3248,6 +3294,7 @@ mod tests {
         inspect(
             bytes,
             &InspectOptions {
+                graphics: Graphics::Skip,
                 runs: false,
                 text: true,
                 links: false,
@@ -3477,5 +3524,127 @@ mod tests {
             "{:?}",
             item.rect
         );
+    }
+
+    fn image_object() -> String {
+        stream_object(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            "A",
+        )
+    }
+
+    fn graphics_pdf(content: &str) -> Vec<u8> {
+        page_pdf(
+            "<< /Font << /F1 5 0 R >> /XObject << /Im 6 0 R /X 7 0 R >> >>",
+            content,
+            &[
+                (5, HELVETICA.to_owned()),
+                (6, image_object()),
+                (
+                    7,
+                    stream_object(
+                        "/Type /XObject /Subtype /Form /BBox [0 0 50 50] /Resources << /XObject << /Im 6 0 R >> >>",
+                        "q 100 0 0 100 0 0 cm /Im Do Q 0 25 m 80 25 l S",
+                    ),
+                ),
+            ],
+        )
+    }
+
+    fn inspect_graphics(bytes: &[u8], graphics: Graphics) -> Inspection {
+        inspect(
+            bytes,
+            &InspectOptions {
+                graphics,
+                runs: false,
+                text: true,
+                links: false,
+                page_indexes: None,
+            },
+            &Limits::default(),
+        )
+        .unwrap()
+    }
+
+    fn page_graphics(content: &str) -> (Vec<[f64; 5]>, Vec<[f64; 4]>) {
+        let inspection = inspect_graphics(&graphics_pdf(content), Graphics::Collect);
+        let [page] = inspection.graphics.as_slice() else {
+            panic!("expected one graphics page");
+        };
+        assert_eq!(page.page_index, 0);
+        (page.rulings.clone(), page.images.clone())
+    }
+
+    #[test]
+    fn graphics_collect_stroked_lines_and_box_edges() {
+        let (rulings, images) = page_graphics("0.5 w 72 100 m 300 100 l S 10 10 100 50 re S");
+        let expected: [[f64; 5]; 5] = [
+            [72.0, 100.0, 300.0, 100.0, 0.5],
+            [10.0, 10.0, 110.0, 10.0, 0.5],
+            [10.0, 60.0, 110.0, 60.0, 0.5],
+            [10.0, 10.0, 10.0, 60.0, 0.5],
+            [110.0, 10.0, 110.0, 60.0, 0.5],
+        ];
+        assert_eq!(rulings, expected);
+        assert_eq!(images, Vec::<[f64; 4]>::new());
+    }
+
+    #[test]
+    fn graphics_treat_thin_filled_rects_as_lines() {
+        let (rulings, _) = page_graphics("72 200 228 1 re f 400 100 0.5 80 re f 10 10 40 40 re f");
+        let expected: [[f64; 5]; 2] = [
+            [72.0, 200.5, 300.0, 200.5, 1.0],
+            [400.25, 100.0, 400.25, 180.0, 0.5],
+        ];
+        assert_eq!(rulings, expected);
+    }
+
+    #[test]
+    fn graphics_collect_image_xobjects_and_inline_images() {
+        let (_, images) = page_graphics(
+            "q 100 0 0 50 20 30 cm /Im Do Q q 40 0 0 20 5 6 cm BI /W 1 /H 1 /BPC 8 /CS /G ID A EI Q",
+        );
+        let expected: [[f64; 4]; 2] = [[20.0, 30.0, 120.0, 80.0], [5.0, 6.0, 45.0, 26.0]];
+        assert_eq!(images, expected);
+    }
+
+    #[test]
+    fn graphics_follow_form_xobjects_and_clip_to_their_bbox() {
+        let (rulings, images) = page_graphics("q 1 0 0 1 200 300 cm /X Do Q");
+        let expected_images: [[f64; 4]; 1] = [[200.0, 300.0, 250.0, 350.0]];
+        let expected_rulings: [[f64; 5]; 1] = [[200.0, 325.0, 280.0, 325.0, 1.0]];
+        assert_eq!(images, expected_images);
+        assert_eq!(rulings, expected_rulings);
+    }
+
+    #[test]
+    fn graphics_apply_rotated_transforms() {
+        let (rulings, images) = page_graphics(
+            "q 0 1 -1 0 400 0 cm 100 50 m 300 50 l S Q q 0 50 -100 0 300 400 cm /Im Do Q",
+        );
+        let expected_rulings: [[f64; 5]; 1] = [[350.0, 100.0, 350.0, 300.0, 1.0]];
+        let expected_images: [[f64; 4]; 1] = [[200.0, 400.0, 300.0, 450.0]];
+        assert_eq!(rulings, expected_rulings);
+        assert_eq!(images, expected_images);
+    }
+
+    #[test]
+    fn graphics_cover_pages_without_text_and_leave_text_unchanged() {
+        let bytes = graphics_pdf(
+            "BT /F1 10 Tf 100 700 Td (Name) Tj ET q 1 0 0 1 200 300 cm /X Do Q 72 100 m 300 100 l S",
+        );
+        let plain = inspect_graphics(&bytes, Graphics::Skip);
+        let rich = inspect_graphics(&bytes, Graphics::Collect);
+        assert_eq!(plain.graphics, []);
+        assert_eq!(plain.text, rich.text);
+        assert_eq!(plain.pages, rich.pages);
+        let scan = "q 100 0 0 50 20 30 cm /Im Do Q";
+        let (rulings, images) = page_graphics(scan);
+        let expected: [[f64; 4]; 1] = [[20.0, 30.0, 120.0, 80.0]];
+        assert_eq!(rulings, Vec::<[f64; 5]>::new());
+        assert_eq!(images, expected);
+        let scanned = inspect_graphics(&graphics_pdf(scan), Graphics::Collect);
+        assert_eq!(scanned.text.len(), 1);
+        assert_eq!(scanned.graphics.len(), 1);
     }
 }

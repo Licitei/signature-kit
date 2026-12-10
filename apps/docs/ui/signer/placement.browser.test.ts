@@ -61,6 +61,44 @@ const composeContract = withClient(
   }),
 );
 
+const holderName = "SignatureKit synthetic e-CPF";
+
+const Signatories = pdfComponent({
+  name: "PlacementSignatories",
+  props: Schema.Struct({}),
+  model: Schema.Struct({}),
+  message: Schema.Never,
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    h.document(
+      h.page.children(
+        h.text.children(body),
+        h.text.children(body),
+        h.view.style({ height: 90 }),
+        h.view.style({ width: 220, borderTopWidth: 0.8, borderColor: "ink" }),
+        h.text.children("Maria Aparecida Souza"),
+        h.text.children("Contratada"),
+        h.view.style({ height: 110 }),
+        h.view.style({ width: 220, borderTopWidth: 0.8, borderColor: "ink" }),
+        h.text.children(holderName),
+        h.text.children("Contratante"),
+      ),
+    ),
+});
+
+const composeSignatories = withClient(
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const document = yield* renderDocument(Signatories, {});
+    const revision = yield* client.composePdf({ document });
+    const bytes = yield* client.exportDocument(revision.handle);
+    const context = yield* client.pdfPlacementContext(revision);
+    return { bytes, context };
+  }),
+);
+
 const signedField = (bytes: Uint8Array) =>
   withClient(
     Effect.gen(function* () {
@@ -252,7 +290,7 @@ it("drags, snaps, resizes and signs where the stamp is shown", async () => {
         const { zoom } = screen(panel, page);
         yield* dragMarker(panel, page, {
           x: (lineView.x + lineView.width / 2 + 6) * zoom,
-          y: (lineView.y + lineView.height * 0.8 - height / 2 - 4) * zoom,
+          y: (lineView.y + lineView.height * 0.8 - height / 2 + 2) * zoom,
         });
         yield* Effect.promise(() =>
           expect
@@ -320,6 +358,114 @@ it("drags, snaps, resizes and signs where the stamp is shown", async () => {
             .map((field) => field.name)
             .toSorted(),
         ).toEqual(["SignatureKit-2", "SignatureKit-3"]);
+      }),
+    ).pipe(Effect.timeout("240 seconds")),
+  );
+}, 245000);
+
+const ruleLines = (context: PlacementContext) =>
+  context.rules
+    .filter((rule) => rule.rect[2] - rule.rect[0] >= 150 && rule.rect[3] - rule.rect[1] <= 3)
+    .toSorted((left, right) => right.rect[1] - left.rect[1]);
+
+const markerOf = (panel: HTMLElement) => panel.querySelector<HTMLElement>("[data-signer-marker]");
+
+const boxOf = (value: string | undefined, name: string): PlacementBox => {
+  const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = required(value, name).split(" ").map(Number);
+  return [x0, y0, x1, y1];
+};
+
+const expectOnLine = (stamp: PlacementBox, line: PlacementBox) => {
+  expect((stamp[0] + stamp[2]) / 2).toBeCloseTo((line[0] + line[2]) / 2, 1);
+  expect(Math.abs(stamp[1] - line[3])).toBeLessThanOrEqual(4);
+  expect(stamp[1]).toBeGreaterThanOrEqual(line[1]);
+};
+
+it("places the certificate holder on the line captioned with their name and signs there", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const [pfx, composed] = yield* Effect.all([
+          Effect.promise(() => load(ecpfUrl)),
+          composeSignatories,
+        ]);
+        const [other, holder] = ruleLines(composed.context);
+        const otherLine = required(other, "first signature line").rect;
+        const holderLine = required(holder, "holder signature line").rect;
+        const host = yield* mount("/assine-documentos-gratis");
+        yield* waitFor(() => host.querySelector("[data-signer]"), 30000);
+        const panel = required(host.querySelector<HTMLElement>("[data-signer]"), "signer");
+        const complete = required(
+          Array.from(panel.querySelectorAll<HTMLElement>('[role="tab"]')).find((tab) =>
+            tab.textContent?.includes("Completa"),
+          ),
+          "Completa tab",
+        );
+        yield* Effect.promise(() =>
+          expect
+            .poll(async () => {
+              if (complete.getAttribute("aria-selected") !== "true")
+                await userEvent.click(complete);
+              return panel.querySelector('section[aria-label="Posição e carimbo"]') !== null;
+            })
+            .toBe(true),
+        );
+        choose(panel.querySelector<HTMLInputElement>("#signer-documents"), [
+          new File([new Uint8Array(composed.bytes)], "partes.pdf", { type: "application/pdf" }),
+        ]);
+        yield* waitFor(() => markerOf(panel)?.querySelector("[data-signer-auto]"));
+        expect(
+          markerOf(panel)?.querySelector("[data-signer-auto]")?.getAttribute("data-signer-auto"),
+        ).toBe("documentOrder");
+        expectOnLine(rectOf(panel), otherLine);
+
+        yield* loadCertificate(panel, pfx);
+        const automatic = required(
+          Array.from(panel.querySelectorAll<HTMLButtonElement>("button")).find(
+            (button) => button.textContent?.trim() === "Posicionar automaticamente",
+          ),
+          "automatic placement button",
+        );
+        yield* Effect.promise(() => userEvent.click(automatic));
+        yield* Effect.promise(() =>
+          expect
+            .poll(() =>
+              markerOf(panel)
+                ?.querySelector("[data-signer-auto]")
+                ?.getAttribute("data-signer-auto"),
+            )
+            .toBe("nameMatch"),
+        );
+        const stamp = rectOf(panel);
+        expectOnLine(stamp, holderLine);
+        const badge = required(
+          markerOf(panel)?.querySelector<HTMLElement>("[data-signer-auto]"),
+          "confidence badge",
+        );
+        expect(badge.textContent).toMatch(/^\d{1,3}% · pelo nome$/u);
+        expect(badge.getBoundingClientRect().width).toBeGreaterThan(0);
+        expect(statusOf(panel)).toContain("Posicionado automaticamente");
+        expect(statusOf(panel)).not.toContain("Sobrepõe texto do documento");
+        const ghost = required(
+          panel.querySelector<HTMLElement>('[data-signer-ghost="1"]'),
+          "ghost of the second signer",
+        );
+        expect(ghost.textContent).toMatch(/^Signatário 2 · \d{1,3}%$/u);
+        expectOnLine(boxOf(ghost.dataset.signerRect, "ghost rect"), otherLine);
+        yield* waitReady(panel);
+
+        const signed = yield* signedDownload(panel);
+        const result = yield* signedField(signed);
+        expect(result.verification.signatures).toHaveLength(1);
+        expect(result.verification.signatures[0]?.integrity).toBe("valid");
+        const widget = required(
+          result.fields.find((field) => field.name === "SignatureKit" && field.signed),
+          "signed widget",
+        );
+        expect(widget.page).toBe(0);
+        widget.rect.forEach((value, index) => {
+          expect(Math.abs(value - (stamp[index] ?? Number.NaN))).toBeLessThanOrEqual(0.01);
+        });
       }),
     ).pipe(Effect.timeout("240 seconds")),
   );

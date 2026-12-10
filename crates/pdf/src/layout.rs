@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use crate::columns::regions;
 use crate::document::{Document, Page, PageRequest, borrow_pages};
 use crate::failure::{Failure, FailureCode, Outcome};
-use crate::inspection::Limits;
 use crate::inspection::LinkInfo;
+use crate::inspection::{Graphics, Limits};
 use crate::markdown::{
     MdBlock, MdItem, MdLine, MdRun, Words, body_size, document_metrics, join_pages, page_blocks,
     push_run_text, render_page,
@@ -1890,6 +1890,7 @@ fn single_page(
     mode: Mode,
 ) -> Outcome<PageLayout> {
     let capture = Capture {
+        graphics: Graphics::Skip,
         reposition: Reposition::Split,
         structure: true,
         split_style: mode.markdown,

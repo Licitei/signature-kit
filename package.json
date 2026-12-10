@@ -17,7 +17,10 @@
     "typecheck:docs": "nx run @signature-kit/docs:types:check --excludeTaskDependencies",
     "test:rust": "cargo test --workspace --locked && cargo test -p signature-kit-compose --all-features --locked",
     "test": "bun run test:rust && bun run test:unit",
-    "test:unit": "bun run --cwd apps/docs build && vitest run --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*' --exclude '**/*.performance.test.*'",
+    "test:unit": "bun run --cwd apps/docs build && vitest run --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*' --exclude '**/*.performance.test.*' --exclude '**/*.formal.test.*'",
+    "test:formal": "bun run test:formal:ts && bun run test:formal:rust",
+    "test:formal:ts": "vitest run --config tooling/vitest/formal.config.ts",
+    "test:formal:rust": "sh tooling/formal/kani.sh",
     "test:integration:browser": "bun run test:integration:browser:packages && bun run test:integration:browser:docs",
     "test:integration:browser:packages": "sh tooling/vitest/with-loopback-network.sh vitest run --no-file-parallelism --config tooling/vitest/browser.config.ts packages",
     "test:integration:browser:docs": "sh tooling/vitest/with-loopback-network.sh vitest run --no-file-parallelism --config apps/docs/vitest.browser.config.ts apps/docs",
@@ -76,7 +79,8 @@
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "vite": "8.3.5",
     "vitest": "^5.0.5",
-    "yaml": "2.9.1"
+    "yaml": "2.9.1",
+    "z3-solver": "5.4.1"
   },
   "overrides": {
     "@effect/ui": "file:apps/docs/vendor/effect-ui-9a74c8278e18.tgz",
