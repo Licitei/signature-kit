@@ -13,7 +13,9 @@ use std::collections::{HashMap, HashSet};
 use crate::encryption::Encryption;
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::filters;
-use crate::inspection::{InspectOptions, Inspection, Limits, LinkInfo, PageInfo, PageText};
+use crate::inspection::{
+    Graphics, InspectOptions, Inspection, Limits, LinkInfo, PageGraphics, PageInfo, PageText,
+};
 use crate::lazy::Sparse;
 use crate::object::{Dict, ObjRef, Object, Resolver, Stream};
 use crate::syntax::{
@@ -2110,7 +2112,7 @@ pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outco
     if options.links {
         inspection.links = document.links(&pages)?;
     }
-    if options.text {
+    if options.text || options.graphics == Graphics::Collect {
         let selected = select_pages(pages.len(), options.page_indexes.as_deref())?;
         let mut total_items = 0_usize;
         let mut total_bytes = 0_usize;
@@ -2120,6 +2122,7 @@ pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outco
                 continue;
             };
             let capture = Capture {
+                graphics: options.graphics,
                 reposition: if options.runs {
                     Reposition::SplitGapped
                 } else {
@@ -2129,7 +2132,24 @@ pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outco
                 structure: false,
                 skip_rulings: false,
             };
-            let content = extract_content(&document, page, limits, capture, &mut session)?;
+            let mut content = extract_content(&document, page, limits, capture, &mut session)?;
+            let page_index = u32::try_from(position)
+                .ok()
+                .ok_or_else(Failure::page_out_of_range)?;
+            if options.graphics == Graphics::Collect {
+                inspection.graphics.push(PageGraphics {
+                    page_index,
+                    rulings: content
+                        .rulings
+                        .iter()
+                        .map(|ruling| [ruling.x0, ruling.y0, ruling.x1, ruling.y1, ruling.width])
+                        .collect(),
+                    images: mem::take(&mut content.images),
+                });
+            }
+            if !options.text {
+                continue;
+            }
             let items = content.items();
             if items.len() > limits.max_items_per_page {
                 return Err(Failure::limit("page text items exceed limit"));
@@ -2144,12 +2164,7 @@ pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outco
             if total_bytes > limits.max_text_bytes {
                 return Err(Failure::limit("text bytes exceed limit"));
             }
-            inspection.text.push(PageText {
-                page_index: u32::try_from(position)
-                    .ok()
-                    .ok_or_else(Failure::page_out_of_range)?,
-                items,
-            });
+            inspection.text.push(PageText { items, page_index });
         }
     }
     Ok(inspection)
@@ -2334,6 +2349,7 @@ mod tests {
         inspect(
             bytes,
             &InspectOptions {
+                graphics: Graphics::Skip,
                 runs: false,
                 text: true,
                 links: true,
@@ -2465,6 +2481,7 @@ mod tests {
             let inspection = inspect(
                 &bytes,
                 &InspectOptions {
+                    graphics: Graphics::Skip,
                     runs,
                     text: true,
                     links: false,
@@ -2513,6 +2530,7 @@ mod tests {
         let inspection = inspect(
             &bytes,
             &InspectOptions {
+                graphics: Graphics::Skip,
                 runs: true,
                 text: true,
                 links: false,
@@ -2538,6 +2556,7 @@ mod tests {
         let error = inspect(&bytes, &InspectOptions::default(), &tiny).unwrap_err();
         assert_eq!(error.code, FailureCode::LimitExceeded);
         let options = InspectOptions {
+            graphics: Graphics::Skip,
             runs: false,
             text: true,
             links: false,
@@ -2546,6 +2565,7 @@ mod tests {
         let error_2 = inspect(&bytes, &options, &Limits::default()).unwrap_err();
         assert_eq!(error_2.code, FailureCode::PageOutOfRange);
         let options_2 = InspectOptions {
+            graphics: Graphics::Skip,
             runs: false,
             text: true,
             links: false,
@@ -3578,6 +3598,7 @@ mod tests {
             ..Limits::default()
         };
         let options = InspectOptions {
+            graphics: Graphics::Skip,
             runs: false,
             text: true,
             links: true,

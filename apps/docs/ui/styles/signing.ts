@@ -238,6 +238,25 @@ export const signing = stylex.create({
   rectangleLocked: {
     pointerEvents: "none",
   },
+  ghost: {
+    position: "absolute",
+    boxSizing: "border-box",
+    display: "flex",
+    alignItems: "flex-start",
+    padding: "3px",
+    borderWidth: "1.5px",
+    borderStyle: "dashed",
+    borderColor: tokens.muted,
+    borderRadius: "4px",
+    pointerEvents: "none",
+  },
+  autoBadge: {
+    position: "absolute",
+    left: "-2px",
+    bottom: "calc(100% + 4px)",
+    display: "flex",
+    pointerEvents: "none",
+  },
   handle: {
     position: "absolute",
     right: "-7px",

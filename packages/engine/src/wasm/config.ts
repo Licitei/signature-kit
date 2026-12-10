@@ -266,6 +266,7 @@ export const PdfCoreInspectOptionsSchema = Schema.Struct({
   text: Schema.Boolean,
   links: Schema.Boolean,
   runs: Schema.optional(Schema.Boolean),
+  graphics: Schema.optional(Schema.Boolean),
   pageIndexes: Schema.optional(Schema.Array(pageIndexSchema)),
 });
 export type PdfCoreInspectOptions = (typeof PdfCoreInspectOptionsSchema)["Type"];
@@ -321,6 +322,13 @@ export const PdfCoreTextPageSchema = Schema.Struct({
 });
 export type PdfCoreTextPage = (typeof PdfCoreTextPageSchema)["Type"];
 
+export const PdfCoreGraphicsPageSchema = Schema.Struct({
+  pageIndex: pageIndexSchema,
+  rulings: Schema.instanceOf(Float64Array),
+  images: Schema.instanceOf(Float64Array),
+});
+export type PdfCoreGraphicsPage = (typeof PdfCoreGraphicsPageSchema)["Type"];
+
 export const PdfCoreTextMatchSchema = Schema.Struct({
   pageIndex: pageIndexSchema,
   quads: Schema.Array(PdfCoreBoxSchema).check(Schema.isMinLength(1)),
@@ -344,6 +352,7 @@ export const PdfCoreInspectionSchema = Schema.Struct({
   pages: Schema.Array(PdfCorePageSchema),
   links: Schema.Array(PdfCoreLinkSchema),
   text: Schema.Array(PdfCoreTextPageSchema),
+  graphics: Schema.Array(PdfCoreGraphicsPageSchema),
 });
 export type PdfCoreInspection = (typeof PdfCoreInspectionSchema)["Type"];
 

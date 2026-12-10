@@ -334,6 +334,8 @@ const textAt = (pageIndex: number, text: string, x: number, top: number, width: 
 });
 
 const contract: PlacementContext = {
+  rules: [],
+  images: [],
   pages: [letter, { ...letter, pageIndex: 1 }],
   text: [
     textAt(0, "CONTRATO DE PRESTAÇÃO DE SERVIÇOS", 72, 72, 300),
@@ -377,6 +379,8 @@ describe("anchors and snapping", () => {
 
   it("does not snap outside the safe area", () => {
     const edge: PlacementContext = {
+      rules: [],
+      images: [],
       pages: [letter],
       text: [textAt(0, "____________________", 0, 2, 140), textAt(0, "Assinatura", 0, 16, 60)],
       fields: [],
@@ -444,6 +448,8 @@ describe("placement suggestions", () => {
 
   it("falls back to free space after the last text of the last page", () => {
     const plain: PlacementContext = {
+      rules: [],
+      images: [],
       pages: [letter],
       text: [textAt(0, "Corpo do documento", 72, 72, 300), textAt(0, "1", 300, 760, 8)],
       fields: [],
@@ -461,6 +467,8 @@ describe("placement suggestions", () => {
 
   it("returns nothing when the last page is full", () => {
     const full: PlacementContext = {
+      rules: [],
+      images: [],
       pages: [letter],
       text: Array.from({ length: 70 }, (_, row) =>
         textAt(0, `Linha ${row}`, 18, 18 + row * 11, 576),
@@ -494,6 +502,8 @@ describe("placement suggestions", () => {
 
   it("keeps planning bounded on dense hostile pages", () => {
     const dense: PlacementContext = {
+      rules: [],
+      images: [],
       pages: [letter],
       text: Array.from({ length: 10_000 }, (_, index) => {
         const column = index % 100;
@@ -549,6 +559,8 @@ describe("letterhead and field zones", () => {
 
   it("keeps free space and rubrics out of letterhead art", () => {
     const plain: PlacementContext = {
+      rules: [],
+      images: [],
       pages: [letter],
       text: [textAt(0, "Corpo", 72, 72, 200)],
       fields: [],
@@ -575,6 +587,8 @@ describe("letterhead and field zones", () => {
 describe("rubrics", () => {
   it("places a rubric on every page except the signature page", () => {
     const context: PlacementContext = {
+      rules: [],
+      images: [],
       pages: [0, 1, 2].map((pageIndex) => ({ ...letter, pageIndex })),
       text: [textAt(0, "rodapé à direita", 450, 745, 140)],
       fields: [],
@@ -604,6 +618,8 @@ describe("rubrics", () => {
 
   it("reports pages it could not rubricate or had to rubricate over content", () => {
     const crowded: PlacementContext = {
+      rules: [],
+      images: [],
       pages: [0, 1].map((pageIndex) => ({ ...letter, pageIndex })),
       text: Array.from({ length: 80 }, (_, row) => textAt(0, `Linha ${row}`, 0, row * 10, 612)),
       textPages: [0, 1],
@@ -686,6 +702,13 @@ describe("placement context", () => {
             styles: new Uint8Array([0, 0]),
           },
         ],
+        graphics: [
+          {
+            pageIndex: 0,
+            rulings: new Float64Array([72, 100, 300, 100, 0.5, 10, 10, 10, 60, Infinity]),
+            images: new Float64Array([20, 30, 120, 80]),
+          },
+        ],
       },
       {
         fields: [
@@ -702,6 +725,8 @@ describe("placement context", () => {
         { page: 0, rect: [10, 20, 30, 40], text: "Ab" },
         { page: 0, rect: [50, 60, 70, 80], text: "Cd" },
       ],
+      rules: [{ page: 0, rect: [72, 100, 300, 100], width: 0.5 }],
+      images: [{ page: 0, rect: [20, 30, 120, 80] }],
       textPages: [0],
       textLimited: false,
       fields: [{ name: "Sig", signed: false, page: 0, rect: [1, 2, 3, 4] }],

@@ -283,6 +283,8 @@ Marked-content `/ActualText` replaces the glyph text of its span, glyphs fully o
 
 `inspect` returns `pages` (`mediaBox`, `cropBox`, `rotate`), `links` (`pageIndex`, `uri`, `rect`), and `text` pages. Each text page carries `rects` (a `Float64Array` of `[x0, y0, x1, y1, fontSize]` per item), `text` (all item texts joined), `offsets` (a `Uint32Array` of `items + 1` UTF-16 code unit offsets into `text`, so item `n` is `text.slice(offsets[n], offsets[n + 1])`), and `styles` (a `Uint8Array` with one byte per item: bit 0 bold, bit 1 italic).
 
+With `graphics: true` the result also carries one `graphics` page per selected page, including pages without text. `rulings` is a `Float64Array` of `[x0, y0, x1, y1, width]` per horizontal or vertical line: stroked segments, the edges of stroked rectangles, and filled rectangles at most 2 pt thick, with the CTM applied and page-sized frames ignored. `images` is a `Float64Array` of `[x0, y0, x1, y1]` bounds per painted image XObject or inline image, also inside form XObjects, clipped to the enclosing form `/BBox`. Both use page user space like text rects. Without `graphics` the array is empty.
+
 By default an item is a run of text that continues on one baseline, so `17/06/2026 15:39:26    MENSAGEM` (two columns drawn by separate text operators) is one item. With `runs: true` an item also ends where its bold/italic style changes, or where the text is repositioned (`Td`, `Tm`, `T*`, a new `BT`) to a point more than 0.2 em past the end of the last visible glyph, which keeps table columns and bold labels apart. Trailing spaces do not count, so a producer that positions every word on its own gives one item per word. A piece positioned within that distance (a `™` drawn by another font) stays in the item, and `TJ` kerning never splits it. `runs` has no effect without `text`:
 
 ```ts
@@ -744,7 +746,7 @@ The module exports `memory` and the functions below. The caller owns input and r
 | `pdf_core_font_metrics(name_ptr, name_len) -> result_ptr`                                                | Standard-14 font metrics; see the font metrics payload.                                                          |
 | `pdf_core_png_size(png_ptr, png_len) -> result_ptr`                                                      | Decoded PNG `width` and `height` as two little-endian `u32` values.                                              |
 
-`flags`: bit 0 = extract text, bit 1 = extract links, bit 2 = `pages_ptr` holds `pages_len` little-endian `u32` page indexes (otherwise every page), bit 3 = markdown output (`pdf_core_text`), bit 4 = drop running headers and footers (`pdf_core_text` and table continuation matching), bit 5 = split text items at repositioning and style changes (`pdf_core_inspect`), bit 6 = merge continuations across pages (`pdf_core_tables` and Markdown `pdf_core_text`), bit 7 = the explicit selection holds one page limit, bit 8 = force recovery in `pdf_core_lazy_plan`.
+`flags`: bit 0 = extract text, bit 1 = extract links, bit 2 = `pages_ptr` holds `pages_len` little-endian `u32` page indexes (otherwise every page), bit 3 = markdown output (`pdf_core_text`), bit 4 = drop running headers and footers (`pdf_core_text` and table continuation matching), bit 5 = split text items at repositioning and style changes (`pdf_core_inspect`), bit 6 = merge continuations across pages (`pdf_core_tables` and Markdown `pdf_core_text`), bit 7 = the explicit selection holds one page limit, bit 8 = force recovery in `pdf_core_lazy_plan`, bit 9 = collect page graphics (`pdf_core_inspect`).
 
 ### Lazy handle and plan
 
@@ -781,6 +783,8 @@ Pages — `page_count` records of 72 bytes: `media_box` (4 × `f64`), `crop_box`
 Links — `link_count` records of 48 bytes: `rect` (4 × `f64`), `page_index` (`u32`), `uri_offset` (`u32`), `uri_len` (`u32`), 4 bytes padding; then one UTF-8 blob holding every URI (`uri_offset` is relative to the blob start), padded to 8.
 
 Text — `text_page_count` pages back to back. Each page: header of 16 bytes (`page_index`, `item_count`, `text_len` — all `u32` — and 4 bytes padding); `item_count` × 5 `f64` (`x0`, `y0`, `x1`, `y1`, `font_size`); `item_count + 1` `u32` UTF-16 code unit offsets into the decoded text blob, padded to 8; `item_count` style bytes (bit 0 bold, bit 1 italic), padded to 8; the UTF-8 text blob of `text_len` bytes, padded to 8. Version 2 had no style bytes; version 1 used UTF-8 byte offsets.
+
+Graphics — present only when flag bit 9 is set and at least one page was selected, directly after the text section: `graphics_page_count` (`u32`) and 4 bytes padding, then `graphics_page_count` pages back to back. Each page: header of 16 bytes (`page_index`, `ruling_count`, `image_count` — all `u32` — and 4 bytes padding); `ruling_count` × 5 `f64` (`x0`, `y0`, `x1`, `y1`, `width`); `image_count` × 4 `f64` (`x0`, `y0`, `x1`, `y1`).
 
 ### Text payload (version 1)
 

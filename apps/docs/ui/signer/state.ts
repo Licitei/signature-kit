@@ -7,8 +7,11 @@ import {
 } from "@signature-kit/engine/rpc";
 import type { PdfPrepareOptions } from "@signature-kit/engine/rpc";
 import {
+  AutoPlaceReason,
+  AutoPlaceSource,
   PlacementBox,
   PlacementContext,
+  autoPlace,
   clampPlacement,
   mergePlacementContext,
   movePlacement,
@@ -17,11 +20,14 @@ import {
   resizePlacement,
   snapPlacement,
   stampSize,
-  suggestPlacement,
   viewerDelta,
   viewerToPdf,
 } from "@signature-kit/engine/placement";
 import type {
+  AutoPlaceSigner,
+  AutoPlaceWarning,
+  AutoPlacement,
+  AutoPlan,
   PlacementPage,
   PlacementWarning,
   SignaturePlacement,
@@ -98,6 +104,22 @@ export const PlacementSummary = Schema.Struct({
 });
 export type PlacementSummary = typeof PlacementSummary.Type;
 
+export const AutoMark = Schema.Struct({
+  source: AutoPlaceSource,
+  reason: AutoPlaceReason,
+  confidence: Schema.Finite,
+  notes: Schema.Array(Schema.String),
+});
+export type AutoMark = typeof AutoMark.Type;
+
+export const PlacementHint = Schema.Struct({
+  signer: Schema.Int,
+  page: Schema.Int,
+  rect: PlacementBox,
+  confidence: Schema.Finite,
+});
+export type PlacementHint = typeof PlacementHint.Type;
+
 export const SignerDocument = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -107,6 +129,8 @@ export const SignerDocument = Schema.Struct({
   fieldNames: Schema.Array(Schema.String),
   pages: Schema.Array(PageView),
   placement: Schema.NullOr(Placement),
+  auto: Schema.NullOr(AutoMark),
+  suggestions: Schema.Array(PlacementHint),
   summary: Schema.NullOr(PlacementSummary),
   preview: Schema.NullOr(Preview),
 });
@@ -430,35 +454,144 @@ export const nudgePlacement = (
   return settle(document.context, next, null);
 };
 
-export const automaticPlacement = (context: PlacementContext): Option.Option<Placement> =>
-  Option.map(suggestPlacement(context, { size: stampSize() }), (suggestion) =>
-    settle(
-      context,
-      suggestion.placement,
-      Match.valueTags(suggestion, {
-        zone: (): SnapTarget | null => "zone",
-        anchor: ({ anchor }): SnapTarget | null => anchor.kind,
-        freeSpace: (): SnapTarget | null => null,
-      }),
-    ),
-  );
-
 const footerGap = 36;
 
-export const initialPlacement = (context: PlacementContext): Placement | null =>
-  Option.getOrElse(automaticPlacement(context), () => {
-    const page = context.pages.at(-1);
-    if (page === undefined) return null;
-    const extent = pageExtent(page);
-    const { width, height } = stampSize();
-    const rect = viewerToPdf(page, unitViewport, {
-      x: (extent.width - width) / 2,
-      y: extent.height - height - footerGap,
-      width,
-      height,
-    });
-    return settle(context, clampPlacement(page, { page: page.pageIndex, rect }), null);
+export const footerPlacement = (context: PlacementContext): Placement | null => {
+  const page = context.pages.at(-1);
+  if (page === undefined) return null;
+  const extent = pageExtent(page);
+  const { width, height } = stampSize();
+  const rect = viewerToPdf(page, unitViewport, {
+    x: (extent.width - width) / 2,
+    y: extent.height - height - footerGap,
+    width,
+    height,
   });
+  return settle(context, clampPlacement(page, { page: page.pageIndex, rect }), null);
+};
+
+const holderDocument = /^(.*\S)\s*:\s*(\d{11}|\d{14})$/u;
+
+export const signerFromSubject = (subject: string | null): AutoPlaceSigner => {
+  const trimmed = subject?.trim() ?? "";
+  if (trimmed.length === 0) return {};
+  const match = holderDocument.exec(trimmed);
+  const name = match?.[1];
+  const document = match?.[2];
+  return name === undefined || document === undefined ? { name: trimmed } : { name, document };
+};
+
+export const extraSigners = 3;
+
+export const autoSigners = (holder: AutoPlaceSigner): ReadonlyArray<AutoPlaceSigner> => [
+  holder,
+  ...Array.from({ length: extraSigners }, () => ({})),
+];
+
+const holderIndex = 0;
+
+const snapOf = (source: AutoPlacement["source"]): SnapTarget | null =>
+  Match.value(source).pipe(
+    Match.when("field", (): SnapTarget | null => "zone"),
+    Match.when("zone", (): SnapTarget | null => "zone"),
+    Match.when("line", (): SnapTarget | null => "signatureLine"),
+    Match.when("cell", (): SnapTarget | null => "line"),
+    Match.when("label", (): SnapTarget | null => "label"),
+    Match.when("freeSpace", (): SnapTarget | null => null),
+    Match.exhaustive,
+  );
+
+export const autoWarningText = (warning: AutoPlaceWarning, page: number): string | null =>
+  Match.valueTags(warning, {
+    textUnknown: () => null,
+    scannedPage: (scanned) =>
+      scanned.page === page ? "Página digitalizada: confira a posição" : null,
+    noSignaturePlace: () => "Nenhuma linha ou campo de assinatura encontrado",
+    signerUnmatched: ({ signer }) =>
+      signer === holderIndex ? "Seu nome não aparece junto às linhas de assinatura" : null,
+    ambiguousSigner: ({ signer }) =>
+      signer === holderIndex ? "Seu nome aparece em mais de um lugar: confira a posição" : null,
+    noSpace: () => null,
+    lowConfidence: ({ signer }) =>
+      signer === holderIndex ? "Confiança baixa: confirme a posição antes de assinar" : null,
+    rubric: () => null,
+  });
+
+export const autoNotes = (plan: AutoPlan, page: number): ReadonlyArray<string> => [
+  ...new Set(
+    plan.warnings.flatMap((warning) => {
+      const text = autoWarningText(warning, page);
+      return text === null ? [] : [text];
+    }),
+  ),
+];
+
+export const autoReasonText = (auto: Pick<AutoMark, "source" | "reason">) =>
+  (auto.source === "field" || auto.source === "zone") && auto.reason === "documentOrder"
+    ? "campo de assinatura existente"
+    : Match.value(auto.reason).pipe(
+        Match.when("documentMatch", () => "pelo CPF"),
+        Match.when("nameMatch", () => "pelo nome"),
+        Match.when("roleMatch", () => "pelo papel"),
+        Match.when("documentOrder", () => "pela ordem do documento"),
+        Match.when("freeSpace", () => "espaço livre"),
+        Match.exhaustive,
+      );
+
+export const percent = (confidence: number) => `${Math.round(confidence * 100)}%`;
+
+export const autoBadgeText = (auto: AutoMark) =>
+  `${percent(auto.confidence)} · ${autoReasonText(auto)}`;
+
+export const hintLabel = (hint: PlacementHint) =>
+  `Signatário ${hint.signer + 1} · ${percent(hint.confidence)}`;
+
+type AutoTarget = Pick<
+  SignerDocument,
+  "context" | "placement" | "summary" | "auto" | "suggestions"
+>;
+
+export const applyAutoPlan = <D extends AutoTarget>(document: D, plan: AutoPlan): D => {
+  const suggestions = plan.placements.flatMap((entry): ReadonlyArray<PlacementHint> =>
+    entry.signer === holderIndex || entry.source === "freeSpace"
+      ? []
+      : [
+          {
+            signer: entry.signer,
+            page: entry.placement.page,
+            rect: entry.placement.rect,
+            confidence: entry.confidence,
+          },
+        ],
+  );
+  const holder = plan.placements.find((entry) => entry.signer === holderIndex);
+  if (holder === undefined)
+    return { ...placeDocument(document, document.placement, null), suggestions };
+  const settled = settle(document.context, holder.placement, snapOf(holder.source));
+  const placement: Placement = { ...settled, existing: holder.field ?? settled.existing };
+  return {
+    ...placeDocument(document, placement, {
+      source: holder.source,
+      reason: holder.reason,
+      confidence: holder.confidence,
+      notes: autoNotes(plan, placement.page),
+    }),
+    suggestions,
+  };
+};
+
+export const planDocument = <D extends AutoTarget>(document: D, holder: AutoPlaceSigner): D =>
+  applyAutoPlan(
+    document,
+    autoPlace(document.context, autoSigners(holder), { size: stampSize(), rubrics: false }),
+  );
+
+export const initialDocument = <D extends AutoTarget>(document: D, holder: AutoPlaceSigner): D => {
+  const planned = planDocument(document, holder);
+  return planned.placement === null
+    ? placeDocument(planned, footerPlacement(planned.context))
+    : planned;
+};
 
 export const markerStyle = (document: PlacementSource, placement: Placement) => {
   const page = pageOf(document.context, placement.page);
@@ -515,14 +648,22 @@ const noticeText = (notice: PlacementNotice) =>
 export const summarizePlacement = (
   context: PlacementContext,
   placement: Placement,
+  auto: AutoMark | null = null,
 ): PlacementSummary => {
   const page = pageOf(context, placement.page);
   const warnings = [...new Set(placementWarnings(context, placement).map(warningText))];
+  const notes = auto?.notes ?? [];
   const notice: PlacementNotice | null = context.textPages.includes(placement.page)
     ? null
     : "textUnavailable";
   const snap = placement.snap === null ? null : snapText(placement.snap, placement.existing);
   const parts = [
+    ...(auto === null
+      ? []
+      : [
+          `Posicionado automaticamente (${percent(auto.confidence)}, ${autoReasonText(auto)})`,
+          ...notes,
+        ]),
     ...(snap === null ? [] : [snap]),
     ...warnings,
     ...(notice === null ? [] : [noticeText(notice)]),
@@ -530,7 +671,12 @@ export const summarizePlacement = (
   ];
   const rect = page === undefined ? null : pdfToViewer(page, unitViewport, placement.rect);
   return {
-    tone: warnings.length > 0 || notice !== null ? "warning" : snap === null ? "info" : "success",
+    tone:
+      warnings.length > 0 || notice !== null || notes.length > 0
+        ? "warning"
+        : snap === null
+          ? "info"
+          : "success",
     text: `${parts.join(". ")}.`,
     position:
       rect === null
@@ -540,17 +686,21 @@ export const summarizePlacement = (
   };
 };
 
-export const placeDocument = <D extends Pick<SignerDocument, "context" | "placement" | "summary">>(
+export const placeDocument = <
+  D extends Pick<SignerDocument, "context" | "placement" | "summary" | "auto">,
+>(
   document: D,
   placement: Placement | null,
+  auto: AutoMark | null = null,
 ): D => ({
   ...document,
   placement,
-  summary: placement === null ? null : summarizePlacement(document.context, placement),
+  auto: placement === null ? null : auto,
+  summary: placement === null ? null : summarizePlacement(document.context, placement, auto),
 });
 
 export const withPageText = <
-  D extends Pick<SignerDocument, "context" | "placement" | "summary" | "scanned">,
+  D extends Pick<SignerDocument, "context" | "placement" | "summary" | "scanned" | "auto">,
 >(
   document: D,
   context: PlacementContext,
@@ -563,6 +713,7 @@ export const withPageText = <
       scanned: [...new Set([...document.scanned, ...requested])],
     },
     document.placement,
+    document.auto,
   );
 
 export const needsPageText = (document: Pick<SignerDocument, "scanned">, page: number) =>

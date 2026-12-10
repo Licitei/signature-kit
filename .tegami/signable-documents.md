@@ -18,4 +18,4 @@ packages:
 - Only a read-only push button named `rubric-<id>` without an action is a rubric. `signatoryProgress` reports `rubricForeign` for a value written outside the signatory's own signature revision.
 - `PdfVerification.compare` accepts a signatory's own rubric and the stamp's plain URI link in the revision of their signature. Revision changes gain the `link` kind.
 - The bundled fonts gain `Sacramento` and `Mr Dafoe` (OFL) for typed signatures.
-- The RPC protocol version is 11.
+- The RPC protocol version is 12.
