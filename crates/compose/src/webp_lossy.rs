@@ -8,7 +8,7 @@ use core::array;
 
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
-const AC_TABLE: [i32; 128] = [
+const AC_TABLE: [u16; 128] = [
     4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
     29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
     53, 54, 55, 56, 57, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94,
@@ -16,7 +16,7 @@ const AC_TABLE: [i32; 128] = [
     143, 146, 149, 152, 155, 158, 161, 164, 167, 170, 173, 177, 181, 185, 189, 193, 197, 201, 205,
     209, 213, 217, 221, 225, 229, 234, 239, 245, 249, 254, 259, 264, 269, 274, 279, 284,
 ];
-const BANDS: [usize; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0];
+const BANDS: [u8; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0];
 static BMODE_PROBS: [[[u8; 9]; 10]; 10] = [
     [
         [231, 120, 48, 89, 115, 113, 120, 152, 112],
@@ -488,7 +488,7 @@ static COEFF_UPDATE_PROBS: Probabilities = [
         ],
     ],
 ];
-const DC_TABLE: [i32; 128] = [
+const DC_TABLE: [u8; 128] = [
     4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17, 17, 18, 19, 20, 20, 21, 21, 22, 22, 23,
     23, 24, 25, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 39, 40, 41, 42, 43, 44,
     45, 46, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
@@ -508,7 +508,7 @@ const MODE_TM: u8 = 1;
 const MODE_VE: u8 = 2;
 const MODE_VL: u8 = 7;
 const MODE_VR: u8 = 6;
-const ZIGZAG: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
+const ZIGZAG: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 
 struct BoolReader<'data> {
     bits: i32,
@@ -1533,16 +1533,18 @@ fn quantizer(index: i32, offsets: [i32; 5]) -> Quant {
     ] = offsets;
     Quant {
         uv: [
-            DC_TABLE[clip_index(index + chroma_direct, 117)],
-            AC_TABLE[clip_index(index + chroma_alternating, 127)],
+            i32::from(DC_TABLE[clip_index(index + chroma_direct, 117)]),
+            i32::from(AC_TABLE[clip_index(index + chroma_alternating, 127)]),
         ],
         y1: [
-            DC_TABLE[clip_index(index + luma_dc, 127)],
-            AC_TABLE[clip_index(index, 127)],
+            i32::from(DC_TABLE[clip_index(index + luma_dc, 127)]),
+            i32::from(AC_TABLE[clip_index(index, 127)]),
         ],
         y2: [
-            DC_TABLE[clip_index(index + second_direct, 127)] * 2,
-            ((AC_TABLE[clip_index(index + second_alternating, 127)] * 101_581) >> 16_u32).max(8),
+            i32::from(DC_TABLE[clip_index(index + second_direct, 127)]) * 2,
+            ((i32::from(AC_TABLE[clip_index(index + second_alternating, 127)]) * 101_581)
+                >> 16_u32)
+                .max(8),
         ],
     }
 }
@@ -1556,7 +1558,7 @@ fn read_coefficients(
     output: &mut [i16],
 ) -> usize {
     let mut index = first;
-    let mut probabilities = &bands[BANDS[index]][context];
+    let mut probabilities = &bands[usize::from(BANDS[index])][context];
     while index < 16 {
         if !reader.bit(probabilities[0]) {
             return index;
@@ -1566,7 +1568,7 @@ fn read_coefficients(
             if index == 16 {
                 return 16;
             }
-            probabilities = &bands[BANDS[index]][0];
+            probabilities = &bands[usize::from(BANDS[index])][0];
         }
         let (magnitude, next) = if reader.bit(probabilities[2]) {
             (large_value(reader, *probabilities), 2)
@@ -1574,9 +1576,9 @@ fn read_coefficients(
             (1_i32, 1)
         };
         let factor = if index > 0 { quant[1] } else { quant[0] };
-        output[ZIGZAG[index]] = wrap16(reader.signed(magnitude) * factor);
+        output[usize::from(ZIGZAG[index])] = wrap16(reader.signed(magnitude) * factor);
         index += 1;
-        probabilities = &bands[BANDS[index]][next];
+        probabilities = &bands[usize::from(BANDS[index])][next];
     }
     16
 }

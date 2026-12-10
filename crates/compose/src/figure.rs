@@ -27,9 +27,8 @@ pub(crate) fn layout<'doc>(
     {
         match graphic {
             Graphic::Svg(source) => {
-                let drawing = svg::parse(source).map_err(|error| {
-                    Failure::request(format!("Invalid SVG: {}", error.message()))
-                })?;
+                let drawing = svg::parse(source)
+                    .map_err(|error| Failure::request(format!("Invalid SVG: {error}")))?;
                 let Some([_, _, wide, tall]) = drawing.view else {
                     return Ok((0.0_f64, Vec::new()));
                 };

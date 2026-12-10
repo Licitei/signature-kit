@@ -34,7 +34,6 @@
       "@signature-kit/engine/rich-text": ["../../packages/engine/src/rich-text.ts"],
       "@signature-kit/engine/pdf-ui": ["../../packages/engine/src/pdf-ui.ts"],
       "@signature-kit/engine/pdf-blocks": ["../../packages/engine/src/pdf-blocks.ts"],
-      "@signature-kit/engine/pdf-graphics": ["../../packages/engine/src/pdf-graphics.ts"],
       "@signature-kit/engine/pdf-letterheads": ["../../packages/engine/src/pdf-letterheads.ts"],
       "@signature-kit/engine/pdf-letterhead-parts": [
         "../../packages/engine/src/pdf-letterhead-parts.ts"

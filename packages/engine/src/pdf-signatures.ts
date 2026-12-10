@@ -20,9 +20,11 @@ import type {
   RevisionRef,
 } from "./rpc-signing.js";
 import { ComposeRuntime } from "./composition/runtime.js";
+import { makeSignatureBadge } from "./signature-badge.js";
+export { makeSignatureBadge } from "./signature-badge.js";
 import { signatoryMatches, signerFacts, stampTextIssue } from "./stamp-facts.js";
 import type { StampFacts } from "./stamp-facts.js";
-import { makeLocalCompute, prepareErrorCode } from "./signature-compute.js";
+import { makeLocalCompute, prepareErrorCode, prewarmSigning } from "./signature-compute.js";
 import { placementContextFrom } from "./placement.js";
 import type { PlacementContext } from "./placement.js";
 import { resolveSignaturePlacement } from "./signature-placement.js";
@@ -31,27 +33,6 @@ import type { SignComputeInput, SignatureComputeService } from "./signature-comp
 const PREPARED_HEADER_BYTES = 36;
 const STAMP_FACTS_WINDOW = 10 * 60 * 1000;
 const PREPARATION_WINDOW = 15 * 60 * 1000;
-const PREWARM_SESSION = "00000000-0000-4000-8000-000000000000";
-const prewarmPdf = (): Uint8Array => {
-  const content = "q";
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Count 1 /Kids [4 0 R] >>",
-    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 120] /Contents 3 0 R /Resources << >> >>",
-  ];
-  let source = "%PDF-1.7\n";
-  const offsets = objects.map((object, index) => {
-    const offset = source.length;
-    source += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return String(offset).padStart(10, "0");
-  });
-  const xref = source.length;
-  source += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  source += offsets.map((offset) => `${offset} 00000 n \n`).join("");
-  source += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new TextEncoder().encode(source);
-};
 
 type PreparationAllocation = {
   readonly identity: symbol;
@@ -132,7 +113,8 @@ export const pdfSignaturesLayer = Layer.effect(
     const idDigest = (value: string) =>
       digester.digestHex(Digest.sha256, new TextEncoder().encode(value));
     const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
-    const local = yield* makeLocalCompute(a1, composeRuntime);
+    const renderBadge = yield* makeSignatureBadge(composeRuntime);
+    const local = makeLocalCompute(a1, renderBadge);
     const entries = yield* Ref.make<HashMap.HashMap<PreparationId, Entry> | undefined>(
       HashMap.empty(),
     );
@@ -318,7 +300,9 @@ export const pdfSignaturesLayer = Layer.effect(
                   ...(options.appearance.kind === "badge" ? { profile, signedAt: now } : {}),
                   ...(options.rubric === undefined ? {} : { rubricCaption: facts.name }),
                   contentsCapacity,
-                  hash: source[prefersCheckpoint] ? undefined : certificate.hash,
+                  hash: (yield* source[prefersCheckpoint](certificate.hash))
+                    ? undefined
+                    : certificate.hash,
                 },
               )
               .pipe(
@@ -524,42 +508,7 @@ export const pdfSignaturesLayer = Layer.effect(
             Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
           );
         }
-        const pdf = prewarmPdf();
-        yield* Effect.acquireUseRelease(
-          documents.open(pdf),
-          (revision) =>
-            engine.withRevision(revision, (source) =>
-              Effect.gen(function* () {
-                const { prepared } = yield* local.prepare(
-                  { key: revision.handle, revision: source },
-                  {
-                    options: {
-                      session: { sessionId: PREWARM_SESSION, generation: 1 },
-                      field: { kind: "create", name: "Prewarm", page: 0, rect: [12, 12, 132, 60] },
-                      appearance: { kind: "visible" },
-                      policy: "cades",
-                    },
-                    defaultLines: ["Prewarm", "e-CPF", "2026-01-01"],
-                    date: "D:20260101000000Z",
-                    contentsCapacity: 4096,
-                    hash: "sha256",
-                  },
-                );
-                const { appendix, digest } = prepared;
-                if (digest?.byteLength !== 32) {
-                  return yield* new LocalError({ code: "pdfPrepareFailed" });
-                }
-                yield* source.check(appendix, (document) =>
-                  document.signatures("verification").pipe(
-                    Effect.andThen(document.changes(source.byteLength)),
-                    Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
-                    Effect.asVoid,
-                  ),
-                );
-              }),
-            ),
-          (revision) => documents.release(revision.handle).pipe(Effect.ignore),
-        );
+        yield* prewarmSigning(documents, engine, local);
       }).pipe(Effect.withSpan("local.pdf.prewarm")),
     });
   }),

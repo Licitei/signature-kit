@@ -18,51 +18,52 @@ export type PayloadWriter = {
 };
 
 export const payloadWriter = (): PayloadWriter => {
-  const parts: Array<Uint8Array> = [];
+  let buffer = new Uint8Array(256);
+  let view = new DataView(buffer.buffer);
   let length = 0;
-  const push = (part: Uint8Array): void => {
-    parts.push(part);
-    length += part.byteLength;
+  const ensure = (extra: number): void => {
+    const needed = length + extra;
+    if (needed <= buffer.byteLength) return;
+    let capacity = buffer.byteLength;
+    while (capacity < needed) capacity *= 2;
+    const next = new Uint8Array(capacity);
+    next.set(buffer.subarray(0, length));
+    buffer = next;
+    view = new DataView(buffer.buffer);
   };
   const u32 = (value: number): void => {
-    const word = new Uint8Array(4);
-    new DataView(word.buffer).setUint32(0, value >>> 0, true);
-    push(word);
+    ensure(4);
+    view.setUint32(length, value >>> 0, true);
+    length += 4;
   };
   return {
     u32,
     u64: (value) => {
-      const word = new Uint8Array(8);
-      const view = new DataView(word.buffer);
+      ensure(8);
       const whole = Math.trunc(value);
       const high = Math.trunc(whole / 0x1_0000_0000);
-      view.setUint32(0, whole - high * 0x1_0000_0000, true);
-      view.setUint32(4, high, true);
-      push(word);
+      view.setUint32(length, whole - high * 0x1_0000_0000, true);
+      view.setUint32(length + 4, high, true);
+      length += 8;
     },
     f64: (value) => {
-      const word = new Uint8Array(8);
-      new DataView(word.buffer).setFloat64(0, value, true);
-      push(word);
+      ensure(8);
+      view.setFloat64(length, value, true);
+      length += 8;
     },
     bytes: (value) => {
-      u32(value.byteLength);
-      push(value);
+      ensure(4 + value.byteLength);
+      view.setUint32(length, value.byteLength >>> 0, true);
+      buffer.set(value, length + 4);
+      length += 4 + value.byteLength;
     },
     text: (value) => {
-      const encoded = utf8Encoder.encode(value);
-      u32(encoded.byteLength);
-      push(encoded);
+      ensure(4 + value.length * 3);
+      const { written } = utf8Encoder.encodeInto(value, buffer.subarray(length + 4));
+      view.setUint32(length, written >>> 0, true);
+      length += 4 + written;
     },
-    finish: () => {
-      const out = new Uint8Array(length);
-      let offset = 0;
-      for (const part of parts) {
-        out.set(part, offset);
-        offset += part.byteLength;
-      }
-      return out;
-    },
+    finish: () => buffer.subarray(0, length),
   };
 };
 

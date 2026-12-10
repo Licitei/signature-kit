@@ -30,7 +30,6 @@ export const prefersCheckpoint = Symbol();
 
 export type RevisionHash = {
   readonly partCount: number;
-  readonly worthCheckpointing: boolean;
   readonly state: (hash: A1Hash) => Effect.Effect<Uint8Array | undefined>;
   readonly ready: (hash: A1Hash) => Effect.Effect<Uint8Array | undefined>;
   readonly checkpoint: CheckpointLookup;
@@ -127,9 +126,6 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
       if (active !== undefined) {
         const cached = yield* ready(hash);
         if (cached !== undefined) return yield* resume(hash, cached, active)(before, after);
-        const joined = joinBytes([...parts, before, after]);
-        yield* recordCopy("documentJoin", joined.byteLength);
-        return yield* digest.digest(digestAlgorithm(hash), joined);
       }
       const resident = yield* native;
       if (Option.isSome(resident)) return resident.value;
@@ -152,7 +148,6 @@ export const makeRevisionHash = Effect.fnUntraced(function* (
   );
   return {
     partCount: parts.length,
-    worthCheckpointing: active !== undefined,
     state,
     ready,
     checkpoint,

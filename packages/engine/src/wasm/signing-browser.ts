@@ -2,12 +2,7 @@ import { Context, Effect, Layer } from "effect";
 
 import { Codecs, makeCodecs } from "./codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
-import {
-  makeSigningPdfCore,
-  PdfCoreModuleLoader,
-  SigningModuleLoader,
-  SigningPdfCore,
-} from "./pdf-signing-core.js";
+import { makeSigningPdfCore, SigningModuleLoader, SigningPdfCore } from "./pdf-signing-core.js";
 
 const WASM_CONTENT_TYPE = "application/wasm";
 const signingWasm = new URL("./signature-kit-signing.wasm", import.meta.url);
@@ -58,18 +53,14 @@ export const backgroundLoader = <A>(load: Effect.Effect<A, PdfCoreError>) =>
 
 export const signingPdfCoreBrowserModule = compileBrowserModule(signingWasm);
 
-export const signingWorkerModuleLoaderLayer: Layer.Layer<
-  PdfCoreModuleLoader | SigningModuleLoader | SigningPdfCore
-> = Layer.effectContext(
-  Effect.gen(function* () {
-    const load = yield* backgroundLoader(signingPdfCoreBrowserModule);
-    const core = yield* backgroundLoader(Effect.flatMap(load, makeSigningPdfCore));
-    return Context.make(PdfCoreModuleLoader, load).pipe(
-      Context.add(SigningModuleLoader, load),
-      Context.add(SigningPdfCore, core),
-    );
-  }),
-);
+export const signingWorkerModuleLoaderLayer: Layer.Layer<SigningModuleLoader | SigningPdfCore> =
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const load = yield* backgroundLoader(signingPdfCoreBrowserModule);
+      const core = yield* backgroundLoader(Effect.flatMap(load, makeSigningPdfCore));
+      return Context.make(SigningModuleLoader, load).pipe(Context.add(SigningPdfCore, core));
+    }),
+  );
 
 export const codecsBrowserModule = compileBrowserModule(codecsWasm);
 

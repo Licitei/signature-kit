@@ -4,8 +4,7 @@ import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Deferred, Effect, Fiber, Layer, Queue, Redacted, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
-import { startBatchMachine } from "../src/batch-machine.js";
-import { Batches, batchesLayer } from "../src/batches.js";
+import { Batches, batchesLayer, nextBatchState } from "../src/batches.js";
 import {
   A1Sessions,
   Documents,
@@ -441,16 +440,16 @@ it.effect(
   30_000,
 );
 
-it.effect("checks the LocalMachine event before sending an invalid transition", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const move = yield* startBatchMachine;
-      expect((yield* Effect.flip(move({ _tag: "Confirm" }))).code).toBe("batchTransition");
-      expect(yield* move({ _tag: "Review" })).toBe("reviewing");
-      expect(yield* move({ _tag: "Confirm" })).toBe("confirming");
-      expect((yield* Effect.flip(move({ _tag: "Complete" }))).code).toBe("batchTransition");
-      expect(yield* move({ _tag: "Drain" })).toBe("draining");
-      expect(yield* move({ _tag: "Complete" })).toBe("completed");
-    }),
-  ),
+it.effect("rejects invalid batch transitions and advances valid ones", () =>
+  Effect.sync(() => {
+    expect(nextBatchState("preparing", "Confirm")).toBeUndefined();
+    expect(nextBatchState("preparing", "Review")).toBe("reviewing");
+    expect(nextBatchState("reviewing", "Confirm")).toBe("confirming");
+    expect(nextBatchState("confirming", "Complete")).toBeUndefined();
+    expect(nextBatchState("confirming", "Drain")).toBe("draining");
+    expect(nextBatchState("draining", "Complete")).toBe("completed");
+    expect(nextBatchState("completed", "Retry")).toBe("confirming");
+    expect(nextBatchState("cancelled", "Retry")).toBeUndefined();
+    expect(nextBatchState("failed", "Retry")).toBeUndefined();
+  }),
 );

@@ -7,7 +7,7 @@ use crate::vector::{
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use core::f64::consts::{FRAC_PI_2, TAU};
-use core::{ptr, str};
+use core::{fmt, ptr, str};
 
 const FLAG_FILTER: u8 = 1 << 0;
 const FLAG_MARKER: u8 = 1 << 1;
@@ -26,155 +26,156 @@ const MAX_RULES: usize = 1024;
 const MAX_SEGMENTS: usize = 200_000;
 const MAX_SOURCE: usize = 2 * 1024 * 1024;
 const MAX_USE_DEPTH: usize = 8;
-const NAMED_COLORS: &[(&str, u32)] = &[
-    ("aliceblue", 0x00f0_f8ff),
-    ("antiquewhite", 0x00fa_ebd7),
-    ("aqua", 0x0000_ffff),
-    ("aquamarine", 0x007f_ffd4),
-    ("azure", 0x00f0_ffff),
-    ("beige", 0x00f5_f5dc),
-    ("bisque", 0x00ff_e4c4),
-    ("black", 0x0000_0000),
-    ("blanchedalmond", 0x00ff_ebcd),
-    ("blue", 0x0000_00ff),
-    ("blueviolet", 0x008a_2be2),
-    ("brown", 0x00a5_2a2a),
-    ("burlywood", 0x00de_b887),
-    ("cadetblue", 0x005f_9ea0),
-    ("chartreuse", 0x007f_ff00),
-    ("chocolate", 0x00d2_691e),
-    ("coral", 0x00ff_7f50),
-    ("cornflowerblue", 0x0064_95ed),
-    ("cornsilk", 0x00ff_f8dc),
-    ("crimson", 0x00dc_143c),
-    ("cyan", 0x0000_ffff),
-    ("darkblue", 0x0000_008b),
-    ("darkcyan", 0x0000_8b8b),
-    ("darkgoldenrod", 0x00b8_860b),
-    ("darkgray", 0x00a9_a9a9),
-    ("darkgreen", 0x0000_6400),
-    ("darkgrey", 0x00a9_a9a9),
-    ("darkkhaki", 0x00bd_b76b),
-    ("darkmagenta", 0x008b_008b),
-    ("darkolivegreen", 0x0055_6b2f),
-    ("darkorange", 0x00ff_8c00),
-    ("darkorchid", 0x0099_32cc),
-    ("darkred", 0x008b_0000),
-    ("darksalmon", 0x00e9_967a),
-    ("darkseagreen", 0x008f_bc8f),
-    ("darkslateblue", 0x0048_3d8b),
-    ("darkslategray", 0x002f_4f4f),
-    ("darkslategrey", 0x002f_4f4f),
-    ("darkturquoise", 0x0000_ced1),
-    ("darkviolet", 0x0094_00d3),
-    ("deeppink", 0x00ff_1493),
-    ("deepskyblue", 0x0000_bfff),
-    ("dimgray", 0x0069_6969),
-    ("dimgrey", 0x0069_6969),
-    ("dodgerblue", 0x001e_90ff),
-    ("firebrick", 0x00b2_2222),
-    ("floralwhite", 0x00ff_faf0),
-    ("forestgreen", 0x0022_8b22),
-    ("fuchsia", 0x00ff_00ff),
-    ("gainsboro", 0x00dc_dcdc),
-    ("ghostwhite", 0x00f8_f8ff),
-    ("gold", 0x00ff_d700),
-    ("goldenrod", 0x00da_a520),
-    ("gray", 0x0080_8080),
-    ("green", 0x0000_8000),
-    ("greenyellow", 0x00ad_ff2f),
-    ("grey", 0x0080_8080),
-    ("honeydew", 0x00f0_fff0),
-    ("hotpink", 0x00ff_69b4),
-    ("indianred", 0x00cd_5c5c),
-    ("indigo", 0x004b_0082),
-    ("ivory", 0x00ff_fff0),
-    ("khaki", 0x00f0_e68c),
-    ("lavender", 0x00e6_e6fa),
-    ("lavenderblush", 0x00ff_f0f5),
-    ("lawngreen", 0x007c_fc00),
-    ("lemonchiffon", 0x00ff_facd),
-    ("lightblue", 0x00ad_d8e6),
-    ("lightcoral", 0x00f0_8080),
-    ("lightcyan", 0x00e0_ffff),
-    ("lightgoldenrodyellow", 0x00fa_fad2),
-    ("lightgray", 0x00d3_d3d3),
-    ("lightgreen", 0x0090_ee90),
-    ("lightgrey", 0x00d3_d3d3),
-    ("lightpink", 0x00ff_b6c1),
-    ("lightsalmon", 0x00ff_a07a),
-    ("lightseagreen", 0x0020_b2aa),
-    ("lightskyblue", 0x0087_cefa),
-    ("lightslategray", 0x0077_8899),
-    ("lightslategrey", 0x0077_8899),
-    ("lightsteelblue", 0x00b0_c4de),
-    ("lightyellow", 0x00ff_ffe0),
-    ("lime", 0x0000_ff00),
-    ("limegreen", 0x0032_cd32),
-    ("linen", 0x00fa_f0e6),
-    ("magenta", 0x00ff_00ff),
-    ("maroon", 0x0080_0000),
-    ("mediumaquamarine", 0x0066_cdaa),
-    ("mediumblue", 0x0000_00cd),
-    ("mediumorchid", 0x00ba_55d3),
-    ("mediumpurple", 0x0093_70db),
-    ("mediumseagreen", 0x003c_b371),
-    ("mediumslateblue", 0x007b_68ee),
-    ("mediumspringgreen", 0x0000_fa9a),
-    ("mediumturquoise", 0x0048_d1cc),
-    ("mediumvioletred", 0x00c7_1585),
-    ("midnightblue", 0x0019_1970),
-    ("mintcream", 0x00f5_fffa),
-    ("mistyrose", 0x00ff_e4e1),
-    ("moccasin", 0x00ff_e4b5),
-    ("navajowhite", 0x00ff_dead),
-    ("navy", 0x0000_0080),
-    ("oldlace", 0x00fd_f5e6),
-    ("olive", 0x0080_8000),
-    ("olivedrab", 0x006b_8e23),
-    ("orange", 0x00ff_a500),
-    ("orangered", 0x00ff_4500),
-    ("orchid", 0x00da_70d6),
-    ("palegoldenrod", 0x00ee_e8aa),
-    ("palegreen", 0x0098_fb98),
-    ("paleturquoise", 0x00af_eeee),
-    ("palevioletred", 0x00db_7093),
-    ("papayawhip", 0x00ff_efd5),
-    ("peachpuff", 0x00ff_dab9),
-    ("peru", 0x00cd_853f),
-    ("pink", 0x00ff_c0cb),
-    ("plum", 0x00dd_a0dd),
-    ("powderblue", 0x00b0_e0e6),
-    ("purple", 0x0080_0080),
-    ("rebeccapurple", 0x0066_3399),
-    ("red", 0x00ff_0000),
-    ("rosybrown", 0x00bc_8f8f),
-    ("royalblue", 0x0041_69e1),
-    ("saddlebrown", 0x008b_4513),
-    ("salmon", 0x00fa_8072),
-    ("sandybrown", 0x00f4_a460),
-    ("seagreen", 0x002e_8b57),
-    ("seashell", 0x00ff_f5ee),
-    ("sienna", 0x00a0_522d),
-    ("silver", 0x00c0_c0c0),
-    ("skyblue", 0x0087_ceeb),
-    ("slateblue", 0x006a_5acd),
-    ("slategray", 0x0070_8090),
-    ("slategrey", 0x0070_8090),
-    ("snow", 0x00ff_fafa),
-    ("springgreen", 0x0000_ff7f),
-    ("steelblue", 0x0046_82b4),
-    ("tan", 0x00d2_b48c),
-    ("teal", 0x0000_8080),
-    ("thistle", 0x00d8_bfd8),
-    ("tomato", 0x00ff_6347),
-    ("turquoise", 0x0040_e0d0),
-    ("violet", 0x00ee_82ee),
-    ("wheat", 0x00f5_deb3),
-    ("white", 0x00ff_ffff),
-    ("whitesmoke", 0x00f5_f5f5),
-    ("yellow", 0x00ff_ff00),
-    ("yellowgreen", 0x009a_cd32),
+const NAMED_COLOR_NAMES: &str = "aliceblue,antiquewhite,aqua,aquamarine,azure,beige,bisque,black,blanchedalmond,blue,blueviolet,brown,burlywood,cadetblue,chartreuse,chocolate,coral,cornflowerblue,cornsilk,crimson,cyan,darkblue,darkcyan,darkgoldenrod,darkgray,darkgreen,darkgrey,darkkhaki,darkmagenta,darkolivegreen,darkorange,darkorchid,darkred,darksalmon,darkseagreen,darkslateblue,darkslategray,darkslategrey,darkturquoise,darkviolet,deeppink,deepskyblue,dimgray,dimgrey,dodgerblue,firebrick,floralwhite,forestgreen,fuchsia,gainsboro,ghostwhite,gold,goldenrod,gray,green,greenyellow,grey,honeydew,hotpink,indianred,indigo,ivory,khaki,lavender,lavenderblush,lawngreen,lemonchiffon,lightblue,lightcoral,lightcyan,lightgoldenrodyellow,lightgray,lightgreen,lightgrey,lightpink,lightsalmon,lightseagreen,lightskyblue,lightslategray,lightslategrey,lightsteelblue,lightyellow,lime,limegreen,linen,magenta,maroon,mediumaquamarine,mediumblue,mediumorchid,mediumpurple,mediumseagreen,mediumslateblue,mediumspringgreen,mediumturquoise,mediumvioletred,midnightblue,mintcream,mistyrose,moccasin,navajowhite,navy,oldlace,olive,olivedrab,orange,orangered,orchid,palegoldenrod,palegreen,paleturquoise,palevioletred,papayawhip,peachpuff,peru,pink,plum,powderblue,purple,rebeccapurple,red,rosybrown,royalblue,saddlebrown,salmon,sandybrown,seagreen,seashell,sienna,silver,skyblue,slateblue,slategray,slategrey,snow,springgreen,steelblue,tan,teal,thistle,tomato,turquoise,violet,wheat,white,whitesmoke,yellow,yellowgreen";
+const NAMED_COLOR_RGB: [[u8; 3]; 148] = [
+    [0xf0, 0xf8, 0xff],
+    [0xfa, 0xeb, 0xd7],
+    [0x00, 0xff, 0xff],
+    [0x7f, 0xff, 0xd4],
+    [0xf0, 0xff, 0xff],
+    [0xf5, 0xf5, 0xdc],
+    [0xff, 0xe4, 0xc4],
+    [0x00, 0x00, 0x00],
+    [0xff, 0xeb, 0xcd],
+    [0x00, 0x00, 0xff],
+    [0x8a, 0x2b, 0xe2],
+    [0xa5, 0x2a, 0x2a],
+    [0xde, 0xb8, 0x87],
+    [0x5f, 0x9e, 0xa0],
+    [0x7f, 0xff, 0x00],
+    [0xd2, 0x69, 0x1e],
+    [0xff, 0x7f, 0x50],
+    [0x64, 0x95, 0xed],
+    [0xff, 0xf8, 0xdc],
+    [0xdc, 0x14, 0x3c],
+    [0x00, 0xff, 0xff],
+    [0x00, 0x00, 0x8b],
+    [0x00, 0x8b, 0x8b],
+    [0xb8, 0x86, 0x0b],
+    [0xa9, 0xa9, 0xa9],
+    [0x00, 0x64, 0x00],
+    [0xa9, 0xa9, 0xa9],
+    [0xbd, 0xb7, 0x6b],
+    [0x8b, 0x00, 0x8b],
+    [0x55, 0x6b, 0x2f],
+    [0xff, 0x8c, 0x00],
+    [0x99, 0x32, 0xcc],
+    [0x8b, 0x00, 0x00],
+    [0xe9, 0x96, 0x7a],
+    [0x8f, 0xbc, 0x8f],
+    [0x48, 0x3d, 0x8b],
+    [0x2f, 0x4f, 0x4f],
+    [0x2f, 0x4f, 0x4f],
+    [0x00, 0xce, 0xd1],
+    [0x94, 0x00, 0xd3],
+    [0xff, 0x14, 0x93],
+    [0x00, 0xbf, 0xff],
+    [0x69, 0x69, 0x69],
+    [0x69, 0x69, 0x69],
+    [0x1e, 0x90, 0xff],
+    [0xb2, 0x22, 0x22],
+    [0xff, 0xfa, 0xf0],
+    [0x22, 0x8b, 0x22],
+    [0xff, 0x00, 0xff],
+    [0xdc, 0xdc, 0xdc],
+    [0xf8, 0xf8, 0xff],
+    [0xff, 0xd7, 0x00],
+    [0xda, 0xa5, 0x20],
+    [0x80, 0x80, 0x80],
+    [0x00, 0x80, 0x00],
+    [0xad, 0xff, 0x2f],
+    [0x80, 0x80, 0x80],
+    [0xf0, 0xff, 0xf0],
+    [0xff, 0x69, 0xb4],
+    [0xcd, 0x5c, 0x5c],
+    [0x4b, 0x00, 0x82],
+    [0xff, 0xff, 0xf0],
+    [0xf0, 0xe6, 0x8c],
+    [0xe6, 0xe6, 0xfa],
+    [0xff, 0xf0, 0xf5],
+    [0x7c, 0xfc, 0x00],
+    [0xff, 0xfa, 0xcd],
+    [0xad, 0xd8, 0xe6],
+    [0xf0, 0x80, 0x80],
+    [0xe0, 0xff, 0xff],
+    [0xfa, 0xfa, 0xd2],
+    [0xd3, 0xd3, 0xd3],
+    [0x90, 0xee, 0x90],
+    [0xd3, 0xd3, 0xd3],
+    [0xff, 0xb6, 0xc1],
+    [0xff, 0xa0, 0x7a],
+    [0x20, 0xb2, 0xaa],
+    [0x87, 0xce, 0xfa],
+    [0x77, 0x88, 0x99],
+    [0x77, 0x88, 0x99],
+    [0xb0, 0xc4, 0xde],
+    [0xff, 0xff, 0xe0],
+    [0x00, 0xff, 0x00],
+    [0x32, 0xcd, 0x32],
+    [0xfa, 0xf0, 0xe6],
+    [0xff, 0x00, 0xff],
+    [0x80, 0x00, 0x00],
+    [0x66, 0xcd, 0xaa],
+    [0x00, 0x00, 0xcd],
+    [0xba, 0x55, 0xd3],
+    [0x93, 0x70, 0xdb],
+    [0x3c, 0xb3, 0x71],
+    [0x7b, 0x68, 0xee],
+    [0x00, 0xfa, 0x9a],
+    [0x48, 0xd1, 0xcc],
+    [0xc7, 0x15, 0x85],
+    [0x19, 0x19, 0x70],
+    [0xf5, 0xff, 0xfa],
+    [0xff, 0xe4, 0xe1],
+    [0xff, 0xe4, 0xb5],
+    [0xff, 0xde, 0xad],
+    [0x00, 0x00, 0x80],
+    [0xfd, 0xf5, 0xe6],
+    [0x80, 0x80, 0x00],
+    [0x6b, 0x8e, 0x23],
+    [0xff, 0xa5, 0x00],
+    [0xff, 0x45, 0x00],
+    [0xda, 0x70, 0xd6],
+    [0xee, 0xe8, 0xaa],
+    [0x98, 0xfb, 0x98],
+    [0xaf, 0xee, 0xee],
+    [0xdb, 0x70, 0x93],
+    [0xff, 0xef, 0xd5],
+    [0xff, 0xda, 0xb9],
+    [0xcd, 0x85, 0x3f],
+    [0xff, 0xc0, 0xcb],
+    [0xdd, 0xa0, 0xdd],
+    [0xb0, 0xe0, 0xe6],
+    [0x80, 0x00, 0x80],
+    [0x66, 0x33, 0x99],
+    [0xff, 0x00, 0x00],
+    [0xbc, 0x8f, 0x8f],
+    [0x41, 0x69, 0xe1],
+    [0x8b, 0x45, 0x13],
+    [0xfa, 0x80, 0x72],
+    [0xf4, 0xa4, 0x60],
+    [0x2e, 0x8b, 0x57],
+    [0xff, 0xf5, 0xee],
+    [0xa0, 0x52, 0x2d],
+    [0xc0, 0xc0, 0xc0],
+    [0x87, 0xce, 0xeb],
+    [0x6a, 0x5a, 0xcd],
+    [0x70, 0x80, 0x90],
+    [0x70, 0x80, 0x90],
+    [0xff, 0xfa, 0xfa],
+    [0x00, 0xff, 0x7f],
+    [0x46, 0x82, 0xb4],
+    [0xd2, 0xb4, 0x8c],
+    [0x00, 0x80, 0x80],
+    [0xd8, 0xbf, 0xd8],
+    [0xff, 0x63, 0x47],
+    [0x40, 0xe0, 0xd0],
+    [0xee, 0x82, 0xee],
+    [0xf5, 0xde, 0xb3],
+    [0xff, 0xff, 0xff],
+    [0xf5, 0xf5, 0xf5],
+    [0xff, 0xff, 0x00],
+    [0x9a, 0xcd, 0x32],
 ];
 const POW10: [f64; 23] = [
     1e0_f64, 1e1_f64, 1e2_f64, 1e3_f64, 1e4_f64, 1e5_f64, 1e6_f64, 1e7_f64, 1e8_f64, 1e9_f64,
@@ -183,56 +184,71 @@ const POW10: [f64; 23] = [
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UnsupportedFeature {
+    Filter,
+    ForeignObject,
+    Image,
+    Marker,
+    Mask,
+    Pattern,
+    Script,
+}
+
+impl UnsupportedFeature {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Filter => "filter",
+            Self::ForeignObject => "foreignObject",
+            Self::Image => "image",
+            Self::Marker => "marker",
+            Self::Mask => "mask",
+            Self::Pattern => "pattern",
+            Self::Script => "script",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SvgError {
     Depth,
     ElementLimit,
     Encoding,
     Entity,
-    Filter,
-    ForeignObject,
     GradientLimit,
-    Image,
     Malformed,
-    Marker,
-    Mask,
     MissingRoot,
     Number,
     Path,
     PathLimit,
-    Pattern,
     Reference,
-    Script,
     Size,
     SourceLimit,
     StyleLimit,
     Text,
+    Unsupported(UnsupportedFeature),
 }
 
-impl SvgError {
-    pub(crate) const fn message(self) -> &'static str {
-        match self {
-            Self::Depth => "SVG nesting is too deep",
-            Self::ElementLimit => "SVG exceeds the element limit",
-            Self::Encoding => "SVG is not valid UTF-8",
-            Self::Entity => "SVG DOCTYPE entity declarations are not supported",
-            Self::Filter => "SVG filter elements are not supported",
-            Self::ForeignObject => "SVG foreignObject elements are not supported",
-            Self::GradientLimit => "SVG exceeds the gradient limit",
-            Self::Image => "SVG image elements are not supported",
-            Self::Malformed => "SVG is not well-formed XML",
-            Self::Marker => "SVG marker elements are not supported",
-            Self::Mask => "SVG mask elements are not supported",
-            Self::MissingRoot => "SVG root element is missing",
-            Self::Number => "SVG numbers must be finite and within range",
-            Self::Path => "SVG path data is invalid",
-            Self::PathLimit => "SVG exceeds the path segment limit",
-            Self::Pattern => "SVG pattern elements are not supported",
-            Self::Reference => "SVG references are cyclic or too deep",
-            Self::Script => "SVG script elements are not supported",
-            Self::Size => "SVG size is invalid",
-            Self::SourceLimit => "SVG exceeds the source size limit",
-            Self::StyleLimit => "SVG stylesheet exceeds the rule limit",
-            Self::Text => "SVG text is not supported; convert text to paths",
+impl fmt::Display for SvgError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Depth => f.write_str("SVG nesting is too deep"),
+            Self::ElementLimit => f.write_str("SVG exceeds the element limit"),
+            Self::Encoding => f.write_str("SVG is not valid UTF-8"),
+            Self::Entity => f.write_str("SVG DOCTYPE entity declarations are not supported"),
+            Self::GradientLimit => f.write_str("SVG exceeds the gradient limit"),
+            Self::Malformed => f.write_str("SVG is not well-formed XML"),
+            Self::MissingRoot => f.write_str("SVG root element is missing"),
+            Self::Number => f.write_str("SVG numbers must be finite and within range"),
+            Self::Path => f.write_str("SVG path data is invalid"),
+            Self::PathLimit => f.write_str("SVG exceeds the path segment limit"),
+            Self::Reference => f.write_str("SVG references are cyclic or too deep"),
+            Self::Size => f.write_str("SVG size is invalid"),
+            Self::SourceLimit => f.write_str("SVG exceeds the source size limit"),
+            Self::StyleLimit => f.write_str("SVG stylesheet exceeds the rule limit"),
+            Self::Text => f.write_str("SVG text is not supported; convert text to paths"),
+            Self::Unsupported(feature) => {
+                write!(f, "SVG {} elements are not supported", feature.name())
+            }
         }
     }
 }
@@ -338,17 +354,18 @@ struct Local<'doc> {
 }
 
 impl Local<'_> {
+    #[inline(never)]
     const fn check_supported(self) -> Result<(), SvgError> {
         if self.unsupported & FLAG_MASK != 0 {
-            return Err(SvgError::Mask);
+            return Err(SvgError::Unsupported(UnsupportedFeature::Mask));
         }
         if self.unsupported & FLAG_FILTER != 0 {
-            return Err(SvgError::Filter);
+            return Err(SvgError::Unsupported(UnsupportedFeature::Filter));
         }
         if self.unsupported & (FLAG_MARKER | FLAG_MARKER_END | FLAG_MARKER_MID | FLAG_MARKER_START)
             != 0
         {
-            return Err(SvgError::Marker);
+            return Err(SvgError::Unsupported(UnsupportedFeature::Marker));
         }
         Ok(())
     }
@@ -808,7 +825,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
             "a" | "g" | "switch" => {
                 self.group(element, parent, depth, (IDENTITY, None), &element.children)
             }
-            "image" => Err(SvgError::Image),
+            "image" => Err(SvgError::Unsupported(UnsupportedFeature::Image)),
             "svg" => {
                 let size = [
                     document.length(element, "width", Axis::Horizontal, Length::Percent(1.0_f64)),
@@ -1686,10 +1703,11 @@ fn color(value: &str) -> Option<u32> {
         let blue = channel(channels.next()?)?;
         return Some((u32::from(red) << 16_u32) | (u32::from(green) << 8_u32) | u32::from(blue));
     }
-    let index = NAMED_COLORS
-        .binary_search_by(|&(name, _)| name.cmp(lower.as_str()))
-        .ok()?;
-    NAMED_COLORS.get(index).map(|&(_, rgb)| rgb)
+    let index = NAMED_COLOR_NAMES
+        .split(',')
+        .position(|name| name == lower.as_str())?;
+    let &[red, green, blue] = NAMED_COLOR_RGB.get(index)?;
+    Some((u32::from(red) << 16_u32) | (u32::from(green) << 8_u32) | u32::from(blue))
 }
 
 fn channel(text: &str) -> Option<u8> {
@@ -2490,15 +2508,16 @@ fn transformed(segments: &[Segment], matrix: [f64; 6]) -> Vec<Segment> {
 }
 
 fn unsupported_element(name: &str) -> Option<SvgError> {
-    match name {
-        "filter" => Some(SvgError::Filter),
-        "foreignObject" => Some(SvgError::ForeignObject),
-        "marker" => Some(SvgError::Marker),
-        "mask" => Some(SvgError::Mask),
-        "pattern" => Some(SvgError::Pattern),
-        "script" => Some(SvgError::Script),
-        _ => None,
-    }
+    let feature = match name {
+        "filter" => UnsupportedFeature::Filter,
+        "foreignObject" => UnsupportedFeature::ForeignObject,
+        "marker" => UnsupportedFeature::Marker,
+        "mask" => UnsupportedFeature::Mask,
+        "pattern" => UnsupportedFeature::Pattern,
+        "script" => UnsupportedFeature::Script,
+        _ => return None,
+    };
+    Some(SvgError::Unsupported(feature))
 }
 
 fn url(value: &str) -> Option<&str> {
@@ -3173,11 +3192,13 @@ mod tests {
         assert_eq!(color("#+12"), None);
         assert_eq!(color("notacolor"), None);
         assert_eq!(color("rgb(1,2)"), None);
-        assert_eq!(NAMED_COLORS.len(), 148);
+        let names: Vec<_> = NAMED_COLOR_NAMES.split(',').collect();
+        assert_eq!(names.len(), 148);
+        assert_eq!(NAMED_COLOR_RGB.len(), 148);
         assert!(
-            NAMED_COLORS
+            names
                 .windows(2)
-                .all(|pair| matches!(pair, [first, second] if first.0 < second.0))
+                .all(|pair| matches!(pair, [first, second] if first < second))
         );
         let entity = draw(
             r#"<rect fill="&#x23;ff0000" width="1" height="1"/><rect fill="&#35;00ff00" stroke="&quot;" width="1" height="1"/>"#,
@@ -3365,54 +3386,57 @@ mod tests {
             rejected(
                 r#"<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>"#
             ),
-            SvgError::ForeignObject
+            SvgError::Unsupported(UnsupportedFeature::ForeignObject)
         );
         assert_eq!(
             rejected(
                 r#"<mask id="m"><rect width="1" height="1"/></mask><rect width="1" height="1"/>"#
             ),
-            SvgError::Mask
+            SvgError::Unsupported(UnsupportedFeature::Mask)
         );
         assert_eq!(
             rejected(
                 r#"<defs><mask id="m"><rect width="1" height="1"/></mask></defs><rect width="1" height="1"/>"#
             ),
-            SvgError::Mask
+            SvgError::Unsupported(UnsupportedFeature::Mask)
         );
         assert_eq!(
             rejected(r#"<rect width="1" height="1" mask="url(#m)"/>"#),
-            SvgError::Mask
+            SvgError::Unsupported(UnsupportedFeature::Mask)
         );
-        assert_eq!(rejected(r#"<filter id="f"/>"#), SvgError::Filter);
+        assert_eq!(
+            rejected(r#"<filter id="f"/>"#),
+            SvgError::Unsupported(UnsupportedFeature::Filter)
+        );
         assert_eq!(
             rejected(r#"<rect width="1" height="1" filter="url(#f)"/>"#),
-            SvgError::Filter
+            SvgError::Unsupported(UnsupportedFeature::Filter)
         );
         assert_eq!(
             rejected(r#"<rect width="1" height="1" style="filter: url(#f)"/>"#),
-            SvgError::Filter
+            SvgError::Unsupported(UnsupportedFeature::Filter)
         );
         assert_eq!(
             rejected(r#"<pattern id="p"><rect width="1" height="1"/></pattern>"#),
-            SvgError::Pattern
+            SvgError::Unsupported(UnsupportedFeature::Pattern)
         );
         assert_eq!(
             rejected(
                 r#"<defs><pattern id="p"><rect width="1" height="1"/></pattern></defs><rect width="1" height="1" fill="url(#p)"/>"#
             ),
-            SvgError::Pattern
+            SvgError::Unsupported(UnsupportedFeature::Pattern)
         );
         assert_eq!(
             rejected(r#"<marker id="k"><path d="M0 0L1 1"/></marker>"#),
-            SvgError::Marker
+            SvgError::Unsupported(UnsupportedFeature::Marker)
         );
         assert_eq!(
             rejected(r#"<path d="M0 0L1 1" marker-end="url(#k)"/>"#),
-            SvgError::Marker
+            SvgError::Unsupported(UnsupportedFeature::Marker)
         );
         assert_eq!(
             rejected(r#"<script>alert(1)</script><rect width="1" height="1"/>"#),
-            SvgError::Script
+            SvgError::Unsupported(UnsupportedFeature::Script)
         );
     }
 
@@ -3437,7 +3461,7 @@ mod tests {
         assert_eq!(rejected("<g><tspan/></g>"), SvgError::Text);
         assert_eq!(
             rejected(r#"<image href="x.png" width="1" height="1"/>"#),
-            SvgError::Image
+            SvgError::Unsupported(UnsupportedFeature::Image)
         );
         assert_eq!(
             root(
@@ -3488,37 +3512,38 @@ mod tests {
 
     #[test]
     fn error_messages_are_stable_and_distinct() {
+        assert_eq!(NAMED_COLOR_NAMES.split(',').count(), NAMED_COLOR_RGB.len());
         let all = [
             SvgError::Depth,
             SvgError::ElementLimit,
             SvgError::Encoding,
             SvgError::Entity,
-            SvgError::Filter,
-            SvgError::ForeignObject,
+            SvgError::Unsupported(UnsupportedFeature::Filter),
+            SvgError::Unsupported(UnsupportedFeature::ForeignObject),
             SvgError::GradientLimit,
-            SvgError::Image,
+            SvgError::Unsupported(UnsupportedFeature::Image),
             SvgError::Malformed,
-            SvgError::Marker,
-            SvgError::Mask,
+            SvgError::Unsupported(UnsupportedFeature::Marker),
+            SvgError::Unsupported(UnsupportedFeature::Mask),
             SvgError::MissingRoot,
             SvgError::Number,
             SvgError::Path,
             SvgError::PathLimit,
-            SvgError::Pattern,
+            SvgError::Unsupported(UnsupportedFeature::Pattern),
             SvgError::Reference,
-            SvgError::Script,
+            SvgError::Unsupported(UnsupportedFeature::Script),
             SvgError::Size,
             SvgError::SourceLimit,
             SvgError::StyleLimit,
             SvgError::Text,
         ];
-        let mut messages: Vec<_> = all.iter().map(|error| error.message()).collect();
+        let mut messages: Vec<_> = all.iter().map(ToString::to_string).collect();
         assert!(messages.iter().all(|message| message.starts_with("SVG ")));
         messages.sort_unstable();
         messages.dedup();
         assert_eq!(messages.len(), all.len());
         assert_eq!(
-            SvgError::Text.message(),
+            SvgError::Text.to_string(),
             "SVG text is not supported; convert text to paths"
         );
     }

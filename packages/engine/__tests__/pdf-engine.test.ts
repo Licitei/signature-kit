@@ -14,6 +14,7 @@ import {
   pdfEngineLayer,
 } from "../src/engine.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
+import { payloadWriter } from "../src/wasm/signing-payload.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const layer = pdfEngineLayer.pipe(
@@ -83,6 +84,64 @@ it.effect("inspects and renders a cropped, rotated document through one cached W
       pdfCode: "pdfCore.INVALID_PDF",
     });
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("caches layout per handle and normalized pageIndexes until release", () =>
+  Effect.gen(function* () {
+    const documents = yield* Documents;
+    const pdf = yield* PdfEngine;
+    const revision = yield* documents.open(createPages(3));
+
+    const first = yield* recordSpans(
+      pdf.withRevision(revision, ({ layout }) =>
+        Effect.gen(function* () {
+          const a = yield* layout([2, 0]);
+          const b = yield* layout([0, 2, 0]);
+          const all = yield* layout();
+          const allAgain = yield* layout();
+          expect(b).toBe(a);
+          expect(allAgain).toBe(all);
+          expect(all.pages).toHaveLength(3);
+          expect(a.text.map((page) => page.pageIndex)).toEqual(
+            b.text.map((page) => page.pageIndex),
+          );
+        }),
+      ),
+    );
+    yield* first.exit;
+    expect(first.spans.filter(({ name }) => name === "pdfCore.inspect")).toHaveLength(2);
+
+    yield* documents.release(revision.handle);
+    const reopened = yield* documents.open(createPages(3));
+    const second = yield* recordSpans(pdf.withRevision(reopened, ({ layout }) => layout([0, 2])));
+    yield* second.exit;
+    expect(second.spans.filter(({ name }) => name === "pdfCore.inspect")).toHaveLength(1);
+    yield* documents.release(reopened.handle);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("encodes binary payloads across buffer growth without extra copies", () =>
+  Effect.sync(() => {
+    const writer = payloadWriter();
+    writer.u32(0x12345678);
+    writer.u64(0x1_0000_0002);
+    writer.f64(42.5);
+    const large = new Uint8Array(400).fill(0xab);
+    writer.bytes(large);
+    const label = "Assinatura Eletrônica · Licitei 🚀";
+    writer.text(label);
+    const out = writer.finish();
+    const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+    expect(view.getUint32(0, true)).toBe(0x12345678);
+    expect(view.getUint32(4, true) + view.getUint32(8, true) * 0x1_0000_0000).toBe(0x1_0000_0002);
+    expect(view.getFloat64(12, true)).toBe(42.5);
+    expect(view.getUint32(20, true)).toBe(400);
+    expect(out.subarray(24, 424)).toEqual(large);
+    const labelBytes = new TextEncoder().encode(label);
+    expect(view.getUint32(424, true)).toBe(labelBytes.byteLength);
+    expect(out.subarray(428)).toEqual(labelBytes);
+    expect(out.byteLength).toBe(428 + labelBytes.byteLength);
+  }),
 );
 
 it.effect("optimizes a document revision into a new immutable revision", () =>

@@ -177,10 +177,6 @@
       "types": "./dist/pdf-blocks.d.ts",
       "import": "./dist/pdf-blocks.js"
     },
-    "./pdf-graphics": {
-      "types": "./dist/pdf-graphics.d.ts",
-      "import": "./dist/pdf-graphics.js"
-    },
     "./pdf-letterheads": {
       "types": "./dist/pdf-letterheads.d.ts",
       "import": "./dist/pdf-letterheads.js"
@@ -213,7 +209,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@typeonce/effect-machine": "0.47.1",
     "effect": "4.2.1"
   },
   "devDependencies": {

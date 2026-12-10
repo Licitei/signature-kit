@@ -1,8 +1,16 @@
 import { Schema } from "effect";
-import type { KpiSpec } from "../../dist/graphics.js";
-import { Barcode, Chart, KpiTile, QrCode } from "../../dist/pdf-graphics.js";
+import * as Graphics from "../../dist/graphics.js";
+import type { BarcodeOptions, ChartSpec, KpiSpec, QrCodeOptions } from "../../dist/graphics.js";
 import { component } from "../../dist/pdf-ui.js";
 import type { H } from "../../dist/pdf-ui.js";
+
+const Chart = <M>(h: H<M>, spec: ChartSpec) => h.fragment.nodes([Graphics.Chart(spec)]);
+const KpiTile = <M>(h: H<M>, spec: KpiSpec, style: Parameters<typeof Graphics.KpiTile>[1] = {}) =>
+  h.fragment.nodes([Graphics.KpiTile(spec, style)]);
+const QrCode = <M>(h: H<M>, data: string, options: QrCodeOptions = {}) =>
+  h.fragment.nodes([Graphics.QrCode(data, options)]);
+const Barcode = <M>(h: H<M>, data: string, options: BarcodeOptions = {}) =>
+  h.fragment.nodes([Graphics.Barcode(data, options)]);
 
 export const companyLogo = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 48" width="220" height="48">
   <defs>

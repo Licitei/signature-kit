@@ -6,6 +6,7 @@ import {
   Effect,
   Exit,
   Layer,
+  Match,
   Option,
   PubSub,
   Queue,
@@ -17,7 +18,6 @@ import {
   Stream,
 } from "effect";
 import { SecureRandom } from "effect/crypto";
-import { startBatchMachine } from "./batch-machine.js";
 import { BatchPlan, BatchStorage } from "./batch-storage.js";
 import { A1Sessions, Documents } from "./engine.js";
 import { PdfSignatures } from "./pdf-signatures.js";
@@ -69,6 +69,41 @@ const terminal = (state: BatchState) =>
   state === "completed" || state === "failed" || state === "cancelled";
 const encodePlan = Schema.encodeEffect(Schema.fromJsonString(BatchPlan));
 
+export const BatchTransitionSchema = Schema.Literals([
+  "Review",
+  "Confirm",
+  "Drain",
+  "Complete",
+  "Cancel",
+  "Fail",
+  "Retry",
+]);
+export type BatchTransition = typeof BatchTransitionSchema.Type;
+
+export const nextBatchState = (state: BatchState, event: BatchTransition): BatchState | undefined =>
+  Match.value(state).pipe(
+    Match.when("preparing", () =>
+      event === "Review" ? "reviewing" : event === "Fail" ? "failed" : undefined,
+    ),
+    Match.when("reviewing", () =>
+      event === "Confirm" ? "confirming" : event === "Drain" ? "draining" : undefined,
+    ),
+    Match.when("confirming", () => (event === "Drain" ? "draining" : undefined)),
+    Match.when("draining", () =>
+      event === "Complete"
+        ? "completed"
+        : event === "Cancel"
+          ? "cancelled"
+          : event === "Fail"
+            ? "failed"
+            : undefined,
+    ),
+    Match.when("completed", () => (event === "Retry" ? "confirming" : undefined)),
+    Match.when("cancelled", () => undefined),
+    Match.when("failed", () => undefined),
+    Match.exhaustive,
+  );
+
 type Lifecycle = {
   readonly state: BatchState;
   readonly reason: LocalError["code"] | undefined;
@@ -105,14 +140,16 @@ export const batchesLayer = (
         scope: Scope.Closeable,
       ) {
         const persistence = input.resumeId === undefined ? undefined : storage;
-        const signingWorkers = pool === undefined ? 0 : yield* pool.available;
+        const needsHelpers = input.documents.some(
+          ({ revision }) => revision.byteLength < localComputeBytes,
+        );
+        const signingWorkers = pool === undefined || !needsHelpers ? 0 : yield* pool.available;
         const compute = pool;
         const lock = yield* Semaphore.make(1);
         const bytes = yield* Semaphore.make(config.byteBudget);
         const admission = yield* Semaphore.make(1);
         const updates = yield* PubSub.sliding<BatchEvent>(config.eventCapacity);
         yield* Effect.addFinalizer(() => PubSub.shutdown(updates));
-        const transition = yield* startBatchMachine;
         const items = new Map<string, BatchItem>(
           input.documents.map(({ itemId }) => [itemId, { itemId, state: "pending" }]),
         );
@@ -176,22 +213,29 @@ export const batchesLayer = (
           const seq = yield* nextSeq;
           yield* PubSub.publish(updates, { _tag: "progress", seq, progress: yield* progress });
         });
-        const move = Effect.fn(function* (
-          event: Parameters<typeof transition>[0],
-          code?: LocalError["code"],
-        ) {
-          const state = yield* transition(event);
-          const seq = yield* Ref.modify(
+        const move = Effect.fn(function* (event: BatchTransition, code?: LocalError["code"]) {
+          const moved = yield* Ref.modify(
             lifecycle,
-            (current: Lifecycle): readonly [number, Lifecycle] => [
-              current.seq + 1,
-              { ...current, state, reason: code, seq: current.seq + 1 },
-            ],
+            (
+              current: Lifecycle,
+            ): readonly [
+              { readonly state: BatchState; readonly seq: number } | undefined,
+              Lifecycle,
+            ] => {
+              const state = nextBatchState(current.state, event);
+              if (state === undefined) return [undefined, current];
+              const seq = current.seq + 1;
+              return [
+                { state, seq },
+                { ...current, state, reason: code, seq },
+              ];
+            },
           );
+          if (moved === undefined) return yield* new LocalError({ code: "batchTransition" });
           yield* PubSub.publish(updates, {
             _tag: "batchStateChanged",
-            seq,
-            state,
+            seq: moved.seq,
+            state: moved.state,
             reason: code,
           });
         });
@@ -405,10 +449,10 @@ export const batchesLayer = (
             concurrency: config.concurrency,
             discard: true,
           });
-          yield* move({ _tag: "Review" });
+          yield* move("Review");
           if ((yield* progress).signed === items.size) {
-            yield* move({ _tag: "Drain" });
-            yield* move({ _tag: "Complete" });
+            yield* move("Drain");
+            yield* move("Complete");
           }
           return yield* snapshot;
         });
@@ -510,7 +554,7 @@ export const batchesLayer = (
           yield* lock.withPermit(
             Effect.gen(function* () {
               if ((yield* Ref.get(lifecycle)).state === "confirming") {
-                yield* move({ _tag: "Drain" });
+                yield* move("Drain");
               }
               const wasCancelled = yield* Deferred.isDone(stopped);
               let storageCode: LocalError["code"] | undefined;
@@ -530,11 +574,11 @@ export const batchesLayer = (
               }
               if (Exit.isFailure(result)) {
                 const failure = result.cause.reasons.find(Cause.isFailReason);
-                yield* move({ _tag: "Fail" }, failure?.error.code ?? "batchExecutionFailed");
+                yield* move("Fail", failure?.error.code ?? "batchExecutionFailed");
               } else if (storageCode !== undefined) {
-                yield* move({ _tag: "Fail" }, storageCode);
+                yield* move("Fail", storageCode);
               } else {
-                yield* move({ _tag: wasCancelled ? "Cancel" : "Complete" });
+                yield* move(wasCancelled ? "Cancel" : "Complete");
               }
             }),
           );
@@ -542,7 +586,7 @@ export const batchesLayer = (
 
         const beginAttempt = Effect.fn(function* (
           selected: ReadonlyArray<string>,
-          event: { readonly _tag: "Confirm" | "Retry" },
+          event: "Confirm" | "Retry",
           skipped: ReadonlyArray<BatchItem> = [],
         ) {
           const queuedAt = yield* Clock.currentTimeMillis;
@@ -590,7 +634,7 @@ export const batchesLayer = (
               ? [{ itemId, state: "skipped" } satisfies BatchItem]
               : [],
           );
-          yield* beginAttempt(ids, { _tag: "Confirm" }, skipped);
+          yield* beginAttempt(ids, "Confirm", skipped);
           return yield* snapshot;
         });
 
@@ -598,7 +642,7 @@ export const batchesLayer = (
           const { state, released } = yield* Ref.get(lifecycle);
           if (released || terminal(state)) return yield* snapshot;
           const alreadyReviewing = state === "reviewing";
-          if (state !== "draining") yield* move({ _tag: "Drain" });
+          if (state !== "draining") yield* move("Drain");
           yield* Deferred.succeed(stopped, undefined);
           if (alreadyReviewing) {
             let storageCode: LocalError["code"] | undefined;
@@ -610,9 +654,7 @@ export const batchesLayer = (
               if (Result.isFailure(persisted)) storageCode ??= persisted.failure.code;
               yield* change(cancelled);
             }
-            yield* storageCode === undefined
-              ? move({ _tag: "Cancel" })
-              : move({ _tag: "Fail" }, storageCode);
+            yield* storageCode === undefined ? move("Cancel") : move("Fail", storageCode);
           }
           return yield* snapshot;
         });
@@ -626,7 +668,7 @@ export const batchesLayer = (
             itemIds.some((itemId) => items.get(itemId)?.state !== "failed" || !sources.has(itemId))
           )
             return yield* new LocalError({ code: "batchSelection" });
-          yield* beginAttempt(itemIds, { _tag: "Retry" });
+          yield* beginAttempt(itemIds, "Retry");
           return yield* snapshot;
         });
 

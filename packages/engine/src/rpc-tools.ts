@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Schema, SchemaGetter } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
@@ -7,7 +7,12 @@ import { ValidationError, ValidationOptionsSchema, ValidationReport } from "./va
 import { BrazilianFieldsSchema, CertificateErrorCodeSchema } from "./certificates/config.js";
 import { Asn1ErrorCodeSchema } from "./asn1.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
-import { ComposeOptionsSchema, DocumentSchema } from "./composition/schemas.js";
+import {
+  ComposeOptionsSchema,
+  DocumentSchema,
+  markDecodedDocument,
+  markDecodedOptions,
+} from "./composition/schemas.js";
 import { A1Profile, Count, Handle, LocalError, PageIndex, RevisionRef } from "./rpc-signing.js";
 import {
   PdfCorePrepareSignatureRequestSchema,
@@ -210,7 +215,16 @@ export const exportComparisonReport = Schema.encodeEffect(
 export const PdfComposeInputSchema = Schema.Struct({
   document: DocumentSchema,
   options: Schema.optional(ComposeOptionsSchema),
-});
+}).pipe(
+  Schema.decode({
+    decode: SchemaGetter.transform((input) => {
+      markDecodedDocument(input.document);
+      if (input.options !== undefined) markDecodedOptions(input.options);
+      return input;
+    }),
+    encode: SchemaGetter.passthrough(),
+  }),
+);
 export type PdfComposeInput = typeof PdfComposeInputSchema.Type;
 
 export const ToolsRpcs = RpcGroup.make(

@@ -95,11 +95,37 @@ const engineOf = (load: Effect.Effect<WebAssembly.Instance, ComposeError>) =>
     resident: 0,
   }));
 
+type AssetHashEntry = {
+  readonly key: string;
+  readonly length: number;
+  readonly lo: number;
+  readonly hi: number;
+};
+
+const assetFingerprint = (bytes: Uint8Array): readonly [number, number] => {
+  let lo = 0x811c9dc5 ^ bytes.byteLength;
+  let hi = 0x9e3779b9 ^ bytes.byteLength;
+  const alignedEnd = bytes.byteLength & ~3;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let offset = 0; offset < alignedEnd; offset += 4) {
+    const word = view.getUint32(offset, true);
+    lo = Math.imul(lo ^ word, 0x01000193);
+    hi = Math.imul(hi ^ (word + offset), 0x85ebca6b);
+  }
+  for (let offset = alignedEnd; offset < bytes.byteLength; offset += 1) {
+    const byte = bytes[offset] ?? 0;
+    lo = Math.imul(lo ^ byte, 0x01000193);
+    hi = Math.imul(hi ^ (byte + offset), 0x85ebca6b);
+  }
+  return [lo >>> 0, hi >>> 0];
+};
+
 const run = Effect.fnUntraced(function* (
   engine: Engine,
   request: Uint8Array,
   assets: readonly Uint8Array[],
   defaultBytes: WeakSet<Uint8Array>,
+  assetHashes: WeakMap<Uint8Array, AssetHashEntry>,
   digest: Digest.Digest["Service"],
 ) {
   if (assets.some((asset) => asset.length === 0 || asset.length > assetLimit)) {
@@ -117,16 +143,29 @@ const run = Effect.fnUntraced(function* (
   }
   const entries = yield* Effect.forEach(
     assets,
-    (bytes): Effect.Effect<{ key: Uint8Array | string; bytes: Uint8Array }, ComposeError> =>
-      defaultBytes.has(bytes)
-        ? Effect.succeed({ key: bytes, bytes })
-        : digest.digest(Digest.sha256, bytes).pipe(
-            Effect.map((hash) => ({ key: Base64.encode(hash), bytes })),
-            Effect.mapError(
-              () =>
-                new ComposeError({ code: "wasmFailed", reason: "Compose asset hashing failed" }),
-            ),
-          ),
+    (bytes): Effect.Effect<{ key: Uint8Array | string; bytes: Uint8Array }, ComposeError> => {
+      if (defaultBytes.has(bytes)) return Effect.succeed({ key: bytes, bytes });
+      const [lo, hi] = assetFingerprint(bytes);
+      const cached = assetHashes.get(bytes);
+      if (
+        cached !== undefined &&
+        cached.length === bytes.byteLength &&
+        cached.lo === lo &&
+        cached.hi === hi
+      ) {
+        return Effect.succeed({ key: cached.key, bytes });
+      }
+      return digest.digest(Digest.sha256, bytes).pipe(
+        Effect.map((hash) => {
+          const key = Base64.encode(hash);
+          assetHashes.set(bytes, { key, length: bytes.byteLength, lo, hi });
+          return { key, bytes };
+        }),
+        Effect.mapError(
+          () => new ComposeError({ code: "wasmFailed", reason: "Compose asset hashing failed" }),
+        ),
+      );
+    },
   );
   const required = new Map(entries.map(({ key, bytes }) => [key, bytes.length]));
   const {
@@ -250,6 +289,7 @@ const make = (
     Effect.gen(function* () {
       const digest = yield* Digest.Digest;
       const defaultBytes = new WeakSet<Uint8Array>();
+      const assetHashes = new WeakMap<Uint8Array, AssetHashEntry>();
       const readFace = ({ url, ...face }: Omit<ComposeFont, "family" | "bytes"> & { url: URL }) =>
         readFont(url).pipe(
           Effect.map((bytes) => {
@@ -281,7 +321,14 @@ const make = (
         prewarmBadge: Effect.all([badgeFonts, base.exports], { concurrency: 2, discard: true }),
         render: ({ request, assets, full: needsFull, art: needsArt }) =>
           permit.withPermit(
-            run(needsArt ? art : needsFull ? full : base, request, assets, defaultBytes, digest),
+            run(
+              needsArt ? art : needsFull ? full : base,
+              request,
+              assets,
+              defaultBytes,
+              assetHashes,
+              digest,
+            ),
           ),
       });
     }),
