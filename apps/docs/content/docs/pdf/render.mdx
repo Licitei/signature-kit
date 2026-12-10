@@ -44,4 +44,10 @@ const lists = yield* core.renderPages(pdf, { pageIndexes: [0], scale: 150 / 72 }
 const thumbnail = yield* renderDisplayListImage(lists[0]);
 ```
 
-`renderDisplayListImage` pinta em um `OffscreenCanvas` com fundo branco e gera um `Blob` PNG por padrão (ou JPEG e WebP com `quality`). O renderizador cobre caminhos, recortes, todos os espaços de cor do PDF, Form XObjects, imagens, sombreamentos axiais e radiais, fontes TrueType, CFF, OpenType, Type 1 e Type 3 incorporadas e as aparências das anotações. Imagens JPX e JBIG2 aparecem como um retângulo cinza neutro.
+`renderDisplayListImage` pinta em um `OffscreenCanvas` com fundo branco e gera um `Blob` PNG por padrão (ou JPEG e WebP com `quality`). O renderizador cobre caminhos, recortes, todos os espaços de cor do PDF, Form XObjects, imagens, sombreamentos axiais e radiais, fontes TrueType, CFF, OpenType, Type 1 e Type 3 incorporadas e as aparências das anotações.
+
+## Limites e aproximações [#limits]
+
+Imagens JPX e JBIG2, imagens acima do limite de pixels (64 Mi pixels) e imagens que excedem o orçamento de blobs da página (384 MiB) aparecem como um retângulo cinza neutro em vez de falhar a renderização.
+
+A renderização também aplica orçamentos por página para conter entradas hostis: bytes decodificados de fluxos de conteúdo, 4.000.000 operadores, 96 MiB de operações na display list e 16 M de unidades de contorno de glifo. Ao atingir qualquer um desses limites, o motor marca a página internamente como truncada, interrompe o desenho restante e devolve a display list parcial sem falhar a chamada.

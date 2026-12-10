@@ -9,6 +9,12 @@ use alloc::collections::BTreeMap;
 use core::f64::consts::{FRAC_PI_2, TAU};
 use core::{ptr, str};
 
+const FLAG_FILTER: u8 = 1 << 0;
+const FLAG_MARKER: u8 = 1 << 1;
+const FLAG_MARKER_END: u8 = 1 << 2;
+const FLAG_MARKER_MID: u8 = 1 << 3;
+const FLAG_MARKER_START: u8 = 1 << 4;
+const FLAG_MASK: u8 = 1 << 5;
 const KAPPA: f64 = 0.552_284_749_830_793_4;
 const MAX_DEPTH: usize = 64;
 const MAX_ELEMENTS: usize = 20_000;
@@ -182,14 +188,20 @@ pub(crate) enum SvgError {
     ElementLimit,
     Encoding,
     Entity,
+    Filter,
+    ForeignObject,
     GradientLimit,
     Image,
     Malformed,
+    Marker,
+    Mask,
     MissingRoot,
     Number,
     Path,
     PathLimit,
+    Pattern,
     Reference,
+    Script,
     Size,
     SourceLimit,
     StyleLimit,
@@ -203,14 +215,20 @@ impl SvgError {
             Self::ElementLimit => "SVG exceeds the element limit",
             Self::Encoding => "SVG is not valid UTF-8",
             Self::Entity => "SVG DOCTYPE entity declarations are not supported",
+            Self::Filter => "SVG filter elements are not supported",
+            Self::ForeignObject => "SVG foreignObject elements are not supported",
             Self::GradientLimit => "SVG exceeds the gradient limit",
             Self::Image => "SVG image elements are not supported",
             Self::Malformed => "SVG is not well-formed XML",
+            Self::Marker => "SVG marker elements are not supported",
+            Self::Mask => "SVG mask elements are not supported",
             Self::MissingRoot => "SVG root element is missing",
             Self::Number => "SVG numbers must be finite and within range",
             Self::Path => "SVG path data is invalid",
             Self::PathLimit => "SVG exceeds the path segment limit",
+            Self::Pattern => "SVG pattern elements are not supported",
             Self::Reference => "SVG references are cyclic or too deep",
+            Self::Script => "SVG script elements are not supported",
             Self::Size => "SVG size is invalid",
             Self::SourceLimit => "SVG exceeds the source size limit",
             Self::StyleLimit => "SVG stylesheet exceeds the rule limit",
@@ -316,6 +334,24 @@ struct Local<'doc> {
     clip: Option<&'doc str>,
     display: bool,
     opacity: f64,
+    unsupported: u8,
+}
+
+impl Local<'_> {
+    const fn check_supported(self) -> Result<(), SvgError> {
+        if self.unsupported & FLAG_MASK != 0 {
+            return Err(SvgError::Mask);
+        }
+        if self.unsupported & FLAG_FILTER != 0 {
+            return Err(SvgError::Filter);
+        }
+        if self.unsupported & (FLAG_MARKER | FLAG_MARKER_END | FLAG_MARKER_MID | FLAG_MARKER_START)
+            != 0
+        {
+            return Err(SvgError::Marker);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -724,6 +760,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
         if !local.display {
             return Ok(());
         }
+        local.check_supported()?;
         let (extra, viewport) = frame;
         let start = self.output.len();
         let next = depth.saturating_add(1);
@@ -820,6 +857,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
         if !local.display {
             return Ok(());
         }
+        local.check_supported()?;
         let offset = [
             1.0_f64,
             0.0_f64,
@@ -870,6 +908,7 @@ impl<'doc, 'src> Renderer<'doc, 'src> {
         if !local.display || !state.visible {
             return Ok(());
         }
+        local.check_supported()?;
         let segments = geometry(document, element)?;
         if segments.len() < 2 {
             return Ok(());
@@ -1427,6 +1466,11 @@ pub(crate) fn parse(source: &[u8]) -> Result<Drawing, SvgError> {
     if root_element.name != "svg" {
         return Err(SvgError::MissingRoot);
     }
+    for element in &elements {
+        if let Some(error) = unsupported_element(element.name) {
+            return Err(error);
+        }
+    }
     let size = size(root_element)?;
     let viewport_size = root_element
         .attribute("viewBox")
@@ -1511,6 +1555,12 @@ fn apply<'doc>(
         "display" => local.display = value != "none",
         "fill" => state.fill = paint(value).unwrap_or(state.fill),
         "fill-opacity" => state.fill_opacity = opacity(value).unwrap_or(state.fill_opacity),
+        "filter" => set_flag(&mut local.unsupported, FLAG_FILTER, value),
+        "marker" => set_flag(&mut local.unsupported, FLAG_MARKER, value),
+        "marker-end" => set_flag(&mut local.unsupported, FLAG_MARKER_END, value),
+        "marker-mid" => set_flag(&mut local.unsupported, FLAG_MARKER_MID, value),
+        "marker-start" => set_flag(&mut local.unsupported, FLAG_MARKER_START, value),
+        "mask" => set_flag(&mut local.unsupported, FLAG_MASK, value),
         "opacity" => local.opacity = opacity(value).unwrap_or(local.opacity),
         "stroke" => state.stroke = paint(value).unwrap_or(state.stroke),
         "stroke-opacity" => state.stroke_opacity = opacity(value).unwrap_or(state.stroke_opacity),
@@ -1668,6 +1718,7 @@ fn computed<'doc, 'src>(
         clip: None,
         display: true,
         opacity: 1.0_f64,
+        unsupported: 0,
     };
     for (name, value) in document.declarations(element) {
         apply(document, &mut state, &mut local, name, value);
@@ -2214,6 +2265,14 @@ fn selector(text: &str) -> Option<Selector<'_>> {
     identifier(text).then_some(Selector::Tag(text))
 }
 
+fn set_flag(flags: &mut u8, bit: u8, value: &str) {
+    if value.is_empty() || value == "none" {
+        *flags &= !bit;
+    } else {
+        *flags |= bit;
+    }
+}
+
 fn size(element: &Element<'_>) -> Result<[f64; 2], SvgError> {
     let view = element
         .attribute("viewBox")
@@ -2428,6 +2487,18 @@ fn transformed(segments: &[Segment], matrix: [f64; 6]) -> Vec<Segment> {
             Segment::Arc(..) => *segment,
         })
         .collect()
+}
+
+fn unsupported_element(name: &str) -> Option<SvgError> {
+    match name {
+        "filter" => Some(SvgError::Filter),
+        "foreignObject" => Some(SvgError::ForeignObject),
+        "marker" => Some(SvgError::Marker),
+        "mask" => Some(SvgError::Mask),
+        "pattern" => Some(SvgError::Pattern),
+        "script" => Some(SvgError::Script),
+        _ => None,
+    }
 }
 
 fn url(value: &str) -> Option<&str> {
@@ -3281,11 +3352,68 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_painting_elements_are_skipped() {
+    fn non_painting_metadata_and_definitions_are_skipped() {
         let vector = draw(
-            r#"<title>Logo</title><desc>d</desc><metadata><rdf:RDF xmlns:rdf="r">x</rdf:RDF></metadata><mask id="m"><rect width="1" height="1"/></mask><filter id="f"/><pattern id="p"><rect width="1" height="1"/></pattern><marker id="k"><path d="M0 0L1 1"/></marker><symbol id="s"><rect width="1" height="1"/></symbol><foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject><linearGradient id="g"/><rect width="1" height="1" mask="url(#m)" filter="url(#f)"/>"#,
+            r#"<title>Logo</title><desc>d</desc><metadata><rdf:RDF xmlns:rdf="r">x</rdf:RDF></metadata><symbol id="s"><rect width="1" height="1"/></symbol><linearGradient id="g"/><rect width="1" height="1" mask="none" filter="none" marker-end="none"/>"#,
         );
         assert_eq!(inner(&vector).len(), 1);
+    }
+
+    #[test]
+    fn unsupported_features_are_rejected() {
+        assert_eq!(
+            rejected(
+                r#"<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>"#
+            ),
+            SvgError::ForeignObject
+        );
+        assert_eq!(
+            rejected(
+                r#"<mask id="m"><rect width="1" height="1"/></mask><rect width="1" height="1"/>"#
+            ),
+            SvgError::Mask
+        );
+        assert_eq!(
+            rejected(
+                r#"<defs><mask id="m"><rect width="1" height="1"/></mask></defs><rect width="1" height="1"/>"#
+            ),
+            SvgError::Mask
+        );
+        assert_eq!(
+            rejected(r#"<rect width="1" height="1" mask="url(#m)"/>"#),
+            SvgError::Mask
+        );
+        assert_eq!(rejected(r#"<filter id="f"/>"#), SvgError::Filter);
+        assert_eq!(
+            rejected(r#"<rect width="1" height="1" filter="url(#f)"/>"#),
+            SvgError::Filter
+        );
+        assert_eq!(
+            rejected(r#"<rect width="1" height="1" style="filter: url(#f)"/>"#),
+            SvgError::Filter
+        );
+        assert_eq!(
+            rejected(r#"<pattern id="p"><rect width="1" height="1"/></pattern>"#),
+            SvgError::Pattern
+        );
+        assert_eq!(
+            rejected(
+                r#"<defs><pattern id="p"><rect width="1" height="1"/></pattern></defs><rect width="1" height="1" fill="url(#p)"/>"#
+            ),
+            SvgError::Pattern
+        );
+        assert_eq!(
+            rejected(r#"<marker id="k"><path d="M0 0L1 1"/></marker>"#),
+            SvgError::Marker
+        );
+        assert_eq!(
+            rejected(r#"<path d="M0 0L1 1" marker-end="url(#k)"/>"#),
+            SvgError::Marker
+        );
+        assert_eq!(
+            rejected(r#"<script>alert(1)</script><rect width="1" height="1"/>"#),
+            SvgError::Script
+        );
     }
 
     #[test]
@@ -3365,14 +3493,20 @@ mod tests {
             SvgError::ElementLimit,
             SvgError::Encoding,
             SvgError::Entity,
+            SvgError::Filter,
+            SvgError::ForeignObject,
             SvgError::GradientLimit,
             SvgError::Image,
             SvgError::Malformed,
+            SvgError::Marker,
+            SvgError::Mask,
             SvgError::MissingRoot,
             SvgError::Number,
             SvgError::Path,
             SvgError::PathLimit,
+            SvgError::Pattern,
             SvgError::Reference,
+            SvgError::Script,
             SvgError::Size,
             SvgError::SourceLimit,
             SvgError::StyleLimit,

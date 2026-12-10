@@ -134,7 +134,14 @@ jobs:
           path: packages
 
       - name: Install independent PDF and CMS validators
-        run: sudo apt-get update && sudo apt-get install -y qpdf poppler-utils openssl
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update --fix-missing && sudo apt-get install -y qpdf poppler-utils openssl; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          exit 1
 
       - name: Run non-browser tests
         run: bun run test:unit --shard=${{ matrix.shard }}/2
@@ -157,7 +164,14 @@ jobs:
         uses: ./.github/actions/setup
 
       - name: Install independent PDF and CMS validators
-        run: sudo apt-get update && sudo apt-get install -y qpdf poppler-utils openssl
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update --fix-missing && sudo apt-get install -y qpdf poppler-utils openssl; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          exit 1
 
       - name: Set up Chromium
         uses: ./.github/actions/chromium
@@ -193,7 +207,14 @@ jobs:
         uses: ./.github/actions/setup
 
       - name: Install independent PDF and CMS validators
-        run: sudo apt-get update && sudo apt-get install -y qpdf poppler-utils openssl
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update --fix-missing && sudo apt-get install -y qpdf poppler-utils openssl; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          exit 1
 
       - name: Set up Chromium
         uses: ./.github/actions/chromium
