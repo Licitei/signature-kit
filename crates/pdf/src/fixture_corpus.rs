@@ -3,7 +3,7 @@ mod tests {
     use crate::document::{self, Document, Page};
     use crate::failure::FailureCode;
     use crate::font::Font;
-    use crate::inspection::{InspectOptions, Inspection, Limits};
+    use crate::inspection::{Graphics, InspectOptions, Inspection, Limits};
     use crate::object::{Object, Resolver as _};
 
     const LINK_PRIMARY: &str = "https://signature-kit.dev/corpus/link-primary";
@@ -38,6 +38,7 @@ mod tests {
         document::inspect(
             bytes,
             &InspectOptions {
+                graphics: Graphics::Skip,
                 runs: false,
                 text: true,
                 links: true,
@@ -217,6 +218,7 @@ mod tests {
         let all = document::inspect(
             bytes,
             &InspectOptions {
+                graphics: Graphics::Skip,
                 runs: false,
                 text: true,
                 links: false,
@@ -229,6 +231,7 @@ mod tests {
         let filtered = document::inspect(
             bytes,
             &InspectOptions {
+                graphics: Graphics::Skip,
                 runs: false,
                 text: true,
                 links: false,
@@ -242,6 +245,7 @@ mod tests {
         let missing = document::inspect(
             bytes,
             &InspectOptions {
+                graphics: Graphics::Skip,
                 runs: false,
                 text: true,
                 links: false,

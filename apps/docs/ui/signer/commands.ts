@@ -8,7 +8,7 @@ import {
   RevisionRef,
 } from "@signature-kit/engine/rpc";
 import type { BatchItem, BatchSnapshot, PdfPrepareOptions } from "@signature-kit/engine/rpc";
-import { mergePlacementContext } from "@signature-kit/engine/placement";
+import { AutoPlaceSigner, mergePlacementContext } from "@signature-kit/engine/placement";
 import { Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
 import { captureDocsEvent } from "../analytics";
 import { describeError } from "../tool-client";
@@ -17,8 +17,7 @@ import {
   Placement,
   SignerMessage,
   fieldSpec,
-  initialPlacement,
-  placeDocument,
+  initialDocument,
   signatureFieldName,
   maxLogoBytes,
 } from "./state";
@@ -78,6 +77,7 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
     files: Schema.Array(Schema.instanceOf(File)),
     render: Schema.Boolean,
     group: Schema.String,
+    holder: AutoPlaceSigner,
   },
   success: SignerMessage,
   mode: "switch",
@@ -85,7 +85,7 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const engine = yield* SignerEngine;
-      const open = (file: File, render: boolean, group: string) =>
+      const open = (file: File, render: boolean, group: string, holder: AutoPlaceSigner) =>
         Effect.gen(function* () {
           const bytes = yield* HtmlFiles.readAsBytes(file);
           const opened = yield* engine.use(
@@ -118,7 +118,7 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
                 engine.pageImage(group, opened.revision.handle, page.pageIndex),
               )
             : [];
-          const document: SignerDocument = placeDocument(
+          const document: SignerDocument = initialDocument(
             {
               id: opened.revision.handle,
               name: file.name,
@@ -128,17 +128,21 @@ export class OpenDocuments extends Command.Service<OpenDocuments>()("signer/Open
               fieldNames: opened.fieldNames,
               pages,
               placement: null,
+              auto: null,
+              suggestions: [],
               summary: null,
               preview: null,
             },
-            initialPlacement(opened.context),
+            holder,
           );
           return document;
         });
-      return ({ files, render, group }) =>
+      return ({ files, render, group, holder }) =>
         Effect.gen(function* () {
           captureDocsEvent("pdf_signer_pdfs_selected", { document_count: files.length });
-          const documents = yield* Effect.forEach(files, (file) => open(file, render, group));
+          const documents = yield* Effect.forEach(files, (file) =>
+            open(file, render, group, holder),
+          );
           captureDocsEvent("pdf_signer_pdfs_loaded", {
             failed_count: 0,
             loaded_count: documents.length,
