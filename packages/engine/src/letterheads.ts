@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { Hex } from "effect/encoding";
 import type { Theme } from "./compose.js";
-import { PhotoAdjustments, PhotoFocus, PhotoSource } from "./composition/config.js";
+import { PhotoAdjustments, PhotoFocus, PhotoSource } from "./composition/schemas.js";
 import { FontFamily } from "./fonts.js";
 
 const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));

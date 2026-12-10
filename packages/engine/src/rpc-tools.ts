@@ -6,7 +6,7 @@ import { RevocationReport } from "./validation/config.js";
 import { BrazilianFieldsSchema, CertificateErrorCodeSchema } from "./certificates/config.js";
 import { Asn1ErrorCodeSchema } from "./asn1.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
-import { ComposeOptionsSchema, DocumentSchema } from "./composition/config.js";
+import { ComposeOptionsSchema, DocumentSchema } from "./composition/schemas.js";
 import { A1Profile, Count, Handle, LocalError, PageIndex, RevisionRef } from "./rpc-signing.js";
 import {
   PdfCorePrepareSignatureRequestSchema,

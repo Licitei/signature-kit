@@ -16,7 +16,7 @@ import type {
   PlotMark,
   Style,
   TextStyle,
-} from "./config.js";
+} from "./schemas.js";
 import { drawing, segments } from "./vector.js";
 import { color, noColor, Wire } from "./wire.js";
 

@@ -18,7 +18,7 @@ import type {
   VectorShape,
 } from "./compose.js";
 import { ComposeError } from "./composition/config.js";
-import type { ErrorCorrection, Symbology } from "./composition/config.js";
+import type { ErrorCorrection, Symbology } from "./composition/schemas.js";
 import { withFonts } from "./fonts.js";
 
 export class PdfVoid<

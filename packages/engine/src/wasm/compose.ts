@@ -1,8 +1,10 @@
 import { Duration, Effect, Exit, FileSystem, Layer, Path, Schema, Semaphore } from "effect";
 import { Base64 } from "effect/encoding";
-import { ComposeRuntime } from "../compose.js";
+import { ComposeRuntime } from "../composition/runtime.js";
+export { ComposeRuntime } from "../composition/runtime.js";
 import { ComposeError } from "../composition/config.js";
-import type { ComposeErrorCode, ComposeFont } from "../composition/config.js";
+import type { ComposeErrorCode } from "../composition/config.js";
+import type { ComposeFont } from "../composition/schemas.js";
 import { Digest } from "effect/crypto";
 import type { PdfCoreError } from "./config.js";
 

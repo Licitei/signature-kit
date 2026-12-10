@@ -1,10 +1,11 @@
 import { Schema } from "effect";
 
-const zones = new Set(Intl.supportedValuesOf("timeZone"));
+let zones: ReadonlySet<string> | undefined;
+const supportedZones = () => (zones ??= new Set(Intl.supportedValuesOf("timeZone")));
 
 export const StampTimeZone = Schema.String.check(
   Schema.makeFilter((zone: string) =>
-    zone === "UTC" || zones.has(zone) ? true : "Expected an IANA time zone name",
+    zone === "UTC" || supportedZones().has(zone) ? true : "Expected an IANA time zone name",
   ),
 );
 export type StampTimeZone = typeof StampTimeZone.Type;

@@ -26,7 +26,7 @@ import type {
   ComposeOptions,
   Inline,
   Style,
-} from "../../src/composition/config.js";
+} from "../../src/composition/schemas.js";
 
 const layer = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
 

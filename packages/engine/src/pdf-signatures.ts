@@ -19,7 +19,7 @@ import type {
   PdfReceipt,
   RevisionRef,
 } from "./rpc-signing.js";
-import { ComposeRuntime } from "./compose.js";
+import { ComposeRuntime } from "./composition/runtime.js";
 import { signatoryMatches, signerFacts, stampTextIssue } from "./stamp-facts.js";
 import type { StampFacts } from "./stamp-facts.js";
 import { makeLocalCompute, prepareErrorCode } from "./signature-compute.js";
