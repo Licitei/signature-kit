@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::document::{Document, Page, select_pages};
 use crate::failure::{Failure, Outcome};
-use crate::inspection::{Limits, PageInfo, TextItem};
+use crate::inspection::{Graphics, Limits, PageInfo, TextItem};
 use crate::num::{fold_char, usize_to_f64};
 use crate::text::{Capture, Reposition, Session, extract_content};
 
@@ -480,6 +480,7 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
         .ok()
         .ok_or_else(Failure::page_out_of_range)?;
     let capture = Capture {
+        graphics: Graphics::Skip,
         reposition: Reposition::Join,
         split_style: false,
         structure: false,

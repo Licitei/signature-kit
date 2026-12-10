@@ -5,6 +5,7 @@ import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Effect, Layer } from "effect";
 import { readFile } from "node:fs/promises";
 import {
+  autoPlace,
   findAnchors,
   placementContextFrom,
   placementWarnings,
@@ -34,7 +35,7 @@ it.effect(
       const core = yield* PdfCore;
       const pdf = yield* fixture;
       const extract = Effect.gen(function* () {
-        const inspection = yield* core.inspect(pdf, { text: true, links: false });
+        const inspection = yield* core.inspect(pdf, { text: true, links: false, graphics: true });
         const fields = yield* Effect.scoped(
           Effect.flatMap(core.openSigningDocument([pdf]), (session) => session.fields),
         );
@@ -57,10 +58,19 @@ it.effect(
         );
         return anchors.length + suggestions.length + rubrics.length + warnings.length;
       };
+      const signers = [
+        { name: "Maria Aparecida de Souza", document: "123.456.789-09" },
+        { role: "Contratada" },
+        {},
+        {},
+      ];
+      const automatic = () => autoPlace(context, signers);
       const extraction: number[] = [];
       const planning: number[] = [];
+      const autoPlanning: number[] = [];
       yield* extract;
       plan();
+      automatic();
       for (let round = 0; round < 9; round += 1) {
         const started = performance.now();
         yield* extract;
@@ -68,6 +78,9 @@ it.effect(
         const planned = performance.now();
         plan();
         planning.push(performance.now() - planned);
+        const autoStarted = performance.now();
+        automatic();
+        autoPlanning.push(performance.now() - autoStarted);
       }
       const report = {
         fixture: "habilitacao-150.pdf",
@@ -77,12 +90,16 @@ it.effect(
         interleaved: true,
         extractionMedianMs: median(extraction),
         planningMedianMs: median(planning),
+        autoPlaceMedianMs: median(autoPlanning),
         extractionRunsMs: extraction,
         planningRunsMs: planning,
+        autoPlaceRunsMs: autoPlanning,
       };
       console.log(`placement-performance ${JSON.stringify(report)}`);
       expect(context.pages.length).toBe(150);
       expect(report.planningMedianMs).toBeLessThan(report.extractionMedianMs * 0.5);
+      expect(automatic().placements).toHaveLength(4);
+      expect(report.autoPlaceMedianMs).toBeLessThanOrEqual(20);
     }).pipe(Effect.provide(layer)),
   60_000,
 );

@@ -33,12 +33,24 @@ impl Default for Limits {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the internal ABI shares this enum with the WASM crate"
+)]
+pub enum Graphics {
+    Collect,
+    #[default]
+    Skip,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "the internal ABI shares this struct with the WASM crate"
 )]
 pub struct InspectOptions {
+    pub graphics: Graphics,
     pub links: bool,
     pub page_indexes: Option<Vec<u32>>,
     pub runs: bool,
@@ -94,7 +106,19 @@ pub struct PageText {
     clippy::exhaustive_structs,
     reason = "the internal ABI shares this struct with the WASM crate"
 )]
+pub struct PageGraphics {
+    pub images: Vec<[f64; 4]>,
+    pub page_index: u32,
+    pub rulings: Vec<[f64; 5]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the internal ABI shares this struct with the WASM crate"
+)]
 pub struct Inspection {
+    pub graphics: Vec<PageGraphics>,
     pub links: Vec<LinkInfo>,
     pub pages: Vec<PageInfo>,
     pub text: Vec<PageText>,

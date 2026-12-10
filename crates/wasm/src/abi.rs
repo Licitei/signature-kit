@@ -32,7 +32,7 @@ use signature_kit_pdf_core::edit::{DocumentInfo, FieldTarget, Slot, document_inf
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::font_tables::{Standard14Font, win_ansi_unicode};
-use signature_kit_pdf_core::inspection::{InspectOptions, Inspection, Limits};
+use signature_kit_pdf_core::inspection::{Graphics, InspectOptions, Inspection, Limits};
 use signature_kit_pdf_core::layout::text_limits;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::layout::{self, TextOptions};
@@ -81,6 +81,7 @@ const FLAG_PAGE_LIMIT: u32 = 128;
 #[cfg(feature = "tools")]
 const FLAG_LAZY_RECOVER: u32 = 256;
 const FLAG_RUNS: u32 = 32;
+const FLAG_GRAPHICS: u32 = 512;
 const STATUS_OK: u32 = 0;
 #[cfg(feature = "tools")]
 const TEXT_MAGIC: u32 = 0x5854_4450;
@@ -485,6 +486,23 @@ fn encode(inspection: &Inspection) -> Outcome<Writer> {
         out.align();
     }
 
+    if !inspection.graphics.is_empty() {
+        out.u32(len32(inspection.graphics.len())?);
+        out.u32(0);
+        for page in &inspection.graphics {
+            out.u32(page.page_index);
+            out.u32(len32(page.rulings.len())?);
+            out.u32(len32(page.images.len())?);
+            out.u32(0);
+            for value in page.rulings.iter().flatten() {
+                out.f64(*value);
+            }
+            for image in &page.images {
+                out.boxed(image);
+            }
+        }
+    }
+
     let _: usize = padded(out.payload_len())?;
     out.done()
 }
@@ -808,6 +826,11 @@ pub(crate) unsafe extern "C" fn pdf_core_inspect(
     let request = unsafe { Request::from_raw(pdf_ptr, pdf_len, flags, pages_ptr, pages_len) };
     finish(request.and_then(|inner_request| {
         let options = InspectOptions {
+            graphics: if inner_request.has(FLAG_GRAPHICS) {
+                Graphics::Collect
+            } else {
+                Graphics::Skip
+            },
             text: inner_request.has(FLAG_TEXT),
             links: inner_request.has(FLAG_LINKS),
             page_indexes: inner_request.pages.map(<[u32]>::to_vec),
@@ -2220,7 +2243,9 @@ mod tests {
     use core::fmt::Write as _;
     use core::iter;
     use signature_kit_pdf_core::failure::FailureCode;
-    use signature_kit_pdf_core::inspection::{LinkInfo, PageInfo, PageText, TextItem};
+    use signature_kit_pdf_core::inspection::{
+        LinkInfo, PageGraphics, PageInfo, PageText, TextItem,
+    };
     #[cfg(not(feature = "tools"))]
     use signature_kit_pdf_core::num::widen;
 
@@ -2290,6 +2315,38 @@ mod tests {
         cols: u32,
         page_index: u32,
         rows: u32,
+    }
+
+    fn decode_graphics(reader: &mut Reader<'_>) -> Vec<PageGraphics> {
+        let graphics_count = if reader.at < reader.data.len() {
+            let count = widen(reader.u32());
+            let _: u32 = reader.u32();
+            count
+        } else {
+            0
+        };
+        iter::repeat_with(|| {
+            let page_index = reader.u32();
+            let ruling_count = widen(reader.u32());
+            let image_count = widen(reader.u32());
+            let _: u32 = reader.u32();
+            let rulings = iter::repeat_with(|| {
+                let [x0, y0, x1, y1] = reader.rect();
+                [x0, y0, x1, y1, reader.f64()]
+            })
+            .take(ruling_count)
+            .collect();
+            let images = iter::repeat_with(|| reader.rect())
+                .take(image_count)
+                .collect();
+            PageGraphics {
+                images,
+                page_index,
+                rulings,
+            }
+        })
+        .take(graphics_count)
+        .collect()
     }
 
     fn decode(payload: &[u8]) -> Inspection {
@@ -2388,8 +2445,14 @@ mod tests {
         })
         .take(widen(text_count))
         .collect();
+        let graphics = decode_graphics(&mut reader);
         assert_eq!(reader.at, payload.len());
-        Inspection { links, pages, text }
+        Inspection {
+            graphics,
+            links,
+            pages,
+            text,
+        }
     }
 
     fn sample() -> Inspection {
@@ -2450,6 +2513,18 @@ mod tests {
                 PageText {
                     page_index: 1,
                     items: Vec::new(),
+                },
+            ],
+            graphics: vec![
+                PageGraphics {
+                    page_index: 0,
+                    rulings: vec![[1.0, 2.0, 3.0, 2.0, 0.5], [4.0, 5.0, 4.0, 9.0, 1.25]],
+                    images: vec![[10.0, 20.0, 30.0, 40.0]],
+                },
+                PageGraphics {
+                    page_index: 1,
+                    rulings: Vec::new(),
+                    images: Vec::new(),
                 },
             ],
         }
@@ -2804,6 +2879,21 @@ mod tests {
         assert_eq!(decoded.text.len(), 1);
         assert_eq!(decoded.text[0].page_index, 0);
         release(&block);
+    }
+
+    #[test]
+    fn inspect_returns_graphics_only_when_requested() {
+        let plain = call(LINKS_PDF, FLAG_TEXT, &[]);
+        let rich = call(LINKS_PDF, FLAG_TEXT | FLAG_GRAPHICS, &[]);
+        assert_eq!(plain.status, STATUS_OK);
+        assert_eq!(rich.status, STATUS_OK);
+        let plain_decoded = decode(&plain.payload);
+        let rich_decoded = decode(&rich.payload);
+        assert_eq!(plain_decoded.graphics, []);
+        assert_eq!(rich_decoded.graphics.len(), 1);
+        assert_eq!(rich_decoded.text, plain_decoded.text);
+        release(&plain);
+        release(&rich);
     }
 
     #[test]

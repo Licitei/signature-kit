@@ -1,0 +1,122 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { Effect, Layer, Redacted, Schema } from "effect";
+import { Digest } from "effect/crypto";
+import { TestClock } from "effect/testing";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { composeFileLayer } from "../dist/wasm/compose.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  pdfEngineLayer,
+  webCryptoLayer,
+} from "../src/engine.js";
+import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
+import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
+import { AutoPlaceSigner, autoPlace } from "../src/placement.js";
+import type { RevisionRef } from "../src/rpc.js";
+import { signatureFieldsFor } from "../src/signature-placement.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
+
+const wasm = Layer.merge(pdfCoreFileLayer, composeFileLayer).pipe(
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+);
+const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
+  Layer.provideMerge(pdfEngineLayer),
+  Layer.provideMerge(
+    localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+  ),
+  Layer.provideMerge(wasm),
+);
+const password = Redacted.make("changeit");
+const certificate = Effect.promise(async () =>
+  Redacted.make(
+    new Uint8Array(
+      await readFile(new URL("../../../tooling/testing/fixtures/local/ecpf.p12", import.meta.url)),
+    ),
+  ),
+);
+const corpus = new URL("./fixtures/auto-placement/", import.meta.url);
+const Entry = Schema.Struct({ file: Schema.String, signers: Schema.Array(AutoPlaceSigner) });
+const Manifest = Schema.Array(Entry);
+const directory = Effect.acquireRelease(
+  Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-auto-placement-"))),
+  (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+);
+const pdfsigReady = spawnSync("pdfsig", ["-v"]).status === 0;
+
+const files = [
+  "side-by-side/contrato-01.pdf",
+  "signature-table/ata-02.pdf",
+  "rotated/documento-03.pdf",
+  "sig-fields/contrato-campos-01.pdf",
+  "scanned/recorte-01.pdf",
+];
+
+describe("auto placement end to end", () => {
+  for (const file of files)
+    it.effect(
+      `signs every signer of ${file} where autoPlace put them and pdfsig accepts it`,
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
+          const raw = yield* Effect.promise(() =>
+            readFile(new URL("manifest.json", corpus), "utf8"),
+          );
+          const manifest = yield* Schema.decodeUnknownEffect(Manifest)(JSON.parse(raw));
+          const entry = manifest.find((candidate) => candidate.file === file);
+          if (entry === undefined) return yield* Effect.die(`missing ${file}`);
+          const documents = yield* Documents;
+          const pdf = yield* PdfSignatures;
+          const verification = yield* PdfVerification;
+          const a1 = yield* A1Sessions;
+          const session = yield* a1.open({ pfx: yield* certificate, password });
+          const bytes = new Uint8Array(
+            yield* Effect.promise(() => readFile(new URL(file, corpus))),
+          );
+          const source = yield* documents.open(bytes);
+          const context = yield* pdf.placementContext(source);
+          const plan = autoPlace(context, entry.signers, { rubrics: false });
+          expect(plan.placements).toHaveLength(entry.signers.length);
+          const created = plan.placements.flatMap(({ signer, placement, field }) =>
+            field === undefined ? [{ name: `Signer-${signer}`, placement }] : [],
+          );
+          const [first, ...rest] = created;
+          const withFields: RevisionRef =
+            first === undefined
+              ? source
+              : yield* pdf.addFields(
+                  source,
+                  yield* signatureFieldsFor(context.pages, [first, ...rest]),
+                );
+          let revision = withFields;
+          for (const placement of plan.placements) {
+            const preparation = yield* pdf.prepare(revision, {
+              session,
+              field: { kind: "existing", name: placement.field ?? `Signer-${placement.signer}` },
+              appearance: { kind: "badge" },
+              policy: "cades",
+            });
+            expect(preparation.widget.kind).toBe("visible");
+            revision = (yield* pdf.confirm(preparation.preparationId)).signedRevision;
+          }
+          const report = yield* verification.verify(revision);
+          expect(report.signatures).toHaveLength(plan.placements.length);
+          expect(report.signatures.every(({ integrity }) => integrity === "valid")).toBe(true);
+          expect(pdfsigReady, "poppler-utils (pdfsig) must be installed").toBe(true);
+          const folder = yield* directory;
+          const signedFile = join(folder, "signed.pdf");
+          const signedBytes = yield* documents.read(revision);
+          yield* Effect.promise(() => writeFile(signedFile, signedBytes));
+          const pdfsig = spawnSync("pdfsig", [signedFile], { encoding: "utf8", timeout: 60_000 });
+          expect(pdfsig.status, pdfsig.stderr).toBe(0);
+          expect(pdfsig.stdout.match(/Signature is Valid/gu)).toHaveLength(plan.placements.length);
+        }).pipe(Effect.scoped, Effect.provide(layer)),
+      60_000,
+    );
+});

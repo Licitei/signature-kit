@@ -1686,7 +1686,7 @@ mod tests {
     use crate::deflate::zlib_compress;
     use crate::document::{Document, PageRequest, inspect};
     use crate::failure::FailureCode;
-    use crate::inspection::{InspectOptions, Limits, PageInfo};
+    use crate::inspection::{Graphics, InspectOptions, Limits, PageInfo};
     use crate::layout::{TextOptions, document_text};
     use crate::render::render_pages;
     use crate::test_pdf::{build, document, page, stream_object, text};
@@ -1697,6 +1697,7 @@ mod tests {
         inspect(
             bytes,
             &InspectOptions {
+                graphics: Graphics::Skip,
                 links: false,
                 page_indexes: None,
                 runs: false,
