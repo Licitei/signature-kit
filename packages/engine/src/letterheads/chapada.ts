@@ -21,8 +21,13 @@ import {
   WHITE,
   WIDE,
 } from "../pdf-letterhead-parts.js";
-import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
+import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
+
+const TALL_ART = 278;
+const DOME = 78;
+
+export const chapadaZone = (_brand: Brand): ArtZone => ({ hero: TALL_ART + 126, foot: DOME + 46 });
 
 export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
@@ -31,9 +36,9 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
   const mid = mixColor(ink.primary, WHITE, 0.4);
   const tones = [sky, mid, WHITE];
   const cell = 1.3;
-  const tall = 278;
-  const dome = 78;
-  const foot = dome + 46;
+  const tall = TALL_ART;
+  const dome = DOME;
+  const { hero: firstTop, foot } = chapadaZone(brand);
   const shown = brief(brand.name);
   const box = at(page.edge, page.edge, page.wide, tall);
   const hang = moon("down", 0.6, 0.5);
@@ -98,7 +103,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
   const top = tall + 4;
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
-    firstMargins: [top + 122, SIDE, page.footMargin(foot), SIDE],
+    firstMargins: [firstTop, SIDE, page.footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(

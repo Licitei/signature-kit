@@ -15,46 +15,106 @@ FEATURES=()
 OPT_LEVEL=2
 WASM_OPT_LEVEL=-O3
 PROFILE=()
-if [[ "${1:-}" == "--signing" ]]; then
-  OUT="$OUT_DIR/signature-kit-signing.wasm"
-  FEATURES=(--no-default-features --features signing)
-elif [[ "${1:-}" == "--compose" ]]; then
-  OUT="$OUT_DIR/compose.wasm"
-  FEATURES=(--no-default-features --features compose)
-elif [[ "${1:-}" == "--compose-full" ]]; then
-  OUT="$OUT_DIR/compose-full.wasm"
-  FEATURES=(--no-default-features --features full)
-elif [[ "${1:-}" == "--compose-art" ]]; then
-  OUT="$OUT_DIR/compose-art.wasm"
-  FEATURES=(--no-default-features --features art)
-elif [[ "${1:-}" == "--codecs" ]]; then
-  OUT="$OUT_DIR/codecs.wasm"
-  FEATURES=(--no-default-features --features codecs)
-  OPT_LEVEL=z
-  WASM_OPT_LEVEL=-Oz
-  PROFILE=(--config profile.release.lto=false --config 'profile.release.package.signature-kit-crypto.opt-level=2')
-fi
+MODE="all"
+RAW_PATH=""
 
-if [[ -x "$ENGINE/node_modules/binaryen/bin/wasm-opt" ]]; then
-  WASM_OPT="$ENGINE/node_modules/binaryen/bin/wasm-opt"
-elif command -v wasm-opt >/dev/null 2>&1; then
-  WASM_OPT="$(command -v wasm-opt)"
-else
-  echo "wasm-opt not found; install the binaryen devDependency" >&2
-  exit 1
-fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --tools)
+      OUT="$OUT_DIR/signature-kit.wasm"
+      FEATURES=()
+      ;;
+    --signing)
+      OUT="$OUT_DIR/signature-kit-signing.wasm"
+      FEATURES=(--no-default-features --features signing)
+      ;;
+    --compose)
+      OUT="$OUT_DIR/compose.wasm"
+      FEATURES=(--no-default-features --features compose)
+      ;;
+    --compose-full)
+      OUT="$OUT_DIR/compose-full.wasm"
+      FEATURES=(--no-default-features --features full)
+      ;;
+    --compose-art)
+      OUT="$OUT_DIR/compose-art.wasm"
+      FEATURES=(--no-default-features --features art)
+      ;;
+    --codecs)
+      OUT="$OUT_DIR/codecs.wasm"
+      FEATURES=(--no-default-features --features codecs)
+      OPT_LEVEL=z
+      WASM_OPT_LEVEL=-Oz
+      PROFILE=(--config profile.release.lto=false --config 'profile.release.package.signature-kit-crypto.opt-level=2')
+      ;;
+    --build-only)
+      [[ $# -ge 2 ]] || { echo "missing path for --build-only" >&2; exit 2; }
+      MODE="build-only"
+      RAW_PATH="$2"
+      shift
+      ;;
+    --opt-only)
+      [[ $# -ge 2 ]] || { echo "missing path for --opt-only" >&2; exit 2; }
+      MODE="opt-only"
+      RAW_PATH="$2"
+      shift
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
 
-CARGO_TARGET_DIR="$TARGET_DIR" CARGO_PROFILE_RELEASE_OPT_LEVEL="$OPT_LEVEL" cargo build "${PROFILE[@]}" --locked --release --target wasm32-unknown-unknown --package signature-kit-wasm "${FEATURES[@]}"
-mkdir -p "$OUT_DIR"
-"$WASM_OPT" "$WASM_OPT_LEVEL" \
-  --enable-bulk-memory \
-  --enable-sign-ext \
-  --enable-nontrapping-float-to-int \
-  --enable-mutable-globals \
-  --enable-multivalue \
-  --enable-reference-types \
-  --strip-debug \
-  --strip-producers \
-  --converge \
-  "$BUILT" \
-  -o "$OUT"
+run_cargo() {
+  CARGO_TARGET_DIR="$TARGET_DIR" CARGO_PROFILE_RELEASE_OPT_LEVEL="$OPT_LEVEL" cargo build "${PROFILE[@]}" --locked --release --target wasm32-unknown-unknown --package signature-kit-wasm "${FEATURES[@]}"
+}
+
+resolve_wasm_opt() {
+  if [[ -x "$ENGINE/node_modules/binaryen/bin/wasm-opt" ]]; then
+    WASM_OPT="$ENGINE/node_modules/binaryen/bin/wasm-opt"
+  elif command -v wasm-opt >/dev/null 2>&1; then
+    WASM_OPT="$(command -v wasm-opt)"
+  else
+    echo "wasm-opt not found; install the binaryen devDependency" >&2
+    exit 1
+  fi
+}
+
+run_wasm_opt() {
+  local input="$1"
+  local staging="$OUT.$$"
+  resolve_wasm_opt
+  mkdir -p "$OUT_DIR"
+  trap 'rm -f "$staging"' EXIT
+  "$WASM_OPT" "$WASM_OPT_LEVEL" \
+    --enable-bulk-memory \
+    --enable-sign-ext \
+    --enable-nontrapping-float-to-int \
+    --enable-mutable-globals \
+    --enable-multivalue \
+    --enable-reference-types \
+    --strip-debug \
+    --strip-producers \
+    --converge \
+    "$input" \
+    -o "$staging"
+  mv -f "$staging" "$OUT"
+  trap - EXIT
+}
+
+case "$MODE" in
+  build-only)
+    run_cargo
+    mkdir -p "$(dirname "$RAW_PATH")"
+    cp "$BUILT" "$RAW_PATH"
+    ;;
+  opt-only)
+    run_wasm_opt "$RAW_PATH"
+    ;;
+  all)
+    run_cargo
+    run_wasm_opt "$BUILT"
+    ;;
+esac

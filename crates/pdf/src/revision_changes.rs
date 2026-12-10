@@ -35,6 +35,7 @@ pub enum ChangeKind {
     DocTimeStamp,
     Dss,
     FormValue,
+    Link,
     PageContent,
     Signature,
     SignatureField,
@@ -57,6 +58,7 @@ impl From<ChangeKind> for u32 {
             ChangeKind::CatalogOther => 8,
             ChangeKind::Unknown => 9,
             ChangeKind::FormValue => 10,
+            ChangeKind::Link => 11,
         }
     }
 }
@@ -489,8 +491,34 @@ fn annotation_kind(object: &Object, graph: &Graph<'_, '_>) -> Outcome<ChangeKind
             Ok(ChangeKind::SignatureField)
         }
         Some(b"Widget") | None => Ok(ChangeKind::Unknown),
+        Some(_) if plain_link(dict) => Ok(ChangeKind::Link),
         Some(_) => Ok(ChangeKind::Annotation),
     }
+}
+
+fn plain_link(dict: &Dict) -> bool {
+    let known: [&[u8]; 7] = [b"Type", b"Subtype", b"Rect", b"Border", b"F", b"A", b"P"];
+    dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Link")
+        && dict
+            .entries
+            .iter()
+            .all(|(key, _)| known.contains(&key.as_slice()))
+        && dict
+            .get(b"Border")
+            .and_then(Object::as_array)
+            .is_some_and(|border| {
+                border
+                    .iter()
+                    .all(|width| matches!(width, Object::Integer(0)))
+            })
+        && dict
+            .get(b"A")
+            .and_then(Object::as_dict)
+            .is_some_and(|action| {
+                action.get(b"S").and_then(Object::as_name) == Some(b"URI")
+                    && action.entries.len() == 2
+                    && action.get(b"URI").is_some()
+            })
 }
 
 fn annotation_changes(
@@ -512,10 +540,12 @@ fn annotation_changes(
         return Ok(ChangeKind::Unknown);
     }
     let mut annotation = false;
+    let mut link = false;
     let mut signature_field = false;
     for item in items.get(old_items.len()..).unwrap_or_default() {
         match annotation_kind(item, new)? {
             ChangeKind::Annotation => annotation = true,
+            ChangeKind::Link => link = true,
             ChangeKind::SignatureField => signature_field = true,
             ChangeKind::AcroForm
             | ChangeKind::CatalogOther
@@ -533,6 +563,9 @@ fn annotation_changes(
     }
     if signature_field {
         return Ok(ChangeKind::SignatureField);
+    }
+    if link {
+        return Ok(ChangeKind::Link);
     }
     Ok(ChangeKind::Unknown)
 }
@@ -684,7 +717,11 @@ fn classify_role(dict: &Dict, keys: &[&[u8]], roles: u16, field: FieldKind) -> C
                 .and_then(Object::as_name)
                 .is_some_and(|name| name != b"Widget") =>
         {
-            ChangeKind::Annotation
+            if plain_link(dict) {
+                ChangeKind::Link
+            } else {
+                ChangeKind::Annotation
+            }
         }
         _ => ChangeKind::Unknown,
     }
@@ -867,6 +904,80 @@ mod tests {
                 .find(|change| change.reference.number == number)
                 .unwrap();
             assert_eq!(found.kind, kind, "object {number}");
+        }
+    }
+
+    #[test]
+    fn only_borderless_uri_links_without_appearance_are_plain_links() {
+        let limits = Limits::default();
+        let pdf = build(&[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (
+                2,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>".to_owned(),
+            ),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned(),
+            ),
+        ]);
+        let base = Document::open(&pdf, &limits).unwrap();
+        for (link, kind) in [
+            (
+                "/Border [0 0 0] /F 4 /A << /S /URI /URI (https://example.test) >>",
+                ChangeKind::Link,
+            ),
+            (
+                "/Border [0 0 1] /A << /S /URI /URI (https://example.test) >>",
+                ChangeKind::Annotation,
+            ),
+            (
+                "/Border [0 0 0] /A << /S /JavaScript /JS (app.alert\\(1\\)) >>",
+                ChangeKind::Annotation,
+            ),
+            (
+                "/Border [0 0 0] /AP << /N 5 0 R >> /A << /S /URI /URI (https://example.test) >>",
+                ChangeKind::Annotation,
+            ),
+            (
+                "/Border [0 0 0] /A << /S /URI /URI (https://example.test) /Next 5 0 R >>",
+                ChangeKind::Annotation,
+            ),
+        ] {
+            let mut updates = Changes::default();
+            for (number, syntax) in [
+                (
+                    3,
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>"
+                        .to_owned(),
+                ),
+                (
+                    4,
+                    format!("<< /Type /Annot /Subtype /Link /Rect [10 10 90 30] {link} >>"),
+                ),
+            ] {
+                let object = Parser::new(syntax.as_bytes(), 0, 32, Grammar::Object)
+                    .parse_object()
+                    .unwrap();
+                updates.insert(
+                    number,
+                    Body {
+                        data: None,
+                        generation: 0,
+                        object,
+                    },
+                );
+            }
+            let output = incremental(&base, &updates).unwrap();
+            let report = revision_changes(&output, pdf.len(), &limits).unwrap();
+            for number in [3, 4] {
+                let found = report
+                    .changes
+                    .iter()
+                    .find(|change| change.reference.number == number)
+                    .unwrap();
+                assert_eq!(found.kind, kind, "object {number}: {link}");
+            }
         }
     }
 

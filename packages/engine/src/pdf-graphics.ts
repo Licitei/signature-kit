@@ -1,4 +1,4 @@
-import type { Style } from "./composition/config.js";
+import type { Style } from "./composition/schemas.js";
 import * as Graphics from "./graphics.js";
 import type {
   BarcodeOptions,

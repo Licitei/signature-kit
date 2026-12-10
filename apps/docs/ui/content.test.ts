@@ -71,10 +71,12 @@ describe("Effect UI content", () => {
       "Referência",
     ]);
     const links = groups.flatMap((group) => group.links);
-    expect(links).toHaveLength(14);
+    expect(links).toHaveLength(16);
+    expect(links.some((link) => link.href === "/docs/pdf/signable")).toBe(true);
     expect(links.some((link) => link.href === "/docs/signing/choose-placement")).toBe(true);
     expect(links.some((link) => link.href === "/docs/pdf/compose")).toBe(true);
     expect(links.some((link) => link.href === "/docs/signing/batch")).toBe(true);
+    expect(links.some((link) => link.href === "/docs/signing/validate")).toBe(true);
     expect(links.every((link) => !/^\/(en-US|pt-BR)\//.test(link.href))).toBe(true);
     expect(resolveContent("docs", "missing")).toBeUndefined();
     expect(contentPaths().some((path) => path.endsWith(".pt-BR"))).toBe(false);

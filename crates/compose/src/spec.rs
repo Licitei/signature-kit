@@ -125,6 +125,13 @@ pub(crate) enum Lines {
     Single,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Anchor {
+    Rubric,
+    SignatureField,
+    Text,
+}
+
 #[derive(Debug)]
 pub(crate) struct First<'data> {
     pub(crate) background: Option<Node<'data>>,
@@ -154,7 +161,7 @@ pub(crate) struct Node<'data> {
 
 #[derive(Debug)]
 pub(crate) enum Kind<'data> {
-    Anchor(&'data str, bool),
+    Anchor(&'data str, Anchor),
     Break,
     Clip(Vec<Segment>, Vec<Node<'data>>),
     #[cfg(feature = "typography")]
@@ -632,7 +639,15 @@ impl<'data> Reader<'data> {
                 }
                 .collect::<Option<_>>()?,
             ),
-            4 => Kind::Anchor(self.string()?, self.byte()? != 0),
+            4 => Kind::Anchor(
+                self.string()?,
+                match self.byte()? {
+                    0 => Anchor::Text,
+                    1 => Anchor::SignatureField,
+                    2 => Anchor::Rubric,
+                    _ => return None,
+                },
+            ),
             5 => Kind::Break,
             6 => Kind::Table(self.count(128)?, self.children(next)?),
             7 => Kind::Link(self.string()?, self.children(next)?),

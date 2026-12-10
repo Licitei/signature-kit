@@ -18,15 +18,19 @@ import {
   WHITE,
   WIDE,
 } from "../pdf-letterhead-parts.js";
-import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
+import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
+
+const DOME = 84;
+
+export const stippleZone = (_brand: Brand): ArtZone => ({ hero: 318, foot: DOME + 44 });
 
 export const stipple = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
   const shown = brief(brand.name);
-  const dome = 84;
-  const foot = dome + 44;
+  const dome = DOME;
+  const { hero, foot } = stippleZone(brand);
   const dust = (color: string, gamma: number): Omit<DitherArt, "source"> => ({
     palette: [color, WHITE],
     method: "blueNoise",
@@ -45,7 +49,7 @@ export const stipple = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
   ];
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
-    firstMargins: [318, SIDE, page.footMargin(foot), SIDE],
+    firstMargins: [hero, SIDE, page.footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(

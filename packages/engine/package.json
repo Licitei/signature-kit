@@ -51,6 +51,22 @@
       "types": "./dist/pdf-verification.d.ts",
       "import": "./dist/pdf-verification.js"
     },
+    "./document-validation": {
+      "types": "./dist/document-validation.d.ts",
+      "import": "./dist/document-validation.js"
+    },
+    "./validation-presentation": {
+      "types": "./dist/validation-presentation.d.ts",
+      "import": "./dist/validation-presentation.js"
+    },
+    "./verification-link": {
+      "types": "./dist/verification-link.d.ts",
+      "import": "./dist/verification-link.js"
+    },
+    "./pdf-validation-report": {
+      "types": "./dist/pdf-validation-report.d.ts",
+      "import": "./dist/pdf-validation-report.js"
+    },
     "./signature-compute": {
       "types": "./dist/signature-compute.d.ts",
       "import": "./dist/signature-compute.js"
@@ -172,6 +188,22 @@
     "./pdf-letterhead-parts": {
       "types": "./dist/pdf-letterhead-parts.d.ts",
       "import": "./dist/pdf-letterhead-parts.js"
+    },
+    "./stamp": {
+      "types": "./dist/stamp.d.ts",
+      "import": "./dist/stamp.js"
+    },
+    "./signatories": {
+      "types": "./dist/signatories.d.ts",
+      "import": "./dist/signatories.js"
+    },
+    "./pdf-stamps": {
+      "types": "./dist/pdf-stamps.d.ts",
+      "import": "./dist/pdf-stamps.js"
+    },
+    "./pdf-models": {
+      "types": "./dist/pdf-models.d.ts",
+      "import": "./dist/pdf-models.js"
     }
   },
   "publishConfig": {
@@ -256,7 +288,11 @@
           "{projectRoot}/dist/wasm/Geist-Bold.ttf",
           "{projectRoot}/dist/wasm/Geist-Italic.ttf",
           "{projectRoot}/dist/wasm/IBM-Plex-OFL.txt",
-          "{projectRoot}/dist/wasm/Geist-OFL.txt"
+          "{projectRoot}/dist/wasm/Geist-OFL.txt",
+          "{projectRoot}/dist/wasm/Sacramento-Regular.ttf",
+          "{projectRoot}/dist/wasm/MrDafoe-Regular.ttf",
+          "{projectRoot}/dist/wasm/Sacramento-OFL.txt",
+          "{projectRoot}/dist/wasm/MrDafoe-OFL.txt"
         ],
         "options": {
           "command": "bash crates/wasm/scripts/build-wasm-cached.sh",

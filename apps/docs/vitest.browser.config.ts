@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import stylex from "@stylexjs/unplugin";
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vitest/config";
 import { playwright } from "@vitest/browser-playwright";
 import { contentPlugin } from "./ui/content-plugin";
@@ -13,6 +14,7 @@ export default defineConfig({
   assetsInclude: ["**/*.p12"],
   plugins: [
     contentPlugin(),
+    tailwindcss(),
     stylex.vite({
       useCSSLayers: true,
       runtimeInjection: false,
@@ -36,6 +38,7 @@ export default defineConfig({
   },
   test: {
     include: ["apps/docs/**/*.browser.test.*"],
+    setupFiles: [path.join(docsRoot, "ui/styles/fluid.css")],
     teardownTimeout: 2000,
     deps: {
       optimizer: {

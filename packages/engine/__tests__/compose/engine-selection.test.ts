@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
 import { Digest } from "effect/crypto";
 import {
@@ -26,9 +26,9 @@ import type {
   ComposeOptions,
   Inline,
   Style,
-} from "../../src/composition/config.js";
+} from "../../src/composition/schemas.js";
 
-const layer = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
+const testLayer = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
 
 const page = (body: ComposeNode): ComposeDocument => Document(Page([body], { margins: 36 }));
 const paragraph = (style: Style, content: Inline | readonly Inline[] = "Cláusula primeira.") =>
@@ -204,12 +204,12 @@ const encode = (document: ComposeDocument, options: ComposeOptions = {}) =>
     return yield* encodeComposition(document, yield* runtime.fonts, options);
   });
 
-describe("compose engine selection", () => {
+layer(testLayer)("compose engine selection", (it) => {
   it.effect("keeps documents without typography features on the base engine", () =>
     Effect.gen(function* () {
       const { full } = yield* encode(plain);
       expect(full).toBe(false);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect.each(typographic)("selects the full engine for %s", ([, document, options]) =>
@@ -217,14 +217,14 @@ describe("compose engine selection", () => {
       const { art, full } = yield* encode(document, options);
       expect(full).toBe(true);
       expect(art).toBe(false);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect.each(artistic)("selects the art engine for %s", ([, document]) =>
     Effect.gen(function* () {
       const { art } = yield* encode(document);
       expect(art).toBe(true);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect.each(artistic)(
@@ -240,7 +240,7 @@ describe("compose engine selection", () => {
         }
         const pdf = yield* runtime.render(input);
         expect(new TextDecoder("latin1").decode(pdf.subarray(0, 5))).toBe("%PDF-");
-      }).pipe(Effect.provide(layer)),
+      }),
   );
 
   it.effect("selects the art engine for an art letterhead", () =>
@@ -250,14 +250,14 @@ describe("compose engine selection", () => {
       expect(input.art).toBe(true);
       const pdf = yield* runtime.render(input);
       expect(new TextDecoder("latin1").decode(pdf.subarray(0, 5))).toBe("%PDF-");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("keeps a plain letterhead off the art engine", () =>
     Effect.gen(function* () {
       const { art } = yield* encode(yield* letterhead("classic"));
       expect(art).toBe(false);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("keeps a document with a table of contents on the full engine", () =>
@@ -265,7 +265,7 @@ describe("compose engine selection", () => {
       const { art, full } = yield* encode(yield* proposal("toc"), proposalOptions);
       expect(full).toBe(true);
       expect(art).toBe(false);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("renders base documents identically on both engines", () =>
@@ -276,7 +276,7 @@ describe("compose engine selection", () => {
       const full = yield* runtime.render({ ...input, full: true });
       expect(new TextDecoder("latin1").decode(base.subarray(0, 5))).toBe("%PDF-");
       expect(full).toEqual(base);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("keeps a typical proposal with headings, a table and pt-BR metadata on base", () =>
@@ -291,7 +291,7 @@ describe("compose engine selection", () => {
       const pdf = new TextDecoder("latin1").decode(base);
       expect(pdf).toContain("/Lang (pt-BR)");
       expect(pdf).not.toContain("/Outlines");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("keeps foreign-language runs on base with identical output", () =>
@@ -308,7 +308,7 @@ describe("compose engine selection", () => {
       const base = yield* runtime.render(input);
       expect(yield* runtime.render({ ...input, full: true })).toEqual(base);
       expect(new TextDecoder("latin1").decode(base)).toContain("/Lang (pt-BR)");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect.each(["outlined", "anchored", "toc"] satisfies Headings[])(
@@ -317,7 +317,7 @@ describe("compose engine selection", () => {
       Effect.gen(function* () {
         const { full } = yield* encode(yield* proposal(headings), proposalOptions);
         expect(full).toBe(true);
-      }).pipe(Effect.provide(layer)),
+      }),
   );
 
   it.effect("writes bookmarks only for outlined headings", () =>
@@ -331,7 +331,7 @@ describe("compose engine selection", () => {
         yield* runtime.render(yield* encode(yield* proposal("anchored"), proposalOptions)),
       );
       expect(anchored).not.toContain("/Outlines");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect.each(typographic)(
@@ -343,7 +343,7 @@ describe("compose engine selection", () => {
         const error = yield* Effect.flip(runtime.render({ ...input, full: false }));
         expect(error._tag).toBe("ComposeError");
         expect(error.code).toBe("composeFailed");
-      }).pipe(Effect.provide(layer)),
+      }),
   );
 
   it.effect.each(typographic)("composes %s on the full engine", ([, document, options]) =>
@@ -351,6 +351,6 @@ describe("compose engine selection", () => {
       const runtime = yield* ComposeRuntime;
       const pdf = yield* runtime.render(yield* encode(document, options));
       expect(new TextDecoder("latin1").decode(pdf.subarray(0, 5))).toBe("%PDF-");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 });

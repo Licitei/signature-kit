@@ -39,6 +39,10 @@
       "@signature-kit/engine/pdf-letterhead-parts": [
         "../../packages/engine/src/pdf-letterhead-parts.ts"
       ],
+      "@signature-kit/engine/stamp": ["../../packages/engine/src/stamp.ts"],
+      "@signature-kit/engine/signatories": ["../../packages/engine/src/signatories.ts"],
+      "@signature-kit/engine/pdf-stamps": ["../../packages/engine/src/pdf-stamps.ts"],
+      "@signature-kit/engine/pdf-models": ["../../packages/engine/src/pdf-models.ts"],
       "@signature-kit/engine/placement": ["../../packages/engine/src/placement.ts"],
       "@signature-kit/engine/signature-placement": [
         "../../packages/engine/src/signature-placement.ts"
@@ -50,6 +54,16 @@
       "@signature-kit/engine/pdf-signatures": ["../../packages/engine/src/pdf-signatures.ts"],
       "@signature-kit/engine/signing-helper": ["../../packages/engine/src/signing-helper.ts"],
       "@signature-kit/engine/pdf-verification": ["../../packages/engine/src/pdf-verification.ts"],
+      "@signature-kit/engine/document-validation": [
+        "../../packages/engine/src/document-validation.ts"
+      ],
+      "@signature-kit/engine/validation-presentation": [
+        "../../packages/engine/src/validation-presentation.ts"
+      ],
+      "@signature-kit/engine/verification-link": ["../../packages/engine/src/verification-link.ts"],
+      "@signature-kit/engine/pdf-validation-report": [
+        "../../packages/engine/src/pdf-validation-report.ts"
+      ],
       "@signature-kit/engine/signature-compute": ["../../packages/engine/src/signature-compute.ts"],
       "@signature-kit/engine/batches": ["../../packages/engine/src/batches.ts"],
       "@signature-kit/engine/batch-storage": ["../../packages/engine/src/batch-storage.ts"],

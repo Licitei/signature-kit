@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { ErrorCorrection, StyleSchema, TextStyleSchema } from "../composition/config.js";
+import { ErrorCorrection, StyleSchema, TextStyleSchema } from "../composition/schemas.js";
 import { IsoDate, NumberFormatSchema } from "./format.js";
 
 const Label = Schema.String.check(Schema.isMaxLength(200));

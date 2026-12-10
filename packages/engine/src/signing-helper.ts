@@ -2,7 +2,7 @@ import { Effect, Option, Ref, Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
-import { ComposeRuntime } from "./compose.js";
+import { ComposeRuntime } from "./composition/runtime.js";
 import { A1Sessions, Documents, PdfEngine, SharedA1SessionSchema } from "./engine.js";
 import { PdfSignatures } from "./pdf-signatures.js";
 import { LocalError } from "./rpc-signing.js";

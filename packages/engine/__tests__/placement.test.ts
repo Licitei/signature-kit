@@ -715,6 +715,7 @@ describe("placement context", () => {
           { name: "Sig", signed: false, widgets: [{ page: 0, rect: [1, 2, 3, 4] }, { page: 0 }] },
         ],
         revisions: [],
+        rubrics: [],
       },
       { textPages: [3, 0, 0], textLimited: false },
     );

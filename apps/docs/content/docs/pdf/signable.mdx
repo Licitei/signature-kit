@@ -1,0 +1,105 @@
+---
+title: Documentos assináveis
+description: "Declare os signatários e receba campos de assinatura, zonas de rubrica e um selo configurável, tudo em Effect UI."
+---
+
+Um documento assinável declara quem assina. A partir dessa lista o motor gera um campo de assinatura (`/Sig`) por signatário no bloco final, uma zona de rubrica por signatário em todas as outras páginas e a aparência visível do selo. O fluxo de assinatura encontra tudo pelo nome do campo, sem procurar texto.
+
+```ts
+import { Contract } from "@signature-kit/engine/pdf-models";
+
+const view = (h) =>
+  h.document(
+    Contract(h, {
+      letterhead: { design: "chapada", brand },
+      title: "Contrato de prestação de serviços",
+      parties,
+      clauses,
+      signatories: [
+        { id: "contratante", name: "Maria Aparecida de Souza", role: "Contratante", document: "123.456.789-09" },
+        { id: "contratada", name: "Axen Engenharia Ltda.", role: "Contratada", document: "11.222.333/0001-81" },
+      ],
+      place: "São José dos Campos, 8 de dezembro de 2026",
+    }),
+  );
+```
+
+`@signature-kit/engine/pdf-models` traz `Proposal`, `Declaration`, `Contract` e `Minutes`, montados com os blocos públicos `Parties`, `Clauses`, `Facts`, `Roster`, `Outcomes`, `SectionTitle` e `Prose`. Para um documento próprio, use `Letterhead(h, { design, brand, signatories })` e termine o corpo com `SignaturePanel(h, { signatories })`, de `@signature-kit/engine/pdf-stamps`.
+
+## Campos e rubricas
+
+| Elemento | Nome do campo | Onde fica |
+| --- | --- | --- |
+| Assinatura | `signature-<id>` | No bloco de assinaturas, depois do texto, na última página. |
+| Rubrica | `rubric-<id>` | No rodapé reservado de cada página que não tem o bloco de assinaturas. |
+
+O bloco organiza de um a seis signatários em uma ou duas colunas e nunca se divide entre páginas. Um documento de uma página tem só o bloco. A rubrica é um campo de formulário com um widget por página: carimbá-la conta como preenchimento de formulário e não invalida assinaturas anteriores, inclusive em documentos certificados com `docMdp` 2 ou 3.
+
+`signatoryProgress(report, ids)`, de `@signature-kit/engine/signatories`, resume quem já assinou e rubricou a partir de `PdfSignatures.fields`.
+
+## Zonas do timbrado
+
+Cada timbrado publica as próprias zonas. `letterheadZones({ design, brand, page, signatories })` devolve, em pontos PDF (`[esquerda, base, direita, topo]`):
+
+- `safe`: a área livre de arte, cabeçalho e rodapé;
+- `art`: as faixas ocupadas pelo timbrado;
+- `rubrics`: uma caixa por signatário, na ordem declarada;
+- `signature`: a região preferida para o bloco de assinaturas.
+
+As rubricas do documento composto ficam exatamente nessas caixas.
+
+## Selo e rubrica
+
+O selo é um componente Effect UI: uma função `(h, { data, size }) => visão` escrita com os elementos do `pdf-ui`. `StampConfig` é a forma em dados, validada por Schema (serializável com `Schema.toCodecJson(StampConfigSchema)`), e `Stamp(config)` gera o componente correspondente.
+
+```ts
+import { signatoryAppearance, Stamp, stampViews } from "@signature-kit/engine/pdf-stamps";
+import { letterheadStamp } from "@signature-kit/engine/pdf-letterheads";
+
+const look = letterheadStamp("chapada", brand);
+
+const options = yield* signatoryAppearance({
+  report: yield* pdf.fields(revision),
+  id: "contratante",
+  facts: yield* pdf.stampFacts(session),
+  fields: { role: "Contratante" },
+  signatory: { name: "Maria Aparecida de Souza", document: "123.456.789-09" },
+  stamp: look.stamp,
+  rubric: look.rubric,
+});
+const prepared = yield* pdf.prepare(revision, { session, policy: "cades", ...options });
+```
+
+- `stampViews` tem os modelos `classic`, `manuscript`, `seal` e `compact`.
+- `letterheadStamp(design, brand, overrides)` deriva o selo do timbrado: cores e fonte da marca e um detalhe da arte do modelo.
+- `StampConfig` escolhe o layout (`horizontal`, `vertical`, `compact`, `rubric`), os campos exibidos, a assinatura manuscrita (traços desenhados, imagem ou texto em `Sacramento` ou `Mr Dafoe`), cores, fonte, moldura, largura e proporção. Cores sem contraste suficiente são rejeitadas.
+- `StampConfig.art` liga o selo artístico: `style` (`chapada`, `horizon`, `scanline`, `stipple`, `riso`, `bitmap`, `ascii`, `portrait`, `guilloche`), `intensity` (0 a 1), `fade` (`linear`, `radial`, `moon`), `second` (segunda cor) e `photo` (foto em duotone no estilo `portrait`). A arte usa os mesmos primitivos do timbrado e é composta como fundo da página do selo, sob uma guarda de cobertura: se a arte cobrir mais de 4% da área do texto, a composição falha com `printCoverageExceeded`. O texto continua texto real por cima. `stampSource(config)` e `rubricSource(config)` escolhem o componente certo, e `letterheadStamp(design, brand)` devolve o selo artístico do timbrado.
+- `stampSize(config)` devolve o tamanho declarado do selo, em pontos.
+- O CPF aparece mascarado. Linhas que não cabem são removidas pela ordem de prioridade e o texto restante encolhe; nada sai do retângulo do campo.
+- `composeStamp(view, props, "strict")` falha com `ComposeError` quando um selo próprio não cabe; `"shrink"` reduz o selo até caber.
+
+A aparência é vetorial: o texto do selo continua pesquisável e extraível.
+
+## Identidade e horário do selo
+
+O selo mostra o que o certificado comprova. Você escolhe o estilo; a identidade vem do certificado.
+
+- `PdfSignatures.stampFacts(session)` (`LocalClient.pdfStampFacts`) devolve os fatos do selo: nome do titular, CPF mascarado ou CNPJ, organização, emissor, nível (`icpBrasil` ou `electronic`) e o horário da assinatura.
+- O componente recebe esses fatos em `data`. Só `role`, `reason` e `location` são campos livres.
+- `prepare` lê o texto do selo composto e falha com `stampIdentityMismatch` se ele não mostrar o nome do certificado, se mostrar outro CPF ou CNPJ, outro horário, ou "ICP-Brasil" para um certificado sem perfil ICP-Brasil.
+- `signatory` em `prepare` declara quem deveria assinar. Se o documento (ou, sem documento, o nome) não bater com o certificado, `prepare` falha com `signatoryMismatch`.
+- O horário dos fatos é o mesmo do selo, do `/M` do dicionário de assinatura e do `signingTime` do CMS. Os fatos valem por 10 minutos (`stampTimeOutOfRange`) e a preparação por 15 (`preparationExpired`).
+- O horário vem do relógio do signatário. Ele não é carimbo do tempo.
+- O nível `icpBrasil` vem do perfil ICP-Brasil do certificado (CPF ou CNPJ nos OIDs do titular). A cadeia até a raiz é conferida na verificação, não no selo.
+
+## Rubricas e integridade
+
+- Só um botão somente leitura chamado `rubric-<id>`, sem ação, é tratado como rubrica. Botões de outros PDFs nunca são carimbados.
+- A rubrica conta como feita quando o valor foi gravado na mesma revisão da assinatura do próprio signatário: `signatoryProgress` devolve `rubricated` e `rubricForeign`. Um valor gravado por outra revisão faz `prepare` falhar com `rubricForeignValue`.
+- `PdfVerification.compare` aceita a rubrica do signatário e o link do selo na revisão da assinatura dele. Qualquer outro preenchimento continua sendo `unexpectedChange`.
+- Páginas com rotação ou tamanhos diferentes recebem uma marca composta por tamanho (`rubric.marks`), sem esticar.
+- Cada widget da rubrica é um campo filho com nome próprio (`rubric-<id>.<n>`), para que validadores estritos de DocMDP tratem a troca de `/AP` como preenchimento de formulário quando outro signatário já assinou.
+
+## English
+
+A signable document declares its signatories. `Letterhead(h, { design, brand, signatories })` reserves one rubric slot per signatory on every page without the signature block, and `SignaturePanel` lays out one `/Sig` field per signatory (`signature-<id>`, `rubric-<id>`). `@signature-kit/engine/pdf-models` ships `Proposal`, `Declaration`, `Contract` and `Minutes`. `letterheadZones` publishes each letterhead's safe area, art bands, rubric slots and preferred signature zone in PDF points. Stamps and rubrics are Effect UI components (`StampView`); `StampConfig` is the data form, `Stamp(config)` builds the component, `letterheadStamp` derives one from the letterhead, `stampSize(config)` is its declared size, and `signatoryAppearance` renders both into the options `PdfSignatures.prepare` expects. The identity on the stamp comes from the certificate: `PdfSignatures.stampFacts(session)` returns the holder name, masked CPF or CNPJ, issuer, legal level and signing time, `prepare` rejects a stamp whose text disagrees (`stampIdentityMismatch`) or a certificate that is not the declared `signatory` (`signatoryMismatch`), and the same signing time is used in the stamp, the signature dictionary and the CMS.

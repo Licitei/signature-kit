@@ -96,10 +96,7 @@ jobs:
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-          case "$status" in
-            0|2) exit 0 ;;
-            *) exit "$status" ;;
-          esac
+          exit "$status"
 
       - name: Upload mutants report
         if: always()

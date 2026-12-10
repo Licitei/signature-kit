@@ -16,7 +16,7 @@ import type {
   PlotMark,
   Style,
   TextStyle,
-} from "./config.js";
+} from "./schemas.js";
 import { drawing, segments } from "./vector.js";
 import { color, noColor, Wire } from "./wire.js";
 
@@ -552,6 +552,13 @@ class Encoder {
         this.style(node.style);
         wire.text(node.name);
         wire.byte(node.field ? 1 : 0);
+        return;
+      case "rubric":
+        this.full = true;
+        wire.byte(4);
+        this.style(node.style);
+        wire.text(node.name);
+        wire.byte(2);
         return;
       case "pageBreak":
         wire.byte(5);

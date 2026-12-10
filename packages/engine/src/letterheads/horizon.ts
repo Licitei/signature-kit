@@ -17,17 +17,22 @@ import {
   WHITE,
   WIDE,
 } from "../pdf-letterhead-parts.js";
-import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
+import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
+
+const PITCH = 4;
+const ROWS = 22;
+
+export const horizonZone = (_brand: Brand): ArtZone => ({ hero: 262, foot: ROWS * PITCH + 40 });
 
 export const horizon = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
-  const pitch = 4;
+  const pitch = PITCH;
   const columns = Math.floor(page.wide / pitch);
-  const rows = 22;
+  const rows = ROWS;
   const rise = rows * pitch;
-  const foot = rise + 40;
+  const { hero, foot } = horizonZone(brand);
   const shown = brief(brand.name);
   const swell = (column: number) =>
     Math.sqrt(Math.max(0, 1 - ((column + 0.5 - columns / 2) / (columns * 0.54)) ** 2));
@@ -75,7 +80,7 @@ export const horizon = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
     );
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
-    firstMargins: [262, SIDE, page.footMargin(foot), SIDE],
+    firstMargins: [hero, SIDE, page.footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(

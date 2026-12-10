@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "@napi-rs/canvas": "1.0.13",
-    "@stylexjs/unplugin": "0.19.1",
+    "@stylexjs/unplugin": "0.19.2",
     "@tailwindcss/vite": "4.3.3",
     "@types/node": "^26.6.5",
     "@xmldom/xmldom": "^0.9.12",

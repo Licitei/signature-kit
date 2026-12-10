@@ -169,27 +169,6 @@ describe("declarative smell rules", () => {
     expect(anyCheckMatches(observabilityCatalogChecks, 'name: "document.pdf",')).toBe(false);
   });
 
-  it("rejects all TypeScript as casts including const assertions", () => {
-    expect(anyCheckMatches(typeSafetyChecks, "const codes = ['A'] as const;")).toBe(true);
-  });
-
-  it("scans test files for casts without general exceptions", () => {
-    expect(
-      anyCheckMatchesSource(
-        typeSafetyChecks,
-        "packages/example/__tests__/fixture.test.ts",
-        "const value = input as unknown;",
-      ),
-    ).toBe(true);
-    expect(
-      anyCheckMatchesSource(
-        typeSafetyChecks,
-        "packages/example/__tests__/fixture.test.ts",
-        "const values = ['ok'] as const;",
-      ),
-    ).toBe(true);
-  });
-
   it("rejects throwing even a typed SignatureKit error from library code", () => {
     expect(
       anyCheckMatchesSource(
@@ -217,21 +196,6 @@ describe("declarative smell rules", () => {
     ).toBe(false);
   });
 
-  it("allows Effect.as because it is a method call, not a TypeScript cast", () => {
-    expect(anyCheckMatches(typeSafetyChecks, "Effect.as({ ok: true })")).toBe(false);
-  });
-
-  it("does not treat aliases in multiline imports as TypeScript casts", () => {
-    expect(
-      anyCheckMatchesSource(
-        typeSafetyChecks,
-        "packages/engine/src/engine.ts",
-        `import {
-  Certificate as ParsedCertificate,
-} from "@signature-kit/certificates";`,
-      ),
-    ).toBe(false);
-  });
   it("requires reasoned Effect run escapes in docs paths", () => {
     expect(
       anyCheckMatchesSource(
@@ -463,9 +427,15 @@ const CredentialsSchema = Schema.Struct({
     await mkdir(join(root, "tooling/vitest"), { recursive: true });
     await writeFile(join(root, "apps/docs/content/post.mdx"), "Use it as a guide.\n");
     expect(runDeclarativeChecks(root, ["apps/docs/content"])).toBe(false);
-    await writeFile(join(root, "apps/docs/ui/view.ts"), "export const paths = [] as const;\n");
+    await writeFile(
+      join(root, "apps/docs/ui/view.ts"),
+      'export const value: import("./types").View = input;\n',
+    );
     expect(runDeclarativeChecks(root, ["apps/docs/ui"])).toBe(true);
-    await writeFile(join(root, "tooling/vitest/run.ts"), "const value = input as Uint8Array;\n");
+    await writeFile(
+      join(root, "tooling/vitest/run.ts"),
+      'export const value: import("./types").Runner = input;\n',
+    );
     expect(runDeclarativeChecks(root, ["tooling/vitest"])).toBe(true);
   });
 

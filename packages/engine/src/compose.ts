@@ -1,13 +1,10 @@
-import { Context, Effect, Schema, SchemaIssue } from "effect";
-import {
-  ComposeError,
-  ComposeOptionsSchema,
-  DocumentSchema,
-  detectPhotoFormat,
-} from "./composition/config.js";
+import { Effect, Schema, SchemaIssue } from "effect";
+import { ComposeError, detectPhotoFormat } from "./composition/config.js";
+import { ComposeRuntime, composeSignatureBadge, renderComposition } from "./composition/runtime.js";
+import type { ComposeRuntimeService } from "./composition/runtime.js";
+import { ComposeOptionsSchema, DocumentSchema } from "./composition/schemas.js";
 import type {
   ComposeDocument,
-  ComposeFont,
   ComposeNode,
   DitherArt,
   GlyphArt,
@@ -25,14 +22,19 @@ import type {
   Style,
   TextStyle,
   VectorShape,
-} from "./composition/config.js";
-import { encodeComposition } from "./composition/encode.js";
+} from "./composition/schemas.js";
 
 export {
   ComposeError,
   ComposeErrorCode,
   composeErrorMessages,
   ComposeErrorMessagesSchema,
+  PhotoFormat,
+  ThemeSchema,
+  detectPhotoFormat,
+} from "./composition/config.js";
+export type { ComposeErrorMessages, DitherMethod, Theme } from "./composition/config.js";
+export {
   ComposeOptionsSchema,
   DocumentSchema,
   FirstPageSchema,
@@ -41,25 +43,21 @@ export {
   ListMarker,
   PhotoAdjustments,
   PhotoFocus,
-  PhotoFormat,
   PhotoPlacement,
   PhotoSource,
   StyleSchema,
   TextDecoration,
-  ThemeSchema,
-} from "./composition/config.js";
+} from "./composition/schemas.js";
 export type {
   ComposeDocument,
   ComposeFont,
   DitherArt,
-  DitherMethod,
   DitherSource,
   GlyphArt,
   GlyphMarks,
   ComposeNode,
   ComposeOptions,
   ComposePage,
-  ComposeErrorMessages,
   FirstPage,
   PrintSafe,
   Gradient,
@@ -70,10 +68,8 @@ export type {
   ShapePaint,
   Style,
   TextStyle,
-  Theme,
   VectorShape,
-} from "./composition/config.js";
-export { detectPhotoFormat } from "./composition/config.js";
+} from "./composition/schemas.js";
 export { listLabel, rasterImage } from "./composition/encode.js";
 export { noiseProfile, PixelGrid } from "./composition/patterns.js";
 
@@ -224,8 +220,11 @@ export const SignatureField = (name: string, style: Style = {}): ComposeNode => 
   style: { height: 48, ...style },
 });
 
-export const Rubric = (name: string, style: Style = {}): ComposeNode =>
-  Anchor(name, { height: 22, ...style });
+export const Rubric = (name: string, style: Style = {}): ComposeNode => ({
+  kind: "rubric",
+  name,
+  style: { height: 22, ...style },
+});
 
 export const Layer = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
   kind: "layer",
@@ -352,21 +351,10 @@ export const PageBreak = (): ComposeNode => ({ kind: "pageBreak", style: {} });
 export const KeepTogether = (children: readonly ComposeNode[], style: Style = {}): ComposeNode =>
   Stack(children, { ...style, keepTogether: true });
 
-export class ComposeRuntime extends Context.Service<
-  ComposeRuntime,
-  {
-    readonly fonts: Effect.Effect<readonly ComposeFont[], ComposeError>;
-    readonly badgeFonts?: Effect.Effect<readonly ComposeFont[], ComposeError>;
-    readonly prewarmBadge?: Effect.Effect<void, ComposeError>;
-    readonly render: (
-      input: Effect.Success<ReturnType<typeof encodeComposition>>,
-    ) => Effect.Effect<Uint8Array, ComposeError>;
-  }
->()("@signature-kit/engine/ComposeRuntime") {}
+export { ComposeRuntime, composeSignatureBadge };
+export type { ComposeRuntimeService };
 
-const formatIssue = SchemaIssue.makeFormatterDefault();
-
-export type ComposeRuntimeService = Context.Service.Shape<typeof ComposeRuntime>;
+const formatIssue = (issue: SchemaIssue.Issue) => SchemaIssue.makeFormatterDefault()(issue);
 
 export const composeWithRuntime = Effect.fn(function* (
   runtime: ComposeRuntimeService,
@@ -389,22 +377,6 @@ export const composeWithRuntime = Effect.fn(function* (
   );
   return yield* renderComposition(runtime, tree, settings, runtime.fonts);
 });
-
-const renderComposition = Effect.fnUntraced(function* (
-  runtime: ComposeRuntimeService,
-  document: ComposeDocument,
-  options: ComposeOptions,
-  fonts: ComposeRuntimeService["fonts"],
-) {
-  const input = yield* encodeComposition(document, yield* fonts, options);
-  return yield* runtime.render(input);
-});
-
-export const composeSignatureBadge = (
-  runtime: ComposeRuntimeService,
-  document: ComposeDocument,
-  options: Pick<ComposeOptions, "theme">,
-) => renderComposition(runtime, document, options, runtime.badgeFonts ?? runtime.fonts);
 
 export const composeDecoded = Effect.fn("composeDecoded")(function* (
   document: ComposeDocument,

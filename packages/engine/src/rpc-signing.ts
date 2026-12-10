@@ -12,7 +12,9 @@ import {
 } from "./wasm/config.js";
 import { Asn1ErrorCodeSchema } from "./asn1.js";
 import { PlacementContext } from "./placement.js";
+import { DeclaredSignatorySchema, StampFactsSchema, StampTimeZone } from "./stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
+export type { StampFacts } from "./stamp-facts.js";
 import { Context, Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -35,6 +37,7 @@ export const RpcMethod = Schema.Literals([
   "A1Open",
   "A1Close",
   "PdfSignatureFields",
+  "PdfStampFacts",
   "PdfPrepare",
   "PdfConfirm",
   "PdfRelease",
@@ -158,7 +161,7 @@ export class LocalTelemetry extends Context.Service<
   }
 >()("@signature-kit/engine/LocalTelemetry") {}
 
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 13;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -267,6 +270,26 @@ export const PdfSignatureBadgeSchema = Schema.Struct({
 });
 export type PdfSignatureBadge = (typeof PdfSignatureBadgeSchema)["Type"];
 
+const VectorAppearance = Schema.Uint8Array.check(
+  Schema.isMinLength(64),
+  Schema.isMaxLength(2 * 1024 * 1024),
+);
+
+export const PdfSignatureStampSchema = Schema.Struct({
+  kind: Schema.Literal("stamp"),
+  pdf: VectorAppearance,
+  signedAt: Schema.Date,
+  timeZone: Schema.optional(StampTimeZone),
+});
+
+const RubricExtent = Schema.Finite.check(Schema.isBetween({ minimum: 6, maximum: 1200 }));
+export const PdfRubricSchema = Schema.Struct({
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  marks: Schema.Array(
+    Schema.Struct({ width: RubricExtent, height: RubricExtent, pdf: VectorAppearance }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+});
+
 const PdfAppearance = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("none") }),
   Schema.Struct({
@@ -274,6 +297,7 @@ const PdfAppearance = Schema.Union([
     lines: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(12))),
   }),
   PdfSignatureBadgeSchema,
+  PdfSignatureStampSchema,
 ]);
 
 export type PdfSignatureFields = (typeof PdfCoreSignatureFieldsSchema)["Type"];
@@ -324,6 +348,8 @@ export const PdfPrepareOptionsSchema = Schema.Struct({
   session: A1SessionBinding,
   field: PdfSignaturePlacementSpecSchema,
   appearance: PdfAppearance,
+  rubric: Schema.optional(PdfRubricSchema),
+  signatory: Schema.optional(DeclaredSignatorySchema),
   policy: PdfSigningPolicy,
   reason: Schema.optional(Schema.String),
   location: Schema.optional(Schema.String),
@@ -399,6 +425,12 @@ export const LocalErrorCode = Schema.Literals([
   "fieldAmbiguous",
   "fieldSigned",
   "documentLocked",
+  "signatoryMismatch",
+  "stampIdentityMismatch",
+  "stampTimeOutOfRange",
+  "stampNeedsVisibleField",
+  "rubricForeignValue",
+  "preparationExpired",
   "preparationUnknown",
   "preparationStale",
   "certificateExpired",
@@ -464,6 +496,13 @@ const localErrorMessagesEnUs = {
   fieldAmbiguous: "The PDF signature field or widget is ambiguous.",
   fieldSigned: "The PDF signature field is already signed.",
   documentLocked: "The PDF certification or a field lock forbids signing.",
+  signatoryMismatch: "The certificate does not belong to the declared signatory.",
+  stampIdentityMismatch:
+    "The stamp shows an identity, time or legal level the certificate does not prove.",
+  stampTimeOutOfRange: "The stamp signing time is not recent. Request new stamp facts.",
+  stampNeedsVisibleField: "A stamp needs a visible signature field.",
+  rubricForeignValue: "The rubric field was filled outside the signatory's own signature.",
+  preparationExpired: "The prepared signature expired. Prepare it again.",
   preparationUnknown: "The PDF signature preparation is no longer available.",
   preparationStale: "The PDF revision does not match the supplied revision reference.",
   certificateExpired: "The signing certificate has expired.",
@@ -523,6 +562,13 @@ export const localErrorMessages = {
     fieldAmbiguous: "O campo de assinatura do PDF é ambíguo.",
     fieldSigned: "O campo de assinatura já está assinado.",
     documentLocked: "O PDF está protegido contra novas assinaturas.",
+    signatoryMismatch: "O certificado não pertence ao signatário declarado.",
+    stampIdentityMismatch:
+      "O selo mostra identidade, horário ou nível legal que o certificado não comprova.",
+    stampTimeOutOfRange: "O horário do selo não é recente. Solicite novos dados do selo.",
+    stampNeedsVisibleField: "O selo precisa de um campo de assinatura visível.",
+    rubricForeignValue: "A rubrica foi preenchida fora da assinatura do próprio signatário.",
+    preparationExpired: "A assinatura preparada expirou. Prepare novamente.",
     preparationUnknown: "A preparação da assinatura expirou. Tente novamente.",
     preparationStale: "O documento mudou depois da preparação. Tente novamente.",
     certificateExpired: "O certificado está expirado.",
@@ -769,6 +815,11 @@ export const SigningRpcs = RpcGroup.make(
   Rpc.make("PdfSignatureFields", {
     payload: { revision: RevisionRef },
     success: PdfCoreSignatureFieldsSchema,
+    error: LocalError,
+  }),
+  Rpc.make("PdfStampFacts", {
+    payload: { session: A1SessionBinding },
+    success: StampFactsSchema,
     error: LocalError,
   }),
   Rpc.make("PdfPrepare", {

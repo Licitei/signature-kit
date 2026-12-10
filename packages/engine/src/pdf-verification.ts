@@ -2,27 +2,29 @@ import { verifyTimestampTokenImprint } from "./cms/timestamp.js";
 import { Digest, Signature } from "effect/crypto";
 import { digestAlgorithm } from "./crypto/config.js";
 import { evaluateRevocation } from "./validation/revocation.js";
-import { inspectDetachedSignedData, unpadSignedData } from "./cms/inspect.js";
+import { unpadSignedData } from "./cms/inspect.js";
 import { verifyDetachedSignedDataEvidence } from "./cms/verify.js";
-import type { DetachedContent } from "./cms/verify.js";
+import type { DetachedContent, SignatureOutcome } from "./cms/verify.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue } from "./cms/config.js";
 import { dedicatedBytes, joinBytes, recordCopy } from "./bytes.js";
 import { digestByteRange, loadRevision } from "./revision-hash.js";
 import type { RevisionHash } from "./revision-hash.js";
 import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
 import { isSigningChangeKind, PdfCoreErrorCodeValue } from "./wasm/config.js";
-import type { PdfCoreRevisionChanges } from "./wasm/config.js";
+import type { PdfCoreRevisionChanges, PdfCoreSignatureFields } from "./wasm/config.js";
+import { rubricSignatureName } from "./signatories.js";
 import { Cache, Clock, Context, Effect, Layer, Option, Result, Schema } from "effect";
 import { Documents, PdfEngine } from "./engine.js";
 import { A1Hash } from "./a1-certificate.js";
 import { Codecs } from "./wasm/codecs.js";
-import type { CodecsService } from "./wasm/codecs.js";
+import type { CertificationPathFailure, CodecsService, SignerReport } from "./wasm/codecs.js";
 import { decodeSignatureContents, signatureContents, signedBytes } from "./pdf-contents.js";
 import { LocalError, PdfVerifyOptionsSchema } from "./rpc.js";
 import type {
   ComparisonReport,
   PdfLtvLevel,
   PdfSignatureVerification,
+  PdfValidationData,
   PdfVerificationReport,
   PdfVerifyOptions,
   RevisionRef,
@@ -31,7 +33,7 @@ import type {
 const countObjects = (changes: PdfCoreRevisionChanges["changes"]) =>
   new Set(changes.map(({ ref }) => ref.number)).size;
 
-const contiguousParts = (parts: ReadonlyArray<Uint8Array>) => {
+export const contiguousParts = (parts: ReadonlyArray<Uint8Array>) => {
   const [part] = parts;
   return parts.length === 1 && part !== undefined ? part : joinBytes(parts);
 };
@@ -114,33 +116,52 @@ const reportChanges = ({ changes, pageContentChanged }: PdfCoreRevisionChanges) 
   };
 };
 
-const reportPolicy = (
+const fieldsBy = (
+  changes: PdfCoreRevisionChanges["changes"],
+  kind: PdfCoreRevisionChanges["changes"][number]["kind"],
+) => {
+  const ends = new Map<number, Set<string>>();
+  for (const change of changes) {
+    if (change.kind !== kind || change.change !== "added") continue;
+    const names = ends.get(change.revisionEnd) ?? new Set<string>();
+    for (const name of change.fieldNames) names.add(name);
+    ends.set(change.revisionEnd, names);
+  }
+  return ends;
+};
+
+const ownFields = (
+  change: PdfCoreRevisionChanges["changes"][number],
+  owned: ReadonlySet<string> | undefined,
+) =>
+  owned !== undefined &&
+  change.change !== "removed" &&
+  (change.kind === "acroForm" ||
+    change.change === "added" ||
+    (change.kind === "signatureField" && change.fieldNames.length === 0) ||
+    (change.fieldNames.length > 0 && change.fieldNames.every((name) => owned.has(name))));
+
+export const reportPolicy = (
   policy: PdfCoreRevisionChanges["policies"][number],
   { changes, pageContentChanged }: PdfCoreRevisionChanges,
+  signatureFields: ReadonlyArray<string> = [],
 ): PdfSignatureVerification["mdp"] => {
   const { docMdp, fieldLocks } = policy;
   if (docMdp === undefined && fieldLocks.length === 0) return undefined;
   const permittedChanges = [];
   const violations = [];
-  const signingEnds = new Set(
-    changes
-      .filter(
-        ({ kind, change, fieldNames }) =>
-          kind === "signature" && change === "added" && fieldNames.length > 0,
-      )
-      .map(({ revisionEnd }) => revisionEnd),
-  );
-  const timestampEnds = new Set(
-    changes
-      .filter(({ kind, change }) => kind === "docTimeStamp" && change === "added")
-      .map(({ revisionEnd }) => revisionEnd),
-  );
+  const signed = fieldsBy(changes, "signature");
+  const stamped = fieldsBy(changes, "docTimeStamp");
+  const signatureNames = new Set(signatureFields);
   for (const change of changes) {
     const { kind, fieldNames, revisionEnd } = change;
     const preservation =
       change.change !== "removed" &&
       (kind === "dss" ||
-        ((kind === "docTimeStamp" || isSigningChangeKind(kind)) && timestampEnds.has(revisionEnd)));
+        (kind === "docTimeStamp" && change.change === "added") ||
+        (isSigningChangeKind(kind) &&
+          kind !== "signature" &&
+          ownFields(change, stamped.get(revisionEnd))));
     if (preservation) {
       permittedChanges.push(change);
       continue;
@@ -157,11 +178,15 @@ const reportPolicy = (
       docMdp === undefined ||
       (docMdp > 1 &&
         ((kind === "formValue" && change.change === "modified") ||
-          (kind === "widgetAppearance" && fieldNames.length > 0 && change.change !== "removed") ||
+          (kind === "widgetAppearance" &&
+            fieldNames.length > 0 &&
+            change.change !== "removed" &&
+            !fieldNames.some((name) => signatureNames.has(name))) ||
           (isSigningChangeKind(kind) &&
-            signingEnds.has(revisionEnd) &&
-            change.change !== "removed") ||
-          (docMdp === 3 && kind === "annotation")));
+            (kind === "signature"
+              ? change.change === "added" && signed.has(revisionEnd)
+              : ownFields(change, signed.get(revisionEnd)))) ||
+          (docMdp === 3 && (kind === "annotation" || kind === "link"))));
     if (fieldViolation || !docPermits) violations.push(change);
     else permittedChanges.push(change);
   }
@@ -174,7 +199,7 @@ const reportPolicy = (
   };
 };
 
-type VerificationServices = {
+export type VerificationServices = {
   readonly codecs: CodecsService;
   readonly digest: Digest.Digest["Service"];
   readonly signature: Signature.Signature["Service"];
@@ -224,15 +249,34 @@ const pdfRangeDigest =
       ),
     );
 
-const readVerification = Effect.fn("local.pdf.verify")(function* (
+export type SignatureEvidence = {
+  readonly outcome: SignatureOutcome;
+  readonly signerReport: SignerReport;
+  readonly cmsCertificates: ReadonlyArray<Uint8Array>;
+  readonly certificatePath: ReadonlyArray<Uint8Array>;
+  readonly pathFailure: CertificationPathFailure | undefined;
+  readonly revocation: {
+    readonly ocsp: ReadonlyArray<Uint8Array>;
+    readonly crls: ReadonlyArray<Uint8Array>;
+  };
+  readonly certificates: ReadonlyArray<Uint8Array>;
+  readonly byteRange: readonly [number, number, number, number];
+  readonly subFilter: string | undefined;
+};
+
+export const readVerification = Effect.fn("local.pdf.verify")(function* (
   signing: PdfCoreSigningSession,
   services: VerificationServices,
   pdf: Uint8Array,
   input: PdfVerifyOptions = {},
   prefix?: RevisionHash["checkpoint"],
+  extra?: PdfValidationData,
 ): Effect.fn.Return<
   PdfVerificationReport & {
     readonly revisions: readonly number[];
+    readonly evidence: ReadonlyArray<SignatureEvidence | undefined>;
+    readonly changes: ReadonlyArray<PdfCoreRevisionChanges | undefined>;
+    readonly fields: PdfCoreSignatureFields;
   },
   LocalError
 > {
@@ -258,7 +302,20 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
     Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
   );
   const dss = yield* signing.validationData.pipe(Effect.option);
-  const validationData = Option.getOrUndefined(dss);
+  const embeddedData = Option.getOrUndefined(dss);
+  const validationData =
+    extra === undefined
+      ? embeddedData
+      : {
+          certificates: [...(embeddedData?.certificates ?? []), ...extra.certificates],
+          ocsp: [...(embeddedData?.ocsp ?? []), ...extra.ocsp],
+          crls: [...(embeddedData?.crls ?? []), ...extra.crls],
+        };
+  const evidence: (SignatureEvidence | undefined)[] = report.dictionaries.map(() => undefined);
+  const revisionChanges: (PdfCoreRevisionChanges | undefined)[] = report.dictionaries.map(
+    () => undefined,
+  );
+  const signatureFieldNames = fields.fields.map(({ name }) => name);
   const documentTimestamps = yield* Effect.forEach(
     report.dictionaries.filter(({ kind }) => kind === "documentTimestamp"),
     (dictionary) =>
@@ -295,7 +352,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
   );
   const signatures = yield* Effect.forEach(
     report.dictionaries,
-    (dictionary): Effect.Effect<PdfSignatureVerification, LocalError> =>
+    (dictionary, dictionaryIndex): Effect.Effect<PdfSignatureVerification, LocalError> =>
       Effect.gen(function* () {
         const range = dictionary.byteRangeValues;
         const field =
@@ -323,6 +380,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
         if (Option.isNone(contents) || range[0] !== 0) return initial;
         const changes = yield* signing.changes(revisionEnd).pipe(Effect.option);
         if (Option.isNone(changes)) return initial;
+        revisionChanges[dictionaryIndex] = changes.value;
         const policy = changes.value.policies.find(({ byteRange }) =>
           byteRange.every((value, index) => value === range[index]),
         );
@@ -335,7 +393,10 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
           },
           changes: reportChanges(changes.value),
           fieldName: policy?.fieldName ?? initial.fieldName,
-          mdp: policy === undefined ? undefined : reportPolicy(policy, changes.value),
+          mdp:
+            policy === undefined
+              ? undefined
+              : reportPolicy(policy, changes.value, signatureFieldNames),
         } satisfies PdfSignatureVerification;
         if (dictionary.kind === "documentTimestamp") {
           const timestamp = documentTimestamps.find((entry) => entry?.offset === range[1]);
@@ -421,12 +482,9 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
             : documentTime !== undefined
               ? { at: documentTime, source: "documentTimestamp" }
               : evaluationTime;
-        const inspection = yield* inspectDetachedSignedData({ cms: der.value }, codecs).pipe(
-          Effect.option,
-        );
-        const signerCertificate = Option.getOrUndefined(inspection)?.signerCertificateDer;
+        const signerCertificate = verification.value.signerReport.certificate;
         const signerResult =
-          signerCertificate == null
+          signerCertificate === undefined
             ? undefined
             : yield* codecs.certificate(signerCertificate).pipe(
                 Effect.map((certificate) => ({
@@ -513,6 +571,20 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
             entry.timestampEvidence.kind === "verified" &&
             entry.revisionEnd > validationDataEnd,
         );
+        evidence[dictionaryIndex] = {
+          outcome: verification.value.outcome,
+          signerReport: verification.value.signerReport,
+          cmsCertificates: verification.value.cmsCertificates,
+          certificatePath: trustedPath,
+          pathFailure: trusted?.pathFailure,
+          revocation: {
+            ocsp: [...revocation.ocsp, ...(validationData?.ocsp ?? [])],
+            crls: [...revocation.crls, ...(validationData?.crls ?? [])],
+          },
+          certificates: validationData?.certificates ?? [],
+          byteRange: range,
+          subFilter: dictionary.subFilter,
+        };
         const ltvLevel: PdfLtvLevel | undefined = !result.valid
           ? undefined
           : effectiveTime.source !== "signatureTimestamp" &&
@@ -538,7 +610,7 @@ const readVerification = Effect.fn("local.pdf.verify")(function* (
         };
       }),
   );
-  return { signatures, revisions: fields.revisions };
+  return { signatures, revisions: fields.revisions, evidence, changes: revisionChanges, fields };
 });
 
 export const verifyPdfRevision = (
@@ -577,7 +649,11 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
     : Option.none();
   const sentPreserved = Option.isSome(baseline);
   const changes = sentPreserved ? reportChanges(baseline.value) : undefined;
-  const { signatures: allSignatures, revisions } = yield* readVerification(
+  const {
+    signatures: allSignatures,
+    revisions,
+    fields: { rubrics },
+  } = yield* readVerification(
     signing,
     services,
     returned,
@@ -608,11 +684,28 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
   );
   const hasNewSignature = signatures.some(({ kind }) => kind === "signature");
   const pageContentChanged = changes?.pageContentChanged ?? false;
+  const ownRubric = (name: string | undefined, revisionEnd: number) =>
+    name !== undefined &&
+    rubrics.some((rubric) => rubric.name === name && rubric.revisionEnd === revisionEnd) &&
+    signatures.some(
+      ({ kind, integrity, coverage, fieldName }) =>
+        kind === "signature" &&
+        integrity === "valid" &&
+        coverage.revisionEnd === revisionEnd &&
+        fieldName === rubricSignatureName(name),
+    );
   const unexpected =
     changes?.recognised.some(
-      ({ kind, change, revisionEnd }) =>
+      ({ kind, change, revisionEnd, fieldNames }) =>
         change === "removed" ||
         (kind !== "dss" &&
+          !(
+            kind === "formValue" &&
+            change === "modified" &&
+            fieldNames.length === 1 &&
+            ownRubric(fieldNames[0], revisionEnd)
+          ) &&
+          !(kind === "link" && signedEnds.has(revisionEnd)) &&
           !(kind === "docTimeStamp" && timestampEnds.has(revisionEnd)) &&
           !(isSigningChangeKind(kind) && signedEnds.has(revisionEnd))),
     ) ?? false;

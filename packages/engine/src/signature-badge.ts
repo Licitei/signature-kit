@@ -1,9 +1,11 @@
 import { Cache, Effect, Equal, Exit, Hash } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
-import { Image, Link, Row, Stack, Text, composeSignatureBadge } from "./compose.js";
-import type { ComposeDocument, ComposeNode, ComposeRuntimeService } from "./compose.js";
+import { composeSignatureBadge } from "./composition/runtime.js";
+import type { ComposeRuntimeService } from "./composition/runtime.js";
+import type { ComposeDocument, ComposeNode, Style, TextStyle } from "./composition/schemas.js";
 import { LocalError } from "./rpc-signing.js";
+import { maskDocument, stampText } from "./stamp-facts.js";
 import type { A1SigningProfile } from "./a1-certificate.js";
 import type { A1SessionBinding, PdfSignatureBadge } from "./rpc-signing.js";
 
@@ -15,13 +17,7 @@ const twoDigits = (value: number) => String(value).padStart(2, "0");
 export const formatBadgeSigningTime = (value: Date): string =>
   `${twoDigits(value.getUTCDate())}/${twoDigits(value.getUTCMonth() + 1)}/${String(value.getUTCFullYear()).padStart(4, "0")}, ${twoDigits(value.getUTCHours())}:${twoDigits(value.getUTCMinutes())}`;
 
-export const formatBadgeDocumentId = (value: string): string | undefined => {
-  const digits = value.replaceAll(/\D/g, "");
-  if (digits.length === 11) return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
-  if (digits.length === 14)
-    return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`;
-  return undefined;
-};
+export const formatBadgeDocumentId = maskDocument;
 
 export const badgeVariant = (
   requested: PdfSignatureBadge["variant"],
@@ -32,15 +28,34 @@ export const badgeVariant = (
   return width >= 170 && height >= 56 ? "full" : "compact";
 };
 
-const copy = (value: string): string =>
-  value
-    .normalize("NFC")
-    .replaceAll(/[\s\p{Cc}]+/gu, " ")
-    .trim()
-    .replaceAll(
-      /(?<!\d)(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11})(?!\d)/g,
-      (cpf) => formatBadgeDocumentId(cpf) ?? "",
-    );
+const copy = stampText;
+
+const Stack = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
+  kind: "view",
+  style: { ...style, direction: "column" },
+  children,
+});
+const Row = (children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
+  kind: "view",
+  style: { ...style, direction: "row" },
+  children,
+});
+const Text = (text: string, style: TextStyle & Style = {}): ComposeNode => ({
+  kind: "text",
+  style,
+  runs: [text],
+});
+const Image = (
+  bytes: Uint8Array,
+  style: Style = {},
+  fit: "contain" | "cover" = "contain",
+): ComposeNode => ({ kind: "image", style, bytes, fit });
+const Link = (uri: string, children: readonly ComposeNode[], style: Style = {}): ComposeNode => ({
+  kind: "link",
+  style,
+  uri,
+  children,
+});
 
 const badgeLine = (
   value: string,

@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,6 +38,10 @@ export default defineConfig({
     },
   },
   test: {
+    maxWorkers:
+      process.env.CI !== undefined && process.env.CI !== ""
+        ? availableParallelism()
+        : Math.min(8, Math.max(2, Math.floor(availableParallelism() / 2))),
     teardownTimeout: 2000,
     provide: { badgeArtifactsDirectory: process.env.SIGNATURE_KIT_BADGE_ARTIFACTS },
     exclude: [...configDefaults.exclude, "**/.cache/**", "**/*.live.test.*"],

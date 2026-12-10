@@ -1,4 +1,4 @@
-import type { PathSegment, VectorShape } from "./config.js";
+import type { PathSegment, VectorShape } from "./schemas.js";
 
 const lattice = (x: number, y: number, seed: number): number => {
   let hash = Math.imul(x, 0x27d4eb2d) ^ Math.imul(y, 0x165667b1) ^ Math.imul(seed, 0x9e3779b1);

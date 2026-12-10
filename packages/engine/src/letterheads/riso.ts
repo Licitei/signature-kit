@@ -17,15 +17,19 @@ import {
   WHITE,
   WIDE,
 } from "../pdf-letterhead-parts.js";
-import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
+import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
+
+const DOME = 90;
+
+export const risoZone = (_brand: Brand): ArtZone => ({ hero: 330, foot: DOME + 44 });
 
 export const riso = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
   const shown = brief(brand.name);
-  const dome = 90;
-  const foot = dome + 44;
+  const dome = DOME;
+  const { hero, foot } = risoZone(brand);
   const print = (color: string, angle: number): Omit<DitherArt, "source"> => ({
     palette: [color, WHITE],
     method: "halftoneDots",
@@ -44,7 +48,7 @@ export const riso = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   ];
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
-    firstMargins: [330, SIDE, page.footMargin(foot), SIDE],
+    firstMargins: [hero, SIDE, page.footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(

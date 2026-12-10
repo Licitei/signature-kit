@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer as EffectLayer } from "effect";
 import { Digest } from "effect/crypto";
 import { Buffer } from "node:buffer";
@@ -24,7 +24,7 @@ import { withFonts } from "../../dist/fonts.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 
-const layer = EffectLayer.mergeAll(composeFileLayer, fontLibraryFileLayer).pipe(
+const testLayer = EffectLayer.mergeAll(composeFileLayer, fontLibraryFileLayer).pipe(
   EffectLayer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const available = ["qpdf", "pdftoppm", "pdftotext"].every(
@@ -80,234 +80,239 @@ const render = Effect.fn(function* (
 const ink = "#102030";
 const inked = "16,32,48";
 
-it.effect.skipIf(!available)(
-  "draws a character ramp as reusable vector forms that readers cannot extract as text",
-  () =>
-    Effect.gen(function* () {
-      const { words, forms, count, pdf, text } = yield* render([
-        Layer([
+layer(testLayer)((it) => {
+  it.effect.skipIf(!available)(
+    "draws a character ramp as reusable vector forms that readers cannot extract as text",
+    () =>
+      Effect.gen(function* () {
+        const { words, forms, count, pdf, text } = yield* render([
+          Layer([
+            Glyphs(
+              {
+                source: { kind: "linear", angle: 0 },
+                marks: { kind: "characters", ramp: "@#*+=-:. ", family: "Plex Mono" },
+                palette: [ink],
+                size: 8,
+                pitch: [5, 8],
+              },
+              { width: 200, height: 160 },
+            ),
+            Text("Corpo do documento", { margin: [170, 0, 0, 10], fontSize: 10 }),
+          ]),
+        ]);
+        expect(words).toContain("Corpo do documento");
+        expect(words.replace("Corpo do documento", "").trim()).toBe("");
+        expect(forms).toBeGreaterThanOrEqual(6);
+        expect(forms).toBeLessThanOrEqual(8);
+        expect(text.includes("/Subtype /Image")).toBe(false);
+        expect(count(inked, [0, 0, 200, 160])).toBeGreaterThan(600);
+        expect(pdf.byteLength).toBeLessThan(40_000);
+      }),
+  );
+
+  it.effect.skipIf(!available)(
+    "fills a shape with a repeated phrase only where the source is dark",
+    () =>
+      Effect.gen(function* () {
+        const { words, count } = yield* render([
           Glyphs(
             {
               source: { kind: "linear", angle: 0 },
-              marks: { kind: "characters", ramp: "@#*+=-:. ", family: "Plex Mono" },
+              marks: { kind: "sequence", text: "assinatura-digital·", family: "Plex Mono" },
               palette: [ink],
-              size: 8,
-              pitch: [5, 8],
+              size: 6,
+              pitch: [3.6, 6],
+              contrast: 4,
+              threshold: 0.5,
             },
-            { width: 200, height: 160 },
+            { width: 200, height: 200 },
           ),
-          Text("Corpo do documento", { margin: [170, 0, 0, 10], fontSize: 10 }),
-        ]),
-      ]);
-      expect(words).toContain("Corpo do documento");
-      expect(words.replace("Corpo do documento", "").trim()).toBe("");
-      expect(forms).toBeGreaterThanOrEqual(6);
-      expect(forms).toBeLessThanOrEqual(8);
-      expect(text.includes("/Subtype /Image")).toBe(false);
-      expect(count(inked, [0, 0, 200, 160])).toBeGreaterThan(600);
-      expect(pdf.byteLength).toBeLessThan(40_000);
-    }).pipe(Effect.provide(layer)),
-);
+        ]);
+        expect(words.trim()).toBe("");
+        const left = count(inked, [0, 0, 80, 200]);
+        const right = count(inked, [120, 0, 200, 200]);
+        expect(Math.min(left, right)).toBe(0);
+        expect(Math.max(left, right)).toBeGreaterThan(30);
+      }),
+  );
 
-it.effect.skipIf(!available)(
-  "fills a shape with a repeated phrase only where the source is dark",
-  () =>
+  it.effect.skipIf(!available)("sets any text as dot-matrix type through a text source", () =>
     Effect.gen(function* () {
-      const { words, count } = yield* render([
+      const { words, forms, count } = yield* render([
         Glyphs(
           {
-            source: { kind: "linear", angle: 0 },
-            marks: { kind: "sequence", text: "assinatura-digital·", family: "Plex Mono" },
+            source: { kind: "text", text: "AXEN", family: "Geist", fontWeight: 700 },
+            marks: { kind: "dots" },
             palette: [ink],
-            size: 6,
-            pitch: [3.6, 6],
-            contrast: 4,
-            threshold: 0.5,
+            size: 3.6,
+            pitch: [4, 4],
+            contrast: 1,
           },
-          { width: 200, height: 200 },
+          { width: 200, height: 60 },
         ),
       ]);
       expect(words.trim()).toBe("");
-      const left = count(inked, [0, 0, 80, 200]);
-      const right = count(inked, [120, 0, 200, 200]);
-      expect(Math.min(left, right)).toBe(0);
-      expect(Math.max(left, right)).toBeGreaterThan(30);
-    }).pipe(Effect.provide(layer)),
-);
+      expect(forms).toBeLessThanOrEqual(8);
+      expect(count(inked, [0, 0, 200, 60])).toBeGreaterThan(900);
+      expect(count(inked, [0, 70, 200, 200])).toBe(0);
+    }),
+  );
 
-it.effect.skipIf(!available)("sets any text as dot-matrix type through a text source", () =>
-  Effect.gen(function* () {
-    const { words, forms, count } = yield* render([
-      Glyphs(
-        {
-          source: { kind: "text", text: "AXEN", family: "Geist", fontWeight: 700 },
-          marks: { kind: "dots" },
-          palette: [ink],
-          size: 3.6,
-          pitch: [4, 4],
-          contrast: 1,
-        },
-        { width: 200, height: 60 },
-      ),
-    ]);
-    expect(words.trim()).toBe("");
-    expect(forms).toBeLessThanOrEqual(8);
-    expect(count(inked, [0, 0, 200, 60])).toBeGreaterThan(900);
-    expect(count(inked, [0, 70, 200, 200])).toBe(0);
-  }).pipe(Effect.provide(layer)),
-);
-
-it.effect.skipIf(!available)("hatches lettering with horizontal scanlines", () =>
-  Effect.gen(function* () {
-    const { words, pixel, count } = yield* render([
-      Dither(
-        {
-          source: { kind: "text", text: "II", family: "Geist", fontWeight: 700 },
-          palette: [ink, "#ffffff"],
-          method: "halftoneLines",
-          cell: 2,
-          period: 2,
-          angle: 90,
-          brightness: 0.5,
-          knockout: true,
-        },
-        { width: 200, height: 120 },
-      ),
-    ]);
-    expect(words.trim()).toBe("");
-    const dark = count(inked, [0, 0, 200, 120]);
-    expect(dark).toBeGreaterThan(800);
-    let column = 0;
-    for (let x = 0; x < 200; x += 1)
-      if (pixel(x, 60) === inked || pixel(x, 62) === inked) column = x;
-    const rows = Array.from({ length: 40 }, (_, row) => pixel(column, 40 + row) === inked);
-    expect(rows.filter(Boolean).length).toBeGreaterThan(12);
-    expect(rows.filter((on) => !on).length).toBeGreaterThan(12);
-  }).pipe(Effect.provide(layer)),
-);
-
-it.effect.skipIf(!available)(
-  "overprints two inks with multiply and terraces noise into bands",
-  () =>
+  it.effect.skipIf(!available)("hatches lettering with horizontal scanlines", () =>
     Effect.gen(function* () {
+      const { words, pixel, count } = yield* render([
+        Dither(
+          {
+            source: { kind: "text", text: "II", family: "Geist", fontWeight: 700 },
+            palette: [ink, "#ffffff"],
+            method: "halftoneLines",
+            cell: 2,
+            period: 2,
+            angle: 90,
+            brightness: 0.5,
+            knockout: true,
+          },
+          { width: 200, height: 120 },
+        ),
+      ]);
+      expect(words.trim()).toBe("");
+      const dark = count(inked, [0, 0, 200, 120]);
+      expect(dark).toBeGreaterThan(800);
+      let column = 0;
+      for (let x = 0; x < 200; x += 1)
+        if (pixel(x, 60) === inked || pixel(x, 62) === inked) column = x;
+      const rows = Array.from({ length: 40 }, (_, row) => pixel(column, 40 + row) === inked);
+      expect(rows.filter(Boolean).length).toBeGreaterThan(12);
+      expect(rows.filter((on) => !on).length).toBeGreaterThan(12);
+    }),
+  );
+
+  it.effect.skipIf(!available)(
+    "overprints two inks with multiply and terraces noise into bands",
+    () =>
+      Effect.gen(function* () {
+        const { text, pixel } = yield* render([
+          Layer([
+            Dither(
+              {
+                source: { kind: "linear" },
+                palette: ["#0000ff", "#0000ff"],
+                blend: "multiply",
+                cell: 2,
+              },
+              { width: 100, height: 100 },
+            ),
+            Dither(
+              {
+                source: { kind: "linear" },
+                palette: ["#ff0000", "#ff0000"],
+                blend: "multiply",
+                cell: 2,
+              },
+              { width: 100, height: 100, margin: [20, 0, 0, 20] },
+            ),
+            Dither(
+              {
+                source: { kind: "noise", seed: 4, scale: 60, bands: 4 },
+                palette: ["#00ff00", "#ffffff"],
+                blend: "multiply",
+                knockout: true,
+                cell: 2,
+              },
+              { width: 200, height: 60, margin: [140, 0, 0, 0] },
+            ),
+          ]),
+        ]);
+        expect(text.includes("/BM /Multiply")).toBe(true);
+        expect(pixel(10, 10)).toBe("0,0,255");
+        expect(pixel(110, 110)).toBe("255,0,0");
+        expect(pixel(60, 60)).toBe("0,0,0");
+      }),
+  );
+
+  it.effect.skipIf(!available)("shrinks a fitted line down to its floor and no further", () =>
+    Effect.gen(function* () {
+      const name = "Horizonte Serviços de Manutenção Predial e Facilities Ltda.";
+      const fitted = yield* render([
+        Text(name, { width: 180, fontSize: 40, fitSingleLine: true, fitMinScale: 0.05 }),
+      ]);
+      const floored = yield* render([
+        Text(name, { width: 180, fontSize: 40, fitSingleLine: true, fitMinScale: 0.9 }),
+      ]);
+      expect(fitted.words).toContain("Ltda.");
+      expect(floored.words).not.toContain("Ltda.");
+    }),
+  );
+
+  it.effect.skipIf(!available)("draws pixel grids and lit cells as vectors", () =>
+    Effect.gen(function* () {
+      const profile = noiseProfile({ count: 20, levels: 5, seed: 3 });
+      expect(profile).toHaveLength(20);
+      expect(Math.min(...profile)).toBeGreaterThanOrEqual(0);
+      expect(Math.max(...profile)).toBeLessThanOrEqual(5);
+      expect(noiseProfile({ count: 20, levels: 5, seed: 3 })).toEqual(profile);
       const { text, pixel } = yield* render([
         Layer([
-          Dither(
-            {
-              source: { kind: "linear" },
-              palette: ["#0000ff", "#0000ff"],
-              blend: "multiply",
-              cell: 2,
-            },
-            { width: 100, height: 100 },
-          ),
-          Dither(
-            {
-              source: { kind: "linear" },
-              palette: ["#ff0000", "#ff0000"],
-              blend: "multiply",
-              cell: 2,
-            },
-            { width: 100, height: 100, margin: [20, 0, 0, 20] },
-          ),
-          Dither(
-            {
-              source: { kind: "noise", seed: 4, scale: 60, bands: 4 },
-              palette: ["#00ff00", "#ffffff"],
-              blend: "multiply",
-              knockout: true,
-              cell: 2,
-            },
-            { width: 200, height: 60, margin: [140, 0, 0, 0] },
+          Drawing(
+            [
+              ...PixelGrid({
+                columns: 10,
+                rows: 2,
+                pitch: 10,
+                size: 8,
+                color: "#ff0000",
+                lit: (column, row) => row === 0 || column === 9,
+              }),
+              {
+                kind: "group",
+                transform: [1, 0, 0, 1, 0, 20],
+                children: PixelGrid({
+                  columns: 10,
+                  rows: 1,
+                  pitch: 10,
+                  size: 6,
+                  shape: "square",
+                  color: "#0000ff",
+                  lit: (column) => column % 2 === 0,
+                }),
+              },
+            ],
+            { width: 100, height: 30 },
           ),
         ]),
       ]);
-      expect(text.includes("/BM /Multiply")).toBe(true);
-      expect(pixel(10, 10)).toBe("0,0,255");
-      expect(pixel(110, 110)).toBe("255,0,0");
-      expect(pixel(60, 60)).toBe("0,0,0");
-    }).pipe(Effect.provide(layer)),
-);
-
-it.effect.skipIf(!available)("shrinks a fitted line down to its floor and no further", () =>
-  Effect.gen(function* () {
-    const name = "Horizonte Serviços de Manutenção Predial e Facilities Ltda.";
-    const fitted = yield* render([
-      Text(name, { width: 180, fontSize: 40, fitSingleLine: true, fitMinScale: 0.05 }),
-    ]);
-    const floored = yield* render([
-      Text(name, { width: 180, fontSize: 40, fitSingleLine: true, fitMinScale: 0.9 }),
-    ]);
-    expect(fitted.words).toContain("Ltda.");
-    expect(floored.words).not.toContain("Ltda.");
-  }).pipe(Effect.provide(layer)),
-);
-
-it.effect.skipIf(!available)("draws pixel grids and lit cells as vectors", () =>
-  Effect.gen(function* () {
-    const profile = noiseProfile({ count: 20, levels: 5, seed: 3 });
-    expect(profile).toHaveLength(20);
-    expect(Math.min(...profile)).toBeGreaterThanOrEqual(0);
-    expect(Math.max(...profile)).toBeLessThanOrEqual(5);
-    expect(noiseProfile({ count: 20, levels: 5, seed: 3 })).toEqual(profile);
-    const { text, pixel } = yield* render([
-      Layer([
-        Drawing(
-          [
-            ...PixelGrid({
-              columns: 10,
-              rows: 2,
-              pitch: 10,
-              size: 8,
-              color: "#ff0000",
-              lit: (column, row) => row === 0 || column === 9,
-            }),
-            {
-              kind: "group",
-              transform: [1, 0, 0, 1, 0, 20],
-              children: PixelGrid({
-                columns: 10,
-                rows: 1,
-                pitch: 10,
-                size: 6,
-                shape: "square",
-                color: "#0000ff",
-                lit: (column) => column % 2 === 0,
-              }),
-            },
-          ],
-          { width: 100, height: 30 },
-        ),
-      ]),
-    ]);
-    expect(text.includes("/Subtype /Image")).toBe(false);
-    expect(pixel(5, 5)).toBe("255,0,0");
-    expect(pixel(95, 15)).toBe("255,0,0");
-    expect(pixel(45, 15)).toBe("255,255,255");
-    expect(pixel(5, 25)).toBe("0,0,255");
-    expect(pixel(15, 25)).toBe("255,255,255");
-  }).pipe(Effect.provide(layer)),
-);
-
-for (const size of ["A4", "Letter", [612, 936]] satisfies ReadonlyArray<ComposePage["size"]>)
-  it.effect.skipIf(!available)(`rounds a dither box to whole cells on a ${String(size)} page`, () =>
-    Effect.gen(function* () {
-      const [wide, tall] = size === "A4" ? [595.28, 841.89] : size === "Letter" ? [612, 792] : size;
-      const { text, pixel, width, height, count } = yield* render(
-        [
-          Layer([
-            Dither(
-              { source: { kind: "linear" }, palette: ["#000000", "#ffffff"], cell: 1.15 },
-              { width: 114.9, height: 22.9, margin: [80, 0, 0, 60] },
-            ),
-          ]),
-        ],
-        size,
-      );
-      expect(width).toBe(Math.ceil(wide));
-      expect(height).toBe(Math.ceil(tall));
-      expect(text.includes("/Width 100 /Height 20")).toBe(true);
-      expect(pixel(8, 8)).toBe("255,255,255");
-      expect(count("0,0,0", [60, 80, 175, 103])).toBeGreaterThan(400);
-    }).pipe(Effect.provide(layer)),
+      expect(text.includes("/Subtype /Image")).toBe(false);
+      expect(pixel(5, 5)).toBe("255,0,0");
+      expect(pixel(95, 15)).toBe("255,0,0");
+      expect(pixel(45, 15)).toBe("255,255,255");
+      expect(pixel(5, 25)).toBe("0,0,255");
+      expect(pixel(15, 25)).toBe("255,255,255");
+    }),
   );
+
+  for (const size of ["A4", "Letter", [612, 936]] satisfies ReadonlyArray<ComposePage["size"]>)
+    it.effect.skipIf(!available)(
+      `rounds a dither box to whole cells on a ${String(size)} page`,
+      () =>
+        Effect.gen(function* () {
+          const [wide, tall] =
+            size === "A4" ? [595.28, 841.89] : size === "Letter" ? [612, 792] : size;
+          const { text, pixel, width, height, count } = yield* render(
+            [
+              Layer([
+                Dither(
+                  { source: { kind: "linear" }, palette: ["#000000", "#ffffff"], cell: 1.15 },
+                  { width: 114.9, height: 22.9, margin: [80, 0, 0, 60] },
+                ),
+              ]),
+            ],
+            size,
+          );
+          expect(width).toBe(Math.ceil(wide));
+          expect(height).toBe(Math.ceil(tall));
+          expect(text.includes("/Width 100 /Height 20")).toBe(true);
+          expect(pixel(8, 8)).toBe("255,255,255");
+          expect(count("0,0,0", [60, 80, 175, 103])).toBeGreaterThan(400);
+        }),
+    );
+});

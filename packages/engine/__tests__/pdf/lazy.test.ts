@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Deferred, Effect, Layer, Ref } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
@@ -9,7 +9,7 @@ import { pdfCoreFileLayer, pdfCoreFileSource } from "../../dist/wasm/file.js";
 import { loadPdfCoreNode } from "../../dist/wasm/node.js";
 import { PdfCore, pdfCoreBlobSource, pdfCoreBytesSource } from "../../dist/wasm/pdf-core.js";
 
-const layer = pdfCoreFileLayer.pipe(Layer.provideMerge(NodeServices.layer));
+const testLayer = pdfCoreFileLayer.pipe(Layer.provideMerge(NodeServices.layer));
 const fixtures = new URL("../../../../crates/pdf/tests/fixtures/pdf/", import.meta.url);
 const paths = [
   ...readdirSync(fixtures).filter((name) => name.endsWith(".pdf")),
@@ -37,7 +37,7 @@ const pdfObjects = (
   return new TextEncoder().encode(pdf);
 };
 
-describe("PdfCore byte-range documents", () => {
+layer(testLayer)("PdfCore byte-range documents", (it) => {
   for (const name of paths) {
     it.effect(
       `matches the full path for ${name}`,
@@ -105,7 +105,7 @@ describe("PdfCore byte-range documents", () => {
               expect(stats.bytesRead).toBe(pdf.byteLength);
             }
           }),
-        ).pipe(Effect.provide(layer)),
+        ),
       60_000,
     );
   }
@@ -136,7 +136,7 @@ describe("PdfCore byte-range documents", () => {
       );
       const error = yield* Effect.flip(doc.text({ pageIndexes: [0] }));
       expect(error.code).toBe(PdfCoreErrorCodeValue.documentClosed);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("starts both probes before either read finishes", () =>
@@ -171,7 +171,7 @@ describe("PdfCore byte-range documents", () => {
         expect(yield* doc.text(options)).toStrictEqual(yield* core.text(bytes, options));
         expect((yield* doc.stats).strategy).toBe("lazy");
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect.each([1, 17])("skips unused form streams with %i unused resource names", (count) =>
@@ -203,7 +203,7 @@ describe("PdfCore byte-range documents", () => {
         expect(stats.rounds).toBe(2);
         expect(stats.bytesRead).toBeLessThan(bytes.byteLength / 2);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("accepts a complete content stream before the next xref offset", () =>
@@ -230,7 +230,7 @@ describe("PdfCore byte-range documents", () => {
         expect(stats.strategy).toBe("lazy");
         expect(stats.bytesRead).toBeLessThan(pdf.byteLength / 4);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("reads the requested prefix and lets explicit indexes override it", () =>
@@ -251,7 +251,7 @@ describe("PdfCore byte-range documents", () => {
         );
         expect(yield* doc.text({ pageIndexes: [] })).toEqual([]);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("parses a single non-first page without reading the other content streams", () =>
@@ -281,7 +281,7 @@ describe("PdfCore byte-range documents", () => {
         expect(stats.strategy).toBe("lazy");
         expect(stats.bytesRead).toBeLessThan(bytes.length / 4);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("honours the page limit during fallback and fetches each byte only once", () =>
@@ -302,7 +302,7 @@ describe("PdfCore byte-range documents", () => {
         expect(stats.strategy).toBe("fallback");
         expect(stats.bytesRead).toBe(bytes.length);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect.each([
@@ -334,7 +334,7 @@ describe("PdfCore byte-range documents", () => {
           expect(stats.bytesRead).toBe(bytes.length);
         }
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("releases page ranges between operations when the cache budget is zero", () =>
@@ -359,7 +359,7 @@ describe("PdfCore byte-range documents", () => {
         expect(second.strategy).toBe("lazy");
         expect(second.bytesRead).toBeGreaterThan(first.bytesRead);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("can decline full recovery before fetching the remaining file", () =>
@@ -381,7 +381,7 @@ describe("PdfCore byte-range documents", () => {
         expect(stats.bytesRead).toBeLessThan(bytes.length / 4);
         expect(stats.cachedBytes).toBe(0);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("clamps a page limit to the actual page count and accepts zero", () =>
@@ -397,7 +397,7 @@ describe("PdfCore byte-range documents", () => {
         expect(yield* none.tables()).toEqual([]);
         expect(yield* none.renderPages()).toEqual([]);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("omits the signature payload when extracting or rendering a signed page", () =>
@@ -427,7 +427,7 @@ describe("PdfCore byte-range documents", () => {
         expect(stats.strategy).toBe("lazy");
         expect(stats.bytesRead).toBeLessThan(pdf.byteLength / 2);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("reports OCR candidates by original page index and renders only those pages", () =>
@@ -478,7 +478,7 @@ describe("PdfCore byte-range documents", () => {
         const pages = yield* doc.renderPages({ pageIndexes, scale: 0.5 });
         expect(pages.map((item) => item.pageIndex)).toEqual([1, 2]);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("copies exactly the seven OCR pages of a ten-page mixed PDF", () =>
@@ -514,7 +514,7 @@ describe("PdfCore byte-range documents", () => {
       const expected = yield* core.renderPages(pdf, { pageIndexes });
       const actual = yield* core.renderPages(subset);
       expect(actual).toEqual(expected.map((page, pageIndex) => ({ ...page, pageIndex })));
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects invalid tuning and oversized sources before reading", () =>
@@ -531,7 +531,7 @@ describe("PdfCore byte-range documents", () => {
         const oversized = yield* Effect.flip(core.openLazy({ ...source, size: 4 * 1024 ** 3 }));
         expect(oversized.code).toBe(PdfCoreErrorCodeValue.limitExceeded);
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it.effect("reports a short range without invoking the full loader", () =>
@@ -548,7 +548,7 @@ describe("PdfCore byte-range documents", () => {
         expect(error.code).toBe(PdfCoreErrorCodeValue.rangeReadFailed);
         expect((yield* doc.stats).strategy).toBe("lazy");
       }),
-    ).pipe(Effect.provide(layer)),
+    ),
   );
 
   it("opens, caches, and disposes a Promise document", async () => {

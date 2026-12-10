@@ -17,9 +17,17 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 - `@signature-kit/engine/telemetry` — bounded tracing and telemetry summaries.
 - `@signature-kit/engine/compose` — typed component functions and the Effect composition API.
 - `@signature-kit/engine/graphics` — charts, sparklines, KPI tiles, SVG logos, QR Codes and bar codes as compose nodes.
+- `@signature-kit/engine/signatories` — the `Signatory` schema, signature and rubric field names, field sizes and signing progress.
+- `@signature-kit/engine/stamp` — `StampConfigSchema`, the stamp presets and `stampSize(config)`.
+- `@signature-kit/engine/pdf-stamps` — stamp and rubric components, `SignaturePanel`, `RubricStrip`, `composeStamp` and `signatoryAppearance`.
+- `@signature-kit/engine/pdf-models` — proposal, declaration, contract and minutes documents.
 - `@signature-kit/engine/placement` — the pure signature placement model: viewer↔PDF conversion, drag, resize, snap, typed collision warnings, best-guess suggestions and rubric placements.
 - `@signature-kit/engine/signature-placement` — `signatureFieldsFor`, which validates named placements before `addPdfSignatureFields`.
 - `@signature-kit/engine/templates` — Portuguese contract, signature evidence report, and receipt examples.
+- `@signature-kit/engine/document-validation` — `validateDocument`, the versioned `ValidationReport` (ETSI EN 319 102-1 indications, Lei 14.063 level, ICP-Brasil policy, revocation, LTV and changes after signing), pt-BR/en-US messages, the ICP-Brasil trust store and `signedRevision`.
+- `@signature-kit/engine/validation-presentation` — pure summaries, revision timeline and field highlights built from a `ValidationReport`.
+- `@signature-kit/engine/pdf-validation-report` — `validationReportPdf`, an A4 validation report with a verification QR code.
+- `@signature-kit/engine/verification-link` — the verification link format used in QR codes, with parsing and matching against a report.
 - `@signature-kit/engine/wasm/compose` — browser and file layers for `compose.wasm`. The runtime loads composition assets on the first compose request. Documents with charts, SVG, codes or typography features use `compose-full.wasm` instead. The runtime loads it only when such a document is composed, so documents without those features never download it. These features are hyphenation, `textWrap: "pretty"`, OpenType variants, `baselineShift`, footnotes, page references, leaders, columns, outline marks (`heading` with `outline` or `id`, and `toc`), form fields and attachments. Run `lang` and document metadata, including `subject`, `keywords` and `language`, work in the base engine. Documents with photos, dither, glyph art or a `printSafe` guard use `compose-art.wasm`, which contains the full engine. The base and full engines reject those documents with a `ComposeError`.
 
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the inspection and signing schemas.
@@ -205,6 +213,20 @@ const pdf = Effect.gen(function* () {
 The browser worker exposes the same operation as `LocalClient.composePdf({ document })`.
 It returns an immutable revision handle for inspection, rendering, export, and signing.
 For Vite production builds, set `worker.format` to `"es"` to keep the bundled fonts in their own lazy-loaded module.
+
+### Signable documents
+
+A signable document declares its signatories (`Signatories` from `@signature-kit/engine/signatories`: one to six, unique ids). `Letterhead(h, { design, brand, signatories })` reserves one rubric slot per signatory (`h.rubric`, a push-button form field named `rubric-<id>` with one widget per page) on every page that does not carry a signature field, and `SignaturePanel` from `@signature-kit/engine/pdf-stamps` lays out one `/Sig` field per signatory (`signature-<id>`) in one or two columns that never split across pages. `@signature-kit/engine/pdf-models` ships `Proposal`, `Declaration`, `Contract` and `Minutes`, built from the public `Parties`, `Clauses`, `Facts`, `Roster`, `Outcomes`, `SectionTitle` and `Prose` blocks.
+
+`letterheadZones({ design, brand, page, signatories })` returns each letterhead's zones in PDF points (`[left, bottom, right, top]`): `safe` (free of art and bands), `art`, `rubrics` (one slot per signatory, exactly where the composed document puts them) and `signature` (the preferred block zone).
+
+Stamps and rubrics are Effect UI components: a `StampView` is `(h, { data, size }) => view`. `StampConfig` (`@signature-kit/engine/stamp`) is the Schema-validated, JSON-serializable data form, `Stamp(config)` and `RubricMark(config)` build the components, `stampViews` holds the `classic`, `manuscript`, `seal` and `compact` presets, and `letterheadStamp(design, brand, overrides)` derives one from the letterhead. `stampSize(config)` is the declared stamp size in points. `signatoryAppearance({ report, id, facts, fields, signatory, stamp, rubric, fit })` composes both into the `field`, `appearance`, `rubric` and `signatory` options of `PdfSignatures.prepare`; the rubric is stamped in the same incremental revision as the signature, as a form fill, with one composed mark per widget size. `composeStamp(view, props, "strict" | "shrink")` fails with a typed `ComposeError` when a stamp does not fit one page of its declared size, or lays it out larger and scales it down. Stamps are composed where the document is composed, so they can use every `pdf-ui` element, including `h.code` and `h.dither`. `composeStamp` needs the `PdfCore` service to read the composed page count.
+
+The identity on a stamp comes from the signing certificate. `PdfSignatures.stampFacts(session)` returns the holder name, the masked CPF or the CNPJ, the organization, the issuer, the legal level (`icpBrasil` for a certificate with the ICP-Brasil holder profile, otherwise `electronic`) and the signing time. Stamp components read those facts from `data`; only `role`, `reason` and `location` are free fields. `prepare` extracts the text of the composed stamp and fails with `stampIdentityMismatch` when it does not show the certificate name, or shows another CPF or CNPJ, another time, or "ICP-Brasil" for a certificate without that profile. `prepare` also fails with `signatoryMismatch` when the declared `signatory` is not the certificate holder (the document decides; the name is compared only when no document is declared). One signing time is used for the stamp, `/M` and the CMS `signingTime`: stamp facts are accepted for 10 minutes and a preparation for 15. That time is the signer's clock, not a timestamp.
+
+Only a read-only push button named `rubric-<id>` with no action is treated as a rubric. A rubric counts as done when its value was written in the revision of the signatory's own signature (`signatoryProgress` returns `rubricated` and `rubricForeign`); a value written elsewhere makes `prepare` fail with `rubricForeignValue`. `PdfVerification.compare` accepts that rubric and the stamp's plain URI link in the signature revision, and reports any other form fill as `unexpectedChange`.
+
+Art stamps put dither, halftone, glyph art, vector drawings or a duotone photo behind the text. Set `StampConfig.art` (`style`, `intensity`, `fade`, `second`, `photo`) and build the component with `stampSource(config)` and `rubricSource(config)`, or write a `StampDesign` yourself: `art` is painted as the page background, `content` is the text, `text(size)` gives the text insets and `coverage` is the largest share of the text area the art may ink. Art over that limit fails with `printCoverageExceeded`. Stamps with art are composed by `compose-art.wasm`; the signing engine only imports the finished form.
 
 ### Without Effect
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
 
 import type { PdfCoreInspection } from "../../dist/wasm/config.js";
@@ -9,7 +9,7 @@ import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { CORPUS_FIXTURE_NAMES, PDF_CORE_FIXTURES_DIR } from "./corpus.ts";
 
-const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const testLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 
 const LiteParseGolden = Schema.Struct({
   pages: Schema.Array(
@@ -97,7 +97,7 @@ const itemsOf = (inspection: PdfCoreInspection, pageIndex: number) => {
   }));
 };
 
-describe("pdf-core LiteParse text parity", () => {
+layer(testLayer)("pdf-core LiteParse text parity", (it) => {
   for (const fixture of CORPUS_FIXTURE_NAMES) {
     it.effect(`finds every LiteParse text item of ${fixture} in a pdf-core item`, () =>
       Effect.gen(function* () {
@@ -122,7 +122,7 @@ describe("pdf-core LiteParse text parity", () => {
             expect(found, `${fixture} page ${pageIndex}: "${expected.text}" not found`).toBe(true);
           }
         });
-      }).pipe(Effect.provide(layer)),
+      }),
     );
   }
 });

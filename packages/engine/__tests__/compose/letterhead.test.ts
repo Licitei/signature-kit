@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Digest } from "effect/crypto";
-import { expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -31,7 +31,7 @@ import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { walk } from "./letterhead-fixtures.js";
 
-const layer = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
+const testLayer = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 
@@ -97,83 +97,85 @@ const letterhead = Document(
   ),
 );
 
-it.effect("keeps existing templates byte-identical when letterhead fields are unused", () =>
-  Effect.gen(function* () {
-    const contract = yield* compose(contractTemplate());
-    const report = yield* compose(evidenceReportTemplate(sampleEvidence));
-    const receipt = yield* compose(receiptTemplate());
-    const samples = [
-      { name: "contract", pdf: contract, known: stable.contract },
-      { name: "report", pdf: report, known: stable.report },
-      { name: "receipt", pdf: receipt, known: stable.receipt },
-    ];
-    for (const sample of samples) {
-      expect(sample.pdf.byteLength, sample.name).toBe(sample.known.bytes);
-      expect(createHash("sha256").update(sample.pdf).digest("hex"), sample.name).toBe(
-        sample.known.sha256,
+layer(testLayer)((it) => {
+  it.effect("keeps existing templates byte-identical when letterhead fields are unused", () =>
+    Effect.gen(function* () {
+      const contract = yield* compose(contractTemplate());
+      const report = yield* compose(evidenceReportTemplate(sampleEvidence));
+      const receipt = yield* compose(receiptTemplate());
+      const samples = [
+        { name: "contract", pdf: contract, known: stable.contract },
+        { name: "report", pdf: report, known: stable.report },
+        { name: "receipt", pdf: receipt, known: stable.receipt },
+      ];
+      for (const sample of samples) {
+        expect(sample.pdf.byteLength, sample.name).toBe(sample.known.bytes);
+        expect(createHash("sha256").update(sample.pdf).digest("hex"), sample.name).toBe(
+          sample.known.sha256,
+        );
+      }
+    }),
+  );
+
+  it.effect("paints a letterhead behind the text and switches the continuation page", () =>
+    Effect.gen(function* () {
+      const pdf = yield* compose(letterhead, {
+        theme: { accent: "#0e4d42", fontFamily: "Plex Sans", ink: "#142127" },
+      });
+      const core = yield* PdfCore;
+      const inspection = yield* core.inspect(pdf, { text: true, runs: false, links: false });
+      expect(inspection.pages.length).toBeGreaterThan(1);
+      expect(inspection.text[0]?.text).toContain("PAPEL TIMBRADO");
+      expect(inspection.text[0]?.text).toContain("MINUTA");
+      expect(inspection.text[1]?.text).toContain("Continuação");
+      expect(inspection.text[1]?.text).not.toContain("PAPEL TIMBRADO");
+      const rendered = yield* core.renderPages(pdf, { scale: 1 });
+      expect(rendered).toHaveLength(inspection.pages.length);
+      const opening = walk(rendered[0]?.ops ?? new Uint8Array());
+      const continuation = walk(rendered[1]?.ops ?? new Uint8Array());
+      expect(opening.failed).toBe(false);
+      expect(continuation.failed).toBe(false);
+      expect(opening.fills[0]).toEqual([14, 77, 66, 255]);
+      expect(opening.textAt).toBeGreaterThan(0);
+      expect(opening.rotated).toBe(true);
+      expect(opening.thin.length).toBeGreaterThan(1);
+      expect(continuation.fills[0]).toEqual([14, 77, 66, 255]);
+      expect(continuation.thin.length).toBe(0);
+      const qpdf = spawnSync("qpdf", ["--version"], { encoding: "utf8" });
+      if (qpdf.status !== 0) {
+        console.info("qpdf is not installed; skipping qpdf --check for the letterhead");
+        return;
+      }
+      const directory = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterhead-"))),
+        (path) => Effect.promise(() => rm(path, { recursive: true })),
       );
-    }
-  }).pipe(Effect.provide(layer)),
-);
+      const file = join(directory, "letterhead.pdf");
+      yield* Effect.promise(() => writeFile(file, pdf));
+      const check = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
+      expect(check.status, check.stdout + check.stderr).toBe(0);
+    }),
+  );
 
-it.effect("paints a letterhead behind the text and switches the continuation page", () =>
-  Effect.gen(function* () {
-    const pdf = yield* compose(letterhead, {
-      theme: { accent: "#0e4d42", fontFamily: "Plex Sans", ink: "#142127" },
-    });
-    const core = yield* PdfCore;
-    const inspection = yield* core.inspect(pdf, { text: true, runs: false, links: false });
-    expect(inspection.pages.length).toBeGreaterThan(1);
-    expect(inspection.text[0]?.text).toContain("PAPEL TIMBRADO");
-    expect(inspection.text[0]?.text).toContain("MINUTA");
-    expect(inspection.text[1]?.text).toContain("Continuação");
-    expect(inspection.text[1]?.text).not.toContain("PAPEL TIMBRADO");
-    const rendered = yield* core.renderPages(pdf, { scale: 1 });
-    expect(rendered).toHaveLength(inspection.pages.length);
-    const opening = walk(rendered[0]?.ops ?? new Uint8Array());
-    const continuation = walk(rendered[1]?.ops ?? new Uint8Array());
-    expect(opening.failed).toBe(false);
-    expect(continuation.failed).toBe(false);
-    expect(opening.fills[0]).toEqual([14, 77, 66, 255]);
-    expect(opening.textAt).toBeGreaterThan(0);
-    expect(opening.rotated).toBe(true);
-    expect(opening.thin.length).toBeGreaterThan(1);
-    expect(continuation.fills[0]).toEqual([14, 77, 66, 255]);
-    expect(continuation.thin.length).toBe(0);
-    const qpdf = spawnSync("qpdf", ["--version"], { encoding: "utf8" });
-    if (qpdf.status !== 0) {
-      console.info("qpdf is not installed; skipping qpdf --check for the letterhead");
-      return;
-    }
-    const directory = yield* Effect.acquireRelease(
-      Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterhead-"))),
-      (path) => Effect.promise(() => rm(path, { recursive: true })),
-    );
-    const file = join(directory, "letterhead.pdf");
-    yield* Effect.promise(() => writeFile(file, pdf));
-    const check = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
-    expect(check.status, check.stdout + check.stderr).toBe(0);
-  }).pipe(Effect.provide(layer)),
-);
-
-it.effect("paints lines that differ only by decoration or theme color", () =>
-  Effect.gen(function* () {
-    const pdf = yield* compose(
-      Document(
-        Page([
-          Text("Protocolo", { color: "ink" }),
-          Text("Protocolo", { color: "ink", textDecoration: "underline" }),
-          Text("Protocolo", { color: "accent" }),
-        ]),
-      ),
-      { theme: { accent: "#0e4d42", ink: "#142127" } },
-    );
-    const core = yield* PdfCore;
-    const rendered = yield* core.renderPages(pdf, { scale: 1 });
-    const page = walk(rendered[0]?.ops ?? new Uint8Array());
-    expect(page.failed).toBe(false);
-    expect(page.colors).toContainEqual([20, 33, 39, 255]);
-    expect(page.colors).toContainEqual([14, 77, 66, 255]);
-    expect(page.thin).toHaveLength(1);
-  }).pipe(Effect.provide(layer)),
-);
+  it.effect("paints lines that differ only by decoration or theme color", () =>
+    Effect.gen(function* () {
+      const pdf = yield* compose(
+        Document(
+          Page([
+            Text("Protocolo", { color: "ink" }),
+            Text("Protocolo", { color: "ink", textDecoration: "underline" }),
+            Text("Protocolo", { color: "accent" }),
+          ]),
+        ),
+        { theme: { accent: "#0e4d42", ink: "#142127" } },
+      );
+      const core = yield* PdfCore;
+      const rendered = yield* core.renderPages(pdf, { scale: 1 });
+      const page = walk(rendered[0]?.ops ?? new Uint8Array());
+      expect(page.failed).toBe(false);
+      expect(page.colors).toContainEqual([20, 33, 39, 255]);
+      expect(page.colors).toContainEqual([14, 77, 66, 255]);
+      expect(page.thin).toHaveLength(1);
+    }),
+  );
+});

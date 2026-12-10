@@ -1,13 +1,13 @@
 import { Schema } from "effect";
 import type { Brand } from "../letterheads.js";
-import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
+import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
-import { bitmap } from "./bitmap.js";
-import { chapada } from "./chapada.js";
-import { horizon } from "./horizon.js";
-import { riso } from "./riso.js";
-import { scanline } from "./scanline.js";
-import { stipple } from "./stipple.js";
+import { bitmap, bitmapZone } from "./bitmap.js";
+import { chapada, chapadaZone } from "./chapada.js";
+import { horizon, horizonZone } from "./horizon.js";
+import { riso, risoZone } from "./riso.js";
+import { scanline, scanlineZone } from "./scanline.js";
+import { stipple, stippleZone } from "./stipple.js";
 
 export const ArtDesign = Schema.Literals([
   "chapada",
@@ -35,3 +35,14 @@ const frames: {
 
 export const artFrame = <M>(h: H<M>, design: ArtDesign, brand: Brand, artwork: Artwork): Frame<M> =>
   frames[design](h, brand, artwork);
+
+const zones: { readonly [Design in ArtDesign]: (brand: Brand) => ArtZone } = {
+  chapada: chapadaZone,
+  horizon: horizonZone,
+  scanline: scanlineZone,
+  stipple: stippleZone,
+  bitmap: bitmapZone,
+  riso: risoZone,
+};
+
+export const artZone = (design: ArtDesign, brand: Brand): ArtZone => zones[design](brand);

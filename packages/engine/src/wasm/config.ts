@@ -518,6 +518,15 @@ export const PdfCorePrepareSignatureRequestSchema = Schema.Struct({
   docMdp: Schema.optional(pdfSignaturePermissionSchema),
   lock: Schema.optional(pdfSignatureLockSchema),
   sha512: Schema.optional(Schema.Boolean),
+  rubric: Schema.optional(
+    Schema.Struct({
+      name: pdfSignatureNameSchema,
+      caption: Schema.String.check(Schema.isMaxLength(64)),
+      marks: Schema.Array(
+        Schema.Struct({ width: Schema.Finite, height: Schema.Finite, pdf: Schema.Uint8Array }),
+      ),
+    }),
+  ),
 });
 export type PdfCorePrepareSignatureRequest = (typeof PdfCorePrepareSignatureRequestSchema)["Type"];
 
@@ -576,6 +585,20 @@ export const PdfCoreSignatureFieldsSchema = Schema.Struct({
   ),
   docMdp: Schema.optional(pdfSignaturePermissionSchema),
   revisions: Schema.Array(byteOffsetSchema),
+  rubrics: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      stamped: Schema.Boolean,
+      revisionEnd: Schema.optional(byteOffsetSchema),
+      widgets: Schema.Array(
+        Schema.Struct({
+          ref: Schema.optional(PdfCoreObjectRefSchema),
+          page: Schema.optional(pageIndexSchema),
+          rect: Schema.optional(PdfCoreBoxSchema),
+        }),
+      ),
+    }),
+  ),
   rotatedPages: Schema.optional(
     Schema.Array(Schema.Struct({ page: pageIndexSchema, rotate: Schema.Literals([90, 180, 270]) })),
   ),
@@ -595,6 +618,7 @@ export const PdfCoreRevisionChangeKindSchema = Schema.Literals([
   "catalogOther",
   "unknown",
   "formValue",
+  "link",
 ]);
 export const PdfCoreSigningChangeKindSchema = PdfCoreRevisionChangeKindSchema.pick([
   "signature",

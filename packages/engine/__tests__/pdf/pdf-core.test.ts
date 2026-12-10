@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, FileSystem, Layer, Result } from "effect";
 
 import {
@@ -30,7 +30,7 @@ const composeFullWasmUrl = new URL("../../dist/wasm/compose-full.wasm", import.m
 const composeArtWasmUrl = new URL("../../dist/wasm/compose-art.wasm", import.meta.url);
 const signingWasmUrl = new URL("../../dist/wasm/signature-kit-signing.wasm", import.meta.url);
 const wasmUrl = new URL("../../dist/wasm/signature-kit.wasm", import.meta.url);
-const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const testLayer = pdfCoreFileLayer.pipe(Layer.provideMerge(NodeServices.layer));
 
 const readFixture = (name: CorpusFixtureName): Uint8Array =>
   new Uint8Array(readFileSync(join(PDF_CORE_FIXTURES_DIR, name)));
@@ -140,7 +140,7 @@ const textItems = (page: { text: string; offsets: Uint32Array; styles: Uint8Arra
     style: page.styles[index],
   }));
 
-describe("PdfCore", () => {
+layer(testLayer)("PdfCore", (it) => {
   it.effect("inspects page geometry, links and text of the corpus", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;
@@ -162,7 +162,7 @@ describe("PdfCore", () => {
       }
       expect(inspection.text).toHaveLength(1);
       expect(inspection.text[0]?.pageIndex).toBe(0);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("matches corpus fixture page counts and media boxes", () =>
@@ -184,7 +184,7 @@ describe("PdfCore", () => {
         expect((media?.[2] ?? Number.NaN) - (media?.[0] ?? Number.NaN)).toBeCloseTo(width, 0);
         expect((media?.[3] ?? Number.NaN) - (media?.[1] ?? Number.NaN)).toBeCloseTo(height, 0);
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("returns rotated page metadata and rotated link uri", () =>
@@ -198,7 +198,7 @@ describe("PdfCore", () => {
       expect(inspection.pages[0]?.rotate).toBe(90);
       expect(inspection.pages[1]?.rotate).toBe(270);
       expect(inspection.links.every((link) => link.uri === LINK_FIXTURE_URIS.rotated)).toBe(true);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("skips links and text unless requested", () =>
@@ -211,7 +211,7 @@ describe("PdfCore", () => {
       expect(inspection.pages).toHaveLength(1);
       expect(inspection.links).toHaveLength(0);
       expect(inspection.text).toHaveLength(0);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("restricts text to the requested page indexes", () =>
@@ -224,7 +224,7 @@ describe("PdfCore", () => {
       });
       expect(inspection.text).toHaveLength(1);
       expect(inspection.text[0]?.pageIndex).toBe(0);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("returns arrays that survive later calls", () =>
@@ -236,7 +236,7 @@ describe("PdfCore", () => {
         core.inspect(readFixture(name), { text: true, links: true }),
       );
       expect(first.text.map((page) => [...page.rects])).toEqual(snapshot);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("inspects text of every page of the largest corpus fixture", () =>
@@ -248,7 +248,7 @@ describe("PdfCore", () => {
       });
       expect(inspection.text).toHaveLength(inspection.pages.length);
       expect(inspection.text.every((page) => page.offsets.length > 1)).toBe(true);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("inspects documents beyond the default item limits like text extraction", () =>
@@ -260,7 +260,7 @@ describe("PdfCore", () => {
       });
       expect(inspection.text).toHaveLength(9);
       expect(inspection.text.every((page) => page.offsets.length === 12_001)).toBe(true);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("splits runs by position and style and reports bold and italic per item", () =>
@@ -296,7 +296,7 @@ describe("PdfCore", () => {
       expect(merged.text.every((page) => page.styles.length === page.offsets.length - 1)).toBe(
         true,
       );
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("reports limit violations of a single page as limitExceeded", () =>
@@ -307,7 +307,7 @@ describe("PdfCore", () => {
       );
       expect(error.code).toBe(PdfCoreErrorCodeValue.limitExceeded);
       expect(error.status).toBe(3);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("returns UTF-16 item offsets that slice non-ASCII text directly", () =>
@@ -343,7 +343,7 @@ describe("PdfCore", () => {
         page.text.slice(page.offsets[index], page.offsets[index + 1]),
       );
       expect(items).toEqual(["ação", "€ fim"]);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects malformed input with a typed error", () =>
@@ -359,7 +359,7 @@ describe("PdfCore", () => {
         expect(result.failure.status).toBe(1);
         expect(result.failure.message.length).toBeGreaterThan(0);
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects encrypted input with a typed error", () =>
@@ -370,7 +370,7 @@ describe("PdfCore", () => {
       );
       expect(error.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
       expect(error.status).toBe(2);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects empty input with a typed error", () =>
@@ -380,7 +380,7 @@ describe("PdfCore", () => {
         core.inspect(new Uint8Array(0), { text: false, links: false }),
       );
       expect(error.code).toBe(PdfCoreErrorCodeValue.invalidPdf);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects invalid options before touching the module", () =>
@@ -390,7 +390,7 @@ describe("PdfCore", () => {
         core.inspect(readFixture("links.pdf"), { text: true, links: true, pageIndexes: [-1] }),
       );
       expect(error.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("serves concurrent inspections", () =>
@@ -403,7 +403,7 @@ describe("PdfCore", () => {
         { concurrency: "unbounded" },
       );
       expect(results.every((inspection) => inspection.pages.length === 1)).toBe(true);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect(
@@ -431,7 +431,7 @@ describe("PdfCore", () => {
         expect(exhausted).toHaveLength(0);
         const after = yield* core.inspect(readFixture("links.pdf"), { text: false, links: false });
         expect(after.pages).toHaveLength(1);
-      }).pipe(Effect.provide(layer)),
+      }),
     60_000,
   );
 
@@ -453,7 +453,7 @@ describe("PdfCore", () => {
       expect(art.byteLength).toBeLessThanOrEqual(MAX_COMPOSE_ART_WASM_BYTES);
       const codecs = yield* fileSystem.readFile(codecsWasmUrl.pathname);
       expect(codecs.byteLength).toBeLessThanOrEqual(MAX_CODECS_WASM_BYTES);
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }),
   );
 
   it.effect("loads the tools core on demand for book and planned book extraction", () =>
@@ -469,7 +469,7 @@ describe("PdfCore", () => {
       expect(book.markdown.length).toBeGreaterThan(0);
       const plan = yield* core.bookPlan(pdf);
       expect(yield* core.bookPlanned(pdf, plan.index, range)).toEqual(book);
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }),
   );
 
   it.effect("inspects with the signing engine and rejects a tools operation", () =>
@@ -486,7 +486,7 @@ describe("PdfCore", () => {
       const error = yield* Effect.flip(core.optimize(readFixture("links.pdf")));
       expect(error.code).toBe(PdfCoreErrorCodeValue.unsupportedFeature);
       expect(error.operation).toBe(PdfCoreOperationValue.optimize);
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }),
   );
 
   it.effect("fails with a typed error when the module lacks the expected exports", () =>

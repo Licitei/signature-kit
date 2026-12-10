@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
@@ -12,7 +12,7 @@ import type { PdfCoreLazyStats } from "../../dist/wasm/tool-schemas.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore, pdfCoreBytesSource } from "../../dist/wasm/pdf-core.js";
 
-const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const testLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const id = "<31415926535897932384626433832795>";
 const encryptedTrailer = ` /Encrypt 7 0 R /ID [${id}${id}]`;
 const contents =
@@ -179,7 +179,7 @@ const compareLazy = Effect.fn(function* (
   expect((yield* doc.stats).strategy).toBe(strategy);
 });
 
-describe("PdfCore encrypted PDFs", () => {
+layer(testLayer)("PdfCore encrypted PDFs", (it) => {
   const plain = pdf(Buffer.from(contents), "(https://example.test)");
   const options = { text: true, links: true };
 
@@ -203,12 +203,12 @@ describe("PdfCore encrypted PDFs", () => {
         const merged = yield* core.merge([{ pdf: input, pageIndexes: [0] }]);
         expect(Buffer.from(merged).includes("/Encrypt")).toBe(false);
         expect(yield* core.inspect(merged, options)).toEqual(expected);
-      }).pipe(Effect.provide(layer)),
+      }),
     );
   }
 
   it.effect("extracts lazily from an encrypted object stream", () =>
-    Effect.scoped(compareLazy(encryptedObjectStreamPdf())).pipe(Effect.provide(layer)),
+    Effect.scoped(compareLazy(encryptedObjectStreamPdf())),
   );
 
   it.effect("reads both legacy version and revision combinations", () =>
@@ -233,7 +233,7 @@ describe("PdfCore encrypted PDFs", () => {
         "(https://example.test)",
       );
       expect(yield* core.inspect(v1r3, options)).toEqual(yield* core.inspect(expected, options));
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("accepts unsigned permissions and rejects values outside 32 bits", () =>
@@ -250,7 +250,7 @@ describe("PdfCore encrypted PDFs", () => {
         const failure = yield* Effect.flip(core.inspect(withPermissions(flags), options));
         expect(failure.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("derives the V4 key length from bytes, bits, or the default", () =>
@@ -266,7 +266,7 @@ describe("PdfCore encrypted PDFs", () => {
         yield* Effect.scoped(compareLazy(input));
         expect(yield* core.inspect(input, options)).toEqual(expected);
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("reads R6 password entries padded out to 127 bytes", () =>
@@ -280,7 +280,7 @@ describe("PdfCore encrypted PDFs", () => {
       const input = fixture({ ...vector, dictionary });
       yield* Effect.scoped(compareLazy(input));
       expect(yield* core.inspect(input, options)).toEqual(yield* core.inspect(plain, options));
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("reads a clear xref stream and decrypts its R5 object stream once", () =>
@@ -291,7 +291,7 @@ describe("PdfCore encrypted PDFs", () => {
       expect(yield* core.inspect(input, options)).toEqual(expected);
       const merged = yield* core.merge([{ pdf: input }]);
       expect(yield* core.inspect(merged, options)).toEqual(expected);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rebuilds an xref table missing its encryption entry", () =>
@@ -311,7 +311,7 @@ describe("PdfCore encrypted PDFs", () => {
         core.inspect(xrefTablePdf(objects, encryptedTrailer), options),
       );
       expect(failure.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("preserves clear metadata when EncryptMetadata is false", () =>
@@ -337,7 +337,7 @@ describe("PdfCore encrypted PDFs", () => {
       expect(yield* core.inspect(input, options)).toEqual(yield* core.inspect(plain, options));
       const rewritten = yield* core.edit(input, [], { mode: "rewrite" });
       expect(Buffer.from(rewritten).includes(metadata)).toBe(true);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("keeps the bytes of an explicit Identity stream and removes the Crypt filter", () =>
@@ -356,7 +356,7 @@ describe("PdfCore encrypted PDFs", () => {
       const merged = yield* core.merge([{ pdf: input }]);
       expect(Buffer.from(merged).includes("/Crypt")).toBe(false);
       expect(yield* core.inspect(merged, options)).toEqual(expected);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("keeps empty and malformed AES strings and preserves bytes with invalid padding", () =>
@@ -383,7 +383,7 @@ describe("PdfCore encrypted PDFs", () => {
       expect(rewritten.includes("/Lang ()")).toBe(true);
       expect(rewritten.includes("/Malformed (short)")).toBe(true);
       expect(rewritten.includes(badPadding)).toBe(true);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("leaves signature Contents untouched when rewriting an encrypted PDF", () =>
@@ -403,7 +403,7 @@ describe("PdfCore encrypted PDFs", () => {
       const rewritten = Buffer.from(yield* core.edit(input, [], { mode: "rewrite" }));
       expect(rewritten.includes(`/Contents ${contentsToken}`)).toBe(true);
       expect(rewritten.includes("/Encrypt")).toBe(false);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("removes an explicit crypt filter when merging its decrypted stream", () =>
@@ -422,7 +422,7 @@ describe("PdfCore encrypted PDFs", () => {
       const merged = yield* core.merge([{ pdf: input }]);
       expect(yield* core.text(merged)).toEqual(expected);
       expect(Buffer.from(merged).includes("/Crypt")).toBe(false);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("keeps nonempty user passwords behind the typed encryption error", () =>
@@ -438,7 +438,7 @@ describe("PdfCore encrypted PDFs", () => {
       expect(lazyFailure.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
       const failed = yield* Effect.flip(core.inspect(input, options));
       expect(failed.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rewrites an encrypted input for its first signature", () =>
@@ -478,6 +478,6 @@ describe("PdfCore encrypted PDFs", () => {
       expect(yield* core.text(result)).toEqual(yield* core.text(plain));
       const error = yield* Effect.flip(core.edit(input, [], { mode: "incremental" }));
       expect(error.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 });

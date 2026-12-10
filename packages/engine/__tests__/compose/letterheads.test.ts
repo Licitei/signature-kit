@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Digest } from "effect/crypto";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, layer } from "@effect/vitest";
 import { Effect, Layer, Result, Schema } from "effect";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -31,7 +31,7 @@ import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { brands, proposal, walk } from "./letterhead-fixtures.js";
 
-const layer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
+const testLayer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const decodeBrand = Schema.decodeUnknownEffect(Brand);
@@ -146,215 +146,221 @@ describe("Brand defaults", () => {
   );
 });
 
-describe.each(LetterheadDesign.literals)("%s letterhead", (design) => {
-  it.effect.each(Object.keys(brands))("composes a proposal for the %s brand", (variant) =>
-    Effect.gen(function* () {
-      const sample = Object.entries(brands).find(([key]) => key === variant)?.[1];
-      if (sample === undefined) return yield* Effect.die("unknown brand variant");
-      const brand = yield* decodeBrand(sample);
-      const options = { theme: brandTheme(brand) };
-      const pdf = yield* composeView(Sample, { design, brand, pages: 2 }, options);
-      expect(yield* composeView(Sample, { design, brand, pages: 2 }, options)).toEqual(pdf);
-      const core = yield* PdfCore;
-      const inspection = yield* core.inspect(pdf, { text: false, runs: false, links: true });
-      const total = inspection.pages.length;
-      expect(total).toBeGreaterThan(1);
-      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
-      const [first = "", second = ""] = pages;
-      const flat = (text: string) => text.replace(/\s+/g, " ");
-      const words = (text: string) =>
-        new Set(
-          text
-            .toLocaleLowerCase("pt-BR")
-            .split(/\s+/)
-            .filter((word) => word.length > 0),
+layer(testLayer)((it) => {
+  describe.each(LetterheadDesign.literals)("%s letterhead", (design) => {
+    it.effect.each(Object.keys(brands))("composes a proposal for the %s brand", (variant) =>
+      Effect.gen(function* () {
+        const sample = Object.entries(brands).find(([key]) => key === variant)?.[1];
+        if (sample === undefined) return yield* Effect.die("unknown brand variant");
+        const brand = yield* decodeBrand(sample);
+        const options = { theme: brandTheme(brand) };
+        const pdf = yield* composeView(Sample, { design, brand, pages: 2 }, options);
+        expect(yield* composeView(Sample, { design, brand, pages: 2 }, options)).toEqual(pdf);
+        const core = yield* PdfCore;
+        const inspection = yield* core.inspect(pdf, { text: false, runs: false, links: true });
+        const total = inspection.pages.length;
+        expect(total).toBeGreaterThan(1);
+        const pages = yield* core.text(pdf, { dropRunningHeaders: false });
+        const [first = "", second = ""] = pages;
+        const flat = (text: string) => text.replace(/\s+/g, " ");
+        const words = (text: string) =>
+          new Set(
+            text
+              .toLocaleLowerCase("pt-BR")
+              .split(/\s+/)
+              .filter((word) => word.length > 0),
+          );
+        const squash = (text: string) => text.toLocaleLowerCase("pt-BR").replace(/\s+/g, "");
+        const holds = (text: string, phrase: string) => {
+          const present = words(text);
+          return (
+            [...words(phrase)].every((word) => present.has(word)) ||
+            squash(text).includes(squash(phrase))
+          );
+        };
+        for (const page of [first, second]) {
+          expect(holds(page, brand.name), brand.name).toBe(true);
+          if (brand.cnpj !== undefined) expect(flat(page)).toContain(brand.cnpj);
+        }
+        expect(flat(first)).toContain(`Página 1 de ${total}`);
+        expect(flat(second)).toContain(`Página 2 de ${total}`);
+        if (brand.tagline !== undefined) {
+          expect(holds(first, brand.tagline), brand.tagline).toBe(true);
+          expect(flat(second).toLocaleLowerCase("pt-BR")).not.toContain(
+            flat(brand.tagline).toLocaleLowerCase("pt-BR"),
+          );
+        }
+        const uris = new Set(inspection.links.map(({ uri }) => uri));
+        for (const { href } of contactLinks(brand)) expect(uris.has(href), href).toBe(true);
+        const rendered = yield* core.renderPages(pdf, { scale: 1 });
+        const opening = walk(rendered[0]?.ops ?? new Uint8Array());
+        const continuation = walk(rendered[1]?.ops ?? new Uint8Array());
+        expect(opening.failed).toBe(false);
+        expect(continuation.failed).toBe(false);
+        expect(opening.shapes).not.toEqual(continuation.shapes);
+        if (design === "topBand" || design === "sideStripe") {
+          const [band] = opening.shapes;
+          expect(band?.color).toEqual([...rgb(brandPrimary(brand)), 255]);
+          expect(band?.at ?? Number.POSITIVE_INFINITY).toBeLessThan(opening.textAt);
+          if (design === "topBand") expect(band?.width).toBeCloseTo(595.2756, 1);
+          else expect(band?.height).toBeCloseTo(841.8898, 1);
+        }
+        if (design === "formal") {
+          expect(opening.textAt).toBeGreaterThan(0);
+          const watermark = brand.logo === undefined ? opening.strokeAt : opening.imageAt;
+          expect(watermark).toBeGreaterThan(0);
+          expect(watermark).toBeLessThan(opening.textAt);
+          if (brand.logo !== undefined) expect(opening.rotated).toBe(true);
+        }
+        if (!qpdf) return;
+        const directory = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterheads-"))),
+          (path) => Effect.promise(() => rm(path, { recursive: true })),
         );
-      const squash = (text: string) => text.toLocaleLowerCase("pt-BR").replace(/\s+/g, "");
-      const holds = (text: string, phrase: string) => {
-        const present = words(text);
-        return (
-          [...words(phrase)].every((word) => present.has(word)) ||
-          squash(text).includes(squash(phrase))
-        );
-      };
-      for (const page of [first, second]) {
-        expect(holds(page, brand.name), brand.name).toBe(true);
-        if (brand.cnpj !== undefined) expect(flat(page)).toContain(brand.cnpj);
-      }
-      expect(flat(first)).toContain(`Página 1 de ${total}`);
-      expect(flat(second)).toContain(`Página 2 de ${total}`);
-      if (brand.tagline !== undefined) {
-        expect(holds(first, brand.tagline), brand.tagline).toBe(true);
-        expect(flat(second).toLocaleLowerCase("pt-BR")).not.toContain(
-          flat(brand.tagline).toLocaleLowerCase("pt-BR"),
-        );
-      }
-      const uris = new Set(inspection.links.map(({ uri }) => uri));
-      for (const { href } of contactLinks(brand)) expect(uris.has(href), href).toBe(true);
-      const rendered = yield* core.renderPages(pdf, { scale: 1 });
-      const opening = walk(rendered[0]?.ops ?? new Uint8Array());
-      const continuation = walk(rendered[1]?.ops ?? new Uint8Array());
-      expect(opening.failed).toBe(false);
-      expect(continuation.failed).toBe(false);
-      expect(opening.shapes).not.toEqual(continuation.shapes);
-      if (design === "topBand" || design === "sideStripe") {
-        const [band] = opening.shapes;
-        expect(band?.color).toEqual([...rgb(brandPrimary(brand)), 255]);
-        expect(band?.at ?? Number.POSITIVE_INFINITY).toBeLessThan(opening.textAt);
-        if (design === "topBand") expect(band?.width).toBeCloseTo(595.2756, 1);
-        else expect(band?.height).toBeCloseTo(841.8898, 1);
-      }
-      if (design === "formal") {
-        expect(opening.textAt).toBeGreaterThan(0);
-        const watermark = brand.logo === undefined ? opening.strokeAt : opening.imageAt;
-        expect(watermark).toBeGreaterThan(0);
-        expect(watermark).toBeLessThan(opening.textAt);
-        if (brand.logo !== undefined) expect(opening.rotated).toBe(true);
-      }
-      if (!qpdf) return;
-      const directory = yield* Effect.acquireRelease(
-        Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterheads-"))),
-        (path) => Effect.promise(() => rm(path, { recursive: true })),
-      );
-      const file = join(directory, `${design}-${variant}.pdf`);
-      yield* Effect.promise(() => writeFile(file, pdf));
-      const check = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
-      expect(check.status, check.stdout + check.stderr).toBe(0);
-    }).pipe(Effect.scoped, Effect.provide(layer)),
-  );
-});
-
-const Pictured = component({
-  name: "PicturedLetterhead",
-  props: Schema.Struct({
-    design: LetterheadDesign,
-    brand: Brand,
-    artwork: Schema.optional(Schema.Uint8Array),
-    highlights: Schema.optional(Schema.Uint8Array),
-    printSafe: Schema.optional(PrintSafeSchema),
-  }),
-  model: Schema.Struct({}),
-  message: Schema.Never,
-}).make({
-  init: () => ({}),
-  update: ($) => $.model,
-  view: (h) =>
-    h.document(
-      Letterhead(h, {
-        design: h.props.design,
-        brand: h.props.brand,
-        artwork: h.props.artwork,
-        highlights: h.props.highlights,
-        printSafe: h.props.printSafe,
-      }).children(h.fragment.nodes(proposal(2))),
-    ),
-});
-const art = (name: string) =>
-  Effect.promise(() =>
-    readFile(new URL(`../../../../apps/docs/public/letterheads/art/${name}`, import.meta.url)),
-  ).pipe(Effect.map((bytes) => new Uint8Array(bytes)));
-
-it.effect.each(ArtDesign.literals)("keeps the %s proposal under 150 KB", (design) =>
-  Effect.gen(function* () {
-    const brand = yield* decodeBrand(brands.logo);
-    const pdf = yield* composeView(
-      Sample,
-      { design, brand, pages: 2 },
-      { theme: brandTheme(brand) },
+        const file = join(directory, `${design}-${variant}.pdf`);
+        yield* Effect.promise(() => writeFile(file, pdf));
+        const check = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
+        expect(check.status, check.stdout + check.stderr).toBe(0);
+      }),
     );
-    expect(pdf.byteLength).toBeLessThan(150_000);
-  }).pipe(Effect.provide(layer)),
-);
+  });
 
-const pdftoppm = spawnSync("pdftoppm", ["-v"]).status === 0;
-const inked = Effect.fn(function* (pdf: Uint8Array) {
-  const directory = yield* Effect.acquireRelease(
-    Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterheads-"))),
-    (path) => Effect.promise(() => rm(path, { recursive: true })),
-  );
-  yield* Effect.promise(() => writeFile(join(directory, "page.pdf"), pdf));
-  const args = ["-r", "72", "-f", "1", "-l", "1", "-aa", "no"];
-  const run = spawnSync("pdftoppm", [...args, join(directory, "page.pdf"), join(directory, "p")]);
-  expect(run.status).toBe(0);
-  const ppm = yield* Effect.promise(() => readFile(join(directory, "p-1.ppm")));
-  const header = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(ppm.subarray(0, 32).toString("latin1"));
-  if (header === null) return expect.fail("pdftoppm did not write a binary PPM");
-  const [width, height] = [Number(header[1]), Number(header[2])];
-  return (top: number, bottom: number) => {
-    let total = 0;
-    for (
-      let at = header[0].length + top * width * 3;
-      at < header[0].length + bottom * width * 3;
-      at += 1
-    )
-      if ((ppm[at] ?? 255) < 200) total += 1;
-    return { total, height };
-  };
-});
+  const Pictured = component({
+    name: "PicturedLetterhead",
+    props: Schema.Struct({
+      design: LetterheadDesign,
+      brand: Brand,
+      artwork: Schema.optional(Schema.Uint8Array),
+      highlights: Schema.optional(Schema.Uint8Array),
+      printSafe: Schema.optional(PrintSafeSchema),
+    }),
+    model: Schema.Struct({}),
+    message: Schema.Never,
+  }).make({
+    init: () => ({}),
+    update: ($) => $.model,
+    view: (h) =>
+      h.document(
+        Letterhead(h, {
+          design: h.props.design,
+          brand: h.props.brand,
+          artwork: h.props.artwork,
+          highlights: h.props.highlights,
+          printSafe: h.props.printSafe,
+        }).children(h.fragment.nodes(proposal(2))),
+      ),
+  });
+  const art = (name: string) =>
+    Effect.promise(() =>
+      readFile(new URL(`../../../../apps/docs/public/letterheads/art/${name}`, import.meta.url)),
+    ).pipe(Effect.map((bytes) => new Uint8Array(bytes)));
 
-it.effect.each(ArtDesign.literals)(
-  "bleeds the %s art off the page and pulls it inside an opted-in safe area",
-  (design) =>
+  it.effect.each(ArtDesign.literals)("keeps the %s proposal under 150 KB", (design) =>
     Effect.gen(function* () {
       const brand = yield* decodeBrand(brands.logo);
+      const pdf = yield* composeView(
+        Sample,
+        { design, brand, pages: 2 },
+        { theme: brandTheme(brand) },
+      );
+      expect(pdf.byteLength).toBeLessThan(150_000);
+    }),
+  );
+
+  const pdftoppm = spawnSync("pdftoppm", ["-v"]).status === 0;
+  const inked = Effect.fn(function* (pdf: Uint8Array) {
+    const directory = yield* Effect.acquireRelease(
+      Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterheads-"))),
+      (path) => Effect.promise(() => rm(path, { recursive: true })),
+    );
+    yield* Effect.promise(() => writeFile(join(directory, "page.pdf"), pdf));
+    const args = ["-r", "72", "-f", "1", "-l", "1", "-aa", "no"];
+    const run = spawnSync("pdftoppm", [...args, join(directory, "page.pdf"), join(directory, "p")]);
+    expect(run.status).toBe(0);
+    const ppm = yield* Effect.promise(() => readFile(join(directory, "p-1.ppm")));
+    const header = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(ppm.subarray(0, 32).toString("latin1"));
+    if (header === null) return expect.fail("pdftoppm did not write a binary PPM");
+    const [width, height] = [Number(header[1]), Number(header[2])];
+    return (top: number, bottom: number) => {
+      let total = 0;
+      for (
+        let at = header[0].length + top * width * 3;
+        at < header[0].length + bottom * width * 3;
+        at += 1
+      )
+        if ((ppm[at] ?? 255) < 200) total += 1;
+      return { total, height };
+    };
+  });
+
+  it.effect.each(ArtDesign.literals)(
+    "bleeds the %s art off the page and pulls it inside an opted-in safe area",
+    (design) =>
+      Effect.gen(function* () {
+        const brand = yield* decodeBrand(brands.logo);
+        const options = { theme: brandTheme(brand) };
+        const bleed = yield* composeView(Pictured, { design, brand }, options);
+        const printSafe = { edge: 15.5, coverage: 0.08 };
+        const safe = yield* composeView(Pictured, { design, brand, printSafe }, options);
+        expect(safe).not.toEqual(bleed);
+        if (!pdftoppm) return;
+        const [open, kept] = [yield* inked(bleed), yield* inked(safe)];
+        const { height } = open(0, 0);
+        expect(open(height - 3, height).total).toBeGreaterThan(20);
+        expect(kept(height - 15, height).total).toBe(0);
+        expect(kept(0, 15).total).toBe(0);
+        expect(kept(height - 60, height - 15).total).toBeGreaterThan(20);
+      }),
+  );
+
+  it.effect.each(PhotoDesign.literals)("dithers a user photo into the %s letterhead", (design) =>
+    Effect.gen(function* () {
+      const brand = yield* decodeBrand(brands.noLogo);
       const options = { theme: brandTheme(brand) };
-      const bleed = yield* composeView(Pictured, { design, brand }, options);
-      const printSafe = { edge: 15.5, coverage: 0.08 };
-      const safe = yield* composeView(Pictured, { design, brand, printSafe }, options);
-      expect(safe).not.toEqual(bleed);
-      if (!pdftoppm) return;
-      const [open, kept] = [yield* inked(bleed), yield* inked(safe)];
-      const { height } = open(0, 0);
-      expect(open(height - 3, height).total).toBeGreaterThan(20);
-      expect(kept(height - 15, height).total).toBe(0);
-      expect(kept(0, 15).total).toBe(0);
-      expect(kept(height - 60, height - 15).total).toBeGreaterThan(20);
-    }).pipe(Effect.scoped, Effect.provide(layer)),
-);
+      const artwork = yield* art("chapada.jpg");
+      const highlights = yield* art("chapada-sun.jpg");
+      const plain = yield* composeView(Pictured, { design, brand }, options);
+      const pictured = yield* composeView(
+        Pictured,
+        { design, brand, artwork, highlights },
+        options,
+      );
+      expect(pictured).not.toEqual(plain);
+      expect(pictured.byteLength).toBeLessThan(150_000);
+      expect(yield* composeView(Pictured, { design, brand, artwork, highlights }, options)).toEqual(
+        pictured,
+      );
+      const core = yield* PdfCore;
+      const [first = ""] = yield* core.text(pictured, { dropRunningHeaders: false });
+      expect(first.replace(/\s+/g, " ")).toContain("Proposta de preços");
+      const failure = yield* Effect.flip(
+        composeView(Pictured, { design, brand, artwork: new Uint8Array([1, 2, 3, 4]) }, options),
+      );
+      expect(failure).toMatchObject({ code: "unsupportedImage" });
+    }),
+  );
 
-it.effect.each(PhotoDesign.literals)("dithers a user photo into the %s letterhead", (design) =>
-  Effect.gen(function* () {
-    const brand = yield* decodeBrand(brands.noLogo);
-    const options = { theme: brandTheme(brand) };
-    const artwork = yield* art("chapada.jpg");
-    const highlights = yield* art("chapada-sun.jpg");
-    const plain = yield* composeView(Pictured, { design, brand }, options);
-    const pictured = yield* composeView(Pictured, { design, brand, artwork, highlights }, options);
-    expect(pictured).not.toEqual(plain);
-    expect(pictured.byteLength).toBeLessThan(150_000);
-    expect(yield* composeView(Pictured, { design, brand, artwork, highlights }, options)).toEqual(
-      pictured,
-    );
-    const core = yield* PdfCore;
-    const [first = ""] = yield* core.text(pictured, { dropRunningHeaders: false });
-    expect(first.replace(/\s+/g, " ")).toContain("Proposta de preços");
-    const failure = yield* Effect.flip(
-      composeView(Pictured, { design, brand, artwork: new Uint8Array([1, 2, 3, 4]) }, options),
-    );
-    expect(failure).toMatchObject({ code: "unsupportedImage" });
-  }).pipe(Effect.provide(layer)),
-);
-
-it.effect("bleeds a box past the page margins with negative margins", () =>
-  Effect.gen(function* () {
-    const pdf = yield* compose(
-      Document(
-        Page([Text("Corpo")], {
-          margins: [40, 56, 40, 56],
-          header: Box([Text("Faixa", { color: "white" })], {
-            background: "#123456",
-            margin: [-40, -56, 12, -56],
-            padding: [40, 56, 12, 56],
+  it.effect("bleeds a box past the page margins with negative margins", () =>
+    Effect.gen(function* () {
+      const pdf = yield* compose(
+        Document(
+          Page([Text("Corpo")], {
+            margins: [40, 56, 40, 56],
+            header: Box([Text("Faixa", { color: "white" })], {
+              background: "#123456",
+              margin: [-40, -56, 12, -56],
+              padding: [40, 56, 12, 56],
+            }),
           }),
-        }),
-      ),
-    );
-    const core = yield* PdfCore;
-    const [page] = yield* core.renderPages(pdf, { scale: 1 });
-    const painted = walk(page?.ops ?? new Uint8Array());
-    expect(painted.shapes[0]?.color).toEqual([18, 52, 86, 255]);
-    expect(painted.shapes[0]?.width).toBeCloseTo(595.2756, 1);
-    const text = yield* core.inspect(pdf, { text: true, runs: true, links: false });
-    expect(text.text[0]?.text).toContain("Faixa");
-  }).pipe(Effect.provide(layer)),
-);
+        ),
+      );
+      const core = yield* PdfCore;
+      const [page] = yield* core.renderPages(pdf, { scale: 1 });
+      const painted = walk(page?.ops ?? new Uint8Array());
+      expect(painted.shapes[0]?.color).toEqual([18, 52, 86, 255]);
+      expect(painted.shapes[0]?.width).toBeCloseTo(595.2756, 1);
+      const text = yield* core.inspect(pdf, { text: true, runs: true, links: false });
+      expect(text.text[0]?.text).toContain("Faixa");
+    }),
+  );
+});

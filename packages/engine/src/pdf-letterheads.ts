@@ -5,6 +5,7 @@ import {
   brandPrimary,
   brandSecondary,
   brandTint,
+  brandTheme,
   contactLinks,
   initials,
   mixColor,
@@ -13,6 +14,10 @@ import {
 import type { Brand, BrandPhoto } from "./letterheads.js";
 import {
   WHITE,
+  WIDE,
+  TALL,
+  SIDE,
+  sheet,
   display,
   upper,
   centered,
@@ -31,10 +36,25 @@ import {
   Cnpj,
   Running,
   Footer,
+  inks,
 } from "./pdf-letterhead-parts.js";
-import { ArtDesign, artFrame, PhotoDesign } from "./letterheads/catalog.js";
+import { ArtDesign, artFrame, artZone, PhotoDesign } from "./letterheads/catalog.js";
 import type { Frame } from "./pdf-letterhead-parts.js";
 import type { H } from "./pdf-ui.js";
+
+import { RUBRIC_SIZE, stampColors, stampPresets } from "./stamp.js";
+import type { StampConfig } from "./stamp.js";
+import {
+  RUBRIC_GAP,
+  RubricStrip,
+  rubricSource,
+  signaturePanelHeight,
+  stampSource,
+} from "./pdf-stamps.js";
+import type { SignaturePreview, StampSource } from "./pdf-stamps.js";
+import type { PlacementZone, PlacementZoneKind } from "./placement.js";
+import type { Signatory } from "./signatories.js";
+import type { View } from "@effect/ui";
 
 const ClassicDesign = Schema.Literals([
   "classic",
@@ -55,14 +75,45 @@ export type LetterheadDesign = typeof LetterheadDesign.Type;
 export type LetterheadProps = {
   readonly design: LetterheadDesign;
   readonly brand: Brand;
+  readonly signatories?: ReadonlyArray<Signatory> | undefined;
+  readonly preview?: SignaturePreview | undefined;
   readonly artwork?: Uint8Array | undefined;
   readonly highlights?: Uint8Array | undefined;
   readonly printSafe?: PrintSafe | undefined;
 };
 
-const classic = <M>(h: H<M>, brand: Brand): Frame<M> => ({
-  margins: [40, 64, 34, 64],
-  firstMargins: [46, 64, 34, 64],
+type Edges4 = readonly [number, number, number, number];
+
+const classicMargins: {
+  readonly [Design in typeof ClassicDesign.Type]: {
+    readonly margins: Edges4;
+    readonly firstMargins?: Edges4;
+  };
+} = {
+  classic: { margins: [40, 64, 34, 64], firstMargins: [46, 64, 34, 64] },
+  topBand: { margins: [0, 56, 30, 56] },
+  sideStripe: { margins: [40, 54, 32, 84], firstMargins: [52, 54, 32, 84] },
+  minimal: { margins: [38, 60, 32, 60], firstMargins: [44, 60, 32, 60] },
+  formal: { margins: [40, 64, 34, 64], firstMargins: [44, 64, 34, 64] },
+  editorial: { margins: [42, 62, 36, 62], firstMargins: [50, 62, 36, 62] },
+  ledger: { margins: [40, 56, 34, 56], firstMargins: [44, 56, 34, 56] },
+  corner: { margins: [40, 58, 36, 58], firstMargins: [56, 58, 36, 58] },
+  institutional: { margins: [40, 60, 36, 60], firstMargins: [48, 60, 36, 60] },
+  photo: { margins: [0, 56, 30, 56] },
+};
+
+const footer = <M>(h: H<M>, strip: View.Input<M, never>) => ({
+  style: (style: Style) => ({
+    children: (...content: ReadonlyArray<View.Input<M, never>>) =>
+      h.footer.children(h.view.style(style).children(...content), strip),
+  }),
+  children: (...content: ReadonlyArray<View.Input<M, never>>) =>
+    h.footer.children(...content, strip),
+});
+type Foot<M> = ReturnType<typeof footer<M>>;
+
+const classic = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
+  ...classicMargins.classic,
   bands: [
     h.header
       .style({ gap: 8, align: "center", margin: [0, 0, 30, 0] })
@@ -91,7 +142,7 @@ const classic = <M>(h: H<M>, brand: Brand): Frame<M> => ({
       ),
       Bar(h, { background: "accent", height: 0.75, margin: [6, 0, 0, 0] }),
     ),
-    h.footer
+    foot
       .style({ gap: 1 })
       .children(
         Hairline(h, { margin: [0, 0, 7, 0] }),
@@ -103,14 +154,14 @@ const classic = <M>(h: H<M>, brand: Brand): Frame<M> => ({
   ],
 });
 
-const topBand = <M>(h: H<M>, brand: Brand): Frame<M> => {
+const topBand = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
   const fill = brandPrimary(brand);
   const on = textOn(fill, "#1b2226");
   const side = 56;
   const edge = brandSecondary(brand, 0.28);
   const bleed = (bottom: number): Style => ({ margin: [0, -side, bottom, -side] });
   return {
-    margins: [0, side, 30, side],
+    ...classicMargins.topBand,
     bands: [
       h.header.children(
         h.row
@@ -171,7 +222,7 @@ const topBand = <M>(h: H<M>, brand: Brand): Frame<M> => {
           ),
         Hairline(h, { margin: [0, 0, 30, 0] }),
       ),
-      h.footer.children(
+      foot.children(
         Hairline(h, { margin: [0, 0, 8, 0] }),
         h.row
           .style({ gap: 16, align: "end" })
@@ -184,7 +235,7 @@ const topBand = <M>(h: H<M>, brand: Brand): Frame<M> => {
   };
 };
 
-const sideStripe = <M>(h: H<M>, brand: Brand): Frame<M> => {
+const sideStripe = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
   const fill = brandPrimary(brand);
   const on = textOn(fill, "#1b2226");
   const second = brand.colors?.secondary ?? mixColor(fill, WHITE, 0.55);
@@ -196,8 +247,7 @@ const sideStripe = <M>(h: H<M>, brand: Brand): Frame<M> => {
         Bar(h, { background: second, width: 2.5, height: "100%", shrink: 0, margin: [0, 0, 0, 3] }),
       );
   return {
-    margins: [40, 54, 32, 84],
-    firstMargins: [52, 54, 32, 84],
+    ...classicMargins.sideStripe,
     bands: [
       h.background.children(stripe(14)),
       h.firstBackground.children(stripe(26)),
@@ -236,14 +286,13 @@ const sideStripe = <M>(h: H<M>, brand: Brand): Frame<M> => {
             ),
           Hairline(h, { margin: [18, 0, 0, 0] }),
         ),
-      h.footer.children(Footer(h, brand, { color: "accent", fontWeight: 500 })),
+      foot.children(Footer(h, brand, { color: "accent", fontWeight: 500 })),
     ],
   };
 };
 
-const minimal = <M>(h: H<M>, brand: Brand): Frame<M> => ({
-  margins: [38, 60, 32, 60],
-  firstMargins: [44, 60, 32, 60],
+const minimal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
+  ...classicMargins.minimal,
   bands: [
     h.header
       .style({ gap: 8, margin: [0, 0, 26, 0] })
@@ -285,7 +334,7 @@ const minimal = <M>(h: H<M>, brand: Brand): Frame<M> => ({
       ),
       Hairline(h),
     ),
-    h.footer.children(
+    foot.children(
       Hairline(h, { margin: [0, 0, 7, 0] }),
       h.row
         .style({ gap: 16, align: "end" })
@@ -299,7 +348,7 @@ const minimal = <M>(h: H<M>, brand: Brand): Frame<M> => ({
   ],
 });
 
-const formal = <M>(h: H<M>, brand: Brand): Frame<M> => {
+const formal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
   const seal = (size: number, letters: boolean) =>
     h.view
       .style({
@@ -343,8 +392,7 @@ const formal = <M>(h: H<M>, brand: Brand): Frame<M> => {
         Bar(h, { background: "accent", height: 0.4 }),
       );
   return {
-    margins: [40, 64, 34, 64],
-    firstMargins: [44, 64, 34, 64],
+    ...classicMargins.formal,
     bands: [
       h.background
         .style({ height: "100%", ...centered })
@@ -379,7 +427,7 @@ const formal = <M>(h: H<M>, brand: Brand): Frame<M> => {
         Tagline(h, brand, { fontSize: 8, letterSpacing: 0.6, textAlign: "center" }),
         h.view.style({ width: "100%", margin: [6, 0, 0, 0] }).children(doubleRule(1.2)),
       ),
-      h.footer.children(
+      foot.children(
         Bar(h, { background: "accent", height: 0.4, margin: [0, 0, 7, 0] }),
         Footer(h, brand, { color: "ink" }),
       ),
@@ -387,9 +435,8 @@ const formal = <M>(h: H<M>, brand: Brand): Frame<M> => {
   };
 };
 
-const editorial = <M>(h: H<M>, brand: Brand): Frame<M> => ({
-  margins: [42, 62, 36, 62],
-  firstMargins: [50, 62, 36, 62],
+const editorial = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
+  ...classicMargins.editorial,
   bands: [
     h.header.style({ gap: 7, margin: [0, 0, 26, 0] }).children(
       h.row.style({ gap: 16, align: "end" }).children(
@@ -431,7 +478,7 @@ const editorial = <M>(h: H<M>, brand: Brand): Frame<M> => ({
           ),
         Bar(h, { background: "accent", height: 1.2, margin: [16, 0, 0, 0] }),
       ),
-    h.footer.children(Hairline(h, { margin: [0, 0, 8, 0] }), Footer(h, brand)),
+    foot.children(Hairline(h, { margin: [0, 0, 8, 0] }), Footer(h, brand)),
   ],
 });
 
@@ -448,11 +495,10 @@ const label = <M>(h: H<M>, text: string) =>
 
 const cell = (style: Style): Style => ({ borderLeftWidth: 0.5, borderColor: "line", ...style });
 
-const ledger = <M>(h: H<M>, brand: Brand): Frame<M> => {
+const ledger = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
   const links = contactLinks(brand);
   return {
-    margins: [40, 56, 34, 56],
-    firstMargins: [44, 56, 34, 56],
+    ...classicMargins.ledger,
     bands: [
       h.header
         .style({ margin: [0, 0, 24, 0] })
@@ -510,7 +556,7 @@ const ledger = <M>(h: H<M>, brand: Brand): Frame<M> => {
               ),
           ),
       ),
-      h.footer.children(
+      foot.children(
         h.row
           .style({ borderTopWidth: 0.5, borderColor: "line", align: "stretch" })
           .children(
@@ -526,7 +572,7 @@ const ledger = <M>(h: H<M>, brand: Brand): Frame<M> => {
   };
 };
 
-const corner = <M>(h: H<M>, brand: Brand): Frame<M> => {
+const corner = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
   const fill = brandPrimary(brand);
   const marks = (top: number) =>
     h.view
@@ -540,8 +586,7 @@ const corner = <M>(h: H<M>, brand: Brand): Frame<M> => {
           .children(Bar(h, { background: brandTint(brand, 0.55), width: 64, height: 4 })),
       );
   return {
-    margins: [40, 58, 36, 58],
-    firstMargins: [56, 58, 36, 58],
+    ...classicMargins.corner,
     bands: [
       h.background.children(marks(4)),
       h.firstBackground.children(marks(10)),
@@ -578,7 +623,7 @@ const corner = <M>(h: H<M>, brand: Brand): Frame<M> => {
                 .children(...ContactLines(h, brand, { textAlign: "right" })),
             ),
         ),
-      h.footer.children(
+      foot.children(
         h.row
           .style({ gap: 16, align: "end" })
           .children(
@@ -592,9 +637,8 @@ const corner = <M>(h: H<M>, brand: Brand): Frame<M> => {
   };
 };
 
-const institutional = <M>(h: H<M>, brand: Brand): Frame<M> => ({
-  margins: [40, 60, 36, 60],
-  firstMargins: [48, 60, 36, 60],
+const institutional = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
+  ...classicMargins.institutional,
   bands: [
     h.header.style({ margin: [0, 0, 26, 0] }).children(
       h.row
@@ -632,7 +676,7 @@ const institutional = <M>(h: H<M>, brand: Brand): Frame<M> => ({
       ),
       Hairline(h),
     ),
-    h.footer.children(
+    foot.children(
       h.row
         .style({
           gap: 20,
@@ -673,7 +717,7 @@ export const BrandPhotoBand = <M>(
     .adjustments(photo.adjustments ?? {})
     .style(style);
 
-const photographic = <M>(h: H<M>, brand: Brand): Frame<M> => {
+const photographic = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
   const fill = brandPrimary(brand);
   const on = textOn(fill, "#1b2226");
   const side = 56;
@@ -686,7 +730,7 @@ const photographic = <M>(h: H<M>, brand: Brand): Frame<M> => {
       ? Bar(h, { background: fill, ...bleed(height, bottom) })
       : BrandPhotoBand(h, brand.photo, bleed(height, bottom));
   return {
-    margins: [0, side, 30, side],
+    ...classicMargins.photo,
     bands: [
       h.header.children(
         band(22, 0),
@@ -718,7 +762,7 @@ const photographic = <M>(h: H<M>, brand: Brand): Frame<M> => {
           ),
         Hairline(h, { margin: [0, 0, 26, 0] }),
       ),
-      h.footer.children(
+      foot.children(
         Hairline(h, { margin: [0, 0, 8, 0] }),
         Footer(h, brand),
         ...(brand.photo?.credit === undefined
@@ -729,39 +773,200 @@ const photographic = <M>(h: H<M>, brand: Brand): Frame<M> => {
   };
 };
 
-const classicFrame = <M>(h: H<M>, design: typeof ClassicDesign.Type, brand: Brand): Frame<M> =>
+const classicFrame = <M>(
+  h: H<M>,
+  design: typeof ClassicDesign.Type,
+  brand: Brand,
+  foot: Foot<M>,
+): Frame<M> =>
   Match.value(design).pipe(
-    Match.when("classic", () => classic(h, brand)),
-    Match.when("topBand", () => topBand(h, brand)),
-    Match.when("sideStripe", () => sideStripe(h, brand)),
-    Match.when("minimal", () => minimal(h, brand)),
-    Match.when("formal", () => formal(h, brand)),
-    Match.when("editorial", () => editorial(h, brand)),
-    Match.when("ledger", () => ledger(h, brand)),
-    Match.when("corner", () => corner(h, brand)),
-    Match.when("institutional", () => institutional(h, brand)),
-    Match.when("photo", () => photographic(h, brand)),
+    Match.when("classic", () => classic(h, brand, foot)),
+    Match.when("topBand", () => topBand(h, brand, foot)),
+    Match.when("sideStripe", () => sideStripe(h, brand, foot)),
+    Match.when("minimal", () => minimal(h, brand, foot)),
+    Match.when("formal", () => formal(h, brand, foot)),
+    Match.when("editorial", () => editorial(h, brand, foot)),
+    Match.when("ledger", () => ledger(h, brand, foot)),
+    Match.when("corner", () => corner(h, brand, foot)),
+    Match.when("institutional", () => institutional(h, brand, foot)),
+    Match.when("photo", () => photographic(h, brand, foot)),
     Match.exhaustive,
   );
 
 const isArt = Schema.is(ArtDesign);
+const ART_RUBRIC_GAP = 10;
+const CLASSIC_RUBRIC_GAP = 6;
 const ART_PRINT_SAFE = { coverage: 0.08 } satisfies PrintSafe;
 
 export const Letterhead = <M>(
   h: H<M>,
-  { design, brand, artwork, highlights, printSafe }: LetterheadProps,
+  { design, brand, artwork, highlights, printSafe, preview, signatories = [] }: LetterheadProps,
 ) => {
-  const { margins, firstMargins, bands } = isArt(design)
+  const strip =
+    signatories.length === 0
+      ? undefined
+      : RubricStrip(
+          h,
+          signatories,
+          { margin: [isArt(design) ? ART_RUBRIC_GAP : CLASSIC_RUBRIC_GAP, 0, 0, 0] },
+          preview,
+        );
+  const frame = isArt(design)
     ? artFrame(h, design, brand, {
         photo: artwork,
         highlights,
         inset: printSafe?.edge === undefined ? 0 : printSafe.edge + 0.5,
       })
-    : classicFrame(h, design, brand);
+    : classicFrame(h, design, brand, footer(h, strip));
+  const { margins, firstMargins } = frame;
+  const bands =
+    isArt(design) && strip !== undefined ? [...frame.bands, h.footer.children(strip)] : frame.bands;
   const sized = h.page.margins(margins);
   const guard = printSafe ?? (isArt(design) ? ART_PRINT_SAFE : undefined);
   const page = guard === undefined ? sized : sized.printSafe(guard);
   return h.view.forward((body) =>
     (firstMargins === undefined ? page : page.firstMargins(firstMargins)).children(...bands, body),
   );
+};
+
+const classicBands: {
+  readonly [Design in typeof ClassicDesign.Type]: {
+    readonly first: number;
+    readonly rest: number;
+    readonly foot: number;
+  };
+} = {
+  classic: { first: 208, rest: 105, foot: 160 },
+  topBand: { first: 222, rest: 89, foot: 107 },
+  sideStripe: { first: 218, rest: 116, foot: 123 },
+  minimal: { first: 137, rest: 99, foot: 111 },
+  formal: { first: 220, rest: 105, foot: 134 },
+  editorial: { first: 259, rest: 102, foot: 134 },
+  ledger: { first: 207, rest: 110, foot: 112 },
+  corner: { first: 176, rest: 104, foot: 105 },
+  institutional: { first: 162, rest: 94, foot: 154 },
+  photo: { first: 320, rest: 50, foot: 80 },
+};
+
+const Box = Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]);
+
+export const LetterheadZones = Schema.Struct({
+  page: Schema.Struct({ width: Schema.Finite, height: Schema.Finite }),
+  safe: Box,
+  art: Schema.Array(Box),
+  rubrics: Schema.Array(Box),
+  signature: Box,
+});
+export type LetterheadZones = typeof LetterheadZones.Type;
+
+export type LetterheadZonesProps = {
+  readonly design: LetterheadDesign;
+  readonly brand: Brand;
+  readonly page?: "first" | "rest" | undefined;
+  readonly signatories?: number | undefined;
+  readonly printSafe?: PrintSafe | undefined;
+};
+
+export const letterheadZones = ({
+  design,
+  brand,
+  page = "rest",
+  signatories = 0,
+  printSafe,
+}: LetterheadZonesProps): LetterheadZones => {
+  const art = isArt(design);
+  const inset = printSafe?.edge === undefined ? 0 : printSafe.edge + 0.5;
+  const zone = art ? artZone(design, brand) : undefined;
+  const classic = art ? undefined : classicMargins[design];
+  const bands = art ? undefined : classicBands[design];
+  const [top, right, bottom, left] =
+    zone === undefined
+      ? ((page === "first" ? classic?.firstMargins : undefined) ?? classic?.margins ?? [0, 0, 0, 0])
+      : [page === "first" ? zone.hero : 86, SIDE, sheet(inset).footMargin(zone.foot), SIDE];
+  const rubricBottom = bottom;
+  const rubricBand =
+    signatories > 0 ? RUBRIC_SIZE.height + (art ? ART_RUBRIC_GAP : CLASSIC_RUBRIC_GAP) : 0;
+  const safeBottom = (bands?.foot ?? bottom) + rubricBand;
+  const safeTop = TALL - (bands === undefined ? top : page === "first" ? bands.first : bands.rest);
+  const edge = WIDE - right;
+  return {
+    page: { width: WIDE, height: TALL },
+    safe: [left, safeBottom, edge, safeTop],
+    art: [
+      [0, safeTop, WIDE, TALL],
+      [0, 0, WIDE, art ? safeBottom - rubricBand : bottom],
+      ...(art ? [] : [[0, bottom + rubricBand, WIDE, safeBottom] satisfies Edges4]),
+    ],
+    rubrics: Array.from({ length: signatories }, (_, index) => {
+      const after = signatories - index - 1;
+      const slotRight = edge - after * (RUBRIC_SIZE.width + RUBRIC_GAP);
+      return [
+        slotRight - RUBRIC_SIZE.width,
+        rubricBottom,
+        slotRight,
+        rubricBottom + RUBRIC_SIZE.height,
+      ];
+    }),
+    signature: [
+      left,
+      safeBottom,
+      edge,
+      Math.min(safeTop, safeBottom + signaturePanelHeight(Math.max(signatories, 1))),
+    ],
+  };
+};
+
+export type LetterheadPlacementProps = Omit<LetterheadZonesProps, "page"> & {
+  readonly pages: number;
+};
+
+export const letterheadPlacementZones = ({
+  pages,
+  ...props
+}: LetterheadPlacementProps): ReadonlyArray<PlacementZone> =>
+  Array.from({ length: Math.max(0, pages) }, (_, page) => {
+    const zones = letterheadZones({ ...props, page: page === 0 ? "first" : "rest" });
+    const of = (kind: PlacementZoneKind, rects: ReadonlyArray<PlacementZone["rect"]>) =>
+      rects.map((rect): PlacementZone => ({ kind, page, rect }));
+    return [
+      ...of("art", zones.art),
+      ...of("rubric", page === pages - 1 ? [] : zones.rubrics),
+      ...of("signature", page === pages - 1 ? [zones.signature] : []),
+    ];
+  }).flat();
+
+export type LetterheadStamp = {
+  readonly config: StampConfig;
+  readonly stamp: StampSource;
+  readonly rubric: StampSource;
+};
+
+export const letterheadStamp = (
+  design: LetterheadDesign,
+  brand: Brand,
+  overrides: Partial<StampConfig> = {},
+): LetterheadStamp => {
+  const theme = brandTheme(brand);
+  const family = brand.typography?.body;
+  const base = stampColors({
+    paper: WHITE,
+    ...(theme.ink === undefined ? {} : { ink: theme.ink }),
+    ...(theme.accent === undefined ? {} : { accent: theme.accent }),
+    ...(theme.muted === undefined ? {} : { muted: theme.muted }),
+  });
+  const preset: StampConfig = isArt(design)
+    ? { ...stampPresets[design], art: { style: design, second: inks(brand).second } }
+    : {
+        layout: "horizontal",
+        fields: ["name", "document", "role", "time", "issuer", "icpBrasil", "verification"],
+        frame: "line",
+        mark: "bar",
+      };
+  const config: StampConfig = {
+    ...preset,
+    ...(family === undefined ? {} : { fontFamily: family }),
+    ...overrides,
+    colors: { ...base, line: mixColor(base.accent, WHITE, 0.45), ...overrides.colors },
+  };
+  return { config, stamp: stampSource(config), rubric: rubricSource(config) };
 };
