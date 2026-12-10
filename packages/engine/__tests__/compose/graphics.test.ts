@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Digest } from "effect/crypto";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, layer } from "@effect/vitest";
 import { Effect, Exit, Layer, Schema } from "effect";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
@@ -20,7 +20,7 @@ import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { component, renderDocument } from "../../dist/pdf-ui.js";
 import { companyLogo, GraphicsReport } from "./graphics-report.js";
 
-const layer = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
+const testLayer = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
 const installed = (name: string, flag: string) => spawnSync(name, [flag]).status === 0;
 const poppler =
   installed("qpdf", "--version") && installed("pdftotext", "-v") && installed("pdftoppm", "-v");
@@ -77,7 +77,7 @@ describe("chart specs", () => {
   });
 });
 
-describe("graphics rendering", () => {
+layer(testLayer)("graphics rendering", (it) => {
   it.effect.skipIf(!poppler)("renders the synthetic report with extractable labels", () =>
     Effect.gen(function* () {
       const document = yield* renderDocument(GraphicsReport, {});
@@ -98,7 +98,7 @@ describe("graphics rendering", () => {
         "Verifique a autenticidade",
       ])
         expect(text).toContain(label);
-    }).pipe(Effect.provide(layer), Effect.scoped),
+    }),
   );
 
   it.effect.skipIf(!poppler || !zbar)(
@@ -132,7 +132,7 @@ describe("graphics rendering", () => {
         expect(decoded).toContain("RL2026-0148-9F2C");
         expect(decoded).toContain("4006381333931");
         expect(decoded).toContain("23793381286008301234567890123456789012345678");
-      }).pipe(Effect.provide(layer), Effect.scoped),
+      }),
   );
 
   it.effect("keeps SVG logos vector and rejects SVG text with a typed failure", () =>
@@ -147,7 +147,7 @@ describe("graphics rendering", () => {
       ).pipe(Effect.flip);
       expect(failure._tag).toBe("ComposeError");
       expect(failure.reason).toContain("SVG");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("lowers the pdf-ui svg and code elements to graphic nodes", () =>
@@ -176,7 +176,7 @@ describe("graphics rendering", () => {
       ]);
       const pdf = yield* compose(document);
       expect(new TextDecoder("latin1").decode(pdf)).toContain("/PatternType 2");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects payloads a barcode cannot carry", () =>
@@ -189,6 +189,6 @@ describe("graphics rendering", () => {
         Effect.flip,
       );
       expect(odd._tag).toBe("ComposeError");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 });

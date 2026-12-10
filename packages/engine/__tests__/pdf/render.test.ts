@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer, Result } from "effect";
 
 import { displayListViewport } from "../../dist/wasm/display-list.js";
@@ -11,7 +11,7 @@ import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { CORPUS_FIXTURE_NAMES, PDF_CORE_FIXTURES_DIR } from "./corpus.ts";
 
-const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const testLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 
 const readFixture = (name: string): Uint8Array =>
   new Uint8Array(readFileSync(join(PDF_CORE_FIXTURES_DIR, name)));
@@ -36,7 +36,7 @@ const singlePage = (content: string, resources = "<< >>"): Uint8Array => {
   return new TextEncoder().encode(pdf);
 };
 
-describe("PdfCore.renderPages", () => {
+layer(testLayer)("PdfCore.renderPages", (it) => {
   it.effect("renders every corpus fixture into display lists", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;
@@ -51,7 +51,7 @@ describe("PdfCore.renderPages", () => {
           expect(list.ops.byteLength).toBeGreaterThan(0);
         });
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("honours page indexes, scale and page rotation in the viewport", () =>
@@ -74,7 +74,7 @@ describe("PdfCore.renderPages", () => {
       const upright = displayListViewport({ ...list, rotate: 0 }, 1);
       expect(upright.width).toBe(Math.ceil(x1 - x0));
       expect(upright.transform).toEqual([1, 0, 0, -1, -x0, y1]);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("fails with typed errors on invalid options, documents and pages", () =>
@@ -95,7 +95,7 @@ describe("PdfCore.renderPages", () => {
         core.renderPages(readFixture("links.pdf"), { pageIndexes: [4] }),
       );
       expect(outOfRange.code).toBe(PdfCoreErrorCodeValue.pageOutOfRange);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("survives hostile content and truncated documents", () =>
@@ -118,7 +118,7 @@ describe("PdfCore.renderPages", () => {
           expect(outcome.failure._tag).toBe("PdfCoreError");
         }
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("releases wasm memory across repeated renders", () =>
@@ -131,6 +131,6 @@ describe("PdfCore.renderPages", () => {
       }
       const all = yield* core.renderPages(pdf);
       expect(all).toHaveLength(150);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 });

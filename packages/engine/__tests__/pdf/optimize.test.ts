@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
@@ -11,7 +11,7 @@ import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { PDF_CORE_FIXTURES_DIR } from "./corpus.ts";
 
-const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const testLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const readFixture = (name: string): Uint8Array =>
   new Uint8Array(readFileSync(join(PDF_CORE_FIXTURES_DIR, name)));
 
@@ -90,7 +90,7 @@ const qpdfCheck = (bytes: Uint8Array): void => {
   expect(checked.status, checked.stderr).toBe(0);
 };
 
-describe("PdfCore.optimize", () => {
+layer(testLayer)("PdfCore.optimize", (it) => {
   it.effect(
     "rewrites a fixture without changing pages, text, display lists, or qpdf validity",
     () =>
@@ -111,7 +111,7 @@ describe("PdfCore.optimize", () => {
         const afterRender = yield* core.renderPages(optimized.bytes, { pageIndexes, scale: 1 });
         expect(displayBytes(afterRender)).toEqual(displayBytes(beforeRender));
         qpdfCheck(optimized.bytes);
-      }).pipe(Effect.provide(layer)),
+      }),
   );
 
   it.effect("deduplicates byte-identical image streams and reports stats", () =>
@@ -121,7 +121,7 @@ describe("PdfCore.optimize", () => {
       expect(optimized.stats.duplicatesMerged).toBe(1);
       const inspection = yield* core.inspect(optimized.bytes, { text: false, links: false });
       expect(inspection.pages).toHaveLength(1);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects JPEG quality outside the integer range", () =>
@@ -132,7 +132,7 @@ describe("PdfCore.optimize", () => {
         const rejected = yield* Effect.flip(core.optimize(pdf, { jpegQuality }));
         expect(rejected.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects encrypted PDFs with a typed error", () =>
@@ -140,7 +140,7 @@ describe("PdfCore.optimize", () => {
       const core = yield* PdfCore;
       const rejected = yield* Effect.flip(core.optimize(encryptedFixture()));
       expect(rejected.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects signed PDFs unless invalidation is explicit", () =>
@@ -151,7 +151,7 @@ describe("PdfCore.optimize", () => {
       expect(rejected.code).toBe(PdfCoreErrorCodeValue.signedPdf);
       const allowed = yield* core.optimize(input, { invalidateSignatures: true });
       expect(allowed.bytes.byteLength).toBeGreaterThan(0);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("reports size and median timing on the largest repository fixture", () =>
@@ -177,6 +177,6 @@ describe("PdfCore.optimize", () => {
       );
       expect(reportedInputBytes).toBe(input.byteLength);
       qpdfCheck(output);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 });

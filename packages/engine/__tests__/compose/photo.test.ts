@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, layer } from "@effect/vitest";
 import { Effect, Exit, Layer, Schema } from "effect";
 import { Digest } from "effect/crypto";
 import { spawnSync } from "node:child_process";
@@ -22,7 +22,7 @@ import { component, composeView } from "../../dist/pdf-ui.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 
-const layer = Layer.mergeAll(composeFileLayer, fontLibraryFileLayer).pipe(
+const testLayer = Layer.mergeAll(composeFileLayer, fontLibraryFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const installed = (name: string, flag: string) => spawnSync(name, [flag]).status === 0;
@@ -83,7 +83,7 @@ describe("photo sources", () => {
   );
 });
 
-describe("photo rendering", () => {
+layer(testLayer)("photo rendering", (it) => {
   it.effect.skipIf(!poppler)("embeds WebP, CMYK JPEG and 16-bit PNG photos", () =>
     Effect.gen(function* () {
       for (const path of [
@@ -99,7 +99,7 @@ describe("photo rendering", () => {
         expect(["rgb", "index"]).toContain(photo?.color);
         expect(photo?.width).toBeGreaterThan(0);
       }
-    }).pipe(Effect.scoped, Effect.provide(layer)),
+    }),
   );
 
   it.effect.skipIf(!poppler)("posterized photos become indexed images", () =>
@@ -119,7 +119,7 @@ describe("photo rendering", () => {
       const [photo] = yield* images(pdf);
       expect(photo?.color).toBe("index");
       expect(photo?.encoding).toBe("image");
-    }).pipe(Effect.scoped, Effect.provide(layer)),
+    }),
   );
 
   it.effect.skipIf(!poppler || !magick)(
@@ -157,7 +157,7 @@ describe("photo rendering", () => {
         const [photo] = yield* images(pdf);
         expect(photo?.width).toBe(1654);
         expect(photo?.height).toBe(236);
-      }).pipe(Effect.scoped, Effect.provide(layer)),
+      }),
     120_000,
   );
 
@@ -189,6 +189,6 @@ describe("photo rendering", () => {
       const pdf = yield* composeView(Sheet, { brand }, { theme: brandTheme(brand) });
       const listed = yield* images(pdf);
       expect(listed.some((image) => image.color === "rgb")).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(layer)),
+    }),
   );
 });

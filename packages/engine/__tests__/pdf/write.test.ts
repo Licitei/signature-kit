@@ -1,12 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { Effect, Layer, Result } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 
-const layer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const testLayer = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
 const encoder = new TextEncoder();
 
 const buildPdf = (objects: ReadonlyArray<string>): Uint8Array => {
@@ -48,7 +48,7 @@ const inflate = (bytes: Uint8Array): Effect.Effect<Uint8Array> =>
 const startsWith = (data: Uint8Array, prefix: Uint8Array): boolean =>
   prefix.every((byte, index) => data[index] === byte);
 
-describe("PdfCore write path", () => {
+layer(testLayer)("PdfCore write path", (it) => {
   it.effect("describes pages, annotations and the next free signature field name", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;
@@ -64,7 +64,7 @@ describe("PdfCore write path", () => {
       expect(description.pages[0]?.mediaBox).toEqual([0, 0, 300, 200]);
       expect(description.annotations).toEqual([]);
       expect(description.fieldName).toEqual({ _tag: "available", name: "Sig1" });
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("appends a signature placeholder as an incremental update", () =>
@@ -124,7 +124,7 @@ describe("PdfCore write path", () => {
       expect(description.annotations).toHaveLength(1);
       expect(description.annotations[0]?.widget).toBe(true);
       expect(yield* core.text(signed)).toEqual(yield* core.text(pdf));
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("stamps page content with standard fonts and images", () =>
@@ -168,7 +168,7 @@ describe("PdfCore write path", () => {
       expect(pages[0]).toBe("First");
       expect(pages[1]).toContain("Second");
       expect(pages[1]).toContain("Stamp");
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rewrites with object streams and merges selected pages", () =>
@@ -193,7 +193,7 @@ describe("PdfCore write path", () => {
         objectStreams: true,
       });
       expect(yield* core.text(merged)).toEqual(["Second", "First", "Second"]);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("deflates bytes into a zlib stream", () =>
@@ -204,7 +204,7 @@ describe("PdfCore write path", () => {
 
       expect(compressed.byteLength).toBeLessThan(data.byteLength / 10);
       expect(yield* inflate(compressed)).toEqual(data);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("rejects malformed edit operations with typed option errors", () =>
@@ -249,7 +249,7 @@ describe("PdfCore write path", () => {
         expect(incremental.failure.code).toBe(PdfCoreErrorCodeValue.damagedXref);
         expect(incremental.failure.reason).toMatch(/no startxref/);
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
   it.effect("creates blank documents that edit and stamp PNG images", () =>
     Effect.gen(function* () {
@@ -308,7 +308,7 @@ describe("PdfCore write path", () => {
           expect(result.failure.code).toBe(PdfCoreErrorCodeValue.invalidOptions);
         }
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("reports WinAnsi unicode and widths of standard fonts", () =>
@@ -322,7 +322,7 @@ describe("PdfCore write path", () => {
       expect([metrics.unicode[0x81], metrics.widths[0x81]]).toStrictEqual([0, 0]);
       const bold = yield* core.fontMetrics("Helvetica-Bold");
       expect(bold.widths[0x41]).toBe(722);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
   it.effect("sizes PNGs with the bounded decoder and rejects what stamping would reject", () =>
@@ -350,6 +350,6 @@ describe("PdfCore write path", () => {
           expect(result.failure.operation).toBe("pdfCore.pngSize");
         }
       }
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 });
