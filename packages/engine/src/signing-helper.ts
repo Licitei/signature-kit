@@ -1,10 +1,8 @@
-import { Effect, Option, Ref, Schema } from "effect";
+import { Effect, Ref, Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
-import { ComposeRuntime } from "./composition/runtime.js";
 import { A1Sessions, Documents, PdfEngine, SharedA1SessionSchema } from "./engine.js";
-import { PdfSignatures } from "./pdf-signatures.js";
 import { LocalError } from "./rpc-signing.js";
 import type { RevisionRef } from "./rpc-signing.js";
 import {
@@ -12,6 +10,7 @@ import {
   PreparedComputeSchema,
   HelperSignComputeInputSchema,
   makeLocalCompute,
+  prewarmSigning,
 } from "./signature-compute.js";
 
 const DocumentKey = Schema.String.check(Schema.isMinLength(1));
@@ -46,9 +45,7 @@ export const signingHelperHandlersLayer = SigningHelperRpcs.toLayer(
     const documents = yield* Documents;
     const engine = yield* PdfEngine;
     const a1 = yield* A1Sessions;
-    const signatures = yield* PdfSignatures;
-    const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
-    const compute = yield* makeLocalCompute(a1, composeRuntime);
+    const compute = makeLocalCompute(a1);
     const opened = yield* Ref.make(new Map<string, RevisionRef>());
     const preparedUpdates = yield* Ref.make(
       new Map<string, Effect.Success<ReturnType<typeof compute.prepare>>["prepared"]>(),
@@ -107,7 +104,7 @@ export const signingHelperHandlersLayer = SigningHelperRpcs.toLayer(
           Effect.tap(() => release(key)),
         ),
       HelperRelease: ({ key }) => release(key),
-      HelperPrewarm: () => signatures.prewarm,
+      HelperPrewarm: () => prewarmSigning(documents, engine, compute),
     });
   }),
 );

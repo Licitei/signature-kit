@@ -78,7 +78,6 @@ import type { PayloadWriter } from "./signing-payload.js";
 import { payloadWriter } from "./signing-payload.js";
 import {
   PdfCore,
-  PdfCoreModule,
   makeSigningBindings,
   FLAG_PAGE_INDEXES,
   MAX_UINT32,
@@ -100,8 +99,6 @@ import type {
 
 export {
   PdfCore,
-  PdfCoreModule,
-  PdfCoreModuleLoader,
   SigningModuleLoader,
   pdfCoreBytesSource,
   pdfCoreBlobSource,
@@ -2051,13 +2048,6 @@ export const makePdfCore = (
 
 export const pdfCoreLayer = (module: WebAssembly.Module): Layer.Layer<PdfCore, PdfCoreError> =>
   Layer.effect(PdfCore, makePdfCore(module));
-
-export const pdfCoreModuleLayer: Layer.Layer<PdfCore, PdfCoreError, PdfCoreModule> = Layer.effect(
-  PdfCore,
-  Effect.gen(function* () {
-    return yield* makePdfCore(yield* PdfCoreModule);
-  }),
-);
 
 export const makeLazyPdfCore = (loadModule: Effect.Effect<WebAssembly.Module, PdfCoreError>) =>
   Effect.cached(Effect.flatMap(loadModule, makePdfCore));

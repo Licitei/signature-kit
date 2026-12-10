@@ -2,12 +2,10 @@ import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunn
 import { Effect, Layer, References, Schema } from "effect";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "@signature-kit/engine/engine";
-import { pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
 import {
   SigningHelperRpcs,
   signingHelperHandlersLayer,
 } from "@signature-kit/engine/signing-helper";
-import { composeFromModuleLayer } from "@signature-kit/engine/wasm/compose";
 import { makeSigningPdfCore, SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
 import { codecsLayer } from "@signature-kit/engine/wasm/codecs";
 
@@ -26,8 +24,6 @@ export const signingHelperWorker = (bootstrap: unknown) =>
           RpcServer.layer(SigningHelperRpcs, { disableTracing: true }).pipe(
             Layer.provide(
               signingHelperHandlersLayer.pipe(
-                Layer.provide(pdfSignaturesLayer),
-                Layer.provide(composeFromModuleLayer(Effect.succeed(module))),
                 Layer.provide(pdfEngineLayer),
                 Layer.provide(localRuntimeLayer()),
                 Layer.provide(Layer.succeed(SigningPdfCore, core)),

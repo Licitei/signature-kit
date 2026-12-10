@@ -735,3 +735,22 @@ export const ComposeOptionsSchema = Schema.Struct({
   theme: Schema.optional(ThemeSchema),
 });
 export type ComposeOptions = typeof ComposeOptionsSchema.Type;
+
+const decodedDocuments = new WeakSet<ComposeDocument>();
+const decodedOptions = new WeakSet<ComposeOptions>();
+
+export const markDecodedDocument = (document: ComposeDocument): ComposeDocument => {
+  decodedDocuments.add(document);
+  return document;
+};
+
+export const takeDecodedDocument = (document: ComposeDocument): boolean =>
+  decodedDocuments.delete(document);
+
+export const markDecodedOptions = (options: ComposeOptions): ComposeOptions => {
+  decodedOptions.add(options);
+  return options;
+};
+
+export const takeDecodedOptions = (options: ComposeOptions): boolean =>
+  decodedOptions.delete(options);

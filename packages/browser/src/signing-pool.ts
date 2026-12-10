@@ -16,19 +16,23 @@ import {
 import * as RpcClient from "effect/rpc/RpcClient";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { A1Sessions } from "@signature-kit/engine/engine";
+import { makeSignatureBadge } from "@signature-kit/engine/pdf-signatures";
 import { ComposeRuntime } from "@signature-kit/engine/wasm/compose";
 import { LocalError } from "@signature-kit/engine/rpc-signing";
 import type { A1SessionBinding } from "@signature-kit/engine/rpc-signing";
 import {
   SignaturePool,
   computePlacement,
+  displayedSize,
   helperByteBudget,
   noteHelperHandoff,
   makeLocalCompute,
+  resolveWidget,
 } from "@signature-kit/engine/signature-compute";
+import type { PrepareComputeInput } from "@signature-kit/engine/signature-compute";
 import { SigningHelperRpcs } from "@signature-kit/engine/signing-helper";
 import { Codecs } from "@signature-kit/engine/wasm/codecs";
-import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
+import { SigningModuleLoader, SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
 
 export const SigningPoolSizeSchema = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 64 }),
@@ -82,9 +86,11 @@ export const signingPoolLayer = (
       );
       const a1 = yield* A1Sessions;
       const loadModule = yield* SigningModuleLoader;
+      const core = yield* SigningPdfCore;
       const codecs = yield* Codecs;
       const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
-      const local = yield* makeLocalCompute(a1, composeRuntime);
+      const renderBadge = yield* makeSignatureBadge(composeRuntime);
+      const local = makeLocalCompute(a1, renderBadge);
       const scope = yield* Effect.scope;
       const scheduler = yield* Ref.make<Scheduler>({
         helpers: [],
@@ -96,70 +102,85 @@ export const signingPoolLayer = (
           ...current,
           lost: new Set(current.lost).add(helper),
         })).pipe(Effect.andThen(helper.terminate));
-      const startOne = Effect.gen(function* () {
-        const helperScope = yield* Scope.fork(scope);
-        return yield* Effect.gen(function* () {
-          const module = yield* loadModule;
-          const codecsModule = yield* codecs.module;
-          const worker = yield* Effect.try({
-            try: createWorker,
-            catch: () =>
-              new LocalError({ code: "workerUnavailable", workerReason: "workerCreation" }),
-          });
-          const terminate = Effect.sync(() => worker.terminate());
-          yield* Effect.addFinalizer(() => terminate);
-          const failed = yield* Deferred.make<void>();
-          yield* Effect.acquireRelease(
-            Effect.sync(() => {
-              const onError = (event: ErrorEvent) => {
-                event.preventDefault();
-                Deferred.doneUnsafe(failed, Exit.void);
-              };
-              worker.addEventListener("error", onError);
-              return onError;
-            }),
-            (onError) => Effect.sync(() => worker.removeEventListener("error", onError)),
-          );
-          const context = yield* Layer.build(helperLayer(worker, module, codecsModule));
-          const client = Context.get(context, HelperClient);
-          yield* client.HelperReady(undefined);
-          const helper: Helper = {
-            client,
-            adopted: yield* Ref.make<string | undefined>(undefined),
-            adoptLock: yield* Semaphore.make(1),
-            terminate,
-          };
-          yield* Deferred.await(failed).pipe(Effect.andThen(lose(helper)), Effect.forkScoped);
-          return helper;
-        }).pipe(
-          Scope.provide(helperScope),
-          Effect.timeoutOption(HELPER_START_TIMEOUT),
-          Effect.onExit((exit) =>
-            Exit.isSuccess(exit) && Option.isSome(exit.value)
-              ? Effect.void
-              : Scope.close(helperScope, exit),
-          ),
-        );
-      }).pipe(Effect.orElseSucceed(() => Option.none<Helper>()));
-      const start = Effect.forEach(
-        Array.from({ length: count }),
-        () =>
-          startOne.pipe(
-            Effect.flatMap((helper) =>
-              Option.isSome(helper)
-                ? Ref.update(scheduler, (current) => ({
-                    ...current,
-                    helpers: [...current.helpers, helper.value],
-                  }))
-                : Effect.void,
+      const startOne = (module: WebAssembly.Module, codecsModule: WebAssembly.Module) =>
+        Effect.gen(function* () {
+          const helperScope = yield* Scope.fork(scope);
+          return yield* Effect.gen(function* () {
+            const worker = yield* Effect.try({
+              try: createWorker,
+              catch: () =>
+                new LocalError({ code: "workerUnavailable", workerReason: "workerCreation" }),
+            });
+            const terminate = Effect.sync(() => worker.terminate());
+            yield* Effect.addFinalizer(() => terminate);
+            const failed = yield* Deferred.make<void>();
+            yield* Effect.acquireRelease(
+              Effect.sync(() => {
+                const onError = (event: ErrorEvent) => {
+                  event.preventDefault();
+                  Deferred.doneUnsafe(failed, Exit.void);
+                };
+                worker.addEventListener("error", onError);
+                return onError;
+              }),
+              (onError) => Effect.sync(() => worker.removeEventListener("error", onError)),
+            );
+            const client = yield* Effect.raceFirst(
+              Effect.gen(function* () {
+                const context = yield* Layer.build(helperLayer(worker, module, codecsModule));
+                const helperClient = Context.get(context, HelperClient);
+                yield* helperClient.HelperReady(undefined);
+                return helperClient;
+              }),
+              Deferred.await(failed).pipe(Effect.as(undefined)),
+            );
+            if (client === undefined) return undefined;
+            const helper: Helper = {
+              client,
+              adopted: yield* Ref.make<string | undefined>(undefined),
+              adoptLock: yield* Semaphore.make(1),
+              terminate,
+            };
+            yield* Deferred.await(failed).pipe(Effect.andThen(lose(helper)), Effect.forkScoped);
+            return helper;
+          }).pipe(
+            Scope.provide(helperScope),
+            Effect.timeoutOption(HELPER_START_TIMEOUT),
+            Effect.map(Option.filter((helper): helper is Helper => helper !== undefined)),
+            Effect.onExit((exit) =>
+              Exit.isSuccess(exit) && Option.isSome(exit.value)
+                ? Effect.void
+                : Scope.close(helperScope, exit),
             ),
-          ),
-        { concurrency: "unbounded", discard: true },
-      ).pipe(
-        Effect.andThen(Ref.get(scheduler)),
-        Effect.map(({ helpers }) => helpers),
-        Effect.forkIn(scope),
-      );
+          );
+        }).pipe(
+          Effect.catchTag("LocalError", () => Effect.succeed(Option.none<Helper>())),
+          Effect.catchTag("RpcClientError", () => Effect.succeed(Option.none<Helper>())),
+          Effect.catchTag("WorkerError", () => Effect.succeed(Option.none<Helper>())),
+        );
+      const start = Effect.gen(function* () {
+        const [module, codecsModule] = yield* Effect.all([loadModule, codecs.module], {
+          concurrency: 2,
+        }).pipe(
+          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+        );
+        yield* Effect.forEach(
+          Array.from({ length: count }),
+          () =>
+            startOne(module, codecsModule).pipe(
+              Effect.flatMap((helper) =>
+                Option.isSome(helper)
+                  ? Ref.update(scheduler, (current) => ({
+                      ...current,
+                      helpers: [...current.helpers, helper.value],
+                    }))
+                  : Effect.void,
+              ),
+            ),
+          { concurrency: "unbounded", discard: true },
+        );
+        return (yield* Ref.get(scheduler)).helpers;
+      }).pipe(Effect.forkIn(scope));
       const startOnce = yield* Effect.cached(start);
       const started = startOnce.pipe(Effect.flatMap(Fiber.join));
       const affinity = yield* Ref.make(new Map<string, Helper>());
@@ -256,6 +277,36 @@ export const signingPoolLayer = (
         );
       });
 
+      const prepareBadgeInput = Effect.fnUntraced(function* (
+        bytes: Uint8Array,
+        input: PrepareComputeInput,
+      ) {
+        if (input.options.appearance.kind !== "badge" || input.badgePdf !== undefined) return input;
+        if (input.profile === undefined || input.signedAt === undefined) {
+          return yield* new LocalError({ code: "pdfPrepareFailed" });
+        }
+        const backend = yield* core.pipe(
+          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+        );
+        const report = yield* backend
+          .signatureFields(bytes)
+          .pipe(
+            Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+          );
+        const widget = yield* resolveWidget(report, input.options);
+        const size = displayedSize(report, widget);
+        if (size === undefined) return input;
+        const badgePdf = yield* renderBadge(
+          input.options.session,
+          size,
+          input.options.appearance,
+          input.profile,
+          input.signedAt,
+        );
+        const { profile: _profile, signedAt: _signedAt, ...rest } = input;
+        return { ...rest, badgePdf };
+      });
+
       return SignaturePool.of({
         size: count,
         available: started.pipe(Effect.map((all) => all.length)),
@@ -267,7 +318,6 @@ export const signingPoolLayer = (
               { concurrency: "unbounded", discard: true },
             ),
           ),
-          Effect.ignore,
         ),
         prepare: Effect.fnUntraced(function* (source, input) {
           if (computePlacement(source.revision.byteLength) === "local") {
@@ -276,29 +326,39 @@ export const signingPoolLayer = (
           if ((yield* Ref.get(retained)) + source.revision.byteLength > byteBudget) {
             return yield* local.prepare(source, input);
           }
+          yield* started;
           return yield* withHelper(undefined, (helper) => {
             if (helper === undefined) return local.prepare(source, input);
-            return answered(
-              helper,
-              Effect.gen(function* () {
-                const bytes = yield* source.revision.read;
-                yield* noteHelperHandoff(bytes.byteLength);
-                yield* Ref.update(affinity, (current) => new Map(current).set(source.key, helper));
-                const [, prepared] = yield* Effect.all(
-                  [
-                    adopt(helper, input.options.session),
-                    helper.client.HelperPrepare({ key: source.key, bytes, input }),
-                  ],
-                  { concurrency: 2 },
-                );
-                yield* noteHeld(source.key, source.revision.byteLength);
-                return prepared;
-              }),
-              forget(source.key).pipe(
-                Effect.andThen(dropHeld(source.key)),
-                Effect.andThen(local.prepare(source, input)),
-              ),
-            );
+            return Effect.gen(function* () {
+              const bytes = yield* source.revision.read;
+              const preparedInput = yield* prepareBadgeInput(bytes, input);
+              return yield* answered(
+                helper,
+                Effect.gen(function* () {
+                  yield* noteHelperHandoff(bytes.byteLength);
+                  yield* Ref.update(affinity, (current) =>
+                    new Map(current).set(source.key, helper),
+                  );
+                  const [, prepared] = yield* Effect.all(
+                    [
+                      adopt(helper, preparedInput.options.session),
+                      helper.client.HelperPrepare({
+                        key: source.key,
+                        bytes,
+                        input: preparedInput,
+                      }),
+                    ],
+                    { concurrency: 2 },
+                  );
+                  yield* noteHeld(source.key, source.revision.byteLength);
+                  return prepared;
+                }),
+                forget(source.key).pipe(
+                  Effect.andThen(dropHeld(source.key)),
+                  Effect.andThen(local.prepare(source, preparedInput)),
+                ),
+              );
+            });
           });
         }),
         sign: Effect.fnUntraced(function* (source, input) {

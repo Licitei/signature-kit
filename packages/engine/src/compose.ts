@@ -2,7 +2,12 @@ import { Effect, Schema, SchemaIssue } from "effect";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
 import { ComposeRuntime, composeSignatureBadge, renderComposition } from "./composition/runtime.js";
 import type { ComposeRuntimeService } from "./composition/runtime.js";
-import { ComposeOptionsSchema, DocumentSchema } from "./composition/schemas.js";
+import {
+  ComposeOptionsSchema,
+  DocumentSchema,
+  takeDecodedDocument,
+  takeDecodedOptions,
+} from "./composition/schemas.js";
 import type {
   ComposeDocument,
   ComposeNode,
@@ -356,46 +361,49 @@ export type { ComposeRuntimeService };
 
 const formatIssue = (issue: SchemaIssue.Issue) => SchemaIssue.makeFormatterDefault()(issue);
 
+const emptyOptions: ComposeOptions = {};
+
+const decodeOptions = (options: ComposeOptions) =>
+  options === emptyOptions || takeDecodedOptions(options)
+    ? Effect.succeed(options)
+    : Schema.decodeUnknownEffect(ComposeOptionsSchema, {
+        onExcessProperty: "error",
+      })(options).pipe(
+        Effect.mapError(
+          ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
+        ),
+      );
+
 export const composeWithRuntime = Effect.fn(function* (
   runtime: ComposeRuntimeService,
   document: ComposeDocument,
-  options: ComposeOptions = {},
+  options: ComposeOptions = emptyOptions,
 ) {
-  const tree = yield* Schema.decodeUnknownEffect(DocumentSchema, { onExcessProperty: "error" })(
-    document,
-  ).pipe(
-    Effect.mapError(
-      ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
-    ),
-  );
-  const settings = yield* Schema.decodeUnknownEffect(ComposeOptionsSchema, {
-    onExcessProperty: "error",
-  })(options).pipe(
-    Effect.mapError(
-      ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
-    ),
-  );
+  const tree = takeDecodedDocument(document)
+    ? document
+    : yield* Schema.decodeUnknownEffect(DocumentSchema, { onExcessProperty: "error" })(
+        document,
+      ).pipe(
+        Effect.mapError(
+          ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
+        ),
+      );
+  const settings = yield* decodeOptions(options);
   return yield* renderComposition(runtime, tree, settings, runtime.fonts);
 });
 
 export const composeDecoded = Effect.fn("composeDecoded")(function* (
   document: ComposeDocument,
-  options: ComposeOptions = {},
+  options: ComposeOptions = emptyOptions,
 ) {
   const runtime = yield* ComposeRuntime;
-  const settings = yield* Schema.decodeUnknownEffect(ComposeOptionsSchema, {
-    onExcessProperty: "error",
-  })(options).pipe(
-    Effect.mapError(
-      ({ issue }) => new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) }),
-    ),
-  );
+  const settings = yield* decodeOptions(options);
   return yield* renderComposition(runtime, document, settings, runtime.fonts);
 });
 
 export const compose = Effect.fn(function* (
   document: ComposeDocument,
-  options: ComposeOptions = {},
+  options: ComposeOptions = emptyOptions,
 ) {
   const runtime = yield* ComposeRuntime;
   return yield* composeWithRuntime(runtime, document, options);

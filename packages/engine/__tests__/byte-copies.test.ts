@@ -172,7 +172,7 @@ it.effect("prepares a checkpointed revision without joining or re-reading its by
     const cold = yield* documents.open(source, { warmCheckpoint: false });
     const beforeCold = yield* counts;
     const coldPreparation = yield* signatures.prepare(cold, signingOptions(session));
-    expect((yield* counts).get("documentJoin")).toBe((beforeCold.get("documentJoin") ?? 0) + 1);
+    expect((yield* counts).get("documentJoin")).toBe(beforeCold.get("documentJoin"));
     yield* signatures.release(coldPreparation.preparationId);
     const revision = yield* documents.open(source);
     const stored = yield* documents[loadRevision](revision.handle);

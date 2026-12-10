@@ -158,15 +158,6 @@ export class PdfCore extends Context.Service<PdfCore, PdfCoreService>()(
   "@signature-kit/engine/PdfCore",
 ) {}
 
-export class PdfCoreModule extends Context.Service<PdfCoreModule, WebAssembly.Module>()(
-  "@signature-kit/engine/PdfCoreModule",
-) {}
-
-export class PdfCoreModuleLoader extends Context.Service<
-  PdfCoreModuleLoader,
-  Effect.Effect<WebAssembly.Module, PdfCoreError>
->()("@signature-kit/engine/PdfCoreModuleLoader") {}
-
 export class SigningModuleLoader extends Context.Service<
   SigningModuleLoader,
   Effect.Effect<WebAssembly.Module, PdfCoreError>

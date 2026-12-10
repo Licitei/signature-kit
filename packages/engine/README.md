@@ -33,7 +33,7 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 - `@signature-kit/engine/wasm/config` — `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreErrorMessages`, and the inspection and signing schemas.
 - `@signature-kit/engine/wasm/tool-schemas` — option and result schemas for text, tables, rendering, optimization, lazy loading, editing, merge, transform, split, creation and fonts.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
-- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates the tools engine `signature-kit.wasm` when the layer is built. `pdfCoreModuleLoaderBrowserLayer` starts `fetch` and `WebAssembly.compileStreaming` of the tools engine in the background. `workerModuleLoaderLayer` compiles the tools engine, and also the signing engine when that worker starts helpers. `@signature-kit/engine/wasm/signing-browser` is the signing engine `signature-kit-signing.wasm`: `signingWorkerModuleLoaderLayer` compiles it in the background and shares that module with signing helpers. None of these block the handshake, and instantiation stays on the first PDF operation. Every loader falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
+- `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates the tools engine `signature-kit.wasm` when the layer is built. `workerModuleLoaderLayer` compiles the tools engine in the background, and also compiles the signing engine lazily when that worker starts helpers. `@signature-kit/engine/wasm/signing-browser` is the signing engine `signature-kit-signing.wasm`: `signingWorkerModuleLoaderLayer` compiles it in the background and shares that module with signing helpers. None of these block the handshake, and instantiation stays on the first PDF operation. Every loader falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
 - `@signature-kit/engine/wasm/promise` — `loadPdfCoreBrowser()` and `createPdfCoreClient(module)`: the same operations as `PdfCore`, returning Promises.
 - `@signature-kit/engine/wasm/node` — `loadPdfCoreNode()`: reads `signature-kit.wasm` next to the module with `node:fs` and returns the Promise client.
@@ -168,7 +168,7 @@ Unknown node types fall back to their children.
 - These nodes run in the separate `compose-full.wasm` engine, loaded on demand. The signing engine does not include them, so a signature badge cannot contain them.
 - `QrCode(data, { errorCorrection })` writes QR Codes in byte, alphanumeric or numeric mode at levels L, M, Q and H. Non-ASCII text is marked with ECI UTF-8. `Barcode(data, { symbology })` writes Code 128, EAN-13 (it computes the check digit for the printed text) and ITF.
 
-`@signature-kit/engine/pdf-graphics` exposes the same components as Effect UI view functions (`Chart(h, spec)`, `KpiTile(h, spec)`, `Sparkline`, `QrCode`, `Barcode`). `pdf-ui` adds `h.svg.source(svg)` and `h.code.symbology(...).data(...)` leaf elements.
+`pdf-ui` adds `h.svg.source(svg)` and `h.code.symbology(...).data(...)` leaf elements, and `h.fragment.nodes([...])` embeds any `graphics` node directly.
 
 ### Letterheads
 

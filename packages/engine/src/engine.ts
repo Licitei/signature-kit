@@ -28,9 +28,11 @@ import type {
 } from "./wasm/pdf-signing-core.js";
 import {
   Array as Arr,
+  Cache,
   Context,
   Duration,
   Effect,
+  Exit,
   HashMap,
   Function,
   Layer,
@@ -163,7 +165,7 @@ const materialize = (
     : { bytes: joinBytes(parts), kind: "documentJoin" };
 };
 
-const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
+const documentsLayer = (instanceId: InstanceId) =>
   Layer.effect(
     Documents,
     Effect.gen(function* () {
@@ -174,8 +176,6 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
       const core =
         Option.getOrUndefined(yield* Effect.serviceOption(SigningPdfCore)) ??
         (directCore === undefined ? undefined : Effect.succeed(directCore));
-      const scope = yield* Effect.scope;
-      const warm = yield* Semaphore.make(1);
       const documents = yield* Ref.make<HashMap.HashMap<Handle, RevisionBytes> | undefined>(
         HashMap.empty(),
       );
@@ -249,9 +249,7 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
         }),
         [loadRevision]: load,
         open: Effect.fn(
-          function* (bytes, options: boolean | DocumentOpenOptions = true) {
-            const warmCheckpoint =
-              typeof options === "boolean" ? options : options.warmCheckpoint !== false;
+          function* (bytes, options: boolean | DocumentOpenOptions = {}) {
             const transfer = typeof options === "boolean" ? false : options.transfer === true;
             const owned = transfer && isDedicatedBuffer(bytes);
             const stored = owned ? bytes : new Uint8Array(bytes);
@@ -259,13 +257,7 @@ const documentsLayer = (instanceId: InstanceId, defaultHash: A1Hash) =>
             const parts = [stored];
             const byteLength = stored.byteLength;
             const hash = yield* makeRevisionHash(core, digest, parts, byteLength);
-            const revision = yield* store({ parts, byteLength, hash });
-            if (warmCheckpoint && hash.worthCheckpointing) {
-              yield* warm
-                .withPermit(load(revision.handle).pipe(Effect.andThen(hash.state(defaultHash))))
-                .pipe(Effect.delay(Duration.millis(1)), Effect.ignore, Effect.forkIn(scope));
-            }
-            return revision;
+            return yield* store({ parts, byteLength, hash });
           },
           (effect, bytes) =>
             effect.pipe(
@@ -508,7 +500,7 @@ export const localRuntimeLayer = (options: RuntimeOptions = {}) =>
       Effect.map((instanceId) =>
         Layer.mergeAll(
           Layer.succeed(LocalRuntime, { instanceId }),
-          documentsLayer(instanceId, options.a1Hash ?? "sha256"),
+          documentsLayer(instanceId),
           a1SessionsLayer(options.a1Hash ?? "sha256"),
         ),
       ),
@@ -526,7 +518,7 @@ export type PdfLayout = Pick<PdfCoreInspection, "pages" | "text" | "graphics"> &
 };
 
 export type PdfRevision = {
-  readonly [prefersCheckpoint]: boolean;
+  readonly [prefersCheckpoint]: (hash: A1Hash) => Effect.Effect<boolean>;
   readonly read: Effect.Effect<Uint8Array<ArrayBuffer>>;
   readonly byteLength: number;
   readonly digest: (
@@ -641,30 +633,48 @@ export const pdfEngineLayer = Layer.effectContext(
             ),
           ),
         );
+        const layouts = yield* Cache.makeWith(
+          (key: string) => {
+            const pageIndexes =
+              key === "all" ? undefined : key === "" ? [] : key.split(",").map(Number);
+            return core.pipe(
+              Effect.flatMap((backend) =>
+                backend.inspect(bytes(), { links: false, text: true, graphics: true, pageIndexes }),
+              ),
+              Effect.map(({ pages, text, graphics }) => ({
+                pages,
+                text,
+                graphics,
+                textLimited: false,
+              })),
+              Effect.mapError(
+                ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
+              ),
+              Effect.catchIf(
+                ({ pdfCode }) => pdfCode === PdfCoreErrorCodeValue.limitExceeded,
+                () =>
+                  Effect.map(inspection, ({ pages }) => ({
+                    pages,
+                    text: [],
+                    graphics: [],
+                    textLimited: true,
+                  })),
+              ),
+            );
+          },
+          {
+            capacity: 64,
+            timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+          },
+        );
         const layout: PdfRevision["layout"] = (pageIndexes) =>
-          core.pipe(
-            Effect.flatMap((backend) =>
-              backend.inspect(bytes(), { links: false, text: true, graphics: true, pageIndexes }),
-            ),
-            Effect.map(({ pages, text, graphics }) => ({
-              pages,
-              text,
-              graphics,
-              textLimited: false,
-            })),
-            Effect.mapError(
-              ({ code }) => new LocalError({ code: "pdfInspectFailed", pdfCode: code }),
-            ),
-            Effect.catchIf(
-              ({ pdfCode }) => pdfCode === PdfCoreErrorCodeValue.limitExceeded,
-              () =>
-                Effect.map(inspection, ({ pages }) => ({
-                  pages,
-                  text: [],
-                  graphics: [],
-                  textLimited: true,
-                })),
-            ),
+          Cache.get(
+            layouts,
+            pageIndexes === undefined
+              ? "all"
+              : Array.from(new Set(pageIndexes))
+                  .sort((left, right) => left - right)
+                  .join(","),
           );
         const digest: PdfRevision["digest"] = (hash, before, after) =>
           source.hash.update(
@@ -702,7 +712,8 @@ export const pdfEngineLayer = Layer.effectContext(
         };
 
         return {
-          [prefersCheckpoint]: source.hash.worthCheckpointing,
+          [prefersCheckpoint]: (hash: A1Hash) =>
+            Effect.map(source.hash.ready(hash), (state) => state !== undefined),
           byteLength,
           read: Effect.sync(() => joinBytes(parts)),
           view,

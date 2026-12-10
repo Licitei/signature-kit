@@ -54,7 +54,7 @@ Delivery order is fixed:
 - Document generation has three layers. The compose IR (`compose`) is a Schema
   contract that `crates/compose` lays out in `compose.wasm`. `rich-text`,
   `fonts`, `letterheads` and `graphics` (charts, SVG, codes) are UI-free
-  helpers on that IR. `pdf-ui`, `pdf-blocks`, `pdf-graphics` and
+  helpers on that IR. `pdf-ui`, `pdf-blocks` and
   `pdf-letterheads` are the Effect UI vocabulary, view functions and
   letterhead designs. They lower a prerendered element tree to the
   IR, and only they import `@effect/ui`. Bundled fonts beyond Plex Sans load
@@ -124,8 +124,8 @@ Delivery order is fixed:
 - RPC is Effect `RpcGroup` with Schema-encoded requests, typed errors and a
   protocol version handshake. Abrupt worker death surfaces as a typed failure;
   orderly shutdown drains in-flight work.
-- Batches use `@typeonce/effect-machine` (`Machine.start`, local runtime) for the
-  batch state machine, `Queue.bounded` for admission with a separate byte budget,
+- Batches use an exhaustive `BatchState` transition table over a `Ref` for the
+  batch lifecycle, `Queue.bounded` for admission with a separate byte budget,
   and a `Stream` of `{ snapshot, seq }` events per observer.
 - Telemetry: Effect spans across UI → RPC → worker → queue → WASM → crypto, with
   an attribute allowlist (no document bytes, file names, CPF/CNPJ, fingerprints,
