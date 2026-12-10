@@ -1025,7 +1025,7 @@ const unreadableReport = (
 
 const validatePdf = Effect.fn("validation.validate")(function* (
   pdf: Uint8Array,
-  source: Effect.Effect<Parameters<typeof readVerification>[0], unknown>,
+  source: Effect.Effect<Option.Option<Parameters<typeof readVerification>[0]>>,
   checkpoint: Parameters<typeof readVerification>[4],
   input: unknown,
   services: VerificationServices,
@@ -1043,7 +1043,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   }
   const validatedAt = options.at ?? new Date(yield* Clock.currentTimeMillis);
   const sha256 = Hex.encode(yield* services.digest.digest(Digest.sha256, pdf).pipe(Effect.orDie));
-  const signing = yield* source.pipe(Effect.option);
+  const signing = yield* source;
   if (Option.isNone(signing)) {
     return unreadableReport(sha256, pdf.byteLength, validatedAt, options.mode, store);
   }
@@ -1221,7 +1221,7 @@ export const documentValidationLayer = Layer.effect(
     const unreadable = (pdf: Uint8Array, options: ValidationOptions) =>
       validatePdf(
         pdf,
-        Effect.fail("unreadable"),
+        Effect.succeedNone,
         undefined,
         options,
         services,
@@ -1239,7 +1239,7 @@ export const documentValidationLayer = Layer.effect(
         .withRevision(revision, (source) =>
           validatePdf(
             pdf,
-            source.signing,
+            source.signing.pipe(Effect.option),
             bytes.hash.checkpoint,
             options,
             services,
