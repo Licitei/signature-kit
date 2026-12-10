@@ -77,7 +77,7 @@ describe("tool pages", () => {
     const verify = await render("/verificar-assinatura-pdf");
     expect(verify).toContain('data-tool="verify"');
     expect(verify).toContain("https://validar.iti.gov.br");
-    expect(verify).toContain("não valida a cadeia da ICP-Brasil");
+    expect(verify).toContain("precisa de um servidor ou proxy");
     const certificate = await render("/ler-certificado-pfx");
     expect(certificate).toContain('data-tool="certificate"');
     expect(certificate).toContain('id="tool-certificate-password"');

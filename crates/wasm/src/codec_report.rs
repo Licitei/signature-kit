@@ -240,7 +240,7 @@ fn chain(
         }
         Err(error) => {
             out.u32(PATH_FAILED);
-            out.text(error.as_str());
+            out.text(error.code());
         }
     }
     Ok(())

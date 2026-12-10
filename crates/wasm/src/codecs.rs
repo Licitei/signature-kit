@@ -11,7 +11,7 @@ use signature_kit_crypto::hash::Hash;
 use signature_kit_der as der;
 use signature_kit_pkcs12::{self as pkcs12, Password};
 use signature_kit_x509::{
-    self as x509, BrazilianIdentity, Certificate, Info, NameSummary, PublicKey,
+    self as x509, BrazilianIdentity, Certificate, Curve, Info, NameSummary, PublicKey,
 };
 
 use crate::codec_report::signed_data;
@@ -355,7 +355,51 @@ fn x509_info(der: &[u8]) -> Result<Output, Fail> {
     out.text(identity.holder_kind.as_str());
     out.optional_bytes(identity.cpf.as_deref().map(str::as_bytes));
     out.optional_bytes(identity.cnpj.as_deref().map(str::as_bytes));
+    if let Ok(certificate) = Certificate::parse(der) {
+        out.flag(true);
+        x509_profile(&mut out, &certificate);
+    } else {
+        out.flag(false);
+    }
     Ok(out)
+}
+
+fn x509_profile(out: &mut Output, certificate: &Certificate<'_>) {
+    out.text(&certificate.signature_algorithm_id.oid.to_string());
+    let (kind, bits) = match certificate.spki.key {
+        PublicKey::Rsa { modulus_bits } => (1, modulus_bits),
+        PublicKey::Ec { curve: Curve::P256 } => (2, 256),
+        PublicKey::Ec { curve: Curve::P384 } => (2, 384),
+        PublicKey::Ec { curve: Curve::P521 } => (2, 521),
+        PublicKey::Ec { .. } | PublicKey::Unsupported | _ => (0, 0),
+    };
+    out.u32(kind);
+    out.u32(bits);
+    let extensions = &certificate.extensions;
+    let policies: Vec<String> = extensions
+        .certificate_policies
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    out.list(&policies, |writer, oid| writer.text(oid));
+    let access = &extensions.authority_info_access;
+    out.list(&access.ocsp, |writer, uri| writer.bytes(uri));
+    out.list(&access.ca_issuers, |writer, uri| writer.bytes(uri));
+    out.list(&extensions.crl_distribution_points, |writer, uri| {
+        writer.bytes(uri);
+    });
+    out.flag(extensions.key_usage.is_some());
+    out.u32(
+        extensions
+            .key_usage
+            .map_or(0, |usage| u32::from(usage.bits())),
+    );
+    out.flag(
+        extensions
+            .basic_constraints
+            .is_some_and(|constraints| constraints.ca),
+    );
+    out.flag(certificate.is_self_issued());
 }
 
 /// # Safety

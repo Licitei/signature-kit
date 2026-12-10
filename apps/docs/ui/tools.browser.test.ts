@@ -7,6 +7,7 @@ import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import imagesPdfUrl from "../../../crates/pdf/tests/fixtures/pdf/render/images.pdf?inline";
 import twoPagePdfUrl from "../../../crates/pdf/tests/fixtures/pdf/markdown-page-continue.pdf?inline";
 import samplePhotoUrl from "../public/photos/canteiro-de-obras.webp?inline";
+import cosignedPdfUrl from "../../../tooling/testing/fixtures/cosign/cosigned.pdf?inline";
 import { App } from "./App";
 import { AppRoute } from "./routes";
 
@@ -113,6 +114,64 @@ it("reads an A1 certificate and toggles the password visibility", async () => {
       yield* click(submit);
       yield* query(host, '[data-tool="certificate"][data-state="done"]');
       yield* query(host, '[data-certificate-card="back"]');
+    }),
+  );
+}, 55000);
+
+it("validates a co-signed PDF and offers the report and each signed version", async () => {
+  await scenario("/verificar-assinatura-pdf", (host) =>
+    Effect.gen(function* () {
+      yield* readyTool(host, "verify");
+      const source = yield* load(cosignedPdfUrl);
+      const input = yield* query<HTMLInputElement>(host, "#tool-verify-pdf");
+      yield* choose(input, pdfFile(source, "contrato.pdf"));
+      const verdict = yield* query<HTMLElement>(host, "[data-validation-verdict]");
+      expect(verdict.dataset.validationVerdict).toBe("indeterminate");
+      expect(verdict.textContent).toContain("Validação indeterminada");
+      const cards = host.querySelectorAll<HTMLElement>("[data-signature-card]");
+      expect(cards).toHaveLength(2);
+      expect([...cards].map((card) => card.dataset.signatureStatus)).toEqual([
+        "indeterminate",
+        "indeterminate",
+      ]);
+      expect(host.querySelectorAll("[data-revision]").length).toBeGreaterThanOrEqual(3);
+
+      yield* query(host, '[data-validation-viewer="0"] [data-signature-highlight="0"]');
+      const show = yield* query<HTMLElement>(host, '[data-show-signature="1"]');
+      yield* click(show);
+      yield* query(host, '[data-validation-viewer="1"] [data-signature-highlight="1"]');
+
+      const copies = yield* Effect.forEach([0, 1], (index) =>
+        query<HTMLAnchorElement>(
+          host,
+          `[data-signature-card="${index}"] [data-download="contrato-assinatura-${index + 1}.pdf"]`,
+        ).pipe(Effect.flatMap((link) => fetchBytes(link.href))),
+      );
+      for (const copy of copies) expect(header(copy.bytes)).toBe("%PDF-");
+      expect(copies[0]?.bytes.byteLength).toBeLessThan(copies[1]?.bytes.byteLength ?? 0);
+      expect(copies[1]?.bytes.byteLength).toBe(source.byteLength);
+      expect(copies[0]?.bytes).toEqual(source.slice(0, copies[0]?.bytes.byteLength));
+
+      const report = yield* query<HTMLAnchorElement>(
+        host,
+        '[data-validation-report="done"] [data-download="contrato-relatorio-de-validacao.pdf"]',
+      );
+      const reportPdf = yield* fetchBytes(report.href);
+      expect(reportPdf.type).toBe("application/pdf");
+      expect(header(reportPdf.bytes)).toBe("%PDF-");
+    }),
+  );
+}, 55000);
+
+it("rejects a file that is not a PDF before validating", async () => {
+  await scenario("/verificar-assinatura-pdf", (host) =>
+    Effect.gen(function* () {
+      yield* readyTool(host, "verify");
+      const input = yield* query<HTMLInputElement>(host, "#tool-verify-pdf");
+      yield* choose(input, new File(["texto"], "nota.txt", { type: "text/plain" }));
+      const problem = yield* query<HTMLElement>(host, "#tool-verify-problem");
+      expect(problem.textContent).toContain("Escolha um arquivo PDF.");
+      expect(host.querySelector("[data-validation-verdict]")).toBeNull();
     }),
   );
 }, 55000);

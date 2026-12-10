@@ -14,6 +14,10 @@ export class EvidenceFetcher extends Context.Service<
       url: string,
       timeoutMillis?: number,
     ) => Effect.Effect<Uint8Array, EvidenceFetchError>;
+    readonly certificate: (
+      url: string,
+      timeoutMillis?: number,
+    ) => Effect.Effect<Uint8Array, EvidenceFetchError>;
     readonly timestamp: (
       url: string,
       request: Uint8Array,

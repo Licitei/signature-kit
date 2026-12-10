@@ -51,6 +51,22 @@
       "types": "./dist/pdf-verification.d.ts",
       "import": "./dist/pdf-verification.js"
     },
+    "./document-validation": {
+      "types": "./dist/document-validation.d.ts",
+      "import": "./dist/document-validation.js"
+    },
+    "./validation-presentation": {
+      "types": "./dist/validation-presentation.d.ts",
+      "import": "./dist/validation-presentation.js"
+    },
+    "./verification-link": {
+      "types": "./dist/verification-link.d.ts",
+      "import": "./dist/verification-link.js"
+    },
+    "./pdf-validation-report": {
+      "types": "./dist/pdf-validation-report.d.ts",
+      "import": "./dist/pdf-validation-report.js"
+    },
     "./signature-compute": {
       "types": "./dist/signature-compute.d.ts",
       "import": "./dist/signature-compute.js"
