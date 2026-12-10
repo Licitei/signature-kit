@@ -9,7 +9,7 @@
 use core::array;
 
 use crate::jpeg_dct::{Divisor, divisors, forward};
-use crate::jpeg_decode::{Block, ColorTransform, Decoder, Plane};
+use crate::jpeg_decode::{Block, ColorTransform, Decoder, Plane, has_stuffed_byte};
 use crate::jpeg_huffman::Histogram;
 use crate::jpeg_tables::{CHROMA_AC, CHROMA_DC, CHROMA_QUANT, LUMA_AC, LUMA_DC, LUMA_QUANT};
 
@@ -67,6 +67,35 @@ impl Writer {
     fn bits(&mut self, value: u32, length: u32) {
         self.register = (self.register << length) | u64::from(value);
         self.count += length;
+        if self.count >= 32 {
+            self.count -= 32;
+            let [b0, b1, b2, b3, ..] = (self.register >> self.count).to_le_bytes();
+            let bytes = [b3, b2, b1, b0];
+            if has_stuffed_byte(bytes) {
+                for byte in bytes {
+                    self.bytes.push(byte);
+                    if byte == 255 {
+                        self.bytes.push(0);
+                    }
+                }
+            } else {
+                self.bytes.extend_from_slice(&bytes);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Option<Vec<u8>> {
+        self.flush_bytes();
+        let padding = (8 - self.count) & 7;
+        if padding != 0 {
+            self.bits((1 << padding) - 1, padding);
+            self.flush_bytes();
+        }
+        self.bytes.extend_from_slice(&[255, 217]);
+        (self.bytes.len() < self.limit).then_some(self.bytes)
+    }
+
+    fn flush_bytes(&mut self) {
         while self.count >= 8 {
             self.count -= 8;
             let byte = (self.register >> self.count).to_le_bytes()[0];
@@ -75,13 +104,6 @@ impl Writer {
                 self.bytes.push(0);
             }
         }
-    }
-
-    fn finish(mut self) -> Option<Vec<u8>> {
-        let padding = (8 - self.count) & 7;
-        self.bits((1 << padding) - 1, padding);
-        self.bytes.extend_from_slice(&[255, 217]);
-        (self.bytes.len() < self.limit).then_some(self.bytes)
     }
 
     fn segment(&mut self, marker: u8, data: &[u8]) -> Option<()> {
@@ -215,11 +237,22 @@ impl Encoder {
     }
 
     pub(crate) fn row(&mut self, planes: &[Plane], available: &[&[u8]]) -> Option<()> {
+        let mut last_rows = [0_usize; 3];
+        for ((slot, plane), samples) in last_rows.iter_mut().zip(planes).zip(available) {
+            *slot = samples.len() / plane.width - 1;
+        }
         for column in 0..self.mcu_columns {
             for (index, (plane, samples)) in planes.iter().zip(available).enumerate() {
+                let last_row = last_rows[index];
                 for y in 0..plane.vertical {
                     for x in 0..plane.horizontal {
-                        let block = pixels(samples, plane.width, column * plane.horizontal + x, y);
+                        let block = pixels(
+                            samples,
+                            plane.width,
+                            last_row,
+                            column * plane.horizontal + x,
+                            y,
+                        );
                         let coefficients =
                             forward(&block, &self.components[usize::from(index != 0)].divisors);
                         self.write_block(index, &coefficients)?;
@@ -255,8 +288,16 @@ impl Encoder {
         counts: SymbolCounts,
     ) -> Option<Self> {
         let luma = planes.first()?;
+        let initial_capacity = luma
+            .width
+            .saturating_mul(luma.height)
+            .checked_div(4)
+            .unwrap_or_default()
+            .clamp(256, limit.min(256 * 1024));
+        let mut initial_bytes = Vec::with_capacity(initial_capacity);
+        initial_bytes.extend_from_slice(&[255, 216]);
         let mut writer = Writer {
-            bytes: vec![255, 216],
+            bytes: initial_bytes,
             count: 0,
             register: 0,
             limit,
@@ -370,13 +411,22 @@ impl Encoder {
     }
 }
 
-fn pixels(samples: &[u8], stride: usize, x: usize, y: usize) -> [u8; 64] {
+fn pixels(samples: &[u8], stride: usize, last_row: usize, x: usize, y: usize) -> [u8; 64] {
     let mut output = [0; 64];
-    let last_row = samples.len() / stride - 1;
-    let start = (x * 8).min(stride - 1);
-    let width = (stride - start).min(8);
+    let start = x * 8;
+    let base_row = y * 8;
+    if start + 8 <= stride && base_row + 7 <= last_row {
+        let mut source = base_row * stride + start;
+        for row in output.as_chunks_mut::<8>().0 {
+            row.copy_from_slice(&samples[source..source + 8]);
+            source += stride;
+        }
+        return output;
+    }
+    let clamped_start = start.min(stride - 1);
+    let width = (stride - clamped_start).min(8);
     for (index, row) in output.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-        let source = (y * 8 + index).min(last_row) * stride + start;
+        let source = (base_row + index).min(last_row) * stride + clamped_start;
         row[..width].copy_from_slice(&samples[source..source + width]);
         let edge = row[width - 1];
         row[width..].fill(edge);

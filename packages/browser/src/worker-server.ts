@@ -1,17 +1,55 @@
-import { Effect, Layer, Option, Semaphore } from "effect";
+import { Context, Effect, Layer, Option, ScopedCache, Semaphore } from "effect";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { compose } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
 import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
 import { LocalRpcs, LocalError, LocalTelemetry, ToolsRpcs } from "@signature-kit/engine/rpc";
+import type { Handle } from "@signature-kit/engine/rpc";
 import { withQueueTiming } from "@signature-kit/engine/telemetry";
-import { paintDisplayList, prepareDisplayListImages } from "./canvas.js";
+import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages } from "./canvas.js";
+import type { DisplayListImageCache } from "./canvas.js";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { codecsPrefetchBrowserLayer } from "@signature-kit/engine/wasm/signing-browser";
-import { localWorkerRuntime } from "./signing-worker-server.js";
+import { localWorkerRuntime, signingHandlersLayer } from "./signing-worker-server.js";
 import type { LocalWorkerOptions } from "./signing-worker-server.js";
+
+const MAX_CACHED_IMAGE_DOCUMENTS = 8;
+
+class DocumentImageCaches extends Context.Service<
+  DocumentImageCaches,
+  {
+    readonly forDocument: (handle: Handle) => Effect.Effect<DisplayListImageCache>;
+    readonly release: (handle: Handle) => Effect.Effect<void>;
+  }
+>()("@signature-kit/browser/DocumentImageCaches") {}
+
+const documentImageCachesLayer = Layer.effectContext(
+  Effect.gen(function* () {
+    const documents = yield* Documents;
+    const caches = yield* ScopedCache.makeWith({
+      capacity: MAX_CACHED_IMAGE_DOCUMENTS,
+      lookup: (_handle: Handle) => makeDisplayListImageCache().pipe(Effect.orDie),
+    });
+    const service = DocumentImageCaches.of({
+      forDocument: (handle) => ScopedCache.get(caches, handle),
+      release: (handle) => ScopedCache.invalidate(caches, handle),
+    });
+    return Context.make(DocumentImageCaches, service).pipe(
+      Context.add(
+        Documents,
+        Documents.of({
+          ...documents,
+          release: (handle) =>
+            documents
+              .release(handle)
+              .pipe(Effect.andThen(service.release(handle)), Effect.uninterruptible),
+        }),
+      ),
+    );
+  }),
+);
 
 type ViewerHandlers = RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof ToolsRpcs>>;
 
@@ -19,6 +57,7 @@ const viewerHandlers = Effect.gen(function* () {
   const documents = yield* Documents;
   const pdf = yield* PdfEngine;
   const verification = yield* PdfVerification;
+  const imageCaches = yield* DocumentImageCaches;
   const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
   const raster = withQueueTiming(yield* Semaphore.make(1), telemetry, "local.queue.raster");
   return {
@@ -51,7 +90,8 @@ const viewerHandlers = Effect.gen(function* () {
           if (context === null) return yield* new LocalError({ code: "canvasUnavailable" });
           context.fillStyle = "#ffffff";
           context.fillRect(0, 0, width, height);
-          yield* prepareDisplayListImages(list).pipe(
+          const imageCache = yield* imageCaches.forDocument(input.handle);
+          yield* prepareDisplayListImages(list, imageCache).pipe(
             Effect.flatMap((images) => paintDisplayList(context, list, images)),
             Effect.mapError(
               ({ code }) => new LocalError({ code: "pdfRenderFailed", pdfCode: code }),
@@ -80,7 +120,11 @@ export const localWorker = (options: LocalWorkerOptions = {}) =>
     RpcServer.layer(LocalRpcs, {
       spanPrefix: "local.worker",
       disableTracing: options.tracing !== true,
-    }).pipe(Layer.provide(viewerHandlersLayer)),
+    }).pipe(
+      Layer.provide(viewerHandlersLayer),
+      Layer.provide(signingHandlersLayer),
+      Layer.provide(documentImageCachesLayer),
+    ),
     options,
     workerModuleLoaderLayer(
       options.createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0,

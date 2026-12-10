@@ -2192,43 +2192,50 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
     scale: f64,
 ) -> *mut u8 {
     finish(LAZY_DOCUMENTS.with(|documents| {
-        let all = documents.borrow();
+        let mut all = documents.borrow_mut();
         let lazy = all
-            .iter()
+            .iter_mut()
             .find(|(id, _)| *id == handle)
             .map(|(_, document)| document)
             .ok_or_else(|| Failure::invalid("invalid lazy handle"))?;
         let limits = lazy_limits(profile);
-        let payload = lazy.execute(&limits, |document, pages| match profile {
-            0 => encode_text(&layout::opened_text(
-                document,
-                pages,
-                &limits,
-                TextOptions {
-                    markdown: flags & FLAG_MARKDOWN != 0,
-                    drop_running: flags & FLAG_DROP_RUNNING != 0,
-                    merge_across_pages: flags & FLAG_MERGE_TABLES != 0,
-                },
-            )?),
-            1 => encode_tables(&layout::opened_tables(
-                document,
-                pages,
-                &limits,
-                if flags & FLAG_MERGE_TABLES != 0 {
-                    layout::TableMerge::AcrossPages
-                } else {
-                    layout::TableMerge::PerPage
-                },
-                if flags & FLAG_DROP_RUNNING != 0 {
-                    layout::RunningContent::Drop
-                } else {
-                    layout::RunningContent::Keep
-                },
-            )?),
-            2 => encode_render(&render::opened_render(document, pages, scale, &limits)?),
-            3 => encode_diagnostics(&diagnostics::opened_diagnostics(document, pages, &limits)?),
-            _ => Err(Failure::invalid("invalid lazy profile")),
-        })?;
+        let payload = if profile == 2 {
+            lazy.render(scale, &limits)?
+                .map(|pages| encode_render(&pages))
+                .transpose()?
+        } else {
+            lazy.execute(&limits, |document, pages| match profile {
+                0 => encode_text(&layout::opened_text(
+                    document,
+                    pages,
+                    &limits,
+                    TextOptions {
+                        markdown: flags & FLAG_MARKDOWN != 0,
+                        drop_running: flags & FLAG_DROP_RUNNING != 0,
+                        merge_across_pages: flags & FLAG_MERGE_TABLES != 0,
+                    },
+                )?),
+                1 => encode_tables(&layout::opened_tables(
+                    document,
+                    pages,
+                    &limits,
+                    if flags & FLAG_MERGE_TABLES != 0 {
+                        layout::TableMerge::AcrossPages
+                    } else {
+                        layout::TableMerge::PerPage
+                    },
+                    if flags & FLAG_DROP_RUNNING != 0 {
+                        layout::RunningContent::Drop
+                    } else {
+                        layout::RunningContent::Keep
+                    },
+                )?),
+                3 => {
+                    encode_diagnostics(&diagnostics::opened_diagnostics(document, pages, &limits)?)
+                }
+                _ => Err(Failure::invalid("invalid lazy profile")),
+            })?
+        };
         lazy_payload(lazy, payload)
     }))
 }
