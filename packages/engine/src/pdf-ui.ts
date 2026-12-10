@@ -18,7 +18,7 @@ import type {
   VectorShape,
 } from "./compose.js";
 import { ComposeError } from "./composition/config.js";
-import type { ErrorCorrection, Symbology } from "./composition/config.js";
+import type { ErrorCorrection, Symbology } from "./composition/schemas.js";
 import { withFonts } from "./fonts.js";
 
 export class PdfVoid<
@@ -328,6 +328,7 @@ export type Tags<Msg> = {
   readonly photo: PhotoElement<Msg>;
   readonly anchor: AnchorElement<Msg, never, "anchor">;
   readonly signature: AnchorElement<Msg, never, "signature">;
+  readonly rubric: AnchorElement<Msg, never, "rubric">;
   readonly shape: ShapeElement<Msg>;
   readonly svg: SvgElement<Msg>;
   readonly code: CodeElement<Msg>;
@@ -388,6 +389,7 @@ const tags: Tags<never> = {
   photo: new PhotoElement("photo"),
   anchor: new AnchorElement("anchor"),
   signature: new AnchorElement("signature"),
+  rubric: new AnchorElement("rubric"),
   shape: new ShapeElement("shape"),
   svg: new SvgElement("svg"),
   code: new CodeElement("code"),
@@ -620,6 +622,8 @@ const lower = (
           field: node.tag === "signature",
           style: node.tag === "signature" ? { height: 48, ...style } : style,
         };
+      case "rubric":
+        return { kind: "rubric", name: props.name, style: { height: 22, ...style } };
       case "pageBreak":
         return { kind: "pageBreak", style: {} };
       case "columns":

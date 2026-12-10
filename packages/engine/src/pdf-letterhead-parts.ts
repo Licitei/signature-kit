@@ -135,6 +135,8 @@ export type Frame<M> = {
   readonly bands: ReadonlyArray<View.Content<M>>;
 };
 
+export type ArtZone = { readonly hero: number; readonly foot: number };
+
 export const WIDE = 595.28;
 export const TALL = 841.89;
 export const BLACK = "#000000";

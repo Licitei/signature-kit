@@ -70,6 +70,7 @@ export const signingHandlersLayer = SigningRpcs.toLayer(
       PdfPrepareDocumentTimestamp: ({ revision }) => signatures.prepareDocumentTimestamp(revision),
       PdfAddDocumentTimestamp: ({ revision, token }) =>
         signatures.addDocumentTimestamp(revision, token),
+      PdfStampFacts: ({ session }) => signatures.stampFacts(session),
       PdfPrepare: ({ revision, options }) => signatures.prepare(revision, options),
       PdfConfirm: ({ preparationId }) => signatures.confirm(preparationId),
       PdfRelease: ({ preparationId }) => signatures.release(preparationId),

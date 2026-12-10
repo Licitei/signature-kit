@@ -12,8 +12,11 @@ import { nearestFace } from "./composition/encode.js";
 export const FontFamily = Schema.Literals(["Plex Sans", "Plex Serif", "Plex Mono", "Geist"]);
 export type FontFamily = typeof FontFamily.Type;
 
+export const ScriptFamily = Schema.Literals(["Sacramento", "Mr Dafoe"]);
+export type ScriptFamily = typeof ScriptFamily.Type;
+
 export const FontFace = Schema.Struct({
-  family: FontFamily,
+  family: Schema.Union([FontFamily, ScriptFamily]),
   weight: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 900 })),
   style: Schema.Literals(["normal", "italic"]),
 });
@@ -111,6 +114,7 @@ const facesOf = (
     case "shape":
     case "drawing":
     case "anchor":
+    case "rubric":
     case "pageBreak":
     case "mark":
     case "field":

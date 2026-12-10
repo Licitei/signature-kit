@@ -9,7 +9,7 @@ import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
-import { PageSchema } from "../../src/composition/config.js";
+import { PageSchema } from "../../src/composition/schemas.js";
 import { Documents, localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../../src/pdf-signatures.js";
 import {

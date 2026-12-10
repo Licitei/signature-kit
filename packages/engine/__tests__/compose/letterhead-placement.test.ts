@@ -8,7 +8,11 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brandTheme, Brand } from "../../dist/letterheads.js";
-import { Letterhead, LetterheadDesign } from "../../dist/pdf-letterheads.js";
+import {
+  Letterhead,
+  LetterheadDesign,
+  letterheadPlacementZones,
+} from "../../dist/pdf-letterheads.js";
 import { component, composeView } from "../../dist/pdf-ui.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
@@ -121,15 +125,22 @@ const inkUnder = (
   return total === 0 ? 1 : ink / total;
 };
 
-const awaitingArtZones = new Set(["topBand", "photo", "horizon"]);
-
 const planned = Effect.fn(function* (design: LetterheadDesign) {
   const brand = yield* Schema.decodeUnknownEffect(Brand)(brands.logo);
   const pdf = yield* composeView(Sample, { design, brand }, { theme: brandTheme(brand) });
   const documents = yield* Documents;
   const signatures = yield* PdfSignatures;
   const source = yield* documents.open(pdf);
-  const context = yield* signatures.placementContext(source);
+  const read = yield* signatures.placementContext(source);
+  const context = {
+    ...read,
+    zones: [
+      ...read.zones,
+      ...letterheadPlacementZones({ design, brand, pages: read.pages.length }).filter(
+        ({ kind }) => kind === "art",
+      ),
+    ],
+  };
   const suggestion = Option.getOrUndefined(suggestPlacement(context, { size: stampSize() }));
   if (suggestion?._tag !== "zone") return yield* Effect.die("expected the composed field");
   const plan = rubricPlacements(context, { signaturePages: [suggestion.placement.page] });
@@ -178,8 +189,7 @@ describe.each(LetterheadDesign.literals)("%s letterhead placement", (design) => 
     60_000,
   );
 
-  const ink = popplerReady && awaitingArtZones.has(design) ? it.effect.fails : it.effect;
-  ink(
+  it.effect(
     "keeps rubrics off letterhead art",
     () =>
       Effect.gen(function* () {

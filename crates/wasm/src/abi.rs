@@ -22,7 +22,7 @@ use signature_kit_pdf_core::document;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::document::PageRequest;
 use signature_kit_pdf_core::edit::signing::{
-    FieldLock, PreparedUpdate, SignatureField, SignatureFields, add_document_timestamp,
+    FieldLock, PreparedUpdate, SignatureField, SignatureFields, Widget, add_document_timestamp,
     add_signature_fields_in, prepare_document_timestamp, prepare_signature_parts,
     prepare_signature_update_in, signature_fields_in,
 };
@@ -1345,8 +1345,12 @@ fn encode_signature_field(out: &mut Writer, field: &SignatureField) -> Outcome<(
     if let Some(lock) = &field.lock {
         encode_lock(out, lock)?;
     }
-    out.u32(len32(field.widgets.len())?);
-    for widget in &field.widgets {
+    encode_widgets(out, &field.widgets)
+}
+
+fn encode_widgets(out: &mut Writer, widgets: &[Widget]) -> Outcome<()> {
+    out.u32(len32(widgets.len())?);
+    for widget in widgets {
         object_ref(out, widget.reference);
         out.u32(widget.page.unwrap_or(u32::MAX));
         out.u32(u32::from(widget.rect.is_some()));
@@ -1369,6 +1373,13 @@ fn encode_signature_fields(report: &SignatureFields) -> Outcome<Writer> {
     out.u32(len32(report.fields.len())?);
     for field in &report.fields {
         encode_signature_field(&mut out, field)?;
+    }
+    out.u32(len32(report.rubrics.len())?);
+    for rubric in &report.rubrics {
+        sized_bytes(&mut out, rubric.name.as_bytes())?;
+        out.u32(u32::from(rubric.stamped));
+        out.u32(len32(rubric.revision_end.unwrap_or(0))?);
+        encode_widgets(&mut out, &rubric.widgets)?;
     }
     out.u32(len32(report.rotated_pages.len())?);
     for &[page, rotate] in &report.rotated_pages {

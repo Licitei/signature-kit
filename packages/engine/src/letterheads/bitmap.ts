@@ -19,16 +19,21 @@ import {
   WHITE,
   WIDE,
 } from "../pdf-letterhead-parts.js";
-import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
+import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
+
+const TALL_ART = 246;
+const DOME = 74;
+
+export const bitmapZone = (_brand: Brand): ArtZone => ({ hero: TALL_ART + 150, foot: DOME + 44 });
 
 export const bitmap = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
   const shown = brief(brand.name);
-  const tall = 246;
-  const dome = 74;
-  const foot = dome + 44;
+  const tall = TALL_ART;
+  const dome = DOME;
+  const { hero, foot } = bitmapZone(brand);
   const crisp = (rise: "up" | "down") => moon(rise, 0.5, 0.985);
   const bits = (box: Style, art: Partial<DitherArt> & Pick<DitherArt, "source">) =>
     Art(h, box, {
@@ -48,7 +53,7 @@ export const bitmap = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => 
   ];
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
-    firstMargins: [tall + 150, SIDE, page.footMargin(foot), SIDE],
+    firstMargins: [hero, SIDE, page.footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(

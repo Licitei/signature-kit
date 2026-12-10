@@ -5,7 +5,7 @@ import type {
   PathSegment,
   ShapePaint,
   VectorShape,
-} from "./config.js";
+} from "./schemas.js";
 import { color } from "./wire.js";
 import type { Wire } from "./wire.js";
 

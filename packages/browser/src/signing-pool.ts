@@ -16,7 +16,7 @@ import {
 import * as RpcClient from "effect/rpc/RpcClient";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { A1Sessions } from "@signature-kit/engine/engine";
-import { ComposeRuntime } from "@signature-kit/engine/compose";
+import { ComposeRuntime } from "@signature-kit/engine/wasm/compose";
 import { LocalError } from "@signature-kit/engine/rpc-signing";
 import type { A1SessionBinding } from "@signature-kit/engine/rpc-signing";
 import {

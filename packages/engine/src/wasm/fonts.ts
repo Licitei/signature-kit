@@ -100,6 +100,18 @@ const bundled = [
     style: "italic",
     url: new URL("./Geist-Italic.ttf", import.meta.url),
   },
+  {
+    family: "Sacramento",
+    weight: 400,
+    style: "normal",
+    url: new URL("./Sacramento-Regular.ttf", import.meta.url),
+  },
+  {
+    family: "Mr Dafoe",
+    weight: 400,
+    style: "normal",
+    url: new URL("./MrDafoe-Regular.ttf", import.meta.url),
+  },
 ] satisfies ReadonlyArray<FontFace & { readonly url: URL }>;
 
 const keyOf = (face: FontFace) => `${face.family}/${face.style}/${face.weight}`;

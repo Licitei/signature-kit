@@ -26,18 +26,12 @@ use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 use crate::mosaic::Sheet;
 use crate::photo::{Index as PhotoIndex, Painter};
 use crate::spec::{
-    Document, Field, FieldKind, LANGUAGE_ENGLISH, LANGUAGE_PORTUGUESE, PathCommand, TextStyle,
-    link_allowed,
+    Anchor, Document, Field, FieldKind, LANGUAGE_ENGLISH, LANGUAGE_PORTUGUESE, PathCommand,
+    TextStyle, link_allowed,
 };
 use crate::text::{Letter, Line, Symbol, glyph};
 
 const HYPHEN_TEXT: &str = "\u{00AD}";
-
-#[derive(Clone, Copy)]
-enum AnchorKind {
-    SignatureField,
-    Text,
-}
 
 #[derive(Clone, Copy)]
 enum ImageFit {
@@ -71,6 +65,9 @@ struct Writer<'data> {
     probe: Option<Probe>,
     references: &'data [&'data str],
     resources: Resources,
+    rubrics: Vec<(u32, u32)>,
+    signing: bool,
+    slot: Option<([u64; 2], u32)>,
     #[cfg(feature = "art")]
     surveys: Vec<(String, Survey)>,
 }
@@ -116,8 +113,11 @@ impl Writer<'_> {
         page: PageContext,
         area: Area,
         name: &str,
-        kind: AnchorKind,
+        kind: Anchor,
     ) -> Outcome<Option<u32>> {
+        if kind == Anchor::Rubric {
+            return self.rubric(page, area, name);
+        }
         let y = page.height - area.y - area.height + 4.0_f64;
         let _written: FmtResult =
             writeln!(out, "BT /F0 8 Tf 3 Tr 1 0 0 1 {:.4} {y:.4} Tm [", area.x);
@@ -139,7 +139,7 @@ impl Writer<'_> {
         }
         close_glyphs(out, &mut hex);
         out.push_str("] TJ ET\n");
-        if matches!(kind, AnchorKind::Text) {
+        if kind == Anchor::Text {
             return Ok(None);
         }
         let encoded = unicode_string(name);
@@ -701,13 +701,8 @@ impl Writer<'_> {
             }
             Paint::Field(field) => annotations.push(self.field(page, area, field)?),
             Paint::Mark(_) => {}
-            Paint::Anchor(name, field) => {
-                let kind = if *field {
-                    AnchorKind::SignatureField
-                } else {
-                    AnchorKind::Text
-                };
-                if let Some(annotation) = self.anchor(out, page, area, name, kind)? {
+            Paint::Anchor(name, kind) => {
+                if let Some(annotation) = self.anchor(out, page, area, name, *kind)? {
                     annotations.push(annotation);
                 }
             }
@@ -920,6 +915,64 @@ impl Writer<'_> {
             }
         }
         Ok(())
+    }
+
+    fn rubric(&mut self, page: PageContext, area: Area, name: &str) -> Outcome<Option<u32>> {
+        if cfg!(not(feature = "typography")) {
+            return Err(Failure::request(
+                "Form fields are not part of this engine build",
+            ));
+        }
+        if self.signing {
+            return Ok(None);
+        }
+        let size = [area.width.to_bits(), area.height.to_bits()];
+        let slot = match self.slot {
+            Some((known, slot)) if known == size => slot,
+            _ => {
+                let mut content = String::from("0.74 G 0.5 w [1.6 1.6] 0 d\n");
+                rounded(
+                    &mut content,
+                    0.25,
+                    0.25,
+                    area.width - 0.5,
+                    area.height - 0.5,
+                    3.0,
+                );
+                content.push_str("S\n");
+                let slot = self.pdf.stream(
+                    &format!(
+                        "/Type /XObject /Subtype /Form /BBox [0 0 {:.4} {:.4}]",
+                        area.width, area.height
+                    ),
+                    content.as_bytes(),
+                );
+                self.slot = Some((size, slot));
+                slot
+            }
+        };
+        let field = match self.fields.get(name) {
+            Some(&field) if self.rubrics.iter().any(|&(owner, _)| owner == field) => field,
+            Some(_) => return Err(Failure::request("Field names must be unique")),
+            None => {
+                let field = self.pdf.reserve();
+                let _new: Option<u32> = self.fields.insert(String::from(name), field);
+                field
+            }
+        };
+        let ordinal = self
+            .rubrics
+            .iter()
+            .filter(|&&(owner, _)| owner == field)
+            .count()
+            .saturating_add(1);
+        let widget = self.pdf.add(format!(
+            "<< /Type /Annot /Subtype /Widget /T ({ordinal}) /F 4 /Parent {field} 0 R /P {} 0 R /Rect {} /AP << /N {slot} 0 R >> >>",
+            page.reference,
+            pdf_rect(page.height, area).replace(".0000", "")
+        ));
+        self.rubrics.push((field, widget));
+        Ok(Some(widget))
     }
 
     #[cfg(feature = "art")]
@@ -1365,6 +1418,9 @@ pub(crate) fn write(
         probe: None,
         references: &document.references,
         resources: Resources::default(),
+        rubrics: Vec::new(),
+        signing: false,
+        slot: None,
         #[cfg(feature = "art")]
         surveys: Vec::new(),
     };
@@ -1373,6 +1429,23 @@ pub(crate) fn write(
     let resources = writer.pdf.reserve();
     writer.pages = pages.iter().map(|_| writer.pdf.reserve()).collect();
     let used_images = write_pages(&mut writer, pages, parent, resources)?;
+    if cfg!(feature = "typography") {
+        for (name, &field) in &writer.fields {
+            let mut kids = String::new();
+            for &(_, widget) in writer.rubrics.iter().filter(|&&(owner, _)| owner == field) {
+                let _written: FmtResult = write!(kids, "{widget} 0 R ");
+            }
+            if !kids.is_empty() {
+                writer.pdf.set(
+                    field,
+                    format!(
+                        "<< /FT /Btn /Ff 65537 /T {} /Kids [{kids}] >>",
+                        unicode_string(name)
+                    ),
+                );
+            }
+        }
+    }
     write_resources(&mut writer, faces, images, used_images, resources)?;
     let page_refs = references(&writer.pages);
     writer.pdf.set(
@@ -1483,6 +1556,7 @@ fn write_pages(
         };
         let mut contents = String::new();
         let mut annotations = Vec::new();
+        writer.signing = cfg!(feature = "typography") && page.items.iter().any(signs);
         #[cfg(feature = "art")]
         writer.watch(page);
         for item in &page.items {
@@ -1502,6 +1576,22 @@ fn write_pages(
         writer.pdf.set(reference, format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Resources {resources} 0 R /Contents {content} 0 R /Annots [{annots}] >>"));
     }
     Ok(used_images)
+}
+
+fn signs(item: &Item<'_>) -> bool {
+    match &item.paint {
+        Paint::Anchor(_, kind) => *kind == Anchor::SignatureField,
+        Paint::Group(_, children) | Paint::Clip(_, _, children) => children.iter().any(signs),
+        Paint::Dither(_)
+        | Paint::Drawing(_)
+        | Paint::Field(_)
+        | Paint::Image(..)
+        | Paint::Link(_)
+        | Paint::Mark(_)
+        | Paint::Photo(_)
+        | Paint::Shape(..)
+        | Paint::Text(_) => false,
+    }
 }
 
 fn write_resources(
@@ -1766,7 +1856,7 @@ mod tests {
     use crate::catalog::Destination;
     use crate::draw::{IDENTITY, Resources};
     use crate::hyphen::Hyphenator;
-    use crate::layout::{Layout, NO_COLOR, Page};
+    use crate::layout::{Area, Layout, NO_COLOR, Page};
     #[cfg(feature = "typography")]
     use crate::spec::{
         Attachment, Available, Document, Extension, FEATURE_LIGATURES, Field, FieldKind, Lines,
@@ -1841,6 +1931,9 @@ mod tests {
             probe: None,
             references: &[],
             resources: Resources::default(),
+            rubrics: Vec::new(),
+            signing: false,
+            slot: None,
             #[cfg(feature = "art")]
             surveys: Vec::new(),
         }
@@ -1849,6 +1942,54 @@ mod tests {
     fn contents(face: &Face<'_>, page: &Page<'_>) -> String {
         let faces = slice::from_ref(face);
         paint_page(&mut writer(faces), page)
+    }
+
+    #[test]
+    fn rubric_widgets_share_one_field_and_skip_signature_pages() {
+        let mut writer = writer(&[]);
+        let context = PageContext {
+            height: 800.0,
+            number: 1,
+            reference: 1,
+            total: 2,
+        };
+        let area = Area {
+            height: 22.0,
+            width: 46.0,
+            x: 400.0,
+            y: 700.0,
+        };
+        let first = writer.rubric(context, area, "rubric-a");
+        if cfg!(not(feature = "typography")) {
+            assert!(first.is_err());
+            return;
+        }
+        assert!(first.expect("first widget").is_some());
+        assert!(
+            writer
+                .rubric(context, area, "rubric-a")
+                .expect("second widget")
+                .is_some()
+        );
+        assert!(
+            writer
+                .rubric(context, area, "rubric-b")
+                .expect("other field")
+                .is_some()
+        );
+        let [(one, _), (two, _), (three, _)] = writer.rubrics[..] else {
+            panic!("three rubric widgets");
+        };
+        assert_eq!(one, two);
+        assert_ne!(one, three);
+        writer.signing = true;
+        assert!(
+            writer
+                .rubric(context, area, "rubric-a")
+                .expect("signature page")
+                .is_none()
+        );
+        assert_eq!(writer.rubrics.len(), 3);
     }
 
     fn paint_page(writer: &mut Writer<'_>, page: &Page<'_>) -> String {

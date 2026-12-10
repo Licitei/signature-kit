@@ -1,6 +1,6 @@
 import { Match } from "effect";
 import { Box, Row, Span, Stack, Text } from "./compose.js";
-import type { ComposeNode, PlotLabel, PlotMark, Style } from "./composition/config.js";
+import type { ComposeNode, PlotLabel, PlotMark, Style } from "./composition/schemas.js";
 import type { NumberFormat } from "./graphics/format.js";
 import { axisFormatter, dateValue, numberFormatter, timeLabel } from "./graphics/format.js";
 import type { LinearScale } from "./graphics/scales.js";

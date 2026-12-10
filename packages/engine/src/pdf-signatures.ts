@@ -12,13 +12,16 @@ import { A1Sessions, Documents, PdfEngine } from "./engine.js";
 import type { PdfRevision } from "./engine.js";
 import { LocalError, PreparationId } from "./rpc-signing.js";
 import type {
+  A1SessionBinding,
   PdfPreparation,
   PdfPrepareOptions,
   PdfValidationData,
   PdfReceipt,
   RevisionRef,
 } from "./rpc-signing.js";
-import { ComposeRuntime } from "./compose.js";
+import { ComposeRuntime } from "./composition/runtime.js";
+import { signatoryMatches, signerFacts, stampTextIssue } from "./stamp-facts.js";
+import type { StampFacts } from "./stamp-facts.js";
 import { makeLocalCompute, prepareErrorCode } from "./signature-compute.js";
 import { placementContextFrom } from "./placement.js";
 import type { PlacementContext } from "./placement.js";
@@ -26,6 +29,8 @@ import { resolveSignaturePlacement } from "./signature-placement.js";
 import type { SignComputeInput, SignatureComputeService } from "./signature-compute.js";
 
 const PREPARED_HEADER_BYTES = 36;
+const STAMP_FACTS_WINDOW = 10 * 60 * 1000;
+const PREPARATION_WINDOW = 15 * 60 * 1000;
 const PREWARM_SESSION = "00000000-0000-4000-8000-000000000000";
 const prewarmPdf = (): Uint8Array => {
   const content = "q";
@@ -84,6 +89,7 @@ export class PdfSignatures extends Context.Service<
       revision: RevisionRef,
       token: Uint8Array,
     ) => Effect.Effect<RevisionRef, LocalError>;
+    readonly stampFacts: (session: A1SessionBinding) => Effect.Effect<StampFacts, LocalError>;
     readonly prepare: (
       revision: RevisionRef,
       options: PdfPrepareOptions,
@@ -105,6 +111,7 @@ type Preparation = {
   readonly compute: SignatureComputeService;
   readonly prepared: SignComputeInput["prepared"];
   readonly digest: Uint8Array;
+  readonly signedAt: Date;
 };
 
 type Entry = {
@@ -220,10 +227,54 @@ export const pdfSignaturesLayer = Layer.effect(
             return yield* source.append(appendix);
           }),
         ),
+      stampFacts: Effect.fn("local.pdf.stampFacts")(function* (session) {
+        const { profile } = yield* a1.certificate(session);
+        return signerFacts(profile, new Date(yield* Clock.currentTimeMillis));
+      }),
       prepare: Effect.fn("local.pdf.prepare")(function* (revision, options, allocation) {
         const { session, field: requestedField, policy } = options;
         const certificate = yield* a1.certificate(session);
         const { profile } = certificate;
+        if (options.signatory !== undefined && !signatoryMatches(options.signatory, profile)) {
+          return yield* new LocalError({ code: "signatoryMismatch" });
+        }
+        const clock = yield* Clock.currentTimeMillis;
+        const stamp = options.appearance.kind === "stamp" ? options.appearance : undefined;
+        const now = stamp === undefined ? new Date(clock) : stamp.signedAt;
+        if (clock - now.getTime() > STAMP_FACTS_WINDOW || now.getTime() > clock) {
+          return yield* new LocalError({ code: "stampTimeOutOfRange" });
+        }
+        const facts = signerFacts(profile, now);
+        if (stamp !== undefined || options.rubric !== undefined) {
+          const marks = [
+            ...(stamp === undefined ? [] : [{ pdf: stamp.pdf, requireName: true }]),
+            ...(options.rubric?.marks ?? []).map(({ pdf }) => ({ pdf, requireName: false })),
+          ];
+          yield* Effect.forEach(
+            marks,
+            ({ pdf, requireName }) =>
+              Effect.acquireUseRelease(
+                documents.open(pdf, false),
+                (opened) =>
+                  engine.withRevision(opened, ({ layout }) =>
+                    Effect.flatMap(layout(), ({ pages, text, textLimited }) =>
+                      pages.length === 1 &&
+                      !textLimited &&
+                      stampTextIssue(
+                        text.map((page) => page.text).join(" "),
+                        facts,
+                        stamp?.timeZone,
+                        requireName,
+                      ) === undefined
+                        ? Effect.void
+                        : Effect.fail(new LocalError({ code: "stampIdentityMismatch" })),
+                    ),
+                  ),
+                (opened) => documents.release(opened.handle).pipe(Effect.ignore),
+              ),
+            { discard: true },
+          );
+        }
         yield* Effect.annotateCurrentSpan({
           byteLength: revision.byteLength,
           policy,
@@ -231,7 +282,6 @@ export const pdfSignaturesLayer = Layer.effect(
         });
         return yield* engine.withRevision(revision, (source) =>
           Effect.gen(function* () {
-            const now = new Date(yield* Clock.currentTimeMillis);
             const holderLabel = { "e-cpf": "e-CPF", "e-cnpj": "e-CNPJ", other: "A1" };
             const icpBrasil =
               policy === "icpBrasilAdRbV11" ? IcpBrasilPadesPolicy.adRbV11 : undefined;
@@ -266,6 +316,7 @@ export const pdfSignaturesLayer = Layer.effect(
                   ],
                   date: "D:" + now.toISOString().slice(0, 19).replace(/[-:T]/g, "") + "Z",
                   ...(options.appearance.kind === "badge" ? { profile, signedAt: now } : {}),
+                  ...(options.rubric === undefined ? {} : { rubricCaption: facts.name }),
                   contentsCapacity,
                   hash: source[prefersCheckpoint] ? undefined : certificate.hash,
                 },
@@ -322,6 +373,7 @@ export const pdfSignaturesLayer = Layer.effect(
                       ? [field.kind, field.name, field.page, field.rect]
                       : [field.kind, field.name],
                     options.appearance.kind,
+                    options.rubric?.name,
                     policy,
                     certificate.hash,
                     Hex.encode(digest),
@@ -346,6 +398,7 @@ export const pdfSignaturesLayer = Layer.effect(
                   compute,
                   prepared,
                   digest,
+                  signedAt: now,
                 }),
               };
               const stored = yield* Ref.modify(entries, (current) =>
@@ -395,12 +448,22 @@ export const pdfSignaturesLayer = Layer.effect(
             const { binding, digest, prepared } = preparation;
             const { session, policy } = binding;
             const certificate = yield* a1.certificate(session);
-            const signedAt = new Date(yield* Clock.currentTimeMillis);
-            if (signedAt > certificate.profile.notAfter) {
+            const { signedAt } = preparation;
+            const confirmedAt = yield* Clock.currentTimeMillis;
+            if (
+              signedAt > certificate.profile.notAfter ||
+              confirmedAt > certificate.profile.notAfter.getTime()
+            ) {
               return yield* new LocalError({ code: "certificateExpired" });
             }
-            if (signedAt < certificate.profile.notBefore) {
+            if (
+              signedAt < certificate.profile.notBefore ||
+              confirmedAt < certificate.profile.notBefore.getTime()
+            ) {
               return yield* new LocalError({ code: "certificateNotYetValid" });
+            }
+            if (confirmedAt - signedAt.getTime() > PREPARATION_WINDOW) {
+              return yield* new LocalError({ code: "preparationExpired" });
             }
             yield* Effect.annotateCurrentSpan({
               byteLength: preparation.source.byteLength + prepared.appendix.byteLength,

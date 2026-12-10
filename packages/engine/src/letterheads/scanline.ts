@@ -16,16 +16,29 @@ import {
   WHITE,
   WIDE,
 } from "../pdf-letterhead-parts.js";
-import type { Artwork, Frame } from "../pdf-letterhead-parts.js";
+import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
+
+const DOME = 92;
+const TOP = 132;
+
+const wordmark = (brand: Brand) => {
+  const [head = "", ...tail] = upper(brief(brand.name)).split(" ");
+  return tail.length === 0 ? [head] : [head, tail.join(" ")];
+};
+const rise = (text: string) => Math.min(128, INNER / (text.length * 0.93));
+
+export const scanlineZone = (brand: Brand): ArtZone => {
+  const lines = wordmark(brand);
+  const second = lines[1] === undefined ? 0 : rise(lines[1]) + 14;
+  return { hero: TOP + rise(lines[0] ?? "") + second + 58, foot: DOME + 44 };
+};
 
 export const scanline = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
   const shown = brief(brand.name);
-  const [head = "", ...tail] = upper(shown).split(" ");
-  const lines = tail.length === 0 ? [head] : [head, tail.join(" ")];
-  const rise = (text: string) => Math.min(128, INNER / (text.length * 0.93));
+  const lines = wordmark(brand);
   const scan = (box: Style, art: Partial<DitherArt> & Pick<DitherArt, "source">) =>
     Art(h, box, {
       palette: [ink.primary, WHITE],
@@ -55,16 +68,16 @@ export const scanline = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =
     });
   const first = rise(lines[0] ?? "");
   const second = lines[1] === undefined ? 0 : rise(lines[1]) + 14;
-  const top = 132;
-  const dome = 92;
-  const foot = dome + 44;
+  const top = TOP;
+  const dome = DOME;
+  const { hero, foot } = scanlineZone(brand);
   const ground = [
     sun(WIDE / 2, 168, dome, page.footTop(dome), ink.primary),
     Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
   ];
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
-    firstMargins: [top + first + second + 58, SIDE, page.footMargin(foot), SIDE],
+    firstMargins: [hero, SIDE, page.footMargin(foot), SIDE],
     bands: [
       h.firstBackground(
         h.layer(
