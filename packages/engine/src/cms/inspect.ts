@@ -1,30 +1,12 @@
 import { Clock, Effect, Schema } from "effect";
-import { HashAlgorithmSchema } from "../crypto/config.js";
 import type { CodecsService } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOid, CmsOperationValue } from "./config.js";
 import { verifyIcpBrasilPolicyHash } from "./icp-brasil.js";
 
-export const CmsSignedAttributeSchema = Schema.Struct({
-  type: Schema.NonEmptyString,
-  valueOids: Schema.Array(Schema.String),
-  signaturePolicyId: Schema.optional(Schema.NullOr(Schema.NonEmptyString)),
-  signaturePolicyHashAlgorithm: Schema.optional(HashAlgorithmSchema),
-  signaturePolicyHash: Schema.optional(Schema.Uint8Array),
-  signaturePolicyHashValid: Schema.optional(Schema.Boolean),
-});
-export type CmsSignedAttribute = (typeof CmsSignedAttributeSchema)["Type"];
-
-export const CmsSignedDataInspectionSchema = Schema.Struct({
-  signerCommonName: Schema.NullOr(Schema.String),
-  signerCertificateDer: Schema.NullOr(Schema.Uint8Array),
-  signedAttributes: Schema.Array(CmsSignedAttributeSchema),
-});
-export type CmsSignedDataInspection = (typeof CmsSignedDataInspectionSchema)["Type"];
-
-export const InspectDetachedSignedDataInputSchema = Schema.Struct({
+const InspectDetachedSignedDataInputSchema = Schema.Struct({
   cms: Schema.Uint8Array,
 });
-export type InspectDetachedSignedDataInput = (typeof InspectDetachedSignedDataInputSchema)["Type"];
+type InspectDetachedSignedDataInput = (typeof InspectDetachedSignedDataInputSchema)["Type"];
 
 export const unpadSignedData = (padded: Uint8Array, codecs: CodecsService) =>
   codecs.unpad(padded, CmsOperationValue.parse);
@@ -95,5 +77,5 @@ export const inspectDetachedSignedData = Effect.fn(CmsOperationValue.parse)(func
         ...(policyHashValid === undefined ? {} : { signaturePolicyHashValid: policyHashValid }),
       };
     }),
-  } satisfies CmsSignedDataInspection;
+  };
 });

@@ -48,9 +48,6 @@ export const recordCopy = (kind: CopyKind, bytes: number) =>
 
 const objectTag = (value: unknown) => Object.prototype.toString.call(value);
 
-export const isUint8Array = (value: unknown): value is Uint8Array =>
-  objectTag(value) === "[object Uint8Array]";
-
 export const isArrayBufferBytes = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
   objectTag(bytes.buffer) === "[object ArrayBuffer]";
 

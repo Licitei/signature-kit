@@ -13,8 +13,7 @@ import {
 } from "../../packages/engine/dist/pdf-verification.js";
 import { exportComparisonReport } from "../../packages/engine/dist/rpc.js";
 import type { RevisionRef } from "../../packages/engine/dist/rpc.js";
-import { codecsFileLayer } from "../../packages/engine/dist/wasm/codecs.js";
-import { pdfCoreFileLayer } from "../../packages/engine/dist/wasm/file.js";
+import { codecsFileLayer, pdfCoreFileLayer } from "../../packages/engine/dist/wasm/file.js";
 import { PdfCore } from "../../packages/engine/dist/wasm/pdf-core.js";
 import { Effect, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";

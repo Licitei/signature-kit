@@ -100,10 +100,6 @@ const partsHavePrefix = (
   return true;
 };
 
-const bytesHavePrefix = (sent: Uint8Array, returned: Uint8Array) =>
-  sent.length <= returned.length &&
-  (sent === returned || equalRange(sent, 0, returned, 0, sent.length));
-
 const reportChanges = ({ changes, pageContentChanged }: PdfCoreRevisionChanges) => {
   const recognised = changes.filter(({ kind }) => kind !== "unknown");
   const unknown = changes.filter(({ kind }) => kind === "unknown");
@@ -658,21 +654,6 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
   };
 });
 
-export const verifyPdfRevision = (
-  signing: PdfCoreSigningSession,
-  pdf: Uint8Array,
-  options?: PdfVerifyOptions,
-) =>
-  Effect.gen(function* () {
-    const services = {
-      codecs: yield* Codecs,
-      digest: yield* Digest.Digest,
-      signature: yield* Signature.Signature,
-    };
-    const { signatures } = yield* readVerification(signing, services, pdf, options);
-    return { signatures };
-  });
-
 const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
   signing: PdfCoreSigningSession,
   services: VerificationServices,
@@ -795,28 +776,6 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
     reasons,
   };
 });
-
-export const comparePdfRevisions = (
-  signing: PdfCoreSigningSession,
-  sent: Uint8Array,
-  returned: Uint8Array,
-  options?: PdfVerifyOptions,
-) =>
-  Effect.gen(function* () {
-    const services = {
-      codecs: yield* Codecs,
-      digest: yield* Digest.Digest,
-      signature: yield* Signature.Signature,
-    };
-    return yield* comparePdfRevisionsCore(
-      signing,
-      services,
-      bytesHavePrefix(sent, returned),
-      sent.length,
-      returned,
-      options,
-    );
-  });
 
 export class PdfVerification extends Context.Service<
   PdfVerification,

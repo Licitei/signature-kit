@@ -6,7 +6,6 @@
     "declarationMap": false,
     "incremental": true,
     "emitDeclarationOnly": false,
-    "jsx": "react-jsx",
     "noEmit": true,
     "rootDir": ".",
     "types": ["bun", "vite/client"],

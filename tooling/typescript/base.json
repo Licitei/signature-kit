@@ -51,7 +51,6 @@
       "@signature-kit/engine/lgpd-pii": ["../../packages/engine/src/lgpd-pii.ts"],
       "@signature-kit/engine/certidoes": ["../../packages/engine/src/certidoes.ts"],
       "@signature-kit/engine/rpc-signing": ["../../packages/engine/src/rpc-signing.ts"],
-      "@signature-kit/engine/rpc-tools": ["../../packages/engine/src/rpc-tools.ts"],
       "@signature-kit/engine/rpc": ["../../packages/engine/src/rpc.ts"],
       "@signature-kit/engine/engine": ["../../packages/engine/src/engine.ts"],
       "@signature-kit/engine/pdf-signatures": ["../../packages/engine/src/pdf-signatures.ts"],

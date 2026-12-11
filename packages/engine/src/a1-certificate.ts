@@ -28,7 +28,7 @@ export type A1SigningKey = Signature.PrivateKey<
   Signature.RsaPkcs1v15 | Signature.Ecdsa<"P-256"> | Signature.Ecdsa<"P-384">
 >;
 
-export const a1KeyKind = (certificate: CodecCertificate): Effect.Effect<A1KeyKind, LocalError> => {
+const a1KeyKind = (certificate: CodecCertificate): Effect.Effect<A1KeyKind, LocalError> => {
   const publicKey = certificate.profile?.publicKey;
   if (publicKey?.kind === "rsa") return Effect.succeed({ kind: "rsa" });
   if (publicKey?.kind === "ec" && publicKey.bits === 256) {

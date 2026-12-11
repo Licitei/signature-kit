@@ -8,6 +8,7 @@ use signature_kit_font::{sfnt::Face, subset::GlyphSet};
 use signature_kit_pdf_core::{
     deflate::zlib_compress,
     failure::{Failure, Outcome},
+    num::fixed,
     write::Composition,
 };
 
@@ -314,11 +315,11 @@ impl Writer<'_> {
         if let Some(rendered) = self.adjustments.get(&key) {
             out.push_str(rendered);
         } else if self.adjustments.len() < 1_024 {
-            let rendered = format!("{value:.4} ");
+            let rendered = format!("{} ", fixed(value, 4));
             out.push_str(&rendered);
             let _previous = self.adjustments.insert(key, rendered);
         } else {
-            let _written: FmtResult = write!(out, "{value:.4} ");
+            let _written: FmtResult = write!(out, "{} ", fixed(value, 4));
         }
     }
 
@@ -334,8 +335,12 @@ impl Writer<'_> {
             return self.rubric(page, area, name);
         }
         let y = page.height - area.y - area.height + 4.0_f64;
-        let _written: FmtResult =
-            writeln!(out, "BT /F0 8 Tf 3 Tr 1 0 0 1 {:.4} {y:.4} Tm [", area.x);
+        let _written: FmtResult = writeln!(
+            out,
+            "BT /F0 8 Tf 3 Tr 1 0 0 1 {} {} Tm [",
+            fixed(area.x, 4),
+            fixed(y, 4),
+        );
         let mut hex = false;
         for character in name.chars() {
             let face = self
@@ -455,8 +460,11 @@ impl Writer<'_> {
         let lower = height - area.y - area.height;
         let _clip: FmtResult = writeln!(
             out,
-            "{:.4} {lower:.4} {:.4} {:.4} re W n",
-            area.x, area.width, area.height
+            "{} {} {} {} re W n",
+            fixed(area.x, 4),
+            fixed(lower, 4),
+            fixed(area.width, 4),
+            fixed(area.height, 4),
         );
         let dither = match art {
             Art::Mosaic(mosaic) => {
@@ -478,7 +486,7 @@ impl Writer<'_> {
         let spot = window.map(|bounds| {
             let mut at = key.clone();
             for value in bounds.into_iter().flatten().chain([area.x, area.y]) {
-                let _written: FmtResult = write!(at, "|{value:.2}");
+                let _written: FmtResult = write!(at, "|{}", fixed(value, 2));
             }
             at
         });
@@ -521,12 +529,21 @@ impl Writer<'_> {
             let [_, red, green, blue] = color
                 .to_be_bytes()
                 .map(|value| f64::from(value) / 255.0_f64);
-            let _fill: FmtResult = writeln!(out, "{red:.4} {green:.4} {blue:.4} rg");
+            let _fill: FmtResult = writeln!(
+                out,
+                "{} {} {} rg",
+                fixed(red, 4),
+                fixed(green, 4),
+                fixed(blue, 4),
+            );
         }
         let _image: FmtResult = writeln!(
             out,
-            "{wide:.4} 0 0 {tall:.4} {:.4} {base:.4} cm /D{reference} Do",
-            area.x
+            "{} 0 0 {} {} {} cm /D{reference} Do",
+            fixed(wide, 4),
+            fixed(tall, 4),
+            fixed(area.x, 4),
+            fixed(base, 4),
         );
         Ok(())
     }
@@ -678,10 +695,18 @@ impl Writer<'_> {
         let [left, bottom, right, top] = face
             .bounds()
             .ok_or_else(|| Failure::request("Missing font bounds"))?;
-        let descriptor = self.pdf.add(format!("<< /Type /FontDescriptor /FontName /{base} /Flags 32 /FontBBox [{left:.3} {bottom:.3} {right:.3} {top:.3}] /ItalicAngle 0 /Ascent {top:.3} /Descent {bottom:.3} /CapHeight 700 /StemV 80 /{file} {program} 0 R >>"));
+        let descriptor = self.pdf.add(format!(
+            "<< /Type /FontDescriptor /FontName /{base} /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight 700 /StemV 80 /{file} {program} 0 R >>",
+            fixed(left, 3),
+            fixed(bottom, 3),
+            fixed(right, 3),
+            fixed(top, 3),
+            fixed(top, 3),
+            fixed(bottom, 3),
+        ));
         let mut widths = String::new();
         for width in subset.widths {
-            let _written: FmtResult = write!(widths, "{width:.5} ");
+            let _written: FmtResult = write!(widths, "{} ", fixed(width, 5));
         }
         let descendant = self.pdf.add(format!("<< /Type /Font /Subtype /{subtype} /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {descriptor} 0 R /W [1 [{widths}]] {gid_map} >>"));
         let body = format!(
@@ -815,14 +840,14 @@ impl Writer<'_> {
             Paint::Clip(..) | Paint::Drawing(_) | Paint::Group(..)
         );
         if visible < 1.0_f64 && !nested {
-            let opacity = format!("{:.0}", visible * 1_000.0_f64)
+            let opacity = format!("{}", fixed(visible * 1_000.0_f64, 0))
                 .parse::<u16>()
                 .unwrap_or_default();
             if let Entry::Vacant(entry) = self.opacities.entry(opacity) {
-                let alpha = f64::from(opacity) / 1_000.0_f64;
-                let object = self.pdf.add(format!(
-                    "<< /Type /ExtGState /ca {alpha:.3} /CA {alpha:.3} >>"
-                ));
+                let alpha = fixed(f64::from(opacity) / 1_000.0_f64, 3);
+                let object = self
+                    .pdf
+                    .add(format!("<< /Type /ExtGState /ca {alpha} /CA {alpha} >>"));
                 let _: &mut u32 = entry.insert(object);
             }
             let _written: FmtResult = writeln!(out, "/GS{opacity} gs");
@@ -851,8 +876,11 @@ impl Writer<'_> {
                     } else {
                         let _written: FmtResult = writeln!(
                             out,
-                            "{:.4} {lower:.4} {:.4} {:.4} re",
-                            area.x, area.width, area.height
+                            "{} {} {} {} re",
+                            fixed(area.x, 4),
+                            fixed(lower, 4),
+                            fixed(area.width, 4),
+                            fixed(area.height, 4),
                         );
                     }
                     out.push_str("W n\n");
@@ -1034,14 +1062,18 @@ impl Writer<'_> {
         let [red, green, blue] = rgb(style.color);
         let _written: FmtResult = write!(
             out,
-            "BT /F{} {:.4} Tf {red:.5} {green:.5} {blue:.5} rg ",
-            style.face, style.size
+            "BT /F{} {} Tf {} {} {} rg ",
+            style.face,
+            fixed(style.size, 4),
+            fixed(red, 5),
+            fixed(green, 5),
+            fixed(blue, 5),
         );
         if cfg!(feature = "typography") && (style.rise - state.rise).abs() > 0.000_1_f64 {
-            let _rise: FmtResult = write!(out, "{:.4} Ts ", style.rise);
+            let _rise: FmtResult = write!(out, "{} Ts ", fixed(style.rise, 4));
             state.rise = style.rise;
         }
-        let _matrix: FmtResult = writeln!(out, "1 0 0 1 {x:.4} {y:.4} Tm [");
+        let _matrix: FmtResult = writeln!(out, "1 0 0 1 {} {} Tm [", fixed(x, 4), fixed(y, 4));
         state.style = Some(style);
     }
 
@@ -1162,8 +1194,9 @@ impl Writer<'_> {
                 content.push_str("S\n");
                 let slot = self.pdf.stream(
                     &format!(
-                        "/Type /XObject /Subtype /Form /BBox [0 0 {:.4} {:.4}]",
-                        area.width, area.height
+                        "/Type /XObject /Subtype /Form /BBox [0 0 {} {}]",
+                        fixed(area.width, 4),
+                        fixed(area.height, 4),
                     ),
                     content.as_bytes(),
                 );
@@ -1379,8 +1412,14 @@ fn rule(
     let [red, green, blue] = rgb(style.color);
     let _written: FmtResult = writeln!(
         out,
-        "{red:.5} {green:.5} {blue:.5} rg\n{from:.4} {:.4} {width:.4} {thickness:.4} re\nf",
-        top - thickness
+        "{} {} {} rg\n{} {} {} {} re\nf",
+        fixed(red, 5),
+        fixed(green, 5),
+        fixed(blue, 5),
+        fixed(from, 4),
+        fixed(top - thickness, 4),
+        fixed(width, 4),
+        fixed(thickness, 4),
     );
     Ok(())
 }
@@ -1403,7 +1442,16 @@ fn spin(out: &mut String, page_height: f64, area: Area, degrees: f64) -> Option<
     let py = page_height - (area.y + area.height * 0.5_f64);
     let e = px - a * px - c * py;
     let f = py - b * px - d * py;
-    let _written: FmtResult = writeln!(out, "{a:.4} {b:.4} {c:.4} {d:.4} {e:.4} {f:.4} cm");
+    let _written: FmtResult = writeln!(
+        out,
+        "{} {} {} {} {} {} cm",
+        fixed(a, 4),
+        fixed(b, 4),
+        fixed(c, 4),
+        fixed(d, 4),
+        fixed(e, 4),
+        fixed(f, 4),
+    );
     Some([a, b, c, d, e, f])
 }
 
@@ -1449,22 +1497,37 @@ fn paint_shape(out: &mut String, height: f64, area: Area, fill: Decoration, path
     let lower = upper - box_height;
     if fill.fill != NO_COLOR {
         let [red, green, blue] = rgb(fill.fill);
-        let _written: FmtResult = writeln!(out, "{red:.5} {green:.5} {blue:.5} rg");
+        let _written: FmtResult = writeln!(
+            out,
+            "{} {} {} rg",
+            fixed(red, 5),
+            fixed(green, 5),
+            fixed(blue, 5),
+        );
     }
     let stroke = fill.stroke != NO_COLOR && fill.thickness > 0.0_f64;
     if stroke {
         let [red, green, blue] = rgb(fill.stroke);
         let _written: FmtResult = writeln!(
             out,
-            "{red:.5} {green:.5} {blue:.5} RG {:.4} w",
-            fill.thickness
+            "{} {} {} RG {} w",
+            fixed(red, 5),
+            fixed(green, 5),
+            fixed(blue, 5),
+            fixed(fill.thickness, 4),
         );
     }
     if path.is_empty() {
         let radius = fill.radius.min(width * 0.5).min(box_height * 0.5).max(0.0);
         if radius <= 0.0_f64 {
-            let _written: FmtResult =
-                writeln!(out, "{x:.4} {lower:.4} {width:.4} {box_height:.4} re");
+            let _written: FmtResult = writeln!(
+                out,
+                "{} {} {} {} re",
+                fixed(x, 4),
+                fixed(lower, 4),
+                fixed(width, 4),
+                fixed(box_height, 4),
+            );
         } else {
             rounded(out, x, lower, width, box_height, radius);
         }
@@ -1472,21 +1535,23 @@ fn paint_shape(out: &mut String, height: f64, area: Area, fill: Decoration, path
         for command in path {
             match *command {
                 PathCommand::Move([px, py]) => {
-                    let _written: FmtResult = writeln!(out, "{:.4} {:.4} m", x + px, upper - py);
+                    let _written: FmtResult =
+                        writeln!(out, "{} {} m", fixed(x + px, 4), fixed(upper - py, 4));
                 }
                 PathCommand::Line([px, py]) => {
-                    let _written: FmtResult = writeln!(out, "{:.4} {:.4} l", x + px, upper - py);
+                    let _written: FmtResult =
+                        writeln!(out, "{} {} l", fixed(x + px, 4), fixed(upper - py, 4));
                 }
                 PathCommand::Curve([ax, ay, bx, by, cx, cy]) => {
                     let _written: FmtResult = writeln!(
                         out,
-                        "{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} c",
-                        x + ax,
-                        upper - ay,
-                        x + bx,
-                        upper - by,
-                        x + cx,
-                        upper - cy
+                        "{} {} {} {} {} {} c",
+                        fixed(x + ax, 4),
+                        fixed(upper - ay, 4),
+                        fixed(x + bx, 4),
+                        fixed(upper - by, 4),
+                        fixed(x + cx, 4),
+                        fixed(upper - cy, 4),
                     );
                 }
                 PathCommand::Close => out.push_str("h\n"),
@@ -1509,30 +1574,59 @@ fn rounded(out: &mut String, x: f64, y: f64, width: f64, height: f64, radius: f6
     let right = mx - radius;
     let lower = y + radius;
     let upper = my - radius;
-    let _move: FmtResult = writeln!(out, "{left:.4} {y:.4} m {right:.4} {y:.4} l");
+    let _move: FmtResult = writeln!(
+        out,
+        "{} {} m {} {} l",
+        fixed(left, 4),
+        fixed(y, 4),
+        fixed(right, 4),
+        fixed(y, 4),
+    );
     let _lower_right: FmtResult = writeln!(
         out,
-        "{:.4} {y:.4} {mx:.4} {:.4} {mx:.4} {lower:.4} c",
-        right + slope,
-        lower - slope
+        "{} {} {} {} {} {} c",
+        fixed(right + slope, 4),
+        fixed(y, 4),
+        fixed(mx, 4),
+        fixed(lower - slope, 4),
+        fixed(mx, 4),
+        fixed(lower, 4),
     );
     let _upper_right: FmtResult = writeln!(
         out,
-        "{mx:.4} {upper:.4} l {mx:.4} {:.4} {:.4} {my:.4} {right:.4} {my:.4} c",
-        upper + slope,
-        right + slope
+        "{} {} l {} {} {} {} {} {} c",
+        fixed(mx, 4),
+        fixed(upper, 4),
+        fixed(mx, 4),
+        fixed(upper + slope, 4),
+        fixed(right + slope, 4),
+        fixed(my, 4),
+        fixed(right, 4),
+        fixed(my, 4),
     );
     let _upper_left: FmtResult = writeln!(
         out,
-        "{left:.4} {my:.4} l {:.4} {my:.4} {x:.4} {:.4} {x:.4} {upper:.4} c",
-        left - slope,
-        upper + slope
+        "{} {} l {} {} {} {} {} {} c",
+        fixed(left, 4),
+        fixed(my, 4),
+        fixed(left - slope, 4),
+        fixed(my, 4),
+        fixed(x, 4),
+        fixed(upper + slope, 4),
+        fixed(x, 4),
+        fixed(upper, 4),
     );
     let _lower_left: FmtResult = writeln!(
         out,
-        "{x:.4} {lower:.4} l {x:.4} {:.4} {:.4} {y:.4} {left:.4} {y:.4} c h",
-        lower - slope,
-        left - slope
+        "{} {} l {} {} {} {} {} {} c h",
+        fixed(x, 4),
+        fixed(lower, 4),
+        fixed(x, 4),
+        fixed(lower - slope, 4),
+        fixed(left - slope, 4),
+        fixed(y, 4),
+        fixed(left, 4),
+        fixed(y, 4),
     );
 }
 
@@ -1562,7 +1656,15 @@ fn paint_image(
     let ty = lower + (box_height - sh) * 0.5_f64;
     let _written: FmtResult = writeln!(
         out,
-        "{x:.4} {lower:.4} {width:.4} {box_height:.4} re W n {sw:.4} 0 0 {sh:.4} {tx:.4} {ty:.4} cm /Im{index} Do"
+        "{} {} {} {} re W n {} 0 0 {} {} {} cm /Im{index} Do",
+        fixed(x, 4),
+        fixed(lower, 4),
+        fixed(width, 4),
+        fixed(box_height, 4),
+        fixed(sw, 4),
+        fixed(sh, 4),
+        fixed(tx, 4),
+        fixed(ty, 4),
     );
 }
 
@@ -1579,17 +1681,25 @@ fn paint_photo(out: &mut String, height: f64, area: Area, reference: u32, shown:
     let ty = lower + (box_height - shown_height) * 0.5_f64;
     let _written: FmtResult = writeln!(
         out,
-        "{x:.4} {lower:.4} {width:.4} {box_height:.4} re W n {shown_width:.4} 0 0 {shown_height:.4} {tx:.4} {ty:.4} cm /Ph{reference} Do"
+        "{} {} {} {} re W n {} 0 0 {} {} {} cm /Ph{reference} Do",
+        fixed(x, 4),
+        fixed(lower, 4),
+        fixed(width, 4),
+        fixed(box_height, 4),
+        fixed(shown_width, 4),
+        fixed(shown_height, 4),
+        fixed(tx, 4),
+        fixed(ty, 4),
     );
 }
 
 pub(crate) fn pdf_rect(height: f64, area: Area) -> String {
     format!(
-        "[{:.4} {:.4} {:.4} {:.4}]",
-        area.x,
-        height - area.y - area.height,
-        area.x + area.width,
-        height - area.y
+        "[{} {} {} {}]",
+        fixed(area.x, 4),
+        fixed(height - area.y - area.height, 4),
+        fixed(area.x + area.width, 4),
+        fixed(height - area.y, 4),
     )
 }
 
@@ -1759,7 +1869,14 @@ fn write_page(
         .pdf
         .stream("/Filter /FlateDecode", &zlib_compress(contents.as_bytes()));
     let annots = references(&annotations);
-    writer.pdf.set(reference, format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Resources {resources} 0 R /Contents {content} 0 R /Annots [{annots}] >>"));
+    writer.pdf.set(
+        reference,
+        format!(
+            "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {} {}] /Resources {resources} 0 R /Contents {content} 0 R /Annots [{annots}] >>",
+            fixed(width, 4),
+            fixed(height, 4),
+        ),
+    );
     Ok(())
 }
 

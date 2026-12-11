@@ -3,7 +3,7 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt::{Result as FmtResult, Write as _};
 use core::mem;
 
-use signature_kit_pdf_core::num::sort_total;
+use signature_kit_pdf_core::num::{fixed, sort_total};
 use signature_kit_pdf_core::write::Composition;
 
 use crate::layout::Area;
@@ -664,25 +664,17 @@ fn gradient_matrix(gradient: &Gradient, bounds: [f64; 4]) -> Matrix {
 
 pub(crate) fn number(out: &mut String, value: f64) {
     let start = out.len();
-    let _written: FmtResult = write!(out, "{value:.3}");
+    let _written: FmtResult = write!(out, "{}", fixed(value, 3));
     let trimmed = out.trim_end_matches('0').trim_end_matches('.').len();
     out.truncate(trimmed.max(start.saturating_add(1)));
-    if out.get(start..) == Some("-0") {
-        out.truncate(start);
-        out.push('0');
-    }
     out.push(' ');
 }
 
 fn precise(out: &mut String, value: f64) {
     let start = out.len();
-    let _written: FmtResult = write!(out, "{value:.6}");
+    let _written: FmtResult = write!(out, "{}", fixed(value, 6));
     let trimmed = out.trim_end_matches('0').trim_end_matches('.').len();
     out.truncate(trimmed.max(start.saturating_add(1)));
-    if out.get(start..) == Some("-0") {
-        out.truncate(start);
-        out.push('0');
-    }
     out.push(' ');
 }
 

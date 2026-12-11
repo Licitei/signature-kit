@@ -4,6 +4,7 @@ use core::fmt::{Result as FmtResult, Write as _};
 use signature_kit_pdf_core::{
     deflate::zlib_compress,
     failure::{Failure, Outcome},
+    num::fixed,
     write::Composition,
 };
 
@@ -42,8 +43,9 @@ struct Entry {
 pub(crate) fn explicit(pages: &[u32], destination: Destination) -> String {
     let page = pages.get(destination.page).copied().unwrap_or_default();
     format!(
-        "[{page} 0 R /XYZ {:.0} {:.0} null]",
-        destination.x, destination.y
+        "[{page} 0 R /XYZ {} {} null]",
+        fixed(destination.x, 0),
+        fixed(destination.y, 0),
     )
 }
 
@@ -315,12 +317,16 @@ pub(crate) fn text_field(
         height: box_height,
         ..
     } = area;
+    let f4 = |value: f64| fixed(value, 4);
     let mut content = format!(
-        "{BACKGROUND} rg 0 0 {width:.4} {box_height:.4} re f {BORDER} RG 0.75 w 0.375 0.375 {:.4} {:.4} re S\n/Tx BMC q 1 1 {:.4} {:.4} re W n BT /F0 {size:.4} Tf {INK} rg ",
-        width - 0.75_f64,
-        box_height - 0.75_f64,
-        width - 2.0_f64,
-        box_height - 2.0_f64,
+        "{BACKGROUND} rg 0 0 {} {} re f {BORDER} RG 0.75 w 0.375 0.375 {} {} re S\n/Tx BMC q 1 1 {} {} re W n BT /F0 {} Tf {INK} rg ",
+        f4(width),
+        f4(box_height),
+        f4(width - 0.75_f64),
+        f4(box_height - 0.75_f64),
+        f4(width - 2.0_f64),
+        f4(box_height - 2.0_f64),
+        f4(size),
     );
     let leading = size * 1.2_f64;
     let mut y = if field.lines == Lines::Multiple {
@@ -329,13 +335,15 @@ pub(crate) fn text_field(
         (box_height - size) * 0.5_f64 + size * 0.22_f64
     };
     for line in lines {
-        let _written: FmtResult = writeln!(content, "1 0 0 1 4 {y:.4} Tm <{line}> Tj");
+        let _written: FmtResult = writeln!(content, "1 0 0 1 4 {} Tm <{line}> Tj", f4(y));
         y -= leading;
     }
     content.push_str("ET Q EMC\n");
     let appearance = pdf.stream(
         &format!(
-            "/Type /XObject /Subtype /Form /BBox [0 0 {width:.4} {box_height:.4}] /Resources << /Font << /F0 {font} 0 R >> >> /Filter /FlateDecode"
+            "/Type /XObject /Subtype /Form /BBox [0 0 {} {}] /Resources << /Font << /F0 {font} 0 R >> >> /Filter /FlateDecode",
+            f4(width),
+            f4(box_height),
         ),
         &zlib_compress(content.as_bytes()),
     );
@@ -345,9 +353,10 @@ pub(crate) fn text_field(
         0_i32
     };
     pdf.add(format!(
-        "<< /Type /Annot /Subtype /Widget /FT /Tx /F 4 /Ff {flags} /T {} /V {} /DA (/F0 {size:.4} Tf {INK} rg) /P {reference} 0 R /Rect {} /MK << /BG [{BACKGROUND}] /BC [{BORDER}] >> /AP << /N {appearance} 0 R >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /F 4 /Ff {flags} /T {} /V {} /DA (/F0 {} Tf {INK} rg) /P {reference} 0 R /Rect {} /MK << /BG [{BACKGROUND}] /BC [{BORDER}] >> /AP << /N {appearance} 0 R >> >>",
         unicode_string(field.name),
         unicode_string(field.value),
+        f4(size),
         pdf_rect(height, area)
     ))
 }
@@ -366,24 +375,28 @@ pub(crate) fn checkbox(
     } = area;
     let side = width.min(box_height).max(4.0_f64);
     let bottom = (box_height - side) * 0.5_f64;
+    let f4 = |value: f64| fixed(value, 4);
     let frame = format!(
-        "{BACKGROUND} rg {BORDER} RG 0.9 w 0.45 {:.4} {:.4} {:.4} re B\n",
-        bottom + 0.45_f64,
-        side - 0.9_f64,
-        side - 0.9_f64
+        "{BACKGROUND} rg {BORDER} RG 0.9 w 0.45 {} {} {} re B\n",
+        f4(bottom + 0.45_f64),
+        f4(side - 0.9_f64),
+        f4(side - 0.9_f64),
     );
     let check = format!(
-        "{frame}{INK} RG {:.4} w 1 J 1 j {:.4} {:.4} m {:.4} {:.4} l {:.4} {:.4} l S\n",
-        side * 0.11_f64,
-        side * 0.22_f64,
-        bottom + side * 0.52_f64,
-        side * 0.42_f64,
-        bottom + side * 0.3_f64,
-        side * 0.78_f64,
-        bottom + side * 0.74_f64
+        "{frame}{INK} RG {} w 1 J 1 j {} {} m {} {} l {} {} l S\n",
+        f4(side * 0.11_f64),
+        f4(side * 0.22_f64),
+        f4(bottom + side * 0.52_f64),
+        f4(side * 0.42_f64),
+        f4(bottom + side * 0.3_f64),
+        f4(side * 0.78_f64),
+        f4(bottom + side * 0.74_f64),
     );
-    let dictionary =
-        format!("/Type /XObject /Subtype /Form /BBox [0 0 {width:.4} {box_height:.4}]");
+    let dictionary = format!(
+        "/Type /XObject /Subtype /Form /BBox [0 0 {} {}]",
+        f4(width),
+        f4(box_height),
+    );
     let on = pdf.stream(&dictionary, check.as_bytes());
     let off = pdf.stream(&dictionary, frame.as_bytes());
     let state = if field.checked { "Yes" } else { "Off" };

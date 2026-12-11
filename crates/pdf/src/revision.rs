@@ -2065,24 +2065,25 @@ fn scan_structure(
 }
 
 fn index_reason(reason: Reason) -> Failure {
-    match reason {
+    let label = match reason {
         Reason::StreamEnd => {
-            Failure::invalid("could not bound a stream when reading PDF revisions")
+            return Failure::invalid("could not bound a stream when reading PDF revisions");
         }
-        Reason::RevisionStructure => Failure::invalid("could not parse PDF revision structure"),
+        Reason::RevisionStructure => {
+            return Failure::invalid("could not parse PDF revision structure");
+        }
         Reason::CrossReferenceStream => {
-            Failure::invalid(format!("could not read PDF cross-references: {reason:?}"))
+            return Failure::invalid("could not read PDF cross-references: CrossReferenceStream");
         }
-        Reason::DictionaryParse
-        | Reason::IndirectLengths
-        | Reason::InvalidByteRange
-        | Reason::LengthBudget
-        | Reason::ObjectStream
-        | Reason::RevisionLengths
-        | Reason::TraversalBudget => {
-            Failure::invalid(format!("could not parse PDF revisions: {reason:?}"))
-        }
-    }
+        Reason::DictionaryParse => "could not parse PDF revisions: DictionaryParse",
+        Reason::IndirectLengths => "could not parse PDF revisions: IndirectLengths",
+        Reason::InvalidByteRange => "could not parse PDF revisions: InvalidByteRange",
+        Reason::LengthBudget => "could not parse PDF revisions: LengthBudget",
+        Reason::ObjectStream => "could not parse PDF revisions: ObjectStream",
+        Reason::RevisionLengths => "could not parse PDF revisions: RevisionLengths",
+        Reason::TraversalBudget => "could not parse PDF revisions: TraversalBudget",
+    };
+    Failure::invalid(label)
 }
 
 fn validate_structure(structure: &Structure) -> Outcome<()> {

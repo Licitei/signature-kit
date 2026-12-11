@@ -2835,7 +2835,9 @@ fn marker_offset(sign: &Block<'_>, content: &Block<'_>) -> f64 {
     ) else {
         return 0.0;
     };
-    (inner - outer).clamp(0.0, content.height.max(0.0))
+    (inner - outer)
+        .max(0.0_f64)
+        .min(content.height.max(0.0_f64))
 }
 
 fn paint_box(target: &mut Block<'_>, style: &Style) {

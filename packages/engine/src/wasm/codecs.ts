@@ -1,4 +1,4 @@
-import { Context, Effect, FileSystem, Layer, Match, Option, Path, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, Match, Option, Redacted, Schema } from "effect";
 import { KeyFormat, Signature } from "effect/crypto";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import {
@@ -18,8 +18,6 @@ import {
 import type { HashAlgorithm, Pkcs12Result } from "../crypto/config.js";
 import { RevocationError, RevocationReason } from "../validation/config.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
-
-const codecsWasm = new URL("./codecs.wasm", import.meta.url);
 
 const Entry = Schema.declare(
   (value): value is (address: number, length: number) => number => typeof value === "function",
@@ -857,28 +855,6 @@ export class Codecs extends Context.Service<Codecs, CodecsService>()(
 export const codecsLayer = (
   load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
 ): Layer.Layer<Codecs> => Layer.effect(Codecs, makeCodecs(load));
-
-export const codecsFileLayer: Layer.Layer<Codecs, never, FileSystem.FileSystem | Path.Path> =
-  Layer.unwrap(
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      return codecsLayer(
-        path.fromFileUrl(codecsWasm).pipe(
-          Effect.flatMap((location) => fileSystem.readFile(location)),
-          Effect.mapError(() => loadFailed("The codecs WebAssembly module could not be read.")),
-          Effect.flatMap((wasm) =>
-            Effect.tryPromise({
-              try: () => WebAssembly.compile(new Uint8Array(wasm)),
-              catch: () => loadFailed("The codecs WebAssembly module could not be compiled."),
-            }),
-          ),
-        ),
-      );
-    }),
-  );
-
-export const codecsUrl = codecsWasm;
 
 const verifyWith = (
   signature: Signature.Signature["Service"],

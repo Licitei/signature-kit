@@ -1,5 +1,6 @@
 import { Duration, Effect, Layer, Schedule, Schema, Stream } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
+import { joinBytes } from "./bytes.js";
 import { TimeoutMillisSchema } from "./cms/config.js";
 import { EvidenceFetchError } from "./validation/config.js";
 import type { EvidenceOperation } from "./validation/config.js";
@@ -94,13 +95,7 @@ export const evidenceFetcherHttpLayer = Layer.effect(
             ),
           );
           if (length === 0) return yield* new EvidenceFetchError({ code: "response", operation });
-          const bytes = new Uint8Array(length);
-          let offset = 0;
-          for (const part of parts) {
-            bytes.set(part, offset);
-            offset += part.length;
-          }
-          return bytes;
+          return joinBytes(parts);
         }),
       );
       return yield* exchange.pipe(

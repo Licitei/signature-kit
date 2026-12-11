@@ -73,8 +73,6 @@ export class ChosenFiles extends Context.Service<
   );
 }
 
-export const toolLayers = [toolClientLayer, ObjectUrls.layer, ChosenFiles.layer];
-
 export const withDocument = <A, E, R>(
   client: LocalClient["Service"],
   file: File,

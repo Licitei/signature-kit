@@ -24,6 +24,12 @@ struct FontDict<'data> {
     private: Option<Private<'data>>,
 }
 
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "value is validated as a finite non-negative integer within i32::MAX"
+)]
 fn operand(value: f64) -> Option<usize> {
     if !value.is_finite()
         || value < 0.0_f64
@@ -32,7 +38,7 @@ fn operand(value: f64) -> Option<usize> {
     {
         return None;
     }
-    format!("{value:.0}").parse().ok()
+    Some(value as usize)
 }
 
 fn offset(dict: &[(u16, Vec<f64>)], operator: u16) -> Option<usize> {

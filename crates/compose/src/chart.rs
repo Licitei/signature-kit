@@ -110,7 +110,7 @@ impl Measure<'_, '_, '_> {
         for (position, text) in gutters.bottom.iter().step_by(gutters.stride) {
             let [center, _] = plot.at([*position, 0.0_f64]);
             let half = text.width * 0.5_f64;
-            let middle = center.clamp(half, (width - half).max(half));
+            let middle = center.max(half).min((width - half).max(half));
             let top = plot.y + plot.height + TICK_GAP;
             let rect = Rect {
                 left: middle - half,

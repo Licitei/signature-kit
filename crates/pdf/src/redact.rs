@@ -11,7 +11,7 @@ use crate::font::{Font, Glyph};
 use crate::font_tables::encode_win_ansi_char;
 use crate::image::{ImageContext, ImageInput, Pixels as DecodedPixels, decode_image, image_filter};
 use crate::inspection::{Limits, visual_frame};
-use crate::num::{f64_to_usize, usize_to_f64, widen};
+use crate::num::{f64_to_usize, sort_total, usize_to_f64, widen};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::photo::jpeg_pixels;
 use crate::photo_encode::encode_jpeg;
@@ -1904,8 +1904,8 @@ fn unit_square_coverage(inverse: &Matrix, hitting: &[[f64; 4]]) -> f64 {
         ys.push(rect[1]);
         ys.push(rect[3]);
     }
-    xs.sort_by(f64::total_cmp);
-    ys.sort_by(f64::total_cmp);
+    sort_total(&mut xs, &f64::total_cmp);
+    sort_total(&mut ys, &f64::total_cmp);
     let mut area = 0.0_f64;
     for x_pair in xs.windows(2) {
         let [x0, x1] = *x_pair else { continue };

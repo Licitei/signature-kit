@@ -13,7 +13,7 @@ use crate::document::{
 };
 use crate::failure::{Failure, Outcome};
 use crate::inspection::Limits;
-use crate::num::{sort_unstable_with, widen};
+use crate::num::{sort_total, widen};
 use crate::object::{Dict, ObjRef, Object, Resolver as _};
 use crate::render::{RenderSession, RenderedPage, opened_render};
 use crate::syntax::{
@@ -198,7 +198,7 @@ impl Sparse {
         read_ahead: ReadAhead,
         overflow: Overflow,
     ) -> Plan {
-        sort_unstable_with(&mut wanted, &|left, right| left.start.cmp(&right.start));
+        sort_total(&mut wanted, &|left, right| left.start.cmp(&right.start));
         let gap = self
             .tuning
             .gap

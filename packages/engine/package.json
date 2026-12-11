@@ -23,10 +23,6 @@
       "types": "./dist/rpc-signing.d.ts",
       "import": "./dist/rpc-signing.js"
     },
-    "./rpc-tools": {
-      "types": "./dist/rpc-tools.d.ts",
-      "import": "./dist/rpc-tools.js"
-    },
     "./engine": {
       "types": "./dist/engine.d.ts",
       "import": "./dist/engine.js"
@@ -169,10 +165,6 @@
       "types": "./dist/letterheads.d.ts",
       "import": "./dist/letterheads.js"
     },
-    "./compose.wasm": "./dist/wasm/compose.wasm",
-    "./compose-full.wasm": "./dist/wasm/compose-full.wasm",
-    "./compose-art.wasm": "./dist/wasm/compose-art.wasm",
-    "./codecs.wasm": "./dist/wasm/codecs.wasm",
     "./batches": {
       "types": "./dist/batches.d.ts",
       "import": "./dist/batches.js"
@@ -235,7 +227,6 @@
     "@effect/ui": "file:../../apps/docs/vendor/effect-ui-9a74c8278e18.tgz",
     "asn1js": "3.1.0",
     "binaryen": "130.0.0",
-    "pdfjs-dist": "6.3.289",
     "pkijs": "3.4.3"
   },
   "peerDependencies": {
