@@ -47,6 +47,7 @@
       "@signature-kit/engine/signature-placement": [
         "../../packages/engine/src/signature-placement.ts"
       ],
+      "@signature-kit/engine/vision": ["../../packages/engine/src/vision.ts"],
       "@signature-kit/engine/rpc-signing": ["../../packages/engine/src/rpc-signing.ts"],
       "@signature-kit/engine/rpc-tools": ["../../packages/engine/src/rpc-tools.ts"],
       "@signature-kit/engine/rpc": ["../../packages/engine/src/rpc.ts"],
