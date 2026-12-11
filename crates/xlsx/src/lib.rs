@@ -1,0 +1,20 @@
+#![forbid(unsafe_code)]
+#![expect(
+    clippy::pub_use,
+    reason = "the crate exposes one flat API over private modules"
+)]
+
+extern crate alloc;
+
+mod error;
+mod model;
+mod parse;
+#[cfg(test)]
+mod tests;
+
+pub use error::{XlsxError, XlsxErrorCode, XlsxResult};
+pub use model::{
+    XlsxCell, XlsxCellLookup, XlsxCellValue, XlsxDiagnostic, XlsxDiagnosticCode, XlsxMergedRange,
+    XlsxRow, XlsxSheet, XlsxWorkbook,
+};
+pub use parse::{parse_xlsx, parse_xlsx_with_limits};

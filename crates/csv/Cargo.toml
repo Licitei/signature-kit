@@ -1,0 +1,17 @@
+[package]
+name = "signature-kit-csv"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency Brazilian Excel hardened CSV parser and RFC 4180 / Excel BR writer for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["csv", "rfc4180", "excel", "parser", "wasm"]
+categories = ["encoding", "parser-implementations", "wasm"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

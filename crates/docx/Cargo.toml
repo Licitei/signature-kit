@@ -1,0 +1,19 @@
+[package]
+name = "signature-kit-docx"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency DOCX parser with structured tables, spans, and Markdown output for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["docx", "ooxml", "word", "parser", "wasm"]
+categories = ["encoding", "parser-implementations", "wasm"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+signature-kit-xml = { path = "../xml" }
+signature-kit-zip = { path = "../zip" }
+
+[lints]
+workspace = true
