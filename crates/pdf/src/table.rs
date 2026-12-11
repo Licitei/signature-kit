@@ -1,9 +1,8 @@
 use crate::markdown::reflow_lines;
 use crate::num::widen;
-use crate::num::{sort_total, sort_unstable_with, usize_to_f64};
+use crate::num::{sort_total, usize_to_f64};
 use core::cmp::Ordering;
 use core::mem::take;
-use std::collections::HashMap;
 
 const LEVEL_TOLERANCE: f64 = 2.0;
 const JOIN_GAP: f64 = 3.0;
@@ -73,6 +72,13 @@ pub(crate) struct GridCell {
     pub col_span: usize,
     pub row: usize,
     pub row_span: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct HorizontalGroup {
+    pub x0: f64,
+    pub x1: f64,
+    pub ys: Vec<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -247,10 +253,13 @@ impl Edges<'_> {
 }
 
 fn sort_lines_by(lines: &mut [[f64; 3]], axis: usize) {
-    lines.sort_unstable_by(|left, right| match (left.get(axis), right.get(axis)) {
-        (Some(first), Some(second)) => first.total_cmp(second),
-        _ => Ordering::Equal,
-    });
+    sort_total(
+        lines,
+        &|left, right| match (left.get(axis), right.get(axis)) {
+            (Some(first), Some(second)) => first.total_cmp(second),
+            _ => Ordering::Equal,
+        },
+    );
 }
 
 fn cluster(mut values: Vec<f64>) -> Vec<f64> {
@@ -290,6 +299,7 @@ fn nearest(levels: &[f64], value: f64) -> Option<usize> {
     (pick.1 <= LEVEL_TOLERANCE * 2.0).then_some(pick.0)
 }
 
+#[inline(never)]
 fn merge_collinear(mut lines: Vec<[f64; 3]>) -> Vec<[f64; 3]> {
     sort_lines_by(&mut lines, 0);
     let mut merged: Vec<[f64; 3]> = Vec::with_capacity(lines.len());
@@ -349,6 +359,7 @@ fn covered(spans: &[(f64, f64)], from: f64, to: f64) -> bool {
         .any(|&(lo, hi)| lo <= from + TOUCH && hi >= to - TOUCH)
 }
 
+#[inline(never)]
 pub(crate) fn ruled_grids(lines: &[Rule]) -> Vec<Grid> {
     let mut horizontal: Vec<[f64; 3]> = Vec::new();
     let mut vertical: Vec<[f64; 3]> = Vec::new();
@@ -388,27 +399,29 @@ pub(crate) fn ruled_grids(lines: &[Rule]) -> Vec<Grid> {
             }
         }
     }
-    let mut groups: HashMap<usize, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    let mut slot_of = vec![usize::MAX; total];
+    let mut ordered: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
     for index in 0..total {
         let root = find(&mut parents, index);
-        let entry = groups.entry(root).or_default();
-        if index < horizontal_next.len() {
-            entry.0.push(index);
-        } else {
-            entry.1.push(index.saturating_sub(horizontal_next.len()));
+        let group_idx = match slot_of.get(root).copied() {
+            Some(existing) if existing != usize::MAX => existing,
+            _ => {
+                let next_idx = ordered.len();
+                if let Some(slot) = slot_of.get_mut(root) {
+                    *slot = next_idx;
+                }
+                ordered.push((Vec::new(), Vec::new()));
+                next_idx
+            }
+        };
+        if let Some(entry) = ordered.get_mut(group_idx) {
+            if index < horizontal_next.len() {
+                entry.0.push(index);
+            } else {
+                entry.1.push(index.saturating_sub(horizontal_next.len()));
+            }
         }
     }
-    let mut ordered: Vec<(Vec<usize>, Vec<usize>)> = groups.into_values().collect();
-    sort_total(&mut ordered, &|a, b| {
-        let key = |group: &(Vec<usize>, Vec<usize>)| {
-            group.0.first().copied().unwrap_or(usize::MAX).min(
-                group.1.first().map_or(usize::MAX, |&vertical_index| {
-                    vertical_index.saturating_add(horizontal_next.len())
-                }),
-            )
-        };
-        key(a).cmp(&key(b))
-    });
     let mut grids = Vec::new();
     for (hs, vs) in ordered {
         if let Some(grid) = build_grid(&horizontal_next, &vertical_next, &hs, &vs) {
@@ -418,6 +431,7 @@ pub(crate) fn ruled_grids(lines: &[Rule]) -> Vec<Grid> {
     grids
 }
 
+#[inline(never)]
 fn build_grid(
     horizontal: &[[f64; 3]],
     vertical: &[[f64; 3]],
@@ -437,7 +451,9 @@ fn build_grid(
     }
     let (xs, ascending) = grid_axes(&hor, &ver);
     let ys: Vec<f64> = ascending.iter().rev().copied().collect();
-    if xs.len() < 3 || ys.len() < 3 {
+    let single_col = xs.len() == 2 && ys.len() >= 4;
+    let multi_col = xs.len() >= 3 && ys.len() >= 3;
+    if !(multi_col || single_col) {
         return None;
     }
     let rows = ys.len().saturating_sub(1);
@@ -465,12 +481,83 @@ fn build_grid(
         ys: &ys,
     };
     let (cells, index) = edges.tile(rows, cols)?;
+    if single_col && cells.len() < 3 {
+        return None;
+    }
     Some(Grid {
         cells,
         index,
         xs,
         ys,
     })
+}
+
+#[inline(never)]
+pub(crate) fn horizontal_rule_groups(
+    lines: &[Rule],
+    excluded: &[[f64; 4]],
+) -> Vec<HorizontalGroup> {
+    let mut horizontal: Vec<[f64; 3]> = Vec::new();
+    for line in lines {
+        let width = line.x1 - line.x0;
+        let height = line.y1 - line.y0;
+        if width < height || width < 50.0_f64 {
+            continue;
+        }
+        let mid_x = f64::midpoint(line.x0, line.x1);
+        let mid_y = f64::midpoint(line.y0, line.y1);
+        let inside = excluded.iter().any(|&[x0, y0, x1, y1]| {
+            mid_x >= x0 - TOUCH && mid_x <= x1 + TOUCH && mid_y >= y0 - TOUCH && mid_y <= y1 + TOUCH
+        });
+        if !inside {
+            horizontal.push([mid_y, line.x0, line.x1]);
+        }
+    }
+    let merged = merge_collinear(horizontal);
+    if merged.len() < 2 || merged.len() > MAX_LINES {
+        return Vec::new();
+    }
+    let mut groups: Vec<HorizontalGroup> = Vec::new();
+    for rule in merged {
+        let [y, x0, x1] = rule;
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| (group.x0 - x0).abs() <= 6.0_f64 && (group.x1 - x1).abs() <= 6.0_f64)
+        {
+            group.x0 = group.x0.min(x0);
+            group.x1 = group.x1.max(x1);
+            group.ys.push(y);
+        } else {
+            groups.push(HorizontalGroup {
+                x0,
+                x1,
+                ys: vec![y],
+            });
+        }
+    }
+    let mut out = Vec::new();
+    for mut group in groups {
+        if group.ys.len() < 2 {
+            continue;
+        }
+        let mut levels = cluster(group.ys);
+        levels.reverse();
+        if levels.len() >= 2
+            && levels
+                .first()
+                .zip(levels.last())
+                .is_some_and(|(&top, &bottom)| top - bottom >= 18.0_f64)
+        {
+            group.ys = levels;
+            out.push(group);
+        }
+    }
+    sort_total(&mut out, &|left, right| {
+        let a = left.ys.first().copied().unwrap_or(0.0_f64);
+        let b = right.ys.first().copied().unwrap_or(0.0_f64);
+        b.total_cmp(&a)
+    });
+    out
 }
 
 fn grid_axes(hor: &[[f64; 3]], ver: &[[f64; 3]]) -> (Vec<f64>, Vec<f64>) {
@@ -526,7 +613,7 @@ pub(crate) fn merge_row(columns: &[(f64, f64)], spans: &[(f64, f64)]) -> Option<
             _ => return None,
         }
     }
-    sort_unstable_with(&mut next, &|a, b| a.0.total_cmp(&b.0));
+    sort_total(&mut next, &|a, b| a.0.total_cmp(&b.0));
     if next.windows(2).any(|pair| match pair {
         [left, right] => left.1 > right.0,
         _ => false,
@@ -758,7 +845,7 @@ pub(crate) fn render_text(table: &Table) -> String {
 }
 
 fn push_markdown_cell(out: &mut String, text: &str) {
-    for ch in reflow_lines(text.lines()).chars() {
+    for ch in reflow_lines(text).chars() {
         if ch == '|' {
             out.push('\\');
         }
@@ -941,6 +1028,25 @@ mod tests {
             ))
             .is_empty()
         );
+    }
+
+    #[test]
+    fn single_column_ruled_tables_and_booktabs_groups_are_detected() {
+        let grids = ruled_grids(&frame(
+            &[700.0_f64, 680.0_f64, 660.0_f64, 640.0_f64],
+            &[50.0_f64, 250.0_f64],
+        ));
+        assert_eq!(grids.len(), 1);
+        assert_eq!((grids[0].rows(), grids[0].cols()), (3, 1));
+        let rules = [
+            horizontal(700.0, 60.0, 260.0),
+            horizontal(684.0, 60.0, 260.0),
+            horizontal(620.0, 60.0, 260.0),
+            horizontal(500.0, 60.0, 260.0),
+        ];
+        let groups = horizontal_rule_groups(&rules, &[[50.0_f64, 490.0_f64, 270.0_f64, 510.0_f64]]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].ys.len(), 3);
     }
 
     #[test]

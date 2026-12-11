@@ -15,10 +15,12 @@ const INDENT_EM: f64 = 1.0;
 const FIT_SLACK: f64 = 0.2;
 const LIST_TOLERANCE: f64 = 0.5;
 const HEADING_RATIO: f64 = 1.15;
+const SUBHEADING_RATIO: f64 = 1.08;
 const TITLE_RATIO: f64 = 1.6;
 const HEADING_CHARS: usize = 120;
 const SHORT_HEADING_CHARS: usize = 80;
 const HEADING_LINES: usize = 2;
+const TITLE_LINES: usize = 4;
 const MAX_HEADING_LEVEL: usize = 6;
 const DEFAULT_BODY: f64 = 10.0;
 const DEFAULT_PITCH: f64 = 1.2;
@@ -38,7 +40,7 @@ const SCRIPT_RATIO: f64 = 0.8;
 const MARKER_CHARS: usize = 3;
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
-const CAPTIONS: [&str; 8] = [
+const CAPTIONS: [&str; 12] = [
     "table",
     "figure",
     "fig.",
@@ -47,6 +49,22 @@ const CAPTIONS: [&str; 8] = [
     "quadro",
     "gr\u{e1}fico",
     "listing",
+    "diagram",
+    "chart",
+    "graph",
+    "box",
+];
+const SECTION_KEYWORDS: [&str; 10] = [
+    "chapter",
+    "section",
+    "part",
+    "activity",
+    "appendix",
+    "unit",
+    "module",
+    "cap\u{ed}tulo",
+    "se\u{e7}\u{e3}o",
+    "parte",
 ];
 const NOTE_MARKS: [char; 6] = ['*', '\u{2217}', '\u{2020}', '\u{2021}', '\u{a7}', '\u{b6}'];
 
@@ -309,6 +327,14 @@ pub(crate) struct Metrics {
     pitch: f64,
 }
 
+impl Metrics {
+    pub(crate) fn cap_body(&mut self, overall: f64) {
+        if overall > 0.0_f64 && overall < self.body {
+            self.body = overall;
+        }
+    }
+}
+
 enum Glue {
     Direct,
     DropLast,
@@ -322,12 +348,13 @@ pub(crate) struct Words {
 }
 
 impl Words {
-    pub(crate) fn collect<'data>(pages: impl IntoIterator<Item = &'data [MdItem]> + Clone) -> Self {
+    #[inline(never)]
+    pub(crate) fn collect(pages: &[&[MdItem]]) -> Self {
         let mut words = Self::default();
         let mut wanted: Vec<u64> = Vec::new();
         let mut shapes = [0_u64; SHAPE_WORDS];
         let mut pending: Option<&str> = None;
-        for line in md_lines(pages.clone()) {
+        for line in md_lines(pages) {
             if let Some(left) = pending.take() {
                 let right = line
                     .runs
@@ -492,13 +519,15 @@ fn shape(length: usize, lead: Option<u8>) -> usize {
     (length.min(SHAPE_LENGTHS) << 5_u32) | letter
 }
 
-fn md_lines<'data>(
-    pages: impl IntoIterator<Item = &'data [MdItem]>,
-) -> impl Iterator<Item = &'data MdLine> {
-    pages.into_iter().flatten().filter_map(|item| match item {
-        MdItem::Line(line) => Some(line),
-        MdItem::Break | MdItem::Table { .. } => None,
-    })
+fn md_lines<'data>(pages: &'data [&'data [MdItem]]) -> impl Iterator<Item = &'data MdLine> {
+    pages
+        .iter()
+        .copied()
+        .flatten()
+        .filter_map(|item| match item {
+            MdItem::Line(line) => Some(line),
+            MdItem::Break | MdItem::Table { .. } => None,
+        })
 }
 
 fn word_core(token: &str) -> &str {
@@ -516,11 +545,13 @@ fn line_gap(above: &MdLine, below: &MdLine) -> Option<f64> {
         .then(|| gap / size)
 }
 
-pub(crate) fn document_metrics<'data>(pages: impl IntoIterator<Item = &'data [MdItem]>) -> Metrics {
+#[inline(never)]
+pub(crate) fn document_metrics(pages: &[&[MdItem]]) -> Metrics {
     let mut weighted: Vec<(f64, usize)> = Vec::new();
+    let mut regular_weighted: Vec<(f64, usize)> = Vec::new();
     let mut ratios: Vec<f64> = Vec::new();
     let mut styled = [0_usize; 3];
-    for items in pages {
+    for &items in pages {
         let mut above: Option<&MdLine> = None;
         for item in items {
             let MdItem::Line(line) = item else {
@@ -531,10 +562,17 @@ pub(crate) fn document_metrics<'data>(pages: impl IntoIterator<Item = &'data [Md
                 ratios.push(ratio);
             }
             above = Some(line);
+            if line.text.contains("...") {
+                continue;
+            }
             let mut chars = 0_usize;
+            let mut regular_chars = 0_usize;
             for run in &line.runs {
                 let count = line.text_of(run).len();
                 chars = chars.saturating_add(count);
+                if !run.italic {
+                    regular_chars = regular_chars.saturating_add(count);
+                }
                 for (slot, flag) in styled.iter_mut().zip([true, run.bold, run.italic]) {
                     if flag {
                         *slot = slot.saturating_add(count);
@@ -542,6 +580,9 @@ pub(crate) fn document_metrics<'data>(pages: impl IntoIterator<Item = &'data [Md
                 }
             }
             weighted.push((line.size, chars));
+            if regular_chars > 0 {
+                regular_weighted.push((line.size, regular_chars));
+            }
         }
     }
     sort_total(&mut ratios, &f64::total_cmp);
@@ -552,8 +593,23 @@ pub(crate) fn document_metrics<'data>(pages: impl IntoIterator<Item = &'data [Md
     let [total, bold, italic] = styled;
     let dominant =
         |count: usize| total >= STYLE_SAMPLE && count.saturating_mul(10) > total.saturating_mul(6);
+    let all_body = body_size(weighted);
+    let regular_total: usize = regular_weighted
+        .iter()
+        .map(|entry| entry.1)
+        .fold(0_usize, usize::saturating_add);
+    let body = if regular_total.saturating_mul(5) >= total.saturating_mul(2) {
+        let regular_body = body_size(regular_weighted);
+        if regular_body > all_body {
+            regular_body
+        } else {
+            all_body
+        }
+    } else {
+        all_body
+    };
     Metrics {
-        body: body_size(weighted),
+        body,
         pitch,
         bold_body: dominant(bold),
         italic_body: dominant(italic),
@@ -975,6 +1031,19 @@ fn all_bold(spans: &[Span]) -> bool {
     any
 }
 
+fn all_italic(spans: &[Span]) -> bool {
+    let mut any = false;
+    for span in spans {
+        if span.text.chars().any(char::is_alphanumeric) {
+            if !span.italic {
+                return false;
+            }
+            any = true;
+        }
+    }
+    any
+}
+
 fn linked(spans: &[Span]) -> bool {
     spans
         .iter()
@@ -1097,14 +1166,17 @@ fn breaks_within_flow(
             return true;
         }
     }
+    let shout_above = emphatic(previous);
+    let shout_below = emphatic(next);
+    if shout_above != shout_below && (all_bold(&previous.spans) || all_bold(&next.spans)) {
+        return true;
+    }
     if strong {
         return false;
     }
     if page_reference_end(&previous.plain) && index_entry(&next.plain) {
         return true;
     }
-    let shout_above = emphatic(previous);
-    let shout_below = emphatic(next);
     if shout_above != shout_below {
         return true;
     }
@@ -1122,8 +1194,11 @@ fn breaks_within_flow(
 
 fn breaks_across_flows(previous: &Prepared<'_>, next: &Prepared<'_>) -> bool {
     let cross_band = previous.line.band != next.line.band && !evident(&previous.plain, &next.plain);
+    let style_edge = emphatic(previous) != emphatic(next)
+        && (all_bold(&previous.spans) || all_bold(&next.spans));
     next.lead.is_some()
         || cross_band
+        || style_edge
         || !near_size(previous.line.size, next.line.size)
         || !strong_continuation(&previous.plain, &next.plain)
 }
@@ -1203,9 +1278,10 @@ fn glue(left: &str, right: &str, words: &Words) -> Glue {
     }
 }
 
-pub(crate) fn reflow_lines<'data>(lines: impl IntoIterator<Item = &'data str>) -> String {
+#[inline(never)]
+pub(crate) fn reflow_lines(text: &str) -> String {
     let mut out = String::new();
-    for line in lines {
+    for line in text.lines() {
         let trimmed_line = line.trim();
         if trimmed_line.is_empty() {
             continue;
@@ -1343,14 +1419,123 @@ fn numbering_depth(text: &str) -> Option<usize> {
     }
 }
 
-fn heading_level(para: &Para, body: f64) -> Option<usize> {
-    if para.lines > HEADING_LINES {
+fn matches_keyword(word: &str, list: &[&str]) -> bool {
+    list.iter()
+        .any(|candidate| word.eq_ignore_ascii_case(candidate))
+        || (!word.is_ascii() && list.contains(&fold_string(word).as_str()))
+}
+
+fn is_caption_text(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let (Some(label), Some(number)) = (words.next(), words.next()) else {
+        return false;
+    };
+    matches_keyword(label.trim_end_matches(':'), &CAPTIONS)
+        && (label.ends_with(':')
+            || number
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_digit() || ROMAN.contains(&ch)))
+}
+
+fn has_section_keyword(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let (Some(label), Some(marker)) = (words.next(), words.next()) else {
+        return false;
+    };
+    if !matches_keyword(label, &SECTION_KEYWORDS) {
+        return false;
+    }
+    let clean =
+        marker.trim_matches(|ch: char| matches!(ch, '.' | ':' | '-' | '\u{2013}' | '\u{2014}'));
+    !clean.is_empty()
+        && (clean.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+            || clean.chars().all(|ch| ROMAN.contains(&ch))
+            || (clean.len() == 1 && clean.bytes().all(|b| b.is_ascii_uppercase())))
+}
+
+fn section_depth(text: &str) -> Option<(usize, bool)> {
+    let trimmed = text.trim_start();
+    if let Some(depth) = numbering_depth(trimmed) {
+        let rest_upper = trimmed
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|word| word.chars().next().is_some_and(char::is_uppercase));
+        return Some((depth, depth >= 2 && rest_upper));
+    }
+    let mut parts = trimmed.split_whitespace();
+    let first = parts.next()?;
+    let second = parts.next()?;
+    if !second.chars().next().is_some_and(char::is_uppercase) {
+        return None;
+    }
+    if let Ok(number) = first.parse::<u16>()
+        && (1..=25).contains(&number)
+        && !mostly_uppercase(trimmed)
+    {
+        return Some((1, false));
+    }
+    if let Some(tail) = first.strip_suffix('.')
+        && (1..=6).contains(&tail.len())
+        && tail.chars().all(|ch| ROMAN.contains(&ch))
+    {
+        return Some((1, false));
+    }
+    let mut segs = first.split('.');
+    let head = segs.next()?;
+    let mut count = 1_usize;
+    let head_ok = (head.len() == 1 && head.bytes().all(|b| b.is_ascii_uppercase()))
+        || ((1..=2).contains(&head.len()) && head.bytes().all(|b| b.is_ascii_digit()));
+    if !head_ok {
+        return None;
+    }
+    for seg in segs {
+        if !(1..=3).contains(&seg.len()) || !seg.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        count = count.saturating_add(1);
+    }
+    (count >= 2).then_some((count, true))
+}
+
+fn multi_sentence(text: &str) -> bool {
+    let core = text.trim_end().trim_end_matches('.');
+    for (idx, _) in core.match_indices(". ") {
+        let before = core.get(..idx).unwrap_or_default();
+        let word = before.split_whitespace().next_back().unwrap_or_default();
+        let letters = word.chars().filter(|ch| ch.is_alphabetic()).count();
+        if letters >= 3
+            && !word.contains('.')
+            && !SECTION_KEYWORDS.contains(&fold_string(word).as_str())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn inline_key_value(text: &str) -> bool {
+    let Some((left, right)) = text.split_once(": ") else {
+        return false;
+    };
+    !right.trim().is_empty() && left.split_whitespace().count() <= 4
+}
+
+#[inline(never)]
+fn heading_level(para: &Para, typical: f64, body: f64) -> Option<usize> {
+    let ratio = typical / body.max(1e-3);
+    let max_lines = if ratio >= 1.35_f64 {
+        TITLE_LINES
+    } else {
+        HEADING_LINES
+    };
+    if para.lines > max_lines || ratio < 0.98_f64 {
         return None;
     }
     let text = para.plain.trim();
     let chars = text.chars().count();
     let letters = text.chars().filter(|ch| ch.is_alphabetic()).count();
-    if chars > HEADING_CHARS || letters < 2 || starts_lower(text) {
+    if chars > HEADING_CHARS || letters < 2 || starts_lower(text) || is_caption_text(text) {
         return None;
     }
     let upper = mostly_uppercase(text);
@@ -1358,42 +1543,88 @@ fn heading_level(para: &Para, body: f64) -> Option<usize> {
     if tail.is_some_and(|ch| matches!(ch, ',' | ';')) {
         return None;
     }
-    if tail == Some('.') && !(upper && chars <= SHORT_HEADING_CHARS) {
-        return None;
-    }
-    let ratio = para.size / body.max(1e-3);
     let bold = all_bold(&para.spans);
     let big = ratio >= HEADING_RATIO;
-    if !(upper || bold || big) {
+    let slight = ratio >= SUBHEADING_RATIO;
+    if para.band == Band::Bottom && !big {
         return None;
     }
-    let depth = numbering_depth(text);
+    let section = section_depth(text);
+    let depth = section.map(|(inner_depth, _)| inner_depth);
+    let multilevel = section.is_some_and(|(_, multi)| multi);
+    let keyword = has_section_keyword(text);
+    let short = chars <= SHORT_HEADING_CHARS;
+    let multi_sent = multi_sentence(text);
+    if tail == Some('.')
+        && !(short && !multi_sent && (upper || big || (bold && (keyword || depth.is_some()))))
+    {
+        return None;
+    }
+    if !(upper || bold || slight || multilevel) {
+        return None;
+    }
     let visible = text.chars().filter(|ch| !ch.is_whitespace()).count();
     let words: Vec<&str> = text.split_whitespace().collect();
-    let readable = letters.saturating_mul(10) >= visible.saturating_mul(6)
+    let readable = ((letters >= 4 && letters.saturating_mul(2) >= visible)
+        || letters.saturating_mul(10) >= visible.saturating_mul(6))
         && text.chars().next().is_some_and(char::is_alphanumeric)
         && !text.contains('_')
         && !text.contains("...")
         && !text.contains('\u{2026}');
-    let paged = depth.is_some()
-        && words.len() > 2
-        && words
-            .last()
-            .is_some_and(|word| word.chars().all(|ch| ch.is_ascii_digit()));
+    let paged = words.len() >= 2
+        && !(keyword && words.len() == 2)
+        && words.last().is_some_and(|word| {
+            let digits_page = (1..=3).contains(&word.len())
+                && word.bytes().all(|b| b.is_ascii_digit())
+                && word
+                    .parse::<u16>()
+                    .is_ok_and(|number| number > 0 && number <= 999);
+            let roman_page = (1..=5).contains(&word.len())
+                && word
+                    .chars()
+                    .all(|ch| matches!(ch, 'i' | 'v' | 'x' | 'l' | 'c'));
+            digits_page || roman_page
+        });
     if !readable || paged {
         return None;
     }
-    let short = chars <= SHORT_HEADING_CHARS;
     let long_words = words
         .iter()
         .filter(|word| word.chars().count() >= 3)
         .count();
+    let standalone_multilevel = multilevel
+        && para.lines == 1
+        && short
+        && !all_italic(&para.spans)
+        && tail.is_none_or(|ch| !matches!(ch, '.' | ':' | '!' | '?'))
+        && words.len() <= 10;
+    let kv = inline_key_value(text) && !keyword && depth.is_none();
+    let dangling_tail = words
+        .last()
+        .is_some_and(|word| FUNCTION_WORDS.contains(&fold_string(word).as_str()));
+    let clause_like = text.contains(", ") && words.len() > 7;
     let accepted = if depth.is_some() {
-        (upper || bold || big) && (short || upper)
+        (upper || bold || slight || standalone_multilevel) && (short || upper || (bold && big))
     } else if big {
-        bold || upper || short
+        (ratio >= TITLE_RATIO || bold || upper || short) && !multi_sent
+    } else if slight {
+        short
+            && !multi_sent
+            && !clause_like
+            && !dangling_tail
+            && tail != Some(':')
+            && words.len() <= 10
+            && !kv
+    } else if bold {
+        short
+            && !multi_sent
+            && !clause_like
+            && !dangling_tail
+            && !kv
+            && ((upper && tail != Some(':') && long_words.saturating_mul(2) >= words.len())
+                || (!upper && words.len() <= 12))
     } else {
-        upper && bold && tail != Some(':') && long_words.saturating_mul(2) >= words.len()
+        false
     };
     if !accepted {
         return None;
@@ -1423,13 +1654,14 @@ fn drop_prefix(spans: &mut Vec<Span>, mut count: usize) {
     }
 }
 
+#[inline(never)]
 fn finish(para: Para, body: f64, list: &mut ListState, out: &mut Vec<MdBlock>) {
     let typical = para
         .sizes
         .iter()
         .max_by_key(|entry| entry.1)
         .map_or(para.size, |entry| entry.0);
-    if let Some(level) = heading_level(&para, body) {
+    if let Some(level) = heading_level(&para, typical, body) {
         list.open = false;
         out.push(MdBlock {
             kind: Kind::Heading(level),
@@ -1684,6 +1916,58 @@ fn chapter_heading(text: &str) -> Option<usize> {
     (numbered && title && text.chars().count() <= HEADING_CHARS).then_some(level)
 }
 
+#[inline(never)]
+fn demote_non_headings(out: &mut [MdBlock], prepared: &[Option<Prepared<'_>>], body: f64) {
+    let has_split_top_banner = |top_y: f64| -> bool {
+        let mut count = 0_usize;
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        for line in prepared.iter().flatten() {
+            if line.line.band == Band::Top && (line.line.center - top_y).abs() <= 4.0_f64 {
+                count = count.saturating_add(1);
+                min_x = min_x.min(line.line.x0);
+                max_x = max_x.max(line.line.x1);
+            }
+        }
+        count >= 2 && max_x - min_x >= 350.0_f64
+    };
+    for block in out.iter_mut() {
+        if block.band == Band::Top
+            && matches!(block.kind, Kind::Heading(_))
+            && has_split_top_banner(block.top)
+        {
+            block.kind = Kind::Paragraph;
+        }
+    }
+    let prose_sizes: Vec<f64> = out
+        .iter()
+        .filter(|block| {
+            block.kind == Kind::Paragraph
+                && block.lines >= 3
+                && !all_bold(&block.spans)
+                && !all_italic(&block.spans)
+        })
+        .map(|block| block.typical)
+        .collect();
+    if prose_sizes.is_empty() {
+        return;
+    }
+    for block in out.iter_mut() {
+        if matches!(block.kind, Kind::Heading(_))
+            && !all_bold(&block.spans)
+            && !mostly_uppercase(&block.plain)
+            && section_depth(block.plain.trim()).is_none()
+            && block.typical < HEADING_RATIO * body
+            && prose_sizes
+                .iter()
+                .any(|&size| (block.typical - size).abs() <= 0.03_f64 * size)
+        {
+            block.kind = Kind::Paragraph;
+        }
+    }
+}
+
+#[inline(never)]
 fn blocks(
     items: &[MdItem],
     tables: Option<&[Table]>,
@@ -1780,6 +2064,7 @@ fn blocks(
     if let Some((para, _)) = current {
         finish(para, body, &mut list, &mut out);
     }
+    demote_non_headings(&mut out, &prepared, body);
     out
 }
 
@@ -1806,15 +2091,7 @@ fn page_body(blocks: &[MdBlock]) -> f64 {
 }
 
 fn caption(block: &MdBlock) -> bool {
-    let mut words = block.plain.split_whitespace();
-    let (Some(label), Some(number)) = (words.next(), words.next()) else {
-        return false;
-    };
-    CAPTIONS.contains(&fold_string(label).as_str())
-        && number
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_digit() || ROMAN.contains(&ch))
+    is_caption_text(&block.plain)
 }
 
 fn floating(block: &MdBlock, local: f64, matter: Matter) -> bool {
@@ -2279,7 +2556,7 @@ mod tests {
 
     fn render(items: &[MdItem]) -> String {
         render_page(
-            &page_blocks(items, None, document_metrics([items]), &Words::default()),
+            &page_blocks(items, None, document_metrics(&[items]), &Words::default()),
             &[],
         )
     }
@@ -2352,7 +2629,7 @@ mod tests {
                 )
             })
             .collect();
-        let words = Words::collect([items.as_slice()]);
+        let words = Words::collect(&[items.as_slice()]);
         let glued = |left: &str, right: &str| {
             let mut spans = vec![Span {
                 text: left.to_owned(),
@@ -2368,7 +2645,7 @@ mod tests {
             assert_eq!(glued(left, right), expected);
         }
         assert_eq!(
-            Words::collect([[].as_slice()]).verdict("informa", "tion"),
+            Words::collect(&[[].as_slice()]).verdict("informa", "tion"),
             None
         );
     }
@@ -2584,6 +2861,104 @@ mod tests {
     }
 
     #[test]
+    fn heading_classification_handles_periods_bold_titles_and_multilevel_sections() {
+        let sized = |text: &str, size: f64, weight: Weight, center: f64| {
+            MdItem::Line(md_line_of(
+                vec![TestRun {
+                    size,
+                    ..run(text, 0.0, weight)
+                }],
+                center,
+                size,
+            ))
+        };
+        let items = [
+            sized(
+                "Earth and Moon, Drawn to Scale.",
+                14.4_f64,
+                Weight::Regular,
+                700.0_f64,
+            ),
+            sized("12 Conclusion", 10.0_f64, Weight::Bold, 660.0_f64),
+            sized("Functional Abstraction", 10.0_f64, Weight::Bold, 630.0_f64),
+            sized(
+                "Activity 4. Determining CEC.",
+                10.0_f64,
+                Weight::Bold,
+                600.0_f64,
+            ),
+            sized("Acknowledgements", 11.0_f64, Weight::Regular, 570.0_f64),
+            sized(
+                "4.1 Experimental Details",
+                10.0_f64,
+                Weight::Regular,
+                540.0_f64,
+            ),
+            sized(
+                "B.1 Large Language Models",
+                10.0_f64,
+                Weight::Regular,
+                510.0_f64,
+            ),
+            sized(
+                "Table 13.4. Typical CEC of colloids.",
+                14.4_f64,
+                Weight::Bold,
+                480.0_f64,
+            ),
+            sized(
+                "Part I: New Children 21",
+                11.5_f64,
+                Weight::Regular,
+                450.0_f64,
+            ),
+            sized(
+                "Regular body paragraph establishing the document median font size cleanly.",
+                10.0_f64,
+                Weight::Regular,
+                400.0_f64,
+            ),
+            sized(
+                "Another long regular body line so body size remains ten points across the page.",
+                10.0_f64,
+                Weight::Regular,
+                386.0_f64,
+            ),
+            sized(
+                "A third regular line ensuring the median stays firmly at ten points.",
+                10.0_f64,
+                Weight::Regular,
+                372.0_f64,
+            ),
+        ];
+        let rendered = render(&items);
+        assert!(
+            rendered.contains("## Earth and Moon, Drawn to Scale."),
+            "{rendered}"
+        );
+        assert!(rendered.contains("## 12 Conclusion"), "{rendered}");
+        assert!(rendered.contains("## Functional Abstraction"), "{rendered}");
+        assert!(
+            rendered.contains("## Activity 4. Determining CEC."),
+            "{rendered}"
+        );
+        assert!(rendered.contains("## Acknowledgements"), "{rendered}");
+        assert!(
+            rendered.contains("### 4.1 Experimental Details"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("### B.1 Large Language Models"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("# Table 13.4."), "{rendered}");
+        assert!(
+            !rendered.contains("# Part I: New Children 21"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
     fn escapes_markdown_syntax() {
         let mut out = String::new();
         escape_into("a*b_c d_ [[x]] <b> f](g)", &mut out);
@@ -2618,8 +2993,8 @@ mod tests {
                 20.0,
             )),
         ];
-        assert!((document_metrics([items.as_slice()]).body - 10.0).abs() < 1e-9_f64);
-        let empty = document_metrics([[].as_slice()]);
+        assert!((document_metrics(&[items.as_slice()]).body - 10.0).abs() < 1e-9_f64);
+        let empty = document_metrics(&[[].as_slice()]);
         assert!((empty.body - DEFAULT_BODY).abs() < 1e-9_f64);
         assert!((empty.pitch - DEFAULT_PITCH).abs() < 1e-9_f64);
     }
@@ -2777,7 +3152,7 @@ mod properties {
                 .zip(0_u32..)
                 .map(|(piece, row)| line_item(piece, row))
                 .collect();
-            let words = Words::collect([items.as_slice()]);
+            let words = Words::collect(&[items.as_slice()]);
             let mut spans = vec![span(&left)];
             let mut plain = left.clone();
             append_spans(&mut spans, &mut plain, &[span(&right)], &right, &words);
