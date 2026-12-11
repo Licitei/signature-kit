@@ -11,6 +11,7 @@ mod color;
 mod columns;
 pub mod deflate;
 pub mod diagnostics;
+pub mod diff;
 pub mod display;
 pub mod document;
 pub mod edit;

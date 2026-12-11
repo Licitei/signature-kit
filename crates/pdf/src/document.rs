@@ -22,6 +22,7 @@ use crate::syntax::{
     Grammar, IndirectObject, Parser, find_bytes, keyword_at, parse_indirect_object,
     parse_object_head, parse_object_header, read_unsigned, skip_whitespace_at,
 };
+use crate::write::{Changes, Packing, rewrite};
 
 const EXACT_APPEND_BYTES: usize = 1 << 20;
 const HEADER_PROBE: usize = 1024;
@@ -889,22 +890,46 @@ impl<'data> Document<'data> {
         reason = "release LTO chooses inlining across the internal Rust boundary"
     )]
     pub fn open(bytes: &'data [u8], limits: &Limits) -> Outcome<Self> {
+        Self::open_inner::<false>(bytes, b"", limits)
+    }
+
+    fn open_inner<const WITH_PASSWORD: bool>(
+        bytes: &'data [u8],
+        password: &[u8],
+        limits: &Limits,
+    ) -> Outcome<Self> {
         if bytes.len() > limits.max_pdf_bytes {
             return Err(Failure::limit("pdf exceeds size limit"));
         }
         let document = Self::new(bytes, limits);
         match document.read_xref_chain() {
-            Ok(()) => document.unlock()?,
+            Ok(()) => document.unlock::<WITH_PASSWORD>(password)?,
             Err(failure) if failure.code == FailureCode::LimitExceeded => return Err(failure),
-            Err(_) => document.rebuild()?,
+            Err(_) => document.rebuild_with_password::<WITH_PASSWORD>(password)?,
         }
         if !document.root_valid() && !document.repaired.get() {
-            document.rebuild()?;
+            document.rebuild_with_password::<WITH_PASSWORD>(password)?;
         }
         if !document.root_valid() {
             return Err(Failure::invalid("missing document catalog"));
         }
         Ok(document)
+    }
+
+    #[expect(
+        clippy::missing_errors_doc,
+        reason = "the TypeScript bindings document the public error contract"
+    )]
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "release LTO chooses inlining across the internal Rust boundary"
+    )]
+    pub fn open_with_password(
+        bytes: &'data [u8],
+        password: &[u8],
+        limits: &Limits,
+    ) -> Outcome<Self> {
+        Self::open_inner::<true>(bytes, password, limits)
     }
 
     fn page(&self, obj_ref: Option<ObjRef>, dict: &Dict, inherited: &Inherited) -> Outcome<Page> {
@@ -1357,6 +1382,10 @@ impl<'data> Document<'data> {
     }
 
     fn rebuild(&self) -> Outcome<()> {
+        self.rebuild_with_password::<false>(b"")
+    }
+
+    fn rebuild_with_password<const WITH_PASSWORD: bool>(&self, password: &[u8]) -> Outcome<()> {
         if self.sparse.is_some() {
             if !self.waiting() {
                 self.repaired.set(true);
@@ -1365,11 +1394,16 @@ impl<'data> Document<'data> {
                 "sparse cross-reference table requires repair",
             ));
         }
+        let existing_encryption = self.encryption.borrow_mut().take();
         self.repaired.set(true);
         self.shift.set(0);
         let scan = self.scan_objects();
         self.install(scan.table, merged_trailer(&scan.trailers));
-        self.unlock()?;
+        if let Some(encryption) = existing_encryption {
+            *self.encryption.borrow_mut() = Some(encryption);
+        } else {
+            self.unlock::<WITH_PASSWORD>(password)?;
+        }
         let compressed = self.index_object_streams(scan.object_streams)?;
         if self.root_valid() {
             return Ok(());
@@ -1625,7 +1659,7 @@ impl<'data> Document<'data> {
         if cache.objects.borrow().is_empty() {
             *cache.objects.borrow_mut() = vec![None; table.len()];
         }
-        document.unlock()?;
+        document.unlock::<false>(b"")?;
         Ok(document)
     }
 
@@ -1742,7 +1776,7 @@ impl<'data> Document<'data> {
         self.page_content(page, Self::follow_transient)
     }
 
-    fn unlock(&self) -> Outcome<()> {
+    fn unlock<const WITH_PASSWORD: bool>(&self, password: &[u8]) -> Outcome<()> {
         let stored = self.trailer.borrow();
         let trailer = self
             .sparse
@@ -1751,16 +1785,20 @@ impl<'data> Document<'data> {
         let Some(setting) = trailer.get(b"Encrypt") else {
             return Ok(());
         };
-        let encryption = match setting {
+        let owned_dict;
+        let (encrypt_dict, reference) = match setting {
             Object::Null => return Ok(()),
-            Object::Dict(dict) => Encryption::authenticate(dict, trailer, None),
+            Object::Dict(dict) => (Some(dict), None),
             Object::Ref(reference) => match self.encryption_dictionary(*reference) {
-                Some(dict) => Encryption::authenticate(&dict, trailer, Some(*reference)),
+                Some(dict) => {
+                    owned_dict = dict;
+                    (Some(&owned_dict), Some(*reference))
+                }
                 None if !self.repaired.get() => {
                     drop(stored);
-                    return self.rebuild();
+                    return self.rebuild_with_password::<WITH_PASSWORD>(password);
                 }
-                None => None,
+                None => (None, None),
             },
             Object::Array(_)
             | Object::Bool(_)
@@ -1768,12 +1806,19 @@ impl<'data> Document<'data> {
             | Object::Name(_)
             | Object::Real(_)
             | Object::Stream(_)
-            | Object::String(_) => None,
+            | Object::String(_) => (None, None),
         };
+        let encryption = encrypt_dict.and_then(|dict| {
+            Encryption::authenticate::<WITH_PASSWORD>(dict, trailer, reference, password)
+        });
         *self.encryption.borrow_mut() = Some(encryption.ok_or_else(|| {
             Failure::new(
                 FailureCode::EncryptedPdf,
-                "cannot open encrypted PDF with an empty user password",
+                if !WITH_PASSWORD || password.is_empty() {
+                    "cannot open encrypted PDF with an empty user password"
+                } else {
+                    "cannot open encrypted PDF with the provided password"
+                },
             )
         })?);
         Ok(())
@@ -2288,6 +2333,19 @@ pub(crate) fn select_pages(count: usize, page_indexes: Option<&[u32]>) -> Outcom
         }
     }
     Ok(chosen)
+}
+
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "the TypeScript bindings document the public error contract"
+)]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across the internal Rust boundary"
+)]
+pub fn decrypt_pdf(bytes: &[u8], password: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
+    let document = Document::open_with_password(bytes, password, limits)?;
+    rewrite(&document, &Changes::default(), Packing::Classic)
 }
 
 #[expect(

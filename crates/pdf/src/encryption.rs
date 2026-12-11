@@ -1,11 +1,15 @@
 use alloc::rc::Rc;
+use core::hint::black_box;
 
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::object::{Dict, ObjRef, Object, Stream};
 use signature_kit_crypto::aes::{Direction, aes_cbc};
 use signature_kit_crypto::md5::md5;
 use signature_kit_crypto::rc4::rc4;
+use signature_kit_crypto::secret::constant_time_eq;
 use signature_kit_crypto::sha2::{Sha512Variant, sha256, sha512};
+
+const MAX_AES256_PASSWORD_BYTES: usize = 127;
 
 const PASSWORD_PADDING: [u8; 32] = [
     0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,
@@ -43,11 +47,18 @@ pub(crate) struct Encryption {
     version: i64,
 }
 
+impl Drop for Encryption {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.key);
+    }
+}
+
 impl Encryption {
-    pub(crate) fn authenticate(
+    pub(crate) fn authenticate<const WITH_PASSWORD: bool>(
         dict: &Dict,
         trailer: &Dict,
         reference: Option<ObjRef>,
+        password: &[u8],
     ) -> Option<Self> {
         if dict.get(b"Filter")?.as_name()? != b"Standard" {
             return None;
@@ -64,6 +75,13 @@ impl Encryption {
         } else {
             Metadata::Plain
         };
+        let stream = default_cipher(dict, b"StmF", version)?;
+        let embedded_file = if version >= 4 && dict.get(b"EFF").is_some() {
+            default_cipher(dict, b"EFF", version)?
+        } else {
+            stream
+        };
+        let string = default_cipher(dict, b"StrF", version)?;
         let key = match (version, revision) {
             (1 | 2, 2 | 3) | (4, 4) => {
                 let id = trailer.get(b"ID")?.as_array()?.first()?.as_string()?;
@@ -72,16 +90,24 @@ impl Encryption {
                 } else {
                     legacy_key_length(dict, version)?
                 };
-                legacy_key(dict, id, revision, len, permissions, metadata)?
+                legacy_key::<WITH_PASSWORD>(
+                    dict,
+                    id,
+                    revision,
+                    len,
+                    permissions,
+                    metadata,
+                    password,
+                )?
             }
-            (5, 5 | 6) => aes256_key(dict, revision, permissions, metadata)?.to_vec(),
+            (5, 5 | 6) => {
+                let mut raw =
+                    aes256_key::<WITH_PASSWORD>(dict, revision, permissions, metadata, password)?;
+                let out = raw.to_vec();
+                wipe_bytes(&mut raw);
+                out
+            }
             _ => return None,
-        };
-        let stream = default_cipher(dict, b"StmF", version)?;
-        let embedded_file = if version >= 4 && dict.get(b"EFF").is_some() {
-            default_cipher(dict, b"EFF", version)?
-        } else {
-            stream
         };
         Some(Self {
             dictionary: dict.get(b"CF").and_then(Object::as_dict).cloned(),
@@ -90,7 +116,7 @@ impl Encryption {
             key,
             reference,
             stream,
-            string: default_cipher(dict, b"StrF", version)?,
+            string,
             version,
         })
     }
@@ -98,8 +124,19 @@ impl Encryption {
     fn decrypt_bytes(&self, data: &mut Vec<u8>, cipher: Cipher, reference: ObjRef) {
         match cipher {
             Cipher::Identity => (),
-            Cipher::Rc4 => rc4(data, &self.object_key(reference, KeySalt::Rc4)),
-            Cipher::Aes128 => decrypt_aes(data, &self.object_key(reference, KeySalt::Aes)),
+            Cipher::Rc4 | Cipher::Aes128 => {
+                let aes = matches!(cipher, Cipher::Aes128);
+                let salt = if aes { KeySalt::Aes } else { KeySalt::Rc4 };
+                let (mut key, len) = self.object_key(reference, salt);
+                if let Some(slice) = key.get(..len) {
+                    if aes {
+                        decrypt_aes(data, slice);
+                    } else {
+                        rc4(data, slice);
+                    }
+                }
+                wipe_bytes(&mut key);
+            }
             Cipher::Aes256 => decrypt_aes(data, &self.key),
         }
     }
@@ -179,19 +216,195 @@ impl Encryption {
         }
     }
 
-    fn object_key(&self, reference: ObjRef, salt: KeySalt) -> Vec<u8> {
+    fn object_key(&self, reference: ObjRef, salt: KeySalt) -> ([u8; 16], usize) {
         let [low, middle, high, _] = reference.number.to_le_bytes();
-        let mut input = self.key.clone();
-        input.extend([low, middle, high]);
-        input.extend(reference.generation.to_le_bytes());
-        if matches!(salt, KeySalt::Aes) {
-            input.extend(b"sAlT");
+        let [gen_lo, gen_hi] = reference.generation.to_le_bytes();
+        let mut input = [0_u8; 32];
+        let mut pos = 0_usize;
+        let key_len = self.key.len().min(16);
+        if let Some(slice) = self.key.get(..key_len) {
+            push_bytes(&mut input, &mut pos, slice);
         }
-        md5(&input)
-            .into_iter()
-            .take(self.key.len().saturating_add(5))
-            .collect()
+        push_bytes(&mut input, &mut pos, &[low, middle, high, gen_lo, gen_hi]);
+        if matches!(salt, KeySalt::Aes) {
+            push_bytes(&mut input, &mut pos, b"sAlT");
+        }
+        let digest = input.get(..pos).map_or([0_u8; 16], md5);
+        wipe_bytes(&mut input);
+        (digest, key_len.saturating_add(5).min(16))
     }
+}
+
+#[derive(Clone, Copy)]
+struct Aes256Context<'dict> {
+    metadata: Metadata,
+    permissions: i32,
+    perms_raw: &'dict [u8],
+    revision: i64,
+}
+
+#[derive(Clone, Copy)]
+struct LegacyContext<'dict> {
+    id: &'dict [u8],
+    len: usize,
+    metadata: Metadata,
+    owner: &'dict [u8; 32],
+    permissions: i32,
+    revision: i64,
+    user: &'dict [u8; 32],
+}
+
+#[inline(never)]
+fn push_bytes(buf: &mut [u8], pos: &mut usize, src: &[u8]) {
+    for &byte in src {
+        if let Some(slot) = buf.get_mut(*pos) {
+            *slot = byte;
+            *pos = pos.saturating_add(1);
+        }
+    }
+}
+
+fn aes256_decrypt_file_key<const WITH_PASSWORD: bool>(
+    encrypted_key: &[u8],
+    password: &[u8],
+    key_salt: [u8; 8],
+    user_key: &[u8],
+    context: Aes256Context<'_>,
+) -> Option<[u8; 32]> {
+    let mut file_key: [u8; 32] = encrypted_key.try_into().ok()?;
+    let mut kdf_key = aes256_hash::<WITH_PASSWORD>(password, key_salt, user_key, context.revision);
+    let decrypted_ok = kdf_key
+        .as_ref()
+        .is_some_and(|key| aes_cbc(&mut file_key, key, [0; 16], Direction::Decrypt).is_some());
+    if let Some(key) = &mut kdf_key {
+        wipe_bytes(key);
+    }
+    let valid = if decrypted_ok && let Ok(mut perms) = <[u8; 16]>::try_from(context.perms_raw) {
+        let perms_ok = aes_cbc(&mut perms, &file_key, [0; 16], Direction::Decrypt).is_some();
+        let metadata_flag = match context.metadata {
+            Metadata::Encrypted => b'T',
+            Metadata::Plain => b'F',
+        };
+        let [p0, p1, p2, p3] = context.permissions.to_le_bytes();
+        let expected_perms = [
+            p0,
+            p1,
+            p2,
+            p3,
+            0xff,
+            0xff,
+            0xff,
+            0xff,
+            metadata_flag,
+            b'a',
+            b'd',
+            b'b',
+        ];
+        let ok = perms_ok
+            && perms
+                .first_chunk::<12>()
+                .is_some_and(|head| ct_eq(head, &expected_perms));
+        wipe_bytes(&mut perms);
+        ok
+    } else {
+        false
+    };
+    if valid {
+        Some(file_key)
+    } else {
+        wipe_bytes(&mut file_key);
+        None
+    }
+}
+
+fn aes256_hash<const WITH_PASSWORD: bool>(
+    password: &[u8],
+    salt: [u8; 8],
+    user_key: &[u8],
+    revision: i64,
+) -> Option<[u8; 32]> {
+    let first = if !WITH_PASSWORD || (password.is_empty() && user_key.is_empty()) {
+        sha256(&salt)
+    } else {
+        let mut initial = [0_u8; 184];
+        let mut pos = 0_usize;
+        push_bytes(&mut initial, &mut pos, password);
+        push_bytes(&mut initial, &mut pos, &salt);
+        push_bytes(&mut initial, &mut pos, user_key);
+        let digest = sha256(initial.get(..pos)?);
+        wipe_bytes(&mut initial);
+        digest
+    };
+    if revision == 5 {
+        Some(first)
+    } else {
+        revision_six_hash::<WITH_PASSWORD>(first, password, user_key)
+    }
+}
+
+fn aes256_key<const WITH_PASSWORD: bool>(
+    dict: &Dict,
+    revision: i64,
+    permissions: i32,
+    metadata: Metadata,
+    password: &[u8],
+) -> Option<[u8; 32]> {
+    let truncated: &[u8] = if WITH_PASSWORD {
+        password.get(..password.len().min(MAX_AES256_PASSWORD_BYTES))?
+    } else {
+        &[]
+    };
+    let perms_raw = dict.get(b"Perms")?.as_string()?;
+    let user = dict.get(b"U")?.as_string()?;
+    let context = Aes256Context {
+        metadata,
+        permissions,
+        perms_raw,
+        revision,
+    };
+    if !WITH_PASSWORD {
+        return aes256_try_role::<false>(user, dict.get(b"UE"), &[], &[], context);
+    }
+    for owner_mode in [false, true] {
+        let (entry, key_field, user_key): (&[u8], &[u8], &[u8]) = if owner_mode {
+            let Some(user_48) = user.first_chunk::<48>() else {
+                break;
+            };
+            let Some(owner) = dict.get(b"O").and_then(Object::as_string) else {
+                break;
+            };
+            (owner, b"OE", user_48)
+        } else {
+            (user, b"UE", &[])
+        };
+        if let Some(key) =
+            aes256_try_role::<true>(entry, dict.get(key_field), truncated, user_key, context)
+        {
+            return Some(key);
+        }
+    }
+    None
+}
+
+fn aes256_try_role<const WITH_PASSWORD: bool>(
+    entry: &[u8],
+    encrypted_key_obj: Option<&Object>,
+    password: &[u8],
+    user_key: &[u8],
+    context: Aes256Context<'_>,
+) -> Option<[u8; 32]> {
+    let (expected, salts) = entry.split_first_chunk::<32>()?;
+    let (validation_salt, rest) = salts.split_first_chunk::<8>()?;
+    let key_salt = rest.first_chunk::<8>()?;
+    let mut candidate =
+        aes256_hash::<WITH_PASSWORD>(password, *validation_salt, user_key, context.revision)?;
+    let matched = ct_eq(&candidate, expected);
+    wipe_bytes(&mut candidate);
+    if !matched {
+        return None;
+    }
+    let encrypted_key = encrypted_key_obj?.as_string()?;
+    aes256_decrypt_file_key::<WITH_PASSWORD>(encrypted_key, password, *key_salt, user_key, context)
 }
 
 fn crypt_filter(filters: Option<&Dict>, name: &[u8], version: i64) -> Option<Cipher> {
@@ -242,6 +455,98 @@ fn default_cipher(dict: &Dict, key: &[u8], version: i64) -> Option<Cipher> {
     crypt_filter(dict.get(b"CF").and_then(Object::as_dict), name, version)
 }
 
+fn legacy_key<const WITH_PASSWORD: bool>(
+    dict: &Dict,
+    id: &[u8],
+    revision: i64,
+    len: usize,
+    permissions: i32,
+    metadata: Metadata,
+    password: &[u8],
+) -> Option<Vec<u8>> {
+    let owner: &[u8; 32] = dict.get(b"O")?.as_string()?.try_into().ok()?;
+    let user: &[u8; 32] = dict.get(b"U")?.as_string()?.try_into().ok()?;
+    let context = LegacyContext {
+        id,
+        len,
+        metadata,
+        owner,
+        permissions,
+        revision,
+        user,
+    };
+    if !WITH_PASSWORD {
+        return legacy_key_for_padded_user(&PASSWORD_PADDING, context);
+    }
+    for owner_mode in [false, true] {
+        let mut padded = if owner_mode {
+            legacy_owner_recover_user(owner, password, revision, len)?
+        } else {
+            pad_password(password)
+        };
+        let found = legacy_key_for_padded_user(&padded, context);
+        wipe_bytes(&mut padded);
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+fn legacy_key_for_padded_user(
+    padded_user: &[u8; 32],
+    context: LegacyContext<'_>,
+) -> Option<Vec<u8>> {
+    if context.len > 16 {
+        return None;
+    }
+    let mut input = Vec::with_capacity(72_usize.saturating_add(context.id.len()));
+    input.extend_from_slice(padded_user);
+    input.extend_from_slice(context.owner);
+    input.extend_from_slice(&context.permissions.to_le_bytes());
+    input.extend_from_slice(context.id);
+    if context.revision >= 4 && matches!(context.metadata, Metadata::Plain) {
+        input.extend_from_slice(&[0xff; 4]);
+    }
+    let mut digest = md5(&input);
+    if context.revision >= 3 {
+        for _ in 0_u8..50 {
+            if let Some(prefix) = digest.get(..context.len) {
+                digest = md5(prefix);
+            }
+        }
+    }
+    let matched = digest.get(..context.len).is_some_and(|key| {
+        if context.revision == 2 {
+            let mut expected = PASSWORD_PADDING;
+            rc4(&mut expected, key);
+            let ok = ct_eq(&expected, context.user);
+            wipe_bytes(&mut expected);
+            ok
+        } else {
+            input.clear();
+            input.extend_from_slice(&PASSWORD_PADDING);
+            input.extend_from_slice(context.id);
+            let mut expected = md5(&input);
+            rc4_twenty_rounds::<false>(&mut expected, key);
+            let ok = context
+                .user
+                .first_chunk::<16>()
+                .is_some_and(|head| ct_eq(head, &expected));
+            wipe_bytes(&mut expected);
+            ok
+        }
+    });
+    wipe_bytes(&mut input);
+    let out = if matched {
+        digest.get(..context.len).map(<[u8]>::to_vec)
+    } else {
+        None
+    };
+    wipe_bytes(&mut digest);
+    out
+}
+
 fn legacy_key_length(dict: &Dict, version: i64) -> Option<usize> {
     let bits = match dict.get(b"Length") {
         Some(length) => length.as_integer()?,
@@ -276,48 +581,62 @@ fn legacy_key_length(dict: &Dict, version: i64) -> Option<usize> {
     usize::try_from(bits >> 3_i32).ok()
 }
 
-fn legacy_key(
-    dict: &Dict,
-    id: &[u8],
+fn legacy_owner_recover_user(
+    owner: &[u8; 32],
+    password: &[u8],
     revision: i64,
     len: usize,
-    permissions: i32,
-    metadata: Metadata,
-) -> Option<Vec<u8>> {
-    let owner: &[u8; 32] = dict.get(b"O")?.as_string()?.try_into().ok()?;
-    let user: &[u8; 32] = dict.get(b"U")?.as_string()?.try_into().ok()?;
-    let mut input = PASSWORD_PADDING.to_vec();
-    input.extend(owner);
-    input.extend(permissions.to_le_bytes());
-    input.extend(id);
-    if revision >= 4 && matches!(metadata, Metadata::Plain) {
-        input.extend([0xff; 4]);
-    }
-    let mut digest = md5(&input);
+) -> Option<[u8; 32]> {
+    let mut padded_owner = pad_password(password);
+    let mut digest = md5(&padded_owner);
+    wipe_bytes(&mut padded_owner);
     if revision >= 3 {
         for _ in 0_u8..50 {
-            digest = md5(digest.get(..len)?);
+            digest = md5(&digest);
         }
     }
-    let key = digest.get(..len)?;
-    if revision == 2 {
-        let mut expected = PASSWORD_PADDING;
-        rc4(&mut expected, key);
-        return (&expected == user).then(|| key.to_vec());
-    }
-    input.clear();
-    input.extend(PASSWORD_PADDING);
-    input.extend(id);
-    let mut expected = md5(&input);
-    for round in 0_u8..20 {
-        let iteration_key: Vec<_> = key.iter().map(|byte| byte ^ round).collect();
-        rc4(&mut expected, &iteration_key);
-    }
-    user.starts_with(&expected).then(|| key.to_vec())
+    let out = digest.get(..len).map(|rc4_key| {
+        let mut recovered = *owner;
+        if revision == 2 {
+            rc4(&mut recovered, rc4_key);
+        } else {
+            rc4_twenty_rounds::<true>(&mut recovered, rc4_key);
+        }
+        recovered
+    });
+    wipe_bytes(&mut digest);
+    out
 }
 
 fn name_is(dict: &Dict, key: &[u8], expected: &[u8]) -> bool {
     dict.get(key).and_then(Object::as_name) == Some(expected)
+}
+
+fn pad_password(password: &[u8]) -> [u8; 32] {
+    let mut padded = [0_u8; 32];
+    let mut pos = 0_usize;
+    push_bytes(&mut padded, &mut pos, password);
+    push_bytes(&mut padded, &mut pos, &PASSWORD_PADDING);
+    padded
+}
+
+fn rc4_twenty_rounds<const REVERSE: bool>(buf: &mut [u8], key: &[u8]) {
+    let mut round_key = [0_u8; 16];
+    let len = key.len().min(round_key.len());
+    for step in 0_u8..20 {
+        let round = if REVERSE {
+            19_u8.saturating_sub(step)
+        } else {
+            step
+        };
+        if let Some(dst) = round_key.get_mut(..len) {
+            for (slot, &byte) in dst.iter_mut().zip(key) {
+                *slot = byte ^ round;
+            }
+            rc4(buf, dst);
+        }
+    }
+    wipe_bytes(&mut round_key);
 }
 
 fn remove_crypt_filter(dict: &mut Dict) -> Option<Vec<u8>> {
@@ -359,60 +678,296 @@ fn remove_crypt_filter(dict: &mut Dict) -> Option<Vec<u8>> {
     Some(name)
 }
 
-fn revision_six_hash(salt: [u8; 8]) -> Option<[u8; 32]> {
-    let mut hash = sha256(&salt).to_vec();
-    let mut cipher = Vec::with_capacity(64 * 64);
+fn revision_six_hash<const WITH_PASSWORD: bool>(
+    first: [u8; 32],
+    password: &[u8],
+    user_key: &[u8],
+) -> Option<[u8; 32]> {
+    let mut hash = first.to_vec();
+    let max_block = if WITH_PASSWORD {
+        password
+            .len()
+            .saturating_add(64)
+            .saturating_add(user_key.len())
+            .saturating_mul(64)
+    } else {
+        64 * 64
+    };
+    let mut cipher = Vec::with_capacity(max_block);
+    let mut result = None;
     for round in 1_u16..=287 {
-        let (key, rest) = hash.split_first_chunk::<16>()?;
-        let (iv, _) = rest.split_first_chunk::<16>()?;
+        let Some((key, rest)) = hash.split_first_chunk::<16>() else {
+            break;
+        };
+        let Some((iv, _)) = rest.split_first_chunk::<16>() else {
+            break;
+        };
         cipher.clear();
         for _ in 0_u8..64 {
-            cipher.extend(&hash);
+            if WITH_PASSWORD && !password.is_empty() {
+                cipher.extend_from_slice(password);
+            }
+            cipher.extend_from_slice(&hash);
+            if WITH_PASSWORD && !user_key.is_empty() {
+                cipher.extend_from_slice(user_key);
+            }
         }
-        aes_cbc(&mut cipher, key, *iv, Direction::Encrypt)?;
-        let head = cipher.first_chunk::<16>()?;
-        let sum: u16 = head.iter().map(|&byte| u16::from(byte)).sum();
-        hash = match sum.checked_rem(3)? {
-            0 => sha256(&cipher).to_vec(),
-            1 => sha512(&cipher, Sha512Variant::Sha384),
-            _ => sha512(&cipher, Sha512Variant::Sha512),
+        if aes_cbc(&mut cipher, key, *iv, Direction::Encrypt).is_none() {
+            break;
+        }
+        let Some(head) = cipher.first_chunk::<16>() else {
+            break;
         };
-        if round >= 64 && u16::from(*cipher.last()?) <= round.saturating_sub(32) {
-            return hash.first_chunk().copied();
+        let sum: u16 = head.iter().map(|&byte| u16::from(byte)).sum();
+        let next = match sum.checked_rem(3) {
+            Some(0) => sha256(&cipher).to_vec(),
+            Some(1) => sha512(&cipher, Sha512Variant::Sha384),
+            Some(_) => sha512(&cipher, Sha512Variant::Sha512),
+            None => break,
+        };
+        wipe_bytes(&mut hash);
+        hash = next;
+        if round >= 64
+            && cipher
+                .last()
+                .is_some_and(|&last| u16::from(last) <= round.saturating_sub(32))
+        {
+            result = hash.first_chunk().copied();
+            break;
         }
     }
-    None
+    wipe_bytes(&mut cipher);
+    wipe_bytes(&mut hash);
+    result
 }
 
-fn aes256_key(
-    dict: &Dict,
-    revision: i64,
-    permissions: i32,
-    metadata: Metadata,
-) -> Option<[u8; 32]> {
-    let user = dict.get(b"U")?.as_string()?;
-    let (expected, salts) = user.split_first_chunk::<32>()?;
-    let (validation_salt, rest) = salts.split_first_chunk::<8>()?;
-    let key_salt = rest.first_chunk::<8>()?;
-    let hash = |salt: [u8; 8]| {
-        if revision == 5 {
-            Some(sha256(&salt))
-        } else {
-            revision_six_hash(salt)
-        }
-    };
-    if &hash(*validation_salt)? != expected {
-        return None;
+#[inline(never)]
+fn ct_eq(left: &[u8], right: &[u8]) -> bool {
+    constant_time_eq(left, right)
+}
+
+#[inline(never)]
+fn wipe_bytes(bytes: &mut [u8]) {
+    bytes.fill(0);
+    let _: &[u8] = black_box(&*bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{Document, borrow_pages, decrypt_pdf};
+    use crate::inspection::Limits;
+    use crate::layout::{TextOptions, opened_text};
+    use crate::test_pdf::{document, page, text};
+    use std::env::temp_dir;
+    use std::fs;
+    use std::process::{Command, id as process_id};
+
+    fn extract_page_text(document: &Document<'_>) -> Vec<String> {
+        let pages = document.pages().expect("read pages");
+        let entries: Vec<(usize, _)> = pages.into_iter().enumerate().collect();
+        opened_text(
+            document,
+            &borrow_pages(&entries),
+            &Limits::default(),
+            TextOptions {
+                drop_running: false,
+                markdown: false,
+                merge_across_pages: false,
+            },
+        )
+        .expect("extract text")
     }
-    let mut key: [u8; 32] = dict.get(b"UE")?.as_string()?.try_into().ok()?;
-    aes_cbc(&mut key, &hash(*key_salt)?, [0; 16], Direction::Decrypt)?;
-    let mut perms: [u8; 16] = dict.get(b"Perms")?.as_string()?.try_into().ok()?;
-    aes_cbc(&mut perms, &key, [0; 16], Direction::Decrypt)?;
-    let metadata_flag = match metadata {
-        Metadata::Encrypted => b'T',
-        Metadata::Plain => b'F',
-    };
-    (perms.starts_with(&permissions.to_le_bytes())
-        && perms.get(4..12) == Some(&[0xff, 0xff, 0xff, 0xff, metadata_flag, b'a', b'd', b'b']))
-    .then_some(key)
+
+    fn qpdf_encrypt(
+        plain: &[u8],
+        label: &str,
+        user: &str,
+        owner: &str,
+        key_length: &str,
+        extra_args: &[&str],
+    ) -> Option<Vec<u8>> {
+        if Command::new("qpdf").arg("--version").output().is_err() {
+            return None;
+        }
+        let pid = process_id();
+        let input = temp_dir().join(format!("signature-kit-enc-in-{label}-{pid}.pdf"));
+        let output = temp_dir().join(format!("signature-kit-enc-out-{label}-{pid}.pdf"));
+        let input_str = input.to_str()?;
+        let output_str = output.to_str()?;
+        fs::write(&input, plain).ok()?;
+        let mut command = Command::new("qpdf");
+        if key_length == "40" || extra_args.contains(&"--use-aes=n") {
+            let _: &mut Command = command.arg("--allow-weak-crypto");
+        }
+        let _: &mut Command = command.arg("--encrypt").args([user, owner, key_length]);
+        for arg in extra_args {
+            let _: &mut Command = command.arg(arg);
+        }
+        let status = command.args(["--", input_str, output_str]).status().ok()?;
+        let encrypted = fs::read(&output).ok();
+        drop(fs::remove_file(&input));
+        drop(fs::remove_file(&output));
+        assert!(status.success(), "qpdf --encrypt failed for {label}");
+        encrypted
+    }
+
+    fn qpdf_check(pdf: &[u8], label: &str) {
+        if Command::new("qpdf").arg("--version").output().is_err() {
+            return;
+        }
+        let path = temp_dir().join(format!(
+            "signature-kit-dec-check-{label}-{}.pdf",
+            process_id()
+        ));
+        fs::write(&path, pdf).expect("write decrypted pdf");
+        let status = Command::new("qpdf")
+            .args(["--check", path.to_str().expect("utf8 path")])
+            .status()
+            .expect("run qpdf check");
+        drop(fs::remove_file(&path));
+        assert!(status.success(), "qpdf --check failed for {label}");
+    }
+
+    fn assert_qpdf_roundtrip(label: &str, user: &str, owner: &str, bits: &str, extra: &[&str]) {
+        let marker = "Contrato Licitei R$ 100.000,00";
+        let plain = document(&[page(text(72.0, 720.0, 12.0, marker))], &[]);
+        let Some(encrypted) = qpdf_encrypt(&plain, label, user, owner, bits, extra) else {
+            return;
+        };
+        let limits = Limits::default();
+        if !user.is_empty() {
+            let empty_err = Document::open(&encrypted, &limits).expect_err("reject empty");
+            assert_eq!(empty_err.code, FailureCode::EncryptedPdf);
+            let wrong_err = Document::open_with_password(&encrypted, b"wrong-pass", &limits)
+                .expect_err("reject wrong password");
+            assert_eq!(wrong_err.code, FailureCode::EncryptedPdf);
+            let decrypt_wrong = decrypt_pdf(&encrypted, b"wrong-pass", &limits)
+                .expect_err("decrypt fails on wrong password");
+            assert_eq!(decrypt_wrong.code, FailureCode::EncryptedPdf);
+        }
+
+        let by_user = Document::open_with_password(&encrypted, user.as_bytes(), &limits)
+            .expect("open with user password");
+        assert!(by_user.is_encrypted());
+        let user_text = extract_page_text(&by_user);
+        assert_eq!(user_text.len(), 1);
+        assert!(user_text[0].contains(marker), "{label}: {user_text:?}");
+
+        let by_owner = Document::open_with_password(&encrypted, owner.as_bytes(), &limits)
+            .expect("open with owner password");
+        assert!(by_owner.is_encrypted());
+        let owner_text = extract_page_text(&by_owner);
+        assert_eq!(owner_text.len(), 1);
+        assert!(owner_text[0].contains(marker), "{label}: {owner_text:?}");
+
+        for (tag, password) in [("user", user.as_bytes()), ("owner", owner.as_bytes())] {
+            let decrypted = decrypt_pdf(&encrypted, password, &limits).expect("decrypt pdf");
+            let reopened = Document::open(&decrypted, &limits).expect("open decrypted pdf");
+            assert!(!reopened.is_encrypted());
+            let reopened_text = extract_page_text(&reopened);
+            assert!(reopened_text[0].contains(marker));
+            qpdf_check(&decrypted, &format!("{label}-{tag}"));
+        }
+    }
+
+    #[test]
+    fn opens_and_decrypts_qpdf_rc4_40_r2() {
+        assert_qpdf_roundtrip("rc4-40", "user40", "owner40", "40", &[]);
+    }
+
+    #[test]
+    fn opens_and_decrypts_qpdf_rc4_128_r3() {
+        assert_qpdf_roundtrip("rc4-128", "user128", "owner128", "128", &["--use-aes=n"]);
+    }
+
+    #[test]
+    fn opens_and_decrypts_qpdf_aes_128_r4() {
+        assert_qpdf_roundtrip("aes-128", "useraes", "owneraes", "128", &["--use-aes=y"]);
+    }
+
+    #[test]
+    fn opens_and_decrypts_qpdf_aes_256_r6() {
+        assert_qpdf_roundtrip("aes-256", "user256!", "owner256#", "256", &[]);
+    }
+
+    #[test]
+    fn opens_and_decrypts_owner_locked_certidao_with_empty_user_password() {
+        assert_qpdf_roundtrip(
+            "owner-locked-256",
+            "",
+            "cartorio-owner-99",
+            "256",
+            &["--modify=none"],
+        );
+    }
+
+    #[test]
+    fn authenticates_revision_five_user_and_owner_passwords() {
+        let user_pass = b"r5-user-pass";
+        let owner_pass = b"r5-owner-pass";
+        let file_key = [0x42_u8; 32];
+        let permissions: i32 = -4;
+        let u_val_salt = [1_u8, 2, 3, 4, 5, 6, 7, 8];
+        let u_key_salt = [9_u8, 10, 11, 12, 13, 14, 15, 16];
+        let o_val_salt = [17_u8, 18, 19, 20, 21, 22, 23, 24];
+        let o_key_salt = [25_u8, 26, 27, 28, 29, 30, 31, 32];
+
+        let u_hash = aes256_hash::<true>(user_pass, u_val_salt, &[], 5).expect("u hash");
+        let mut u_entry = Vec::with_capacity(48);
+        u_entry.extend_from_slice(&u_hash);
+        u_entry.extend_from_slice(&u_val_salt);
+        u_entry.extend_from_slice(&u_key_salt);
+
+        let u_kdf = aes256_hash::<true>(user_pass, u_key_salt, &[], 5).expect("u kdf");
+        let mut ue = file_key;
+        aes_cbc(&mut ue, &u_kdf, [0; 16], Direction::Encrypt).expect("encrypt ue");
+
+        let o_hash = aes256_hash::<true>(owner_pass, o_val_salt, &u_entry, 5).expect("o hash");
+        let mut o_entry = Vec::with_capacity(48);
+        o_entry.extend_from_slice(&o_hash);
+        o_entry.extend_from_slice(&o_val_salt);
+        o_entry.extend_from_slice(&o_key_salt);
+
+        let o_kdf = aes256_hash::<true>(owner_pass, o_key_salt, &u_entry, 5).expect("o kdf");
+        let mut oe = file_key;
+        aes_cbc(&mut oe, &o_kdf, [0; 16], Direction::Encrypt).expect("encrypt oe");
+
+        let [p0, p1, p2, p3] = permissions.to_le_bytes();
+        let mut perms = [
+            p0, p1, p2, p3, 0xff, 0xff, 0xff, 0xff, b'T', b'a', b'd', b'b', 0, 0, 0, 0,
+        ];
+        aes_cbc(&mut perms, &file_key, [0; 16], Direction::Encrypt).expect("encrypt perms");
+
+        let mut cf_entry = Dict::default();
+        cf_entry.insert(b"CFM", Object::Name(b"AESV3".to_vec()));
+        let mut cf = Dict::default();
+        cf.insert(b"StdCF", Object::Dict(cf_entry));
+
+        let mut encrypt = Dict::default();
+        encrypt.insert(b"Filter", Object::Name(b"Standard".to_vec()));
+        encrypt.insert(b"V", Object::Integer(5));
+        encrypt.insert(b"R", Object::Integer(5));
+        encrypt.insert(b"P", Object::Integer(i64::from(permissions)));
+        encrypt.insert(b"U", Object::String(u_entry));
+        encrypt.insert(b"UE", Object::String(ue.to_vec()));
+        encrypt.insert(b"O", Object::String(o_entry));
+        encrypt.insert(b"OE", Object::String(oe.to_vec()));
+        encrypt.insert(b"Perms", Object::String(perms.to_vec()));
+        encrypt.insert(b"StmF", Object::Name(b"StdCF".to_vec()));
+        encrypt.insert(b"StrF", Object::Name(b"StdCF".to_vec()));
+        encrypt.insert(b"CF", Object::Dict(cf));
+
+        let trailer = Dict::default();
+        assert!(Encryption::authenticate::<true>(&encrypt, &trailer, None, b"").is_none());
+        assert!(Encryption::authenticate::<true>(&encrypt, &trailer, None, b"wrong").is_none());
+
+        let by_user = Encryption::authenticate::<true>(&encrypt, &trailer, None, user_pass)
+            .expect("r5 user auth");
+        assert_eq!(by_user.key, file_key);
+
+        let by_owner = Encryption::authenticate::<true>(&encrypt, &trailer, None, owner_pass)
+            .expect("r5 owner auth");
+        assert_eq!(by_owner.key, file_key);
+    }
 }
