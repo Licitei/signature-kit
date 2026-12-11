@@ -1,5 +1,7 @@
 pub(crate) const CONTENT_TYPE: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x03];
 pub(crate) const DATA: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
+pub(crate) const ECDSA_SHA256: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+pub(crate) const ECDSA_SHA384: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
 pub(crate) const MESSAGE_DIGEST: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
 pub(crate) const OCSP_BASIC: [u8; 9] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x01];
 pub(crate) const REVOCATION_ARCHIVAL: [u8; 9] =
@@ -35,16 +37,19 @@ mod tests {
     use signature_kit_der::Oid;
 
     use super::{
-        CONTENT_TYPE, DATA, MESSAGE_DIGEST, OCSP_BASIC, REVOCATION_ARCHIVAL, RSA_ENCRYPTION, SHA1,
-        SHA256, SHA384, SHA512, SIGNATURE_POLICY, SIGNED_DATA, SIGNING_CERTIFICATE,
-        SIGNING_CERTIFICATE_V2, SIGNING_TIME, SPURI, TIMESTAMP_TOKEN, TST_INFO,
+        CONTENT_TYPE, DATA, ECDSA_SHA256, ECDSA_SHA384, MESSAGE_DIGEST, OCSP_BASIC,
+        REVOCATION_ARCHIVAL, RSA_ENCRYPTION, SHA1, SHA256, SHA384, SHA512, SIGNATURE_POLICY,
+        SIGNED_DATA, SIGNING_CERTIFICATE, SIGNING_CERTIFICATE_V2, SIGNING_TIME, SPURI,
+        TIMESTAMP_TOKEN, TST_INFO,
     };
 
     #[test]
     fn encodings_match_the_typescript_dotted_oids() {
-        let table: [(&[u8], &str); 18] = [
+        let table: [(&[u8], &str); 20] = [
             (&CONTENT_TYPE, "1.2.840.113549.1.9.3"),
             (&DATA, "1.2.840.113549.1.7.1"),
+            (&ECDSA_SHA256, "1.2.840.10045.4.3.2"),
+            (&ECDSA_SHA384, "1.2.840.10045.4.3.3"),
             (&MESSAGE_DIGEST, "1.2.840.113549.1.9.4"),
             (&OCSP_BASIC, "1.3.6.1.5.5.7.48.1.1"),
             (&REVOCATION_ARCHIVAL, "1.2.840.113583.1.1.8"),

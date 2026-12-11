@@ -197,3 +197,11 @@ export const requestTimestampForImprint = Effect.fn(CmsOperationValue.timestamp)
   yield* validateTimestampToken(yield* Signature.Signature, report);
   return der;
 });
+
+export const attachSignatureTimestamp = Effect.fn(CmsOperationValue.timestamp)(function* (
+  cms: Uint8Array,
+  token: Uint8Array,
+) {
+  const codecs = yield* Codecs;
+  return yield* codecs.attachSignatureTimestamp(cms, token);
+});

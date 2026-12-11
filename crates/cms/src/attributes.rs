@@ -1,8 +1,6 @@
 use alloc::borrow::Cow;
 
-use signature_kit_der::{
-    Class, Form, Oid, Reader, Tag, Tlv, generalized_time, null, octets, oid, utc_time,
-};
+use signature_kit_der::{Class, Form, Oid, Reader, Tag, Tlv, generalized_time, null, utc_time};
 
 use crate::algorithm::HashAlgorithm;
 use crate::error::{Error, ErrorCode};
@@ -10,7 +8,7 @@ use crate::oids::{
     CONTENT_TYPE, MESSAGE_DIGEST, REVOCATION_ARCHIVAL, SIGNATURE_POLICY, SIGNING_CERTIFICATE,
     SIGNING_CERTIFICATE_V2, SIGNING_TIME, TIMESTAMP_TOKEN, TST_INFO,
 };
-use crate::signed_data::SignerInfo;
+use crate::signed_data::{SignerInfo, children, der_octets, der_oid, next_child, sequence};
 
 const ATTRIBUTE_VALUE: &str = "Invalid CMS signed attribute value.";
 
@@ -114,20 +112,22 @@ impl<'data> SignerInfo<'data> {
     #[inline]
     #[must_use]
     pub fn content_type(&self) -> Option<Oid<'data>> {
-        oid(single_value(self.signed(), &CONTENT_TYPE)?).ok()
+        der_oid(single_value(self.signed(), &CONTENT_TYPE)?).ok()
     }
 
     #[inline]
     #[must_use]
     pub fn message_digest(&self) -> Option<Cow<'data, [u8]>> {
-        octets(single_value(self.signed(), &MESSAGE_DIGEST)?).ok()
+        der_octets(single_value(self.signed(), &MESSAGE_DIGEST)?).ok()
     }
 
     pub(crate) fn revocation_archival(&self, revocation: &mut Revocation<'data>) {
-        for attribute in self.signed().iter().chain(&self.unsigned_attributes) {
-            if attribute.oid == REVOCATION_ARCHIVAL {
-                for value in &attribute.values {
-                    archival_entries(*value, revocation);
+        for list in [self.signed(), self.unsigned_attributes.as_slice()] {
+            for attribute in list {
+                if attribute.oid == REVOCATION_ARCHIVAL {
+                    for value in &attribute.values {
+                        archival_entries(*value, revocation);
+                    }
                 }
             }
         }
@@ -163,18 +163,22 @@ impl<'data> SignerInfo<'data> {
     )]
     #[must_use]
     pub fn signing_certificate(&self) -> SigningCertificate<'data> {
-        let mut certificates = self.signed().iter().filter(|attribute| {
-            attribute.oid == SIGNING_CERTIFICATE || attribute.oid == SIGNING_CERTIFICATE_V2
-        });
-        match (certificates.next(), certificates.next()) {
-            (None, _) => SigningCertificate::Absent,
-            (Some(attribute), None) => match attribute.values.as_slice() {
+        let mut found = None;
+        for attribute in self.signed() {
+            if attribute.oid == SIGNING_CERTIFICATE || attribute.oid == SIGNING_CERTIFICATE_V2 {
+                if found.is_some() {
+                    return SigningCertificate::Invalid;
+                }
+                found = Some(attribute);
+            }
+        }
+        found.map_or(SigningCertificate::Absent, |attribute| {
+            match attribute.values.as_slice() {
                 [value] => ess_certificate_hash(attribute.oid, *value)
                     .map_or(SigningCertificate::Invalid, SigningCertificate::Present),
                 _ => SigningCertificate::Invalid,
-            },
-            (Some(_), Some(_)) => SigningCertificate::Invalid,
-        }
+            }
+        })
     }
 
     #[inline]
@@ -199,20 +203,28 @@ impl<'data> SignerInfo<'data> {
     /// Returns a timestamp error when the token lacks exactly one `id-ct-TSTInfo` content type,
     /// one non-empty message digest and one ESS signing-certificate attribute with one value.
     /// Returns `Ok(None)` when that attribute value does not hold a supported certificate hash.
-    #[inline]
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+    )]
     pub fn timestamp_signing_certificate(
         &self,
     ) -> Result<Option<EssCertificateHash<'data>>, Error> {
         let signed = self.signed();
-        let content_type = single_value(signed, &CONTENT_TYPE).and_then(|value| oid(value).ok());
-        let digest = single_value(signed, &MESSAGE_DIGEST).and_then(|value| octets(value).ok());
-        let mut certificates = signed.iter().filter(|attribute| {
-            attribute.oid == SIGNING_CERTIFICATE || attribute.oid == SIGNING_CERTIFICATE_V2
-        });
-        let certificate = match (certificates.next(), certificates.next()) {
-            (Some(attribute), None) if attribute.values.len() == 1 => Some(attribute),
-            _ => None,
-        };
+        let content_type =
+            single_value(signed, &CONTENT_TYPE).and_then(|value| der_oid(value).ok());
+        let digest = single_value(signed, &MESSAGE_DIGEST).and_then(|value| der_octets(value).ok());
+        let mut found = None;
+        let mut duplicate = false;
+        for attribute in signed {
+            if attribute.oid == SIGNING_CERTIFICATE || attribute.oid == SIGNING_CERTIFICATE_V2 {
+                if found.is_some() {
+                    duplicate = true;
+                }
+                found = Some(attribute);
+            }
+        }
+        let certificate = found.filter(|attribute| !duplicate && attribute.values.len() == 1);
         match (content_type, digest, certificate) {
             (Some(kind), Some(bytes), Some(attribute)) if kind == TST_INFO && !bytes.is_empty() => {
                 Ok(attribute
@@ -227,26 +239,41 @@ impl<'data> SignerInfo<'data> {
         }
     }
 
-    #[inline]
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+    )]
     #[must_use]
     pub fn timestamp_tokens(&self) -> Vec<&'data [u8]> {
-        self.unsigned_attributes
-            .iter()
-            .filter(|attribute| attribute.oid == TIMESTAMP_TOKEN)
-            .flat_map(|attribute| attribute.values.iter().map(|value| value.raw()))
-            .collect()
+        let mut tokens = Vec::new();
+        for attribute in &self.unsigned_attributes {
+            if attribute.oid == TIMESTAMP_TOKEN {
+                for value in &attribute.values {
+                    tokens.push(value.raw());
+                }
+            }
+        }
+        tokens
     }
 }
 
-#[inline]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+)]
 #[must_use]
 pub fn single_value<'data>(attributes: &[Attribute<'data>], kind: &[u8]) -> Option<Tlv<'data>> {
-    let mut matching = attributes.iter().filter(|attribute| attribute.oid == *kind);
-    match (matching.next(), matching.next()) {
-        (Some(attribute), None) => match attribute.values.as_slice() {
-            [value] => Some(*value),
-            _ => None,
-        },
+    let mut found = None;
+    for attribute in attributes {
+        if attribute.oid == *kind {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(attribute);
+        }
+    }
+    match found?.values.as_slice() {
+        [value] => Some(*value),
         _ => None,
     }
 }
@@ -255,18 +282,18 @@ fn archival_entries<'data>(value: Tlv<'data>, revocation: &mut Revocation<'data>
     let Some(mut fields) = sequence_children(value) else {
         return;
     };
-    while let Ok(Some(field)) = fields.next() {
+    while let Ok(Some(field)) = next_child(&mut fields) {
         if field.class() != Class::Context || field.form() != Form::Constructed {
             continue;
         }
-        let Some(mut entries) = Reader::children(field)
+        let Some(mut entries) = children(field)
             .ok()
-            .and_then(|mut inner| inner.next().ok().flatten())
+            .and_then(|mut inner| next_child(&mut inner).ok().flatten())
             .and_then(sequence_children)
         else {
             continue;
         };
-        while let Ok(Some(entry)) = entries.next() {
+        while let Ok(Some(entry)) = next_child(&mut entries) {
             match field.number() {
                 0 => revocation.crls.push(entry.raw()),
                 1 => revocation.ocsps.push(entry.raw()),
@@ -281,12 +308,12 @@ fn collect_oids<'data>(
     found: &mut Vec<Oid<'data>>,
 ) -> Result<(), signature_kit_der::Error> {
     if value.form() == Form::Constructed {
-        let mut children = Reader::children(value)?;
-        while let Some(child) = children.next()? {
+        let mut elems = children(value)?;
+        while let Some(child) = next_child(&mut elems)? {
             collect_oids(child, found)?;
         }
     } else if value.class() == Class::Universal && value.number() == 6 {
-        found.push(oid(value)?);
+        found.push(der_oid(value)?);
     }
     Ok(())
 }
@@ -295,12 +322,12 @@ fn ess_certificate_hash<'data>(
     kind: Oid<'data>,
     value: Tlv<'data>,
 ) -> Option<EssCertificateHash<'data>> {
-    let certificates = sequence_children(value)?.next().ok()??;
-    let entry = sequence_children(certificates)?.next().ok()??;
+    let certificates = next_child(&mut sequence_children(value)?).ok()??;
+    let entry = next_child(&mut sequence_children(certificates)?).ok()??;
     let mut fields = sequence_children(entry)?;
-    let first = fields.next().ok()??;
+    let first = next_child(&mut fields).ok()??;
     if kind == SIGNING_CERTIFICATE {
-        let second = fields.next().ok()?;
+        let second = next_child(&mut fields).ok()?;
         if second.is_some_and(|issuer_serial| !Tag::SEQUENCE.matches(issuer_serial))
             || !fields.is_empty()
         {
@@ -311,8 +338,8 @@ fn ess_certificate_hash<'data>(
             hash: universal_octets(first)?,
         });
     }
-    let second = fields.next().ok()?;
-    let third = fields.next().ok()?;
+    let second = next_child(&mut fields).ok()?;
+    let third = next_child(&mut fields).ok()?;
     if !fields.is_empty() {
         return None;
     }
@@ -331,8 +358,8 @@ fn ess_certificate_hash<'data>(
         return None;
     }
     let mut identifier = sequence_children(first)?;
-    let algorithm = identifier.next().ok()??;
-    let parameters = identifier.next().ok()?;
+    let algorithm = next_child(&mut identifier).ok()??;
+    let parameters = next_child(&mut identifier).ok()?;
     if !identifier.is_empty() || parameters.is_some_and(|parameter| null(parameter).is_err()) {
         return None;
     }
@@ -340,7 +367,7 @@ fn ess_certificate_hash<'data>(
         return None;
     }
     Some(EssCertificateHash {
-        algorithm: HashAlgorithm::from_oid(oid(algorithm).ok()?)?,
+        algorithm: HashAlgorithm::from_oid(der_oid(algorithm).ok()?)?,
         hash: universal_octets(second?)?,
     })
 }
@@ -357,8 +384,8 @@ fn parse_signature_policy(
             })
         });
     }
-    let mut fields = Reader::children(value)?;
-    let Some(first) = fields.next()? else {
+    let mut fields = children(value)?;
+    let Some(first) = next_child(&mut fields)? else {
         return Ok(None);
     };
     if !Tag::OID.matches(first) {
@@ -370,21 +397,22 @@ fn parse_signature_policy(
             })
         });
     }
-    let policy_oid = oid(first)?;
-    let (hash_algorithm, hash) = if let Some(hash_node) = fields.next()?
+    let policy_oid = der_oid(first)?;
+    let (hash_algorithm, hash) = if let Some(hash_node) = next_child(&mut fields)?
         && let Some(mut hash_fields) = sequence_children(hash_node)
         && let (Ok(Some(alg_node)), Ok(Some(digest_node))) =
-            (hash_fields.next(), hash_fields.next())
+            (next_child(&mut hash_fields), next_child(&mut hash_fields))
         && hash_fields.is_empty()
         && let Some(mut alg_fields) = sequence_children(alg_node)
-        && let (Ok(Some(alg_oid)), Ok(parameters)) = (alg_fields.next(), alg_fields.next())
+        && let (Ok(Some(alg_oid)), Ok(parameters)) =
+            (next_child(&mut alg_fields), next_child(&mut alg_fields))
         && alg_fields.is_empty()
         && parameters.is_none_or(|parameter| null(parameter).is_ok())
         && Tag::OID.matches(alg_oid)
         && let Some(digest_bytes) = universal_octets(digest_node)
     {
         (
-            oid(alg_oid).ok().and_then(HashAlgorithm::from_oid),
+            der_oid(alg_oid).ok().and_then(HashAlgorithm::from_oid),
             Some(digest_bytes),
         )
     } else {
@@ -399,25 +427,21 @@ fn parse_signature_policy(
 
 fn first_oid(value: Tlv<'_>) -> Result<Option<Oid<'_>>, signature_kit_der::Error> {
     if value.form() == Form::Constructed {
-        return Reader::children(value)?.next()?.map_or(Ok(None), first_oid);
+        return next_child(&mut children(value)?)?.map_or(Ok(None), first_oid);
     }
     if value.class() == Class::Universal && value.number() == 6 {
-        return oid(value).map(Some);
+        return der_oid(value).map(Some);
     }
     Ok(None)
 }
 
 fn sequence_children(value: Tlv<'_>) -> Option<Reader<'_>> {
-    if Tag::SEQUENCE.matches(value) {
-        Reader::children(value).ok()
-    } else {
-        None
-    }
+    sequence(value).ok()
 }
 
 fn universal_octets(value: Tlv<'_>) -> Option<Cow<'_, [u8]>> {
     if Tag::OCTET_STRING.matches(value) {
-        octets(value).ok()
+        der_octets(value).ok()
     } else {
         None
     }

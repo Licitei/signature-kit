@@ -17,14 +17,14 @@ mod signed_data;
 mod tests;
 mod timestamp;
 
-pub use algorithm::HashAlgorithm;
+pub use algorithm::{HashAlgorithm, SignatureAlgorithm};
 pub use attributes::{
     Attribute, EssCertificateHash, Revocation, SignaturePolicy, SignedAttributes,
     SigningCertificate, single_value,
 };
 pub use builder::{
-    DetachedRequest, DetachedTemplate, ICP_BRASIL_AD_RB_V11, Policy, build_detached, finish,
-    matches_template,
+    DetachedRequest, DetachedTemplate, ICP_BRASIL_AD_RB_V11, Policy, attach_signature_timestamp,
+    build_detached, finish, matches_template,
 };
 pub use error::{Error, ErrorCode};
 pub use signed_data::{

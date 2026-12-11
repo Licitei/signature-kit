@@ -1208,3 +1208,99 @@ fn fuzz_entry_points_survive_fixtures_and_truncations() {
     assert!(fuzzing::timestamp(&request) > 0);
     assert!(seen > 0);
 }
+
+#[test]
+fn ecdsa_detached_templates_finish_variable_der_signatures_and_reject_mismatches() {
+    let (issuer, serial) = identity(SIGNER);
+    let sha256 = [0x11_u8; 32];
+    let sha384 = [0x22_u8; 48];
+    assert_eq!(
+        failure(build_detached(
+            &DetachedRequest::new(SIGNER, issuer, serial, HashAlgorithm::Sha384, &sha384, 72)
+                .with_signature_algorithm(SignatureAlgorithm::EcdsaSha256),
+        ))
+        .0,
+        ErrorCode::UnsupportedAlgorithm
+    );
+    assert_eq!(
+        failure(build_detached(
+            &DetachedRequest::new(SIGNER, issuer, serial, HashAlgorithm::Sha256, &sha256, 104)
+                .with_signature_algorithm(SignatureAlgorithm::EcdsaSha384),
+        ))
+        .0,
+        ErrorCode::UnsupportedAlgorithm
+    );
+    let built = build_detached(
+        &DetachedRequest::new(SIGNER, issuer, serial, HashAlgorithm::Sha256, &sha256, 72)
+            .with_signature_algorithm(SignatureAlgorithm::EcdsaSha256),
+    )
+    .unwrap();
+    let parsed_template = parse_signed_data(&built.template).unwrap();
+    let info = parsed_template.single_signer().unwrap();
+    assert_eq!(info.signature_algorithm.to_string(), "1.2.840.10045.4.3.2");
+    assert_eq!(info.signature_parameters, None);
+
+    let short_der = written(|writer| {
+        writer.sequence(|seq| {
+            seq.integer_bytes(&[0x01; 32]);
+            seq.integer_bytes(&[0x02; 32]);
+        });
+    });
+    assert_eq!(short_der.len(), 70);
+    let cms = finish(&built.template, &short_der).unwrap();
+    assert!(matches_template(&built.template, &cms).unwrap());
+    let parsed = parse_signed_data(&cms).unwrap();
+    assert_eq!(
+        parsed.single_signer().unwrap().signature.as_ref(),
+        short_der.as_slice()
+    );
+
+    let negative_r = written(|writer| {
+        writer.sequence(|seq| {
+            seq.primitive(Tag::INTEGER, &[0x80, 0x01]);
+            seq.integer_u64(1);
+        });
+    });
+    let zero_s = written(|writer| {
+        writer.sequence(|seq| {
+            seq.integer_u64(1);
+            seq.integer_u64(0);
+        });
+    });
+    assert_eq!(failure(finish(&built.template, &[])).0, ErrorCode::Sign);
+    assert_eq!(
+        failure(finish(&built.template, &[1, 2, 3])).0,
+        ErrorCode::Sign
+    );
+    assert_eq!(
+        failure(finish(&built.template, &negative_r)).0,
+        ErrorCode::Sign
+    );
+    assert_eq!(failure(finish(&built.template, &zero_s)).0, ErrorCode::Sign);
+}
+
+#[test]
+fn attaches_signature_timestamp_token_and_preserves_existing_unsigned_attrs() {
+    let base = synthetic(&Synthetic::default());
+    let with_ts = attach_signature_timestamp(&base, TOKEN).unwrap();
+    let parsed = parse_signed_data(&with_ts).unwrap();
+    let signer = parsed.single_signer().unwrap();
+    assert_eq!(signer.timestamp_tokens(), vec![TOKEN]);
+    assert_eq!(signer.signature.as_ref(), &[7; 4]);
+
+    let with_two = attach_signature_timestamp(&with_ts, TOKEN).unwrap();
+    let parsed_two = parse_signed_data(&with_two).unwrap();
+    assert_eq!(
+        parsed_two.single_signer().unwrap().timestamp_tokens(),
+        vec![TOKEN, TOKEN]
+    );
+
+    assert_eq!(
+        failure(attach_signature_timestamp(&base, &[0x30, 0x00])).0,
+        ErrorCode::Timestamp
+    );
+    assert_eq!(
+        failure(attach_signature_timestamp(&[0x30, 0x00], TOKEN)).0,
+        ErrorCode::Decode
+    );
+}

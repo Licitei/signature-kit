@@ -38,6 +38,8 @@ const CodecExports = Schema.Struct({
   codecs_pkcs12_open: Entry,
   codecs_x509: Entry,
   codecs_cms_detached: Entry,
+  codecs_cms_finish: Entry,
+  codecs_cms_attach_timestamp: Entry,
   codecs_signed_data: Entry,
   codecs_unpad: Entry,
   codecs_timestamp_request: Entry,
@@ -737,6 +739,20 @@ export const makeCodecs = Effect.fnUntraced(function* (
             } satisfies DetachedTemplate;
           }),
         cmsFailure(operation),
+      ),
+    cmsFinish: (template: Uint8Array, signature: Uint8Array, operation: CmsOperation) =>
+      call(
+        "codecs_cms_finish",
+        [bytes(template), bytes(signature)],
+        (read) => read.bytes(),
+        cmsFailure(operation),
+      ),
+    attachSignatureTimestamp: (cms: Uint8Array, token: Uint8Array) =>
+      call(
+        "codecs_cms_attach_timestamp",
+        [bytes(cms), bytes(token)],
+        (read) => read.bytes(),
+        cmsFailure("cms.timestamp"),
       ),
     signedData: (request: SignedDataRequest, operation: CmsOperation) =>
       call(

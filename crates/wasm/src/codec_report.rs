@@ -132,13 +132,13 @@ fn signer_algorithm(signer: &SignerInfo<'_>, digest: Option<Hash>) -> SignatureA
     if oid == oids::EC_PUBLIC_KEY {
         return SignatureAlgorithm::Ecdsa(hash);
     }
+    let mut inner = der::Writer::new();
+    inner.oid(oid.as_bytes());
+    if let Some(parameters) = signer.signature_parameters {
+        inner.raw(parameters);
+    }
     let mut writer = der::Writer::new();
-    writer.sequence(|identifier| {
-        identifier.oid(oid.as_bytes());
-        if let Some(parameters) = signer.signature_parameters {
-            identifier.raw(parameters);
-        }
-    });
+    writer.primitive(der::Tag::SEQUENCE, &inner.finish());
     let encoded = writer.finish();
     der::parse(&encoded, Mode::Der)
         .ok()
@@ -200,7 +200,7 @@ fn attributes(out: &mut Output, signer: &SignerInfo<'_>) -> Result<(), Fail> {
         for oid in &found {
             out.text(&oid.to_string());
         }
-        out.optional_bytes(policy.as_deref().map(str::as_bytes));
+        out.optional_text(policy.as_deref());
     }
     Ok(())
 }
@@ -238,17 +238,19 @@ fn chain(
     match path::build_with_usage_millis(certificate, candidates, &roots, request.at, usage) {
         Ok(found) => {
             out.u32(PATH_VALID);
-            let links: Vec<&[u8]> = found
-                .chain
-                .iter()
-                .filter_map(|link| match *link {
+            let mut links = Vec::with_capacity(found.chain.len());
+            for link in &found.chain {
+                let raw = match *link {
                     Link::Leaf => Some(certificate.raw),
                     Link::Candidate(index) => candidates.get(index).map(|entry| entry.raw),
                     Link::Root(index) => roots.get(index).map(|entry| entry.raw),
                     _ => None,
-                })
-                .collect();
-            out.list(&links, |writer, raw| writer.bytes(raw));
+                };
+                if let Some(bytes) = raw {
+                    links.push(bytes);
+                }
+            }
+            out.bytes_list(&links);
             out.list(&found.checks, |writer, check| {
                 signature_check(
                     writer,
@@ -303,11 +305,9 @@ fn signer_section(
         SignerIdentifier::IssuerAndSerial { serial, .. } => Some(hex(serial.bytes())),
         SignerIdentifier::SubjectKeyIdentifier(_) | _ => None,
     };
-    out.optional_bytes(serial.as_deref().map(str::as_bytes));
+    out.optional_text(serial.as_deref());
     out.bytes(&signer.signature);
-    out.list(&signer.timestamp_tokens(), |writer, token| {
-        writer.bytes(token);
-    });
+    out.bytes_list(&signer.timestamp_tokens());
     let timestamp = request.flags & FLAG_TIMESTAMP != 0;
     let ts_ess = timestamp.then(|| signer.timestamp_signing_certificate());
     let doc_ess = (!timestamp).then(|| signer.signing_certificate());
@@ -319,11 +319,7 @@ fn signer_section(
     };
     let found = find_signer(signer, certificates, ess_hash);
     out.optional_bytes(found.map(|certificate| certificate.raw));
-    out.optional_bytes(
-        found
-            .and_then(|certificate| certificate.subject.get(&oids::COMMON_NAME))
-            .map(str::as_bytes),
-    );
+    out.optional_text(found.and_then(|certificate| certificate.subject.get(&oids::COMMON_NAME)));
     out.flag(found.is_some_and(Certificate::is_timestamp_authority));
     out.flag(found.is_some());
     if let Some(certificate) = found {
@@ -408,14 +404,16 @@ pub(crate) fn signed_data(input: &[u8]) -> Result<Output, Fail> {
     }
     let mut raw: Vec<&[u8]> = signed.certificates.clone();
     raw.extend(extra);
-    let certificates: Vec<Certificate<'_>> = raw
-        .iter()
-        .filter_map(|der| Certificate::parse(der).ok())
-        .collect();
-    out.list(&raw, |writer, der| writer.bytes(der));
+    let mut certificates = Vec::with_capacity(raw.len());
+    for der in &raw {
+        if let Ok(certificate) = Certificate::parse(der) {
+            certificates.push(certificate);
+        }
+    }
+    out.bytes_list(&raw);
     let revocation = signed.embedded_revocation();
-    out.list(&revocation.crls, |writer, der| writer.bytes(der));
-    out.list(&revocation.ocsps, |writer, der| writer.bytes(der));
+    out.bytes_list(&revocation.crls);
+    out.bytes_list(&revocation.ocsps);
     out.u32(u32::try_from(signed.signer_infos.len()).unwrap_or(u32::MAX));
     let request = Request {
         at: evaluation,

@@ -1,5 +1,6 @@
-import { Effect, Schema } from "effect";
-import { Signature, WebCrypto } from "effect/crypto";
+import { Effect, Option, Schema } from "effect";
+import { KeyFormat, Signature } from "effect/crypto";
+import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { CodecsService } from "../wasm/codecs.js";
 import {
@@ -40,28 +41,53 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
         : error,
     ),
   );
-  const publicKeyError = () =>
-    new CmsError({
-      code: CmsErrorCodeValue.verifyError,
-      reason: "Failed to import the CMS signer RSA public key.",
-      operation: CmsOperationValue.verify,
+  const publicKey = signer.profile?.publicKey;
+  const isEcdsa = publicKey?.kind === "ec";
+  let verifyAlgorithm: Signature.RsaPkcs1v15 | Signature.Ecdsa<"P-256"> | Signature.Ecdsa<"P-384">;
+  if (publicKey?.kind === "rsa") {
+    verifyAlgorithm = Signature.rsaPkcs1v15({
+      hash: digestAlgorithm(hashAlgorithm),
+      modulusLength: publicKey.bits > 0 ? publicKey.bits : 2048,
     });
-  const webCrypto = yield* WebCrypto.WebCrypto;
-  const cryptoKey = yield* Effect.tryPromise({
-    try: () =>
-      webCrypto.subtle.importKey(
-        "spki",
-        new Uint8Array(signer.publicKeyDer),
-        { name: "RSASSA-PKCS1-v1_5", hash: digestAlgorithm(hashAlgorithm).name },
-        false,
-        ["verify"],
-      ),
-    catch: publicKeyError,
-  });
-  const key = yield* Signature.publicKeyFromCryptoKey(
-    Signature.rsaPkcs1v15({ hash: digestAlgorithm(hashAlgorithm), modulusLength: 2048 }),
-    cryptoKey,
-  ).pipe(Effect.mapError(publicKeyError));
+  } else if (publicKey?.kind === "ec" && publicKey.bits === 256) {
+    if (hashAlgorithm !== "sha256") {
+      return yield* new CmsError({
+        code: CmsErrorCodeValue.unsupportedAlgorithm,
+        reason: "The ECDSA signature algorithm does not match the digest algorithm.",
+        operation: CmsOperationValue.parse,
+      });
+    }
+    verifyAlgorithm = Signature.ecdsaP256;
+  } else if (publicKey?.kind === "ec" && publicKey.bits === 384) {
+    if (hashAlgorithm !== "sha384") {
+      return yield* new CmsError({
+        code: CmsErrorCodeValue.unsupportedAlgorithm,
+        reason: "The ECDSA signature algorithm does not match the digest algorithm.",
+        operation: CmsOperationValue.parse,
+      });
+    }
+    verifyAlgorithm = Signature.ecdsaP384;
+  } else {
+    return yield* new CmsError({
+      code: CmsErrorCodeValue.unsupportedAlgorithm,
+      reason: "The detached CMS signer requires an RSA or ECDSA P-256/P-384 certificate.",
+      operation: CmsOperationValue.parse,
+    });
+  }
+  const key = yield* KeyFormat.decodePublic(
+    KeyFormat.spki,
+    verifyAlgorithm,
+    new Uint8Array(signer.publicKeyDer),
+  ).pipe(
+    Effect.mapError(
+      () =>
+        new CmsError({
+          code: CmsErrorCodeValue.verifyError,
+          reason: "Failed to import the CMS signer public key.",
+          operation: CmsOperationValue.verify,
+        }),
+    ),
+  );
 
   return Effect.fnUntraced(function* (input: DetachedSignatureOptions) {
     const options = yield* Schema.decodeUnknownEffect(DetachedSignatureOptionsSchema)(input).pipe(
@@ -108,6 +134,19 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
       sign: <E, R>(sign: (data: Uint8Array) => Effect.Effect<Uint8Array, E, R>) =>
         sign(new Uint8Array(signedAttributes)).pipe(
           Effect.flatMap((signature) => {
+            if (isEcdsa) {
+              return codecs.cmsFinish(template, signature, CmsOperationValue.sign).pipe(
+                Effect.catchTag("PdfCoreError", () =>
+                  Effect.fail(
+                    new CmsError({
+                      code: CmsErrorCodeValue.signError,
+                      reason: "Failed to encode the ECDSA CMS SignedData.",
+                      operation: CmsOperationValue.sign,
+                    }),
+                  ),
+                ),
+              );
+            }
             if (signature.byteLength !== signatureLength) {
               return Effect.fail(
                 new CmsError({
@@ -122,25 +161,52 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
             return Effect.succeed(cms);
           }),
         ),
-      verify: Effect.fnUntraced(function* (cms: Uint8Array) {
-        if (
-          cms.length < template.length ||
-          !prefix.every((byte, index) => byte === cms[index]) ||
-          !suffix.every((byte, index) => byte === cms[end + index]) ||
-          cms.subarray(template.length).some((byte) => byte !== 0)
-        )
-          return false;
-        const signature = cms.subarray(signatureOffset, end);
-        return yield* signatureService.verify(key, signature, signedAttributes).pipe(
-          Effect.mapError(
-            () =>
-              new CmsError({
-                code: CmsErrorCodeValue.verifyError,
-                reason: "Failed to verify the CMS signed attributes.",
-                operation: CmsOperationValue.verify,
-              }),
-          ),
-        );
+      verify: Effect.fnUntraced(function* (cms: Uint8Array): Effect.fn.Return<boolean, CmsError> {
+        if (!isEcdsa) {
+          if (
+            cms.length < template.length ||
+            !prefix.every((byte, index) => byte === cms[index]) ||
+            !suffix.every((byte, index) => byte === cms[end + index]) ||
+            cms.subarray(template.length).some((byte) => byte !== 0)
+          ) {
+            return false;
+          }
+          const signature = cms.subarray(signatureOffset, end);
+          return yield* signatureService.verify(key, signature, signedAttributes).pipe(
+            Effect.mapError(
+              () =>
+                new CmsError({
+                  code: CmsErrorCodeValue.verifyError,
+                  reason: "Failed to verify the CMS signed attributes.",
+                  operation: CmsOperationValue.verify,
+                }),
+            ),
+          );
+        }
+        const unpadded = yield* codecs.unpad(cms, CmsOperationValue.verify).pipe(Effect.option);
+        if (Option.isNone(unpadded)) return false;
+        const report = yield* codecs
+          .signedData({ cms: unpadded.value, at: new Date(0) }, CmsOperationValue.verify)
+          .pipe(Effect.option);
+        if (Option.isNone(report)) return false;
+        const signerReport = report.value.signer;
+        if (signerReport === undefined || signerReport.check === undefined) return false;
+        const expected = yield* codecs
+          .cmsFinish(template, signerReport.signature, CmsOperationValue.verify)
+          .pipe(Effect.option);
+        if (Option.isNone(expected) || !bytesEqual(expected.value, unpadded.value)) return false;
+        return yield* signatureService
+          .verify(key, signerReport.check.signature, signedAttributes)
+          .pipe(
+            Effect.mapError(
+              () =>
+                new CmsError({
+                  code: CmsErrorCodeValue.verifyError,
+                  reason: "Failed to verify the CMS signed attributes.",
+                  operation: CmsOperationValue.verify,
+                }),
+            ),
+          );
       }),
     };
   });

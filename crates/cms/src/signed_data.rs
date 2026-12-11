@@ -58,17 +58,21 @@ pub struct SignerInfo<'data> {
 }
 
 impl<'data> SignedData<'data> {
-    #[inline]
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+    )]
     #[must_use]
     pub fn embedded_revocation(&self) -> Revocation<'data> {
+        let mut ocsps = Vec::new();
+        for other in &self.other_revocations {
+            if other.format == OCSP_BASIC {
+                ocsps.push(other.info);
+            }
+        }
         let mut revocation = Revocation {
             crls: self.crls.clone(),
-            ocsps: self
-                .other_revocations
-                .iter()
-                .filter(|other| other.format == OCSP_BASIC)
-                .map(|other| other.info)
-                .collect(),
+            ocsps,
         };
         if let Some(signer) = self.signer_infos.first() {
             signer.revocation_archival(&mut revocation);
@@ -137,21 +141,68 @@ pub(crate) fn parse_content_info(bytes: &[u8], mode: Mode) -> Result<SignedData<
         .map_err(|source| Error::asn1(ErrorCode::Decode, SIGNED_DATA_REASON, source))
 }
 
+#[inline(never)]
+pub(crate) fn children(tlv: Tlv<'_>) -> DerResult<Reader<'_>> {
+    Reader::children(tlv)
+}
+
+#[inline(never)]
+pub(crate) fn der_integer(tlv: Tlv<'_>) -> DerResult<Integer<'_>> {
+    integer(tlv)
+}
+
+#[inline(never)]
+pub(crate) fn der_octets(tlv: Tlv<'_>) -> DerResult<Cow<'_, [u8]>> {
+    octets(tlv)
+}
+
+#[inline(never)]
+pub(crate) fn der_oid(tlv: Tlv<'_>) -> DerResult<Oid<'_>> {
+    oid(tlv)
+}
+
+#[inline(never)]
+pub(crate) fn expect<'data>(reader: &mut Reader<'data>, tag: Tag) -> DerResult<Tlv<'data>> {
+    reader.expect(tag)
+}
+
+#[inline(never)]
+pub(crate) fn next_child<'data>(reader: &mut Reader<'data>) -> DerResult<Option<Tlv<'data>>> {
+    reader.next()
+}
+
+#[inline(never)]
+pub(crate) fn optional<'data>(
+    reader: &mut Reader<'data>,
+    tag: Tag,
+) -> DerResult<Option<Tlv<'data>>> {
+    reader.optional(tag)
+}
+
+#[inline(never)]
+pub(crate) fn sequence(tlv: Tlv<'_>) -> DerResult<Reader<'_>> {
+    if Tag::SEQUENCE.matches(tlv) {
+        Reader::children(tlv)
+    } else {
+        Err(Reason::UnexpectedTag.into())
+    }
+}
+
 fn algorithm_oid(tlv: Tlv<'_>) -> DerResult<Oid<'_>> {
     let mut fields = sequence(tlv)?;
-    oid(fields.expect(Tag::OID)?)
+    der_oid(expect(&mut fields, Tag::OID)?)
 }
 
 fn attributes(tlv: Tlv<'_>) -> DerResult<Vec<Attribute<'_>>> {
-    let mut entries = Reader::children(tlv)?;
+    let mut entries = children(tlv)?;
     let mut found = Vec::new();
-    while let Some(entry) = entries.next()? {
+    while let Some(entry) = next_child(&mut entries)? {
         let mut fields = sequence(entry)?;
-        let kind = oid(fields.expect(Tag::OID)?)?;
-        let mut values = Reader::children(fields.expect(Tag::SET)?)?;
+        let kind = der_oid(expect(&mut fields, Tag::OID)?)?;
+        let mut values = children(expect(&mut fields, Tag::SET)?)?;
         fields.finish()?;
         let mut collected = Vec::new();
-        while let Some(value) = values.next()? {
+        while let Some(value) = next_child(&mut values)? {
             collected.push(value);
         }
         found.push(Attribute {
@@ -163,8 +214,8 @@ fn attributes(tlv: Tlv<'_>) -> DerResult<Vec<Attribute<'_>>> {
 }
 
 fn certificates<'data>(tlv: Tlv<'data>, signed: &mut SignedData<'data>) -> DerResult<()> {
-    let mut choices = Reader::children(tlv)?;
-    while let Some(choice) = choices.next()? {
+    let mut choices = children(tlv)?;
+    while let Some(choice) = next_child(&mut choices)? {
         if Tag::SEQUENCE.matches(choice) {
             signed.certificates.push(choice.raw());
         } else {
@@ -174,25 +225,25 @@ fn certificates<'data>(tlv: Tlv<'data>, signed: &mut SignedData<'data>) -> DerRe
     Ok(())
 }
 
-fn content_info_fields(tlv: Tlv<'_>) -> DerResult<(Oid<'_>, Tlv<'_>)> {
+pub(crate) fn content_info_fields(tlv: Tlv<'_>) -> DerResult<(Oid<'_>, Tlv<'_>)> {
     let mut fields = sequence(tlv)?;
-    let content_type = oid(fields.expect(Tag::OID)?)?;
-    let mut explicit = Reader::children(fields.expect(Tag::context(0, Form::Constructed))?)?;
+    let content_type = der_oid(expect(&mut fields, Tag::OID)?)?;
+    let mut explicit = children(expect(&mut fields, Tag::context(0, Form::Constructed))?)?;
     fields.finish()?;
-    let content = explicit.next()?.ok_or(Reason::MissingElement)?;
+    let content = next_child(&mut explicit)?.ok_or(Reason::MissingElement)?;
     explicit.finish()?;
     Ok((content_type, content))
 }
 
 fn revocations<'data>(tlv: Tlv<'data>, signed: &mut SignedData<'data>) -> DerResult<()> {
-    let mut choices = Reader::children(tlv)?;
-    while let Some(choice) = choices.next()? {
+    let mut choices = children(tlv)?;
+    while let Some(choice) = next_child(&mut choices)? {
         if Tag::SEQUENCE.matches(choice) {
             signed.crls.push(choice.raw());
         } else if Tag::context(1, Form::Constructed).matches(choice) {
-            let mut fields = Reader::children(choice)?;
-            let format = oid(fields.expect(Tag::OID)?)?;
-            let info = fields.next()?.ok_or(Reason::MissingElement)?;
+            let mut fields = children(choice)?;
+            let format = der_oid(expect(&mut fields, Tag::OID)?)?;
+            let info = next_child(&mut fields)?.ok_or(Reason::MissingElement)?;
             fields.finish()?;
             signed.other_revocations.push(OtherRevocation {
                 format,
@@ -205,28 +256,20 @@ fn revocations<'data>(tlv: Tlv<'data>, signed: &mut SignedData<'data>) -> DerRes
     Ok(())
 }
 
-fn sequence(tlv: Tlv<'_>) -> DerResult<Reader<'_>> {
-    if Tag::SEQUENCE.matches(tlv) {
-        Reader::children(tlv)
-    } else {
-        Err(Reason::UnexpectedTag.into())
-    }
-}
-
 fn signed_data(tlv: Tlv<'_>) -> DerResult<SignedData<'_>> {
     let mut fields = sequence(tlv)?;
-    let version = integer(fields.expect(Tag::INTEGER)?)?.to_u64()?;
-    let mut digests = Reader::children(fields.expect(Tag::SET)?)?;
+    let version = der_integer(expect(&mut fields, Tag::INTEGER)?)?.to_u64()?;
+    let mut digests = children(expect(&mut fields, Tag::SET)?)?;
     let mut digest_algorithms = Vec::new();
-    while let Some(digest) = digests.next()? {
+    while let Some(digest) = next_child(&mut digests)? {
         digest_algorithms.push(algorithm_oid(digest)?);
     }
-    let mut encapsulated = sequence(fields.expect(Tag::SEQUENCE)?)?;
-    let content_type = oid(encapsulated.expect(Tag::OID)?)?;
-    let content = match encapsulated.optional(Tag::context(0, Form::Constructed))? {
+    let mut encapsulated = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let content_type = der_oid(expect(&mut encapsulated, Tag::OID)?)?;
+    let content = match optional(&mut encapsulated, Tag::context(0, Form::Constructed))? {
         Some(explicit) => {
-            let mut inner = Reader::children(explicit)?;
-            let value = octets(inner.expect(Tag::OCTET_STRING)?)?;
+            let mut inner = children(explicit)?;
+            let value = der_octets(expect(&mut inner, Tag::OCTET_STRING)?)?;
             inner.finish()?;
             Some(value)
         }
@@ -244,15 +287,15 @@ fn signed_data(tlv: Tlv<'_>) -> DerResult<SignedData<'_>> {
         signer_infos: Vec::new(),
         version,
     };
-    if let Some(set) = fields.optional(Tag::context(0, Form::Constructed))? {
+    if let Some(set) = optional(&mut fields, Tag::context(0, Form::Constructed))? {
         certificates(set, &mut signed)?;
     }
-    if let Some(set) = fields.optional(Tag::context(1, Form::Constructed))? {
+    if let Some(set) = optional(&mut fields, Tag::context(1, Form::Constructed))? {
         revocations(set, &mut signed)?;
     }
-    let mut signers = Reader::children(fields.expect(Tag::SET)?)?;
+    let mut signers = children(expect(&mut fields, Tag::SET)?)?;
     fields.finish()?;
-    while let Some(signer) = signers.next()? {
+    while let Some(signer) = next_child(&mut signers)? {
         signed.signer_infos.push(signer_info(signer)?);
     }
     Ok(signed)
@@ -260,7 +303,7 @@ fn signed_data(tlv: Tlv<'_>) -> DerResult<SignedData<'_>> {
 
 fn signed_attributes(tlv: Tlv<'_>) -> DerResult<SignedAttributes<'_>> {
     let mut writer = Writer::new();
-    writer.constructed(Tag::SET, |set| set.raw(tlv.content()));
+    writer.primitive(Tag::SET, tlv.content());
     Ok(SignedAttributes {
         attributes: attributes(tlv)?,
         der: writer.finish(),
@@ -270,35 +313,35 @@ fn signed_attributes(tlv: Tlv<'_>) -> DerResult<SignedAttributes<'_>> {
 
 fn signer_identifier(tlv: Tlv<'_>) -> DerResult<SignerIdentifier<'_>> {
     if Tag::SEQUENCE.matches(tlv) {
-        let mut fields = Reader::children(tlv)?;
-        let issuer = fields.expect(Tag::SEQUENCE)?.raw();
-        let serial = integer(fields.expect(Tag::INTEGER)?)?;
+        let mut fields = children(tlv)?;
+        let issuer = expect(&mut fields, Tag::SEQUENCE)?.raw();
+        let serial = der_integer(expect(&mut fields, Tag::INTEGER)?)?;
         fields.finish()?;
         return Ok(SignerIdentifier::IssuerAndSerial { issuer, serial });
     }
     if tlv.tag() == Tag::context(0, Form::Primitive)
         || tlv.tag() == Tag::context(0, Form::Constructed)
     {
-        return Ok(SignerIdentifier::SubjectKeyIdentifier(octets(tlv)?));
+        return Ok(SignerIdentifier::SubjectKeyIdentifier(der_octets(tlv)?));
     }
     Err(Reason::UnexpectedTag.into())
 }
 
 fn signer_info(tlv: Tlv<'_>) -> DerResult<SignerInfo<'_>> {
     let mut fields = sequence(tlv)?;
-    let version = integer(fields.expect(Tag::INTEGER)?)?.to_u64()?;
-    let sid = signer_identifier(fields.next()?.ok_or(Reason::MissingElement)?)?;
-    let digest_algorithm = algorithm_oid(fields.expect(Tag::SEQUENCE)?)?;
-    let signed = match fields.optional(Tag::context(0, Form::Constructed))? {
+    let version = der_integer(expect(&mut fields, Tag::INTEGER)?)?.to_u64()?;
+    let sid = signer_identifier(next_child(&mut fields)?.ok_or(Reason::MissingElement)?)?;
+    let digest_algorithm = algorithm_oid(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let signed = match optional(&mut fields, Tag::context(0, Form::Constructed))? {
         Some(set) => Some(signed_attributes(set)?),
         None => None,
     };
-    let mut algorithm = sequence(fields.expect(Tag::SEQUENCE)?)?;
-    let signature_algorithm = oid(algorithm.expect(Tag::OID)?)?;
-    let signature_parameters = algorithm.next()?.map(Tlv::raw);
+    let mut algorithm = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let signature_algorithm = der_oid(expect(&mut algorithm, Tag::OID)?)?;
+    let signature_parameters = next_child(&mut algorithm)?.map(Tlv::raw);
     algorithm.finish()?;
-    let signature = octets(fields.expect(Tag::OCTET_STRING)?)?;
-    let unsigned_attributes = match fields.optional(Tag::context(1, Form::Constructed))? {
+    let signature = der_octets(expect(&mut fields, Tag::OCTET_STRING)?)?;
+    let unsigned_attributes = match optional(&mut fields, Tag::context(1, Form::Constructed))? {
         Some(set) => attributes(set)?,
         None => Vec::new(),
     };
