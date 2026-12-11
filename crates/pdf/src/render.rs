@@ -2218,20 +2218,6 @@ const fn blend_mode(name: &[u8]) -> u8 {
     }
 }
 
-fn visible_box(page: &Page) -> [f64; 4] {
-    let [m0, m1, m2, m3] = page.info.media_box;
-    let [c0, c1, c2, c3] = page.info.crop_box;
-    let x0 = m0.min(m2).max(c0.min(c2));
-    let y0 = m1.min(m3).max(c1.min(c3));
-    let x1 = m0.max(m2).min(c0.max(c2));
-    let y1 = m1.max(m3).min(c1.max(c3));
-    if x1 > x0 && y1 > y0 {
-        [x0, y0, x1, y1]
-    } else {
-        [m0.min(m2), m1.min(m3), m0.max(m2), m1.max(m3)]
-    }
-}
-
 fn decoded_bytes(decoded: &Decoded) -> usize {
     let size = |pixels: &Pixels| match pixels {
         Pixels::Jpeg(raster) | Pixels::Raster(raster) => raster.pixels.len(),
@@ -2389,7 +2375,7 @@ fn render_selected(
                 .ok()
                 .ok_or_else(Failure::page_out_of_range)?,
             rotate: page.info.rotate,
-            view: visible_box(page),
+            view: page.info.visible_box(),
         });
     }
     Ok(rendered)

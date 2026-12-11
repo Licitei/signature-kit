@@ -8,6 +8,7 @@
 
 use core::f64::consts::{LN_2, SQRT_2};
 use core::mem;
+use signature_kit_pdf_core::num::sort_total;
 
 use crate::photo::{Adjustments, Layout, Raster};
 
@@ -69,7 +70,7 @@ impl Curve {
             .filter(|point| point[0].is_finite() && point[1].is_finite())
             .map(|point| [clamp_unit(point[0]), clamp_unit(point[1])])
             .collect();
-        points.sort_by(|left, right| left[0].total_cmp(&right[0]));
+        sort_total(&mut points, &|left, right| left[0].total_cmp(&right[0]));
         points.dedup_by(|later, earlier| later[0] <= earlier[0]);
         if points.len() < 2 {
             return None;

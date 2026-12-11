@@ -72,6 +72,8 @@ use plain as hyphen;
 #[cfg(not(feature = "typography"))]
 use plain as typography;
 
+#[cfg(feature = "typography")]
+use core::cell::Cell;
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;
 use signature_kit_pdf_core::failure::{Failure, Outcome};
@@ -85,6 +87,14 @@ pub fn compose<'data, F>(request: &[u8], asset: F) -> Outcome<Vec<u8>>
 where
     F: Fn(u32) -> Option<&'data [u8]>,
 {
+    compose_inner(request, &asset)
+}
+
+#[inline(never)]
+fn compose_inner<'data>(
+    request: &[u8],
+    asset: &dyn Fn(u32) -> Option<&'data [u8]>,
+) -> Outcome<Vec<u8>> {
     let document = spec::parse(request)?;
     let assets = |ids: &[u32], missing: &'static str| {
         ids.iter()
@@ -148,17 +158,18 @@ fn render(
         hyphenator: hyphen::Hyphenator::new(),
         images: &sizes,
         lines: RefCell::default(),
+        #[cfg(feature = "typography")]
+        marks: Cell::new([""; 7]),
         notes: &document.extension.notes,
         photos: &photo_sizes,
     };
-    let mut pages = Vec::new();
+    let mut emitter = pdf::Emitter::new(&faces, &images, painter, document);
+    let mut state = layout::BookState::new(document.metadata[0]);
+    let mut target = layout::PageTarget::Stream(&mut emitter);
     for section in &document.sections {
-        pages.extend(layout.section(section)?);
-        if pages.len() > 1000 {
-            return Err(Failure::limit("Too many composed pages"));
-        }
+        layout.section_stream(section, &mut state, &mut target)?;
     }
-    pdf::write(&pages, &faces, &images, painter, document)
+    emitter.finish(document)
 }
 
 #[cfg(feature = "photo")]

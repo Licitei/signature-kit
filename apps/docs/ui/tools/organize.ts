@@ -7,7 +7,7 @@ import { Button } from "../fluid/components/button";
 import { cx } from "../styles";
 import { kit } from "../styles/tools";
 import { describeError, unexpectedMessage } from "../tool-client";
-import { icon } from "../tool-pages";
+import { icon } from "../icons";
 import { downloadLink, fileDrop, privacyNote, problemBanner, statList } from "./parts";
 import {
   baseName,

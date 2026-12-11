@@ -4,6 +4,7 @@ use signature_kit_cms::{
     self as cms, EssCertificateHash, HashAlgorithm, SignedData, SignerIdentifier, SignerInfo,
     SigningCertificate,
 };
+use signature_kit_crypto::encode_hex;
 use signature_kit_crypto::hash::Hash;
 use signature_kit_der::{self as der, Mode};
 use signature_kit_x509::path::{self, Link};
@@ -106,19 +107,6 @@ const fn engine_hash(hash: HashAlgorithm) -> Option<Hash> {
         HashAlgorithm::Sha512 => Some(Hash::Sha512),
         _ => None,
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        for nibble in [byte >> 4_u32, byte & 0x0f] {
-            text.push(char::from(
-                DIGITS.get(usize::from(nibble)).copied().unwrap_or(b'0'),
-            ));
-        }
-    }
-    text
 }
 
 fn signer_algorithm(signer: &SignerInfo<'_>, digest: Option<Hash>) -> SignatureAlgorithm {
@@ -300,7 +288,7 @@ fn signer_section(
     out.optional_bytes(message_digest.as_deref());
     out.optional_i64(signer.signing_time());
     let serial = match &signer.sid {
-        SignerIdentifier::IssuerAndSerial { serial, .. } => Some(hex(serial.bytes())),
+        SignerIdentifier::IssuerAndSerial { serial, .. } => Some(encode_hex(serial.bytes())),
         SignerIdentifier::SubjectKeyIdentifier(_) | _ => None,
     };
     out.optional_bytes(serial.as_deref().map(str::as_bytes));

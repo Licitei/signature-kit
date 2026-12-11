@@ -163,6 +163,18 @@ pub fn win_ansi_unicode(code: u8) -> u16 {
         .unwrap_or(0)
 }
 
+pub(crate) fn encode_win_ansi_char(character: char) -> Option<u8> {
+    let unicode = u16::try_from(u32::from(character)).ok()?;
+    if matches!(unicode, 0x20..=0x7E | 0xA0..=0xFF) {
+        return u8::try_from(unicode).ok();
+    }
+    (0x80_u8..=0x9F).find(|&code| unicode != 0 && win_ansi_unicode(code) == unicode)
+}
+
+pub(crate) fn encode_win_ansi(text: &str) -> Option<Vec<u8>> {
+    text.chars().map(encode_win_ansi_char).collect()
+}
+
 pub(crate) fn lookup_agl(name: &[u8]) -> Option<&'static [u16]> {
     let index = name_index(str::from_utf8(name).ok()?)?;
     let start = usize::from(*AGL_STARTS.get(index)?);

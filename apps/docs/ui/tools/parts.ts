@@ -6,8 +6,8 @@ import { buttonClass } from "../fluid/components/button/classes";
 import { Card } from "../fluid/components/card";
 import { cx } from "../styles";
 import { kit } from "../styles/tools";
-import { icon } from "../tool-pages";
-import type { IconName } from "../tool-pages";
+import { icon } from "../icons";
+import type { IconName } from "../icons";
 
 export type FileDrop<Msg> = {
   readonly id: string;

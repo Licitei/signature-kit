@@ -16,7 +16,16 @@ const REAL_SCALE: f64 = 10_000_000_000.0;
 const REAL_DIGITS: u64 = 10_000_000_000;
 const MAX_FRACTIONAL_REAL: f64 = 900_000_000.0;
 const MAX_CREATED_PAGES: usize = 10_000;
+#[cfg(feature = "tools")]
+const MAX_NAME_TRIES: usize = 10_000;
 const MAX_PAGE_SIDE: f64 = 14_400.0;
+
+#[cfg(feature = "tools")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamEncoding {
+    Flate,
+    Raw,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Body {
@@ -1204,7 +1213,7 @@ fn byte_width(value: u64) -> usize {
     widen_index(bits.saturating_add(7) >> 3_i32).max(1)
 }
 
-fn collect_refs(object: &Object, found: &mut Vec<ObjRef>) {
+pub(crate) fn collect_refs(object: &Object, found: &mut Vec<ObjRef>) {
     match object {
         Object::Ref(reference) => found.push(*reference),
         Object::Array(items) => {
@@ -1229,6 +1238,85 @@ fn collect_refs(object: &Object, found: &mut Vec<ObjRef>) {
         | Object::Real(_)
         | Object::String(_) => {}
     }
+}
+
+#[cfg(feature = "tools")]
+pub(crate) fn existing_contents(document: &Document<'_>, page_dict: &Dict) -> Outcome<Vec<Object>> {
+    let Some(contents) = page_dict.get(b"Contents") else {
+        return Ok(Vec::new());
+    };
+    match contents {
+        Object::Array(items) => Ok(items.clone()),
+        Object::Ref(reference) => {
+            let resolved = document.load(*reference)?;
+            match &*resolved {
+                Object::Array(items) => Ok(items.clone()),
+                Object::Null => Ok(Vec::new()),
+                Object::Bool(_)
+                | Object::Dict(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Real(_)
+                | Object::Ref(_)
+                | Object::Stream(_)
+                | Object::String(_) => Ok(vec![Object::Ref(*reference)]),
+            }
+        }
+        Object::Bool(_)
+        | Object::Dict(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Stream(_)
+        | Object::String(_) => Ok(vec![contents.clone()]),
+    }
+}
+
+#[cfg(feature = "tools")]
+pub(crate) fn follow_dict(document: &Document<'_>, object: &Object) -> Outcome<Dict> {
+    let resolved = document.follow(object)?;
+    Ok(resolved.as_dict().cloned().unwrap_or_default())
+}
+
+#[cfg(feature = "tools")]
+pub(crate) fn fresh_resource_name(used: &HashSet<Vec<u8>>, prefix: &str) -> Vec<u8> {
+    for counter in 0..MAX_NAME_TRIES {
+        let candidate = format!("{prefix}{counter}").into_bytes();
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{prefix}Extra").into_bytes()
+}
+
+#[cfg(feature = "tools")]
+pub(crate) fn insert_stream(
+    changes: &mut Changes,
+    reference: ObjRef,
+    data: Vec<u8>,
+    encoding: StreamEncoding,
+) {
+    let mut dict = Dict::default();
+    let payload = match encoding {
+        StreamEncoding::Flate => {
+            dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
+            zlib_compress(&data)
+        }
+        StreamEncoding::Raw => data,
+    };
+    changes.insert(
+        reference.number,
+        Body {
+            data: Some(payload),
+            generation: 0,
+            object: Object::Stream(Stream {
+                data: 0..0,
+                decrypted: None,
+                dict,
+            }),
+        },
+    );
 }
 
 fn fingerprint(bytes: &[u8], salt: usize) -> Vec<u8> {

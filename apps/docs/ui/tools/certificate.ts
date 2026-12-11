@@ -14,7 +14,7 @@ import {
   readCertificateFile,
   unexpectedMessage,
 } from "../tool-client";
-import { icon } from "../tool-pages";
+import { icon } from "../icons";
 import { fileDrop, privacyNote, problemBanner } from "./parts";
 import { ChosenFiles, EngineState, toolClientLayer, ToolState } from "./runtime";
 

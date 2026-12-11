@@ -1,3 +1,4 @@
+use signature_kit_crypto::encode_hex;
 use signature_kit_der::{self as der, Class, Form, Mode, Oid, Reader, Reason, Tag, Tlv};
 
 use crate::certificate::{Validity, certificate_time};
@@ -201,7 +202,7 @@ impl<'data> Info<'data> {
             .filter(|node| is_universal_primitive(*node, 2))
             .ok_or(Error::x509("Missing or invalid serial number."))?;
         let tail = rest.get(2..).unwrap_or_default();
-        let serial_number = hex(serial.content());
+        let serial_number = encode_hex(serial.content());
         let [
             issuer_node,
             validity_node,
@@ -378,19 +379,6 @@ fn general_name_text(node: Tlv<'_>) -> Result<Option<String>, Error> {
         return Ok((!raw.is_empty()).then_some(raw));
     }
     Ok(None)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        for nibble in [byte >> 4_u32, byte & 0x0f] {
-            text.push(char::from(
-                DIGITS.get(usize::from(nibble)).copied().unwrap_or(b'0'),
-            ));
-        }
-    }
-    text
 }
 
 fn icp_label(oid: Oid<'_>) -> Option<&'static str> {

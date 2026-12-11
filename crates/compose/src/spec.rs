@@ -2,7 +2,7 @@ use alloc::rc::Rc;
 #[cfg(not(feature = "typography"))]
 use core::convert::Infallible;
 use core::hash::{Hash, Hasher};
-use core::{iter::repeat_with, mem, str};
+use core::{mem, str};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
 use crate::dither::{Held, parse as art};
@@ -140,10 +140,71 @@ pub(crate) struct First<'data> {
     pub(crate) margins: Option<[f64; 4]>,
 }
 
+#[cfg(feature = "typography")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Binding {
+    #[default]
+    Left,
+    Right,
+}
+
+#[cfg(feature = "typography")]
+#[derive(Debug)]
+pub(crate) struct BookMaster<'data> {
+    pub(crate) binding: Binding,
+    pub(crate) inside: f64,
+    pub(crate) outside: f64,
+    pub(crate) page_break: PageBreak,
+    pub(crate) recto_header: Option<Node<'data>>,
+    pub(crate) suppress_opener_header: bool,
+    pub(crate) verso_header: Option<Node<'data>>,
+}
+
+#[cfg(feature = "typography")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct DropCap {
+    pub(crate) lines: u8,
+    pub(crate) standoff_tenths: u16,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum PageBreak {
+    #[default]
+    Any,
+    #[cfg(feature = "typography")]
+    Even,
+    #[cfg(feature = "typography")]
+    Odd,
+}
+
+#[cfg(feature = "typography")]
+#[derive(Debug)]
+pub(crate) enum SceneBreakKind<'data> {
+    Asterism {
+        style: TextStyle,
+        text: &'data str,
+    },
+    Rule {
+        color: u32,
+        thickness: f64,
+        width: f64,
+    },
+}
+
+#[cfg(feature = "typography")]
+#[derive(Debug)]
+pub(crate) struct SceneBreak<'data> {
+    pub(crate) kind: SceneBreakKind<'data>,
+    pub(crate) space_after: f64,
+    pub(crate) space_before: f64,
+}
+
 #[derive(Debug)]
 pub(crate) struct Section<'data> {
     pub(crate) background: Option<Node<'data>>,
     pub(crate) body: Node<'data>,
+    #[cfg(feature = "typography")]
+    pub(crate) book: Option<Box<BookMaster<'data>>>,
     pub(crate) first: Option<First<'data>>,
     pub(crate) footer: Node<'data>,
     #[cfg(feature = "art")]
@@ -162,7 +223,7 @@ pub(crate) struct Node<'data> {
 #[derive(Debug)]
 pub(crate) enum Kind<'data> {
     Anchor(&'data str, Anchor),
-    Break,
+    Break(PageBreak),
     Clip(Vec<Segment>, Vec<Node<'data>>),
     #[cfg(feature = "typography")]
     Columns(Columns<'data>),
@@ -194,6 +255,8 @@ pub(crate) enum Kind<'data> {
         expect(dead_code, reason = "photo nodes need the photo feature")
     )]
     Photo(PhotoIndex),
+    #[cfg(feature = "typography")]
+    SceneBreak(Box<SceneBreak<'data>>),
     Shape(Vec<PathCommand>),
     Table(usize, Vec<Node<'data>>),
     Text(Vec<Run<'data>>),
@@ -219,6 +282,18 @@ pub(crate) struct TextStyle {
     pub(crate) rise: f64,
     pub(crate) size: f64,
     pub(crate) tracking: f64,
+}
+
+#[cfg(feature = "typography")]
+impl DropCap {
+    pub(crate) const NONE: Self = Self {
+        lines: 0,
+        standoff_tenths: 0,
+    };
+
+    pub(crate) fn standoff(self) -> f64 {
+        f64::from(self.standoff_tenths) * 0.1_f64
+    }
 }
 
 impl TextStyle {
@@ -305,17 +380,21 @@ pub(crate) struct Run<'data> {
     pub(crate) text: &'data str,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Style {
     pub(crate) align: u8,
     pub(crate) background: u32,
     pub(crate) basis: f64,
     pub(crate) border: u32,
     pub(crate) border_width: f64,
+    #[cfg(feature = "typography")]
+    pub(crate) drop_cap: DropCap,
     pub(crate) fit: f64,
     pub(crate) flags: u8,
     pub(crate) gap: f64,
     pub(crate) grow: f64,
+    #[cfg(feature = "typography")]
+    pub(crate) hanging_punctuation: bool,
     pub(crate) height: f64,
     pub(crate) hyphens: Hyphens,
     pub(crate) indent: f64,
@@ -327,12 +406,16 @@ pub(crate) struct Style {
     pub(crate) min_height: f64,
     pub(crate) min_width: f64,
     pub(crate) opacity: f64,
+    #[cfg(feature = "typography")]
+    pub(crate) orphans: u8,
     pub(crate) padding: [f64; 4],
     pub(crate) radius: f64,
     pub(crate) rotate: f64,
     pub(crate) shrink: f64,
     pub(crate) sides: [f64; 4],
     pub(crate) text_align: u8,
+    #[cfg(feature = "typography")]
+    pub(crate) widows: u8,
     pub(crate) width: f64,
     pub(crate) wrap: Wrap,
 }
@@ -393,16 +476,64 @@ impl<'data> Reader<'data> {
         self.take(length)
     }
 
+    #[cfg(feature = "typography")]
+    #[inline(never)]
+    fn book(&mut self) -> Option<BookMaster<'data>> {
+        let binding = match self.byte()? {
+            0 => Binding::Left,
+            1 => Binding::Right,
+            _ => return None,
+        };
+        let page_break = self.page_break()?;
+        let inside = self.number()?;
+        let outside = self.number()?;
+        if inside < 0.0_f64 || outside < 0.0_f64 {
+            return None;
+        }
+        let flags = self.byte()?;
+        if flags & !0b111 != 0 {
+            return None;
+        }
+        let verso_header = if flags & 2 == 0 {
+            None
+        } else {
+            Some(self.node(0)?)
+        };
+        let recto_header = if flags & 4 == 0 {
+            None
+        } else {
+            Some(self.node(0)?)
+        };
+        Some(BookMaster {
+            binding,
+            inside,
+            outside,
+            page_break,
+            recto_header,
+            suppress_opener_header: flags & 1 != 0,
+            verso_header,
+        })
+    }
+
     pub(crate) fn byte(&mut self) -> Option<u8> {
         self.take(1)?.first().copied()
     }
 
     fn children(&mut self, depth: usize) -> Option<Vec<Node<'data>>> {
-        {
-            let count = self.count(10_000)?;
-            repeat_with(|| self.node(depth)).take(count)
+        self.collect(100_000, |reader| reader.node(depth))
+    }
+
+    fn collect<T>(
+        &mut self,
+        maximum: usize,
+        mut read: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let count = self.count(maximum)?;
+        let mut items = Vec::with_capacity(count.min(64));
+        for _ in 0..count {
+            items.push(read(self)?);
         }
-        .collect()
+        Some(items)
     }
 
     pub(crate) fn count(&mut self, maximum: usize) -> Option<usize> {
@@ -421,22 +552,12 @@ impl<'data> Reader<'data> {
             expect(unused_variables, reason = "photo ids need the photo feature")
         )]
         let photo_count = self.count(if cfg!(feature = "photo") { 64 } else { 0 })?;
-        let fonts = repeat_with(|| self.word())
-            .take(font_count)
-            .collect::<Option<_>>()?;
-        let images = repeat_with(|| self.word())
-            .take(image_count)
-            .collect::<Option<_>>()?;
+        let fonts = self.words(font_count)?;
+        let images = self.words(image_count)?;
         #[cfg(feature = "photo")]
-        let photos = repeat_with(|| self.word())
-            .take(photo_count)
-            .collect::<Option<_>>()?;
+        let photos = self.words(photo_count)?;
         let metadata = [self.string()?, self.string()?, self.string()?];
-        let sections = {
-            let count = self.count(1000)?;
-            repeat_with(|| self.section()).take(count)
-        }
-        .collect::<Option<Vec<_>>>()?;
+        let sections = self.collect(10_000, Self::section)?;
         let extension = if self.bytes.is_empty() {
             Extension::default()
         } else {
@@ -489,20 +610,15 @@ impl<'data> Reader<'data> {
             });
         }
         let notes = self.children(1)?;
-        let attachments = {
-            let count = self.count(64)?;
-            repeat_with(|| {
-                Some(Attachment {
-                    bytes: self.blob()?,
-                    name: self.string()?,
-                    media_type: self.string()?,
-                    description: self.string()?,
-                    modified: self.string()?,
-                })
+        let attachments = self.collect(64, |reader| {
+            Some(Attachment {
+                bytes: reader.blob()?,
+                name: reader.string()?,
+                media_type: reader.string()?,
+                description: reader.string()?,
+                modified: reader.string()?,
             })
-            .take(count)
-        }
-        .collect::<Option<Vec<_>>>()?;
+        })?;
         if attachments.iter().any(|attachment| {
             attachment.name.is_empty()
                 || attachment.name.chars().any(char::is_control)
@@ -616,7 +732,7 @@ impl<'data> Reader<'data> {
 
     fn node(&mut self, depth: usize) -> Option<Node<'data>> {
         self.nodes = self.nodes.checked_add(1)?;
-        if depth > 48 || self.nodes > 50_000 {
+        if depth > 48 || self.nodes > 500_000 {
             return None;
         }
         let next = depth.saturating_add(1);
@@ -624,21 +740,9 @@ impl<'data> Reader<'data> {
         let style = self.style()?;
         let kind = match tag {
             0 => Kind::View(self.children(next)?),
-            1 => Kind::Text(
-                {
-                    let count = self.count(10_000)?;
-                    repeat_with(|| self.run()).take(count)
-                }
-                .collect::<Option<_>>()?,
-            ),
+            1 => Kind::Text(self.collect(10_000, Self::run)?),
             2 => Kind::Image(self.word()?, self.byte()? != 0),
-            3 => Kind::Shape(
-                {
-                    let count = self.count(10_000)?;
-                    repeat_with(|| self.path_command()).take(count)
-                }
-                .collect::<Option<_>>()?,
-            ),
+            3 => Kind::Shape(self.collect(10_000, Self::path_command)?),
             4 => Kind::Anchor(
                 self.string()?,
                 match self.byte()? {
@@ -648,7 +752,7 @@ impl<'data> Reader<'data> {
                     _ => return None,
                 },
             ),
-            5 => Kind::Break,
+            5 => Kind::Break(PageBreak::Any),
             6 => Kind::Table(self.count(128)?, self.children(next)?),
             7 => Kind::Link(self.string()?, self.children(next)?),
             32 => Kind::Layer(self.children(next)?),
@@ -666,15 +770,14 @@ impl<'data> Reader<'data> {
             }
             8 => {
                 let marker = self.number()?;
-                let count = self.count(10_000)?;
                 Kind::List(
                     marker,
-                    repeat_with(|| Some((self.node(next)?, self.node(next)?)))
-                        .take(count)
-                        .collect::<Option<_>>()?,
+                    self.collect(10_000, |reader| {
+                        Some((reader.node(next)?, reader.node(next)?))
+                    })?,
                 )
             }
-            48..=50 if cfg!(not(feature = "typography")) => return None,
+            48..=52 if cfg!(not(feature = "typography")) => return None,
             #[cfg(feature = "typography")]
             48 => {
                 let count = usize::from(self.byte()?);
@@ -698,6 +801,10 @@ impl<'data> Reader<'data> {
             49 => self.mark()?,
             #[cfg(feature = "typography")]
             50 => self.field()?,
+            #[cfg(feature = "typography")]
+            51 => Kind::Break(self.page_break()?),
+            #[cfg(feature = "typography")]
+            52 => self.scene_break()?,
             20 => Kind::Graphic(graphic::parse(self.blob()?)?),
             _ => return None,
         };
@@ -707,6 +814,16 @@ impl<'data> Reader<'data> {
     pub(crate) fn number(&mut self) -> Option<f64> {
         let value = f64::from_le_bytes(self.take(8)?.try_into().ok()?);
         (value.is_finite() && value.abs() <= 14400.0).then_some(value)
+    }
+
+    #[cfg(feature = "typography")]
+    fn page_break(&mut self) -> Option<PageBreak> {
+        match self.byte()? {
+            0 => Some(PageBreak::Any),
+            1 => Some(PageBreak::Odd),
+            2 => Some(PageBreak::Even),
+            _ => None,
+        }
     }
 
     fn path_command(&mut self) -> Option<PathCommand> {
@@ -733,7 +850,7 @@ impl<'data> Reader<'data> {
     fn run(&mut self) -> Option<Run<'data>> {
         let packed = self.byte()?;
         let kind = packed & 0x1f;
-        if kind > 6 || (cfg!(not(feature = "typography")) && kind > 4) {
+        if kind > 7 || (cfg!(not(feature = "typography")) && kind > 4) {
             return None;
         }
         let decoration = if packed & 0x80 == 0 {
@@ -782,6 +899,12 @@ impl<'data> Reader<'data> {
             }
             self.references.push(text);
             u32::try_from(self.references.len()).ok()?
+        } else if kind == 7 {
+            let level = text.as_bytes().first().copied()?;
+            if text.len() != 1 || !(b'0'..=b'6').contains(&level) {
+                return None;
+            }
+            u32::from(level.saturating_sub(b'0'))
         } else {
             0
         };
@@ -806,6 +929,57 @@ impl<'data> Reader<'data> {
         })
     }
 
+    #[cfg(feature = "typography")]
+    #[inline(never)]
+    fn scene_break(&mut self) -> Option<Kind<'data>> {
+        let kind = match self.byte()? {
+            0 => {
+                let face = self.count(63)?;
+                let size = self.number()?;
+                let tracking = self.number()?;
+                let color = self.word()? & 0x00ff_ffff;
+                let text = self.string()?;
+                if size <= 0.0_f64 || text.is_empty() {
+                    return None;
+                }
+                SceneBreakKind::Asterism {
+                    style: TextStyle {
+                        color,
+                        face,
+                        size,
+                        tracking,
+                        ..TextStyle::default()
+                    },
+                    text,
+                }
+            }
+            1 => {
+                let width = self.number()?;
+                let thickness = self.number()?;
+                let color = self.word()? & 0x00ff_ffff;
+                if width <= 0.0_f64 || thickness <= 0.0_f64 {
+                    return None;
+                }
+                SceneBreakKind::Rule {
+                    color,
+                    thickness,
+                    width,
+                }
+            }
+            _ => return None,
+        };
+        let space_before = self.number()?;
+        let space_after = self.number()?;
+        if space_before < 0.0_f64 || space_after < 0.0_f64 {
+            return None;
+        }
+        Some(Kind::SceneBreak(Box::new(SceneBreak {
+            kind,
+            space_after,
+            space_before,
+        })))
+    }
+
     fn section(&mut self) -> Option<Section<'data>> {
         let size = self.point()?;
         let margins = self.edges()?;
@@ -813,7 +987,7 @@ impl<'data> Reader<'data> {
         let footer = self.node(0)?;
         let body = self.node(0)?;
         let flags = self.byte()?;
-        if flags & !0b111 != 0 {
+        if flags & !0b1111 != 0 {
             return None;
         }
         let background = if flags & 1 == 0 {
@@ -841,9 +1015,21 @@ impl<'data> Reader<'data> {
         if flags & 4 != 0 {
             return None;
         }
+        #[cfg(feature = "typography")]
+        let book = if flags & 8 == 0 {
+            None
+        } else {
+            Some(Box::new(self.book()?))
+        };
+        #[cfg(not(feature = "typography"))]
+        if flags & 8 != 0 {
+            return None;
+        }
         Some(Section {
             background,
             body,
+            #[cfg(feature = "typography")]
+            book,
             first,
             footer,
             #[cfg(feature = "art")]
@@ -916,22 +1102,68 @@ impl<'data> Reader<'data> {
                 sides
             },
             indent: if flags & 64 == 0 { 0.0 } else { self.number()? },
+            #[cfg(feature = "typography")]
+            drop_cap: DropCap::default(),
+            #[cfg(feature = "typography")]
+            hanging_punctuation: false,
             hyphens: Hyphens::Manual,
+            #[cfg(feature = "typography")]
+            orphans: 0,
+            #[cfg(feature = "typography")]
+            widows: 0,
             wrap: Wrap::Greedy,
         };
         if flags & 64 != 0 {
-            let typography = self.byte()?;
-            if typography > 3 || (cfg!(not(feature = "typography")) && typography != 0) {
-                return None;
-            }
-            if typography & 1 != 0 {
-                style.hyphens = Hyphens::Automatic;
-            }
-            if typography & 2 != 0 {
-                style.wrap = Wrap::Pretty;
-            }
+            self.style_typography(&mut style)?;
         }
         Some(style)
+    }
+
+    #[inline(never)]
+    fn style_typography(&mut self, style: &mut Style) -> Option<()> {
+        let typography = self.byte()?;
+        if typography & !0b1_1111 != 0 || (cfg!(not(feature = "typography")) && typography != 0) {
+            return None;
+        }
+        if typography & 1 != 0 {
+            style.hyphens = Hyphens::Automatic;
+        }
+        if typography & 2 != 0 {
+            style.wrap = Wrap::Pretty;
+        }
+        #[cfg(feature = "typography")]
+        {
+            if typography & 4 != 0 {
+                style.hanging_punctuation = true;
+            }
+            if typography & 8 != 0 {
+                style.widows = self.byte()?;
+                style.orphans = self.byte()?;
+            }
+            if typography & 16 != 0 {
+                let lines = self.byte()?;
+                let standoff = self.number()?;
+                if !(2..=12).contains(&lines) || !(0.0_f64..=144.0_f64).contains(&standoff) {
+                    return None;
+                }
+                let scaled = (standoff * 10.0_f64).round();
+                let mut low = 0_u16;
+                let mut high = 1_440_u16;
+                while low < high {
+                    let mid = low.saturating_add(high.saturating_sub(low) >> 1_u32);
+                    if f64::from(mid) < scaled {
+                        low = mid.saturating_add(1);
+                    } else {
+                        high = mid;
+                    }
+                }
+                style.drop_cap = DropCap {
+                    lines,
+                    standoff_tenths: low,
+                };
+            }
+        }
+        Some(())
     }
 
     fn take(&mut self, size: usize) -> Option<&'data [u8]> {
@@ -942,6 +1174,14 @@ impl<'data> Reader<'data> {
 
     pub(crate) fn word(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn words(&mut self, count: usize) -> Option<Vec<u32>> {
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            items.push(self.word()?);
+        }
+        Some(items)
     }
 }
 

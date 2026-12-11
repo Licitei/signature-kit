@@ -11,7 +11,7 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
-use crate::catalog::{self, Destination};
+use crate::catalog::{self, Destination, Hit};
 use crate::dither::Art;
 #[cfg(feature = "art")]
 use crate::dither::Scene;
@@ -32,11 +32,24 @@ use crate::spec::{
 use crate::text::{Letter, Line, Symbol, glyph};
 
 const HYPHEN_TEXT: &str = "\u{00AD}";
+pub(crate) const MAX_PAGES: usize = 50_000;
 
 #[derive(Clone, Copy)]
 enum ImageFit {
     Contain,
     Cover,
+}
+
+#[derive(Debug)]
+pub(crate) struct Emitter<'data> {
+    contents: String,
+    deferred: Vec<(usize, u32, Page<'data>)>,
+    hits: Vec<Hit<'data>>,
+    parent: u32,
+    resources: u32,
+    root: u32,
+    used_images: BTreeSet<u32>,
+    writer: Writer<'data>,
 }
 
 #[derive(Debug)]
@@ -60,6 +73,8 @@ struct Writer<'data> {
     opacities: BTreeMap<u16, u32>,
     pages: Vec<u32>,
     pdf: Composition,
+    #[cfg(feature = "typography")]
+    pending_links: Vec<(u32, String, String)>,
     photos: Painter<'data>,
     #[cfg(feature = "art")]
     probe: Option<Probe>,
@@ -91,6 +106,206 @@ struct PageContext {
     number: usize,
     reference: u32,
     total: usize,
+}
+
+impl<'data> Emitter<'data> {
+    #[inline(never)]
+    pub(crate) fn finish(mut self, document: &Document<'_>) -> Outcome<Vec<u8>> {
+        let total = self.writer.pages.len();
+        for (index, reference, page) in mem::take(&mut self.deferred) {
+            write_page(
+                &mut self.writer,
+                &mut self.contents,
+                index,
+                reference,
+                total,
+                &page,
+                self.parent,
+                self.resources,
+                &mut self.used_images,
+            )?;
+        }
+        #[cfg(feature = "typography")]
+        for (annotation, rect, id) in mem::take(&mut self.writer.pending_links) {
+            let target = self
+                .writer
+                .destinations
+                .get(id.as_str())
+                .ok_or_else(|| Failure::request("Unknown link target"))?;
+            let destination = catalog::explicit(&self.writer.pages, *target);
+            self.writer.pdf.set(
+                annotation,
+                format!(
+                    "<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /Dest {destination} >>"
+                ),
+            );
+        }
+        if cfg!(feature = "typography") {
+            for (name, &field) in &self.writer.fields {
+                let mut kids = String::new();
+                for &(_, widget) in self
+                    .writer
+                    .rubrics
+                    .iter()
+                    .filter(|&&(owner, _)| owner == field)
+                {
+                    let _written: FmtResult = write!(kids, "{widget} 0 R ");
+                }
+                if !kids.is_empty() {
+                    self.writer.pdf.set(
+                        field,
+                        format!(
+                            "<< /FT /Btn /Ff 65537 /T {} /Kids [{kids}] >>",
+                            unicode_string(name)
+                        ),
+                    );
+                }
+            }
+        }
+        let faces = self.writer.faces;
+        let images = self.writer.images;
+        write_resources(
+            &mut self.writer,
+            faces,
+            images,
+            self.used_images,
+            self.resources,
+        )?;
+        let page_refs = references(&self.writer.pages);
+        self.writer.pdf.set(
+            self.parent,
+            format!(
+                "<< /Type /Pages /Count {} /Kids [{page_refs}] >>",
+                self.writer.pages.len()
+            ),
+        );
+        let outline = catalog::outline(&mut self.writer.pdf, &self.writer.pages, &self.hits);
+        let (names, associated) = catalog::names(
+            &mut self.writer.pdf,
+            &self.writer.pages,
+            &self.writer.destinations,
+            &document.extension.attachments,
+        )?;
+        let catalog_body = catalog_dictionary(
+            &self.writer,
+            self.parent,
+            outline,
+            &names,
+            &associated,
+            document,
+        );
+        self.writer.pdf.set(self.root, catalog_body);
+        let info = self.writer.pdf.add(information(document));
+        Ok(self.writer.pdf.finish(self.root, info))
+    }
+
+    pub(crate) fn new(
+        faces: &'data [Face<'data>],
+        images: &'data [Image<'data>],
+        photos: Painter<'data>,
+        document: &'data Document<'data>,
+    ) -> Self {
+        let language = if document.extension.language.starts_with("pt") {
+            LANGUAGE_PORTUGUESE
+        } else if document.extension.language.starts_with("en") {
+            LANGUAGE_ENGLISH
+        } else {
+            0
+        };
+        let mut pdf = Composition::default();
+        let root = pdf.reserve();
+        let parent = pdf.reserve();
+        let resources = pdf.reserve();
+        let writer = Writer {
+            adjustments: HashMap::new(),
+            #[cfg(feature = "art")]
+            artwork: String::new(),
+            destinations: BTreeMap::new(),
+            #[cfg(feature = "art")]
+            dithers: HashMap::new(),
+            faces,
+            fields: BTreeMap::new(),
+            fitted_faces: BTreeSet::new(),
+            form_font: None,
+            glyphs: faces.iter().map(|_| GlyphSet::default()).collect(),
+            images,
+            inherited: 1.0,
+            language,
+            links: &document.links,
+            matrix: IDENTITY,
+            opacities: BTreeMap::new(),
+            pages: Vec::new(),
+            pdf,
+            #[cfg(feature = "typography")]
+            pending_links: Vec::new(),
+            photos,
+            #[cfg(feature = "art")]
+            probe: None,
+            references: &document.references,
+            resources: Resources::default(),
+            rubrics: Vec::new(),
+            signing: false,
+            slot: None,
+            #[cfg(feature = "art")]
+            surveys: Vec::new(),
+        };
+        Self {
+            contents: String::new(),
+            deferred: Vec::new(),
+            hits: Vec::new(),
+            parent,
+            resources,
+            root,
+            used_images: BTreeSet::new(),
+            writer,
+        }
+    }
+
+    #[inline(never)]
+    pub(crate) fn push(&mut self, page: Page<'data>) -> Outcome<()> {
+        if self.writer.pages.len() >= MAX_PAGES {
+            return Err(Failure::limit("Too many composed pages"));
+        }
+        let index = self.writer.pages.len();
+        let reference = self.writer.pdf.reserve();
+        self.writer.pages.push(reference);
+        let mark_start = self.hits.len();
+        catalog::page_marks(&page, index, &mut self.hits);
+        for hit in self
+            .hits
+            .get(mark_start..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|_| cfg!(feature = "typography"))
+        {
+            let _first: &mut Destination = self
+                .writer
+                .destinations
+                .entry(hit.id)
+                .or_insert(hit.destination);
+        }
+        if needs_defer(
+            &page.items,
+            #[cfg(feature = "typography")]
+            self.writer.references,
+            #[cfg(feature = "typography")]
+            &self.writer.destinations,
+        ) {
+            self.deferred.push((index, reference, page));
+            return Ok(());
+        }
+        write_page(
+            &mut self.writer,
+            &mut self.contents,
+            index,
+            reference,
+            0,
+            &page,
+            self.parent,
+            self.resources,
+            &mut self.used_images,
+        )
+    }
 }
 
 impl Writer<'_> {
@@ -187,20 +402,6 @@ impl Writer<'_> {
             width += advance * style.size / 1_000.0_f64;
         }
         Ok(width)
-    }
-
-    fn destination(&self, uri: &str) -> Outcome<Option<String>> {
-        let Some(id) = uri.strip_prefix('#') else {
-            return Ok(None);
-        };
-        if cfg!(not(feature = "typography")) {
-            return Err(Failure::request("Unknown link target"));
-        }
-        let target = self
-            .destinations
-            .get(id)
-            .ok_or_else(|| Failure::request("Unknown link target"))?;
-        Ok(Some(catalog::explicit(&self.pages, *target)))
     }
 
     #[cfg(not(feature = "art"))]
@@ -770,12 +971,31 @@ impl Writer<'_> {
         Ok(current - x)
     }
 
+    #[cfg_attr(
+        feature = "typography",
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "non-typography builds fail on internal destination links"
+        )
+    )]
     fn link(&mut self, height: f64, area: Area, uri: &str) -> Outcome<u32> {
         let rect = pdf_rect(height, area);
-        if let Some(destination) = self.destination(uri)? {
-            return Ok(self.pdf.add(format!(
-                "<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /Dest {destination} >>"
-            )));
+        #[cfg(not(feature = "typography"))]
+        if uri.starts_with('#') {
+            return Err(Failure::request("Unknown link target"));
+        }
+        #[cfg(feature = "typography")]
+        if let Some(id) = uri.strip_prefix('#') {
+            if let Some(&target) = self.destinations.get(id) {
+                let destination = catalog::explicit(&self.pages, target);
+                return Ok(self.pdf.add(format!(
+                    "<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /Dest {destination} >>"
+                )));
+            }
+            let annotation = self.pdf.reserve();
+            self.pending_links
+                .push((annotation, rect, String::from(id)));
+            return Ok(annotation);
         }
         let encoded = literal_bytes(uri);
         Ok(self.pdf.add(format!("<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>")))
@@ -1373,99 +1593,19 @@ pub(crate) fn pdf_rect(height: f64, area: Area) -> String {
     )
 }
 
-pub(crate) fn write(
-    pages: &[Page<'_>],
-    faces: &[Face<'_>],
-    images: &[Image<'_>],
-    photos: Painter<'_>,
-    document: &Document<'_>,
+#[cfg(all(test, any(feature = "art", feature = "typography")))]
+pub(crate) fn write<'data>(
+    pages: Vec<Page<'data>>,
+    faces: &'data [Face<'data>],
+    images: &'data [Image<'data>],
+    photos: Painter<'data>,
+    document: &'data Document<'data>,
 ) -> Outcome<Vec<u8>> {
-    let extension = &document.extension;
-    let language = if extension.language.starts_with("pt") {
-        LANGUAGE_PORTUGUESE
-    } else if extension.language.starts_with("en") {
-        LANGUAGE_ENGLISH
-    } else {
-        0
-    };
-    let hits = catalog::marks(pages);
-    let mut destinations = BTreeMap::new();
-    for hit in hits.iter().filter(|_| cfg!(feature = "typography")) {
-        let _first: &mut Destination = destinations.entry(hit.id).or_insert(hit.destination);
+    let mut emitter = Emitter::new(faces, images, photos, document);
+    for page in pages {
+        emitter.push(page)?;
     }
-    let mut writer = Writer {
-        adjustments: HashMap::new(),
-        #[cfg(feature = "art")]
-        artwork: String::new(),
-        destinations,
-        #[cfg(feature = "art")]
-        dithers: HashMap::new(),
-        faces,
-        fields: BTreeMap::new(),
-        fitted_faces: BTreeSet::new(),
-        form_font: None,
-        glyphs: faces.iter().map(|_| GlyphSet::default()).collect(),
-        images,
-        inherited: 1.0,
-        language,
-        links: &document.links,
-        matrix: IDENTITY,
-        opacities: BTreeMap::new(),
-        pages: Vec::new(),
-        pdf: Composition::default(),
-        photos,
-        #[cfg(feature = "art")]
-        probe: None,
-        references: &document.references,
-        resources: Resources::default(),
-        rubrics: Vec::new(),
-        signing: false,
-        slot: None,
-        #[cfg(feature = "art")]
-        surveys: Vec::new(),
-    };
-    let root = writer.pdf.reserve();
-    let parent = writer.pdf.reserve();
-    let resources = writer.pdf.reserve();
-    writer.pages = pages.iter().map(|_| writer.pdf.reserve()).collect();
-    let used_images = write_pages(&mut writer, pages, parent, resources)?;
-    if cfg!(feature = "typography") {
-        for (name, &field) in &writer.fields {
-            let mut kids = String::new();
-            for &(_, widget) in writer.rubrics.iter().filter(|&&(owner, _)| owner == field) {
-                let _written: FmtResult = write!(kids, "{widget} 0 R ");
-            }
-            if !kids.is_empty() {
-                writer.pdf.set(
-                    field,
-                    format!(
-                        "<< /FT /Btn /Ff 65537 /T {} /Kids [{kids}] >>",
-                        unicode_string(name)
-                    ),
-                );
-            }
-        }
-    }
-    write_resources(&mut writer, faces, images, used_images, resources)?;
-    let page_refs = references(&writer.pages);
-    writer.pdf.set(
-        parent,
-        format!(
-            "<< /Type /Pages /Count {} /Kids [{page_refs}] >>",
-            writer.pages.len()
-        ),
-    );
-    let outline = catalog::outline(&mut writer.pdf, &writer.pages, &hits);
-    let (names, associated) = catalog::names(
-        &mut writer.pdf,
-        &writer.pages,
-        &writer.destinations,
-        &extension.attachments,
-    )?;
-    let catalog_body = catalog_dictionary(&writer, parent, outline, &names, &associated, document);
-    writer.pdf.set(root, catalog_body);
-    let info = writer.pdf.add(information(document));
-    Ok(writer.pdf.finish(root, info))
+    emitter.finish(document)
 }
 
 fn catalog_dictionary(
@@ -1538,44 +1678,89 @@ fn information(document: &Document<'_>) -> String {
     info
 }
 
-fn write_pages(
+fn needs_defer(
+    items: &[Item<'_>],
+    #[cfg(feature = "typography")] references: &[&str],
+    #[cfg(feature = "typography")] destinations: &BTreeMap<&str, Destination>,
+) -> bool {
+    items.iter().any(|item| match &item.paint {
+        Paint::Text(line) => line.letters.iter().any(|letter| match letter.symbol {
+            Symbol::Counter(kind) => kind != 3,
+            #[cfg(feature = "typography")]
+            Symbol::Reference(reference, _) => usize::try_from(reference)
+                .ok()
+                .and_then(|position| position.checked_sub(1))
+                .and_then(|position| references.get(position))
+                .is_none_or(|id| !destinations.contains_key(id)),
+            #[cfg(not(feature = "typography"))]
+            Symbol::Reference(_, gate) => match gate.0 {},
+            Symbol::Character(_) | Symbol::Cluster(..) | Symbol::Hyphen(_) | Symbol::Leader(..) => {
+                false
+            }
+        }),
+        Paint::Group(_, children) | Paint::Clip(_, _, children) => needs_defer(
+            children,
+            #[cfg(feature = "typography")]
+            references,
+            #[cfg(feature = "typography")]
+            destinations,
+        ),
+        Paint::Anchor(..)
+        | Paint::Dither(_)
+        | Paint::Drawing(_)
+        | Paint::Field(_)
+        | Paint::Image(..)
+        | Paint::Link(_)
+        | Paint::Mark(_)
+        | Paint::Photo(_)
+        | Paint::Shape(..) => false,
+    })
+}
+
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "streaming page emission borrows writer state and scratch buffers explicitly"
+)]
+fn write_page(
     writer: &mut Writer<'_>,
-    pages: &[Page<'_>],
+    contents: &mut String,
+    index: usize,
+    reference: u32,
+    total: usize,
+    page: &Page<'_>,
     parent: u32,
     resources: u32,
-) -> Outcome<BTreeSet<u32>> {
-    let mut used_images = BTreeSet::new();
-    for (index, page) in pages.iter().enumerate() {
-        let [width, height] = page.size;
-        let reference = writer.pages.get(index).copied().unwrap_or_default();
-        let ctx = PageContext {
-            height,
-            number: index.saturating_add(1),
-            reference,
-            total: pages.len(),
-        };
-        let mut contents = String::new();
-        let mut annotations = Vec::new();
-        writer.signing = cfg!(feature = "typography") && page.items.iter().any(signs);
+    used_images: &mut BTreeSet<u32>,
+) -> Outcome<()> {
+    let [width, height] = page.size;
+    let ctx = PageContext {
+        height,
+        number: index.saturating_add(1),
+        reference,
+        total,
+    };
+    contents.clear();
+    let mut annotations = Vec::new();
+    writer.signing = cfg!(feature = "typography") && page.items.iter().any(signs);
+    #[cfg(feature = "art")]
+    writer.watch(page);
+    for item in &page.items {
         #[cfg(feature = "art")]
-        writer.watch(page);
-        for item in &page.items {
-            #[cfg(feature = "art")]
-            if writer.probe.as_mut().is_some_and(Probe::spent) {
-                writer.settle()?;
-            }
-            note_images(item, &mut used_images);
-            writer.item(&mut contents, ctx, item, 0.0, 0.0, &mut annotations)?;
+        if writer.probe.as_mut().is_some_and(Probe::spent) {
+            writer.settle()?;
         }
-        #[cfg(feature = "art")]
-        writer.settle()?;
-        let content = writer
-            .pdf
-            .stream("/Filter /FlateDecode", &zlib_compress(contents.as_bytes()));
-        let annots = references(&annotations);
-        writer.pdf.set(reference, format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Resources {resources} 0 R /Contents {content} 0 R /Annots [{annots}] >>"));
+        note_images(item, used_images);
+        writer.item(contents, ctx, item, 0.0, 0.0, &mut annotations)?;
     }
-    Ok(used_images)
+    #[cfg(feature = "art")]
+    writer.settle()?;
+    let content = writer
+        .pdf
+        .stream("/Filter /FlateDecode", &zlib_compress(contents.as_bytes()));
+    let annots = references(&annotations);
+    writer.pdf.set(reference, format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {width:.4} {height:.4}] /Resources {resources} 0 R /Contents {content} 0 R /Annots [{annots}] >>"));
+    Ok(())
 }
 
 fn signs(item: &Item<'_>) -> bool {
@@ -1644,6 +1829,8 @@ mod tests {
 
     #[cfg(feature = "art")]
     mod print_safe {
+        #[cfg(feature = "typography")]
+        use core::cell::Cell;
         use core::cell::RefCell;
 
         use signature_kit_pdf_core::failure::{FailureCode, Outcome};
@@ -1689,6 +1876,8 @@ mod tests {
                     },
                 }),
                 body: empty(),
+                #[cfg(feature = "typography")]
+                book: None,
                 first: None,
                 footer: empty(),
                 guard,
@@ -1701,6 +1890,8 @@ mod tests {
                 hyphenator: Hyphenator::new(),
                 images: &[],
                 lines: RefCell::default(),
+                #[cfg(feature = "typography")]
+                marks: Cell::new([""; 7]),
                 notes: &[],
                 photos: &[],
             };
@@ -1718,7 +1909,7 @@ mod tests {
                 references: Vec::new(),
                 sections: Vec::new(),
             };
-            write(&pages, &[], &[], Painter::default(), &blank)
+            write(pages, &[], &[], Painter::default(), &blank)
         }
 
         fn ramp(palette: Vec<u32>) -> Dither {
@@ -1841,6 +2032,8 @@ mod tests {
     }
 
     use alloc::collections::{BTreeMap, BTreeSet};
+    #[cfg(feature = "typography")]
+    use core::cell::Cell;
     use core::cell::RefCell;
 
     use crate::photo::Painter;
@@ -1859,8 +2052,8 @@ mod tests {
     use crate::layout::{Area, Layout, NO_COLOR, Page};
     #[cfg(feature = "typography")]
     use crate::spec::{
-        Attachment, Available, Document, Extension, FEATURE_LIGATURES, Field, FieldKind, Lines,
-        Mark,
+        Attachment, Available, Document, DropCap, Extension, FEATURE_LIGATURES, Field, FieldKind,
+        Lines, Mark, PageBreak,
     };
     use crate::spec::{Hyphens, Kind, Node, Run, Section, Style, TextStyle, Wrap};
     use crate::text::FontMetrics;
@@ -1879,10 +2072,14 @@ mod tests {
             basis: 0.0,
             border: NO_COLOR,
             border_width: 0.0,
+            #[cfg(feature = "typography")]
+            drop_cap: DropCap::default(),
             fit: 0.8,
             flags: 3,
             gap: 0.0,
             grow: 0.0,
+            #[cfg(feature = "typography")]
+            hanging_punctuation: false,
             height: 0.0,
             hyphens: Hyphens::Manual,
             indent: 0.0,
@@ -1894,12 +2091,16 @@ mod tests {
             min_height: 0.0,
             min_width: 0.0,
             opacity: 1.0,
+            #[cfg(feature = "typography")]
+            orphans: 0,
             padding: [0.0; 4],
             radius: 0.0,
             rotate: 0.0,
             shrink: 1.0,
             sides: [0.0; 4],
             text_align: 0,
+            #[cfg(feature = "typography")]
+            widows: 0,
             width: 120.0,
             wrap: Wrap::Greedy,
         }
@@ -1926,6 +2127,8 @@ mod tests {
             opacities: BTreeMap::new(),
             pages: vec![1, 2],
             pdf: Composition::default(),
+            #[cfg(feature = "typography")]
+            pending_links: Vec::new(),
             photos: Painter::default(),
             #[cfg(feature = "art")]
             probe: None,
@@ -2013,6 +2216,8 @@ mod tests {
         Section {
             background: None,
             body,
+            #[cfg(feature = "typography")]
+            book: None,
             first: None,
             footer: Node {
                 kind: Kind::View(Vec::new()),
@@ -2039,6 +2244,8 @@ mod tests {
             hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            #[cfg(feature = "typography")]
+            marks: Cell::new([""; 7]),
             notes: &[],
             photos: &[],
         };
@@ -2168,6 +2375,8 @@ mod tests {
         let document = Section {
             background: None,
             body,
+            #[cfg(feature = "typography")]
+            book: None,
             first: None,
             footer: Node {
                 kind: Kind::View(Vec::new()),
@@ -2187,6 +2396,8 @@ mod tests {
             hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            #[cfg(feature = "typography")]
+            marks: Cell::new([""; 7]),
             notes: &[],
             photos: &[],
         };
@@ -2372,7 +2583,7 @@ mod tests {
                         size: 10.0,
                         value: "",
                     })),
-                    node(Kind::Break),
+                    node(Kind::Break(PageBreak::Any)),
                     node(Kind::Mark(Mark {
                         _available: Available(()),
                         id: "dois",
@@ -2393,6 +2604,7 @@ mod tests {
             hyphenator: Hyphenator::new(),
             images: &[],
             lines: RefCell::default(),
+            marks: Cell::new([""; 7]),
             notes: &[],
             photos: &[],
         };
@@ -2402,7 +2614,7 @@ mod tests {
             .flat_map(|section| layout.section(section).expect("layout"))
             .collect();
         assert_eq!(pages.len(), 2);
-        let bytes = super::write(&pages, faces, &[], Painter::default(), &document).expect("write");
+        let bytes = super::write(pages, faces, &[], Painter::default(), &document).expect("write");
         let text = String::from_utf8_lossy(&bytes);
         for needle in [
             "/Type /Outlines",

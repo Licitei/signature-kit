@@ -47,18 +47,14 @@ pub(crate) fn explicit(pages: &[u32], destination: Destination) -> String {
     )
 }
 
-pub(crate) fn marks<'doc>(pages: &[Page<'doc>]) -> Vec<Hit<'doc>> {
-    let mut hits = Vec::new();
+pub(crate) fn page_marks<'doc>(page: &Page<'doc>, index: usize, hits: &mut Vec<Hit<'doc>>) {
     if cfg!(not(feature = "typography")) {
-        return hits;
+        return;
     }
-    for (index, page) in pages.iter().enumerate() {
-        let [_, height] = page.size;
-        for item in &page.items {
-            visit(item, index, height, [0.0_f64, 0.0_f64], &mut hits);
-        }
+    let [_, height] = page.size;
+    for item in &page.items {
+        visit(item, index, height, [0.0_f64, 0.0_f64], hits);
     }
-    hits
 }
 
 fn visit<'doc>(

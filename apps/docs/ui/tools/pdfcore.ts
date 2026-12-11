@@ -5,7 +5,7 @@ import { Badge } from "../fluid/components/badge";
 import { PdfCoreExtractor } from "../pdf-core-extraction";
 import { cx } from "../styles";
 import { kit, tools } from "../styles/tools";
-import { icon } from "../tool-pages";
+import { icon } from "../icons";
 import { problemBanner } from "./parts";
 import { EngineState, ToolState } from "./runtime";
 

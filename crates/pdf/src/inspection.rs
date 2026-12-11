@@ -149,3 +149,19 @@ pub struct Inspection {
     pub pages: Vec<PageInfo>,
     pub text: Vec<PageText>,
 }
+
+pub(crate) const fn visual_frame(visible_box: [f64; 4], rotate: i32) -> (f64, f64, [f64; 6]) {
+    let [x0, y0, x1, y1] = visible_box;
+    let width = x1 - x0;
+    let height = y1 - y0;
+    match rotate.rem_euclid(360_i32) {
+        90_i32 => (height, width, [0.0_f64, 1.0_f64, -1.0_f64, 0.0_f64, x1, y0]),
+        180_i32 => (
+            width,
+            height,
+            [-1.0_f64, 0.0_f64, 0.0_f64, -1.0_f64, x1, y1],
+        ),
+        270_i32 => (height, width, [0.0_f64, -1.0_f64, 1.0_f64, 0.0_f64, x0, y1]),
+        _ => (width, height, [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, x0, y0]),
+    }
+}

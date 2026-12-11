@@ -9,35 +9,23 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
 - Keep APIs boring, typed, explicit, KISS. One clear Schema over clever wrappers.
 - Prefer clear names such as `parseCertificate` and `localClientLayer`.
 
-## Effect-native rules
+## Effect-native architecture
 
 - Public APIs return typed `Effect.Effect` values from `effect`.
 - Recoverable technical faults stay in the typed Effect error channel.
 - Mandatory invariants hard-fail with Effect defects or schema decode failures.
   Do not silently fall back for required configuration or impossible states.
-- Use `Context.Service` + `Layer` (v4) for services and dependencies. Do not use
-  `Context.Tag`, `Context.GenericTag`, `Effect.Tag`, or `Effect.Service`.
-- Do not hide requirements with `Effect.provide` deep inside library code.
-  `Effect.provide` is allowed in tests, application/runtime boundaries, and docs;
-  package internals should expose requirements in the Effect environment.
-- Timeout/retry policy uses `Duration` and `Schedule`. Retry must be classified.
-- Secrets stay `Redacted` until the explicit serialization/import boundary.
-- No `runSync` / `runPromise` / `runFork` / `Schema.decodeUnknownSync` in library internals.
+- Use `Context.Service` + `Layer` (v4) for services and dependencies.
+- Expose requirements in the Effect environment inside library internals; keep
+  `Effect.provide` and boundary execution at tests, application/runtime
+  boundaries, docs, and the Promise entry points (`directiveScopes` in
+  `tooling/static-checks/src/config.ts`).
 - Effect-boundary escape comments use `[allow-run: <reason>]`,
-  `[allow-provide: <reason>]`, or `[allow-string-secret: <reason>]`; the reason
-  is required, and the comment sits on the same line as the escape or on the
-  line directly above it. These directives are allowed only under `apps/docs/`;
-  the library exceptions are the Promise entry points for apps without Effect
-  (`directiveScopes` in `tooling/static-checks/src/config.ts`).
-- Do not add explanatory comments to code. Keep only machine-required directive
-  comments (`[allow-*]`, TypeScript references, generated-file pragmas).
-- Use static imports for modules known at author time. Dynamic import is only for
-  runtime-selected plugins, platform-specific modules, or test cases that
-  explicitly exercise module loading.
+  `[allow-provide: <reason>]`, or `[allow-string-secret: <reason>]` on the
+  same line or directly above it. Do not add explanatory comments to code;
+  keep only machine-required directive comments.
+- Timeout/retry policy uses `Duration` and `Schedule`. Retry must be classified.
 - Stateful and global setup belongs in a service dependency.
-- Never read ambient process state (`NODE_ENV`, env vars, globals) inside package
-  internals to choose behavior. Decode explicit config through Schema or require a
-  provided service/layer.
 - Platform-specific capabilities are service requirements. Depend on portable
   `@effect/platform` services in library code and provide Node, Bun, or browser
   layers at assembly boundaries; direct platform imports belong in those layers,
@@ -48,102 +36,53 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
   same abort signal, clear listeners/timers on every completion path, and convert
   public millisecond inputs to `Duration` before scheduling the timeout.
 
-## Error rules
+## Error and Schema judgment
 
-- Errors are native Effect errors: branded `Schema.TaggedError` with a literal code
-  catalog (`Schema.Literals([...])`) in the package `config.ts`.
-- Construct the tagged error at the exact decision point.
-- Do not create ad-hoc error/factory helpers like `makeCmsError`,
-  `parseFailure`, `responseShapeFailure`, or any `*Error`/`*Failure`/`*Fault` name
-  outside the `TaggedError` definition.
-- Do not `throw` (no `throw new Error`, no re-throw), use library-level `try/catch/`
-  `finally`, or build runtime error wrapper classes. Promise/IO adaptation uses
-  `Effect.tryPromise` / `Effect.try` with an inline declarative `catch` that
-  constructs a tagged error.
-- Do not use `instanceof` in library code, and never for error/cause
-  classification. Do not launder an upstream error as
-  `x.reason ?? x.message`; carry its typed code. At SDK boundaries,
-  construct a tagged error with the exact operation, a stable human reason,
-  known protocol facts (HTTP `status`, schema issue fields), and no generic
-  unknown-cause metadata wrapper. If the cause has no real contract, let it be
-  a defect instead of pretending it is typed.
+- Errors are native Effect `Schema.TaggedError` classes with a `Schema.Literals([...])`
+  code catalog in the package `config.ts`, constructed at the exact decision point.
 - Do not add parallel internal error/result channels next to an existing
-  `TaggedError`. Low-level parsers and decoders should return typed
-  `Effect` failures directly; only total pure primitives may stay plain values.
+  `TaggedError`. Low-level parsers and decoders return typed `Effect` failures
+  directly; only total pure primitives stay plain values.
 - When a foreign SDK rejects with a documented structural error, validate that
-  shape with `Schema.decodeUnknownEffect` before mapping it. If the rejected
-  cause does not match a documented shape, let it remain a defect.
-- Preserve structured origin metadata only when the source is typed or
-  protocol-defined (`operation`, `phase`, `schemaName`, `issueMessage`, HTTP
-  `status`, upstream tagged-error `_tag`/`code`). Do not use `String(error)` as
-  the only data.
-- Do not hand-roll schema-issue metadata extractors — a recursive
-  `schemaIssueLeafMetadata` / `schemaErrorMetadata(error)` that walks a schema
-  issue is exactly the wrapper to delete. Effect already formats decode failures:
-  use `String(issue)` for human text, or `SchemaIssue.makeFormatterStandardSchemaV1`
-  only when callers genuinely need structured Standard Schema issues. Keep only
-  the typed fields you use (usually `schemaName` + `issueMessage`). A cause with
-  no decoded contract is a defect, not metadata to launder.
-- Schema decode failures are mapped where the schema is decoded. Do not add
-  shared `decodeRemoteShape` / `decodeRemoteOptions`-style wrappers that hide the
-  decision point; use inline `Schema.decodeUnknownEffect(...).pipe(Effect.mapError(...))`
-  at the resource or public API boundary.
-- Default error-message catalogs are source-of-truth data next to the
-  `TaggedError`, backed by Schema-derived entry types. Apps resolve
-  localized display copy by code from these catalogs.
+  shape with `Schema.decodeUnknownEffect` before mapping it; if the cause has no
+  real contract, let it remain a defect instead of laundering unknown metadata.
+- Preserve structured origin metadata only when typed or protocol-defined
+  (`operation`, `phase`, `schemaName`, `issueMessage`, HTTP `status`, upstream
+  tagged-error `_tag`/`code`). Do not hand-roll recursive schema-issue extractors
+  or shared `decodeRemote*` wrappers that hide the decision point — use `String(issue)`
+  or `SchemaIssue.makeFormatterStandardSchemaV1` inline where the schema is decoded.
+- Default error-message catalogs live next to the `TaggedError`, backed by
+  Schema-derived entry types; apps resolve localized display copy by code.
 - HTTP errors (TSA, OCSP, CRL, policy fetches) must never serialize secrets.
-
-## Schema and type rules
-
-- Prefer `Schema` as the source of truth for data/config contracts; derive types.
-- Use `Schema.Literals([...])` for literal catalogs (codes, statuses, operations,
-  hash algorithms). Hash/algorithm catalogs stay in the owning package, and total
-  maps use `Match.exhaustive` instead of hand unions or ternary chains.
-- Use top-level `import type` declarations for type-only dependencies; do not
-  hide package dependencies inside inline type annotations.
-- No `as` casts, including `as const`. Validate/convert through Schema/Effect, keep
-  literal catalogs in `Schema.Literals([...])`, or model data as discriminated
-  unions so reads narrow without assertions.
-- No manual interfaces for config/data contracts when `Schema` can derive the type.
-- If public docs need an example value for a Schema-backed contract, make the
-  snippet use the actual public contract shape.
-- Pure functions that accept a Schema-derived type do not secretly decode it
-  again. Decode untrusted values explicitly at the caller boundary.
+- Prefer `Schema` as the source of truth for data/config contracts and derive
+  types. Keep hash/algorithm catalogs in `Schema.Literals([...])` in the owning
+  package and branch with `Match.exhaustive`.
+- Public doc snippets for Schema-backed contracts must use the real public
+  contract shape. Pure functions accepting a Schema-derived type do not secretly
+  re-decode it; decode untrusted inputs at the caller boundary.
 
 ## Effect 4 idioms
 
-- Wrap an external library/SDK or stateful runtime as a `Context.Service` that
-  exposes typed `Effect` methods plus a `raw` escape hatch only when the SDK has a
-  useful underlying client contract. Construct it via `Layer`; keep secrets
-  `Redacted` and unwrap only at the SDK call.
-- Adapt SDK promises with `Effect.tryPromise`; in `catch`, construct the tagged
-  error directly with explicit operation/reason/status metadata. Do not add error
-  wrapper helpers, `safeCauseMetadata`/`toCauseMetadata`, or `instanceof` branches.
-  Push typing down to the wrapper so consumers only ever see tagged errors.
-- Effect 4 renamed `Either` → `Result`: use `Effect.result` + `Result.isSuccess/`
-  `isFailure`, not `Effect.either` / `effect/Either` (removed).
-- Use `Effect.fn(function* (args) { ... })` for service methods so
-  argument inference is preserved. Reserve `Effect.fnUntraced` for deliberately
-  untraced leaf helpers, not lifecycle methods.
-- Do not wrap pure functions in generators. If a function only returns
-  `Effect.succeed(...)`, write a plain function; reserve `Effect.fn(function* ...)`
-  for bodies that actually `yield*`.
-- Use `Match.value(x).pipe(Match.when(...), Match.exhaustive)` for total
-  branching, especially Schema-backed algorithm/status maps.
-- Use `Effect.forEach` directly for bounded in-memory batches; it is sequential by
-  default. Add `{ concurrency }` when calls are independent, preserve order only
-  when the upstream protocol requires it, and add `discard: true` when the result
-  array is intentionally unused.
-- Use `Stream` for paginated or unbounded sequences. Use `Sink` when a stream
-  should be folded, counted, validated, or written without retaining every item.
-- Use `Cache` for overlapping expensive lookups and Effect batching (`Request` /
-  `Resolver`) for N+1 service/API reads. Keep both behind a service/layer seam;
-  do not hand-roll mutable maps at call sites.
+- Wrap an external library/SDK or stateful runtime as a `Context.Service` exposing
+  typed `Effect` methods plus a `raw` escape hatch only when the SDK has a useful
+  underlying client contract. Construct it via `Layer`; keep secrets `Redacted`
+  and unwrap only at the SDK call.
+- Adapt SDK promises with `Effect.tryPromise` and construct the tagged error
+  directly in `catch`. Push typing down to the wrapper so consumers only see
+  tagged errors.
+- Effect 4 renamed `Either` → `Result`: use `Effect.result` + `Result.isSuccess`/`isFailure`.
+- Use `Effect.fn(function* (args) { ... })` for service methods that `yield*` so
+  argument inference is preserved; reserve `Effect.fnUntraced` for untraced leaf
+  helpers, and write plain functions when no `yield*` is needed.
+- Use `Effect.forEach` for bounded in-memory batches (sequential by default; add
+  `{ concurrency }` when independent, `discard: true` when results are unused).
+- Use `Stream` for paginated or unbounded sequences and `Sink` for streaming folds.
+- Use `Cache` for overlapping expensive lookups and `Request` / `Resolver` for
+  N+1 reads behind a service/layer seam rather than mutable maps at call sites.
 - Prefer `effect/crypto` (`Digest`, `Signature`, `KeyFormat`, `SecureRandom`),
-  `effect/encoding` (`Hex`, `Base64`) and `Clock` over raw `crypto.subtle`,
-  `crypto.randomUUID`, hand-rolled encoders, or `Date.now()`.
-- Use `Ref` only for cross-fiber mutable state owned by a service/layer. Pure
-  builder/config data stays immutable values.
+  `effect/encoding` (`Hex`, `Base64`), and `Clock` over raw WebCrypto, hand-rolled
+  encoders, or `Date.now()`.
+- Use `Ref` only for cross-fiber mutable state owned by a service/layer.
 - Long-lived resources live in `Layer.scoped` with `Effect.acquireRelease`;
   short critical cleanup uses `Effect.ensuring`/`onExit`.
 
@@ -152,17 +91,15 @@ runtimes. A1 / PKCS#12 is the first backend, not the product definition.
 - Prefer native contracts and lifecycles. An abstraction must own domain policy,
   boundary validation, resource lifetime, or demonstrated reuse. Forwarding,
   renaming, adding a span, or keeping a caller short does not justify a layer.
-- Trace current owners and consumers before removing code. Include public package
-  exports, docs, tests, registry copies, and executable configuration; an external
-  API contract is a consumer even when this workspace does not call it.
+- Trace current owners and consumers before removing code (exports, docs, tests,
+  registry copies, executable configuration; external APIs count even when the
+  workspace does not call them).
 - Remove obsolete callers, exports, dependencies, aliases, and configuration in
   the same cutover. Preserve behavior-bearing tests; do not optimize deletion counts.
 - Optional modes, empty catalogs, and extension points require a current consumer
   or an explicit public contract. Do not retain scaffolding for hypothetical use.
-- Rules describe invariants once. Exact commands, versions, schemas, and package
-  inventories belong to executable owners. Prefer native lint/parser facilities
-  over handwritten lexers or name-based bans; test aliases, shadowing, multiline
-  syntax, template expressions, and actual file selection.
+- Rules describe invariants once; exact commands, versions, schemas, and package
+  inventories belong to executable owners.
 
 ## SignatureKit 2.0
 
@@ -172,23 +109,22 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
 
 ## Layers
 
-- Rust crates have no external runtime dependencies. `crates/pdf` owns PDF parsing,
-  rendering, editing, optimization and fixtures. `crates/compose` owns paginated
-  PDF composition and `crates/font` shared OpenType parsing and embedding.
-  `crates/der` owns DER/BER encoding, `crates/crypto` the hashes, MACs, KDFs and
-  ciphers PKCS#12 needs, `crates/x509` certificates, CRLs, OCSP and path building,
-  `crates/cms` detached SignedData and RFC 3161, and `crates/pkcs12` PFX opening.
+- `crates/pdf` owns PDF parsing, rendering, editing, optimization and fixtures.
+  `crates/compose` owns paginated PDF composition and `crates/font` shared
+  OpenType parsing and embedding. `crates/der` owns DER/BER encoding,
+  `crates/crypto` hashes, MACs, KDFs and ciphers, `crates/x509` certificates,
+  CRLs, OCSP and path building, `crates/cms` detached SignedData and RFC 3161,
+  `crates/pkcs12` PFX opening, and `crates/zip` ZIP archiving.
   `crates/wasm` owns the C ABI and assembles the enabled engines (features
-  `tools`, `signing`, `compose`, `graphics`, `codecs`) into `signature-kit.wasm`,
-  `signature-kit-signing.wasm`, `compose.wasm`, `compose-graphics.wasm` and
-  `codecs.wasm`.
+  `tools`, `signing`, `compose`, `full`, `art`, `codecs`) into `signature-kit.wasm`,
+  `signature-kit-signing.wasm`, `compose.wasm`, `compose-full.wasm`,
+  `compose-art.wasm`, and `codecs.wasm`.
 - `packages/engine` owns the RPC contract, document revisions, A1 sessions,
   batches, telemetry, the `Codecs` service over `codecs.wasm`, and WASM bindings.
   Public-key signature checks stay in TypeScript through `effect/crypto`. Private
   signing keys stay inside the worker as non-extractable WebCrypto keys.
 - `packages/browser` owns the Web Worker, client, and viewer. The worker uses
-  public engine subpaths. Page-side client modules import the engine RPC
-  contract. The engine has no browser package dependency.
+  public engine subpaths; page-side client modules import the engine RPC contract.
 - Package exports point at real modules in `dist/`, built by `tsc`. Keep
   workspace dependencies, TypeScript references, and source aliases aligned.
   Imports used exclusively in tests belong in `devDependencies`.
@@ -204,9 +140,7 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
 | `packages/engine` | `@signature-kit/engine` | RPC contract, engine services, codecs and WASM bindings |
 | `packages/browser` | `@signature-kit/browser` | Browser worker, client, viewer and OTLP export |
 
-The Rust crates (`crates/pdf`, `crates/compose`, `crates/font`, `crates/der`,
-`crates/crypto`, `crates/x509`, `crates/cms`, `crates/pkcs12`, `crates/wasm`) and
-`apps/docs` are not published to npm.
+The Rust crates and `apps/docs` are not published to npm.
 
 ## Validation
 
@@ -214,22 +148,12 @@ The Rust crates (`crates/pdf`, `crates/compose`, `crates/font`, `crates/der`,
   the repo root. `build` is required first because package exports point at
   `dist/` entrypoints generated by `tsc`; CI builds before tests and `dist/` stays
   gitignored.
-- Prefer structural and static checks over ad-hoc review:
-  - `bun run check:konsistent` validates `konsistent.json` and enforces
-    structural conventions: source dependency-direction imports, no barrel-only
-    source modules, required package files, and source-level dependency boundaries.
-  - `bun run check:declarative-errors` owns content-level bans and manifest/
-    workspace checks that `konsistent` cannot express. It scans `packages`,
-    `apps/docs` and `tooling`.
-  - no `runSync`/`runPromise`/`runFork` in library internals
-  - no `as` casts (`as Foo`/`as any`/`as unknown as`/`as const`)
-  - no inline import-type annotations or unnecessary dynamic imports
-  - no `throw`, `instanceof`, library `try/catch`, or `x.reason ?? x.message`
-  - no legacy Effect service APIs
-  - no manual config/data contracts when `Schema` can derive the type
-  - no ambient `NODE_ENV` behavior selection
-  - no stale `dist/` files or export/path alias drift
-  - secrets use `Redacted`
+- Mechanical checks own style, dependency boundaries, zero-dependency Rust
+  enforcement, Effect diagnostics, and manifest/export drift:
+  - `bun run check:rust` (`cargo fmt`, strict `clippy` for native + `wasm32`, `cargo doc`)
+  - `bun run check:konsistent` (`konsistent.json` structural/import boundaries)
+  - `bun run check:declarative-errors` (`tooling/static-checks` content, ABI, Rust zero-deps, and workspace checks)
+  - `bun run lint` / `bun run lint:docs` (patched `@effect/tsgo` + Oxlint) and `bun run format:check`
 - Tests for Effect workflows use `@effect/vitest` or Bun. Use a scoped local
   HTTP server for network behavior.
 - For PDF changes run the relevant Rust and `packages/engine` suites
@@ -269,8 +193,7 @@ The Rust crates (`crates/pdf`, `crates/compose`, `crates/font`, `crates/der`,
   Microsoft's TypeScript 6 compatibility API to Nx and AST-based tooling.
 - Use the native correctness preset and the selected simplification rules in
   `tooling/oxc/base.json`; docs inherit them. Warnings fail the lint gate.
-  Prefer native combinators over equivalent scaffolding. `Effect.void` has a
-  void success channel in the installed Effect version; preserve
+  `Effect.void` has a void success channel in the installed Effect version; preserve
   `Effect.succeed(undefined)` when an optional-value contract requires undefined.
   Do not enable `effect-succeed-with-void` until it respects that distinction. Do not duplicate those diagnostics in custom checks.
 - Integration tests execute the installed patched Oxlint on real TypeScript
@@ -282,5 +205,4 @@ The Rust crates (`crates/pdf`, `crates/compose`, `crates/font`, `crates/der`,
 - `bun run build && bun run check && bun run test` was actually run and reported.
 - Library internals remain substitutable via services/layers.
 - Error conversion preserves enough structured context for debugging.
-- No claim of "Effect-native" while throws, `as` casts, hidden `provide`, inline
-  type imports, unnecessary dynamic imports, or erased error origins remain.
+- Mechanical checks pass with zero escapes outside allowed boundary scopes.

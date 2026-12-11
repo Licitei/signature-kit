@@ -1,19 +1,20 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::deflate::zlib_compress;
 use crate::document::{Document, Page};
 use crate::failure::{Failure, FailureCode, Outcome};
-use crate::font_tables::{Standard14Font, win_ansi_unicode};
-use crate::inspection::Limits;
+use crate::font_tables::{Standard14Font, encode_win_ansi as encode_win_ansi_bytes};
+use crate::inspection::{Limits, visual_frame};
 use crate::num::f64_to_i64;
-use crate::object::{Dict, ObjRef, Object, Stream};
+use crate::object::{Dict, ObjRef, Object};
 use crate::revision::contains_signature;
 use crate::transform::PageRange;
-use crate::write::{Body, Changes, Packing, number_object, rewrite, serialize};
+use crate::write::{
+    Body, Changes, Packing, StreamEncoding, existing_contents, follow_dict, fresh_resource_name,
+    insert_stream, number_object, rewrite, serialize,
+};
 
 const MAX_FONT_SIZE: f64 = 500.0;
 const MAX_MARGIN: f64 = 720.0;
-const MAX_NAME_TRIES: usize = 10_000;
 const MAX_PAGE_NUMBER_FONT_SIZE: f64 = 200.0;
 const MAX_TILES: usize = 128;
 const MIN_FONT_SIZE: f64 = 4.0;
@@ -175,12 +176,6 @@ pub struct OverlayOptions {
 enum FontWeight {
     Bold,
     Regular,
-}
-
-#[derive(Clone, Copy)]
-enum StreamEncoding {
-    Flate,
-    Raw,
 }
 
 #[derive(Clone, Copy)]
@@ -539,7 +534,9 @@ fn stamp_page(
         .obj_ref
         .ok_or_else(|| Failure::invalid("page is missing an object reference"))?;
     let mut resources = PageResources::load(document, page)?;
-    let (vis_w, vis_h, frame_ctm) = visual_frame(visible_box(page), page.info.rotate);
+    let (raw_w, raw_h, frame_ctm) = visual_frame(page.info.visible_box(), page.info.rotate);
+    let vis_w = raw_w.max(1.0_f64);
+    let vis_h = raw_h.max(1.0_f64);
     let mut behind = Vec::new();
     let mut above = Vec::new();
     if let Some((config, encoded)) = watermark_pair {
@@ -824,53 +821,8 @@ fn auto_watermark_font_size(
 }
 
 fn encode_win_ansi(text: &str) -> Outcome<Vec<u8>> {
-    text.chars()
-        .map(|character| {
-            let unicode = u16::try_from(u32::from(character)).unwrap_or(0);
-            if matches!(unicode, 0x20..=0x7E | 0xA0..=0xFF) {
-                return u8::try_from(unicode).ok();
-            }
-            (0x80_u8..=0x9F).find(|&code| unicode != 0 && win_ansi_unicode(code) == unicode)
-        })
-        .collect::<Option<Vec<u8>>>()
+    encode_win_ansi_bytes(text)
         .ok_or_else(|| Failure::request("overlay text is outside WinAnsiEncoding"))
-}
-
-fn existing_contents(document: &Document<'_>, page_dict: &Dict) -> Outcome<Vec<Object>> {
-    let Some(contents) = page_dict.get(b"Contents") else {
-        return Ok(Vec::new());
-    };
-    match contents {
-        Object::Array(items) => Ok(items.clone()),
-        Object::Ref(reference) => {
-            let resolved = document.load(*reference)?;
-            match &*resolved {
-                Object::Array(items) => Ok(items.clone()),
-                Object::Null => Ok(Vec::new()),
-                Object::Bool(_)
-                | Object::Dict(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Real(_)
-                | Object::Ref(_)
-                | Object::Stream(_)
-                | Object::String(_) => Ok(vec![Object::Ref(*reference)]),
-            }
-        }
-        Object::Bool(_)
-        | Object::Dict(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Stream(_)
-        | Object::String(_) => Ok(vec![contents.clone()]),
-    }
-}
-
-fn follow_dict(document: &Document<'_>, object: &Object) -> Outcome<Dict> {
-    let resolved = document.follow(object)?;
-    Ok(resolved.as_dict().cloned().unwrap_or_default())
 }
 
 fn format_page_number(template: &str, page: u32, total: u32) -> String {
@@ -897,44 +849,6 @@ fn format_page_number(template: &str, page: u32, total: u32) -> String {
     }
     out.push_str(rest);
     out
-}
-
-fn fresh_resource_name(used: &HashSet<Vec<u8>>, prefix: &str) -> Vec<u8> {
-    for counter in 0..MAX_NAME_TRIES {
-        let candidate = format!("{prefix}{counter}").into_bytes();
-        if !used.contains(&candidate) {
-            return candidate;
-        }
-    }
-    format!("{prefix}Extra").into_bytes()
-}
-
-fn insert_stream(
-    changes: &mut Changes,
-    reference: ObjRef,
-    data: Vec<u8>,
-    encoding: StreamEncoding,
-) {
-    let mut dict = Dict::default();
-    let payload = match encoding {
-        StreamEncoding::Flate => {
-            dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
-            zlib_compress(&data)
-        }
-        StreamEncoding::Raw => data,
-    };
-    changes.insert(
-        reference.number,
-        Body {
-            data: Some(payload),
-            generation: 0,
-            object: Object::Stream(Stream {
-                data: 0..0,
-                decrypted: None,
-                dict,
-            }),
-        },
-    );
 }
 
 #[expect(
@@ -1108,36 +1022,6 @@ fn validate_watermark(config: &WatermarkOptions) -> Outcome<Vec<u8>> {
     }
     validate_color(config.color)?;
     encode_win_ansi(&config.text)
-}
-
-fn visible_box(page: &Page) -> [f64; 4] {
-    let [m0, m1, m2, m3] = page.info.media_box;
-    let [c0, c1, c2, c3] = page.info.crop_box;
-    let x0 = m0.min(m2).max(c0.min(c2));
-    let y0 = m1.min(m3).max(c1.min(c3));
-    let x1 = m0.max(m2).min(c0.max(c2));
-    let y1 = m1.max(m3).min(c1.max(c3));
-    if x1 > x0 && y1 > y0 {
-        [x0, y0, x1, y1]
-    } else {
-        [m0.min(m2), m1.min(m3), m0.max(m2), m1.max(m3)]
-    }
-}
-
-fn visual_frame(box_rect: [f64; 4], rotate: i32) -> (f64, f64, [f64; 6]) {
-    let [x0, y0, x1, y1] = box_rect;
-    let width = (x1 - x0).max(1.0_f64);
-    let height = (y1 - y0).max(1.0_f64);
-    match rotate.rem_euclid(360_i32) {
-        90_i32 => (height, width, [0.0_f64, 1.0_f64, -1.0_f64, 0.0_f64, x1, y0]),
-        180_i32 => (
-            width,
-            height,
-            [-1.0_f64, 0.0_f64, 0.0_f64, -1.0_f64, x1, y1],
-        ),
-        270_i32 => (height, width, [0.0_f64, -1.0_f64, 1.0_f64, 0.0_f64, x0, y1]),
-        _ => (width, height, [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, x0, y0]),
-    }
 }
 
 #[cfg(test)]
