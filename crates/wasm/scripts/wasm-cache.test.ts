@@ -94,6 +94,8 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
     "crates/wasm/scripts/build-wasm.sh",
     "crates/wasm/scripts/build-wasm-cached.sh",
     "crates/wasm/scripts/wasm-cache.sh",
+    "crates/flate/Cargo.toml",
+    "crates/flate/src/lib.rs",
     "crates/pdf/Cargo.toml",
     "crates/pdf/build.rs",
     "crates/pdf/src/lib.rs",
@@ -164,4 +166,13 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
   expect(afterZip.get("compose-full.wasm")).toBe(afterPdf.get("compose-full.wasm"));
   expect(afterZip.get("compose-art.wasm")).toBe(afterPdf.get("compose-art.wasm"));
   expect(afterZip.get("codecs.wasm")).toBe(afterPdf.get("codecs.wasm"));
+
+  await seedFile(root, "crates/flate/src/lib.rs", "v2:flate");
+  const afterFlate = await variantKeys(root);
+  expect(afterFlate.get("signature-kit.wasm")).not.toBe(afterZip.get("signature-kit.wasm"));
+  expect(afterFlate.get("signature-kit-signing.wasm")).not.toBe(
+    afterZip.get("signature-kit-signing.wasm"),
+  );
+  expect(afterFlate.get("compose.wasm")).not.toBe(afterZip.get("compose.wasm"));
+  expect(afterFlate.get("codecs.wasm")).toBe(afterZip.get("codecs.wasm"));
 });

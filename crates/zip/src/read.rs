@@ -1,6 +1,5 @@
 use crate::crc32::crc32;
 use crate::error::{ZipError, ZipErrorCode, ZipResult};
-use crate::flate::inflate_raw;
 use crate::path::{fold_entry_key, insert_sorted_unique, validate_archive_path};
 use crate::time::DosDateTime;
 use crate::write::{
@@ -9,6 +8,7 @@ use crate::write::{
     ZIP64_EXTRA_ID, ZIP64_LOCATOR_SIGNATURE, ZIP64_LOCATOR_SIZE,
 };
 use core::str;
+use signature_kit_flate::FlateErrorKind;
 
 const MAX_EOCD_COMMENT_LEN: usize = 0xFFFF;
 const FLAG_ENCRYPTED: u16 = 0x0001;
@@ -16,11 +16,34 @@ const FLAG_DATA_DESCRIPTOR: u16 = 0x0008;
 const FLAG_STRONG_ENCRYPTED: u16 = 0x0040;
 const ZIP64_U16_SENTINEL: u16 = u16::MAX;
 const ZIP64_U32_SENTINEL: u32 = u32::MAX;
+const INFO_ZIP_UNICODE_PATH_EXTRA_ID: u16 = 0x7075;
+const DATA_DESCRIPTOR_SIGNATURE: u32 = 0x0807_4B50;
+const DATA_DESCRIPTOR_SIZE: usize = 16;
+
+const CP850_HIGH: [char; 128] = [
+    '\u{00C7}', '\u{00FC}', '\u{00E9}', '\u{00E2}', '\u{00E4}', '\u{00E0}', '\u{00E5}', '\u{00E7}',
+    '\u{00EA}', '\u{00EB}', '\u{00E8}', '\u{00EF}', '\u{00EE}', '\u{00EC}', '\u{00C4}', '\u{00C5}',
+    '\u{00C9}', '\u{00E6}', '\u{00C6}', '\u{00F4}', '\u{00F6}', '\u{00F2}', '\u{00FB}', '\u{00F9}',
+    '\u{00FF}', '\u{00D6}', '\u{00DC}', '\u{00F8}', '\u{00A3}', '\u{00D8}', '\u{00D7}', '\u{0192}',
+    '\u{00E1}', '\u{00ED}', '\u{00F3}', '\u{00FA}', '\u{00F1}', '\u{00D1}', '\u{00AA}', '\u{00BA}',
+    '\u{00BF}', '\u{00AE}', '\u{00AC}', '\u{00BD}', '\u{00BC}', '\u{00A1}', '\u{00AB}', '\u{00BB}',
+    '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{00C1}', '\u{00C2}', '\u{00C0}',
+    '\u{00A9}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255D}', '\u{00A2}', '\u{00A5}', '\u{2510}',
+    '\u{2514}', '\u{2534}', '\u{252C}', '\u{251C}', '\u{2500}', '\u{253C}', '\u{00E3}', '\u{00C3}',
+    '\u{255A}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}', '\u{2550}', '\u{256C}', '\u{00A4}',
+    '\u{00F0}', '\u{00D0}', '\u{00CA}', '\u{00CB}', '\u{00C8}', '\u{0131}', '\u{00CD}', '\u{00CE}',
+    '\u{00CF}', '\u{2518}', '\u{250C}', '\u{2588}', '\u{2584}', '\u{00A6}', '\u{00CC}', '\u{2580}',
+    '\u{00D3}', '\u{00DF}', '\u{00D4}', '\u{00D2}', '\u{00F5}', '\u{00D5}', '\u{00B5}', '\u{00FE}',
+    '\u{00DE}', '\u{00DA}', '\u{00DB}', '\u{00D9}', '\u{00FD}', '\u{00DD}', '\u{00AF}', '\u{00B4}',
+    '\u{00AD}', '\u{00B1}', '\u{2017}', '\u{00BE}', '\u{00B6}', '\u{00A7}', '\u{00F7}', '\u{00B8}',
+    '\u{00B0}', '\u{00A8}', '\u{00B7}', '\u{00B9}', '\u{00B3}', '\u{00B2}', '\u{25A0}', '\u{00A0}',
+];
 
 struct CentralFixed {
     comment_len: usize,
     comp_32: u32,
     crc: u32,
+    creator_os: u8,
     disk_start_16: u16,
     dos_date: u16,
     dos_time: u16,
@@ -49,6 +72,26 @@ struct LocalHeaderExpected<'data> {
     uncompressed_size: u64,
 }
 
+enum LocalScanStep {
+    Recovered {
+        is_zip64: bool,
+        meta: ZipEntryMeta,
+        next_cursor: usize,
+        span: (usize, usize),
+    },
+    Skip(usize),
+    Stop,
+}
+
+struct RecoveredBounds {
+    compressed_size: u64,
+    crc: u32,
+    data_end: usize,
+    is_zip64: bool,
+    next_cursor: usize,
+    uncompressed_size: u64,
+}
+
 struct Zip64ExtraValues {
     compressed_size: u64,
     disk_start: u32,
@@ -62,6 +105,7 @@ pub struct ZipArchive<'data> {
     entries: Vec<ZipEntryMeta>,
     is_zip64: bool,
     limits: ZipLimits,
+    recovered: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -269,6 +313,12 @@ impl<'data> ZipArchive<'data> {
 
     #[inline]
     #[must_use]
+    pub const fn is_recovered(&self) -> bool {
+        self.recovered
+    }
+
+    #[inline]
+    #[must_use]
     pub const fn is_zip64(&self) -> bool {
         self.is_zip64
     }
@@ -388,7 +438,31 @@ impl<'data> ZipArchive<'data> {
             entries,
             is_zip64: eocd.is_zip64,
             limits,
+            recovered: false,
         })
+    }
+
+    #[expect(
+        clippy::missing_errors_doc,
+        clippy::missing_inline_in_public_items,
+        reason = "internal crate error contract is ZipResult"
+    )]
+    pub fn open_recovering(data: &'data [u8], limits: ZipLimits) -> ZipResult<Self> {
+        match Self::open(data, limits) {
+            Ok(archive) => Ok(archive),
+            Err(error)
+                if matches!(
+                    error.code(),
+                    ZipErrorCode::TruncatedArchive
+                        | ZipErrorCode::InvalidEocd
+                        | ZipErrorCode::InvalidCentralDirectory
+                        | ZipErrorCode::InvalidZip64
+                ) =>
+            {
+                recover_from_local_headers(data, limits, error)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     #[expect(
@@ -508,10 +582,15 @@ fn decode_central_fixed(data: &[u8], offset: usize, cd_end: usize) -> ZipResult<
         )
     })?;
 
+    let creator_os = data
+        .get(offset.saturating_add(5))
+        .copied()
+        .ok_or_else(|| ZipError::new(ZipErrorCode::TruncatedArchive, "truncated archive"))?;
     Ok(CentralFixed {
         comment_len: usize::from(read_u16_le(data, offset.saturating_add(32))?),
         comp_32: read_u32_le(data, offset.saturating_add(20))?,
         crc: read_u32_le(data, offset.saturating_add(16))?,
+        creator_os,
         disk_start_16: read_u16_le(data, offset.saturating_add(34))?,
         dos_date: read_u16_le(data, offset.saturating_add(14))?,
         dos_time: read_u16_le(data, offset.saturating_add(12))?,
@@ -640,10 +719,6 @@ fn parse_central_entry(
             "invalid central directory",
         )
     })?;
-    let name_str = str::from_utf8(name_bytes)
-        .map_err(|_utf8| ZipError::new(ZipErrorCode::InvalidPath, "invalid archive path"))?;
-    validate_archive_path(name_str, limits.max_path_bytes)?;
-
     let extra_bytes = data.get(name_end..extra_end).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
@@ -679,7 +754,16 @@ fn parse_central_entry(
         offset: resolved.local_header_offset,
         uncompressed_size: resolved.uncompressed_size,
     };
-    let (data_start, data_end, span_start) = validate_local_header(data, cd_offset, &expected)?;
+    let (data_start, data_end, span_start, lfh_extra) =
+        validate_local_header(data, cd_offset, &expected)?;
+    let name = decode_entry_name(
+        name_bytes,
+        extra_bytes,
+        lfh_extra,
+        fixed.flags,
+        Some(fixed.creator_os),
+    )?;
+    validate_archive_path(&name, limits.max_path_bytes)?;
 
     let meta = ZipEntryMeta {
         compressed_size: resolved.compressed_size,
@@ -690,7 +774,7 @@ fn parse_central_entry(
         local_header_offset: resolved.local_header_offset,
         method: fixed.method,
         modified: DosDateTime::from_dos_parts(fixed.dos_date, fixed.dos_time),
-        name: name_str.to_owned(),
+        name,
         uncompressed_size: resolved.uncompressed_size,
     };
 
@@ -811,8 +895,112 @@ fn read_u64_le(data: &[u8], offset: usize) -> ZipResult<u64> {
     clippy::missing_inline_in_public_items,
     reason = "internal crate error contract is ZipResult"
 )]
+pub fn inflate_raw(data: &[u8], max_output: usize) -> ZipResult<Vec<u8>> {
+    signature_kit_flate::inflate_raw(data, max_output).map_err(|error| match error.kind() {
+        FlateErrorKind::LimitExceeded => {
+            ZipError::new(ZipErrorCode::LimitExceeded, "inflated output exceeds limit")
+        }
+        FlateErrorKind::InvalidData | _ => {
+            ZipError::new(ZipErrorCode::CorruptDeflate, error.message())
+        }
+    })
+}
+
+fn decode_cp850(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte < 0x80 {
+            out.push(char::from(byte));
+        } else if let Some(&ch) = CP850_HIGH.get(usize::from(byte.saturating_sub(0x80))) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn find_unicode_path_extra(extra: &[u8], raw_name: &[u8]) -> Option<String> {
+    let mut pos = 0_usize;
+    while pos
+        .checked_add(4)
+        .is_some_and(|hdr_end| hdr_end <= extra.len())
+    {
+        let header_id = read_u16_le(extra, pos).ok()?;
+        let field_size = usize::from(read_u16_le(extra, pos.saturating_add(2)).ok()?);
+        let field_start = pos.saturating_add(4);
+        let field_end = field_start.checked_add(field_size)?;
+        if field_end > extra.len() {
+            return None;
+        }
+        if header_id == INFO_ZIP_UNICODE_PATH_EXTRA_ID
+            && field_size >= 5
+            && extra.get(field_start).copied() == Some(1)
+        {
+            let name_crc = read_u32_le(extra, field_start.saturating_add(1)).ok()?;
+            if name_crc == crc32(raw_name)
+                && let Some(unicode_bytes) = extra.get(field_start.saturating_add(5)..field_end)
+                && let Ok(decoded) = str::from_utf8(unicode_bytes)
+            {
+                return Some(decoded.to_owned());
+            }
+        }
+        pos = field_end;
+    }
+    None
+}
+
+fn decode_entry_name(
+    raw_name: &[u8],
+    cd_extra: &[u8],
+    lfh_extra: &[u8],
+    flags: u16,
+    creator_os: Option<u8>,
+) -> ZipResult<String> {
+    if (flags & FLAG_UTF8) != 0 {
+        return str::from_utf8(raw_name)
+            .map(str::to_owned)
+            .map_err(|_utf8| ZipError::new(ZipErrorCode::InvalidPath, "invalid archive path"));
+    }
+    if let Some(unicode_name) = find_unicode_path_extra(cd_extra, raw_name)
+        .or_else(|| find_unicode_path_extra(lfh_extra, raw_name))
+    {
+        return Ok(unicode_name);
+    }
+    if matches!(creator_os, Some(3 | 7 | 19))
+        && let Ok(utf8_name) = str::from_utf8(raw_name)
+    {
+        return Ok(utf8_name.to_owned());
+    }
+    Ok(decode_cp850(raw_name))
+}
+
+#[expect(
+    clippy::missing_errors_doc,
+    clippy::missing_inline_in_public_items,
+    reason = "internal crate error contract is ZipResult"
+)]
 pub fn read_zip(data: &[u8]) -> ZipResult<ZipArchive<'_>> {
     ZipArchive::open(data, ZipLimits::default())
+}
+
+#[expect(
+    clippy::missing_errors_doc,
+    clippy::missing_inline_in_public_items,
+    reason = "internal crate error contract is ZipResult"
+)]
+pub fn read_zip_recovering(data: &[u8]) -> ZipResult<ZipArchive<'_>> {
+    ZipArchive::open_recovering(data, ZipLimits::default())
+}
+
+#[expect(
+    clippy::missing_errors_doc,
+    clippy::missing_inline_in_public_items,
+    reason = "internal crate error contract is ZipResult"
+)]
+pub fn read_zip_recovering_with_limits(
+    data: &[u8],
+    limits: ZipLimits,
+) -> ZipResult<ZipArchive<'_>> {
+    ZipArchive::open_recovering(data, limits)
 }
 
 #[expect(
@@ -984,11 +1172,11 @@ const fn validate_entry_sizes(
     Ok(())
 }
 
-fn validate_local_header(
-    data: &[u8],
+fn validate_local_header<'data>(
+    data: &'data [u8],
     cd_offset: usize,
     expected: &LocalHeaderExpected<'_>,
-) -> ZipResult<(usize, usize, usize)> {
+) -> ZipResult<(usize, usize, usize, &'data [u8])> {
     let lfh_start = usize::try_from(expected.offset).map_err(|_overflow| {
         ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
@@ -1087,7 +1275,7 @@ fn validate_local_header(
         ));
     }
 
-    Ok((data_start, data_end, lfh_start))
+    Ok((data_start, data_end, lfh_start, lfh_extra))
 }
 
 fn verify_lfh_sizes(
@@ -1166,4 +1354,266 @@ fn verify_non_overlapping_spans(spans: &mut [(usize, usize)]) -> ZipResult<()> {
         index = index.saturating_add(1);
     }
     Ok(())
+}
+
+fn find_data_descriptor(data: &[u8], data_start: usize) -> Option<RecoveredBounds> {
+    let mut pos = data_start;
+    while pos
+        .checked_add(DATA_DESCRIPTOR_SIZE)
+        .is_some_and(|end| end <= data.len())
+    {
+        if read_u32_le(data, pos).ok() == Some(DATA_DESCRIPTOR_SIGNATURE) {
+            let crc = read_u32_le(data, pos.saturating_add(4)).ok()?;
+            let comp_32 = read_u32_le(data, pos.saturating_add(8)).ok()?;
+            let uncomp_32 = read_u32_le(data, pos.saturating_add(12)).ok()?;
+            if u64::try_from(pos.saturating_sub(data_start)).ok() == Some(u64::from(comp_32)) {
+                return Some(RecoveredBounds {
+                    compressed_size: u64::from(comp_32),
+                    crc,
+                    data_end: pos,
+                    is_zip64: false,
+                    next_cursor: pos.saturating_add(DATA_DESCRIPTOR_SIZE),
+                    uncompressed_size: u64::from(uncomp_32),
+                });
+            }
+        }
+        pos = pos.saturating_add(1);
+    }
+    None
+}
+
+fn resolve_recovered_bounds(
+    data: &[u8],
+    cursor: usize,
+    flags: u16,
+    extra_bytes: &[u8],
+    data_start: usize,
+) -> Option<RecoveredBounds> {
+    if (flags & FLAG_DATA_DESCRIPTOR) != 0 {
+        return find_data_descriptor(data, data_start);
+    }
+    let crc = read_u32_le(data, cursor.saturating_add(14)).ok()?;
+    let comp_32 = read_u32_le(data, cursor.saturating_add(18)).ok()?;
+    let uncomp_32 = read_u32_le(data, cursor.saturating_add(22)).ok()?;
+    let sizes = resolve_zip64_extra(extra_bytes, uncomp_32, comp_32, None, None).ok()?;
+    let comp_usize = usize::try_from(sizes.compressed_size).ok()?;
+    let data_end = data_start.checked_add(comp_usize)?;
+    if data_end > data.len() {
+        return None;
+    }
+    Some(RecoveredBounds {
+        compressed_size: sizes.compressed_size,
+        crc,
+        data_end,
+        is_zip64: comp_32 == ZIP64_U32_SENTINEL || uncomp_32 == ZIP64_U32_SENTINEL,
+        next_cursor: data_end,
+        uncompressed_size: sizes.uncompressed_size,
+    })
+}
+
+fn verify_recovered_entry(data: &[u8], meta: &ZipEntryMeta, limits: ZipLimits) -> ZipResult<bool> {
+    let Some(payload) = data.get(meta.data_start..meta.data_end) else {
+        return Ok(false);
+    };
+    let decoded = match meta.method {
+        CompressionMethod::Store => {
+            if u64::try_from(payload.len()).ok() != Some(meta.uncompressed_size) {
+                return Ok(false);
+            }
+            return Ok(crc32(payload) == meta.crc32);
+        }
+        CompressionMethod::Deflate => {
+            let max_output = usize::try_from(
+                meta.uncompressed_size
+                    .min(limits.max_entry_uncompressed_bytes),
+            )
+            .map_err(|_overflow| {
+                ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
+            })?;
+            let effective_cap = ratio_capped_output(
+                max_output,
+                meta.compressed_size,
+                limits.max_compression_ratio,
+                limits.compression_ratio_threshold_bytes,
+            );
+            let inflated = match inflate_raw(payload, effective_cap) {
+                Ok(bytes) => bytes,
+                Err(error) if error.code() == ZipErrorCode::LimitExceeded => return Err(error),
+                Err(_) => return Ok(false),
+            };
+            let inflated_u64 = u64::try_from(inflated.len()).map_err(|_overflow| {
+                ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
+            })?;
+            check_compression_ratio(
+                inflated_u64,
+                meta.compressed_size,
+                limits.max_compression_ratio,
+                limits.compression_ratio_threshold_bytes,
+            )?;
+            if inflated_u64 != meta.uncompressed_size {
+                return Ok(false);
+            }
+            inflated
+        }
+    };
+    Ok(crc32(&decoded) == meta.crc32)
+}
+
+fn scan_local_header(data: &[u8], cursor: usize, limits: ZipLimits) -> ZipResult<LocalScanStep> {
+    let Some(lfh_fixed_end) = cursor.checked_add(LFH_FIXED_SIZE) else {
+        return Ok(LocalScanStep::Stop);
+    };
+    if lfh_fixed_end > data.len() || read_u32_le(data, cursor)? != LFH_SIGNATURE {
+        return Ok(LocalScanStep::Stop);
+    }
+
+    let flags = read_u16_le(data, cursor.saturating_add(6))?;
+    let method_id = read_u16_le(data, cursor.saturating_add(8))?;
+    let dos_time = read_u16_le(data, cursor.saturating_add(10))?;
+    let dos_date = read_u16_le(data, cursor.saturating_add(12))?;
+    let name_len = usize::from(read_u16_le(data, cursor.saturating_add(26))?);
+    let extra_len = usize::from(read_u16_le(data, cursor.saturating_add(28))?);
+
+    let Some(name_end) = lfh_fixed_end.checked_add(name_len) else {
+        return Ok(LocalScanStep::Stop);
+    };
+    let Some(data_start) = name_end.checked_add(extra_len) else {
+        return Ok(LocalScanStep::Stop);
+    };
+    if data_start > data.len() {
+        return Ok(LocalScanStep::Stop);
+    }
+
+    let Some(name_bytes) = data.get(lfh_fixed_end..name_end) else {
+        return Ok(LocalScanStep::Stop);
+    };
+    let Some(extra_bytes) = data.get(name_end..data_start) else {
+        return Ok(LocalScanStep::Stop);
+    };
+    let Some(bounds) = resolve_recovered_bounds(data, cursor, flags, extra_bytes, data_start)
+    else {
+        return Ok(LocalScanStep::Stop);
+    };
+
+    if (flags & (FLAG_ENCRYPTED | FLAG_STRONG_ENCRYPTED)) != 0 {
+        return Ok(LocalScanStep::Skip(bounds.next_cursor));
+    }
+    let Some(method) = CompressionMethod::from_method_id(method_id) else {
+        return Ok(LocalScanStep::Skip(bounds.next_cursor));
+    };
+
+    let name = decode_entry_name(name_bytes, &[], extra_bytes, flags, None)?;
+    validate_archive_path(&name, limits.max_path_bytes)?;
+    validate_entry_sizes(
+        method,
+        bounds.compressed_size,
+        bounds.uncompressed_size,
+        limits,
+    )?;
+
+    let local_header_offset = u64::try_from(cursor).map_err(|_overflow| {
+        ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
+    })?;
+    let meta = ZipEntryMeta {
+        compressed_size: bounds.compressed_size,
+        crc32: bounds.crc,
+        data_end: bounds.data_end,
+        data_start,
+        is_utf8: (flags & FLAG_UTF8) != 0,
+        local_header_offset,
+        method,
+        modified: DosDateTime::from_dos_parts(dos_date, dos_time),
+        name,
+        uncompressed_size: bounds.uncompressed_size,
+    };
+
+    if !verify_recovered_entry(data, &meta, limits)? {
+        return Ok(LocalScanStep::Stop);
+    }
+
+    Ok(LocalScanStep::Recovered {
+        is_zip64: bounds.is_zip64,
+        meta,
+        next_cursor: bounds.next_cursor,
+        span: (cursor, bounds.data_end),
+    })
+}
+
+fn recover_from_local_headers(
+    data: &[u8],
+    limits: ZipLimits,
+    original_error: ZipError,
+) -> ZipResult<ZipArchive<'_>> {
+    let mut entries = Vec::new();
+    let mut seen_names: Vec<String> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut total_uncompressed = 0_u64;
+    let mut is_zip64 = false;
+    let mut cursor = 0_usize;
+
+    loop {
+        match scan_local_header(data, cursor, limits)? {
+            LocalScanStep::Stop => break,
+            LocalScanStep::Skip(next_cursor) => {
+                if next_cursor <= cursor {
+                    break;
+                }
+                cursor = next_cursor;
+            }
+            LocalScanStep::Recovered {
+                is_zip64: entry_zip64,
+                meta,
+                next_cursor,
+                span,
+            } => {
+                if entries.len() >= limits.max_entries {
+                    return Err(ZipError::new(
+                        ZipErrorCode::LimitExceeded,
+                        "archive limit exceeded",
+                    ));
+                }
+                if limits.reject_duplicate_names {
+                    let key = fold_entry_key(&meta.name);
+                    if !insert_sorted_unique(&mut seen_names, key) {
+                        return Err(ZipError::new(
+                            ZipErrorCode::DuplicateEntry,
+                            "duplicate archive entry",
+                        ));
+                    }
+                }
+                total_uncompressed = total_uncompressed
+                    .checked_add(meta.uncompressed_size)
+                    .ok_or_else(|| {
+                        ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
+                    })?;
+                if total_uncompressed > limits.max_total_uncompressed_bytes {
+                    return Err(ZipError::new(
+                        ZipErrorCode::LimitExceeded,
+                        "archive limit exceeded",
+                    ));
+                }
+                is_zip64 = is_zip64 || entry_zip64;
+                spans.push(span);
+                entries.push(meta);
+                if next_cursor <= cursor {
+                    break;
+                }
+                cursor = next_cursor;
+            }
+        }
+    }
+
+    if entries.is_empty() {
+        return Err(original_error);
+    }
+
+    verify_non_overlapping_spans(&mut spans)?;
+
+    Ok(ZipArchive {
+        data,
+        entries,
+        is_zip64,
+        limits,
+        recovered: true,
+    })
 }

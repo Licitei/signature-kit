@@ -122,6 +122,35 @@ const fn is_control_char(ch: char) -> bool {
     matches!(ch, '\x00'..='\x1f' | '\x7f'..='\u{9f}')
 }
 
+#[must_use]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "inspects path segments for macOS archive metadata"
+)]
+pub fn is_archive_junk_path(path: &str) -> bool {
+    let mut last_non_empty = "";
+    let bytes = path.as_bytes();
+    let mut start = 0_usize;
+    let mut pos = 0_usize;
+    while pos <= bytes.len() {
+        if pos == bytes.len()
+            || bytes.get(pos).copied() == Some(b'/')
+            || bytes.get(pos).copied() == Some(b'\\')
+        {
+            let segment = path.get(start..pos).unwrap_or_default();
+            if !segment.is_empty() {
+                if segment == "__MACOSX" {
+                    return true;
+                }
+                last_non_empty = segment;
+            }
+            start = pos.saturating_add(1);
+        }
+        pos = pos.saturating_add(1);
+    }
+    last_non_empty == ".DS_Store" || last_non_empty.starts_with("._")
+}
+
 fn push_u32_decimal(out: &mut String, mut value: u32) {
     let mut digits = [0_u8; 10];
     let mut index = digits.len();

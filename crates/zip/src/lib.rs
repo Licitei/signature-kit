@@ -8,7 +8,6 @@ extern crate alloc;
 
 mod crc32;
 mod error;
-mod flate;
 mod path;
 mod read;
 #[cfg(test)]
@@ -18,12 +17,15 @@ mod write;
 
 pub use crc32::{Crc32Hasher, crc32};
 pub use error::{ZipError, ZipErrorCode, ZipResult};
-pub use flate::{deflate_raw, deflate_raw_best, inflate_raw};
 pub use path::{
-    DEFAULT_MAX_SANITIZED_NAME_BYTES, EntryNameDeduplicator, sanitize_entry_name,
-    sanitize_entry_name_with_max_bytes,
+    DEFAULT_MAX_SANITIZED_NAME_BYTES, EntryNameDeduplicator, is_archive_junk_path,
+    sanitize_entry_name, sanitize_entry_name_with_max_bytes,
 };
-pub use read::{ZipArchive, ZipEntryMeta, ZipLimits, read_zip, read_zip_with_limits};
+pub use read::{
+    ZipArchive, ZipEntryMeta, ZipLimits, inflate_raw, read_zip, read_zip_recovering,
+    read_zip_recovering_with_limits, read_zip_with_limits,
+};
+pub use signature_kit_flate::{deflate_raw, deflate_raw_best};
 pub use time::DosDateTime;
 pub use write::{
     CompressionMethod, CompressionMode, ZipEntryInput, ZipWriteOptions, ZipWriter, write_zip,

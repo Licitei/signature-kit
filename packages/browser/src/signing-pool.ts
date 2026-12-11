@@ -56,6 +56,8 @@ type Scheduler = {
   readonly helpers: ReadonlyArray<Helper>;
   readonly inFlight: ReadonlyMap<Helper, number>;
   readonly lost: ReadonlySet<Helper>;
+  readonly respawning: number;
+  readonly consecutiveBootFailures: number;
 };
 
 const helperLayer = (worker: Worker, signing: WebAssembly.Module, codecs: WebAssembly.Module) =>
@@ -92,16 +94,26 @@ export const signingPoolLayer = (
       const renderBadge = yield* makeSignatureBadge(composeRuntime);
       const local = makeLocalCompute(a1, renderBadge);
       const scope = yield* Effect.scope;
+      const maxConsecutiveBootFailures = Math.max(count * 2, 4);
+      const loadedModules = yield* Ref.make<
+        readonly [WebAssembly.Module, WebAssembly.Module] | undefined
+      >(undefined);
       const scheduler = yield* Ref.make<Scheduler>({
         helpers: [],
         inFlight: new Map(),
         lost: new Set(),
+        respawning: 0,
+        consecutiveBootFailures: 0,
       });
       const lose = (helper: Helper) =>
-        Ref.update(scheduler, (current) => ({
-          ...current,
-          lost: new Set(current.lost).add(helper),
-        })).pipe(Effect.andThen(helper.terminate));
+        Ref.modify(scheduler, (current) => {
+          if (current.lost.has(helper)) return [false, current];
+          const lost = new Set(current.lost).add(helper);
+          const helpers = current.helpers.filter((item) => item !== helper);
+          const inFlight = new Map(current.inFlight);
+          inFlight.delete(helper);
+          return [true, { ...current, helpers, inFlight, lost }];
+        }).pipe(Effect.flatMap((newlyLost) => (newlyLost ? helper.terminate : Effect.void)));
       const startOne = (module: WebAssembly.Module, codecsModule: WebAssembly.Module) =>
         Effect.gen(function* () {
           const helperScope = yield* Scope.fork(scope);
@@ -159,11 +171,13 @@ export const signingPoolLayer = (
           Effect.catchTag("WorkerError", () => Effect.succeed(Option.none<Helper>())),
         );
       const start = Effect.gen(function* () {
-        const [module, codecsModule] = yield* Effect.all([loadModule, codecs.module], {
+        const modules = yield* Effect.all([loadModule, codecs.module], {
           concurrency: 2,
         }).pipe(
           Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
         );
+        yield* Ref.set(loadedModules, modules);
+        const [module, codecsModule] = modules;
         yield* Effect.forEach(
           Array.from({ length: count }),
           () =>
@@ -173,8 +187,12 @@ export const signingPoolLayer = (
                   ? Ref.update(scheduler, (current) => ({
                       ...current,
                       helpers: [...current.helpers, helper.value],
+                      consecutiveBootFailures: 0,
                     }))
-                  : Effect.void,
+                  : Ref.update(scheduler, (current) => ({
+                      ...current,
+                      consecutiveBootFailures: current.consecutiveBootFailures + 1,
+                    })),
               ),
             ),
           { concurrency: "unbounded", discard: true },
@@ -183,6 +201,47 @@ export const signingPoolLayer = (
       }).pipe(Effect.forkIn(scope));
       const startOnce = yield* Effect.cached(start);
       const started = startOnce.pipe(Effect.flatMap(Fiber.join));
+      const respawnMissing = Effect.gen(function* () {
+        const modules = yield* Ref.get(loadedModules);
+        if (modules === undefined || count === 0) return;
+        const needed = yield* Ref.modify(scheduler, (current) => {
+          if (current.consecutiveBootFailures >= maxConsecutiveBootFailures) {
+            return [0, current];
+          }
+          const liveCount = current.helpers.filter((helper) => !current.lost.has(helper)).length;
+          const missing = Math.max(0, count - liveCount - current.respawning);
+          if (missing === 0) return [0, current];
+          return [missing, { ...current, respawning: current.respawning + missing }];
+        });
+        if (needed === 0) return;
+        const [module, codecsModule] = modules;
+        yield* Effect.forEach(
+          Array.from({ length: needed }),
+          () =>
+            startOne(module, codecsModule).pipe(
+              Effect.flatMap((helper) =>
+                Ref.update(scheduler, (current) => ({
+                  ...current,
+                  helpers: Option.isSome(helper)
+                    ? [...current.helpers, helper.value]
+                    : current.helpers,
+                  respawning: Math.max(0, current.respawning - 1),
+                  consecutiveBootFailures: Option.isSome(helper)
+                    ? 0
+                    : current.consecutiveBootFailures + 1,
+                })),
+              ),
+              Effect.onInterrupt(() =>
+                Ref.update(scheduler, (current) => ({
+                  ...current,
+                  respawning: Math.max(0, current.respawning - 1),
+                })),
+              ),
+            ),
+          { concurrency: "unbounded", discard: true },
+        );
+      });
+      const triggerRespawnIfEligible = respawnMissing.pipe(Effect.forkIn(scope), Effect.asVoid);
       const affinity = yield* Ref.make(new Map<string, Helper>());
       const held = yield* Ref.make(new Map<string, number>());
       const retained = yield* Ref.make(0);
@@ -309,11 +368,21 @@ export const signingPoolLayer = (
 
       return SignaturePool.of({
         size: count,
-        available: started.pipe(Effect.map((all) => all.length)),
+        available: started.pipe(
+          Effect.andThen(
+            Ref.get(scheduler).pipe(
+              Effect.map(
+                ({ helpers, lost }) => helpers.filter((helper) => !lost.has(helper)).length,
+              ),
+            ),
+          ),
+        ),
         prewarm: started.pipe(
-          Effect.flatMap((all) =>
+          Effect.andThen(respawnMissing),
+          Effect.andThen(Ref.get(scheduler)),
+          Effect.flatMap(({ helpers, lost }) =>
             Effect.forEach(
-              all,
+              helpers.filter((helper) => !lost.has(helper)),
               (helper) => answered(helper, helper.client.HelperPrewarm(undefined), Effect.void),
               { concurrency: "unbounded", discard: true },
             ),
@@ -327,6 +396,7 @@ export const signingPoolLayer = (
             return yield* local.prepare(source, input);
           }
           yield* started;
+          yield* triggerRespawnIfEligible;
           return yield* withHelper(undefined, (helper) => {
             if (helper === undefined) return local.prepare(source, input);
             return Effect.gen(function* () {

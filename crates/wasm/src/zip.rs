@@ -2,17 +2,12 @@
 
 use core::str::from_utf8;
 
-use signature_kit_pdf_core::deflate::raw_compress;
-#[cfg(feature = "tools")]
-use signature_kit_pdf_core::failure::FailureCode;
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 #[cfg(feature = "tools")]
-use signature_kit_pdf_core::inflate::raw_decompress;
-#[cfg(feature = "tools")]
-use signature_kit_zip::{CompressionMethod, ZipErrorCode, ZipLimits, read_zip_with_limits};
+use signature_kit_zip::{CompressionMethod, ZipLimits, read_zip_with_limits};
 use signature_kit_zip::{
     CompressionMode, DEFAULT_MAX_SANITIZED_NAME_BYTES, DosDateTime, ZipError, ZipWriteOptions,
-    write_zip_borrowed,
+    deflate_raw, write_zip_borrowed,
 };
 
 use crate::abi::{ZIP_CREATE_MAGIC, ZIP_CREATE_VERSION};
@@ -176,7 +171,7 @@ pub(crate) fn create(request: &[u8]) -> Outcome<ZipCreateOutput> {
         },
     };
 
-    match write_zip_borrowed(&entries, options, raw_compress) {
+    match write_zip_borrowed(&entries, options, deflate_raw) {
         Ok(bytes) => Ok(ZipCreateOutput::Ok(bytes)),
         Err(error) => Ok(ZipCreateOutput::ZipError(error)),
     }
@@ -229,18 +224,7 @@ pub(crate) fn extract(request: &[u8]) -> Outcome<ZipExtractOutput> {
         Ok(opened) => opened,
         Err(error) => return Ok(ZipExtractOutput::ZipError(error)),
     };
-    let extracted = match archive.read_all_with_inflater(|payload, max_output| {
-        raw_decompress(payload, max_output).map_err(|failure| {
-            if failure.code == FailureCode::LimitExceeded {
-                ZipError::new(
-                    ZipErrorCode::LimitExceeded,
-                    "inflated output exceeds configured limit",
-                )
-            } else {
-                ZipError::new(ZipErrorCode::CorruptDeflate, "corrupt deflate stream")
-            }
-        })
-    }) {
+    let extracted = match archive.read_all() {
         Ok(entries) => entries,
         Err(error) => return Ok(ZipExtractOutput::ZipError(error)),
     };

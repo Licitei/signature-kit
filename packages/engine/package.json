@@ -91,6 +91,10 @@
       "types": "./dist/telemetry.d.ts",
       "import": "./dist/telemetry.js"
     },
+    "./worker-pool": {
+      "types": "./dist/worker-pool.d.ts",
+      "import": "./dist/worker-pool.js"
+    },
     "./wasm/config": {
       "types": "./dist/wasm/config.d.ts",
       "import": "./dist/wasm/config.js"
@@ -265,6 +269,7 @@
           {
             "runtime": "rustc --version"
           },
+          "{workspaceRoot}/crates/flate/**/*",
           "{workspaceRoot}/crates/font/**/*",
           "{workspaceRoot}/crates/compose/**/*",
           "{workspaceRoot}/crates/crypto/**/*",
