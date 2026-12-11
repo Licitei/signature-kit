@@ -166,6 +166,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "signature-kit-flate"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "signature-kit-font"
 version = "0.0.0"
 
@@ -175,6 +182,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "signature-kit-crypto",
+ "signature-kit-flate",
  "signature-kit-font",
 ]
 
@@ -237,6 +245,9 @@ dependencies = [
 [[package]]
 name = "signature-kit-zip"
 version = "0.0.0"
+dependencies = [
+ "signature-kit-flate",
+]
 
 [[package]]
 name = "unarray"

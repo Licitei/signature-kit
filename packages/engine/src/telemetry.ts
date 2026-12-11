@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Exit, Layer, Option, Schema, Tracer } from "effect";
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, Schema, Tracer } from "effect";
 import type { Semaphore } from "effect";
 
 import {
@@ -260,3 +260,194 @@ export const summarizeTelemetry = (spans: ReadonlyArray<TelemetrySpan>) => {
     ]),
   );
 };
+
+export const OperationNameSchema = Schema.Literals([
+  "pdf.inspect",
+  "pdf.render",
+  "pdf.optimize",
+  "pdf.transform",
+  "pdf.split",
+  "pdf.compose",
+  "pdf.compare",
+  "pdf.prepare",
+  "pdf.sign",
+  "pdf.verify",
+  "pdf.placement",
+  "vision.detect",
+  "vision.ocr",
+  "zip.create",
+  "zip.extract",
+  "batch.prepare",
+  "batch.confirm",
+  "a1.open",
+  "worker.prewarm",
+]);
+export type OperationName = (typeof OperationNameSchema)["Type"];
+
+export const OperationNameValue = {
+  pdfInspect: "pdf.inspect",
+  pdfRender: "pdf.render",
+  pdfOptimize: "pdf.optimize",
+  pdfTransform: "pdf.transform",
+  pdfSplit: "pdf.split",
+  pdfCompose: "pdf.compose",
+  pdfCompare: "pdf.compare",
+  pdfPrepare: "pdf.prepare",
+  pdfSign: "pdf.sign",
+  pdfVerify: "pdf.verify",
+  pdfPlacement: "pdf.placement",
+  visionDetect: "vision.detect",
+  visionOcr: "vision.ocr",
+  zipCreate: "zip.create",
+  zipExtract: "zip.extract",
+  batchPrepare: "batch.prepare",
+  batchConfirm: "batch.confirm",
+  a1Open: "a1.open",
+  workerPrewarm: "worker.prewarm",
+} satisfies Record<string, OperationName>;
+
+export const ExecutionBackendSchema = Schema.Literals(["inline", "helper", "wasm-cpu", "webgpu"]);
+export type ExecutionBackend = (typeof ExecutionBackendSchema)["Type"];
+
+export const OperationOutcomeSchema = Schema.Literals([
+  "success",
+  "failure",
+  "interrupted",
+  "saturated",
+]);
+export type OperationOutcome = (typeof OperationOutcomeSchema)["Type"];
+
+export const WorkerLaneSchema = Schema.Literals(["signing", "pdf", "vision", "zip"]);
+export type WorkerLane = (typeof WorkerLaneSchema)["Type"];
+
+export const PoolSaturationReasonSchema = Schema.Literals(["queueFull", "byteBudget"]);
+export type PoolSaturationReason = (typeof PoolSaturationReasonSchema)["Type"];
+
+export const OperationFinishedEventSchema = Schema.Struct({
+  _tag: Schema.Literal("OperationFinished"),
+  operation: OperationNameSchema,
+  backend: ExecutionBackendSchema,
+  outcome: OperationOutcomeSchema,
+  durationMs: Count,
+  inputBytes: Count,
+  outputBytes: Count,
+  pageCount: Schema.optional(Count),
+  warm: Schema.optional(Schema.Boolean),
+});
+export type OperationFinishedEvent = (typeof OperationFinishedEventSchema)["Type"];
+
+export const WorkerBootEventSchema = Schema.Struct({
+  _tag: Schema.Literal("WorkerBoot"),
+  lane: WorkerLaneSchema,
+  backend: ExecutionBackendSchema,
+  durationMs: Count,
+  respawn: Schema.Boolean,
+  activeSlots: Count,
+});
+export type WorkerBootEvent = (typeof WorkerBootEventSchema)["Type"];
+
+export const PoolSaturatedEventSchema = Schema.Struct({
+  _tag: Schema.Literal("PoolSaturated"),
+  lane: WorkerLaneSchema,
+  reason: PoolSaturationReasonSchema,
+  activeSlots: Count,
+  queuedJobs: Count,
+  reservedBytes: Count,
+  requestedBytes: Count,
+});
+export type PoolSaturatedEvent = (typeof PoolSaturatedEventSchema)["Type"];
+
+export const ObservabilityEventSchema = Schema.Union([
+  OperationFinishedEventSchema,
+  WorkerBootEventSchema,
+  PoolSaturatedEventSchema,
+]);
+export type ObservabilityEvent = (typeof ObservabilityEventSchema)["Type"];
+
+export const ObservedOperationOptionsSchema = Schema.Struct({
+  operation: OperationNameSchema,
+  backend: ExecutionBackendSchema,
+  inputBytes: Schema.optional(Count),
+  pageCount: Schema.optional(Count),
+  warm: Schema.optional(Schema.Boolean),
+});
+export type ObservedOperationOptions = (typeof ObservedOperationOptionsSchema)["Type"];
+
+export class TelemetrySink extends Context.Service<
+  TelemetrySink,
+  {
+    readonly enabled: boolean;
+    readonly record: (event: ObservabilityEvent) => Effect.Effect<void>;
+  }
+>()("@signature-kit/engine/TelemetrySink") {}
+
+export const telemetryDisabledLayer = Layer.succeed(
+  TelemetrySink,
+  TelemetrySink.of({
+    enabled: false,
+    record: () => Effect.void,
+  }),
+);
+
+const isPoolSaturatedError = Schema.is(
+  Schema.Struct({
+    _tag: Schema.Literal("PoolSaturated"),
+  }),
+);
+
+const isPoolSaturatedExit = (exit: Exit.Exit<unknown, unknown>): boolean => {
+  if (Exit.isSuccess(exit)) return false;
+  const failure = exit.cause.reasons.find(Cause.isFailReason);
+  return failure !== undefined && isPoolSaturatedError(failure.error);
+};
+
+const toNonNegativeInt = (value: number): number =>
+  Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
+
+export const withObservedOperation = <A, E, R>(
+  options: ObservedOperationOptions,
+  effect: Effect.Effect<A, E, R>,
+  measureOutputBytes?: (value: A) => number,
+): Effect.Effect<A, E, R> =>
+  Effect.serviceOption(TelemetrySink).pipe(
+    Effect.flatMap((maybeSink) => {
+      if (Option.isNone(maybeSink) || !maybeSink.value.enabled) {
+        return effect;
+      }
+      const sink = maybeSink.value;
+      return Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const startedAt = yield* Clock.currentTimeMillis;
+          const exit = yield* Effect.exit(restore(effect));
+          const endedAt = yield* Clock.currentTimeMillis;
+          const durationMs = toNonNegativeInt(Math.round(endedAt - startedAt));
+          const outcome: OperationOutcome = Exit.isSuccess(exit)
+            ? "success"
+            : Exit.hasInterrupts(exit)
+              ? "interrupted"
+              : isPoolSaturatedExit(exit)
+                ? "saturated"
+                : "failure";
+          const outputBytes =
+            Exit.isSuccess(exit) && measureOutputBytes !== undefined
+              ? toNonNegativeInt(measureOutputBytes(exit.value))
+              : 0;
+          const event: OperationFinishedEvent = {
+            _tag: "OperationFinished",
+            operation: options.operation,
+            backend: options.backend,
+            outcome,
+            durationMs,
+            inputBytes: toNonNegativeInt(options.inputBytes ?? 0),
+            outputBytes,
+            ...(options.pageCount !== undefined
+              ? { pageCount: toNonNegativeInt(options.pageCount) }
+              : {}),
+            ...(options.warm !== undefined ? { warm: options.warm } : {}),
+          };
+          yield* sink.record(event).pipe(Effect.ignore);
+          return yield* exit;
+        }),
+      );
+    }),
+  );

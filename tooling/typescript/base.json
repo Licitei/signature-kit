@@ -72,6 +72,7 @@
       "@signature-kit/engine/batch-storage": ["../../packages/engine/src/batch-storage.ts"],
       "@signature-kit/engine/evidence-fetcher": ["../../packages/engine/src/evidence-fetcher.ts"],
       "@signature-kit/engine/telemetry": ["../../packages/engine/src/telemetry.ts"],
+      "@signature-kit/engine/worker-pool": ["../../packages/engine/src/worker-pool.ts"],
       "@signature-kit/engine/wasm/config": ["../../packages/engine/src/wasm/config.ts"],
       "@signature-kit/engine/wasm/tool-schemas": ["../../packages/engine/src/wasm/tool-schemas.ts"],
       "@signature-kit/engine/wasm/pdf-core": ["../../packages/engine/src/wasm/pdf-core.ts"],

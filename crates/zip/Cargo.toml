@@ -12,6 +12,7 @@ rust-version = "1.92"
 publish = false
 
 [dependencies]
+signature-kit-flate = { path = "../flate" }
 
 [lints]
 workspace = true

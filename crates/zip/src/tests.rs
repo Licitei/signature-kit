@@ -5,7 +5,8 @@ use crate::write::{
 use crate::{
     CompressionMethod, CompressionMode, Crc32Hasher, DosDateTime, EntryNameDeduplicator,
     ZipArchive, ZipEntryInput, ZipErrorCode, ZipLimits, ZipWriteOptions, ZipWriter, crc32,
-    deflate_raw, deflate_raw_best, inflate_raw, read_zip, read_zip_with_limits,
+    deflate_raw, deflate_raw_best, inflate_raw, is_archive_junk_path, read_zip,
+    read_zip_recovering, read_zip_recovering_with_limits, read_zip_with_limits,
     sanitize_entry_name, sanitize_entry_name_with_max_bytes, write_zip, write_zip_with_options,
 };
 use alloc::format;
@@ -1066,4 +1067,226 @@ fn reader_rejects_fifield_overlapping_local_header_zip_bomb_before_inflating() {
     };
     let err = ZipArchive::open(&body, permissive).unwrap_err();
     assert_eq!(err.code(), ZipErrorCode::OverlappingEntries);
+}
+
+fn build_zip_with_extra(
+    raw_name: &[u8],
+    payload: &[u8],
+    flags: u16,
+    version_made_by: u16,
+    cd_extra: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let checksum = crc32(payload);
+    let size = u32::try_from(payload.len()).unwrap();
+    out.extend_from_slice(&LFH_SIGNATURE.to_le_bytes());
+    out.extend_from_slice(&20_u16.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0x0021_u16.to_le_bytes());
+    out.extend_from_slice(&checksum.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&u16::try_from(raw_name.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(raw_name);
+    out.extend_from_slice(payload);
+
+    let cd_offset = u32::try_from(out.len()).unwrap();
+    out.extend_from_slice(&CDFH_SIGNATURE.to_le_bytes());
+    out.extend_from_slice(&version_made_by.to_le_bytes());
+    out.extend_from_slice(&20_u16.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0x0021_u16.to_le_bytes());
+    out.extend_from_slice(&checksum.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&u16::try_from(raw_name.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&u16::try_from(cd_extra.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(raw_name);
+    out.extend_from_slice(cd_extra);
+    let cd_size = u32::try_from(out.len()).unwrap().saturating_sub(cd_offset);
+
+    out.extend_from_slice(&EOCD_SIGNATURE.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out
+}
+
+fn build_unicode_path_extra(unicode_name: &str, name_crc: u32) -> Vec<u8> {
+    let unicode_bytes = unicode_name.as_bytes();
+    let data_size = u16::try_from(5_usize.saturating_add(unicode_bytes.len())).unwrap();
+    let mut extra = Vec::with_capacity(4_usize.saturating_add(usize::from(data_size)));
+    extra.extend_from_slice(&0x7075_u16.to_le_bytes());
+    extra.extend_from_slice(&data_size.to_le_bytes());
+    extra.push(1);
+    extra.extend_from_slice(&name_crc.to_le_bytes());
+    extra.extend_from_slice(unicode_bytes);
+    extra
+}
+
+#[test]
+fn reader_decodes_cp850_windows_filenames_and_prefers_verified_info_zip_unicode_path() {
+    let cp850_termo = b"Termo de Refer\x88ncia.pdf";
+    let windows_zip = build_zip_with_extra(cp850_termo, b"%PDF-termo", 0, 0x0014, &[]);
+    let parsed = read_zip(&windows_zip).unwrap();
+    assert!(!parsed.is_recovered());
+    assert_eq!(
+        parsed.entry(0).unwrap().name(),
+        "Termo de Refer\u{ea}ncia.pdf"
+    );
+    assert_eq!(
+        parsed.read_by_name("Termo de Refer\u{ea}ncia.pdf").unwrap(),
+        b"%PDF-termo"
+    );
+
+    let cp850_pt = b"Declara\x87\xc6o_\xe0rg\xc6o_N\xa701.pdf";
+    let ntfs_zip = build_zip_with_extra(cp850_pt, b"%PDF-ntfs", 0, 0x0A14, &[]);
+    let parsed_ntfs = read_zip(&ntfs_zip).unwrap();
+    assert_eq!(
+        parsed_ntfs.entry(0).unwrap().name(),
+        "Declara\u{e7}\u{e3}o_\u{d3}rg\u{e3}o_N\u{ba}01.pdf"
+    );
+
+    let unix_utf8_name = "Termo de Refer\u{ea}ncia.pdf".as_bytes();
+    let unix_zip = build_zip_with_extra(unix_utf8_name, b"%PDF-unix", 0, 0x0314, &[]);
+    let parsed_unix = read_zip(&unix_zip).unwrap();
+    assert_eq!(
+        parsed_unix.entry(0).unwrap().name(),
+        "Termo de Refer\u{ea}ncia.pdf"
+    );
+
+    let verified_extra = build_unicode_path_extra(
+        "Termo de Refer\u{ea}ncia \u{2014} Edital.pdf",
+        crc32(cp850_termo),
+    );
+    let unicode_extra_zip =
+        build_zip_with_extra(cp850_termo, b"%PDF-unicode", 0, 0x0014, &verified_extra);
+    let parsed_unicode = read_zip(&unicode_extra_zip).unwrap();
+    assert_eq!(
+        parsed_unicode.entry(0).unwrap().name(),
+        "Termo de Refer\u{ea}ncia \u{2014} Edital.pdf"
+    );
+
+    let bad_crc_extra =
+        build_unicode_path_extra("Ignored Because CRC Mismatch.pdf", crc32(cp850_termo) ^ 1);
+    let fallback_zip =
+        build_zip_with_extra(cp850_termo, b"%PDF-fallback", 0, 0x0014, &bad_crc_extra);
+    let parsed_fallback = read_zip(&fallback_zip).unwrap();
+    assert_eq!(
+        parsed_fallback.entry(0).unwrap().name(),
+        "Termo de Refer\u{ea}ncia.pdf"
+    );
+}
+
+#[test]
+fn junk_path_filter_catches_macos_metadata_without_false_positives() {
+    assert!(is_archive_junk_path("__MACOSX/"));
+    assert!(is_archive_junk_path("__MACOSX/Termo.pdf"));
+    assert!(is_archive_junk_path("anexos/__MACOSX/._Termo.pdf"));
+    assert!(is_archive_junk_path("._Termo.pdf"));
+    assert!(is_archive_junk_path("anexos/._Termo.pdf"));
+    assert!(is_archive_junk_path(".DS_Store"));
+    assert!(is_archive_junk_path("anexos/.DS_Store"));
+    assert!(is_archive_junk_path("anexos\\.DS_Store"));
+
+    assert!(!is_archive_junk_path("relatorio._final.docx"));
+    assert!(!is_archive_junk_path("v1._anexo.pdf"));
+    assert!(!is_archive_junk_path("anexos/v1._anexo.pdf"));
+    assert!(!is_archive_junk_path("Termo de Refer\u{ea}ncia.pdf"));
+    assert!(!is_archive_junk_path("anexos/.DS_Store.bak"));
+    assert!(!is_archive_junk_path("my__MACOSX_notes.txt"));
+}
+
+#[test]
+fn read_zip_recovering_recovers_complete_verified_entries_from_truncated_downloads() {
+    let first_payload = b"%PDF-1.7 edital completo\n".repeat(40);
+    let second_payload = b"planilha de precos licitei\n".repeat(60);
+    let third_payload = b"anexo truncado durante o download do portal\n".repeat(80);
+    let intact = write_zip(&[
+        ZipEntryInput::new("edital.pdf", &first_payload).with_compression(CompressionMode::Store),
+        ZipEntryInput::new("planilha.csv", &second_payload)
+            .with_compression(CompressionMode::Deflate),
+        ZipEntryInput::new("anexo_truncado.txt", &third_payload)
+            .with_compression(CompressionMode::Store),
+    ])
+    .unwrap();
+
+    let intact_opened = read_zip_recovering(&intact).unwrap();
+    assert!(!intact_opened.is_recovered());
+    assert_eq!(intact_opened.len(), 3);
+
+    let full_archive = read_zip(&intact).unwrap();
+    let third_offset =
+        usize::try_from(full_archive.entry(2).unwrap().local_header_offset()).unwrap();
+    let cut_mid_third = third_offset.saturating_add(45);
+    let truncated = &intact[..cut_mid_third];
+
+    assert_eq!(
+        read_zip(truncated).unwrap_err().code(),
+        ZipErrorCode::InvalidEocd
+    );
+
+    let recovered = read_zip_recovering(truncated).unwrap();
+    assert!(recovered.is_recovered());
+    assert_eq!(recovered.len(), 2);
+    assert_eq!(recovered.read_by_name("edital.pdf").unwrap(), first_payload);
+    assert_eq!(
+        recovered.read_by_name("planilha.csv").unwrap(),
+        second_payload
+    );
+
+    let encrypted_spec = RawEntrySpec {
+        flags: FLAG_UTF8 | 0x0001,
+        ..RawEntrySpec::stored(b"secret.pdf", b"ciphertext")
+    };
+    let with_encrypted = build_raw_zip(&[
+        encrypted_spec,
+        RawEntrySpec::stored(b"public.pdf", b"%PDF-public"),
+    ]);
+    let truncated_encrypted = &with_encrypted[..with_encrypted.len().saturating_sub(25)];
+    let recovered_unencrypted = read_zip_recovering(truncated_encrypted).unwrap();
+    assert!(recovered_unencrypted.is_recovered());
+    assert_eq!(recovered_unencrypted.len(), 1);
+    assert_eq!(
+        recovered_unencrypted.read_by_name("public.pdf").unwrap(),
+        b"%PDF-public"
+    );
+
+    let zero_complete = &intact[..20];
+    assert_eq!(
+        read_zip_recovering(zero_complete).unwrap_err().code(),
+        ZipErrorCode::TruncatedArchive
+    );
+
+    let traversal_zip = build_raw_zip(&[RawEntrySpec::stored(b"../evil.pdf", b"evil")]);
+    let truncated_traversal = &traversal_zip[..traversal_zip.len().saturating_sub(25)];
+    assert_eq!(
+        read_zip_recovering(truncated_traversal).unwrap_err().code(),
+        ZipErrorCode::UnsafePath
+    );
+
+    let tight_limits = ZipLimits {
+        max_entries: 1,
+        ..ZipLimits::default()
+    };
+    assert_eq!(
+        read_zip_recovering_with_limits(truncated, tight_limits)
+            .unwrap_err()
+            .code(),
+        ZipErrorCode::LimitExceeded
+    );
 }

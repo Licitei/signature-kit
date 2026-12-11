@@ -9,4 +9,3 @@ filters::proofs::packed_samples_round_trip_and_leave_neighbours_alone
 filters::proofs::ascii_hex_output_respects_its_budget
 filters::proofs::run_length_output_respects_its_budget
 filters::proofs::ascii85_full_groups_decode_to_big_endian_words
-inflate::proofs::bit_reader_returns_bits_lsb_first_and_never_overreads

@@ -21,6 +21,7 @@ tools = []
 
 [dependencies]
 signature-kit-crypto = { path = "../crypto" }
+signature-kit-flate = { path = "../flate" }
 signature-kit-font = { path = "../font" }
 
 [dev-dependencies]

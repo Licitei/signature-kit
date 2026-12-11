@@ -43,16 +43,16 @@ variant_inputs() {
   find crates/wasm/src -type f
   case "$1" in
     signature-kit.wasm)
-      printf '%s\n' crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/zip/Cargo.toml
-      find crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/zip/src -type f
+      printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/zip/Cargo.toml
+      find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/zip/src -type f
       ;;
     signature-kit-signing.wasm)
-      printf '%s\n' crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/compose/Cargo.toml crates/zip/Cargo.toml
-      find crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/compose/src crates/compose/data crates/zip/src -type f
+      printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/compose/Cargo.toml crates/zip/Cargo.toml
+      find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/compose/src crates/compose/data crates/zip/src -type f
       ;;
     compose.wasm|compose-full.wasm|compose-art.wasm)
-      printf '%s\n' crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/compose/Cargo.toml
-      find crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/compose/src crates/compose/data -type f
+      printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/compose/Cargo.toml
+      find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/compose/src crates/compose/data -type f
       ;;
     codecs.wasm)
       printf '%s\n' crates/cms/Cargo.toml crates/crypto/Cargo.toml crates/der/Cargo.toml crates/pkcs12/Cargo.toml crates/x509/Cargo.toml

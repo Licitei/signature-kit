@@ -1,9 +1,9 @@
 use crate::crc32::crc32;
 use crate::error::{ZipError, ZipErrorCode, ZipResult};
-use crate::flate::deflate_raw;
 use crate::path::{DEFAULT_MAX_SANITIZED_NAME_BYTES, EntryNameDeduplicator, rfind_ascii};
 use crate::time::DosDateTime;
 use alloc::borrow::Cow;
+use signature_kit_flate::deflate_raw;
 
 pub(crate) const LFH_SIGNATURE: u32 = 0x0403_4B50;
 pub(crate) const CDFH_SIGNATURE: u32 = 0x0201_4B50;
