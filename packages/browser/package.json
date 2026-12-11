@@ -55,6 +55,10 @@
     "./signing-worker-server": {
       "types": "./dist/signing-worker-server.d.ts",
       "import": "./dist/signing-worker-server.js"
+    },
+    "./vision": {
+      "types": "./dist/vision.d.ts",
+      "import": "./dist/vision.js"
     }
   },
   "publishConfig": {

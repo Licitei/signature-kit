@@ -175,6 +175,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "signature-kit-vision"
+version = "0.0.0"
+dependencies = [
+ "signature-kit-crypto",
+]
+
+[[package]]
 name = "signature-kit-wasm"
 version = "0.0.0"
 dependencies = [
