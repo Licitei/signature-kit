@@ -148,6 +148,30 @@ impl<'data> Certificate<'data> {
             None => Extensions::default(),
         };
         fields.finish()?;
+        let is_ca = extensions
+            .basic_constraints
+            .is_some_and(|constraints| constraints.ca);
+        if subject.is_empty()
+            && extensions
+                .find(&oids::SUBJECT_ALT_NAME)
+                .is_none_or(|extension| !extension.critical)
+        {
+            return Err(Error::x509(
+                "Empty subject requires a critical SubjectAltName extension",
+            ));
+        }
+        if !is_ca
+            && extensions
+                .key_usage
+                .is_some_and(|usage| usage.contains(KeyUsageBit::KeyCertSign))
+        {
+            return Err(Error::x509("keyCertSign requires BasicConstraints cA=TRUE"));
+        }
+        if !is_ca && extensions.find(&oids::NAME_CONSTRAINTS).is_some() {
+            return Err(Error::x509(
+                "NameConstraints is only permitted in CA certificates",
+            ));
+        }
         Ok(Self {
             extensions,
             issuer,

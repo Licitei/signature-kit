@@ -950,3 +950,120 @@ fn reader_opens_python_zipfile_archives() {
         b"streamed zip64 with data descriptor\n".repeat(50)
     );
 }
+
+#[test]
+fn reader_rejects_fifield_overlapping_local_header_zip_bomb_before_inflating() {
+    let kernel_plain = vec![0x61_u8; 0x0001_0000];
+    let kernel_zip = write_zip(&[
+        ZipEntryInput::new("k.txt", &kernel_plain).with_compression(CompressionMode::Deflate)
+    ])
+    .unwrap();
+    let kernel_archive = ZipArchive::open(&kernel_zip, ZipLimits::default()).unwrap();
+    let kernel_meta = kernel_archive.entry(0).unwrap();
+    let kernel_data_start = 30_usize.saturating_add(kernel_meta.name().len());
+    let kernel_comp_len = usize::try_from(kernel_meta.compressed_size()).unwrap();
+    let kernel_deflate = &kernel_zip[kernel_data_start..kernel_data_start + kernel_comp_len];
+
+    let file_count = 8_usize;
+    let names: Vec<String> = (0..file_count)
+        .map(|idx| format!("f{idx:02}.txt"))
+        .collect();
+    let lfh_sizes: Vec<usize> = names
+        .iter()
+        .map(|name| 30_usize.saturating_add(name.len()))
+        .collect();
+
+    let mut offsets = Vec::with_capacity(file_count);
+    let mut cursor = 0_usize;
+    for (idx, &size) in lfh_sizes.iter().enumerate() {
+        offsets.push(cursor);
+        cursor = cursor.saturating_add(size);
+        if idx + 1 < file_count {
+            cursor = cursor.saturating_add(5);
+        }
+    }
+    let kernel_offset = cursor;
+    let data_end = kernel_offset.saturating_add(kernel_deflate.len());
+
+    let mut body = Vec::with_capacity(data_end);
+    let mut comp_sizes = Vec::with_capacity(file_count);
+    let mut uncomp_sizes = Vec::with_capacity(file_count);
+    let mut crcs = Vec::with_capacity(file_count);
+
+    for idx in 0..file_count {
+        let data_start = offsets[idx].saturating_add(lfh_sizes[idx]);
+        let comp_size = data_end.saturating_sub(data_start);
+        comp_sizes.push(comp_size);
+        let quoted_bytes: usize = ((idx + 1)..file_count)
+            .map(|next_idx| lfh_sizes[next_idx])
+            .sum();
+        uncomp_sizes.push(quoted_bytes.saturating_add(kernel_plain.len()));
+        crcs.push(kernel_meta.crc32());
+    }
+
+    for idx in 0..file_count {
+        let name = names[idx].as_bytes();
+        body.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+        body.extend_from_slice(&20_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&8_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&crcs[idx].to_le_bytes());
+        body.extend_from_slice(&u32::try_from(comp_sizes[idx]).unwrap().to_le_bytes());
+        body.extend_from_slice(&u32::try_from(uncomp_sizes[idx]).unwrap().to_le_bytes());
+        body.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(name);
+        if idx + 1 < file_count {
+            let quote_len = u16::try_from(lfh_sizes[idx + 1]).unwrap();
+            let nlen = !quote_len;
+            body.push(0x00);
+            body.extend_from_slice(&quote_len.to_le_bytes());
+            body.extend_from_slice(&nlen.to_le_bytes());
+        }
+    }
+    body.extend_from_slice(kernel_deflate);
+    assert_eq!(body.len(), data_end);
+
+    let cd_offset = body.len();
+    for idx in 0..file_count {
+        let name = names[idx].as_bytes();
+        body.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        body.extend_from_slice(&20_u16.to_le_bytes());
+        body.extend_from_slice(&20_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&8_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&crcs[idx].to_le_bytes());
+        body.extend_from_slice(&u32::try_from(comp_sizes[idx]).unwrap().to_le_bytes());
+        body.extend_from_slice(&u32::try_from(uncomp_sizes[idx]).unwrap().to_le_bytes());
+        body.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&0_u32.to_le_bytes());
+        body.extend_from_slice(&u32::try_from(offsets[idx]).unwrap().to_le_bytes());
+        body.extend_from_slice(name);
+    }
+    let cd_size = body.len().saturating_sub(cd_offset);
+    body.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+    body.extend_from_slice(&0_u16.to_le_bytes());
+    body.extend_from_slice(&0_u16.to_le_bytes());
+    body.extend_from_slice(&u16::try_from(file_count).unwrap().to_le_bytes());
+    body.extend_from_slice(&u16::try_from(file_count).unwrap().to_le_bytes());
+    body.extend_from_slice(&u32::try_from(cd_size).unwrap().to_le_bytes());
+    body.extend_from_slice(&u32::try_from(cd_offset).unwrap().to_le_bytes());
+    body.extend_from_slice(&0_u16.to_le_bytes());
+
+    let permissive = ZipLimits {
+        max_compression_ratio: None,
+        max_entry_uncompressed_bytes: u64::MAX,
+        max_total_uncompressed_bytes: u64::MAX,
+        ..ZipLimits::default()
+    };
+    let err = ZipArchive::open(&body, permissive).unwrap_err();
+    assert_eq!(err.code(), ZipErrorCode::OverlappingEntries);
+}
