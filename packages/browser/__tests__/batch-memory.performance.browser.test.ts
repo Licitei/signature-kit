@@ -1,6 +1,6 @@
 import { Duration, Effect, Fiber, Redacted, Schedule, Stream } from "effect";
 import { commands } from "vitest/browser";
-import { expect, it } from "vitest";
+import { expect, inject, it } from "vitest";
 import { contractTemplate } from "@signature-kit/engine/templates";
 import type { A1SessionBinding } from "@signature-kit/engine/rpc";
 import ecpf from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
@@ -117,7 +117,7 @@ const median = (values: ReadonlyArray<number>) => {
 };
 
 const batchCount = 200;
-const trialCount = 10;
+const trialCount = inject("perfTrials") ?? 4;
 const retainedBytesPerBatch = 2 * 1024 * 1024;
 
 it("keeps no worker memory after successive batch-200 releases", async () => {

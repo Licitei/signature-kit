@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, layer } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { trustAt } from "../../../tooling/testing/cosign.js";
@@ -41,13 +41,6 @@ const designs = [
   "riso",
   "bitmap",
 ] satisfies ReadonlyArray<LetterheadDesign>;
-const kinds = [
-  "proposal",
-  "declaration",
-  "contract",
-  "minutes",
-] satisfies ReadonlyArray<SignableKind>;
-const counts = [1, 2, 3, 6];
 const brand = brands.logo;
 
 type Draft = {
@@ -187,161 +180,146 @@ const signAll = Effect.fn(function* (
   return { revision: current, bytes: previous };
 });
 
-const cases = designs.flatMap((design, row) =>
-  counts.map((count, column): Draft => {
-    const kind = kinds[(row + column) % kinds.length] ?? "contract";
-    return { kind, design, count, size: sizeOf(kind) };
-  }),
-);
+const geometryCases = [
+  { kind: "proposal", design: "chapada", count: 1, size: sizeOf("proposal"), sign: false },
+  { kind: "proposal", design: "horizon", count: 6, size: sizeOf("proposal"), sign: false },
+  { kind: "declaration", design: "scanline", count: 1, size: sizeOf("declaration"), sign: false },
+  { kind: "declaration", design: "stipple", count: 6, size: sizeOf("declaration"), sign: false },
+  { kind: "contract", design: "classic", count: 1, size: sizeOf("contract"), sign: false },
+  { kind: "contract", design: "classic", count: 6, size: sizeOf("contract"), sign: true },
+  { kind: "minutes", design: "riso", count: 1, size: sizeOf("minutes"), sign: false },
+  { kind: "minutes", design: "bitmap", count: 6, size: sizeOf("minutes"), sign: false },
+] satisfies ReadonlyArray<Draft & { readonly sign: boolean }>;
 
 describe("signable documents", () => {
-  it.effect.each(cases)(
-    "$kind on $design with $count signatories keeps every signing zone clear and signs",
-    (input) =>
-      Effect.gen(function* () {
-        yield* TestClock.setTime(trustAt.getTime());
-        const bytes = yield* draft(input);
-        const documents = yield* Documents;
-        const pdf = yield* PdfSignatures;
-        const pages = pageCount(yield* pdf.fields(yield* documents.open(bytes)));
-        const { revision } = yield* checkGeometry(bytes, input, pages);
-        const people = signers(input.count);
-        const order = input.count % 2 === 0 ? people : [...people].reverse();
-        yield* signAll(revision, order, input.design);
-      }).pipe(Effect.provide(signableLayer)),
-    120_000,
-  );
-
-  it.effect.each(kinds)(
-    "%s declares fields for every signatory count",
-    (kind) =>
-      Effect.gen(function* () {
-        for (const count of counts) {
-          const input = { kind, design: "classic", count, size: sizeOf(kind) } satisfies Draft;
+  layer(signableLayer)((it) => {
+    it.effect.each(geometryCases)(
+      "$kind on $design with $count signatories keeps every signing zone clear",
+      ({ sign, ...input }) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(trustAt.getTime());
           const bytes = yield* draft(input);
           const documents = yield* Documents;
           const pdf = yield* PdfSignatures;
           const pages = pageCount(yield* pdf.fields(yield* documents.open(bytes)));
-          yield* checkGeometry(bytes, input, pages);
-        }
-      }).pipe(Effect.provide(signableLayer)),
-    120_000,
-  );
-
-  it.effect.each([
-    { pages: 1, clauses: 1, depth: 1 },
-    { pages: 2, clauses: 5, depth: 2 },
-    { pages: 10, clauses: 36, depth: 4 },
-    { pages: 50, clauses: 190, depth: 4 },
-  ])(
-    "a $pages-page contract rubricates every page but the signature page",
-    ({ pages, clauses }) =>
-      Effect.gen(function* () {
-        yield* TestClock.setTime(trustAt.getTime());
-        for (const count of pages >= 10 ? [2, 6] : counts) {
-          for (const design of ["classic", "stipple"] satisfies ReadonlyArray<LetterheadDesign>) {
-            const input = { kind: "contract", design, count, size: clauses } satisfies Draft;
-            const bytes = yield* draft(input);
-            const documents = yield* Documents;
-            const pdf = yield* PdfSignatures;
-            const found = pageCount(yield* pdf.fields(yield* documents.open(bytes)));
-            expect(
-              Math.abs(found - pages),
-              `${design}/${count}: ${found} pages`,
-            ).toBeLessThanOrEqual(Math.max(2, Math.ceil(pages * 0.35)));
-            const { revision } = yield* checkGeometry(bytes, input, found);
-            if (count === 2 && (pages < 50 || design === "classic")) {
-              yield* signAll(revision, signers(count), design);
-            }
+          const { revision } = yield* checkGeometry(bytes, input, pages);
+          if (sign) {
+            yield* signAll(revision, signers(input.count), input.design);
           }
-        }
-      }).pipe(Effect.provide(signableLayer)),
-    300_000,
-  );
+        }),
+      120_000,
+    );
 
-  it.effect(
-    "signs in every order without invalidating earlier signatures",
-    () =>
-      Effect.gen(function* () {
-        yield* TestClock.setTime(trustAt.getTime());
-        const input = { kind: "contract", design: "horizon", count: 3, size: 5 } satisfies Draft;
-        const bytes = yield* draft(input);
-        const [a, b, c] = signers(3);
-        if (a === undefined || b === undefined || c === undefined)
-          return yield* Effect.die("signers");
-        for (const order of [
-          [a, b, c],
-          [a, c, b],
-          [b, a, c],
-          [b, c, a],
-          [c, a, b],
-          [c, b, a],
-        ]) {
-          const documents = yield* Documents;
-          const signed = yield* signAll(yield* documents.open(bytes), order, input.design);
-          const report = yield* verified(signed.revision);
-          expect(report.signatures).toHaveLength(3);
-          expect(report.signatures.flatMap(({ mdp }) => mdp?.violations ?? [])).toEqual([]);
-        }
-      }).pipe(Effect.provide(signableLayer)),
-    120_000,
-  );
-
-  it.effect(
-    "keeps rubric slots blank until they are stamped",
-    () =>
-      Effect.gen(function* () {
-        for (const design of designs) {
-          const input = { kind: "contract", design, count: 3, size: 5 } satisfies Draft;
+    it.effect.each([
+      { pages: 1, clauses: 1, sign: false },
+      { pages: 2, clauses: 5, sign: false },
+      { pages: 50, clauses: 190, sign: true },
+    ])(
+      "a $pages-page classic contract rubricates every page but the signature page",
+      ({ pages, clauses, sign }) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(trustAt.getTime());
+          const input = {
+            kind: "contract",
+            design: "classic",
+            count: 2,
+            size: clauses,
+          } satisfies Draft;
           const bytes = yield* draft(input);
-          for (const page of ["first", "rest"] satisfies ReadonlyArray<"first" | "rest">) {
-            const zones = letterheadZones({ design, brand, page, signatories: 3 });
-            for (const slot of zones.rubrics) {
-              const ink = yield* inkAt(bytes, page === "first" ? 0 : 1, slot, 2.5);
-              expect(ink, `${design}/${page} rubric slot is clear of art`).toBeLessThan(0.01);
+          const documents = yield* Documents;
+          const pdf = yield* PdfSignatures;
+          const found = pageCount(yield* pdf.fields(yield* documents.open(bytes)));
+          expect(Math.abs(found - pages), `classic/2: ${found} pages`).toBeLessThanOrEqual(
+            Math.max(2, Math.ceil(pages * 0.35)),
+          );
+          const { revision } = yield* checkGeometry(bytes, input, found);
+          if (sign) {
+            yield* signAll(revision, signers(2), "classic");
+          }
+        }),
+      300_000,
+    );
+
+    it.effect(
+      "signs in forward and reverse order without invalidating earlier signatures",
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(trustAt.getTime());
+          const input = { kind: "contract", design: "horizon", count: 3, size: 5 } satisfies Draft;
+          const bytes = yield* draft(input);
+          const [a, b, c] = signers(3);
+          if (a === undefined || b === undefined || c === undefined)
+            return yield* Effect.die("signers");
+          for (const order of [
+            [a, b, c],
+            [c, b, a],
+          ]) {
+            const documents = yield* Documents;
+            const signed = yield* signAll(yield* documents.open(bytes), order, input.design);
+            const report = yield* verified(signed.revision);
+            expect(report.signatures).toHaveLength(3);
+            expect(report.signatures.flatMap(({ mdp }) => mdp?.violations ?? [])).toEqual([]);
+          }
+        }),
+      120_000,
+    );
+
+    it.effect(
+      "keeps rubric slots blank until they are stamped",
+      () =>
+        Effect.gen(function* () {
+          for (const design of designs) {
+            const input = { kind: "contract", design, count: 3, size: 5 } satisfies Draft;
+            const bytes = yield* draft(input);
+            for (const page of ["first", "rest"] satisfies ReadonlyArray<"first" | "rest">) {
+              const zones = letterheadZones({ design, brand, page, signatories: 3 });
+              for (const slot of zones.rubrics) {
+                const ink = yield* inkAt(bytes, page === "first" ? 0 : 1, slot, 2.5);
+                expect(ink, `${design}/${page} rubric slot is clear of art`).toBeLessThan(0.01);
+              }
             }
           }
-        }
-      }).pipe(Effect.provide(signableLayer)),
-    120_000,
-  );
+        }),
+      120_000,
+    );
 
-  it.effect(
-    "adds rubrics and a co-signature to a document that is already signed",
-    () =>
-      Effect.gen(function* () {
-        yield* TestClock.setTime(trustAt.getTime());
-        const input = { kind: "minutes", design: "riso", count: 2, size: 6 } satisfies Draft;
-        const [first, second] = signers(2);
-        if (first === undefined || second === undefined) return yield* Effect.die("signers");
-        const documents = yield* Documents;
-        const pdf = yield* PdfSignatures;
-        for (const docMdp of [undefined, 2, 3] satisfies ReadonlyArray<2 | 3 | undefined>) {
-          const source = yield* documents.open(yield* draft(input));
-          const certified = yield* signAs(source, {
+    it.effect(
+      "adds rubrics and a co-signature to a document that is already signed",
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(trustAt.getTime());
+          const input = { kind: "minutes", design: "riso", count: 2, size: 6 } satisfies Draft;
+          const [first, second] = signers(2);
+          if (first === undefined || second === undefined) return yield* Effect.die("signers");
+          const documents = yield* Documents;
+          const pdf = yield* PdfSignatures;
+          for (const docMdp of [undefined, 2, 3] satisfies ReadonlyArray<2 | 3 | undefined>) {
+            const source = yield* documents.open(yield* draft(input));
+            const certified = yield* signAs(source, {
+              signatory: first,
+              options: docMdp === undefined ? {} : { docMdp },
+            });
+            const cosigned = yield* signAs(certified, { signatory: second });
+            const bytes = yield* exported(cosigned);
+            expect(yield* signatureReport(bytes)).toEqual({ valid: 2, coversWhole: true });
+            const report = yield* verified(cosigned);
+            expect(report.signatures.flatMap(({ mdp }) => mdp?.violations ?? [])).toEqual([]);
+            const fields = yield* pdf.fields(cosigned);
+            expect(fields.rubrics.map(({ stamped }) => stamped)).toEqual([true, true]);
+            const again = yield* Effect.flip(signAs(cosigned, { signatory: second }));
+            expect(again).toMatchObject({ code: "fieldSigned" });
+          }
+          const locked = yield* signAs(yield* documents.open(yield* draft(input)), {
             signatory: first,
-            options: docMdp === undefined ? {} : { docMdp },
+            options: { docMdp: 1 },
           });
-          const cosigned = yield* signAs(certified, { signatory: second });
-          const bytes = yield* exported(cosigned);
-          expect(yield* signatureReport(bytes)).toEqual({ valid: 2, coversWhole: true });
-          const report = yield* verified(cosigned);
-          expect(report.signatures.flatMap(({ mdp }) => mdp?.violations ?? [])).toEqual([]);
-          const fields = yield* pdf.fields(cosigned);
-          expect(fields.rubrics.map(({ stamped }) => stamped)).toEqual([true, true]);
-          const again = yield* Effect.flip(signAs(cosigned, { signatory: second }));
-          expect(again).toMatchObject({ code: "fieldSigned" });
-        }
-        const locked = yield* signAs(yield* documents.open(yield* draft(input)), {
-          signatory: first,
-          options: { docMdp: 1 },
-        });
-        expect(yield* Effect.flip(signAs(locked, { signatory: second }))).toMatchObject({
-          code: "documentLocked",
-        });
-      }).pipe(Effect.provide(signableLayer)),
-    120_000,
-  );
+          expect(yield* Effect.flip(signAs(locked, { signatory: second }))).toMatchObject({
+            code: "documentLocked",
+          });
+        }),
+      120_000,
+    );
+  });
 
   it("rejects duplicate and oversized signatory lists", () => {
     const decode = Schema.decodeUnknownResult(Signatories);

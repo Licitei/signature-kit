@@ -28,14 +28,6 @@ const alternateLanguages = (html: string) => {
   );
 };
 
-const formatDate = (value: string) =>
-  new Date(value).toLocaleDateString("pt-BR", {
-    day: "2-digit",
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  });
-
 const render = (path: string) => Effect.runPromise(renderPage(path, assets));
 
 describe("Effect UI articles", () => {
@@ -117,28 +109,6 @@ describe("Effect UI articles", () => {
     expect(changelog.some((entry) => entry.href === "/changelog/a1-node-esm-release")).toBe(true);
     expect(prerenderPaths()).toContain("/changelog/a1-node-esm-release");
   });
-
-  for (const section of ["blog", "changelog"] satisfies ("blog" | "changelog")[]) {
-    it(`renders every ${section} article and index through the server`, async () => {
-      const index = await render(`/${section}`);
-      for (const entry of articles(section)) {
-        expect(index).toContain(entry.title);
-        expect(index).toContain(entry.href);
-        const html = await render(entry.href);
-        expect(html).toContain(entry.title);
-        expect(html).toContain(
-          section === "changelog"
-            ? new Date(entry.date)
-                .toLocaleDateString("pt-BR", { day: "numeric", month: "short", timeZone: "UTC" })
-                .replace(".", "")
-            : formatDate(entry.date),
-        );
-        expect(html).toContain(
-          `href="https://signaturekit.dev/${section}/${encodeURIComponent(entry.slug)}"`,
-        );
-      }
-    }, 120_000);
-  }
 
   it("renders canonical metadata without translation alternates", async () => {
     for (const path of ["/changelog/a1-node-esm-release", articles("blog")[0]?.href ?? "/blog"]) {

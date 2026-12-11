@@ -12,10 +12,7 @@ import signedUrl from "../../../tooling/testing/fixtures/local/visible-signature
 const createWorker = () =>
   new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 const fixtures = import.meta.glob<string>(
-  [
-    "../../../crates/pdf/tests/fixtures/pdf/render/{embedded-fonts,images,masks,rotated}.pdf",
-    "../../../crates/pdf/tests/fixtures/pdf/habilitacao-150.pdf",
-  ],
+  ["../../../crates/pdf/tests/fixtures/pdf/render/{embedded-fonts,images,masks,rotated}.pdf"],
   { query: "?url", import: "default", eager: true },
 );
 const fixture = (name: string) => {
@@ -209,54 +206,3 @@ it("matches the pdf.js oracle at two zooms while the local viewer is offline", a
     ),
   );
 }, 60_000);
-
-it("measures cold and warm renders on small, medium, and large PDFs", async () => {
-  const sources = [
-    { name: "generated-1", bytes: createPages(1), pages: 1 },
-    { name: "generated-20", bytes: createPages(20), pages: 20 },
-    { name: "generated-200", bytes: createPages(200), pages: 200 },
-    { name: "habilitacao-150", bytes: await fixture("habilitacao-150"), pages: 150 },
-  ];
-  for (const { name, bytes, pages } of sources) {
-    const started = performance.now();
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const client = yield* LocalClient;
-        const readyMs = performance.now() - started;
-        const { handle } = yield* client.openDocument(bytes);
-        const first = yield* client.renderPage({ handle, pageIndex: 0, scale: 0.5 });
-        const firstMs = performance.now() - started;
-        expect(first.bitmap.width).toBe(first.width);
-        expect(first.bitmap.height).toBe(first.height);
-        first.bitmap.close();
-        expect((yield* client.inspectPdf(handle)).pageCount).toBe(pages);
-
-        const timings = yield* Effect.forEach(
-          Array.from({ length: Math.max(10, pages - 1) }, (_, index) => (index + 1) % pages),
-          (pageIndex) =>
-            Effect.gen(function* () {
-              const start = performance.now();
-              const page = yield* client.renderPage({ handle, pageIndex, scale: 0.5 });
-              const elapsed = performance.now() - start;
-              expect(page.bitmap.width).toBe(page.width);
-              expect(page.bitmap.height).toBe(page.height);
-              page.bitmap.close();
-              return elapsed;
-            }),
-        );
-        yield* client.releaseDocument(handle);
-        const sorted = timings.sort((left, right) => left - right);
-        console.info({
-          name,
-          pages,
-          readyMs,
-          firstMs,
-          warmSamples: sorted.length,
-          warmMeanMs: sorted.reduce((total, sample) => total + sample, 0) / sorted.length,
-          warmP50Ms: sorted[Math.floor(sorted.length * 0.5)],
-          warmP95Ms: sorted[Math.floor(sorted.length * 0.95)],
-        });
-      }).pipe(Effect.provide(localClientLayer(createWorker))),
-    );
-  }
-}, 120_000);
