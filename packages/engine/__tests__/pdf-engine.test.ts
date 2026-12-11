@@ -39,6 +39,7 @@ it.effect("inspects and renders a cropped, rotated document through one cached W
             mediaBox: [0, 0, 220, 160],
             cropBox: [20, 10, 200, 130],
             rotate: 90,
+            userUnit: 1,
           })),
         });
         const first = yield* pdf.renderPage({ handle, pageIndex: 0, scale: 1 });

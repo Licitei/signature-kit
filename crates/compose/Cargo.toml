@@ -20,7 +20,7 @@ typography = []
 
 [dependencies]
 signature-kit-font = { path = "../font" }
-signature-kit-pdf-core = { path = "../pdf" }
+signature-kit-pdf-core = { path = "../pdf", default-features = false }
 
 [lints]
 workspace = true

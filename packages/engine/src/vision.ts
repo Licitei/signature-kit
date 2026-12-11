@@ -224,13 +224,32 @@ const lineOccupiedBy = (lineRect: VisibleRect, obstacles: ReadonlyArray<VisibleR
   });
 };
 
-export const normalizedBoxToPdfRect = (page: PlacementPage, box: NormalizedBox): PlacementBox => {
+const unrotateNormalizedBox = (box: NormalizedBox, orientation: PageOrientation): NormalizedBox => {
+  const u0 = Math.min(box[0], box[2]);
+  const v0 = Math.min(box[1], box[3]);
+  const u1 = Math.max(box[0], box[2]);
+  const v1 = Math.max(box[1], box[3]);
+  return Match.value(orientation).pipe(
+    Match.when(0, (): NormalizedBox => [u0, v0, u1, v1]),
+    Match.when(90, (): NormalizedBox => [v0, 1 - u1, v1, 1 - u0]),
+    Match.when(180, (): NormalizedBox => [1 - u1, 1 - v1, 1 - u0, 1 - v0]),
+    Match.when(270, (): NormalizedBox => [1 - v1, u0, 1 - v0, u1]),
+    Match.exhaustive,
+  );
+};
+
+export const normalizedBoxToPdfRect = (
+  page: PlacementPage,
+  box: NormalizedBox,
+  orientation: PageOrientation = 0,
+): PlacementBox => {
   const resolved = effectivePage(page);
   const { width, height } = pageSize(resolved);
-  const x0 = Math.min(box[0], box[2]) * width;
-  const y0 = Math.min(box[1], box[3]) * height;
-  const x1 = Math.max(box[0], box[2]) * width;
-  const y1 = Math.max(box[1], box[3]) * height;
+  const oriented = unrotateNormalizedBox(box, orientation);
+  const x0 = oriented[0] * width;
+  const y0 = oriented[1] * height;
+  const x1 = oriented[2] * width;
+  const y1 = oriented[3] * height;
   return fromVisible(resolved, [x0, y0, x1, y1]);
 };
 
@@ -310,7 +329,7 @@ export const mergeOcrIntoPlacementContext = (
         : [
             {
               page: ocrPage.pageIndex,
-              rect: normalizedBoxToPdfRect(page, word.box),
+              rect: normalizedBoxToPdfRect(page, word.box, ocrPage.orientation),
               text: word.text,
             },
           ],

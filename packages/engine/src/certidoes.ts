@@ -6,7 +6,7 @@ import type { OcrPageResult } from "./vision.js";
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const IsoDateSchema = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/));
-const CnpjDigitsSchema = Schema.String.check(Schema.isPattern(/^\d{14}$/));
+const CnpjDigitsSchema = Schema.String.check(Schema.isPattern(/^[0-9A-Z]{12}\d{2}$/));
 
 export const CertidaoKindSchema = Schema.Literals([
   "cndFederalPgfn",
@@ -215,23 +215,23 @@ const extractIssuedAt = (normalizedText: string): string | undefined => {
 };
 
 const extractValidCnpj = (text: string): string | undefined => {
-  const formattedRegex = /\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}/g;
+  const formattedRegex = /[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}\/[0-9A-Za-z]{4}-\d{2}/g;
   for (const match of text.matchAll(formattedRegex)) {
-    const digits = match[0].replaceAll(/\D/g, "");
-    if (isValidCnpj(digits)) {
-      return digits;
+    const normalized = match[0].replaceAll(/[^0-9A-Za-z]/g, "").toUpperCase();
+    if (isValidCnpj(normalized)) {
+      return normalized;
     }
   }
   const labeledRegex =
-    /\bcnpj\b[\s:./\-–º°n]*(\d{2}[\s.]?\d{3}[\s.]?\d{3}[\s/]?\d{4}[\s\-–]?\d{2})/gi;
+    /\bcnpj\b[\s:./\-–º°n]*([0-9A-Za-z]{2}[\s.]?[0-9A-Za-z]{3}[\s.]?[0-9A-Za-z]{3}[\s/]?[0-9A-Za-z]{4}[\s\-–]?\d{2})/gi;
   for (const match of text.matchAll(labeledRegex)) {
     const raw = match[1];
     if (raw === undefined) {
       continue;
     }
-    const digits = raw.replaceAll(/\D/g, "");
-    if (isValidCnpj(digits)) {
-      return digits;
+    const normalized = raw.replaceAll(/[^0-9A-Za-z]/g, "").toUpperCase();
+    if (isValidCnpj(normalized)) {
+      return normalized;
     }
   }
   return undefined;
@@ -477,7 +477,7 @@ export const suggestCertidaoFilename = (parts: {
   readonly issuedAt?: string | undefined;
 }): string => {
   const segments: Array<string> = [filenamePrefixForKind(parts.kind)];
-  if (parts.cnpj !== undefined && /^\d{14}$/.test(parts.cnpj)) {
+  if (parts.cnpj !== undefined && /^[0-9A-Z]{12}\d{2}$/.test(parts.cnpj)) {
     segments.push(parts.cnpj);
   }
   if (parts.validUntil !== undefined) {

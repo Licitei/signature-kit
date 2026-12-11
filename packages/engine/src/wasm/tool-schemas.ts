@@ -181,6 +181,198 @@ export const PdfCoreOptimizeResultSchema = Schema.Struct({
 });
 export type PdfCoreOptimizeResult = (typeof PdfCoreOptimizeResultSchema)["Type"];
 
+export const PdfCoreTargetSizeResultSchema = Schema.Struct({
+  achieved: Schema.Boolean,
+  appliedDpi: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  appliedQuality: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+  bytes: Schema.instanceOf(Uint8Array<ArrayBuffer>),
+  finalBytes: optimizeCountSchema,
+  originalBytes: optimizeCountSchema,
+});
+export type PdfCoreTargetSizeResult = (typeof PdfCoreTargetSizeResultSchema)["Type"];
+
+const colorChannelSchema = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
+export const PdfCoreRgbColorSchema = Schema.Struct({
+  red: colorChannelSchema,
+  green: colorChannelSchema,
+  blue: colorChannelSchema,
+});
+export type PdfCoreRgbColor = (typeof PdfCoreRgbColorSchema)["Type"];
+
+export const PdfCorePageNumberPositionSchema = Schema.Literals([
+  "bottomCenter",
+  "bottomLeft",
+  "bottomRight",
+  "topCenter",
+  "topLeft",
+  "topRight",
+]);
+export type PdfCorePageNumberPosition = (typeof PdfCorePageNumberPositionSchema)["Type"];
+
+export const PdfCoreOverlayLayerSchema = Schema.Literals(["above", "behind"]);
+export type PdfCoreOverlayLayer = (typeof PdfCoreOverlayLayerSchema)["Type"];
+
+const overlayPageRangeSchema = Schema.Struct({
+  start: pageIndexSchema,
+  end: pageIndexSchema,
+});
+const overlayPageRangesSchema = Schema.NonEmptyArray(overlayPageRangeSchema);
+
+export const PdfCorePageNumbersOptionsSchema = Schema.Struct({
+  bold: Schema.optional(Schema.Boolean),
+  color: Schema.optional(PdfCoreRgbColorSchema),
+  fontSize: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 4, maximum: 200 }))),
+  format: Schema.optional(Schema.NonEmptyString),
+  margin: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 720 }))),
+  opacity: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 1 }))),
+  pages: Schema.optional(overlayPageRangesSchema),
+  position: Schema.optional(PdfCorePageNumberPositionSchema),
+  skipFirstPage: Schema.optional(Schema.Boolean),
+  startPage: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxUint32 })),
+  ),
+});
+export type PdfCorePageNumbersOptions = (typeof PdfCorePageNumbersOptionsSchema)["Type"];
+
+export const PdfCoreWatermarkOptionsSchema = Schema.Struct({
+  angleDegrees: Schema.optional(
+    Schema.Finite.check(Schema.isBetween({ minimum: -360, maximum: 360 })),
+  ),
+  bold: Schema.optional(Schema.Boolean),
+  color: Schema.optional(PdfCoreRgbColorSchema),
+  fontSize: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 4, maximum: 500 }))),
+  layer: Schema.optional(PdfCoreOverlayLayerSchema),
+  opacity: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 1 }))),
+  pages: Schema.optional(overlayPageRangesSchema),
+  text: Schema.NonEmptyString,
+  tiled: Schema.optional(Schema.Boolean),
+});
+export type PdfCoreWatermarkOptions = (typeof PdfCoreWatermarkOptionsSchema)["Type"];
+
+export const PdfCoreOverlayOptionsSchema = Schema.Struct({
+  invalidateSignatures: Schema.optional(Schema.Boolean),
+  pageNumbers: Schema.optional(PdfCorePageNumbersOptionsSchema),
+  watermark: Schema.optional(PdfCoreWatermarkOptionsSchema),
+});
+export type PdfCoreOverlayOptions = (typeof PdfCoreOverlayOptionsSchema)["Type"];
+
+export const PdfCorePageRedactionSchema = Schema.Struct({
+  pageIndex: pageIndexSchema,
+  rects: Schema.Array(PdfCoreBoxSchema),
+});
+export type PdfCorePageRedaction = (typeof PdfCorePageRedactionSchema)["Type"];
+
+export const PdfCoreRedactionRequestSchema = Schema.Struct({
+  fillColor: Schema.optional(
+    Schema.Tuple([colorChannelSchema, colorChannelSchema, colorChannelSchema]),
+  ),
+  invalidateSignatures: Schema.optional(Schema.Boolean),
+  label: Schema.optional(Schema.String),
+  stripMetadata: Schema.optional(Schema.Boolean),
+  targets: Schema.Array(PdfCorePageRedactionSchema),
+});
+export type PdfCoreRedactionRequest = (typeof PdfCoreRedactionRequestSchema)["Type"];
+
+export const PdfCoreRedactionReportSchema = Schema.Struct({
+  bytes: Schema.instanceOf(Uint8Array<ArrayBuffer>),
+  redactedImageOps: optimizeCountSchema,
+  redactedPages: optimizeCountSchema,
+  redactedTextOps: optimizeCountSchema,
+});
+export type PdfCoreRedactionReport = (typeof PdfCoreRedactionReportSchema)["Type"];
+
+export const PdfCoreOcrLayerWordSchema = Schema.Struct({
+  rect: PdfCoreBoxSchema,
+  text: Schema.String,
+});
+export type PdfCoreOcrLayerWord = (typeof PdfCoreOcrLayerWordSchema)["Type"];
+
+export const PdfCoreOcrLayerPageSchema = Schema.Struct({
+  pageIndex: pageIndexSchema,
+  words: Schema.Array(PdfCoreOcrLayerWordSchema),
+});
+export type PdfCoreOcrLayerPage = (typeof PdfCoreOcrLayerPageSchema)["Type"];
+
+export const PdfCoreOcrLayerPagesSchema = Schema.Array(PdfCoreOcrLayerPageSchema);
+export type PdfCoreOcrLayerPages = (typeof PdfCoreOcrLayerPagesSchema)["Type"];
+
+export const PdfCoreOcrLayerOptionsSchema = Schema.Struct({
+  invalidateSignatures: Schema.optional(Schema.Boolean),
+});
+export type PdfCoreOcrLayerOptions = (typeof PdfCoreOcrLayerOptionsSchema)["Type"];
+
+export const PdfCoreDiffOptionsSchema = Schema.Struct({
+  checkVisual: Schema.optional(Schema.Boolean),
+  pixelTolerance: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 }))),
+  renderScale: Schema.optional(
+    Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(16)),
+  ),
+});
+export type PdfCoreDiffOptions = (typeof PdfCoreDiffOptionsSchema)["Type"];
+
+export const PdfCoreDiffChangeKindSchema = Schema.Literals(["added", "modified", "removed"]);
+export type PdfCoreDiffChangeKind = (typeof PdfCoreDiffChangeKindSchema)["Type"];
+
+export const PdfCoreTextDiffChangeSchema = Schema.Struct({
+  hasNumericChange: Schema.Boolean,
+  kind: PdfCoreDiffChangeKindSchema,
+  leftText: Schema.optional(Schema.String),
+  rightText: Schema.optional(Schema.String),
+});
+export type PdfCoreTextDiffChange = (typeof PdfCoreTextDiffChangeSchema)["Type"];
+
+export const PdfCorePageDiffStatusSchema = Schema.Literals([
+  "identical",
+  "textChanged",
+  "visualOnlyChanged",
+  "textAndVisualChanged",
+  "addedPage",
+  "removedPage",
+]);
+export type PdfCorePageDiffStatus = (typeof PdfCorePageDiffStatusSchema)["Type"];
+
+export const PdfCorePageDiffSchema = Schema.Struct({
+  changedRegions: Schema.Array(PdfCoreBoxSchema),
+  pageIndex: pageIndexSchema,
+  status: PdfCorePageDiffStatusSchema,
+  textChanges: Schema.Array(PdfCoreTextDiffChangeSchema),
+  visualDiffRatio: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type PdfCorePageDiff = (typeof PdfCorePageDiffSchema)["Type"];
+
+export const PdfCoreDiffReportSchema = Schema.Struct({
+  identical: Schema.Boolean,
+  leftPages: pageIndexSchema,
+  pages: Schema.Array(PdfCorePageDiffSchema),
+  rightPages: pageIndexSchema,
+});
+export type PdfCoreDiffReport = (typeof PdfCoreDiffReportSchema)["Type"];
+
+export const PdfCoreSanitizeOptionsSchema = Schema.Struct({
+  invalidateSignatures: Schema.optional(Schema.Boolean),
+  stripActions: Schema.optional(Schema.Boolean),
+  stripAttachments: Schema.optional(Schema.Boolean),
+  stripHiddenText: Schema.optional(Schema.Boolean),
+  stripJavascript: Schema.optional(Schema.Boolean),
+  stripMetadata: Schema.optional(Schema.Boolean),
+});
+export type PdfCoreSanitizeOptions = (typeof PdfCoreSanitizeOptionsSchema)["Type"];
+
+export const PdfCoreSanitizeStatsSchema = Schema.Struct({
+  actionsRemoved: optimizeCountSchema,
+  attachmentsRemoved: optimizeCountSchema,
+  hiddenTextOpsRemoved: optimizeCountSchema,
+  javascriptRemoved: optimizeCountSchema,
+  metadataRemoved: optimizeCountSchema,
+});
+export type PdfCoreSanitizeStats = (typeof PdfCoreSanitizeStatsSchema)["Type"];
+
+export const PdfCoreSanitizeResultSchema = Schema.Struct({
+  bytes: Schema.instanceOf(Uint8Array<ArrayBuffer>),
+  stats: PdfCoreSanitizeStatsSchema,
+});
+export type PdfCoreSanitizeResult = (typeof PdfCoreSanitizeResultSchema)["Type"];
+
 export const PDF_CORE_MAX_LAZY_BYTES = 512 * 1024 * 1024;
 export const PdfCoreLazyOptionsSchema = Schema.Struct({
   allowFullRead: Schema.optional(Schema.Boolean),
@@ -220,6 +412,7 @@ export const PdfCoreDocumentPageSchema = Schema.Struct({
   mediaBox: PdfCoreBoxSchema,
   cropBox: PdfCoreBoxSchema,
   rotate: Schema.Int,
+  userUnit: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
   annotationCount: byteOffsetSchema,
 });
 export type PdfCoreDocumentPage = (typeof PdfCoreDocumentPageSchema)["Type"];

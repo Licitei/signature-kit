@@ -19,7 +19,12 @@ import {
   PdfCoreSignatureFailureSchema,
   ZipErrorCodeSchema,
 } from "../../src/wasm/config.js";
-import { MAX_PDF_CORE_PAGE_SIDE, PdfCoreTextLayerSchema } from "../../src/wasm/tool-schemas.js";
+import {
+  MAX_PDF_CORE_PAGE_SIDE,
+  PdfCoreDiffChangeKindSchema,
+  PdfCorePageDiffStatusSchema,
+  PdfCoreTextLayerSchema,
+} from "../../src/wasm/tool-schemas.js";
 
 const source = (path: string) =>
   readFileSync(new URL(`../../../../${path}`, import.meta.url), "utf8");
@@ -82,6 +87,24 @@ const indexCatalogs = [
     decoder: pdfCoreTs,
     schema: "PdfCoreTextLayerSchema",
     variants: source("crates/pdf/src/diagnostics.rs"),
+  },
+  {
+    name: "abi.rs PageDiffStatus → PdfCorePageDiffStatus",
+    rust: abiRs,
+    rustEnum: "PageDiffStatus",
+    literals: PdfCorePageDiffStatusSchema.literals,
+    decoder: pdfCoreTs,
+    schema: "PdfCorePageDiffStatusSchema",
+    variants: source("crates/pdf/src/diff.rs"),
+  },
+  {
+    name: "abi.rs DiffChangeKind → PdfCoreDiffChangeKind",
+    rust: abiRs,
+    rustEnum: "DiffChangeKind",
+    literals: PdfCoreDiffChangeKindSchema.literals,
+    decoder: pdfCoreTs,
+    schema: "PdfCoreDiffChangeKindSchema",
+    variants: source("crates/pdf/src/diff.rs"),
   },
   {
     name: "codecs.rs Hash → HashAlgorithm",

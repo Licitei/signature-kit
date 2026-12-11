@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
-import { Effect, FileSystem, Layer, Result } from "effect";
+import { Effect, FileSystem, Layer, Redacted, Result } from "effect";
+
+import { pageSize, placementContextFrom } from "../../dist/placement.js";
 
 import {
   PdfCoreError,
@@ -19,7 +21,7 @@ import {
 } from "./corpus.ts";
 
 const MAX_SIGNING_WASM_BYTES = 1_072_000;
-const MAX_TOOLS_WASM_BYTES = 1_637_000;
+const MAX_TOOLS_WASM_BYTES = 2_000_000;
 const MAX_COMPOSE_WASM_BYTES = 372_000;
 const MAX_COMPOSE_FULL_WASM_BYTES = 620_000;
 const MAX_COMPOSE_ART_WASM_BYTES = 941_000;
@@ -443,6 +445,28 @@ layer(testLayer)("PdfCore", (it) => {
       expect(tools.byteLength).toBeGreaterThan(signing.byteLength);
       expect(tools.byteLength).toBeLessThanOrEqual(MAX_TOOLS_WASM_BYTES);
       expect(signing.byteLength).toBeLessThanOrEqual(MAX_SIGNING_WASM_BYTES);
+      const signingExports = new Set(
+        WebAssembly.Module.exports(new WebAssembly.Module(new Uint8Array(signing))).map(
+          (entry) => entry.name,
+        ),
+      );
+      const toolsExports = new Set(
+        WebAssembly.Module.exports(new WebAssembly.Module(new Uint8Array(tools))).map(
+          (entry) => entry.name,
+        ),
+      );
+      for (const name of [
+        "pdf_core_optimize",
+        "pdf_core_overlay",
+        "pdf_core_redact",
+        "pdf_core_embed_ocr_text_layer",
+        "pdf_core_decrypt",
+        "pdf_core_diff",
+        "pdf_core_sanitize",
+      ]) {
+        expect(toolsExports.has(name)).toBe(true);
+        expect(signingExports.has(name)).toBe(false);
+      }
       const compose = yield* fileSystem.readFile(composeWasmUrl.pathname);
       expect(compose.byteLength).toBeLessThanOrEqual(MAX_COMPOSE_WASM_BYTES);
       const full = yield* fileSystem.readFile(composeFullWasmUrl.pathname);
@@ -486,6 +510,102 @@ layer(testLayer)("PdfCore", (it) => {
       const error = yield* Effect.flip(core.optimize(readFixture("links.pdf")));
       expect(error.code).toBe(PdfCoreErrorCodeValue.unsupportedFeature);
       expect(error.operation).toBe(PdfCoreOperationValue.optimize);
+
+      const exportNames = WebAssembly.Module.exports(module).map((item) => item.name);
+      for (const toolsOnlyExport of [
+        "pdf_core_overlay",
+        "pdf_core_redact",
+        "pdf_core_embed_ocr_text_layer",
+        "pdf_core_decrypt",
+        "pdf_core_diff",
+        "pdf_core_sanitize",
+      ]) {
+        expect(exportNames).not.toContain(toolsOnlyExport);
+      }
+    }),
+  );
+
+  it.effect("propagates /UserUnit through WASM inspect into PlacementPage and pageSize", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const body = [
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /UserUnit 2.5 >>\nendobj\n",
+      ].join("");
+      const encoder = new TextEncoder();
+      let raw = `%PDF-1.7\n${body}`;
+      const xref = encoder.encode(raw).byteLength;
+      raw += `xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+      const pdf = encoder.encode(raw);
+      const inspected = yield* core.inspect(pdf, { text: false, links: false });
+      expect(inspected.pages[0]?.userUnit).toBeCloseTo(2.5, 6);
+      const context = placementContextFrom(
+        inspected,
+        { fields: [], revisions: [], rubrics: [] },
+        { textPages: [], textLimited: false },
+      );
+      const placementPage = context.pages[0];
+      if (placementPage === undefined) return yield* Effect.die("expected placement page");
+      expect(placementPage.userUnit).toBeCloseTo(2.5, 6);
+      expect(pageSize(placementPage)).toEqual({ width: 200, height: 100 });
+      expect(pageSize(placementPage, { includeUserUnit: true })).toEqual({
+        width: 500,
+        height: 250,
+      });
+    }),
+  );
+
+  it.effect("exposes tools-only WASM ABI operations cleanly", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const basePdf = readFixture("links.pdf");
+
+      const targetResult = yield* core.optimizeToTargetSize(basePdf, basePdf.byteLength + 4096);
+      expect(targetResult.achieved).toBe(true);
+      expect(targetResult.finalBytes).toBe(targetResult.bytes.byteLength);
+
+      const overlaid = yield* core.overlay(basePdf, {
+        pageNumbers: { format: "P{page}/{total}", position: "bottomRight" },
+        watermark: { text: "CONFIDENCIAL", opacity: 0.25 },
+      });
+      const overlaidText = yield* core.text(overlaid);
+      expect(overlaidText[0]).toContain("CONFIDENCIAL");
+      expect(overlaidText[0]).toContain("P1/1");
+
+      const diffReport = yield* core.diffPdfs(basePdf, overlaid, {
+        checkVisual: true,
+        renderScale: 0.5,
+      });
+      expect(diffReport.identical).toBe(false);
+      expect(diffReport.pages[0]?.status).toBe("textAndVisualChanged");
+
+      const redacted = yield* core.redact(overlaid, {
+        label: "LGPD",
+        targets: [{ pageIndex: 0, rects: [[0, 0, 612, 792]] }],
+      });
+      expect(redacted.redactedPages).toBe(1);
+      expect(redacted.redactedTextOps).toBeGreaterThan(0);
+
+      const blank = yield* core.create({ pages: [{ width: 400, height: 600 }] });
+      const withOcr = yield* core.embedOcrTextLayer(blank, [
+        {
+          pageIndex: 0,
+          words: [{ rect: [50, 500, 220, 520], text: "Pregao Eletronico" }],
+        },
+      ]);
+      const ocrText = yield* core.text(withOcr);
+      expect(ocrText[0]).toContain("Pregao Eletronico");
+
+      const sanitized = yield* core.sanitizePdf(withOcr, { stripHiddenText: true });
+      expect(sanitized.stats.hiddenTextOpsRemoved).toBeGreaterThanOrEqual(1);
+      const afterSanitize = yield* core.text(sanitized.bytes);
+      expect(afterSanitize[0] ?? "").not.toContain("Pregao Eletronico");
+
+      const decryptedPlain = yield* core.decryptPdf(blank, Redacted.make(""));
+      expect(
+        (yield* core.inspect(decryptedPlain, { text: false, links: false })).pages,
+      ).toHaveLength(1);
     }),
   );
 

@@ -121,21 +121,23 @@ impl Encryption {
         })
     }
 
-    fn decrypt_bytes(&self, data: &mut Vec<u8>, cipher: Cipher, reference: ObjRef) {
+    fn decrypt_bytes(&self, data: &mut Vec<u8>, cipher: Cipher, reference: ObjRef) -> Option<()> {
         match cipher {
-            Cipher::Identity => (),
+            Cipher::Identity => Some(()),
             Cipher::Rc4 | Cipher::Aes128 => {
                 let aes = matches!(cipher, Cipher::Aes128);
                 let salt = if aes { KeySalt::Aes } else { KeySalt::Rc4 };
                 let (mut key, len) = self.object_key(reference, salt);
-                if let Some(slice) = key.get(..len) {
+                let result = key.get(..len).and_then(|slice| {
                     if aes {
-                        decrypt_aes(data, slice);
+                        decrypt_aes(data, slice)
                     } else {
                         rc4(data, slice);
+                        Some(())
                     }
-                }
+                });
                 wipe_bytes(&mut key);
+                result
             }
             Cipher::Aes256 => decrypt_aes(data, &self.key),
         }
@@ -181,7 +183,13 @@ impl Encryption {
             .get(stream.data.clone())
             .ok_or_else(|| Failure::invalid("stream data out of range"))?
             .to_vec();
-        self.decrypt_bytes(&mut data, cipher, reference);
+        self.decrypt_bytes(&mut data, cipher, reference)
+            .ok_or_else(|| {
+                Failure::new(
+                    FailureCode::EncryptedPdf,
+                    "AES decryption failed on malformed stream",
+                )
+            })?;
         stream.decrypted = Some(Rc::from(data));
         Ok(())
     }
@@ -205,7 +213,9 @@ impl Encryption {
                 }
             }
             Object::Dict(dict) => self.decrypt_strings(dict, reference),
-            Object::String(data) => self.decrypt_bytes(data, self.string, reference),
+            Object::String(data) => {
+                let _: Option<()> = self.decrypt_bytes(data, self.string, reference);
+            }
             Object::Bool(_)
             | Object::Integer(_)
             | Object::Name(_)
@@ -425,13 +435,16 @@ fn crypt_filter(filters: Option<&Dict>, name: &[u8], version: i64) -> Option<Cip
     }
 }
 
-fn decrypt_aes(data: &mut Vec<u8>, key: &[u8]) {
-    let Some((iv, ciphertext)) = data.split_first_chunk_mut::<16>() else {
-        return;
-    };
-    if aes_cbc(ciphertext, key, *iv, Direction::Decrypt).is_none() {
-        return;
+#[inline(never)]
+fn decrypt_aes(data: &mut Vec<u8>, key: &[u8]) -> Option<()> {
+    if data.is_empty() {
+        return Some(());
     }
+    let (iv, ciphertext) = data.split_first_chunk_mut::<16>()?;
+    if ciphertext.is_empty() {
+        return None;
+    }
+    aes_cbc(ciphertext, key, *iv, Direction::Decrypt)?;
     let len = ciphertext.len();
     let pad = usize::from(ciphertext.last().copied().unwrap_or_default());
     let end = len.saturating_sub(pad);
@@ -442,6 +455,7 @@ fn decrypt_aes(data: &mut Vec<u8>, key: &[u8]) {
     let decrypted_len = if valid_pad { end } else { len };
     data.copy_within(16..decrypted_len.saturating_add(16), 0);
     data.truncate(decrypted_len);
+    Some(())
 }
 
 fn default_cipher(dict: &Dict, key: &[u8], version: i64) -> Option<Cipher> {
@@ -969,5 +983,54 @@ mod tests {
         let by_owner = Encryption::authenticate::<true>(&encrypt, &trailer, None, owner_pass)
             .expect("r5 owner auth");
         assert_eq!(by_owner.key, file_key);
+    }
+
+    #[test]
+    fn aes_decryption_fails_closed_without_marking_stream_decrypted() {
+        let encryption = Encryption {
+            dictionary: None,
+            embedded_file: Cipher::Aes256,
+            encrypt_metadata: true,
+            key: vec![0x2A_u8; 32],
+            reference: None,
+            stream: Cipher::Aes256,
+            string: Cipher::Aes256,
+            version: 5,
+        };
+        let target = ObjRef {
+            number: 10,
+            generation: 0,
+        };
+        for malformed in [vec![0x01_u8; 10], vec![0x02_u8; 16], vec![0x03_u8; 25]] {
+            let mut stream = Stream {
+                data: 0..malformed.len(),
+                decrypted: None,
+                dict: Dict::default(),
+            };
+            let err = encryption
+                .decrypt_stream(&mut stream, target, &malformed)
+                .expect_err("malformed AES stream must fail closed");
+            assert_eq!(err.code, FailureCode::EncryptedPdf);
+            assert!(
+                stream.decrypted.is_none(),
+                "stream.decrypted must remain None when AES decryption fails"
+            );
+        }
+
+        let mut empty_stream = Stream {
+            data: 0..0,
+            decrypted: None,
+            dict: Dict::default(),
+        };
+        encryption
+            .decrypt_stream(&mut empty_stream, target, &[])
+            .expect("empty stream stays empty");
+        assert_eq!(empty_stream.decrypted.as_deref(), Some(&[][..]));
+
+        let mut bad_string = Object::String(vec![0xAA_u8; 17]);
+        encryption
+            .decrypt_object(&mut bad_string, target, &[])
+            .expect("malformed AES dictionary string is left untouched");
+        assert_eq!(bad_string, Object::String(vec![0xAA_u8; 17]));
     }
 }

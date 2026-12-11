@@ -38,37 +38,30 @@ export type ImagesToPdfOptions = typeof ImagesToPdfOptionsSchema.Type;
 
 const formatIssue = (issue: SchemaIssue.Issue) => SchemaIssue.makeFormatterDefault()(issue);
 
-const readPngDimensions = (bytes: Uint8Array): readonly [number, number] | undefined => {
-  if (bytes.byteLength < 24) return undefined;
-  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) {
-    return undefined;
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const width = view.getUint32(16, false);
-  const height = view.getUint32(20, false);
-  return width > 0 && height > 0 ? [width, height] : undefined;
-};
+const swapsOrientation = (orientation: number | undefined): boolean =>
+  orientation !== undefined && orientation >= 5 && orientation <= 8;
 
-const readExifOrientation = (
-  view: DataView,
-  segmentStart: number,
-  segmentLength: number,
+const readTiffOrientation = (
+  bytes: Uint8Array,
+  start: number,
+  length: number,
 ): number | undefined => {
-  if (segmentLength < 16) return undefined;
-  const headerStart = segmentStart + 2;
+  const end = start + length;
+  if (start < 0 || end > bytes.byteLength || length < 8) return undefined;
+  let tiff = start;
   if (
-    view.getUint8(headerStart) !== 0x45 ||
-    view.getUint8(headerStart + 1) !== 0x78 ||
-    view.getUint8(headerStart + 2) !== 0x69 ||
-    view.getUint8(headerStart + 3) !== 0x66 ||
-    view.getUint8(headerStart + 4) !== 0x00 ||
-    view.getUint8(headerStart + 5) !== 0x00
+    length >= 14 &&
+    bytes[start] === 0x45 &&
+    bytes[start + 1] === 0x78 &&
+    bytes[start + 2] === 0x69 &&
+    bytes[start + 3] === 0x66 &&
+    bytes[start + 4] === 0x00 &&
+    bytes[start + 5] === 0x00
   ) {
-    return undefined;
+    tiff = start + 6;
   }
-  const tiff = headerStart + 6;
-  const end = segmentStart + segmentLength;
   if (tiff + 8 > end) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const little = view.getUint16(tiff, false) === 0x4949;
   const big = view.getUint16(tiff, false) === 0x4d4d;
   if (!little && !big) return undefined;
@@ -81,10 +74,46 @@ const readExifOrientation = (
     const entry = ifd + 2 + index * 12;
     if (entry + 12 > end) break;
     if (view.getUint16(entry, little) === 0x0112) {
+      const fieldType = view.getUint16(entry + 2, little);
+      const valueCount = view.getUint32(entry + 4, little);
+      if (fieldType !== 3 || valueCount === 0) return undefined;
       return view.getUint16(entry + 8, little);
     }
   }
   return undefined;
+};
+
+const readPngExifOrientation = (bytes: Uint8Array): number | undefined => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 8;
+  while (offset + 12 <= bytes.byteLength) {
+    const length = view.getUint32(offset, false);
+    const dataStart = offset + 8;
+    const next = dataStart + length + 4;
+    if (next > bytes.byteLength) break;
+    const t0 = bytes[offset + 4];
+    const t1 = bytes[offset + 5];
+    const t2 = bytes[offset + 6];
+    const t3 = bytes[offset + 7];
+    if (t0 === 0x65 && t1 === 0x58 && t2 === 0x49 && t3 === 0x66) {
+      return readTiffOrientation(bytes, dataStart, length);
+    }
+    if (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44) break;
+    offset = next;
+  }
+  return undefined;
+};
+
+const readPngDimensions = (bytes: Uint8Array): readonly [number, number] | undefined => {
+  if (bytes.byteLength < 24) return undefined;
+  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) {
+    return undefined;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  if (width <= 0 || height <= 0) return undefined;
+  return swapsOrientation(readPngExifOrientation(bytes)) ? [height, width] : [width, height];
 };
 
 const isSofMarker = (marker: number): boolean =>
@@ -97,6 +126,7 @@ const readJpegDimensions = (bytes: Uint8Array): readonly [number, number] | unde
   if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 2;
+  let foundExif = false;
   let swapped = false;
   while (offset < bytes.byteLength) {
     if (bytes[offset] !== 0xff) {
@@ -113,10 +143,18 @@ const readJpegDimensions = (bytes: Uint8Array): readonly [number, number] | unde
     if (offset + 2 > bytes.byteLength) break;
     const segmentLength = view.getUint16(offset, false);
     if (segmentLength < 2 || offset + segmentLength > bytes.byteLength) break;
-    if (marker === 0xe1) {
-      const orientation = readExifOrientation(view, offset, segmentLength);
-      if (orientation !== undefined && orientation >= 5 && orientation <= 8) {
-        swapped = true;
+    if (marker === 0xe1 && !foundExif && segmentLength >= 8) {
+      const headerStart = offset + 2;
+      if (
+        bytes[headerStart] === 0x45 &&
+        bytes[headerStart + 1] === 0x78 &&
+        bytes[headerStart + 2] === 0x69 &&
+        bytes[headerStart + 3] === 0x66 &&
+        bytes[headerStart + 4] === 0x00 &&
+        bytes[headerStart + 5] === 0x00
+      ) {
+        foundExif = true;
+        swapped = swapsOrientation(readTiffOrientation(bytes, headerStart + 6, segmentLength - 8));
       }
     }
     if (isSofMarker(marker) && segmentLength >= 7) {
@@ -132,6 +170,26 @@ const readJpegDimensions = (bytes: Uint8Array): readonly [number, number] | unde
   return undefined;
 };
 
+const readWebpExifOrientation = (bytes: Uint8Array): number | undefined => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const length = view.getUint32(offset + 4, true);
+    const dataStart = offset + 8;
+    if (dataStart + length > bytes.byteLength) break;
+    if (
+      bytes[offset] === 0x45 &&
+      bytes[offset + 1] === 0x58 &&
+      bytes[offset + 2] === 0x49 &&
+      bytes[offset + 3] === 0x46
+    ) {
+      return readTiffOrientation(bytes, dataStart, length);
+    }
+    offset = dataStart + length + (length & 1);
+  }
+  return undefined;
+};
+
 const readWebpDimensions = (bytes: Uint8Array): readonly [number, number] | undefined => {
   if (bytes.byteLength < 30) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -139,18 +197,17 @@ const readWebpDimensions = (bytes: Uint8Array): readonly [number, number] | unde
   const c1 = bytes[13];
   const c2 = bytes[14];
   const c3 = bytes[15];
+  let stored: readonly [number, number] | undefined;
   if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x20) {
     const width = view.getUint16(26, true) & 0x3fff;
     const height = view.getUint16(28, true) & 0x3fff;
-    return width > 0 && height > 0 ? [width, height] : undefined;
-  }
-  if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x4c && bytes[20] === 0x2f) {
+    stored = width > 0 && height > 0 ? [width, height] : undefined;
+  } else if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x4c && bytes[20] === 0x2f) {
     const bits = view.getUint32(21, true);
     const width = (bits & 0x3fff) + 1;
     const height = ((bits >> 14) & 0x3fff) + 1;
-    return [width, height];
-  }
-  if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x58) {
+    stored = [width, height];
+  } else if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x58) {
     const w0 = bytes[24] ?? 0;
     const w1 = bytes[25] ?? 0;
     const w2 = bytes[26] ?? 0;
@@ -159,9 +216,11 @@ const readWebpDimensions = (bytes: Uint8Array): readonly [number, number] | unde
     const h2 = bytes[29] ?? 0;
     const width = (w0 | (w1 << 8) | (w2 << 16)) + 1;
     const height = (h0 | (h1 << 8) | (h2 << 16)) + 1;
-    return [width, height];
+    stored = [width, height];
   }
-  return undefined;
+  if (stored === undefined) return undefined;
+  const [width, height] = stored;
+  return swapsOrientation(readWebpExifOrientation(bytes)) ? [height, width] : [width, height];
 };
 
 const orientFixed = (
@@ -186,6 +245,7 @@ const resolvePageSize = (
   margin: number,
   imageWidth: number,
   imageHeight: number,
+  dpi: number,
 ): readonly [number, number] =>
   Match.value(pageSize).pipe(
     Match.when("a4", () => orientFixed(A4_SHORT, A4_LONG, orientation, imageWidth, imageHeight)),
@@ -193,11 +253,13 @@ const resolvePageSize = (
       orientFixed(LETTER_SHORT, LETTER_LONG, orientation, imageWidth, imageHeight),
     ),
     Match.when("auto", (): readonly [number, number] => {
+      const pointsWidth = (imageWidth * 72) / dpi;
+      const pointsHeight = (imageHeight * 72) / dpi;
       const maxContent = MAX_PAGE_SIDE - margin * 2;
-      const largest = Math.max(imageWidth, imageHeight);
+      const largest = Math.max(pointsWidth, pointsHeight);
       const scale = largest > maxContent ? maxContent / largest : 1;
-      const width = imageWidth * scale + margin * 2;
-      const height = imageHeight * scale + margin * 2;
+      const width = pointsWidth * scale + margin * 2;
+      const height = pointsHeight * scale + margin * 2;
       return Match.value(orientation).pipe(
         Match.when("auto", (): readonly [number, number] => [width, height]),
         Match.when("portrait", (): readonly [number, number] =>
@@ -256,6 +318,7 @@ export const imagesToPdf = Effect.fn("imagesToPdf")(function* (
       margin,
       imageWidth,
       imageHeight,
+      dpi,
     );
     const contentWidth = pageWidth - margin * 2;
     const contentHeight = pageHeight - margin * 2;

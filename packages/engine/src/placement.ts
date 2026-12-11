@@ -183,11 +183,15 @@ const quarterTurns = (rotate: number) => {
   return degrees % 90 === 0 ? degrees : 0;
 };
 
-export const pageSize = (page: PlacementPage): PlacementSize => {
+export const pageSize = (
+  page: PlacementPage,
+  options?: { readonly includeUserUnit?: boolean },
+): PlacementSize => {
   const [x0, y0, x1, y1] = normalizeBox(page.cropBox);
+  const unit = options?.includeUserUnit === true ? (page.userUnit ?? 1) : 1;
   return quarterTurns(page.rotate) % 180 === 0
-    ? { width: x1 - x0, height: y1 - y0 }
-    : { width: y1 - y0, height: x1 - x0 };
+    ? { width: (x1 - x0) * unit, height: (y1 - y0) * unit }
+    : { width: (y1 - y0) * unit, height: (x1 - x0) * unit };
 };
 
 export const toVisible = (page: PlacementPage, box: PlacementBox): Visible => {

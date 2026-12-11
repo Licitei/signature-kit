@@ -199,6 +199,24 @@ export const PdfCoreExportsSchema = Schema.Struct({
   pdf_core_optimize: Schema.optional(
     Schema.declare(isEditFunction, { identifier: "pdf_core_optimize" }),
   ),
+  pdf_core_overlay: Schema.optional(
+    Schema.declare(isEditFunction, { identifier: "pdf_core_overlay" }),
+  ),
+  pdf_core_redact: Schema.optional(
+    Schema.declare(isEditFunction, { identifier: "pdf_core_redact" }),
+  ),
+  pdf_core_embed_ocr_text_layer: Schema.optional(
+    Schema.declare(isEditFunction, { identifier: "pdf_core_embed_ocr_text_layer" }),
+  ),
+  pdf_core_decrypt: Schema.optional(
+    Schema.declare(isEditFunction, { identifier: "pdf_core_decrypt" }),
+  ),
+  pdf_core_diff: Schema.optional(
+    Schema.declare(isBookPlannedFunction, { identifier: "pdf_core_diff" }),
+  ),
+  pdf_core_sanitize: Schema.optional(
+    Schema.declare(isEditFunction, { identifier: "pdf_core_sanitize" }),
+  ),
   pdf_core_merge: Schema.optional(
     Schema.declare(isSignaturesFunction, { identifier: "pdf_core_merge" }),
   ),

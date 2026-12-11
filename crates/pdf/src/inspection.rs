@@ -68,6 +68,7 @@ pub struct PageInfo {
     pub crop_box: [f64; 4],
     pub media_box: [f64; 4],
     pub rotate: i32,
+    pub user_unit: f64,
 }
 
 impl PageInfo {

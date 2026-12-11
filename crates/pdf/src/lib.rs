@@ -11,6 +11,7 @@ mod color;
 mod columns;
 pub mod deflate;
 pub mod diagnostics;
+#[cfg(feature = "tools")]
 pub mod diff;
 pub mod display;
 pub mod document;
@@ -39,13 +40,16 @@ pub mod lazy;
 mod markdown;
 pub mod num;
 pub mod object;
+#[cfg(feature = "tools")]
 pub mod ocr_layer;
 pub mod optimize;
 mod optimize_jpeg;
+#[cfg(feature = "tools")]
 pub mod overlay;
 pub mod photo;
 pub mod photo_encode;
 pub mod png;
+#[cfg(feature = "tools")]
 pub mod redact;
 pub mod render;
 mod resample;
