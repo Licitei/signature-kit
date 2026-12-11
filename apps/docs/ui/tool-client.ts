@@ -1,9 +1,14 @@
 import type { LocalClient } from "@signature-kit/browser/client";
 import { LocalError, localErrorMessages } from "@signature-kit/engine/rpc";
+import { pdfCoreErrorMessages } from "@signature-kit/engine/wasm/config";
+import type { PdfCoreError } from "@signature-kit/engine/wasm/config";
 import { Effect, Redacted, Schema } from "effect";
 import { captureDocsEvent } from "./analytics";
 
 export const describeError = (error: LocalError): string => localErrorMessages["pt-BR"][error.code];
+
+export const describePdfCoreError = (error: PdfCoreError): string =>
+  pdfCoreErrorMessages["pt-BR"][error.code];
 
 export const unexpectedMessage =
   "Algo deu errado ao processar o arquivo. Recarregue a página e tente de novo.";

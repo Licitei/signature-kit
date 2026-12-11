@@ -43,6 +43,7 @@ mod optimize_jpeg;
 pub mod photo;
 pub mod photo_encode;
 pub mod png;
+pub mod redact;
 pub mod render;
 mod resample;
 pub mod revision;
