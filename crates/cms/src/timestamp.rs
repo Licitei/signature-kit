@@ -1,14 +1,17 @@
 use alloc::borrow::Cow;
 
 use signature_kit_der::{
-    BitString, Form, Integer, Mode, Oid, Reader, Reason, Tag, Tlv, Writer, bit_string, boolean,
-    generalized_time, integer, octets, oid, parse_prefix, string,
+    BitString, Form, Integer, Mode, Oid, Reason, Tag, Tlv, Writer, bit_string, boolean,
+    generalized_time, parse_prefix, string,
 };
 
 use crate::algorithm::HashAlgorithm;
 use crate::error::{Error, ErrorCode};
 use crate::oids::TST_INFO;
-use crate::signed_data::{SignedData, parse_content_info};
+use crate::signed_data::{
+    SignedData, children, der_integer, der_octets, der_oid, expect, next_child, optional,
+    parse_content_info, sequence,
+};
 
 const RESPONSE: &str = "Failed to parse the TSA response.";
 const TOKEN: &str = "Failed to parse the RFC 3161 timestamp token.";
@@ -87,7 +90,10 @@ impl<'data> TimestampResponse<'data> {
 /// # Errors
 ///
 /// Returns a timestamp error for malformed BER, trailing bytes or a missing status.
-#[inline]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+)]
 pub fn parse_timestamp_response(bytes: &[u8]) -> Result<TimestampResponse<'_>, Error> {
     const TRAILING: &str = "TSA response contains trailing bytes or malformed DER.";
     let tlv = parse_prefix(bytes, Mode::Ber)
@@ -101,7 +107,10 @@ pub fn parse_timestamp_response(bytes: &[u8]) -> Result<TimestampResponse<'_>, E
 /// # Errors
 ///
 /// Returns a timestamp error unless `bytes` is one `signedData` `ContentInfo` encapsulating a valid `TSTInfo`.
-#[inline]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+)]
 pub fn parse_timestamp_token(bytes: &[u8]) -> Result<SignedData<'_>, Error> {
     let signed = parse_content_info(bytes, Mode::Ber).map_err(|error| Error {
         code: ErrorCode::Timestamp,
@@ -125,7 +134,10 @@ pub fn parse_timestamp_token(bytes: &[u8]) -> Result<SignedData<'_>, Error> {
 ///
 /// Returns a timestamp error for malformed BER, trailing bytes, a version other than 1 or a
 /// critical extension.
-#[inline]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+)]
 pub fn parse_tst_info(bytes: &[u8]) -> Result<TstInfo<'_>, Error> {
     let tlv = parse_prefix(bytes, Mode::Ber)
         .map_err(|source| Error::asn1(ErrorCode::Timestamp, TST_INFO_REASON, source))?;
@@ -152,7 +164,10 @@ pub fn parse_tst_info(bytes: &[u8]) -> Result<TstInfo<'_>, Error> {
 /// # Errors
 ///
 /// Returns a timestamp error when `imprint` does not have the output length of `hash`.
-#[inline]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+)]
 pub fn timestamp_request(
     hash: HashAlgorithm,
     imprint: &[u8],
@@ -172,30 +187,32 @@ pub fn timestamp_request(
         [0, second, ..] if second < 0x80 => bytes.get(1..).unwrap_or_default(),
         _ => bytes.as_slice(),
     };
-    let mut writer = Writer::new();
-    writer.sequence(|request| {
-        request.integer_u64(1);
-        request.sequence(|message| {
-            message.sequence(|algorithm| algorithm.oid(hash.oid()));
-            message.octet_string(imprint);
-        });
-        request.primitive(Tag::INTEGER, nonce);
-        request.primitive(Tag::BOOLEAN, &[0xff]);
-    });
+    let mut alg = Writer::new();
+    alg.oid(hash.oid());
+    let mut message = Writer::new();
+    message.primitive(Tag::SEQUENCE, &alg.finish());
+    message.octet_string(imprint);
+    let mut req = Writer::new();
+    req.integer_u64(1);
+    req.primitive(Tag::SEQUENCE, &message.finish());
+    req.primitive(Tag::INTEGER, nonce);
+    req.primitive(Tag::BOOLEAN, &[0xff]);
+    let mut out = Writer::new();
+    out.primitive(Tag::SEQUENCE, &req.finish());
     Ok(TimestampRequest {
-        der: writer.finish(),
+        der: out.finish(),
         nonce: nonce.to_vec(),
     })
 }
 
 fn accuracy(tlv: Tlv<'_>) -> DerResult<Accuracy> {
-    let mut fields = Reader::children(tlv)?;
-    let seconds = fields.optional(Tag::INTEGER)?;
-    let millis = fields.optional(Tag::context(0, Form::Primitive))?;
-    let micros = fields.optional(Tag::context(1, Form::Primitive))?;
+    let mut fields = children(tlv)?;
+    let seconds = optional(&mut fields, Tag::INTEGER)?;
+    let millis = optional(&mut fields, Tag::context(0, Form::Primitive))?;
+    let micros = optional(&mut fields, Tag::context(1, Form::Primitive))?;
     fields.finish()?;
     let value = |field: Option<Tlv<'_>>| -> DerResult<Option<u64>> {
-        field.map(|found| integer(found)?.to_u64()).transpose()
+        field.map(|found| der_integer(found)?.to_u64()).transpose()
     };
     Ok(Accuracy {
         micros: value(micros)?,
@@ -205,20 +222,16 @@ fn accuracy(tlv: Tlv<'_>) -> DerResult<Accuracy> {
 }
 
 fn extensions(tlv: Tlv<'_>) -> DerResult<Vec<TimestampExtension<'_>>> {
-    let mut entries = Reader::children(tlv)?;
+    let mut entries = children(tlv)?;
     let mut found = Vec::new();
-    while let Some(entry) = entries.next()? {
-        if !Tag::SEQUENCE.matches(entry) {
-            return Err(Reason::UnexpectedTag.into());
-        }
-        let mut fields = Reader::children(entry)?;
-        let kind = oid(fields.expect(Tag::OID)?)?;
-        let critical = fields
-            .optional(Tag::BOOLEAN)?
+    while let Some(entry) = next_child(&mut entries)? {
+        let mut fields = sequence(entry)?;
+        let kind = der_oid(expect(&mut fields, Tag::OID)?)?;
+        let critical = optional(&mut fields, Tag::BOOLEAN)?
             .map(boolean)
             .transpose()?
             .unwrap_or_default();
-        let value = octets(fields.expect(Tag::OCTET_STRING)?)?;
+        let value = der_octets(expect(&mut fields, Tag::OCTET_STRING)?)?;
         fields.finish()?;
         found.push(TimestampExtension {
             critical,
@@ -231,24 +244,23 @@ fn extensions(tlv: Tlv<'_>) -> DerResult<Vec<TimestampExtension<'_>>> {
 
 fn response(tlv: Tlv<'_>) -> DerResult<TimestampResponse<'_>> {
     let mut fields = sequence(tlv)?;
-    let mut status_info = sequence(fields.expect(Tag::SEQUENCE)?)?;
-    let status = integer(status_info.expect(Tag::INTEGER)?)?.to_u64()?;
+    let mut status_info = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let status = der_integer(expect(&mut status_info, Tag::INTEGER)?)?.to_u64()?;
     let mut status_strings = Vec::new();
-    if let Some(text) = status_info.optional(Tag::SEQUENCE)? {
-        let mut entries = Reader::children(text)?;
-        while let Some(entry) = entries.next()? {
+    if let Some(text) = optional(&mut status_info, Tag::SEQUENCE)? {
+        let mut entries = children(text)?;
+        while let Some(entry) = next_child(&mut entries)? {
             if !Tag::UTF8_STRING.matches(entry) {
                 return Err(Reason::UnexpectedTag.into());
             }
             status_strings.push(string(entry)?);
         }
     }
-    let fail_info = status_info
-        .optional(Tag::BIT_STRING)?
+    let fail_info = optional(&mut status_info, Tag::BIT_STRING)?
         .map(bit_string)
         .transpose()?;
     status_info.finish()?;
-    let token = fields.optional(Tag::SEQUENCE)?.map(Tlv::raw);
+    let token = optional(&mut fields, Tag::SEQUENCE)?.map(Tlv::raw);
     fields.finish()?;
     Ok(TimestampResponse {
         fail_info,
@@ -258,48 +270,42 @@ fn response(tlv: Tlv<'_>) -> DerResult<TimestampResponse<'_>> {
     })
 }
 
-fn sequence(tlv: Tlv<'_>) -> DerResult<Reader<'_>> {
-    if Tag::SEQUENCE.matches(tlv) {
-        Reader::children(tlv)
-    } else {
-        Err(Reason::UnexpectedTag.into())
-    }
-}
-
 fn tst_info(tlv: Tlv<'_>) -> DerResult<TstInfo<'_>> {
     let mut fields = sequence(tlv)?;
-    let version = integer(fields.expect(Tag::INTEGER)?)?.to_u64()?;
-    let policy = oid(fields.expect(Tag::OID)?)?;
-    let mut imprint = sequence(fields.expect(Tag::SEQUENCE)?)?;
-    let mut algorithm = sequence(imprint.expect(Tag::SEQUENCE)?)?;
-    let hash_algorithm = oid(algorithm.expect(Tag::OID)?)?;
-    let hashed_message = octets(imprint.expect(Tag::OCTET_STRING)?)?;
+    let version = der_integer(expect(&mut fields, Tag::INTEGER)?)?.to_u64()?;
+    let policy = der_oid(expect(&mut fields, Tag::OID)?)?;
+    let mut imprint = sequence(expect(&mut fields, Tag::SEQUENCE)?)?;
+    let mut algorithm = sequence(expect(&mut imprint, Tag::SEQUENCE)?)?;
+    let hash_algorithm = der_oid(expect(&mut algorithm, Tag::OID)?)?;
+    let hashed_message = der_octets(expect(&mut imprint, Tag::OCTET_STRING)?)?;
     imprint.finish()?;
-    let serial = integer(fields.expect(Tag::INTEGER)?)?;
-    let time = generalized_time(fields.expect(Tag::GENERALIZED_TIME)?)?;
+    let serial = der_integer(expect(&mut fields, Tag::INTEGER)?)?;
+    let time = generalized_time(expect(&mut fields, Tag::GENERALIZED_TIME)?)?;
     let gen_time = time
         .seconds
         .checked_mul(1_000)
         .and_then(|millis| millis.checked_add(i64::from(time.millis)))
         .ok_or(Reason::TimeOutOfRange)?;
-    let accuracy = fields.optional(Tag::SEQUENCE)?.map(accuracy).transpose()?;
-    let ordering = fields
-        .optional(Tag::BOOLEAN)?
+    let accuracy = optional(&mut fields, Tag::SEQUENCE)?
+        .map(accuracy)
+        .transpose()?;
+    let ordering = optional(&mut fields, Tag::BOOLEAN)?
         .map(boolean)
         .transpose()?
         .unwrap_or_default();
-    let nonce = fields.optional(Tag::INTEGER)?.map(integer).transpose()?;
-    let tsa = match fields.optional(Tag::context(0, Form::Constructed))? {
+    let nonce = optional(&mut fields, Tag::INTEGER)?
+        .map(der_integer)
+        .transpose()?;
+    let tsa = match optional(&mut fields, Tag::context(0, Form::Constructed))? {
         Some(explicit) => {
-            let mut inner = Reader::children(explicit)?;
-            let name = inner.next()?.ok_or(Reason::MissingElement)?;
+            let mut inner = children(explicit)?;
+            let name = next_child(&mut inner)?.ok_or(Reason::MissingElement)?;
             inner.finish()?;
             Some(name.raw())
         }
         None => None,
     };
-    let extensions = fields
-        .optional(Tag::context(1, Form::Constructed))?
+    let extensions = optional(&mut fields, Tag::context(1, Form::Constructed))?
         .map(extensions)
         .transpose()?
         .unwrap_or_default();

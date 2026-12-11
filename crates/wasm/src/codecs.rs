@@ -22,6 +22,8 @@ const MAX_INPUT: usize = 64 * 1024 * 1024;
 const STATUS_FAILED: u32 = 1;
 const STATUS_OK: u32 = 0;
 
+type CmsPairOp = fn(&[u8], &[u8]) -> Result<Vec<u8>, cms::Error>;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Fail {
     asn1: Option<der::ErrorCode>,
@@ -124,6 +126,13 @@ impl Output {
         self.data.extend_from_slice(bytes);
     }
 
+    pub(crate) fn bytes_list(&mut self, items: &[&[u8]]) {
+        self.length(items.len());
+        for item in items {
+            self.bytes(item);
+        }
+    }
+
     pub(crate) fn flag<T>(&mut self, value: T)
     where
         T: Into<u32>,
@@ -169,6 +178,10 @@ impl Output {
         self.i64(value.unwrap_or_default());
     }
 
+    pub(crate) fn optional_text(&mut self, value: Option<&str>) {
+        self.optional_bytes(value.map(str::as_bytes));
+    }
+
     pub(crate) fn text(&mut self, text: &str) {
         self.bytes(text.as_bytes());
     }
@@ -212,7 +225,7 @@ pub(crate) const fn cms_hash(code: u32) -> Option<HashAlgorithm> {
 }
 
 fn encode_fail(fail: Fail) -> Vec<u8> {
-    let mut out = Output::with_capacity(fail.reason.len().saturating_add(64));
+    let mut out = Output::new();
     out.text(fail.code);
     out.text(fail.asn1.map_or("", der::ErrorCode::as_str));
     out.text(fail.operation);
@@ -305,17 +318,12 @@ pub(crate) unsafe extern "C" fn codecs_pkcs12_open(data: *const u8, len: usize) 
         })?;
         let opened = pkcs12::open(pfx, &Password::new(text))?;
         let key = opened.private_key.expose();
-        let size = opened.chain.iter().fold(
-            opened
-                .certificate
-                .len()
-                .saturating_add(key.len())
-                .saturating_add(12),
-            |total, entry| total.saturating_add(entry.len()).saturating_add(4),
-        );
-        let mut out = Output::with_capacity(size);
+        let mut out = Output::new();
         out.bytes(&opened.certificate);
-        out.list(&opened.chain, |writer, entry| writer.bytes(entry));
+        out.length(opened.chain.len());
+        for entry in &opened.chain {
+            out.bytes(entry);
+        }
         out.bytes(key);
         Ok(out)
     })();
@@ -341,7 +349,7 @@ fn name(out: &mut Output, summary: &NameSummary) {
         &summary.state,
         &summary.locality,
     ] {
-        out.optional_bytes(field.as_deref().map(str::as_bytes));
+        out.optional_text(field.as_deref());
     }
     out.text(&summary.raw);
 }
@@ -355,11 +363,11 @@ fn x509_info(der: &[u8]) -> Result<Output, Fail> {
     name(&mut out, &info.issuer);
     out.i64(info.validity.not_before);
     out.i64(info.validity.not_after);
-    out.optional_bytes(info.subject_alt_name.as_deref().map(str::as_bytes));
+    out.optional_text(info.subject_alt_name.as_deref());
     out.bytes(info.public_key_der);
     out.text(identity.holder_kind.as_str());
-    out.optional_bytes(identity.cpf.as_deref().map(str::as_bytes));
-    out.optional_bytes(identity.cnpj.as_deref().map(str::as_bytes));
+    out.optional_text(identity.cpf.as_deref());
+    out.optional_text(identity.cnpj.as_deref());
     if let Ok(certificate) = Certificate::parse(der) {
         out.flag(true);
         x509_profile(&mut out, &certificate);
@@ -381,18 +389,14 @@ fn x509_profile(out: &mut Output, certificate: &Certificate<'_>) {
     out.u32(kind);
     out.u32(bits);
     let extensions = &certificate.extensions;
-    let policies: Vec<String> = extensions
-        .certificate_policies
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    out.list(&policies, |writer, oid| writer.text(oid));
+    out.length(extensions.certificate_policies.len());
+    for oid in &extensions.certificate_policies {
+        out.text(&oid.to_string());
+    }
     let access = &extensions.authority_info_access;
-    out.list(&access.ocsp, |writer, uri| writer.bytes(uri));
-    out.list(&access.ca_issuers, |writer, uri| writer.bytes(uri));
-    out.list(&extensions.crl_distribution_points, |writer, uri| {
-        writer.bytes(uri);
-    });
+    out.bytes_list(&access.ocsp);
+    out.bytes_list(&access.ca_issuers);
+    out.bytes_list(&extensions.crl_distribution_points);
     out.flag(extensions.key_usage.is_some());
     out.u32(
         extensions
@@ -432,14 +436,20 @@ fn detached(input: &[u8]) -> Result<Output, Fail> {
     let policy_uri = str::from_utf8(fields.bytes()?).map_err(|_invalid| malformed())?;
     let signer = Certificate::parse(certificate)
         .map_err(|error| Fail::new("cms.DECODE_ERROR", CERTIFICATE).with_asn1(error.asn1))?;
-    let PublicKey::Rsa { modulus_bits } = signer.spki.key else {
-        return Err(Fail::new(
-            "cms.UNSUPPORTED_ALGORITHM",
-            "The detached CMS signer requires an RSA certificate.",
-        ));
+    let (signature_algorithm, signature_len) = match signer.spki.key {
+        PublicKey::Rsa { modulus_bits } => (
+            cms::SignatureAlgorithm::RsaPkcs1v15,
+            usize::try_from(modulus_bits.div_ceil(8)).map_err(|_overflow| malformed())?,
+        ),
+        PublicKey::Ec { curve: Curve::P256 } => (cms::SignatureAlgorithm::EcdsaSha256, 72),
+        PublicKey::Ec { curve: Curve::P384 } => (cms::SignatureAlgorithm::EcdsaSha384, 104),
+        PublicKey::Ec { .. } | PublicKey::Unsupported | _ => {
+            return Err(Fail::new(
+                "cms.UNSUPPORTED_ALGORITHM",
+                "The detached CMS signer requires an RSA or ECDSA P-256/P-384 certificate.",
+            ));
+        }
     };
-    let signature_len =
-        usize::try_from(modulus_bits.div_ceil(8)).map_err(|_overflow| malformed())?;
     let issuer = signer.issuer.raw;
     let mut serial = der::Writer::new();
     serial.primitive(der::Tag::INTEGER, signer.serial.bytes());
@@ -452,6 +462,7 @@ fn detached(input: &[u8]) -> Result<Output, Fail> {
         message_digest,
         signature_len,
     )
+    .with_signature_algorithm(signature_algorithm)
     .with_chain(&chain);
     if let Some(millis) = signing_time {
         request = request.with_signing_time(millis);
@@ -461,18 +472,46 @@ fn detached(input: &[u8]) -> Result<Output, Fail> {
         request = request.with_policy(Policy::new(policy_oid, algorithm, policy_hash, policy_uri));
     }
     let built = cms::build_detached(&request)?;
-    let mut out = Output::with_capacity(
-        built
-            .template
-            .len()
-            .saturating_add(built.signed_attributes.len())
-            .saturating_add(16),
-    );
+    let mut out = Output::new();
     out.bytes(&built.template);
     out.bytes(&built.signed_attributes);
     out.u32(u32::try_from(built.signature_offset).map_err(|_overflow| malformed())?);
     out.u32(u32::try_from(signature_len).map_err(|_overflow| malformed())?);
     Ok(out)
+}
+
+#[inline(never)]
+fn cms_pair(input: &[u8], operation: CmsPairOp) -> Result<Output, Fail> {
+    let mut fields = Input::new(input);
+    let first = fields.bytes()?;
+    let second = fields.bytes()?;
+    let result = operation(first, second)?;
+    let mut out = Output::new();
+    out.bytes(&result);
+    Ok(out)
+}
+
+/// # Safety
+///
+/// `data` must be null or valid for reads of `len` initialised bytes for the whole call.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn codecs_cms_finish(data: *const u8, len: usize) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let input = unsafe { request(data, len) };
+    publish(cms_pair(input, cms::finish))
+}
+
+/// # Safety
+///
+/// `data` must be null or valid for reads of `len` initialised bytes for the whole call.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn codecs_cms_attach_timestamp(
+    data: *const u8,
+    len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let input = unsafe { request(data, len) };
+    publish(cms_pair(input, cms::attach_signature_timestamp))
 }
 
 /// # Safety

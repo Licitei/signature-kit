@@ -48,11 +48,15 @@ import { Digest, SecureRandom, Signature } from "effect/crypto";
 import * as Transferable from "effect/workers/Transferable";
 import {
   A1Hash,
+  A1KeyKind,
   A1SigningProfile,
-  a1Profile,
+  a1KeyHash,
+  a1SessionCertificate,
+  ecdsaRawToDer,
   importA1SigningKey,
   signingKey,
 } from "./a1-certificate.js";
+import type { A1SigningKey } from "./a1-certificate.js";
 import {
   A1SessionInfo,
   LocalTelemetry,
@@ -144,6 +148,7 @@ export const SharedA1SessionSchema = Schema.Struct({
   ...A1SessionInfo.fields,
   profile: A1SigningProfile,
   key: Transferable.schema(Schema.instanceOf(CryptoKey), () => []),
+  keyKind: A1KeyKind,
   certificateDer: ClonedBytes,
   chainDer: Schema.Array(ClonedBytes),
   hash: A1Hash,
@@ -351,7 +356,8 @@ type SessionCertificate = {
 type ActiveSession = SessionCertificate & {
   readonly id: string;
   readonly key: CryptoKey;
-  readonly signingKey: Signature.PrivateKey<Signature.RsaPkcs1v15>;
+  readonly keyKind: A1KeyKind;
+  readonly signingKey: A1SigningKey;
 };
 
 type SessionState = {
@@ -430,12 +436,13 @@ const a1SessionsLayer = (hash: A1Hash) =>
             signature,
             codecs,
           ).pipe(Effect.mapError(() => new LocalError({ code: "signFailed" }))),
-          signingKey: signingKey(shared.key, shared.hash),
+          signingKey: signingKey(shared.key, shared.hash, shared.keyKind),
         }).pipe(
           Effect.map(({ signer, signingKey }): ActiveSession => ({
             id: shared.sessionId,
             cms: Effect.succeed(signer),
             key: shared.key,
+            keyKind: shared.keyKind,
             signingKey,
             hash: shared.hash,
             profile: {
@@ -455,22 +462,34 @@ const a1SessionsLayer = (hash: A1Hash) =>
           const owned = new Uint8Array(Redacted.value(pfx));
 
           const { certificate, chain, privateKey } = yield* parseA1Pkcs12(owned, password, codecs);
-          const key = yield* importA1SigningKey(privateKey, hash).pipe(
-            importKey,
-            Effect.ensuring(Effect.sync(() => privateKey.fill(0))),
-          );
-          const profile = yield* a1Profile(certificate, digest, codecs);
+          const { profile, keyKind, sessionHash, key, signatureBytes } = yield* Effect.gen(
+            function* () {
+              const { profile, keyKind } = yield* a1SessionCertificate(certificate, digest, codecs);
+              const sessionHash = a1KeyHash(keyKind, hash);
+              const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind).pipe(
+                importKey,
+              );
+              const imported = yield* signingKey(key, sessionHash, keyKind);
+              const signatureBytes =
+                imported.algorithm._tag === "RsaPkcs1v15"
+                  ? Math.ceil(imported.algorithm.modulusLength / 8)
+                  : imported.algorithm.namedCurve === "P-256"
+                    ? 72
+                    : 104;
+              return { profile, keyKind, sessionHash, key, signatureBytes };
+            },
+          ).pipe(Effect.ensuring(Effect.sync(() => privateKey.fill(0))));
           const sessionId = yield* random.uuidV4();
-          const { modulusLength } = (yield* signingKey(key, hash)).algorithm;
           const active = yield* activate({
             sessionId,
             generation,
             key,
-            hash,
+            keyKind,
+            hash: sessionHash,
             profile,
             certificateDer: certificate,
             chainDer: chain,
-            signatureBytes: Math.ceil(modulusLength / 8),
+            signatureBytes,
           });
 
           const installed = yield* Ref.modify(state, (current) =>
@@ -492,6 +511,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
             generation,
             profile: active.profile,
             key: active.key,
+            keyKind: active.keyKind,
             certificateDer: active.certificateDer,
             chainDer: active.chainDer,
             hash: active.hash,
@@ -531,7 +551,9 @@ const a1SessionsLayer = (hash: A1Hash) =>
             sign,
           );
           yield* activeSession(sessionId, generation);
-          return new Uint8Array(signed);
+          return active.keyKind.kind === "ecdsa"
+            ? yield* ecdsaRawToDer(signed)
+            : new Uint8Array(signed);
         }),
       });
     }),

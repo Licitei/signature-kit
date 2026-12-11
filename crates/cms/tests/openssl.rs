@@ -10,9 +10,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use signature_kit_cms::{
-        DetachedRequest, ErrorCode, HashAlgorithm, ICP_BRASIL_AD_RB_V11, Policy, SignedData,
-        SignerIdentifier, build_detached, finish, matches_template, parse_signed_data,
-        parse_timestamp_response, parse_timestamp_token, parse_tst_info, timestamp_request, unpad,
+        DetachedRequest, ErrorCode, HashAlgorithm, ICP_BRASIL_AD_RB_V11, Policy,
+        SignatureAlgorithm, SignedData, SignerIdentifier, attach_signature_timestamp,
+        build_detached, finish, matches_template, parse_signed_data, parse_timestamp_response,
+        parse_timestamp_token, parse_tst_info, timestamp_request, unpad,
     };
     use signature_kit_der::{
         ErrorCode as Asn1Code, Form, Mode, Oid, Reader, Tag, boolean, integer, octets, oid, parse,
@@ -240,6 +241,151 @@ ess_cert_id_alg = ESS_ALG
             tampered[last] ^= 1;
             scratch.write("cms.der", &tampered);
             assert!(!scratch.succeeds(&format!("{verify} -noverify")));
+        }
+    }
+
+    fn issued_ec(scratch: &Scratch, name: &str, curve: &str, section: &str) {
+        scratch.run(&format!(
+            "ecparam -name {curve} -genkey -noout -out {name}.key"
+        ));
+        scratch.run(&format!(
+            "req -new -key {name}.key -out {name}.csr -subj /CN=SignatureKit-CMS-{name}/O=Licitei -config ext.cnf"
+        ));
+        scratch.run(&format!(
+            "x509 -req -in {name}.csr -CA ca.pem -CAkey ca.key -set_serial 0x00ec0001 -days 30 -extfile ext.cnf -extensions {section} -out {name}.pem"
+        ));
+        scratch.run(&format!("x509 -in {name}.pem -outform DER -out {name}.der"));
+    }
+
+    #[test]
+    fn openssl_verifies_our_ecdsa_detached_signatures() {
+        let scratch = pki("ecdsa");
+        let ca = scratch.read("ca.der");
+        let verify = "cms -verify -binary -inform DER -in cms.der -content data -out verified";
+        for (name, curve, hash, sig_alg, max_len, expected_oid_name) in [
+            (
+                "ec256",
+                "prime256v1",
+                HashAlgorithm::Sha256,
+                SignatureAlgorithm::EcdsaSha256,
+                72_usize,
+                "ecdsa-with-SHA256",
+            ),
+            (
+                "ec384",
+                "secp384r1",
+                HashAlgorithm::Sha384,
+                SignatureAlgorithm::EcdsaSha384,
+                104_usize,
+                "ecdsa-with-SHA384",
+            ),
+        ] {
+            issued_ec(&scratch, name, curve, "leaf");
+            let signer = scratch.read(&format!("{name}.der"));
+            let (issuer, serial) = identity(&signer);
+            let digest = hash.digest(CONTENT);
+            let chain = [ca.as_slice()];
+            let request =
+                DetachedRequest::new(&signer, issuer, serial, hash, digest.as_bytes(), max_len)
+                    .with_signature_algorithm(sig_alg)
+                    .with_chain(&chain)
+                    .with_policy(ICP_BRASIL_AD_RB_V11)
+                    .with_signing_time(1_796_646_896_789);
+            let built = build_detached(&request).unwrap();
+            scratch.write("attrs.der", &built.signed_attributes);
+            scratch.run(&format!(
+                "dgst -{} -sign {name}.key -out sig.bin attrs.der",
+                digest_name(hash)
+            ));
+            let sig = scratch.read("sig.bin");
+            let cms = finish(&built.template, &sig).unwrap();
+            assert!(matches_template(&built.template, &cms).unwrap());
+            let mut padded = cms.clone();
+            padded.extend_from_slice(&[0; 32]);
+            assert!(matches_template(&built.template, &padded).unwrap());
+            scratch.write("cms.der", &cms);
+            scratch.run(&format!("{verify} -CAfile ca.pem -purpose any"));
+            assert_eq!(scratch.read("verified"), CONTENT);
+            let printed = scratch.output("cms -cmsout -print -inform DER -in cms.der");
+            assert!(
+                printed.contains(expected_oid_name),
+                "{expected_oid_name} missing from\n{printed}"
+            );
+            let mut tampered = cms;
+            let last = tampered.len().saturating_sub(1);
+            tampered[last] ^= 1;
+            scratch.write("cms.der", &tampered);
+            assert!(!scratch.succeeds(&format!("{verify} -noverify")));
+        }
+    }
+
+    #[test]
+    fn openssl_verifies_our_cades_bt_signature_timestamp() {
+        let scratch = pki("cades-bt");
+        scratch.write("tsaserial", b"01\n");
+        scratch.write(
+            "tsa.cnf",
+            TSA_CONFIG.replace("ESS_ALG", "sha256").as_bytes(),
+        );
+        let rsa_cms = sign_template(&scratch, HashAlgorithm::Sha256, Some(ICP_BRASIL_AD_RB_V11));
+        issued_ec(&scratch, "ec256", "prime256v1", "leaf");
+        let ec_signer = scratch.read("ec256.der");
+        let ca = scratch.read("ca.der");
+        let (issuer, serial) = identity(&ec_signer);
+        let digest = HashAlgorithm::Sha256.digest(CONTENT);
+        let chain = [ca.as_slice()];
+        let ec_built = build_detached(
+            &DetachedRequest::new(
+                &ec_signer,
+                issuer,
+                serial,
+                HashAlgorithm::Sha256,
+                digest.as_bytes(),
+                72,
+            )
+            .with_signature_algorithm(SignatureAlgorithm::EcdsaSha256)
+            .with_chain(&chain),
+        )
+        .unwrap();
+        scratch.write("ec-attrs.der", &ec_built.signed_attributes);
+        scratch.run("dgst -sha256 -sign ec256.key -out ec-sig.bin ec-attrs.der");
+        let ec_cms = finish(&ec_built.template, &scratch.read("ec-sig.bin")).unwrap();
+
+        for (label, cms) in [("rsa", rsa_cms), ("ec256", ec_cms)] {
+            let parsed = parse_signed_data(&cms).unwrap();
+            let sig_bytes = parsed.single_signer().unwrap().signature.to_vec();
+            let sig_digest = HashAlgorithm::Sha256.digest(&sig_bytes);
+            let tsq = timestamp_request(HashAlgorithm::Sha256, sig_digest.as_bytes(), [0x42; 16])
+                .unwrap();
+            scratch.write("sig.tsq", &tsq.der);
+            scratch.run("ts -reply -config tsa.cnf -queryfile sig.tsq -out sig.tsr");
+            let tsr_bytes = scratch.read("sig.tsr");
+            let tsr = parse_timestamp_response(&tsr_bytes).unwrap();
+            let token = tsr.granted_token().unwrap().to_vec();
+
+            let bt_cms = attach_signature_timestamp(&cms, &token).unwrap();
+            scratch.write("bt.der", &bt_cms);
+            scratch.run(
+                "cms -verify -binary -inform DER -in bt.der -content data -CAfile ca.pem -purpose any -out verified",
+            );
+            assert_eq!(scratch.read("verified"), CONTENT, "{label}");
+            let printed = scratch.output("cms -cmsout -print -inform DER -in bt.der");
+            assert!(
+                printed.contains("id-smime-aa-timeStampToken")
+                    || printed.contains("1.2.840.113549.1.9.16.2.14"),
+                "{label}: timestamp attr missing from\n{printed}"
+            );
+            let parsed_bt = parse_signed_data(&bt_cms).unwrap();
+            let tokens = parsed_bt.single_signer().unwrap().timestamp_tokens();
+            assert_eq!(tokens, vec![token.as_slice()], "{label}");
+            scratch.write("token.der", &token);
+            scratch.write("sigval.bin", &sig_bytes);
+            let ts_verify = scratch
+                .output("ts -verify -token_in -in token.der -data sigval.bin -CAfile ca.pem");
+            assert!(
+                ts_verify.contains("Verification: OK"),
+                "{label}: {ts_verify}"
+            );
         }
     }
 
