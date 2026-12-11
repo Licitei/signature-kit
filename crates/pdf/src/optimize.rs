@@ -9,7 +9,7 @@ use crate::display::multiply;
 use crate::document::Document;
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
-use crate::num::f64_to_i64;
+use crate::num::{f64_to_i64, sort_total};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::optimize_jpeg::{JpegImage, jpeg_image};
 #[cfg(feature = "tools")]
@@ -1994,7 +1994,7 @@ fn sorted_dict_entries(dict: &Dict, role: DictRole) -> Vec<&(Vec<u8>, Object)> {
     if matches!(role, DictRole::Stream) {
         items.retain(|(key, _)| key.as_slice() != b"Length");
     }
-    items.sort_by(|left, right| left.0.cmp(&right.0));
+    sort_total(&mut items, &|left, right| left.0.cmp(&right.0));
     items
 }
 
@@ -2131,9 +2131,11 @@ fn deduplicate(document: &Document<'_>, entries: &mut Entries, stats: &mut Optim
     }
     let mut grouped: Vec<Vec<u32>> = groups.into_values().collect();
     for numbers in &mut grouped {
-        numbers.sort_unstable();
+        sort_total(numbers, &Ord::cmp);
     }
-    grouped.sort_by(|left, right| left.first().cmp(&right.first()));
+    sort_total(&mut grouped, &|left, right| {
+        left.first().cmp(&right.first())
+    });
     let mut replacements = HashMap::new();
     let mut equality_state: EqualityState = (HashMap::new(), HashSet::new());
     for ordered in grouped {

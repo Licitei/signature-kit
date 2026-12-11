@@ -487,7 +487,7 @@ impl Typesetter<'_, '_, '_> {
         } else {
             Decoration::Plain
         };
-        let indent = style.indent.clamp(0.0, width);
+        let indent = style.indent.max(0.0_f64).min(width);
         let paragraphs = pieces(runs);
         if style.fit_single_line() {
             let first = paragraphs.into_iter().next().unwrap_or_default();

@@ -46,23 +46,6 @@ export const CryptoOperationSchema = Schema.Literals([
   "cipher.des",
   "cipher.rc2",
 ]);
-export type CryptoOperation = (typeof CryptoOperationSchema)["Type"];
-export const CryptoOperationValue = {
-  pkcs12Decode: "pkcs12.decode",
-  pkcs12Mac: "pkcs12.mac",
-  pkcs12Decrypt: "pkcs12.decrypt",
-  cipherAes: "cipher.aes",
-  cipherDes: "cipher.des",
-  cipherRc2: "cipher.rc2",
-} satisfies Record<string, CryptoOperation>;
-
-export const CryptoErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
-export type CryptoErrorMessageLocale = (typeof CryptoErrorMessageLocaleSchema)["Type"];
-export const CryptoErrorMessagesSchema = Schema.Record(
-  CryptoErrorMessageLocaleSchema,
-  Schema.Record(CryptoErrorCodeSchema, Schema.String),
-);
-export type CryptoErrorMessages = (typeof CryptoErrorMessagesSchema)["Type"];
 
 const cryptoErrorMessagesEnUs = {
   "crypto.DECODE_ERROR": "Failed to decode PKCS#12 ASN.1.",
@@ -75,21 +58,6 @@ const cryptoErrorMessagesEnUs = {
   "crypto.CIPHER_ERROR": "Cipher operation failed.",
   "crypto.UNKNOWN": "Unknown crypto failure.",
 } satisfies Record<CryptoErrorCode, string>;
-
-export const cryptoErrorMessages = {
-  "en-US": cryptoErrorMessagesEnUs,
-  "pt-BR": {
-    "crypto.DECODE_ERROR": "Não foi possível ler os dados ASN.1 do PKCS#12.",
-    "crypto.INVALID_FORMAT": "Formato PKCS#12 não suportado.",
-    "crypto.UNSUPPORTED_ALGORITHM": "O certificado usa um algoritmo de criptografia não suportado.",
-    "crypto.WRONG_PASSWORD": "Senha do certificado incorreta.",
-    "crypto.NO_CERTIFICATE": "O arquivo não contém um certificado.",
-    "crypto.NO_PRIVATE_KEY": "O arquivo não contém uma chave privada.",
-    "crypto.CORRUPTED_FILE": "Arquivo PKCS#12 corrompido.",
-    "crypto.CIPHER_ERROR": "Falha na operação de criptografia.",
-    "crypto.UNKNOWN": "Falha de criptografia desconhecida.",
-  },
-} satisfies Record<CryptoErrorMessageLocale, Record<CryptoErrorCode, string>>;
 
 const cryptoErrorReasonOverridableByCode = {
   "crypto.DECODE_ERROR": true,

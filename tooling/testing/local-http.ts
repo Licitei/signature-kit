@@ -146,5 +146,3 @@ export const closeLocalServer = (server: Server): Effect.Effect<void> =>
 
 export const localHttpServer = (handler: (request: LocalRequest) => Promise<LocalResponse>) =>
   Effect.acquireRelease(startLocalServer(handler), (server) => closeLocalServer(server.server));
-
-export const jsonBody = (body: string): unknown => (body === "" ? {} : JSON.parse(body));

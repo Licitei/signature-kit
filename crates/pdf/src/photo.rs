@@ -14,7 +14,7 @@ use crate::jpeg_dct::{
 use crate::jpeg_decode::{
     Block, Decoder, MAX_PHOTO_BLOCKS, MAX_SAMPLES, Plane, RowEvent, marker, segment,
 };
-use crate::num::widen;
+use crate::num::{sort_total, widen};
 use crate::png::{self as png_core, ADAM7, Chunks, SIGNATURE, Transparency};
 
 const EXIF: &[u8] = b"Exif\0\0";
@@ -726,7 +726,7 @@ fn icc_profile(chunks: &[&[u8]]) -> Vec<u8> {
             _ => None,
         })
         .collect();
-    parts.sort_by_key(|&(sequence, _, _)| sequence);
+    sort_total(&mut parts, &|left, right| left.0.cmp(&right.0));
     let complete = parts.len() == chunks.len()
         && parts
             .iter()

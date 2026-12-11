@@ -5,6 +5,7 @@ use core::iter::repeat_with;
 use signature_kit_pdf_core::{
     deflate::zlib_compress_best,
     failure::{Failure, Outcome},
+    num::fixed,
     write::Composition,
 };
 
@@ -193,7 +194,58 @@ impl Dither {
     }
 
     pub(crate) fn key(&self, width: f64, height: f64) -> String {
-        format!("{self:?}|{width:.2}|{height:.2}")
+        let mut out = format!(
+            "{:x}|{}|{:x}|{}|{}|{:x}|{:x},{:x},{:x}|{}|{}",
+            self.angle.to_bits(),
+            self.blend,
+            self.cell.to_bits(),
+            u8::from(self.knockout),
+            self.method,
+            self.period.to_bits(),
+            self.tone[0].to_bits(),
+            self.tone[1].to_bits(),
+            self.tone[2].to_bits(),
+            fixed(width, 2),
+            fixed(height, 2),
+        );
+        if let Some([a, b]) = self.fade {
+            let _written: FmtResult = write!(
+                out,
+                "|f:{:x},{:x},{:x},{:x},{:x},{:x}",
+                a[0].to_bits(),
+                a[1].to_bits(),
+                a[2].to_bits(),
+                b[0].to_bits(),
+                b[1].to_bits(),
+                b[2].to_bits(),
+            );
+        }
+        out.push('|');
+        for color in &self.palette {
+            let _written: FmtResult = write!(out, "{color:x},");
+        }
+        let _written: FmtResult = match &self.source {
+            Source::Image(id, fit) => write!(out, "i:{id}:{}", u8::from(*fit == Fit::Cover)),
+            Source::Linear(angle) => write!(out, "l:{:x}", angle.to_bits()),
+            Source::Noise(seed, scale, bands) => {
+                write!(
+                    out,
+                    "n:{seed}:{:x}:{},{}",
+                    scale.to_bits(),
+                    bands[0],
+                    bands[1]
+                )
+            }
+            Source::Radial(coords) => write!(
+                out,
+                "r:{:x},{:x},{:x}",
+                coords[0].to_bits(),
+                coords[1].to_bits(),
+                coords[2].to_bits(),
+            ),
+            Source::Text(font, weight, text) => write!(out, "t:{font}:{weight}:{text}"),
+        };
+        out
     }
 
     fn ordered(&self, tones: &[f64], grid: Grid) -> Vec<u8> {

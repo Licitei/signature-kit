@@ -414,9 +414,12 @@ pub(crate) fn render(source: &Source<'_>, photo: &Photo, area: [f64; 2]) -> Outc
             (box_height / scale).min(image_height),
         ];
         let origin = [
-            ((image_width * photo.focus[0]) - crop[0] * 0.5_f64).clamp(0.0, image_width - crop[0]),
+            ((image_width * photo.focus[0]) - crop[0] * 0.5_f64)
+                .max(0.0_f64)
+                .min(image_width - crop[0]),
             ((image_height * photo.focus[1]) - crop[1] * 0.5_f64)
-                .clamp(0.0, image_height - crop[1]),
+                .max(0.0_f64)
+                .min(image_height - crop[1]),
         ];
         (crop, origin, [box_width, box_height])
     } else {

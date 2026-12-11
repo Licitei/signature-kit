@@ -81,7 +81,4 @@ export const contractSuffixes: readonly string[] = [
   "Data",
   "Appearance",
 ];
-export const exportContractDeclarationPattern = new RegExp(
-  `^\\s*export\\s+(?:interface|type)\\s+([A-Za-z_$][\\w$]*(?:${contractSuffixes.join("|")}))\\b`,
-);
 export const adapterOrPackagePathPrefixes: readonly string[] = ["packages/"];

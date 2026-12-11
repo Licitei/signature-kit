@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use signature_kit_pdf_core::{
     deflate::zlib_compress,
     failure::{Failure, Outcome},
+    num::fixed,
     write::Composition,
 };
 
@@ -234,9 +235,10 @@ impl Mosaic {
         }
         let [wide, _] = self.pitch;
         let key = format!(
-            "g|{font}|{}|{wide:.3}|{:.3}",
+            "g|{font}|{}|{}|{}",
             u32::from(character),
-            self.size
+            fixed(wide, 3),
+            fixed(self.size, 3),
         );
         if let Some(&(known, _)) = sheet.forms.get(&key) {
             return (known != 0).then_some(known);
@@ -283,7 +285,7 @@ impl Mosaic {
         match &self.marks {
             Marks::Characters(font, ramp) => {
                 let top = float(ramp.len().saturating_sub(1));
-                let character = *ramp.get(count(jitter(top).clamp(0.0_f64, top)))?;
+                let character = *ramp.get(count(jitter(top).max(0.0_f64).min(top)))?;
                 self.glyph(sheet, scene, *font, character)
                     .map(|reference| (reference, stamp))
             }
@@ -297,12 +299,19 @@ impl Mosaic {
             }
             Marks::Dots | Marks::Squares => {
                 let top = f64::from(SHAPE_LEVELS);
-                let level = count((top - jitter(top)).clamp(0.0_f64, top));
+                let level = count((top - jitter(top)).max(0.0_f64).min(top));
                 if level == 0 {
                     return None;
                 }
+                let f3 = |amount: f64| fixed(amount, 3);
+                let f4 = |amount: f64| fixed(amount, 4);
                 let round = matches!(self.marks, Marks::Dots);
-                let key = format!("s|{round}|{level}|{wide:.3}|{tall:.3}|{:.3}", self.size);
+                let key = format!(
+                    "s|{round}|{level}|{}|{}|{}",
+                    f3(wide),
+                    f3(tall),
+                    f3(self.size),
+                );
                 let reach = (float(level) / top).sqrt() * self.size * 0.5_f64;
                 let spot = reach * reach * if round { PI } else { 4.0_f64 };
                 if let Some(&(known, _)) = sheet.forms.get(&key) {
@@ -311,24 +320,23 @@ impl Mosaic {
                 let mut body = String::new();
                 let _path: FmtResult = if round {
                     let bend = reach * KAPPA;
+                    let rad = f3(reach);
+                    let curve = f3(bend);
                     writeln!(
                         body,
-                        "{reach:.3} 0 m {reach:.3} {bend:.3} {bend:.3} {reach:.3} 0 {reach:.3} c -{bend:.3} {reach:.3} -{reach:.3} {bend:.3} -{reach:.3} 0 c -{reach:.3} -{bend:.3} -{bend:.3} -{reach:.3} 0 -{reach:.3} c {bend:.3} -{reach:.3} {reach:.3} -{bend:.3} {reach:.3} 0 c f"
+                        "{rad} 0 m {rad} {curve} {curve} {rad} 0 {rad} c -{curve} {rad} -{rad} {curve} -{rad} 0 c -{rad} -{curve} -{curve} -{rad} 0 -{rad} c {curve} -{rad} {rad} -{curve} {rad} 0 c f"
                     )
                 } else {
-                    writeln!(
-                        body,
-                        "-{reach:.3} -{reach:.3} {:.3} {:.3} re f",
-                        reach * 2.0_f64,
-                        reach * 2.0_f64
-                    )
+                    let rad = f3(reach);
+                    let span = f3(reach * 2.0_f64);
+                    writeln!(body, "-{rad} -{rad} {span} {span} re f")
                 };
-                let pad = reach + 1.0_f64;
+                let pad = f3(reach + 1.0_f64);
                 let reference = sheet.pdf.stream(
                     &format!(
-                        "/Type /XObject /Subtype /Form /BBox [-{pad:.3} -{pad:.3} {pad:.3} {pad:.3}] /Matrix [1 0 0 1 {:.4} {:.4}] /Filter /FlateDecode",
-                        wide * 0.5_f64,
-                        self.size * 0.35_f64
+                        "/Type /XObject /Subtype /Form /BBox [-{pad} -{pad} {pad} {pad}] /Matrix [1 0 0 1 {} {}] /Filter /FlateDecode",
+                        f4(wide * 0.5_f64),
+                        f4(self.size * 0.35_f64),
                     ),
                     &zlib_compress(body.as_bytes()),
                 );
@@ -385,19 +393,26 @@ impl Mosaic {
                 if inked != Some(color) {
                     let [_, red, green, blue] =
                         color.to_be_bytes().map(|part| f64::from(part) / 255.0_f64);
-                    let _fill: FmtResult = writeln!(out, "{red:.3} {green:.3} {blue:.3} rg");
+                    let _fill: FmtResult = writeln!(
+                        out,
+                        "{} {} {} rg",
+                        fixed(red, 3),
+                        fixed(green, 3),
+                        fixed(blue, 3),
+                    );
                     inked = Some(color);
                 }
                 let _move: FmtResult = match cursor {
                     None => writeln!(
                         out,
-                        "q 1 0 0 1 {:.3} {base:.3} cm",
-                        area.x + float(column) * wide
+                        "q 1 0 0 1 {} {} cm",
+                        fixed(area.x + float(column) * wide, 3),
+                        fixed(base, 3),
                     ),
                     Some(previous) => writeln!(
                         out,
-                        "1 0 0 1 {:.3} 0 cm",
-                        float(column.saturating_sub(previous)) * wide
+                        "1 0 0 1 {} 0 cm",
+                        fixed(float(column.saturating_sub(previous)) * wide, 3,),
                     ),
                 };
                 cursor = Some(column);

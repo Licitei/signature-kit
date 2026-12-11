@@ -19,9 +19,8 @@ import type { StampFit, StampSource } from "../../dist/pdf-stamps.js";
 import { PdfVerification, pdfVerificationLayer } from "../../dist/pdf-verification.js";
 import type { PdfPrepareOptions, RevisionRef } from "../../dist/rpc-signing.js";
 import type { Signatory } from "../../dist/signatories.js";
-import { codecsFileLayer } from "../../dist/wasm/codecs.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
-import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
+import { codecsFileLayer, pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 
 const run = promisify(execFile);

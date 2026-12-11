@@ -424,7 +424,7 @@ const fn clean(value: f64, default: f64, low: f64, high: f64) -> f64 {
     if value.is_nan() {
         default
     } else {
-        value.clamp(low, high)
+        value.max(low).min(high)
     }
 }
 

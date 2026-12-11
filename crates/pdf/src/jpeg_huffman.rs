@@ -7,6 +7,8 @@
 use alloc::collections::BinaryHeap;
 use core::cmp::Reverse;
 
+use crate::num::sort_total;
+
 const SYMBOLS: usize = 256;
 const PADDING: usize = SYMBOLS;
 const NODES: usize = SYMBOLS * 2 + 1;
@@ -84,7 +86,11 @@ impl Histogram {
         let mut symbols: Vec<u8> = (0..=u8::MAX)
             .filter(|&symbol| self.counts[usize::from(symbol)] > 0)
             .collect();
-        symbols.sort_unstable_by_key(|&symbol| (Reverse(self.counts[usize::from(symbol)]), symbol));
+        sort_total(&mut symbols, &|&left, &right| {
+            self.counts[usize::from(right)]
+                .cmp(&self.counts[usize::from(left)])
+                .then_with(|| left.cmp(&right))
+        });
         let mut segment = vec![*initial.first()?];
         for &count in &lengths[1..=16] {
             segment.push(u8::try_from(count).ok()?);

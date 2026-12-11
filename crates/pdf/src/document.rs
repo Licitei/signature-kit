@@ -1,5 +1,4 @@
-use crate::num::widen;
-use crate::num::{f64_to_i64, f64_to_usize};
+use crate::num::{f64_to_i64, f64_to_usize, sort_total, widen};
 use crate::syntax::is_whitespace;
 use crate::text::Session;
 use crate::text::{Capture, Reposition, extract_content};
@@ -1452,7 +1451,7 @@ impl<'data> Document<'data> {
     ) -> Outcome<(usize, Vec<(usize, Page)>)> {
         let mut chosen: HashMap<_, _> = indexes.iter().map(|&index| (widen(index), None)).collect();
         let mut wanted: Vec<_> = chosen.keys().copied().collect();
-        wanted.sort_unstable();
+        sort_total(&mut wanted, &Ord::cmp);
         let count = self.walk_pages(
             stop_after,
             Some(&wanted),

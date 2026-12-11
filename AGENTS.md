@@ -110,15 +110,15 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
 ## Layers
 
 - `crates/pdf` owns PDF parsing, rendering, editing, optimization and fixtures.
-  `crates/compose` owns paginated PDF composition and `crates/font` shared
-  OpenType parsing and embedding. `crates/der` owns DER/BER encoding,
-  `crates/crypto` hashes, MACs, KDFs and ciphers, `crates/x509` certificates,
-  CRLs, OCSP and path building, `crates/cms` detached SignedData and RFC 3161,
-  `crates/pkcs12` PFX opening, and `crates/zip` ZIP archiving.
-  `crates/wasm` owns the C ABI and assembles the enabled engines (features
-  `tools`, `signing`, `compose`, `full`, `art`, `codecs`) into `signature-kit.wasm`,
-  `signature-kit-signing.wasm`, `compose.wasm`, `compose-full.wasm`,
-  `compose-art.wasm`, and `codecs.wasm`.
+  `crates/compose` owns paginated PDF composition, `crates/font` shared OpenType
+  parsing and embedding, and `crates/flate` shared zlib/deflate/inflate.
+  `crates/der` owns DER/BER encoding, `crates/crypto` hashes, MACs, KDFs and
+  ciphers, `crates/x509` certificates, CRLs, OCSP and path building,
+  `crates/cms` detached SignedData and RFC 3161, `crates/pkcs12` PFX opening,
+  and `crates/zip` ZIP archiving. `crates/wasm` owns the C ABI and assembles the
+  enabled engines (`tools`, `signing`, `compose`, `full`, `art`, `codecs`) into
+  `signature-kit.wasm`, `signature-kit-signing.wasm`, `compose.wasm`,
+  `compose-full.wasm`, `compose-art.wasm`, and `codecs.wasm`.
 - `packages/engine` owns the RPC contract, document revisions, A1 sessions,
   batches, telemetry, the `Codecs` service over `codecs.wasm`, and WASM bindings.
   Public-key signature checks stay in TypeScript through `effect/crypto`. Private

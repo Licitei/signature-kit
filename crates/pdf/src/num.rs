@@ -1,6 +1,126 @@
 pub(crate) use signature_kit_font::{parse_decimal, read_u16, read_u32};
 
 use core::cmp::Ordering;
+use core::fmt;
+use core::str;
+
+const FIXED_SCALES: [u64; 9] = [
+    1,
+    10,
+    100,
+    1_000,
+    10_000,
+    100_000,
+    1_000_000,
+    10_000_000,
+    100_000_000,
+];
+
+#[derive(Clone, Copy, Debug)]
+pub struct Fixed {
+    decimals: u8,
+    value: f64,
+}
+
+impl fmt::Display for Fixed {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let decimals = usize::from(self.decimals).min(8);
+        let scale = FIXED_SCALES.get(decimals).copied().unwrap_or(1);
+        let value = if self.value.is_finite() {
+            self.value
+        } else {
+            0.0_f64
+        };
+        let magnitude = value.abs();
+        let (mut whole, mut frac, nonzero) = if magnitude >= 1.0e10_f64 {
+            let rounded = round_scaled_exact(magnitude, 1);
+            (rounded, 0_u64, rounded > 0)
+        } else {
+            let scaled = round_scaled_exact(magnitude, scale);
+            (
+                scaled.checked_div(scale).unwrap_or(0),
+                scaled.checked_rem(scale).unwrap_or(0),
+                scaled > 0,
+            )
+        };
+        let mut buffer = [0_u8; 32];
+        let mut cursor = buffer.len();
+        let mut push = |byte: u8| {
+            cursor = cursor.saturating_sub(1);
+            if let Some(slot) = buffer.get_mut(cursor) {
+                *slot = byte;
+            }
+        };
+        if decimals > 0 {
+            for _ in 0..decimals {
+                let digit = u8::try_from(frac.checked_rem(10).unwrap_or(0)).unwrap_or(0);
+                push(b'0'.saturating_add(digit));
+                frac = frac.checked_div(10).unwrap_or(0);
+            }
+            push(b'.');
+        }
+        loop {
+            let digit = u8::try_from(whole.checked_rem(10).unwrap_or(0)).unwrap_or(0);
+            push(b'0'.saturating_add(digit));
+            whole = whole.checked_div(10).unwrap_or(0);
+            if whole == 0 {
+                break;
+            }
+        }
+        if value < 0.0_f64 && nonzero {
+            push(b'-');
+        }
+        let slice = buffer.get(cursor..).unwrap_or(&[]);
+        f.write_str(str::from_utf8(slice).unwrap_or("0"))
+    }
+}
+
+#[must_use]
+#[inline]
+pub const fn fixed(value: f64, decimals: u8) -> Fixed {
+    Fixed { decimals, value }
+}
+
+fn round_scaled_exact(magnitude: f64, scale: u64) -> u64 {
+    let bits = magnitude.to_bits();
+    let exp_bits = u32::try_from((bits >> 52_u32) & 0x7ff).unwrap_or(0);
+    let frac_bits = bits & 0x000f_ffff_ffff_ffff;
+    if exp_bits == 0 && frac_bits == 0 {
+        return 0;
+    }
+    let (mantissa, exp): (u128, i32) = if exp_bits == 0 {
+        (u128::from(frac_bits), -1074)
+    } else {
+        let exponent = i32::try_from(exp_bits)
+            .unwrap_or(0_i32)
+            .saturating_sub(1075_i32);
+        (u128::from(frac_bits | (1_u64 << 52_u32)), exponent)
+    };
+    let product = mantissa.saturating_mul(u128::from(scale));
+    let rounded = if exp >= 0_i32 {
+        u32::try_from(exp)
+            .ok()
+            .and_then(|shift| product.checked_shl(shift))
+            .unwrap_or(u128::MAX)
+    } else {
+        let shift = exp.unsigned_abs();
+        if shift >= 81 {
+            0
+        } else {
+            let quotient = product >> shift;
+            let half = 1_u128 << shift.saturating_sub(1);
+            let mask = (1_u128 << shift).saturating_sub(1);
+            let remainder = product & mask;
+            if remainder > half || (remainder == half && (quotient & 1) == 1) {
+                quotient.saturating_add(1)
+            } else {
+                quotient
+            }
+        }
+    };
+    u64::try_from(rounded).unwrap_or(u64::MAX)
+}
 
 const _: () = assert!(
     usize::BITS >= u32::BITS,
@@ -152,11 +272,6 @@ fn sift_down<T>(
     }
 }
 
-#[inline(never)]
-pub(crate) fn sort_unstable_with<T>(items: &mut [T], compare: &dyn Fn(&T, &T) -> Ordering) {
-    items.sort_unstable_by(|left, right| compare(left, right));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +292,16 @@ mod tests {
             sort_total(&mut values, &Ord::cmp);
             assert_eq!(values, expected);
         }
+    }
+
+    #[test]
+    fn fixed_formats_without_float_fmt() {
+        assert_eq!(format!("{}", fixed(0.0, 4)), "0.0000");
+        assert_eq!(format!("{}", fixed(-0.0, 3)), "0.000");
+        assert_eq!(format!("{}", fixed(-0.0001, 3)), "0.000");
+        assert_eq!(format!("{}", fixed(-12.3456, 3)), "-12.346");
+        assert_eq!(format!("{}", fixed(595.2756, 4)), "595.2756");
+        assert_eq!(format!("{}", fixed(12.6, 0)), "13");
+        assert_eq!(format!("{}", fixed(f64::NAN, 2)), "0.00");
     }
 }

@@ -27,10 +27,10 @@ import {
 } from "@signature-kit/engine/rpc-signing";
 import { SignaturePool } from "@signature-kit/engine/signature-compute";
 import { localTelemetryLayer, TelemetryOptionsSchema } from "@signature-kit/engine/telemetry";
-import { composeFromModuleLayer } from "@signature-kit/engine/wasm/compose";
 import type { Codecs } from "@signature-kit/engine/wasm/codecs";
 import {
   codecsPrefetchBrowserLayer,
+  composeFromModuleLayer,
   signingWorkerModuleLoaderLayer,
 } from "@signature-kit/engine/wasm/signing-browser";
 import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
@@ -97,16 +97,18 @@ export const signingHandlersLayer = SigningRpcs.toLayer(
 );
 
 const unavailable = () => Effect.fail(new LocalError({ code: "operationUnavailable" }));
+const unavailableRpc = <const Tag extends string>(tag: Tag) =>
+  Rpc.make(tag, { payload: Schema.Unknown, error: LocalError });
 
 const unavailableRpcs = RpcGroup.make(
-  Rpc.make("PdfCompose", { payload: Schema.Unknown, error: LocalError }),
-  Rpc.make("PdfOptimize", { payload: Schema.Unknown, error: LocalError }),
-  Rpc.make("PdfTransform", { payload: Schema.Unknown, error: LocalError }),
-  Rpc.make("PdfSplit", { payload: Schema.Unknown, error: LocalError }),
-  Rpc.make("PdfRenderPage", { payload: Schema.Unknown, error: LocalError }),
-  Rpc.make("PdfVerify", { payload: Schema.Unknown, error: LocalError }),
-  Rpc.make("PdfCompare", { payload: Schema.Unknown, error: LocalError }),
-  Rpc.make("PdfValidate", { payload: Schema.Unknown, error: LocalError }),
+  unavailableRpc("PdfCompose"),
+  unavailableRpc("PdfOptimize"),
+  unavailableRpc("PdfTransform"),
+  unavailableRpc("PdfSplit"),
+  unavailableRpc("PdfRenderPage"),
+  unavailableRpc("PdfVerify"),
+  unavailableRpc("PdfCompare"),
+  unavailableRpc("PdfValidate"),
   Rpc.make("ZipExtract", {
     payload: { bytes: Transferable.Uint8Array, limits: Schema.optional(Schema.Unknown) },
     error: LocalError,

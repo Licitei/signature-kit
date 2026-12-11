@@ -2,7 +2,7 @@ use crate::book;
 use crate::document::{Document, Entry, find_startxref, object_bound};
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::{Limits, PageInfo};
-use crate::num::widen;
+use crate::num::{sort_total, widen};
 use crate::object::{ObjRef, Object};
 use core::ops::Range;
 
@@ -98,7 +98,7 @@ pub fn prepare(bytes: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
             }
         })
         .collect();
-    offsets.sort_unstable();
+    sort_total(&mut offsets, &Ord::cmp);
     let mut out = Vec::new();
     write_word(&mut out, MAGIC);
     write_size(&mut out, bytes.len());

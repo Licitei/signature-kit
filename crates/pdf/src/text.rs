@@ -1,8 +1,7 @@
 use crate::diagnostics::{GlyphSource, PageScan};
 use crate::display::{Matrix, PaintOp, Visibility, multiply};
 use crate::edit::form_import::badge_form;
-use crate::num::f64_to_i64;
-use crate::num::widen;
+use crate::num::{f64_to_i64, fixed, widen};
 use alloc::rc::Rc;
 use core::mem;
 use core::ops::Range;
@@ -1941,7 +1940,11 @@ fn append_badges(
         xobjects.insert(name.as_bytes(), Object::Ref(reference));
         writeln!(
             content,
-            "\nq {sx:.8} 0 0 {sy:.8} {x:.8} {y:.8} cm /{name} Do Q"
+            "\nq {} 0 0 {} {} {} cm /{name} Do Q",
+            fixed(sx, 8),
+            fixed(sy, 8),
+            fixed(x, 8),
+            fixed(y, 8),
         )
         .map_err(|_| Failure::invalid("cannot place badge appearance"))?;
     }

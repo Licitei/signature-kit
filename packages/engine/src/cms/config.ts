@@ -29,14 +29,6 @@ export const CmsErrorCodeValue = {
   unknown: "cms.UNKNOWN",
 } satisfies Record<string, CmsErrorCode>;
 
-export const CmsErrorMessageLocaleSchema = Schema.Literals(["en-US", "pt-BR"]);
-export type CmsErrorMessageLocale = (typeof CmsErrorMessageLocaleSchema)["Type"];
-export const CmsErrorMessagesSchema = Schema.Record(
-  CmsErrorMessageLocaleSchema,
-  Schema.Record(CmsErrorCodeSchema, Schema.String),
-);
-export type CmsErrorMessages = (typeof CmsErrorMessagesSchema)["Type"];
-
 const cmsErrorMessagesEnUs = {
   "cms.ENCODE_ERROR": "Failed to encode CMS SignedData.",
   "cms.DECODE_ERROR": "Failed to decode CMS/DER input.",
@@ -49,22 +41,6 @@ const cmsErrorMessagesEnUs = {
   "cms.POLICY_ERROR": "ICP-Brasil policy resolution failed.",
   "cms.UNKNOWN": "Unknown CMS failure.",
 } satisfies Record<CmsErrorCode, string>;
-
-export const cmsErrorMessages = {
-  "en-US": cmsErrorMessagesEnUs,
-  "pt-BR": {
-    "cms.ENCODE_ERROR": "Não foi possível codificar o CMS SignedData.",
-    "cms.DECODE_ERROR": "Não foi possível decodificar a entrada CMS/DER.",
-    "cms.SIGN_ERROR": "Não foi possível produzir a assinatura CMS.",
-    "cms.VERIFY_ERROR": "Não foi possível verificar o CMS SignedData.",
-    "cms.DIGEST_MISMATCH": "O digest da mensagem CMS não corresponde ao conteúdo.",
-    "cms.CHAIN_ERROR": "A validação da cadeia de certificados falhou.",
-    "cms.UNSUPPORTED_ALGORITHM": "Algoritmo CMS não suportado.",
-    "cms.TIMESTAMP_ERROR": "A requisição de carimbo do tempo RFC 3161 falhou.",
-    "cms.POLICY_ERROR": "Não foi possível resolver a política ICP-Brasil.",
-    "cms.UNKNOWN": "Falha desconhecida de CMS.",
-  },
-} satisfies Record<CmsErrorMessageLocale, Record<CmsErrorCode, string>>;
 
 const cmsErrorReasonOverridableByCode = {
   "cms.ENCODE_ERROR": true,

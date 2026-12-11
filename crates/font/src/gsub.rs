@@ -85,13 +85,11 @@ impl Substitutions {
                         .checked_add(2)?
                         .checked_add(usize::from(id).checked_mul(2)?)?,
                 )?;
-                if !list.iter().any(|entry| entry.0 == id) {
-                    list.push((id, offset));
+                let insert_at = list.partition_point(|&(existing, _)| existing < id);
+                if list.get(insert_at).map(|&(existing, _)| existing) != Some(id) {
+                    list.insert(insert_at, (id, offset));
                 }
             }
-        }
-        for entry in &mut features {
-            entry.1.sort_unstable();
         }
         Some(Self { features })
     }

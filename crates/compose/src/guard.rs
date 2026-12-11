@@ -1,4 +1,7 @@
-use signature_kit_pdf_core::failure::{Failure, FailureCode, Outcome};
+use signature_kit_pdf_core::{
+    failure::{Failure, FailureCode, Outcome},
+    num::fixed,
+};
 
 use crate::draw::{IDENTITY, Matrix, Trace, concat};
 use crate::layout::{Area, Decoration, NO_COLOR};
@@ -74,7 +77,9 @@ impl Probe {
             return Err(Failure {
                 code: FailureCode::PrintEdgeExceeded,
                 reason: format!(
-                    "Background art extends {over:.2} pt beyond the {edge:.2} pt print-safe edge"
+                    "Background art extends {} pt beyond the {} pt print-safe edge",
+                    fixed(over, 2),
+                    fixed(edge, 2),
                 ),
             });
         }
@@ -141,9 +146,9 @@ impl Probe {
             return Err(Failure {
                 code: FailureCode::PrintCoverageExceeded,
                 reason: format!(
-                    "Background art inks {:.1}% of the page body; the print-safe limit is {:.1}%",
-                    share * 100.0_f64,
-                    coverage * 100.0_f64
+                    "Background art inks {}% of the page body; the print-safe limit is {}%",
+                    fixed(share * 100.0_f64, 1),
+                    fixed(coverage * 100.0_f64, 1),
                 ),
             });
         }

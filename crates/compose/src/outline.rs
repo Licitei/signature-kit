@@ -5,7 +5,7 @@ use signature_kit_pdf_core::{
     deflate::zlib_compress,
     failure::{Failure, Outcome},
     glyph_path::{Step, truetype},
-    num::sort_total,
+    num::{fixed, sort_total},
     write::Composition,
 };
 
@@ -149,17 +149,26 @@ pub(crate) fn form(
         let _step: FmtResult = match *step {
             Step::Move([x, y]) => {
                 note(x, y);
-                writeln!(body, "{x:.0} {y:.0} m")
+                writeln!(body, "{} {} m", fixed(x, 0), fixed(y, 0))
             }
             Step::Line([x, y]) => {
                 note(x, y);
-                writeln!(body, "{x:.0} {y:.0} l")
+                writeln!(body, "{} {} l", fixed(x, 0), fixed(y, 0))
             }
             Step::Curve([ax, ay, bx, by, x, y]) => {
                 note(ax, ay);
                 note(bx, by);
                 note(x, y);
-                writeln!(body, "{ax:.0} {ay:.0} {bx:.0} {by:.0} {x:.0} {y:.0} c")
+                writeln!(
+                    body,
+                    "{} {} {} {} {} {} c",
+                    fixed(ax, 0),
+                    fixed(ay, 0),
+                    fixed(bx, 0),
+                    fixed(by, 0),
+                    fixed(x, 0),
+                    fixed(y, 0),
+                )
             }
             Step::Close => writeln!(body, "h"),
             _ => Ok(()),
@@ -172,11 +181,14 @@ pub(crate) fn form(
     let shift = (width - advance) * 0.5_f64;
     Some(pdf.stream(
         &format!(
-            "/Type /XObject /Subtype /Form /BBox [{:.0} {:.0} {:.0} {:.0}] /Matrix [{scale:.6} 0 0 {scale:.6} {shift:.4} 0] /Filter /FlateDecode",
-            left - 1.0_f64,
-            bottom - 1.0_f64,
-            right + 1.0_f64,
-            top + 1.0_f64
+            "/Type /XObject /Subtype /Form /BBox [{} {} {} {}] /Matrix [{} 0 0 {} {} 0] /Filter /FlateDecode",
+            fixed(left - 1.0_f64, 0),
+            fixed(bottom - 1.0_f64, 0),
+            fixed(right + 1.0_f64, 0),
+            fixed(top + 1.0_f64, 0),
+            fixed(scale, 6),
+            fixed(scale, 6),
+            fixed(shift, 4),
         ),
         &zlib_compress(body.as_bytes()),
     ))
