@@ -39,6 +39,10 @@
       "types": "./dist/signature-placement.d.ts",
       "import": "./dist/signature-placement.js"
     },
+    "./vision": {
+      "types": "./dist/vision.d.ts",
+      "import": "./dist/vision.js"
+    },
     "./pdf-signatures": {
       "types": "./dist/pdf-signatures.d.ts",
       "import": "./dist/pdf-signatures.js"
