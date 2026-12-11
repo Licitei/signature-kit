@@ -36,15 +36,35 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
+      - name: Restore Bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-install-${{ runner.os }}-
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Compute SignatureKit WASM key
+        id: wasm-key
+        run: echo "key=$(bash crates/wasm/scripts/build-wasm-cached.sh --key)" >> "$GITHUB_OUTPUT"
+      - name: Restore SignatureKit WASM
+        id: wasm-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/signature-kit-wasm
+          key: signature-kit-wasm-${{ steps.wasm-key.outputs.key }}
       - name: Set up Rust
+        if: steps.wasm-cache.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
 
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+
       - name: Cache Rust build
+        if: steps.wasm-cache.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .

@@ -11,14 +11,55 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: mutants-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  check:
+    name: Check for Rust PDF changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.freshness.outputs.run }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check whether shards remain for current Rust PDF code
+        id: freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          should_run=true
+          if [[ "$EVENT" == "schedule" ]]; then
+            last_sha="$(git log -n 1 --format=%H -- crates/pdf crates/crypto crates/font Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/mutants.yml)"
+            if [[ -n "$last_sha" ]]; then
+              last_ts="$(git show -s --format=%ct "$last_sha")"
+              if completed="$(gh api "repos/$REPO/actions/workflows/mutants.yml/runs?branch=$REF_NAME&status=completed&per_page=20" --jq "[.workflow_runs[] | select((.conclusion == \"success\" or .conclusion == \"failure\") and (.created_at | fromdateiso8601) >= $last_ts)] | length")"; then
+                if [[ "$completed" -ge 8 ]]; then
+                  should_run=false
+                fi
+              fi
+            fi
+          fi
+
+          echo "run=$should_run" | tee -a "$GITHUB_OUTPUT"
+
   mutants:
     name: Mutants ${{ matrix.module }}
+    needs: check
+    if: needs.check.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
