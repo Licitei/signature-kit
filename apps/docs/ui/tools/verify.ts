@@ -39,7 +39,7 @@ import { siteOrigin } from "../site-origin";
 import { cx } from "../styles";
 import { tools } from "../styles/tools";
 import { describeError, fileBytes, unexpectedMessage } from "../tool-client";
-import { icon } from "../tool-pages";
+import { icon } from "../icons";
 import { downloadLink, fileDrop, problemBanner } from "./parts";
 import {
   baseName,

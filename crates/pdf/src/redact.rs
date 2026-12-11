@@ -8,8 +8,9 @@ use crate::document::{Document, Page, Transient};
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::filters::decode_stream;
 use crate::font::{Font, Glyph};
+use crate::font_tables::encode_win_ansi_char;
 use crate::image::{ImageContext, ImageInput, Pixels as DecodedPixels, decode_image, image_filter};
-use crate::inspection::Limits;
+use crate::inspection::{Limits, visual_frame};
 use crate::num::{f64_to_usize, usize_to_f64, widen};
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::photo::jpeg_pixels;
@@ -17,7 +18,7 @@ use crate::photo_encode::encode_jpeg;
 use crate::revision::contains_signature;
 use crate::syntax::{ContentLexer, Operand, is_delimiter, is_whitespace};
 use crate::text::tail_numbers;
-use crate::write::{Body, Changes, Packing, push_unsigned, rewrite, serialize};
+use crate::write::{Body, Changes, Packing, collect_refs, push_unsigned, rewrite, serialize};
 
 const BOLD_ASCENT: f64 = 0.962;
 const BOLD_DESCENT: f64 = 0.227;
@@ -1346,7 +1347,7 @@ fn append_redaction_boxes(
         if let (Some(winansi), Some(font)) = (label, font_name)
             && !winansi.is_empty()
         {
-            let (local_w, local_h, matrix) = label_frame(rotate, x0, y0, width, height);
+            let (local_w, local_h, matrix) = visual_frame([x0, y0, x1, y1], rotate);
             let char_count = f64::from(u32::try_from(winansi.len()).unwrap_or(1).max(1));
             let width_factor = char_count * 0.56_f64;
             let font_size = (local_h * 0.65_f64)
@@ -1503,33 +1504,6 @@ fn classify_string_hits(
     StringAction::Replace(segments)
 }
 
-fn collect_refs(object: &Object, found: &mut Vec<ObjRef>) {
-    match object {
-        Object::Ref(reference) => found.push(*reference),
-        Object::Array(items) => {
-            for item in items {
-                collect_refs(item, found);
-            }
-        }
-        Object::Dict(dict) => {
-            for (_, value) in &dict.entries {
-                collect_refs(value, found);
-            }
-        }
-        Object::Stream(stream) => {
-            for (_, value) in &stream.dict.entries {
-                collect_refs(value, found);
-            }
-        }
-        Object::Bool(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::String(_) => {}
-    }
-}
-
 fn emit_line_prefix(out: &mut Vec<u8>, spacing: Option<[f64; 2]>, advance: LineAdvance) {
     if let Some([word, character]) = spacing {
         write_real(out, word);
@@ -1584,43 +1558,7 @@ fn emit_tj_items(out: &mut Vec<u8>, items: &[TjItem]) {
 
 fn encode_winansi(text: &str) -> Vec<u8> {
     text.chars()
-        .map(|ch| match ch {
-            '\u{20AC}' => 0x80,
-            '\u{201A}' => 0x82,
-            '\u{0192}' => 0x83,
-            '\u{201E}' => 0x84,
-            '\u{2026}' => 0x85,
-            '\u{2020}' => 0x86,
-            '\u{2021}' => 0x87,
-            '\u{02C6}' => 0x88,
-            '\u{2030}' => 0x89,
-            '\u{0160}' => 0x8A,
-            '\u{2039}' => 0x8B,
-            '\u{0152}' => 0x8C,
-            '\u{017D}' => 0x8E,
-            '\u{2018}' => 0x91,
-            '\u{2019}' => 0x92,
-            '\u{201C}' => 0x93,
-            '\u{201D}' => 0x94,
-            '\u{2022}' => 0x95,
-            '\u{2013}' => 0x96,
-            '\u{2014}' => 0x97,
-            '\u{02DC}' => 0x98,
-            '\u{2122}' => 0x99,
-            '\u{0161}' => 0x9A,
-            '\u{203A}' => 0x9B,
-            '\u{0153}' => 0x9C,
-            '\u{017E}' => 0x9E,
-            '\u{0178}' => 0x9F,
-            other => {
-                let code = u32::from(other);
-                if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
-                    u8::try_from(code).unwrap_or(b'?')
-                } else {
-                    b'?'
-                }
-            }
-        })
+        .map(|ch| encode_win_ansi_char(ch).unwrap_or(b'?'))
         .collect()
 }
 
@@ -1768,19 +1706,6 @@ fn helvetica_font_dict() -> Dict {
     dict.insert(b"BaseFont", Object::Name(b"Helvetica".to_vec()));
     dict.insert(b"Encoding", Object::Name(b"WinAnsiEncoding".to_vec()));
     dict
-}
-
-const fn label_frame(rotate: i32, x0: f64, y0: f64, width: f64, height: f64) -> (f64, f64, Matrix) {
-    match rotate {
-        90_i32 => (height, width, [0.0, 1.0, -1.0, 0.0, x0 + width, y0]),
-        180_i32 => (
-            width,
-            height,
-            [-1.0, 0.0, 0.0, -1.0, x0 + width, y0 + height],
-        ),
-        270_i32 => (height, width, [0.0, -1.0, 1.0, 0.0, x0, y0 + height]),
-        _ => (width, height, [1.0, 0.0, 0.0, 1.0, x0, y0]),
-    }
 }
 
 const fn mark_redacted(marked: &mut [MarkedFrame]) {

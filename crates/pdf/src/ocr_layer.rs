@@ -1,19 +1,20 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::deflate::zlib_compress;
 use crate::document::{Document, Page};
 use crate::failure::{Failure, FailureCode, Outcome};
-use crate::font_tables::{Standard14Font, win_ansi_unicode};
-use crate::inspection::Limits;
-use crate::object::{Dict, ObjRef, Object, Stream};
+use crate::font_tables::{Standard14Font, encode_win_ansi_char as encode_win_ansi_byte};
+use crate::inspection::{Limits, visual_frame};
+use crate::object::{Dict, ObjRef, Object};
 use crate::revision::contains_signature;
-use crate::write::{Body, Changes, Packing, number_object, rewrite, serialize};
+use crate::write::{
+    Body, Changes, Packing, StreamEncoding, existing_contents, follow_dict, fresh_resource_name,
+    insert_stream, number_object, rewrite, serialize,
+};
 
 const DEFAULT_ASCENT: f64 = 0.945;
 const DEFAULT_DESCENT: f64 = 0.224;
 const MAX_FONT_SIZE: f64 = 2_000.0;
 const MAX_HORIZ_SCALE: f64 = 10_000.0;
-const MAX_NAME_TRIES: usize = 10_000;
 const MIN_BOX_SIDE: f64 = 1.0e-3;
 const MIN_FONT_SIZE: f64 = 0.5;
 const MIN_HORIZ_SCALE: f64 = 1.0;
@@ -57,12 +58,6 @@ pub struct OcrLayerPage {
 )]
 pub struct OcrLayerOptions {
     pub invalidate_signatures: bool,
-}
-
-#[derive(Clone, Copy)]
-enum StreamEncoding {
-    Flate,
-    Raw,
 }
 
 struct SharedAssets {
@@ -266,9 +261,9 @@ fn inject_page_layer(
     let mut resources = PageResources::load(document, page)?;
     let font_ref = assets.font(changes)?;
     let font_name = resources.add_font(font_ref);
-    let box_rect = visible_box(page);
+    let box_rect = page.info.visible_box();
     let rotate = page.info.rotate;
-    let frame_ctm = visual_frame_ctm(box_rect, rotate);
+    let (_, _, frame_ctm) = visual_frame(box_rect, rotate);
     let mut ops = Vec::new();
     let mut emitted = false;
     for word in words {
@@ -402,14 +397,10 @@ const fn compose_combining(base: char, mark: char) -> Option<char> {
 }
 
 fn encode_win_ansi_char(character: char) -> Option<u8> {
-    let unicode = u16::try_from(u32::from(character)).ok()?;
-    if unicode == 0x00A0 {
+    if character == '\u{00A0}' {
         return Some(b' ');
     }
-    if matches!(unicode, 0x20..=0x7E | 0xA1..=0xFF) {
-        return u8::try_from(unicode).ok();
-    }
-    (0x80_u8..=0x9F).find(|&code| unicode != 0 && win_ansi_unicode(code) == unicode)
+    encode_win_ansi_byte(character)
 }
 
 fn transliterate_fallback(character: char) -> &'static [u8] {
@@ -489,53 +480,6 @@ fn encode_win_ansi_lossy(text: &str) -> Vec<u8> {
     out
 }
 
-fn existing_contents(document: &Document<'_>, page_dict: &Dict) -> Outcome<Vec<Object>> {
-    let Some(contents) = page_dict.get(b"Contents") else {
-        return Ok(Vec::new());
-    };
-    match contents {
-        Object::Array(items) => Ok(items.clone()),
-        Object::Ref(reference) => {
-            let resolved = document.load(*reference)?;
-            match &*resolved {
-                Object::Array(items) => Ok(items.clone()),
-                Object::Null => Ok(Vec::new()),
-                Object::Bool(_)
-                | Object::Dict(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Real(_)
-                | Object::Ref(_)
-                | Object::Stream(_)
-                | Object::String(_) => Ok(vec![Object::Ref(*reference)]),
-            }
-        }
-        Object::Bool(_)
-        | Object::Dict(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Stream(_)
-        | Object::String(_) => Ok(vec![contents.clone()]),
-    }
-}
-
-fn follow_dict(document: &Document<'_>, object: &Object) -> Outcome<Dict> {
-    let resolved = document.follow(object)?;
-    Ok(resolved.as_dict().cloned().unwrap_or_default())
-}
-
-fn fresh_resource_name(used: &HashSet<Vec<u8>>, prefix: &str) -> Vec<u8> {
-    for counter in 0..MAX_NAME_TRIES {
-        let candidate = format!("{prefix}{counter}").into_bytes();
-        if !used.contains(&candidate) {
-            return candidate;
-        }
-    }
-    format!("{prefix}Extra").into_bytes()
-}
-
 fn helvetica_width(encoded: &[u8], font_size: f64) -> f64 {
     let widths = Standard14Font::Helvetica.widths();
     let units = encoded.iter().fold(0_u64, |sum, &code| {
@@ -544,34 +488,6 @@ fn helvetica_width(encoded: &[u8], font_size: f64) -> f64 {
     });
     let units_f64 = f64::from(u32::try_from(units).unwrap_or(u32::MAX));
     units_f64 * font_size / 1_000.0_f64
-}
-
-fn insert_stream(
-    changes: &mut Changes,
-    reference: ObjRef,
-    data: Vec<u8>,
-    encoding: StreamEncoding,
-) {
-    let mut dict = Dict::default();
-    let payload = match encoding {
-        StreamEncoding::Flate => {
-            dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
-            zlib_compress(&data)
-        }
-        StreamEncoding::Raw => data,
-    };
-    changes.insert(
-        reference.number,
-        Body {
-            data: Some(payload),
-            generation: 0,
-            object: Object::Stream(Stream {
-                data: 0..0,
-                decrypted: None,
-                dict,
-            }),
-        },
-    );
 }
 
 fn is_identity_matrix(matrix: [f64; 6]) -> bool {
@@ -608,30 +524,6 @@ fn push_matrix(out: &mut Vec<u8>, matrix: [f64; 6]) {
 
 fn push_number(out: &mut Vec<u8>, value: f64) {
     serialize(out, &number_object(value), &Object::Ref);
-}
-
-fn visible_box(page: &Page) -> [f64; 4] {
-    let [m0, m1, m2, m3] = page.info.media_box;
-    let [c0, c1, c2, c3] = page.info.crop_box;
-    let x0 = m0.min(m2).max(c0.min(c2));
-    let y0 = m1.min(m3).max(c1.min(c3));
-    let x1 = m0.max(m2).min(c0.max(c2));
-    let y1 = m1.max(m3).min(c1.max(c3));
-    if x1 > x0 && y1 > y0 {
-        [x0, y0, x1, y1]
-    } else {
-        [m0.min(m2), m1.min(m3), m0.max(m2), m1.max(m3)]
-    }
-}
-
-const fn visual_frame_ctm(box_rect: [f64; 4], rotate: i32) -> [f64; 6] {
-    let [x0, y0, x1, y1] = box_rect;
-    match rotate.rem_euclid(360_i32) {
-        90_i32 => [0.0_f64, 1.0_f64, -1.0_f64, 0.0_f64, x1, y0],
-        180_i32 => [-1.0_f64, 0.0_f64, 0.0_f64, -1.0_f64, x1, y1],
-        270_i32 => [0.0_f64, -1.0_f64, 1.0_f64, 0.0_f64, x0, y1],
-        _ => [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, x0, y0],
-    }
 }
 
 #[cfg(test)]

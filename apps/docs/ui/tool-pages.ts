@@ -13,7 +13,8 @@ import type {
   VarGroup,
 } from "@stylexjs/stylex/lib/types/StyleXTypes";
 import { cx } from "./styles";
-import type { IconName as NavIconName } from "./icons";
+import { icon } from "./icons";
+import type { IconName } from "./icons";
 import type { ToolWidgetId } from "./tool-view";
 
 type StyleArg = StyleXArray<
@@ -526,109 +527,6 @@ export const signing = stylex.create({
   },
 });
 
-const iconPaths = {
-  copy: ["M8 8h11v11H8z", "M16 8V5H5v11h3"],
-  file: ["M14 3H6v18h12V7z", "M14 3v4h4", "M9 12h6", "M9 16h6"],
-  sparkles: [
-    "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z",
-    "M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z",
-  ],
-  chat: ["M4 5h16v11H9l-5 4z", "M8 9h8", "M8 12h5"],
-  prompt: ["M4 6l5 6-5 6", "M12 18h8"],
-  external: ["M14 4h6v6", "M20 4l-9 9", "M18 14v6H4V6h6"],
-  info: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 11v5", "M12 8h.01"],
-  warn: ["M12 3l10 18H2z", "M12 10v5", "M12 18h.01"],
-  error: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M15 9l-6 6", "M9 9l6 6"],
-  book: ["M4 5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2z", "M4 19V5", "M8 7h8"],
-  rocket: [
-    "M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2",
-    "M9 15l-3-3c2-6 7-9 14-9 0 7-3 12-9 14z",
-    "M15 9h.01",
-  ],
-  pen: ["M16 3l5 5L8 21H3v-5z", "M13 6l5 5"],
-  flask: ["M9 3h6", "M10 3v6L4 19a1.5 1.5 0 0 0 1.3 2h13.4a1.5 1.5 0 0 0 1.3-2L14 9V3", "M7 15h10"],
-  bulb: [
-    "M9 18h6",
-    "M10 21h4",
-    "M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z",
-  ],
-  plug: ["M9 2v6", "M15 2v6", "M6 8h12v3a6 6 0 0 1-12 0z", "M12 17v5"],
-  signature: ["M3 17c3 0 4-9 7-9s-2 11 2 11 3-7 6-7-1 5 2 5", "M3 21h18"],
-  list: ["M9 6h11", "M9 12h11", "M9 18h11", "M4 6h.01", "M4 12h.01", "M4 18h.01"],
-  check: ["M5 12l5 5 9-10"],
-  chevron: ["M6 9l6 6 6-6"],
-  key: [
-    "M7.5 15.5a4 4 0 1 1 3.4-6.1L20 9.4V13h-2.5v2.5H15V13h-4.1a4 4 0 0 1-3.4 2.5z",
-    "M7.5 11.5h.01",
-  ],
-  zap: ["M13 2L4 14h7l-1 8 9-12h-7z"],
-  sliders: [
-    "M4 6h10",
-    "M18 6h2",
-    "M4 12h4",
-    "M12 12h8",
-    "M4 18h12",
-    "M20 18h0",
-    "M16 4v4",
-    "M10 10v4",
-    "M18 16v4",
-  ],
-  upload: ["M12 15V4", "M7 9l5-5 5 5", "M5 20h14"],
-  lock: ["M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
-  eye: ["M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"],
-  eyeOff: [
-    "M3 3l18 18",
-    "M10.6 6.1A9.7 9.7 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-3.2 3.8",
-    "M6.6 6.6C3.8 8.4 2 12 2 12s4 7 10 7a9.5 9.5 0 0 0 5.4-1.6",
-    "M9.9 9.9a3 3 0 0 0 4.2 4.2",
-  ],
-  compress: ["M4 9h16", "M4 15h16", "M12 3v4l-2-2", "M12 7l2-2", "M12 21v-4l-2 2", "M12 17l2 2"],
-  scissors: [
-    "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
-    "M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
-    "M8.1 7.9L20 20",
-    "M8.1 16.1L20 4",
-  ],
-  image: ["M4 5h16v14H4z", "M4 16l5-5 4 4 3-3 4 4", "M15 9h.01"],
-  stamp: ["M9 4h6l-1 7h-4z", "M5 15h14v3H5z", "M7 21h10", "M8 11h8v4H8z"],
-  letter: ["M5 3h14v18H5z", "M5 7h14", "M8 11h8", "M8 14h8", "M8 17h5"],
-  markdown: ["M3 6h18v12H3z", "M6 15V9l2.5 3L11 9v6", "M15 9v6", "M13 13l2 2 2-2"],
-  terminal: ["M4 17l6-5-6-5", "M12 19h8"],
-  menu: ["M4 7h16", "M4 12h16", "M4 17h16"],
-  search: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z", "M20 20l-4-4"],
-  thumbsUp: [
-    "M7 10v11H3V10z",
-    "M7 10l4-8a3 3 0 0 1 3 3v4h5.5a2 2 0 0 1 2 2.3l-1.4 8A2 2 0 0 1 18.1 21H7",
-  ],
-  thumbsDown: [
-    "M17 14V3h4v11z",
-    "M17 14l-4-8a3 3 0 0 1-3-3v-4H4.5a2 2 0 0 1-2-2.3l1.4-8A2 2 0 0 1 5.9 3H17",
-  ],
-} satisfies Record<string, ReadonlyArray<string>>;
-
-export type IconName = keyof typeof iconPaths;
-
-const iconStyles = stylex.create({
-  glyph: {
-    width: "1em",
-    height: "1em",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.8,
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
-    flexShrink: 0,
-  },
-});
-
-export const icon = <Msg>(h: Html.H<Msg>, name: IconName) =>
-  h
-    .el("svg")
-    .attr("viewBox", "0 0 24 24")
-    .attr("aria-hidden", "true")
-    .attr("class", cx(iconStyles.glyph))
-    .children(iconPaths[name].map((d) => h.el("path").attr("d", d)));
-
 export type ToolPageLink = {
   readonly label: string;
   readonly hint: string;
@@ -647,7 +545,7 @@ export type ToolPage = {
   readonly title: string;
   readonly description: string;
   readonly social: string;
-  readonly nav: { readonly label: string; readonly hint: string; readonly glyph: NavIconName };
+  readonly nav: { readonly label: string; readonly hint: string; readonly glyph: IconName };
   readonly eyebrow: string;
   readonly heading: string;
   readonly lead: string;

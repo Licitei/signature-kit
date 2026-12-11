@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::document::{Document, Page};
 use crate::failure::{Failure, FailureCode, Outcome};
-use crate::font_tables::win_ansi_unicode;
+use crate::font_tables::{encode_win_ansi, win_ansi_unicode};
 use crate::inspection::Limits;
 use crate::num::f64_to_i64;
 use crate::object::{Dict, ObjRef, Object};
@@ -929,18 +929,6 @@ fn decode_pdf_field_string(raw: &[u8]) -> Option<String> {
     Some(out)
 }
 
-fn encode_win_ansi_strict(text: &str) -> Option<Vec<u8>> {
-    text.chars()
-        .map(|character| {
-            let unicode = u16::try_from(u32::from(character)).ok()?;
-            if matches!(unicode, 0x20..=0x7E | 0xA0..=0xFF) {
-                return u8::try_from(unicode).ok();
-            }
-            (0x80_u8..=0x9F).find(|&code| unicode != 0 && win_ansi_unicode(code) == unicode)
-        })
-        .collect()
-}
-
 fn widget_value_text(
     document: &Document<'_>,
     value: &Object,
@@ -1032,7 +1020,7 @@ fn synthesize_widget_value(
         FieldValueText::Unrenderable => return Ok(SynthesizedValue::Preserved),
         FieldValueText::Text(found) => found,
     };
-    let Some(encoded) = encode_win_ansi_strict(&text) else {
+    let Some(encoded) = encode_win_ansi(&text) else {
         return Ok(SynthesizedValue::Preserved);
     };
     let Some(rect) = read_rect(document, dict.get(b"Rect"))? else {

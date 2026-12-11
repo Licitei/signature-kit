@@ -12,7 +12,8 @@ use super::{
     standard_font, widen,
 };
 use crate::failure::FailureCode;
-use crate::font_tables::win_ansi_unicode;
+use crate::font_tables::encode_win_ansi;
+use crate::inspection::visual_frame;
 use crate::num::f64_to_i64;
 use crate::png;
 use crate::revision::{DocumentRevisions, RevisionIndex};
@@ -1268,23 +1269,21 @@ fn lock_dictionary(lock: &FieldLock) -> Dict {
     dict
 }
 
-pub(crate) fn appearance_frame(page_rotate: i32, [width, height]: [f64; 2]) -> AppearanceFrame {
-    let zero = 0.0_f64;
-    let one = 1.0_f64;
-    let (rotate, size, matrix) = match page_rotate.rem_euclid(360_i32) {
-        90_i32 => (90, [height, width], [zero, one, -one, zero, width, zero]),
-        180_i32 => (
-            180,
-            [width, height],
-            [-one, zero, zero, -one, width, height],
-        ),
-        270_i32 => (270, [height, width], [zero, -one, one, zero, zero, height]),
-        _ => (0, [width, height], [one, zero, zero, one, zero, zero]),
+pub(crate) const fn appearance_frame(
+    page_rotate: i32,
+    [width, height]: [f64; 2],
+) -> AppearanceFrame {
+    let (frame_w, frame_h, matrix) = visual_frame([0.0_f64, 0.0_f64, width, height], page_rotate);
+    let rotate = match page_rotate.rem_euclid(360_i32) {
+        90_i32 => 90,
+        180_i32 => 180,
+        270_i32 => 270,
+        _ => 0,
     };
     AppearanceFrame {
         matrix,
         rotate,
-        size,
+        size: [frame_w, frame_h],
     }
 }
 
@@ -1657,17 +1656,7 @@ fn write_lines(
                 "signature text position must be inside the appearance",
             ));
         }
-        let text = line
-            .text
-            .chars()
-            .map(|character| {
-                let unicode = u16::try_from(u32::from(character)).unwrap_or(0);
-                if matches!(unicode, 0x20..=0x7E | 0xA0..=0xFF) {
-                    return u8::try_from(unicode).ok();
-                }
-                (0x80_u8..=0x9F).find(|&code| unicode != 0 && win_ansi_unicode(code) == unicode)
-            })
-            .collect::<Option<Vec<u8>>>()
+        let text = encode_win_ansi(line.text)
             .ok_or_else(|| Failure::request("signature text is outside WinAnsiEncoding"))?;
         line.color.write(contents, Paint::Fill);
         contents.extend_from_slice(if line.bold { b"BT /FB " } else { b"BT /FR " });
