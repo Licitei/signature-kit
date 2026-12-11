@@ -7,18 +7,28 @@ import { verifyDetachedSignedDataEvidence } from "./cms/verify.js";
 import type { DetachedContent, SignatureOutcome } from "./cms/verify.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue } from "./cms/config.js";
 import { dedicatedBytes, joinBytes, recordCopy } from "./bytes.js";
-import { digestByteRange, loadRevision } from "./revision-hash.js";
+import { loadRevision } from "./revision-hash.js";
 import type { RevisionHash } from "./revision-hash.js";
 import type { PdfCoreSigningSession } from "./wasm/pdf-core.js";
 import { isSigningChangeKind, PdfCoreErrorCodeValue } from "./wasm/config.js";
-import type { PdfCoreRevisionChanges, PdfCoreSignatureFields } from "./wasm/config.js";
+import type {
+  PdfCorePreparedSignature,
+  PdfCoreRevisionChanges,
+  PdfCoreSignatureFields,
+} from "./wasm/config.js";
 import { rubricSignatureName } from "./signatories.js";
 import { Cache, Clock, Context, Effect, Layer, Option, Result, Schema } from "effect";
 import { Documents, PdfEngine } from "./engine.js";
 import { A1Hash } from "./a1-certificate.js";
 import { Codecs } from "./wasm/codecs.js";
 import type { CertificationPathFailure, CodecsService, SignerReport } from "./wasm/codecs.js";
-import { decodeSignatureContents, signatureContents, signedBytes } from "./pdf-contents.js";
+import {
+  decodeSignatureContents,
+  isPdfWhitespace,
+  signaturePartsContents,
+  signedPartsBytes,
+  sliceParts,
+} from "./pdf-contents.js";
 import { LocalError, PdfVerifyOptionsSchema } from "./rpc.js";
 import type {
   ComparisonReport,
@@ -246,22 +256,53 @@ const readTimestamp = Effect.fn(function* (
     : { kind: "verified", genTime };
 });
 
+const isSingleBytes = (value: Uint8Array | ReadonlyArray<Uint8Array>): value is Uint8Array =>
+  !Array.isArray(value);
+
+const partsByteLength = (parts: ReadonlyArray<Uint8Array>) =>
+  parts.reduce((sum, part) => sum + part.byteLength, 0);
+
+const hasNonWhitespaceFrom = (parts: ReadonlyArray<Uint8Array>, fromOffset: number): boolean => {
+  let offset = 0;
+  for (const part of parts) {
+    const partEnd = offset + part.byteLength;
+    if (partEnd > fromOffset) {
+      const start = Math.max(0, fromOffset - offset);
+      for (let index = start; index < part.byteLength; index += 1) {
+        const byte = part[index];
+        if (byte !== undefined && !isPdfWhitespace(byte)) return true;
+      }
+    }
+    offset = partEnd;
+  }
+  return false;
+};
+
 const pdfRangeDigest =
   (
     digest: Digest.Digest["Service"],
-    pdf: Uint8Array,
-    [start, firstLength, secondStart, secondLength]: Parameters<typeof signedBytes>[1],
+    parts: ReadonlyArray<Uint8Array>,
+    range: PdfCorePreparedSignature["byteRange"],
     prefix: RevisionHash["checkpoint"] | undefined,
+    warmPrefix: RevisionHash["state"] | undefined,
     operation: typeof CmsOperationValue.verify | typeof CmsOperationValue.timestamp,
   ) =>
   (hash: A1Hash) =>
-    digestByteRange(
-      digest,
-      hash,
-      pdf.subarray(start, start + firstLength),
-      pdf.subarray(secondStart, secondStart + secondLength),
-      prefix,
-    ).pipe(
+    Effect.gen(function* () {
+      const [start, firstLength, secondStart, secondLength] = range;
+      if (warmPrefix !== undefined && start === 0) {
+        yield* warmPrefix(hash);
+      }
+      const checkpoint =
+        start === 0 ? yield* prefix?.(hash, firstLength) ?? Effect.undefined : undefined;
+      return checkpoint === undefined
+        ? yield* digest.digest(digestAlgorithm(hash), signedPartsBytes(parts, range))
+        : yield* checkpoint.resume(
+            sliceParts(parts, checkpoint.byteLength, firstLength),
+            sliceParts(parts, secondStart, secondStart + secondLength),
+          );
+    }).pipe(
+      Effect.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }),
       Effect.mapError(
         () =>
           new CmsError({
@@ -290,10 +331,11 @@ export type SignatureEvidence = {
 export const readVerification = Effect.fn("local.pdf.verify")(function* (
   signing: PdfCoreSigningSession,
   services: VerificationServices,
-  pdf: Uint8Array,
+  pdf: Uint8Array | ReadonlyArray<Uint8Array>,
   input: PdfVerifyOptions = {},
   prefix?: RevisionHash["checkpoint"],
   extra?: PdfValidationData,
+  warmPrefix?: RevisionHash["state"],
 ): Effect.fn.Return<
   PdfVerificationReport & {
     readonly revisions: readonly number[];
@@ -304,6 +346,8 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
   },
   LocalError
 > {
+  const parts: ReadonlyArray<Uint8Array> = isSingleBytes(pdf) ? [pdf] : pdf;
+  const byteLength = partsByteLength(parts);
   const options = yield* Schema.decodeUnknownEffect(PdfVerifyOptionsSchema)(input).pipe(
     Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })),
   );
@@ -315,7 +359,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
   } satisfies PdfSignatureVerification["evaluationTime"];
   const tsaTrust = options.tsaTrust ?? [];
   const roots = (options.trust?.length ?? 0) > 0 ? options.trust : undefined;
-  yield* Effect.annotateCurrentSpan("byteLength", pdf.byteLength);
+  yield* Effect.annotateCurrentSpan("byteLength", byteLength);
   const report = yield* signing
     .signatures("verification")
     .pipe(Effect.mapError(() => new LocalError({ code: "pdfReadFailed" })));
@@ -335,6 +379,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           ocsp: [...(embeddedData?.ocsp ?? []), ...extra.ocsp],
           crls: [...(embeddedData?.crls ?? []), ...extra.crls],
         };
+  const sharedWarmPrefix = report.dictionaries.length >= 2 ? warmPrefix : undefined;
   const evidence: (SignatureEvidence | undefined)[] = report.dictionaries.map(() => undefined);
   const revisionChanges: (PdfCoreRevisionChanges | undefined)[] = report.dictionaries.map(
     () => undefined,
@@ -350,7 +395,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
         }
         const changes = yield* signing.changes(range[2] + range[3]).pipe(Effect.option);
         if (Option.isNone(changes)) return undefined;
-        const token = yield* signatureContents(pdf, dictionary).pipe(
+        const token = yield* signaturePartsContents(parts, byteLength, dictionary).pipe(
           Effect.flatMap(decodeSignatureContents),
           Effect.flatMap((padded) => unpadSignedData(padded, codecs)),
           Effect.option,
@@ -368,8 +413,15 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
             (algorithm) => {
               const hash = A1Hash.literals.find((candidate) => candidate === algorithm);
               return hash === undefined
-                ? digest.digest(digestAlgorithm(algorithm), signedBytes(pdf, range))
-                : pdfRangeDigest(digest, pdf, range, prefix, CmsOperationValue.timestamp)(hash);
+                ? digest.digest(digestAlgorithm(algorithm), signedPartsBytes(parts, range))
+                : pdfRangeDigest(
+                    digest,
+                    parts,
+                    range,
+                    prefix,
+                    sharedWarmPrefix,
+                    CmsOperationValue.timestamp,
+                  )(hash);
             },
             tsaTrust,
             at,
@@ -410,7 +462,9 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
         } satisfies PdfSignatureVerification;
         if (range === undefined) return initial;
         const revisionEnd = range[2] + range[3];
-        const contents = yield* signatureContents(pdf, dictionary).pipe(Effect.option);
+        const contents = yield* signaturePartsContents(parts, byteLength, dictionary).pipe(
+          Effect.option,
+        );
         if (Option.isNone(contents) || range[0] !== 0) return initial;
         const changes = yield* signing.changes(revisionEnd).pipe(Effect.option);
         if (Option.isNone(changes)) return initial;
@@ -421,9 +475,9 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
         const covered = {
           ...initial,
           coverage: {
-            kind: revisionEnd === pdf.byteLength ? "wholeFile" : "partial",
+            kind: revisionEnd === byteLength ? "wholeFile" : "partial",
             revisionEnd,
-            bytesAfter: pdf.byteLength - revisionEnd,
+            bytesAfter: byteLength - revisionEnd,
           },
           changes: reportChanges(changes.value),
           fieldName: policy?.fieldName ?? initial.fieldName,
@@ -466,31 +520,64 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           Effect.option,
         );
         if (Option.isNone(der)) return covered;
-        const before = pdf.subarray(0, range[1]);
-        const after = pdf.subarray(range[2], revisionEnd);
         const digests = yield* Cache.makeWith(
-          pdfRangeDigest(digest, pdf, range, prefix, CmsOperationValue.verify),
+          pdfRangeDigest(digest, parts, range, prefix, sharedWarmPrefix, CmsOperationValue.verify),
           { capacity: A1Hash.literals.length },
         );
         const content: DetachedContent = {
-          byteLength: before.byteLength + after.byteLength,
-          bytes: () => signedBytes(pdf, range),
+          byteLength: range[1] + range[3],
+          bytes: () => signedPartsBytes(parts, range),
           digest: (hash) => Cache.get(digests, hash),
         };
         const cmsBytes = dedicatedBytes(der.value);
         if (cmsBytes.copied) yield* recordCopy("cmsContent", der.value.byteLength);
         const cms = { cms: cmsBytes.bytes, certificates: validationData?.certificates };
-        const verification = yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(
-          Effect.asSome,
-          Effect.catchTag("PdfCoreError", ({ code }) =>
-            Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-          ),
-          Effect.catchTag("CmsError", () => Effect.succeedNone),
-        );
-        if (Option.isNone(verification)) return covered;
+        const documentTime = documentTimestamps
+          .flatMap((entry) =>
+            entry !== undefined &&
+            entry.offset >= revisionEnd &&
+            entry.timestampEvidence.kind === "verified"
+              ? [entry.timestampEvidence.genTime]
+              : [],
+          )
+          .sort((a, b) => a.getTime() - b.getTime())[0];
+        const initialTime: PdfSignatureVerification["evaluationTime"] =
+          documentTime !== undefined
+            ? { at: documentTime, source: "documentTimestamp" }
+            : evaluationTime;
+        const primaryAttempt = yield* verifyDetachedSignedDataEvidence(
+          roots === undefined ? cms : { ...cms, trustedRoots: roots, at: initialTime.at },
+          content,
+          services,
+        ).pipe(Effect.result);
+        let firstTrustError: PdfSignatureVerification["trustError"] = undefined;
+        let reusedTrusted = roots !== undefined;
+        let verifiedValue: Effect.Success<ReturnType<typeof verifyDetachedSignedDataEvidence>>;
+        if (Result.isFailure(primaryAttempt)) {
+          if (primaryAttempt.failure._tag === "PdfCoreError") {
+            return yield* new LocalError({
+              code: "pdfReadFailed",
+              pdfCode: primaryAttempt.failure.code,
+            });
+          }
+          if (roots === undefined) return covered;
+          firstTrustError = primaryAttempt.failure.code;
+          reusedTrusted = false;
+          const fallback = yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(
+            Effect.asSome,
+            Effect.catchTag("PdfCoreError", ({ code }) =>
+              Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+            ),
+            Effect.catchTag("CmsError", () => Effect.succeedNone),
+          );
+          if (Option.isNone(fallback)) return covered;
+          verifiedValue = fallback.value;
+        } else {
+          verifiedValue = primaryAttempt.success;
+        }
 
         const { result, revocation, timestampTokens, signatureValue, claimedSigningTime } =
-          verification.value;
+          verifiedValue;
         const timestampEvidence =
           result.valid && signatureValue !== undefined
             ? yield* readTimestamp(
@@ -501,22 +588,11 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
                 services,
               )
             : covered.timestampEvidence;
-        const documentTime = documentTimestamps
-          .flatMap((entry) =>
-            entry !== undefined &&
-            entry.offset >= revisionEnd &&
-            entry.timestampEvidence.kind === "verified"
-              ? [entry.timestampEvidence.genTime]
-              : [],
-          )
-          .sort((a, b) => a.getTime() - b.getTime())[0];
         const effectiveTime: PdfSignatureVerification["evaluationTime"] =
           timestampEvidence.kind === "verified"
             ? { at: timestampEvidence.genTime, source: "signatureTimestamp" }
-            : documentTime !== undefined
-              ? { at: documentTime, source: "documentTimestamp" }
-              : evaluationTime;
-        const signerCertificate = verification.value.signerReport.certificate;
+            : initialTime;
+        const signerCertificate = verifiedValue.signerReport.certificate;
         const signerResult =
           signerCertificate === undefined
             ? undefined
@@ -548,14 +624,19 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           signerResult.failure._tag === "CertificateError"
             ? signerResult.failure.code
             : undefined;
-        const trustedResult =
-          roots === undefined || !result.valid
+        const needsReevaluateTrust =
+          roots !== undefined &&
+          result.valid &&
+          (!reusedTrusted || effectiveTime.at.getTime() !== initialTime.at.getTime());
+        const trustedResult = needsReevaluateTrust
+          ? firstTrustError !== undefined && effectiveTime.at.getTime() === initialTime.at.getTime()
             ? undefined
             : yield* verifyDetachedSignedDataEvidence(
                 { ...cms, trustedRoots: roots, at: effectiveTime.at },
                 content,
                 services,
-              ).pipe(Effect.result);
+              ).pipe(Effect.result)
+          : undefined;
         if (
           trustedResult !== undefined &&
           Result.isFailure(trustedResult) &&
@@ -567,15 +648,21 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           });
         }
         const trusted =
-          trustedResult !== undefined && Result.isSuccess(trustedResult)
-            ? trustedResult.success
-            : undefined;
+          roots === undefined || !result.valid
+            ? undefined
+            : needsReevaluateTrust
+              ? trustedResult !== undefined && Result.isSuccess(trustedResult)
+                ? trustedResult.success
+                : undefined
+              : verifiedValue;
         const trustError =
           trustedResult !== undefined &&
           Result.isFailure(trustedResult) &&
           trustedResult.failure._tag === "CmsError"
             ? trustedResult.failure.code
-            : undefined;
+            : needsReevaluateTrust && trustedResult === undefined
+              ? firstTrustError
+              : undefined;
         const trustedPath =
           trusted !== undefined && trusted.result.valid && trusted.result.chainValid
             ? trusted.certificatePath
@@ -606,9 +693,9 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
             entry.revisionEnd > validationDataEnd,
         );
         evidence[dictionaryIndex] = {
-          outcome: verification.value.outcome,
-          signerReport: verification.value.signerReport,
-          cmsCertificates: verification.value.cmsCertificates,
+          outcome: verifiedValue.outcome,
+          signerReport: verifiedValue.signerReport,
+          cmsCertificates: verifiedValue.cmsCertificates,
           certificatePath: trustedPath,
           pathFailure: trusted?.pathFailure,
           revocation: {
@@ -659,9 +746,10 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
   services: VerificationServices,
   prefix: boolean,
   sentLength: number,
-  returned: Uint8Array,
+  returned: ReadonlyArray<Uint8Array>,
   options?: PdfVerifyOptions,
   sentCheckpoint?: RevisionHash["checkpoint"],
+  warmSentPrefix?: RevisionHash["state"],
 ): Effect.fn.Return<ComparisonReport, LocalError> {
   const baseline = prefix
     ? yield* signing.changes(sentLength).pipe(
@@ -685,14 +773,11 @@ const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
     returned,
     options,
     sentPreserved ? sentCheckpoint : undefined,
+    undefined,
+    sentPreserved ? warmSentPrefix : undefined,
   );
   const lastRevisionEnd = revisions.at(-1) ?? 0;
-  const trailingBytes = returned
-    .subarray(lastRevisionEnd)
-    .some(
-      (byte) =>
-        byte !== 0 && byte !== 9 && byte !== 10 && byte !== 12 && byte !== 13 && byte !== 32,
-    );
+  const trailingBytes = hasNonWhitespaceFrom(returned, lastRevisionEnd);
   const signatures = sentPreserved
     ? allSignatures.filter(
         ({ coverage }) => coverage.revisionEnd === undefined || coverage.revisionEnd > sentLength,
@@ -811,7 +896,7 @@ export const pdfVerificationLayer = Layer.effect(
             const result = yield* readVerification(
               signing,
               services,
-              contiguousParts(parts),
+              parts,
               options,
               hash.checkpoint,
             );
@@ -835,9 +920,10 @@ export const pdfVerificationLayer = Layer.effect(
               services,
               prefix,
               base.byteLength,
-              contiguousParts(result.parts),
+              result.parts,
               options,
               base.hash.checkpoint,
+              base.hash.state,
             );
           }),
         );

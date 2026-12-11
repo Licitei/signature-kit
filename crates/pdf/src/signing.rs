@@ -7,7 +7,7 @@ use super::form_import::{badge_form, import_form};
 use super::{
     Base, Changes, Dict, Document, Failure, Limits, MAX_ANNOTATIONS, MAX_FIELD_CHARACTERS,
     MAX_FIELD_DEPTH, MAX_FIELD_NAME, MAX_FIELD_NODES, MAX_SIGNATURE_CONTENTS, ObjRef, Object,
-    Outcome, Reader, Step, Store, Target, annotation_items, appendable, appendable_revision,
+    Outcome, Reader, Step, Store, Target, annotation_items, appendable_revision,
     decode_text_string, dict_of, field_title, field_type, next_object_number, qualify, rect_tuple,
     standard_font, widen,
 };
@@ -2091,7 +2091,17 @@ fn prepare_update(
     reason = "the WASM bindings document the timestamp preparation contract"
 )]
 pub fn prepare_document_timestamp(pdf: &[u8], limits: &Limits) -> Outcome<PreparedUpdate> {
-    let document = appendable(pdf, limits)?;
+    prepare_document_timestamp_in(&DocumentRevisions::new(pdf), limits)
+}
+
+#[inline]
+#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
+pub fn prepare_document_timestamp_in(
+    revision: &DocumentRevisions<'_>,
+    limits: &Limits,
+) -> Outcome<PreparedUpdate> {
+    let pdf = revision.bytes();
+    let document = appendable_revision(revision, limits)?;
     let tree = FieldTree::read(&document, PageIndex::Skip)?;
     let mut objects = Objects(next_object_number(&document));
     let signature = objects.reserve()?;
@@ -2166,7 +2176,18 @@ pub fn prepare_document_timestamp(pdf: &[u8], limits: &Limits) -> Outcome<Prepar
     reason = "the WASM bindings document the timestamp write contract"
 )]
 pub fn add_document_timestamp(pdf: &[u8], token: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
-    let prepared = prepare_document_timestamp(pdf, limits)?;
+    add_document_timestamp_in(&DocumentRevisions::new(pdf), token, limits)
+}
+
+#[inline]
+#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
+pub fn add_document_timestamp_in(
+    revision: &DocumentRevisions<'_>,
+    token: &[u8],
+    limits: &Limits,
+) -> Outcome<Vec<u8>> {
+    let pdf = revision.bytes();
+    let prepared = prepare_document_timestamp_in(revision, limits)?;
     let mut appendix = prepared.appendix;
     let start = prepared.contents_start.saturating_sub(pdf.len());
     let end = prepared.contents_end.saturating_sub(pdf.len());

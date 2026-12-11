@@ -16,6 +16,8 @@ use crate::spec::{
 };
 use crate::typography;
 
+const KERN_CACHE_MASK: usize = KERN_CACHE_SIZE - 1;
+const KERN_CACHE_SIZE: usize = 2_048;
 const SHRINK: f64 = 0.2_f64;
 const STRETCH: f64 = 0.6_f64;
 
@@ -64,6 +66,7 @@ pub(crate) struct Line {
 
 #[derive(Debug)]
 pub(crate) struct FontMetrics<'face, 'data> {
+    ascii: RefCell<[Option<(u16, f64)>; 128]>,
     pub(crate) face: &'face Face<'data>,
     glyphs: RefCell<HashMap<char, (u16, f64)>>,
     #[cfg(feature = "typography")]
@@ -72,7 +75,7 @@ pub(crate) struct FontMetrics<'face, 'data> {
     pub(crate) heads: RefCell<Vec<u8>>,
     #[cfg(feature = "typography")]
     pub(crate) ligatures: Cell<Option<bool>>,
-    pairs: RefCell<HashMap<(u16, u16), f64>>,
+    pairs: RefCell<Vec<(u64, f64)>>,
     #[cfg(feature = "typography")]
     pub(crate) substituted: RefCell<HashMap<(u16, u8), u16>>,
 }
@@ -206,6 +209,19 @@ impl Symbol {
 
 impl<'face, 'data> FontMetrics<'face, 'data> {
     fn character(&self, character: char) -> Outcome<(u16, f64)> {
+        if character.is_ascii() {
+            let slot = usize::from(u8::try_from(u32::from(character)).unwrap_or(0));
+            let mut ascii = self.ascii.borrow_mut();
+            if let Some(&Some(metrics)) = ascii.get(slot) {
+                return Ok(metrics);
+            }
+            let index = glyph(self.face, character)?;
+            let width = self.width(index)?;
+            if let Some(cell) = ascii.get_mut(slot) {
+                *cell = Some((index, width));
+            }
+            return Ok((index, width));
+        }
         let mut glyphs = self.glyphs.borrow_mut();
         if let Some(&metrics) = glyphs.get(&character) {
             return Ok(metrics);
@@ -219,19 +235,31 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
     }
 
     fn kern(&self, left: u16, right: u16) -> f64 {
+        let key = ((u64::from(left) << 16_i32) | u64::from(right)).wrapping_add(1);
+        let hash = u32::try_from(key & 0xffff_ffff)
+            .unwrap_or(0)
+            .wrapping_mul(0x9E37_79B1)
+            >> 21_i32;
+        let slot = usize::try_from(hash).unwrap_or(0) & KERN_CACHE_MASK;
         let mut pairs = self.pairs.borrow_mut();
-        if let Some(&kern) = pairs.get(&(left, right)) {
-            return kern;
+        if let Some(&(cached_key, cached_val)) = pairs.get(slot)
+            && cached_key == key
+        {
+            return cached_val;
         }
         let kern = self.face.kern(left, right);
-        if pairs.len() < 8_192 {
-            let _previous = pairs.insert((left, right), kern);
+        if pairs.is_empty() {
+            pairs.resize(KERN_CACHE_SIZE, (0, 0.0_f64));
+        }
+        if let Some(cell) = pairs.get_mut(slot) {
+            *cell = (key, kern);
         }
         kern
     }
 
     pub(crate) fn new(face: &'face Face<'data>) -> Self {
         Self {
+            ascii: RefCell::new([None; 128]),
             face,
             glyphs: RefCell::default(),
             #[cfg(feature = "typography")]
@@ -667,7 +695,7 @@ impl Typesetter<'_, '_, '_> {
             let size = piece.style.size / 1_000.0_f64;
             let (glyph, width, symbol, consumed, opportunity) = match piece.symbol {
                 Symbol::Character(character) => {
-                    let (base, _) = font.character(character)?;
+                    let (base, base_width) = font.character(character)?;
                     let glyph = typography::substitute(
                         font,
                         base,
@@ -680,7 +708,11 @@ impl Typesetter<'_, '_, '_> {
                         }
                         None => (
                             glyph,
-                            font.width(glyph)?,
+                            if glyph == base {
+                                base_width
+                            } else {
+                                font.width(glyph)?
+                            },
                             piece.symbol,
                             1,
                             piece.opportunity,

@@ -26,11 +26,11 @@ use signature_kit_pdf_core::document;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::document::{PageRequest, decrypt_pdf};
 use signature_kit_pdf_core::edit::signing::{
-    FieldLock, PreparedUpdate, SignatureField, SignatureFields, Widget, add_document_timestamp,
-    add_signature_fields_in, prepare_document_timestamp, prepare_signature_parts,
+    FieldLock, PreparedUpdate, SignatureField, SignatureFields, Widget, add_document_timestamp_in,
+    add_signature_fields_in, prepare_document_timestamp_in, prepare_signature_parts,
     prepare_signature_update_in, signature_fields_in,
 };
-use signature_kit_pdf_core::edit::validation::{add_validation_data, read_validation_data_in};
+use signature_kit_pdf_core::edit::validation::{add_validation_data_in, read_validation_data_in};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::edit::{DocumentInfo, FieldTarget, Slot, document_info, edit};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
@@ -2398,11 +2398,13 @@ pub(crate) unsafe extern "C" fn pdf_core_add_validation_data(
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     // SAFETY: forwarded from the function's contract.
     let payload = unsafe { view(payload_ptr, payload_len) };
-    finish(
-        pdf.and_then(|bytes| {
-            bytes_result(&add_validation_data(bytes, payload?, &Limits::default())?)
-        }),
-    )
+    finish(pdf.and_then(|bytes| {
+        let data = payload?;
+        let appendix = with_revision(bytes, |revision| {
+            add_validation_data_in(revision, data, &Limits::default())
+        })?;
+        bytes_result(&appendix)
+    }))
 }
 
 /// # Safety
@@ -2415,7 +2417,10 @@ pub(crate) unsafe extern "C" fn pdf_core_prepare_document_timestamp(
     // SAFETY: forwarded from the function's contract.
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     finish(pdf.and_then(|bytes| {
-        encode_preparation_update(&prepare_document_timestamp(bytes, &Limits::default())?)
+        let update = with_revision(bytes, |revision| {
+            prepare_document_timestamp_in(revision, &Limits::default())
+        })?;
+        encode_preparation_update(&update)
     }))
 }
 
@@ -2433,11 +2438,11 @@ pub(crate) unsafe extern "C" fn pdf_core_add_document_timestamp(
     // SAFETY: forwarded from the function's contract.
     let payload = unsafe { view(payload_ptr, payload_len) };
     finish(pdf.and_then(|bytes| {
-        bytes_result(&add_document_timestamp(
-            bytes,
-            payload?,
-            &Limits::default(),
-        )?)
+        let token = payload?;
+        let appendix = with_revision(bytes, |revision| {
+            add_document_timestamp_in(revision, token, &Limits::default())
+        })?;
+        bytes_result(&appendix)
     }))
 }
 

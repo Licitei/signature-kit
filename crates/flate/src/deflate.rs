@@ -11,7 +11,6 @@ const BEST_MAX_CHAIN: usize = 128;
 const NICE_MATCH: usize = 128;
 const BLOCK_TOKENS: usize = 1 << 15;
 const MAX_STORED: usize = 0xffff;
-const NO_POSITION: u32 = u32::MAX;
 const MATCH_FLAG: u32 = 1 << 31;
 const LITERAL_CODES: usize = 286;
 const DISTANCE_CODES: usize = 30;
@@ -61,13 +60,13 @@ enum Matching {
     Lazy,
 }
 
-struct BitWriter {
+struct BitWriter<'out> {
     buffer: u64,
     count: u32,
-    out: Vec<u8>,
+    out: &'out mut Vec<u8>,
 }
 
-impl BitWriter {
+impl BitWriter<'_> {
     fn align(&mut self) {
         if self.count & 7 != 0 {
             self.put(0, 8_u32.saturating_sub(self.count & 7));
@@ -96,6 +95,7 @@ impl BitWriter {
     }
 }
 
+#[derive(Debug)]
 struct Code {
     bits: Vec<u16>,
     lengths: Vec<u8>,
@@ -138,7 +138,7 @@ impl Code {
         Self { bits, lengths }
     }
 
-    fn put(&self, writer: &mut BitWriter, symbol: usize) {
+    fn put(&self, writer: &mut BitWriter<'_>, symbol: usize) {
         let bits = self.bits.get(symbol).copied().unwrap_or(0);
         let length = self.lengths.get(symbol).copied().unwrap_or(0);
         writer.put(u32::from(bits), u32::from(length));
@@ -159,8 +159,72 @@ struct Header {
     runs: Vec<(u8, u8)>,
 }
 
+#[derive(Debug)]
+pub struct ZlibCompressor {
+    fixed: (Code, Code),
+    matcher: Matcher,
+    out: Vec<u8>,
+    tokens: Vec<u32>,
+}
+
+impl Default for ZlibCompressor {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ZlibCompressor {
+    #[must_use]
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "release LTO chooses inlining across crate boundaries"
+    )]
+    pub fn compress(&mut self, data: &[u8]) -> &[u8] {
+        self.out.clear();
+        self.out.extend_from_slice(&[0x78, 0x9c]);
+        if !data.is_empty() {
+            self.matcher.reset(data.len());
+        }
+        let mut writer = BitWriter {
+            buffer: 0,
+            count: 0,
+            out: &mut self.out,
+        };
+        deflate_with_scratch(
+            &mut writer,
+            data,
+            FAST_MAX_CHAIN,
+            Matching::Greedy,
+            &mut self.matcher,
+            &self.fixed,
+            &mut self.tokens,
+        );
+        let checksum = adler32(data);
+        self.out.extend_from_slice(&checksum.to_be_bytes());
+        &self.out
+    }
+
+    #[must_use]
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "release LTO chooses inlining across crate boundaries"
+    )]
+    pub fn new() -> Self {
+        Self {
+            fixed: fixed_codes(),
+            matcher: Matcher::new(0),
+            out: Vec::new(),
+            tokens: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
 struct Matcher {
+    base: u32,
     head: Vec<u32>,
+    last_len: u32,
     previous: Vec<u32>,
 }
 
@@ -175,10 +239,16 @@ impl Matcher {
     }
 
     fn insert(&mut self, data: &[u8], position: usize) {
-        let Some(hash) = Self::chain_hash(data, position) else {
+        if let Some(hash) = Self::chain_hash(data, position) {
+            self.insert_hashed(hash, position);
+        }
+    }
+
+    fn insert_hashed(&mut self, hash: usize, position: usize) {
+        let Ok(offset) = u32::try_from(position) else {
             return;
         };
-        let Ok(current) = u32::try_from(position) else {
+        let Some(current) = self.base.checked_add(offset) else {
             return;
         };
         let Some(head) = self.head.get_mut(hash) else {
@@ -201,18 +271,32 @@ impl Matcher {
         let Some(hash) = Self::chain_hash(data, position) else {
             return (0, 0);
         };
+        self.longest_hashed(data, position, hash, max_chain)
+    }
+
+    fn longest_hashed(
+        &self,
+        data: &[u8],
+        position: usize,
+        hash: usize,
+        max_chain: usize,
+    ) -> (usize, usize) {
         let limit = MAX_MATCH.min(data.len().saturating_sub(position));
         let Some(target) = data.get(position..position.saturating_add(limit)) else {
             return (0, 0);
         };
-        let mut candidate = self.head.get(hash).copied().unwrap_or(NO_POSITION);
+        let &[t0, t1, t2, ..] = target else {
+            return (0, 0);
+        };
+        let base = self.base;
+        let mut candidate = self.head.get(hash).copied().unwrap_or(0);
         let mut best_length = 0_usize;
         let mut best_distance = 0_usize;
         for _ in 0..max_chain {
-            if candidate == NO_POSITION {
+            if candidate < base {
                 break;
             }
-            let start = widen(candidate);
+            let start = widen(candidate.saturating_sub(base));
             if start >= position {
                 break;
             }
@@ -220,22 +304,28 @@ impl Matcher {
             if distance > WINDOW {
                 break;
             }
-            let length = data
-                .get(start..)
-                .map_or(0, |earlier| common_prefix(earlier, target));
-            if length > best_length {
-                best_length = length;
-                best_distance = distance;
-                if length >= NICE_MATCH || length == limit {
-                    break;
+            if let Some(earlier) = data.get(start..) {
+                let matches_guard = if best_length >= MIN_MATCH {
+                    earlier.get(best_length) == target.get(best_length)
+                        && earlier.get(best_length.saturating_sub(1))
+                            == target.get(best_length.saturating_sub(1))
+                        && matches!(earlier, [e0, e1, e2, ..] if *e0 == t0 && *e1 == t1 && *e2 == t2)
+                } else {
+                    matches!(earlier, [e0, e1, e2, ..] if *e0 == t0 && *e1 == t1 && *e2 == t2)
+                };
+                if matches_guard {
+                    let length = common_prefix(earlier, target);
+                    if length > best_length {
+                        best_length = length;
+                        best_distance = distance;
+                        if length >= NICE_MATCH || length == limit {
+                            break;
+                        }
+                    }
                 }
             }
-            let next = self
-                .previous
-                .get(start & WINDOW_MASK)
-                .copied()
-                .unwrap_or(NO_POSITION);
-            if next == NO_POSITION || widen(next) >= start {
+            let next = self.previous.get(start & WINDOW_MASK).copied().unwrap_or(0);
+            if next < base || widen(next.saturating_sub(base)) >= start {
                 break;
             }
             candidate = next;
@@ -243,11 +333,34 @@ impl Matcher {
         (best_length, best_distance)
     }
 
-    fn new() -> Self {
+    fn new(data_len: usize) -> Self {
         Self {
-            head: vec![NO_POSITION; HASH_SIZE],
-            previous: vec![NO_POSITION; WINDOW],
+            base: 1,
+            head: vec![0; HASH_SIZE],
+            last_len: u32::try_from(data_len).unwrap_or(u32::MAX),
+            previous: vec![0; data_len.min(WINDOW)],
         }
+    }
+
+    fn reset(&mut self, data_len: usize) {
+        let needed_prev = data_len.min(WINDOW);
+        if self.previous.len() < needed_prev {
+            self.previous.resize(needed_prev, 0);
+        }
+        let next_base = self
+            .base
+            .checked_add(self.last_len)
+            .and_then(|value| value.checked_add(1));
+        let fits = next_base
+            .zip(u32::try_from(data_len).ok())
+            .and_then(|(base_value, len)| base_value.checked_add(len).map(|_| base_value));
+        if let Some(fresh_base) = fits {
+            self.base = fresh_base;
+        } else {
+            self.head.fill(0);
+            self.base = 1;
+        }
+        self.last_len = u32::try_from(data_len).unwrap_or(u32::MAX);
     }
 }
 
@@ -296,7 +409,7 @@ impl<'data> Block<'data> {
         total
     }
 
-    fn write(&self, writer: &mut BitWriter, finality: BlockFinality, fixed: &(Code, Code)) {
+    fn write(&self, writer: &mut BitWriter<'_>, finality: BlockFinality, fixed: &(Code, Code)) {
         let final_bit = u32::from(matches!(finality, BlockFinality::Final));
         let literal = Code::from_lengths(huffman_lengths(&self.literal_freq, MAX_CODE_BITS));
         let mut distance_lengths = huffman_lengths(&self.distance_freq, MAX_CODE_BITS);
@@ -332,7 +445,7 @@ impl<'data> Block<'data> {
         }
     }
 
-    fn write_tokens(&self, writer: &mut BitWriter, literal: &Code, distance: &Code) {
+    fn write_tokens(&self, writer: &mut BitWriter<'_>, literal: &Code, distance: &Code) {
         for &token in self.tokens {
             if token & MATCH_FLAG == 0 {
                 literal.put(writer, widen(token));
@@ -429,7 +542,7 @@ impl Header {
         count
     }
 
-    fn write(&self, writer: &mut BitWriter) {
+    fn write(&self, writer: &mut BitWriter<'_>) {
         let order_count = self.order_count();
         writer.put(
             u32::try_from(self.literal_count.saturating_sub(257)).unwrap_or(0),
@@ -508,13 +621,29 @@ fn common_prefix(earlier: &[u8], target: &[u8]) -> usize {
     )
 }
 
-fn deflate_into(writer: &mut BitWriter, data: &[u8], max_chain: usize, matching: Matching) {
-    let mut matcher = Matcher::new();
-    let fixed = (
+fn fixed_codes() -> (Code, Code) {
+    (
         Code::from_lengths(fixed_literal_lengths().to_vec()),
         Code::from_lengths(vec![5_u8; DISTANCE_CODES]),
-    );
-    let mut tokens: Vec<u32> = Vec::with_capacity(BLOCK_TOKENS.saturating_add(MAX_MATCH));
+    )
+}
+
+fn deflate_with_scratch(
+    writer: &mut BitWriter<'_>,
+    data: &[u8],
+    max_chain: usize,
+    matching: Matching,
+    matcher: &mut Matcher,
+    fixed: &(Code, Code),
+    tokens: &mut Vec<u32>,
+) {
+    if data.is_empty() {
+        tokens.clear();
+        let block = Block::new(data, tokens);
+        block.write(writer, BlockFinality::Final, fixed);
+        writer.align();
+        return;
+    }
     let mut position = 0_usize;
     let mut emitted_final = false;
     let mut pending = None;
@@ -522,10 +651,10 @@ fn deflate_into(writer: &mut BitWriter, data: &[u8], max_chain: usize, matching:
         let block_start = position;
         tokens.clear();
         while position < data.len() && tokens.len() < BLOCK_TOKENS {
-            let (length, distance) = pending
-                .take()
-                .unwrap_or_else(|| matcher.longest(data, position, max_chain));
             if matches!(matching, Matching::Lazy) {
+                let (length, distance) = pending
+                    .take()
+                    .unwrap_or_else(|| matcher.longest(data, position, max_chain));
                 matcher.insert(data, position);
                 if length < MIN_MATCH {
                     tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
@@ -546,27 +675,61 @@ fn deflate_into(writer: &mut BitWriter, data: &[u8], max_chain: usize, matching:
                 position = position.saturating_add(length);
                 continue;
             }
+            let hash = Matcher::chain_hash(data, position);
+            let (length, distance) = hash.map_or((0, 0), |bucket| {
+                matcher.longest_hashed(data, position, bucket, max_chain)
+            });
             if length >= MIN_MATCH {
                 tokens.push(match_token(length, distance));
-                matcher.insert_run(data, position, length);
+                if let Some(bucket) = hash {
+                    matcher.insert_hashed(bucket, position);
+                }
+                matcher.insert_run(data, position.saturating_add(1), length.saturating_sub(1));
                 position = position.saturating_add(length);
             } else {
                 tokens.push(u32::from(data.get(position).copied().unwrap_or(0)));
-                matcher.insert(data, position);
+                if let Some(bucket) = hash {
+                    matcher.insert_hashed(bucket, position);
+                }
                 position = position.saturating_add(1);
             }
         }
         let last = position >= data.len();
-        let block = Block::new(data.get(block_start..position).unwrap_or_default(), &tokens);
+        let block = Block::new(data.get(block_start..position).unwrap_or_default(), tokens);
         let finality = if last {
             BlockFinality::Final
         } else {
             BlockFinality::Intermediate
         };
-        block.write(writer, finality, &fixed);
+        block.write(writer, finality, fixed);
         emitted_final = last;
     }
     writer.align();
+}
+
+fn deflate_into(writer: &mut BitWriter<'_>, data: &[u8], max_chain: usize, matching: Matching) {
+    let fixed = fixed_codes();
+    if data.is_empty() {
+        let block = Block::new(data, &[]);
+        block.write(writer, BlockFinality::Final, &fixed);
+        writer.align();
+        return;
+    }
+    let mut matcher = Matcher::new(data.len());
+    let mut tokens: Vec<u32> = Vec::with_capacity(
+        data.len()
+            .min(BLOCK_TOKENS)
+            .saturating_add(MAX_MATCH.min(data.len())),
+    );
+    deflate_with_scratch(
+        writer,
+        data,
+        max_chain,
+        matching,
+        &mut matcher,
+        &fixed,
+        &mut tokens,
+    );
 }
 
 #[must_use]
@@ -588,16 +751,20 @@ pub fn deflate_raw_best(data: &[u8]) -> Vec<u8> {
 }
 
 fn deflate_raw_with(data: &[u8], max_chain: usize, matching: Matching) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len().saturating_div(2).saturating_add(64));
     let mut writer = BitWriter {
         buffer: 0,
         count: 0,
-        out: Vec::with_capacity(data.len().saturating_div(2).saturating_add(64)),
+        out: &mut out,
     };
     deflate_into(&mut writer, data, max_chain, matching);
-    writer.out
+    out
 }
 
 fn distance_code(distance: usize) -> usize {
+    if distance <= 4 {
+        return distance.saturating_sub(1);
+    }
     let value = u16::try_from(distance).unwrap_or(u16::MAX);
     DISTANCE_BASE
         .partition_point(|&base| base <= value)
@@ -726,6 +893,9 @@ fn insertion_sort(items: &mut [(u32, usize)]) {
 }
 
 fn length_code(length: usize) -> usize {
+    if length <= 10 {
+        return length.saturating_sub(MIN_MATCH);
+    }
     let value = u16::try_from(length).unwrap_or(u16::MAX);
     LENGTH_BASE
         .partition_point(|&base| base <= value)
@@ -824,7 +994,7 @@ fn used_prefix(lengths: &[u8], minimum: usize) -> usize {
     used.max(minimum)
 }
 
-fn write_stored(writer: &mut BitWriter, raw: &[u8], finality: BlockFinality) {
+fn write_stored(writer: &mut BitWriter<'_>, raw: &[u8], finality: BlockFinality) {
     let last = matches!(finality, BlockFinality::Final);
     let mut chunks = raw.chunks(MAX_STORED).peekable();
     if chunks.peek().is_none() {
@@ -863,16 +1033,17 @@ pub fn zlib_compress_best(data: &[u8]) -> Vec<u8> {
 }
 
 fn zlib_compress_with(data: &[u8], max_chain: usize, matching: Matching) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len().saturating_div(2).saturating_add(64));
+    out.extend_from_slice(&[0x78, 0x9c]);
     let mut writer = BitWriter {
         buffer: 0,
         count: 0,
-        out: Vec::with_capacity(data.len().saturating_div(2).saturating_add(64)),
+        out: &mut out,
     };
-    writer.out.extend_from_slice(&[0x78, 0x9c]);
     deflate_into(&mut writer, data, max_chain, matching);
     let checksum = adler32(data);
-    writer.out.extend_from_slice(&checksum.to_be_bytes());
-    writer.out
+    out.extend_from_slice(&checksum.to_be_bytes());
+    out
 }
 
 #[cfg(test)]
@@ -1080,6 +1251,20 @@ mod tests {
                 (314, 314),
                 (12, 12),
             ]
+        );
+    }
+
+    #[test]
+    fn reusable_compressor_matches_one_shot_across_calls() {
+        let mut compressor = ZlibCompressor::new();
+        for data in golden_inputs() {
+            assert_eq!(compressor.compress(&data), zlib_compress(&data).as_slice());
+        }
+        assert_eq!(compressor.compress(b""), zlib_compress(b"").as_slice());
+        let repeat = b"BT /F1 10 Tf (hello world) Tj ET\n".repeat(120);
+        assert_eq!(
+            compressor.compress(&repeat),
+            zlib_compress(&repeat).as_slice()
         );
     }
 
