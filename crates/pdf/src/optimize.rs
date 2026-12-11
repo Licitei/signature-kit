@@ -220,6 +220,30 @@ struct ImagePlacement {
     dpi: f64,
 }
 
+#[cfg(feature = "tools")]
+struct HiddenTextState {
+    overflow: usize,
+    render_mode: i64,
+    stack: Vec<i64>,
+}
+
+#[cfg(feature = "tools")]
+impl HiddenTextState {
+    const fn with_render_mode(render_mode: i64) -> Self {
+        Self {
+            overflow: 0,
+            render_mode,
+            stack: Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "tools")]
+struct HiddenTextWalk {
+    active: HashSet<u32>,
+    visited: HashSet<(u32, bool)>,
+}
+
 type DecodeCache = HashMap<u32, Rc<[u8]>>;
 type Placements = HashMap<u32, ImagePlacement>;
 
@@ -1228,15 +1252,20 @@ fn strip_hidden_text_in_document(
     changes: &mut Changes,
     stats: &mut SanitizePdfStats,
 ) -> Outcome<()> {
-    let mut visited_streams: HashSet<u32> = HashSet::new();
+    let mut walk = HiddenTextWalk {
+        active: HashSet::new(),
+        visited: HashSet::new(),
+    };
     for page in document.pages()? {
         if let Some(contents) = page.dict.get(b"Contents") {
+            let mut mode = HiddenTextState::with_render_mode(0);
             strip_hidden_text_content_object(
                 document,
                 contents,
                 &page.resources,
                 limits,
-                &mut visited_streams,
+                &mut mode,
+                &mut walk,
                 changes,
                 stats,
             )?;
@@ -1246,28 +1275,34 @@ fn strip_hidden_text_in_document(
 }
 
 #[cfg(feature = "tools")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hidden-text traversal threads document, resources, limits, graphics state, visit set, changes, and stats"
+)]
 fn strip_hidden_text_content_object(
     document: &Document<'_>,
     object: &Object,
     resources: &Object,
     limits: &Limits,
-    visited: &mut HashSet<u32>,
+    mode: &mut HiddenTextState,
+    walk: &mut HiddenTextWalk,
     changes: &mut Changes,
     stats: &mut SanitizePdfStats,
 ) -> Outcome<()> {
     let reference = object.as_reference();
     if let Some(obj_ref) = reference
-        && !visited.insert(obj_ref.number)
+        && (!walk.visited.insert((obj_ref.number, mode.render_mode == 3))
+            || !walk.active.insert(obj_ref.number))
     {
         return Ok(());
     }
     let resolved = document.follow(object)?;
-    match &*resolved {
+    let outcome = match &*resolved {
         Object::Stream(stream) => {
             if let Some(obj_ref) = reference {
                 let raw = document.stream_data(stream)?;
                 let (rewritten, removed) = strip_hidden_text_stream(
-                    document, &raw, resources, limits, visited, changes, stats,
+                    document, &raw, resources, limits, mode, walk, changes, stats,
                 )?;
                 if removed > 0 {
                     stats.hidden_text_ops_removed =
@@ -1302,13 +1337,15 @@ fn strip_hidden_text_content_object(
                     );
                 }
             }
+            Ok(())
         }
         Object::Array(items) => {
             for item in items {
                 strip_hidden_text_content_object(
-                    document, item, resources, limits, visited, changes, stats,
+                    document, item, resources, limits, mode, walk, changes, stats,
                 )?;
             }
+            Ok(())
         }
         Object::Bool(_)
         | Object::Dict(_)
@@ -1317,25 +1354,30 @@ fn strip_hidden_text_content_object(
         | Object::Null
         | Object::Real(_)
         | Object::Ref(_)
-        | Object::String(_) => {}
+        | Object::String(_) => Ok(()),
+    };
+    if let Some(obj_ref) = reference {
+        let _: bool = walk.active.remove(&obj_ref.number);
     }
-    Ok(())
+    outcome
 }
 
 #[cfg(feature = "tools")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hidden-text stream rewriter threads document, resources, limits, graphics state, visit set, changes, and stats"
+)]
 fn strip_hidden_text_stream(
     document: &Document<'_>,
     data: &[u8],
     resources: &Object,
     limits: &Limits,
-    visited: &mut HashSet<u32>,
+    mode: &mut HiddenTextState,
+    walk: &mut HiddenTextWalk,
     changes: &mut Changes,
     stats: &mut SanitizePdfStats,
 ) -> Outcome<(Vec<u8>, u64)> {
     let max_stack = limits.max_nesting.saturating_mul(4);
-    let mut stack: Vec<i64> = Vec::new();
-    let mut overflow = 0_usize;
-    let mut render_mode = 0_i64;
     let mut removed = 0_u64;
     let mut operands: Vec<Operand<'_>> = Vec::new();
     let mut out = Vec::with_capacity(data.len());
@@ -1349,35 +1391,35 @@ fn strip_hidden_text_stream(
                 }
             }
             b"q" => {
-                if stack.len() >= max_stack {
-                    overflow = overflow.saturating_add(1);
+                if mode.stack.len() >= max_stack {
+                    mode.overflow = mode.overflow.saturating_add(1);
                 } else {
-                    stack.push(render_mode);
+                    mode.stack.push(mode.render_mode);
                 }
                 write_operator(&mut out, &operands, name);
             }
             b"Q" => {
-                if overflow > 0 {
-                    overflow = overflow.saturating_sub(1);
-                } else if let Some(prev) = stack.pop() {
-                    render_mode = prev;
+                if mode.overflow > 0 {
+                    mode.overflow = mode.overflow.saturating_sub(1);
+                } else if let Some(prev) = mode.stack.pop() {
+                    mode.render_mode = prev;
                 }
                 write_operator(&mut out, &operands, name);
             }
             b"Tr" => {
-                if let Some(mode) = operands.last().and_then(Operand::as_number) {
-                    render_mode = f64_to_i64(mode.round());
+                if let Some(value) = operands.last().and_then(Operand::as_number) {
+                    mode.render_mode = f64_to_i64(value.round());
                 }
                 write_operator(&mut out, &operands, name);
             }
-            b"Tj" | b"TJ" if render_mode == 3 => {
+            b"Tj" | b"TJ" if mode.render_mode == 3 => {
                 removed = removed.saturating_add(1);
             }
-            b"'" if render_mode == 3 => {
+            b"'" if mode.render_mode == 3 => {
                 removed = removed.saturating_add(1);
                 out.extend_from_slice(b"T*\n");
             }
-            b"\"" if render_mode == 3 => {
+            b"\"" if mode.render_mode == 3 => {
                 removed = removed.saturating_add(1);
                 if let Some(start) = operands.len().checked_sub(3)
                     && let (Some(word), Some(character)) = (
@@ -1402,8 +1444,16 @@ fn strip_hidden_text_stream(
                     && stream.dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Form")
                 {
                     let form_res = stream.dict.get(b"Resources").unwrap_or(resources);
+                    let mut form_mode = HiddenTextState::with_render_mode(mode.render_mode);
                     strip_hidden_text_content_object(
-                        document, &entry, form_res, limits, visited, changes, stats,
+                        document,
+                        &entry,
+                        form_res,
+                        limits,
+                        &mut form_mode,
+                        walk,
+                        changes,
+                        stats,
                     )?;
                 }
                 write_operator(&mut out, &operands, name);
@@ -2814,6 +2864,124 @@ mod tests {
             !page_content
                 .windows(21)
                 .any(|window| window == b"PromptInjectionHidden")
+        );
+    }
+
+    fn build_hidden_text_bypass_fixture() -> Vec<u8> {
+        let stream_a = b"BT /F1 12 Tf 1 0 0 1 72 720 Tm (VisibleBefore) Tj 3 Tr\n";
+        let stream_b =
+            b"0 -20 Td (SplitStreamHiddenSecret) Tj 0 Tr 0 -20 Td (VisibleAfterSplit) Tj ET\n";
+        let form_inherited = b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (FormInheritedHiddenSecret) Tj ET\n";
+        let form_override = b"BT /F1 12 Tf 0 Tr 1 0 0 1 0 0 Tm (FormExplicitVisible) Tj ET\n";
+        let page_form_stream = b"q 3 Tr /FmHidden Do /FmVisible Do Q\nBT /F1 12 Tf 3 Tr /FmVisible Do (StillHiddenAfterForm) Tj ET\n";
+        let wrap_stream = |dict_extra: &str, body: &[u8]| -> Vec<u8> {
+            [
+                format!("<< {dict_extra}/Length {} >>\nstream\n", body.len()).into_bytes(),
+                body.to_vec(),
+                b"endstream".to_vec(),
+            ]
+            .concat()
+        };
+        let form_dict = "/Type /XObject /Subtype /Form /BBox [0 0 200 40] /Resources << /Font << /F1 5 0 R >> >> ";
+        let objects: Vec<(u32, Vec<u8>)> = vec![
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> /Contents [6 0 R 7 0 R] >>".to_vec(),
+            ),
+            (
+                4,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> /XObject << /FmHidden 9 0 R /FmVisible 10 0 R >> >> /Contents 8 0 R >>".to_vec(),
+            ),
+            (5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()),
+            (6, wrap_stream("", stream_a)),
+            (7, wrap_stream("", stream_b)),
+            (8, wrap_stream("", page_form_stream)),
+            (9, wrap_stream(form_dict, form_inherited)),
+            (10, wrap_stream(form_dict, form_override)),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = [0_usize; 11];
+        for (number, body) in &objects {
+            offsets[usize::try_from(*number).unwrap()] = pdf.len();
+            pdf.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 11\n0000000000 65535 f \n");
+        for offset in offsets.iter().skip(1) {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 11 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn sanitize_strips_hidden_text_across_contents_array_and_form_xobject_inheritance() {
+        let pdf = build_hidden_text_bypass_fixture();
+        let sanitized = sanitize_pdf(
+            &pdf,
+            SanitizePdfOptions {
+                strip_hidden_text: true,
+                ..SanitizePdfOptions::default()
+            },
+            &Limits::default(),
+        )
+        .expect("sanitize_pdf");
+
+        let reopened = open(&sanitized.bytes);
+        let pages = reopened.pages().unwrap();
+        let first_stream = reopened.content(&pages[0]).unwrap();
+        let second_stream = reopened.content(&pages[1]).unwrap();
+        assert!(
+            first_stream.windows(13).any(|win| win == b"VisibleBefore"),
+            "visible text before 3 Tr must remain"
+        );
+        assert!(
+            first_stream
+                .windows(17)
+                .any(|win| win == b"VisibleAfterSplit"),
+            "visible text after 0 Tr in second stream must remain"
+        );
+        assert!(
+            !first_stream
+                .windows(23)
+                .any(|win| win == b"SplitStreamHiddenSecret"),
+            "hidden text split across /Contents array survived sanitization"
+        );
+        assert!(
+            !second_stream
+                .windows(20)
+                .any(|win| win == b"StillHiddenAfterForm"),
+            "hidden text after Form XObject with inner 0 Tr survived sanitization"
+        );
+
+        let load_form = |name: &[u8]| -> Vec<u8> {
+            let entry = pages[1]
+                .resources
+                .as_dict()
+                .and_then(|res| res.get(b"XObject"))
+                .and_then(|xo| reopened.follow(xo).ok())
+                .and_then(|xo| xo.as_dict().and_then(|dict| dict.get(name)).cloned())
+                .unwrap();
+            let stream = reopened.follow(&entry).unwrap();
+            reopened.stream_data(stream.as_stream().unwrap()).unwrap()
+        };
+        assert!(
+            !load_form(b"FmHidden")
+                .windows(25)
+                .any(|win| win == b"FormInheritedHiddenSecret"),
+            "hidden text inside Form XObject inheriting 3 Tr survived sanitization"
+        );
+        assert!(
+            load_form(b"FmVisible")
+                .windows(19)
+                .any(|win| win == b"FormExplicitVisible"),
+            "Form XObject with explicit 0 Tr must keep visible text"
         );
     }
 }

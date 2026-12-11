@@ -595,7 +595,21 @@ fn classify(
     let old_dict = before.and_then(Object::as_dict);
     let keys = changed_keys(old_dict, dict);
     if roles == PAGE {
-        if keys.contains(&b"Contents".as_slice()) || keys.contains(&b"Resources".as_slice()) {
+        if keys.iter().any(|key| {
+            matches!(
+                *key,
+                b"Contents"
+                    | b"Resources"
+                    | b"MediaBox"
+                    | b"CropBox"
+                    | b"TrimBox"
+                    | b"BleedBox"
+                    | b"ArtBox"
+                    | b"Rotate"
+                    | b"UserUnit"
+                    | b"Group"
+            )
+        }) {
             return Ok(ChangeKind::PageContent);
         }
         if recognized(&keys, &[b"Annots"])
@@ -1055,5 +1069,49 @@ mod tests {
                 .changes,
             Vec::<Change>::new()
         );
+    }
+
+    #[test]
+    fn classifies_page_geometry_tamper_as_page_content_change() {
+        let limits = Limits::default();
+        let pdf = build(&[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>".to_owned(),
+            ),
+        ]);
+        for tampered_page in [
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [0 400 600 800] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Rotate 90 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] >>",
+        ] {
+            let doc = Document::open(&pdf, &limits).unwrap();
+            let mut changes = Changes::default();
+            changes.insert(
+                3,
+                Body {
+                    data: None,
+                    object: Parser::new(tampered_page.as_bytes(), 0, 32, Grammar::Object)
+                        .parse_object()
+                        .unwrap(),
+                    generation: 0,
+                },
+            );
+            let updated = incremental(&doc, &changes).unwrap();
+            let result = revision_changes(&updated, pdf.len(), &limits).unwrap();
+            assert!(
+                result.page_content_changed,
+                "expected page_content_changed for {tampered_page}"
+            );
+            assert!(
+                result
+                    .changes
+                    .iter()
+                    .any(|c| c.reference.number == 3 && c.kind == ChangeKind::PageContent),
+                "expected PageContent change for {tampered_page}"
+            );
+        }
     }
 }

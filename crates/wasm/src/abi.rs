@@ -956,6 +956,13 @@ pub(crate) unsafe extern "C" fn pdf_core_free(data: *mut u8, len: usize) {
     if data.is_null() {
         return;
     }
+    SIGNING_REVISIONS.with_borrow_mut(|revisions| {
+        if !revisions.is_empty() {
+            let start = data.addr();
+            let end = start.saturating_add(len);
+            revisions.retain(|&(ptr, _), _| ptr < start || ptr >= end);
+        }
+    });
     if let Some(layout) = block_layout(len) {
         // SAFETY: `data` came from `alloc` with the same layout by the caller contract.
         unsafe { dealloc(data, layout) };
@@ -4220,5 +4227,120 @@ mod tests {
             extract_zip_error_code(&slip_zip, &ZipExtractArgs::default()),
             "zip.UNSAFE_PATH"
         );
+    }
+
+    #[test]
+    fn pdf_core_free_evicts_dangling_signing_revision_cache_entries() {
+        let bytes = create(&[[612.0_f64, 792.0_f64]]).unwrap();
+        let alloc_len = bytes.len().saturating_add(64);
+        let ptr = pdf_core_alloc(alloc_len);
+        assert!(!ptr.is_null());
+        // SAFETY: `ptr` holds `alloc_len >= bytes.len()` writable bytes disjoint from `bytes`.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+        // SAFETY: `ptr` points to initialized immutable PDF bytes until `pdf_core_free`.
+        unsafe { pdf_core_cache_signing_revision(ptr, bytes.len()) };
+        assert!(
+            SIGNING_REVISIONS
+                .with_borrow(|revisions| { revisions.contains_key(&(ptr.addr(), bytes.len())) })
+        );
+        // SAFETY: `ptr` was allocated with `alloc_len` via `pdf_core_alloc`.
+        unsafe { pdf_core_free(ptr, alloc_len) };
+        assert!(
+            !SIGNING_REVISIONS
+                .with_borrow(|revisions| { revisions.contains_key(&(ptr.addr(), bytes.len())) })
+        );
+    }
+
+    #[test]
+    fn with_revision_interleaving_timestamp_validation_data_and_corrupt_updates() {
+        let base = create(&[[612.0_f64, 792.0_f64]]).unwrap();
+        let alloc_len = base.len().saturating_add(4096);
+        let ptr = pdf_core_alloc(alloc_len);
+        assert!(!ptr.is_null());
+        // SAFETY: `ptr` holds `alloc_len >= base.len()` writable bytes disjoint from `base`.
+        unsafe { ptr::copy_nonoverlapping(base.as_ptr(), ptr, base.len()) };
+        // SAFETY: `ptr..ptr+base.len()` remains immutable until `pdf_core_free`.
+        unsafe { pdf_core_cache_signing_revision(ptr, base.len()) };
+
+        // SAFETY: `ptr` is valid for `base.len()` bytes.
+        let cached_prep = adopt(unsafe { pdf_core_prepare_document_timestamp(ptr, base.len()) });
+        assert_eq!(cached_prep.status, STATUS_OK);
+        // SAFETY: `base` slice is valid for `base.len()` bytes.
+        let uncached_prep =
+            adopt(unsafe { pdf_core_prepare_document_timestamp(base.as_ptr(), base.len()) });
+        assert_eq!(uncached_prep.status, STATUS_OK);
+        assert_eq!(cached_prep.payload, uncached_prep.payload);
+        release(&cached_prep);
+        release(&uncached_prep);
+
+        let mut dss_payload = Vec::new();
+        dss_payload.extend_from_slice(&1_u32.to_le_bytes());
+        dss_payload.extend_from_slice(&4_u32.to_le_bytes());
+        dss_payload.extend_from_slice(&[0x30, 0x02, 0x05, 0x00]);
+        dss_payload.extend_from_slice(&0_u32.to_le_bytes());
+        dss_payload.extend_from_slice(&0_u32.to_le_bytes());
+
+        // SAFETY: `ptr` and `dss_payload` satisfy `view` for their lengths.
+        let cached_dss = adopt(unsafe {
+            pdf_core_add_validation_data(ptr, base.len(), dss_payload.as_ptr(), dss_payload.len())
+        });
+        assert_eq!(cached_dss.status, STATUS_OK);
+        assert_ne!(cached_dss.payload.len(), 0);
+        let dss_appendix = cached_dss.payload.clone();
+        release(&cached_dss);
+
+        let token = [0x30_u8, 0x03, 0x02, 0x01, 0x01];
+        // SAFETY: `ptr` and `token` satisfy `view` for their lengths.
+        let cached_ts = adopt(unsafe {
+            pdf_core_add_document_timestamp(ptr, base.len(), token.as_ptr(), token.len())
+        });
+        assert_eq!(cached_ts.status, STATUS_OK);
+        assert_ne!(cached_ts.payload.len(), 0);
+        release(&cached_ts);
+
+        let with_dss_len = base.len().saturating_add(dss_appendix.len());
+        assert!(with_dss_len <= alloc_len);
+        let tail_ptr = ptr.wrapping_add(base.len());
+        // SAFETY: `tail_ptr` has `alloc_len - base.len() >= dss_appendix.len()` writable bytes.
+        unsafe { ptr::copy_nonoverlapping(dss_appendix.as_ptr(), tail_ptr, dss_appendix.len()) };
+        // SAFETY: `ptr..ptr+with_dss_len` is initialized and remains immutable until uncached below.
+        unsafe { pdf_core_cache_signing_revision(ptr, with_dss_len) };
+        // SAFETY: `ptr` is valid for `with_dss_len` bytes.
+        let read_dss = adopt(unsafe { pdf_core_read_validation_data(ptr, with_dss_len) });
+        assert_eq!(read_dss.status, STATUS_OK);
+        let mut reader = Reader {
+            data: &read_dss.payload,
+            at: 0,
+        };
+        assert_eq!(reader.u32(), 1);
+        let cert_len = widen(reader.u32());
+        assert_eq!(reader.take(cert_len), &[0x30, 0x02, 0x05, 0x00]);
+        release(&read_dss);
+
+        let corrupt_tail = b"\n999 0 obj\n<< /Broken [1 2 >>\nendobj\nstartxref\n9999999\n%%EOF\n";
+        let corrupt_len = base.len().saturating_add(corrupt_tail.len());
+        pdf_core_uncache_signing_revision(ptr, with_dss_len);
+        // SAFETY: `tail_ptr` has `alloc_len - base.len() >= corrupt_tail.len()` writable bytes.
+        unsafe { ptr::copy_nonoverlapping(corrupt_tail.as_ptr(), tail_ptr, corrupt_tail.len()) };
+        // SAFETY: `ptr..ptr+corrupt_len` is initialized and remains immutable until `pdf_core_free`.
+        unsafe { pdf_core_cache_signing_revision(ptr, corrupt_len) };
+        // SAFETY: `ptr` is valid for `corrupt_len` bytes.
+        let corrupt_ts = adopt(unsafe { pdf_core_prepare_document_timestamp(ptr, corrupt_len) });
+        assert_ne!(corrupt_ts.status, STATUS_OK);
+        release(&corrupt_ts);
+
+        // SAFETY: `ptr` and `dss_payload` satisfy `view` for their lengths.
+        let corrupt_dss = adopt(unsafe {
+            pdf_core_add_validation_data(ptr, corrupt_len, dss_payload.as_ptr(), dss_payload.len())
+        });
+        assert_ne!(corrupt_dss.status, STATUS_OK);
+        release(&corrupt_dss);
+
+        // SAFETY: `ptr` was allocated with `alloc_len` via `pdf_core_alloc`.
+        unsafe { pdf_core_free(ptr, alloc_len) };
+        assert!(SIGNING_REVISIONS.with_borrow(|revisions| {
+            !revisions.contains_key(&(ptr.addr(), base.len()))
+                && !revisions.contains_key(&(ptr.addr(), corrupt_len))
+        }));
     }
 }

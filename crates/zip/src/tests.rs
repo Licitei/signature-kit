@@ -1290,3 +1290,141 @@ fn read_zip_recovering_recovers_complete_verified_entries_from_truncated_downloa
         ZipErrorCode::LimitExceeded
     );
 }
+
+#[test]
+fn reader_rejects_truncated_zip64_extra_as_invalid_zip64() {
+    let payload = b"hello";
+    let truncated_zip64_extra: [u8; 8] = [0x01, 0x00, 0x04, 0x00, 0x05, 0x00, 0x00, 0x00];
+    let mut zip = build_zip_with_extra(
+        b"trunc64.txt",
+        payload,
+        FLAG_UTF8,
+        0x0314,
+        &truncated_zip64_extra,
+    );
+    let cd_offset = zip
+        .windows(4)
+        .position(|window| window == CDFH_SIGNATURE.to_le_bytes())
+        .unwrap();
+    zip[cd_offset.saturating_add(24)..cd_offset.saturating_add(28)]
+        .copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        read_zip(&zip).unwrap_err().code(),
+        ZipErrorCode::InvalidZip64
+    );
+}
+
+#[test]
+fn reader_adversarial_zip64_unicode_traversal_overlapping_and_lying_sizes() {
+    for evil_unicode in [
+        "../escape.txt",
+        "/etc/passwd",
+        "sub/../../x",
+        "nul\0byte.txt",
+        "C:/win.txt",
+    ] {
+        let raw_name = b"innocent.txt";
+        let extra = build_unicode_path_extra(evil_unicode, crc32(raw_name));
+        let zip = build_zip_with_extra(raw_name, b"data", 0, 0x0014, &extra);
+        assert_eq!(
+            read_zip(&zip).unwrap_err().code(),
+            ZipErrorCode::UnsafePath,
+            "smuggled unicode path {evil_unicode:?} was not rejected"
+        );
+    }
+
+    let make_zip64_truncated =
+        |extra_body: &[u8], set_uncomp: bool, set_comp: bool, set_off: bool| {
+            let mut extra = Vec::new();
+            extra.extend_from_slice(&ZIP64_EXTRA_ID.to_le_bytes());
+            extra.extend_from_slice(&u16::try_from(extra_body.len()).unwrap().to_le_bytes());
+            extra.extend_from_slice(extra_body);
+            let mut zip = build_zip_with_extra(b"z64.txt", b"hello", FLAG_UTF8, 0x0314, &extra);
+            let cd = zip
+                .windows(4)
+                .position(|window| window == CDFH_SIGNATURE.to_le_bytes())
+                .unwrap();
+            if set_comp {
+                zip[cd.saturating_add(20)..cd.saturating_add(24)]
+                    .copy_from_slice(&u32::MAX.to_le_bytes());
+            }
+            if set_uncomp {
+                zip[cd.saturating_add(24)..cd.saturating_add(28)]
+                    .copy_from_slice(&u32::MAX.to_le_bytes());
+            }
+            if set_off {
+                zip[cd.saturating_add(42)..cd.saturating_add(46)]
+                    .copy_from_slice(&u32::MAX.to_le_bytes());
+            }
+            zip
+        };
+
+    assert_eq!(
+        read_zip(&make_zip64_truncated(&[0_u8; 12], true, true, false))
+            .unwrap_err()
+            .code(),
+        ZipErrorCode::InvalidZip64
+    );
+    assert_eq!(
+        read_zip(&make_zip64_truncated(&[0_u8; 20], true, true, true))
+            .unwrap_err()
+            .code(),
+        ZipErrorCode::InvalidZip64
+    );
+
+    let zero_comp_nonzero_uncomp = build_raw_zip(&[RawEntrySpec {
+        compressed_size: 0,
+        crc: 0,
+        flags: FLAG_UTF8,
+        lfh_compressed_size: None,
+        lfh_crc: None,
+        lfh_name: None,
+        lfh_uncompressed_size: None,
+        local_offset_override: None,
+        method: 8,
+        name: b"empty-deflate.txt",
+        payload: b"",
+        uncompressed_size: 16,
+    }]);
+    assert_eq!(
+        read_zip(&zero_comp_nonzero_uncomp).unwrap_err().code(),
+        ZipErrorCode::CorruptDeflate
+    );
+
+    let store_size_lie = build_raw_zip(&[RawEntrySpec {
+        compressed_size: 5,
+        uncompressed_size: 10,
+        ..RawEntrySpec::stored(b"lie.txt", b"hello")
+    }]);
+    assert_eq!(
+        read_zip(&store_size_lie).unwrap_err().code(),
+        ZipErrorCode::SizeMismatch
+    );
+
+    let mut inner_lfh = Vec::new();
+    inner_lfh.extend_from_slice(&LFH_SIGNATURE.to_le_bytes());
+    inner_lfh.extend_from_slice(&20_u16.to_le_bytes());
+    inner_lfh.extend_from_slice(&FLAG_UTF8.to_le_bytes());
+    inner_lfh.extend_from_slice(&0_u16.to_le_bytes());
+    inner_lfh.extend_from_slice(&0_u16.to_le_bytes());
+    inner_lfh.extend_from_slice(&0x0021_u16.to_le_bytes());
+    inner_lfh.extend_from_slice(&crc32(b"hi").to_le_bytes());
+    inner_lfh.extend_from_slice(&2_u32.to_le_bytes());
+    inner_lfh.extend_from_slice(&2_u32.to_le_bytes());
+    inner_lfh.extend_from_slice(&5_u16.to_le_bytes());
+    inner_lfh.extend_from_slice(&0_u16.to_le_bytes());
+    inner_lfh.extend_from_slice(b"b.txt");
+    inner_lfh.extend_from_slice(b"hi");
+    let first_lfh_len = 30_u32.saturating_add(5);
+    let nested_overlap = build_raw_zip(&[
+        RawEntrySpec::stored(b"a.txt", &inner_lfh),
+        RawEntrySpec {
+            local_offset_override: Some(first_lfh_len),
+            ..RawEntrySpec::stored(b"b.txt", b"hi")
+        },
+    ]);
+    assert_eq!(
+        read_zip(&nested_overlap).unwrap_err().code(),
+        ZipErrorCode::OverlappingEntries
+    );
+}

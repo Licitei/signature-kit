@@ -81,11 +81,14 @@ const partsHavePrefix = (
   let returnedOffset = 0;
   let remaining = sentLength;
   while (remaining > 0) {
-    while ((sentParts[sentIndex]?.byteLength ?? 0) === sentOffset) {
+    while (sentIndex < sentParts.length && (sentParts[sentIndex]?.byteLength ?? 0) === sentOffset) {
       sentIndex += 1;
       sentOffset = 0;
     }
-    while ((returnedParts[returnedIndex]?.byteLength ?? 0) === returnedOffset) {
+    while (
+      returnedIndex < returnedParts.length &&
+      (returnedParts[returnedIndex]?.byteLength ?? 0) === returnedOffset
+    ) {
       returnedIndex += 1;
       returnedOffset = 0;
     }

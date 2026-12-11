@@ -1281,4 +1281,120 @@ mod tests {
         }
         assert_eq!(u64::from(adler32(&long)), (b << 16_i32) | a);
     }
+
+    #[test]
+    fn reusable_compressor_handles_base_wraparound_window_boundaries_and_alternating_streams() {
+        let mut compressor = ZlibCompressor::new();
+        let mut rng = XorShift(0x5eed_c0de_1234_5678);
+        let random_96k: Vec<u8> = iter::repeat_with(|| rng.next().to_le_bytes()[0])
+            .take(96_000)
+            .collect();
+        let repeated_128k = b"BT /F1 12 Tf (SignatureKit-flate-window-probe) Tj ET\n".repeat(2_420);
+        let mut window_exact = Vec::with_capacity(WINDOW.saturating_add(128));
+        window_exact.extend_from_slice(b"MARKER_START_0123456789");
+        window_exact.extend(iter::repeat_with(|| rng.next().to_le_bytes()[1]).take(WINDOW - 23));
+        window_exact.extend_from_slice(b"MARKER_START_0123456789");
+        let mut double_window = Vec::with_capacity(WINDOW.saturating_mul(2).saturating_add(1));
+        double_window.extend_from_slice(&window_exact);
+        double_window.extend(iter::repeat_with(|| rng.next().to_le_bytes()[2]).take(WINDOW));
+
+        let sequence: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            vec![0x41],
+            vec![0x41, 0x42],
+            vec![0x41, 0x42, 0x43],
+            vec![0x41, 0x42, 0x43, 0x41, 0x42, 0x43],
+            repeated_128k.clone(),
+            random_96k.clone(),
+            Vec::new(),
+            vec![0_u8; WINDOW.saturating_sub(1)],
+            vec![0_u8; WINDOW],
+            vec![0_u8; WINDOW.saturating_add(1)],
+            window_exact.clone(),
+            double_window[..0xFFFF].to_vec(),
+            double_window[..0x0001_0000].to_vec(),
+            double_window[..0x0001_0001].to_vec(),
+            random_96k,
+            repeated_128k,
+        ];
+
+        for sample in &sequence {
+            let reused = compressor.compress(sample).to_vec();
+            let oneshot = zlib_compress(sample);
+            assert_eq!(reused, oneshot, "parity mismatch at len {}", sample.len());
+            let inflated = inflate_zlib(&reused, sample.len().saturating_add(16)).unwrap();
+            assert_eq!(
+                inflated,
+                *sample,
+                "round-trip mismatch at len {}",
+                sample.len()
+            );
+        }
+
+        for near_max in [
+            u32::MAX.saturating_sub(32),
+            u32::MAX.saturating_sub(1),
+            u32::MAX,
+        ] {
+            compressor.matcher.base = near_max;
+            compressor.matcher.last_len = 16;
+            for probe in [
+                b"".as_slice(),
+                b"x".as_slice(),
+                b"xy".as_slice(),
+                b"xyz".as_slice(),
+                b"abcabcabcabcabcabcabcabcabcabcabcabc".as_slice(),
+                window_exact.as_slice(),
+                b"abcabcabcabcabcabcabcabcabcabcabcabc".as_slice(),
+            ] {
+                let reused = compressor.compress(probe).to_vec();
+                let oneshot = zlib_compress(probe);
+                assert_eq!(
+                    reused,
+                    oneshot,
+                    "wraparound parity mismatch near {near_max} for len {}",
+                    probe.len()
+                );
+                let inflated = inflate_zlib(&reused, probe.len().saturating_add(16)).unwrap();
+                assert_eq!(inflated, probe);
+            }
+        }
+    }
+
+    #[test]
+    fn common_prefix_and_window_distance_boundaries_are_exact() {
+        let base: Vec<u8> = (0..40_u8).collect();
+        for mismatch in 0..=base.len() {
+            let mut other = base.clone();
+            if let Some(slot) = other.get_mut(mismatch) {
+                *slot ^= 0xff;
+            }
+            assert_eq!(common_prefix(&base, &other), mismatch);
+        }
+
+        let mut at_window = vec![0xaa_u8; WINDOW.saturating_add(16)];
+        for (idx, slot) in at_window.iter_mut().enumerate().take(WINDOW) {
+            *slot = u8::try_from(idx.rem_euclid(251)).unwrap();
+        }
+        let prefix: Vec<u8> = at_window[..16].to_vec();
+        at_window[WINDOW..WINDOW.saturating_add(16)].copy_from_slice(&prefix);
+        let compressed_at = round_trip(&at_window);
+        assert_eq!(
+            inflate_zlib(&compressed_at, at_window.len().saturating_add(16)).unwrap(),
+            at_window
+        );
+
+        let mut beyond_window = vec![0xbb_u8; WINDOW.saturating_add(17)];
+        for (idx, slot) in beyond_window
+            .iter_mut()
+            .enumerate()
+            .take(WINDOW.saturating_add(1))
+        {
+            *slot = u8::try_from(idx.rem_euclid(251)).unwrap();
+        }
+        let prefix_b: Vec<u8> = beyond_window[..16].to_vec();
+        beyond_window[WINDOW.saturating_add(1)..WINDOW.saturating_add(17)]
+            .copy_from_slice(&prefix_b);
+        drop(round_trip(&beyond_window));
+    }
 }

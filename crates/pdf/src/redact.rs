@@ -3859,4 +3859,135 @@ mod tests {
             FailureCode::InvalidPdf | FailureCode::LimitExceeded
         ));
     }
+
+    #[test]
+    fn redact_strips_rotated_ctm_text_form_xobject_hidden_text_and_partial_image_edge_coords() {
+        let form_stream = b"BT /F1 12 Tf 3 Tr 1 0 0 1 10 10 Tm (HiddenFormSecret) Tj ET\n";
+        let form_body = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 220 40] /Resources << /Font << /F1 3 0 R >> >> /Length {} >>\nstream\n{}\nendstream",
+            form_stream.len(),
+            str::from_utf8(form_stream).unwrap(),
+        );
+
+        let mut img_pixels = vec![255_u8; 4_usize.saturating_mul(4).saturating_mul(3)];
+        for px in img_pixels.as_chunks_mut::<3>().0 {
+            *px = [200, 150, 100];
+        }
+        let img_compressed = zlib_compress(&img_pixels);
+        let mut img_obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+            img_compressed.len()
+        )
+        .into_bytes();
+        img_obj.extend_from_slice(&img_compressed);
+        img_obj.extend_from_slice(b"\nendstream");
+
+        let content = concat!(
+            "q 0 1 -1 0 120 400 cm BT /F1 12 Tf 1 0 0 1 0 0 Tm (Rotated90Secret) Tj ET Q\n",
+            "q 1 0 0 1 70 600 cm /Fm1 Do Q\n",
+            "q 40 0 0 40 200 200 cm /Im1 Do Q\n",
+            "BT /F1 12 Tf 1 0 0 1 70 100 Tm (PublicSafeText) Tj ET\n",
+        );
+
+        let objects: Vec<(u32, Vec<u8>)> = vec![
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            ),
+            (
+                4,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> /XObject << /Fm1 6 0 R /Im1 7 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            ),
+            (
+                5,
+                format!(
+                    "<< /Length {} >>\nstream\n{content}endstream",
+                    content.len()
+                )
+                .into_bytes(),
+            ),
+            (6, form_body.into_bytes()),
+            (7, img_obj),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = [0_usize; 8];
+        for (number, body) in &objects {
+            offsets[usize::try_from(*number).unwrap()] = pdf.len();
+            pdf.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 8\n0000000000 65535 f \n");
+        for offset in offsets.iter().skip(1) {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+
+        let report = redact(
+            &pdf,
+            &RedactionRequest {
+                targets: vec![PageRedaction {
+                    page_index: 0,
+                    rects: vec![
+                        [100.0_f64, 395.0_f64, 140.0_f64, 520.0_f64],
+                        [70.0_f64, 600.0_f64, 240.0_f64, 635.0_f64],
+                        [198.0_f64, 198.0_f64, 211.0_f64, 211.0_f64],
+                    ],
+                }],
+                ..RedactionRequest::default()
+            },
+            &Limits::default(),
+        )
+        .expect("adversarial redaction");
+
+        assert!(report.redacted_text_ops >= 2);
+        assert_eq!(report.redacted_image_ops, 1);
+
+        let reopened = Document::open(&report.bytes, &Limits::default()).unwrap();
+        let pages = reopened.pages().unwrap();
+        let rewritten = reopened.content(&pages[0]).unwrap();
+        assert!(
+            !rewritten.windows(15).any(|win| win == b"Rotated90Secret"),
+            "rotated CTM text survived redaction"
+        );
+        assert!(
+            !report
+                .bytes
+                .windows(16)
+                .any(|win| win == b"HiddenFormSecret"),
+            "hidden text inside Form XObject survived redaction"
+        );
+        assert!(
+            rewritten.windows(14).any(|win| win == b"PublicSafeText"),
+            "non-overlapping text must be preserved"
+        );
+
+        let xobjs = pages[0]
+            .resources
+            .as_dict()
+            .and_then(|res| res.get(b"XObject"))
+            .and_then(|xo| reopened.follow(xo).ok())
+            .expect("XObject dict");
+        let redacted_img = xobjs
+            .as_dict()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|(key, _)| key.starts_with(b"SKRedImg"))
+            .map(|(_, val)| reopened.follow(val).unwrap())
+            .expect("partial redacted image XObject");
+        let pixels = reopened
+            .stream_data(redacted_img.as_stream().unwrap())
+            .unwrap();
+        assert_eq!(pixels.len(), 4 * 4 * 3);
+        let bottom_left_row = 3_usize;
+        let bl_off = bottom_left_row * 4 * 3;
+        assert_eq!(&pixels[bl_off..bl_off + 3], &[0, 0, 0]);
+        assert_eq!(&pixels[0..3], &[200, 150, 100]);
+    }
 }

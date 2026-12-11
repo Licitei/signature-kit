@@ -1033,4 +1033,82 @@ mod tests {
             .expect("malformed AES dictionary string is left untouched");
         assert_eq!(bad_string, Object::String(vec![0xAA_u8; 17]));
     }
+
+    #[test]
+    fn rejects_malformed_encrypt_dicts_zero_passwords_and_extreme_v_r_values() {
+        let mut trailer = Dict::default();
+        trailer.insert(
+            b"ID",
+            Object::Array(vec![Object::String(vec![0x11_u8; 16])]),
+        );
+
+        let empty = Dict::default();
+        assert!(Encryption::authenticate::<false>(&empty, &trailer, None, b"").is_none());
+
+        let mut custom_filter = Dict::default();
+        custom_filter.insert(b"Filter", Object::Name(b"CustomDRM".to_vec()));
+        custom_filter.insert(b"V", Object::Integer(2));
+        custom_filter.insert(b"R", Object::Integer(3));
+        custom_filter.insert(b"P", Object::Integer(-4));
+        assert!(Encryption::authenticate::<true>(&custom_filter, &trailer, None, b"").is_none());
+
+        for (version, revision) in [
+            (0_i64, 0_i64),
+            (-1, 2),
+            (3, 3),
+            (6, 6),
+            (999, 999),
+            (i64::MAX, i64::MAX),
+            (i64::MIN, i64::MIN),
+            (5, 4),
+            (4, 5),
+        ] {
+            let mut dict = Dict::default();
+            dict.insert(b"Filter", Object::Name(b"Standard".to_vec()));
+            dict.insert(b"V", Object::Integer(version));
+            dict.insert(b"R", Object::Integer(revision));
+            dict.insert(b"P", Object::Integer(-4));
+            assert!(
+                Encryption::authenticate::<true>(&dict, &trailer, None, b"").is_none(),
+                "expected rejection for V={version}, R={revision}"
+            );
+        }
+
+        let mut overflow_p = Dict::default();
+        overflow_p.insert(b"Filter", Object::Name(b"Standard".to_vec()));
+        overflow_p.insert(b"V", Object::Integer(2));
+        overflow_p.insert(b"R", Object::Integer(3));
+        overflow_p.insert(b"P", Object::Integer(i64::MAX));
+        assert!(Encryption::authenticate::<true>(&overflow_p, &trailer, None, b"").is_none());
+
+        let mut truncated_r5 = Dict::default();
+        truncated_r5.insert(b"Filter", Object::Name(b"Standard".to_vec()));
+        truncated_r5.insert(b"V", Object::Integer(5));
+        truncated_r5.insert(b"R", Object::Integer(5));
+        truncated_r5.insert(b"P", Object::Integer(-4));
+        truncated_r5.insert(b"U", Object::String(vec![0_u8; 10]));
+        truncated_r5.insert(b"UE", Object::String(vec![0_u8; 8]));
+        truncated_r5.insert(b"O", Object::String(vec![0_u8; 10]));
+        truncated_r5.insert(b"OE", Object::String(vec![0_u8; 8]));
+        truncated_r5.insert(b"Perms", Object::String(vec![0_u8; 4]));
+        assert!(Encryption::authenticate::<true>(&truncated_r5, &trailer, None, b"").is_none());
+
+        let mut bad_length = Dict::default();
+        bad_length.insert(b"Filter", Object::Name(b"Standard".to_vec()));
+        bad_length.insert(b"V", Object::Integer(2));
+        bad_length.insert(b"R", Object::Integer(3));
+        bad_length.insert(b"Length", Object::Integer(1024));
+        bad_length.insert(b"P", Object::Integer(-4));
+        bad_length.insert(b"O", Object::String(vec![0_u8; 32]));
+        bad_length.insert(b"U", Object::String(vec![0_u8; 32]));
+        assert!(Encryption::authenticate::<true>(&bad_length, &trailer, None, b"").is_none());
+
+        let malformed_pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Size 3 /Root 1 0 R /Encrypt << /Filter /Standard /V 999 /R 999 /P -4 >> >>\nstartxref\n0\n%%EOF\n";
+        let err = decrypt_pdf(malformed_pdf, b"", &Limits::default())
+            .expect_err("malformed /Encrypt must fail closed");
+        assert!(matches!(
+            err.code,
+            FailureCode::EncryptedPdf | FailureCode::InvalidPdf
+        ));
+    }
 }

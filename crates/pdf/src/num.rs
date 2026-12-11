@@ -413,4 +413,101 @@ mod tests {
         assert_eq!(format!("{}", fixed(12.6, 0)), "13");
         assert_eq!(format!("{}", fixed(f64::NAN, 2)), "0.00");
     }
+
+    #[test]
+    fn sort_total_adversarial_distributions_floats_and_no_quadratic_blowup() {
+        use core::cell::Cell;
+
+        let lengths = [0_usize, 1, 2, 23, 24, 25, 26, 512, 4_096];
+        for len in lengths {
+            let all_equal = vec![42_u32; len];
+            let reverse: Vec<u32> = (0..len)
+                .rev()
+                .map(|val| u32::try_from(val).unwrap())
+                .collect();
+            let organ_pipe: Vec<u32> = (0..len)
+                .map(|idx| {
+                    let half = len >> 1_u32;
+                    let val = if idx < half {
+                        idx
+                    } else {
+                        len.saturating_sub(idx)
+                    };
+                    u32::try_from(val).unwrap()
+                })
+                .collect();
+            let sawtooth: Vec<u32> = (0..len)
+                .map(|idx| u32::try_from(idx.rem_euclid(17)).unwrap())
+                .collect();
+            let mut killer: Vec<u32> = (0..len).map(|val| u32::try_from(val).unwrap()).collect();
+            let mut cursor = 0_usize;
+            while cursor.saturating_add(2) < len {
+                let mid = cursor.saturating_add(len.saturating_sub(cursor) >> 1_u32);
+                killer.swap(cursor, mid);
+                cursor = cursor.saturating_add(1);
+            }
+
+            for (name, sample) in [
+                ("all_equal", all_equal),
+                ("reverse", reverse),
+                ("organ_pipe", organ_pipe),
+                ("sawtooth", sawtooth),
+                ("anti_qsort", killer),
+            ] {
+                let mut actual = sample.clone();
+                let mut expected = sample;
+                expected.sort_unstable();
+                let comparisons = Cell::new(0_usize);
+                sort_total(&mut actual, &|left, right| {
+                    comparisons.set(comparisons.get().saturating_add(1));
+                    left.cmp(right)
+                });
+                assert_eq!(actual, expected, "{name} len={len}");
+                if len == 4_096 {
+                    assert!(
+                        comparisons.get() <= 4_096 * 40,
+                        "quadratic blowup on {name}: {} comparisons",
+                        comparisons.get()
+                    );
+                }
+            }
+        }
+
+        let specials = [
+            f64::NAN,
+            -f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -0.0_f64,
+            0.0_f64,
+            -1.0_f64,
+            1.0_f64,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::MIN,
+            f64::MAX,
+        ];
+        for len in [0_usize, 1, 2, 23, 24, 25, 26, 256] {
+            let mut actual: Vec<f64> = (0..len)
+                .map(|idx| specials[idx.rem_euclid(specials.len())])
+                .collect();
+            let mut expected = actual.clone();
+            expected.sort_by(f64::total_cmp);
+            sort_total(&mut actual, &f64::total_cmp);
+            let actual_bits: Vec<u64> = actual.iter().map(|val| val.to_bits()).collect();
+            let expected_bits: Vec<u64> = expected.iter().map(|val| val.to_bits()).collect();
+            assert_eq!(actual_bits, expected_bits, "f64 total_cmp len={len}");
+        }
+
+        for heap_len in [0_usize, 1, 2, 3, 4, 7, 8, 15, 16, 127, 128] {
+            let mut heap_probe: Vec<u32> = (0..heap_len)
+                .rev()
+                .map(|val| u32::try_from(val).unwrap())
+                .collect();
+            let mut heap_expected = heap_probe.clone();
+            heap_expected.sort_unstable();
+            heapsort(&mut heap_probe, &Ord::cmp);
+            assert_eq!(heap_probe, heap_expected, "heapsort len={heap_len}");
+        }
+    }
 }

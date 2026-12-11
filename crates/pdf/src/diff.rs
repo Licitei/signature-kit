@@ -2379,4 +2379,47 @@ mod tests {
             1.0_f64.to_bits()
         );
     }
+
+    #[test]
+    fn diff_pdfs_handles_empty_zero_page_documents_and_invalid_options() {
+        let empty_pdf = document(&[], &[]);
+        let one_page = document(&[page(text(72.0, 720.0, 12.0, "Only page"))], &[]);
+
+        for check_visual in [false, true] {
+            let options = DiffOptions {
+                check_visual,
+                ..DiffOptions::default()
+            };
+            let both_empty =
+                diff_pdfs(&empty_pdf, &empty_pdf, &options, &Limits::default()).unwrap();
+            assert!(both_empty.identical);
+            assert_eq!(both_empty.left_pages, 0);
+            assert_eq!(both_empty.right_pages, 0);
+            assert_eq!(both_empty.pages.len(), 0);
+
+            let added = diff_pdfs(&empty_pdf, &one_page, &options, &Limits::default()).unwrap();
+            assert!(!added.identical);
+            assert_eq!(added.left_pages, 0);
+            assert_eq!(added.right_pages, 1);
+            assert_eq!(added.pages[0].status, PageDiffStatus::AddedPage);
+
+            let removed = diff_pdfs(&one_page, &empty_pdf, &options, &Limits::default()).unwrap();
+            assert!(!removed.identical);
+            assert_eq!(removed.left_pages, 1);
+            assert_eq!(removed.right_pages, 0);
+            assert_eq!(removed.pages[0].status, PageDiffStatus::RemovedPage);
+        }
+
+        for bad_scale in [0.0_f64, -1.0_f64, f64::NAN, f64::INFINITY, 17.0_f64] {
+            let options = DiffOptions {
+                check_visual: true,
+                render_scale: bad_scale,
+                ..DiffOptions::default()
+            };
+            assert!(
+                diff_pdfs(&empty_pdf, &empty_pdf, &options, &Limits::default()).is_err(),
+                "expected rejection for render_scale={bad_scale}"
+            );
+        }
+    }
 }
