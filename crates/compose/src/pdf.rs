@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use signature_kit_font::{sfnt::Face, subset::GlyphSet};
 use signature_kit_pdf_core::{
-    deflate::zlib_compress,
+    deflate::{ZlibCompressor, zlib_compress},
     failure::{Failure, Outcome},
     num::fixed,
     write::Composition,
@@ -58,6 +58,7 @@ struct Writer<'data> {
     adjustments: HashMap<u64, String>,
     #[cfg(feature = "art")]
     artwork: String,
+    compressor: ZlibCompressor,
     destinations: BTreeMap<&'data str, Destination>,
     #[cfg(feature = "art")]
     dithers: HashMap<String, (u32, [f64; 2])>,
@@ -221,6 +222,7 @@ impl<'data> Emitter<'data> {
             adjustments: HashMap::new(),
             #[cfg(feature = "art")]
             artwork: String::new(),
+            compressor: ZlibCompressor::new(),
             destinations: BTreeMap::new(),
             #[cfg(feature = "art")]
             dithers: HashMap::new(),
@@ -1865,9 +1867,8 @@ fn write_page(
     }
     #[cfg(feature = "art")]
     writer.settle()?;
-    let content = writer
-        .pdf
-        .stream("/Filter /FlateDecode", &zlib_compress(contents.as_bytes()));
+    let compressed = writer.compressor.compress(contents.as_bytes());
+    let content = writer.pdf.stream("/Filter /FlateDecode", compressed);
     let annots = references(&annotations);
     writer.pdf.set(
         reference,
@@ -2228,6 +2229,7 @@ mod tests {
             adjustments: HashMap::new(),
             #[cfg(feature = "art")]
             artwork: String::new(),
+            compressor: super::ZlibCompressor::new(),
             destinations: BTreeMap::new(),
             #[cfg(feature = "art")]
             dithers: HashMap::new(),

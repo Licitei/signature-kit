@@ -12,8 +12,9 @@ enum LocaFormat {
 
 #[derive(Debug, Default)]
 pub struct GlyphSet {
-    cids: BTreeMap<u16, Vec<(String, u16)>>,
     entries: Vec<(String, u16)>,
+    overflow: BTreeMap<u16, Vec<(String, u16)>>,
+    primary: Vec<Option<(String, u16)>>,
 }
 
 #[derive(Debug)]
@@ -29,21 +30,36 @@ pub struct Subset {
 impl GlyphSet {
     #[inline]
     pub fn cid(&mut self, text: &str, glyph: u16) -> Option<u16> {
-        if text.is_empty() || text.chars().nth(16).is_some() {
+        if text.is_empty() || (text.len() > 16 && text.chars().nth(16).is_some()) {
             return None;
         }
-        if let Some(cid) = self
-            .cids
-            .get(&glyph)
-            .and_then(|known| known.iter().find(|entry| entry.0 == text))
-        {
-            return Some(cid.1);
+        let slot = usize::from(glyph);
+        if let Some(Some((known_text, primary_cid))) = self.primary.get(slot) {
+            if known_text == text {
+                return Some(*primary_cid);
+            }
+            if let Some(existing) = self
+                .overflow
+                .get(&glyph)
+                .and_then(|known| known.iter().find(|entry| entry.0 == text))
+            {
+                return Some(existing.1);
+            }
+            let next_cid = u16::try_from(self.entries.len().checked_add(1)?).ok()?;
+            self.overflow
+                .entry(glyph)
+                .or_default()
+                .push((String::from(text), next_cid));
+            self.entries.push((String::from(text), glyph));
+            return Some(next_cid);
         }
         let cid = u16::try_from(self.entries.len().checked_add(1)?).ok()?;
-        self.cids
-            .entry(glyph)
-            .or_default()
-            .push((String::from(text), cid));
+        if self.primary.len() <= slot {
+            self.primary.resize_with(slot.saturating_add(1), || None);
+        }
+        if let Some(cell) = self.primary.get_mut(slot) {
+            *cell = Some((String::from(text), cid));
+        }
         self.entries.push((String::from(text), glyph));
         Some(cid)
     }

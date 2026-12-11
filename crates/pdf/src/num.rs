@@ -15,6 +15,7 @@ const FIXED_SCALES: [u64; 9] = [
     10_000_000,
     100_000_000,
 ];
+const INSERTION_LIMIT: usize = 24;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Fixed {
@@ -235,6 +236,114 @@ pub(crate) const fn bounded(value: f64, low: f64, high: f64) -> f64 {
 
 #[inline(never)]
 pub fn sort_total<T>(items: &mut [T], compare: &dyn Fn(&T, &T) -> Ordering) {
+    let len = items.len();
+    if len <= 1 {
+        return;
+    }
+    let depth = usize::try_from(usize::BITS.saturating_sub(len.leading_zeros()))
+        .unwrap_or(0)
+        .saturating_mul(2);
+    introsort(items, depth, compare);
+}
+
+fn insertion_sort<T>(items: &mut [T], compare: &dyn Fn(&T, &T) -> Ordering) {
+    for index in 1..items.len() {
+        let mut pos = index;
+        while pos > 0 {
+            let prev = pos.saturating_sub(1);
+            let should_swap = items
+                .get(prev)
+                .zip(items.get(pos))
+                .is_some_and(|(left, right)| compare(left, right).is_gt());
+            if !should_swap {
+                break;
+            }
+            items.swap(prev, pos);
+            pos = prev;
+        }
+    }
+}
+
+fn partition<T>(slice: &mut [T], compare: &dyn Fn(&T, &T) -> Ordering) -> usize {
+    let last = slice.len().saturating_sub(1);
+    let mid = last >> 1_u32;
+    if slice
+        .get(mid)
+        .zip(slice.first())
+        .is_some_and(|(middle, first)| compare(middle, first).is_lt())
+    {
+        slice.swap(0, mid);
+    }
+    if slice
+        .get(last)
+        .zip(slice.first())
+        .is_some_and(|(end, first)| compare(end, first).is_lt())
+    {
+        slice.swap(0, last);
+    }
+    if slice
+        .get(last)
+        .zip(slice.get(mid))
+        .is_some_and(|(end, middle)| compare(end, middle).is_lt())
+    {
+        slice.swap(mid, last);
+    }
+    slice.swap(0, mid);
+    let Some((pivot, rest)) = slice.split_first_mut() else {
+        return 0;
+    };
+    let mut left = 0_usize;
+    let mut right = rest.len();
+    loop {
+        while let Some(elem) = rest.get(left) {
+            if !compare(elem, pivot).is_lt() {
+                break;
+            }
+            left = left.saturating_add(1);
+        }
+        while right > left {
+            let next = right.saturating_sub(1);
+            if !rest
+                .get(next)
+                .is_some_and(|elem| compare(elem, pivot).is_gt())
+            {
+                break;
+            }
+            right = next;
+        }
+        if left >= right {
+            break;
+        }
+        right = right.saturating_sub(1);
+        rest.swap(left, right);
+        left = left.saturating_add(1);
+    }
+    slice.swap(0, left);
+    left
+}
+
+fn introsort<T>(mut slice: &mut [T], mut depth: usize, compare: &dyn Fn(&T, &T) -> Ordering) {
+    while slice.len() > INSERTION_LIMIT {
+        if depth == 0 {
+            heapsort(slice, compare);
+            return;
+        }
+        depth = depth.saturating_sub(1);
+        let pivot = partition(slice, compare);
+        let (left, right_with_pivot) = slice.split_at_mut(pivot);
+        let right = right_with_pivot.get_mut(1..).unwrap_or_default();
+        if left.len() <= right.len() {
+            introsort(left, depth, compare);
+            slice = right;
+        } else {
+            introsort(right, depth, compare);
+            slice = left;
+        }
+    }
+    insertion_sort(slice, compare);
+}
+
+fn heapsort<T>(items: &mut [T], compare: &dyn Fn(&T, &T) -> Ordering) {
     let len = items.len();
     for root in (0..len >> 1_u32).rev() {
         sift_down(items, root, len, compare);

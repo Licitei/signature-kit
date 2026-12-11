@@ -749,6 +749,55 @@ fn fma_slice_vec4(dst: &mut [f32], src: &[f32], weight: &[f32]) {
     }
 }
 
+#[inline]
+fn fma3_row_init(dst: &mut [f32], bias: &[f32], src: [&[f32]; 3], weights: [&[f32]; 3]) {
+    let [s0, s1, s2] = src;
+    let [w0, w1, w2] = weights;
+    for (((((((out_val, &bias_val), &a0), &k0), &a1), &k1), &a2), &k2) in dst
+        .iter_mut()
+        .zip(bias.iter())
+        .zip(s0.iter())
+        .zip(w0.iter())
+        .zip(s1.iter())
+        .zip(w1.iter())
+        .zip(s2.iter())
+        .zip(w2.iter())
+    {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            *out_val = fma_val(fma_val(fma_val(bias_val, a0, k0), a1, k1), a2, k2);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            *out_val = bias_val + a0 * k0 + a1 * k1 + a2 * k2;
+        }
+    }
+}
+
+#[inline]
+fn fma3_row_slice(dst: &mut [f32], src: [&[f32]; 3], weights: [&[f32]; 3]) {
+    let [s0, s1, s2] = src;
+    let [w0, w1, w2] = weights;
+    for ((((((out_val, &a0), &k0), &a1), &k1), &a2), &k2) in dst
+        .iter_mut()
+        .zip(s0.iter())
+        .zip(w0.iter())
+        .zip(s1.iter())
+        .zip(w1.iter())
+        .zip(s2.iter())
+        .zip(w2.iter())
+    {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            *out_val = fma_val(fma_val(fma_val(*out_val, a0, k0), a1, k1), a2, k2);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            *out_val += a0 * k0 + a1 * k1 + a2 * k2;
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn fma_arr4(acc: &mut [f32; 4], src: [f32; 4], weight: [f32; 4]) {
@@ -875,6 +924,23 @@ fn run_dwconv3x3_interior_row(
     let Some(bias_act) = params.bias_pad.get(..active_len) else {
         return;
     };
+    let tap = |idx: usize| {
+        let off = idx.saturating_mul(c_pad);
+        w_all.get(off..off.saturating_add(active_len))
+    };
+    let (Some(w0), Some(w1), Some(w2), Some(w3), Some(w4), Some(w5), Some(w6), Some(w7), Some(w8)) = (
+        tap(0),
+        tap(1),
+        tap(2),
+        tap(3),
+        tap(4),
+        tap(5),
+        tap(6),
+        tap(7),
+        tap(8),
+    ) else {
+        return;
+    };
     let ox_end = params
         .in_w
         .saturating_sub(2)
@@ -900,25 +966,28 @@ fn run_dwconv3x3_interior_row(
         let Some(dst_act) = dst_px.get_mut(..active_len) else {
             continue;
         };
-        dst_act.copy_from_slice(bias_act);
-
-        let rows_in = [in_r0, in_r1, in_r2];
-        for (ky, row_in) in rows_in.iter().enumerate() {
-            let k_row = ky.saturating_mul(3);
-            let tap_offsets = [
-                (col_start, k_row),
-                (col_mid, k_row.saturating_add(1)),
-                (col_end, k_row.saturating_add(2)),
-            ];
-            for (c_off, tap) in tap_offsets {
-                let w_off = tap.saturating_mul(c_pad);
-                if let (Some(src), Some(w_tap)) = (
-                    row_in.get(c_off..c_off.saturating_add(active_len)),
-                    w_all.get(w_off..w_off.saturating_add(active_len)),
-                ) {
-                    fma_slice_vec4(dst_act, src, w_tap);
-                }
-            }
+        if let (Some(s0), Some(s1), Some(s2)) = (
+            in_r0.get(col_start..col_start.saturating_add(active_len)),
+            in_r0.get(col_mid..col_mid.saturating_add(active_len)),
+            in_r0.get(col_end..col_end.saturating_add(active_len)),
+        ) {
+            fma3_row_init(dst_act, bias_act, [s0, s1, s2], [w0, w1, w2]);
+        } else {
+            dst_act.copy_from_slice(bias_act);
+        }
+        if let (Some(s0), Some(s1), Some(s2)) = (
+            in_r1.get(col_start..col_start.saturating_add(active_len)),
+            in_r1.get(col_mid..col_mid.saturating_add(active_len)),
+            in_r1.get(col_end..col_end.saturating_add(active_len)),
+        ) {
+            fma3_row_slice(dst_act, [s0, s1, s2], [w3, w4, w5]);
+        }
+        if let (Some(s0), Some(s1), Some(s2)) = (
+            in_r2.get(col_start..col_start.saturating_add(active_len)),
+            in_r2.get(col_mid..col_mid.saturating_add(active_len)),
+            in_r2.get(col_end..col_end.saturating_add(active_len)),
+        ) {
+            fma3_row_slice(dst_act, [s0, s1, s2], [w6, w7, w8]);
         }
         let res_px = res_row.and_then(|row| row.get(out_off..out_off.saturating_add(c_pad)));
         finish_dw_pixel(dst_px, res_px, params.epilogue, params.channels);

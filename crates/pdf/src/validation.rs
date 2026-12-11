@@ -2,7 +2,7 @@ use signature_kit_crypto::sha1::sha1;
 
 use super::{
     Base, Changes, Dict, Document, Failure, Limits, ObjRef, Object, Outcome, Reader, Step, Store,
-    Target, appendable, next_object_number, widen,
+    Target, appendable, appendable_revision, next_object_number, widen,
 };
 use crate::object::Resolver as _;
 use crate::revision::DocumentRevisions;
@@ -95,10 +95,21 @@ impl<'data> VriEntry<'data> {
     reason = "the WASM bindings document the DSS contract"
 )]
 pub fn add_validation_data(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
+    add_validation_data_in(&DocumentRevisions::new(pdf), payload, limits)
+}
+
+#[inline]
+#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
+pub fn add_validation_data_in(
+    revision: &DocumentRevisions<'_>,
+    payload: &[u8],
+    limits: &Limits,
+) -> Outcome<Vec<u8>> {
     if payload.len() > MAX_TOTAL_BYTES {
         return Err(Failure::limit("validation data exceeds its size limit"));
     }
-    let document = appendable(pdf, limits)?;
+    let pdf = revision.bytes();
+    let document = appendable_revision(revision, limits)?;
     let existing = validation_objects(&document, Scope::TopLevel)?;
     let mut reader = Reader {
         data: payload,

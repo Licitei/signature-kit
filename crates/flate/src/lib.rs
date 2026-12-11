@@ -7,7 +7,9 @@
 mod deflate;
 mod inflate;
 
-pub use deflate::{adler32, deflate_raw, deflate_raw_best, zlib_compress, zlib_compress_best};
+pub use deflate::{
+    ZlibCompressor, adler32, deflate_raw, deflate_raw_best, zlib_compress, zlib_compress_best,
+};
 pub use inflate::{inflate_raw, inflate_zlib, inflate_zlib_prefix};
 
 use core::{error, fmt};
