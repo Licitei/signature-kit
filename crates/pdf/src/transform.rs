@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::document::{Document, Page};
 use crate::failure::{Failure, FailureCode, Outcome};
+use crate::font_tables::win_ansi_unicode;
 use crate::inspection::Limits;
 use crate::num::f64_to_i64;
 use crate::object::{Dict, ObjRef, Object};
 use crate::revision::contains_signature;
-use crate::write::{self, rect_object};
+use crate::write::{self, rect_object, serialize};
 
 const DOCUMENT_OVERHEAD: u64 = 4_096;
 const FLAG_INVALIDATE: u32 = 1;
@@ -93,6 +94,7 @@ pub enum SplitPlan {
 struct Leaf {
     appended: Vec<Vec<u8>>,
     crop: [f64; 4],
+    flat_font: Option<Vec<u8>>,
     media: [f64; 4],
     rotate: i32,
     source: Option<Page>,
@@ -151,6 +153,18 @@ enum Signatures {
 enum Anchor {
     External,
     Page(u32),
+}
+
+enum FieldValueText {
+    Empty,
+    Text(String),
+    Unrenderable,
+}
+
+enum SynthesizedValue {
+    Empty,
+    Painted(Vec<u8>),
+    Preserved,
 }
 
 struct OutlineNode {
@@ -385,6 +399,27 @@ const fn add_rotation(current: i32, delta: i32) -> i32 {
     }
 }
 
+fn add_flat_font(document: &Document<'_>, dict: &mut Dict, font_name: &[u8]) -> Outcome<()> {
+    let existing = dict
+        .get(b"Resources")
+        .cloned()
+        .unwrap_or_else(|| Object::Dict(Dict::default()));
+    let mut resources = followed_dict(document, &existing)?;
+    let mut fonts = match resources.get(b"Font") {
+        Some(value) => followed_dict(document, value)?,
+        None => Dict::default(),
+    };
+    let mut font = Dict::default();
+    font.insert(b"Type", name(b"Font"));
+    font.insert(b"Subtype", name(b"Type1"));
+    font.insert(b"BaseFont", name(b"Helvetica"));
+    font.insert(b"Encoding", name(b"WinAnsiEncoding"));
+    fonts.insert(font_name, Object::Dict(font));
+    resources.insert(b"Font", Object::Dict(fonts));
+    dict.insert(b"Resources", Object::Dict(resources));
+    Ok(())
+}
+
 fn add_xobjects(
     document: &Document<'_>,
     dict: &mut Dict,
@@ -577,6 +612,7 @@ const fn blank_leaf(media: [f64; 4]) -> Leaf {
     Leaf {
         appended: Vec::new(),
         crop: media,
+        flat_font: None,
         media,
         rotate: 0,
         source: None,
@@ -790,7 +826,11 @@ fn explicit_destination(document: &Document<'_>, object: &Object) -> Outcome<Opt
     }))
 }
 
-fn field_is_signature(document: &Document<'_>, dict: &Dict, depth: usize) -> Outcome<bool> {
+fn field_is_signature(
+    document: &Document<'_>,
+    dict: &Dict,
+    visited: &mut HashSet<u32>,
+) -> Outcome<bool> {
     if dict_is_signature(dict) {
         return Ok(true);
     }
@@ -800,12 +840,14 @@ fn field_is_signature(document: &Document<'_>, dict: &Dict, depth: usize) -> Out
             return Ok(true);
         }
     }
-    if depth >= 8 {
-        return Ok(false);
-    }
     let Some(parent) = dict.get(b"Parent") else {
         return Ok(false);
     };
+    if let Some(parent_ref) = parent.as_reference()
+        && !visited.insert(parent_ref.number)
+    {
+        return Ok(false);
+    }
     let resolved = document.follow(parent)?;
     let Some(parent_dict) = resolved.as_dict() else {
         return Ok(false);
@@ -813,7 +855,253 @@ fn field_is_signature(document: &Document<'_>, dict: &Dict, depth: usize) -> Out
     if name_is(Some(parent_dict), b"Type", b"Page") {
         return Ok(false);
     }
-    field_is_signature(document, parent_dict, depth.saturating_add(1))
+    field_is_signature(document, parent_dict, visited)
+}
+
+fn inherited_field_entry(
+    document: &Document<'_>,
+    dict: &Dict,
+    key: &[u8],
+) -> Outcome<Option<Object>> {
+    let mut visited: HashSet<u32> = HashSet::new();
+    let mut current = dict.clone();
+    loop {
+        if let Some(value) = current.get(key) {
+            let resolved = document.follow(value)?;
+            if !matches!(*resolved, Object::Null) {
+                return Ok(Some((*resolved).clone()));
+            }
+        }
+        let Some(parent) = current.get(b"Parent") else {
+            return Ok(None);
+        };
+        if let Some(parent_ref) = parent.as_reference()
+            && !visited.insert(parent_ref.number)
+        {
+            return Ok(None);
+        }
+        let resolved = document.follow(parent)?;
+        let Some(parent_dict) = resolved.as_dict() else {
+            return Ok(None);
+        };
+        if name_is(Some(parent_dict), b"Type", b"Page") {
+            return Ok(None);
+        }
+        current = parent_dict.clone();
+    }
+}
+
+fn decode_pdf_field_string(raw: &[u8]) -> Option<String> {
+    if let Some(rest) = raw.strip_prefix(&[0xFE, 0xFF]) {
+        if !rest.len().is_multiple_of(2) {
+            return None;
+        }
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_be_bytes(pair))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    if let Some(rest) = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8(rest.to_vec()).ok();
+    }
+    let mut out = String::with_capacity(raw.len());
+    for &byte in raw {
+        if (0x20..=0x7E).contains(&byte) || (0xA0..=0xFF).contains(&byte) {
+            out.push(char::from(byte));
+        } else if (0x80..=0x9F).contains(&byte) {
+            let unicode = win_ansi_unicode(byte);
+            if unicode != 0
+                && let Some(ch) = char::from_u32(u32::from(unicode))
+            {
+                out.push(ch);
+            } else {
+                return None;
+            }
+        } else if matches!(byte, b'\t' | b'\n' | b'\r') {
+            out.push(' ');
+        } else {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn encode_win_ansi_strict(text: &str) -> Option<Vec<u8>> {
+    text.chars()
+        .map(|character| {
+            let unicode = u16::try_from(u32::from(character)).ok()?;
+            if matches!(unicode, 0x20..=0x7E | 0xA0..=0xFF) {
+                return u8::try_from(unicode).ok();
+            }
+            (0x80_u8..=0x9F).find(|&code| unicode != 0 && win_ansi_unicode(code) == unicode)
+        })
+        .collect()
+}
+
+fn widget_value_text(
+    document: &Document<'_>,
+    value: &Object,
+    field_type: Option<&[u8]>,
+) -> Outcome<FieldValueText> {
+    match value {
+        Object::String(bytes) => {
+            let Some(decoded) = decode_pdf_field_string(bytes) else {
+                return Ok(FieldValueText::Unrenderable);
+            };
+            let trimmed = decoded.trim();
+            Ok(if trimmed.is_empty() {
+                FieldValueText::Empty
+            } else {
+                FieldValueText::Text(trimmed.to_owned())
+            })
+        }
+        Object::Name(bytes) => {
+            if field_type == Some(b"Btn".as_slice()) {
+                if bytes == b"Off" || bytes.is_empty() {
+                    Ok(FieldValueText::Empty)
+                } else {
+                    Ok(FieldValueText::Text("X".to_owned()))
+                }
+            } else {
+                let Some(decoded) = decode_pdf_field_string(bytes) else {
+                    return Ok(FieldValueText::Unrenderable);
+                };
+                let trimmed = decoded.trim();
+                Ok(if trimmed.is_empty() {
+                    FieldValueText::Empty
+                } else {
+                    FieldValueText::Text(trimmed.to_owned())
+                })
+            }
+        }
+        Object::Array(items) => {
+            let mut parts = Vec::new();
+            for item in items {
+                let resolved = document.follow(item)?;
+                match &*resolved {
+                    Object::String(bytes) | Object::Name(bytes) => {
+                        let Some(decoded) = decode_pdf_field_string(bytes) else {
+                            return Ok(FieldValueText::Unrenderable);
+                        };
+                        let trimmed = decoded.trim();
+                        if !trimmed.is_empty() {
+                            parts.push(trimmed.to_owned());
+                        }
+                    }
+                    Object::Null => {}
+                    Object::Array(_)
+                    | Object::Bool(_)
+                    | Object::Dict(_)
+                    | Object::Integer(_)
+                    | Object::Real(_)
+                    | Object::Ref(_)
+                    | Object::Stream(_) => return Ok(FieldValueText::Unrenderable),
+                }
+            }
+            Ok(if parts.is_empty() {
+                FieldValueText::Empty
+            } else {
+                FieldValueText::Text(parts.join(", "))
+            })
+        }
+        Object::Null => Ok(FieldValueText::Empty),
+        Object::Bool(_)
+        | Object::Dict(_)
+        | Object::Integer(_)
+        | Object::Real(_)
+        | Object::Ref(_)
+        | Object::Stream(_) => Ok(FieldValueText::Unrenderable),
+    }
+}
+
+fn synthesize_widget_value(
+    document: &Document<'_>,
+    dict: &Dict,
+    font_name: &[u8],
+) -> Outcome<SynthesizedValue> {
+    let Some(value) = inherited_field_entry(document, dict, b"V")? else {
+        return Ok(SynthesizedValue::Empty);
+    };
+    let ft_obj = inherited_field_entry(document, dict, b"FT")?;
+    let field_type = ft_obj.as_ref().and_then(Object::as_name);
+    let text = match widget_value_text(document, &value, field_type)? {
+        FieldValueText::Empty => return Ok(SynthesizedValue::Empty),
+        FieldValueText::Unrenderable => return Ok(SynthesizedValue::Preserved),
+        FieldValueText::Text(found) => found,
+    };
+    let Some(encoded) = encode_win_ansi_strict(&text) else {
+        return Ok(SynthesizedValue::Preserved);
+    };
+    let Some(rect) = read_rect(document, dict.get(b"Rect"))? else {
+        return Ok(SynthesizedValue::Preserved);
+    };
+    let width = rect[2] - rect[0];
+    let height = rect[3] - rect[1];
+    if !(width > 0.0_f64 && height > 0.0_f64) {
+        return Ok(SynthesizedValue::Preserved);
+    }
+    let font_size = (height * 0.65_f64).clamp(6.0_f64, 14.0_f64);
+    let tx = rect[0] + 2.0_f64.min(width * 0.1_f64);
+    let ty = rect[1] + ((height - font_size * 0.72_f64) * 0.5_f64).max(1.0_f64);
+    let mut out = b"q\n".to_vec();
+    push_real(&mut out, rect[0]);
+    out.push(b' ');
+    push_real(&mut out, rect[1]);
+    out.push(b' ');
+    push_real(&mut out, width);
+    out.push(b' ');
+    push_real(&mut out, height);
+    out.extend_from_slice(b" re W n\n0 g\nBT /");
+    out.extend_from_slice(font_name);
+    out.push(b' ');
+    push_real(&mut out, font_size);
+    out.extend_from_slice(b" Tf 1 0 0 1 ");
+    push_real(&mut out, tx);
+    out.push(b' ');
+    push_real(&mut out, ty);
+    out.extend_from_slice(b" Tm ");
+    serialize(&mut out, &Object::String(encoded), &Object::Ref);
+    out.extend_from_slice(b" Tj ET\nQ\n");
+    Ok(SynthesizedValue::Painted(out))
+}
+
+fn font_names(document: &Document<'_>, dict: &Dict) -> HashSet<Vec<u8>> {
+    let mut names = HashSet::new();
+    let Some(resources) = dict.get(b"Resources") else {
+        return names;
+    };
+    let Ok(resolved_resources) = document.follow(resources) else {
+        return names;
+    };
+    let Some(resource_dict) = resolved_resources.as_dict() else {
+        return names;
+    };
+    let Some(fonts) = resource_dict.get(b"Font") else {
+        return names;
+    };
+    let Ok(resolved_fonts) = document.follow(fonts) else {
+        return names;
+    };
+    let Some(font_dict) = resolved_fonts.as_dict() else {
+        return names;
+    };
+    for (font_name, _) in &font_dict.entries {
+        let _: bool = names.insert(font_name.clone());
+    }
+    names
+}
+
+fn fresh_font_name(used: &HashSet<Vec<u8>>) -> Vec<u8> {
+    for counter in 0..MAX_NAME_TRIES {
+        let candidate = format!("SkFlatF{counter}").into_bytes();
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+    }
+    b"SkFlatFont".to_vec()
 }
 
 fn filter_annots(
@@ -871,7 +1159,14 @@ fn flatten_leaf(document: &Document<'_>, leaf: &mut Leaf, signatures: Signatures
     };
     let mut kept_items = Vec::new();
     let mut used = xobject_names(document, &page.dict);
+    let used_fonts = font_names(document, &page.dict);
+    let flat_font_name = leaf
+        .flat_font
+        .clone()
+        .unwrap_or_else(|| fresh_font_name(&used_fonts));
+    let mut used_flat_font = false;
     let mut additions = Vec::new();
+    let mut synthesized_streams = Vec::new();
     for item in items {
         let Some(reference) = item.as_reference() else {
             kept_items.push(item.clone());
@@ -885,7 +1180,10 @@ fn flatten_leaf(document: &Document<'_>, leaf: &mut Leaf, signatures: Signatures
             kept_items.push(Object::Ref(reference));
             continue;
         }
-        if field_is_signature(document, dict, 0)? && matches!(signatures, Signatures::Preserve) {
+        let mut sig_visited = HashSet::from([reference.number]);
+        if field_is_signature(document, dict, &mut sig_visited)?
+            && matches!(signatures, Signatures::Preserve)
+        {
             kept_items.push(Object::Ref(reference));
             continue;
         }
@@ -894,11 +1192,24 @@ fn flatten_leaf(document: &Document<'_>, leaf: &mut Leaf, signatures: Signatures
         {
             let _: bool = used.insert(content.name.clone());
             additions.push(content);
+            continue;
+        }
+        match synthesize_widget_value(document, dict, &flat_font_name)? {
+            SynthesizedValue::Empty => {}
+            SynthesizedValue::Preserved => kept_items.push(Object::Ref(reference)),
+            SynthesizedValue::Painted(ops) => {
+                used_flat_font = true;
+                synthesized_streams.push(ops);
+            }
         }
     }
     for baked in additions {
         leaf.xobjects.push((baked.name, baked.reference));
         leaf.appended.push(baked.bytes);
+    }
+    if used_flat_font {
+        leaf.flat_font = Some(flat_font_name);
+        leaf.appended.extend(synthesized_streams);
     }
     page.dict
         .entries
@@ -1132,6 +1443,7 @@ const fn leaf_from_page(page: Page) -> Leaf {
     Leaf {
         appended: Vec::new(),
         crop,
+        flat_font: None,
         media,
         rotate,
         source: Some(page),
@@ -1744,6 +2056,9 @@ fn source_dict(
     }
     if !leaf.xobjects.is_empty() {
         add_xobjects(document, &mut dict, &leaf.xobjects)?;
+    }
+    if let Some(font_name) = &leaf.flat_font {
+        add_flat_font(document, &mut dict, font_name)?;
     }
     if let Some(annots) = dict.get(b"Annots").cloned() {
         match filter_annots(document, &annots, kept, widgets)? {
@@ -2458,6 +2773,62 @@ mod tests {
         )
         .expect("invalidate");
         let _reopened = Document::open(&allowed, &Limits::default()).unwrap();
+    }
+
+    #[test]
+    fn flatten_synthesizes_value_only_widgets_and_preserves_unrenderable_values() {
+        let bytes = build(&[
+            (
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /NeedAppearances true /Fields [5 0 R 6 0 R 7 0 R] >> >>"
+                    .to_owned(),
+            ),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R 6 0 R 7 0 R] >>"
+                    .to_owned(),
+            ),
+            (4, stream_object("", "")),
+            (
+                5,
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Valor) /V (R$ 50.000,00) /Rect [20 300 220 324] >>"
+                    .to_owned(),
+            ),
+            (
+                6,
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /T (Aceite) /V /Yes /Rect [20 260 40 280] >>"
+                    .to_owned(),
+            ),
+            (
+                7,
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (SemRect) /V (PreservedData) >>"
+                    .to_owned(),
+            ),
+        ]);
+        let flat = transform(
+            &bytes,
+            &[Step::Flatten],
+            &Options::default(),
+            &Limits::default(),
+        )
+        .expect("flatten value-only widgets");
+        let extracted = pages_text(&flat);
+        assert!(
+            extracted[0].contains("R$ 50.000,00"),
+            "synthesized /V text must be extractable: {extracted:?}"
+        );
+        assert!(
+            extracted[0].contains('X'),
+            "synthesized checked /Btn must render X: {extracted:?}"
+        );
+        assert!(
+            flat.windows(13).any(|window| window == b"PreservedData"),
+            "widget with /V that cannot be synthesized must be preserved instead of dropped"
+        );
+        let rendered = render_pages(&flat, PageRequest::Indexes(None), 1.0, &Limits::default())
+            .expect("render flattened value-only widgets");
+        assert_ne!(rendered[0].list.ops.len(), 0);
     }
 
     #[test]

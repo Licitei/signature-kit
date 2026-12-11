@@ -12,6 +12,8 @@ use crate::inspection::Limits;
 use crate::num::f64_to_i64;
 use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::optimize_jpeg::{JpegImage, jpeg_image};
+#[cfg(feature = "tools")]
+use crate::redact::{write_inline_image, write_operator, write_real};
 use crate::resample::AreaRows;
 use crate::revision::contains_signature;
 use crate::syntax::{ContentLexer, Operand};
@@ -110,6 +112,61 @@ pub struct OptimizedPdf {
     pub stats: OptimizeStats,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the WASM ABI and TypeScript schema share this exact option contract"
+)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each sanitize switch is an independent bit in the compact WASM ABI"
+)]
+pub struct SanitizePdfOptions {
+    pub invalidate_signatures: bool,
+    pub strip_actions: bool,
+    pub strip_attachments: bool,
+    pub strip_hidden_text: bool,
+    pub strip_javascript: bool,
+    pub strip_metadata: bool,
+}
+
+impl Default for SanitizePdfOptions {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            invalidate_signatures: false,
+            strip_actions: true,
+            strip_attachments: true,
+            strip_hidden_text: false,
+            strip_javascript: true,
+            strip_metadata: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the WASM ABI and TypeScript schema share this exact stats contract"
+)]
+pub struct SanitizePdfStats {
+    pub actions_removed: u64,
+    pub attachments_removed: u64,
+    pub hidden_text_ops_removed: u64,
+    pub javascript_removed: u64,
+    pub metadata_removed: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the WASM ABI and TypeScript schema share this exact result contract"
+)]
+pub struct SanitizedPdf {
+    pub bytes: Vec<u8>,
+    pub stats: SanitizePdfStats,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
@@ -122,6 +179,22 @@ pub struct TargetSizeResult {
     pub bytes: Vec<u8>,
     pub final_bytes: u64,
     pub original_bytes: u64,
+}
+
+#[derive(Clone, Copy)]
+enum ActionFilter {
+    #[cfg(feature = "tools")]
+    JavaScriptAndLaunch,
+    JavaScriptOnly,
+    #[cfg(feature = "tools")]
+    LaunchOnly,
+}
+
+#[derive(Clone, Copy)]
+enum ActionMatch {
+    JavaScript,
+    Launch,
+    None,
 }
 
 #[derive(Clone, Copy)]
@@ -486,6 +559,93 @@ pub fn optimize_to_target_size(
     })
 }
 
+#[cfg(feature = "tools")]
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "the TypeScript bindings document the public error contract"
+)]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across the internal Rust boundary"
+)]
+#[must_use = "the sanitized PDF is the result of the operation"]
+pub fn sanitize_pdf(
+    bytes: &[u8],
+    options: SanitizePdfOptions,
+    limits: &Limits,
+) -> Outcome<SanitizedPdf> {
+    let document = Document::open(bytes, limits)?;
+    if document.is_encrypted() {
+        return Err(Failure::new(
+            FailureCode::EncryptedPdf,
+            "encrypted PDFs cannot be sanitized without a password",
+        ));
+    }
+    if !options.invalidate_signatures && contains_signature(bytes) {
+        return Err(Failure::new(
+            FailureCode::SignedPdf,
+            "PDF contains signatures; pass invalidateSignatures to sanitize it",
+        ));
+    }
+    let trailer = document.trailer();
+    let root = trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .ok_or_else(|| Failure::invalid("missing document catalog"))?;
+    let info = if options.strip_metadata {
+        None
+    } else {
+        trailer.get(b"Info").and_then(Object::as_reference)
+    };
+    let mut stats = SanitizePdfStats::default();
+    let mut changes = Changes::default();
+    if options.strip_metadata
+        && let Some(info_ref) = trailer.get(b"Info").and_then(Object::as_reference)
+    {
+        stats.metadata_removed = stats.metadata_removed.saturating_add(1);
+        changes.insert(
+            info_ref.number,
+            Body {
+                data: None,
+                generation: 0,
+                object: Object::Null,
+            },
+        );
+    }
+
+    let objects = collect_objects(&document, root, info)?;
+    for (number, shared) in objects {
+        let mut updated = Rc::try_unwrap(shared).unwrap_or_else(|cached| (*cached).clone());
+        if sanitize_pdf_object(
+            &document,
+            &mut updated,
+            number,
+            root.number,
+            options,
+            &mut stats,
+        ) {
+            changes.insert(
+                number,
+                Body {
+                    data: None,
+                    generation: 0,
+                    object: updated,
+                },
+            );
+        }
+    }
+
+    if options.strip_hidden_text {
+        strip_hidden_text_in_document(&document, limits, &mut changes, &mut stats)?;
+    }
+
+    let output = rewrite(&document, &changes, Packing::Classic)?;
+    Ok(SanitizedPdf {
+        bytes: output,
+        stats,
+    })
+}
+
 fn add_refs(object: &Object, out: &mut Vec<ObjRef>) {
     match object {
         Object::Ref(reference) => out.push(*reference),
@@ -825,24 +985,435 @@ pub(crate) fn integer_value(document: &Document<'_>, dict: &Dict, key: &[u8]) ->
     u32::try_from(integer).ok()
 }
 
-fn javascript_action(document: &Document<'_>, object: &Object, depth: usize) -> bool {
-    if depth >= 8 {
-        return false;
-    }
-    let Ok(resolved) = document.follow(object) else {
-        return false;
+fn classify_action(document: &Document<'_>, object: &Object, filter: ActionFilter) -> ActionMatch {
+    let check_javascript = match filter {
+        ActionFilter::JavaScriptOnly => true,
+        #[cfg(feature = "tools")]
+        ActionFilter::JavaScriptAndLaunch => true,
+        #[cfg(feature = "tools")]
+        ActionFilter::LaunchOnly => false,
     };
-    if let Some(items) = resolved.as_array() {
-        return items
-            .iter()
-            .any(|item| javascript_action(document, item, depth.saturating_add(1)));
+    let check_launch = match filter {
+        ActionFilter::JavaScriptOnly => false,
+        #[cfg(feature = "tools")]
+        ActionFilter::JavaScriptAndLaunch | ActionFilter::LaunchOnly => true,
+    };
+    let mut visited: HashSet<u32> = HashSet::new();
+    let mut stack: Vec<Object> = vec![object.clone()];
+    let mut found = ActionMatch::None;
+    while let Some(current) = stack.pop() {
+        let resolved = match &current {
+            Object::Ref(reference) => {
+                if !visited.insert(reference.number) {
+                    continue;
+                }
+                let Ok(loaded) = document.load(*reference) else {
+                    continue;
+                };
+                (*loaded).clone()
+            }
+            Object::Array(_)
+            | Object::Bool(_)
+            | Object::Dict(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Stream(_)
+            | Object::String(_) => current,
+        };
+        match resolved {
+            Object::Array(items) => {
+                for item in items {
+                    stack.push(item);
+                }
+            }
+            Object::Dict(dict) => {
+                let subtype = dict.get(b"S").and_then(Object::as_name);
+                if check_javascript && (subtype == Some(b"JavaScript") || dict.get(b"JS").is_some())
+                {
+                    return ActionMatch::JavaScript;
+                }
+                if check_launch && subtype == Some(b"Launch") {
+                    found = ActionMatch::Launch;
+                    if !check_javascript {
+                        return ActionMatch::Launch;
+                    }
+                }
+                if let Some(next) = dict.get(b"Next") {
+                    stack.push(next.clone());
+                }
+            }
+            Object::Ref(reference) => {
+                stack.push(Object::Ref(reference));
+            }
+            Object::Bool(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Stream(_)
+            | Object::String(_) => {}
+        }
     }
-    resolved.as_dict().is_some_and(|dict| {
-        matches!(
-            dict.get(b"S").and_then(Object::as_name),
-            Some(b"JavaScript")
-        )
-    })
+    found
+}
+
+fn javascript_action(document: &Document<'_>, object: &Object) -> bool {
+    matches!(
+        classify_action(document, object, ActionFilter::JavaScriptOnly),
+        ActionMatch::JavaScript
+    )
+}
+
+#[cfg(feature = "tools")]
+fn sanitize_pdf_object(
+    document: &Document<'_>,
+    object: &mut Object,
+    number: u32,
+    root: u32,
+    options: SanitizePdfOptions,
+    stats: &mut SanitizePdfStats,
+) -> bool {
+    match object {
+        Object::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= sanitize_pdf_object(document, item, number, root, options, stats);
+            }
+            changed
+        }
+        Object::Dict(dict) => sanitize_pdf_dict(document, dict, number, root, options, stats),
+        Object::Stream(stream) => {
+            sanitize_pdf_dict(document, &mut stream.dict, number, root, options, stats)
+        }
+        Object::Bool(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Ref(_)
+        | Object::String(_) => false,
+    }
+}
+
+#[cfg(feature = "tools")]
+fn sanitize_pdf_dict(
+    document: &Document<'_>,
+    dict: &mut Dict,
+    number: u32,
+    root: u32,
+    options: SanitizePdfOptions,
+    stats: &mut SanitizePdfStats,
+) -> bool {
+    let mut changed = false;
+    if options.strip_javascript {
+        if remove_key(dict, b"JavaScript").is_some() {
+            stats.javascript_removed = stats.javascript_removed.saturating_add(1);
+            changed = true;
+        }
+        if remove_key(dict, b"JS").is_some() {
+            stats.javascript_removed = stats.javascript_removed.saturating_add(1);
+            changed = true;
+        }
+        if dict.get(b"S").and_then(Object::as_name) == Some(b"JavaScript") {
+            drop(remove_key(dict, b"S"));
+            stats.javascript_removed = stats.javascript_removed.saturating_add(1);
+            changed = true;
+        }
+    }
+    if options.strip_actions {
+        if remove_key(dict, b"AA").is_some() {
+            stats.actions_removed = stats.actions_removed.saturating_add(1);
+            changed = true;
+        }
+        if remove_key(dict, b"OpenAction").is_some() {
+            stats.actions_removed = stats.actions_removed.saturating_add(1);
+            changed = true;
+        }
+        if remove_key(dict, b"Launch").is_some() {
+            stats.actions_removed = stats.actions_removed.saturating_add(1);
+            changed = true;
+        }
+        if dict.get(b"S").and_then(Object::as_name) == Some(b"Launch") {
+            drop(remove_key(dict, b"S"));
+            drop(remove_key(dict, b"F"));
+            drop(remove_key(dict, b"Win"));
+            drop(remove_key(dict, b"Mac"));
+            drop(remove_key(dict, b"Unix"));
+            drop(remove_key(dict, b"Next"));
+            stats.actions_removed = stats.actions_removed.saturating_add(1);
+            changed = true;
+        }
+    } else if options.strip_javascript
+        && dict
+            .get(b"OpenAction")
+            .is_some_and(|value| javascript_action(document, value))
+    {
+        drop(remove_key(dict, b"OpenAction"));
+        stats.javascript_removed = stats.javascript_removed.saturating_add(1);
+        changed = true;
+    }
+
+    let action_filter = match (options.strip_javascript, options.strip_actions) {
+        (true, true) => Some(ActionFilter::JavaScriptAndLaunch),
+        (true, false) => Some(ActionFilter::JavaScriptOnly),
+        (false, true) => Some(ActionFilter::LaunchOnly),
+        (false, false) => None,
+    };
+    if let Some(filter) = action_filter {
+        for key in [b"A".as_slice(), b"Next".as_slice()] {
+            if let Some(value) = dict.get(key) {
+                match classify_action(document, value, filter) {
+                    ActionMatch::JavaScript => {
+                        drop(remove_key(dict, key));
+                        stats.javascript_removed = stats.javascript_removed.saturating_add(1);
+                        changed = true;
+                    }
+                    ActionMatch::Launch => {
+                        drop(remove_key(dict, key));
+                        stats.actions_removed = stats.actions_removed.saturating_add(1);
+                        changed = true;
+                    }
+                    ActionMatch::None => {}
+                }
+            }
+        }
+    }
+
+    if options.strip_attachments {
+        if number == root && remove_key(dict, b"AF").is_some() {
+            stats.attachments_removed = stats.attachments_removed.saturating_add(1);
+            changed = true;
+        }
+        if remove_key(dict, b"EmbeddedFiles").is_some() {
+            stats.attachments_removed = stats.attachments_removed.saturating_add(1);
+            changed = true;
+        }
+        if remove_key(dict, b"EF").is_some() {
+            stats.attachments_removed = stats.attachments_removed.saturating_add(1);
+            changed = true;
+        }
+        if dict.get(b"Subtype").and_then(Object::as_name) == Some(b"FileAttachment")
+            && remove_key(dict, b"FS").is_some()
+        {
+            stats.attachments_removed = stats.attachments_removed.saturating_add(1);
+            changed = true;
+        }
+    }
+
+    if options.strip_metadata {
+        for key in [
+            b"Metadata".as_slice(),
+            b"PieceInfo".as_slice(),
+            b"Thumb".as_slice(),
+        ] {
+            if remove_key(dict, key).is_some() {
+                stats.metadata_removed = stats.metadata_removed.saturating_add(1);
+                changed = true;
+            }
+        }
+    }
+
+    for (_, value) in &mut dict.entries {
+        changed |= sanitize_pdf_object(document, value, number, root, options, stats);
+    }
+    changed
+}
+
+#[cfg(feature = "tools")]
+fn strip_hidden_text_in_document(
+    document: &Document<'_>,
+    limits: &Limits,
+    changes: &mut Changes,
+    stats: &mut SanitizePdfStats,
+) -> Outcome<()> {
+    let mut visited_streams: HashSet<u32> = HashSet::new();
+    for page in document.pages()? {
+        if let Some(contents) = page.dict.get(b"Contents") {
+            strip_hidden_text_content_object(
+                document,
+                contents,
+                &page.resources,
+                limits,
+                &mut visited_streams,
+                changes,
+                stats,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "tools")]
+fn strip_hidden_text_content_object(
+    document: &Document<'_>,
+    object: &Object,
+    resources: &Object,
+    limits: &Limits,
+    visited: &mut HashSet<u32>,
+    changes: &mut Changes,
+    stats: &mut SanitizePdfStats,
+) -> Outcome<()> {
+    let reference = object.as_reference();
+    if let Some(obj_ref) = reference
+        && !visited.insert(obj_ref.number)
+    {
+        return Ok(());
+    }
+    let resolved = document.follow(object)?;
+    match &*resolved {
+        Object::Stream(stream) => {
+            if let Some(obj_ref) = reference {
+                let raw = document.stream_data(stream)?;
+                let (rewritten, removed) = strip_hidden_text_stream(
+                    document, &raw, resources, limits, visited, changes, stats,
+                )?;
+                if removed > 0 {
+                    stats.hidden_text_ops_removed =
+                        stats.hidden_text_ops_removed.saturating_add(removed);
+                    let compressed = zlib_compress(&rewritten);
+                    let mut new_dict = changes
+                        .get(obj_ref.number)
+                        .and_then(|body| body.object.as_stream().map(|stm| stm.dict.clone()))
+                        .unwrap_or_else(|| stream.dict.clone());
+                    new_dict.entries.retain(|(key, _)| {
+                        !matches!(
+                            key.as_slice(),
+                            b"Filter" | b"DecodeParms" | b"DP" | b"Length"
+                        )
+                    });
+                    new_dict.insert(b"Filter", Object::Name(b"FlateDecode".to_vec()));
+                    new_dict.insert(
+                        b"Length",
+                        Object::Integer(i64::try_from(compressed.len()).unwrap_or(i64::MAX)),
+                    );
+                    changes.insert(
+                        obj_ref.number,
+                        Body {
+                            data: Some(compressed),
+                            generation: 0,
+                            object: Object::Stream(Stream {
+                                data: 0..0,
+                                decrypted: None,
+                                dict: new_dict,
+                            }),
+                        },
+                    );
+                }
+            }
+        }
+        Object::Array(items) => {
+            for item in items {
+                strip_hidden_text_content_object(
+                    document, item, resources, limits, visited, changes, stats,
+                )?;
+            }
+        }
+        Object::Bool(_)
+        | Object::Dict(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Ref(_)
+        | Object::String(_) => {}
+    }
+    Ok(())
+}
+
+#[cfg(feature = "tools")]
+fn strip_hidden_text_stream(
+    document: &Document<'_>,
+    data: &[u8],
+    resources: &Object,
+    limits: &Limits,
+    visited: &mut HashSet<u32>,
+    changes: &mut Changes,
+    stats: &mut SanitizePdfStats,
+) -> Outcome<(Vec<u8>, u64)> {
+    let max_stack = limits.max_nesting.saturating_mul(4);
+    let mut stack: Vec<i64> = Vec::new();
+    let mut overflow = 0_usize;
+    let mut render_mode = 0_i64;
+    let mut removed = 0_u64;
+    let mut operands: Vec<Operand<'_>> = Vec::new();
+    let mut out = Vec::with_capacity(data.len());
+    let mut lexer = ContentLexer::new(data);
+    while let Some(step) = lexer.operator(&mut operands, MAX_OPERANDS) {
+        let name = step?;
+        match name {
+            b"EI" => {
+                if let Some((dict, raw_image)) = lexer.take_inline_image() {
+                    write_inline_image(&mut out, &dict, raw_image);
+                }
+            }
+            b"q" => {
+                if stack.len() >= max_stack {
+                    overflow = overflow.saturating_add(1);
+                } else {
+                    stack.push(render_mode);
+                }
+                write_operator(&mut out, &operands, name);
+            }
+            b"Q" => {
+                if overflow > 0 {
+                    overflow = overflow.saturating_sub(1);
+                } else if let Some(prev) = stack.pop() {
+                    render_mode = prev;
+                }
+                write_operator(&mut out, &operands, name);
+            }
+            b"Tr" => {
+                if let Some(mode) = operands.last().and_then(Operand::as_number) {
+                    render_mode = f64_to_i64(mode.round());
+                }
+                write_operator(&mut out, &operands, name);
+            }
+            b"Tj" | b"TJ" if render_mode == 3 => {
+                removed = removed.saturating_add(1);
+            }
+            b"'" if render_mode == 3 => {
+                removed = removed.saturating_add(1);
+                out.extend_from_slice(b"T*\n");
+            }
+            b"\"" if render_mode == 3 => {
+                removed = removed.saturating_add(1);
+                if let Some(start) = operands.len().checked_sub(3)
+                    && let (Some(word), Some(character)) = (
+                        operands.get(start).and_then(Operand::as_number),
+                        operands
+                            .get(start.saturating_add(1))
+                            .and_then(Operand::as_number),
+                    )
+                {
+                    write_real(&mut out, word);
+                    out.extend_from_slice(b" Tw ");
+                    write_real(&mut out, character);
+                    out.extend_from_slice(b" Tc\n");
+                }
+                out.extend_from_slice(b"T*\n");
+            }
+            b"Do" => {
+                if let Some(xobj_name) = operands.last().and_then(Operand::as_name)
+                    && let Some(entry) = resource_entry(document, resources, xobj_name)
+                    && let Ok(resolved) = document.follow(&entry)
+                    && let Some(stream) = resolved.as_stream()
+                    && stream.dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Form")
+                {
+                    let form_res = stream.dict.get(b"Resources").unwrap_or(resources);
+                    strip_hidden_text_content_object(
+                        document, &entry, form_res, limits, visited, changes, stats,
+                    )?;
+                }
+                write_operator(&mut out, &operands, name);
+            }
+            _ => {
+                write_operator(&mut out, &operands, name);
+            }
+        }
+    }
+    Ok((out, removed))
 }
 
 fn remove_key(dict: &mut Dict, key: &[u8]) -> Option<Object> {
@@ -939,7 +1510,7 @@ fn sanitize_dict(
         if number == root
             && out
                 .get(b"OpenAction")
-                .is_some_and(|value| javascript_action(document, value, 0))
+                .is_some_and(|value| javascript_action(document, value))
             && let Some(value) = remove_key(&mut out, b"OpenAction")
         {
             count_removed_value(document, &value, stats);
@@ -2123,5 +2694,124 @@ mod tests {
         let zero = optimize_to_target_size(&pdf, 0, OptimizeOptions::default(), &Limits::default())
             .unwrap_err();
         assert_eq!(zero.code, FailureCode::InvalidRequest);
+    }
+
+    #[cfg(feature = "tools")]
+    #[test]
+    fn sanitize_pdf_strips_js_aa_open_action_launch_attachments_hidden_text_and_deep_chains() {
+        let mut extra = vec![
+            (20, image_object("abcd")),
+            (
+                30,
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                    .to_owned(),
+            ),
+            (
+                31,
+                "<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A 40 0 R /JS (annotJsPayload) /AA << /E << /S /Launch /F (cmd.exe) >> >> >>"
+                    .to_owned(),
+            ),
+            (
+                32,
+                "<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 20 20] /FS 33 0 R >>"
+                    .to_owned(),
+            ),
+            (
+                33,
+                "<< /Type /Filespec /F (evil.exe) /EF << /F 34 0 R >> >>".to_owned(),
+            ),
+            (34, stream_object("/Type /EmbeddedFile", "MALWARE_PAYLOAD")),
+            (
+                35,
+                "<< /Type /Action /S /Launch /F (calc.exe) >>".to_owned(),
+            ),
+            (
+                36,
+                "<< /Names [(boot) << /Type /Action /S /JavaScript /JS (bootJsPayload) >>] >>"
+                    .to_owned(),
+            ),
+        ];
+        for step in 0_u32..14 {
+            let current = 40_u32.saturating_add(step);
+            let next = current.saturating_add(1);
+            extra.push((
+                current,
+                format!("<< /Type /Action /S /GoTo /D [10 0 R /Fit] /Next {next} 0 R >>"),
+            ));
+        }
+        extra.push((
+            54,
+            "<< /Type /Action /S /JavaScript /JS (deep15JsPayload) /Next 40 0 R >>".to_owned(),
+        ));
+
+        let content = concat!(
+            "BT /F1 12 Tf 1 0 0 1 72 720 Tm (VisibleContract) Tj\n",
+            "3 Tr 0 -20 Td (PromptInjectionHidden) Tj\n",
+            "0 Tr 0 -20 Td (VisibleFooter) Tj ET\n",
+        );
+        let pdf = fixture(
+            "/OpenAction 35 0 R /AA << /WC 40 0 R >> /Names << /JavaScript 36 0 R >>",
+            "/Annots [31 0 R 32 0 R] /Resources << /Font << /F1 30 0 R >> /XObject << /Im1 20 0 R >> >>",
+            content,
+            &extra,
+        );
+
+        let sanitized = sanitize_pdf(
+            &pdf,
+            SanitizePdfOptions {
+                strip_hidden_text: true,
+                ..SanitizePdfOptions::default()
+            },
+            &Limits::default(),
+        )
+        .expect("sanitize_pdf");
+
+        assert!(sanitized.stats.javascript_removed >= 2);
+        assert!(sanitized.stats.actions_removed >= 2);
+        assert!(sanitized.stats.attachments_removed >= 1);
+        assert_eq!(sanitized.stats.hidden_text_ops_removed, 1);
+
+        for forbidden in [
+            b"annotJsPayload".as_slice(),
+            b"bootJsPayload",
+            b"deep15JsPayload",
+            b"MALWARE_PAYLOAD",
+            b"calc.exe",
+            b"cmd.exe",
+            b"PromptInjectionHidden",
+            b"/OpenAction",
+            b"/JavaScript",
+            b"/AA",
+            b"/Launch",
+        ] {
+            assert!(
+                !sanitized
+                    .bytes
+                    .windows(forbidden.len())
+                    .any(|window| window == forbidden),
+                "forbidden token survived sanitization: {:?}",
+                String::from_utf8_lossy(forbidden)
+            );
+        }
+
+        let reopened = open(&sanitized.bytes);
+        let pages = reopened.pages().unwrap();
+        assert_eq!(pages.len(), 1);
+        let page_content = reopened.content(&pages[0]).unwrap();
+        assert!(
+            page_content
+                .windows(15)
+                .any(|window| window == b"VisibleContract")
+        );
+        assert!(
+            page_content
+                .windows(13)
+                .any(|window| window == b"VisibleFooter")
+        );
+        assert!(
+            !page_content
+                .windows(21)
+                .any(|window| window == b"PromptInjectionHidden")
+        );
     }
 }

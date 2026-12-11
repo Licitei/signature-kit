@@ -18,7 +18,7 @@ crate-type = ["cdylib"]
 default = ["tools"]
 pdf-abi = ["dep:signature-kit-crypto", "dep:signature-kit-pdf-core", "dep:signature-kit-zip"]
 signing = ["pdf-abi", "compose"]
-tools = ["pdf-abi"]
+tools = ["pdf-abi", "signature-kit-pdf-core/tools"]
 pdf = ["tools"]
 compose = ["dep:signature-kit-compose"]
 full = ["compose", "signature-kit-compose/graphics", "signature-kit-compose/typography"]
@@ -36,7 +36,7 @@ signature-kit-cms = { path = "../cms", optional = true }
 signature-kit-compose = { path = "../compose", optional = true, default-features = false }
 signature-kit-crypto = { path = "../crypto", optional = true }
 signature-kit-der = { path = "../der", optional = true }
-signature-kit-pdf-core = { path = "../pdf", optional = true }
+signature-kit-pdf-core = { path = "../pdf", optional = true, default-features = false }
 signature-kit-pkcs12 = { path = "../pkcs12", optional = true }
 signature-kit-x509 = { path = "../x509", optional = true }
 signature-kit-zip = { path = "../zip", optional = true }

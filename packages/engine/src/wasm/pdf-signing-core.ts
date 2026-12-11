@@ -206,9 +206,9 @@ const FIND_OCCURRENCE_SHIFT = 8;
 
 const FIND_TEXT_MAGIC = 0x5446_4450;
 
-const FIND_TEXT_VERSION = 1;
+const FIND_TEXT_VERSION = 2;
 
-const FIND_TEXT_PAGE_RECORD_BYTES = 80;
+const FIND_TEXT_PAGE_RECORD_BYTES = 88;
 
 const FIND_TEXT_MATCH_HEADER_BYTES = 16;
 
@@ -220,11 +220,11 @@ export const STATUS_PAGE_OUT_OF_RANGE = 12;
 
 const MAGIC = 0x4346_4450;
 
-const VERSION = 3;
+const VERSION = 4;
 
 export const RESULT_HEADER_BYTES = 8;
 
-const PAGE_RECORD_BYTES = 72;
+const PAGE_RECORD_BYTES = 80;
 
 const LINK_RECORD_BYTES = 48;
 
@@ -751,6 +751,7 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
             mediaBox: box(at),
             cropBox: box(at + 32),
             rotate: view.getInt32(at + 64, true),
+            userUnit: view.getFloat64(at + 72, true),
           };
         });
 
@@ -904,6 +905,7 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
             mediaBox: box(at + 8),
             cropBox: box(at + 40),
             rotate: view.getInt32(at + 72, true),
+            userUnit: view.getFloat64(at + 80, true),
           };
         });
         const matches = [];

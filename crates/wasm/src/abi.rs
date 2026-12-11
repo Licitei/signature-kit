@@ -18,9 +18,13 @@ use std::collections::HashMap;
 use signature_kit_pdf_core::deflate::zlib_compress;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::diagnostics::{self, PageDiagnostics, TextLayer};
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::diff::{
+    DiffChangeKind, DiffOptions, PageDiffStatus, PdfDiffReport, diff_pdfs,
+};
 use signature_kit_pdf_core::document;
 #[cfg(feature = "tools")]
-use signature_kit_pdf_core::document::PageRequest;
+use signature_kit_pdf_core::document::{PageRequest, decrypt_pdf};
 use signature_kit_pdf_core::edit::signing::{
     FieldLock, PreparedUpdate, SignatureField, SignatureFields, Widget, add_document_timestamp,
     add_signature_fields_in, prepare_document_timestamp, prepare_signature_parts,
@@ -43,11 +47,23 @@ use signature_kit_pdf_core::num::u64_to_f64;
 use signature_kit_pdf_core::num::widen;
 use signature_kit_pdf_core::object::ObjRef;
 #[cfg(feature = "tools")]
+use signature_kit_pdf_core::ocr_layer::{
+    OcrLayerOptions, OcrLayerPage, OcrLayerWord, embed_ocr_text_layer,
+};
+#[cfg(feature = "tools")]
 use signature_kit_pdf_core::optimize::{
-    OptimizeOptions, OptimizeStats, SanitizeOptions, optimize as optimize_pdf,
+    OptimizeOptions, OptimizeStats, SanitizeOptions, SanitizePdfOptions, SanitizedPdf,
+    TargetSizeResult, optimize as optimize_pdf, optimize_to_target_size, sanitize_pdf,
+};
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::overlay::{
+    OverlayLayer, OverlayOptions, PageNumberPosition, PageNumbersOptions, RgbColor,
+    WatermarkOptions, apply_overlay,
 };
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::png;
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::redact::{PageRedaction, RedactionReport, RedactionRequest, redact};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::render::{self, RenderedPage};
 use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_changes_in};
@@ -56,7 +72,7 @@ use signature_kit_pdf_core::revision::{Analysis, DocumentRevisions, Report, revi
 use signature_kit_pdf_core::table::Table;
 use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSearch, find_text};
 #[cfg(feature = "tools")]
-use signature_kit_pdf_core::transform::{SplitDocument, from_payload, split_payload};
+use signature_kit_pdf_core::transform::{PageRange, SplitDocument, from_payload, split_payload};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::write::{Packing, Widgets, create, merge};
 #[cfg(feature = "tools")]
@@ -67,9 +83,9 @@ use crate::zip::ZipExtractOutput;
 use crate::zip::{self, ZipCreateOutput};
 
 const MAGIC: u32 = 0x4346_4450;
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const HEADER_LEN: usize = 32;
-const PAGE_RECORD_LEN: usize = 72;
+const PAGE_RECORD_LEN: usize = 80;
 const RESULT_HEADER_LEN: usize = 8;
 const FLAG_TEXT: u32 = 1;
 const FLAG_LINKS: u32 = 2;
@@ -122,9 +138,9 @@ const SIGNATURE_RECORD_LEN: usize = 80;
 #[cfg(feature = "tools")]
 const DOCUMENT_MAGIC: u32 = 0x4944_4450;
 #[cfg(feature = "tools")]
-const DOCUMENT_VERSION: u32 = 2;
+const DOCUMENT_VERSION: u32 = 3;
 #[cfg(feature = "tools")]
-const DOCUMENT_PAGE_RECORD_LEN: usize = 80;
+const DOCUMENT_PAGE_RECORD_LEN: usize = 88;
 #[cfg(feature = "tools")]
 const DOCUMENT_ANNOTATION_RECORD_LEN: usize = 72;
 #[cfg(feature = "tools")]
@@ -142,9 +158,33 @@ const OPTIMIZE_REQUEST_MAGIC: u32 = 0x524f_4450;
 #[cfg(feature = "tools")]
 const OPTIMIZE_REQUEST_VERSION: u32 = 2;
 #[cfg(feature = "tools")]
+const OPTIMIZE_TARGET_REQUEST_VERSION: u32 = 3;
+#[cfg(feature = "tools")]
 const OPTIMIZE_RESULT_MAGIC: u32 = 0x4f50_4450;
 #[cfg(feature = "tools")]
 const OPTIMIZE_RESULT_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
+const OPTIMIZE_TARGET_RESULT_VERSION: u32 = 2;
+#[cfg(feature = "tools")]
+const OVERLAY_MAGIC: u32 = 0x564f_4450;
+#[cfg(feature = "tools")]
+const OVERLAY_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
+const REDACT_MAGIC: u32 = 0x4452_4450;
+#[cfg(feature = "tools")]
+const REDACT_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
+const OCR_LAYER_MAGIC: u32 = 0x5243_4450;
+#[cfg(feature = "tools")]
+const OCR_LAYER_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
+const DIFF_MAGIC: u32 = 0x4644_4450;
+#[cfg(feature = "tools")]
+const DIFF_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
+const SANITIZE_MAGIC: u32 = 0x4e53_4450;
+#[cfg(feature = "tools")]
+const SANITIZE_VERSION: u32 = 1;
 #[cfg(feature = "tools")]
 const OPTIMIZE_STATS_COUNT: usize = 24;
 #[cfg(feature = "tools")]
@@ -170,9 +210,9 @@ const OPTIMIZE_FLAGS: u32 = OPTIMIZE_INVALIDATE_SIGNATURES
     | OPTIMIZE_REMOVE_JAVASCRIPT
     | OPTIMIZE_REMOVE_EMBEDDED_FILES;
 const FIND_TEXT_MAGIC: u32 = 0x5446_4450;
-const FIND_TEXT_VERSION: u32 = 1;
+const FIND_TEXT_VERSION: u32 = 2;
 const FIND_TEXT_HEADER_LEN: usize = 32;
-const FIND_TEXT_PAGE_RECORD_LEN: usize = 80;
+const FIND_TEXT_PAGE_RECORD_LEN: usize = 88;
 const FIND_TEXT_MATCH_HEADER_LEN: usize = 16;
 const FIND_CASE_INSENSITIVE: u32 = 1;
 const FIND_ACCENT_INSENSITIVE: u32 = 2;
@@ -362,6 +402,105 @@ struct Request<'data> {
     pdf: &'data [u8],
 }
 
+#[cfg(feature = "tools")]
+enum OptimizeRequest {
+    Standard(OptimizeOptions),
+    TargetSize {
+        options: OptimizeOptions,
+        target_max_bytes: u64,
+    },
+}
+
+#[cfg(feature = "tools")]
+struct PayloadReader<'data> {
+    at: usize,
+    bytes: &'data [u8],
+}
+
+#[cfg(feature = "tools")]
+impl<'data> PayloadReader<'data> {
+    fn f64(&mut self) -> Outcome<f64> {
+        let raw = self.take(8)?;
+        let array: [u8; 8] = raw
+            .try_into()
+            .map_err(|_err| Failure::request("payload is truncated"))?;
+        Ok(f64::from_le_bytes(array))
+    }
+
+    fn finish(&self) -> Outcome<()> {
+        if self.at == self.bytes.len() {
+            Ok(())
+        } else {
+            Err(Failure::request("payload has trailing bytes"))
+        }
+    }
+
+    const fn new(bytes: &'data [u8]) -> Self {
+        Self { at: 0, bytes }
+    }
+
+    fn page_ranges(&mut self) -> Outcome<Vec<PageRange>> {
+        let count = widen(self.u32()?);
+        let mut ranges = Vec::with_capacity(count.min(4_096));
+        for _ in 0..count {
+            ranges.push(PageRange {
+                start: self.u32()?,
+                end: self.u32()?,
+            });
+        }
+        Ok(ranges)
+    }
+
+    fn rect(&mut self) -> Outcome<[f64; 4]> {
+        Ok([self.f64()?, self.f64()?, self.f64()?, self.f64()?])
+    }
+
+    fn rgb(&mut self) -> Outcome<RgbColor> {
+        Ok(RgbColor {
+            red: self.f64()?,
+            green: self.f64()?,
+            blue: self.f64()?,
+        })
+    }
+
+    fn string(&mut self) -> Outcome<String> {
+        let len = widen(self.u32()?);
+        let slice = self.take(len)?;
+        from_utf8(slice)
+            .map(str::to_owned)
+            .map_err(|_err| Failure::request("payload string must be valid UTF-8"))
+    }
+
+    fn take(&mut self, len: usize) -> Outcome<&'data [u8]> {
+        let end = self
+            .at
+            .checked_add(len)
+            .ok_or_else(|| Failure::request("payload length overflow"))?;
+        let slice = self
+            .bytes
+            .get(self.at..end)
+            .ok_or_else(|| Failure::request("payload is truncated"))?;
+        self.at = end;
+        Ok(slice)
+    }
+
+    fn u32(&mut self) -> Outcome<u32> {
+        let raw = self.take(4)?;
+        let array: [u8; 4] = raw
+            .try_into()
+            .map_err(|_err| Failure::request("payload is truncated"))?;
+        Ok(u32::from_le_bytes(array))
+    }
+
+    fn u64(&mut self) -> Outcome<u64> {
+        let raw = self.take(8)?;
+        let array: [u8; 8] = raw
+            .try_into()
+            .map_err(|_err| Failure::request("payload is truncated"))?;
+        Ok(u64::from_le_bytes(array))
+    }
+}
+
 impl Request<'_> {
     /// # Safety
     ///
@@ -438,6 +577,7 @@ fn encode(inspection: &Inspection) -> Outcome<Writer> {
         out.boxed(&page.crop_box);
         out.i32(page.rotate);
         out.u32(0);
+        out.f64(page.user_unit);
     }
 
     let links_offset = len32(out.payload_len())?;
@@ -546,6 +686,7 @@ fn encode_find_text(search: &TextSearch) -> Outcome<Writer> {
         out.boxed(&page.info.crop_box);
         out.i32(page.info.rotate);
         out.u32(0);
+        out.f64(page.info.user_unit);
     }
     let matches_offset = len32(out.payload_len())?;
     out.patch_u32(24, matches_offset);
@@ -1064,34 +1205,29 @@ pub(crate) unsafe extern "C" fn pdf_core_page_diagnostics(
 }
 
 #[cfg(feature = "tools")]
-fn optimize_options(payload: &[u8]) -> Outcome<OptimizeOptions> {
-    if payload.len() != 20 {
-        return Err(Failure::request("optimize payload must be 20 bytes"));
+fn optimize_request(payload: &[u8]) -> Outcome<OptimizeRequest> {
+    let mut reader = PayloadReader::new(payload);
+    if reader.u32()? != OPTIMIZE_REQUEST_MAGIC {
+        return Err(Failure::request("optimize payload magic is unsupported"));
     }
-    let word = |at: usize| -> Outcome<u32> {
-        payload
-            .get(at..at.saturating_add(4))
-            .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
-            .map(u32::from_le_bytes)
-            .ok_or_else(|| Failure::request("optimize payload is truncated"))
-    };
-    if word(0)? != OPTIMIZE_REQUEST_MAGIC || word(4)? != OPTIMIZE_REQUEST_VERSION {
+    let version = reader.u32()?;
+    if version != OPTIMIZE_REQUEST_VERSION && version != OPTIMIZE_TARGET_REQUEST_VERSION {
         return Err(Failure::request("optimize payload version is unsupported"));
     }
-    let flags = word(8)?;
+    let flags = reader.u32()?;
     if flags & !OPTIMIZE_FLAGS != 0 {
         return Err(Failure::request("optimize payload has unknown flags"));
     }
-    let max_image_dpi = match word(12)? {
+    let max_image_dpi = match reader.u32()? {
         0 => None,
         value => Some(value),
     };
-    let jpeg_quality = match word(16)? {
+    let jpeg_quality = match reader.u32()? {
         0 => None,
         value @ 1..=100 => Some(value),
         _ => return Err(Failure::request("jpegQuality must be between 1 and 100")),
     };
-    Ok(OptimizeOptions {
+    let options = OptimizeOptions {
         jpeg_quality,
         invalidate_signatures: flags & OPTIMIZE_INVALIDATE_SIGNATURES != 0,
         max_image_dpi,
@@ -1103,7 +1239,33 @@ fn optimize_options(payload: &[u8]) -> Outcome<OptimizeOptions> {
             thumbnails: flags & OPTIMIZE_REMOVE_THUMBNAILS != 0,
             xmp_metadata: flags & OPTIMIZE_REMOVE_XMP != 0,
         },
-    })
+    };
+    if version == OPTIMIZE_TARGET_REQUEST_VERSION {
+        let target_max_bytes = reader.u64()?;
+        reader.finish()?;
+        Ok(OptimizeRequest::TargetSize {
+            options,
+            target_max_bytes,
+        })
+    } else {
+        reader.finish()?;
+        Ok(OptimizeRequest::Standard(options))
+    }
+}
+
+#[cfg(feature = "tools")]
+fn encode_target_size(result: &TargetSizeResult) -> Outcome<Writer> {
+    let mut out = Writer::with_capacity(40_usize.saturating_add(result.bytes.len()));
+    out.u32(OPTIMIZE_RESULT_MAGIC);
+    out.u32(OPTIMIZE_TARGET_RESULT_VERSION);
+    out.u32(u32::from(result.achieved));
+    out.u32(result.applied_dpi.unwrap_or(0));
+    out.u32(result.applied_quality.unwrap_or(0));
+    out.u32(0);
+    out.u64(result.original_bytes);
+    out.u64(result.final_bytes);
+    out.bytes(&result.bytes);
+    out.done()
 }
 
 #[cfg(feature = "tools")]
@@ -1212,6 +1374,7 @@ fn encode_document(info: &DocumentInfo) -> Outcome<Writer> {
                 .map_or(0, |found| u32::from(found.generation)),
         );
         out.u32(page.annotation_count);
+        out.f64(page.info.user_unit);
     }
     let mut uri_offset = 0_usize;
     for annotation in &info.annotations {
@@ -1660,10 +1823,430 @@ pub(crate) unsafe extern "C" fn pdf_core_optimize(
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     // SAFETY: forwarded from this function's contract.
     let options = unsafe { view(options_ptr, options_len) };
-    finish(pdf.and_then(|document| {
-        let request = optimize_options(options?)?;
-        let output = optimize_pdf(document, request, &Limits::default())?;
-        encode_optimize(&output.stats, &output.bytes)
+    finish(pdf.and_then(|document| match optimize_request(options?)? {
+        OptimizeRequest::Standard(request) => {
+            let output = optimize_pdf(document, request, &Limits::default())?;
+            encode_optimize(&output.stats, &output.bytes)
+        }
+        OptimizeRequest::TargetSize {
+            options: request,
+            target_max_bytes,
+        } => {
+            let output =
+                optimize_to_target_size(document, target_max_bytes, request, &Limits::default())?;
+            encode_target_size(&output)
+        }
+    }))
+}
+
+#[cfg(feature = "tools")]
+fn decode_overlay(payload: &[u8]) -> Outcome<OverlayOptions> {
+    let mut reader = PayloadReader::new(payload);
+    if reader.u32()? != OVERLAY_MAGIC || reader.u32()? != OVERLAY_VERSION {
+        return Err(Failure::request("overlay payload version is unsupported"));
+    }
+    let flags = reader.u32()?;
+    if flags & !7 != 0 {
+        return Err(Failure::request("overlay payload has unknown flags"));
+    }
+    let page_numbers = if flags & 2 != 0 {
+        let pn_flags = reader.u32()?;
+        if pn_flags & !7 != 0 {
+            return Err(Failure::request("pageNumbers payload has unknown flags"));
+        }
+        let position = match reader.u32()? {
+            0 => PageNumberPosition::BottomCenter,
+            1 => PageNumberPosition::BottomLeft,
+            2 => PageNumberPosition::BottomRight,
+            3 => PageNumberPosition::TopCenter,
+            4 => PageNumberPosition::TopLeft,
+            5 => PageNumberPosition::TopRight,
+            _ => return Err(Failure::request("unknown page number position")),
+        };
+        let start_page = reader.u32()?;
+        let font_size = reader.f64()?;
+        let margin = reader.f64()?;
+        let opacity = reader.f64()?;
+        let color = reader.rgb()?;
+        let format = reader.string()?;
+        let pages = if pn_flags & 4 != 0 {
+            Some(reader.page_ranges()?)
+        } else {
+            None
+        };
+        Some(PageNumbersOptions {
+            bold: pn_flags & 1 != 0,
+            color,
+            font_size,
+            format,
+            margin,
+            opacity,
+            pages,
+            position,
+            skip_first_page: pn_flags & 2 != 0,
+            start_page,
+        })
+    } else {
+        None
+    };
+    let watermark = if flags & 4 != 0 {
+        let wm_flags = reader.u32()?;
+        if wm_flags & !31 != 0 {
+            return Err(Failure::request("watermark payload has unknown flags"));
+        }
+        let angle_degrees = reader.f64()?;
+        let opacity = reader.f64()?;
+        let raw_font_size = reader.f64()?;
+        let color = reader.rgb()?;
+        let text = reader.string()?;
+        let pages = if wm_flags & 16 != 0 {
+            Some(reader.page_ranges()?)
+        } else {
+            None
+        };
+        Some(WatermarkOptions {
+            angle_degrees,
+            bold: wm_flags & 1 != 0,
+            color,
+            font_size: (wm_flags & 8 != 0).then_some(raw_font_size),
+            layer: if wm_flags & 4 != 0 {
+                OverlayLayer::Behind
+            } else {
+                OverlayLayer::Above
+            },
+            opacity,
+            pages,
+            text,
+            tiled: wm_flags & 2 != 0,
+        })
+    } else {
+        None
+    };
+    reader.finish()?;
+    Ok(OverlayOptions {
+        invalidate_signatures: flags & 1 != 0,
+        page_numbers,
+        watermark,
+    })
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_overlay(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| {
+        let options = decode_overlay(payload?)?;
+        bytes_result(&apply_overlay(bytes, &options, &Limits::default())?)
+    }))
+}
+
+#[cfg(feature = "tools")]
+fn decode_redact(payload: &[u8]) -> Outcome<RedactionRequest> {
+    let mut reader = PayloadReader::new(payload);
+    if reader.u32()? != REDACT_MAGIC || reader.u32()? != REDACT_VERSION {
+        return Err(Failure::request("redact payload version is unsupported"));
+    }
+    let flags = reader.u32()?;
+    if flags & !7 != 0 {
+        return Err(Failure::request("redact payload has unknown flags"));
+    }
+    let fill_color = [reader.f64()?, reader.f64()?, reader.f64()?];
+    let label = if flags & 4 != 0 {
+        Some(reader.string()?)
+    } else {
+        None
+    };
+    let target_count = widen(reader.u32()?);
+    let mut targets = Vec::with_capacity(target_count.min(4_096));
+    for _ in 0..target_count {
+        let page_index = reader.u32()?;
+        let rect_count = widen(reader.u32()?);
+        let mut rects = Vec::with_capacity(rect_count.min(4_096));
+        for _ in 0..rect_count {
+            rects.push(reader.rect()?);
+        }
+        targets.push(PageRedaction { page_index, rects });
+    }
+    reader.finish()?;
+    Ok(RedactionRequest {
+        fill_color,
+        invalidate_signatures: flags & 1 != 0,
+        label,
+        strip_metadata: flags & 2 != 0,
+        targets,
+    })
+}
+
+#[cfg(feature = "tools")]
+fn encode_redact(report: &RedactionReport) -> Outcome<Writer> {
+    let mut out = Writer::with_capacity(32_usize.saturating_add(report.bytes.len()));
+    out.u32(REDACT_MAGIC);
+    out.u32(REDACT_VERSION);
+    out.u64(report.redacted_pages);
+    out.u64(report.redacted_text_ops);
+    out.u64(report.redacted_image_ops);
+    out.bytes(&report.bytes);
+    out.done()
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_redact(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| {
+        let request = decode_redact(payload?)?;
+        let report = redact(bytes, &request, &Limits::default())?;
+        encode_redact(&report)
+    }))
+}
+
+#[cfg(feature = "tools")]
+fn decode_ocr_layer(payload: &[u8]) -> Outcome<(OcrLayerOptions, Vec<OcrLayerPage>)> {
+    let mut reader = PayloadReader::new(payload);
+    if reader.u32()? != OCR_LAYER_MAGIC || reader.u32()? != OCR_LAYER_VERSION {
+        return Err(Failure::request("OCR layer payload version is unsupported"));
+    }
+    let flags = reader.u32()?;
+    if flags & !1 != 0 {
+        return Err(Failure::request("OCR layer payload has unknown flags"));
+    }
+    let page_count = widen(reader.u32()?);
+    let mut pages = Vec::with_capacity(page_count.min(4_096));
+    for _ in 0..page_count {
+        let page_index = reader.u32()?;
+        let word_count = widen(reader.u32()?);
+        let mut words = Vec::with_capacity(word_count.min(0x4000));
+        for _ in 0..word_count {
+            let rect = reader.rect()?;
+            let text = reader.string()?;
+            words.push(OcrLayerWord { rect, text });
+        }
+        pages.push(OcrLayerPage { page_index, words });
+    }
+    reader.finish()?;
+    Ok((
+        OcrLayerOptions {
+            invalidate_signatures: flags & 1 != 0,
+        },
+        pages,
+    ))
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_embed_ocr_text_layer(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| {
+        let (options, pages) = decode_ocr_layer(payload?)?;
+        bytes_result(&embed_ocr_text_layer(
+            bytes,
+            &pages,
+            &options,
+            &Limits::default(),
+        )?)
+    }))
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// `pdf_ptr` and `password_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_decrypt(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    password_ptr: *const u8,
+    password_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let password = unsafe { view(password_ptr, password_len) };
+    finish(pdf.and_then(|bytes| bytes_result(&decrypt_pdf(bytes, password?, &Limits::default())?)))
+}
+
+#[cfg(feature = "tools")]
+fn decode_diff_options(payload: &[u8]) -> Outcome<DiffOptions> {
+    let mut reader = PayloadReader::new(payload);
+    if reader.u32()? != DIFF_MAGIC || reader.u32()? != DIFF_VERSION {
+        return Err(Failure::request("diff payload version is unsupported"));
+    }
+    let flags = reader.u32()?;
+    if flags & !1 != 0 {
+        return Err(Failure::request("diff payload has unknown flags"));
+    }
+    let raw_tolerance = reader.u32()?;
+    let pixel_tolerance = u8::try_from(raw_tolerance)
+        .map_err(|_err| Failure::request("pixelTolerance must be between 0 and 255"))?;
+    let render_scale = reader.f64()?;
+    reader.finish()?;
+    Ok(DiffOptions {
+        check_visual: flags & 1 != 0,
+        pixel_tolerance,
+        render_scale,
+    })
+}
+
+#[cfg(feature = "tools")]
+fn encode_diff(report: &PdfDiffReport) -> Outcome<Writer> {
+    let mut out = Writer::with_capacity(64);
+    out.u32(DIFF_MAGIC);
+    out.u32(DIFF_VERSION);
+    out.u32(u32::from(report.identical));
+    out.u32(report.left_pages);
+    out.u32(report.right_pages);
+    out.u32(len32(report.pages.len())?);
+    for page in &report.pages {
+        out.u32(page.page_index);
+        out.u32(match page.status {
+            PageDiffStatus::Identical => 0,
+            PageDiffStatus::TextChanged => 1,
+            PageDiffStatus::VisualOnlyChanged => 2,
+            PageDiffStatus::TextAndVisualChanged => 3,
+            PageDiffStatus::AddedPage => 4,
+            PageDiffStatus::RemovedPage => 5,
+        });
+        out.f64(page.visual_diff_ratio);
+        out.u32(len32(page.changed_regions.len())?);
+        for region in &page.changed_regions {
+            out.boxed(region);
+        }
+        out.u32(len32(page.text_changes.len())?);
+        for change in &page.text_changes {
+            out.u32(match change.kind {
+                DiffChangeKind::Added => 0,
+                DiffChangeKind::Modified => 1,
+                DiffChangeKind::Removed => 2,
+            });
+            out.u32(
+                u32::from(change.has_numeric_change)
+                    | (u32::from(change.left_text.is_some()) << 1_i32)
+                    | (u32::from(change.right_text.is_some()) << 2_i32),
+            );
+            if let Some(left_text) = &change.left_text {
+                sized_bytes(&mut out, left_text.as_bytes())?;
+            }
+            if let Some(right_text) = &change.right_text {
+                sized_bytes(&mut out, right_text.as_bytes())?;
+            }
+        }
+    }
+    out.done()
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// `left_ptr`, `right_ptr`, and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_diff(
+    left_ptr: *const u8,
+    left_len: usize,
+    right_ptr: *const u8,
+    right_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let left = unsafe { view(left_ptr, left_len) };
+    // SAFETY: forwarded from this function's contract.
+    let right = unsafe { view(right_ptr, right_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish((|| {
+        let options = decode_diff_options(payload?)?;
+        let report = diff_pdfs(left?, right?, &options, &Limits::default())?;
+        encode_diff(&report)
+    })())
+}
+
+#[cfg(feature = "tools")]
+fn decode_sanitize(payload: &[u8]) -> Outcome<SanitizePdfOptions> {
+    let mut reader = PayloadReader::new(payload);
+    if reader.u32()? != SANITIZE_MAGIC || reader.u32()? != SANITIZE_VERSION {
+        return Err(Failure::request("sanitize payload version is unsupported"));
+    }
+    let flags = reader.u32()?;
+    if flags & !63 != 0 {
+        return Err(Failure::request("sanitize payload has unknown flags"));
+    }
+    reader.finish()?;
+    Ok(SanitizePdfOptions {
+        invalidate_signatures: flags & 1 != 0,
+        strip_javascript: flags & 2 != 0,
+        strip_actions: flags & 4 != 0,
+        strip_attachments: flags & 8 != 0,
+        strip_metadata: flags & 16 != 0,
+        strip_hidden_text: flags & 32 != 0,
+    })
+}
+
+#[cfg(feature = "tools")]
+fn encode_sanitize(result: &SanitizedPdf) -> Outcome<Writer> {
+    let mut out = Writer::with_capacity(48_usize.saturating_add(result.bytes.len()));
+    out.u32(SANITIZE_MAGIC);
+    out.u32(SANITIZE_VERSION);
+    out.u64(result.stats.javascript_removed);
+    out.u64(result.stats.actions_removed);
+    out.u64(result.stats.attachments_removed);
+    out.u64(result.stats.metadata_removed);
+    out.u64(result.stats.hidden_text_ops_removed);
+    out.bytes(&result.bytes);
+    out.done()
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// `pdf_ptr` and `payload_ptr` must satisfy [`view`] for their lengths until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_sanitize(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    payload_ptr: *const u8,
+    payload_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let payload = unsafe { view(payload_ptr, payload_len) };
+    finish(pdf.and_then(|bytes| {
+        let options = decode_sanitize(payload?)?;
+        let result = sanitize_pdf(bytes, options, &Limits::default())?;
+        encode_sanitize(&result)
     }))
 }
 
@@ -2511,10 +3094,12 @@ mod tests {
             let crop_box = reader.rect();
             let rotate = reader.i32();
             let _: u32 = reader.u32();
+            let user_unit = reader.f64();
             PageInfo {
                 crop_box,
                 media_box,
                 rotate,
+                user_unit,
             }
         })
         .take(widen(page_count))
@@ -2598,11 +3183,13 @@ mod tests {
                     media_box: [0.0, 0.0, 612.0, 792.0],
                     crop_box: [10.5, 20.25, 600.0, 780.0],
                     rotate: 90,
+                    user_unit: 2.5,
                 },
                 PageInfo {
                     media_box: [-1.0, -2.0, 3.0, 4.0],
                     crop_box: [-1.0, -2.0, 3.0, 4.0],
                     rotate: -270,
+                    user_unit: 1.0,
                 },
             ],
             links: vec![

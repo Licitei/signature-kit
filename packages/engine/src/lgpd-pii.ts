@@ -29,6 +29,7 @@ export const PiiScanOptionsSchema = Schema.Struct({
   kinds: Schema.optional(Schema.Array(PiiKindSchema)),
   allowDigits: Schema.optional(Schema.Array(Schema.String)),
   paddingPt: Schema.optional(NonNegative),
+  includeBareCpf: Schema.optional(Schema.Boolean),
 });
 export type PiiScanOptions = (typeof PiiScanOptionsSchema)["Type"];
 
@@ -70,7 +71,7 @@ const columnSeparator = "\u001F";
 
 const onlyDigits = (value: string): string => value.replaceAll(/\D/g, "");
 
-const stripDocumentSeparators = (value: string): string => value.replaceAll(/[\s.\-/]/g, "");
+const stripDocumentSeparators = (value: string): string => value.replaceAll(/[\s.\-/–]/g, "");
 
 const digitAt = (digits: string, index: number): number => digits.charCodeAt(index) - 48;
 
@@ -101,31 +102,31 @@ export const isValidCpf = (value: string): boolean => {
 };
 
 export const isValidCnpj = (value: string): boolean => {
-  const digits = stripDocumentSeparators(value);
-  if (!/^\d{14}$/.test(digits)) {
+  const normalized = stripDocumentSeparators(value).toUpperCase();
+  if (!/^[0-9A-Z]{12}\d{2}$/.test(normalized)) {
     return false;
   }
-  if (/^(\d)\1{13}$/.test(digits)) {
+  if (/^([0-9A-Z])\1{13}$/.test(normalized)) {
     return false;
   }
   let sumFirst = 0;
   for (let i = 0; i < 12; i += 1) {
     const weight = cnpjWeightsFirst[i] ?? 0;
-    sumFirst += digitAt(digits, i) * weight;
+    sumFirst += digitAt(normalized, i) * weight;
   }
   const remFirst = sumFirst % 11;
   const checkFirst = remFirst < 2 ? 0 : 11 - remFirst;
-  if (checkFirst !== digitAt(digits, 12)) {
+  if (checkFirst !== digitAt(normalized, 12)) {
     return false;
   }
   let sumSecond = 0;
   for (let i = 0; i < 13; i += 1) {
     const weight = cnpjWeightsSecond[i] ?? 0;
-    sumSecond += digitAt(digits, i) * weight;
+    sumSecond += digitAt(normalized, i) * weight;
   }
   const remSecond = sumSecond % 11;
   const checkSecond = remSecond < 2 ? 0 : 11 - remSecond;
-  return checkSecond === digitAt(digits, 13);
+  return checkSecond === digitAt(normalized, 13);
 };
 
 const kindPriority = (kind: PiiKind): number =>
@@ -203,6 +204,12 @@ const isDigitBoundary = (text: string, start: number, end: number): boolean => {
   return !/\d/.test(before) && !/\d/.test(after);
 };
 
+const isAlnumBoundary = (text: string, start: number, end: number): boolean => {
+  const before = start > 0 ? text.charAt(start - 1) : "";
+  const after = end < text.length ? text.charAt(end) : "";
+  return !/[0-9A-Za-z]/.test(before) && !/[0-9A-Za-z]/.test(after);
+};
+
 const hasKeywordBefore = (text: string, start: number, pattern: RegExp): boolean => {
   const prefix = text.slice(Math.max(0, start - 28), start);
   return pattern.test(prefix);
@@ -213,7 +220,7 @@ const detectCnpjCandidates = (
   allowSet: ReadonlySet<string>,
 ): ReadonlyArray<CandidateMatch> => {
   const out: Array<CandidateMatch> = [];
-  const regex = /\d{2}[\s.]?\d{3}[\s.]?\d{3}[\s/]?\d{4}[\s\-–]?\d{2}/g;
+  const regex = /[0-9A-Z]{2}[\s.]?[0-9A-Z]{3}[\s.]?[0-9A-Z]{3}[\s/]?[0-9A-Z]{4}[\s\-–]?\d{2}/gi;
   for (const match of lineText.matchAll(regex)) {
     const raw = match[0];
     const start = match.index;
@@ -221,21 +228,25 @@ const detectCnpjCandidates = (
       continue;
     }
     const end = start + raw.length;
-    if (!isDigitBoundary(lineText, start, end)) {
+    if (!isAlnumBoundary(lineText, start, end)) {
       continue;
     }
-    const digits = onlyDigits(raw);
-    if (!isValidCnpj(digits) || isAllowlisted(digits, allowSet)) {
+    const normalized = stripDocumentSeparators(raw).toUpperCase();
+    if (!isValidCnpj(normalized) || isAllowlisted(normalized, allowSet)) {
       continue;
     }
+    const hasLetters = /[A-Z]/.test(normalized);
     const formatted = /[./\-–]/.test(raw);
     const labeled = hasKeywordBefore(lineText, start, /\bcnpj\b[\s:./\-–º°n]*$/i);
+    if (hasLetters && !formatted && !labeled) {
+      continue;
+    }
     const confidence = formatted || labeled ? 0.99 : 0.9;
     out.push({
       kind: "cnpj",
       start,
       end,
-      maskedPreview: maskCnpj(digits),
+      maskedPreview: maskCnpj(normalized),
       confidence,
     });
   }
@@ -245,6 +256,7 @@ const detectCnpjCandidates = (
 const detectCpfCandidates = (
   lineText: string,
   allowSet: ReadonlySet<string>,
+  includeBareCpf: boolean,
 ): ReadonlyArray<CandidateMatch> => {
   const out: Array<CandidateMatch> = [];
   const regex = /\d{3}[\s.]?\d{3}[\s.]?\d{3}[\s\-–]?\d{2}/g;
@@ -264,7 +276,7 @@ const detectCpfCandidates = (
     }
     const formatted = /[.\-–]/.test(raw);
     const labeled = hasKeywordBefore(lineText, start, /\bcpf\b[\s:./\-–º°n]*$/i);
-    if (!formatted && !labeled) {
+    if (!formatted && !labeled && !includeBareCpf) {
       continue;
     }
     out.push({
@@ -272,7 +284,7 @@ const detectCpfCandidates = (
       start,
       end,
       maskedPreview: maskCpf(digits),
-      confidence: formatted && labeled ? 0.99 : formatted ? 0.97 : 0.94,
+      confidence: formatted && labeled ? 0.99 : formatted ? 0.97 : labeled ? 0.94 : 0.88,
     });
   }
   return out;
@@ -426,10 +438,11 @@ const detectCandidatesForKind = (
   kind: PiiKind,
   lineText: string,
   allowSet: ReadonlySet<string>,
+  includeBareCpf: boolean,
 ): ReadonlyArray<CandidateMatch> =>
   Match.value(kind).pipe(
     Match.when("cnpj", () => detectCnpjCandidates(lineText, allowSet)),
-    Match.when("cpf", () => detectCpfCandidates(lineText, allowSet)),
+    Match.when("cpf", () => detectCpfCandidates(lineText, allowSet, includeBareCpf)),
     Match.when("email", () => detectEmailCandidates(lineText)),
     Match.when("phone", () => detectPhoneCandidates(lineText, allowSet)),
     Match.when("rg", () => detectRgCandidates(lineText, allowSet)),
@@ -643,6 +656,7 @@ const scanIndexedPageWords = (
   enabledKinds: ReadonlyArray<PiiKind>,
   allowSet: ReadonlySet<string>,
   paddingPt: number,
+  includeBareCpf: boolean,
 ): ReadonlyArray<PiiFinding> => {
   const lines = groupWordsIntoLines(words);
   const findings: Array<PiiFinding> = [];
@@ -650,7 +664,7 @@ const scanIndexedPageWords = (
     const { text: lineText, segments } = buildLineText(lineWords);
     const candidates: Array<CandidateMatch> = [];
     for (const kind of enabledKinds) {
-      candidates.push(...detectCandidatesForKind(kind, lineText, allowSet));
+      candidates.push(...detectCandidatesForKind(kind, lineText, allowSet, includeBareCpf));
     }
     const winners = resolveOverlaps(candidates);
     for (const winner of winners) {
@@ -695,20 +709,27 @@ const scanIndexedPageWords = (
 
 const resolveScanConfig = (options: PiiScanOptions | undefined) => {
   const enabledKinds = options?.kinds !== undefined ? [...new Set(options.kinds)] : allKinds;
-  const allowSet = new Set(
-    (options?.allowDigits ?? [])
-      .map((entry) => onlyDigits(entry))
-      .filter((digits) => digits.length > 0),
-  );
+  const allowSet = new Set<string>();
+  for (const entry of options?.allowDigits ?? []) {
+    const digits = onlyDigits(entry);
+    if (digits.length > 0) {
+      allowSet.add(digits);
+    }
+    const alnum = stripDocumentSeparators(entry).toUpperCase();
+    if (/^[0-9A-Z]+$/.test(alnum) && alnum.length > 0) {
+      allowSet.add(alnum);
+    }
+  }
   const paddingPt = options?.paddingPt ?? defaultPaddingPt;
-  return { enabledKinds, allowSet, paddingPt };
+  const includeBareCpf = options?.includeBareCpf === true;
+  return { enabledKinds, allowSet, paddingPt, includeBareCpf };
 };
 
 export const scanPlacementContextForPii = (
   context: PlacementContext,
   options?: PiiScanOptions,
 ): ReadonlyArray<PiiFinding> => {
-  const { enabledKinds, allowSet, paddingPt } = resolveScanConfig(options);
+  const { enabledKinds, allowSet, paddingPt, includeBareCpf } = resolveScanConfig(options);
   if (enabledKinds.length === 0 || context.text.length === 0) {
     return [];
   }
@@ -754,6 +775,7 @@ export const scanPlacementContextForPii = (
         enabledKinds,
         allowSet,
         paddingPt,
+        includeBareCpf,
       ),
     );
   }
@@ -765,7 +787,7 @@ export const scanOcrPagesForPii = (
   ocrPages: ReadonlyArray<OcrPageResult>,
   options?: PiiScanOptions,
 ): ReadonlyArray<PiiFinding> => {
-  const { enabledKinds, allowSet, paddingPt } = resolveScanConfig(options);
+  const { enabledKinds, allowSet, paddingPt, includeBareCpf } = resolveScanConfig(options);
   if (enabledKinds.length === 0 || ocrPages.length === 0) {
     return [];
   }
@@ -784,7 +806,7 @@ export const scanOcrPagesForPii = (
       if (word === undefined || word.text.trim().length === 0) {
         continue;
       }
-      const rect = normalizeRect(normalizedBoxToPdfRect(resolved, word.box));
+      const rect = normalizeRect(normalizedBoxToPdfRect(resolved, word.box, ocrPage.orientation));
       indexedWords.push({
         wordIndex: i,
         text: word.text,
@@ -801,6 +823,7 @@ export const scanOcrPagesForPii = (
         enabledKinds,
         allowSet,
         paddingPt,
+        includeBareCpf,
       ),
     );
   }

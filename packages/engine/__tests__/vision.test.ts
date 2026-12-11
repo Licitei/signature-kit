@@ -304,6 +304,41 @@ describe("normalizedBoxToPdfRect", () => {
     expect(rect[1]).toBeCloseTo(842 * 0.6, 4);
     expect(rect[3]).toBeCloseTo(842 * 0.8, 4);
   });
+
+  it("respects ocrPage.orientation (0, 90, 180, 270) in mergeOcrIntoPlacementContext", () => {
+    const orientations: ReadonlyArray<PageOrientation> = [0, 90, 180, 270];
+    const box: NormalizedBox = [0.1, 0.2, 0.3, 0.4];
+    for (const pageRotate of orientations) {
+      const page = pageAt(0, {
+        mediaBox: [0, 0, 612, 792],
+        cropBox: [20, 30, 580, 750],
+        rotate: pageRotate,
+      });
+      for (const orientation of orientations) {
+        const context: PlacementContext = {
+          ...emptyContext([page]),
+          images: [{ page: 0, rect: [20, 30, 580, 750] }],
+        };
+        const merged = mergeOcrIntoPlacementContext(context, [
+          {
+            pageIndex: 0,
+            orientation,
+            words: [{ text: "ASSINATURA", box, confidence: 0.99 }],
+          },
+        ]);
+        const expected = normalizedBoxToPdfRect(
+          { ...page, rotate: (page.rotate + orientation) % 360 },
+          box,
+        );
+        const actual = merged.text[0]?.rect;
+        expect(actual).toBeDefined();
+        expect(actual?.[0]).toBeCloseTo(expected[0], 4);
+        expect(actual?.[1]).toBeCloseTo(expected[1], 4);
+        expect(actual?.[2]).toBeCloseTo(expected[2], 4);
+        expect(actual?.[3]).toBeCloseTo(expected[3], 4);
+      }
+    }
+  });
 });
 
 describe("OCR and Vision bridges into autoPlace", () => {

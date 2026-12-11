@@ -258,9 +258,17 @@ export type A1OpenInput = (typeof A1OpenInputSchema)["Type"];
 
 export const PageIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const PdfBox = Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]);
+const PositiveFinite = Schema.Finite.check(Schema.isGreaterThan(0));
 export const PdfInspection = Schema.Struct({
   pageCount: PageIndex,
-  pages: Schema.Array(Schema.Struct({ mediaBox: PdfBox, cropBox: PdfBox, rotate: Schema.Int })),
+  pages: Schema.Array(
+    Schema.Struct({
+      mediaBox: PdfBox,
+      cropBox: PdfBox,
+      rotate: Schema.Int,
+      userUnit: Schema.optional(PositiveFinite),
+    }),
+  ),
 });
 export type PdfInspection = (typeof PdfInspection)["Type"];
 

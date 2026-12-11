@@ -64,6 +64,11 @@ describe("lgpd-pii mathematical validation", () => {
     expect(isValidCnpj("11.111.111/1111-11")).toBe(false);
     expect(isValidCnpj("1122233300018")).toBe(false);
     expect(isValidCnpj("11.222.333/0001-8x")).toBe(false);
+    expect(isValidCnpj("12.ABC.345/01DE-35")).toBe(true);
+    expect(isValidCnpj("12abc34501de35")).toBe(true);
+    expect(isValidCnpj("12.ABC.345/01DE-36")).toBe(false);
+    expect(isValidCnpj("12.ABC.345/01DE-3A")).toBe(false);
+    expect(isValidCnpj("AA.AAA.AAA/AAAA-AA")).toBe(false);
   });
 });
 
@@ -244,5 +249,36 @@ describe("lgpd-pii detection, masking, allowlisting, and redaction conversion", 
     );
     const onlyEmail = scanPlacementContextForPii(context, { kinds: ["email"] });
     expect(onlyEmail.map((finding) => finding.kind)).toEqual(["email"]);
+  });
+
+  it("detects 2026 alphanumeric CNPJs and supports allowlisting and optional bare 11-digit CPFs", () => {
+    const context = makeContext(
+      [a4],
+      [
+        {
+          page: 0,
+          rect: [40, 740, 500, 754],
+          text: "Fornecedor 12.ABC.345/01DE-35 e filial CNPJ 12ABC34501DE35",
+        },
+        {
+          page: 0,
+          rect: [40, 700, 500, 714],
+          text: "Responsavel 52998224725 protocolo 12345678900 codigo 12ABC34501DE35",
+        },
+      ],
+    );
+
+    const defaultFindings = scanPlacementContextForPii(context, { paddingPt: 0 });
+    expect(defaultFindings.map((finding) => finding.kind)).toEqual(["cnpj", "cnpj"]);
+    expect(defaultFindings[0]?.maskedPreview).toBe("**.***.345/01DE-**");
+    expect(defaultFindings[1]?.maskedPreview).toBe("**.***.345/01DE-**");
+
+    const withBareCpf = scanPlacementContextForPii(context, {
+      paddingPt: 0,
+      includeBareCpf: true,
+      allowDigits: ["12.ABC.345/01DE-35"],
+    });
+    expect(withBareCpf.map((finding) => finding.kind)).toEqual(["cpf"]);
+    expect(withBareCpf[0]?.maskedPreview).toBe("***.982.247-**");
   });
 });

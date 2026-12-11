@@ -1,4 +1,4 @@
-import { Effect, Layer, Match, Ref, Schema, Semaphore } from "effect";
+import { Effect, Layer, Match, Redacted, Ref, Schema, Semaphore } from "effect";
 import type { Scope } from "effect";
 import {
   PdfCoreError,
@@ -13,6 +13,9 @@ import {
   PdfCoreBookRangeSchema,
   PdfCoreCreateOptionsSchema,
   PDF_CORE_DEFAULT_RENDER_SCALE,
+  PdfCoreDiffChangeKindSchema,
+  PdfCoreDiffOptionsSchema,
+  PdfCoreDiffReportSchema,
   PdfCoreDisplayListsSchema,
   PdfCoreDocumentOptionsSchema,
   PdfCoreDocumentSchema,
@@ -21,9 +24,18 @@ import {
   PdfCoreFieldNameFailureSchema,
   PdfCoreMergeOptionsSchema,
   PdfCoreMergeSourcesSchema,
+  PdfCoreOcrLayerOptionsSchema,
+  PdfCoreOcrLayerPagesSchema,
   PdfCoreOptimizeOptionsSchema,
+  PdfCoreOverlayOptionsSchema,
+  PdfCorePageDiffStatusSchema,
+  PdfCoreRedactionReportSchema,
+  PdfCoreRedactionRequestSchema,
+  PdfCoreSanitizeOptionsSchema,
+  PdfCoreSanitizeResultSchema,
   PdfCoreSplitOptionsSchema,
   PdfCoreSplitPlanSchema,
+  PdfCoreTargetSizeResultSchema,
   PdfCoreTransformOptionsSchema,
   PdfCoreTransformStepsSchema,
   PDF_CORE_MAX_LAZY_BYTES,
@@ -47,6 +59,8 @@ import type {
   PdfCoreBookPlan,
   PdfCoreBookRange,
   PdfCoreCreateOptions,
+  PdfCoreDiffOptions,
+  PdfCoreDiffReport,
   PdfCoreDisplayLists,
   PdfCoreDocument,
   PdfCoreDocumentOptions,
@@ -59,22 +73,31 @@ import type {
   PdfCoreLazyStats,
   PdfCoreMergeOptions,
   PdfCoreMergeSources,
+  PdfCoreOcrLayerOptions,
+  PdfCoreOcrLayerPages,
+  PdfCoreOptimizeOptions,
+  PdfCoreOptimizeResult,
+  PdfCoreOverlayOptions,
+  PdfCorePageDiagnostics,
+  PdfCorePageDiagnosticsOptions,
+  PdfCorePageNumberPosition,
+  PdfCorePngSize,
+  PdfCoreRedactionReport,
+  PdfCoreRedactionRequest,
+  PdfCoreRenderOptions,
+  PdfCoreSanitizeOptions,
+  PdfCoreSanitizeResult,
   PdfCoreSplitDocuments,
   PdfCoreSplitOptions,
   PdfCoreSplitPlan,
+  PdfCoreTables,
+  PdfCoreTablesOptions,
+  PdfCoreTargetSizeResult,
+  PdfCoreText,
+  PdfCoreTextOptions,
   PdfCoreTransformOptions,
   PdfCoreTransformStep,
   PdfCoreTransformSteps,
-  PdfCoreOptimizeOptions,
-  PdfCoreOptimizeResult,
-  PdfCorePageDiagnostics,
-  PdfCorePageDiagnosticsOptions,
-  PdfCorePngSize,
-  PdfCoreRenderOptions,
-  PdfCoreTables,
-  PdfCoreTablesOptions,
-  PdfCoreText,
-  PdfCoreTextOptions,
   PdfCoreWinAnsiFont,
 } from "./tool-schemas.js";
 import type { PayloadWriter } from "./signing-payload.js";
@@ -165,6 +188,37 @@ export type PdfCoreService = SigningPdfCoreService & {
     pdf: Uint8Array,
     options?: PdfCoreOptimizeOptions,
   ) => Effect.Effect<PdfCoreOptimizeResult, PdfCoreError>;
+  readonly optimizeToTargetSize: (
+    pdf: Uint8Array,
+    targetMaxBytes: number,
+    options?: PdfCoreOptimizeOptions,
+  ) => Effect.Effect<PdfCoreTargetSizeResult, PdfCoreError>;
+  readonly overlay: (
+    pdf: Uint8Array,
+    options: PdfCoreOverlayOptions,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError>;
+  readonly redact: (
+    pdf: Uint8Array,
+    request: PdfCoreRedactionRequest,
+  ) => Effect.Effect<PdfCoreRedactionReport, PdfCoreError>;
+  readonly embedOcrTextLayer: (
+    pdf: Uint8Array,
+    pages: PdfCoreOcrLayerPages,
+    options?: PdfCoreOcrLayerOptions,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError>;
+  readonly decryptPdf: (
+    pdf: Uint8Array,
+    password: Redacted.Redacted<string>,
+  ) => Effect.Effect<Uint8Array<ArrayBuffer>, PdfCoreError>;
+  readonly diffPdfs: (
+    left: Uint8Array,
+    right: Uint8Array,
+    options?: PdfCoreDiffOptions,
+  ) => Effect.Effect<PdfCoreDiffReport, PdfCoreError>;
+  readonly sanitizePdf: (
+    pdf: Uint8Array,
+    options?: PdfCoreSanitizeOptions,
+  ) => Effect.Effect<PdfCoreSanitizeResult, PdfCoreError>;
   readonly merge: (
     sources: PdfCoreMergeSources,
     options?: PdfCoreMergeOptions,
@@ -214,6 +268,45 @@ const OPTIMIZE_REQUEST_MAGIC = 0x524f_4450;
 const OPTIMIZE_RESULT_MAGIC = 0x4f50_4450;
 
 const OPTIMIZE_RESULT_HEADER = 8 + 24 * 8;
+
+const OPTIMIZE_TARGET_RESULT_HEADER = 40;
+
+const OVERLAY_MAGIC = 0x564f_4450;
+
+const OVERLAY_VERSION = 1;
+
+const REDACT_MAGIC = 0x4452_4450;
+
+const REDACT_VERSION = 1;
+
+const REDACT_RESULT_HEADER = 32;
+
+const OCR_LAYER_MAGIC = 0x5243_4450;
+
+const OCR_LAYER_VERSION = 1;
+
+const DIFF_MAGIC = 0x4644_4450;
+
+const DIFF_VERSION = 1;
+
+const SANITIZE_MAGIC = 0x4e53_4450;
+
+const SANITIZE_VERSION = 1;
+
+const SANITIZE_RESULT_HEADER = 48;
+
+const PAGE_NUMBER_POSITIONS = {
+  bottomCenter: 0,
+  bottomLeft: 1,
+  bottomRight: 2,
+  topCenter: 3,
+  topLeft: 4,
+  topRight: 5,
+} satisfies Record<PdfCorePageNumberPosition, number>;
+
+const TargetMaxBytesSchema = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+);
 
 const OPTIMIZE_INVALIDATE_SIGNATURES = 1;
 
@@ -267,11 +360,11 @@ const RENDER_PAGE_HEADER_BYTES = 56;
 
 const DOCUMENT_MAGIC = 0x4944_4450;
 
-const DOCUMENT_VERSION = 2;
+const DOCUMENT_VERSION = 3;
 
 const DOCUMENT_HEADER_BYTES = 32;
 
-const DOCUMENT_PAGE_RECORD_BYTES = 80;
+const DOCUMENT_PAGE_RECORD_BYTES = 88;
 
 const DOCUMENT_ANNOTATION_RECORD_BYTES = 72;
 
@@ -955,6 +1048,7 @@ export const makePdfCore = (
             rotate: view.getInt32(at + 64, true),
             ...ref(at + 68),
             annotationCount: view.getUint32(at + 76, true),
+            userUnit: view.getFloat64(at + 80, true),
           };
         });
         const annotationsAt = pagesAt + pageCount * DOCUMENT_PAGE_RECORD_BYTES;
@@ -1214,6 +1308,485 @@ export const makePdfCore = (
         "signature_kit.pdf.optimize_streams_recompressed": stats.streamsRecompressed,
       });
       return { bytes, stats };
+    });
+
+    const optimizeToTargetSize = Effect.fn(PdfCoreOperationValue.optimizeToTargetSize)(function* (
+      pdf: Uint8Array,
+      rawTargetMaxBytes: number,
+      rawOptions: PdfCoreOptimizeOptions = {},
+    ) {
+      const operation = PdfCoreOperationValue.optimizeToTargetSize;
+      const targetMaxBytes = yield* Schema.decodeUnknownEffect(TargetMaxBytesSchema)(
+        rawTargetMaxBytes,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.optimizeOptions)));
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreOptimizeOptionsSchema)(
+        rawOptions,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.optimizeOptions)));
+      const sanitize = options.sanitize ?? {};
+      const flags =
+        (options.invalidateSignatures === true ? OPTIMIZE_INVALIDATE_SIGNATURES : 0) |
+        (sanitize.info === true ? OPTIMIZE_REMOVE_INFO : 0) |
+        (sanitize.xmpMetadata === true ? OPTIMIZE_REMOVE_XMP : 0) |
+        (sanitize.pieceInfo === true ? OPTIMIZE_REMOVE_PIECE_INFO : 0) |
+        (sanitize.thumbnails === true ? OPTIMIZE_REMOVE_THUMBNAILS : 0) |
+        (sanitize.javascript === true ? OPTIMIZE_REMOVE_JAVASCRIPT : 0) |
+        (sanitize.embeddedFiles === true ? OPTIMIZE_REMOVE_EMBEDDED_FILES : 0);
+      const writer = payloadWriter();
+      writer.u32(OPTIMIZE_REQUEST_MAGIC);
+      writer.u32(3);
+      writer.u32(flags);
+      writer.u32(options.maxImageDpi ?? 0);
+      writer.u32(options.jpegQuality ?? 0);
+      writer.u64(targetMaxBytes);
+      const request = writer.finish();
+      const optimizeEntry = yield* requireExport(
+        operation,
+        core.pdf_core_optimize,
+        "The PDF core does not include optimization.",
+      );
+      const payload = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const requestInput = yield* copyIn(operation, request);
+          const block = yield* resultBlock(operation, () =>
+            optimizeEntry(input.pointer, pdf.byteLength, requestInput.pointer, request.byteLength),
+          );
+          return yield* payloadBytes(operation, block);
+        }),
+      );
+      const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+      if (
+        payload.byteLength < OPTIMIZE_TARGET_RESULT_HEADER ||
+        view.getUint32(0, true) !== OPTIMIZE_RESULT_MAGIC ||
+        view.getUint32(4, true) !== 2
+      ) {
+        return yield* unsupportedFormat(operation);
+      }
+      const u64 = (at: number): number =>
+        view.getUint32(at, true) + view.getUint32(at + 4, true) * 0x1_0000_0000;
+      const appliedDpi = view.getUint32(12, true);
+      const appliedQuality = view.getUint32(16, true);
+      return yield* Schema.decodeUnknownEffect(PdfCoreTargetSizeResultSchema)({
+        achieved: view.getUint32(8, true) !== 0,
+        ...(appliedDpi === 0 ? {} : { appliedDpi }),
+        ...(appliedQuality === 0 ? {} : { appliedQuality }),
+        originalBytes: u64(24),
+        finalBytes: u64(32),
+        bytes: payload.slice(OPTIMIZE_TARGET_RESULT_HEADER),
+      }).pipe(
+        Effect.mapError(
+          malformedResult(
+            operation,
+            PdfCoreSchemaNameValue.targetSizeResult,
+            "The PDF core returned an invalid target-size optimization result.",
+          ),
+        ),
+      );
+    });
+
+    const overlay = Effect.fn(PdfCoreOperationValue.overlay)(function* (
+      pdf: Uint8Array,
+      rawOptions: PdfCoreOverlayOptions,
+    ) {
+      const operation = PdfCoreOperationValue.overlay;
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreOverlayOptionsSchema)(
+        rawOptions,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.overlayOptions)));
+      const entry = yield* requireExport(
+        operation,
+        core.pdf_core_overlay,
+        "The PDF core does not include page overlays.",
+      );
+      const writer = payloadWriter();
+      writer.u32(OVERLAY_MAGIC);
+      writer.u32(OVERLAY_VERSION);
+      writer.u32(
+        (options.invalidateSignatures === true ? 1 : 0) |
+          (options.pageNumbers === undefined ? 0 : 2) |
+          (options.watermark === undefined ? 0 : 4),
+      );
+      if (options.pageNumbers !== undefined) {
+        const pn = options.pageNumbers;
+        const color = pn.color ?? { red: 0.2, green: 0.2, blue: 0.2 };
+        writer.u32(
+          (pn.bold === true ? 1 : 0) |
+            (pn.skipFirstPage === true ? 2 : 0) |
+            (pn.pages === undefined ? 0 : 4),
+        );
+        writer.u32(PAGE_NUMBER_POSITIONS[pn.position ?? "bottomCenter"]);
+        writer.u32(pn.startPage ?? 1);
+        writer.f64(pn.fontSize ?? 10);
+        writer.f64(pn.margin ?? 24);
+        writer.f64(pn.opacity ?? 1);
+        writer.f64(color.red);
+        writer.f64(color.green);
+        writer.f64(color.blue);
+        writer.text(pn.format ?? "{page}/{total}");
+        if (pn.pages !== undefined) writeRanges(writer, pn.pages);
+      }
+      if (options.watermark !== undefined) {
+        const wm = options.watermark;
+        const color = wm.color ?? { red: 0.5, green: 0.5, blue: 0.5 };
+        writer.u32(
+          (wm.bold === false ? 0 : 1) |
+            (wm.tiled === true ? 2 : 0) |
+            (wm.layer === "behind" ? 4 : 0) |
+            (wm.fontSize === undefined ? 0 : 8) |
+            (wm.pages === undefined ? 0 : 16),
+        );
+        writer.f64(wm.angleDegrees ?? 45);
+        writer.f64(wm.opacity ?? 0.25);
+        writer.f64(wm.fontSize ?? 0);
+        writer.f64(color.red);
+        writer.f64(color.green);
+        writer.f64(color.blue);
+        writer.text(wm.text);
+        if (wm.pages !== undefined) writeRanges(writer, wm.pages);
+      }
+      const payload = writer.finish();
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const req = yield* copyIn(operation, payload);
+          const block = yield* resultBlock(operation, () =>
+            entry(input.pointer, pdf.byteLength, req.pointer, payload.byteLength),
+          );
+          return yield* payloadBytes(operation, block);
+        }),
+      );
+    });
+
+    const redact = Effect.fn(PdfCoreOperationValue.redact)(function* (
+      pdf: Uint8Array,
+      rawRequest: PdfCoreRedactionRequest,
+    ) {
+      const operation = PdfCoreOperationValue.redact;
+      const request = yield* Schema.decodeUnknownEffect(PdfCoreRedactionRequestSchema)(
+        rawRequest,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.redactionRequest)));
+      const entry = yield* requireExport(
+        operation,
+        core.pdf_core_redact,
+        "The PDF core does not include PDF redaction.",
+      );
+      const fillColor = request.fillColor ?? [0, 0, 0];
+      const writer = payloadWriter();
+      writer.u32(REDACT_MAGIC);
+      writer.u32(REDACT_VERSION);
+      writer.u32(
+        (request.invalidateSignatures === true ? 1 : 0) |
+          (request.stripMetadata === true ? 2 : 0) |
+          (request.label === undefined ? 0 : 4),
+      );
+      writer.f64(fillColor[0]);
+      writer.f64(fillColor[1]);
+      writer.f64(fillColor[2]);
+      if (request.label !== undefined) writer.text(request.label);
+      writer.u32(request.targets.length);
+      for (const target of request.targets) {
+        writer.u32(target.pageIndex);
+        writer.u32(target.rects.length);
+        for (const rect of target.rects) {
+          for (const edge of rect) writer.f64(edge);
+        }
+      }
+      const payload = writer.finish();
+      const result = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const req = yield* copyIn(operation, payload);
+          const block = yield* resultBlock(operation, () =>
+            entry(input.pointer, pdf.byteLength, req.pointer, payload.byteLength),
+          );
+          return yield* payloadBytes(operation, block);
+        }),
+      );
+      const view = new DataView(result.buffer, result.byteOffset, result.byteLength);
+      if (
+        result.byteLength < REDACT_RESULT_HEADER ||
+        view.getUint32(0, true) !== REDACT_MAGIC ||
+        view.getUint32(4, true) !== REDACT_VERSION
+      ) {
+        return yield* unsupportedFormat(operation);
+      }
+      const u64 = (at: number): number =>
+        view.getUint32(at, true) + view.getUint32(at + 4, true) * 0x1_0000_0000;
+      return yield* Schema.decodeUnknownEffect(PdfCoreRedactionReportSchema)({
+        redactedPages: u64(8),
+        redactedTextOps: u64(16),
+        redactedImageOps: u64(24),
+        bytes: result.slice(REDACT_RESULT_HEADER),
+      }).pipe(
+        Effect.mapError(
+          malformedResult(
+            operation,
+            PdfCoreSchemaNameValue.redactionReport,
+            "The PDF core returned an invalid redaction report.",
+          ),
+        ),
+      );
+    });
+
+    const embedOcrTextLayer = Effect.fn(PdfCoreOperationValue.embedOcrTextLayer)(function* (
+      pdf: Uint8Array,
+      rawPages: PdfCoreOcrLayerPages,
+      rawOptions: PdfCoreOcrLayerOptions = {},
+    ) {
+      const operation = PdfCoreOperationValue.embedOcrTextLayer;
+      const pages = yield* Schema.decodeUnknownEffect(PdfCoreOcrLayerPagesSchema)(rawPages).pipe(
+        Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.ocrLayerPages)),
+      );
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreOcrLayerOptionsSchema)(
+        rawOptions,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.ocrLayerOptions)));
+      const entry = yield* requireExport(
+        operation,
+        core.pdf_core_embed_ocr_text_layer,
+        "The PDF core does not include OCR text layer embedding.",
+      );
+      const writer = payloadWriter();
+      writer.u32(OCR_LAYER_MAGIC);
+      writer.u32(OCR_LAYER_VERSION);
+      writer.u32(options.invalidateSignatures === true ? 1 : 0);
+      writer.u32(pages.length);
+      for (const page of pages) {
+        writer.u32(page.pageIndex);
+        writer.u32(page.words.length);
+        for (const word of page.words) {
+          for (const edge of word.rect) writer.f64(edge);
+          writer.text(word.text);
+        }
+      }
+      const payload = writer.finish();
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const req = yield* copyIn(operation, payload);
+          const block = yield* resultBlock(operation, () =>
+            entry(input.pointer, pdf.byteLength, req.pointer, payload.byteLength),
+          );
+          return yield* payloadBytes(operation, block);
+        }),
+      );
+    });
+
+    const decryptPdf = Effect.fn(PdfCoreOperationValue.decryptPdf)(function* (
+      pdf: Uint8Array,
+      password: Redacted.Redacted<string>,
+    ) {
+      const operation = PdfCoreOperationValue.decryptPdf;
+      const entry = yield* requireExport(
+        operation,
+        core.pdf_core_decrypt,
+        "The PDF core does not include PDF decryption.",
+      );
+      const passwordBytes = utf8Encoder.encode(Redacted.value(password));
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const passInput = yield* copyIn(operation, passwordBytes);
+          const block = yield* resultBlock(operation, () =>
+            entry(input.pointer, pdf.byteLength, passInput.pointer, passwordBytes.byteLength),
+          ).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                passwordBytes.fill(0);
+                new Uint8Array(core.memory.buffer, passInput.pointer, passInput.length).fill(0);
+              }),
+            ),
+          );
+          return yield* payloadBytes(operation, block);
+        }),
+      );
+    });
+
+    const diffPdfs = Effect.fn(PdfCoreOperationValue.diffPdfs)(function* (
+      left: Uint8Array,
+      right: Uint8Array,
+      rawOptions: PdfCoreDiffOptions = {},
+    ) {
+      const operation = PdfCoreOperationValue.diffPdfs;
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreDiffOptionsSchema)(rawOptions).pipe(
+        Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.diffOptions)),
+      );
+      const entry = yield* requireExport(
+        operation,
+        core.pdf_core_diff,
+        "The PDF core does not include PDF diffing.",
+      );
+      const writer = payloadWriter();
+      writer.u32(DIFF_MAGIC);
+      writer.u32(DIFF_VERSION);
+      writer.u32(options.checkVisual === false ? 0 : 1);
+      writer.u32(options.pixelTolerance ?? 12);
+      writer.f64(options.renderScale ?? 1);
+      const payload = writer.finish();
+      const result = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const leftInput = yield* copyIn(operation, left);
+          const rightInput = yield* copyIn(operation, right);
+          const req = yield* copyIn(operation, payload);
+          const block = yield* resultBlock(operation, () =>
+            entry(
+              leftInput.pointer,
+              left.byteLength,
+              rightInput.pointer,
+              right.byteLength,
+              req.pointer,
+              payload.byteLength,
+            ),
+          );
+          return yield* payloadBytes(operation, block);
+        }),
+      );
+      const view = new DataView(result.buffer, result.byteOffset, result.byteLength);
+      if (
+        result.byteLength < 24 ||
+        view.getUint32(0, true) !== DIFF_MAGIC ||
+        view.getUint32(4, true) !== DIFF_VERSION
+      ) {
+        return yield* unsupportedFormat(operation);
+      }
+      const identical = view.getUint32(8, true) !== 0;
+      const leftPages = view.getUint32(12, true);
+      const rightPages = view.getUint32(16, true);
+      const pageCount = view.getUint32(20, true);
+      let cursor = 24;
+      const pages = [];
+      for (let i = 0; i < pageCount; i += 1) {
+        if (cursor + 20 > result.byteLength) return yield* unsupportedFormat(operation);
+        const pageIndex = view.getUint32(cursor, true);
+        const status = PdfCorePageDiffStatusSchema.literals[view.getUint32(cursor + 4, true)];
+        const visualDiffRatio = view.getFloat64(cursor + 8, true);
+        const regionCount = view.getUint32(cursor + 16, true);
+        cursor += 20;
+        if (cursor + regionCount * 32 + 4 > result.byteLength) {
+          return yield* unsupportedFormat(operation);
+        }
+        const changedRegions = [];
+        for (let r = 0; r < regionCount; r += 1) {
+          changedRegions.push([
+            view.getFloat64(cursor, true),
+            view.getFloat64(cursor + 8, true),
+            view.getFloat64(cursor + 16, true),
+            view.getFloat64(cursor + 24, true),
+          ]);
+          cursor += 32;
+        }
+        const changeCount = view.getUint32(cursor, true);
+        cursor += 4;
+        const textChanges = [];
+        for (let c = 0; c < changeCount; c += 1) {
+          if (cursor + 8 > result.byteLength) return yield* unsupportedFormat(operation);
+          const kind = PdfCoreDiffChangeKindSchema.literals[view.getUint32(cursor, true)];
+          const changeFlags = view.getUint32(cursor + 4, true);
+          cursor += 8;
+          let leftText: string | undefined;
+          let rightText: string | undefined;
+          if ((changeFlags & 2) !== 0) {
+            if (cursor + 4 > result.byteLength) return yield* unsupportedFormat(operation);
+            const len = view.getUint32(cursor, true);
+            cursor += 4;
+            if (cursor + len > result.byteLength) return yield* unsupportedFormat(operation);
+            leftText = utf8.decode(result.subarray(cursor, cursor + len));
+            cursor += len;
+          }
+          if ((changeFlags & 4) !== 0) {
+            if (cursor + 4 > result.byteLength) return yield* unsupportedFormat(operation);
+            const len = view.getUint32(cursor, true);
+            cursor += 4;
+            if (cursor + len > result.byteLength) return yield* unsupportedFormat(operation);
+            rightText = utf8.decode(result.subarray(cursor, cursor + len));
+            cursor += len;
+          }
+          textChanges.push({
+            kind,
+            hasNumericChange: (changeFlags & 1) !== 0,
+            ...(leftText === undefined ? {} : { leftText }),
+            ...(rightText === undefined ? {} : { rightText }),
+          });
+        }
+        pages.push({ pageIndex, status, visualDiffRatio, changedRegions, textChanges });
+      }
+      return yield* Schema.decodeUnknownEffect(PdfCoreDiffReportSchema)({
+        identical,
+        leftPages,
+        rightPages,
+        pages,
+      }).pipe(
+        Effect.mapError(
+          malformedResult(
+            operation,
+            PdfCoreSchemaNameValue.diffReport,
+            "The PDF core returned an invalid diff report.",
+          ),
+        ),
+      );
+    });
+
+    const sanitizePdf = Effect.fn(PdfCoreOperationValue.sanitizePdf)(function* (
+      pdf: Uint8Array,
+      rawOptions: PdfCoreSanitizeOptions = {},
+    ) {
+      const operation = PdfCoreOperationValue.sanitizePdf;
+      const options = yield* Schema.decodeUnknownEffect(PdfCoreSanitizeOptionsSchema)(
+        rawOptions,
+      ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.sanitizeOptions)));
+      const entry = yield* requireExport(
+        operation,
+        core.pdf_core_sanitize,
+        "The PDF core does not include PDF sanitization.",
+      );
+      const flags =
+        (options.invalidateSignatures === true ? 1 : 0) |
+        (options.stripJavascript === false ? 0 : 2) |
+        (options.stripActions === false ? 0 : 4) |
+        (options.stripAttachments === false ? 0 : 8) |
+        (options.stripMetadata === true ? 16 : 0) |
+        (options.stripHiddenText === true ? 32 : 0);
+      const writer = payloadWriter();
+      writer.u32(SANITIZE_MAGIC);
+      writer.u32(SANITIZE_VERSION);
+      writer.u32(flags);
+      const payload = writer.finish();
+      const result = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const req = yield* copyIn(operation, payload);
+          const block = yield* resultBlock(operation, () =>
+            entry(input.pointer, pdf.byteLength, req.pointer, payload.byteLength),
+          );
+          return yield* payloadBytes(operation, block);
+        }),
+      );
+      const view = new DataView(result.buffer, result.byteOffset, result.byteLength);
+      if (
+        result.byteLength < SANITIZE_RESULT_HEADER ||
+        view.getUint32(0, true) !== SANITIZE_MAGIC ||
+        view.getUint32(4, true) !== SANITIZE_VERSION
+      ) {
+        return yield* unsupportedFormat(operation);
+      }
+      const u64 = (at: number): number =>
+        view.getUint32(at, true) + view.getUint32(at + 4, true) * 0x1_0000_0000;
+      return yield* Schema.decodeUnknownEffect(PdfCoreSanitizeResultSchema)({
+        bytes: result.slice(SANITIZE_RESULT_HEADER),
+        stats: {
+          javascriptRemoved: u64(8),
+          actionsRemoved: u64(16),
+          attachmentsRemoved: u64(24),
+          metadataRemoved: u64(32),
+          hiddenTextOpsRemoved: u64(40),
+        },
+      }).pipe(
+        Effect.mapError(
+          malformedResult(
+            operation,
+            PdfCoreSchemaNameValue.sanitizeResult,
+            "The PDF core returned an invalid sanitize result.",
+          ),
+        ),
+      );
     });
 
     const merge = Effect.fn(PdfCoreOperationValue.merge)(function* (
@@ -2181,6 +2754,13 @@ export const makePdfCore = (
       document,
       edit,
       optimize,
+      optimizeToTargetSize,
+      overlay,
+      redact,
+      embedOcrTextLayer,
+      decryptPdf,
+      diffPdfs,
+      sanitizePdf,
       merge,
       transform,
       split,

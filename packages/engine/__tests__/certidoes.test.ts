@@ -267,4 +267,33 @@ describe("certidoes classification and metadata extraction", () => {
       }),
     ).toBe("CND_Federal_PGFN_12345678000199_val_2026-12-31.pdf");
   });
+
+  it.effect("extracts and validates 2026 alphanumeric CNPJs in certidoes", () =>
+    Effect.gen(function* () {
+      const analysis = analyzeCertidaoText(
+        `REPÚBLICA FEDERATIVA DO BRASIL
+         CADASTRO NACIONAL DA PESSOA JURÍDICA
+         COMPROVANTE DE INSCRIÇÃO E DE SITUAÇÃO CADASTRAL
+         NÚMERO DE INSCRIÇÃO: 12.ABC.345/01DE-35
+         SITUAÇÃO CADASTRAL: ATIVA
+         Data da consulta: 15/07/2026`,
+        { referenceDate: "2026-07-15" },
+      );
+      yield* Schema.decodeUnknownEffect(CertidaoAnalysisSchema)(analysis);
+      expect(analysis.kind).toBe("cartaoCnpj");
+      expect(analysis.cnpj).toBe("12ABC34501DE35");
+      expect(analysis.suggestedFilename).toBe("Cartao_CNPJ_12ABC34501DE35_em_2026-07-15.pdf");
+
+      const labeled = analyzeCertidaoText(
+        `PROCURADORIA-GERAL DA FAZENDA NACIONAL
+         CERTIDÃO NEGATIVA DE DÉBITOS RELATIVOS AOS TRIBUTOS FEDERAIS E À DÍVIDA ATIVA DA UNIÃO
+         CNPJ: 12abc34501de35
+         Válida até 31/12/2026`,
+        { referenceDate: "2026-07-15" },
+      );
+      yield* Schema.decodeUnknownEffect(CertidaoAnalysisSchema)(labeled);
+      expect(labeled.cnpj).toBe("12ABC34501DE35");
+      expect(labeled.suggestedFilename).toBe("CND_Federal_PGFN_12ABC34501DE35_val_2026-12-31.pdf");
+    }),
+  );
 });

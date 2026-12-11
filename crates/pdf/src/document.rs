@@ -464,7 +464,11 @@ impl<'data> Document<'data> {
                     "book index requires page-local resources",
                 ));
             }
-            visit(reference, dict, &self.page_info(&inherited.merged(dict))?)
+            visit(
+                reference,
+                dict,
+                &self.page_info(dict, &inherited.merged(dict))?,
+            )
         })
     }
 
@@ -950,7 +954,7 @@ impl<'data> Document<'data> {
             dict: dict.clone(),
             resources,
             resources_ref,
-            info: self.page_info(&merged)?,
+            info: self.page_info(dict, &merged)?,
         })
     }
 
@@ -1019,7 +1023,7 @@ impl<'data> Document<'data> {
         Ok(out)
     }
 
-    fn page_info(&self, inherited: &Inherited) -> Outcome<PageInfo> {
+    fn page_info(&self, dict: &Dict, inherited: &Inherited) -> Outcome<PageInfo> {
         let valid = |rect: [f64; 4]| rect[2] > rect[0] && rect[3] > rect[1];
         let media_box = match &inherited.media_box {
             Some(object) => self.rect(object)?.filter(|rect| valid(*rect)),
@@ -1045,10 +1049,18 @@ impl<'data> Document<'data> {
             None => None,
         }
         .map_or(0_i32, normalize_rotation);
+        let user_unit = match dict.get(b"UserUnit") {
+            Some(object) => lenient(self.follow(object))?
+                .and_then(|value| value.as_number())
+                .filter(|value| value.is_finite() && *value > 0.0_f64),
+            None => None,
+        }
+        .unwrap_or(1.0_f64);
         Ok(PageInfo {
             crop_box,
             media_box,
             rotate,
+            user_unit,
         })
     }
 
@@ -3343,6 +3355,46 @@ mod tests {
         assert_eq!(page_info_with("/Rotate 90.5").rotate, 0_i32);
         assert_eq!(page_info_with("/Rotate /Foo").rotate, 0_i32);
         assert_eq!(page_info_with("").rotate, 0_i32);
+    }
+
+    #[test]
+    fn user_unit_defaults_to_one_and_reads_positive_finite_values() {
+        assert_eq!(page_info_with("").user_unit.to_bits(), 1.0_f64.to_bits());
+        assert_eq!(
+            page_info_with("/UserUnit 2.5").user_unit.to_bits(),
+            2.5_f64.to_bits()
+        );
+        assert_eq!(
+            page_info_with("/UserUnit 10").user_unit.to_bits(),
+            10.0_f64.to_bits()
+        );
+        assert_eq!(
+            page_info_with("/UserUnit 0").user_unit.to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            page_info_with("/UserUnit -3").user_unit.to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            page_info_with("/UserUnit /Bad").user_unit.to_bits(),
+            1.0_f64.to_bits()
+        );
+        let objects = vec![
+            (1, CATALOG.to_owned()),
+            (2, PAGES.to_owned()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /UserUnit 4 0 R >>".to_owned(),
+            ),
+            (4, "3.25".to_owned()),
+        ];
+        let bytes = build_classic(&objects, "", 0).bytes;
+        let document = open(&bytes);
+        assert_eq!(
+            document.pages().unwrap()[0].info.user_unit.to_bits(),
+            3.25_f64.to_bits()
+        );
     }
 
     #[test]

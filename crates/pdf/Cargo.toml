@@ -15,6 +15,10 @@ publish = false
 crate-type = ["rlib"]
 path = "src/lib.rs"
 
+[features]
+default = ["tools"]
+tools = []
+
 [dependencies]
 signature-kit-crypto = { path = "../crypto" }
 signature-kit-font = { path = "../font" }
