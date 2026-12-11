@@ -523,6 +523,21 @@ pub(crate) fn inflate_prefix(data: &[u8], len: usize) -> Outcome<Vec<u8>> {
     inflate_with(data, len, OutputLimit::Truncate)
 }
 
+#[expect(
+    clippy::missing_errors_doc,
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across the internal Rust boundary"
+)]
+pub fn raw_decompress(data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
+    if data == [0x03, 0x00] || data == [0x01, 0x00, 0x00, 0xff, 0xff] {
+        return Ok(Vec::new());
+    }
+    let mut wrapped = Vec::with_capacity(data.len().saturating_add(2));
+    wrapped.extend_from_slice(&[0x78, 0x9c]);
+    wrapped.extend_from_slice(data);
+    inflate(&wrapped, max_output)
+}
+
 fn presize(out: &mut Vec<u8>, consumed: usize, total: usize, max: usize) {
     let spare = out.capacity().saturating_sub(out.len());
     if consumed == 0 || spare >= out.len() >> 2_i32 {

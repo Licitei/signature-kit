@@ -117,6 +117,7 @@ const viewerHandlers = Effect.gen(function* () {
     PdfOptimize: ({ revision, options }) => pdf.optimize(revision, options),
     PdfTransform: ({ revision, steps, options }) => pdf.transform(revision, steps, options),
     PdfSplit: ({ revision, plan, options }) => pdf.split(revision, plan, options),
+    ZipExtract: ({ bytes, limits }) => pdf.extractZip(bytes, limits),
   } satisfies ViewerHandlers;
 });
 

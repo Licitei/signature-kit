@@ -27,6 +27,7 @@ import type {
   A1OpenInput,
   A1SessionBinding,
   DocumentOpenOptions,
+  DocumentsExportZipOptions,
   BatchEvent,
   BatchItemIds,
   BatchPrepareInput,
@@ -61,6 +62,9 @@ import type {
   ValidationError,
   ValidationOptions,
   ValidationReport,
+  ZipExportEntry,
+  ZipExtractedEntry,
+  ZipLimits,
 } from "@signature-kit/engine/rpc";
 
 export class LocalClient extends Context.Service<
@@ -74,6 +78,14 @@ export class LocalClient extends Context.Service<
     ) => Effect.Effect<RevisionRef, LocalError>;
     readonly documentDigest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
     readonly exportDocument: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+    readonly exportZip: (
+      entries: ReadonlyArray<ZipExportEntry>,
+      options?: DocumentsExportZipOptions,
+    ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+    readonly extractZip: (
+      bytes: Uint8Array,
+      limits?: ZipLimits,
+    ) => Effect.Effect<ReadonlyArray<ZipExtractedEntry>, LocalError>;
     readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
     readonly composePdf: (input: PdfComposeInput) => Effect.Effect<RevisionRef, LocalError>;
     readonly inspectPdf: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
@@ -281,6 +293,10 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
               ),
             documentDigest: (revision) => call(() => rpc.DocumentsDigest({ revision })),
             exportDocument: (handle) => call(() => rpc.DocumentsExport({ handle })),
+            exportZip: (entries, options) =>
+              call(() => rpc.DocumentsExportZip({ entries, ...options })),
+            extractZip: (bytes, limits) =>
+              call(() => rpc.ZipExtract({ bytes: new Uint8Array(bytes), limits })),
             releaseDocument: (handle) => call(() => rpc.DocumentsRelease({ handle })),
             composePdf: (input) => call(() => rpc.PdfCompose(input)),
             inspectPdf: (handle) => call(() => rpc.PdfInspect({ handle })),

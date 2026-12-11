@@ -1,14 +1,13 @@
 use crate::crc32::crc32;
 use crate::error::{ZipError, ZipErrorCode, ZipResult};
 use crate::flate::inflate_raw;
-use crate::path::{fold_entry_key, validate_archive_path};
+use crate::path::{fold_entry_key, insert_sorted_unique, validate_archive_path};
 use crate::time::DosDateTime;
 use crate::write::{
     CDFH_FIXED_SIZE, CDFH_SIGNATURE, CompressionMethod, EOCD_FIXED_SIZE, EOCD_SIGNATURE, FLAG_UTF8,
     LFH_FIXED_SIZE, LFH_SIGNATURE, ZIP64_EOCD_BODY_SIZE, ZIP64_EOCD_SIGNATURE, ZIP64_EOCD_SIZE,
     ZIP64_EXTRA_ID, ZIP64_LOCATOR_SIGNATURE, ZIP64_LOCATOR_SIZE,
 };
-use alloc::collections::BTreeSet;
 use core::str;
 
 const MAX_EOCD_COMMENT_LEN: usize = 0xFFFF;
@@ -187,16 +186,19 @@ impl<'data> ZipArchive<'data> {
             .find(|(_, entry)| entry.name == name)
     }
 
-    fn extract_entry(&self, entry: &ZipEntryMeta, remaining_budget: u64) -> ZipResult<Vec<u8>> {
+    fn extract_entry<F>(
+        &self,
+        entry: &ZipEntryMeta,
+        remaining_budget: u64,
+        decode_raw: &mut F,
+    ) -> ZipResult<Vec<u8>>
+    where
+        F: FnMut(&[u8], usize) -> ZipResult<Vec<u8>>,
+    {
         let payload = self
             .data
             .get(entry.data_start..entry.data_end)
-            .ok_or_else(|| {
-                ZipError::new(
-                    ZipErrorCode::TruncatedArchive,
-                    "entry payload extends past archive bounds",
-                )
-            })?;
+            .ok_or_else(|| ZipError::new(ZipErrorCode::TruncatedArchive, "truncated archive"))?;
         let allowed_u64 = entry
             .uncompressed_size
             .min(self.limits.max_entry_uncompressed_bytes)
@@ -204,14 +206,11 @@ impl<'data> ZipArchive<'data> {
         if entry.uncompressed_size > allowed_u64 {
             return Err(ZipError::new(
                 ZipErrorCode::LimitExceeded,
-                "entry uncompressed size exceeds configured limit",
+                "archive limit exceeded",
             ));
         }
         let max_output = usize::try_from(allowed_u64).map_err(|_overflow| {
-            ZipError::new(
-                ZipErrorCode::LimitExceeded,
-                "entry uncompressed size exceeds addressable memory",
-            )
+            ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
         })?;
 
         let decoded = match entry.method {
@@ -219,7 +218,7 @@ impl<'data> ZipArchive<'data> {
                 if u64::try_from(payload.len()).ok() != Some(entry.uncompressed_size) {
                     return Err(ZipError::new(
                         ZipErrorCode::SizeMismatch,
-                        "stored entry byte length does not match header size",
+                        "entry size mismatch",
                     ));
                 }
                 payload.to_vec()
@@ -231,9 +230,9 @@ impl<'data> ZipArchive<'data> {
                     self.limits.max_compression_ratio,
                     self.limits.compression_ratio_threshold_bytes,
                 );
-                let inflated = inflate_raw(payload, effective_cap)?;
+                let inflated = decode_raw(payload, effective_cap)?;
                 let inflated_u64 = u64::try_from(inflated.len()).map_err(|_overflow| {
-                    ZipError::new(ZipErrorCode::LimitExceeded, "inflated output overflows u64")
+                    ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
                 })?;
                 check_compression_ratio(
                     inflated_u64,
@@ -244,7 +243,7 @@ impl<'data> ZipArchive<'data> {
                 if inflated_u64 != entry.uncompressed_size {
                     return Err(ZipError::new(
                         ZipErrorCode::SizeMismatch,
-                        "inflated byte length does not match declared uncompressed size",
+                        "entry size mismatch",
                     ));
                 }
                 inflated
@@ -255,7 +254,7 @@ impl<'data> ZipArchive<'data> {
         if computed_crc != entry.crc32 {
             return Err(ZipError::new(
                 ZipErrorCode::CrcMismatch,
-                "entry CRC-32 verification failed",
+                "entry CRC-32 mismatch",
             ));
         }
 
@@ -288,57 +287,58 @@ impl<'data> ZipArchive<'data> {
     pub fn open(data: &'data [u8], limits: ZipLimits) -> ZipResult<Self> {
         let eocd = locate_and_parse_eocd(data)?;
         let entry_count = usize::try_from(eocd.entries_total).map_err(|_overflow| {
-            ZipError::new(
-                ZipErrorCode::LimitExceeded,
-                "archive entry count exceeds addressable memory",
-            )
+            ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
         })?;
         if entry_count > limits.max_entries {
             return Err(ZipError::new(
                 ZipErrorCode::LimitExceeded,
-                "archive entry count exceeds max_entries",
+                "archive limit exceeded",
             ));
         }
 
         let cd_offset = usize::try_from(eocd.cd_offset).map_err(|_overflow| {
             ZipError::new(
                 ZipErrorCode::InvalidCentralDirectory,
-                "central directory offset exceeds addressable memory",
+                "invalid central directory",
             )
         })?;
         let cd_size = usize::try_from(eocd.cd_size).map_err(|_overflow| {
             ZipError::new(
                 ZipErrorCode::InvalidCentralDirectory,
-                "central directory size exceeds addressable memory",
+                "invalid central directory",
             )
         })?;
         let cd_end = cd_offset.checked_add(cd_size).ok_or_else(|| {
             ZipError::new(
                 ZipErrorCode::InvalidCentralDirectory,
-                "central directory range overflow",
+                "invalid central directory",
             )
         })?;
         if cd_end > eocd.records_end {
             return Err(ZipError::new(
                 ZipErrorCode::InvalidCentralDirectory,
-                "central directory extends past end-of-central-directory record",
+                "invalid central directory",
             ));
         }
         let min_cd_bytes = entry_count.checked_mul(CDFH_FIXED_SIZE).ok_or_else(|| {
             ZipError::new(
                 ZipErrorCode::InvalidCentralDirectory,
-                "central directory minimum size overflow",
+                "invalid central directory",
             )
         })?;
         if min_cd_bytes > cd_size {
             return Err(ZipError::new(
                 ZipErrorCode::InvalidCentralDirectory,
-                "central directory size too small for declared entry count",
+                "invalid central directory",
             ));
         }
 
         let mut entries = Vec::with_capacity(entry_count);
-        let mut seen_names: BTreeSet<String> = BTreeSet::new();
+        let mut seen_names: Vec<String> = Vec::with_capacity(if limits.reject_duplicate_names {
+            entry_count.min(256)
+        } else {
+            0
+        });
         let mut spans: Vec<(usize, usize)> = Vec::with_capacity(entry_count);
         let mut cursor = cd_offset;
         let mut total_uncompressed = 0_u64;
@@ -350,10 +350,10 @@ impl<'data> ZipArchive<'data> {
 
             if limits.reject_duplicate_names {
                 let key = fold_entry_key(&entry.name);
-                if !seen_names.insert(key) {
+                if !insert_sorted_unique(&mut seen_names, key) {
                     return Err(ZipError::new(
                         ZipErrorCode::DuplicateEntry,
-                        "archive contains duplicate entry path",
+                        "duplicate archive entry",
                     ));
                 }
             }
@@ -361,15 +361,12 @@ impl<'data> ZipArchive<'data> {
             total_uncompressed = total_uncompressed
                 .checked_add(entry.uncompressed_size)
                 .ok_or_else(|| {
-                    ZipError::new(
-                        ZipErrorCode::LimitExceeded,
-                        "cumulative uncompressed size overflow",
-                    )
+                    ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
                 })?;
             if total_uncompressed > limits.max_total_uncompressed_bytes {
                 return Err(ZipError::new(
                     ZipErrorCode::LimitExceeded,
-                    "cumulative uncompressed size exceeds max_total_uncompressed_bytes",
+                    "archive limit exceeded",
                 ));
             }
 
@@ -380,7 +377,7 @@ impl<'data> ZipArchive<'data> {
         if cursor != cd_end {
             return Err(ZipError::new(
                 ZipErrorCode::InvalidCentralDirectory,
-                "trailing bytes inside central directory",
+                "invalid central directory",
             ));
         }
 
@@ -400,21 +397,27 @@ impl<'data> ZipArchive<'data> {
         reason = "internal crate error contract is ZipResult"
     )]
     pub fn read_all(&self) -> ZipResult<Vec<(String, Vec<u8>)>> {
+        self.read_all_with_inflater(inflate_raw)
+    }
+
+    #[expect(
+        clippy::missing_errors_doc,
+        clippy::missing_inline_in_public_items,
+        reason = "internal crate error contract is ZipResult"
+    )]
+    pub fn read_all_with_inflater<F>(&self, mut inflater: F) -> ZipResult<Vec<(String, Vec<u8>)>>
+    where
+        F: FnMut(&[u8], usize) -> ZipResult<Vec<u8>>,
+    {
         let mut results = Vec::with_capacity(self.entries.len());
         let mut remaining_budget = self.limits.max_total_uncompressed_bytes;
         for entry in &self.entries {
-            let bytes = self.extract_entry(entry, remaining_budget)?;
+            let bytes = self.extract_entry(entry, remaining_budget, &mut inflater)?;
             let actual_len = u64::try_from(bytes.len()).map_err(|_overflow| {
-                ZipError::new(
-                    ZipErrorCode::LimitExceeded,
-                    "extracted entry size overflows u64",
-                )
+                ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
             })?;
             remaining_budget = remaining_budget.checked_sub(actual_len).ok_or_else(|| {
-                ZipError::new(
-                    ZipErrorCode::LimitExceeded,
-                    "cumulative extracted bytes exceed max_total_uncompressed_bytes",
-                )
+                ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
             })?;
             results.push((entry.name.clone(), bytes));
         }
@@ -442,7 +445,11 @@ impl<'data> ZipArchive<'data> {
         let entry = self.entries.get(index).ok_or_else(|| {
             ZipError::new(ZipErrorCode::EntryNotFound, "entry index out of bounds")
         })?;
-        self.extract_entry(entry, self.limits.max_total_uncompressed_bytes)
+        self.extract_entry(
+            entry,
+            self.limits.max_total_uncompressed_bytes,
+            &mut inflate_raw,
+        )
     }
 }
 
@@ -461,7 +468,7 @@ const fn check_compression_ratio(
     if compressed == 0 || uncompressed > compressed.saturating_mul(limit_ratio) {
         return Err(ZipError::new(
             ZipErrorCode::CompressionRatioExceeded,
-            "entry compression ratio exceeds configured limit",
+            "compression ratio exceeded",
         ));
     }
     Ok(())
@@ -471,33 +478,33 @@ fn decode_central_fixed(data: &[u8], offset: usize, cd_end: usize) -> ZipResult<
     let fixed_end = offset.checked_add(CDFH_FIXED_SIZE).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
-            "central directory entry offset overflow",
+            "invalid central directory",
         )
     })?;
     if fixed_end > cd_end {
         return Err(ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
-            "truncated central directory header",
+            "invalid central directory",
         ));
     }
     if read_u32_le(data, offset)? != CDFH_SIGNATURE {
         return Err(ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
-            "invalid central directory header signature",
+            "invalid central directory",
         ));
     }
     let flags = read_u16_le(data, offset.saturating_add(8))?;
     if (flags & (FLAG_ENCRYPTED | FLAG_STRONG_ENCRYPTED)) != 0 {
         return Err(ZipError::new(
             ZipErrorCode::EncryptedEntry,
-            "encrypted ZIP entries are not supported",
+            "encrypted entry unsupported",
         ));
     }
     let method_id = read_u16_le(data, offset.saturating_add(10))?;
     let method = CompressionMethod::from_method_id(method_id).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::UnsupportedCompression,
-            "unsupported ZIP compression method",
+            "unsupported compression method",
         )
     })?;
 
@@ -521,7 +528,7 @@ fn locate_and_parse_eocd(data: &[u8]) -> ZipResult<EocdInfo> {
     if data.len() < EOCD_FIXED_SIZE {
         return Err(ZipError::new(
             ZipErrorCode::TruncatedArchive,
-            "archive is smaller than minimum EOCD record",
+            "truncated archive",
         ));
     }
 
@@ -549,12 +556,7 @@ fn locate_and_parse_eocd(data: &[u8]) -> ZipResult<EocdInfo> {
         candidate = candidate.saturating_sub(1);
     }
 
-    let pos = eocd_pos.ok_or_else(|| {
-        ZipError::new(
-            ZipErrorCode::InvalidEocd,
-            "end-of-central-directory record not found",
-        )
-    })?;
+    let pos = eocd_pos.ok_or_else(|| ZipError::new(ZipErrorCode::InvalidEocd, "invalid EOCD"))?;
 
     if pos >= ZIP64_LOCATOR_SIZE
         && read_u32_le(data, pos.saturating_sub(ZIP64_LOCATOR_SIZE))? == ZIP64_LOCATOR_SIGNATURE
@@ -576,20 +578,17 @@ fn locate_and_parse_eocd(data: &[u8]) -> ZipResult<EocdInfo> {
     {
         return Err(ZipError::new(
             ZipErrorCode::InvalidZip64,
-            "ZIP64 sentinel present without ZIP64 EOCD locator",
+            "invalid ZIP64 record",
         ));
     }
     if disk_number != 0 || cd_start_disk != 0 {
         return Err(ZipError::new(
             ZipErrorCode::UnsupportedFeature,
-            "multi-disk ZIP archives are not supported",
+            "multi-disk archive unsupported",
         ));
     }
     if entries_disk != entries_total {
-        return Err(ZipError::new(
-            ZipErrorCode::InvalidEocd,
-            "EOCD disk entry count does not match total entry count",
-        ));
+        return Err(ZipError::new(ZipErrorCode::InvalidEocd, "invalid EOCD"));
     }
 
     Ok(EocdInfo {
@@ -613,46 +612,42 @@ fn parse_central_entry(
     let name_end = fixed_end.checked_add(fixed.name_len).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
-            "central directory name length overflow",
+            "invalid central directory",
         )
     })?;
     let extra_end = name_end.checked_add(fixed.extra_len).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
-            "central directory extra length overflow",
+            "invalid central directory",
         )
     })?;
     let next_cursor = extra_end.checked_add(fixed.comment_len).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
-            "central directory comment length overflow",
+            "invalid central directory",
         )
     })?;
     if next_cursor > cd_end {
         return Err(ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
-            "central directory variable fields extend past central directory",
+            "invalid central directory",
         ));
     }
 
     let name_bytes = data.get(fixed_end..name_end).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
-            "missing central directory entry name",
+            "invalid central directory",
         )
     })?;
-    let name_str = str::from_utf8(name_bytes).map_err(|_utf8| {
-        ZipError::new(
-            ZipErrorCode::InvalidPath,
-            "archive entry name is not valid UTF-8",
-        )
-    })?;
+    let name_str = str::from_utf8(name_bytes)
+        .map_err(|_utf8| ZipError::new(ZipErrorCode::InvalidPath, "invalid archive path"))?;
     validate_archive_path(name_str, limits.max_path_bytes)?;
 
     let extra_bytes = data.get(name_end..extra_end).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidCentralDirectory,
-            "missing central directory extra field",
+            "invalid central directory",
         )
     })?;
     let resolved = resolve_zip64_extra(
@@ -665,7 +660,7 @@ fn parse_central_entry(
     if resolved.disk_start != 0 {
         return Err(ZipError::new(
             ZipErrorCode::UnsupportedFeature,
-            "multi-disk ZIP entries are not supported",
+            "multi-disk archive unsupported",
         ));
     }
 
@@ -709,46 +704,42 @@ fn parse_zip64_eocd(data: &[u8], locator_pos: usize) -> ZipResult<EocdInfo> {
     if zip64_disk != 0 || total_disks > 1 {
         return Err(ZipError::new(
             ZipErrorCode::UnsupportedFeature,
-            "multi-disk ZIP64 archives are not supported",
+            "multi-disk archive unsupported",
         ));
     }
-    let zip64_pos = usize::try_from(zip64_eocd_offset_u64).map_err(|_overflow| {
-        ZipError::new(
-            ZipErrorCode::InvalidZip64,
-            "ZIP64 EOCD offset exceeds addressable memory",
-        )
-    })?;
+    let zip64_pos = usize::try_from(zip64_eocd_offset_u64)
+        .map_err(|_overflow| ZipError::new(ZipErrorCode::InvalidZip64, "invalid ZIP64 record"))?;
     let zip64_min_end = zip64_pos
         .checked_add(ZIP64_EOCD_SIZE)
-        .ok_or_else(|| ZipError::new(ZipErrorCode::InvalidZip64, "ZIP64 EOCD range overflow"))?;
+        .ok_or_else(|| ZipError::new(ZipErrorCode::InvalidZip64, "invalid ZIP64 record"))?;
     if zip64_min_end > locator_pos {
         return Err(ZipError::new(
             ZipErrorCode::InvalidZip64,
-            "ZIP64 EOCD overlaps locator or exceeds archive bounds",
+            "invalid ZIP64 record",
         ));
     }
     if read_u32_le(data, zip64_pos)? != ZIP64_EOCD_SIGNATURE {
         return Err(ZipError::new(
             ZipErrorCode::InvalidZip64,
-            "invalid ZIP64 EOCD signature",
+            "invalid ZIP64 record",
         ));
     }
     let record_size = read_u64_le(data, zip64_pos.saturating_add(4))?;
     if record_size < ZIP64_EOCD_BODY_SIZE {
         return Err(ZipError::new(
             ZipErrorCode::InvalidZip64,
-            "ZIP64 EOCD record size is too small",
+            "invalid ZIP64 record",
         ));
     }
     let record_end_u64 = u64::try_from(zip64_pos)
         .ok()
         .and_then(|start| start.checked_add(12))
         .and_then(|after_hdr| after_hdr.checked_add(record_size))
-        .ok_or_else(|| ZipError::new(ZipErrorCode::InvalidZip64, "ZIP64 EOCD size overflow"))?;
+        .ok_or_else(|| ZipError::new(ZipErrorCode::InvalidZip64, "invalid ZIP64 record"))?;
     if record_end_u64 > u64::try_from(locator_pos).unwrap_or(u64::MAX) {
         return Err(ZipError::new(
             ZipErrorCode::InvalidZip64,
-            "ZIP64 EOCD record extends past locator",
+            "invalid ZIP64 record",
         ));
     }
     let disk64 = read_u32_le(data, zip64_pos.saturating_add(16))?;
@@ -760,13 +751,13 @@ fn parse_zip64_eocd(data: &[u8], locator_pos: usize) -> ZipResult<EocdInfo> {
     if disk64 != 0 || cd_disk64 != 0 {
         return Err(ZipError::new(
             ZipErrorCode::UnsupportedFeature,
-            "multi-disk ZIP64 archives are not supported",
+            "multi-disk archive unsupported",
         ));
     }
     if entries_disk64 != entries_total64 {
         return Err(ZipError::new(
             ZipErrorCode::InvalidZip64,
-            "ZIP64 disk entry count does not match total entry count",
+            "invalid ZIP64 record",
         ));
     }
     Ok(EocdInfo {
@@ -792,43 +783,27 @@ fn ratio_capped_output(
     base_cap.min(ratio_usize)
 }
 
-fn read_u16_le(data: &[u8], offset: usize) -> ZipResult<u16> {
+fn read_array<const N: usize>(data: &[u8], offset: usize) -> ZipResult<[u8; N]> {
     let end = offset
-        .checked_add(2)
-        .ok_or_else(|| ZipError::new(ZipErrorCode::TruncatedArchive, "u16 read offset overflow"))?;
-    let slice = data.get(offset..end).ok_or_else(|| {
-        ZipError::new(ZipErrorCode::TruncatedArchive, "unexpected end of archive")
-    })?;
-    let bytes = <[u8; 2]>::try_from(slice).map_err(|_len| {
-        ZipError::new(ZipErrorCode::TruncatedArchive, "unexpected end of archive")
-    })?;
-    Ok(u16::from_le_bytes(bytes))
+        .checked_add(N)
+        .ok_or_else(|| ZipError::new(ZipErrorCode::TruncatedArchive, "truncated archive"))?;
+    let slice = data
+        .get(offset..end)
+        .ok_or_else(|| ZipError::new(ZipErrorCode::TruncatedArchive, "truncated archive"))?;
+    <[u8; N]>::try_from(slice)
+        .map_err(|_len| ZipError::new(ZipErrorCode::TruncatedArchive, "truncated archive"))
+}
+
+fn read_u16_le(data: &[u8], offset: usize) -> ZipResult<u16> {
+    Ok(u16::from_le_bytes(read_array::<2>(data, offset)?))
 }
 
 fn read_u32_le(data: &[u8], offset: usize) -> ZipResult<u32> {
-    let end = offset
-        .checked_add(4)
-        .ok_or_else(|| ZipError::new(ZipErrorCode::TruncatedArchive, "u32 read offset overflow"))?;
-    let slice = data.get(offset..end).ok_or_else(|| {
-        ZipError::new(ZipErrorCode::TruncatedArchive, "unexpected end of archive")
-    })?;
-    let bytes = <[u8; 4]>::try_from(slice).map_err(|_len| {
-        ZipError::new(ZipErrorCode::TruncatedArchive, "unexpected end of archive")
-    })?;
-    Ok(u32::from_le_bytes(bytes))
+    Ok(u32::from_le_bytes(read_array::<4>(data, offset)?))
 }
 
 fn read_u64_le(data: &[u8], offset: usize) -> ZipResult<u64> {
-    let end = offset
-        .checked_add(8)
-        .ok_or_else(|| ZipError::new(ZipErrorCode::TruncatedArchive, "u64 read offset overflow"))?;
-    let slice = data.get(offset..end).ok_or_else(|| {
-        ZipError::new(ZipErrorCode::TruncatedArchive, "unexpected end of archive")
-    })?;
-    let bytes = <[u8; 8]>::try_from(slice).map_err(|_len| {
-        ZipError::new(ZipErrorCode::TruncatedArchive, "unexpected end of archive")
-    })?;
-    Ok(u64::from_le_bytes(bytes))
+    Ok(u64::from_le_bytes(read_array::<8>(data, offset)?))
 }
 
 #[expect(
@@ -878,19 +853,19 @@ fn resolve_zip64_extra(
         let header_id = read_u16_le(extra, pos)?;
         let field_size = usize::from(read_u16_le(extra, pos.saturating_add(2))?);
         let field_start = pos.saturating_add(4);
-        let field_end = field_start.checked_add(field_size).ok_or_else(|| {
-            ZipError::new(ZipErrorCode::InvalidZip64, "extra field length overflow")
-        })?;
+        let field_end = field_start
+            .checked_add(field_size)
+            .ok_or_else(|| ZipError::new(ZipErrorCode::InvalidZip64, "invalid ZIP64 record"))?;
         if field_end > extra.len() {
             return Err(ZipError::new(
                 ZipErrorCode::InvalidZip64,
-                "truncated extra field block",
+                "invalid ZIP64 record",
             ));
         }
         if header_id == ZIP64_EXTRA_ID {
-            let block = extra.get(field_start..field_end).ok_or_else(|| {
-                ZipError::new(ZipErrorCode::InvalidZip64, "missing ZIP64 extra block")
-            })?;
+            let block = extra
+                .get(field_start..field_end)
+                .ok_or_else(|| ZipError::new(ZipErrorCode::InvalidZip64, "invalid ZIP64 record"))?;
             let mut cursor = 0_usize;
             let uncompressed_size = if need_uncomp {
                 let value = read_u64_le(block, cursor)?;
@@ -930,8 +905,48 @@ fn resolve_zip64_extra(
 
     Err(ZipError::new(
         ZipErrorCode::InvalidZip64,
-        "ZIP64 sentinel requires 0x0001 extra field",
+        "invalid ZIP64 record",
     ))
+}
+
+fn sift_down_spans(spans: &mut [(usize, usize)], mut root: usize, end: usize) {
+    loop {
+        let left = root.saturating_mul(2).saturating_add(1);
+        if left >= end {
+            break;
+        }
+        let right = left.saturating_add(1);
+        let mut largest = root;
+        if spans.get(left) > spans.get(largest) {
+            largest = left;
+        }
+        if right < end && spans.get(right) > spans.get(largest) {
+            largest = right;
+        }
+        if largest == root {
+            break;
+        }
+        spans.swap(root, largest);
+        root = largest;
+    }
+}
+
+fn sort_spans(spans: &mut [(usize, usize)]) {
+    let len = spans.len();
+    if len < 2 {
+        return;
+    }
+    let mut start = len >> 1_i32;
+    while start > 0 {
+        start = start.saturating_sub(1);
+        sift_down_spans(spans, start, len);
+    }
+    let mut end = len;
+    while end > 1 {
+        end = end.saturating_sub(1);
+        spans.swap(0, end);
+        sift_down_spans(spans, 0, end);
+    }
 }
 
 const fn validate_entry_sizes(
@@ -943,20 +958,20 @@ const fn validate_entry_sizes(
     if uncompressed_size > limits.max_entry_uncompressed_bytes {
         return Err(ZipError::new(
             ZipErrorCode::LimitExceeded,
-            "entry uncompressed size exceeds max_entry_uncompressed_bytes",
+            "archive limit exceeded",
         ));
     }
     if matches!(method, CompressionMethod::Store) && compressed_size != uncompressed_size {
         return Err(ZipError::new(
             ZipErrorCode::SizeMismatch,
-            "stored entry compressed size differs from uncompressed size",
+            "entry size mismatch",
         ));
     }
     if matches!(method, CompressionMethod::Deflate) {
         if compressed_size == 0 && uncompressed_size > 0 {
             return Err(ZipError::new(
                 ZipErrorCode::CorruptDeflate,
-                "deflated entry has zero compressed bytes for non-empty payload",
+                "corrupt deflate stream",
             ));
         }
         return check_compression_ratio(
@@ -977,25 +992,25 @@ fn validate_local_header(
     let lfh_start = usize::try_from(expected.offset).map_err(|_overflow| {
         ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "local file header offset exceeds addressable memory",
+            "invalid local file header",
         )
     })?;
     let lfh_fixed_end = lfh_start.checked_add(LFH_FIXED_SIZE).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "local file header offset overflow",
+            "invalid local file header",
         )
     })?;
     if lfh_fixed_end > cd_offset {
         return Err(ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "local file header extends into central directory",
+            "invalid local file header",
         ));
     }
     if read_u32_le(data, lfh_start)? != LFH_SIGNATURE {
         return Err(ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "invalid local file header signature",
+            "invalid local file header",
         ));
     }
 
@@ -1003,14 +1018,14 @@ fn validate_local_header(
     if (lfh_flags & (FLAG_ENCRYPTED | FLAG_STRONG_ENCRYPTED)) != 0 {
         return Err(ZipError::new(
             ZipErrorCode::EncryptedEntry,
-            "encrypted local file header is not supported",
+            "encrypted entry unsupported",
         ));
     }
     let lfh_method_id = read_u16_le(data, lfh_start.saturating_add(8))?;
     if CompressionMethod::from_method_id(lfh_method_id) != Some(expected.method) {
         return Err(ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "local file header compression method disagrees with central directory",
+            "invalid local file header",
         ));
     }
 
@@ -1019,59 +1034,56 @@ fn validate_local_header(
     let lfh_name_end = lfh_fixed_end.checked_add(lfh_name_len).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "local file header name length overflow",
+            "invalid local file header",
         )
     })?;
     let data_start = lfh_name_end.checked_add(lfh_extra_len).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "local file header extra length overflow",
+            "invalid local file header",
         )
     })?;
     if data_start > cd_offset {
         return Err(ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "local file header variable fields extend into central directory",
+            "invalid local file header",
         ));
     }
 
     let lfh_name = data.get(lfh_fixed_end..lfh_name_end).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "missing local file header name",
+            "invalid local file header",
         )
     })?;
     if lfh_name != expected.name {
         return Err(ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "local file header name disagrees with central directory",
+            "invalid local file header",
         ));
     }
 
     let lfh_extra = data.get(lfh_name_end..data_start).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "missing local file header extra field",
+            "invalid local file header",
         )
     })?;
     verify_lfh_sizes(data, lfh_start, lfh_flags, lfh_extra, expected)?;
 
     let comp_usize = usize::try_from(expected.compressed_size).map_err(|_overflow| {
-        ZipError::new(
-            ZipErrorCode::LimitExceeded,
-            "compressed entry size exceeds addressable memory",
-        )
+        ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
     })?;
     let data_end = data_start.checked_add(comp_usize).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "compressed entry range overflow",
+            "invalid local file header",
         )
     })?;
     if data_end > cd_offset {
         return Err(ZipError::new(
             ZipErrorCode::TruncatedArchive,
-            "compressed entry payload extends into central directory",
+            "truncated archive",
         ));
     }
 
@@ -1093,7 +1105,7 @@ fn verify_lfh_sizes(
         if lfh_crc != 0 && lfh_crc != expected.crc {
             return Err(ZipError::new(
                 ZipErrorCode::InvalidLocalHeader,
-                "local file header CRC-32 disagrees with central directory",
+                "invalid local file header",
             ));
         }
         if lfh_comp_32 != 0
@@ -1102,7 +1114,7 @@ fn verify_lfh_sizes(
         {
             return Err(ZipError::new(
                 ZipErrorCode::SizeMismatch,
-                "local file header compressed size disagrees with central directory",
+                "entry size mismatch",
             ));
         }
         if lfh_uncomp_32 != 0
@@ -1111,7 +1123,7 @@ fn verify_lfh_sizes(
         {
             return Err(ZipError::new(
                 ZipErrorCode::SizeMismatch,
-                "local file header uncompressed size disagrees with central directory",
+                "entry size mismatch",
             ));
         }
         return Ok(());
@@ -1121,7 +1133,7 @@ fn verify_lfh_sizes(
     if lfh_crc != expected.crc {
         return Err(ZipError::new(
             ZipErrorCode::InvalidLocalHeader,
-            "local file header CRC-32 disagrees with central directory",
+            "invalid local file header",
         ));
     }
     if lfh_sizes.compressed_size != expected.compressed_size
@@ -1129,24 +1141,29 @@ fn verify_lfh_sizes(
     {
         return Err(ZipError::new(
             ZipErrorCode::SizeMismatch,
-            "local file header sizes disagree with central directory",
+            "entry size mismatch",
         ));
     }
     Ok(())
 }
 
 fn verify_non_overlapping_spans(spans: &mut [(usize, usize)]) -> ZipResult<()> {
-    spans.sort_unstable();
-    for pair in spans.windows(2) {
-        let Some(&[(prev_start, prev_end), (curr_start, _)]) = pair.first_chunk::<2>() else {
-            continue;
+    sort_spans(spans);
+    let mut index = 1_usize;
+    while index < spans.len() {
+        let Some(&(prev_start, prev_end)) = spans.get(index.saturating_sub(1)) else {
+            break;
+        };
+        let Some(&(curr_start, _)) = spans.get(index) else {
+            break;
         };
         if curr_start < prev_end || curr_start == prev_start {
             return Err(ZipError::new(
                 ZipErrorCode::OverlappingEntries,
-                "archive contains duplicate or overlapping local file headers",
+                "overlapping archive entries",
             ));
         }
+        index = index.saturating_add(1);
     }
     Ok(())
 }

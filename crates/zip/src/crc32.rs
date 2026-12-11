@@ -1,5 +1,5 @@
 const POLYNOMIAL: u32 = 0xEDB8_8320;
-const CRC32_TABLE: [u32; 256] = build_table();
+const CRC32_TABLE: [u32; 16] = build_table();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Crc32Hasher {
@@ -23,9 +23,11 @@ impl Crc32Hasher {
     pub fn update(&mut self, data: &[u8]) {
         let mut hash = self.state;
         for &byte in data {
-            let index = usize::from(u8::try_from((hash ^ u32::from(byte)) & 0xFF).unwrap_or(0));
-            let entry = CRC32_TABLE.get(index).copied().unwrap_or(0);
-            hash = entry ^ (hash >> 8_i32);
+            hash ^= u32::from(byte);
+            let low = usize::from(u8::try_from(hash & 0x0F).unwrap_or(0));
+            hash = CRC32_TABLE.get(low).copied().unwrap_or(0) ^ (hash >> 4_i32);
+            let high = usize::from(u8::try_from(hash & 0x0F).unwrap_or(0));
+            hash = CRC32_TABLE.get(high).copied().unwrap_or(0) ^ (hash >> 4_i32);
         }
         self.state = hash;
     }
@@ -40,18 +42,18 @@ impl Default for Crc32Hasher {
 
 #[expect(
     clippy::indexing_slicing,
-    reason = "const table builder bounds index to 0..256"
+    reason = "const table builder bounds index to 0..16"
 )]
-const fn build_table() -> [u32; 256] {
-    let mut table = [0_u32; 256];
+const fn build_table() -> [u32; 16] {
+    let mut table = [0_u32; 16];
     let mut index = 0_usize;
-    while index < 256 {
+    while index < 16 {
         let mut value = match index {
-            0..=255 => {
+            0..=15 => {
                 #[expect(
                     clippy::as_conversions,
                     clippy::cast_possible_truncation,
-                    reason = "loop bound guarantees index is within 0..=255"
+                    reason = "loop bound guarantees index is within 0..=15"
                 )]
                 {
                     index as u32
@@ -60,7 +62,7 @@ const fn build_table() -> [u32; 256] {
             _ => 0,
         };
         let mut bit = 0_u8;
-        while bit < 8 {
+        while bit < 4 {
             value = if value & 1 == 0 {
                 value >> 1_i32
             } else {

@@ -192,6 +192,7 @@ dependencies = [
  "signature-kit-pdf-core",
  "signature-kit-pkcs12",
  "signature-kit-x509",
+ "signature-kit-zip",
 ]
 
 [[package]]

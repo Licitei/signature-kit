@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import * as Transferable from "effect/workers/Transferable";
 import { byteOffsetSchema, maxUint32, pageIndexSchema, safeOffsetSchema } from "./integers.js";
 
 export const PdfCoreErrorCodeSchema = Schema.Literals([
@@ -130,6 +131,8 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.create",
   "pdfCore.fontMetrics",
   "pdfCore.pngSize",
+  "pdfCore.zipCreate",
+  "pdfCore.zipExtract",
 ]);
 export type PdfCoreOperation = (typeof PdfCoreOperationSchema)["Type"];
 export const PdfCoreOperationValue = {
@@ -166,6 +169,8 @@ export const PdfCoreOperationValue = {
   create: "pdfCore.create",
   fontMetrics: "pdfCore.fontMetrics",
   pngSize: "pdfCore.pngSize",
+  zipCreate: "pdfCore.zipCreate",
+  zipExtract: "pdfCore.zipExtract",
 } satisfies Record<string, PdfCoreOperation>;
 
 export const PdfCoreSchemaNameSchema = Schema.Literals([
@@ -205,6 +210,9 @@ export const PdfCoreSchemaNameSchema = Schema.Literals([
   "PdfCoreSplitOptions",
   "PdfCoreCreateOptions",
   "PdfCoreFontName",
+  "PdfCoreZipCreateOptions",
+  "PdfCoreZipExtractLimits",
+  "PdfCoreZipExtractedEntries",
 ]);
 export type PdfCoreSchemaName = (typeof PdfCoreSchemaNameSchema)["Type"];
 export const PdfCoreSchemaNameValue = {
@@ -244,7 +252,70 @@ export const PdfCoreSchemaNameValue = {
   splitOptions: "PdfCoreSplitOptions",
   createOptions: "PdfCoreCreateOptions",
   fontName: "PdfCoreFontName",
+  zipCreateOptions: "PdfCoreZipCreateOptions",
+  zipExtractLimits: "PdfCoreZipExtractLimits",
+  zipExtractedEntries: "PdfCoreZipExtractedEntries",
 } satisfies Record<string, PdfCoreSchemaName>;
+
+export const ZipErrorCodeSchema = Schema.Literals([
+  "zip.ARCHIVE_TOO_LARGE",
+  "zip.COMPRESSION_RATIO_EXCEEDED",
+  "zip.CORRUPT_DEFLATE",
+  "zip.CRC_MISMATCH",
+  "zip.DUPLICATE_ENTRY",
+  "zip.ENCRYPTED_ENTRY",
+  "zip.ENTRY_NOT_FOUND",
+  "zip.INVALID_CENTRAL_DIRECTORY",
+  "zip.INVALID_EOCD",
+  "zip.INVALID_LOCAL_HEADER",
+  "zip.INVALID_PATH",
+  "zip.INVALID_ZIP64",
+  "zip.LIMIT_EXCEEDED",
+  "zip.OVERLAPPING_ENTRIES",
+  "zip.SIZE_MISMATCH",
+  "zip.TRUNCATED_ARCHIVE",
+  "zip.UNSAFE_PATH",
+  "zip.UNSUPPORTED_COMPRESSION",
+  "zip.UNSUPPORTED_FEATURE",
+]);
+export type ZipErrorCode = (typeof ZipErrorCodeSchema)["Type"];
+
+export const ZipCompressionModeSchema = Schema.Literals(["auto", "store", "deflate"]);
+export type ZipCompressionMode = (typeof ZipCompressionModeSchema)["Type"];
+
+export const ZipCompressionMethodSchema = Schema.Literals(["store", "deflate"]);
+export type ZipCompressionMethod = (typeof ZipCompressionMethodSchema)["Type"];
+
+export const ZipCreateOptionsSchema = Schema.Struct({
+  timestamp: Schema.optional(Schema.Int),
+  defaultCompression: Schema.optional(ZipCompressionModeSchema),
+  forceZip64: Schema.optional(Schema.Boolean),
+});
+export type ZipCreateOptions = (typeof ZipCreateOptionsSchema)["Type"];
+
+export const ZipLimitsSchema = Schema.Struct({
+  maxEntries: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxUint32 })),
+  ),
+  maxPathBytes: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxUint32 })),
+  ),
+  maxEntryUncompressedBytes: Schema.optional(safeOffsetSchema),
+  maxTotalUncompressedBytes: Schema.optional(safeOffsetSchema),
+  maxCompressionRatio: Schema.optional(Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0)))),
+  compressionRatioThresholdBytes: Schema.optional(safeOffsetSchema),
+  rejectDuplicateNames: Schema.optional(Schema.Boolean),
+});
+export type ZipLimits = (typeof ZipLimitsSchema)["Type"];
+
+export const ZipExtractedEntrySchema = Schema.Struct({
+  name: Schema.String,
+  bytes: Transferable.Uint8Array,
+  uncompressedSize: safeOffsetSchema,
+  method: ZipCompressionMethodSchema,
+  crc32: byteOffsetSchema,
+});
+export type ZipExtractedEntry = (typeof ZipExtractedEntrySchema)["Type"];
 
 export class PdfCoreError extends Schema.TaggedError<
   PdfCoreError,
@@ -254,6 +325,7 @@ export class PdfCoreError extends Schema.TaggedError<
   operation: Schema.optional(PdfCoreOperationSchema),
   reason: Schema.optional(Schema.String),
   status: Schema.optional(Schema.Int),
+  zipCode: Schema.optional(ZipErrorCodeSchema),
   schemaName: Schema.optional(PdfCoreSchemaNameSchema),
   issueMessage: Schema.optional(Schema.String),
 }) {

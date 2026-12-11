@@ -114,6 +114,8 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
     "crates/pkcs12/src/lib.rs",
     "crates/x509/Cargo.toml",
     "crates/x509/src/lib.rs",
+    "crates/zip/Cargo.toml",
+    "crates/zip/src/lib.rs",
   ];
   await Promise.all(initialFiles.map((file) => seedFile(root, file, `v1:${file}`)));
 
@@ -151,4 +153,15 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
   expect(afterPdf.get("codecs.wasm")).toBe(afterCms.get("codecs.wasm"));
   expect(afterPdf.get("signature-kit.wasm")).not.toBe(afterCms.get("signature-kit.wasm"));
   expect(afterPdf.get("compose.wasm")).not.toBe(afterCms.get("compose.wasm"));
+
+  await seedFile(root, "crates/zip/src/lib.rs", "v2:zip");
+  const afterZip = await variantKeys(root);
+  expect(afterZip.get("signature-kit.wasm")).not.toBe(afterPdf.get("signature-kit.wasm"));
+  expect(afterZip.get("signature-kit-signing.wasm")).not.toBe(
+    afterPdf.get("signature-kit-signing.wasm"),
+  );
+  expect(afterZip.get("compose.wasm")).toBe(afterPdf.get("compose.wasm"));
+  expect(afterZip.get("compose-full.wasm")).toBe(afterPdf.get("compose-full.wasm"));
+  expect(afterZip.get("compose-art.wasm")).toBe(afterPdf.get("compose-art.wasm"));
+  expect(afterZip.get("codecs.wasm")).toBe(afterPdf.get("codecs.wasm"));
 });

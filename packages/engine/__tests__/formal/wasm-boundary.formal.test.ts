@@ -17,6 +17,7 @@ import {
   PdfCoreErrorCodeValue,
   PdfCoreRevisionChangeKindSchema,
   PdfCoreSignatureFailureSchema,
+  ZipErrorCodeSchema,
 } from "../../src/wasm/config.js";
 import { MAX_PDF_CORE_PAGE_SIDE, PdfCoreTextLayerSchema } from "../../src/wasm/tool-schemas.js";
 
@@ -183,6 +184,7 @@ describe("TypeScript and Rust agree at the WASM boundary", () => {
       "crates/der/src/error.rs",
       "crates/pkcs12/src/error.rs",
       "crates/x509/src/error.rs",
+      "crates/zip/src/error.rs",
       "crates/wasm/src/codecs.rs",
       "crates/wasm/src/codec_report.rs",
       "crates/wasm/src/codec_revocation.rs",
@@ -195,6 +197,7 @@ describe("TypeScript and Rust agree at the WASM boundary", () => {
       certificates: CertificateErrorCodeSchema.literals,
       cms: CmsErrorCodeSchema.literals,
       pkcs12: CryptoOperationSchema.literals,
+      zip: ZipErrorCodeSchema.literals,
     };
     const emitted = [
       ...new Set(

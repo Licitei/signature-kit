@@ -5,6 +5,7 @@ import type { Digest } from "effect/crypto";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
+import * as Transferable from "effect/workers/Transferable";
 import { Batches, batchesLayer } from "@signature-kit/engine/batches";
 import type { ComposeRuntime } from "@signature-kit/engine/compose";
 import {
@@ -56,6 +57,12 @@ export const signingHandlersLayer = SigningRpcs.toLayer(
       Prewarm: () => signatures.prewarm.pipe(Effect.andThen(pool?.prewarm ?? Effect.void)),
       DocumentsOpen: ({ bytes }) => documents.open(bytes, { transfer: true }),
       DocumentsExport: ({ handle }) => documents.export(handle),
+      DocumentsExportZip: ({ entries, timestamp, defaultCompression, forceZip64 }) =>
+        documents.exportZip(entries, {
+          ...(timestamp === undefined ? {} : { timestamp }),
+          ...(defaultCompression === undefined ? {} : { defaultCompression }),
+          ...(forceZip64 === undefined ? {} : { forceZip64 }),
+        }),
       DocumentsDigest: ({ revision }) => documents.digest(revision),
       DocumentsRelease: ({ handle }) => documents.release(handle),
       PdfInspect: ({ handle }) => pdf.inspect(handle),
@@ -100,6 +107,10 @@ const unavailableRpcs = RpcGroup.make(
   Rpc.make("PdfVerify", { payload: Schema.Unknown, error: LocalError }),
   Rpc.make("PdfCompare", { payload: Schema.Unknown, error: LocalError }),
   Rpc.make("PdfValidate", { payload: Schema.Unknown, error: LocalError }),
+  Rpc.make("ZipExtract", {
+    payload: { bytes: Transferable.Uint8Array, limits: Schema.optional(Schema.Unknown) },
+    error: LocalError,
+  }),
 );
 const signingWorkerRpcs = SigningRpcs.merge(unavailableRpcs);
 const unavailableHandlersLayer = unavailableRpcs.toLayer(
@@ -112,6 +123,7 @@ const unavailableHandlersLayer = unavailableRpcs.toLayer(
     PdfVerify: unavailable,
     PdfCompare: unavailable,
     PdfValidate: unavailable,
+    ZipExtract: unavailable,
   }),
 );
 

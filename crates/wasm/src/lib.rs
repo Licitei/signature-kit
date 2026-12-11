@@ -8,6 +8,9 @@ mod abi;
 mod hash;
 
 #[cfg(feature = "pdf-abi")]
+mod zip;
+
+#[cfg(feature = "pdf-abi")]
 #[cfg(test)]
 #[expect(
     dead_code,

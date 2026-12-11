@@ -5,6 +5,9 @@ import {
   PdfCoreErrorCodeValue,
   PdfCoreOperationValue,
   PdfCoreSchemaNameValue,
+  ZipCompressionMethodSchema,
+  ZipExtractedEntrySchema,
+  ZipLimitsSchema,
 } from "./config.js";
 import {
   PdfCoreBookRangeSchema,
@@ -38,7 +41,7 @@ import {
   PdfCoreWinAnsiFontSchema,
 } from "./tool-schemas.js";
 import { PdfCoreExportsSchema } from "./abi.js";
-import type { PdfCoreObjectRef, PdfCoreOperation } from "./config.js";
+import type { PdfCoreObjectRef, PdfCoreOperation, ZipExtractedEntry, ZipLimits } from "./config.js";
 import type {
   PdfCoreBook,
   PdfCoreBookPlan,
@@ -186,6 +189,10 @@ export type PdfCoreService = SigningPdfCoreService & {
     pdf: Uint8Array,
     options?: PdfCoreRenderOptions,
   ) => Effect.Effect<PdfCoreDisplayLists, PdfCoreError>;
+  readonly zipExtract: (
+    zip: Uint8Array,
+    limits?: ZipLimits,
+  ) => Effect.Effect<ReadonlyArray<ZipExtractedEntry>, PdfCoreError>;
 };
 
 const FLAG_MARKDOWN = 8;
@@ -247,6 +254,12 @@ const DIAGNOSTICS_RECORD_BYTES = 24;
 const RENDER_MAGIC = 0x4c52_4450;
 
 const RENDER_VERSION = 1;
+
+const ZIP_EXTRACT_MAGIC = 0x5a58_4450;
+
+const ZIP_EXTRACT_VERSION = 1;
+
+const ZIP_EXTRACT_HEADER_BYTES = 56;
 
 const RENDER_HEADER_BYTES = 16;
 
@@ -542,6 +555,7 @@ export const makePdfCore = (
       service: signing,
       collectCopySizes,
       core,
+      exclusive,
       requireExport,
       allocate,
       readBlock,
@@ -550,6 +564,7 @@ export const makePdfCore = (
       resultBlock,
       payloadBytes,
       failStatus,
+      decodeZipError,
       invalidOptions,
       malformedResult,
       unsupportedFormat,
@@ -2022,6 +2037,137 @@ export const makePdfCore = (
       };
     });
 
+    const zipExtract = Effect.fn(PdfCoreOperationValue.zipExtract)(function* (
+      zip: Uint8Array,
+      rawLimits: ZipLimits = {},
+    ) {
+      const operation = PdfCoreOperationValue.zipExtract;
+      const limits = yield* Schema.decodeUnknownEffect(ZipLimitsSchema)(rawLimits).pipe(
+        Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.zipExtractLimits)),
+      );
+      const entryFn = yield* requireExport(
+        operation,
+        core.pdf_core_zip_extract,
+        "The PDF core module does not export ZIP archive extraction.",
+      );
+      const totalLength = ZIP_EXTRACT_HEADER_BYTES + zip.byteLength;
+      if (totalLength > MAX_UINT32) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.limitExceeded,
+          operation,
+          reason: "The ZIP archive exceeds the 32-bit size limit.",
+        });
+      }
+      const writeU64 = (view: DataView, at: number, value: number) => {
+        const whole = Math.trunc(value);
+        const high = Math.trunc(whole / 0x1_0000_0000);
+        view.setUint32(at, whole - high * 0x1_0000_0000, true);
+        view.setUint32(at + 4, high, true);
+      };
+      return yield* exclusive.withPermit(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const input = yield* allocate(operation, totalLength);
+            const memoryBytes = new Uint8Array(core.memory.buffer, input.pointer, totalLength);
+            const view = new DataView(core.memory.buffer, input.pointer, totalLength);
+            const flags =
+              (limits.maxEntries === undefined ? 0 : 1 << 0) |
+              (limits.maxEntryUncompressedBytes === undefined ? 0 : 1 << 1) |
+              (limits.maxTotalUncompressedBytes === undefined ? 0 : 1 << 2) |
+              (limits.maxCompressionRatio === undefined ? 0 : 1 << 3) |
+              (limits.compressionRatioThresholdBytes === undefined ? 0 : 1 << 4) |
+              (limits.maxPathBytes === undefined ? 0 : 1 << 5) |
+              (limits.rejectDuplicateNames === undefined ? 0 : 1 << 6) |
+              (limits.rejectDuplicateNames === true ? 1 << 7 : 0);
+            view.setUint32(0, ZIP_EXTRACT_MAGIC, true);
+            view.setUint32(4, ZIP_EXTRACT_VERSION, true);
+            view.setUint32(8, flags, true);
+            view.setUint32(12, limits.maxEntries ?? 0, true);
+            view.setUint32(16, limits.maxPathBytes ?? 0, true);
+            writeU64(view, 20, limits.maxEntryUncompressedBytes ?? 0);
+            writeU64(view, 28, limits.maxTotalUncompressedBytes ?? 0);
+            writeU64(
+              view,
+              36,
+              limits.maxCompressionRatio === undefined || limits.maxCompressionRatio === null
+                ? 0
+                : limits.maxCompressionRatio,
+            );
+            writeU64(view, 44, limits.compressionRatioThresholdBytes ?? 0);
+            view.setUint32(52, zip.byteLength, true);
+            memoryBytes.set(zip, ZIP_EXTRACT_HEADER_BYTES);
+            const block = yield* resultBlock(operation, () => entryFn(input.pointer, totalLength));
+            return yield* decodeResult(block, (result) =>
+              Effect.gen(function* () {
+                const resultView = new DataView(result.memory, result.pointer, result.length);
+                if (resultView.getUint32(4, true) !== STATUS_OK) {
+                  return yield* failStatus(operation, result);
+                }
+                const base = RESULT_HEADER_BYTES;
+                if (
+                  base + 12 > result.length ||
+                  resultView.getUint32(base, true) !== ZIP_EXTRACT_MAGIC ||
+                  resultView.getUint32(base + 4, true) !== ZIP_EXTRACT_VERSION
+                ) {
+                  return yield* unsupportedFormat(operation);
+                }
+                const outcome = resultView.getUint32(base + 8, true);
+                if (outcome === 1) return yield* decodeZipError(operation, result, base + 12);
+                if (outcome !== 0 || base + 16 > result.length) {
+                  return yield* unsupportedFormat(operation);
+                }
+                const count = resultView.getUint32(base + 12, true);
+                let cursor = base + 16;
+                const entries = [];
+                for (let index = 0; index < count; index += 1) {
+                  if (cursor + 4 > result.length) return yield* unsupportedFormat(operation);
+                  const nameLen = resultView.getUint32(cursor, true);
+                  cursor += 4;
+                  if (cursor + nameLen + 20 > result.length) {
+                    return yield* unsupportedFormat(operation);
+                  }
+                  const name = utf8.decode(
+                    new Uint8Array(result.memory, result.pointer + cursor, nameLen),
+                  );
+                  cursor += nameLen;
+                  const method =
+                    ZipCompressionMethodSchema.literals[resultView.getUint32(cursor, true)];
+                  cursor += 4;
+                  const crc32 = resultView.getUint32(cursor, true);
+                  cursor += 4;
+                  const uncompressedSize =
+                    resultView.getUint32(cursor, true) +
+                    resultView.getUint32(cursor + 4, true) * 0x1_0000_0000;
+                  cursor += 8;
+                  const dataLen = resultView.getUint32(cursor, true);
+                  cursor += 4;
+                  if (cursor + dataLen > result.length) return yield* unsupportedFormat(operation);
+                  const bytes = new Uint8Array(
+                    result.memory,
+                    result.pointer + cursor,
+                    dataLen,
+                  ).slice();
+                  cursor += dataLen;
+                  entries.push({ name, bytes, uncompressedSize, method, crc32 });
+                }
+                return yield* Schema.decodeUnknownEffect(Schema.Array(ZipExtractedEntrySchema))(
+                  entries,
+                ).pipe(
+                  Effect.mapError(
+                    malformedResult(
+                      operation,
+                      PdfCoreSchemaNameValue.zipExtractedEntries,
+                      "The PDF core returned an invalid ZIP extraction result.",
+                    ),
+                  ),
+                );
+              }),
+            );
+          }),
+        ),
+      );
+    });
+
     const service: PdfCoreService = {
       ...signing,
       openLazy,
@@ -2042,6 +2188,7 @@ export const makePdfCore = (
       create,
       fontMetrics,
       pngSize,
+      zipExtract,
     };
     return service;
   });
