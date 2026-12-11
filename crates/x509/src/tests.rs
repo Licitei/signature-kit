@@ -2258,3 +2258,160 @@ fn parses_issuing_distribution_point_fields() {
             .only_some_reasons()
     );
 }
+
+#[test]
+fn rejects_rfc5280_limbo_extension_and_constraint_violations() {
+    let authority_key_id_ext = sequence(&[
+        &tlv(0x06, &oids::AUTHORITY_KEY_IDENTIFIER),
+        &tlv(0x01, &[0xff]),
+        &tlv(0x04, &sequence(&[&tlv(0x80, &[1, 2, 3, 4])])),
+    ]);
+    assert_eq!(
+        Certificate::parse(&with_extensions(
+            VALIDATION_SIGNER,
+            &[&authority_key_id_ext],
+        ))
+        .unwrap_err()
+        .code,
+        ErrorCode::X509ParseFailed
+    );
+
+    let subject_key_id_ext = sequence(&[
+        &tlv(0x06, &oids::SUBJECT_KEY_IDENTIFIER),
+        &tlv(0x01, &[0xff]),
+        &tlv(0x04, &tlv(0x04, &[1, 2, 3, 4])),
+    ]);
+    assert_eq!(
+        Certificate::parse(&with_extensions(VALIDATION_SIGNER, &[&subject_key_id_ext]))
+            .unwrap_err()
+            .code,
+        ErrorCode::X509ParseFailed
+    );
+
+    let authority_info_ext = sequence(&[
+        &tlv(0x06, &oids::AUTHORITY_INFO_ACCESS),
+        &tlv(0x01, &[0xff]),
+        &tlv(
+            0x04,
+            &sequence(&[&sequence(&[
+                &tlv(0x06, &oids::CA_ISSUERS),
+                &tlv(0x86, b"http://ca.example/issuer.cer"),
+            ])]),
+        ),
+    ]);
+    assert_eq!(
+        Certificate::parse(&with_extensions(VALIDATION_SIGNER, &[&authority_info_ext]))
+            .unwrap_err()
+            .code,
+        ErrorCode::X509ParseFailed
+    );
+
+    let empty_eku = sequence(&[
+        &tlv(0x06, &oids::EXTENDED_KEY_USAGE),
+        &tlv(0x04, &sequence(&[])),
+    ]);
+    assert_eq!(
+        Certificate::parse(&with_extensions(VALIDATION_SIGNER, &[&empty_eku]))
+            .unwrap_err()
+            .code,
+        ErrorCode::X509ParseFailed
+    );
+
+    let noncritical_pc = sequence(&[
+        &tlv(0x06, &oids::POLICY_CONSTRAINTS),
+        &tlv(0x04, &sequence(&[&tlv(0x80, &[0])])),
+    ]);
+    assert_eq!(
+        Certificate::parse(&with_extensions(VALIDATION_CA, &[&noncritical_pc]))
+            .unwrap_err()
+            .code,
+        ErrorCode::X509ParseFailed
+    );
+
+    let leaf_key_cert_sign = with_extensions(
+        VALIDATION_SIGNER,
+        &[
+            &sequence(&[
+                &tlv(0x06, &oids::BASIC_CONSTRAINTS),
+                &tlv(0x04, &sequence(&[])),
+            ]),
+            &sequence(&[
+                &tlv(0x06, &oids::KEY_USAGE),
+                &tlv(0x04, &tlv(0x03, &[2, 0x04])),
+            ]),
+        ],
+    );
+    assert_eq!(
+        Certificate::parse(&leaf_key_cert_sign).unwrap_err().code,
+        ErrorCode::X509ParseFailed
+    );
+
+    let leaf_name_constraints =
+        with_extensions(VALIDATION_SIGNER, &[&exclude_every_directory_name(0x00)]);
+    assert_eq!(
+        Certificate::parse(&leaf_name_constraints).unwrap_err().code,
+        ErrorCode::X509ParseFailed
+    );
+
+    let san_value = sequence(&[&tlv(0x82, b"example.com")]);
+    let noncritical_san = sequence(&[&tlv(0x06, &oids::SUBJECT_ALT_NAME), &tlv(0x04, &san_value)]);
+    let critical_san = sequence(&[
+        &tlv(0x06, &oids::SUBJECT_ALT_NAME),
+        &tlv(0x01, &[0xff]),
+        &tlv(0x04, &san_value),
+    ]);
+    let empty_subject_noncritical_san = rebuild(VALIDATION_SIGNER, |fields| {
+        fields[5] = sequence(&[]);
+        fields.retain(|field| field.first() != Some(&0xa3));
+        fields.push(context(3, &[&sequence(&[&noncritical_san])]));
+    });
+    assert_eq!(
+        Certificate::parse(&empty_subject_noncritical_san)
+            .unwrap_err()
+            .code,
+        ErrorCode::X509ParseFailed
+    );
+
+    let empty_subject_critical_san = rebuild(VALIDATION_SIGNER, |fields| {
+        fields[5] = sequence(&[]);
+        fields.retain(|field| field.first() != Some(&0xa3));
+        fields.push(context(3, &[&sequence(&[&critical_san])]));
+    });
+    drop(Certificate::parse(&empty_subject_critical_san).unwrap());
+}
+
+#[test]
+fn rejects_critical_crl_number_and_p521_coordinate_overflow() {
+    let critical_crl_number = sequence(&[
+        &tlv(0x06, &oids::CRL_NUMBER),
+        &tlv(0x01, &[0xff]),
+        &tlv(0x04, &tlv(0x02, &[1])),
+    ]);
+    let ca = Certificate::parse(VALIDATION_CA).unwrap();
+    let crl_tbs = sequence(&[
+        &tlv(0x02, &[1]),
+        ca.signature_algorithm_id.raw,
+        ca.subject.raw,
+        &tlv(0x17, b"240101000000Z"),
+        &context(0, &[&sequence(&[&critical_crl_number])]),
+    ]);
+    let crl_bytes = sequence(&[
+        &crl_tbs,
+        ca.signature_algorithm_id.raw,
+        &tlv(0x03, &[0x00, 0x01]),
+    ]);
+    assert_eq!(
+        CertificateList::parse(&crl_bytes).unwrap_err().code,
+        ErrorCode::MalformedEvidence
+    );
+
+    let mut overflow_r = vec![0x02_u8];
+    overflow_r.resize(66, 0x01);
+    let p521_overflow = sequence(&[&tlv(0x02, &overflow_r), &tlv(0x02, &[0x01])]);
+    assert_eq!(
+        ecdsa_signature_to_raw(&p521_overflow, Curve::P521)
+            .unwrap_err()
+            .code,
+        ErrorCode::X509ParseFailed
+    );
+}

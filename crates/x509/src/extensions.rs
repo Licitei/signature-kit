@@ -145,7 +145,11 @@ impl<'data> Extensions<'data> {
                 parsed.key_usage = Some(KeyUsage::parse(value)?);
                 true
             } else if oid == oids::EXTENDED_KEY_USAGE {
-                parsed.extended_key_usage = Some(oid_list(value)?);
+                let list = oid_list(value)?;
+                if list.is_empty() {
+                    return Err(Error::x509("ExtendedKeyUsage must not be empty"));
+                }
+                parsed.extended_key_usage = Some(list);
                 true
             } else if oid == oids::BASIC_CONSTRAINTS {
                 parsed.basic_constraints = Some(basic_constraints(value)?);
@@ -154,13 +158,22 @@ impl<'data> Extensions<'data> {
                 parsed.subject_alt_name = Some(general_names(value)?);
                 true
             } else if oid == oids::AUTHORITY_KEY_IDENTIFIER {
+                if extension.critical {
+                    return Err(Error::x509("AuthorityKeyIdentifier must not be critical"));
+                }
                 parsed.authority_key_identifier = authority_key_identifier(value)?;
                 true
             } else if oid == oids::SUBJECT_KEY_IDENTIFIER {
+                if extension.critical {
+                    return Err(Error::x509("SubjectKeyIdentifier must not be critical"));
+                }
                 let tlv_value = der::parse(value, Mode::Der)?;
                 parsed.subject_key_identifier = Some(octet_content(tlv_value)?);
                 true
             } else if oid == oids::AUTHORITY_INFO_ACCESS {
+                if extension.critical {
+                    return Err(Error::x509("AuthorityInfoAccess must not be critical"));
+                }
                 parsed.authority_info_access = authority_info_access(value)?;
                 true
             } else if oid == oids::CRL_DISTRIBUTION_POINTS {
@@ -169,6 +182,11 @@ impl<'data> Extensions<'data> {
             } else if oid == oids::CERTIFICATE_POLICIES {
                 parsed.certificate_policies = policies(value)?;
                 true
+            } else if oid == oids::POLICY_CONSTRAINTS {
+                if !extension.critical {
+                    return Err(Error::x509("PolicyConstraints must be critical"));
+                }
+                false
             } else {
                 false
             };

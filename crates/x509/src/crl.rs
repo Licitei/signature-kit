@@ -301,6 +301,12 @@ fn parse_list(bytes: &[u8]) -> Result<CertificateList<'_>, Error> {
         let mut inner = Reader::children(wrapper)?;
         extensions = extension_list(inner.expect(Tag::SEQUENCE)?)?;
         inner.finish()?;
+        if extensions
+            .iter()
+            .any(|extension| extension.oid == oids::CRL_NUMBER && extension.critical)
+        {
+            return Err(Error::x509("CRLNumber must not be critical"));
+        }
         next = fields.next()?;
     }
     if next.is_some() {

@@ -190,6 +190,14 @@ pub fn ecdsa_signature_to_raw(signature: &[u8], curve: Curve) -> Result<Vec<u8>,
         if magnitude.is_empty() {
             return Err(Error::x509("ECDSA signature component is zero"));
         }
+        if matches!(curve, Curve::P521)
+            && magnitude.len() == width
+            && magnitude.first().is_some_and(|byte| *byte > 0x01)
+        {
+            return Err(Error::x509(
+                "ECDSA signature component exceeds the curve width",
+            ));
+        }
         let padding = width.checked_sub(magnitude.len()).ok_or(Error::x509(
             "ECDSA signature component exceeds the curve width",
         ))?;
