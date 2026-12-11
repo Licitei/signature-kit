@@ -38,6 +38,7 @@ pub mod lazy;
 mod markdown;
 pub mod num;
 pub mod object;
+pub mod ocr_layer;
 pub mod optimize;
 mod optimize_jpeg;
 pub mod overlay;

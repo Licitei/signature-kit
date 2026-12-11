@@ -43,6 +43,14 @@
       "types": "./dist/vision.d.ts",
       "import": "./dist/vision.js"
     },
+    "./lgpd-pii": {
+      "types": "./dist/lgpd-pii.d.ts",
+      "import": "./dist/lgpd-pii.js"
+    },
+    "./certidoes": {
+      "types": "./dist/certidoes.d.ts",
+      "import": "./dist/certidoes.js"
+    },
     "./pdf-signatures": {
       "types": "./dist/pdf-signatures.d.ts",
       "import": "./dist/pdf-signatures.js"
