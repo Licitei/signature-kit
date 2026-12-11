@@ -147,10 +147,22 @@ name = "signature-kit-crypto"
 version = "0.0.0"
 
 [[package]]
+name = "signature-kit-csv"
+version = "0.0.0"
+
+[[package]]
 name = "signature-kit-der"
 version = "0.0.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "signature-kit-docx"
+version = "0.0.0"
+dependencies = [
+ "signature-kit-xml",
+ "signature-kit-zip",
 ]
 
 [[package]]
@@ -173,6 +185,10 @@ dependencies = [
  "signature-kit-crypto",
  "signature-kit-der",
 ]
+
+[[package]]
+name = "signature-kit-rtf"
+version = "0.0.0"
 
 [[package]]
 name = "signature-kit-vision"
@@ -201,6 +217,21 @@ version = "0.0.0"
 dependencies = [
  "signature-kit-crypto",
  "signature-kit-der",
+]
+
+[[package]]
+name = "signature-kit-xlsx"
+version = "0.0.0"
+dependencies = [
+ "signature-kit-xml",
+ "signature-kit-zip",
+]
+
+[[package]]
+name = "signature-kit-xml"
+version = "0.0.0"
+dependencies = [
+ "signature-kit-zip",
 ]
 
 [[package]]
