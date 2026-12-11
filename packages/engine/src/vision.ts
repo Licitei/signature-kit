@@ -12,6 +12,7 @@ import type {
 } from "./placement.js";
 
 const PageIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 const UnitCoord = Schema.Finite.check(
   Schema.isGreaterThanOrEqualTo(0),
@@ -22,6 +23,27 @@ const Confidence = Schema.Finite.check(
   Schema.isLessThanOrEqualTo(1),
 );
 const PositiveFinite = Schema.Finite.check(Schema.isGreaterThan(0));
+
+export const PageClassSchema = Schema.Literals([
+  "digitalOk",
+  "garbledEncoding",
+  "scannedImage",
+  "vectorText",
+  "empty",
+]);
+export type PageClass = (typeof PageClassSchema)["Type"];
+
+export const PageVerdictSchema = Schema.Struct({
+  pageIndex: PageIndex,
+  class: PageClassSchema,
+  unmappedGlyphs: NonNegativeInt,
+  textOps: NonNegativeInt,
+  pathOps: NonNegativeInt,
+  imageCoverage: UnitCoord,
+  invisibleTextRatio: UnitCoord,
+  reasons: Schema.Array(Schema.String),
+});
+export type PageVerdict = (typeof PageVerdictSchema)["Type"];
 
 export const NormalizedBoxSchema = Schema.Tuple([UnitCoord, UnitCoord, UnitCoord, UnitCoord]);
 export type NormalizedBox = (typeof NormalizedBoxSchema)["Type"];
@@ -212,7 +234,24 @@ export const normalizedBoxToPdfRect = (page: PlacementPage, box: NormalizedBox):
   return fromVisible(resolved, [x0, y0, x1, y1]);
 };
 
-export const needsOcrPages = (context: PlacementContext): ReadonlyArray<number> => {
+const verdictNeedsOcr = (pageClass: PageClass): boolean =>
+  Match.value(pageClass).pipe(
+    Match.when("scannedImage", () => true),
+    Match.when("garbledEncoding", () => true),
+    Match.when("vectorText", () => true),
+    Match.when("digitalOk", () => false),
+    Match.when("empty", () => false),
+    Match.exhaustive,
+  );
+
+export const needsOcrPages = (
+  context: PlacementContext,
+  verdicts?: ReadonlyArray<PageVerdict>,
+): ReadonlyArray<number> => {
+  const verdictByPage =
+    verdicts === undefined
+      ? undefined
+      : new Map(verdicts.map((verdict) => [verdict.pageIndex, verdict]));
   const pagesWithText = new Set(
     context.text.filter((item) => item.text.trim().length > 0).map((item) => item.page),
   );
@@ -224,9 +263,13 @@ export const needsOcrPages = (context: PlacementContext): ReadonlyArray<number> 
     ...new Set(
       context.pages
         .map((page) => page.pageIndex)
-        .filter(
-          (pageIndex) => !pagesWithText.has(pageIndex) && pagesWithRenderContent.has(pageIndex),
-        ),
+        .filter((pageIndex) => {
+          const verdict = verdictByPage?.get(pageIndex);
+          if (verdict !== undefined) {
+            return verdictNeedsOcr(verdict.class);
+          }
+          return !pagesWithText.has(pageIndex) && pagesWithRenderContent.has(pageIndex);
+        }),
     ),
   ].sort((left, right) => left - right);
 };
@@ -234,18 +277,33 @@ export const needsOcrPages = (context: PlacementContext): ReadonlyArray<number> 
 export const mergeOcrIntoPlacementContext = (
   context: PlacementContext,
   ocrPages: ReadonlyArray<OcrPageResult>,
+  verdicts?: ReadonlyArray<PageVerdict>,
 ): PlacementContext => {
   if (ocrPages.length === 0) return context;
   const pageByIndex = new Map(context.pages.map((page) => [page.pageIndex, page]));
+  const verdictByPage =
+    verdicts === undefined
+      ? undefined
+      : new Map(verdicts.map((verdict) => [verdict.pageIndex, verdict]));
   const pagesWithText = new Set(
     context.text.filter((item) => item.text.trim().length > 0).map((item) => item.page),
   );
   const mergedPages = new Set<number>();
+  const replacedNativePages = new Set<number>();
   const addedText = ocrPages.flatMap((ocrPage) => {
-    if (pagesWithText.has(ocrPage.pageIndex) || mergedPages.has(ocrPage.pageIndex)) return [];
+    if (mergedPages.has(ocrPage.pageIndex)) return [];
+    const verdict = verdictByPage?.get(ocrPage.pageIndex);
+    if (verdict !== undefined) {
+      if (!verdictNeedsOcr(verdict.class)) return [];
+    } else if (pagesWithText.has(ocrPage.pageIndex)) {
+      return [];
+    }
     const page = pageByIndex.get(ocrPage.pageIndex);
     if (page === undefined) return [];
     mergedPages.add(ocrPage.pageIndex);
+    if (verdict?.class === "garbledEncoding") {
+      replacedNativePages.add(ocrPage.pageIndex);
+    }
     return ocrPage.words.flatMap((word) =>
       word.text.trim().length === 0
         ? []
@@ -259,6 +317,10 @@ export const mergeOcrIntoPlacementContext = (
     );
   });
   if (mergedPages.size === 0) return context;
+  const keptText =
+    replacedNativePages.size === 0
+      ? context.text
+      : context.text.filter((item) => !replacedNativePages.has(item.page));
   const keptImages = context.images.filter((image) => {
     if (!mergedPages.has(image.page)) return true;
     const page = pageByIndex.get(image.page);
@@ -266,7 +328,7 @@ export const mergeOcrIntoPlacementContext = (
   });
   return {
     ...context,
-    text: [...context.text, ...addedText],
+    text: [...keptText, ...addedText],
     images: keptImages,
     textPages: [...new Set([...context.textPages, ...mergedPages])].sort(
       (left, right) => left - right,

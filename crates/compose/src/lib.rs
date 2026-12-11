@@ -12,7 +12,7 @@ mod codes;
 #[cfg(not(feature = "graphics"))]
 mod disabled;
 #[cfg(feature = "art")]
-mod dither;
+pub mod dither;
 #[cfg(not(feature = "art"))]
 mod dither_disabled;
 mod draw;
@@ -21,12 +21,14 @@ mod figure;
 mod graphic;
 #[cfg(feature = "art")]
 mod guard;
+pub mod guilloche;
 #[cfg(feature = "typography")]
 mod hyphen;
 mod images;
+pub mod ink_trace;
 mod layout;
 #[cfg(feature = "art")]
-mod mosaic;
+pub mod mosaic;
 #[cfg(feature = "art")]
 mod noise;
 #[cfg(feature = "art")]

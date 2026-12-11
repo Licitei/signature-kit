@@ -20,6 +20,36 @@ use crate::spec::Reader;
 
 const MAX_CELLS: usize = 2_000_000;
 
+const OSTROMOUKHOV_ANCHORS: [(u8, [u16; 3]); 14] = [
+    (0, [13, 0, 5]),
+    (1, [13, 0, 5]),
+    (2, [21, 0, 10]),
+    (3, [7, 0, 4]),
+    (8, [8, 0, 5]),
+    (16, [7, 1, 5]),
+    (24, [6, 2, 5]),
+    (32, [21, 10, 20]),
+    (48, [17, 13, 19]),
+    (64, [13, 12, 16]),
+    (80, [11, 12, 14]),
+    (96, [10, 13, 14]),
+    (112, [9, 13, 13]),
+    (127, [7, 11, 10]),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "halftone screen shapes form a fixed closed catalog"
+)]
+pub enum ScreenShape {
+    Circle,
+    Cross,
+    Diamond,
+    Ellipse,
+    Line,
+}
+
 pub(crate) type Held = Box<Art>;
 
 #[derive(Debug)]
@@ -566,6 +596,224 @@ fn sample(pixels: &Luma, grid: Grid, fit: Fit, column: usize, row: usize) -> f64
     pixels.mean(from_x, from_y, from_x + span, from_y + drop)
 }
 
+#[must_use]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across crate boundaries"
+)]
+pub fn ostromoukhov_weights(intensity: f64) -> [f64; 3] {
+    let clamped = intensity.clamp(0.0_f64, 1.0_f64);
+    let folded = clamped.min(1.0_f64 - clamped) * 255.0_f64;
+    let mut lower = OSTROMOUKHOV_ANCHORS
+        .first()
+        .copied()
+        .unwrap_or((0, [13, 0, 5]));
+    let mut upper = OSTROMOUKHOV_ANCHORS
+        .last()
+        .copied()
+        .unwrap_or((127, [7, 11, 10]));
+    for window in OSTROMOUKHOV_ANCHORS.windows(2) {
+        if let [left, right] = *window
+            && folded >= f64::from(left.0)
+            && folded <= f64::from(right.0)
+        {
+            lower = left;
+            upper = right;
+            break;
+        }
+    }
+    let span = f64::from(upper.0.saturating_sub(lower.0));
+    let blend = if span > 0.0_f64 {
+        ((folded - f64::from(lower.0)) / span).clamp(0.0_f64, 1.0_f64)
+    } else {
+        0.0_f64
+    };
+    let mut raw = [0.0_f64; 3];
+    for (slot, (lo, hi)) in raw.iter_mut().zip(lower.1.iter().zip(upper.1.iter())) {
+        *slot = f64::from(*lo) * (1.0_f64 - blend) + f64::from(*hi) * blend;
+    }
+    let total = (raw[0] + raw[1] + raw[2]).max(1e-9_f64);
+    [raw[0] / total, raw[1] / total, raw[2] / total]
+}
+
+#[must_use]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across crate boundaries"
+)]
+pub fn diffuse_ostromoukhov(tones: &mut [f64], columns: usize, rows: usize, levels: u8) -> Vec<u8> {
+    let top_u8 = levels.saturating_sub(1).clamp(1, 15);
+    let top = f64::from(top_u8);
+    let count_cells = columns.saturating_mul(rows).min(tones.len());
+    let mut scaled = Vec::with_capacity(count_cells);
+    for tone in tones.iter().take(count_cells) {
+        scaled.push(tone.clamp(0.0_f64, 1.0_f64) * top);
+    }
+    let mut indices = vec![0_u8; count_cells];
+    for row in 0..rows {
+        let reverse = row & 1 == 1;
+        for step in 0..columns {
+            let column = if reverse {
+                columns.saturating_sub(1).saturating_sub(step)
+            } else {
+                step
+            };
+            let at = row.saturating_mul(columns).saturating_add(column);
+            if at >= count_cells {
+                continue;
+            }
+            let original = tones.get(at).copied().unwrap_or_default();
+            let wanted = scaled.get(at).copied().unwrap_or_default();
+            let chosen = wanted.round().clamp(0.0_f64, top);
+            if let Some(slot) = indices.get_mut(at) {
+                *slot = level(chosen);
+            }
+            let error = wanted - chosen;
+            let [w_right, w_down_left, w_down] = ostromoukhov_weights(original);
+            for (dx, dy, share) in [
+                (1_isize, 0_usize, w_right),
+                (-1, 1, w_down_left),
+                (0, 1, w_down),
+            ] {
+                let shift = if reverse { dx.saturating_neg() } else { dx };
+                let Some(target_col) = column.checked_add_signed(shift) else {
+                    continue;
+                };
+                let target_row = row.saturating_add(dy);
+                if target_col >= columns || target_row >= rows {
+                    continue;
+                }
+                let target = target_row
+                    .saturating_mul(columns)
+                    .saturating_add(target_col);
+                if let Some(cell) = scaled.get_mut(target) {
+                    *cell += error * share;
+                }
+            }
+        }
+    }
+    indices
+}
+
+#[must_use]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across crate boundaries"
+)]
+pub fn screen_threshold(
+    shape: ScreenShape,
+    column: usize,
+    row: usize,
+    angle_deg: f64,
+    period: f64,
+) -> f64 {
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    let step = period.max(2.0_f64);
+    let (x, y) = (float(column), float(row));
+    let across = (x * cos + y * sin) / step;
+    let along = (y * cos - x * sin) / step;
+    let cell_u = (across - across.floor()) * 2.0_f64 - 1.0_f64;
+    let cell_v = (along - along.floor()) * 2.0_f64 - 1.0_f64;
+    let raw = match shape {
+        ScreenShape::Circle => 0.5_f64 + 0.25_f64 * ((across * TAU).cos() + (along * TAU).cos()),
+        ScreenShape::Line => 0.5_f64 + 0.5_f64 * (across * TAU).cos(),
+        ScreenShape::Ellipse => {
+            0.5_f64 + 0.30_f64 * (across * TAU).cos() + 0.20_f64 * (along * TAU).cos()
+        }
+        ScreenShape::Diamond => 1.0_f64 - f64::midpoint(cell_u.abs(), cell_v.abs()),
+        ScreenShape::Cross => {
+            let arm = 1.0_f64 - cell_u.abs().min(cell_v.abs());
+            arm * arm
+        }
+    };
+    raw.clamp(0.0_f64, 1.0_f64)
+}
+
+#[must_use]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across crate boundaries"
+)]
+pub fn ordered_screen(
+    tones: &[f64],
+    columns: usize,
+    rows: usize,
+    shape: ScreenShape,
+    angle_deg: f64,
+    period: f64,
+    levels: u8,
+) -> Vec<u8> {
+    let top_u8 = levels.saturating_sub(1).clamp(1, 15);
+    let top = f64::from(top_u8);
+    let count_cells = columns.saturating_mul(rows).min(tones.len());
+    let mut indices = Vec::with_capacity(count_cells);
+    for at in 0..count_cells {
+        let column = at.checked_rem(columns).unwrap_or_default();
+        let row = at.checked_div(columns).unwrap_or_default();
+        let threshold = screen_threshold(shape, column, row, angle_deg, period);
+        let tone = tones
+            .get(at)
+            .copied()
+            .unwrap_or_default()
+            .clamp(0.0_f64, 1.0_f64);
+        let scaled = tone * top;
+        let base = scaled.floor().min(top);
+        let lift = if scaled - base > threshold.clamp(0.002_f64, 0.998_f64) {
+            1.0_f64
+        } else {
+            0.0_f64
+        };
+        indices.push(level((base + lift).min(top)));
+    }
+    indices
+}
+
+#[must_use]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across crate boundaries"
+)]
+pub fn unsharp_3x3(tones: &[f64], columns: usize, rows: usize, amount: f64) -> Vec<f64> {
+    let total = columns.saturating_mul(rows).min(tones.len());
+    if columns == 0 || rows == 0 || total == 0 {
+        return Vec::new();
+    }
+    let last_col = columns.saturating_sub(1);
+    let last_row = rows.saturating_sub(1);
+    let mut sharpened = Vec::with_capacity(total);
+    let sample_at = |col: usize, line: usize| -> f64 {
+        tones
+            .get(line.saturating_mul(columns).saturating_add(col))
+            .copied()
+            .unwrap_or_default()
+    };
+    for row in 0..rows {
+        let up = row.saturating_sub(1);
+        let down = row.saturating_add(1).min(last_row);
+        for col in 0..columns {
+            if row.saturating_mul(columns).saturating_add(col) >= total {
+                break;
+            }
+            let left = col.saturating_sub(1);
+            let right = col.saturating_add(1).min(last_col);
+            let center = sample_at(col, row);
+            let blur = (sample_at(left, up)
+                + sample_at(col, up) * 2.0_f64
+                + sample_at(right, up)
+                + sample_at(left, row) * 2.0_f64
+                + center * 4.0_f64
+                + sample_at(right, row) * 2.0_f64
+                + sample_at(left, down)
+                + sample_at(col, down) * 2.0_f64
+                + sample_at(right, down))
+                / 16.0_f64;
+            let value = (center + amount * (center - blur)).clamp(0.0_f64, 1.0_f64);
+            sharpened.push(value);
+        }
+    }
+    sharpened
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Area, Dither, Raster, Scene, Source, Survey, bayer};
@@ -735,5 +983,95 @@ mod tests {
         dither.cell = 0.1_f64;
         let _failure = dither.raster(1_000.0_f64, 1_000.0_f64, EMPTY).unwrap_err();
         let _raster: Raster = dither.raster(100.0_f64, 100.0_f64, EMPTY).unwrap();
+    }
+
+    #[test]
+    fn ostromoukhov_weights_are_symmetric_normalized_and_preserve_ramps() {
+        for step in 0_u8..=10 {
+            let tone = f64::from(step) / 10.0_f64;
+            let forward = super::ostromoukhov_weights(tone);
+            let mirror = super::ostromoukhov_weights(1.0_f64 - tone);
+            let sum = forward[0] + forward[1] + forward[2];
+            assert!((sum - 1.0_f64).abs() < 1e-9_f64);
+            for (left, right) in forward.iter().zip(mirror.iter()) {
+                assert!((left - right).abs() < 1e-6_f64);
+            }
+        }
+        let highlight = super::ostromoukhov_weights(0.0_f64);
+        assert!(highlight[1].abs() < 1e-9_f64);
+
+        let columns = 64_usize;
+        let rows = 32_usize;
+        let mut ramp = Vec::with_capacity(columns * rows);
+        for _ in 0..rows {
+            for col in 0..columns {
+                ramp.push(super::float(col) / super::float(columns - 1));
+            }
+        }
+        let output = super::diffuse_ostromoukhov(&mut ramp, columns, rows, 2);
+        let slice = output.as_slice();
+        let dark_lit: usize = (0..rows)
+            .flat_map(|row| (0..16).map(move |col| usize::from(slice[row * columns + col])))
+            .sum();
+        let light_lit: usize = (0..rows)
+            .flat_map(|row| (48..64).map(move |col| usize::from(slice[row * columns + col])))
+            .sum();
+        assert!(dark_lit < 160, "dark_lit={dark_lit}");
+        assert!(light_lit > 350, "light_lit={light_lit}");
+    }
+
+    #[test]
+    fn screen_shapes_cover_unit_interval_and_produce_distinct_patterns() {
+        let shapes = [
+            super::ScreenShape::Circle,
+            super::ScreenShape::Line,
+            super::ScreenShape::Ellipse,
+            super::ScreenShape::Diamond,
+            super::ScreenShape::Cross,
+        ];
+        let mut signatures = Vec::new();
+        for shape in shapes {
+            let mut tones = vec![0.5_f64; 32 * 32];
+            let pattern = super::ordered_screen(&tones, 32, 32, shape, 30.0_f64, 8.0_f64, 2);
+            let lit: usize = pattern.iter().map(|&bit| usize::from(bit)).sum();
+            assert!((300..=720).contains(&lit), "{shape:?} lit={lit}");
+            signatures.push(pattern);
+            tones.clear();
+            for row in 0..16_usize {
+                for col in 0..16_usize {
+                    let threshold = super::screen_threshold(shape, col, row, 45.0_f64, 6.0_f64);
+                    assert!((0.0_f64..=1.0_f64).contains(&threshold));
+                }
+            }
+        }
+        for left in 0..signatures.len() {
+            for right in (left + 1)..signatures.len() {
+                assert_ne!(
+                    signatures[left], signatures[right],
+                    "shapes {left} and {right} collided"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unsharp_3x3_preserves_flat_fields_and_boosts_edges() {
+        let flat = vec![0.4_f64; 25];
+        let flat_out = super::unsharp_3x3(&flat, 5, 5, 1.0_f64);
+        assert!(
+            flat_out
+                .iter()
+                .all(|&value| (value - 0.4_f64).abs() < 1e-9_f64)
+        );
+
+        let mut step = vec![0.25_f64; 25];
+        for row in 0..5_usize {
+            for col in 3..5_usize {
+                step[row * 5 + col] = 0.75_f64;
+            }
+        }
+        let sharp = super::unsharp_3x3(&step, 5, 5, 1.0_f64);
+        assert!(sharp[2 * 5 + 2] < 0.25_f64);
+        assert!(sharp[2 * 5 + 3] > 0.75_f64);
     }
 }
