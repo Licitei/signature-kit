@@ -19,6 +19,7 @@ import {
   decodeSkvmDetections,
   decodeSkvmOrientation,
   inferSkvmChwCpu,
+  inferSkvmSlotChwCpu,
   parseSkvmModel,
   visionDetectorBrowserLayer,
   visionDetectorWebGpuLayer,
@@ -30,9 +31,13 @@ import {
   packDwConvUniforms,
   packGapLinearUniforms,
   packHeadDecodeUniforms,
+  packInt8WeightsToU32,
   packPwConvUniforms,
+  pwconv1x1Dot4I8Wgsl,
   pwconv1x1Wgsl,
+  WGSL_FEATURE_PACKED_4X8_INTEGER_DOT_PRODUCT,
 } from "../src/vision-wgsl.js";
+import type { WebGpuBuffer, WebGpuProvider } from "../src/vision-wgsl.js";
 
 const digestLayer = Digest.layerWebCrypto;
 
@@ -566,17 +571,17 @@ describe("@signature-kit/browser/vision", () => {
 
       const bodyCopy = new Uint8Array(new ArrayBuffer(valid.byteLength - 32));
       bodyCopy.set(valid.subarray(0, valid.byteLength - 32));
-      new DataView(bodyCopy.buffer).setUint32(4, 2, true);
+      new DataView(bodyCopy.buffer).setUint32(4, 99, true);
       const digestService = yield* Digest.Digest;
       const newSha = yield* digestService.digest(Digest.sha256, bodyCopy).pipe(Effect.orDie);
-      const v2 = new Uint8Array(bodyCopy.byteLength + 32);
-      v2.set(bodyCopy, 0);
-      v2.set(newSha, bodyCopy.byteLength);
+      const badVersion = new Uint8Array(bodyCopy.byteLength + 32);
+      badVersion.set(bodyCopy, 0);
+      badVersion.set(newSha, bodyCopy.byteLength);
 
-      const v2Result = yield* Effect.result(parseSkvmModel(v2));
-      expect(Result.isFailure(v2Result)).toBe(true);
-      if (Result.isFailure(v2Result)) {
-        expect(v2Result.failure.code).toBe("vision.UNSUPPORTED_FORMAT");
+      const badVersionResult = yield* Effect.result(parseSkvmModel(badVersion));
+      expect(Result.isFailure(badVersionResult)).toBe(true);
+      if (Result.isFailure(badVersionResult)) {
+        expect(badVersionResult.failure.code).toBe("vision.UNSUPPORTED_FORMAT");
       }
     }).pipe(Effect.provide(digestLayer)),
   );
@@ -714,13 +719,409 @@ describe("@signature-kit/browser/vision", () => {
       expect(orient.orientationConfidence).toBeGreaterThan(0.95);
 
       expect(dwconv3x3Wgsl).toContain("@workgroup_size(8, 8, 1)");
-      expect(pwconv1x1Wgsl).toContain("@workgroup_size(8, 8, 1)");
+      expect(pwconv1x1Wgsl).toContain("@workgroup_size(16, 16, 1)");
+      expect(pwconv1x1Wgsl).toContain("var<workgroup> tile_a");
+      expect(pwconv1x1Wgsl).toContain("var<workgroup> tile_b");
+      expect(pwconv1x1Dot4I8Wgsl).toContain("@workgroup_size(16, 16, 1)");
+      expect(pwconv1x1Dot4I8Wgsl).toContain("dot4I8Packed");
       expect(gapLinearWgsl).toContain("@workgroup_size(64, 1, 1)");
+      expect(gapLinearWgsl).toContain("var<workgroup> pooled_tile");
       expect(headDecodeWgsl).toContain("@workgroup_size(8, 8, 1)");
       expect(packDwConvUniforms(64, 64, 32, 32, 32, 2, 1, false).byteLength).toBe(32);
       expect(packPwConvUniforms(32, 32, 32, 32, 32, 64, 1, 1, true).byteLength).toBe(32);
       expect(packGapLinearUniforms(32, 32, 256, 4, 0).byteLength).toBe(32);
       expect(packHeadDecodeUniforms(32, 32, 4, 0.35).byteLength).toBe(32);
+
+      const packedU32 = packInt8WeightsToU32(new Int8Array([1, -1, 2, -2, 3, 4, 5, 6]), 2, 4);
+      expect(packedU32.length).toBe(2);
+      expect(packedU32[0]).toBe(0xfe02ff01);
+      expect(packedU32[1]).toBe(0x06050403);
     }),
+  );
+
+  it.effect(
+    "allocates WebGPU buffers and bind groups once at load, probes dot4I8Packed, and destroys all resources on scope close",
+    () =>
+      Effect.gen(function* () {
+        const modelBytes = yield* buildPlacementAwareMiniatureModel();
+
+        const runWithFeature = (withDot4I8: boolean) =>
+          Effect.gen(function* () {
+            let buffersCreated = 0;
+            let buffersDestroyed = 0;
+            let bindGroupsCreated = 0;
+            let deviceDestroyed = 0;
+            const shaderSources: Array<string> = [];
+
+            const provider: WebGpuProvider = {
+              ...(withDot4I8
+                ? {
+                    wgslLanguageFeatures: {
+                      has: (feature: string) =>
+                        feature === WGSL_FEATURE_PACKED_4X8_INTEGER_DOT_PRODUCT,
+                    },
+                  }
+                : {}),
+              requestAdapter: () =>
+                Promise.resolve({
+                  requestDevice: () =>
+                    Promise.resolve({
+                      queue: {
+                        writeBuffer: () => undefined,
+                        submit: () => undefined,
+                        onSubmittedWorkDone: () => Promise.resolve(),
+                      },
+                      createShaderModule: (desc) => {
+                        shaderSources.push(desc.code);
+                        return {};
+                      },
+                      createComputePipeline: () => ({
+                        getBindGroupLayout: () => ({}),
+                      }),
+                      createBuffer: (desc) => {
+                        buffersCreated += 1;
+                        const backing = new ArrayBuffer(desc.size);
+                        const buf: WebGpuBuffer = {
+                          size: desc.size,
+                          destroy: () => {
+                            buffersDestroyed += 1;
+                          },
+                          mapAsync: () => Promise.resolve(),
+                          getMappedRange: () => backing,
+                          unmap: () => undefined,
+                        };
+                        return buf;
+                      },
+                      createBindGroup: () => {
+                        bindGroupsCreated += 1;
+                        return {};
+                      },
+                      createCommandEncoder: () => ({
+                        beginComputePass: () => ({
+                          setPipeline: () => undefined,
+                          setBindGroup: () => undefined,
+                          dispatchWorkgroups: () => undefined,
+                          end: () => undefined,
+                        }),
+                        copyBufferToBuffer: () => undefined,
+                        finish: () => ({}),
+                      }),
+                      destroy: () => {
+                        deviceDestroyed += 1;
+                      },
+                    }),
+                }),
+            };
+
+            const rgba = new Uint8Array(8 * 8 * 4);
+            let createdAfterLoad = 0;
+            let bindGroupsAfterLoad = 0;
+
+            yield* Effect.gen(function* () {
+              const detector = yield* VisionDetector;
+              createdAfterLoad = buffersCreated;
+              bindGroupsAfterLoad = bindGroupsCreated;
+              const r1 = yield* detector.detectPage({ pageIndex: 0, width: 8, height: 8, rgba });
+              const r2 = yield* detector.detectPage({ pageIndex: 1, width: 8, height: 8, rgba });
+              expect(r1.backend).toBe("webgpu");
+              expect(r2.backend).toBe("webgpu");
+              expect(buffersCreated).toBe(createdAfterLoad);
+              expect(bindGroupsCreated).toBe(bindGroupsAfterLoad);
+            }).pipe(
+              Effect.provide(
+                visionDetectorWebGpuLayer(modelBytes, {}, { gpu: provider }).pipe(
+                  Layer.provide(digestLayer),
+                ),
+              ),
+            );
+
+            expect(createdAfterLoad).toBeGreaterThan(0);
+            expect(bindGroupsAfterLoad).toBe(5);
+            expect(buffersDestroyed).toBe(createdAfterLoad);
+            expect(deviceDestroyed).toBe(1);
+            expect(shaderSources.some((src) => src.includes("dot4I8Packed"))).toBe(withDot4I8);
+            expect(shaderSources.some((src) => src.includes("var<workgroup> tile_a:"))).toBe(
+              !withDot4I8,
+            );
+          });
+
+        yield* runWithFeature(false);
+        yield* runWithFeature(true);
+      }).pipe(Effect.provide(digestLayer)),
+  );
+
+  it.effect(
+    "parses and executes .skvm v2 with pre-packed NR=8 K=4 panels, epilogue, and ops 5-12",
+    () =>
+      Effect.gen(function* () {
+        const packNr8K4 = (outC: number, kDim: number, rowMajor: ReadonlyArray<number>) => {
+          const nPad = Math.ceil(outC / 8) * 8;
+          const kPad = Math.ceil(kDim / 4) * 4;
+          const kBlocks = kPad / 4;
+          const nBlocks = nPad / 8;
+          const out = Array.from({ length: nBlocks * kBlocks * 32 }, () => 0);
+          for (let nb = 0; nb < nBlocks; nb += 1) {
+            for (let kb = 0; kb < kBlocks; kb += 1) {
+              const panel = (nb * kBlocks + kb) * 32;
+              for (let nr = 0; nr < 8; nr += 1) {
+                const oc = nb * 8 + nr;
+                if (oc >= outC) continue;
+                for (let kr = 0; kr < 4; kr += 1) {
+                  const kIdx = kb * 4 + kr;
+                  if (kIdx < kDim) {
+                    out[panel + nr * 4 + kr] = rowMajor[oc * kDim + kIdx] ?? 0;
+                  }
+                }
+              }
+            }
+          }
+          return out;
+        };
+
+        type V2Layer = {
+          readonly op: number;
+          readonly act: number;
+          readonly sh: number;
+          readonly sw: number;
+          readonly ph: number;
+          readonly pw: number;
+          readonly flags: number;
+          readonly groups: number;
+          readonly inC: number;
+          readonly outC: number;
+          readonly kh: number;
+          readonly kw: number;
+          readonly inSlot: number;
+          readonly outSlot: number;
+          readonly auxSlot: number;
+          readonly actScale: number;
+          readonly actShift: number;
+          readonly weights: ReadonlyArray<number>;
+          readonly scales: ReadonlyArray<number>;
+          readonly bias: ReadonlyArray<number>;
+        };
+
+        const pwPacked = packNr8K4(2, 4, [100, 0, 0, 0, 0, 100, 0, 0]);
+        const v2Layers: ReadonlyArray<V2Layer> = [
+          {
+            op: 5,
+            act: 3,
+            sh: 2,
+            sw: 2,
+            ph: 1,
+            pw: 1,
+            flags: 0,
+            groups: 1,
+            inC: 1,
+            outC: 2,
+            kh: 3,
+            kw: 3,
+            inSlot: 0,
+            outSlot: 1,
+            auxSlot: 0,
+            actScale: 1,
+            actShift: 0,
+            weights: [0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0],
+            scales: [0.01, 0.01],
+            bias: [0, 0],
+          },
+          {
+            op: 6,
+            act: 0,
+            sh: 0,
+            sw: 0,
+            ph: 0,
+            pw: 0,
+            flags: 0,
+            groups: 1,
+            inC: 2,
+            outC: 2,
+            kh: 0,
+            kw: 0,
+            inSlot: 1,
+            outSlot: 2,
+            auxSlot: 0,
+            actScale: 1,
+            actShift: 0,
+            weights: [],
+            scales: [],
+            bias: [],
+          },
+          {
+            op: 7,
+            act: 0,
+            sh: 0,
+            sw: 0,
+            ph: 0,
+            pw: 0,
+            flags: 0,
+            groups: 1,
+            inC: 2,
+            outC: 4,
+            kh: 0,
+            kw: 0,
+            inSlot: 2,
+            outSlot: 3,
+            auxSlot: 2,
+            actScale: 1,
+            actShift: 0,
+            weights: [],
+            scales: [],
+            bias: [],
+          },
+          {
+            op: 2,
+            act: 5,
+            sh: 1,
+            sw: 1,
+            ph: 0,
+            pw: 0,
+            flags: 2,
+            groups: 1,
+            inC: 4,
+            outC: 2,
+            kh: 1,
+            kw: 1,
+            inSlot: 3,
+            outSlot: 4,
+            auxSlot: 0,
+            actScale: 2,
+            actShift: 0.5,
+            weights: pwPacked,
+            scales: [0.01, 0.01],
+            bias: [0, 0],
+          },
+          {
+            op: 8,
+            act: 4,
+            sh: 0,
+            sw: 0,
+            ph: 0,
+            pw: 0,
+            flags: 0,
+            groups: 1,
+            inC: 2,
+            outC: 2,
+            kh: 0,
+            kw: 0,
+            inSlot: 4,
+            outSlot: 5,
+            auxSlot: 0,
+            actScale: 1,
+            actShift: 0,
+            weights: [],
+            scales: [],
+            bias: [],
+          },
+          {
+            op: 9,
+            act: 0,
+            sh: 0,
+            sw: 0,
+            ph: 0,
+            pw: 0,
+            flags: 0,
+            groups: 1,
+            inC: 2,
+            outC: 2,
+            kh: 0,
+            kw: 0,
+            inSlot: 4,
+            outSlot: 6,
+            auxSlot: 5,
+            actScale: 1,
+            actShift: 0,
+            weights: [],
+            scales: [],
+            bias: [],
+          },
+        ];
+
+        const tableEnd = 48 + v2Layers.length * 64;
+        const payloadStart = Math.ceil(tableEnd / 16) * 16;
+        const payload: Array<number> = [];
+        const descriptors: Array<number> = [];
+
+        for (const layer of v2Layers) {
+          let wOff = 0;
+          let wLen = 0;
+          let sOff = 0;
+          let sLen = 0;
+          let bOff = 0;
+          let bLen = 0;
+          if (layer.weights.length > 0) {
+            padTo16(payload);
+            wOff = payloadStart + payload.length;
+            wLen = layer.weights.length;
+            for (const weight of layer.weights) payload.push(weight & 0xff);
+            padTo16(payload);
+            sOff = payloadStart + payload.length;
+            sLen = layer.scales.length;
+            for (const scale of layer.scales) pushF32(payload, scale);
+            padTo16(payload);
+            bOff = payloadStart + payload.length;
+            bLen = layer.bias.length;
+            for (const biasVal of layer.bias) pushF32(payload, biasVal);
+          }
+          descriptors.push(layer.op, layer.act, layer.sh, layer.flags);
+          pushU16(descriptors, layer.inC);
+          pushU16(descriptors, layer.outC);
+          pushU16(descriptors, layer.kh);
+          pushU16(descriptors, layer.kw);
+          pushU32(descriptors, wOff);
+          pushU32(descriptors, wLen);
+          pushU32(descriptors, sOff);
+          pushU32(descriptors, sLen);
+          pushU32(descriptors, bOff);
+          pushU32(descriptors, bLen);
+          pushU32(descriptors, layer.inSlot);
+          pushU32(descriptors, layer.outSlot);
+          pushU32(descriptors, layer.auxSlot);
+          descriptors.push(layer.sw, layer.ph, layer.pw, layer.groups);
+          pushF32(descriptors, layer.actScale);
+          pushF32(descriptors, layer.actShift);
+          pushU32(descriptors, 0);
+        }
+
+        const headerBytes: Array<number> = [0x53, 0x4b, 0x56, 0x4d];
+        pushU32(headerBytes, 2);
+        pushU32(headerBytes, 3);
+        pushU32(headerBytes, 4);
+        pushU32(headerBytes, 4);
+        pushU32(headerBytes, 1);
+        pushU32(headerBytes, 1);
+        pushU32(headerBytes, 0);
+        pushU32(headerBytes, 4);
+        pushU32(headerBytes, v2Layers.length);
+        pushU32(headerBytes, 7);
+        pushU32(headerBytes, 0);
+
+        const bodyBytes = new Uint8Array(new ArrayBuffer(payloadStart + payload.length));
+        bodyBytes.set(headerBytes, 0);
+        bodyBytes.set(descriptors, headerBytes.length);
+        bodyBytes.set(payload, payloadStart);
+
+        const digestService = yield* Digest.Digest;
+        const sha = yield* digestService.digest(Digest.sha256, bodyBytes).pipe(Effect.orDie);
+        const full = new Uint8Array(bodyBytes.byteLength + 32);
+        full.set(bodyBytes, 0);
+        full.set(sha, bodyBytes.byteLength);
+
+        const parsed = yield* parseSkvmModel(full);
+        expect(parsed.header.version).toBe(2);
+        expect(parsed.header.modelKind).toBe(3);
+
+        const input = new Float32Array(16).fill(1);
+        const result = yield* inferSkvmSlotChwCpu(parsed, 4, 4, input, 6);
+        expect(result.shape).toEqual([2, 4, 4]);
+
+        const hs = (v: number) => v * (Math.min(6, Math.max(0, v + 3)) / 6);
+        const hsig = (v: number) => Math.min(6, Math.max(0, v + 3)) / 6;
+        const silu = (v: number) => v / (1 + Math.exp(-v));
+        const expected0 = silu(hs(1) * 2 + 0.5) * hsig(silu(hs(1) * 2 + 0.5));
+        const expected1 = silu(hs(0.5) * 2 + 0.5) * hsig(silu(hs(0.5) * 2 + 0.5));
+        expect(Math.abs((result.data[0] ?? 0) - expected0)).toBeLessThan(1e-4);
+        expect(Math.abs((result.data[16] ?? 0) - expected1)).toBeLessThan(1e-4);
+      }).pipe(Effect.provide(digestLayer)),
   );
 });
