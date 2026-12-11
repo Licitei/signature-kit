@@ -1,7 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Result } from "effect";
 import { Digest } from "effect/crypto";
-import { execFileSync } from "node:child_process";
+import { Hex } from "effect/encoding";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -34,6 +35,69 @@ import {
 } from "../src/vision-wgsl.js";
 
 const digestLayer = Digest.layerWebCrypto;
+
+const goldenSignSpotterSha256 = "7fe4488ba2a20019dee5ef77f8f89a0f73ffd171589374e9959b71c0516d8034";
+
+const goldenDetMapBits: ReadonlyArray<number> = [
+  0xbcc3cea4, 0xbc313ae4, 0xbd091b08, 0xbd15b8b8, 0xbe14e8ab, 0xbde1a9b3, 0xbb0a0980, 0xbd424ab3,
+  0xbe15e62a, 0xbe0b9c6a, 0xba227f00, 0xbc75e30c, 0xbe17b2c2, 0xbe238815, 0xbd91ff84, 0xbd99a2a1,
+  0x3cce3758, 0xbdc9cdc4, 0xbe036b10, 0xbdeb0cf8, 0x3ddda122, 0x3ca079e8, 0xbe16d55e, 0xbd87dcee,
+  0x3dd57a4e, 0x3d605e35, 0xbd312c7c, 0xbd1211f0, 0x3e07eba5, 0x3e0d8f1e, 0x3e79300b, 0x3de583a1,
+  0x3deb5336, 0x3eb5586a, 0x3eaded6f, 0x3e6d9b05, 0x3ea6a071, 0x3e5f417b, 0x3eecf4d6, 0x3ef9a576,
+  0x3d729ebe, 0xbd004f70, 0x3eb016cc, 0x3ef674bf, 0x3dba4abf, 0x3d075e20, 0x3df7f32c, 0x3ec53abd,
+  0xb987bf00, 0x3d50c48d, 0x3d635bc2, 0x3db3d49b, 0xbc9bface, 0xbc1328a4, 0xbd060c8f, 0x3d1caceb,
+  0xbce1721c, 0xbcaaf6e2, 0xbcc6320c, 0x3cac051c, 0xbd91586d, 0xbe08fa91, 0xbe15f53a, 0xbd9d3d46,
+  0x3e4f141b, 0x3e396467, 0x3dc60d72, 0x3e05d2aa, 0x3ebfdf4a, 0x3ea5e97c, 0x3e1cfc83, 0x3ea90ba1,
+  0x3ed4dee3, 0x3ea25ceb, 0x3e83cceb, 0x3ef6724f, 0x3ece4215, 0x3e918ea9, 0x3ebb46ad, 0x3e6e9406,
+  0xbd937ec0, 0xbd6f08b7, 0xbd59f63a, 0xbd55639c, 0xbd9621e5, 0xbd5c8f42, 0xbd36e29a, 0xbd1683b0,
+  0xbd7a814e, 0xbd78d526, 0xbd227940, 0xbd15027d, 0xbd6e82da, 0xbd5346a5, 0xbd375a1a, 0xbd4bf8bc,
+  0xbea307ea, 0xbed22b9b, 0xbebdeb94, 0xbec32b52, 0xbe05536c, 0xbc8fe35e, 0x3cd1a998, 0xbe96318c,
+  0xbe07f66d, 0x3e0da4b8, 0x3e21f1c1, 0xbec47ed6, 0x3e143f33, 0x3e079281, 0x3e2bc928, 0xbeb07b98,
+  0x3eb7e145, 0x3de0de4f, 0x3dcf34cf, 0xbd63a82c, 0x3e3d88ae, 0x3d791ac0, 0x3df00082, 0x3dc3f975,
+  0x3e79c331, 0x3dbcbe57, 0xbda3b1fb, 0xbcd2c516, 0x3e8368c5, 0x3e958a57, 0x3e463ad6, 0x3e8e7c46,
+];
+
+const goldenOrientBits: ReadonlyArray<number> = [0xbe51a5d4, 0x3e713824, 0x3d00049f, 0x3d0d3ef6];
+
+const signSpotterSpecs: ReadonlyArray<
+  readonly [number, number, number, number, number, number, number, number, number]
+> = [
+  [1, 3, 3, 3, 1, 1, 0, 0, 0],
+  [2, 3, 32, 1, 2, 1, 0, 0, 0],
+  [1, 32, 32, 3, 2, 1, 0, 0, 0],
+  [2, 32, 64, 1, 1, 1, 0, 0, 0],
+  [1, 64, 64, 3, 1, 1, 0, 0, 0],
+  [2, 64, 64, 1, 1, 1, 1, 0, 0],
+  [1, 64, 64, 3, 2, 1, 0, 0, 0],
+  [2, 64, 128, 1, 1, 1, 0, 0, 0],
+  [1, 128, 128, 3, 1, 1, 0, 0, 0],
+  [2, 128, 128, 1, 1, 1, 1, 0, 0],
+  [1, 128, 128, 3, 1, 1, 0, 0, 0],
+  [2, 128, 128, 1, 1, 1, 1, 0, 0],
+  [1, 128, 128, 3, 2, 1, 0, 0, 0],
+  [2, 128, 256, 1, 1, 1, 0, 0, 0],
+  [1, 256, 256, 3, 1, 1, 0, 0, 0],
+  [2, 256, 256, 1, 1, 1, 1, 0, 0],
+  [1, 256, 256, 3, 1, 1, 0, 0, 0],
+  [2, 256, 256, 1, 1, 1, 1, 0, 0],
+  [1, 256, 256, 3, 1, 1, 0, 0, 0],
+  [2, 256, 256, 1, 1, 1, 1, 0, 0],
+  [1, 256, 256, 3, 1, 1, 0, 0, 0],
+  [2, 256, 384, 1, 1, 1, 0, 0, 0],
+  [1, 384, 384, 3, 1, 1, 0, 0, 0],
+  [2, 384, 384, 1, 1, 1, 1, 0, 0],
+  [1, 384, 384, 3, 1, 1, 0, 0, 0],
+  [2, 384, 384, 1, 1, 1, 1, 0, 0],
+  [1, 384, 384, 3, 1, 1, 0, 0, 0],
+  [2, 384, 384, 1, 1, 1, 1, 0, 0],
+  [1, 384, 384, 3, 1, 1, 0, 0, 0],
+  [2, 384, 256, 1, 1, 1, 0, 0, 1],
+  [1, 256, 256, 3, 1, 1, 0, 1, 2],
+  [2, 256, 128, 1, 1, 1, 0, 2, 2],
+  [2, 128, 8, 1, 1, 0, 0, 2, 2],
+  [4, 8, 4, 0, 0, 2, 0, 2, 4],
+  [3, 256, 4, 0, 0, 0, 0, 1, 3],
+];
 
 const parityPyScript = `
 import sys
@@ -102,6 +166,20 @@ for item in layers:
 det_path.write_bytes(np.ascontiguousarray(slots[SLOT_DET_HEAD], dtype="<f4").tobytes())
 orient_path.write_bytes(np.ascontiguousarray(slots[SLOT_ORIENT_OUT], dtype="<f4").tobytes())
 `;
+
+const pythonHasNumpy = (): boolean =>
+  spawnSync("python3", ["-B", "-c", "import numpy"], { stdio: "ignore" }).status === 0;
+
+const bitsToFloat32 = (bits: ReadonlyArray<number>): Float32Array => {
+  const buf = new ArrayBuffer(bits.length * 4);
+  const view = new DataView(buf);
+  for (let idx = 0; idx < bits.length; idx += 1) {
+    view.setUint32(idx * 4, bits[idx] ?? 0, true);
+  }
+  return new Float32Array(buf);
+};
+
+const nextLcg = (state: number): number => (Math.imul(state, 1664525) + 1013904223) >>> 0;
 
 const readFloat32File = (filePath: string): Float32Array => {
   const buf = readFileSync(filePath);
@@ -214,12 +292,10 @@ const buildSyntheticSkvm = (
     pushU32(body, layers.length);
     pushU32(body, 3);
     pushU32(body, 0);
-    body.push(...descriptors);
-    while (body.length < payloadStart) body.push(0);
-    body.push(...payload);
-
-    const bodyBytes = new Uint8Array(new ArrayBuffer(body.length));
-    bodyBytes.set(body);
+    const bodyBytes = new Uint8Array(new ArrayBuffer(payloadStart + payload.length));
+    bodyBytes.set(body, 0);
+    bodyBytes.set(descriptors, body.length);
+    bodyBytes.set(payload, payloadStart);
 
     const digestService = yield* Digest.Digest;
     const sha = yield* digestService.digest(Digest.sha256, bodyBytes).pipe(Effect.orDie);
@@ -228,6 +304,69 @@ const buildSyntheticSkvm = (
     full.set(sha, bodyBytes.byteLength);
     return full;
   });
+
+const buildDeterministicSignSpotterSkvm = (): Effect.Effect<Uint8Array, never, Digest.Digest> => {
+  let state = 0x1337c0de;
+  const layers: Array<SyntheticLayer> = [];
+
+  for (const [
+    op,
+    inChannels,
+    outChannels,
+    kernel,
+    stride,
+    activation,
+    flags,
+    inputSlot,
+    outputSlot,
+  ] of signSpotterSpecs) {
+    const wCount = op === 1 ? outChannels * 9 : op === 2 || op === 3 ? outChannels * inChannels : 0;
+    const weights: Array<number> = [];
+    for (let idx = 0; idx < wCount; idx += 1) {
+      state = nextLcg(state);
+      weights.push(((state >>> 24) % 255) - 127);
+    }
+    const scales: Array<number> = [];
+    const bias: Array<number> = [];
+    if (wCount > 0) {
+      for (let idx = 0; idx < outChannels; idx += 1) {
+        state = nextLcg(state);
+        scales.push((((state >>> 24) % 16) + 1) / 4096);
+      }
+      for (let idx = 0; idx < outChannels; idx += 1) {
+        state = nextLcg(state);
+        bias.push((((state >>> 24) % 33) - 16) / 128);
+      }
+    }
+    layers.push({
+      op,
+      activation,
+      stride,
+      flags,
+      inChannels,
+      outChannels,
+      kernelH: kernel,
+      kernelW: kernel,
+      inputSlot,
+      outputSlot,
+      weights,
+      scales,
+      bias,
+    });
+  }
+
+  return buildSyntheticSkvm(512, 512, 16, layers);
+};
+
+const buildDeterministicInput64x64 = (): Float32Array => {
+  let state = 0xcafebabe;
+  const out = new Float32Array(3 * 64 * 64);
+  for (let idx = 0; idx < out.length; idx += 1) {
+    state = nextLcg(state);
+    out[idx] = ((state >>> 24) & 0xff) / 256;
+  }
+  return out;
+};
 
 const buildPlacementAwareMiniatureModel = (): Effect.Effect<Uint8Array, never, Digest.Digest> =>
   buildSyntheticSkvm(8, 8, 2, [
@@ -319,9 +458,56 @@ const overlapArea = (
 
 describe("@signature-kit/browser/vision", () => {
   it.effect(
-    "parses full 35-layer SignSpotter .skvm from export_skvm.py and matches NumPy forward pass within 1e-4",
+    "parses full 35-layer SignSpotter .skvm and matches export_skvm.py golden forward pass within 1e-4",
     () =>
       Effect.gen(function* () {
+        const skvmBytes = yield* buildDeterministicSignSpotterSkvm();
+        expect(skvmBytes.byteLength).toBe(1_037_312);
+
+        const model = yield* parseSkvmModel(skvmBytes);
+        expect(Hex.encode(model.sha256)).toBe(goldenSignSpotterSha256);
+        expect(model.header.inputWidth).toBe(512);
+        expect(model.header.inputHeight).toBe(512);
+        expect(model.header.numLayers).toBe(35);
+        expect(model.layers).toHaveLength(35);
+
+        const inputChw = buildDeterministicInput64x64();
+        const forward = yield* inferSkvmChwCpu(model, 64, 64, inputChw);
+        expect(forward.backboneShape).toEqual([256, 4, 4]);
+        expect(forward.detShape).toEqual([8, 4, 4]);
+
+        const detRef = bitsToFloat32(goldenDetMapBits);
+        const orientRef = bitsToFloat32(goldenOrientBits);
+        expect(forward.detMap.length).toBe(detRef.length);
+        expect(forward.orientLogits.length).toBe(orientRef.length);
+
+        let maxAbsDiff = 0;
+        for (let idx = 0; idx < detRef.length; idx += 1) {
+          const diff = Math.abs((forward.detMap[idx] ?? 0) - (detRef[idx] ?? 0));
+          if (diff > maxAbsDiff) maxAbsDiff = diff;
+        }
+        for (let idx = 0; idx < orientRef.length; idx += 1) {
+          const diff = Math.abs((forward.orientLogits[idx] ?? 0) - (orientRef[idx] ?? 0));
+          if (diff > maxAbsDiff) maxAbsDiff = diff;
+        }
+        expect(maxAbsDiff).toBeLessThan(1e-4);
+
+        const tampered = new Uint8Array(skvmBytes);
+        tampered[128] = (tampered[128] ?? 0) ^ 0x01;
+        const tamperedResult = yield* Effect.result(parseSkvmModel(tampered));
+        expect(Result.isFailure(tamperedResult)).toBe(true);
+        if (Result.isFailure(tamperedResult)) {
+          expect(tamperedResult.failure.code).toBe("vision.MODEL_CORRUPT");
+        }
+      }).pipe(Effect.provide(digestLayer)),
+  );
+
+  it.effect(
+    "matches live export_skvm.py NumPy forward pass within 1e-4 when numpy is installed",
+    () =>
+      Effect.gen(function* () {
+        if (!pythonHasNumpy()) return;
+
         const mlDir = resolve(import.meta.dirname, "../../../tooling/ml/sign-spotter");
         const tempDir = yield* Effect.acquireRelease(
           Effect.sync(() => mkdtempSync(join(tmpdir(), "skvm-browser-parity-"))),
@@ -344,16 +530,7 @@ describe("@signature-kit/browser/vision", () => {
         const orientRef = readFloat32File(orientPath);
 
         const model = yield* parseSkvmModel(skvmBytes);
-        expect(model.header.inputWidth).toBe(512);
-        expect(model.header.inputHeight).toBe(512);
-        expect(model.header.numLayers).toBe(35);
-        expect(model.layers).toHaveLength(35);
-
         const forward = yield* inferSkvmChwCpu(model, 64, 64, inputChw);
-        expect(forward.backboneShape).toEqual([256, 4, 4]);
-        expect(forward.detShape).toEqual([8, 4, 4]);
-        expect(forward.detMap.length).toBe(detRef.length);
-        expect(forward.orientLogits.length).toBe(orientRef.length);
 
         let maxAbsDiff = 0;
         for (let idx = 0; idx < detRef.length; idx += 1) {
@@ -365,14 +542,6 @@ describe("@signature-kit/browser/vision", () => {
           if (diff > maxAbsDiff) maxAbsDiff = diff;
         }
         expect(maxAbsDiff).toBeLessThan(1e-4);
-
-        const tampered = new Uint8Array(skvmBytes);
-        tampered[128] = (tampered[128] ?? 0) ^ 0x01;
-        const tamperedResult = yield* Effect.result(parseSkvmModel(tampered));
-        expect(Result.isFailure(tamperedResult)).toBe(true);
-        if (Result.isFailure(tamperedResult)) {
-          expect(tamperedResult.failure.code).toBe("vision.MODEL_CORRUPT");
-        }
       }).pipe(Effect.scoped, Effect.provide(digestLayer)),
   );
 

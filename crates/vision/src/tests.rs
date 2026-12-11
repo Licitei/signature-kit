@@ -80,6 +80,184 @@ det_path.write_bytes(np.ascontiguousarray(slots[SLOT_DET_HEAD], dtype="<f4").tob
 orient_path.write_bytes(np.ascontiguousarray(slots[SLOT_ORIENT_OUT], dtype="<f4").tobytes())
 "#;
 
+const GOLDEN_SIGN_SPOTTER_SHA256: [u8; 32] = [
+    0x7f, 0xe4, 0x48, 0x8b, 0xa2, 0xa2, 0x00, 0x19, 0xde, 0xe5, 0xef, 0x77, 0xf8, 0xf8, 0x9a, 0x0f,
+    0x73, 0xff, 0xd1, 0x71, 0x58, 0x93, 0x74, 0xe9, 0x95, 0x9b, 0x71, 0xc0, 0x51, 0x6d, 0x80, 0x34,
+];
+
+const GOLDEN_DET_MAP_BITS: [u32; 128] = [
+    0xbcc3_cea4,
+    0xbc31_3ae4,
+    0xbd09_1b08,
+    0xbd15_b8b8,
+    0xbe14_e8ab,
+    0xbde1_a9b3,
+    0xbb0a_0980,
+    0xbd42_4ab3,
+    0xbe15_e62a,
+    0xbe0b_9c6a,
+    0xba22_7f00,
+    0xbc75_e30c,
+    0xbe17_b2c2,
+    0xbe23_8815,
+    0xbd91_ff84,
+    0xbd99_a2a1,
+    0x3cce_3758,
+    0xbdc9_cdc4,
+    0xbe03_6b10,
+    0xbdeb_0cf8,
+    0x3ddd_a122,
+    0x3ca0_79e8,
+    0xbe16_d55e,
+    0xbd87_dcee,
+    0x3dd5_7a4e,
+    0x3d60_5e35,
+    0xbd31_2c7c,
+    0xbd12_11f0,
+    0x3e07_eba5,
+    0x3e0d_8f1e,
+    0x3e79_300b,
+    0x3de5_83a1,
+    0x3deb_5336,
+    0x3eb5_586a,
+    0x3ead_ed6f,
+    0x3e6d_9b05,
+    0x3ea6_a071,
+    0x3e5f_417b,
+    0x3eec_f4d6,
+    0x3ef9_a576,
+    0x3d72_9ebe,
+    0xbd00_4f70,
+    0x3eb0_16cc,
+    0x3ef6_74bf,
+    0x3dba_4abf,
+    0x3d07_5e20,
+    0x3df7_f32c,
+    0x3ec5_3abd,
+    0xb987_bf00,
+    0x3d50_c48d,
+    0x3d63_5bc2,
+    0x3db3_d49b,
+    0xbc9b_face,
+    0xbc13_28a4,
+    0xbd06_0c8f,
+    0x3d1c_aceb,
+    0xbce1_721c,
+    0xbcaa_f6e2,
+    0xbcc6_320c,
+    0x3cac_051c,
+    0xbd91_586d,
+    0xbe08_fa91,
+    0xbe15_f53a,
+    0xbd9d_3d46,
+    0x3e4f_141b,
+    0x3e39_6467,
+    0x3dc6_0d72,
+    0x3e05_d2aa,
+    0x3ebf_df4a,
+    0x3ea5_e97c,
+    0x3e1c_fc83,
+    0x3ea9_0ba1,
+    0x3ed4_dee3,
+    0x3ea2_5ceb,
+    0x3e83_cceb,
+    0x3ef6_724f,
+    0x3ece_4215,
+    0x3e91_8ea9,
+    0x3ebb_46ad,
+    0x3e6e_9406,
+    0xbd93_7ec0,
+    0xbd6f_08b7,
+    0xbd59_f63a,
+    0xbd55_639c,
+    0xbd96_21e5,
+    0xbd5c_8f42,
+    0xbd36_e29a,
+    0xbd16_83b0,
+    0xbd7a_814e,
+    0xbd78_d526,
+    0xbd22_7940,
+    0xbd15_027d,
+    0xbd6e_82da,
+    0xbd53_46a5,
+    0xbd37_5a1a,
+    0xbd4b_f8bc,
+    0xbea3_07ea,
+    0xbed2_2b9b,
+    0xbebd_eb94,
+    0xbec3_2b52,
+    0xbe05_536c,
+    0xbc8f_e35e,
+    0x3cd1_a998,
+    0xbe96_318c,
+    0xbe07_f66d,
+    0x3e0d_a4b8,
+    0x3e21_f1c1,
+    0xbec4_7ed6,
+    0x3e14_3f33,
+    0x3e07_9281,
+    0x3e2b_c928,
+    0xbeb0_7b98,
+    0x3eb7_e145,
+    0x3de0_de4f,
+    0x3dcf_34cf,
+    0xbd63_a82c,
+    0x3e3d_88ae,
+    0x3d79_1ac0,
+    0x3df0_0082,
+    0x3dc3_f975,
+    0x3e79_c331,
+    0x3dbc_be57,
+    0xbda3_b1fb,
+    0xbcd2_c516,
+    0x3e83_68c5,
+    0x3e95_8a57,
+    0x3e46_3ad6,
+    0x3e8e_7c46,
+];
+
+const GOLDEN_ORIENT_BITS: [u32; 4] = [0xbe51_a5d4, 0x3e71_3824, 0x3d00_049f, 0x3d0d_3ef6];
+
+const SIGN_SPOTTER_SPECS: [SpecRow; 35] = [
+    (1, 3, 3, 3, 1, 1, 0, 0, 0),
+    (2, 3, 32, 1, 2, 1, 0, 0, 0),
+    (1, 32, 32, 3, 2, 1, 0, 0, 0),
+    (2, 32, 64, 1, 1, 1, 0, 0, 0),
+    (1, 64, 64, 3, 1, 1, 0, 0, 0),
+    (2, 64, 64, 1, 1, 1, 1, 0, 0),
+    (1, 64, 64, 3, 2, 1, 0, 0, 0),
+    (2, 64, 128, 1, 1, 1, 0, 0, 0),
+    (1, 128, 128, 3, 1, 1, 0, 0, 0),
+    (2, 128, 128, 1, 1, 1, 1, 0, 0),
+    (1, 128, 128, 3, 1, 1, 0, 0, 0),
+    (2, 128, 128, 1, 1, 1, 1, 0, 0),
+    (1, 128, 128, 3, 2, 1, 0, 0, 0),
+    (2, 128, 256, 1, 1, 1, 0, 0, 0),
+    (1, 256, 256, 3, 1, 1, 0, 0, 0),
+    (2, 256, 256, 1, 1, 1, 1, 0, 0),
+    (1, 256, 256, 3, 1, 1, 0, 0, 0),
+    (2, 256, 256, 1, 1, 1, 1, 0, 0),
+    (1, 256, 256, 3, 1, 1, 0, 0, 0),
+    (2, 256, 256, 1, 1, 1, 1, 0, 0),
+    (1, 256, 256, 3, 1, 1, 0, 0, 0),
+    (2, 256, 384, 1, 1, 1, 0, 0, 0),
+    (1, 384, 384, 3, 1, 1, 0, 0, 0),
+    (2, 384, 384, 1, 1, 1, 1, 0, 0),
+    (1, 384, 384, 3, 1, 1, 0, 0, 0),
+    (2, 384, 384, 1, 1, 1, 1, 0, 0),
+    (1, 384, 384, 3, 1, 1, 0, 0, 0),
+    (2, 384, 384, 1, 1, 1, 1, 0, 0),
+    (1, 384, 384, 3, 1, 1, 0, 0, 0),
+    (2, 384, 256, 1, 1, 1, 0, 0, 1),
+    (1, 256, 256, 3, 1, 1, 0, 1, 2),
+    (2, 256, 128, 1, 1, 1, 0, 2, 2),
+    (2, 128, 8, 1, 1, 0, 0, 2, 2),
+    (4, 8, 4, 0, 0, 2, 0, 2, 4),
+    (3, 256, 4, 0, 0, 0, 0, 1, 3),
+];
+
+type SpecRow = (u8, u16, u16, u16, u8, u8, u8, u32, u32);
+
 struct TestLayerBuilder {
     activation: u8,
     bias: Vec<f32>,
@@ -94,6 +272,11 @@ struct TestLayerBuilder {
     scales: Vec<f32>,
     stride: u8,
     weights: Vec<i8>,
+}
+
+fn next_lcg(state: &mut u32) -> u32 {
+    *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    *state
 }
 
 fn pad_to_16(buf: &mut Vec<u8>) {
@@ -190,6 +373,80 @@ fn build_skvm_bytes(
     let digest = sha256(&body);
     body.extend_from_slice(&digest);
     body
+}
+
+fn build_deterministic_sign_spotter_skvm() -> Vec<u8> {
+    let mut state = 0x1337_c0de_u32;
+    let mut layers = Vec::with_capacity(SIGN_SPOTTER_SPECS.len());
+
+    for (op, in_c, out_c, kernel, stride, activation, flags, input_slot, output_slot) in
+        SIGN_SPOTTER_SPECS
+    {
+        let w_count = match op {
+            1 => usize::from(out_c).saturating_mul(9),
+            2 | 3 => usize::from(out_c).saturating_mul(usize::from(in_c)),
+            _ => 0,
+        };
+        let mut weights = Vec::with_capacity(w_count);
+        for _ in 0..w_count {
+            let raw = (next_lcg(&mut state) >> 24_u32)
+                .checked_rem(255)
+                .unwrap_or(0);
+            let shifted = i16::try_from(raw).unwrap().saturating_sub(127);
+            weights.push(i8::try_from(shifted).unwrap());
+        }
+        let mut scales = Vec::new();
+        let mut bias = Vec::new();
+        if w_count > 0 {
+            let out_len = usize::from(out_c);
+            scales.reserve(out_len);
+            for _ in 0..out_len {
+                let bucket = (next_lcg(&mut state) >> 24_u32)
+                    .checked_rem(16)
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                scales.push(f32::from(u8::try_from(bucket).unwrap()) * (1.0 / 4096.0));
+            }
+            bias.reserve(out_len);
+            for _ in 0..out_len {
+                let raw = (next_lcg(&mut state) >> 24_u32)
+                    .checked_rem(33)
+                    .unwrap_or(0);
+                let centered =
+                    i8::try_from(i16::try_from(raw).unwrap().saturating_sub(16)).unwrap();
+                bias.push(f32::from(centered) * (1.0 / 128.0));
+            }
+        }
+
+        layers.push(TestLayerBuilder {
+            activation,
+            bias,
+            flags,
+            in_channels: in_c,
+            input_slot,
+            kernel_h: kernel,
+            kernel_w: kernel,
+            op,
+            out_channels: out_c,
+            output_slot,
+            scales,
+            stride,
+            weights,
+        });
+    }
+
+    build_skvm_bytes(512, 512, 4, 16, &layers)
+}
+
+fn build_deterministic_input_64x64() -> Vec<f32> {
+    let mut state = 0xcafe_babe_u32;
+    let total = 3_usize.saturating_mul(64).saturating_mul(64);
+    let mut data = Vec::with_capacity(total);
+    for _ in 0..total {
+        let byte = u8::try_from((next_lcg(&mut state) >> 24_u32) & 0xff).unwrap();
+        data.push(f32::from(byte) * (1.0 / 256.0));
+    }
+    data
 }
 
 fn build_miniature_model_bytes() -> Vec<u8> {
@@ -303,6 +560,13 @@ fn read_f32_le_slice(raw: &[u8]) -> Vec<f32> {
         .iter()
         .map(|&chunk| f32::from_le_bytes(chunk))
         .collect()
+}
+
+fn python_has_numpy() -> bool {
+    Command::new("python3")
+        .args(["-B", "-c", "import numpy"])
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 #[test]
@@ -427,7 +691,50 @@ fn centernet_peak_suppression_nms_and_orientation_decode() {
 }
 
 #[test]
+fn full_sign_spotter_35_layer_golden_parity() {
+    let skvm_bytes = build_deterministic_sign_spotter_skvm();
+    assert_eq!(skvm_bytes.len(), 1_037_312);
+
+    let model = SkvmModel::from_bytes(&skvm_bytes).expect("load deterministic 35-layer .skvm");
+    assert_eq!(model.sha256(), GOLDEN_SIGN_SPOTTER_SHA256);
+    assert_eq!(model.layers().len(), 35);
+    assert_eq!(model.header().input_width, 512);
+    assert_eq!(model.header().input_height, 512);
+
+    let input_chw = build_deterministic_input_64x64();
+    let forward = model
+        .infer_chw(64, 64, &input_chw)
+        .expect("run deterministic 35-layer quantized forward pass");
+    assert_eq!(forward.backbone_shape, [256, 4, 4]);
+    assert_eq!(forward.det_shape, [8, 4, 4]);
+    assert_eq!(forward.det_map.len(), GOLDEN_DET_MAP_BITS.len());
+    assert_eq!(forward.orient_logits.len(), GOLDEN_ORIENT_BITS.len());
+
+    let mut max_abs_diff = 0.0_f32;
+    for (&actual, &expected_bits) in forward
+        .det_map
+        .iter()
+        .zip(GOLDEN_DET_MAP_BITS.iter())
+        .chain(forward.orient_logits.iter().zip(GOLDEN_ORIENT_BITS.iter()))
+    {
+        let diff = (actual - f32::from_bits(expected_bits)).abs();
+        if diff > max_abs_diff {
+            max_abs_diff = diff;
+        }
+    }
+
+    assert!(
+        max_abs_diff < 1e-4,
+        "Rust 35-layer golden parity max_abs_diff exceeded 1e-4: {max_abs_diff}"
+    );
+}
+
+#[test]
 fn full_sign_spotter_35_layer_parity_with_export_skvm_py() {
+    if !python_has_numpy() {
+        return;
+    }
+
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let ml_dir = manifest_dir
         .join("..")
