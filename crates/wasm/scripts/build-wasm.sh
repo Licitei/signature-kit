@@ -45,7 +45,7 @@ while [[ $# -gt 0 ]]; do
       FEATURES=(--no-default-features --features codecs)
       OPT_LEVEL=z
       WASM_OPT_LEVEL=-Oz
-      PROFILE=(--config profile.release.lto=false --config 'profile.release.package.signature-kit-crypto.opt-level=2')
+      PROFILE=(--config 'profile.release.lto="thin"' --config 'profile.release.package.signature-kit-crypto.opt-level=2')
       ;;
     --build-only)
       [[ $# -ge 2 ]] || { echo "missing path for --build-only" >&2; exit 2; }

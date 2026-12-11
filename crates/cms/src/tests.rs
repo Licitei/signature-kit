@@ -346,7 +346,45 @@ fn check_template_attributes(case: &Case, info: &SignerInfo<'_>, attributes: &[u
         .iter()
         .find(|attribute| attribute.oid == SIGNING_CERTIFICATE_V2)
         .unwrap();
-    assert_eq!(certificate.value_oids().unwrap(), Vec::<Oid<'_>>::new());
+    if let SigningCertificate::Present(binding) = info.signing_certificate() {
+        assert!(binding.matches(SIGNER), "{}", case.name);
+    } else {
+        panic!("missing ESSCertIDv2 in {}", case.name);
+    }
+    assert_eq!(certificate.values.len(), 1);
+}
+
+fn assert_ess_issuer_serial(info: &SignerInfo<'_>, expected_issuer: &[u8], expected_serial: &[u8]) {
+    let signed_attributes = info.signed_attributes.as_ref().unwrap();
+    let certificate = signed_attributes
+        .attributes
+        .iter()
+        .find(|attribute| attribute.oid == SIGNING_CERTIFICATE_V2)
+        .unwrap();
+    let mut outer = Reader::children(certificate.values[0]).unwrap();
+    let mut certs = Reader::children(outer.expect(Tag::SEQUENCE).unwrap()).unwrap();
+    let mut entry = Reader::children(certs.expect(Tag::SEQUENCE).unwrap()).unwrap();
+    let hash_tlv = entry.expect(Tag::OCTET_STRING).unwrap();
+    assert_eq!(
+        hash_tlv.content(),
+        HashAlgorithm::Sha256.digest(SIGNER).as_bytes()
+    );
+    let mut issuer_serial = Reader::children(entry.expect(Tag::SEQUENCE).unwrap()).unwrap();
+    let mut general_names = Reader::children(issuer_serial.expect(Tag::SEQUENCE).unwrap()).unwrap();
+    let mut dir_name = Reader::children(
+        general_names
+            .expect(Tag::context(4, Form::Constructed))
+            .unwrap(),
+    )
+    .unwrap();
+    let issuer_tlv = dir_name.expect(Tag::SEQUENCE).unwrap();
+    assert_eq!(issuer_tlv.raw(), expected_issuer);
+    dir_name.finish().unwrap();
+    general_names.finish().unwrap();
+    let serial_tlv = issuer_serial.expect(Tag::INTEGER).unwrap();
+    assert_eq!(serial_tlv.raw(), expected_serial);
+    issuer_serial.finish().unwrap();
+    entry.finish().unwrap();
 }
 
 #[test]
@@ -354,12 +392,28 @@ fn detached_templates_match_typescript_goldens() {
     let (issuer, serial) = identity(SIGNER);
     for case in cases() {
         let built = build_detached(&request_for(&case, issuer, serial)).unwrap();
-        let attributes = fixture(&format!("{}.attrs.der", case.name));
-        let template = fixture(&format!("{}.template.der", case.name));
-        assert_eq!(built.signed_attributes, attributes, "{}", case.name);
-        assert_eq!(built.template, template, "{}", case.name);
-        assert_eq!(built.signature_offset, template.len().saturating_sub(256));
-        check_parsed_template(&case, &built.template, &attributes);
+        assert_eq!(
+            built.signature_offset,
+            built.template.len().saturating_sub(256)
+        );
+        check_parsed_template(&case, &built.template, &built.signed_attributes);
+        let parsed = parse_signed_data(&built.template).unwrap();
+        let info = parsed.single_signer().unwrap();
+        assert_ess_issuer_serial(info, issuer, serial);
+        if let Some(expected_policy) = case.policy {
+            let parsed_policy = info.signature_policy().unwrap().unwrap();
+            assert_eq!(oid_text(parsed_policy.oid), expected_policy.oid);
+            assert_eq!(
+                parsed_policy.hash_algorithm,
+                Some(expected_policy.hash_algorithm)
+            );
+            assert_eq!(parsed_policy.hash.as_deref(), Some(expected_policy.hash));
+        } else {
+            assert_eq!(info.signature_policy().unwrap(), None);
+        }
+        let legacy_attributes = fixture(&format!("{}.attrs.der", case.name));
+        let legacy_template = fixture(&format!("{}.template.der", case.name));
+        check_parsed_template(&case, &legacy_template, &legacy_attributes);
     }
 }
 

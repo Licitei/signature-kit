@@ -1,11 +1,23 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
+import { Digest, Signature } from "effect/crypto";
+import { Hex } from "effect/encoding";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../src/engine.js";
+import { makeDetachedSigner } from "../src/cms/detached.js";
+import { IcpBrasilPadesPolicy } from "../src/cms/icp-brasil.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  pdfEngineLayer,
+  webCryptoLayer,
+} from "../src/engine.js";
+import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { reportPolicy } from "../src/pdf-verification.js";
+import { Codecs } from "../src/wasm/codecs.js";
 import type { PdfCoreRevisionChanges } from "../src/wasm/config.js";
 import {
   ValidationReport,
@@ -22,7 +34,7 @@ import type {
   TrustStoreSource,
   ValidationOptions,
 } from "../src/document-validation.js";
-import { trustAt } from "../../../tooling/testing/cosign.js";
+import { existingField, trustAt } from "../../../tooling/testing/cosign.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const fixturePath = (name: string) =>
@@ -159,6 +171,102 @@ describe("validateDocument", () => {
       });
     }).pipe(Effect.provide(withStore(customStore(root)))),
   );
+
+  it.live("verifies ICP-Brasil AD-RB SigPolicyHash before reporting policy conformance", () =>
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const a1 = yield* A1Sessions;
+      const pdf = yield* PdfSignatures;
+      const codecs = yield* Codecs;
+      const digest = yield* Digest.Digest;
+      const signature = yield* Signature.Signature;
+      const pfxBytes = yield* fixture("validation/signer.p12");
+      const source = yield* documents.open(yield* fixture("cosign/sent.pdf"));
+      const session = yield* a1.open({
+        pfx: Redacted.make(pfxBytes),
+        password: Redacted.make("changeit"),
+      });
+      const prepared = yield* pdf.prepare(source, {
+        ...existingField(session, "Contratante"),
+        policy: "icpBrasilAdRbV11",
+      });
+      const signed = (yield* pdf.confirm(prepared.preparationId)).signedRevision;
+      const validBytes = yield* documents.read(signed);
+      const validReport = yield* validateDocument(validBytes, offline);
+      expect(validReport.signatures[0]?.integrity.status).toBe("intact");
+      expect(validReport.signatures[0]?.policy).toEqual({
+        oid: IcpBrasilPadesPolicy.adRbV11.policyOid,
+        family: "PAdES",
+        kind: "AD-RB",
+        version: "1.1",
+      });
+      expect(validReport.signatures[0]?.issues.map(({ code }) => code)).not.toContain(
+        "noSignaturePolicy",
+      );
+
+      const byteRange = validReport.signatures[0]?.integrity.byteRange;
+      if (byteRange === undefined) return yield* Effect.die("Missing signature ByteRange.");
+      const [start, firstLen, secondStart, secondLen] = byteRange;
+      const signedPayload = new Uint8Array(firstLen + secondLen);
+      signedPayload.set(validBytes.subarray(start, start + firstLen), 0);
+      signedPayload.set(validBytes.subarray(secondStart, secondStart + secondLen), firstLen);
+      const messageDigest = yield* digest.digest(Digest.sha256, signedPayload);
+      const opened = yield* codecs.pkcs12(pfxBytes, Redacted.make("changeit"));
+      const privateKey = yield* Effect.promise(() =>
+        crypto.subtle.importKey(
+          "pkcs8",
+          new Uint8Array(opened.privateKey),
+          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+          false,
+          ["sign"],
+        ),
+      );
+      const detachedSigner = yield* makeDetachedSigner(
+        {
+          certificateDer: opened.certificate,
+          chainDer: opened.chain,
+          hashAlgorithm: "sha256",
+        },
+        signature,
+        codecs,
+      );
+      const detached = yield* detachedSigner({
+        messageDigest,
+        icpBrasil: {
+          ...IcpBrasilPadesPolicy.adRbV11,
+          policyHash: new Uint8Array(32).fill(0x55),
+        },
+      });
+      const tamperedCms = yield* detached.sign((data) =>
+        Effect.promise(
+          async () =>
+            new Uint8Array(
+              await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, new Uint8Array(data)),
+            ),
+        ),
+      );
+      const tamperedBytes = new Uint8Array(validBytes);
+      const hexCapacity = secondStart - firstLen - 2;
+      const paddedHex = Hex.encode(tamperedCms).padEnd(hexCapacity, "0");
+      tamperedBytes.set(
+        Uint8Array.from(paddedHex, (char) => char.charCodeAt(0) & 0xff),
+        firstLen + 1,
+      );
+      const tamperedReport = yield* validateDocument(tamperedBytes, offline);
+      expect(tamperedReport.signatures[0]?.integrity.status).toBe("intact");
+      expect(tamperedReport.signatures[0]?.policy).toBeUndefined();
+      expect(tamperedReport.signatures[0]?.issues.map(({ code }) => code)).toContain(
+        "noSignaturePolicy",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          pdfSignaturesLayer.pipe(Layer.provideMerge(runtime)),
+          withStore(customStore(root)),
+        ),
+      ),
+    ),
+  );
 });
 
 describe("reportPolicy", () => {
@@ -182,19 +290,80 @@ describe("reportPolicy", () => {
   });
   const fields = ["Contratante", "Contratada"];
 
-  it("permits a document timestamp revision that only adds its own field", () => {
+  it("permits a verified document timestamp revision that only adds its own field", () => {
     const classified = reportPolicy(
       { ...policy, docMdp: 1 },
       changes([
         { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
         { kind: "signatureField", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "modified", fieldNames: [] },
         { kind: "widgetAppearance", change: "added", fieldNames: ["Timestamp"] },
         { kind: "acroForm", change: "modified", fieldNames: [] },
         { kind: "dss", change: "added", fieldNames: [] },
       ]),
       fields,
+      [{ revisionEnd: 900, fieldName: "Timestamp" }],
     );
     expect(classified?.violations).toEqual([]);
+  });
+
+  it("rejects an unverified document timestamp revision under P=1", () => {
+    const classified = reportPolicy(
+      { ...policy, docMdp: 1 },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "acroForm", change: "modified", fieldNames: [] },
+      ]),
+      fields,
+      [],
+    );
+    expect(classified?.violations.map(({ kind }) => kind)).toEqual([
+      "docTimeStamp",
+      "signatureField",
+      "acroForm",
+    ]);
+  });
+
+  it("rejects an approval signature piggybacked into a verified document timestamp revision", () => {
+    const classified = reportPolicy(
+      { ...policy, docMdp: 1 },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signature", change: "added", fieldNames: ["Piggybacked"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Piggybacked"] },
+        { kind: "widgetAppearance", change: "added", fieldNames: ["Piggybacked"] },
+        { kind: "acroForm", change: "modified", fieldNames: [] },
+      ]),
+      fields,
+      [{ revisionEnd: 900, fieldName: "Timestamp" }],
+    );
+    expect(classified?.violations.map(({ kind }) => kind)).toEqual([
+      "signature",
+      "signatureField",
+      "widgetAppearance",
+      "acroForm",
+    ]);
+    const fieldLocked = reportPolicy(
+      {
+        ...policy,
+        docMdp: 2,
+        fieldLocks: [{ action: "Include", fields: ["Contratada"] }],
+      },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signature", change: "added", fieldNames: ["Contratada"] },
+        { kind: "signatureField", change: "modified", fieldNames: ["Contratada"] },
+      ]),
+      fields,
+      [{ revisionEnd: 900, fieldName: "Timestamp" }],
+    );
+    expect(fieldLocked?.violations.map(({ kind }) => kind)).toEqual([
+      "signature",
+      "signatureField",
+    ]);
   });
 
   it("rejects a timestamp revision that also rewrites an existing signature widget", () => {
@@ -206,6 +375,7 @@ describe("reportPolicy", () => {
         { kind: "widgetAppearance", change: "modified", fieldNames: ["Contratante"] },
       ]),
       fields,
+      [{ revisionEnd: 900, fieldName: "Timestamp" }],
     );
     expect(classified?.violations.map(({ kind }) => kind)).toEqual([
       "signatureField",

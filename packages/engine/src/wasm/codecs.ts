@@ -329,11 +329,18 @@ export const CertificationPathFailure = Schema.Literals([
   "notCertificateAuthority",
   "outsideValidity",
   "pathLengthExceeded",
+  "signingKeyUsageMissing",
   "tooLong",
   "tooManyCandidates",
   "unsupportedExtension",
 ]);
 export type CertificationPathFailure = (typeof CertificationPathFailure)["Type"];
+
+export type SignaturePolicyReport = {
+  readonly oid: string;
+  readonly hashAlgorithm: HashAlgorithm | undefined;
+  readonly hash: Uint8Array | undefined;
+};
 
 export type SignedAttributeReport = {
   readonly type: string;
@@ -355,6 +362,7 @@ export type SignerReport = {
   readonly check: SignatureCheck | undefined;
   readonly contentDigest: "absent" | "match" | "mismatch";
   readonly ess: "missing" | "bound" | "unbound";
+  readonly policy: SignaturePolicyReport | undefined;
   readonly attributes: ReadonlyArray<SignedAttributeReport>;
   readonly path: CertificationPath;
 };
@@ -485,6 +493,13 @@ const readAttribute = Effect.fnUntraced(function* (read: Reader) {
   return { type, valueOids, policyId } satisfies SignedAttributeReport;
 });
 
+const readPolicy = Effect.fnUntraced(function* (read: Reader) {
+  const oid = yield* read.text();
+  const hashAlgorithm = hashOf(read.u32());
+  const hash = Option.getOrUndefined(yield* read.optionalBytes());
+  return { oid, hashAlgorithm, hash } satisfies SignaturePolicyReport;
+});
+
 const readSigner = Effect.fnUntraced(function* (read: Reader, inspect: boolean) {
   const digest = hashOf(read.u32());
   const signedAttributes = Option.getOrUndefined(yield* read.optionalBytes());
@@ -501,6 +516,7 @@ const readSigner = Effect.fnUntraced(function* (read: Reader, inspect: boolean) 
   const check = read.flag() ? yield* readCheck(read) : undefined;
   const contentDigest = contentDigests[read.u32()] ?? "absent";
   const ess = essBindings[read.u32()] ?? "missing";
+  const policy = read.flag() ? yield* readPolicy(read) : undefined;
   const attributes = inspect ? yield* read.list(() => readAttribute(read)) : [];
   const path = yield* readPath(read);
   return {
@@ -517,6 +533,7 @@ const readSigner = Effect.fnUntraced(function* (read: Reader, inspect: boolean) 
     check,
     contentDigest,
     ess,
+    policy,
     attributes,
     path,
   } satisfies SignerReport;

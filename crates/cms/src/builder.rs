@@ -165,8 +165,9 @@ pub fn build_detached(request: &DetachedRequest<'_>) -> Result<DetachedTemplate,
         certificates.insert(index, encoded);
     }
     let certificate_hash = HashAlgorithm::Sha256.digest(&signer);
-    let signed_attributes = signed_attributes(request, certificate_hash.as_bytes())
-        .map_err(|source| Error::asn1(ErrorCode::Encode, SIGNED_ATTRIBUTES, source))?;
+    let signed_attributes =
+        signed_attributes(request, certificate_hash.as_bytes(), &issuer, &serial)
+            .map_err(|source| Error::asn1(ErrorCode::Encode, SIGNED_ATTRIBUTES, source))?;
     let attributes_content = parse(&signed_attributes, Mode::Der)
         .map_err(|source| Error::asn1(ErrorCode::Encode, SIGNED_ATTRIBUTES, source))?
         .content();
@@ -321,7 +322,12 @@ fn signature_offset(template: &[u8]) -> Result<usize, Error> {
     }
 }
 
-fn signed_attributes(request: &DetachedRequest<'_>, certificate_hash: &[u8]) -> DerResult<Vec<u8>> {
+fn signed_attributes(
+    request: &DetachedRequest<'_>,
+    certificate_hash: &[u8],
+    issuer: &[u8],
+    serial: &[u8],
+) -> DerResult<Vec<u8>> {
     let mut writer = Writer::new();
     writer.set(|set| -> DerResult<()> {
         attribute(set, &CONTENT_TYPE, |value| {
@@ -333,11 +339,21 @@ fn signed_attributes(request: &DetachedRequest<'_>, certificate_hash: &[u8]) -> 
             Ok(())
         })?;
         attribute(set, &SIGNING_CERTIFICATE_V2, |value| {
-            value.sequence(|certificates| {
-                certificates.sequence(|entry| {
-                    entry.sequence(|identifier| identifier.octet_string(certificate_hash));
-                });
-            });
+            let mut dir_name = Writer::new();
+            dir_name.primitive(Tag::context(4, Form::Constructed), issuer);
+            let mut general_names = Writer::new();
+            general_names.primitive(Tag::SEQUENCE, &dir_name.finish());
+            let mut issuer_serial = Writer::new();
+            issuer_serial.raw(&general_names.finish());
+            issuer_serial.raw(serial);
+            let mut cert_id = Writer::new();
+            cert_id.octet_string(certificate_hash);
+            cert_id.primitive(Tag::SEQUENCE, &issuer_serial.finish());
+            let mut entry = Writer::new();
+            entry.primitive(Tag::SEQUENCE, &cert_id.finish());
+            let mut certs = Writer::new();
+            certs.primitive(Tag::SEQUENCE, &entry.finish());
+            value.primitive(Tag::SEQUENCE, &certs.finish());
             Ok(())
         })?;
         if let Some(policy) = request.policy {

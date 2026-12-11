@@ -12,6 +12,13 @@ const SEARCH_BUDGET: u32 = 4_096;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
+pub enum LeafUsage {
+    Any,
+    DocumentSigning,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum Link {
     Candidate(usize),
     Leaf,
@@ -34,6 +41,7 @@ pub enum PathError {
     NotCertificateAuthority,
     OutsideValidity,
     PathLengthExceeded,
+    SigningKeyUsageMissing,
     TooLong,
     TooManyCandidates,
     UnsupportedExtension,
@@ -54,6 +62,7 @@ struct Search<'set, 'data> {
     candidates: &'set [Certificate<'data>],
     eligible: Vec<usize>,
     leaf: &'set Certificate<'data>,
+    leaf_usage: LeafUsage,
     roots: &'set [Certificate<'data>],
 }
 
@@ -67,6 +76,7 @@ impl PathError {
             Self::NotCertificateAuthority => "Issuer is not a certificate authority",
             Self::OutsideValidity => "Certificate is outside its validity period",
             Self::PathLengthExceeded => "Issuer path length constraint exceeded",
+            Self::SigningKeyUsageMissing => "Signer key usage does not permit document signing",
             Self::TooLong => "Certification path exceeds the supported length",
             Self::TooManyCandidates => "Too many candidate certificates for path building",
             Self::UnsupportedExtension => {
@@ -84,6 +94,7 @@ impl PathError {
             Self::NotCertificateAuthority => "notCertificateAuthority",
             Self::OutsideValidity => "outsideValidity",
             Self::PathLengthExceeded => "pathLengthExceeded",
+            Self::SigningKeyUsageMissing => "signingKeyUsageMissing",
             Self::TooLong => "tooLong",
             Self::TooManyCandidates => "tooManyCandidates",
             Self::UnsupportedExtension => "unsupportedExtension",
@@ -98,6 +109,7 @@ impl PathError {
             | Self::NotCertificateAuthority
             | Self::OutsideValidity
             | Self::PathLengthExceeded
+            | Self::SigningKeyUsageMissing
             | Self::UnsupportedExtension => 2,
         }
     }
@@ -259,7 +271,16 @@ impl<'set, 'data> Search<'set, 'data> {
         if certificate.extensions.unknown_critical {
             return Err(PathError::UnsupportedExtension);
         }
-        if chain.len() > 1 {
+        if chain.len() == 1 {
+            if matches!(self.leaf_usage, LeafUsage::DocumentSigning)
+                && certificate.extensions.key_usage.is_some_and(|usage| {
+                    !usage.contains(KeyUsageBit::DigitalSignature)
+                        && !usage.contains(KeyUsageBit::ContentCommitment)
+                })
+            {
+                return Err(PathError::SigningKeyUsageMissing);
+            }
+        } else {
             self.check_issuer(chain, certificate, link)?;
         }
         if let Some(anchor) = self.anchor(link, certificate) {
@@ -309,12 +330,30 @@ pub fn build_millis<'data>(
     roots: &[Certificate<'data>],
     at_millis: i64,
 ) -> Result<Path<'data>, PathError> {
+    build_with_usage_millis(leaf, candidates, roots, at_millis, LeafUsage::Any)
+}
+
+/// # Errors
+///
+/// Same as [`build_millis`], additionally enforcing `leaf_usage` constraints on `leaf`.
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+)]
+pub fn build_with_usage_millis<'data>(
+    leaf: &Certificate<'data>,
+    candidates: &[Certificate<'data>],
+    roots: &[Certificate<'data>],
+    at_millis: i64,
+    leaf_usage: LeafUsage,
+) -> Result<Path<'data>, PathError> {
     let mut search = Search {
         at_millis,
         budget: SEARCH_BUDGET,
         candidates,
         eligible: Vec::new(),
         leaf,
+        leaf_usage,
         roots,
     };
     search.admit()?;

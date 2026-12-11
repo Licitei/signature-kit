@@ -66,6 +66,7 @@ const signatureOutcome = Effect.fnUntraced(function* (
 ): Effect.fn.Return<SignatureOutcome, CmsError> {
   const check = signer.check;
   if (check === undefined) return "signatureMismatch";
+  if (signer.ess === "unbound") return "signatureMismatch";
   if (signer.signedAttributes === undefined) {
     return (yield* verifySignatureCheck(signature, check, detached?.bytes() ?? content))
       ? "valid"
@@ -175,6 +176,7 @@ const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
   });
   const path = signer.path;
   const chainValid =
+    signer.ess !== "unbound" &&
     path.kind === "valid" &&
     signer.certificate !== undefined &&
     (yield* Effect.forEach(path.checks, (check) => verifySignatureCheck(signature, check))).every(

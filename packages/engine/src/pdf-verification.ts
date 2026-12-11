@@ -116,6 +116,11 @@ const reportChanges = ({ changes, pageContentChanged }: PdfCoreRevisionChanges) 
   };
 };
 
+export type VerifiedDocumentTimestamp = {
+  readonly revisionEnd: number;
+  readonly fieldName: string | undefined;
+};
+
 const fieldsBy = (
   changes: PdfCoreRevisionChanges["changes"],
   kind: PdfCoreRevisionChanges["changes"][number]["kind"],
@@ -130,38 +135,60 @@ const fieldsBy = (
   return ends;
 };
 
+const verifiedTimestampFields = (
+  timestamps: ReadonlyArray<VerifiedDocumentTimestamp>,
+): ReadonlyMap<number, ReadonlySet<string>> => {
+  const byEnd = new Map<number, Set<string>>();
+  for (const { revisionEnd, fieldName } of timestamps) {
+    if (fieldName === undefined) continue;
+    const names = byEnd.get(revisionEnd) ?? new Set<string>();
+    names.add(fieldName);
+    byEnd.set(revisionEnd, names);
+  }
+  return byEnd;
+};
+
 const ownFields = (
   change: PdfCoreRevisionChanges["changes"][number],
   owned: ReadonlySet<string> | undefined,
+  allowSharedStructure = true,
 ) =>
   owned !== undefined &&
+  owned.size > 0 &&
   change.change !== "removed" &&
-  (change.kind === "acroForm" ||
-    change.change === "added" ||
-    (change.kind === "signatureField" && change.fieldNames.length === 0) ||
+  ((allowSharedStructure &&
+    (change.kind === "acroForm" ||
+      (change.kind === "signatureField" &&
+        change.change === "modified" &&
+        change.fieldNames.length === 0))) ||
     (change.fieldNames.length > 0 && change.fieldNames.every((name) => owned.has(name))));
 
 export const reportPolicy = (
   policy: PdfCoreRevisionChanges["policies"][number],
   { changes, pageContentChanged }: PdfCoreRevisionChanges,
   signatureFields: ReadonlyArray<string> = [],
+  verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp> = [],
 ): PdfSignatureVerification["mdp"] => {
   const { docMdp, fieldLocks } = policy;
   if (docMdp === undefined && fieldLocks.length === 0) return undefined;
   const permittedChanges = [];
   const violations = [];
   const signed = fieldsBy(changes, "signature");
-  const stamped = fieldsBy(changes, "docTimeStamp");
+  const stamped = verifiedTimestampFields(verifiedTimestamps);
   const signatureNames = new Set(signatureFields);
   for (const change of changes) {
     const { kind, fieldNames, revisionEnd } = change;
+    const stampedFields = stamped.get(revisionEnd);
+    const mixedWithSignature = signed.has(revisionEnd);
     const preservation =
       change.change !== "removed" &&
       (kind === "dss" ||
-        (kind === "docTimeStamp" && change.change === "added") ||
+        (kind === "docTimeStamp" &&
+          change.change === "added" &&
+          ownFields(change, stampedFields, false)) ||
         (isSigningChangeKind(kind) &&
           kind !== "signature" &&
-          ownFields(change, stamped.get(revisionEnd))));
+          ownFields(change, stampedFields, !mixedWithSignature)));
     if (preservation) {
       permittedChanges.push(change);
       continue;
@@ -277,6 +304,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
     readonly evidence: ReadonlyArray<SignatureEvidence | undefined>;
     readonly changes: ReadonlyArray<PdfCoreRevisionChanges | undefined>;
     readonly fields: PdfCoreSignatureFields;
+    readonly verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp>;
   },
   LocalError
 > {
@@ -332,9 +360,13 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           Effect.option,
         );
         if (Option.isNone(token)) return undefined;
+        const field = fields.fields.find(({ signature }) =>
+          signature?.byteRange?.every((value, index) => value === range[index]),
+        );
         return {
           offset: range[1],
           revisionEnd: range[2] + range[3],
+          fieldName: field?.name,
           timestampEvidence: yield* readTimestamp(
             [token.value],
             (algorithm) => {
@@ -349,6 +381,12 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           ),
         };
       }),
+  );
+  const verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp> = documentTimestamps.flatMap(
+    (entry) =>
+      entry !== undefined && entry.timestampEvidence.kind === "verified"
+        ? [{ revisionEnd: entry.revisionEnd, fieldName: entry.fieldName }]
+        : [],
   );
   const signatures = yield* Effect.forEach(
     report.dictionaries,
@@ -396,7 +434,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           mdp:
             policy === undefined
               ? undefined
-              : reportPolicy(policy, changes.value, signatureFieldNames),
+              : reportPolicy(policy, changes.value, signatureFieldNames, verifiedTimestamps),
         } satisfies PdfSignatureVerification;
         if (dictionary.kind === "documentTimestamp") {
           const timestamp = documentTimestamps.find((entry) => entry?.offset === range[1]);
@@ -610,7 +648,14 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
         };
       }),
   );
-  return { signatures, revisions: fields.revisions, evidence, changes: revisionChanges, fields };
+  return {
+    signatures,
+    revisions: fields.revisions,
+    evidence,
+    changes: revisionChanges,
+    fields,
+    verifiedTimestamps,
+  };
 });
 
 export const verifyPdfRevision = (

@@ -28,7 +28,7 @@ pub use algorithm::{
     ecdsa_signature_to_raw,
 };
 pub use certificate::{Certificate, Validity, Version};
-pub use crl::{CertificateList, RevokedCertificate};
+pub use crl::{CertificateList, IssuingDistributionPoint, RevokedCertificate};
 pub use error::{Error, ErrorCode};
 pub use extensions::{
     AuthorityInfoAccess, BasicConstraints, Extension, Extensions, GeneralName, KeyUsage,

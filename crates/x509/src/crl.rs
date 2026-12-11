@@ -6,6 +6,118 @@ use crate::extensions::{Extension, extension_list};
 use crate::name::Name;
 use crate::oids;
 
+const IDP_NON_URI: u8 = 1 << 0;
+const IDP_USER_CERTS: u8 = 1 << 1;
+const IDP_CA_CERTS: u8 = 1 << 2;
+const IDP_SOME_REASONS: u8 = 1 << 3;
+const IDP_INDIRECT: u8 = 1 << 4;
+const IDP_ATTRIBUTE_CERTS: u8 = 1 << 5;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct IssuingDistributionPoint<'data> {
+    distribution_point_uris: Option<Vec<&'data [u8]>>,
+    flags: u8,
+}
+
+impl<'data> IssuingDistributionPoint<'data> {
+    #[inline]
+    #[must_use]
+    pub fn distribution_point_uris(&self) -> Option<&[&'data [u8]]> {
+        self.distribution_point_uris.as_deref()
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn has_non_uri_distribution_point(&self) -> bool {
+        self.flags & IDP_NON_URI != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_indirect_crl(&self) -> bool {
+        self.flags & IDP_INDIRECT != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn only_contains_attribute_certs(&self) -> bool {
+        self.flags & IDP_ATTRIBUTE_CERTS != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn only_contains_ca_certs(&self) -> bool {
+        self.flags & IDP_CA_CERTS != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn only_contains_user_certs(&self) -> bool {
+        self.flags & IDP_USER_CERTS != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn only_some_reasons(&self) -> bool {
+        self.flags & IDP_SOME_REASONS != 0
+    }
+
+    /// # Errors
+    ///
+    /// Returns `X509_PARSE_FAILED` when `value` is not a valid RFC 5280 `IssuingDistributionPoint`.
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+    )]
+    pub fn parse(value: &'data [u8]) -> Result<Self, Error> {
+        const INVALID: &str = "Invalid IssuingDistributionPoint";
+        let tlv = der::parse(value, Mode::Ber)?;
+        if !Tag::SEQUENCE.matches(tlv) {
+            return Err(Error::x509(INVALID));
+        }
+        let mut fields = Reader::children(tlv)?;
+        let mut parsed = Self::default();
+        if let Some(point) = fields.optional(Tag::context(0, Form::Constructed))? {
+            let mut choice = Reader::children(point)?;
+            let chosen = choice.next()?.ok_or(Error::x509(INVALID))?;
+            choice.finish()?;
+            if Tag::context(0, Form::Constructed).matches(chosen) {
+                let mut uris = Vec::new();
+                let mut names = Reader::children(chosen)?;
+                while let Some(general) = names.next()? {
+                    if Tag::context(6, Form::Primitive).matches(general) {
+                        uris.push(general.content());
+                    } else {
+                        parsed.flags |= IDP_NON_URI;
+                    }
+                }
+                if uris.is_empty() {
+                    parsed.flags |= IDP_NON_URI;
+                }
+                parsed.distribution_point_uris = Some(uris);
+            } else {
+                parsed.flags |= IDP_NON_URI;
+            }
+        }
+        for (tag, bit) in [
+            (1, IDP_USER_CERTS),
+            (2, IDP_CA_CERTS),
+            (3, IDP_SOME_REASONS),
+            (4, IDP_INDIRECT),
+            (5, IDP_ATTRIBUTE_CERTS),
+        ] {
+            if let Some(field) = fields.optional(Tag::context(tag, Form::Primitive))?
+                && (bit == IDP_SOME_REASONS || implicit_boolean(field)?)
+            {
+                parsed.flags |= bit;
+            }
+        }
+        fields.finish()?;
+        Ok(parsed)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct CertificateList<'data> {
@@ -83,11 +195,37 @@ impl<'data> CertificateList<'data> {
 
     /// # Errors
     ///
+    /// Returns `X509_PARSE_FAILED` when an `IssuingDistributionPoint` extension is present but
+    /// malformed.
+    #[expect(
+        clippy::missing_inline_in_public_items,
+        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+    )]
+    pub fn issuing_distribution_point(
+        &self,
+    ) -> Result<Option<IssuingDistributionPoint<'data>>, Error> {
+        self.extensions
+            .iter()
+            .find(|extension| extension.oid == oids::ISSUING_DISTRIBUTION_POINT)
+            .map(|extension| IssuingDistributionPoint::parse(extension.value))
+            .transpose()
+    }
+
+    /// # Errors
+    ///
     /// Returns `malformedEvidence`, carrying the ASN.1 code when the BER layer failed, unless `bytes` is
     /// exactly one RFC 5280 `CertificateList`.
     #[inline]
     pub fn parse(bytes: &'data [u8]) -> Result<Self, Error> {
         parse_list(bytes).map_err(Error::evidence)
+    }
+}
+
+fn crl_time(tlv: Tlv<'_>) -> Result<i64, Error> {
+    match (tlv.class(), tlv.number()) {
+        (der::Class::Universal, 23) => Ok(der::utc_time(tlv)?),
+        (der::Class::Universal, 24) => Ok(der::strict_generalized_time(tlv)?),
+        _ => Err(Error::x509("Unsupported time format.")),
     }
 }
 
@@ -97,7 +235,7 @@ fn parse_entry(tlv: Tlv<'_>) -> Result<RevokedCertificate<'_>, Error> {
     }
     let mut fields = Reader::children(tlv)?;
     let serial = der::integer(fields.expect(Tag::INTEGER)?)?;
-    let revocation_date = der::time(
+    let revocation_date = crl_time(
         fields
             .next()?
             .ok_or(Error::x509("Missing revocationDate"))?,
@@ -141,12 +279,12 @@ fn parse_list(bytes: &[u8]) -> Result<CertificateList<'_>, Error> {
         ));
     }
     let issuer = Name::parse(fields.expect(Tag::SEQUENCE)?)?;
-    let this_update = der::time(fields.next()?.ok_or(Error::x509("Missing thisUpdate"))?)?;
+    let this_update = crl_time(fields.next()?.ok_or(Error::x509("Missing thisUpdate"))?)?;
     let mut next = fields.next()?;
     let next_update = match next {
         Some(time) if Tag::UTC_TIME.matches(time) || Tag::GENERALIZED_TIME.matches(time) => {
             next = fields.next()?;
-            Some(der::time(time)?)
+            Some(crl_time(time)?)
         }
         Some(_) | None => None,
     };
@@ -193,6 +331,14 @@ pub(crate) fn enumerated(tlv: Tlv<'_>) -> Option<u64> {
         content => content.iter().try_fold(0_u64, |value, byte| {
             value.checked_mul(256)?.checked_add(u64::from(*byte))
         }),
+    }
+}
+
+const fn implicit_boolean(tlv: Tlv<'_>) -> Result<bool, Error> {
+    match (tlv.content(), tlv.mode()) {
+        ([0x00], _) => Ok(false),
+        ([0xff], _) | ([_], Mode::Ber) => Ok(true),
+        _ => Err(Error::x509("Invalid implicit BOOLEAN in CRL extension")),
     }
 }
 

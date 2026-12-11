@@ -12,6 +12,12 @@ pub struct Time {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Fraction {
+    Allow,
+    Forbid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Year {
     Four,
     Two,
@@ -32,7 +38,16 @@ pub(crate) struct Civil {
 /// Returns a structure error for another tag and a decode error for invalid content.
 #[inline]
 pub fn generalized_time(tlv: Tlv<'_>) -> Result<Time, Error> {
-    parse_time(&string_content(tlv, 24)?, Year::Four)
+    parse_time(&string_content(tlv, 24)?, Year::Four, Fraction::Allow)
+}
+
+/// # Errors
+///
+/// Returns a structure error for another tag and a decode error for invalid content, missing
+/// seconds, or fractional seconds.
+#[inline]
+pub fn strict_generalized_time(tlv: Tlv<'_>) -> Result<i64, Error> {
+    parse_time(&string_content(tlv, 24)?, Year::Four, Fraction::Forbid).map(|value| value.seconds)
 }
 
 /// # Errors
@@ -52,7 +67,7 @@ pub fn time(tlv: Tlv<'_>) -> Result<i64, Error> {
 /// Returns a structure error for another tag and a decode error for invalid content.
 #[inline]
 pub fn utc_time(tlv: Tlv<'_>) -> Result<i64, Error> {
-    parse_time(&string_content(tlv, 23)?, Year::Two).map(|value| value.seconds)
+    parse_time(&string_content(tlv, 23)?, Year::Two, Fraction::Forbid).map(|value| value.seconds)
 }
 
 pub(crate) fn civil_from_seconds(seconds: i64) -> Option<Civil> {
@@ -152,30 +167,27 @@ fn digits(bytes: &[u8]) -> Option<u32> {
     })
 }
 
-fn parse_time(text: &[u8], year: Year) -> Result<Time, Error> {
-    parse_fields(text, year).ok_or(Error::new(Reason::InvalidTime))
+fn parse_time(text: &[u8], year: Year, fraction: Fraction) -> Result<Time, Error> {
+    parse_fields(text, year, fraction).ok_or(Error::new(Reason::InvalidTime))
 }
 
-fn parse_fields(text: &[u8], year_kind: Year) -> Option<Time> {
+fn parse_fields(text: &[u8], year_kind: Year, fraction_mode: Fraction) -> Option<Time> {
     let body = text.strip_suffix(b"Z")?;
     let year_len = match year_kind {
         Year::Four => 4,
         Year::Two => 2,
     };
     let (year_text, fields) = body.split_at_checked(year_len)?;
-    let [m1, m2, d1, d2, h1, h2, n1, n2, tail @ ..] = fields else {
+    let [m1, m2, d1, d2, h1, h2, n1, n2, s1, s2, rest @ ..] = fields else {
         return None;
     };
-    let (second, rest) = match tail {
-        [tens, units, after @ ..] if tens.is_ascii_digit() && units.is_ascii_digit() => {
-            (digits(&[*tens, *units])?, after)
-        }
-        _ => (0, tail),
-    };
+    let second = digits(&[*s1, *s2])?;
     let millis = match rest {
         [] => 0,
         [b'.', fraction @ ..]
-            if !fraction.is_empty() && fraction.iter().all(u8::is_ascii_digit) =>
+            if fraction_mode == Fraction::Allow
+                && !fraction.is_empty()
+                && fraction.iter().all(u8::is_ascii_digit) =>
         {
             let scaled = fraction
                 .iter()

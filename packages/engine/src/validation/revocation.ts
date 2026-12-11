@@ -70,24 +70,12 @@ const verifyCrl = Effect.fn(function* (
   return yield* settle(report.verdict);
 });
 
-export const evaluateRevocation = Effect.fn(function* (
+const evaluateSubject = Effect.fn(function* (
   evidence: RevocationEvidence,
-  path: ReadonlyArray<Uint8Array>,
-  at: Date,
+  subject: Subject,
   services: RevocationServices,
 ): Effect.fn.Return<RevocationReport, PdfCoreError> {
   const { ocsp, crls } = evidence;
-  if (ocsp.length + crls.length === 0) return { kind: "notChecked" };
-  const [signer, issuer] = path;
-  if (signer === undefined || issuer === undefined) {
-    return {
-      kind: "embeddedEvidence",
-      ocspCount: ocsp.length,
-      crlCount: crls.length,
-      reasons: ["untrustedIssuer"],
-    };
-  }
-  const subject = { signer, issuer, at };
   const reasons = new Set<typeof RevocationReason.Type>();
   let verified: Extract<RevocationReport, { kind: "verified" }> | undefined;
   for (const [source, entries, verify] of [
@@ -121,4 +109,57 @@ export const evaluateRevocation = Effect.fn(function* (
       reasons: [...reasons],
     }
   );
+});
+
+export const evaluateRevocation = Effect.fn(function* (
+  evidence: RevocationEvidence,
+  path: ReadonlyArray<Uint8Array>,
+  at: Date,
+  services: RevocationServices,
+): Effect.fn.Return<RevocationReport, PdfCoreError> {
+  const { ocsp, crls } = evidence;
+  if (ocsp.length + crls.length === 0) return { kind: "notChecked" };
+  if (path.length < 2) {
+    return {
+      kind: "embeddedEvidence",
+      ocspCount: ocsp.length,
+      crlCount: crls.length,
+      reasons: ["untrustedIssuer"],
+    };
+  }
+  const reasons = new Set<typeof RevocationReason.Type>();
+  let firstGood: Extract<RevocationReport, { kind: "verified" }> | undefined;
+  let firstUnknown: Extract<RevocationReport, { kind: "verified" }> | undefined;
+  let allGood = true;
+  let anyUnverified = false;
+  for (let index = 0; index + 1 < path.length; index += 1) {
+    const signer = path[index];
+    const issuer = path[index + 1];
+    if (signer === undefined || issuer === undefined) continue;
+    const report = yield* evaluateSubject(evidence, { signer, issuer, at }, services);
+    if (report.kind === "verified") {
+      if (report.result.status === "revoked") return report;
+      if (report.result.status === "good") {
+        firstGood ??= report;
+      } else {
+        allGood = false;
+        firstUnknown ??= report;
+      }
+    } else if (report.kind === "embeddedEvidence") {
+      allGood = false;
+      anyUnverified = true;
+      for (const reason of report.reasons) reasons.add(reason);
+    } else {
+      allGood = false;
+      anyUnverified = true;
+    }
+  }
+  if (allGood && firstGood !== undefined) return firstGood;
+  if (!anyUnverified && firstUnknown !== undefined) return firstUnknown;
+  return {
+    kind: "embeddedEvidence",
+    ocspCount: ocsp.length,
+    crlCount: crls.length,
+    reasons: [...reasons],
+  };
 });

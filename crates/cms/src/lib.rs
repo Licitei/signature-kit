@@ -18,7 +18,10 @@ mod tests;
 mod timestamp;
 
 pub use algorithm::HashAlgorithm;
-pub use attributes::{Attribute, EssCertificateHash, Revocation, SignedAttributes, single_value};
+pub use attributes::{
+    Attribute, EssCertificateHash, Revocation, SignaturePolicy, SignedAttributes,
+    SigningCertificate, single_value,
+};
 pub use builder::{
     DetachedRequest, DetachedTemplate, ICP_BRASIL_AD_RB_V11, Policy, build_detached, finish,
     matches_template,

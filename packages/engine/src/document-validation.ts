@@ -12,10 +12,14 @@ import {
 } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
-import { CmsOid } from "./cms/config.js";
+import { verifyIcpBrasilPolicyHash } from "./cms/icp-brasil.js";
 import { Documents, PdfEngine } from "./engine.js";
 import { contiguousParts, readVerification, reportPolicy } from "./pdf-verification.js";
-import type { SignatureEvidence, VerificationServices } from "./pdf-verification.js";
+import type {
+  SignatureEvidence,
+  VerificationServices,
+  VerifiedDocumentTimestamp,
+} from "./pdf-verification.js";
 import { loadRevision } from "./revision-hash.js";
 import type { LocalError, PdfSignatureVerification, RevisionRef } from "./rpc.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
@@ -361,6 +365,7 @@ const pathFailureCode = (
     }
     return proven ? "certificateExpired" : "certificateOutOfBoundsNoProof";
   }
+  if (failure === "signingKeyUsageMissing") return "certificateNotForSigning";
   if (failure === "tooLong" || failure === "tooManyCandidates") return "chainGeneralFailure";
   if (failure === undefined || failure === "issuerNotFound") return "chainUntrusted";
   return "chainConstraintsFailure";
@@ -498,6 +503,7 @@ type SignatureContext = {
   readonly validatedAt: Date;
   readonly anchorDigests: ReadonlyMap<string, TrustAnchor>;
   readonly anchorSubjects: ReadonlySet<string>;
+  readonly verifiedTimestamps: ReadonlyArray<VerifiedDocumentTimestamp>;
   readonly fetched: FetchedEvidence | undefined;
 };
 
@@ -782,11 +788,19 @@ const signatureReport = Effect.fn("validation.signature")(function* (
   if (isSignature && intact && weakDigest) issues.push("weakDigestAlgorithm");
   if (isSignature && intact && weakKey) issues.push("weakKey");
 
-  const policyOid = signerReport?.attributes.find(
-    ({ type }) => type === CmsOid.signaturePolicy,
-  )?.policyId;
+  const reportedPolicy = signerReport?.policy;
+  const policyHashValid =
+    reportedPolicy === undefined
+      ? undefined
+      : verifyIcpBrasilPolicyHash(
+          reportedPolicy.oid,
+          reportedPolicy.hashAlgorithm,
+          reportedPolicy.hash,
+        );
   const policy =
-    policyOid === undefined || policyOid === null ? undefined : icpBrasilSignaturePolicy(policyOid);
+    reportedPolicy === undefined || policyHashValid === false
+      ? undefined
+      : icpBrasilSignaturePolicy(reportedPolicy.oid);
   if (isSignature && intact && policy === undefined) issues.push("noSignaturePolicy");
   if (isSignature && intact && trusted && anchor?.kind !== "icpBrasil") issues.push("notIcpBrasil");
 
@@ -816,6 +830,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
       },
       changes,
       context.fieldNames,
+      context.verifiedTimestamps,
     );
     const permitted = classified?.permittedChanges ?? [];
     const violations = classified?.violations ?? [];
@@ -1125,6 +1140,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
         validatedAt,
         anchorDigests,
         anchorSubjects,
+        verifiedTimestamps: pass.verifiedTimestamps,
         fetched,
       },
       services,
