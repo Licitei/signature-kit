@@ -5,7 +5,7 @@ use signature_kit_pdf_core::failure::Outcome;
 
 use crate::graphic::{Axis, Chart, Curve, Label, Line as Series, Mark, canvas, path, tint};
 use crate::layout::{Area, Item, NO_COLOR, Paint};
-use crate::spec::{Hyphens, Run, Style, Wrap};
+use crate::spec::{DropCap, Hyphens, Run, Style, Wrap};
 use crate::text::{Line, Typesetter};
 use crate::vector::{Group, Outline, Segment, Shape, Stroke};
 
@@ -700,10 +700,12 @@ const fn label_style(text_align: u8) -> Style {
         basis: 0.0_f64,
         border: NO_COLOR,
         border_width: 0.0_f64,
+        drop_cap: DropCap::NONE,
         fit: 0.8_f64,
         flags: 1,
         gap: 0.0_f64,
         grow: 0.0_f64,
+        hanging_punctuation: false,
         height: 0.0_f64,
         hyphens: Hyphens::Manual,
         indent: 0.0_f64,
@@ -715,12 +717,14 @@ const fn label_style(text_align: u8) -> Style {
         min_height: 0.0_f64,
         min_width: 0.0_f64,
         opacity: 1.0_f64,
+        orphans: 0,
         padding: [0.0_f64; 4],
         radius: 0.0_f64,
         rotate: 0.0_f64,
         shrink: 1.0_f64,
         sides: [0.0_f64; 4],
         text_align,
+        widows: 0,
         width: 0.0_f64,
         wrap: Wrap::Greedy,
     }

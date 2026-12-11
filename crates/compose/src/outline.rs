@@ -5,6 +5,7 @@ use signature_kit_pdf_core::{
     deflate::zlib_compress,
     failure::{Failure, Outcome},
     glyph_path::{Step, truetype},
+    num::sort_total,
     write::Composition,
 };
 
@@ -77,7 +78,7 @@ pub(crate) fn coverage(face: &Face<'_>, text: &str, align: u8, grid: Grid) -> Ou
     }
     let share = 1.0_f64 / float(SCANS);
     for (line, slot) in crossings.iter_mut().enumerate() {
-        slot.sort_by(|one, other| one.0.total_cmp(&other.0));
+        sort_total(slot, &|one, other| one.0.total_cmp(&other.0));
         let row = line.checked_div(SCANS).unwrap_or_default();
         let mut winding = 0_i32;
         let mut entered = 0.0_f64;

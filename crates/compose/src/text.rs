@@ -9,6 +9,8 @@ use signature_kit_pdf_core::failure::{Failure, Outcome};
 use std::collections::HashMap;
 
 use crate::hyphen::Hyphenator;
+#[cfg(feature = "typography")]
+use crate::spec::DropCap;
 use crate::spec::{
     AVAILABLE, Available, FEATURE_LIGATURES, FEATURE_NO_KERNING, Run, Style, TextStyle, Wrap,
 };
@@ -109,9 +111,26 @@ pub(crate) struct Cut {
     pub(crate) ending: Ending,
 }
 
+#[cfg(feature = "typography")]
+#[derive(Debug)]
+pub(crate) struct DropCapLayout {
+    pub(crate) cap: Rc<Line>,
+    pub(crate) cap_y: f64,
+    pub(crate) lines: Vec<Rc<Line>>,
+    pub(crate) span: usize,
+}
+
 #[derive(Debug)]
 pub(crate) struct Measure {
     pub(crate) first: f64,
+    #[cfg(feature = "typography")]
+    pub(crate) first_indent: f64,
+    #[cfg(feature = "typography")]
+    pub(crate) hanging: bool,
+    #[cfg(feature = "typography")]
+    pub(crate) narrow: f64,
+    #[cfg(feature = "typography")]
+    pub(crate) narrow_lines: usize,
     pub(crate) rest: f64,
 }
 
@@ -145,6 +164,29 @@ impl Case {
 impl Line {
     pub(crate) fn baseline(&self) -> f64 {
         (self.height - self.size) * 0.5_f64 + self.size * 0.81_f64
+    }
+}
+
+impl Measure {
+    pub(crate) const fn for_line(&self, line: usize) -> f64 {
+        if line == 0 {
+            self.first
+        } else {
+            #[cfg(feature = "typography")]
+            if line < self.narrow_lines {
+                return self.narrow;
+            }
+            self.rest
+        }
+    }
+
+    #[cfg(feature = "typography")]
+    pub(crate) const fn indented(&self, line: usize) -> bool {
+        if line == 0 {
+            self.first_indent > 0.0_f64
+        } else {
+            line < self.narrow_lines
+        }
     }
 }
 
@@ -212,6 +254,85 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
 }
 
 impl Typesetter<'_, '_, '_> {
+    #[cfg(feature = "typography")]
+    #[inline(never)]
+    pub(crate) fn drop_cap_lines(
+        &self,
+        runs: &[Run<'_>],
+        style: &Style,
+        width: f64,
+        drop_cap: DropCap,
+    ) -> Outcome<Option<DropCapLayout>> {
+        if drop_cap.lines < 2 {
+            return Ok(None);
+        }
+        let decoration = if runs.iter().any(|run| run.style.decoration() != 0) {
+            Decoration::Decorated
+        } else {
+            Decoration::Plain
+        };
+        let mut paragraphs = pieces(runs);
+        let Some(first_paragraph) = paragraphs.first_mut() else {
+            return Ok(None);
+        };
+        let Some(cap_index) = first_paragraph
+            .iter()
+            .position(|piece| !matches!(piece.symbol, Symbol::Character(' ')))
+        else {
+            return Ok(None);
+        };
+        let Some(cap_piece) = first_paragraph.get(cap_index).copied() else {
+            return Ok(None);
+        };
+        let Symbol::Character(character) = cap_piece.symbol else {
+            return Ok(None);
+        };
+        drop(first_paragraph.drain(..=cap_index));
+        let body_size = cap_piece.style.size;
+        let leading = body_size.max(11.0_f64) * style.line_height;
+        let span = usize::from(drop_cap.lines);
+        let cap_target =
+            f64::from(drop_cap.lines.saturating_sub(1)) * leading + body_size * 0.72_f64;
+        let cap_size = cap_target / 0.72_f64;
+        let font = self.font(cap_piece.style)?;
+        let (cap_glyph, unit_width) = font.character(character)?;
+        let cap_width = unit_width * cap_size / 1_000.0_f64;
+        let inset = (cap_width + drop_cap.standoff()).min(width * 0.5_f64);
+        let cap_style = TextStyle {
+            size: cap_size,
+            tracking: 0.0_f64,
+            ..cap_piece.style
+        };
+        let cap_line = Line {
+            height: cap_size,
+            letters: vec![Letter {
+                advance: cap_width,
+                glyph: cap_glyph,
+                kern: 0.0_f64,
+                opportunity: Opportunity::None,
+                style: cap_style,
+                symbol: Symbol::Character(character),
+            }],
+            size: cap_size,
+            width: cap_width,
+            ..Line::default()
+        };
+        let lines = self.set_paragraphs(paragraphs, style, width, inset, span, decoration)?;
+        let first_baseline = lines.first().map_or_else(
+            || (leading - body_size) * 0.5_f64 + body_size * 0.81_f64,
+            |line| line.baseline(),
+        );
+        let target_baseline =
+            f64::from(drop_cap.lines.saturating_sub(1)) * leading + first_baseline;
+        let cap_y = target_baseline - cap_line.baseline();
+        Ok(Some(DropCapLayout {
+            cap: Rc::new(cap_line),
+            cap_y,
+            lines,
+            span,
+        }))
+    }
+
     fn fit_line(&self, letters: Vec<Letter>, width: f64, floor: f64) -> Outcome<Line> {
         let mut line = Line::default();
         for letter in letters {
@@ -381,15 +502,7 @@ impl Typesetter<'_, '_, '_> {
                 decoration,
             ))]);
         }
-        let mut lines = Vec::new();
-        for mut paragraph in paragraphs {
-            typography::hyphenate(self, &mut paragraph, style.hyphens);
-            let letters = self.shape(&paragraph)?;
-            let first = if lines.is_empty() { indent } else { 0.0_f64 };
-            let built = self.set(&letters, style, width, first, decoration)?;
-            lines.extend(built.into_iter().map(Rc::new));
-        }
-        Ok(lines)
+        self.set_paragraphs(paragraphs, style, width, indent, 0, decoration)
     }
 
     pub(crate) fn reflow(
@@ -406,19 +519,37 @@ impl Typesetter<'_, '_, '_> {
         } else {
             Decoration::Plain
         };
-        self.set(letters, style, width, 0.0_f64, decoration)
+        self.set(letters, style, width, 0.0_f64, 0, decoration)
     }
 
+    #[inline(never)]
     fn set(
         &self,
         letters: &[Letter],
         style: &Style,
         width: f64,
         indent: f64,
+        #[cfg_attr(
+            not(feature = "typography"),
+            expect(
+                unused_variables,
+                reason = "only typography builds support drop-cap line narrowing"
+            )
+        )]
+        narrow_lines: usize,
         decoration: Decoration,
     ) -> Outcome<Vec<Line>> {
+        let narrowed = (width - indent).max(0.0_f64);
         let measure = Measure {
-            first: (width - indent).max(0.0_f64),
+            first: narrowed,
+            #[cfg(feature = "typography")]
+            first_indent: indent,
+            #[cfg(feature = "typography")]
+            hanging: style.hanging_punctuation,
+            #[cfg(feature = "typography")]
+            narrow: if narrow_lines > 1 { narrowed } else { width },
+            #[cfg(feature = "typography")]
+            narrow_lines,
             rest: width,
         };
         let hyphens: Vec<f64> = letters
@@ -474,8 +605,26 @@ impl Typesetter<'_, '_, '_> {
             if cut.ending == Ending::Glue {
                 line.joint = letters.get(cut.end).copied();
             }
-            let first = if lines.is_empty() { indent } else { 0.0_f64 };
-            lines.push(finish(line, style, width, first, cut.ending, decoration));
+            let line_indent = if lines.is_empty() {
+                indent
+            } else {
+                #[cfg(feature = "typography")]
+                if lines.len() < narrow_lines {
+                    indent
+                } else {
+                    0.0_f64
+                }
+                #[cfg(not(feature = "typography"))]
+                0.0_f64
+            };
+            lines.push(finish(
+                line,
+                style,
+                width,
+                line_indent,
+                cut.ending,
+                decoration,
+            ));
             start = if cut.ending == Ending::Glue {
                 cut.end.saturating_add(1)
             } else {
@@ -485,6 +634,31 @@ impl Typesetter<'_, '_, '_> {
         Ok(lines)
     }
 
+    fn set_paragraphs(
+        &self,
+        paragraphs: Vec<Vec<Piece>>,
+        style: &Style,
+        width: f64,
+        indent: f64,
+        narrow_lines: usize,
+        decoration: Decoration,
+    ) -> Outcome<Vec<Rc<Line>>> {
+        let mut lines = Vec::new();
+        for mut paragraph in paragraphs {
+            typography::hyphenate(self, &mut paragraph, style.hyphens);
+            let letters = self.shape(&paragraph)?;
+            let (first, span) = if lines.is_empty() {
+                (indent, narrow_lines)
+            } else {
+                (0.0_f64, 0)
+            };
+            let built = self.set(&letters, style, width, first, span, decoration)?;
+            lines.extend(built.into_iter().map(Rc::new));
+        }
+        Ok(lines)
+    }
+
+    #[inline(never)]
     fn shape(&self, pieces: &[Piece]) -> Outcome<Vec<Letter>> {
         let mut letters: Vec<Letter> = Vec::with_capacity(pieces.len());
         let mut index = 0_usize;
@@ -683,8 +857,22 @@ fn finish(
     line.fitted = style.fit_single_line();
     let minimum = if line.fitted { 0.0_f64 } else { 11.0_f64 };
     line.height = line.size.max(minimum) * style.line_height;
-    line.offset = indent;
-    let room = width - indent - line.width;
+    #[cfg(feature = "typography")]
+    let hanging = style.hanging_punctuation;
+    #[cfg(not(feature = "typography"))]
+    let hanging = false;
+    let left_hang = if hanging && indent <= 0.0_f64 && matches!(style.text_align, 0 | 3) {
+        typography::hang_left_letter(line.letters.first())
+    } else {
+        0.0_f64
+    };
+    let right_hang = if hanging && matches!(style.text_align, 2 | 3) {
+        typography::hang_right_letter(line.letters.last())
+    } else {
+        0.0_f64
+    };
+    line.offset = indent - left_hang;
+    let room = width - indent - (line.width - left_hang - right_hang);
     let free = room.max(0.0);
     if cfg!(feature = "typography")
         && let Some(leader) = line
@@ -828,11 +1016,7 @@ fn greedy(letters: &[Letter], hyphens: &[f64], measure: &Measure) -> Vec<Cut> {
     let mut best: Option<Cut> = None;
     let mut index = 0_usize;
     while let Some(&cut) = cuts.get(index) {
-        let limit = if result.is_empty() {
-            measure.first
-        } else {
-            measure.rest
-        };
+        let limit = measure.for_line(result.len());
         let [width, _, _] = natural(letters, &totals, start, cut.end);
         let extra = if cut.ending == Ending::Hyphen {
             hyphens

@@ -1,4 +1,3 @@
-use core::iter::repeat_with;
 use core::str;
 
 use crate::spec::{Run, TextStyle};
@@ -136,15 +135,12 @@ impl Axis<'_> {
 impl<'data> Cursor<'data> {
     fn axis(&mut self) -> Option<Axis<'data>> {
         let flags = self.byte()?;
-        let count = self.count(512)?;
-        let ticks = repeat_with(|| {
+        let ticks = self.collect(512, |cursor| {
             Some(Tick {
-                position: self.unit()?,
-                label: self.run()?,
+                position: cursor.unit()?,
+                label: cursor.run()?,
             })
-        })
-        .take(count)
-        .collect::<Option<_>>()?;
+        })?;
         Some(Axis { flags, ticks })
     }
 
@@ -162,16 +158,8 @@ impl<'data> Cursor<'data> {
         let grid = self.color()?;
         let left = self.axis()?;
         let bottom = self.axis()?;
-        let marks = {
-            let count = self.count(MARKS)?;
-            repeat_with(|| self.mark()).take(count)
-        }
-        .collect::<Option<_>>()?;
-        let labels = {
-            let count = self.count(MARKS)?;
-            repeat_with(|| self.label()).take(count)
-        }
-        .collect::<Option<_>>()?;
+        let marks = self.collect(MARKS, Self::mark)?;
+        let labels = self.collect(MARKS, Self::label)?;
         Some(Chart {
             aspect,
             bottom,
@@ -203,6 +191,19 @@ impl<'data> Cursor<'data> {
         })
     }
 
+    fn collect<T>(
+        &mut self,
+        maximum: usize,
+        mut read: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let count = self.count(maximum)?;
+        let mut items = Vec::with_capacity(count.min(64));
+        for _ in 0..count {
+            items.push(read(self)?);
+        }
+        Some(items)
+    }
+
     fn color(&mut self) -> Option<u32> {
         let value = self.word()?;
         (value == NO_COLOR || value <= 0x00ff_ffff).then_some(value)
@@ -214,8 +215,7 @@ impl<'data> Cursor<'data> {
     }
 
     fn dash(&mut self) -> Option<Vec<f64>> {
-        let count = self.count(8)?;
-        repeat_with(|| self.number()).take(count).collect()
+        self.collect(8, Self::number)
     }
 
     fn label(&mut self) -> Option<Label<'data>> {
@@ -299,8 +299,7 @@ impl<'data> Cursor<'data> {
     }
 
     fn points(&mut self) -> Option<Vec<[f64; 2]>> {
-        let count = self.count(POINTS)?;
-        repeat_with(|| self.units()).take(count).collect()
+        self.collect(POINTS, Self::units)
     }
 
     fn run(&mut self) -> Option<Run<'data>> {

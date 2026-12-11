@@ -645,6 +645,7 @@ pub(crate) fn decode_for_fuzzing(bytes: &[u8]) -> Outcome<[u32; 2]> {
 
 fn palette(colors: &[u8], channels: usize) -> Option<(usize, Vec<u8>, Vec<u8>)> {
     let mut table: BTreeMap<[u8; 3], u8> = BTreeMap::new();
+    let mut palette = Vec::new();
     let mut indices = Vec::with_capacity(colors.len());
     for pixel in colors.chunks_exact(channels) {
         let key = [
@@ -658,17 +659,12 @@ fn palette(colors: &[u8], channels: usize) -> Option<(usize, Vec<u8>, Vec<u8>)> 
         } else {
             let fresh = u8::try_from(next).ok()?;
             let _previous = table.insert(key, fresh);
+            palette.extend_from_slice(pixel);
             fresh
         };
         indices.push(index);
     }
-    let mut ordered: Vec<([u8; 3], u8)> = table.into_iter().collect();
-    ordered.sort_unstable_by_key(|&(_, index)| index);
-    let palette = ordered
-        .iter()
-        .flat_map(|(color, _)| color.get(..channels).unwrap_or_default().iter().copied())
-        .collect();
-    Some((ordered.len(), palette, indices))
+    Some((table.len(), palette, indices))
 }
 
 fn pixels(decoded: codec::Pixels) -> Outcome<(Raster, Vec<u8>)> {

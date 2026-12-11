@@ -226,6 +226,66 @@ const fn fitness(ratio: f64) -> u8 {
     }
 }
 
+pub(crate) fn hang_left_letter(letter: Option<&Letter>) -> f64 {
+    letter.map_or(0.0_f64, |item| match item.symbol {
+        Symbol::Character(character) => item.advance * left_protrusion(character),
+        Symbol::Cluster(..)
+        | Symbol::Counter(_)
+        | Symbol::Hyphen(_)
+        | Symbol::Leader(..)
+        | Symbol::Reference(..) => 0.0_f64,
+    })
+}
+
+pub(crate) fn hang_right_letter(letter: Option<&Letter>) -> f64 {
+    letter.map_or(0.0_f64, |item| match item.symbol {
+        Symbol::Hyphen(_) => item.advance * right_protrusion('-'),
+        Symbol::Character(character) => item.advance * right_protrusion(character),
+        Symbol::Cluster(..) | Symbol::Counter(_) | Symbol::Leader(..) | Symbol::Reference(..) => {
+            0.0_f64
+        }
+    })
+}
+
+const fn left_protrusion(character: char) -> f64 {
+    match character {
+        '"' | '\'' | '\u{2018}' | '\u{201C}' | '\u{00AB}' | '\u{2039}' => 0.5_f64,
+        '\u{2014}' => 0.3_f64,
+        _ => 0.0_f64,
+    }
+}
+
+const fn right_protrusion(character: char) -> f64 {
+    match character {
+        '-' | '\u{2010}' | '.' | ',' => 0.7_f64,
+        '"' | '\'' | '\u{2019}' | '\u{201D}' | '\u{00BB}' | '\u{203A}' | ':' | ';' => 0.5_f64,
+        '\u{2013}' | '\u{2014}' => 0.3_f64,
+        _ => 0.0_f64,
+    }
+}
+
+fn hang_right(
+    letters: &[Letter],
+    start: usize,
+    end: usize,
+    ending: Ending,
+    hyphen_width: f64,
+) -> f64 {
+    if ending == Ending::Hyphen {
+        return hyphen_width * right_protrusion('-');
+    }
+    let mut index = end;
+    while index > start {
+        index = index.saturating_sub(1);
+        if let Some(letter) = letters.get(index)
+            && !matches!(letter.symbol, Symbol::Character(' '))
+        {
+            return hang_right_letter(Some(letter));
+        }
+    }
+    0.0_f64
+}
+
 pub(crate) fn optimal(letters: &[Letter], hyphens: &[f64], measure: &Measure) -> Option<Vec<Cut>> {
     if letters.len() > 20_000 {
         return None;
@@ -370,17 +430,24 @@ fn breakpoints(breaks: &Breaks<'_>, tolerance: f64, hyphenation: Hyphenation) ->
                 keep.push(node_index);
                 continue;
             }
-            let limit = if node.line == 0 {
-                measure.first
-            } else {
-                measure.rest
-            };
+            let limit = measure.for_line(node.line);
             let [mut width, stretch, shrink] = natural(letters, totals, start, cut.end);
-            if cut.ending == Ending::Hyphen {
-                width += hyphens
+            let hyphen_width = if cut.ending == Ending::Hyphen {
+                hyphens
                     .get(cut.end.saturating_sub(1))
                     .copied()
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+            } else {
+                0.0_f64
+            };
+            width += hyphen_width;
+            if measure.hanging {
+                let left = if measure.indented(node.line) {
+                    0.0_f64
+                } else {
+                    hang_left_letter(letters.get(start))
+                };
+                width -= left + hang_right(letters, start, cut.end, cut.ending, hyphen_width);
             }
             let ratio = adjustment(width, stretch, shrink, limit, cut.ending);
             if ratio < -1.0_f64 {

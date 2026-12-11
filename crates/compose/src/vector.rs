@@ -1,5 +1,3 @@
-use core::iter::repeat_with;
-
 use crate::spec::Reader;
 
 #[derive(Debug, PartialEq)]
@@ -133,17 +131,16 @@ fn gradient(reader: &mut Reader<'_>, spread: Spread) -> Option<Gradient> {
     if count < 2 {
         return None;
     }
-    let stops = repeat_with(|| {
+    let mut stops = Vec::with_capacity(count);
+    for _ in 0..count {
         let offset = unit(reader)?;
         let color = reader.word()? & 0x00ff_ffff;
-        Some(Stop {
+        stops.push(Stop {
             color,
             offset,
             opacity: unit(reader)?,
-        })
-    })
-    .take(count)
-    .collect::<Option<Vec<_>>>()?;
+        });
+    }
     Some(Gradient {
         coords,
         matrix,
@@ -226,9 +223,10 @@ fn paint(reader: &mut Reader<'_>) -> Option<Paint> {
         (Vec::new(), 0.0_f64)
     } else {
         let count = reader.count(16)?;
-        let pattern = repeat_with(|| reader.number().filter(|value| *value >= 0.0_f64))
-            .take(count)
-            .collect::<Option<Vec<_>>>()?;
+        let mut pattern = Vec::with_capacity(count);
+        for _ in 0..count {
+            pattern.push(reader.number().filter(|value| *value >= 0.0_f64)?);
+        }
         if pattern.iter().sum::<f64>() <= 0.0_f64 {
             return None;
         }
@@ -267,7 +265,11 @@ fn segment(reader: &mut Reader<'_>) -> Option<Segment> {
 pub(crate) fn segments(reader: &mut Reader<'_>) -> Option<Vec<Segment>> {
     let count = reader.count(100_000)?;
     reader.shape(count)?;
-    repeat_with(|| segment(reader)).take(count).collect()
+    let mut items = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        items.push(segment(reader)?);
+    }
+    Some(items)
 }
 
 fn shape(reader: &mut Reader<'_>, depth: usize) -> Option<Shape> {
@@ -300,7 +302,11 @@ fn shapes(reader: &mut Reader<'_>, depth: usize) -> Option<Vec<Shape>> {
     }
     let count = reader.count(200_000)?;
     reader.shape(count)?;
-    repeat_with(|| shape(reader, depth)).take(count).collect()
+    let mut items = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        items.push(shape(reader, depth)?);
+    }
+    Some(items)
 }
 
 fn tint(reader: &mut Reader<'_>) -> Option<Tint> {

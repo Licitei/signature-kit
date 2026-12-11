@@ -10,6 +10,14 @@ impl Hyphenator {
     }
 }
 
+pub(crate) const fn hang_left_letter(_letter: Option<&Letter>) -> f64 {
+    0.0_f64
+}
+
+pub(crate) const fn hang_right_letter(_letter: Option<&Letter>) -> f64 {
+    0.0_f64
+}
+
 pub(crate) const fn hyphenate(
     _typesetter: &Typesetter<'_, '_, '_>,
     _pieces: &mut [Piece],
