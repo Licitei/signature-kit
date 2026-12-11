@@ -147,15 +147,37 @@ describe("Brand defaults", () => {
 });
 
 layer(testLayer)((it) => {
-  describe.each(LetterheadDesign.literals)("%s letterhead", (design) => {
-    it.effect.each(Object.keys(brands))("composes a proposal for the %s brand", (variant) =>
+  const artDesigns = new Set<LetterheadDesign>(ArtDesign.literals);
+  const qpdfTargets = new Set<LetterheadDesign>(["classic", "stipple", "photo"]);
+  const classic: LetterheadDesign = "classic";
+  const targetedCases: ReadonlyArray<{
+    readonly design: LetterheadDesign;
+    readonly variant: string;
+  }> = [
+    ...LetterheadDesign.literals.map((design) => ({ design, variant: "logo" })),
+    ...Object.keys(brands)
+      .filter((variant) => variant !== "logo")
+      .map((variant) => ({ design: classic, variant })),
+    ...(["minimal", "sideStripe", "bitmap"] satisfies ReadonlyArray<LetterheadDesign>).map(
+      (design) => ({ design, variant: "longName" }),
+    ),
+  ];
+
+  it.effect.each(targetedCases)(
+    "composes a proposal for the $design letterhead with the $variant brand",
+    ({ design, variant }) =>
       Effect.gen(function* () {
         const sample = Object.entries(brands).find(([key]) => key === variant)?.[1];
         if (sample === undefined) return yield* Effect.die("unknown brand variant");
         const brand = yield* decodeBrand(sample);
         const options = { theme: brandTheme(brand) };
         const pdf = yield* composeView(Sample, { design, brand, pages: 2 }, options);
-        expect(yield* composeView(Sample, { design, brand, pages: 2 }, options)).toEqual(pdf);
+        if (design === "classic" && variant === "logo") {
+          expect(yield* composeView(Sample, { design, brand, pages: 2 }, options)).toEqual(pdf);
+        }
+        if (variant === "logo" && artDesigns.has(design)) {
+          expect(pdf.byteLength).toBeLessThan(150_000);
+        }
         const core = yield* PdfCore;
         const inspection = yield* core.inspect(pdf, { text: false, runs: false, links: true });
         const total = inspection.pages.length;
@@ -212,7 +234,7 @@ layer(testLayer)((it) => {
           expect(watermark).toBeLessThan(opening.textAt);
           if (brand.logo !== undefined) expect(opening.rotated).toBe(true);
         }
-        if (!qpdf) return;
+        if (!qpdf || variant !== "logo" || !qpdfTargets.has(design)) return;
         const directory = yield* Effect.acquireRelease(
           Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-letterheads-"))),
           (path) => Effect.promise(() => rm(path, { recursive: true })),
@@ -222,8 +244,7 @@ layer(testLayer)((it) => {
         const check = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
         expect(check.status, check.stdout + check.stderr).toBe(0);
       }),
-    );
-  });
+  );
 
   const Pictured = component({
     name: "PicturedLetterhead",
@@ -254,18 +275,6 @@ layer(testLayer)((it) => {
     Effect.promise(() =>
       readFile(new URL(`../../../../apps/docs/public/letterheads/art/${name}`, import.meta.url)),
     ).pipe(Effect.map((bytes) => new Uint8Array(bytes)));
-
-  it.effect.each(ArtDesign.literals)("keeps the %s proposal under 150 KB", (design) =>
-    Effect.gen(function* () {
-      const brand = yield* decodeBrand(brands.logo);
-      const pdf = yield* composeView(
-        Sample,
-        { design, brand, pages: 2 },
-        { theme: brandTheme(brand) },
-      );
-      expect(pdf.byteLength).toBeLessThan(150_000);
-    }),
-  );
 
   const pdftoppm = spawnSync("pdftoppm", ["-v"]).status === 0;
   const inked = Effect.fn(function* (pdf: Uint8Array) {

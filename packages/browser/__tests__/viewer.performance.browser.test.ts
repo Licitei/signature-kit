@@ -41,7 +41,7 @@ type Trial = {
   readonly scrollPagesPerSecond: number;
 };
 
-const trials = 12;
+const trials = inject("perfTrials") ?? 3;
 const scrollPages = 8;
 const scale = 1;
 

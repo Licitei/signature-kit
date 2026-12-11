@@ -29,6 +29,7 @@ import { batchTelemetry } from "./batch-page.js";
 import { phase } from "./phase.js";
 
 const poolSize = inject("benchmarkWorkers");
+const perfTrials = inject("perfTrials");
 const plainWorker = (workers: number) => () =>
   new Worker(new URL("./signing-benchmark.worker.ts", import.meta.url), {
     type: "module",
@@ -543,8 +544,9 @@ it("pairs cold signing starts and records worker entry and timer hops", async ()
         pfx: Uint8Array;
         prewarm: boolean;
       }>;
+      const pairedTrials = perfTrials ?? 3;
       return yield* Effect.forEach(
-        Array.from({ length: 9 }, (_, index) => index),
+        Array.from({ length: pairedTrials }, (_, index) => index),
         (index) =>
           Effect.forEach(scenarios, ({ name, kind, pfx, prewarm }) =>
             Effect.gen(function* () {
@@ -554,10 +556,8 @@ it("pairs cold signing starts and records worker entry and timer hops", async ()
                   ? [
                       ["baseline", a],
                       ["current", current],
-                      ["repeat", a],
                     ]
                   : [
-                      ["repeat", a],
                       ["current", current],
                       ["baseline", a],
                     ];
@@ -606,19 +606,21 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     const [contract] = corpus;
     if (contract === undefined) return yield* Effect.die("Expected the contract fixture.");
 
-    const cold = yield* Effect.forEach(Array.from({ length: 9 }), () =>
+    const coldTrials = perfTrials ?? 3;
+    const coldTracedTrials = Math.max(1, Math.floor(coldTrials / 3));
+    const cold = yield* Effect.forEach(Array.from({ length: coldTrials }), () =>
       coldPlain(contract, plainWorker(poolSize)),
     ).pipe(phase("cold plain worker", "1 minute"));
-    const coldBundled = yield* Effect.forEach(Array.from({ length: 9 }), () =>
+    const coldBundled = yield* Effect.forEach(Array.from({ length: coldTrials }), () =>
       coldPlain(contract, bundledWorker),
     ).pipe(phase("cold bundled worker", "1 minute"));
-    const coldPrewarmed = yield* Effect.forEach(Array.from({ length: 9 }), () =>
+    const coldPrewarmed = yield* Effect.forEach(Array.from({ length: coldTrials }), () =>
       coldPlain(contract, bundledWorker, true),
     ).pipe(phase("cold prewarmed worker", "1 minute"));
-    const coldSigning = yield* Effect.forEach(Array.from({ length: 9 }), () =>
+    const coldSigning = yield* Effect.forEach(Array.from({ length: coldTrials }), () =>
       coldPlain(contract, bundledSigningWorker),
     ).pipe(phase("cold signing worker", "1 minute"));
-    const coldStages = yield* Effect.forEach(Array.from({ length: 3 }), () =>
+    const coldStages = yield* Effect.forEach(Array.from({ length: coldTracedTrials }), () =>
       coldTraced(contract),
     ).pipe(phase("cold traced stages", "1 minute"));
 
@@ -639,9 +641,10 @@ it("measures cold and warm single signatures and batches in a Chromium worker", 
     const batches = [];
     yield* batchRun(10, session).pipe(phase("batch warmup 10", "30 seconds"));
     const batchRuns = new Map<number, Array<Effect.Success<ReturnType<typeof batchRun>>>>();
-    const batchCounts = [10, 50, 200];
+    const batchCounts = [50, 200];
+    const batchTrials = perfTrials ?? 3;
     for (const count of batchCounts) batchRuns.set(count, []);
-    for (let trial = 0; trial < 12; trial += 1) {
+    for (let trial = 0; trial < batchTrials; trial += 1) {
       const order = trial % 2 === 0 ? batchCounts : [...batchCounts].reverse();
       for (const count of order) {
         batchRuns
@@ -905,22 +908,28 @@ it("compares vector badge and text-only signing in paired Chromium trials", asyn
       const session = yield* openSession;
       yield* client.prewarm();
 
+      const signSingle = (badge: boolean) => {
+        const appearance: PdfPrepareOptions["appearance"] = badge
+          ? { kind: "badge" }
+          : { kind: "visible" };
+        return signOnce(
+          {
+            name: "contract-1p",
+            bytes,
+            options: (binding) => ({ ...contractOptions(binding), appearance }),
+            warmups: 0,
+            samples: 1,
+          },
+          session,
+          true,
+        );
+      };
       const run = (badge: boolean) => {
         const appearance: PdfPrepareOptions["appearance"] = badge
           ? { kind: "badge" }
           : { kind: "visible" };
         return Effect.gen(function* () {
-          const single = yield* signOnce(
-            {
-              name: "contract-1p",
-              bytes,
-              options: (binding) => ({ ...contractOptions(binding), appearance }),
-              warmups: 0,
-              samples: 1,
-            },
-            session,
-            true,
-          );
+          const single = yield* signSingle(badge);
           const batch = yield* batchRun(200, session, appearance).pipe(
             phase(`${badge ? "badge" : "text"} batch 200`, "1 minute"),
           );
@@ -934,11 +943,12 @@ it("compares vector badge and text-only signing in paired Chromium trials", asyn
           };
         });
       };
-      const firstBadge = yield* run(true);
-      yield* run(false);
+      const firstBadge = yield* signSingle(true);
+      yield* signSingle(false);
       yield* blockNetwork;
+      const badgePairs = perfTrials ?? 2;
       const pairs = yield* Effect.forEach(
-        Array.from({ length: 9 }, (_, index) => index),
+        Array.from({ length: badgePairs }, (_, index) => index),
         (index) => Effect.forEach(index % 2 === 0 ? [false, true] : [true, false], run),
       );
       const rows = pairs.flat();

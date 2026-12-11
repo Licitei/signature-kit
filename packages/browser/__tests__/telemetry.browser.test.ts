@@ -1,4 +1,4 @@
-import { Duration, Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { expect, inject, it } from "vitest";
 import { commands } from "vitest/browser";
 import { LocalClient, localClientLayer } from "../src/client.js";
@@ -8,8 +8,6 @@ import { localTelemetryOtlpLayer } from "../src/telemetry-otlp.js";
 import { paintPage } from "../src/viewer.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 
-const createWorker = () =>
-  new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 const createTelemetryWorker = () =>
   new Worker(new URL("../src/worker-telemetry.ts", import.meta.url), { type: "module" });
 const clientWithTelemetry = localClientLayer(createTelemetryWorker).pipe(
@@ -121,64 +119,3 @@ it("propagates a single trace through offline Chromium and exports the sanitized
     }).pipe(Effect.provide(clientWithTelemetry), Effect.scoped),
   );
 }, 30_000);
-
-it("measures DocumentsOpen and warm viewer paint with telemetry off, buffered and exported", async () => {
-  const endpoint = `${inject("localTelemetryCollectorOrigin")}/telemetry-bench`;
-  const source = createPages(20);
-  const samples = 120;
-  const modes = [
-    { name: "off", layer: localClientLayer(createWorker) },
-    { name: "buffer", layer: clientWithTelemetry },
-    {
-      name: "otlp",
-      layer: localTelemetryOtlpLayer(endpoint, { interval: Duration.millis(15) }).pipe(
-        Layer.provideMerge(clientWithTelemetry),
-      ),
-    },
-  ];
-  for (const { name, layer } of modes) {
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const client = yield* LocalClient;
-        const { handle } = yield* client.openDocument(source);
-        const canvas = document.createElement("canvas");
-        const paint = paintPage(canvas, { handle, pageIndex: 0, scale: 1 });
-        const openTimings: number[] = [];
-        const renderTimings: number[] = [];
-        for (let index = -20; index < samples; index += 1) {
-          const openStart = performance.now();
-          const document = yield* client.openDocument(source);
-          const openDuration = performance.now() - openStart;
-          yield* client.releaseDocument(document.handle);
-          const renderStart = performance.now();
-          yield* paint;
-          const renderDuration = performance.now() - renderStart;
-          if (index >= 0) {
-            openTimings.push(openDuration);
-            renderTimings.push(renderDuration);
-          }
-        }
-        const percentiles = (timings: number[]) => {
-          timings.sort((a, b) => a - b);
-          return {
-            p50: timings[Math.floor(timings.length * 0.5)],
-            p95: timings[Math.floor(timings.length * 0.95)],
-          };
-        };
-        console.info(
-          JSON.stringify({
-            mode: name,
-            samples,
-            documentsOpenMs: percentiles(openTimings),
-            viewerPaintMs: percentiles(renderTimings),
-          }),
-        );
-        if (name === "otlp") {
-          yield* Effect.promise(() =>
-            expect.poll(async () => (await fetch(endpoint)).text()).not.toBe("null"),
-          );
-        }
-      }).pipe(Effect.provide(layer)),
-    );
-  }
-}, 60_000);

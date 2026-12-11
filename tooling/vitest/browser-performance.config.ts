@@ -10,12 +10,16 @@ declare module "vitest" {
     bookBrowserModes: ReadonlyArray<string> | undefined;
     bookBrowserTrials: number;
     benchmarkWorkers: number;
+    perfTrials: number | undefined;
   }
 }
 
 const novelPdf = process.env.SIGNATURE_KIT_BENCH_NOVEL_PDF ?? "";
 const benchmarkLabel = process.env.SIGNATURE_KIT_BENCH_LABEL ?? "current";
 const benchmarkWorkers = Number(process.env.SIGNATURE_KIT_BENCH_WORKERS ?? "7");
+const parsedPerfTrials = Number(process.env.SIGNATURE_KIT_PERF_TRIALS);
+const perfTrials =
+  Number.isInteger(parsedPerfTrials) && parsedPerfTrials > 0 ? parsedPerfTrials : undefined;
 const benchmarkBaselineDirectory = process.env.SIGNATURE_KIT_BENCH_BASELINE;
 const benchmarkSaveBaselineDirectory = process.env.SIGNATURE_KIT_BENCH_SAVE_BASELINE;
 const novelPdfUrl = novelPdf.length > 0 ? "/__signature-kit-novel.pdf" : undefined;
@@ -88,6 +92,7 @@ export default defineConfig({
       bookBrowserModes,
       bookBrowserTrials: Number(process.env.SIGNATURE_KIT_BOOK_BROWSER_TRIALS ?? 9),
       benchmarkWorkers,
+      perfTrials,
       benchmarkBaselineDirectory,
       benchmarkSaveBaselineDirectory,
     },

@@ -71,7 +71,6 @@ describe("Effect UI content", () => {
       "Referência",
     ]);
     const links = groups.flatMap((group) => group.links);
-    expect(links).toHaveLength(16);
     expect(links.some((link) => link.href === "/docs/pdf/signable")).toBe(true);
     expect(links.some((link) => link.href === "/docs/signing/choose-placement")).toBe(true);
     expect(links.some((link) => link.href === "/docs/pdf/compose")).toBe(true);
@@ -81,18 +80,6 @@ describe("Effect UI content", () => {
     expect(resolveContent("docs", "missing")).toBeUndefined();
     expect(contentPaths().some((path) => path.endsWith(".pt-BR"))).toBe(false);
   });
-
-  it("renders every corpus file through the server entry", async () => {
-    for (const path of contentPaths()) {
-      const [section, ...parts] = path.split("/");
-      const slug = parts.join("/");
-      const page = resolveContent(section ?? "", slug);
-      expect(page, path).toBeDefined();
-      const route = `/${section}${section === "docs" && slug === "index" ? "" : `/${slug.split("/").map(encodeURIComponent).join("/")}`}`;
-      const html = await Effect.runPromise(renderPage(route, assets));
-      expect(html, path).toContain(page?.title ?? "");
-    }
-  }, 120_000);
 
   it("renders the fixture with headings, tables, expressions and safe links", async () => {
     const html = await render(

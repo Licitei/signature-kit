@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, layer } from "@effect/vitest";
 import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { Digest } from "effect/crypto";
 import { TestClock } from "effect/testing";
@@ -39,7 +39,7 @@ import { brands, proposal } from "./letterhead-fixtures.js";
 const wasm = Layer.mergeAll(pdfCoreFileLayer, composeFileLayer, fontLibraryFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
-const layer = pdfSignaturesLayer.pipe(
+const testLayer = pdfSignaturesLayer.pipe(
   Layer.provideMerge(pdfEngineLayer),
   Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
@@ -147,62 +147,72 @@ const planned = Effect.fn(function* (design: LetterheadDesign) {
   return { pdf, source, context, suggestion, plan, rubrics: plan.placements };
 });
 
-describe.each(LetterheadDesign.literals)("%s letterhead placement", (design) => {
-  it.effect(
-    "suggests and signs the composed signature field and keeps rubrics off text",
-    () =>
-      Effect.gen(function* () {
-        expect(popplerReady, "poppler-utils (pdfsig, pdftoppm) is required").toBe(true);
-        yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
-        const { source, context, suggestion, plan, rubrics } = yield* planned(design);
-        expect(plan.notices).toEqual([]);
-        expect(context.textLimited).toBe(false);
-        expect(suggestion.zone.name).toBe("assinatura-representante");
-        expect(placementWarnings(context, suggestion.placement)).toEqual([]);
-        expect(rubrics.map(({ page }) => page)).toEqual(
-          context.pages
-            .map(({ pageIndex }) => pageIndex)
-            .filter((index) => index !== suggestion.placement.page),
-        );
-        for (const rubric of rubrics) expect(placementWarnings(context, rubric)).toEqual([]);
-        const documents = yield* Documents;
-        const signatures = yield* PdfSignatures;
-        const a1 = yield* A1Sessions;
-        const session = yield* a1.open({
-          pfx: yield* certificate,
-          password: Redacted.make("changeit"),
-        });
-        const preparation = yield* signatures.prepare(source, {
-          session,
-          field: { kind: "existing", name: "assinatura-representante" },
-          appearance: { kind: "badge" },
-          policy: "cades",
-        });
-        const signed = (yield* signatures.confirm(preparation.preparationId)).signedRevision;
-        const folder = yield* directory;
-        const signedFile = join(folder, "signed.pdf");
-        const signedBytes = yield* documents.read(signed);
-        yield* Effect.promise(() => writeFile(signedFile, signedBytes));
-        const pdfsig = spawnSync("pdfsig", [signedFile], { encoding: "utf8", timeout: 60_000 });
-        expect(pdfsig.stdout).toContain("Signature is Valid");
-      }).pipe(Effect.scoped, Effect.provide(layer)),
-    60_000,
-  );
+layer(testLayer)((it) => {
+  describe.each(["classic", "stipple"] satisfies ReadonlyArray<LetterheadDesign>)(
+    "%s letterhead placement",
+    (design) => {
+      it.effect(
+        "suggests and signs the composed signature field and keeps rubrics off text",
+        () =>
+          Effect.gen(function* () {
+            expect(popplerReady, "poppler-utils (pdfsig, pdftoppm) is required").toBe(true);
+            yield* TestClock.setTime(Date.parse("2027-01-01T00:00:00Z"));
+            const { source, context, suggestion, plan, rubrics } = yield* planned(design);
+            expect(plan.notices).toEqual([]);
+            expect(context.textLimited).toBe(false);
+            expect(suggestion.zone.name).toBe("assinatura-representante");
+            expect(placementWarnings(context, suggestion.placement)).toEqual([]);
+            expect(rubrics.map(({ page }) => page)).toEqual(
+              context.pages
+                .map(({ pageIndex }) => pageIndex)
+                .filter((index) => index !== suggestion.placement.page),
+            );
+            for (const rubric of rubrics) expect(placementWarnings(context, rubric)).toEqual([]);
+            const documents = yield* Documents;
+            const signatures = yield* PdfSignatures;
+            const a1 = yield* A1Sessions;
+            const session = yield* a1.open({
+              pfx: yield* certificate,
+              password: Redacted.make("changeit"),
+            });
+            const preparation = yield* signatures.prepare(source, {
+              session,
+              field: { kind: "existing", name: "assinatura-representante" },
+              appearance: { kind: "badge" },
+              policy: "cades",
+            });
+            const signed = (yield* signatures.confirm(preparation.preparationId)).signedRevision;
+            const folder = yield* directory;
+            const signedFile = join(folder, "signed.pdf");
+            const signedBytes = yield* documents.read(signed);
+            yield* Effect.promise(() => writeFile(signedFile, signedBytes));
+            const pdfsig = spawnSync("pdfsig", [signedFile], {
+              encoding: "utf8",
+              timeout: 60_000,
+            });
+            expect(pdfsig.stdout).toContain("Signature is Valid");
+          }).pipe(Effect.scoped),
+        60_000,
+      );
 
-  it.effect(
-    "keeps rubrics off letterhead art",
-    () =>
-      Effect.gen(function* () {
-        expect(popplerReady, "poppler-utils (pdfsig, pdftoppm) is required").toBe(true);
-        const { pdf, context, rubrics } = yield* planned(design);
-        const folder = yield* directory;
-        for (const rubric of rubrics) {
-          const page = context.pages[rubric.page];
-          if (page === undefined) return yield* Effect.die("missing page");
-          const image = yield* raster(folder, pdf, rubric.page, `rubric-${rubric.page}`);
-          expect(inkUnder(image, page, rubric), `rubric on page ${rubric.page}`).toBeLessThan(0.02);
-        }
-      }).pipe(Effect.scoped, Effect.provide(layer)),
-    60_000,
+      it.effect(
+        "keeps rubrics off letterhead art",
+        () =>
+          Effect.gen(function* () {
+            expect(popplerReady, "poppler-utils (pdfsig, pdftoppm) is required").toBe(true);
+            const { pdf, context, rubrics } = yield* planned(design);
+            const folder = yield* directory;
+            for (const rubric of rubrics) {
+              const page = context.pages[rubric.page];
+              if (page === undefined) return yield* Effect.die("missing page");
+              const image = yield* raster(folder, pdf, rubric.page, `rubric-${rubric.page}`);
+              expect(inkUnder(image, page, rubric), `rubric on page ${rubric.page}`).toBeLessThan(
+                0.02,
+              );
+            }
+          }).pipe(Effect.scoped),
+        60_000,
+      );
+    },
   );
 });

@@ -38,6 +38,7 @@ export default defineConfig({
     },
   },
   test: {
+    isolate: false,
     maxWorkers:
       process.env.CI !== undefined && process.env.CI !== ""
         ? availableParallelism()
