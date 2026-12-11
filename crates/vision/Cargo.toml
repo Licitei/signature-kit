@@ -1,0 +1,25 @@
+[package]
+name = "signature-kit-vision"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency .skvm v1 INT8 vision inference engine for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["vision", "cnn", "int8", "wasm"]
+categories = ["computer-vision", "wasm"]
+rust-version = "1.92"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+wasm = []
+
+[dependencies]
+signature-kit-crypto = { path = "../crypto" }
+
+[lints]
+workspace = true

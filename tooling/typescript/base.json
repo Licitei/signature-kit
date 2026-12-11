@@ -95,7 +95,8 @@
         "../../packages/browser/src/signing-worker-server.ts"
       ],
       "@signature-kit/browser/worker-telemetry": ["../../packages/browser/src/worker-telemetry.ts"],
-      "@signature-kit/browser/telemetry-otlp": ["../../packages/browser/src/telemetry-otlp.ts"]
+      "@signature-kit/browser/telemetry-otlp": ["../../packages/browser/src/telemetry-otlp.ts"],
+      "@signature-kit/browser/vision": ["../../packages/browser/src/vision.ts"]
     }
   },
   "display": "Default"

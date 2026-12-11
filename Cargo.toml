@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cms", "crates/compose", "crates/crypto", "crates/der", "crates/font", "crates/pdf", "crates/pkcs12", "crates/wasm", "crates/x509", "crates/zip"]
+members = ["crates/cms", "crates/compose", "crates/crypto", "crates/der", "crates/font", "crates/pdf", "crates/pkcs12", "crates/vision", "crates/wasm", "crates/x509", "crates/zip"]
 exclude = ["crates/cms/fuzz", "crates/pdf/fuzz"]
 resolver = "3"
 
