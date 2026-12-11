@@ -25,6 +25,7 @@ const COMPRESS_PROBE_INPUT: usize = 1 << 20;
 const COMPRESS_REWRITE_MIN: usize = 4 << 10;
 const COMPRESS_PROBE_LEN: usize = 64 << 10;
 const COMPRESS_PROBE_PERCENT: usize = 95;
+const TARGET_SIZE_LADDER: [(u32, u32); 5] = [(150, 82), (130, 72), (110, 62), (96, 52), (72, 45)];
 
 #[cfg(test)]
 static FORCE_TEST_COLLISIONS: AtomicBool = AtomicBool::new(false);
@@ -107,6 +108,20 @@ pub struct OptimizeStats {
 pub struct OptimizedPdf {
     pub bytes: Vec<u8>,
     pub stats: OptimizeStats,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the WASM ABI and TypeScript schema share this exact result contract"
+)]
+pub struct TargetSizeResult {
+    pub achieved: bool,
+    pub applied_dpi: Option<u32>,
+    pub applied_quality: Option<u32>,
+    pub bytes: Vec<u8>,
+    pub final_bytes: u64,
+    pub original_bytes: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -358,6 +373,117 @@ pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcom
     let bytes = rewrite(&document, &changed, Packing::ObjectStreams)?;
     stats.output_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     Ok(OptimizedPdf { bytes, stats })
+}
+
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "the TypeScript bindings document the public error contract"
+)]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across the internal Rust boundary"
+)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the public operation is optimize_to_target_size, matching optimize"
+)]
+pub fn optimize_to_target_size(
+    pdf: &[u8],
+    target_max_bytes: u64,
+    base_options: OptimizeOptions,
+    limits: &Limits,
+) -> Outcome<TargetSizeResult> {
+    if target_max_bytes == 0 {
+        return Err(Failure::request("targetMaxBytes must be at least 1"));
+    }
+    if base_options
+        .jpeg_quality
+        .is_some_and(|quality| !(1..=100).contains(&quality))
+    {
+        return Err(Failure::request("jpegQuality must be between 1 and 100"));
+    }
+    if base_options.max_image_dpi == Some(0) {
+        return Err(Failure::request("maxImageDpi must be at least 1"));
+    }
+    let lossless = optimize(
+        pdf,
+        OptimizeOptions {
+            invalidate_signatures: base_options.invalidate_signatures,
+            jpeg_quality: None,
+            max_image_dpi: None,
+            sanitize: base_options.sanitize,
+        },
+        limits,
+    )?;
+    let original_bytes = u64::try_from(pdf.len()).unwrap_or(u64::MAX);
+    let mut best_bytes = if base_options.sanitize == SanitizeOptions::default()
+        && lossless.bytes.len() >= pdf.len()
+    {
+        pdf.to_vec()
+    } else {
+        lossless.bytes
+    };
+    let mut applied_dpi: Option<u32> = None;
+    let mut applied_quality: Option<u32> = None;
+    let mut final_bytes = u64::try_from(best_bytes.len()).unwrap_or(u64::MAX);
+    if final_bytes <= target_max_bytes {
+        return Ok(TargetSizeResult {
+            achieved: true,
+            applied_dpi,
+            applied_quality,
+            bytes: best_bytes,
+            final_bytes,
+            original_bytes,
+        });
+    }
+    let mut last_rung: Option<(u32, u32)> = None;
+    for (rung_dpi, rung_quality) in TARGET_SIZE_LADDER {
+        let dpi = base_options
+            .max_image_dpi
+            .map_or(rung_dpi, |cap| cap.min(rung_dpi));
+        let quality = base_options
+            .jpeg_quality
+            .map_or(rung_quality, |cap| cap.min(rung_quality));
+        if last_rung == Some((dpi, quality)) {
+            continue;
+        }
+        last_rung = Some((dpi, quality));
+        let candidate = optimize(
+            pdf,
+            OptimizeOptions {
+                invalidate_signatures: base_options.invalidate_signatures,
+                jpeg_quality: Some(quality),
+                max_image_dpi: Some(dpi),
+                sanitize: base_options.sanitize,
+            },
+            limits,
+        )?;
+        let candidate_bytes = u64::try_from(candidate.bytes.len()).unwrap_or(u64::MAX);
+        if candidate_bytes < final_bytes {
+            best_bytes = candidate.bytes;
+            final_bytes = candidate_bytes;
+            applied_dpi = Some(dpi);
+            applied_quality = Some(quality);
+        }
+        if final_bytes <= target_max_bytes {
+            return Ok(TargetSizeResult {
+                achieved: true,
+                applied_dpi,
+                applied_quality,
+                bytes: best_bytes,
+                final_bytes,
+                original_bytes,
+            });
+        }
+    }
+    Ok(TargetSizeResult {
+        achieved: false,
+        applied_dpi,
+        applied_quality,
+        bytes: best_bytes,
+        final_bytes,
+        original_bytes,
+    })
 }
 
 fn add_refs(object: &Object, out: &mut Vec<ObjRef>) {
@@ -1552,7 +1678,7 @@ fn reachable(entries: &Entries, root: u32, info: Option<u32>) -> HashSet<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_pdf::{build, stream_object};
+    use crate::test_pdf::{Shuffle, build, stream_object};
 
     fn fixture(
         catalog_extra: &str,
@@ -1827,5 +1953,175 @@ mod tests {
         .unwrap();
         assert_eq!(optimized.stats.images_downsampled, 1);
         assert_eq!(open(&optimized.bytes).pages().unwrap().len(), 1);
+    }
+
+    fn noisy_image_pdf(side: u32, draw_pts: u32) -> Vec<u8> {
+        let mut shuffle = Shuffle(0x9e37_79b9_7f4a_7c15);
+        let count = usize::try_from(side)
+            .unwrap()
+            .saturating_mul(usize::try_from(side).unwrap());
+        let mut pixels = Vec::with_capacity(count);
+        for _ in 0..count {
+            let value = u8::try_from(shuffle.next(256)).unwrap_or(0);
+            pixels.push(value);
+        }
+        let mut raw = format!(
+            "<< /Length {} /Type /XObject /Subtype /Image /Width {side} /Height {side} /BitsPerComponent 8 /ColorSpace /DeviceGray >>\nstream\n",
+            pixels.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(&pixels);
+        raw.extend_from_slice(b"\nendstream");
+        let objects: Vec<(u32, Vec<u8>)> = vec![
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [10 0 R] /Count 1 >>".to_vec()),
+            (
+                10,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 11 0 R /Resources << /XObject << /Im1 20 0 R >> >> >>"
+                    .to_vec(),
+            ),
+            (
+                11,
+                stream_object("", &format!("q {draw_pts} 0 0 {draw_pts} 0 0 cm /Im1 Do Q"))
+                    .into_bytes(),
+            ),
+            (20, raw),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (number, body) in &objects {
+            offsets.push((*number, out.len()));
+            out.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 21\n");
+        for number in 0_u32..=20 {
+            match offsets.iter().find(|(found, _)| *found == number) {
+                Some((_, offset)) => {
+                    out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+                }
+                None => out.extend_from_slice(b"0000000000 65535 f \n"),
+            }
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size 21 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn target_size_rejects_signed_pdf_unless_invalidated() {
+        let pdf = fixture(
+            "/AcroForm << /Fields [30 0 R] /SigFlags 3 >>",
+            "",
+            "q Q",
+            &[
+                (20, image_object("abcd")),
+                (
+                    30,
+                    "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 30] /Contents <00> >>"
+                        .to_owned(),
+                ),
+            ],
+        );
+        let err = optimize_to_target_size(
+            &pdf,
+            100_000,
+            OptimizeOptions::default(),
+            &Limits::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, FailureCode::SignedPdf);
+        let allowed = optimize_to_target_size(
+            &pdf,
+            100_000,
+            OptimizeOptions {
+                invalidate_signatures: true,
+                ..OptimizeOptions::default()
+            },
+            &Limits::default(),
+        )
+        .unwrap();
+        assert!(allowed.achieved);
+        assert_eq!(open(&allowed.bytes).pages().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn target_size_stays_lossless_when_already_under_target() {
+        let pdf = noisy_image_pdf(200, 36);
+        let target = u64::try_from(pdf.len()).unwrap().saturating_add(4_096);
+        let result =
+            optimize_to_target_size(&pdf, target, OptimizeOptions::default(), &Limits::default())
+                .unwrap();
+        assert!(result.achieved);
+        assert_eq!(result.applied_dpi, None);
+        assert_eq!(result.applied_quality, None);
+        assert!(result.final_bytes <= target);
+        assert!(result.final_bytes <= result.original_bytes);
+        assert_eq!(open(&result.bytes).pages().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn target_size_walks_ladder_to_hit_budget_on_image_heavy_pdf() {
+        let pdf = noisy_image_pdf(240, 36);
+        let lossless = optimize(&pdf, OptimizeOptions::default(), &Limits::default()).unwrap();
+        let rung_one = optimize(
+            &pdf,
+            OptimizeOptions {
+                jpeg_quality: Some(82),
+                max_image_dpi: Some(150),
+                ..OptimizeOptions::default()
+            },
+            &Limits::default(),
+        )
+        .unwrap();
+        let rung_three = optimize(
+            &pdf,
+            OptimizeOptions {
+                jpeg_quality: Some(62),
+                max_image_dpi: Some(110),
+                ..OptimizeOptions::default()
+            },
+            &Limits::default(),
+        )
+        .unwrap();
+        assert!(lossless.bytes.len() > rung_one.bytes.len());
+        assert!(rung_one.bytes.len() > rung_three.bytes.len());
+        let target = u64::try_from(rung_three.bytes.len()).unwrap();
+        let result =
+            optimize_to_target_size(&pdf, target, OptimizeOptions::default(), &Limits::default())
+                .unwrap();
+        assert!(result.achieved);
+        assert!(result.final_bytes <= target);
+        assert!(result.applied_dpi.is_some());
+        assert!(result.applied_quality.is_some());
+        assert_eq!(
+            result.final_bytes,
+            u64::try_from(result.bytes.len()).unwrap()
+        );
+        assert_eq!(result.original_bytes, u64::try_from(pdf.len()).unwrap());
+        assert_eq!(open(&result.bytes).pages().unwrap().len(), 1);
+        let repeated =
+            optimize_to_target_size(&pdf, target, OptimizeOptions::default(), &Limits::default())
+                .unwrap();
+        assert_eq!(result, repeated);
+    }
+
+    #[test]
+    fn target_size_returns_best_effort_valid_pdf_when_target_is_impossible() {
+        let pdf = noisy_image_pdf(240, 36);
+        let result =
+            optimize_to_target_size(&pdf, 128, OptimizeOptions::default(), &Limits::default())
+                .unwrap();
+        assert!(!result.achieved);
+        assert!(result.final_bytes < result.original_bytes);
+        assert_eq!(result.applied_dpi, Some(72));
+        assert_eq!(result.applied_quality, Some(45));
+        assert_eq!(open(&result.bytes).pages().unwrap().len(), 1);
+        let zero = optimize_to_target_size(&pdf, 0, OptimizeOptions::default(), &Limits::default())
+            .unwrap_err();
+        assert_eq!(zero.code, FailureCode::InvalidRequest);
     }
 }

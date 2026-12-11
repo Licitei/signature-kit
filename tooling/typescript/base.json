@@ -43,6 +43,7 @@
       "@signature-kit/engine/signatories": ["../../packages/engine/src/signatories.ts"],
       "@signature-kit/engine/pdf-stamps": ["../../packages/engine/src/pdf-stamps.ts"],
       "@signature-kit/engine/pdf-models": ["../../packages/engine/src/pdf-models.ts"],
+      "@signature-kit/engine/pdf-images": ["../../packages/engine/src/pdf-images.ts"],
       "@signature-kit/engine/placement": ["../../packages/engine/src/placement.ts"],
       "@signature-kit/engine/signature-placement": [
         "../../packages/engine/src/signature-placement.ts"

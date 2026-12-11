@@ -120,6 +120,28 @@ pub struct SplitDocument {
     pub over_budget: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "size-split chunks are a closed contract shared with the engine schema"
+)]
+pub struct SizeSplitChunk {
+    pub bytes: Vec<u8>,
+    pub end_page: u32,
+    pub over_budget: bool,
+    pub start_page: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "size-split outcomes are a closed contract shared with the engine schema"
+)]
+pub struct SizeSplitResult {
+    pub chunks: Vec<SizeSplitChunk>,
+    pub oversized_pages: Vec<u32>,
+}
+
 #[derive(Clone, Copy)]
 enum Signatures {
     Invalidate,
@@ -276,6 +298,54 @@ pub fn split(
         return Err(Failure::request("split produced no documents"));
     }
     Ok(outputs)
+}
+
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "the TypeScript bindings document the public error contract"
+)]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across the internal Rust boundary"
+)]
+#[must_use = "the size-split chunks are the result of the operation"]
+pub fn split_by_max_bytes(
+    bytes: &[u8],
+    max_chunk_bytes: u64,
+    options: &Options,
+    limits: &Limits,
+) -> Outcome<SizeSplitResult> {
+    if max_chunk_bytes == 0 {
+        return Err(Failure::request("maxChunkBytes must be at least 1"));
+    }
+    let document = Document::open(bytes, limits)?;
+    ensure_writable(&document, signature_policy(*options))?;
+    let leaves = initial_leaves(&document)?;
+    let costs = page_costs(&document, &leaves)?;
+    let mut chunks = Vec::new();
+    let mut oversized_pages = Vec::new();
+    let mut cursor = 0_usize;
+    while cursor < leaves.len() {
+        let (count, chunk_bytes, over_budget) =
+            pack_chunk(&document, &leaves, &costs, cursor, max_chunk_bytes)?;
+        let start_page = u32::try_from(cursor).unwrap_or(u32::MAX);
+        let end_page =
+            u32::try_from(cursor.saturating_add(count).saturating_sub(1)).unwrap_or(u32::MAX);
+        if over_budget {
+            oversized_pages.push(start_page);
+        }
+        chunks.push(SizeSplitChunk {
+            bytes: chunk_bytes,
+            end_page,
+            over_budget,
+            start_page,
+        });
+        cursor = cursor.saturating_add(count);
+    }
+    Ok(SizeSplitResult {
+        chunks,
+        oversized_pages,
+    })
 }
 
 #[expect(
@@ -927,6 +997,111 @@ fn group_by_bytes(costs: &[Cost], max_bytes: u64) -> Vec<Vec<usize>> {
         groups.push(current);
     }
     groups
+}
+
+fn estimate_chunk_len(costs: &[Cost], start: usize, max_chunk_bytes: u64) -> usize {
+    let mut used = HashSet::new();
+    let mut total = DOCUMENT_OVERHEAD;
+    let mut count = 0_usize;
+    for cost in costs.get(start..).unwrap_or_default() {
+        let extra = page_extra(cost, &used);
+        if count > 0 && total.saturating_add(extra) > max_chunk_bytes {
+            break;
+        }
+        remember(cost, &mut used);
+        total = total.saturating_add(extra);
+        count = count.saturating_add(1);
+    }
+    count.max(1)
+}
+
+fn emit_contiguous(
+    document: &Document<'_>,
+    leaves: &[Leaf],
+    start: usize,
+    count: usize,
+) -> Outcome<Vec<u8>> {
+    let end = start.saturating_add(count);
+    let slice = leaves
+        .get(start..end)
+        .ok_or_else(|| Failure::request("split page range is out of range"))?;
+    emit(document, slice)
+}
+
+fn pack_chunk(
+    document: &Document<'_>,
+    leaves: &[Leaf],
+    costs: &[Cost],
+    cursor: usize,
+    max_chunk_bytes: u64,
+) -> Outcome<(usize, Vec<u8>, bool)> {
+    let remaining = leaves.len().saturating_sub(cursor);
+    let estimate = estimate_chunk_len(costs, cursor, max_chunk_bytes).clamp(1, remaining);
+    let first = emit_contiguous(document, leaves, cursor, estimate)?;
+    if u64::try_from(first.len()).unwrap_or(u64::MAX) <= max_chunk_bytes {
+        let mut low = estimate;
+        let mut best = first;
+        if low < remaining {
+            let mut step = 1_usize;
+            let mut high = remaining;
+            let mut exceeded = false;
+            while low < remaining {
+                let probe = low.saturating_add(step).min(remaining);
+                let candidate = emit_contiguous(document, leaves, cursor, probe)?;
+                if u64::try_from(candidate.len()).unwrap_or(u64::MAX) <= max_chunk_bytes {
+                    low = probe;
+                    best = candidate;
+                    step = step.saturating_mul(2);
+                } else {
+                    high = probe;
+                    exceeded = true;
+                    break;
+                }
+            }
+            if exceeded {
+                while low.saturating_add(1) < high {
+                    let mid = low.saturating_add(high.saturating_sub(low).div_euclid(2));
+                    let candidate = emit_contiguous(document, leaves, cursor, mid)?;
+                    if u64::try_from(candidate.len()).unwrap_or(u64::MAX) <= max_chunk_bytes {
+                        low = mid;
+                        best = candidate;
+                    } else {
+                        high = mid;
+                    }
+                }
+            }
+        }
+        return Ok((low, best, false));
+    }
+    if estimate == 1 {
+        return Ok((1, first, true));
+    }
+    let mut low = 0_usize;
+    let mut high = estimate;
+    let mut best: Option<Vec<u8>> = None;
+    let mut single_over: Option<Vec<u8>> = None;
+    while low.saturating_add(1) < high {
+        let mid = low.saturating_add(high.saturating_sub(low).div_euclid(2));
+        let candidate = emit_contiguous(document, leaves, cursor, mid)?;
+        if u64::try_from(candidate.len()).unwrap_or(u64::MAX) <= max_chunk_bytes {
+            low = mid;
+            best = Some(candidate);
+        } else {
+            if mid == 1 {
+                single_over = Some(candidate);
+            }
+            high = mid;
+        }
+    }
+    if let Some(chunk_bytes) = best {
+        Ok((low, chunk_bytes, false))
+    } else {
+        let bytes = match single_over {
+            Some(cached) => cached,
+            None => emit_contiguous(document, leaves, cursor, 1)?,
+        };
+        Ok((1, bytes, true))
+    }
 }
 
 fn initial_leaves(document: &Document<'_>) -> Outcome<Vec<Leaf>> {
@@ -1682,7 +1857,10 @@ mod tests {
     use std::path::Path;
     use std::time::Instant;
 
-    use super::{Options, PageRange, Signatures, SplitPlan, Step, from_payload, split, transform};
+    use super::{
+        Options, PageRange, Signatures, SplitPlan, Step, from_payload, split, split_by_max_bytes,
+        transform,
+    };
     use crate::deflate::zlib_compress;
     use crate::document::{Document, PageRequest, inspect};
     use crate::failure::FailureCode;
@@ -2385,5 +2563,114 @@ mod tests {
                 Some(number.parse::<u64>().unwrap_or(0).saturating_mul(1024))
             })
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn split_by_max_bytes_packs_contiguous_chunks_and_preserves_all_pages_and_text() {
+        let mut specs = Vec::new();
+        for index in 1_u32..=10 {
+            let marker = format!("EditalPage{index:02}");
+            let filler = format!("% {}\n", "P".repeat(2_000));
+            let content = format!("{filler}{}", text(72.0, 720.0, 12.0, &marker));
+            specs.push(page(content));
+        }
+        let pdf = document(&specs, &[]);
+        let max_bytes = 8_500_u64;
+        let result = split_by_max_bytes(&pdf, max_bytes, &Options::default(), &Limits::default())
+            .expect("split_by_max_bytes");
+        assert!(result.chunks.len() >= 3, "chunks={}", result.chunks.len());
+        assert_eq!(result.oversized_pages, Vec::<u32>::new());
+        let mut collected_text = Vec::new();
+        let mut expected_next = 0_u32;
+        for chunk in &result.chunks {
+            assert!(!chunk.over_budget);
+            assert!(
+                u64::try_from(chunk.bytes.len()).unwrap() <= max_bytes,
+                "chunk len {} > {max_bytes}",
+                chunk.bytes.len()
+            );
+            assert_eq!(chunk.start_page, expected_next);
+            let page_count = geometry(&chunk.bytes).len();
+            let expected_pages = chunk
+                .end_page
+                .saturating_sub(chunk.start_page)
+                .saturating_add(1);
+            assert_eq!(u32::try_from(page_count).unwrap(), expected_pages);
+            expected_next = chunk.end_page.saturating_add(1);
+            collected_text.extend(pages_text(&chunk.bytes));
+        }
+        assert_eq!(expected_next, 10);
+        assert_eq!(collected_text.len(), 10);
+        for (index, extracted) in collected_text.iter().enumerate() {
+            let expected = format!("EditalPage{:02}", index.saturating_add(1));
+            assert!(extracted.contains(&expected), "{extracted:?}");
+        }
+        let single_chunk =
+            split_by_max_bytes(&pdf, 1_000_000, &Options::default(), &Limits::default())
+                .expect("single chunk");
+        assert_eq!(single_chunk.chunks.len(), 1);
+        assert_eq!(single_chunk.chunks[0].start_page, 0);
+        assert_eq!(single_chunk.chunks[0].end_page, 9);
+        assert_eq!(single_chunk.oversized_pages, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn split_by_max_bytes_handles_single_oversized_page_and_validates_inputs() {
+        let specs = vec![
+            page(format!(
+                "% {}\n{}",
+                "A".repeat(2_000),
+                text(72.0, 720.0, 12.0, "PartOne")
+            )),
+            page(format!(
+                "% {}\n{}",
+                "B".repeat(2_000),
+                text(72.0, 720.0, 12.0, "PartTwo")
+            )),
+            page(format!(
+                "% {}\n{}",
+                "X".repeat(22_000),
+                text(72.0, 720.0, 12.0, "GiantPage")
+            )),
+            page(format!(
+                "% {}\n{}",
+                "C".repeat(2_000),
+                text(72.0, 720.0, 12.0, "PartFour")
+            )),
+            page(format!(
+                "% {}\n{}",
+                "D".repeat(2_000),
+                text(72.0, 720.0, 12.0, "PartFive")
+            )),
+        ];
+        let pdf = document(&specs, &[]);
+        let max_bytes = 10_000_u64;
+        let result = split_by_max_bytes(&pdf, max_bytes, &Options::default(), &Limits::default())
+            .expect("oversized split");
+        assert_eq!(result.oversized_pages, vec![2]);
+        let mut all_text = Vec::new();
+        for chunk in &result.chunks {
+            if chunk.start_page == 2 {
+                assert_eq!(chunk.end_page, 2);
+                assert!(chunk.over_budget);
+                assert!(u64::try_from(chunk.bytes.len()).unwrap() > max_bytes);
+            } else {
+                assert!(!chunk.over_budget);
+                assert!(u64::try_from(chunk.bytes.len()).unwrap() <= max_bytes);
+            }
+            all_text.extend(pages_text(&chunk.bytes));
+        }
+        assert_eq!(all_text.len(), 5);
+        assert!(all_text[0].contains("PartOne"));
+        assert!(all_text[1].contains("PartTwo"));
+        assert!(all_text[2].contains("GiantPage"));
+        assert!(all_text[3].contains("PartFour"));
+        assert!(all_text[4].contains("PartFive"));
+        let zero =
+            split_by_max_bytes(&pdf, 0, &Options::default(), &Limits::default()).unwrap_err();
+        assert_eq!(zero.code, FailureCode::InvalidRequest);
+        let signed = split_by_max_bytes(SIGNED, 100_000, &Options::default(), &Limits::default())
+            .unwrap_err();
+        assert_eq!(signed.code, FailureCode::SignedPdf);
     }
 }

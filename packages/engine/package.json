@@ -204,6 +204,10 @@
     "./pdf-models": {
       "types": "./dist/pdf-models.d.ts",
       "import": "./dist/pdf-models.js"
+    },
+    "./pdf-images": {
+      "types": "./dist/pdf-images.d.ts",
+      "import": "./dist/pdf-images.js"
     }
   },
   "publishConfig": {

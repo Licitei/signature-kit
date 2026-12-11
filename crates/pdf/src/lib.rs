@@ -40,6 +40,7 @@ pub mod num;
 pub mod object;
 pub mod optimize;
 mod optimize_jpeg;
+pub mod overlay;
 pub mod photo;
 pub mod photo_encode;
 pub mod png;
