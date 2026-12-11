@@ -2333,6 +2333,17 @@ fn normalized(spans: &[Span]) -> Vec<Span> {
     out
 }
 
+fn is_bare_email(text: &str) -> bool {
+    let trimmed = text.trim();
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && domain.contains('.')
+        && !trimmed.chars().any(char::is_whitespace)
+}
+
 fn render_inline(spans: &[Span], links: &[LinkInfo], out: &mut String) {
     if let [span] = spans
         && span.link.is_none()
@@ -2359,9 +2370,14 @@ fn render_inline(spans: &[Span], links: &[LinkInfo], out: &mut String) {
         }
         let group = spans_next.get(index..=end).unwrap_or_default();
         let label = concat(group);
+        let mailto = link
+            .uri
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:"));
         let bare = label.contains(&link.uri)
             || label.trim_start().starts_with("http")
             || label.trim_start().starts_with("www.")
+            || (mailto && is_bare_email(&label))
             || link.uri.is_empty();
         if bare {
             for part in group {
@@ -2745,6 +2761,32 @@ mod tests {
         assert_eq!(
             rendered,
             "[portal (oficial)](https://www.gov.br/pt-br/empreendedor)."
+        );
+        let mail_links = [LinkInfo {
+            page_index: 0,
+            rect: [0.0_f64; 4],
+            uri: "mailto:contato@exemplo.gov.br".to_owned(),
+        }];
+        let bare_mail = [Span {
+            text: "contato@exemplo.gov.br,".to_owned(),
+            bold: false,
+            italic: false,
+            link: Some(0),
+        }];
+        let mut bare_mail_out = String::new();
+        render_inline(&bare_mail, &mail_links, &mut bare_mail_out);
+        assert_eq!(bare_mail_out, "contato@exemplo.gov.br,");
+        let labelled_mail = [Span {
+            text: "fale conosco".to_owned(),
+            bold: false,
+            italic: false,
+            link: Some(0),
+        }];
+        let mut labelled_mail_out = String::new();
+        render_inline(&labelled_mail, &mail_links, &mut labelled_mail_out);
+        assert_eq!(
+            labelled_mail_out,
+            "[fale conosco](mailto:contato@exemplo.gov.br)"
         );
     }
 

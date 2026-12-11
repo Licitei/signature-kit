@@ -9,6 +9,8 @@ mod catalog;
 mod chart;
 #[cfg(feature = "graphics")]
 mod codes;
+#[cfg(any(not(target_arch = "wasm32"), feature = "art"))]
+pub mod diagram;
 #[cfg(not(feature = "graphics"))]
 mod disabled;
 #[cfg(feature = "art")]
@@ -27,6 +29,8 @@ mod hyphen;
 mod images;
 pub mod ink_trace;
 mod layout;
+#[cfg(any(not(target_arch = "wasm32"), feature = "art"))]
+pub mod math;
 #[cfg(feature = "art")]
 pub mod mosaic;
 #[cfg(feature = "art")]
