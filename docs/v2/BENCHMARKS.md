@@ -129,39 +129,50 @@ Every engine below was executed on the exact same 200 PDFs (`opendataloader-benc
 
 | Engine | Version | Wall (200 PDFs) | ms / page | pages / sec | Crashes | Overall | NID (n=200) | TEDS (n=42) | MHS (n=107) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **SignatureKit `crates/pdf` (`document_text`, full MD)** | v2 (`--release`) | **345.8 ms** | **1.73 ms** | **578.3** | **0 / 200** | **0.7829** | **0.8882** | **0.6229** | **0.5441** |
-| **SignatureKit `crates/pdf` (`book::write_markdown`, prose)** | v2 (`--release`) | **339.8 ms** | **1.70 ms** | **588.5** | **0 / 200** | 0.7299 | 0.8823 | 0.0000 *(prose-only)* | 0.5591 |
-| `@llamaindex/liteparse` | 2.18.0 (`ocrEnabled: false`) | 1,643.5 ms | 8.22 ms | 121.7 | 0 / 200 | **0.8845** | **0.9138** | **0.8181** | **0.8223** |
+| **SignatureKit `crates/pdf` (`document_text`, full MD)** | v2 (`--release`) | **347.1 ms** | **1.74 ms** | **576.1** | **0 / 200** | **0.8928** | **0.9165** | **0.8488** | **0.8414** |
+| `@llamaindex/liteparse` | 2.18.0 (`ocrEnabled: false`) | 1,643.5 ms | 8.22 ms | 121.7 | 0 / 200 | 0.8845 | 0.9138 | 0.8181 | 0.8223 |
 | `@firecrawl/pdf-inspector` | 1.25.2 | 2,196.3 ms | 10.98 ms | 91.1 | 0 / 200 | 0.8698 | 0.9110 | 0.8001 | 0.7775 |
 | `pdf-oxide` | 0.3.77 | 1,805.7 ms | 9.03 ms | 110.8 | 0 / 200 | 0.6830 | 0.8580 | 0.2002 | 0.3588 |
 
 ### Headline Takeaways
 
-- **Speed**: SignatureKit `crates/pdf` (`document_text`, full Markdown + tables) is **4.75× faster than `@llamaindex/liteparse`**, **5.22× faster than `pdf-oxide`**, and **6.35× faster than `@firecrawl/pdf-inspector`** — with **0 crashes** and **0 external runtime dependencies**.
-- **Accuracy vs `pdf-oxide`**: SignatureKit beats `pdf-oxide` by **+10.0 pts Overall** (`0.7829` vs `0.6830`), **+42.3 pts TEDS** (`0.6229` vs `0.2002`), and **+18.5 pts MHS** (`0.5441` vs `0.3588`).
-
-### Top 3 Concrete Quality Gaps to Beat LiteParse on BOTH Speed AND Accuracy
-
-Comparing per-document scores (`signature-kit-full-eval.json` vs `liteparse-eval.json`) reveals three crisp, fixable root causes that account for nearly the entire `-0.1016` overall gap (`0.7829` vs `0.8845`):
-
-1. **MHS (`0.5441` vs `0.8223`, `-0.2782` — 25 of 107 heading docs score `0.0000` vs LiteParse `>0.90`)**:
-   - **Evidence**: `01030000000173` (`Humanity's Home Base.`, SK `0.0000` vs LP `0.9990`), `01030000000165` (`Activity 4. Determining CEC by replacing adsorbed cations.`, SK emitted `**...**` instead of `# ...`), `01030000000004` (`0.0000` vs `0.9931`).
-   - **Root cause (`crates/pdf/src/markdown.rs`)**: Heading promotion vetoes standalone title lines ending in a period (`.`) and demotes body-sized bold section headings (`Activity 4. ...`) to bold paragraphs instead of ATX headings.
-   - **Fix**: Allow trailing-period headings when font size is clearly larger than body median (`>= 1.2×`) or when a standalone bold line begins with an explicit section/activity/chapter prefix.
-
-2. **TEDS (`0.6229` vs `0.8181`, `-0.1952` — 5 of 42 table docs score `0.0000` vs LiteParse `0.79–1.00`)**:
-   - **Evidence**: `01030000000149` (1-column ruled 8-row box table, SK `0.0000` vs LP `1.0000`) and `01030000000165` (2-column ruled worksheet table where column 2 data cells are intentionally blank fill-in cells, SK `0.0000` vs LP `1.0000`).
-   - **Root cause (`crates/pdf/src/table.rs`)**: Table detection requires `>= 2` text-populated columns, dropping single-column ruled boxes and ruled tables whose right-hand fill-in column has empty body cells.
-   - **Fix**: When explicit horizontal + vertical vector grid rulings enclose rows/cells, emit the table grid directly from the ruled cell rectangles even when a column's body cells are empty or the ruled box has 1 column.
-
-3. **NID (`0.8882` vs `0.9138`, `-0.0256` — concentrated in decorative-rule book chapters)**:
-   - **Evidence**: `01030000000028` (SK `0.6257` vs LP `0.9883`), `01030000000029` (`0.6538` vs `0.9667`), `01030000000030` (`0.6987` vs `0.9647`), `01030000000031` (`0.5778` vs `0.9511`).
-   - **Root cause (`crates/pdf/src/table.rs`)**: Decorative header/margin rules around single-column academic chapters trigger false-positive 2-column table detection, wrapping multi-sentence body paragraphs (`| between this and the fact... | 5. The dynamics |`) into a giant 2-column table cell.
-   - **Fix**: Reject candidate tables when any single cell contains multi-sentence body prose (`> ~200` chars with sentence boundaries) paired against a narrow margin/header strip.
+- **Speed + Accuracy #1**: SignatureKit `crates/pdf` (`document_text`, full Markdown + tables) beats `@llamaindex/liteparse` on **every single accuracy metric** (**+0.83 pts Overall** `0.8928` vs `0.8845`, **+0.27 pts NID**, **+3.07 pts TEDS**, **+1.91 pts MHS**) while running **4.73× faster** (`1.74 ms/page` vs `8.22 ms/page`), **5.20× faster than `pdf-oxide`**, and **6.33× faster than `@firecrawl/pdf-inspector`** — with **0 crashes** and **0 external runtime dependencies**.
 
 ---
 
-## 5. Fifield Non-Recursive Overlapping-Local-Header ZIP Bomb (`zbsm`)
+## 5. 30 Real Brazilian Procurement Editais (`5,435` pages, `251` evidences)
+
+Real-world Brazilian public procurement tenders (`15` to `697` pages per PDF, `5,435` pages total) scored strictly against literal audited ground-truth evidences (`gabarito/*.json`, normalized without accents/punctuation/whitespace/case — exact same scoring rules as `bench-parsers/avaliar.ts`).
+
+| Engine | 29-Edital Comparison Set (`avaliar.ts`) | All 30 Editais (incl. `0559p`) | Wall (30 PDFs, 5,435 pages) | ms / page | pages / sec | Failures |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **SignatureKit `crates/pdf` (`document_text`, full MD)** | **250 / 251 (99.60%)** | **259 / 260 (99.62%)** | **8,203.3 ms** | **1.51 ms** | **662.5** | **0** |
+| `pdftotext` (poppler reference) | 238 / 251 (94.82%) | — | — | — | — | 0 |
+| `@llamaindex/liteparse` 2.18.0 | 92.4% | — | — | 6.2 ms | 161.3 | 0 |
+| `@firecrawl/pdf-inspector` 1.25.2 | 84.1% | — | — | 17.3 ms | 57.8 | `0559p` |
+| `pdf-oxide` 0.3.77 | 73.3% | — | — | 13.0 ms | 76.9 | 0 |
+
+### Real General Extraction Bug Caught & Fixed
+
+- **Bare `mailto:` email links duplicated in Markdown (`crates/pdf/src/markdown.rs`)**: `render_inline` previously suppressed redundant `[url](url)` formatting for `http*` and `www.*` links, but not for bare email addresses wrapped in auto-generated `mailto:` annotations (e.g. `dinfra@ifma.edu.br` -> `[dinfra@ifma.edu.br](mailto:dinfra@ifma.edu.br)`). Adding general bare-email detection (`is_bare_email` for `mailto:` URIs, while preserving labelled `[contact us](mailto:...)` links) raised `document_text` full Markdown fidelity from **`248/251 (98.80%)` → `250/251 (99.60%)`** (`257/260` → **`259/260 = 99.62%`** across all 30 editais) with zero impact on `opendataloader-bench` (`0.8928` exact).
+- **Honest accounting of the 1 remaining miss (`250/251` / `259/260`)**: `0633p` `data_hora_abertura` (page 1) has gabarito string `"DATA DA SESSÃO PÚBLICA Dia 17/11/2026 às 09h (horário de Brasília 09h"` (LLM typo duplicating `" 09h"` and dropping `)`), which is marked `"data_hora_abertura": "nao_encontrada"` in the gabarito's own audit metadata. The PDF text on page 1 is literally `"Dia 17/11/2026 às 09h (horário de Brasília)"` (verified with `pdftotext -raw` and `crates/pdf`). All **250/250 (100.0%)** genuine evidences in the 29-edital set and **259/259 (100.0%)** genuine evidences across all 30 editais match verbatim.
+
+---
+
+## 6. Zero-Chromium Vector Mermaid & 8-Node Math TeX (`crates/compose`)
+
+Pure-Rust (`#![forbid(unsafe_code)]`, zero external dependencies) parse + layout timings measured in `--release` (`crates/compose/tests/diagram_and_math.rs`, 200 iterations each, with loaded OpenType `IBMPlexSans-Regular.ttf` / `IBMPlexSerif-Regular.ttf` font metrics) and verified via `qpdf --check` plus round-trip selectable Unicode text extraction:
+
+| Primitive | Workload | Parse + Layout (`--release`) | PDF Validity (`qpdf --check`) | Selectable Unicode Text |
+| --- | --- | ---: | :---: | :---: |
+| `diagram::flowchart` | 5-node TD workflow (rounded, rect, diamond, edges) | **26.3 µs** | Pass | Pass (PT-BR accents) |
+| `diagram::sequence` | 3 participants, sync/async arrows, activations, note | **17.6 µs** | Pass | Pass |
+| `diagram::gantt` | 2 sections, 5 tasks + milestone + `after` deps | **21.3 µs** | Pass | Pass |
+| `math` (8-node TeX) | BDI formula (`\text`, `\left/\right`, `\frac`, `\times`) | **12.7 µs** | Pass | Pass (Greek + ops) |
+
+---
+
+## 7. Fifield Non-Recursive Overlapping-Local-Header ZIP Bomb (`zbsm`)
 
 - **Check**: `crates/zip/src/read.rs` runs `verify_non_overlapping_spans` during `ZipArchive::open` over all `(local_header_offset, data_end)` spans before any entry can be inflated.
 - **Regression test**: `reader_rejects_fifield_overlapping_local_header_zip_bomb_before_inflating` in `crates/zip/src/tests.rs` constructs an 8-file Fifield overlapping-local-header non-recursive DEFLATE bomb (each file's 5-byte stored DEFLATE block quotes the next file's local header, sharing one compressed kernel) and asserts `ZipArchive::open` rejects it immediately with `ZipErrorCode::OverlappingEntries` even when `max_compression_ratio = None` and size budgets are `u64::MAX`.
