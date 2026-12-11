@@ -11,6 +11,8 @@ import {
   OcrEngine,
   OcrPageInputSchema,
   OcrPageResultSchema,
+  PageClassSchema,
+  PageVerdictSchema,
   VisionDetector,
   VisionError,
   visionErrorMessages,
@@ -20,6 +22,7 @@ import type {
   NormalizedBox,
   OcrPageResult,
   PageOrientation,
+  PageVerdict,
   VisionDetection,
   VisionPageResult,
 } from "../src/vision.js";
@@ -133,6 +136,140 @@ describe("needsOcrPages", () => {
     };
     expect(needsOcrPages(context)).toEqual([1, 3]);
   });
+
+  it.effect("decodes PageClassSchema and PageVerdictSchema and routes triage verdicts", () =>
+    Effect.gen(function* () {
+      const classes = yield* Effect.forEach(
+        ["digitalOk", "garbledEncoding", "scannedImage", "vectorText", "empty"],
+        (value) => Schema.decodeUnknownEffect(PageClassSchema)(value),
+      );
+      expect(classes).toEqual([
+        "digitalOk",
+        "garbledEncoding",
+        "scannedImage",
+        "vectorText",
+        "empty",
+      ]);
+
+      const verdicts: ReadonlyArray<PageVerdict> = yield* Effect.forEach(
+        [
+          {
+            pageIndex: 0,
+            class: "digitalOk",
+            unmappedGlyphs: 0,
+            textOps: 42,
+            pathOps: 12,
+            imageCoverage: 0.98,
+            invisibleTextRatio: 1,
+            reasons: [],
+          },
+          {
+            pageIndex: 1,
+            class: "garbledEncoding",
+            unmappedGlyphs: 28,
+            textOps: 18,
+            pathOps: 4,
+            imageCoverage: 0,
+            invisibleTextRatio: 0,
+            reasons: ["all_fonts_lack_unicode_mapping"],
+          },
+          {
+            pageIndex: 2,
+            class: "scannedImage",
+            unmappedGlyphs: 0,
+            textOps: 1,
+            pathOps: 0,
+            imageCoverage: 0.99,
+            invisibleTextRatio: 0,
+            reasons: ["full_page_image_with_sparse_text"],
+          },
+          {
+            pageIndex: 3,
+            class: "vectorText",
+            unmappedGlyphs: 0,
+            textOps: 1,
+            pathOps: 1600,
+            imageCoverage: 0,
+            invisibleTextRatio: 0,
+            reasons: ["high_path_to_text_ratio"],
+          },
+          {
+            pageIndex: 4,
+            class: "empty",
+            unmappedGlyphs: 0,
+            textOps: 0,
+            pathOps: 0,
+            imageCoverage: 0,
+            invisibleTextRatio: 0,
+            reasons: ["no_text_or_images"],
+          },
+        ],
+        (raw) => Schema.decodeUnknownEffect(PageVerdictSchema)(raw),
+      );
+
+      const context: PlacementContext = {
+        ...emptyContext([pageAt(0), pageAt(1), pageAt(2), pageAt(3), pageAt(4)]),
+        text: [
+          { page: 0, rect: [60, 700, 300, 712], text: "OCR saudável em camada invisível." },
+          { page: 1, rect: [60, 700, 300, 712], text: "PREGAO$ELETRONICO$QUEBRADO" },
+          { page: 2, rect: [500, 20, 560, 30], text: "Pag. 1" },
+          { page: 3, rect: [540, 20, 560, 30], text: "4" },
+        ],
+        images: [
+          { page: 0, rect: [0, 0, 595, 842] },
+          { page: 2, rect: [0, 0, 595, 842] },
+        ],
+      };
+
+      expect(needsOcrPages(context, verdicts)).toEqual([1, 2, 3]);
+
+      const merged = mergeOcrIntoPlacementContext(
+        context,
+        [
+          {
+            pageIndex: 0,
+            orientation: 0,
+            words: [{ text: "NÃO SOBRESCREVER", box: [0.1, 0.1, 0.5, 0.15], confidence: 0.95 }],
+          },
+          {
+            pageIndex: 1,
+            orientation: 0,
+            words: [
+              { text: "CONTRATADA", box: [0.54, 0.68, 0.78, 0.7], confidence: 0.97 },
+              {
+                text: "____________________________",
+                box: [0.54, 0.62, 0.9, 0.64],
+                confidence: 0.95,
+              },
+            ],
+          },
+          {
+            pageIndex: 2,
+            orientation: 0,
+            words: [{ text: "CONTRATANTE", box: [0.1, 0.68, 0.35, 0.7], confidence: 0.96 }],
+          },
+          {
+            pageIndex: 4,
+            orientation: 0,
+            words: [{ text: "IGNORADO", box: [0.1, 0.1, 0.3, 0.15], confidence: 0.9 }],
+          },
+        ],
+        verdicts,
+      );
+
+      expect(merged.text.filter((item) => item.page === 0).map((item) => item.text)).toEqual([
+        "OCR saudável em camada invisível.",
+      ]);
+      expect(merged.text.filter((item) => item.page === 1).map((item) => item.text)).toEqual([
+        "CONTRATADA",
+        "____________________________",
+      ]);
+      expect(merged.text.filter((item) => item.page === 2).map((item) => item.text)).toContain(
+        "CONTRATANTE",
+      );
+      expect(merged.text.filter((item) => item.page === 4)).toEqual([]);
+    }),
+  );
 });
 
 describe("normalizedBoxToPdfRect", () => {

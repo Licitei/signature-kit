@@ -1,7 +1,7 @@
 use crate::cmap::text_usable;
 use crate::num::{f64_to_i64, widen};
 use alloc::rc::Rc;
-use core::cell::{OnceCell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 use core::iter;
 use core::ops::Range;
 use std::collections::HashMap;
@@ -68,9 +68,11 @@ struct SimpleFont {
     cache: Vec<OnceCell<Box<[u32]>>>,
     encoding: EncodingState,
     font_scale: Option<f64>,
+    is_type3: bool,
     program: Option<FontProgram>,
     symbolic: bool,
     to_unicode: UnicodeMap,
+    unmapped_glyphs: Cell<u32>,
     widths: WidthState,
 }
 
@@ -83,6 +85,7 @@ struct CompositeFont {
     identity: RefCell<IdentityTable>,
     program: Option<FontProgram>,
     to_unicode: UnicodeMap,
+    unmapped_glyphs: Cell<u32>,
     vertical: VerticalCidMetrics,
 }
 
@@ -158,10 +161,44 @@ impl Font {
         }
     }
 
+    pub(crate) fn decode_counting(
+        &self,
+        bytes: &[u8],
+        glyphs: &mut Vec<Glyph>,
+        text: &mut String,
+    ) -> u32 {
+        let before = self.unmapped_glyphs();
+        self.decode(bytes, glyphs, text);
+        self.unmapped_glyphs().saturating_sub(before)
+    }
+
     pub(crate) fn is_vertical(&self) -> bool {
         match &self.inner {
             FontKind::Simple(_) => false,
             FontKind::Composite(composite) => composite.cmap.is_vertical(),
+        }
+    }
+
+    pub(crate) fn lacks_unicode_mapping(&self) -> bool {
+        match &self.inner {
+            FontKind::Simple(simple) => {
+                simple.is_type3
+                    && simple.to_unicode.is_empty()
+                    && !simple.encoding.base_explicit
+                    && !simple
+                        .encoding
+                        .differences
+                        .iter()
+                        .any(|(_, name)| agl_components(name).is_some())
+            }
+            FontKind::Composite(composite) => {
+                composite.to_unicode.is_empty()
+                    && !composite.cmap.is_unicode_keyed()
+                    && !composite
+                        .program
+                        .as_ref()
+                        .is_some_and(FontProgram::has_cmaps)
+            }
         }
     }
 
@@ -224,6 +261,13 @@ impl Font {
         }
     }
 
+    pub(crate) fn unmapped_glyphs(&self) -> u32 {
+        match &self.inner {
+            FontKind::Simple(simple) => simple.unmapped_glyphs.get(),
+            FontKind::Composite(composite) => composite.unmapped_glyphs.get(),
+        }
+    }
+
     pub(crate) fn vertical_metrics(&self, code: u32) -> VerticalMetrics {
         match &self.inner {
             FontKind::Simple(_) => VerticalMetrics {
@@ -262,6 +306,10 @@ impl SimpleFont {
                         push_codepoints(text, cell.get_or_init(|| self.resolve(code)));
                     }
                 }
+            }
+            if text.len() == text_start {
+                self.unmapped_glyphs
+                    .set(self.unmapped_glyphs.get().saturating_add(1));
             }
             glyphs.push(Glyph {
                 code,
@@ -517,6 +565,10 @@ impl CompositeFont {
             let advance = self.horizontal.width(cid) / 1_000.0_f64;
             let text_start = text.len();
             self.push_text(code, cid, text);
+            if text.len() == text_start {
+                self.unmapped_glyphs
+                    .set(self.unmapped_glyphs.get().saturating_add(1));
+            }
             glyphs.push(Glyph {
                 code: cid.unwrap_or(code),
                 advance,
@@ -593,6 +645,10 @@ impl CompositeFont {
                     text,
                     table.text.get(slot.start..slot.end).unwrap_or_default(),
                 );
+            }
+            if text.len() == text_start {
+                self.unmapped_glyphs
+                    .set(self.unmapped_glyphs.get().saturating_add(1));
             }
             glyphs.push(Glyph {
                 code,
@@ -857,11 +913,13 @@ fn load_simple(
         .and_then(|dict| read_font_program(dict, resolver, limits));
     let mut simple = SimpleFont {
         encoding,
+        is_type3: subtype == Some(b"Type3"),
         to_unicode,
         program,
         widths,
         font_scale,
         symbolic,
+        unmapped_glyphs: Cell::new(0),
         cache: Vec::new(),
     };
     if simple.plain_table().is_none() {
@@ -954,6 +1012,7 @@ fn load_type0(
         gid_to_cid: OnceCell::new(),
         horizontal,
         vertical,
+        unmapped_glyphs: Cell::new(0),
         cache: RefCell::new(HashMap::new()),
         identity: RefCell::new(IdentityTable::default()),
     })

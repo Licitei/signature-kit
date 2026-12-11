@@ -70,6 +70,29 @@ pub struct PageInfo {
     pub rotate: i32,
 }
 
+impl PageInfo {
+    #[must_use]
+    #[inline]
+    pub const fn visible_box(&self) -> [f64; 4] {
+        let [mx0, my0, mx1, my1] = self.media_box;
+        let [cx0, cy0, cx1, cy1] = self.crop_box;
+        let (ml, mr) = if mx0 <= mx1 { (mx0, mx1) } else { (mx1, mx0) };
+        let (mb, mt) = if my0 <= my1 { (my0, my1) } else { (my1, my0) };
+        let (cl, cr) = if cx0 <= cx1 { (cx0, cx1) } else { (cx1, cx0) };
+        let (cb, ct) = if cy0 <= cy1 { (cy0, cy1) } else { (cy1, cy0) };
+        if cr > cl && ct > cb {
+            let left = ml.max(cl);
+            let bottom = mb.max(cb);
+            let right = mr.min(cr);
+            let top = mt.min(ct);
+            if right > left && top > bottom {
+                return [left, bottom, right, top];
+            }
+        }
+        [ml, mb, mr, mt]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[expect(
     clippy::exhaustive_structs,

@@ -1767,7 +1767,7 @@ where
     Some(out)
 }
 
-fn matrix_from(object: Option<&Object>) -> Option<Matrix> {
+pub(crate) fn matrix_from(object: Option<&Object>) -> Option<Matrix> {
     let items = object?.as_array()?;
     if items.len() != 6 {
         return None;
@@ -1775,7 +1775,7 @@ fn matrix_from(object: Option<&Object>) -> Option<Matrix> {
     tail_numbers::<6, _>(items)
 }
 
-fn transformed_bounds(matrix: &Matrix, x0: f64, y0: f64, x1: f64, y1: f64) -> [f64; 4] {
+pub(crate) fn transformed_bounds(matrix: &Matrix, x0: f64, y0: f64, x1: f64, y1: f64) -> [f64; 4] {
     spans(matrix, x0, x1, rows(matrix, y0, y1))
 }
 
@@ -1831,7 +1831,7 @@ fn decode_utf16(bytes: &[u8], read: fn([u8; 2]) -> u16) -> String {
         .collect()
 }
 
-fn actual_text(operands: &[Operand<'_>]) -> Option<String> {
+pub(crate) fn actual_text(operands: &[Operand<'_>]) -> Option<String> {
     let properties = operands.last()?.as_dict()?;
     let Object::String(bytes) = properties.get(b"ActualText")? else {
         return None;
