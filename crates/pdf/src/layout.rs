@@ -1,28 +1,27 @@
-use crate::num::{f64_to_i64, fold_char, sort_total, sort_unstable_with, widen};
+use crate::num::{f64_to_i64, fold_char, fold_string, sort_total, usize_to_f64, widen};
 use core::cmp::Ordering;
 use core::mem;
-use std::collections::{HashMap, HashSet};
 
 use crate::columns::regions;
 use crate::document::{Document, Page, PageRequest, borrow_pages};
 use crate::failure::{Failure, FailureCode, Outcome};
-use crate::inspection::LinkInfo;
-use crate::inspection::{Graphics, Limits};
+use crate::inspection::{Graphics, Limits, LinkInfo};
 use crate::markdown::{
     MdBlock, MdItem, MdLine, MdRun, Words, body_size, document_metrics, join_pages, page_blocks,
     push_run_text, render_page,
 };
 use crate::table::{
-    Cell, Rule, Table, TableEdges, append_continuation, column_of, merge_row, render_text,
-    ruled_grids,
+    Cell, Grid, GridCell, Rule, Table, TableEdges, append_continuation, column_of,
+    horizontal_rule_groups, merge_row, render_text, ruled_grids,
 };
-use crate::text::{Capture, PageContent, Reposition, Session, extract_content};
+use crate::text::{Capture, PageContent, Reposition, Ruling, Session, extract_content};
 
 const CELL_GAP: f64 = 1.75;
+const TABLE_CELL_GAP: f64 = 0.65;
 const INTRA_WORD_SCALE: f64 = 4.0;
 const COMPACT_GAP_EM: f64 = 1.0;
 const WORD_GAP: f64 = 0.12;
-const LINE_PITCH: f64 = 1.5;
+const LINE_PITCH: f64 = 1.6;
 const CELL_EM: f64 = 20.0;
 const SIZE_TOLERANCE: f64 = 0.25;
 const SAME_LINE: f64 = 0.5;
@@ -176,7 +175,7 @@ struct Sweep {
 impl Sweep {
     fn new(spans: impl Iterator<Item = (usize, f64, f64)>) -> Self {
         let mut items: Vec<(usize, f64, f64)> = spans.collect();
-        sort_unstable_with(&mut items, &|left, right| left.1.total_cmp(&right.1));
+        sort_total(&mut items, &|left, right| left.1.total_cmp(&right.1));
         let mut reach = Vec::with_capacity(items.len());
         let mut furthest = f64::NEG_INFINITY;
         for item in &items {
@@ -247,6 +246,12 @@ pub enum RunningContent {
 }
 
 #[derive(Clone, Copy)]
+enum MergeSpan {
+    Narrow,
+    Wide,
+}
+
+#[derive(Clone, Copy)]
 enum Script {
     Baseline,
     Scripted,
@@ -299,6 +304,7 @@ struct PoolOut {
 
 #[derive(Default)]
 struct PageLayout {
+    body_sample: (f64, usize),
     height: f64,
     md: Vec<MdItem>,
     pieces: Vec<Piece>,
@@ -335,19 +341,25 @@ pub struct TextOptions {
     pub merge_across_pages: bool,
 }
 
-type RunningKeys = HashMap<(bool, String), usize>;
-struct Recurrence {
-    count: usize,
-    digits: String,
-    first: usize,
-    varying: bool,
-}
+type RunningKeys = Vec<((bool, String), usize)>;
 #[derive(Clone, Copy)]
 struct Recurring {
     min_pages: usize,
     share: usize,
 }
 type FurnitureKey = (String, i64, i64);
+
+fn lookup_running(dropped: &RunningKeys, band: Band, key: &str) -> Option<usize> {
+    let top = band == Band::Top;
+    let idx = dropped
+        .binary_search_by(|((entry_top, entry_key), _)| {
+            entry_top
+                .cmp(&top)
+                .then_with(|| entry_key.as_str().cmp(key))
+        })
+        .ok()?;
+    dropped.get(idx).map(|entry| entry.1)
+}
 fn scripted(base: &Frag<'_>, script: &Frag<'_>) -> bool {
     if script.size > SCRIPT_RATIO * base.size || script.size < SCRIPT_FLOOR * base.size {
         return false;
@@ -397,19 +409,19 @@ fn compare(left: f64, right: f64) -> Ordering {
 }
 
 fn sort_frag_indices(order: &mut [usize], frags: &[Frag<'_>], by: FragOrder) {
-    order.sort_unstable_by(|&a, &b| match (frags.get(a), frags.get(b)) {
+    sort_total(order, &|&a, &b| match (frags.get(a), frags.get(b)) {
         (Some(left), Some(right)) => match by {
-            FragOrder::Center => {
-                compare(right.center(), left.center()).then_with(|| compare(left.x0, right.x0))
-            }
-            FragOrder::X0 => compare(left.x0, right.x0),
+            FragOrder::Center => compare(right.center(), left.center())
+                .then_with(|| compare(left.x0, right.x0))
+                .then_with(|| a.cmp(&b)),
+            FragOrder::X0 => compare(left.x0, right.x0).then_with(|| a.cmp(&b)),
         },
         _ => Ordering::Equal,
     });
 }
 
 fn sort_block_indices_reading(order: &mut [usize], blocks: &[Block]) {
-    sort_unstable_with(order, &|&a, &b| match (blocks.get(a), blocks.get(b)) {
+    sort_total(order, &|&a, &b| match (blocks.get(a), blocks.get(b)) {
         (Some(left), Some(right)) => {
             compare(right.top, left.top).then_with(|| compare(left.x0, right.x0))
         }
@@ -417,6 +429,7 @@ fn sort_block_indices_reading(order: &mut [usize], blocks: &[Block]) {
     });
 }
 
+#[inline(never)]
 fn cluster_lines(frags: &[Frag<'_>]) -> Vec<Line> {
     let mut order: Vec<usize> = (0..frags.len()).collect();
     sort_frag_indices(&mut order, frags, FragOrder::Center);
@@ -493,9 +506,15 @@ fn deduplicated(frags: &[Frag<'_>], members: &[usize]) -> Vec<usize> {
     kept
 }
 
-fn split_segments(frags: &[Frag<'_>], line: &Line, out: &mut Vec<Segment>) {
+#[inline(never)]
+fn split_segments_with(
+    frags: &[Frag<'_>],
+    line: &Line,
+    fixed_em: Option<f64>,
+    out: &mut Vec<Segment>,
+) {
     let members = deduplicated(frags, &line.members);
-    let split_em = line_cell_split_em(frags, &members);
+    let split_em = fixed_em.unwrap_or_else(|| line_cell_split_em(frags, &members));
     let mut current: Option<Segment> = None;
     let mut right_edge = f64::NEG_INFINITY;
     let mut right_size = 0.0_f64;
@@ -505,7 +524,10 @@ fn split_segments(frags: &[Frag<'_>], line: &Line, out: &mut Vec<Segment>) {
         };
         let gap = frag.x0 - right_edge;
         let em = frag.size.max(right_size);
-        let split = current.is_some() && gap > split_em * em;
+        let size_jump_split = fixed_em.is_none()
+            && !similar_size(frag.size, right_size)
+            && gap > 1.0_f64 * frag.size.min(right_size);
+        let split = current.is_some() && (gap > split_em * em || size_jump_split);
         if split && let Some(done) = current.take() {
             out.push(done);
         }
@@ -520,8 +542,8 @@ fn split_segments(frags: &[Frag<'_>], line: &Line, out: &mut Vec<Segment>) {
             segment.italic &= frag.italic;
             segment.center = line.center;
         } else {
-            let continuation =
-                frag.text.chars().next().is_some_and(|ch| {
+            let continuation = fixed_em.is_none()
+                && frag.text.chars().next().is_some_and(|ch| {
                     ch.is_lowercase() || matches!(ch, ',' | ';' | ')' | ':' | '.')
                 });
             current = Some(Segment {
@@ -543,6 +565,10 @@ fn split_segments(frags: &[Frag<'_>], line: &Line, out: &mut Vec<Segment>) {
     if let Some(done) = current {
         out.push(done);
     }
+}
+
+fn split_segments(frags: &[Frag<'_>], line: &Line, out: &mut Vec<Segment>) {
+    split_segments_with(frags, line, None, out);
 }
 
 fn overlaps(first_x0: f64, first_x1: f64, second_x0: f64, second_x1: f64) -> bool {
@@ -685,6 +711,7 @@ fn join_isolated_rows(segments: &mut [Segment], ranges: &mut [(usize, usize)]) {
     }
 }
 
+#[inline(never)]
 fn build_blocks(segments: &[Segment], ranges: &[(usize, usize)]) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     let mut active: Vec<usize> = Vec::new();
@@ -706,7 +733,20 @@ fn build_blocks(segments: &[Segment], ranges: &[(usize, usize)]) -> Vec<Block> {
                 .any(|segment| (segment.x1 - segment.x0) < CELL_EM * segment.size)
             && !line.iter().all(|segment| segment.continuation);
         let targets = if row_break {
-            Vec::new()
+            let candidate = line_targets(&blocks, &active, line);
+            let continues_columns = line.len() == 2
+                && candidate.iter().all(Option::is_some)
+                && candidate.iter().flatten().any(|&id| {
+                    blocks.get(id).is_some_and(|block| {
+                        block.segments.len() >= 2
+                            && (block.x1 - block.x0) >= CELL_EM * block.last_size
+                    })
+                });
+            if continues_columns {
+                candidate
+            } else {
+                Vec::new()
+            }
         } else {
             line_targets(&blocks, &active, line)
         };
@@ -752,7 +792,7 @@ fn by_start(
     direction: Direction,
 ) -> Vec<usize> {
     let mut sorted: Vec<usize> = ids.to_vec();
-    sort_unstable_with(
+    sort_total(
         &mut sorted,
         &|&a, &b| match (blocks.get(a), blocks.get(b)) {
             (Some(left), Some(right)) => {
@@ -979,15 +1019,25 @@ fn prose_columns(cells: &[Cell], columns: usize) -> bool {
     if columns < 2 || filled.saturating_mul(20) < cells.len().saturating_mul(17) {
         return false;
     }
-    let mut flowing = 0_usize;
+    let mut strong_flowing = 0_usize;
+    let mut long_flowing = 0_usize;
     for column in 0..columns {
         let mut pairs = 0_usize;
         let mut joins = 0_usize;
+        let mut col_chars = 0_usize;
+        let mut col_filled = 0_usize;
         let texts = cells
             .iter()
             .skip(column)
             .step_by(columns)
             .map(|cell| cell.text.as_str());
+        for text in texts.clone() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                col_filled = col_filled.saturating_add(1);
+                col_chars = col_chars.saturating_add(trimmed.chars().count());
+            }
+        }
         for (upper, lower) in texts.clone().zip(texts.skip(1)) {
             if upper.trim().is_empty() || lower.trim().is_empty() {
                 continue;
@@ -998,19 +1048,33 @@ fn prose_columns(cells: &[Cell], columns: usize) -> bool {
             }
         }
         if joins >= PROSE_JOINS && joins.saturating_mul(5) >= pairs.saturating_mul(2) {
-            flowing = flowing.saturating_add(1);
+            strong_flowing = strong_flowing.saturating_add(1);
+        }
+        if columns == 2 && pairs >= 1 && joins >= 1 && col_chars >= col_filled.saturating_mul(60) {
+            long_flowing = long_flowing.saturating_add(1);
         }
     }
-    flowing >= 2
+    strong_flowing >= 2 || long_flowing >= 2
 }
 
-fn truncate_unmappable<'seg, F>(rows: &mut Vec<Vec<usize>>, columns: &[(f64, f64)], line_at: F)
-where
-    F: Fn(usize) -> Option<&'seg [Segment]>,
-{
+fn line_slice<'seg>(
+    segments: &'seg [Segment],
+    ranges: &[(usize, usize)],
+    index: usize,
+) -> Option<&'seg [Segment]> {
+    let &(start, end) = ranges.get(index)?;
+    segments.get(start..end)
+}
+
+fn truncate_unmappable(
+    rows: &mut Vec<Vec<usize>>,
+    columns: &[(f64, f64)],
+    segments: &[Segment],
+    ranges: &[(usize, usize)],
+) {
     let mappable = |line: usize| {
-        line_at(line).is_some_and(|segments| {
-            segments
+        line_slice(segments, ranges, line).is_some_and(|line_segs| {
+            line_segs
                 .iter()
                 .all(|segment| column_of(columns, segment.x0, segment.x1).is_some())
         })
@@ -1033,15 +1097,13 @@ where
     }
 }
 
-fn aligned_cells<'seg, F>(
+fn aligned_cells(
     frags: &[Frag<'_>],
     rows: &[Vec<usize>],
     columns: &[(f64, f64)],
-    line_at: F,
-) -> (Vec<Cell>, [f64; 4])
-where
-    F: Fn(usize) -> Option<&'seg [Segment]>,
-{
+    segments: &[Segment],
+    ranges: &[(usize, usize)],
+) -> (Vec<Cell>, [f64; 4]) {
     let mut cells: Vec<Cell> = Vec::with_capacity(rows.len().saturating_mul(columns.len()));
     let mut bounds = [
         f64::INFINITY,
@@ -1051,7 +1113,11 @@ where
     ];
     for (row_index, lines) in rows.iter().enumerate() {
         let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);
-        for segment in lines.iter().filter_map(|&line| line_at(line)).flatten() {
+        for segment in lines
+            .iter()
+            .filter_map(|&line| line_slice(segments, ranges, line))
+            .flatten()
+        {
             top = top.max(segment.y1);
             bottom = bottom.min(segment.y0);
         }
@@ -1067,7 +1133,11 @@ where
                 text: String::new(),
             });
         }
-        for segment in lines.iter().filter_map(|&line| line_at(line)).flatten() {
+        for segment in lines
+            .iter()
+            .filter_map(|&line| line_slice(segments, ranges, line))
+            .flatten()
+        {
             let Some(column) = column_of(columns, segment.x0, segment.x1) else {
                 continue;
             };
@@ -1086,6 +1156,412 @@ where
     (cells, bounds)
 }
 
+fn has_word(text: &str) -> bool {
+    let mut run = 0_usize;
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            run = run.saturating_add(1);
+            if run >= 2 {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
+fn roman_page_value(text: &str) -> Option<u32> {
+    if text.is_empty() || text.len() > 6 {
+        return None;
+    }
+    let mut total = 0_u32;
+    let mut previous = 0_u32;
+    for ch in text.chars().rev() {
+        let value = match ch {
+            'i' => 1,
+            'v' => 5,
+            'x' => 10,
+            'l' => 50,
+            'c' => 100,
+            _ => return None,
+        };
+        if value < previous {
+            total = total.checked_sub(value)?;
+        } else {
+            total = total.saturating_add(value);
+        }
+        previous = value;
+    }
+    (total > 0 && total <= 200).then_some(total)
+}
+
+fn page_number_value(text: &str) -> Option<(bool, u32)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 6 {
+        return None;
+    }
+    if trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        let value = trimmed.parse::<u32>().ok()?;
+        return (value > 0 && value <= 2500).then_some((false, value));
+    }
+    roman_page_value(trimmed).map(|value| (true, value))
+}
+
+fn is_toc(cells: &[Cell], columns: usize) -> bool {
+    if columns != 2 {
+        return false;
+    }
+    let rows = cells.len().checked_div(columns).unwrap_or(0);
+    if rows < 3 {
+        return false;
+    }
+    let Some(first_page) = cells.get(1).and_then(|cell| page_number_value(&cell.text)) else {
+        return false;
+    };
+    let mut prev = first_page;
+    let mut page_hits = 0_usize;
+    let mut title_hits = 0_usize;
+    let mut resets = 0_usize;
+    for row in 0..rows {
+        let left = cells
+            .get(row.saturating_mul(2))
+            .map_or("", |cell| cell.text.trim());
+        let right = cells
+            .get(row.saturating_mul(2).saturating_add(1))
+            .map_or("", |cell| cell.text.trim());
+        if has_word(left) {
+            title_hits = title_hits.saturating_add(1);
+        }
+        if let Some(current) = page_number_value(right) {
+            if row > 0 {
+                if current.0 == prev.0 {
+                    if current.1 < prev.1 {
+                        return false;
+                    }
+                } else if prev.0 && !current.0 && resets == 0 {
+                    resets = 1;
+                } else {
+                    return false;
+                }
+            }
+            prev = current;
+            page_hits = page_hits.saturating_add(1);
+        }
+    }
+    page_hits >= 3
+        && page_hits.saturating_mul(5) >= rows.saturating_mul(4)
+        && title_hits.saturating_mul(5) >= rows.saturating_mul(4)
+}
+
+fn is_sparse_chart(cells: &[Cell], rows: usize, columns: usize) -> bool {
+    let total = cells.len();
+    if total == 0 {
+        return true;
+    }
+    let filled = cells
+        .iter()
+        .filter(|cell| !cell.text.trim().is_empty())
+        .count();
+    let worded = cells.iter().filter(|cell| has_word(&cell.text)).count();
+    if total >= 12 && filled.saturating_mul(3) < total && worded.saturating_mul(4) < filled.max(1) {
+        return true;
+    }
+    rows >= 3
+        && columns >= 3
+        && filled.saturating_mul(2) < total
+        && worded == 0
+        && cells
+            .iter()
+            .all(|cell| cell.text.trim().chars().count() <= 6)
+}
+
+fn nearest_column(columns: &[(f64, f64)], x: f64) -> Option<usize> {
+    columns
+        .iter()
+        .enumerate()
+        .map(|(index, &(x0, x1))| {
+            let distance = if x < x0 {
+                x0 - x
+            } else if x > x1 {
+                x - x1
+            } else {
+                0.0_f64
+            };
+            (index, distance)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+fn project_segment_tokens(
+    frags: &[Frag<'_>],
+    segment: &Segment,
+    columns: &[(f64, f64)],
+) -> Vec<(usize, String)> {
+    let mut mapped: Vec<(usize, String)> = Vec::new();
+    for &id in &segment.members {
+        let Some(frag) = frags.get(id) else {
+            continue;
+        };
+        let trimmed = frag.text.trim();
+        let total = trimmed.len();
+        if total == 0 {
+            continue;
+        }
+        let span = frag.x1 - frag.x0;
+        let mut cursor = 0_usize;
+        while let Some(rest) = trimmed.get(cursor..) {
+            let lead = rest.len().saturating_sub(rest.trim_start().len());
+            cursor = cursor.saturating_add(lead);
+            let Some(tail) = trimmed.get(cursor..) else {
+                break;
+            };
+            if tail.is_empty() {
+                break;
+            }
+            let word_len = tail.find(char::is_whitespace).unwrap_or(tail.len());
+            let word = tail.get(..word_len).unwrap_or_default();
+            let mid = usize_to_f64(cursor) + usize_to_f64(word_len) * 0.5_f64;
+            let cx = frag.x0 + span * (mid / usize_to_f64(total));
+            if let Some(col) = nearest_column(columns, cx) {
+                if let Some(last) = mapped.last_mut()
+                    && last.0 == col
+                {
+                    last.1.push(' ');
+                    last.1.push_str(word);
+                } else {
+                    mapped.push((col, word.to_owned()));
+                }
+            }
+            cursor = cursor.saturating_add(word_len);
+        }
+    }
+    mapped
+}
+
+fn header_caption_like(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let folded = fold_string(first.trim_end_matches(':'));
+    matches!(
+        folded.as_str(),
+        "table" | "figure" | "fig." | "tabela" | "figura" | "quadro" | "diagram" | "chart"
+    )
+}
+
+fn append_col_text(texts: &mut [String], col: usize, piece: &str, count: &mut usize) {
+    if let Some(slot) = texts.get_mut(col) {
+        if slot.is_empty() {
+            *count = count.saturating_add(1);
+        } else {
+            slot.push(' ');
+        }
+        slot.push_str(piece);
+    }
+}
+
+fn prepend_header_row(
+    cells: &mut Vec<Cell>,
+    columns: &[(f64, f64)],
+    texts: Vec<String>,
+    bottom: f64,
+    top: f64,
+) {
+    for cell in cells.iter_mut() {
+        cell.row = cell.row.saturating_add(1);
+    }
+    let mut prefix: Vec<Cell> = Vec::with_capacity(columns.len().saturating_add(cells.len()));
+    for (col_index, (&(left, right), text)) in columns.iter().zip(texts).enumerate() {
+        prefix.push(Cell {
+            row: 0,
+            col: u32::try_from(col_index).unwrap_or(u32::MAX),
+            row_span: 1,
+            col_span: 1,
+            page_index: 0,
+            bbox: [left, bottom, right, top],
+            text,
+        });
+    }
+    prefix.append(cells);
+    *cells = prefix;
+}
+
+#[inline(never)]
+fn prepend_aligned_header(
+    frags: &[Frag<'_>],
+    header_line: &[Segment],
+    first_line: &[Segment],
+    columns: &[(f64, f64)],
+    base_size: f64,
+    cells: &mut Vec<Cell>,
+    bounds: &mut [f64; 4],
+) -> bool {
+    let (Some(header_first), Some(row_first)) = (header_line.first(), first_line.first()) else {
+        return false;
+    };
+    let gap = header_first.center - row_first.center;
+    if gap <= 0.0_f64 || gap > ROW_GAP * base_size || !near_size(base_size, line_size(header_line))
+    {
+        return false;
+    }
+    let h_x0 = header_line
+        .iter()
+        .map(|segment| segment.x0)
+        .fold(f64::INFINITY, f64::min);
+    let h_x1 = header_line
+        .iter()
+        .map(|segment| segment.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let (Some(&(first_c0, first_c1)), Some(&(last_c0, _))) = (columns.first(), columns.last())
+    else {
+        return false;
+    };
+    if h_x0 > first_c1 + base_size
+        || h_x1 < last_c0 - base_size
+        || h_x0 < first_c0 - 3.0_f64 * base_size
+    {
+        return false;
+    }
+    let first_text = header_first
+        .members
+        .first()
+        .and_then(|&id| frags.get(id))
+        .map_or("", |frag| frag.text.trim_start());
+    let last_text = header_line
+        .last()
+        .and_then(|seg| seg.members.last())
+        .and_then(|&id| frags.get(id))
+        .map_or("", |frag| frag.text.trim_end());
+    if first_text.is_empty()
+        || header_caption_like(first_text)
+        || last_text.ends_with(['.', '!', '?'])
+    {
+        return false;
+    }
+    let mut texts: Vec<String> = vec![String::new(); columns.len()];
+    let mut hits = 0_usize;
+    for segment in header_line {
+        if let Some(col) = column_of(columns, segment.x0, segment.x1) {
+            let mut piece = String::new();
+            write_segment(frags, segment, &mut piece);
+            append_col_text(&mut texts, col, &piece, &mut hits);
+        } else {
+            for (col, text) in project_segment_tokens(frags, segment, columns) {
+                append_col_text(&mut texts, col, &text, &mut hits);
+            }
+        }
+    }
+    let min_hits = if columns.len() >= 3 {
+        columns.len().div_ceil(2)
+    } else {
+        2
+    };
+    if hits < min_hits {
+        return false;
+    }
+    let top = header_line
+        .iter()
+        .map(|segment| segment.y1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let bottom = header_line
+        .iter()
+        .map(|segment| segment.y0)
+        .fold(f64::INFINITY, f64::min);
+    prepend_header_row(cells, columns, texts, bottom, top);
+    bounds[3] = bounds[3].max(top);
+    true
+}
+
+fn row_column_bold(line: &[Segment], columns: &[(f64, f64)]) -> Vec<bool> {
+    let mut col_bold = vec![false; columns.len()];
+    for segment in line {
+        if let Some(col) = column_of(columns, segment.x0, segment.x1)
+            && let Some(slot) = col_bold.get_mut(col)
+        {
+            *slot = segment.bold;
+        }
+    }
+    col_bold
+}
+
+fn is_multi_col_wrap(
+    frags: &[Frag<'_>],
+    line: &[Segment],
+    rows: &[Vec<usize>],
+    columns: &[(f64, f64)],
+    col_bold: &[bool],
+    segments: &[Segment],
+    ranges: &[(usize, usize)],
+) -> bool {
+    let prev_has_col0 = rows.last().is_some_and(|prev_row| {
+        prev_row.iter().any(|&prev_line_idx| {
+            line_slice(segments, ranges, prev_line_idx).is_some_and(|prev_segs| {
+                prev_segs
+                    .iter()
+                    .any(|seg| column_of(columns, seg.x0, seg.x1) == Some(0))
+            })
+        })
+    });
+    if !prev_has_col0 {
+        return false;
+    }
+    let mut used_wrap: Vec<usize> = Vec::new();
+    let cols_ok = line.iter().all(|seg| {
+        let col = column_of(columns, seg.x0, seg.x1);
+        let fresh = col.is_some_and(|c| c > 0 && !used_wrap.contains(&c));
+        if let Some(c) = col {
+            used_wrap.push(c);
+        }
+        let bold_ok = !seg.bold || col.and_then(|c| col_bold.get(c).copied()).unwrap_or(false);
+        fresh && bold_ok
+    });
+    cols_ok
+        && rows
+            .last()
+            .and_then(|row| row.last())
+            .and_then(|&idx| line_slice(segments, ranges, idx))
+            .is_some_and(|prev_segs| {
+                prev_segs.iter().any(|seg| {
+                    column_of(columns, seg.x0, seg.x1).is_some_and(|c| used_wrap.contains(&c))
+                        && seg
+                            .members
+                            .last()
+                            .and_then(|&id| frags.get(id))
+                            .is_some_and(|frag| !frag.text.trim_end().ends_with(['.', '!', '?']))
+                })
+            })
+}
+
+fn line_wraps_row(
+    line: &[Segment],
+    columns: &[(f64, f64)],
+    col_bold: &[bool],
+    gap: f64,
+    base_size: f64,
+    size: f64,
+) -> bool {
+    if gap > WRAP_GAP * base_size || !near_size(base_size, size) {
+        return false;
+    }
+    let mut used: Vec<usize> = Vec::new();
+    line.iter().all(|segment| {
+        let column = column_of(columns, segment.x0, segment.x1);
+        let fresh = column.is_some_and(|inner_column| !used.contains(&inner_column));
+        if let Some(found) = column {
+            used.push(found);
+        }
+        let bold_ok = !segment.bold
+            || column
+                .and_then(|found| col_bold.get(found).copied())
+                .unwrap_or(false);
+        fresh && bold_ok
+    })
+}
+
+#[inline(never)]
 fn aligned_tables(
     frags: &[Frag<'_>],
     segments: &[Segment],
@@ -1093,12 +1569,8 @@ fn aligned_tables(
 ) -> (Vec<Table>, Vec<bool>) {
     let mut tables: Vec<Table> = Vec::new();
     let mut consumed = vec![false; ranges.len()];
-    let line_at = |index: usize| {
-        let &(start, end) = ranges.get(index)?;
-        segments.get(start..end)
-    };
     let mut index = 0_usize;
-    while let Some(first) = line_at(index) {
+    while let Some(first) = line_slice(segments, ranges, index) {
         if !is_row_line(first) {
             index = index.saturating_add(1);
             continue;
@@ -1109,10 +1581,13 @@ fn aligned_tables(
         };
         let base_size = line_size(first);
         let mut rows: Vec<Vec<usize>> = vec![vec![index]];
-        let mut row_bold = first.iter().all(|segment| segment.bold);
+        let mut col_bold = row_column_bold(first, &columns);
         let mut last = index;
         let mut next = index.saturating_add(1);
-        while let (Some(line), Some(previous)) = (line_at(next), line_at(last)) {
+        while let (Some(line), Some(previous)) = (
+            line_slice(segments, ranges, next),
+            line_slice(segments, ranges, last),
+        ) {
             let gap = previous.first().map_or(0.0_f64, |segment| segment.center)
                 - line.first().map_or(0.0_f64, |segment| segment.center);
             let size = line_size(line);
@@ -1120,36 +1595,31 @@ fn aligned_tables(
                 if gap > ROW_GAP * base_size || !near_size(base_size, size) {
                     break;
                 }
-                let Some(merged) = merge_row(&columns, &spans_of(line)) else {
-                    break;
-                };
-                columns = merged;
-                row_bold = line.iter().all(|segment| segment.bold);
-                rows.push(vec![next]);
-            } else {
-                let mut used: Vec<usize> = Vec::new();
-                let wraps = gap <= WRAP_GAP * base_size
-                    && near_size(base_size, size)
-                    && line.iter().all(|segment| {
-                        let column = column_of(&columns, segment.x0, segment.x1);
-                        let fresh =
-                            column.is_some_and(|inner_column| !used.contains(&inner_column));
-                        if let Some(found) = column {
-                            used.push(found);
-                        }
-                        fresh && (!segment.bold || row_bold)
-                    });
-                if !wraps {
-                    break;
+                if gap <= 1.35_f64 * base_size
+                    && is_multi_col_wrap(frags, line, &rows, &columns, &col_bold, segments, ranges)
+                {
+                    if let Some(row) = rows.last_mut() {
+                        row.push(next);
+                    }
+                } else {
+                    let Some(merged) = merge_row(&columns, &spans_of(line)) else {
+                        break;
+                    };
+                    columns = merged;
+                    col_bold = row_column_bold(line, &columns);
+                    rows.push(vec![next]);
                 }
+            } else if line_wraps_row(line, &columns, &col_bold, gap, base_size, size) {
                 if let Some(row) = rows.last_mut() {
                     row.push(next);
                 }
+            } else {
+                break;
             }
             last = next;
             next = next.saturating_add(1);
         }
-        truncate_unmappable(&mut rows, &columns, line_at);
+        truncate_unmappable(&mut rows, &columns, segments, ranges);
         if let Some(&end) = rows.last().and_then(|row| row.last()) {
             last = end;
         }
@@ -1158,17 +1628,41 @@ fn aligned_tables(
             index = index.saturating_add(1);
             continue;
         }
-        let (cells, bounds) = aligned_cells(frags, &rows, &columns, line_at);
-        if is_list(&cells, columns.len()) || prose_columns(&cells, columns.len()) {
+        let (mut cells, mut bounds) = aligned_cells(frags, &rows, &columns, segments, ranges);
+        if is_list(&cells, columns.len())
+            || prose_columns(&cells, columns.len())
+            || is_toc(&cells, columns.len())
+            || is_sparse_chart(&cells, rows.len(), columns.len())
+        {
             index = last.saturating_add(1);
             continue;
         }
-        let header_emphasized = first.iter().all(|segment| segment.bold)
-            && rows
-                .get(1)
+        let (start_index, total_rows) = if let Some(prev_index) = index.checked_sub(1)
+            && !consumed.get(prev_index).copied().unwrap_or(true)
+            && let Some(header_line) = line_slice(segments, ranges, prev_index)
+            && prepend_aligned_header(
+                frags,
+                header_line,
+                first,
+                &columns,
+                base_size,
+                &mut cells,
+                &mut bounds,
+            ) {
+            (prev_index, rows.len().saturating_add(1))
+        } else {
+            (index, rows.len())
+        };
+        let header_line = line_slice(segments, ranges, start_index).unwrap_or(first);
+        let second_line = if start_index < index {
+            Some(first)
+        } else {
+            rows.get(1)
                 .and_then(|row| row.first())
-                .and_then(|&line| line_at(line))
-                .is_some_and(|second| second.iter().any(|segment| !segment.bold));
+                .and_then(|&line| line_slice(segments, ranges, line))
+        };
+        let header_emphasized = header_line.iter().all(|segment| segment.bold)
+            && second_line.is_some_and(|second| second.iter().any(|segment| !segment.bold));
         tables.push(Table {
             page_index: 0,
             header_emphasized,
@@ -1177,12 +1671,16 @@ fn aligned_tables(
             edges: TableEdges::default(),
             bbox: bounds,
             ruled: false,
-            rows: u32::try_from(rows.len()).unwrap_or(u32::MAX),
+            rows: u32::try_from(total_rows).unwrap_or(u32::MAX),
             cols: u32::try_from(columns.len()).unwrap_or(u32::MAX),
             columns,
             cells,
         });
-        for flag in consumed.iter_mut().take(last.saturating_add(1)).skip(index) {
+        for flag in consumed
+            .iter_mut()
+            .take(last.saturating_add(1))
+            .skip(start_index)
+        {
             *flag = true;
         }
         index = last.saturating_add(1);
@@ -1208,9 +1706,272 @@ fn cell_text(frags: &[Frag<'_>]) -> String {
         mode,
     };
     layout_pool(frags, &[], context, &mut sink);
-    assemble(&sink.pieces, &HashMap::new(), 0).replace("\n\n", "\n")
+    assemble(&sink.pieces, &Vec::new(), 0).replace("\n\n", "\n")
 }
 
+fn emit_single_ruled_row(
+    grid: &Grid,
+    row_index: usize,
+    row_cells: &[(usize, usize, &[Frag<'_>])],
+    out_row_start: usize,
+    out: &mut Vec<Cell>,
+) -> usize {
+    for &(col_span, col, inside) in row_cells {
+        let shape = GridCell {
+            row: row_index,
+            col,
+            row_span: 1,
+            col_span,
+        };
+        out.push(Cell {
+            row: u32::try_from(out_row_start).unwrap_or(u32::MAX),
+            col: u32::try_from(col).unwrap_or(u32::MAX),
+            row_span: 1,
+            col_span: u32::try_from(col_span).unwrap_or(1),
+            page_index: 0,
+            bbox: grid.cell_rect(shape),
+            text: cell_text(inside),
+        });
+    }
+    1
+}
+
+#[inline(never)]
+fn expand_ruled_band(
+    grid: &Grid,
+    row_index: usize,
+    row_cells: &[(usize, usize, &[Frag<'_>])],
+    out_row_start: usize,
+    out: &mut Vec<Cell>,
+) -> usize {
+    let cols = grid.cols();
+    if cols < 2 || row_cells.len() != cols || row_cells.iter().any(|&(span, _, _)| span != 1) {
+        return emit_single_ruled_row(grid, row_index, row_cells, out_row_start, out);
+    }
+    let mut tagged: Vec<(usize, Frag<'_>)> = Vec::new();
+    for &(_, col, inside) in row_cells {
+        for &frag in inside {
+            tagged.push((col, frag));
+        }
+    }
+    let flat: Vec<Frag<'_>> = tagged.iter().map(|&(_, frag)| frag).collect();
+    let visual = cluster_lines(&flat);
+    if visual.len() < 2 {
+        return emit_single_ruled_row(grid, row_index, row_cells, out_row_start, out);
+    }
+    let mut sub_rows: Vec<(Vec<Vec<Frag<'_>>>, f64, f64)> = Vec::new();
+    let mut prev_center = f64::INFINITY;
+    let mut multi_col_rows = 0_usize;
+    for line in &visual {
+        let mut by_col: Vec<Vec<Frag<'_>>> = vec![Vec::new(); cols];
+        let mut populated = 0_usize;
+        for &member in &line.members {
+            if let Some(&(col, frag)) = tagged.get(member)
+                && let Some(slot) = by_col.get_mut(col)
+            {
+                if slot.is_empty() {
+                    populated = populated.saturating_add(1);
+                }
+                slot.push(frag);
+            }
+        }
+        let gap = prev_center - line.center;
+        let flows = sub_rows.last().is_some_and(|(prev_cols, _, _)| {
+            by_col.iter().enumerate().any(|(c, next_frags)| {
+                next_frags.first().is_some_and(|next_first| {
+                    prev_cols
+                        .get(c)
+                        .and_then(|prev_frags| prev_frags.last())
+                        .is_some_and(|prev_last| flows_into(prev_last.text, next_first.text))
+                })
+            })
+        });
+        let starts_new = if sub_rows.is_empty() {
+            true
+        } else if populated >= 2 {
+            gap > 1.42_f64 * line.size && !flows
+        } else {
+            gap > 1.75_f64 * line.size && !flows
+        };
+        if starts_new {
+            if populated >= 2 {
+                multi_col_rows = multi_col_rows.saturating_add(1);
+            }
+            sub_rows.push((by_col, line.center, line.size));
+        } else if let Some((last_cols, _, _)) = sub_rows.last_mut() {
+            for (slot, mut incoming) in last_cols.iter_mut().zip(by_col) {
+                slot.append(&mut incoming);
+            }
+        }
+        prev_center = line.center;
+    }
+    if sub_rows.len() < 3 || multi_col_rows < 3 {
+        return emit_single_ruled_row(grid, row_index, row_cells, out_row_start, out);
+    }
+    let count = sub_rows.len();
+    for (offset, (cols_frags, center, size)) in sub_rows.into_iter().enumerate() {
+        let top = cols_frags
+            .iter()
+            .flatten()
+            .map(|frag| frag.y1)
+            .fold(center + size * 0.5_f64, f64::max);
+        let bottom = cols_frags
+            .iter()
+            .flatten()
+            .map(|frag| frag.y0)
+            .fold(center - size * 0.5_f64, f64::min);
+        for (col, frags_in) in cols_frags.iter().enumerate() {
+            let left = grid.xs.get(col).copied().unwrap_or(0.0_f64);
+            let right = grid.xs.get(col.saturating_add(1)).copied().unwrap_or(left);
+            out.push(Cell {
+                row: u32::try_from(out_row_start.saturating_add(offset)).unwrap_or(u32::MAX),
+                col: u32::try_from(col).unwrap_or(u32::MAX),
+                row_span: 1,
+                col_span: 1,
+                page_index: 0,
+                bbox: [left, bottom, right, top],
+                text: cell_text(frags_in),
+            });
+        }
+    }
+    count
+}
+
+fn strip_empty_edge_columns(cells: &mut Vec<Cell>, columns: &mut Vec<(f64, f64)>) {
+    while columns.len() > 2 {
+        let last_col = columns.len().saturating_sub(1);
+        let last_empty = cells.iter().all(|cell| {
+            let col = widen(cell.col);
+            let span = widen(cell.col_span);
+            if col == last_col {
+                cell.text.trim().is_empty()
+            } else {
+                col.saturating_add(span) <= last_col || span > 1
+            }
+        });
+        if !last_empty {
+            break;
+        }
+        cells.retain(|cell| widen(cell.col) != last_col);
+        for cell in cells.iter_mut() {
+            let col = widen(cell.col);
+            let span = widen(cell.col_span);
+            if col.saturating_add(span) > last_col {
+                cell.col_span = u32::try_from(last_col.saturating_sub(col).max(1)).unwrap_or(1);
+            }
+        }
+        let _: Option<(f64, f64)> = columns.pop();
+    }
+}
+
+#[inline(never)]
+fn prepend_ruled_header(
+    rest: &mut Vec<Frag<'_>>,
+    columns: &[(f64, f64)],
+    cells: &mut Vec<Cell>,
+    total_rows: &mut usize,
+    bbox: &mut [f64; 4],
+) {
+    let cols = columns.len();
+    if cols < 2 {
+        return;
+    }
+    let [gx0, _, gx1, gtop] = *bbox;
+    let mut texts = vec![String::new(); cols];
+    let mut distinct = 0_usize;
+    let mut picked: Vec<usize> = Vec::new();
+    let mut min_c = f64::INFINITY;
+    let mut max_c = f64::NEG_INFINITY;
+    let mut top = gtop;
+    let mut bottom = gtop;
+    let mut size = 0.0_f64;
+    for (idx, frag) in rest.iter().enumerate() {
+        let cx = f64::midpoint(frag.x0, frag.x1);
+        let cy = f64::midpoint(frag.y0, frag.y1);
+        if cy <= gtop
+            || cy > gtop + 2.5_f64 * frag.size.max(10.0_f64)
+            || cx < gx0 - 4.0_f64
+            || cx > gx1 + 4.0_f64
+        {
+            continue;
+        }
+        let Some(col) = columns
+            .iter()
+            .position(|&(left, right)| frag.x0 >= left - 4.0_f64 && frag.x1 <= right + 4.0_f64)
+        else {
+            return;
+        };
+        if picked.is_empty() && header_caption_like(frag.text.trim()) {
+            return;
+        }
+        min_c = min_c.min(cy);
+        max_c = max_c.max(cy);
+        size = size.max(frag.size);
+        top = top.max(frag.y1);
+        bottom = bottom.min(frag.y0);
+        append_col_text(&mut texts, col, frag.text.trim(), &mut distinct);
+        picked.push(idx);
+    }
+    if picked.len() < 2
+        || max_c - min_c > SAME_LINE * size
+        || distinct < 2
+        || distinct.saturating_mul(2) < cols
+    {
+        return;
+    }
+    prepend_header_row(cells, columns, texts, bottom, top);
+    *total_rows = total_rows.saturating_add(1);
+    bbox[3] = bbox[3].max(top);
+    let mut pos = 0_usize;
+    rest.retain(|_| {
+        let keep = !picked.contains(&pos);
+        pos = pos.saturating_add(1);
+        keep
+    });
+}
+
+#[inline(never)]
+fn convert_ruled_grid(grid: &Grid, cells: &[Vec<Frag<'_>>]) -> (Vec<Cell>, usize) {
+    let mut converted: Vec<Cell> = Vec::with_capacity(grid.cells.len());
+    let mut row_cursor = 0_usize;
+    for row in 0..grid.rows() {
+        let touches_span = grid.cells.iter().any(|shape| {
+            shape.row_span > 1 && shape.row <= row && row < shape.row.saturating_add(shape.row_span)
+        });
+        if row == 0 || touches_span {
+            for (shape, inside) in grid
+                .cells
+                .iter()
+                .zip(cells)
+                .filter(|(shape, _)| shape.row == row)
+            {
+                converted.push(Cell {
+                    row: u32::try_from(row_cursor).unwrap_or(u32::MAX),
+                    col: u32::try_from(shape.col).unwrap_or(u32::MAX),
+                    row_span: u32::try_from(shape.row_span).unwrap_or(1),
+                    col_span: u32::try_from(shape.col_span).unwrap_or(1),
+                    page_index: 0,
+                    bbox: grid.cell_rect(*shape),
+                    text: cell_text(inside),
+                });
+            }
+            row_cursor = row_cursor.saturating_add(1);
+        } else {
+            let band: Vec<(usize, usize, &[Frag<'_>])> = grid
+                .cells
+                .iter()
+                .zip(cells)
+                .filter(|(shape, _)| shape.row == row)
+                .map(|(shape, inside)| (shape.col_span, shape.col, inside.as_slice()))
+                .collect();
+            let added = expand_ruled_band(grid, row, &band, row_cursor, &mut converted);
+            row_cursor = row_cursor.saturating_add(added);
+        }
+    }
+    (converted, row_cursor)
+}
+
+#[inline(never)]
 fn ruled_tables<'data>(
     frags: &[Frag<'data>],
     rulings: &[Rule],
@@ -1244,24 +2005,35 @@ fn ruled_tables<'data>(
     let mut tables = Vec::new();
     for (grid, cells) in grids.iter().zip(members) {
         let filled = cells.iter().filter(|cell| !cell.is_empty()).count();
-        if filled < MIN_FILLED_CELLS {
+        let min_filled = if grid.cols() == 1 {
+            3
+        } else {
+            MIN_FILLED_CELLS
+        };
+        if filled < min_filled {
             rest.extend(cells.into_iter().flatten());
             continue;
         }
-        let converted: Vec<Cell> = grid
-            .cells
+        let (mut converted, mut total_rows) = convert_ruled_grid(grid, &cells);
+        if is_sparse_chart(&converted, total_rows, grid.cols()) {
+            rest.extend(cells.into_iter().flatten());
+            continue;
+        }
+        let mut columns: Vec<(f64, f64)> = grid
+            .xs
             .iter()
-            .zip(&cells)
-            .map(|(shape, inside)| Cell {
-                row: u32::try_from(shape.row).unwrap_or(u32::MAX),
-                col: u32::try_from(shape.col).unwrap_or(u32::MAX),
-                row_span: u32::try_from(shape.row_span).unwrap_or(1),
-                col_span: u32::try_from(shape.col_span).unwrap_or(1),
-                page_index: 0,
-                bbox: grid.cell_rect(*shape),
-                text: cell_text(inside),
-            })
+            .copied()
+            .zip(grid.xs.iter().copied().skip(1))
             .collect();
+        let mut bbox = grid.bounds();
+        prepend_ruled_header(
+            &mut rest,
+            &columns,
+            &mut converted,
+            &mut total_rows,
+            &mut bbox,
+        );
+        strip_empty_edge_columns(&mut converted, &mut columns);
         let styled_row = |row| {
             let mut glyphs = grid
                 .cells
@@ -1280,19 +2052,404 @@ fn ruled_tables<'data>(
             row_axis_x: false,
             last_page_index: 0,
             edges: TableEdges::default(),
-            bbox: grid.bounds(),
+            bbox,
             ruled: true,
-            rows: u32::try_from(grid.rows()).unwrap_or(u32::MAX),
-            cols: u32::try_from(grid.cols()).unwrap_or(u32::MAX),
-            columns: grid
-                .xs
-                .iter()
-                .copied()
-                .zip(grid.xs.iter().copied().skip(1))
-                .collect(),
+            rows: u32::try_from(total_rows).unwrap_or(u32::MAX),
+            cols: u32::try_from(columns.len()).unwrap_or(u32::MAX),
+            columns,
             cells: converted,
         });
     }
+    Some((rest, tables))
+}
+
+fn split_table_segments(frags: &[Frag<'_>], line: &Line) -> Vec<Segment> {
+    let mut out = Vec::new();
+    split_segments_with(frags, line, Some(TABLE_CELL_GAP), &mut out);
+    out
+}
+
+fn infer_table_columns(rows: &[Vec<Segment>]) -> Vec<(f64, f64)> {
+    let multi: Vec<&[Segment]> = rows
+        .iter()
+        .filter(|row| row.len() >= 2)
+        .map(Vec::as_slice)
+        .collect();
+    if multi.is_empty() {
+        return Vec::new();
+    }
+    let max_cols = multi.iter().map(|row| row.len()).max().unwrap_or(0);
+    let mut intervals: Vec<(f64, f64)> = Vec::new();
+    let use_max_only =
+        max_cols >= 3 && multi.iter().filter(|row| row.len() == max_cols).count() >= 1;
+    for row in &multi {
+        if use_max_only && row.len().saturating_mul(2) < max_cols {
+            continue;
+        }
+        for segment in *row {
+            intervals.push((segment.x0, segment.x1));
+        }
+    }
+    sort_total(&mut intervals, &|a, b| a.0.total_cmp(&b.0));
+    let mut columns: Vec<(f64, f64)> = Vec::new();
+    for (x0, x1) in intervals {
+        if let Some(last) = columns.last_mut()
+            && x0 <= last.1 + 1.0_f64
+        {
+            last.1 = last.1.max(x1);
+        } else {
+            columns.push((x0, x1));
+        }
+    }
+    columns
+}
+
+fn is_prose_band(frags: &[Frag<'_>], lines: &[Line], box_width: f64) -> bool {
+    let mut prev: Option<(&str, bool)> = None;
+    let mut flowing_wide = 0_usize;
+    for (idx, line) in lines.iter().enumerate() {
+        let (Some(&first_id), Some(&last_id)) = (line.members.first(), line.members.last()) else {
+            continue;
+        };
+        let (Some(first), Some(last)) = (frags.get(first_id), frags.get(last_id)) else {
+            continue;
+        };
+        if idx == 0 && header_caption_like(first.text.trim()) {
+            return true;
+        }
+        let width = last.x1 - first.x0;
+        let chars: usize = line
+            .members
+            .iter()
+            .filter_map(|&id| frags.get(id))
+            .map(|frag| frag.text.len())
+            .fold(0_usize, usize::saturating_add);
+        if let Some((upper, wide)) = prev
+            && wide
+            && flows_into(upper, first.text)
+        {
+            flowing_wide = flowing_wide.saturating_add(1);
+        }
+        prev = Some((last.text, width >= box_width * 0.72_f64 && chars >= 45));
+    }
+    flowing_wide >= 2
+}
+
+fn rule_between(ys: &[f64], upper_y: f64, lower_y: f64) -> bool {
+    ys.iter()
+        .skip(1)
+        .any(|&rule_y| rule_y < upper_y && rule_y > lower_y)
+}
+
+fn frags_in_box<'data>(frags: &[Frag<'data>], bbox: [f64; 4]) -> Vec<Frag<'data>> {
+    let [x0, y0, x1, y1] = bbox;
+    frags
+        .iter()
+        .copied()
+        .filter(|frag| {
+            let cx = f64::midpoint(frag.x0, frag.x1);
+            let cy = f64::midpoint(frag.y0, frag.y1);
+            cx >= x0 - 4.0_f64 && cx <= x1 + 4.0_f64 && cy >= y0 - 2.0_f64 && cy <= y1 + 2.0_f64
+        })
+        .collect()
+}
+
+#[inline(never)]
+fn build_single_col_booktabs(inside: &[Frag<'_>], x0: f64, x1: f64, ys: &[f64]) -> Option<Table> {
+    if ys.len() < 3 {
+        return None;
+    }
+    let (&y_top, &y_bot) = (ys.first()?, ys.last()?);
+    let mut band_cells: Vec<Cell> = Vec::new();
+    let mut non_empty = 0_usize;
+    for (band_index, pair) in ys.windows(2).enumerate() {
+        let &[top, bottom] = pair else {
+            continue;
+        };
+        let band_frags = frags_in_box(inside, [x0, bottom, x1, top]);
+        let text = cell_text(&band_frags);
+        if !text.trim().is_empty() {
+            non_empty = non_empty.saturating_add(1);
+        }
+        band_cells.push(Cell {
+            row: u32::try_from(band_index).unwrap_or(u32::MAX),
+            col: 0,
+            row_span: 1,
+            col_span: 1,
+            page_index: 0,
+            bbox: [x0, bottom, x1, top],
+            text,
+        });
+    }
+    let header_ok = band_cells.first().is_some_and(|cell| {
+        let trimmed = cell.text.trim();
+        !trimmed.is_empty() && trimmed.chars().count() <= 50 && !trimmed.ends_with('.')
+    });
+    (non_empty >= 2 && header_ok).then_some(Table {
+        page_index: 0,
+        header_emphasized: false,
+        row_axis_x: false,
+        last_page_index: 0,
+        edges: TableEdges::default(),
+        bbox: [x0, y_bot, x1, y_top],
+        ruled: true,
+        rows: u32::try_from(band_cells.len()).unwrap_or(u32::MAX),
+        cols: 1,
+        columns: vec![(x0, x1)],
+        cells: band_cells,
+    })
+}
+
+#[inline(never)]
+fn map_horizontal_line(
+    inside: &[Frag<'_>],
+    segs: &[Segment],
+    columns: &[(f64, f64)],
+    line_idx: usize,
+    rule_count: usize,
+) -> (Vec<String>, usize, bool) {
+    let cols = columns.len();
+    let mut texts = vec![String::new(); cols];
+    let mut occupied = 0_usize;
+    if let [only] = segs
+        && line_idx == 0
+        && cols == 2
+        && rule_count == 2
+        && only.bold
+        && columns
+            .iter()
+            .filter(|&&(c0, c1)| only.x1 > c0 && only.x0 < c1)
+            .count()
+            >= 2
+    {
+        if let Some(first_slot) = texts.first_mut() {
+            write_segment(inside, only, first_slot);
+        }
+        return (texts, 1, true);
+    }
+    for seg in segs {
+        if let Some(col) = column_of(columns, seg.x0, seg.x1) {
+            let mut piece = String::new();
+            write_segment(inside, seg, &mut piece);
+            append_col_text(&mut texts, col, &piece, &mut occupied);
+        } else if columns
+            .iter()
+            .filter(|&&(c0, c1)| seg.x1 > c0 && seg.x0 < c1)
+            .count()
+            >= 2
+        {
+            for (col, piece) in project_segment_tokens(inside, seg, columns) {
+                append_col_text(&mut texts, col, &piece, &mut occupied);
+            }
+        } else if let Some(col) = nearest_column(columns, f64::midpoint(seg.x0, seg.x1)) {
+            let mut piece = String::new();
+            write_segment(inside, seg, &mut piece);
+            append_col_text(&mut texts, col, &piece, &mut occupied);
+        }
+    }
+    (texts, occupied, false)
+}
+
+#[inline(never)]
+fn finalize_horizontal_table(
+    row_texts: Vec<(Vec<String>, f64, f64, bool)>,
+    columns: Vec<(f64, f64)>,
+    bbox: [f64; 4],
+) -> Option<Table> {
+    if row_texts.len() < 2 {
+        return None;
+    }
+    let cols = columns.len();
+    let total_rows = row_texts.len();
+    let [x0, _, x1, _] = bbox;
+    let mut cells: Vec<Cell> = Vec::with_capacity(total_rows.saturating_mul(cols));
+    for (row_idx, (texts, top, bottom, spanning)) in row_texts.into_iter().enumerate() {
+        if spanning {
+            let text = texts.into_iter().next().unwrap_or_default();
+            cells.push(Cell {
+                row: u32::try_from(row_idx).unwrap_or(u32::MAX),
+                col: 0,
+                row_span: 1,
+                col_span: u32::try_from(cols).unwrap_or(1),
+                page_index: 0,
+                bbox: [x0, bottom, x1, top],
+                text,
+            });
+            continue;
+        }
+        for (col_idx, (&(left, right), text)) in columns.iter().zip(texts).enumerate() {
+            cells.push(Cell {
+                row: u32::try_from(row_idx).unwrap_or(u32::MAX),
+                col: u32::try_from(col_idx).unwrap_or(u32::MAX),
+                row_span: 1,
+                col_span: 1,
+                page_index: 0,
+                bbox: [left, bottom, right, top],
+                text,
+            });
+        }
+    }
+    let valid = !(is_list(&cells, cols)
+        || prose_columns(&cells, cols)
+        || is_toc(&cells, cols)
+        || is_sparse_chart(&cells, total_rows, cols));
+    let header_has_word = cells
+        .iter()
+        .take_while(|cell| cell.row == 0)
+        .any(|cell| has_word(&cell.text));
+    let filled = cells
+        .iter()
+        .filter(|cell| !cell.text.trim().is_empty())
+        .count();
+    let fill_ok = if cols >= 3 {
+        filled.saturating_mul(2) >= cells.len()
+    } else {
+        filled.saturating_mul(20) >= cells.len().saturating_mul(9)
+    };
+    (valid && header_has_word && fill_ok).then_some(Table {
+        page_index: 0,
+        header_emphasized: false,
+        row_axis_x: false,
+        last_page_index: 0,
+        edges: TableEdges::default(),
+        bbox,
+        ruled: true,
+        rows: u32::try_from(total_rows).unwrap_or(u32::MAX),
+        cols: u32::try_from(cols).unwrap_or(u32::MAX),
+        columns,
+        cells,
+    })
+}
+
+#[inline(never)]
+fn build_horizontal_table(frags: &[Frag<'_>], x0: f64, x1: f64, ys: &[f64]) -> Option<Table> {
+    let (&y_top, &y_bot) = (ys.first()?, ys.last()?);
+    let inside = frags_in_box(frags, [x0, y_bot, x1, y_top]);
+    if inside.is_empty() {
+        return None;
+    }
+    let lines = cluster_lines(&inside);
+    if lines.len() < 2 || is_prose_band(&inside, &lines, x1 - x0) {
+        return None;
+    }
+    let seg_lines: Vec<Vec<Segment>> = lines
+        .iter()
+        .map(|line| split_table_segments(&inside, line))
+        .collect();
+    let columns = infer_table_columns(&seg_lines);
+    if columns.len() < 2 {
+        return build_single_col_booktabs(&inside, x0, x1, ys);
+    }
+    let mut row_texts: Vec<(Vec<String>, f64, f64, bool)> = Vec::new();
+    let mut prev_center = f64::INFINITY;
+    for (line_idx, (line, segs)) in lines.iter().zip(&seg_lines).enumerate() {
+        let (texts, occupied, spanning_title) =
+            map_horizontal_line(&inside, segs, &columns, line_idx, ys.len());
+        let separated = prev_center.is_finite() && rule_between(ys, prev_center, line.center);
+        let gap = prev_center - line.center;
+        let in_header_band = ys.get(1).is_some_and(|&mid| line.center > mid);
+        let wraps_previous = !row_texts.is_empty()
+            && !separated
+            && !spanning_title
+            && occupied == 1
+            && gap <= 1.45_f64 * line.size
+            && (in_header_band
+                || row_texts
+                    .last()
+                    .is_some_and(|(prev_cols, _, _, prev_span)| {
+                        !*prev_span
+                            && texts.iter().enumerate().any(|(c, txt)| {
+                                !txt.is_empty()
+                                    && prev_cols.get(c).is_some_and(|prior| {
+                                        !prior.is_empty() && flows_into(prior, txt)
+                                    })
+                            })
+                    }));
+        let line_top = segs
+            .iter()
+            .map(|seg| seg.y1)
+            .fold(line.center + line.size * 0.5_f64, f64::max);
+        let line_bot = segs
+            .iter()
+            .map(|seg| seg.y0)
+            .fold(line.center - line.size * 0.5_f64, f64::min);
+        if wraps_previous && let Some((prev_cols, _, prev_bot, _)) = row_texts.last_mut() {
+            for (slot, piece) in prev_cols.iter_mut().zip(texts) {
+                if !piece.is_empty() {
+                    if !slot.is_empty() {
+                        slot.push('\n');
+                    }
+                    slot.push_str(&piece);
+                }
+            }
+            *prev_bot = prev_bot.min(line_bot);
+        } else {
+            row_texts.push((texts, line_top, line_bot, spanning_title));
+        }
+        prev_center = line.center;
+    }
+    finalize_horizontal_table(row_texts, columns, [x0, y_bot, x1, y_top])
+}
+
+#[inline(never)]
+fn horizontal_tables<'data>(
+    frags: &[Frag<'data>],
+    rulings: &[Rule],
+    excluded: &[[f64; 4]],
+) -> Option<(Vec<Frag<'data>>, Vec<Table>)> {
+    let groups = horizontal_rule_groups(rulings, excluded);
+    if groups.is_empty() {
+        return None;
+    }
+    let mut tables: Vec<Table> = Vec::new();
+    let mut consumed_boxes: Vec<[f64; 4]> = Vec::new();
+    for group in groups {
+        let mut span_start = 0_usize;
+        let len = group.ys.len();
+        let mut idx = 0_usize;
+        while idx.saturating_add(1) < len {
+            let (Some(&top), Some(&bot)) = (group.ys.get(idx), group.ys.get(idx.saturating_add(1)))
+            else {
+                break;
+            };
+            let band_frags = frags_in_box(frags, [group.x0, bot, group.x1, top]);
+            let band_lines = cluster_lines(&band_frags);
+            let bad = band_lines.is_empty()
+                || is_prose_band(&band_frags, &band_lines, group.x1 - group.x0);
+            if bad {
+                if idx > span_start
+                    && let Some(sub_ys) = group.ys.get(span_start..=idx)
+                    && let Some(table) = build_horizontal_table(frags, group.x0, group.x1, sub_ys)
+                {
+                    consumed_boxes.push(table.bbox);
+                    tables.push(table);
+                }
+                span_start = idx.saturating_add(1);
+            }
+            idx = idx.saturating_add(1);
+        }
+        if len > span_start.saturating_add(1)
+            && let Some(sub_ys) = group.ys.get(span_start..len)
+            && let Some(table) = build_horizontal_table(frags, group.x0, group.x1, sub_ys)
+        {
+            consumed_boxes.push(table.bbox);
+            tables.push(table);
+        }
+    }
+    if tables.is_empty() {
+        return None;
+    }
+    let rest: Vec<Frag<'data>> = frags
+        .iter()
+        .copied()
+        .filter(|frag| {
+            let cx = f64::midpoint(frag.x0, frag.x1);
+            let cy = f64::midpoint(frag.y0, frag.y1);
+            !consumed_boxes.iter().any(|&[x0, y0, x1, y1]| {
+                cx >= x0 - 4.0_f64 && cx <= x1 + 4.0_f64 && cy >= y0 - 2.0_f64 && cy <= y1 + 2.0_f64
+            })
+        })
+        .collect();
     Some((rest, tables))
 }
 
@@ -1322,10 +2479,17 @@ fn link_at(links: &[LinkRect], frag: &Frag<'_>) -> Option<usize> {
         .map(|(_, index)| *index)
 }
 
-fn push_md_line(items: &mut Vec<MdItem>, line: MdLine) {
+fn push_md_line(items: &mut Vec<MdItem>, line: MdLine, span: MergeSpan) {
+    let allow_wide = matches!(span, MergeSpan::Wide);
+    let trailing_page = allow_wide && page_number_value(line.text.trim()).is_some();
     if let Some(MdItem::Line(last)) = items.last_mut()
         && (last.center - line.center).abs() <= SAME_LINE * last.size.min(line.size)
         && line.x0 >= last.x1
+        && (trailing_page
+            || (allow_wide
+                && similar_size(last.size, line.size)
+                && line.x0 - last.x1 <= 3.5_f64 * last.size.max(line.size))
+            || line.x0 - last.x1 <= 1.5_f64 * last.size.min(line.size))
     {
         last.x1 = line.x1;
         last.size = last.size.max(line.size);
@@ -1421,11 +2585,20 @@ fn emit(
             continue;
         }
         if view.mode.markdown {
-            for &segment_index in &block.segments {
+            let merge_first = previous.is_some_and(|before| {
+                before.table.is_none() && before.segments.len() == 1 && block.segments.len() == 1
+            });
+            for (row, &segment_index) in block.segments.iter().enumerate() {
                 if let Some(segment) = view.segments.get(segment_index) {
+                    let span = if row == 0 && merge_first {
+                        MergeSpan::Wide
+                    } else {
+                        MergeSpan::Narrow
+                    };
                     push_md_line(
                         &mut out.md,
                         md_line(view.frags, segment, view.extent, view.links),
+                        span,
                     );
                 }
             }
@@ -1467,6 +2640,7 @@ fn footnote_cut(blocks: &[Block], segments: &[Segment], order: &[usize], limit: 
     order.len().saturating_sub(trailing)
 }
 
+#[inline(never)]
 fn flow_region(
     frags: &[Frag<'_>],
     lines: &[Line],
@@ -1549,6 +2723,7 @@ fn flow_region(
     }
 }
 
+#[inline(never)]
 fn layout_pool(frags: &[Frag<'_>], rulings: &[Rule], context: Context<'_>, out: &mut PoolOut) {
     if frags.is_empty() {
         return;
@@ -1558,10 +2733,18 @@ fn layout_pool(frags: &[Frag<'_>], rulings: &[Rule], context: Context<'_>, out: 
     } else {
         ruled_tables(frags, rulings)
     };
-    let (owned, mut tables) = match ruled {
+    let (mut owned, mut tables) = match ruled {
         Some((rest, tables)) => (Some(rest), tables),
         None => (None, Vec::new()),
     };
+    if !rulings.is_empty() && (context.mode.aligned || !context.mode.text) {
+        let excluded: Vec<[f64; 4]> = tables.iter().map(|table| table.bbox).collect();
+        let current = owned.as_deref().unwrap_or(frags);
+        if let Some((rest, mut hor_tables)) = horizontal_tables(current, rulings, &excluded) {
+            owned = Some(rest);
+            tables.append(&mut hor_tables);
+        }
+    }
     let free: &[Frag<'_>] = owned.as_deref().unwrap_or(frags);
     let lines = cluster_lines(free);
     let rects: Vec<[f64; 4]> = tables.iter().map(|table| table.bbox).collect();
@@ -1573,7 +2756,26 @@ fn layout_pool(frags: &[Frag<'_>], rulings: &[Rule], context: Context<'_>, out: 
         Some(found) => {
             let limit = FOOTNOTE_SIZE * dominant_size(free);
             let mut late = PoolOut::default();
-            let count = found.len();
+            let spans_y: Vec<(f64, f64)> = found
+                .iter()
+                .map(|region| {
+                    let mut low = f64::INFINITY;
+                    let mut high = f64::NEG_INFINITY;
+                    for &index in &region.frags {
+                        if let Some(frag) = free.get(index) {
+                            low = low.min(frag.y0);
+                            high = high.max(frag.y1);
+                        }
+                    }
+                    for &index in &region.tables {
+                        if let Some(&[_, y0, _, y1]) = rects.get(index) {
+                            low = low.min(y0);
+                            high = high.max(y1);
+                        }
+                    }
+                    (low, high)
+                })
+                .collect();
             for (position, region) in found.into_iter().enumerate() {
                 let local: Vec<Frag<'_>> = region
                     .frags
@@ -1582,7 +2784,11 @@ fn layout_pool(frags: &[Frag<'_>], rulings: &[Rule], context: Context<'_>, out: 
                     .copied()
                     .collect();
                 let local_lines = cluster_lines(&local);
-                let deferred = (position.saturating_add(1) < count).then_some((limit, &mut late));
+                let side_by_side = spans_y
+                    .get(position)
+                    .zip(spans_y.get(position.saturating_add(1)))
+                    .is_some_and(|(&(low, _), &(_, next_high))| low < next_high);
+                let deferred = side_by_side.then_some((limit, &mut late));
                 flow_region(
                     &local,
                     &local_lines,
@@ -1654,10 +2860,10 @@ pub(crate) fn running_key(text: &str) -> String {
     key
 }
 
+#[inline(never)]
 fn running_keys(pages: &[Vec<(Band, &str)>], recurring: Recurring) -> RunningKeys {
-    let mut counts: HashMap<(bool, String), Recurrence> = HashMap::new();
+    let mut entries: Vec<((bool, String), usize, String)> = Vec::new();
     for (position, page) in pages.iter().enumerate() {
-        let mut seen: HashSet<(bool, String)> = HashSet::new();
         for &(band, text) in page {
             let top = match band {
                 Band::Free => continue,
@@ -1668,37 +2874,40 @@ fn running_keys(pages: &[Vec<(Band, &str)>], recurring: Recurring) -> RunningKey
             if key.is_empty() {
                 continue;
             }
-            if seen.insert((top, key.clone())) {
-                let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-                let entry = counts.entry((top, key)).or_insert_with(|| Recurrence {
-                    count: 0,
-                    first: position,
-                    digits: digits.clone(),
-                    varying: false,
-                });
-                entry.count = entry.count.saturating_add(1);
-                entry.varying |= entry.digits != digits;
-            }
+            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+            entries.push(((top, key), position, digits));
         }
     }
-    counts
-        .into_iter()
-        .filter(|(_, found)| {
-            found.count >= recurring.min_pages.min(pages.len())
-                && found.count >= 2
-                && found.count.saturating_mul(recurring.share) >= pages.len()
-        })
-        .map(|(key, found)| {
-            (
-                key,
-                if found.varying {
-                    usize::MAX
-                } else {
-                    found.first
-                },
-            )
-        })
-        .collect()
+    sort_total(&mut entries, &|left, right| {
+        left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1))
+    });
+    let mut out: RunningKeys = Vec::new();
+    let mut start = 0_usize;
+    while let Some((key, first_pos, first_digits)) = entries.get(start) {
+        let mut end = start.saturating_add(1);
+        let mut count = 1_usize;
+        let mut last = *first_pos;
+        let mut varying = false;
+        while let Some((next_key, pos, digits)) = entries.get(end) {
+            if next_key != key {
+                break;
+            }
+            if *pos != last {
+                last = *pos;
+                count = count.saturating_add(1);
+                varying |= digits != first_digits;
+            }
+            end = end.saturating_add(1);
+        }
+        if count >= recurring.min_pages.min(pages.len())
+            && count >= 2
+            && count.saturating_mul(recurring.share) >= pages.len()
+        {
+            out.push((key.clone(), if varying { usize::MAX } else { *first_pos }));
+        }
+        start = end;
+    }
+    out
 }
 
 fn assemble(pieces: &[Piece], dropped: &RunningKeys, position: usize) -> String {
@@ -1741,13 +2950,36 @@ pub(crate) fn prose_layout(content: &PageContent, page: &Page, links: &[LinkInfo
     page_layout(
         content,
         page.info.rotate,
-        Some(page.info.crop_box),
+        Some(page.info.visible_box()),
         mode,
         &boxes,
     )
     .md
 }
 
+fn visible_rulings(rulings: &[Ruling], visible_box: Option<[f64; 4]>, turns: usize) -> Vec<Rule> {
+    rulings
+        .iter()
+        .filter(|ruling| {
+            visible_box.is_none_or(|[cx0, cy0, cx1, cy1]| {
+                let rx0 = ruling.x0.min(ruling.x1);
+                let rx1 = ruling.x0.max(ruling.x1);
+                let ry0 = ruling.y0.min(ruling.y1);
+                let ry1 = ruling.y0.max(ruling.y1);
+                rx1 >= cx0 - 1.0_f64
+                    && rx0 <= cx1 + 1.0_f64
+                    && ry1 >= cy0 - 1.0_f64
+                    && ry0 <= cy1 + 1.0_f64
+            })
+        })
+        .map(|ruling| {
+            let [x0, y0, x1, y1] = turn_rect(turns, [ruling.x0, ruling.y0, ruling.x1, ruling.y1]);
+            Rule { x0, x1, y0, y1 }
+        })
+        .collect()
+}
+
+#[inline(never)]
 fn page_layout(
     content: &PageContent,
     rotate: i32,
@@ -1759,10 +2991,17 @@ fn page_layout(
     let mut pools: [Vec<Frag<'_>>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     let mut weights = [0_usize; 4];
     let rulings = content.rulings.as_slice();
+    let visible_box = extent.filter(|&[x0, y0, x1, y1]| x1 > x0 && y1 > y0);
     for run in &content.runs {
         let text = content.text_of(run);
         if text.is_empty() || !run.direction.0.is_finite() || !run.direction.1.is_finite() {
             continue;
+        }
+        if let Some([cx0, cy0, cx1, cy1]) = visible_box {
+            let [x0, y0, x1, y1] = run.rect;
+            if x0.max(x1) <= cx0 || x0.min(x1) >= cx1 || y0.max(y1) <= cy0 || y0.min(y1) >= cy1 {
+                continue;
+            }
         }
         let visible = turn(page, run.direction.0, run.direction.1);
         let quarter = quarter_of(visible);
@@ -1795,7 +3034,7 @@ fn page_layout(
     let mut ranking: Vec<usize> = (0..4)
         .filter(|&quarter| weights.get(quarter).copied().unwrap_or(0) > 0)
         .collect();
-    sort_unstable_with(&mut ranking, &|&a, &b| {
+    sort_total(&mut ranking, &|&a, &b| {
         weights
             .get(b)
             .copied()
@@ -1809,14 +3048,7 @@ fn page_layout(
             continue;
         };
         let turns = (page.saturating_add(quarter)) & 3;
-        let ruled_lines: Vec<Rule> = rulings
-            .iter()
-            .map(|ruling| {
-                let [x0, y0, x1, y1] =
-                    turn_rect(turns, [ruling.x0, ruling.y0, ruling.x1, ruling.y1]);
-                Rule { x0, x1, y0, y1 }
-            })
-            .collect();
+        let ruled_lines = visible_rulings(rulings, visible_box, turns);
         let pool_extent = extent
             .filter(|_| rank == 0)
             .map(|rect| turn_rect(turns, rect));
@@ -1830,6 +3062,13 @@ fn page_layout(
             links: &turned,
             mode,
         };
+        if rank == 0 && !pool.is_empty() {
+            let chars = pool
+                .iter()
+                .map(|frag| frag.text.len())
+                .fold(0_usize, usize::saturating_add);
+            layout.body_sample = (dominant_size(pool), chars);
+        }
         layout_pool(pool, &ruled_lines, pool_context, &mut sink);
         if !layout.md.is_empty() && !sink.md.is_empty() {
             layout.md.push(MdItem::Break);
@@ -1901,7 +3140,7 @@ fn single_page(
             let mut layout = page_layout(
                 &content,
                 page.info.rotate,
-                Some(page.info.crop_box),
+                Some(page.info.visible_box()),
                 mode,
                 links,
             );
@@ -2008,7 +3247,7 @@ pub fn opened_text(
             TEXT_RECURRING,
         )
     } else {
-        HashMap::new()
+        Vec::new()
     };
     let mut texts: Vec<String> = Vec::with_capacity(layouts.len());
     let mut total_bytes = 0_usize;
@@ -2038,25 +3277,44 @@ const fn at_page_edge(index: usize, len: usize) -> bool {
     index < FURNITURE_BLOCKS || index.saturating_add(FURNITURE_BLOCKS) >= len
 }
 
+#[inline(never)]
 fn drop_furniture(pages: &mut [Vec<MdBlock>], heights: &[f64]) {
-    let mut recurring: HashMap<FurnitureKey, (usize, usize)> = HashMap::new();
+    let mut entries: Vec<(FurnitureKey, usize)> = Vec::new();
     for (position, blocks) in pages.iter().enumerate() {
         let height = heights.get(position).copied().unwrap_or(0.0_f64);
-        let mut seen: HashSet<FurnitureKey> = HashSet::new();
         for (index, block) in blocks.iter().enumerate() {
-            if !at_page_edge(index, blocks.len()) {
-                continue;
-            }
-            if let Some(key) = furniture_key(block, height)
-                && seen.insert(key.clone())
+            if at_page_edge(index, blocks.len())
+                && let Some(key) = furniture_key(block, height)
             {
-                let entry = recurring.entry(key).or_insert((position, 0));
-                entry.1 = entry.1.saturating_add(1);
+                entries.push((key, position));
             }
         }
     }
+    sort_total(&mut entries, &|left, right| {
+        left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1))
+    });
     let threshold = FURNITURE_MIN_PAGES.max(pages.len().checked_div(FURNITURE_SHARE).unwrap_or(0));
-    recurring.retain(|_, &mut (_, count)| count >= threshold);
+    let mut recurring: Vec<(FurnitureKey, usize)> = Vec::new();
+    let mut start = 0_usize;
+    while let Some((key, first)) = entries.get(start) {
+        let mut end = start.saturating_add(1);
+        let mut count = 1_usize;
+        let mut last = *first;
+        while let Some((next_key, pos)) = entries.get(end) {
+            if next_key != key {
+                break;
+            }
+            if *pos != last {
+                last = *pos;
+                count = count.saturating_add(1);
+            }
+            end = end.saturating_add(1);
+        }
+        if count >= threshold {
+            recurring.push((key.clone(), *first));
+        }
+        start = end;
+    }
     if recurring.is_empty() {
         return;
     }
@@ -2069,8 +3327,13 @@ fn drop_furniture(pages: &mut [Vec<MdBlock>], heights: &[f64]) {
             index = index.saturating_add(1);
             !(edge
                 && furniture_key(block, height)
-                    .and_then(|key| recurring.get(&key))
-                    .is_some_and(|&(first, _)| first != position))
+                    .and_then(|key| {
+                        let found = recurring
+                            .binary_search_by(|(entry, _)| entry.cmp(&key))
+                            .ok()?;
+                        recurring.get(found)
+                    })
+                    .is_some_and(|&(_, first)| first != position))
         });
     }
 }
@@ -2078,9 +3341,7 @@ fn drop_furniture(pages: &mut [Vec<MdBlock>], heights: &[f64]) {
 fn is_dropped(dropped: &RunningKeys, band: Band, text: &str, position: usize) -> bool {
     band != Band::Free
         && !dropped.is_empty()
-        && dropped
-            .get(&(band == Band::Top, running_key(text)))
-            .is_some_and(|&first| first != position)
+        && lookup_running(dropped, band, &running_key(text)).is_some_and(|first| first != position)
 }
 
 fn continuation_tables(
@@ -2092,7 +3353,7 @@ fn continuation_tables(
         block.table_index().is_some()
             || band == Band::Free
             || running.is_empty()
-            || !running.contains_key(&(band == Band::Top, running_key(block.plain())))
+            || lookup_running(running, band, &running_key(block.plain())).is_none()
     });
     let first = content.next();
     let last = content.next_back().or(first);
@@ -2125,7 +3386,7 @@ fn merge_tables(
             TEXT_RECURRING,
         )
     } else {
-        HashMap::new()
+        Vec::new()
     };
     let mut previous: Option<(usize, usize)> = None;
     for (position, blocks) in pages.iter().enumerate() {
@@ -2187,27 +3448,42 @@ fn merged_document_tables(
         }
         layouts.push(layout);
     }
-    let metrics = document_metrics(layouts.iter().map(|layout| layout.md.as_slice()));
+    let slices: Vec<&[MdItem]> = layouts.iter().map(|layout| layout.md.as_slice()).collect();
+    let metrics = document_metrics(&slices);
     let blocks: Vec<_> = layouts
         .iter()
         .map(|layout| page_blocks(&layout.md, None, metrics, &Words::default()))
         .collect();
     merge_tables(&mut layouts, &blocks, running);
-    Ok(layouts
-        .into_iter()
-        .flat_map(|layout| layout.tables)
-        .filter(|table| table.rows != 0)
-        .collect())
+    let mut out = Vec::new();
+    for layout in layouts {
+        for table in layout.tables {
+            if table.rows != 0 {
+                out.push(table);
+            }
+        }
+    }
+    Ok(out)
 }
 
+#[inline(never)]
 fn markdown_pages(
     layouts: &mut [PageLayout],
     links: &[LinkInfo],
     options: TextOptions,
     limits: &Limits,
 ) -> Outcome<Vec<String>> {
-    let metrics = document_metrics(layouts.iter().map(|layout| layout.md.as_slice()));
-    let words = Words::collect(layouts.iter().map(|layout| layout.md.as_slice()));
+    let slices: Vec<&[MdItem]> = layouts.iter().map(|layout| layout.md.as_slice()).collect();
+    let mut metrics = document_metrics(&slices);
+    let words = Words::collect(&slices);
+    let all_samples: Vec<(f64, usize)> = layouts
+        .iter()
+        .map(|layout| layout.body_sample)
+        .filter(|entry| entry.1 > 0)
+        .collect();
+    if !all_samples.is_empty() {
+        metrics.cap_body(body_size(all_samples));
+    }
     let mut pages: Vec<Vec<MdBlock>> = layouts
         .iter_mut()
         .map(|layout| {
@@ -2380,7 +3656,7 @@ mod tests {
             text: true,
         };
         let layout = page_layout(&content, rotate, None, mode, &[]);
-        assemble(&layout.pieces, &HashMap::new(), 0)
+        assemble(&layout.pieces, &Vec::new(), 0)
     }
 
     fn run(x: f64, baseline: f64, width: f64, text: &str) -> Piece {
@@ -2456,15 +3732,11 @@ mod tests {
             segment(50.0, 90.0, 700.0, SIZE),
         ];
         let ranges = [(0, 2), (2, 3), (3, 4)];
-        let line_at = |index: usize| {
-            let &(start, end) = ranges.get(index)?;
-            segments.get(start..end)
-        };
         let mut wrapped = vec![vec![0, 1], vec![2]];
-        truncate_unmappable(&mut wrapped, &columns, line_at);
+        truncate_unmappable(&mut wrapped, &columns, &segments, &ranges);
         assert_eq!(wrapped, [vec![0]]);
         let mut split = vec![vec![0], vec![1, 2]];
-        truncate_unmappable(&mut split, &columns, line_at);
+        truncate_unmappable(&mut split, &columns, &segments, &ranges);
         assert_eq!(split, [vec![0]]);
     }
 
@@ -2797,13 +4069,13 @@ mod tests {
 #[cfg(test)]
 mod structure_tests {
     use super::*;
-    use crate::num::usize_to_f64;
     use crate::test_pdf::build;
     use crate::test_pdf::stream_object;
     use crate::test_pdf::{PageSpec, Shuffle, bold, document, grid, page, rule, text};
     use core::fmt::Write as _;
     use core::hint::black_box;
     use proptest::prelude::*;
+    use std::collections::HashMap;
 
     const PLAIN: TextOptions = TextOptions {
         markdown: false,
@@ -3260,7 +4532,7 @@ mod structure_tests {
         assert_eq!(tables[0].cells.len(), 9);
         assert_eq!(cell(&tables[0], 2, 0).text, "Areia");
         let markdown = pages_of(&bytes, MARKDOWN);
-        assert!(markdown[0].ends_with("| Areia | 4 | 32,00 |\n\n**Observacoes**"));
+        assert!(markdown[0].ends_with("| Areia | 4 | 32,00 |\n\n## Observacoes"));
         let mut large = borderless(
             &[
                 ("Item", "Qtd", "Valor"),
@@ -3289,6 +4561,51 @@ mod structure_tests {
         );
         let pages = pages_of(&bytes, PLAIN);
         assert!(pages[0].ends_with("Areia 8,00\n\nInformacoes Adicionais"));
+    }
+
+    #[test]
+    fn horizontal_fill_in_tables_tocs_and_off_page_text_are_handled() {
+        let mut fill_in = String::new();
+        fill_in.push_str(&rule(56.0, 652.0, 282.0, 652.0));
+        fill_in.push_str(&rule(56.0, 554.0, 282.0, 554.0));
+        fill_in.push_str(&bold(60.0, 636.0, 9.0, "Added cation"));
+        fill_in.push_str(&bold(140.0, 636.0, 9.0, "Settling Rate"));
+        for (idx, ion) in ["K+", "Na+", "Ca2+", "Al3+"].into_iter().enumerate() {
+            fill_in.push_str(&text(60.0, 616.0 - usize_to_f64(idx) * 16.0, 9.0, ion));
+        }
+        let fill_tables = tables_of(&document(&[page(fill_in)], &[]));
+        assert_eq!(fill_tables.len(), 1);
+        assert_eq!((fill_tables[0].rows, fill_tables[0].cols), (5, 2));
+        assert_eq!(cell(&fill_tables[0], 1, 0).text, "K+");
+        assert_eq!(cell(&fill_tables[0], 1, 1).text, "");
+
+        let mut toc = String::new();
+        for (idx, (title, pg)) in [
+            ("Introduction", "1"),
+            ("1. Methods", "5"),
+            ("2. Results", "12"),
+            ("3. Discussion", "24"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let baseline = 700.0_f64 - usize_to_f64(idx) * 16.0_f64;
+            toc.push_str(&text(56.0, baseline, 10.0, title));
+            toc.push_str(&text(360.0, baseline, 10.0, pg));
+        }
+        assert_eq!(tables_of(&document(&[page(toc)], &[])).len(), 0);
+
+        let mut cropped = String::new();
+        for idx in 0_usize..5_usize {
+            let baseline = 700.0_f64 - usize_to_f64(idx) * 14.0_f64;
+            cropped.push_str(&text(56.0, baseline, 10.0, "Visible chapter prose line"));
+            cropped.push_str(&text(650.0, baseline, 10.0, "Off page spread content"));
+        }
+        let cropped_bytes = document(&[page(cropped)], &[]);
+        assert_eq!(tables_of(&cropped_bytes).len(), 0);
+        let cropped_md = pages_of(&cropped_bytes, MARKDOWN);
+        assert!(cropped_md[0].contains("Visible chapter prose"));
+        assert!(!cropped_md[0].contains("Off page spread"));
     }
 
     #[test]

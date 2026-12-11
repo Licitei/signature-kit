@@ -5,9 +5,9 @@ use crate::layout::{Band, prose_layout, running_key};
 use crate::markdown::{
     MdBlock, MdItem, Words, book_blocks, book_furniture, book_seam, document_metrics, render_page,
 };
+use crate::num::sort_total;
 use crate::text::{Capture, Reposition, Session, interpret_content};
 use core::ops::Range;
-use std::collections::{HashMap, HashSet};
 
 pub(crate) const WINDOW: usize = 128;
 const PARAGRAPH_BREAK: &str = "\n\n";
@@ -43,7 +43,7 @@ struct BookPage {
 
 struct Book<'callbacks, 'limits> {
     drafts: Vec<PageDraft>,
-    furniture: HashSet<FurnitureKey>,
+    furniture: Vec<FurnitureKey>,
     limits: &'limits Limits,
     nonempty: usize,
     observe: &'callbacks mut dyn FnMut(Phase),
@@ -134,14 +134,19 @@ impl Book<'_, '_> {
             draft.items.retain(|item| {
                 furniture_key(item).is_none_or(|key| {
                     key.1 != "#"
-                        && !found.contains(&key)
-                        && !(partial && self.furniture.contains(&key))
+                        && found.binary_search(&key).is_err()
+                        && !(partial && self.furniture.binary_search(&key).is_ok())
                 })
             });
         }
         self.furniture = found;
-        let metrics = document_metrics(self.drafts.iter().map(|draft| draft.items.as_slice()));
-        let words = Words::collect(self.drafts.iter().map(|draft| draft.items.as_slice()));
+        let slices: Vec<&[MdItem]> = self
+            .drafts
+            .iter()
+            .map(|draft| draft.items.as_slice())
+            .collect();
+        let metrics = document_metrics(&slices);
+        let words = Words::collect(&slices);
         let pages: Vec<BookPage> = self
             .drafts
             .drain(..)
@@ -176,7 +181,7 @@ impl Book<'_, '_> {
     ) -> Book<'callbacks, 'limits> {
         Book {
             drafts: Vec::with_capacity(WINDOW),
-            furniture: HashSet::new(),
+            furniture: Vec::new(),
             limits,
             nonempty: 0,
             observe,
@@ -217,23 +222,38 @@ fn furniture_key(item: &MdItem) -> Option<FurnitureKey> {
     Some((band == Band::Top, running_key(&text)))
 }
 
-fn running_book_keys(drafts: &[PageDraft]) -> HashSet<FurnitureKey> {
-    let mut counts = HashMap::new();
+fn running_book_keys(drafts: &[PageDraft]) -> Vec<FurnitureKey> {
+    let mut entries: Vec<(FurnitureKey, usize)> = Vec::new();
     for (index, page) in drafts.iter().enumerate() {
         for key in page.items.iter().filter_map(furniture_key) {
-            let (last, count) = counts.entry(key).or_insert((usize::MAX, 0_usize));
-            if *last != index {
-                *last = index;
-                *count = count.saturating_add(1);
-            }
+            entries.push((key, index));
         }
     }
-    counts
-        .into_iter()
-        .filter_map(|(key, (_, hits))| {
-            (hits >= 2 && hits.saturating_mul(2) >= drafts.len()).then_some(key)
-        })
-        .collect()
+    sort_total(&mut entries, &|left, right| {
+        left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1))
+    });
+    let mut out = Vec::new();
+    let mut start = 0_usize;
+    while let Some((key, _)) = entries.get(start) {
+        let mut end = start.saturating_add(1);
+        let mut hits = 1_usize;
+        let mut last_page = entries.get(start).map_or(usize::MAX, |entry| entry.1);
+        while let Some((next_key, page)) = entries.get(end) {
+            if next_key != key {
+                break;
+            }
+            if *page != last_page {
+                last_page = *page;
+                hits = hits.saturating_add(1);
+            }
+            end = end.saturating_add(1);
+        }
+        if hits >= 2 && hits.saturating_mul(2) >= drafts.len() {
+            out.push(key.clone());
+        }
+        start = end;
+    }
+    out
 }
 
 /// Produces Markdown fragments for a zero-based, half-open page range.
