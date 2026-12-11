@@ -64,6 +64,7 @@ import type {
   A1OpenInput,
   A1SessionBinding,
   DocumentOpenOptions,
+  DocumentsExportZipOptions,
   InstanceId,
   PdfInspection,
   PdfRenderInput,
@@ -71,6 +72,9 @@ import type {
   PdfTransformResult,
   PdfViewport,
   RevisionRef,
+  ZipExportEntry,
+  ZipExtractedEntry,
+  ZipLimits,
 } from "./rpc.js";
 import { withQueueTiming } from "./telemetry.js";
 import { copiedBytes, isArrayBufferBytes, joinBytes, recordCopy } from "./bytes.js";
@@ -108,6 +112,10 @@ export class Documents extends Context.Service<
     readonly validate: (revision: RevisionRef) => Effect.Effect<void, LocalError>;
     readonly digest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
     readonly export: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+    readonly exportZip: (
+      entries: ReadonlyArray<ZipExportEntry>,
+      options?: DocumentsExportZipOptions,
+    ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
     readonly release: (handle: Handle) => Effect.Effect<void, LocalError>;
   }
 >()("@signature-kit/engine/Documents") {}
@@ -285,6 +293,41 @@ const documentsLayer = (instanceId: InstanceId) =>
           const materialized = materialize(parts);
           if (materialized.kind !== undefined) yield* recordCopy(materialized.kind, byteLength);
           return materialized.bytes;
+        }),
+        exportZip: Effect.fn("local.documents.exportZip")(function* (entries, options) {
+          if (core === undefined) return yield* new LocalError({ code: "operationUnavailable" });
+          const resolved = yield* Effect.forEach(entries, (entry) =>
+            load(entry.handle).pipe(
+              Effect.map(({ parts, byteLength }) => ({
+                name: entry.name,
+                parts,
+                byteLength,
+                compression: entry.compression,
+              })),
+            ),
+          );
+          const totalBytes = resolved.reduce((sum, item) => sum + item.byteLength, 0);
+          yield* Effect.annotateCurrentSpan("byteLength", totalBytes);
+          const backend = yield* core.pipe(
+            Effect.mapError(
+              ({ code, zipCode }) =>
+                new LocalError({
+                  code: "zipCreateFailed",
+                  pdfCode: code,
+                  ...(zipCode === undefined ? {} : { zipCode }),
+                }),
+            ),
+          );
+          return yield* backend.zipCreate(resolved, options).pipe(
+            Effect.mapError(
+              ({ code, zipCode }) =>
+                new LocalError({
+                  code: "zipCreateFailed",
+                  pdfCode: code,
+                  ...(zipCode === undefined ? {} : { zipCode }),
+                }),
+            ),
+          );
         }),
         release: Effect.fn("local.documents.release")(function* (handle) {
           if (!handle.startsWith(prefix)) return yield* new LocalError({ code: "staleHandle" });
@@ -567,6 +610,10 @@ export class PdfEngine extends Context.Service<
       { readonly list: PdfCoreDisplayList; readonly viewport: PdfViewport },
       LocalError
     >;
+    readonly extractZip: (
+      bytes: Uint8Array,
+      limits?: ZipLimits,
+    ) => Effect.Effect<ReadonlyArray<ZipExtractedEntry>, LocalError>;
   }
 >()("@signature-kit/engine/PdfEngine") {}
 
@@ -864,6 +911,30 @@ export const pdfEngineLayer = Layer.effectContext(
           },
           (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.renderPage")),
         ),
+        extractZip: Effect.fn("local.zip.extract")(function* (bytes, limits) {
+          yield* Effect.annotateCurrentSpan("byteLength", bytes.byteLength);
+          const backend = yield* useTools.pipe(
+            Effect.catchTag("PdfCoreError", ({ code, zipCode }) =>
+              Effect.fail(
+                new LocalError({
+                  code: "zipExtractFailed",
+                  pdfCode: code,
+                  ...(zipCode === undefined ? {} : { zipCode }),
+                }),
+              ),
+            ),
+          );
+          return yield* backend.zipExtract(bytes, limits).pipe(
+            Effect.mapError(
+              ({ code, zipCode }) =>
+                new LocalError({
+                  code: "zipExtractFailed",
+                  pdfCode: code,
+                  ...(zipCode === undefined ? {} : { zipCode }),
+                }),
+            ),
+          );
+        }),
       }),
     ).pipe(
       Context.add(

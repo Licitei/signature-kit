@@ -27,5 +27,5 @@ pub use read::{ZipArchive, ZipEntryMeta, ZipLimits, read_zip, read_zip_with_limi
 pub use time::DosDateTime;
 pub use write::{
     CompressionMethod, CompressionMode, ZipEntryInput, ZipWriteOptions, ZipWriter, write_zip,
-    write_zip_with_options,
+    write_zip_borrowed, write_zip_with_deflater, write_zip_with_options,
 };

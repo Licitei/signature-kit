@@ -13,7 +13,16 @@ import {
   markDecodedDocument,
   markDecodedOptions,
 } from "./composition/schemas.js";
-import { A1Profile, Count, Handle, LocalError, PageIndex, RevisionRef } from "./rpc-signing.js";
+import {
+  A1Profile,
+  Count,
+  Handle,
+  LocalError,
+  PageIndex,
+  RevisionRef,
+  ZipExtractedEntrySchema,
+  ZipLimitsSchema,
+} from "./rpc-signing.js";
 import {
   PdfCorePrepareSignatureRequestSchema,
   PdfCoreRevisionChangesSchema,
@@ -227,6 +236,12 @@ export const PdfComposeInputSchema = Schema.Struct({
 );
 export type PdfComposeInput = typeof PdfComposeInputSchema.Type;
 
+export const ZipExtractInputSchema = Schema.Struct({
+  bytes: Transferable.Uint8Array,
+  limits: Schema.optional(ZipLimitsSchema),
+});
+export type ZipExtractInput = (typeof ZipExtractInputSchema)["Type"];
+
 export const ToolsRpcs = RpcGroup.make(
   Rpc.make("PdfCompose", {
     payload: PdfComposeInputSchema,
@@ -267,5 +282,10 @@ export const ToolsRpcs = RpcGroup.make(
     payload: { revision: RevisionRef, options: ValidationOptionsSchema },
     success: ValidationReport,
     error: Schema.Union([LocalError, ValidationError]),
+  }),
+  Rpc.make("ZipExtract", {
+    payload: ZipExtractInputSchema,
+    success: Schema.Array(ZipExtractedEntrySchema),
+    error: LocalError,
   }),
 );

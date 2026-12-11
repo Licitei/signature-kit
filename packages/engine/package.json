@@ -264,6 +264,7 @@
           "{workspaceRoot}/crates/x509/**/*",
           "{workspaceRoot}/crates/cms/**/*",
           "{workspaceRoot}/crates/pkcs12/**/*",
+          "{workspaceRoot}/crates/zip/**/*",
           "{projectRoot}/assets/fonts/**/*",
           "{projectRoot}/scripts/build-compose-fonts.ts"
         ],

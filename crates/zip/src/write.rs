@@ -1,7 +1,7 @@
 use crate::crc32::crc32;
 use crate::error::{ZipError, ZipErrorCode, ZipResult};
 use crate::flate::deflate_raw;
-use crate::path::{DEFAULT_MAX_SANITIZED_NAME_BYTES, EntryNameDeduplicator};
+use crate::path::{DEFAULT_MAX_SANITIZED_NAME_BYTES, EntryNameDeduplicator, rfind_ascii};
 use crate::time::DosDateTime;
 use alloc::borrow::Cow;
 
@@ -35,10 +35,8 @@ const Z64_CD_UNCOMP: u8 = 1 << 1;
 const Z64_CD_COMP: u8 = 1 << 2;
 const Z64_CD_OFFSET: u8 = 1 << 3;
 
-const ALREADY_COMPRESSED_EXTENSIONS: &[&str] = &[
-    "pdf", "jpg", "jpeg", "png", "webp", "gif", "zip", "gz", "bz2", "xz", "zst", "7z", "rar",
-    "mp4", "mp3", "woff", "woff2", "p12", "pfx",
-];
+const ALREADY_COMPRESSED_EXTENSIONS: &str =
+    "|pdf|jpg|jpeg|png|webp|gif|zip|gz|bz2|xz|zst|7z|rar|mp4|mp3|woff|woff2|p12|pfx|";
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
@@ -288,28 +286,49 @@ impl<'data> ZipWriter<'data> {
     }
 }
 
-fn checked_add_u64(left: u64, right: u64) -> ZipResult<u64> {
-    left.checked_add(right).ok_or_else(|| {
+fn add_u64(acc: &mut u64, delta: u64) -> ZipResult<()> {
+    *acc = acc.checked_add(delta).ok_or_else(|| {
         ZipError::new(
             ZipErrorCode::ArchiveTooLarge,
             "archive byte size overflows u64",
         )
-    })
+    })?;
+    Ok(())
+}
+
+fn add_usize(acc: &mut u64, delta: usize) -> ZipResult<()> {
+    add_u64(acc, u64_from_usize(delta)?)
 }
 
 fn is_already_compressed_name(name: &str) -> bool {
-    let file_name = name.rfind('/').map_or(name, |index| {
+    let file_name = rfind_ascii(name, b'/').map_or(name, |index| {
         name.get(index.saturating_add(1)..).unwrap_or(name)
     });
-    let Some(dot_index) = file_name.rfind('.') else {
+    let Some(dot_index) = rfind_ascii(file_name, b'.') else {
         return false;
     };
     let ext = file_name
         .get(dot_index.saturating_add(1)..)
-        .unwrap_or_default();
-    ALREADY_COMPRESSED_EXTENSIONS
-        .iter()
-        .any(|known| ext.eq_ignore_ascii_case(known))
+        .unwrap_or_default()
+        .as_bytes();
+    if ext.is_empty() {
+        return false;
+    }
+    let table = ALREADY_COMPRESSED_EXTENSIONS.as_bytes();
+    let mut start = 1_usize;
+    let mut pos = 1_usize;
+    while pos < table.len() {
+        if table.get(pos).copied() == Some(b'|') {
+            if let Some(known) = table.get(start..pos)
+                && ext.eq_ignore_ascii_case(known)
+            {
+                return true;
+            }
+            start = pos.saturating_add(1);
+        }
+        pos = pos.saturating_add(1);
+    }
+    false
 }
 
 pub(crate) const fn needs_zip64_eocd(
@@ -328,11 +347,33 @@ pub(crate) const fn needs_zip64_u32(value: u64, policy: Zip64Policy) -> bool {
     matches!(policy, Zip64Policy::Force) || value >= ZIP64_U32_THRESHOLD
 }
 
-fn select_payload<'data>(
+fn put_u16(buf: &mut [u8], at: usize, value: u16) {
+    if let Some(slot) = buf.get_mut(at..at.saturating_add(2)) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+fn put_u32(buf: &mut [u8], at: usize, value: u32) {
+    if let Some(slot) = buf.get_mut(at..at.saturating_add(4)) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+fn put_u64(buf: &mut [u8], at: usize, value: u64) {
+    if let Some(slot) = buf.get_mut(at..at.saturating_add(8)) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+fn select_payload<'data, F>(
     name: &str,
     raw: &'data [u8],
     mode: CompressionMode,
-) -> (CompressionMethod, EntryPayload<'data>) {
+    deflater: &mut F,
+) -> (CompressionMethod, EntryPayload<'data>)
+where
+    F: FnMut(&[u8]) -> Vec<u8>,
+{
     let try_deflate = match mode {
         CompressionMode::Store => false,
         CompressionMode::Deflate => true,
@@ -341,7 +382,7 @@ fn select_payload<'data>(
     if !try_deflate || raw.is_empty() {
         return (CompressionMethod::Store, EntryPayload::Borrowed(raw));
     }
-    let compressed = deflate_raw(raw);
+    let compressed = deflater(raw);
     if compressed.len() < raw.len() {
         (CompressionMethod::Deflate, EntryPayload::Owned(compressed))
     } else {
@@ -401,37 +442,44 @@ fn write_central_directory_header(out: &mut Vec<u8>, item: &PreparedEntry<'_>) -
         u32::try_from(item.local_header_offset).unwrap_or(ZIP64_U32_SENTINEL)
     };
 
-    out.extend_from_slice(&CDFH_SIGNATURE.to_le_bytes());
-    out.extend_from_slice(&version_made_by.to_le_bytes());
-    out.extend_from_slice(&version.to_le_bytes());
-    out.extend_from_slice(&FLAG_UTF8.to_le_bytes());
-    out.extend_from_slice(&item.method.method_id().to_le_bytes());
-    out.extend_from_slice(&item.modified.dos_time().to_le_bytes());
-    out.extend_from_slice(&item.modified.dos_date().to_le_bytes());
-    out.extend_from_slice(&item.crc32.to_le_bytes());
-    out.extend_from_slice(&comp_32.to_le_bytes());
-    out.extend_from_slice(&uncomp_32.to_le_bytes());
-    out.extend_from_slice(&name_len.to_le_bytes());
-    out.extend_from_slice(&extra_len.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&EXTERNAL_FILE_ATTRS.to_le_bytes());
-    out.extend_from_slice(&offset_32.to_le_bytes());
+    let mut header = [0_u8; CDFH_FIXED_SIZE];
+    put_u32(&mut header, 0, CDFH_SIGNATURE);
+    put_u16(&mut header, 4, version_made_by);
+    put_u16(&mut header, 6, version);
+    put_u16(&mut header, 8, FLAG_UTF8);
+    put_u16(&mut header, 10, item.method.method_id());
+    put_u16(&mut header, 12, item.modified.dos_time());
+    put_u16(&mut header, 14, item.modified.dos_date());
+    put_u32(&mut header, 16, item.crc32);
+    put_u32(&mut header, 20, comp_32);
+    put_u32(&mut header, 24, uncomp_32);
+    put_u16(&mut header, 28, name_len);
+    put_u16(&mut header, 30, extra_len);
+    put_u32(&mut header, 38, EXTERNAL_FILE_ATTRS);
+    put_u32(&mut header, 42, offset_32);
+    out.extend_from_slice(&header);
     out.extend_from_slice(item.name.as_bytes());
 
     if item.cd_uses_zip64() {
+        let mut extra = [0_u8; 28];
         let data_size = extra_len.saturating_sub(4);
-        out.extend_from_slice(&ZIP64_EXTRA_ID.to_le_bytes());
-        out.extend_from_slice(&data_size.to_le_bytes());
+        put_u16(&mut extra, 0, ZIP64_EXTRA_ID);
+        put_u16(&mut extra, 2, data_size);
+        let mut cursor = 4_usize;
         if item.has_flag(Z64_CD_UNCOMP) {
-            out.extend_from_slice(&item.uncompressed_size.to_le_bytes());
+            put_u64(&mut extra, cursor, item.uncompressed_size);
+            cursor = cursor.saturating_add(8);
         }
         if item.has_flag(Z64_CD_COMP) {
-            out.extend_from_slice(&item.compressed_size.to_le_bytes());
+            put_u64(&mut extra, cursor, item.compressed_size);
+            cursor = cursor.saturating_add(8);
         }
         if item.has_flag(Z64_CD_OFFSET) {
-            out.extend_from_slice(&item.local_header_offset.to_le_bytes());
+            put_u64(&mut extra, cursor, item.local_header_offset);
+            cursor = cursor.saturating_add(8);
+        }
+        if let Some(slice) = extra.get(..cursor) {
+            out.extend_from_slice(slice);
         }
     }
     Ok(())
@@ -461,14 +509,13 @@ fn write_eocd(
         u32::try_from(cd_offset).unwrap_or(ZIP64_U32_SENTINEL)
     };
 
-    out.extend_from_slice(&EOCD_SIGNATURE.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&entries_16.to_le_bytes());
-    out.extend_from_slice(&entries_16.to_le_bytes());
-    out.extend_from_slice(&cd_size_32.to_le_bytes());
-    out.extend_from_slice(&cd_offset_32.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
+    let mut eocd = [0_u8; EOCD_FIXED_SIZE];
+    put_u32(&mut eocd, 0, EOCD_SIGNATURE);
+    put_u16(&mut eocd, 8, entries_16);
+    put_u16(&mut eocd, 10, entries_16);
+    put_u32(&mut eocd, 12, cd_size_32);
+    put_u32(&mut eocd, 16, cd_offset_32);
+    out.extend_from_slice(&eocd);
 }
 
 fn write_local_file_header(out: &mut Vec<u8>, item: &PreparedEntry<'_>) -> ZipResult<()> {
@@ -491,24 +538,28 @@ fn write_local_file_header(out: &mut Vec<u8>, item: &PreparedEntry<'_>) -> ZipRe
         u32::try_from(item.uncompressed_size).unwrap_or(ZIP64_U32_SENTINEL)
     };
 
-    out.extend_from_slice(&LFH_SIGNATURE.to_le_bytes());
-    out.extend_from_slice(&version.to_le_bytes());
-    out.extend_from_slice(&FLAG_UTF8.to_le_bytes());
-    out.extend_from_slice(&item.method.method_id().to_le_bytes());
-    out.extend_from_slice(&item.modified.dos_time().to_le_bytes());
-    out.extend_from_slice(&item.modified.dos_date().to_le_bytes());
-    out.extend_from_slice(&item.crc32.to_le_bytes());
-    out.extend_from_slice(&comp_32.to_le_bytes());
-    out.extend_from_slice(&uncomp_32.to_le_bytes());
-    out.extend_from_slice(&name_len.to_le_bytes());
-    out.extend_from_slice(&extra_len.to_le_bytes());
+    let mut header = [0_u8; LFH_FIXED_SIZE];
+    put_u32(&mut header, 0, LFH_SIGNATURE);
+    put_u16(&mut header, 4, version);
+    put_u16(&mut header, 6, FLAG_UTF8);
+    put_u16(&mut header, 8, item.method.method_id());
+    put_u16(&mut header, 10, item.modified.dos_time());
+    put_u16(&mut header, 12, item.modified.dos_date());
+    put_u32(&mut header, 14, item.crc32);
+    put_u32(&mut header, 18, comp_32);
+    put_u32(&mut header, 22, uncomp_32);
+    put_u16(&mut header, 26, name_len);
+    put_u16(&mut header, 28, extra_len);
+    out.extend_from_slice(&header);
     out.extend_from_slice(item.name.as_bytes());
 
     if lfh_zip64 {
-        out.extend_from_slice(&ZIP64_EXTRA_ID.to_le_bytes());
-        out.extend_from_slice(&16_u16.to_le_bytes());
-        out.extend_from_slice(&item.uncompressed_size.to_le_bytes());
-        out.extend_from_slice(&item.compressed_size.to_le_bytes());
+        let mut extra = [0_u8; 20];
+        put_u16(&mut extra, 0, ZIP64_EXTRA_ID);
+        put_u16(&mut extra, 2, 16);
+        put_u64(&mut extra, 4, item.uncompressed_size);
+        put_u64(&mut extra, 12, item.compressed_size);
+        out.extend_from_slice(&extra);
     }
     Ok(())
 }
@@ -527,25 +578,55 @@ pub fn write_zip(entries: &[ZipEntryInput<'_>]) -> ZipResult<Vec<u8>> {
     clippy::missing_inline_in_public_items,
     reason = "internal crate error contract is ZipResult"
 )]
-pub fn write_zip_with_options(
-    entries: &[ZipEntryInput<'_>],
+pub fn write_zip_borrowed<F>(
+    entries: &[(&str, &[u8], Option<CompressionMode>)],
     options: ZipWriteOptions,
-) -> ZipResult<Vec<u8>> {
+    deflater: F,
+) -> ZipResult<Vec<u8>>
+where
+    F: FnMut(&[u8]) -> Vec<u8>,
+{
+    write_zip_iter(
+        entries
+            .iter()
+            .map(|&(name, data, compression)| (name, data, compression, None)),
+        entries.len(),
+        options,
+        deflater,
+    )
+}
+
+fn write_zip_iter<'data, I, F>(
+    entries: I,
+    entry_hint: usize,
+    options: ZipWriteOptions,
+    mut deflater: F,
+) -> ZipResult<Vec<u8>>
+where
+    I: Iterator<
+        Item = (
+            &'data str,
+            &'data [u8],
+            Option<CompressionMode>,
+            Option<DosDateTime>,
+        ),
+    >,
+    F: FnMut(&[u8]) -> Vec<u8>,
+{
     let policy = if options.force_zip64 {
         Zip64Policy::Force
     } else {
         Zip64Policy::Auto
     };
     let mut deduplicator = EntryNameDeduplicator::with_max_bytes(options.max_name_bytes);
-    let mut prepared: Vec<PreparedEntry<'_>> = Vec::with_capacity(entries.len());
+    let mut prepared: Vec<PreparedEntry<'data>> = Vec::with_capacity(entry_hint);
     let mut offset = 0_u64;
     let mut cd_size = 0_u64;
 
-    for entry in entries {
-        let name = deduplicator.next_name(entry.name());
-        let raw = entry.data();
-        let mode = entry.compression.unwrap_or(options.default_compression);
-        let (method, payload) = select_payload(&name, raw, mode);
+    for (raw_name, raw, compression, modified) in entries {
+        let name = deduplicator.next_name(raw_name);
+        let mode = compression.unwrap_or(options.default_compression);
+        let (method, payload) = select_payload(&name, raw, mode, &mut deflater);
         let checksum = crc32(raw);
         let uncompressed_size = u64_from_usize(raw.len())?;
         let compressed_size = u64_from_usize(payload.as_slice().len())?;
@@ -569,30 +650,27 @@ pub fn write_zip_with_options(
             crc32: checksum,
             local_header_offset: offset,
             method,
-            modified: entry.modified.unwrap_or(options.modified),
+            modified: modified.unwrap_or(options.modified),
             name,
             payload,
             uncompressed_size,
             zip64_mask,
         };
 
-        let lfh_len = checked_add_u64(
-            u64_from_usize(LFH_FIXED_SIZE)?,
-            checked_add_u64(
-                u64_from_usize(item.name.len())?,
-                u64_from_usize(item.lfh_extra_len())?,
-            )?,
+        add_usize(
+            &mut offset,
+            LFH_FIXED_SIZE
+                .saturating_add(item.name.len())
+                .saturating_add(item.lfh_extra_len()),
         )?;
-        offset = checked_add_u64(offset, checked_add_u64(lfh_len, item.compressed_size)?)?;
+        add_u64(&mut offset, item.compressed_size)?;
 
-        let cd_entry_len = checked_add_u64(
-            u64_from_usize(CDFH_FIXED_SIZE)?,
-            checked_add_u64(
-                u64_from_usize(item.name.len())?,
-                u64_from_usize(item.cd_extra_len())?,
-            )?,
+        add_usize(
+            &mut cd_size,
+            CDFH_FIXED_SIZE
+                .saturating_add(item.name.len())
+                .saturating_add(item.cd_extra_len()),
         )?;
-        cd_size = checked_add_u64(cd_size, cd_entry_len)?;
         prepared.push(item);
     }
 
@@ -600,15 +678,15 @@ pub fn write_zip_with_options(
     let entry_count_u64 = u64_from_usize(prepared.len())?;
     let write_zip64_eocd = needs_zip64_eocd(entry_count_u64, cd_size, cd_offset, policy);
     let eocd_overhead = if write_zip64_eocd {
-        u64_from_usize(
-            ZIP64_EOCD_SIZE
-                .saturating_add(ZIP64_LOCATOR_SIZE)
-                .saturating_add(EOCD_FIXED_SIZE),
-        )?
+        ZIP64_EOCD_SIZE
+            .saturating_add(ZIP64_LOCATOR_SIZE)
+            .saturating_add(EOCD_FIXED_SIZE)
     } else {
-        u64_from_usize(EOCD_FIXED_SIZE)?
+        EOCD_FIXED_SIZE
     };
-    let total_bytes_u64 = checked_add_u64(checked_add_u64(cd_offset, cd_size)?, eocd_overhead)?;
+    let mut total_bytes_u64 = cd_offset;
+    add_u64(&mut total_bytes_u64, cd_size)?;
+    add_usize(&mut total_bytes_u64, eocd_overhead)?;
     let total_bytes = usize_from_u64(total_bytes_u64)?;
 
     let mut out = Vec::with_capacity(total_bytes);
@@ -623,7 +701,8 @@ pub fn write_zip_with_options(
     }
 
     if write_zip64_eocd {
-        let zip64_eocd_offset = checked_add_u64(cd_offset, cd_size)?;
+        let mut zip64_eocd_offset = cd_offset;
+        add_u64(&mut zip64_eocd_offset, cd_size)?;
         write_zip64_eocd_and_locator(
             &mut out,
             entry_count_u64,
@@ -638,6 +717,46 @@ pub fn write_zip_with_options(
     Ok(out)
 }
 
+#[expect(
+    clippy::missing_errors_doc,
+    clippy::missing_inline_in_public_items,
+    reason = "internal crate error contract is ZipResult"
+)]
+pub fn write_zip_with_deflater<F>(
+    entries: &[ZipEntryInput<'_>],
+    options: ZipWriteOptions,
+    deflater: F,
+) -> ZipResult<Vec<u8>>
+where
+    F: FnMut(&[u8]) -> Vec<u8>,
+{
+    write_zip_iter(
+        entries.iter().map(|entry| {
+            (
+                entry.name(),
+                entry.data(),
+                entry.compression,
+                entry.modified,
+            )
+        }),
+        entries.len(),
+        options,
+        deflater,
+    )
+}
+
+#[expect(
+    clippy::missing_errors_doc,
+    clippy::missing_inline_in_public_items,
+    reason = "internal crate error contract is ZipResult"
+)]
+pub fn write_zip_with_options(
+    entries: &[ZipEntryInput<'_>],
+    options: ZipWriteOptions,
+) -> ZipResult<Vec<u8>> {
+    write_zip_with_deflater(entries, options, deflate_raw)
+}
+
 fn write_zip64_eocd_and_locator(
     out: &mut Vec<u8>,
     entry_count: u64,
@@ -646,19 +765,21 @@ fn write_zip64_eocd_and_locator(
     zip64_eocd_offset: u64,
 ) {
     let version_made_by = UNIX_HOST_OS | VERSION_ZIP64;
-    out.extend_from_slice(&ZIP64_EOCD_SIGNATURE.to_le_bytes());
-    out.extend_from_slice(&ZIP64_EOCD_BODY_SIZE.to_le_bytes());
-    out.extend_from_slice(&version_made_by.to_le_bytes());
-    out.extend_from_slice(&VERSION_ZIP64.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&entry_count.to_le_bytes());
-    out.extend_from_slice(&entry_count.to_le_bytes());
-    out.extend_from_slice(&cd_size.to_le_bytes());
-    out.extend_from_slice(&cd_offset.to_le_bytes());
-
-    out.extend_from_slice(&ZIP64_LOCATOR_SIGNATURE.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&zip64_eocd_offset.to_le_bytes());
-    out.extend_from_slice(&1_u32.to_le_bytes());
+    let mut record = [0_u8; ZIP64_EOCD_SIZE + ZIP64_LOCATOR_SIZE];
+    put_u32(&mut record, 0, ZIP64_EOCD_SIGNATURE);
+    put_u64(&mut record, 4, ZIP64_EOCD_BODY_SIZE);
+    put_u16(&mut record, 12, version_made_by);
+    put_u16(&mut record, 14, VERSION_ZIP64);
+    put_u64(&mut record, 24, entry_count);
+    put_u64(&mut record, 32, entry_count);
+    put_u64(&mut record, 40, cd_size);
+    put_u64(&mut record, 48, cd_offset);
+    put_u32(&mut record, ZIP64_EOCD_SIZE, ZIP64_LOCATOR_SIGNATURE);
+    put_u64(
+        &mut record,
+        ZIP64_EOCD_SIZE.saturating_add(8),
+        zip64_eocd_offset,
+    );
+    put_u32(&mut record, ZIP64_EOCD_SIZE.saturating_add(16), 1);
+    out.extend_from_slice(&record);
 }

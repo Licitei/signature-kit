@@ -165,6 +165,9 @@ export const PdfSigningExportsSchema = Schema.Struct({
   pdf_core_revision_complete: Schema.declare(isSignaturesFunction, {
     identifier: "pdf_core_revision_complete",
   }),
+  pdf_core_zip_create: Schema.optional(
+    Schema.declare(isBufferFunction, { identifier: "pdf_core_zip_create" }),
+  ),
 });
 export type PdfSigningExports = typeof PdfSigningExportsSchema.Type;
 
@@ -240,6 +243,9 @@ export const PdfCoreExportsSchema = Schema.Struct({
   ),
   pdf_core_lazy_trim: Schema.optional(
     Schema.declare(isLazyTrimFunction, { identifier: "pdf_core_lazy_trim" }),
+  ),
+  pdf_core_zip_extract: Schema.optional(
+    Schema.declare(isBufferFunction, { identifier: "pdf_core_zip_extract" }),
   ),
 });
 export type PdfCoreExports = (typeof PdfCoreExportsSchema)["Type"];

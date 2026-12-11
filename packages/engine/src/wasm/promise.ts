@@ -109,6 +109,8 @@ const toClient = (core: PdfCoreService): PdfCoreClient => ({
   fontMetrics: (...args) => run(core.fontMetrics(...args)),
   pngSize: (...args) => run(core.pngSize(...args)),
   renderPages: (...args) => run(core.renderPages(...args)),
+  zipCreate: (...args) => run(core.zipCreate(...args)),
+  zipExtract: (...args) => run(core.zipExtract(...args)),
 });
 
 export const createPdfCoreClient = (module: WebAssembly.Module): Promise<PdfCoreClient> =>

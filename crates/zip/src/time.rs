@@ -41,8 +41,10 @@ impl DosDateTime {
     )]
     pub fn from_unix_timestamp(unix_seconds: i64) -> Self {
         let clamped = unix_seconds.clamp(UNIX_1980_01_01, UNIX_2107_12_31_23_59_58);
-        let days = clamped.div_euclid(SECONDS_PER_DAY);
-        let secs_of_day = clamped.rem_euclid(SECONDS_PER_DAY);
+        let clamped_u64 = u64::try_from(clamped).unwrap_or(0);
+        let secs_per_day = u64::try_from(SECONDS_PER_DAY).unwrap_or(86_400);
+        let days = u32::try_from(clamped_u64.div_euclid(secs_per_day)).unwrap_or(0);
+        let secs_of_day = u32::try_from(clamped_u64.rem_euclid(secs_per_day)).unwrap_or(0);
         let (year, month, day) = civil_from_days(days);
         let hour = u8::try_from(secs_of_day.div_euclid(3_600)).unwrap_or(0);
         let rem_hour = secs_of_day.rem_euclid(3_600);
@@ -81,7 +83,7 @@ impl Default for DosDateTime {
     }
 }
 
-fn civil_from_days(days_since_epoch: i64) -> (u16, u8, u8) {
+fn civil_from_days(days_since_epoch: u32) -> (u16, u8, u8) {
     let shifted = days_since_epoch.saturating_add(719_468);
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted.rem_euclid(146_097);
@@ -101,7 +103,7 @@ fn civil_from_days(days_since_epoch: i64) -> (u16, u8, u8) {
         .saturating_mul(5)
         .saturating_add(2)
         .div_euclid(153);
-    let day_i64 = day_of_year
+    let day_u32 = day_of_year
         .saturating_sub(
             march_month
                 .saturating_mul(153)
@@ -109,20 +111,20 @@ fn civil_from_days(days_since_epoch: i64) -> (u16, u8, u8) {
                 .div_euclid(5),
         )
         .saturating_add(1);
-    let month_i64 = if march_month < 10 {
+    let month_u32 = if march_month < 10 {
         march_month.saturating_add(3)
     } else {
         march_month.saturating_sub(9)
     };
-    let year_i64 = if month_i64 <= 2 {
+    let year_u32 = if month_u32 <= 2 {
         base_year.saturating_add(1)
     } else {
         base_year
     };
     (
-        u16::try_from(year_i64).unwrap_or(MIN_YEAR),
-        u8::try_from(month_i64).unwrap_or(1),
-        u8::try_from(day_i64).unwrap_or(1),
+        u16::try_from(year_u32).unwrap_or(MIN_YEAR),
+        u8::try_from(month_u32).unwrap_or(1),
+        u8::try_from(day_u32).unwrap_or(1),
     )
 }
 

@@ -62,6 +62,10 @@ use signature_kit_pdf_core::write::{Packing, Widgets, create, merge};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::{book, book_index};
 
+#[cfg(feature = "tools")]
+use crate::zip::ZipExtractOutput;
+use crate::zip::{self, ZipCreateOutput};
+
 const MAGIC: u32 = 0x4346_4450;
 const VERSION: u32 = 3;
 const HEADER_LEN: usize = 32;
@@ -177,6 +181,12 @@ const FIND_OCCURRENCE_SHIFT: u32 = 8;
 const SPLIT_MAGIC: u32 = 0x5453_4450;
 #[cfg(feature = "tools")]
 const SPLIT_VERSION: u32 = 2;
+pub(crate) const ZIP_CREATE_MAGIC: u32 = 0x5A43_4450;
+pub(crate) const ZIP_CREATE_VERSION: u32 = 1;
+#[cfg(feature = "tools")]
+pub(crate) const ZIP_EXTRACT_MAGIC: u32 = 0x5A58_4450;
+#[cfg(feature = "tools")]
+pub(crate) const ZIP_EXTRACT_VERSION: u32 = 1;
 
 #[cfg(feature = "tools")]
 type MergeRequest<'data> = (Vec<&'data [u8]>, Vec<Option<Vec<u32>>>);
@@ -2251,6 +2261,102 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
     }))
 }
 
+fn encode_zip_error(magic: u32, version: u32, code: &str, message: &str) -> Outcome<Writer> {
+    let capacity = 20_usize
+        .saturating_add(code.len())
+        .saturating_add(message.len());
+    let mut out = Writer::with_capacity(capacity);
+    out.u32(magic);
+    out.u32(version);
+    out.u32(1);
+    sized_bytes(&mut out, code.as_bytes())?;
+    sized_bytes(&mut out, message.as_bytes())?;
+    out.done()
+}
+
+fn encode_zip_create(output: &ZipCreateOutput) -> Outcome<Writer> {
+    match output {
+        ZipCreateOutput::Ok(bytes) => {
+            let mut out = Writer::with_capacity(16_usize.saturating_add(bytes.len()));
+            out.u32(ZIP_CREATE_MAGIC);
+            out.u32(ZIP_CREATE_VERSION);
+            out.u32(0);
+            sized_bytes(&mut out, bytes)?;
+            out.done()
+        }
+        ZipCreateOutput::ZipError(error) => {
+            #[cfg(feature = "tools")]
+            let code = error.code().as_str();
+            #[cfg(not(feature = "tools"))]
+            let code = "zip.ARCHIVE_TOO_LARGE";
+            encode_zip_error(ZIP_CREATE_MAGIC, ZIP_CREATE_VERSION, code, error.message())
+        }
+    }
+}
+
+/// # Safety
+///
+/// `req_ptr` must satisfy [`view`] for `req_len` until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_zip_create(req_ptr: *const u8, req_len: usize) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let request = unsafe { view(req_ptr, req_len) };
+    finish(request.and_then(|bytes| {
+        let output = zip::create(bytes)?;
+        encode_zip_create(&output)
+    }))
+}
+
+#[cfg(feature = "tools")]
+fn encode_zip_extract(output: &ZipExtractOutput) -> Outcome<Writer> {
+    match output {
+        ZipExtractOutput::Ok(entries) => {
+            let payload = entries.iter().fold(16_usize, |total, entry| {
+                total
+                    .saturating_add(24)
+                    .saturating_add(entry.name.len())
+                    .saturating_add(entry.bytes.len())
+            });
+            let mut out = Writer::with_capacity(payload);
+            out.u32(ZIP_EXTRACT_MAGIC);
+            out.u32(ZIP_EXTRACT_VERSION);
+            out.u32(0);
+            out.u32(len32(entries.len())?);
+            for entry in entries {
+                sized_bytes(&mut out, entry.name.as_bytes())?;
+                out.u32(entry.method);
+                out.u32(entry.crc32);
+                out.u64(entry.uncompressed_size);
+                sized_bytes(&mut out, &entry.bytes)?;
+            }
+            out.done()
+        }
+        ZipExtractOutput::ZipError(error) => encode_zip_error(
+            ZIP_EXTRACT_MAGIC,
+            ZIP_EXTRACT_VERSION,
+            error.code().as_str(),
+            error.message(),
+        ),
+    }
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// `req_ptr` must satisfy [`view`] for `req_len` until the call returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_zip_extract(
+    req_ptr: *const u8,
+    req_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let request = unsafe { view(req_ptr, req_len) };
+    finish(request.and_then(|bytes| {
+        let output = zip::extract(bytes)?;
+        encode_zip_extract(&output)
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2333,6 +2439,18 @@ mod tests {
         cols: u32,
         page_index: u32,
         rows: u32,
+    }
+
+    #[cfg(feature = "tools")]
+    #[derive(Default)]
+    struct ZipExtractArgs {
+        flags: u32,
+        max_entries: u32,
+        max_entry_bytes: u64,
+        max_path_bytes: u32,
+        max_ratio: u64,
+        max_total_bytes: u64,
+        ratio_threshold: u64,
     }
 
     fn decode_graphics(reader: &mut Reader<'_>) -> Vec<PageGraphics> {
@@ -3206,5 +3324,309 @@ mod tests {
         let failed = call_entry(render_at_two, &bytes, FLAG_PAGE_INDEXES, &[7]);
         assert_eq!(failed.status, u32::from(FailureCode::PageOutOfRange));
         release(&failed);
+    }
+
+    fn call_buffer_fn(
+        entry: unsafe extern "C" fn(*const u8, usize) -> *mut u8,
+        bytes: &[u8],
+    ) -> Block {
+        let input = pdf_core_alloc(bytes.len());
+        assert!(!input.is_null());
+        // SAFETY: `input` holds `bytes.len()` writable bytes and does not overlap `bytes`.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), input, bytes.len()) };
+        // SAFETY: `input` was allocated above with `bytes.len()` bytes.
+        let result = unsafe { entry(input, bytes.len()) };
+        // SAFETY: `input` came from `pdf_core_alloc` with `bytes.len()` bytes.
+        unsafe { pdf_core_free(input, bytes.len()) };
+        adopt(result)
+    }
+
+    fn encode_zip_create_request(
+        entries: &[(&str, &[u8], u32)],
+        timestamp: Option<i64>,
+        default_compression: u32,
+    ) -> Vec<u8> {
+        let mut req = Vec::new();
+        req.extend_from_slice(&ZIP_CREATE_MAGIC.to_le_bytes());
+        req.extend_from_slice(&ZIP_CREATE_VERSION.to_le_bytes());
+        let flags = u32::from(timestamp.is_some());
+        req.extend_from_slice(&flags.to_le_bytes());
+        req.extend_from_slice(&timestamp.unwrap_or(0).to_le_bytes());
+        req.extend_from_slice(&default_compression.to_le_bytes());
+        req.extend_from_slice(&u32::try_from(entries.len()).unwrap().to_le_bytes());
+        for (name, data, compression) in entries {
+            req.extend_from_slice(&compression.to_le_bytes());
+            req.extend_from_slice(&u32::try_from(name.len()).unwrap().to_le_bytes());
+            req.extend_from_slice(name.as_bytes());
+            req.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+            req.extend_from_slice(data);
+        }
+        req
+    }
+
+    #[cfg(feature = "tools")]
+    fn encode_zip_extract_request(zip_bytes: &[u8], args: &ZipExtractArgs) -> Vec<u8> {
+        let mut req = Vec::new();
+        req.extend_from_slice(&ZIP_EXTRACT_MAGIC.to_le_bytes());
+        req.extend_from_slice(&ZIP_EXTRACT_VERSION.to_le_bytes());
+        req.extend_from_slice(&args.flags.to_le_bytes());
+        req.extend_from_slice(&args.max_entries.to_le_bytes());
+        req.extend_from_slice(&args.max_path_bytes.to_le_bytes());
+        req.extend_from_slice(&args.max_entry_bytes.to_le_bytes());
+        req.extend_from_slice(&args.max_total_bytes.to_le_bytes());
+        req.extend_from_slice(&args.max_ratio.to_le_bytes());
+        req.extend_from_slice(&args.ratio_threshold.to_le_bytes());
+        req.extend_from_slice(&u32::try_from(zip_bytes.len()).unwrap().to_le_bytes());
+        req.extend_from_slice(zip_bytes);
+        req
+    }
+
+    #[cfg(feature = "tools")]
+    fn build_raw_unsafe_zip(raw_name: &str, data: &[u8]) -> Vec<u8> {
+        let crc = signature_kit_zip::crc32(data);
+        let len_32 = u32::try_from(data.len()).unwrap();
+        let name_len = u16::try_from(raw_name.len()).unwrap();
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0403_4B50_u32.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&(1_u16 << 11_u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0x0021_u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len_32.to_le_bytes());
+        out.extend_from_slice(&len_32.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(raw_name.as_bytes());
+        out.extend_from_slice(data);
+        let cd_offset = u32::try_from(out.len()).unwrap();
+        out.extend_from_slice(&0x0201_4B50_u32.to_le_bytes());
+        out.extend_from_slice(&0x0314_u16.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&(1_u16 << 11_u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0x0021_u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len_32.to_le_bytes());
+        out.extend_from_slice(&len_32.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0x81A4_0000_u32.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(raw_name.as_bytes());
+        let cd_size = u32::try_from(out.len()).unwrap().saturating_sub(cd_offset);
+        out.extend_from_slice(&0x0605_4B50_u32.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out
+    }
+
+    #[cfg(feature = "tools")]
+    fn extract_zip_error_code(zip_bytes: &[u8], args: &ZipExtractArgs) -> String {
+        let req = encode_zip_extract_request(zip_bytes, args);
+        let block = call_buffer_fn(pdf_core_zip_extract, &req);
+        assert_eq!(block.status, STATUS_OK);
+        let mut reader = Reader {
+            data: &block.payload,
+            at: 0,
+        };
+        assert_eq!(reader.u32(), ZIP_EXTRACT_MAGIC);
+        assert_eq!(reader.u32(), ZIP_EXTRACT_VERSION);
+        assert_eq!(reader.u32(), 1);
+        let code_len = widen(reader.u32());
+        let code = from_utf8(reader.take(code_len)).unwrap().to_owned();
+        release(&block);
+        code
+    }
+
+    #[test]
+    fn zip_create_handles_utf8_dedup_and_rejects_bad_request() {
+        let pdf_bytes = b"%PDF-1.7\nhello";
+        let text_bytes =
+            "Declara\u{e7}\u{e3}o de Habilita\u{e7}\u{e3}o \u{2014} repeti\u{e7}\u{e3}o "
+                .repeat(200);
+        let req = encode_zip_create_request(
+            &[
+                (
+                    "Declara\u{e7}\u{e3}o de Habilita\u{e7}\u{e3}o.pdf",
+                    pdf_bytes,
+                    0,
+                ),
+                ("contrato.pdf", pdf_bytes, 1),
+                ("contrato.pdf", pdf_bytes, 1),
+                ("notas/relat\u{f3}rio.txt", text_bytes.as_bytes(), 2),
+            ],
+            Some(1_776_000_000),
+            0,
+        );
+        let block = call_buffer_fn(pdf_core_zip_create, &req);
+        assert_eq!(block.status, STATUS_OK);
+        let mut reader = Reader {
+            data: &block.payload,
+            at: 0,
+        };
+        assert_eq!(reader.u32(), ZIP_CREATE_MAGIC);
+        assert_eq!(reader.u32(), ZIP_CREATE_VERSION);
+        assert_eq!(reader.u32(), 0);
+        let zip_len = widen(reader.u32());
+        let zip_bytes = reader.take(zip_len).to_vec();
+        release(&block);
+
+        let archive = signature_kit_zip::read_zip(&zip_bytes).unwrap();
+        let names: Vec<&str> = archive
+            .entries()
+            .iter()
+            .map(signature_kit_zip::ZipEntryMeta::name)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Declara\u{e7}\u{e3}o de Habilita\u{e7}\u{e3}o.pdf",
+                "contrato.pdf",
+                "contrato (2).pdf",
+                "notas/relat\u{f3}rio.txt",
+            ]
+        );
+        assert_eq!(archive.read_entry(0).unwrap(), pdf_bytes);
+        assert_eq!(archive.read_entry(3).unwrap(), text_bytes.as_bytes());
+
+        let bad = call_buffer_fn(pdf_core_zip_create, &[1, 2, 3, 4]);
+        assert_eq!(bad.status, u32::from(FailureCode::InvalidRequest));
+        release(&bad);
+    }
+
+    #[cfg(feature = "tools")]
+    #[test]
+    fn zip_extract_roundtrip() {
+        let repetitive = vec![b'A'; 128 * 1024];
+        let create_req = encode_zip_create_request(
+            &[
+                (
+                    "a\u{e7}\u{e3}o/Declara\u{e7}\u{e3}o.pdf",
+                    b"%PDF-1.7\nbody",
+                    1,
+                ),
+                ("dados/repetitivo.txt", &repetitive, 2),
+            ],
+            Some(1_776_000_000),
+            0,
+        );
+        let created = call_buffer_fn(pdf_core_zip_create, &create_req);
+        assert_eq!(created.status, STATUS_OK);
+        let mut create_reader = Reader {
+            data: &created.payload,
+            at: 0,
+        };
+        assert_eq!(create_reader.u32(), ZIP_CREATE_MAGIC);
+        assert_eq!(create_reader.u32(), ZIP_CREATE_VERSION);
+        assert_eq!(create_reader.u32(), 0);
+        let zip_len = widen(create_reader.u32());
+        let zip_bytes = create_reader.take(zip_len).to_vec();
+        release(&created);
+
+        let extract_req = encode_zip_extract_request(
+            &zip_bytes,
+            &ZipExtractArgs {
+                flags: 1 << 3,
+                ..ZipExtractArgs::default()
+            },
+        );
+        let extracted = call_buffer_fn(pdf_core_zip_extract, &extract_req);
+        assert_eq!(extracted.status, STATUS_OK);
+        let mut reader = Reader {
+            data: &extracted.payload,
+            at: 0,
+        };
+        assert_eq!(reader.u32(), ZIP_EXTRACT_MAGIC);
+        assert_eq!(reader.u32(), ZIP_EXTRACT_VERSION);
+        assert_eq!(reader.u32(), 0);
+        assert_eq!(reader.u32(), 2);
+
+        let first_name_len = widen(reader.u32());
+        assert_eq!(
+            from_utf8(reader.take(first_name_len)).unwrap(),
+            "a\u{e7}\u{e3}o/Declara\u{e7}\u{e3}o.pdf"
+        );
+        assert_eq!(reader.u32(), 0);
+        let _: u32 = reader.u32();
+        assert_eq!(u64::from_le_bytes(reader.take(8).try_into().unwrap()), 13);
+        let first_data_len = widen(reader.u32());
+        assert_eq!(reader.take(first_data_len), b"%PDF-1.7\nbody");
+
+        let second_name_len = widen(reader.u32());
+        assert_eq!(
+            from_utf8(reader.take(second_name_len)).unwrap(),
+            "dados/repetitivo.txt"
+        );
+        assert_eq!(reader.u32(), 1);
+        let _: u32 = reader.u32();
+        assert_eq!(
+            u64::from_le_bytes(reader.take(8).try_into().unwrap()),
+            128 * 1024
+        );
+        let second_data_len = widen(reader.u32());
+        assert_eq!(reader.take(second_data_len), repetitive.as_slice());
+        release(&extracted);
+    }
+
+    #[cfg(feature = "tools")]
+    #[test]
+    fn zip_extract_security_rejections() {
+        let repetitive = vec![b'A'; 128 * 1024];
+        let create_req = encode_zip_create_request(
+            &[("dados/repetitivo.txt", &repetitive, 2)],
+            Some(1_776_000_000),
+            0,
+        );
+        let created = call_buffer_fn(pdf_core_zip_create, &create_req);
+        assert_eq!(created.status, STATUS_OK);
+        let mut create_reader = Reader {
+            data: &created.payload,
+            at: 0,
+        };
+        let _: &[u8] = create_reader.take(12);
+        let zip_len = widen(create_reader.u32());
+        let zip_bytes = create_reader.take(zip_len).to_vec();
+        release(&created);
+
+        assert_eq!(
+            extract_zip_error_code(
+                &zip_bytes,
+                &ZipExtractArgs {
+                    flags: (1 << 3) | (1 << 4),
+                    max_ratio: 5,
+                    ratio_threshold: 1024,
+                    ..ZipExtractArgs::default()
+                },
+            ),
+            "zip.COMPRESSION_RATIO_EXCEEDED"
+        );
+        assert_eq!(
+            extract_zip_error_code(
+                &zip_bytes,
+                &ZipExtractArgs {
+                    flags: (1 << 2) | (1 << 3),
+                    max_total_bytes: 100,
+                    max_ratio: 0,
+                    ..ZipExtractArgs::default()
+                },
+            ),
+            "zip.LIMIT_EXCEEDED"
+        );
+        let slip_zip = build_raw_unsafe_zip("../etc/passwd", b"root:x:0:0");
+        assert_eq!(
+            extract_zip_error_code(&slip_zip, &ZipExtractArgs::default()),
+            "zip.UNSAFE_PATH"
+        );
     }
 }

@@ -755,6 +755,21 @@ fn write_stored(writer: &mut BitWriter, raw: &[u8], finality: BlockFinality) {
     clippy::missing_inline_in_public_items,
     reason = "release LTO chooses inlining across the internal Rust boundary"
 )]
+pub fn raw_compress(data: &[u8]) -> Vec<u8> {
+    let mut out = zlib_compress(data);
+    if out.len() >= 6 {
+        let end = out.len().saturating_sub(4);
+        out.copy_within(2..end, 0);
+        out.truncate(end.saturating_sub(2));
+    }
+    out
+}
+
+#[must_use]
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "release LTO chooses inlining across the internal Rust boundary"
+)]
 pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
     zlib_compress_with(data, FAST_MAX_CHAIN, Matching::Greedy)
 }

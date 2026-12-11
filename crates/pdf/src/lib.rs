@@ -24,7 +24,7 @@ mod function;
 mod glyph;
 pub mod glyph_path;
 mod image;
-mod inflate;
+pub mod inflate;
 pub mod inspection;
 mod jpeg_dct;
 mod jpeg_decode;

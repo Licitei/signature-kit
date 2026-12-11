@@ -9,6 +9,28 @@ import {
   PdfCoreSignatureFieldsSchema,
   PdfCoreValidationDataSchema,
   PdfCoreErrorCodeSchema,
+  ZipCompressionMethodSchema,
+  ZipCompressionModeSchema,
+  ZipCreateOptionsSchema,
+  ZipErrorCodeSchema,
+  ZipExtractedEntrySchema,
+  ZipLimitsSchema,
+} from "./wasm/config.js";
+export {
+  ZipCompressionMethodSchema,
+  ZipCompressionModeSchema,
+  ZipCreateOptionsSchema,
+  ZipErrorCodeSchema,
+  ZipExtractedEntrySchema,
+  ZipLimitsSchema,
+};
+export type {
+  ZipCompressionMethod,
+  ZipCompressionMode,
+  ZipCreateOptions,
+  ZipErrorCode,
+  ZipExtractedEntry,
+  ZipLimits,
 } from "./wasm/config.js";
 import { Asn1ErrorCodeSchema } from "./asn1.js";
 import { PlacementContext } from "./placement.js";
@@ -26,8 +48,10 @@ export const RpcMethod = Schema.Literals([
   "Prewarm",
   "DocumentsOpen",
   "DocumentsExport",
+  "DocumentsExportZip",
   "DocumentsDigest",
   "DocumentsRelease",
+  "ZipExtract",
   "PdfInspect",
   "PdfOptimize",
   "PdfTransform",
@@ -64,7 +88,9 @@ const SpanName = Schema.Union([
     "local.hello",
     "local.documents.open",
     "local.documents.export",
+    "local.documents.exportZip",
     "local.documents.release",
+    "local.zip.extract",
     "local.pdf.open",
     "local.pdf.inspect",
     "local.pdf.optimize",
@@ -161,7 +187,7 @@ export class LocalTelemetry extends Context.Service<
   }
 >()("@signature-kit/engine/LocalTelemetry") {}
 
-export const PROTOCOL_VERSION = 13;
+export const PROTOCOL_VERSION = 14;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -179,6 +205,22 @@ export const RevisionRef = Schema.Struct({
   byteLength: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 export type RevisionRef = (typeof RevisionRef)["Type"];
+
+export const ZipExportEntrySchema = Schema.Struct({
+  handle: Handle,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+  compression: Schema.optional(ZipCompressionModeSchema),
+});
+export type ZipExportEntry = (typeof ZipExportEntrySchema)["Type"];
+
+export const DocumentsExportZipOptionsSchema = ZipCreateOptionsSchema;
+export type DocumentsExportZipOptions = (typeof DocumentsExportZipOptionsSchema)["Type"];
+
+export const DocumentsExportZipInputSchema = Schema.Struct({
+  entries: Schema.Array(ZipExportEntrySchema),
+  ...ZipCreateOptionsSchema.fields,
+});
+export type DocumentsExportZipInput = (typeof DocumentsExportZipInputSchema)["Type"];
 
 export const DocumentOpenOptionsSchema = Schema.Struct({
   transfer: Schema.optional(Schema.Boolean),
@@ -449,6 +491,8 @@ export const LocalErrorCode = Schema.Literals([
   "batchExecutionFailed",
   "batchResumeMismatch",
   "selfVerificationFailed",
+  "zipCreateFailed",
+  "zipExtractFailed",
 ]);
 export type LocalErrorCode = (typeof LocalErrorCode)["Type"];
 
@@ -521,6 +565,8 @@ const localErrorMessagesEnUs = {
   batchStorageCorrupt: "The batch resume record failed integrity validation.",
   batchResumeMismatch: "The supplied documents or template do not match the saved batch.",
   selfVerificationFailed: "The signed PDF failed verification before export.",
+  zipCreateFailed: "The ZIP archive could not be created.",
+  zipExtractFailed: "The ZIP archive could not be extracted.",
 } satisfies Record<LocalErrorCode, string>;
 
 export const localErrorMessages = {
@@ -587,6 +633,8 @@ export const localErrorMessages = {
     batchExecutionFailed: "O lote parou depois de uma falha inesperada.",
     batchResumeMismatch: "Os documentos não conferem com o lote salvo.",
     selfVerificationFailed: "O PDF assinado não passou na conferência interna.",
+    zipCreateFailed: "Não foi possível criar o arquivo ZIP.",
+    zipExtractFailed: "Não foi possível extrair o arquivo ZIP.",
   },
 } satisfies Record<LocalErrorMessageLocale, Record<LocalErrorCode, string>>;
 
@@ -621,6 +669,7 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
   {
     code: LocalErrorCode,
     pdfCode: Schema.optional(PdfCoreErrorCodeSchema),
+    zipCode: Schema.optional(ZipErrorCodeSchema),
     asn1Code: Schema.optional(Asn1ErrorCodeSchema),
     cmsCode: Schema.optional(CmsErrorCodeSchema),
     composeCode: Schema.optional(ComposeErrorCode),
@@ -750,6 +799,11 @@ export const SigningRpcs = RpcGroup.make(
   }),
   Rpc.make("DocumentsExport", {
     payload: { handle: Handle },
+    success: Transferable.Uint8Array,
+    error: LocalError,
+  }),
+  Rpc.make("DocumentsExportZip", {
+    payload: DocumentsExportZipInputSchema,
     success: Transferable.Uint8Array,
     error: LocalError,
   }),
