@@ -1639,3 +1639,299 @@ pub(crate) fn run_ctc_greedy_nhwc(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Lcg(u32);
+
+    impl Lcg {
+        fn next_f32(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let bits = i16::try_from((self.0 >> 16_u32) & 0x0fff)
+                .unwrap_or(0)
+                .saturating_sub(2048);
+            f32::from(bits) / 512.0_f32
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "independent naive scalar reference mirrors DwConvParams fields explicitly"
+    )]
+    fn scalar_dwconv3x3(
+        input: &[f32],
+        residual: Option<&[f32]>,
+        weights: &[f32],
+        bias: &[f32],
+        channels: usize,
+        c_pad: usize,
+        in_h: usize,
+        in_w: usize,
+        out_h: usize,
+        out_w: usize,
+        stride_h: usize,
+        stride_w: usize,
+        epilogue: Epilogue,
+    ) -> Vec<f32> {
+        let mut out = vec![0.0_f32; out_h.saturating_mul(out_w).saturating_mul(c_pad)];
+        for oy in 0..out_h {
+            for ox in 0..out_w {
+                let dst_base = oy
+                    .saturating_mul(out_w)
+                    .saturating_add(ox)
+                    .saturating_mul(c_pad);
+                for ch in 0..channels {
+                    let mut acc = bias[ch];
+                    for ky in 0..3_usize {
+                        let y_pad = oy.saturating_mul(stride_h).saturating_add(ky);
+                        if y_pad < 1 {
+                            continue;
+                        }
+                        let iy = y_pad.saturating_sub(1);
+                        if iy >= in_h {
+                            continue;
+                        }
+                        for kx in 0..3_usize {
+                            let x_pad = ox.saturating_mul(stride_w).saturating_add(kx);
+                            if x_pad < 1 {
+                                continue;
+                            }
+                            let ix = x_pad.saturating_sub(1);
+                            if ix >= in_w {
+                                continue;
+                            }
+                            let src_idx = iy
+                                .saturating_mul(in_w)
+                                .saturating_add(ix)
+                                .saturating_mul(c_pad)
+                                .saturating_add(ch);
+                            let tap = ky.saturating_mul(3).saturating_add(kx);
+                            let w_idx = tap.saturating_mul(c_pad).saturating_add(ch);
+                            acc += input[src_idx] * weights[w_idx];
+                        }
+                    }
+                    if let Some(res) = residual {
+                        acc += res[dst_base.saturating_add(ch)];
+                    }
+                    out[dst_base.saturating_add(ch)] = apply_epilogue_val(acc, epilogue);
+                }
+            }
+        }
+        out
+    }
+
+    const fn test_epilogues() -> [Epilogue; 3] {
+        [
+            Epilogue {
+                act_scale: 1.0,
+                act_shift: 0.0,
+                activation: Activation::None,
+                has_affine: false,
+            },
+            Epilogue {
+                act_scale: 1.0,
+                act_shift: 0.0,
+                activation: Activation::Relu6,
+                has_affine: false,
+            },
+            Epilogue {
+                act_scale: 0.75,
+                act_shift: -0.25,
+                activation: Activation::HardSwish,
+                has_affine: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn dwconv3x3_matches_scalar_reference_across_channels_shapes_and_strides() {
+        let mut rng = Lcg(0x1337_cafe);
+        let channel_counts = [1_usize, 3, 4, 5, 7, 9, 15, 16, 17, 31, 32, 33];
+        let shapes = [(1_usize, 1_usize), (2, 2), (3, 3), (4, 4), (5, 6), (6, 5)];
+        let strides = [(1_usize, 1_usize), (2, 2), (1, 2), (2, 1)];
+        let epilogues = test_epilogues();
+
+        for &channels in &channel_counts {
+            let c_pad = pad16(channels);
+            let mut weights = vec![0.0_f32; 9_usize.saturating_mul(c_pad)];
+            for tap in 0..9_usize {
+                let base = tap.saturating_mul(c_pad);
+                for slot in &mut weights[base..base.saturating_add(channels)] {
+                    *slot = rng.next_f32();
+                }
+            }
+            let mut bias_pad = vec![0.0_f32; c_pad];
+            for slot in bias_pad.iter_mut().take(channels) {
+                *slot = rng.next_f32();
+            }
+            let packed = PackedDwF32 {
+                c_pad,
+                kernel_h: 3,
+                kernel_w: 3,
+                weights,
+            };
+
+            for &(in_h, in_w) in &shapes {
+                let mut input = vec![0.0_f32; in_h.saturating_mul(in_w).saturating_mul(c_pad)];
+                for px in input.chunks_exact_mut(c_pad) {
+                    for slot in px.iter_mut().take(channels) {
+                        *slot = rng.next_f32() * 16.0_f32;
+                    }
+                }
+                for &(stride_h, stride_w) in &strides {
+                    let out_h = conv_out_dim(in_h, 3, stride_h, 1).unwrap();
+                    let out_w = conv_out_dim(in_w, 3, stride_w, 1).unwrap();
+                    let out_len = out_h.saturating_mul(out_w).saturating_mul(c_pad);
+                    let mut residual = vec![0.0_f32; out_len];
+                    for px in residual.chunks_exact_mut(c_pad) {
+                        for slot in px.iter_mut().take(channels) {
+                            *slot = rng.next_f32();
+                        }
+                    }
+
+                    for (ep_idx, &epilogue) in epilogues.iter().enumerate() {
+                        let res_opt = ep_idx.is_multiple_of(2).then_some(residual.as_slice());
+                        let params = DwConvParams {
+                            bias_pad: &bias_pad,
+                            channels,
+                            epilogue,
+                            in_h,
+                            in_w,
+                            out_h,
+                            out_w,
+                            packed: &packed,
+                            pad_h: 1,
+                            pad_w: 1,
+                            stride_h,
+                            stride_w,
+                        };
+                        let mut output = vec![999.0_f32; out_len];
+                        run_dwconv_nhwc(&input, res_opt, &mut output, &params).unwrap();
+                        let expected = scalar_dwconv3x3(
+                            &input,
+                            res_opt,
+                            &packed.weights,
+                            &bias_pad,
+                            channels,
+                            c_pad,
+                            in_h,
+                            in_w,
+                            out_h,
+                            out_w,
+                            stride_h,
+                            stride_w,
+                            epilogue,
+                        );
+                        for (px_idx, (got_px, exp_px)) in output
+                            .chunks_exact(c_pad)
+                            .zip(expected.chunks_exact(c_pad))
+                            .enumerate()
+                        {
+                            for (ch, (&got, &exp)) in
+                                got_px.iter().zip(exp_px.iter()).take(channels).enumerate()
+                            {
+                                let diff = (got - exp).abs();
+                                let tol = 1e-4_f32.max(exp.abs() * 1e-5_f32);
+                                assert!(
+                                    diff <= tol,
+                                    "C={channels} {in_h}x{in_w} s=({stride_h},{stride_w}) px={px_idx} ch={ch} got={got} exp={exp} diff={diff}",
+                                );
+                            }
+                            for (tail_ch, &val) in
+                                got_px.iter().enumerate().take(c_pad).skip(channels)
+                            {
+                                assert_eq!(
+                                    val.to_bits(),
+                                    0.0_f32.to_bits(),
+                                    "non-zero tail lane {tail_ch} for C={channels}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dwconv3x3_extreme_values_match_scalar_reference() {
+        let extreme_c = 5_usize;
+        let extreme_pad = pad16(extreme_c);
+        let mut extreme_w = vec![0.0_f32; 9_usize.saturating_mul(extreme_pad)];
+        for tap in 0..9_usize {
+            let base = tap.saturating_mul(extreme_pad);
+            for (ch, slot) in extreme_w[base..base.saturating_add(extreme_c)]
+                .iter_mut()
+                .enumerate()
+            {
+                *slot = if tap.saturating_add(ch).is_multiple_of(2) {
+                    -2.0_f32
+                } else {
+                    2.0_f32
+                };
+            }
+        }
+        let mut extreme_in = vec![0.0_f32; 16_usize.saturating_mul(extreme_pad)];
+        for (px_idx, px) in extreme_in.chunks_exact_mut(extreme_pad).enumerate() {
+            for (ch, slot) in px.iter_mut().enumerate().take(extreme_c) {
+                *slot = if px_idx.saturating_add(ch).is_multiple_of(2) {
+                    -1024.0_f32
+                } else {
+                    1024.0_f32
+                };
+            }
+        }
+        let extreme_bias = vec![0.0_f32; extreme_pad];
+        let extreme_packed = PackedDwF32 {
+            c_pad: extreme_pad,
+            kernel_h: 3,
+            kernel_w: 3,
+            weights: extreme_w,
+        };
+        let epilogue = Epilogue {
+            act_scale: 1.0,
+            act_shift: 0.0,
+            activation: Activation::None,
+            has_affine: false,
+        };
+        let params = DwConvParams {
+            bias_pad: &extreme_bias,
+            channels: extreme_c,
+            epilogue,
+            in_h: 4,
+            in_w: 4,
+            out_h: 4,
+            out_w: 4,
+            packed: &extreme_packed,
+            pad_h: 1,
+            pad_w: 1,
+            stride_h: 1,
+            stride_w: 1,
+        };
+        let mut out = vec![0.0_f32; 16_usize.saturating_mul(extreme_pad)];
+        run_dwconv_nhwc(&extreme_in, None, &mut out, &params).unwrap();
+        let exp = scalar_dwconv3x3(
+            &extreme_in,
+            None,
+            &extreme_packed.weights,
+            &extreme_bias,
+            extreme_c,
+            extreme_pad,
+            4,
+            4,
+            4,
+            4,
+            1,
+            1,
+            epilogue,
+        );
+        for (got, want) in out.iter().zip(exp.iter()) {
+            assert!(
+                (got - want).abs() <= 1e-3_f32,
+                "extreme mismatch {got} vs {want}"
+            );
+        }
+    }
+}

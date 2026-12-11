@@ -1054,30 +1054,32 @@ fn resolve_zip64_extra(
             let block = extra
                 .get(field_start..field_end)
                 .ok_or_else(|| ZipError::new(ZipErrorCode::InvalidZip64, "invalid ZIP64 record"))?;
+            let invalid_zip64 =
+                |_err| ZipError::new(ZipErrorCode::InvalidZip64, "invalid ZIP64 record");
             let mut cursor = 0_usize;
             let uncompressed_size = if need_uncomp {
-                let value = read_u64_le(block, cursor)?;
+                let value = read_u64_le(block, cursor).map_err(invalid_zip64)?;
                 cursor = cursor.saturating_add(8);
                 value
             } else {
                 u64::from(uncompressed_32)
             };
             let compressed_size = if need_comp {
-                let value = read_u64_le(block, cursor)?;
+                let value = read_u64_le(block, cursor).map_err(invalid_zip64)?;
                 cursor = cursor.saturating_add(8);
                 value
             } else {
                 u64::from(compressed_32)
             };
             let local_header_offset = if need_offset {
-                let value = read_u64_le(block, cursor)?;
+                let value = read_u64_le(block, cursor).map_err(invalid_zip64)?;
                 cursor = cursor.saturating_add(8);
                 value
             } else {
                 u64::from(offset_32.unwrap_or(0))
             };
             let disk_start = if need_disk {
-                read_u32_le(block, cursor)?
+                read_u32_le(block, cursor).map_err(invalid_zip64)?
             } else {
                 u32::from(disk_16.unwrap_or(0))
             };

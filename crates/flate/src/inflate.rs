@@ -743,7 +743,7 @@ fn inflate_unsized(data: &[u8], max_output: usize, mode: InflateMode) -> FlateRe
         }
     }
 
-    if !strict && out.is_empty() && !payload.is_empty() {
+    if !strict && !final_block && out.is_empty() && !payload.is_empty() {
         return Err(FlateError::invalid("no inflated output"));
     }
     Ok(out)
@@ -889,7 +889,7 @@ mod properties {
             cut in any::<prop::sample::Index>(),
         ) {
             let compressed = zlib_compress(&data);
-            prop_assert_eq!(&inflate_zlib(&compressed, data.len().max(1)).unwrap_or_default(), &data);
+            prop_assert_eq!(&inflate_zlib(&compressed, data.len().max(1)).unwrap(), &data);
             let raw = deflate_raw(&data);
             prop_assert_eq!(&inflate_raw(&raw, data.len()).unwrap(), &data);
             if !data.is_empty() {

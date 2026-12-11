@@ -207,6 +207,15 @@ impl Value {
             .find(|field| field.key.as_slice() == key)
     }
 
+    fn field_count(&self, key: &[u8]) -> usize {
+        self.as_dict().map_or(0, |fields| {
+            fields
+                .iter()
+                .filter(|field| field.key.as_slice() == key)
+                .count()
+        })
+    }
+
     fn get(&self, key: &[u8]) -> Option<&Self> {
         self.field(key).map(|field| &field.value)
     }
@@ -949,31 +958,51 @@ impl<'ctx> Scanner<'ctx> {
         let Some((key, object_start)) = self.current else {
             return;
         };
-        let byte_range = dict.field(b"ByteRange");
-        let contents = dict.field(b"Contents");
+        let byte_range_count = dict.field_count(b"ByteRange");
+        let contents_count = dict.field_count(b"Contents");
+        let byte_range = (byte_range_count == 1)
+            .then(|| dict.field(b"ByteRange"))
+            .flatten();
+        let contents = (contents_count == 1)
+            .then(|| dict.field(b"Contents"))
+            .flatten();
         let kind = dict.get(b"Type");
         let timestamp = match kind {
             Some(value) if value.is_name(b"DocTimeStamp") => true,
             Some(value) if value.is_name(b"Sig") => false,
-            None if byte_range.is_some() && contents.is_some() => false,
+            None if byte_range_count > 0 && contents_count > 0 => false,
             _ => return,
         };
         if self.signatures.dictionaries.len() >= MAX_SIGNATURE_DICTIONARIES {
             self.signatures.flags.limit = true;
             return;
         }
-        let byte_range_values = byte_range.and_then(|field| byte_range_values(&field.value));
-        let unsigned_placeholder = byte_range
-            .is_some_and(|field| is_placeholder_array(&field.value))
+        let duplicated = byte_range_count > 1 || contents_count > 1;
+        let byte_range_values = if duplicated {
+            None
+        } else {
+            byte_range.and_then(|field| byte_range_values(&field.value))
+        };
+        let unsigned_placeholder = !duplicated
+            && byte_range.is_some_and(|field| is_placeholder_array(&field.value))
             && contents.is_some_and(|field| self.zero_contents(field));
+        let sub_filter = if dict.field_count(b"SubFilter") == 1 {
+            dict.get(b"SubFilter").and_then(Value::name_string)
+        } else {
+            None
+        };
         self.signatures.dictionaries.push(SignatureDictionary {
-            byte_range: byte_range.map(span),
+            byte_range: if duplicated {
+                None
+            } else {
+                byte_range.map(span)
+            },
             byte_range_values,
-            contents: contents.map(span),
+            contents: if duplicated { None } else { contents.map(span) },
             generation: key.generation,
             number: key.number,
             object_start,
-            sub_filter: dict.get(b"SubFilter").and_then(Value::name_string),
+            sub_filter,
             timestamp,
             unsigned_placeholder,
         });
@@ -3865,5 +3894,38 @@ mod tests {
         assert_eq!(parse_js_number(b"+"), None);
         assert_eq!(safe_integer(9_007_199_254_740_992.0), None);
         assert_eq!(safe_integer(-3.0), Some(-3));
+    }
+
+    #[test]
+    fn rejects_duplicate_byte_range_contents_and_subfilter_keys() {
+        let dup_br = raw_signature_with(
+            "Sig /ByteRange [0 1 2 3]",
+            padded,
+            "<< /FT /Sig /V 8 0 R >>",
+            &[],
+        );
+        let duplicate_br_report = verify(&dup_br.pdf);
+        assert_eq!(duplicate_br_report.failure, Some(Reason::InvalidByteRange));
+        assert_eq!(duplicate_br_report.dictionaries.len(), 1);
+        assert_eq!(duplicate_br_report.dictionaries[0].byte_range_values, None);
+
+        let dup_contents = raw_signature_with(
+            "Sig /Contents <deadbeef>",
+            padded,
+            "<< /FT /Sig /V 8 0 R >>",
+            &[],
+        );
+        let duplicate_contents_report = verify(&dup_contents.pdf);
+        assert_eq!(
+            duplicate_contents_report.failure,
+            Some(Reason::InvalidByteRange)
+        );
+        assert_eq!(duplicate_contents_report.dictionaries.len(), 1);
+        assert_eq!(duplicate_contents_report.dictionaries[0].contents, None);
+
+        let duplicate_subfilter = b"%PDF-1.7\n1 0 obj\n<< /Type /Sig /SubFilter /ETSI.CAdES.detached /SubFilter /ETSI.RFC3161 /ByteRange [0 10 20 30] /Contents <00> >>\nendobj\n%%EOF";
+        let subfilter_report = analyze(duplicate_subfilter, Analysis::Dictionaries);
+        assert_eq!(subfilter_report.dictionaries.len(), 1);
+        assert_eq!(subfilter_report.dictionaries[0].sub_filter, None);
     }
 }
