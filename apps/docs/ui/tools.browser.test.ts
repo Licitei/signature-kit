@@ -1,6 +1,8 @@
 import { Effect, Layer } from "effect";
 import { Router } from "@effect/ui";
 import { BrowserHost } from "@effect/ui/html";
+import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
@@ -56,13 +58,21 @@ const query = <E extends Element>(host: HTMLElement, selector: string) =>
 const readyTool = (host: HTMLElement, tool: string) =>
   query<HTMLElement>(host, `[data-tool="${tool}"][data-engine="ready"]`);
 
-const choose = (input: HTMLInputElement, file: File) =>
+const choose = (input: HTMLInputElement, file: File) => chooseMany(input, [file]);
+
+const chooseMany = (input: HTMLInputElement, files: ReadonlyArray<File>) =>
   Effect.sync(() => {
     const selection = new DataTransfer();
-    selection.items.add(file);
+    for (const file of files) selection.items.add(file);
     input.files = selection.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
+
+const inspectPdfBytes = (bytes: Uint8Array) =>
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    return yield* core.inspect(bytes, { text: false, links: false });
+  }).pipe(Effect.provide(pdfCoreBrowserLayer), Effect.orDie);
 
 const pdfFile = (bytes: Uint8Array, name: string) =>
   new File([new Uint8Array(bytes)], name, { type: "application/pdf" });
@@ -78,7 +88,10 @@ const fetchBytes = (href: string) =>
 
 const header = (bytes: Uint8Array) => new TextDecoder().decode(bytes.subarray(0, 5));
 
-const click = (element: Element) => Effect.promise(() => userEvent.click(element));
+const click = (element: Element) =>
+  Effect.sync(() => {
+    element.scrollIntoView({ block: "center", behavior: "instant" });
+  }).pipe(Effect.andThen(Effect.promise(() => userEvent.click(element))));
 
 const scenario = (url: string, body: (host: HTMLElement) => Effect.Effect<void>) =>
   Effect.runPromise(
@@ -391,6 +404,77 @@ it("renders PDF pages to JPEG images", async () => {
         expect(download.type).toBe("image/jpeg");
         expect([...download.bytes.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
       }
+    }),
+  );
+}, 55000);
+
+it("merges two PDFs in user order and reports the combined page count", async () => {
+  await scenario("/juntar-pdf", (host) =>
+    Effect.gen(function* () {
+      yield* readyTool(host, "merge");
+      const firstBytes = yield* load(twoPagePdfUrl);
+      const secondBytes = yield* load(imagesPdfUrl);
+      const secondInfo = yield* inspectPdfBytes(secondBytes);
+      const expectedPages = 2 + secondInfo.pages.length;
+
+      const input = yield* query<HTMLInputElement>(host, "#tool-merge-pdf");
+      yield* chooseMany(input, [
+        pdfFile(firstBytes, "parte-a.pdf"),
+        pdfFile(secondBytes, "parte-b.pdf"),
+      ]);
+      yield* query(host, '[data-merge-files="2"]');
+      yield* query(host, '[data-tool="merge"][data-state="idle"]');
+
+      const moveDown = yield* query<HTMLButtonElement>(host, '[data-merge-down="0"]');
+      yield* click(moveDown);
+      yield* waitFor(host, () =>
+        host.querySelector('[data-merge-item="0"]')?.textContent?.includes("parte-b.pdf") === true
+          ? true
+          : undefined,
+      );
+
+      const run = yield* query<HTMLButtonElement>(host, "button[data-merge-run]:not([disabled])");
+      yield* click(run);
+      const result = yield* query<HTMLElement>(host, "[data-merge-result]");
+      expect(Number(result.dataset.mergePages)).toBe(expectedPages);
+
+      const link = yield* query<HTMLAnchorElement>(host, "[data-merge-result] [data-download]");
+      const download = yield* fetchBytes(link.href);
+      expect(header(download.bytes)).toBe("%PDF-");
+      const mergedInfo = yield* inspectPdfBytes(download.bytes);
+      expect(mergedInfo.pages).toHaveLength(expectedPages);
+    }),
+  );
+}, 55000);
+
+it("rotates and removes pages in the organize PDF tool", async () => {
+  await scenario("/organizar-pdf", (host) =>
+    Effect.gen(function* () {
+      yield* readyTool(host, "organize");
+      const input = yield* query<HTMLInputElement>(host, "#tool-organize-pdf");
+      yield* choose(input, pdfFile(yield* load(twoPagePdfUrl), "two-pages.pdf"));
+      yield* query(host, '[data-organize-pages="2"]');
+      yield* query(host, '[data-tool="organize"][data-state="idle"]');
+
+      const rotateCw = yield* query<HTMLButtonElement>(host, '[data-organize-cw="1"]');
+      yield* click(rotateCw);
+      yield* query(host, '[data-page="1"][data-rotation="90"]');
+
+      const removeSecond = yield* query<HTMLButtonElement>(host, '[data-organize-toggle="2"]');
+      yield* click(removeSecond);
+      yield* query(host, '[data-page="2"][data-removed="true"]');
+
+      const run = yield* query<HTMLButtonElement>(host, "[data-organize-run]");
+      yield* click(run);
+      const result = yield* query<HTMLElement>(host, "[data-organize-result]");
+      expect(Number(result.dataset.organizeOutputPages)).toBe(1);
+
+      const link = yield* query<HTMLAnchorElement>(host, "[data-organize-result] [data-download]");
+      const download = yield* fetchBytes(link.href);
+      expect(header(download.bytes)).toBe("%PDF-");
+      const organizedInfo = yield* inspectPdfBytes(download.bytes);
+      expect(organizedInfo.pages).toHaveLength(1);
+      expect(organizedInfo.pages[0]?.rotate).toBe(90);
     }),
   );
 }, 55000);

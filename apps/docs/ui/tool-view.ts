@@ -11,6 +11,8 @@ export const ToolWidgetId = Schema.Literals([
   "pdfcore",
   "compress",
   "split",
+  "merge",
+  "organize",
   "markdown",
   "letterhead",
   "badge",
@@ -32,6 +34,12 @@ const CompressTool = Component.lazy("CompressTool", () =>
 );
 const SplitTool = Component.lazy("SplitTool", () =>
   import("./tools/split").then((module) => module.SplitTool),
+);
+const MergeTool = Component.lazy("MergeTool", () =>
+  import("./tools/merge").then((module) => module.MergeTool),
+);
+const OrganizeTool = Component.lazy("OrganizeTool", () =>
+  import("./tools/organize").then((module) => module.OrganizeTool),
 );
 const MarkdownTool = Component.lazy("MarkdownTool", () =>
   import("./tools/markdown").then((module) => module.MarkdownTool),
@@ -66,6 +74,8 @@ export const toolWidget = <Msg>(h: Html.H<Msg>, tool: ToolWidgetId): View.Input<
     Match.when("pdfcore", () => PdfCoreTool(h, options)),
     Match.when("compress", () => CompressTool(h, options)),
     Match.when("split", () => SplitTool(h, options)),
+    Match.when("merge", () => MergeTool(h, options)),
+    Match.when("organize", () => OrganizeTool(h, options)),
     Match.when("markdown", () => MarkdownTool(h, options)),
     Match.when("letterhead", () => LetterheadTool(h, options)),
     Match.when("badge", () => BadgeTool(h, options)),

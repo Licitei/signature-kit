@@ -24,6 +24,8 @@ describe("tool pages", () => {
       "ler-certificado-pfx",
       "comprimir-pdf",
       "dividir-pdf",
+      "juntar-pdf",
+      "organizar-pdf",
       "pdf-para-markdown",
       "papel-timbrado",
       "selo-de-assinatura",
@@ -88,6 +90,8 @@ describe("tool pages", () => {
     const widgets = [
       ["/comprimir-pdf", "compress", "tool-compress-pdf"],
       ["/dividir-pdf", "split", "tool-split-pdf"],
+      ["/juntar-pdf", "merge", "tool-merge-pdf"],
+      ["/organizar-pdf", "organize", "tool-organize-pdf"],
       ["/pdf-para-markdown", "markdown", "tool-markdown-pdf"],
       ["/papel-timbrado", "letterhead", "tool-letterhead-design"],
       ["/selo-de-assinatura", "badge", "tool-badge-variant"],
@@ -106,7 +110,7 @@ describe("tool pages", () => {
     expect(letterhead).not.toContain("data-photo-focus");
     const badge = await render("/selo-de-assinatura");
     expect(badge).toContain("prévia visual, sem assinatura");
-    for (const path of ["/comprimir-pdf", "/dividir-pdf"])
+    for (const path of ["/comprimir-pdf", "/dividir-pdf", "/organizar-pdf"])
       expect(await render(path), path).toContain("não altera PDFs assinados");
     const rubric = await render("/rubricar-pdf");
     expect(rubric).toContain('data-signer="rubrica"');

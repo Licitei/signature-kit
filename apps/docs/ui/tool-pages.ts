@@ -1299,6 +1299,16 @@ const pdfTools = {
     hint: "Separe, gire, reordene e remova páginas.",
     href: "/dividir-pdf",
   },
+  merge: {
+    label: "Juntar PDF",
+    hint: "Una vários PDFs em um único arquivo, na ordem certa.",
+    href: "/juntar-pdf",
+  },
+  organize: {
+    label: "Organizar e girar PDF",
+    hint: "Gire 90°, mude a ordem e remova páginas.",
+    href: "/organizar-pdf",
+  },
   markdown: {
     label: "PDF para Markdown",
     hint: "O texto do documento inteiro em Markdown.",
@@ -1530,11 +1540,187 @@ const splitPage: ToolPage = {
       answer: "Ainda não. Esta ferramenta trabalha com um PDF por vez.",
     },
   ],
-  related: [pdfTools.compress, pdfTools.images, pdfTools.markdown, engine.pdfCore],
+  related: [pdfTools.merge, pdfTools.organize, pdfTools.compress, engine.pdfCore],
   app: {
     name: "Divisor de PDF do SignatureKit",
     howTo: "Como dividir e organizar as páginas de um PDF",
     totalTime: "PT2M",
+  },
+};
+
+const mergePage: ToolPage = {
+  path: "juntar-pdf",
+  tone: "light",
+  kind: "merge",
+  anchor: "juntar",
+  title: "Juntar PDF online: unir arquivos grátis, sem upload",
+  description:
+    "Junte vários arquivos PDF em um só, na ordem que você escolher, direto no navegador. Sem cadastro e sem enviar seus documentos a servidores.",
+  social: "Juntar PDF",
+  nav: { label: pdfTools.merge.label, hint: pdfTools.merge.hint, glyph: "file" },
+  eyebrow: "Unificador de PDF",
+  heading: "Junte vários arquivos PDF em um único documento.",
+  lead: "Adicione dois ou mais PDFs, ajuste a sequência dos arquivos e baixe o documento unido. Tudo acontece localmente no seu navegador.",
+  facts: [
+    { glyph: "lock", text: "Os PDFs não saem do seu dispositivo" },
+    { glyph: "list", text: "Reordene ou remova arquivos antes de juntar" },
+    { glyph: "check", text: "Preserva texto selecionável, fontes e páginas originais" },
+  ],
+  stepsTitle: "Como juntar arquivos PDF",
+  stepsLead: "Sem cadastro, sem limite artificial e sem marca-d'água.",
+  steps: [
+    {
+      title: "Escolha os PDFs",
+      body: "Selecione dois ou mais arquivos PDF de uma vez, ou adicione outros arquivos na lista.",
+    },
+    {
+      title: "Defina a ordem",
+      body: "Use as setas para subir ou descer cada arquivo, ou remova itens que não devem entrar.",
+    },
+    {
+      title: "Junte e baixe",
+      body: "Clique em Juntar PDFs para gerar o arquivo único e conferir o total de páginas antes de baixar.",
+    },
+  ],
+  outcomesTitle: "O que a união entrega",
+  outcomes: [
+    {
+      title: "Um único PDF",
+      body: "Todas as páginas dos arquivos escolhidos reunidas na ordem exata da lista.",
+    },
+    {
+      title: "Texto preservado",
+      body: "As páginas são copiadas sem conversão em imagem, mantendo texto pesquisável.",
+    },
+    {
+      title: "Contagem de páginas",
+      body: "Veja quantas páginas cada arquivo tem e o total combinado do PDF final.",
+    },
+    {
+      title: "Privacidade local",
+      body: "Contratos, propostas e documentos fiscais nunca passam por servidores externos.",
+    },
+  ],
+  aside: localAside(
+    "Combina as páginas de dois ou mais PDFs em um único documento, preservando texto e vetores.",
+    "Não altera PDFs assinados mantendo a assinatura: unir arquivos gera um novo PDF sem as assinaturas anteriores.",
+  ),
+  faqLead: "Precisa unir PDFs no seu sistema? A biblioteca expõe a mesma função.",
+  faqLink: { label: "Ver a documentação →", href: docs.overview.href },
+  faqs: [
+    {
+      question: "Os PDFs são enviados para algum servidor?",
+      answer: "Não. Os arquivos são lidos e unidos na memória do seu navegador via WebAssembly.",
+    },
+    {
+      question: "Posso mudar a ordem dos arquivos?",
+      answer:
+        "Sim. Use os botões de subir e descer ao lado de cada arquivo antes de clicar em Juntar PDFs.",
+    },
+    {
+      question: "A qualidade do PDF muda ao juntar?",
+      answer:
+        "Não. As páginas são copiadas diretamente, sem recomprimir nem transformar texto em imagem.",
+    },
+    {
+      question: "O que acontece com assinaturas digitais?",
+      answer:
+        "Juntar arquivos cria um novo PDF, o que invalida assinaturas anteriores. Por isso, junte os PDFs antes de assinar digitalmente.",
+    },
+  ],
+  related: [pdfTools.organize, pdfTools.split, pdfTools.compress, tool.sign],
+  app: {
+    name: "Unificador de PDF do SignatureKit",
+    howTo: "Como juntar vários arquivos PDF em um só",
+    totalTime: "PT1M",
+  },
+};
+
+const organizePage: ToolPage = {
+  path: "organizar-pdf",
+  tone: "light",
+  kind: "organize",
+  anchor: "organizar",
+  title: "Organizar e girar páginas de PDF online, grátis",
+  description:
+    "Gire, reordene e remova páginas de um PDF com prévia no navegador. Sem marca-d'água e sem enviar o arquivo a nenhum servidor.",
+  social: "Organizar e girar PDF",
+  nav: { label: pdfTools.organize.label, hint: pdfTools.organize.hint, glyph: "sliders" },
+  eyebrow: "Organizador de PDF",
+  heading: "Gire, reordene e remova páginas de um PDF.",
+  lead: "Visualize as miniaturas de cada página, gire 90° para esquerda ou direita, troque a ordem ou exclua páginas indesejadas antes de baixar o arquivo atualizado.",
+  facts: [
+    { glyph: "lock", text: "O PDF não sai do seu dispositivo" },
+    { glyph: "sliders", text: "Gire páginas individualmente ou todas de uma vez" },
+    { glyph: "check", text: "Reordene, remova e baixe mantendo o texto selecionável" },
+  ],
+  stepsTitle: "Como organizar e girar um PDF",
+  stepsLead: "Prévia instantânea das páginas no navegador.",
+  steps: [
+    {
+      title: "Escolha o PDF",
+      body: "Arraste o arquivo ou clique para selecionar. As miniaturas carregam localmente.",
+    },
+    {
+      title: "Gire ou reordene",
+      body: "Use os botões de cada página para girar 90° no sentido horário ou anti-horário, mover ou remover.",
+    },
+    {
+      title: "Aplique e baixe",
+      body: "Clique em Aplicar alterações para gerar o PDF reorganizado e fazer o download.",
+    },
+  ],
+  outcomesTitle: "O que você pode ajustar",
+  outcomes: [
+    {
+      title: "Rotação precisa",
+      body: "Gire páginas digitalizadas de lado ou de cabeça para baixo em passos de 90°.",
+    },
+    {
+      title: "Nova ordem",
+      body: "Mova páginas para frente ou para trás até deixar o documento na sequência certa.",
+    },
+    {
+      title: "Remoção seletiva",
+      body: "Exclua páginas em branco ou anexos desnecessários sem recriar o documento.",
+    },
+    {
+      title: "Sem perda de qualidade",
+      body: "O conteúdo original das páginas é mantido intacto, com texto pesquisável.",
+    },
+  ],
+  aside: localAside(
+    "Gira, reordena e remove páginas de um PDF no navegador, mantendo texto e gráficos originais.",
+    "Não edita o texto dentro das páginas e não altera PDFs assinados digitalmente.",
+  ),
+  faqLead: "Quer transformar páginas de PDF no seu sistema? A biblioteca expõe a mesma API.",
+  faqLink: { label: "Ver a documentação →", href: docs.overview.href },
+  faqs: [
+    {
+      question: "O PDF é enviado para algum servidor?",
+      answer: "Não. A leitura, as miniaturas e a gravação do novo PDF acontecem no seu navegador.",
+    },
+    {
+      question: "Posso girar só uma página do PDF?",
+      answer:
+        "Sim. Cada miniatura tem botões para girar 90° para a esquerda ou direita de forma independente.",
+    },
+    {
+      question: "Posso organizar um PDF assinado digitalmente?",
+      answer:
+        "Não. Girar ou remover páginas altera o arquivo e invalidaria a assinatura, por isso a ferramenta não altera PDFs assinados.",
+    },
+    {
+      question: "A qualidade do documento cai após girar?",
+      answer:
+        "Não. A rotação e a seleção ajustam a estrutura do PDF sem converter páginas em imagem.",
+    },
+  ],
+  related: [pdfTools.merge, pdfTools.split, pdfTools.compress, tool.sign],
+  app: {
+    name: "Organizador de PDF do SignatureKit",
+    howTo: "Como girar, reordenar e remover páginas de um PDF",
+    totalTime: "PT1M",
   },
 };
 
@@ -1903,6 +2089,8 @@ export const toolPages: ReadonlyArray<ToolPage> = [
   certificatePage,
   compressPage,
   splitPage,
+  mergePage,
+  organizePage,
   markdownPage,
   letterheadPage,
   badgePage,

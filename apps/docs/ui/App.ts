@@ -554,6 +554,8 @@ const derive = (route: AppRoute): Derived => {
     route._tag === "CertificateTool" ||
     route._tag === "CompressTool" ||
     route._tag === "SplitTool" ||
+    route._tag === "MergeTool" ||
+    route._tag === "OrganizeTool" ||
     route._tag === "MarkdownTool" ||
     route._tag === "LetterheadTool" ||
     route._tag === "BadgeTool" ||
