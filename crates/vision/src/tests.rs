@@ -1,14 +1,19 @@
+use core::hint::black_box;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{self, Command};
+use std::time::Instant;
 
 use signature_kit_crypto::sha2::sha256;
 
 use crate::{
-    ALIGN_BYTES, DecodeOptions, DetectionKind, HEADER_SIZE, LAYER_DESC_SIZE, Orientation,
-    SKVM_MAGIC, SKVM_MODEL_KIND_SIGN_SPOTTER_V1, SKVM_VERSION, SLOT_BACKBONE, SLOT_DET_HEAD,
-    SLOT_DET_OUT, SLOT_MAIN, SLOT_ORIENT_OUT, SkvmModel, VisionModelErrorCode, decode_detections,
+    ALIGN_BYTES, DecodeOptions, DetectionKind, HEADER_SIZE, LAYER_DESC_SIZE, LAYER_DESC_SIZE_V2,
+    LAYER_FLAG_EXPLICIT_PAD, LAYER_FLAG_INT8_ACT, LAYER_FLAG_PREPACKED_NR8_K4,
+    LAYER_FLAG_RESIDUAL_ADD, LAYER_FLAG_RESIDUAL_FROM_AUX, Orientation, SKVM_MAGIC,
+    SKVM_MODEL_KIND_OCR_DET_V1, SKVM_MODEL_KIND_OCR_REC_V1, SKVM_MODEL_KIND_SIGN_SPOTTER_V1,
+    SKVM_VERSION, SKVM_VERSION_V2, SLOT_BACKBONE, SLOT_DET_HEAD, SLOT_DET_OUT, SLOT_MAIN,
+    SLOT_ORIENT_OUT, SkvmModel, VisionModelErrorCode, decode_ctc_greedy, decode_detections,
     decode_orientation,
 };
 
@@ -272,6 +277,74 @@ struct TestLayerBuilder {
     scales: Vec<f32>,
     stride: u8,
     weights: Vec<i8>,
+}
+
+struct TestHeaderV2 {
+    det_stride: u32,
+    input_c: u32,
+    input_h: u32,
+    input_w: u32,
+    model_kind: u32,
+    num_classes: u32,
+    num_orientations: u32,
+}
+
+struct TestLayerV2Builder {
+    act_scale: f32,
+    act_shift: f32,
+    activation: u8,
+    aux_slot: u32,
+    bias: Vec<f32>,
+    flags: u8,
+    groups: u8,
+    in_channels: u16,
+    input_slot: u32,
+    kernel_h: u16,
+    kernel_w: u16,
+    op: u8,
+    out_channels: u16,
+    output_slot: u32,
+    pad_h: u8,
+    pad_w: u8,
+    scales: Vec<f32>,
+    stride_h: u8,
+    stride_w: u8,
+    weights: Vec<i8>,
+}
+
+impl TestLayerV2Builder {
+    fn no_weights(
+        op: u8,
+        activation: u8,
+        in_channels: u16,
+        out_channels: u16,
+        input_slot: u32,
+        output_slot: u32,
+        aux_slot: u32,
+    ) -> Self {
+        Self {
+            act_scale: 1.0,
+            act_shift: 0.0,
+            activation,
+            aux_slot,
+            bias: Vec::new(),
+            flags: 0,
+            groups: 1,
+            in_channels,
+            input_slot,
+            kernel_h: 0,
+            kernel_w: 0,
+            op,
+            out_channels,
+            output_slot,
+            pad_h: 0,
+            pad_w: 0,
+            scales: Vec::new(),
+            stride_h: 0,
+            stride_w: 0,
+            weights: Vec::new(),
+        }
+    }
 }
 
 fn next_lcg(state: &mut u32) -> u32 {
@@ -632,7 +705,7 @@ fn rejects_tampered_truncated_and_malformed_models() {
     let body_end = valid.len().saturating_sub(32);
 
     let mut bad_version = valid[..body_end].to_vec();
-    bad_version[4..8].copy_from_slice(&2_u32.to_le_bytes());
+    bad_version[4..8].copy_from_slice(&99_u32.to_le_bytes());
     let digest = sha256(&bad_version);
     bad_version.extend_from_slice(&digest);
     let err = SkvmModel::from_bytes(&bad_version).unwrap_err();
@@ -881,4 +954,555 @@ fn wasm_c_abi_round_trip() {
         vision_free(handle),
         VisionModelErrorCode::ModelNotLoaded.as_abi_code()
     );
+}
+
+#[test]
+#[ignore = "manual performance benchmark"]
+#[expect(
+    clippy::print_stdout,
+    reason = "manual benchmark reports measured latency numbers to stdout"
+)]
+fn bench_sign_spotter_35_layer_cpu() {
+    let skvm_bytes = build_deterministic_sign_spotter_skvm();
+    let model = SkvmModel::from_bytes(&skvm_bytes).expect("load deterministic 35-layer .skvm");
+    let mut ws = model.create_workspace().expect("create workspace");
+
+    let input_64 = build_deterministic_input_64x64();
+    drop(
+        model
+            .infer_chw_with_workspace(64, 64, &input_64, &mut ws)
+            .expect("warmup 64x64"),
+    );
+    let iters_64 = 50_usize;
+    let start_64 = Instant::now();
+    for _ in 0..iters_64 {
+        let out = model
+            .infer_chw_with_workspace(64, 64, &input_64, &mut ws)
+            .expect("infer 64x64");
+        let _ignored: &crate::RawForwardOutput = black_box(&out);
+    }
+    let ms_64 = start_64.elapsed().as_secs_f64() * 1_000.0_f64
+        / f64::from(u32::try_from(iters_64).unwrap());
+
+    let mut state = 0xcafe_babe_u32;
+    let total_512 = 3_usize.saturating_mul(512).saturating_mul(512);
+    let mut input_512 = Vec::with_capacity(total_512);
+    for _ in 0..total_512 {
+        let byte = u8::try_from((next_lcg(&mut state) >> 24_u32) & 0xff).unwrap();
+        input_512.push(f32::from(byte) * (1.0 / 256.0));
+    }
+    drop(
+        model
+            .infer_chw_with_workspace(512, 512, &input_512, &mut ws)
+            .expect("warmup 512x512"),
+    );
+    let iters_512 = 10_usize;
+    let start_512 = Instant::now();
+    for _ in 0..iters_512 {
+        let out = model
+            .infer_chw_with_workspace(512, 512, &input_512, &mut ws)
+            .expect("infer 512x512");
+        let _ignored: &crate::RawForwardOutput = black_box(&out);
+    }
+    let ms_512 = start_512.elapsed().as_secs_f64() * 1_000.0_f64
+        / f64::from(u32::try_from(iters_512).unwrap());
+
+    println!("BENCH_RESULT 64x64={ms_64:.3}ms 512x512={ms_512:.3}ms");
+}
+
+fn pack_nr8_k4_i8(out_c: usize, k_dim: usize, row_major: &[i8]) -> Vec<i8> {
+    let n_pad = out_c.div_ceil(8).saturating_mul(8);
+    let k_pad = k_dim.div_ceil(4).saturating_mul(4);
+    let k_blocks = k_pad.checked_div(4).unwrap_or(0);
+    let n_blocks = n_pad.checked_div(8).unwrap_or(0);
+    let mut out = vec![0_i8; n_blocks.saturating_mul(k_blocks).saturating_mul(32)];
+    for nb in 0..n_blocks {
+        for kb in 0..k_blocks {
+            let panel = nb
+                .saturating_mul(k_blocks)
+                .saturating_add(kb)
+                .saturating_mul(32);
+            for nr in 0..8_usize {
+                let oc = nb.saturating_mul(8).saturating_add(nr);
+                if oc >= out_c {
+                    continue;
+                }
+                for kr in 0..4_usize {
+                    let k_idx = kb.saturating_mul(4).saturating_add(kr);
+                    if k_idx < k_dim {
+                        let dst_idx = panel
+                            .saturating_add(nr.saturating_mul(4))
+                            .saturating_add(kr);
+                        let src_idx = oc.saturating_mul(k_dim).saturating_add(k_idx);
+                        out[dst_idx] = row_major[src_idx];
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn build_skvm_v2_bytes(hdr: &TestHeaderV2, layers: &[TestLayerV2Builder]) -> Vec<u8> {
+    let num_layers = u32::try_from(layers.len()).unwrap();
+    let table_end = HEADER_SIZE.saturating_add(layers.len().saturating_mul(LAYER_DESC_SIZE_V2));
+    let payload_start = table_end.div_ceil(ALIGN_BYTES).saturating_mul(ALIGN_BYTES);
+
+    let mut payload: Vec<u8> = Vec::new();
+    let mut descriptors: Vec<u8> = Vec::new();
+
+    for layer in layers {
+        let (w_off, w_len, s_off, s_len, b_off, b_len) = if layer.weights.is_empty() {
+            (0_u32, 0_u32, 0_u32, 0_u32, 0_u32, 0_u32)
+        } else {
+            pad_to_16(&mut payload);
+            let w_offset = u32::try_from(payload_start.saturating_add(payload.len())).unwrap();
+            let w_count = u32::try_from(layer.weights.len()).unwrap();
+            for &weight in &layer.weights {
+                payload.push(weight.to_le_bytes()[0]);
+            }
+
+            pad_to_16(&mut payload);
+            let s_offset = u32::try_from(payload_start.saturating_add(payload.len())).unwrap();
+            let s_count = u32::try_from(layer.scales.len()).unwrap();
+            for &scale in &layer.scales {
+                payload.extend_from_slice(&scale.to_le_bytes());
+            }
+
+            pad_to_16(&mut payload);
+            let b_offset = u32::try_from(payload_start.saturating_add(payload.len())).unwrap();
+            let b_count = u32::try_from(layer.bias.len()).unwrap();
+            for &bias_val in &layer.bias {
+                payload.extend_from_slice(&bias_val.to_le_bytes());
+            }
+
+            (w_offset, w_count, s_offset, s_count, b_offset, b_count)
+        };
+
+        descriptors.push(layer.op);
+        descriptors.push(layer.activation);
+        descriptors.push(layer.stride_h);
+        descriptors.push(layer.flags);
+        descriptors.extend_from_slice(&layer.in_channels.to_le_bytes());
+        descriptors.extend_from_slice(&layer.out_channels.to_le_bytes());
+        descriptors.extend_from_slice(&layer.kernel_h.to_le_bytes());
+        descriptors.extend_from_slice(&layer.kernel_w.to_le_bytes());
+        descriptors.extend_from_slice(&w_off.to_le_bytes());
+        descriptors.extend_from_slice(&w_len.to_le_bytes());
+        descriptors.extend_from_slice(&s_off.to_le_bytes());
+        descriptors.extend_from_slice(&s_len.to_le_bytes());
+        descriptors.extend_from_slice(&b_off.to_le_bytes());
+        descriptors.extend_from_slice(&b_len.to_le_bytes());
+        descriptors.extend_from_slice(&layer.input_slot.to_le_bytes());
+        descriptors.extend_from_slice(&layer.output_slot.to_le_bytes());
+        descriptors.extend_from_slice(&layer.aux_slot.to_le_bytes());
+        descriptors.push(layer.stride_w);
+        descriptors.push(layer.pad_h);
+        descriptors.push(layer.pad_w);
+        descriptors.push(layer.groups);
+        descriptors.extend_from_slice(&layer.act_scale.to_le_bytes());
+        descriptors.extend_from_slice(&layer.act_shift.to_le_bytes());
+        descriptors.extend_from_slice(&0_u32.to_le_bytes());
+    }
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&SKVM_MAGIC);
+    body.extend_from_slice(&SKVM_VERSION_V2.to_le_bytes());
+    body.extend_from_slice(&hdr.model_kind.to_le_bytes());
+    body.extend_from_slice(&hdr.input_w.to_le_bytes());
+    body.extend_from_slice(&hdr.input_h.to_le_bytes());
+    body.extend_from_slice(&hdr.input_c.to_le_bytes());
+    body.extend_from_slice(&hdr.num_classes.to_le_bytes());
+    body.extend_from_slice(&hdr.num_orientations.to_le_bytes());
+    body.extend_from_slice(&hdr.det_stride.to_le_bytes());
+    body.extend_from_slice(&num_layers.to_le_bytes());
+    body.extend_from_slice(&7_u32.to_le_bytes());
+    body.extend_from_slice(&0_u32.to_le_bytes());
+    body.extend_from_slice(&descriptors);
+    if body.len() < payload_start {
+        body.resize(payload_start, 0);
+    }
+    body.extend_from_slice(&payload);
+
+    let digest = sha256(&body);
+    body.extend_from_slice(&digest);
+    body
+}
+
+#[test]
+fn workspace_reuses_ping_pong_arena_across_inferences() {
+    let skvm_bytes = build_deterministic_sign_spotter_skvm();
+    let model = SkvmModel::from_bytes(&skvm_bytes).expect("load model");
+    let mut ws = model.create_workspace().expect("allocate workspace");
+    let initial_len = ws.arena_len();
+    assert!(initial_len > 0);
+
+    let input = build_deterministic_input_64x64();
+    let first = model
+        .infer_chw_with_workspace(64, 64, &input, &mut ws)
+        .expect("first inference");
+    assert_eq!(ws.arena_len(), initial_len);
+
+    let second = model
+        .infer_chw_with_workspace(64, 64, &input, &mut ws)
+        .expect("second inference");
+    assert_eq!(ws.arena_len(), initial_len);
+    assert_eq!(first, second);
+}
+
+#[test]
+fn skvm_v2_prepacked_panels_epilogue_and_ops_5_to_12() {
+    let conv_w: Vec<i8> = vec![0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0];
+    let pw_packed = pack_nr8_k4_i8(2, 4, &[100, 0, 0, 0, 0, 100, 0, 0]);
+    let mut dw5_w = vec![0_i8; 50];
+    dw5_w[12] = 100;
+    dw5_w[37] = 100;
+
+    let layers = vec![
+        TestLayerV2Builder {
+            act_scale: 1.0,
+            act_shift: 0.0,
+            activation: 3,
+            aux_slot: 0,
+            bias: vec![0.0, 0.0],
+            flags: 0,
+            groups: 1,
+            in_channels: 1,
+            input_slot: 0,
+            kernel_h: 3,
+            kernel_w: 3,
+            op: 5,
+            out_channels: 2,
+            output_slot: 1,
+            pad_h: 1,
+            pad_w: 1,
+            scales: vec![0.01, 0.01],
+            stride_h: 2,
+            stride_w: 2,
+            weights: conv_w,
+        },
+        TestLayerV2Builder::no_weights(6, 0, 2, 2, 1, 2, 0),
+        TestLayerV2Builder::no_weights(7, 0, 2, 4, 2, 3, 2),
+        TestLayerV2Builder {
+            act_scale: 2.0,
+            act_shift: 0.5,
+            activation: 5,
+            aux_slot: 0,
+            bias: vec![0.0, 0.0],
+            flags: LAYER_FLAG_PREPACKED_NR8_K4,
+            groups: 1,
+            in_channels: 4,
+            input_slot: 3,
+            kernel_h: 1,
+            kernel_w: 1,
+            op: 2,
+            out_channels: 2,
+            output_slot: 4,
+            pad_h: 0,
+            pad_w: 0,
+            scales: vec![0.01, 0.01],
+            stride_h: 1,
+            stride_w: 1,
+            weights: pw_packed,
+        },
+        TestLayerV2Builder::no_weights(8, 4, 2, 2, 4, 5, 0),
+        TestLayerV2Builder::no_weights(9, 0, 2, 2, 4, 6, 5),
+        TestLayerV2Builder {
+            act_scale: 1.0,
+            act_shift: 0.0,
+            activation: 0,
+            aux_slot: 0,
+            bias: vec![0.0, 0.0],
+            flags: 0,
+            groups: 1,
+            in_channels: 2,
+            input_slot: 6,
+            kernel_h: 5,
+            kernel_w: 5,
+            op: 1,
+            out_channels: 2,
+            output_slot: 7,
+            pad_h: 2,
+            pad_w: 2,
+            scales: vec![0.01, 0.01],
+            stride_h: 1,
+            stride_w: 1,
+            weights: dw5_w,
+        },
+    ];
+
+    let hdr = TestHeaderV2 {
+        det_stride: 4,
+        input_c: 1,
+        input_h: 4,
+        input_w: 4,
+        model_kind: SKVM_MODEL_KIND_OCR_DET_V1,
+        num_classes: 1,
+        num_orientations: 0,
+    };
+    let bytes = build_skvm_v2_bytes(&hdr, &layers);
+    let model = SkvmModel::from_bytes(&bytes).expect("parse v2 model");
+    assert_eq!(model.header().version, SKVM_VERSION_V2);
+    assert_eq!(model.header().model_kind, SKVM_MODEL_KIND_OCR_DET_V1);
+
+    let mut ws = model.create_workspace().expect("create v2 workspace");
+    let input = vec![1.0_f32; 16];
+    let (shape, out) = model
+        .infer_slot_chw_with_workspace(4, 4, &input, 7, &mut ws)
+        .expect("run v2 graph");
+    assert_eq!(shape, [2, 4, 4]);
+
+    let hs = |val: f32| val * ((val + 3.0).clamp(0.0, 6.0) / 6.0);
+    let hsig = |val: f32| (val + 3.0).clamp(0.0, 6.0) / 6.0;
+    let silu = |val: f32| val / (1.0 + (-val).exp());
+    let expected_c0 = silu(hs(1.0) * 2.0 + 0.5) * hsig(silu(hs(1.0) * 2.0 + 0.5));
+    let expected_c1 = silu(hs(0.5) * 2.0 + 0.5) * hsig(silu(hs(0.5) * 2.0 + 0.5));
+    assert!((out[0] - expected_c0).abs() < 1e-4);
+    assert!((out[16] - expected_c1).abs() < 1e-4);
+}
+
+#[test]
+fn skvm_v2_h1_sequence_dwconv_int8_act_and_ctc_greedy() {
+    let mut seq_dw = vec![0_i8; 20];
+    for ch in 0..4_usize {
+        seq_dw[ch.saturating_mul(5).saturating_add(2)] = 100;
+    }
+    let pw_packed = pack_nr8_k4_i8(
+        4,
+        4,
+        &[100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 100],
+    );
+
+    let layers = vec![
+        TestLayerV2Builder {
+            act_scale: 1.0,
+            act_shift: 0.0,
+            activation: 0,
+            aux_slot: 0,
+            bias: vec![0.0, 1.0, 0.0, 0.0],
+            flags: LAYER_FLAG_EXPLICIT_PAD,
+            groups: 1,
+            in_channels: 1,
+            input_slot: 0,
+            kernel_h: 1,
+            kernel_w: 1,
+            op: 2,
+            out_channels: 4,
+            output_slot: 1,
+            pad_h: 0,
+            pad_w: 0,
+            scales: vec![0.01; 4],
+            stride_h: 1,
+            stride_w: 1,
+            weights: vec![100, 0, 0, 0],
+        },
+        TestLayerV2Builder {
+            act_scale: 1.0,
+            act_shift: 0.0,
+            activation: 0,
+            aux_slot: 0,
+            bias: vec![0.0; 4],
+            flags: LAYER_FLAG_EXPLICIT_PAD,
+            groups: 1,
+            in_channels: 4,
+            input_slot: 1,
+            kernel_h: 1,
+            kernel_w: 5,
+            op: 1,
+            out_channels: 4,
+            output_slot: 2,
+            pad_h: 0,
+            pad_w: 2,
+            scales: vec![0.01; 4],
+            stride_h: 1,
+            stride_w: 1,
+            weights: seq_dw,
+        },
+        TestLayerV2Builder {
+            act_scale: 1.0,
+            act_shift: 0.0,
+            activation: 0,
+            aux_slot: 1,
+            bias: vec![0.0; 4],
+            flags: LAYER_FLAG_PREPACKED_NR8_K4
+                | LAYER_FLAG_INT8_ACT
+                | LAYER_FLAG_RESIDUAL_ADD
+                | LAYER_FLAG_RESIDUAL_FROM_AUX,
+            groups: 1,
+            in_channels: 4,
+            input_slot: 2,
+            kernel_h: 1,
+            kernel_w: 1,
+            op: 2,
+            out_channels: 4,
+            output_slot: 3,
+            pad_h: 0,
+            pad_w: 0,
+            scales: vec![0.01; 4],
+            stride_h: 1,
+            stride_w: 1,
+            weights: pw_packed,
+        },
+        TestLayerV2Builder::no_weights(12, 0, 4, 2, 3, 4, 0),
+    ];
+
+    let hdr = TestHeaderV2 {
+        det_stride: 1,
+        input_c: 1,
+        input_h: 1,
+        input_w: 6,
+        model_kind: SKVM_MODEL_KIND_OCR_REC_V1,
+        num_classes: 4,
+        num_orientations: 0,
+    };
+    let bytes = build_skvm_v2_bytes(&hdr, &layers);
+    let model = SkvmModel::from_bytes(&bytes).expect("parse v2 ctc model");
+    let mut ws = model.create_workspace().expect("create workspace");
+    let input = vec![0.5_f32; 6];
+    let (shape, ctc_raw) = model
+        .infer_slot_chw_with_workspace(1, 6, &input, 4, &mut ws)
+        .expect("run v2 ctc model");
+    assert_eq!(shape, [2, 1, 6]);
+    for step in 0..6_usize {
+        assert!((ctc_raw[step] - 1.0).abs() < 1e-4);
+        assert!(ctc_raw[step.saturating_add(6)] > 0.5);
+    }
+
+    let logits_chw = vec![
+        5.0, -2.0, -2.0, 5.0, -2.0, -2.0, -2.0, 6.0, 6.0, -2.0, -2.0, 6.0, -2.0, -2.0, -2.0, -2.0,
+        6.0, -2.0,
+    ];
+    let tokens = decode_ctc_greedy(&logits_chw, 3, 6).expect("decode ctc");
+    assert_eq!(tokens.len(), 3);
+    assert_eq!(tokens[0].class_id, 1);
+    assert_eq!(tokens[1].class_id, 2);
+    assert_eq!(tokens[2].class_id, 1);
+    assert!(tokens[0].confidence > 0.99);
+}
+
+#[test]
+fn real_rec_ptbr_v1_executes_via_skvm_v2_when_present() {
+    let home = env::var("HOME").unwrap_or_default();
+    let artifact = PathBuf::from(home)
+        .join(".cache")
+        .join("signature-kit-ml")
+        .join("artifacts")
+        .join("rec_ptbr_v1.skvm");
+    if !artifact.exists() || !python_has_numpy() {
+        return;
+    }
+
+    let unique = format!("skvm-v2-rec-ptbr-{}", process::id());
+    let temp_dir = env::temp_dir().join(unique);
+    fs::create_dir_all(&temp_dir).expect("create temp dir");
+    let v2_path = temp_dir.join("rec_ptbr_v1_v2.skvm");
+
+    let py_convert = r#"
+import hashlib, json, struct, sys
+from pathlib import Path
+
+src = Path(sys.argv[1]).read_bytes()
+dst = Path(sys.argv[2])
+ver, hdr_len = struct.unpack("<II", src[4:12])
+meta = json.loads(src[12:12+hdr_len])
+raw_start = ((12 + hdr_len + 15) // 16) * 16
+raw = src[raw_start : len(src) - 32]
+
+act_map = {"none": 0, "relu6": 1, "sigmoid": 2, "hardswish": 3, "hardsigmoid": 4, "silu": 5}
+layers = meta["layers"]
+table_end = 48 + len(layers) * 64
+payload_start = ((table_end + 15) // 16) * 16
+payload = bytearray()
+descs = bytearray()
+
+def pad16(buf):
+    rem = len(buf) % 16
+    if rem:
+        buf.extend(b"\x00" * (16 - rem))
+
+cur_slot = 0
+saved_slot = 1
+for idx, l in enumerate(layers):
+    kh, kw = l["kernel"]
+    sh, sw = l["stride"]
+    ph, pw = l["padding"]
+    g = l["groups"]
+    in_c, out_c = l["in_ch"], l["out_ch"]
+    op = 2 if (kh == 1 and kw == 1 and g == 1) else 5
+    flags = 8 # EXPLICIT_PAD
+    if l["residual_start"]:
+        in_slot = cur_slot
+        out_slot = 2
+        saved_slot = cur_slot
+        aux_slot = 0
+        act = act_map[l["act"]]
+    elif l["residual_add"]:
+        in_slot = 2
+        out_slot = 0
+        aux_slot = saved_slot
+        flags |= 1 | 4 # RESIDUAL_ADD | RESIDUAL_FROM_AUX
+        act = act_map[l["post_add_act"]]
+        cur_slot = 0
+    else:
+        in_slot = cur_slot
+        out_slot = 0
+        aux_slot = 0
+        act = act_map[l["act"]]
+        cur_slot = 0
+
+    w_bytes = raw[l["w_offset"]:l["w_offset"]+l["w_bytes"]]
+    s_bytes = raw[l["s_offset"]:l["s_offset"]+l["s_bytes"]]
+    b_bytes = raw[l["b_offset"]:l["b_offset"]+l["b_bytes"]]
+
+    pad16(payload); w_off = payload_start + len(payload); payload.extend(w_bytes)
+    pad16(payload); s_off = payload_start + len(payload); payload.extend(s_bytes)
+    pad16(payload); b_off = payload_start + len(payload); payload.extend(b_bytes)
+
+    descs.extend(struct.pack(
+        "<4B4H9I4B2fI",
+        op, act, sh, flags, in_c, out_c, kh, kw,
+        w_off, len(w_bytes), s_off, len(s_bytes)//4, b_off, len(b_bytes)//4,
+        in_slot, out_slot, aux_slot, sw, ph, pw, g, 1.0, 0.0, 0
+    ))
+
+body = bytearray(struct.pack(
+    "<4s11I", b"SKVM", 2, 2, 128, meta["input_height"], meta["input_channels"],
+    len(meta["charset"]), 0, meta["horizontal_stride"], len(layers), 3, 0
+))
+body.extend(descs)
+if len(body) < payload_start:
+    body.extend(b"\x00" * (payload_start - len(body)))
+body.extend(payload)
+body.extend(hashlib.sha256(body).digest())
+dst.write_bytes(body)
+"#;
+
+    let out = Command::new("python3")
+        .args(["-B", "-c", py_convert])
+        .arg(&artifact)
+        .arg(&v2_path)
+        .output()
+        .expect("run python converter");
+    assert!(
+        out.status.success(),
+        "rec_ptbr_v1 conversion failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let v2_bytes = fs::read(&v2_path).expect("read v2 bytes");
+    drop(fs::remove_dir_all(&temp_dir));
+
+    let model = SkvmModel::from_bytes(&v2_bytes).expect("load real rec_ptbr_v1 as .skvm v2");
+    assert_eq!(model.header().version, SKVM_VERSION_V2);
+    assert_eq!(model.header().model_kind, SKVM_MODEL_KIND_OCR_REC_V1);
+    assert_eq!(model.layers().len(), 24);
+
+    let mut ws = model.create_workspace().expect("create rec workspace");
+    let input = vec![0.0_f32; 48 * 128];
+    let (shape, logits) = model
+        .infer_slot_chw_with_workspace(48, 128, &input, 0, &mut ws)
+        .expect("run real 24-layer rec_ptbr_v1 inference");
+    assert_eq!(shape, [128, 1, 32]);
+    let tokens = decode_ctc_greedy(&logits, 128, 32).expect("ctc greedy decode");
+    assert!(tokens.len() <= 32);
 }

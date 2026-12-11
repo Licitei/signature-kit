@@ -13,12 +13,18 @@ use std::sync::Mutex;
 use crate::decode::DecodeOptions;
 use crate::error::VisionModelErrorCode;
 use crate::model::SkvmModel;
+use crate::ops::InferenceWorkspace;
 
 static STATE: Mutex<VisionState> = Mutex::new(VisionState::new());
 
+struct LoadedModel {
+    model: SkvmModel,
+    workspace: InferenceWorkspace,
+}
+
 struct VisionState {
     last_result: Vec<u8>,
-    models: BTreeMap<i32, SkvmModel>,
+    models: BTreeMap<i32, LoadedModel>,
     next_handle: i32,
 }
 
@@ -30,6 +36,64 @@ impl VisionState {
             next_handle: 1,
         }
     }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[expect(
+    clippy::cast_ptr_alignment,
+    reason = "wasm32 v128_load performs unaligned 128-bit loads"
+)]
+#[inline]
+pub(crate) fn dot_i8_panel_nr8_simd128(a_row: &[i8], w_panel: &[i8], k_blocks4: usize) -> [i32; 8] {
+    use core::arch::wasm32::{
+        i16x8, i16x8_extend_high_i8x16, i16x8_extend_low_i8x16, i32x4_add, i32x4_dot_i16x8,
+        i32x4_extract_lane, i32x4_splat, v128, v128_load,
+    };
+
+    let mut acc01 = i32x4_splat(0);
+    let mut acc23 = i32x4_splat(0);
+    let mut acc45 = i32x4_splat(0);
+    let mut acc67 = i32x4_splat(0);
+
+    let (a_quads, _) = a_row.as_chunks::<4>();
+    let (w_panels, _) = w_panel.as_chunks::<32>();
+
+    for (a4, w32) in a_quads.iter().zip(w_panels.iter()).take(k_blocks4) {
+        let a0 = i16::from(a4[0]);
+        let a1 = i16::from(a4[1]);
+        let a2 = i16::from(a4[2]);
+        let a3 = i16::from(a4[3]);
+        let a_vec = i16x8(a0, a1, a2, a3, a0, a1, a2, a3);
+
+        let (lo_slice, hi_slice) = w32.split_at(16);
+        let lo_ptr = lo_slice.as_ptr().cast::<v128>();
+        let hi_ptr = hi_slice.as_ptr().cast::<v128>();
+        // SAFETY: `lo_slice` has 16 initialized bytes and `v128_load` supports unaligned loads.
+        let w_lo_bytes = unsafe { v128_load(lo_ptr) };
+        // SAFETY: `hi_slice` has 16 initialized bytes and `v128_load` supports unaligned loads.
+        let w_hi_bytes = unsafe { v128_load(hi_ptr) };
+
+        let w01 = i16x8_extend_low_i8x16(w_lo_bytes);
+        let w23 = i16x8_extend_high_i8x16(w_lo_bytes);
+        let w45 = i16x8_extend_low_i8x16(w_hi_bytes);
+        let w67 = i16x8_extend_high_i8x16(w_hi_bytes);
+
+        acc01 = i32x4_add(acc01, i32x4_dot_i16x8(a_vec, w01));
+        acc23 = i32x4_add(acc23, i32x4_dot_i16x8(a_vec, w23));
+        acc45 = i32x4_add(acc45, i32x4_dot_i16x8(a_vec, w45));
+        acc67 = i32x4_add(acc67, i32x4_dot_i16x8(a_vec, w67));
+    }
+
+    [
+        i32x4_extract_lane::<0>(acc01).saturating_add(i32x4_extract_lane::<1>(acc01)),
+        i32x4_extract_lane::<2>(acc01).saturating_add(i32x4_extract_lane::<3>(acc01)),
+        i32x4_extract_lane::<0>(acc23).saturating_add(i32x4_extract_lane::<1>(acc23)),
+        i32x4_extract_lane::<2>(acc23).saturating_add(i32x4_extract_lane::<3>(acc23)),
+        i32x4_extract_lane::<0>(acc45).saturating_add(i32x4_extract_lane::<1>(acc45)),
+        i32x4_extract_lane::<2>(acc45).saturating_add(i32x4_extract_lane::<3>(acc45)),
+        i32x4_extract_lane::<0>(acc67).saturating_add(i32x4_extract_lane::<1>(acc67)),
+        i32x4_extract_lane::<2>(acc67).saturating_add(i32x4_extract_lane::<3>(acc67)),
+    ]
 }
 
 #[unsafe(no_mangle)]
@@ -89,6 +153,10 @@ pub unsafe extern "C" fn vision_load(ptr_buf: *const u8, len: u32) -> i32 {
         Ok(loaded) => loaded,
         Err(err) => return err.code().as_abi_code(),
     };
+    let workspace = match model.create_workspace() {
+        Ok(ws) => ws,
+        Err(err) => return err.code().as_abi_code(),
+    };
     let Ok(mut state) = STATE.lock() else {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
@@ -97,7 +165,11 @@ pub unsafe extern "C" fn vision_load(ptr_buf: *const u8, len: u32) -> i32 {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
     state.next_handle = next;
-    drop(state.models.insert(handle, model));
+    drop(
+        state
+            .models
+            .insert(handle, LoadedModel { model, workspace }),
+    );
     handle
 }
 
@@ -155,10 +227,16 @@ pub unsafe extern "C" fn vision_infer_rgba(
     let Ok(mut state) = STATE.lock() else {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
-    let Some(model) = state.models.get(&handle) else {
+    let Some(entry) = state.models.get_mut(&handle) else {
         return VisionModelErrorCode::ModelNotLoaded.as_abi_code();
     };
-    let output = match model.infer_rgba_with_options(width, height, rgba, options) {
+    let output = match entry.model.infer_rgba_with_workspace(
+        width,
+        height,
+        rgba,
+        options,
+        &mut entry.workspace,
+    ) {
         Ok(res) => res,
         Err(err) => return err.code().as_abi_code(),
     };

@@ -74,6 +74,14 @@ impl Orientation {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
+pub struct CtcToken {
+    pub class_id: u32,
+    pub confidence: f32,
+    pub timestep: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Detection {
     pub box_norm: [f32; 4],
     pub confidence: f32,
@@ -411,4 +419,87 @@ pub fn decode_orientation(orient_logits: &[f32]) -> VisionResult<(Orientation, f
         )
     })?;
     Ok((orientation, confidence))
+}
+
+/// # Errors
+///
+/// Returns `VisionModelErrorCode::InferenceFailed` if `logits_chw` does not match `num_classes * timesteps`
+/// or contains non-finite values.
+#[inline]
+pub fn decode_ctc_greedy(
+    logits_chw: &[f32],
+    num_classes: usize,
+    timesteps: usize,
+) -> VisionResult<Vec<CtcToken>> {
+    let expected = num_classes.checked_mul(timesteps).ok_or_else(|| {
+        VisionModelError::new(
+            VisionModelErrorCode::InferenceFailed,
+            "ctc logits shape overflow",
+        )
+    })?;
+    if num_classes == 0 || timesteps == 0 || logits_chw.len() != expected {
+        return Err(VisionModelError::new(
+            VisionModelErrorCode::InferenceFailed,
+            "ctc logits length does not match num_classes * timesteps",
+        ));
+    }
+
+    let mut tokens = Vec::new();
+    let mut prev_class: Option<usize> = None;
+
+    for step in 0..timesteps {
+        let mut best_cls = 0_usize;
+        let mut best_val = f32::NEG_INFINITY;
+        for cls in 0..num_classes {
+            let idx = cls.saturating_mul(timesteps).saturating_add(step);
+            let Some(&logit) = logits_chw.get(idx) else {
+                continue;
+            };
+            if !logit.is_finite() {
+                return Err(VisionModelError::new(
+                    VisionModelErrorCode::InferenceFailed,
+                    "ctc logit is not finite",
+                ));
+            }
+            if logit.total_cmp(&best_val) == Ordering::Greater {
+                best_val = logit;
+                best_cls = cls;
+            }
+        }
+
+        if best_cls != 0 && prev_class != Some(best_cls) {
+            let mut exp_sum = 0.0_f32;
+            for cls in 0..num_classes {
+                let idx = cls.saturating_mul(timesteps).saturating_add(step);
+                if let Some(&logit) = logits_chw.get(idx) {
+                    exp_sum += (logit - best_val).exp();
+                }
+            }
+            let confidence = if exp_sum > 0.0 && exp_sum.is_finite() {
+                (1.0 / exp_sum).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let class_id = u32::try_from(best_cls).map_err(|_err| {
+                VisionModelError::new(
+                    VisionModelErrorCode::InferenceFailed,
+                    "ctc class id exceeds u32 range",
+                )
+            })?;
+            let timestep = u32::try_from(step).map_err(|_err| {
+                VisionModelError::new(
+                    VisionModelErrorCode::InferenceFailed,
+                    "ctc timestep exceeds u32 range",
+                )
+            })?;
+            tokens.push(CtcToken {
+                class_id,
+                confidence,
+                timestep,
+            });
+        }
+        prev_class = Some(best_cls);
+    }
+
+    Ok(tokens)
 }
