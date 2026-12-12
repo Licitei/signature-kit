@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::resize::SampleTap;
 use core::cmp::Ordering;
 
 use crate::error::{VisionModelError, VisionModelErrorCode, VisionResult};
@@ -22,6 +23,7 @@ pub enum LayerOp {
     GapLinear,
     HeadDecode,
     PwConv1x1,
+    UpsampleBilinear2xAdd,
     UpsampleNearest2x,
 }
 
@@ -39,6 +41,7 @@ impl LayerOp {
             7 => Some(Self::Concat),
             8 => Some(Self::Gap),
             9 => Some(Self::ChannelMul),
+            10 => Some(Self::UpsampleBilinear2xAdd),
             12 => Some(Self::CtcGreedy),
             _ => None,
         }
@@ -109,12 +112,36 @@ impl SlotMeta {
 #[derive(Clone, Debug)]
 pub struct InferenceWorkspace {
     pub(crate) arena: Vec<f32>,
-    pub(crate) buf_caps: Vec<usize>,
-    pub(crate) buf_offsets: Vec<usize>,
+    pub(crate) buf_caps: [usize; 17],
+    pub(crate) buf_offsets: [usize; 17],
     pub(crate) gather_tile: Vec<f32>,
     pub(crate) i8_tile: Vec<i8>,
     pub(crate) pong_buf: usize,
     pub(crate) slots: Vec<SlotMeta>,
+    pub(crate) taps: [Vec<SampleTap>; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Tensor<'data> {
+    pub(crate) channels: usize,
+    pub(crate) data: &'data [f32],
+    pub(crate) height: usize,
+    pub(crate) stride: usize,
+    pub(crate) width: usize,
+}
+
+impl Tensor<'_> {
+    #[inline]
+    pub fn pixels(&self) -> impl ExactSizeIterator<Item = &[f32]> {
+        self.data
+            .chunks_exact(self.stride)
+            .map(|px| px.split_at(self.channels).0)
+    }
+    #[inline]
+    #[must_use]
+    pub const fn shape(&self) -> [usize; 3] {
+        [self.height, self.width, self.channels]
+    }
 }
 
 impl InferenceWorkspace {
@@ -143,36 +170,31 @@ impl InferenceWorkspace {
     pub(crate) fn configure(
         &mut self,
         num_slots: usize,
-        required_buf_caps: &[usize],
+        required_buf_caps: &[usize; 17],
         gather_cap: usize,
         i8_cap: usize,
     ) -> VisionResult<()> {
-        let total_bufs = num_slots.saturating_add(1);
-        let needs_realloc = self.buf_caps.len() != total_bufs
-            || self
-                .buf_caps
-                .iter()
-                .zip(required_buf_caps.iter())
-                .any(|(&have, &need)| have < need);
-
-        if needs_realloc {
-            let mut offsets = Vec::with_capacity(total_bufs);
-            let mut caps = Vec::with_capacity(total_bufs);
-            let mut cursor = 0_usize;
-            for idx in 0..total_bufs {
-                let cap = required_buf_caps.get(idx).copied().unwrap_or(0);
-                offsets.push(cursor);
-                caps.push(cap);
-                cursor = cursor.checked_add(cap).ok_or_else(|| {
+        let mut cursor = 0_usize;
+        for (offset, &cap) in self.buf_offsets.iter_mut().zip(required_buf_caps) {
+            *offset = cursor;
+            cursor = cursor.checked_add(cap).ok_or_else(|| {
+                VisionModelError::new(
+                    VisionModelErrorCode::InferenceFailed,
+                    "workspace arena capacity overflow",
+                )
+            })?;
+        }
+        self.buf_caps = *required_buf_caps;
+        if cursor > self.arena.len() {
+            self.arena
+                .try_reserve_exact(cursor.saturating_sub(self.arena.len()))
+                .map_err(|_err| {
                     VisionModelError::new(
                         VisionModelErrorCode::InferenceFailed,
-                        "workspace arena capacity overflow",
+                        "workspace arena too large",
                     )
                 })?;
-            }
             self.arena.resize(cursor, 0.0);
-            self.buf_offsets = offsets;
-            self.buf_caps = caps;
         }
 
         if self.gather_tile.len() < gather_cap {
@@ -199,15 +221,16 @@ impl InferenceWorkspace {
 
     #[inline]
     #[must_use]
-    pub(crate) const fn empty() -> Self {
+    pub const fn empty() -> Self {
         Self {
             arena: Vec::new(),
-            buf_caps: Vec::new(),
-            buf_offsets: Vec::new(),
+            buf_caps: [0; 17],
+            buf_offsets: [0; 17],
             gather_tile: Vec::new(),
             i8_tile: Vec::new(),
             pong_buf: 0,
             slots: Vec::new(),
+            taps: [Vec::new(), Vec::new()],
         }
     }
 
@@ -245,6 +268,28 @@ impl InferenceWorkspace {
                     "workspace arena write slice out of bounds",
                 )
             })
+    }
+    /// # Errors
+    /// Fails if the graph did not populate the requested slot.
+    #[inline]
+    pub fn tensor(&self, slot: usize) -> VisionResult<Tensor<'_>> {
+        let meta = self
+            .slots
+            .get(slot)
+            .filter(|entry| entry.populated)
+            .ok_or_else(|| {
+                VisionModelError::new(
+                    VisionModelErrorCode::InferenceFailed,
+                    "missing output tensor",
+                )
+            })?;
+        Ok(Tensor {
+            channels: meta.channels,
+            height: meta.height,
+            width: meta.width,
+            stride: meta.c_pad,
+            data: self.slice_buf(meta.active_buf, meta.len_floats())?,
+        })
     }
 }
 
@@ -1447,6 +1492,52 @@ pub(crate) fn run_gap_linear_nhwc(
     run_gemm_f32_rows(pooled, 1, output, &gemm_spec);
     zero_nhwc_tail(output, params.out_channels, params.out_c_pad);
     verify_finite_nhwc(output)
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "validated doubled NHWC shapes bound all four input taps"
+)]
+pub(crate) fn upsample_add(input: &[f32], lateral: &[f32], meta: SlotMeta, dst: &mut [f32]) {
+    let neighbor = |pos: usize, len: usize| {
+        let center = pos >> 1_usize;
+        if pos.is_multiple_of(2) {
+            center.saturating_sub(1)
+        } else {
+            (center + 1).min(len - 1)
+        }
+    };
+    let stride = meta.c_pad;
+    let row = 2 * meta.width * stride;
+    for (y, (out, add)) in dst
+        .chunks_exact_mut(row)
+        .zip(lateral.chunks_exact(row))
+        .enumerate()
+    {
+        let first = (y >> 1_usize) * meta.width;
+        let second = neighbor(y, meta.height) * meta.width;
+        for (x, (pixel, skip)) in out
+            .chunks_exact_mut(stride)
+            .zip(add.chunks_exact(stride))
+            .enumerate()
+        {
+            let left = x >> 1_usize;
+            let right = neighbor(x, meta.width);
+            let tap = |base, col| &input[(base + col) * stride..(base + col + 1) * stride];
+            let [a, b, c, d] = [
+                tap(first, left),
+                tap(first, right),
+                tap(second, left),
+                tap(second, right),
+            ];
+            for (ch, value) in pixel.iter_mut().enumerate() {
+                *value = skip[ch]
+                    + (a[ch] * 0.75 + b[ch] * 0.25) * 0.75
+                    + (c[ch] * 0.75 + d[ch] * 0.25) * 0.25;
+            }
+        }
+    }
 }
 
 pub(crate) fn run_upsample_nearest2x_nhwc(

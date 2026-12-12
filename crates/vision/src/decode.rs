@@ -2,6 +2,7 @@
 
 use core::cmp::Ordering;
 
+use crate::Tensor;
 use crate::error::{VisionModelError, VisionModelErrorCode, VisionResult};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -445,14 +446,56 @@ pub fn decode_ctc_greedy(
     }
 
     let mut tokens = Vec::new();
+    decode_ctc(
+        logits_chw,
+        num_classes,
+        timesteps,
+        timesteps,
+        1,
+        &mut tokens,
+    )?;
+    Ok(tokens)
+}
+
+/// # Errors
+/// Rejects non-sequence tensors or non-finite logits.
+#[inline]
+pub fn decode_ctc_into(logits: &Tensor<'_>, tokens: &mut Vec<CtcToken>) -> VisionResult<()> {
+    if logits.height != 1 || logits.channels == 0 || logits.width == 0 {
+        return Err(VisionModelError::new(
+            VisionModelErrorCode::InferenceFailed,
+            "invalid CTC sequence",
+        ));
+    }
+    tokens.clear();
+    decode_ctc(
+        logits.data,
+        logits.channels,
+        logits.width,
+        1,
+        logits.stride,
+        tokens,
+    )
+}
+
+fn decode_ctc(
+    data: &[f32],
+    num_classes: usize,
+    timesteps: usize,
+    class_stride: usize,
+    time_stride: usize,
+    tokens: &mut Vec<CtcToken>,
+) -> VisionResult<()> {
     let mut prev_class: Option<usize> = None;
 
     for step in 0..timesteps {
         let mut best_cls = 0_usize;
         let mut best_val = f32::NEG_INFINITY;
         for cls in 0..num_classes {
-            let idx = cls.saturating_mul(timesteps).saturating_add(step);
-            let Some(&logit) = logits_chw.get(idx) else {
+            let idx = cls
+                .saturating_mul(class_stride)
+                .saturating_add(step.saturating_mul(time_stride));
+            let Some(&logit) = data.get(idx) else {
                 continue;
             };
             if !logit.is_finite() {
@@ -470,8 +513,10 @@ pub fn decode_ctc_greedy(
         if best_cls != 0 && prev_class != Some(best_cls) {
             let mut exp_sum = 0.0_f32;
             for cls in 0..num_classes {
-                let idx = cls.saturating_mul(timesteps).saturating_add(step);
-                if let Some(&logit) = logits_chw.get(idx) {
+                let idx = cls
+                    .saturating_mul(class_stride)
+                    .saturating_add(step.saturating_mul(time_stride));
+                if let Some(&logit) = data.get(idx) {
                     exp_sum += (logit - best_val).exp();
                 }
             }
@@ -501,5 +546,5 @@ pub fn decode_ctc_greedy(
         prev_class = Some(best_cls);
     }
 
-    Ok(tokens)
+    Ok(())
 }

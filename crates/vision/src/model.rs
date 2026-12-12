@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+use core::{array, convert, mem};
 use signature_kit_crypto::sha2::sha256;
 
+use crate::db::INVALID;
 use crate::decode::{DecodeOptions, InferenceOutput, decode_detections, decode_orientation};
 use crate::error::{VisionModelError, VisionModelErrorCode, VisionResult};
 use crate::gemm::{
@@ -14,9 +16,9 @@ use crate::ops::{
     SlotMeta, SplitArena, SplitArenaRequest, ceil_div, chw_to_nhwc_into, conv_out_dim, nhwc_to_chw,
     pack_dw_f32, run_channel_mul_nhwc, run_concat_nhwc, run_conv_nhwc, run_ctc_greedy_nhwc,
     run_dwconv_nhwc, run_gap_linear_nhwc, run_gap_nhwc, run_pwconv1x1_nhwc,
-    run_upsample_nearest2x_nhwc, split_arena_mut,
+    run_upsample_nearest2x_nhwc, split_arena_mut, upsample_add,
 };
-use crate::resize::{ResizeToNhwcParams, resize_interleaved_to_nhwc_into};
+use crate::resize::{ResizeToNhwcParams, input_shape, resize_interleaved_to_nhwc_into};
 
 pub const SKVM_MAGIC: [u8; 4] = *b"SKVM";
 pub const SKVM_VERSION: u32 = 1;
@@ -24,6 +26,7 @@ pub const SKVM_VERSION_V2: u32 = 2;
 pub const SKVM_MODEL_KIND_SIGN_SPOTTER_V1: u32 = 1;
 pub const SKVM_MODEL_KIND_OCR_REC_V1: u32 = 2;
 pub const SKVM_MODEL_KIND_OCR_DET_V1: u32 = 3;
+pub const MODEL_FLAG_SIGNED_INPUT: u32 = 4;
 pub const HEADER_SIZE: usize = 48;
 pub const LAYER_DESC_SIZE: usize = 48;
 pub const LAYER_DESC_SIZE_V2: usize = 64;
@@ -225,6 +228,105 @@ impl SkvmModel {
     }
 
     /// # Errors
+    /// Rejects invalid input dimensions, non-finite samples or an inconsistent graph.
+    #[inline]
+    pub fn forward_chw<'arena>(
+        &self,
+        height: usize,
+        width: usize,
+        input: &[f32],
+        workspace: &'arena mut InferenceWorkspace,
+    ) -> VisionResult<&'arena InferenceWorkspace> {
+        self.run_graph_from_chw(height, width, input, workspace)?;
+        Ok(workspace)
+    }
+
+    /// # Errors
+    /// Rejects invalid grayscale, RGB or RGBA buffers and incompatible graphs.
+    #[inline]
+    pub fn forward_pixels<'arena>(
+        &self,
+        width: u32,
+        height: u32,
+        channels_stride: usize,
+        pixels: &[u8],
+        workspace: &'arena mut InferenceWorkspace,
+    ) -> VisionResult<&'arena InferenceWorkspace> {
+        let src_w = usize::try_from(width).map_err(|_err| {
+            VisionModelError::new(
+                VisionModelErrorCode::InvalidInput,
+                "image width exceeds addressable range",
+            )
+        })?;
+        let src_h = usize::try_from(height).map_err(|_err| {
+            VisionModelError::new(
+                VisionModelErrorCode::InvalidInput,
+                "image height exceeds addressable range",
+            )
+        })?;
+        let max_w = usize::try_from(self.header.input_width).map_err(|_err| {
+            VisionModelError::new(
+                VisionModelErrorCode::ModelCorrupt,
+                "model input width exceeds addressable range",
+            )
+        })?;
+        let max_h = usize::try_from(self.header.input_height).map_err(|_err| {
+            VisionModelError::new(
+                VisionModelErrorCode::ModelCorrupt,
+                "model input height exceeds addressable range",
+            )
+        })?;
+        let in_channels = usize::try_from(self.header.input_channels).map_err(|_err| {
+            VisionModelError::new(
+                VisionModelErrorCode::ModelCorrupt,
+                "model input channels exceed addressable range",
+            )
+        })?;
+
+        let (dst_h, dst_w) = input_shape(self.header.model_kind, src_h, src_w, max_h, max_w)?;
+        self.plan_workspace(dst_h, dst_w, workspace)?;
+        let c_pad = pad16(in_channels);
+        let in_len = dst_h.saturating_mul(dst_w).saturating_mul(c_pad);
+        let main_buf = workspace
+            .slots
+            .get(SLOT_MAIN)
+            .map_or(SLOT_MAIN, |meta| meta.active_buf);
+        let (start, _) = workspace.buf_range(main_buf)?;
+        let dst_nhwc = workspace
+            .arena
+            .get_mut(start..start.saturating_add(in_len))
+            .ok_or_else(|| {
+                VisionModelError::new(VisionModelErrorCode::InferenceFailed, "invalid input range")
+            })?;
+        resize_interleaved_to_nhwc_into(
+            pixels,
+            &ResizeToNhwcParams {
+                c_pad,
+                channels_stride,
+                dst_channels: in_channels,
+                dst_h,
+                dst_w,
+                src_h,
+                src_w,
+                signed: self.header.version == SKVM_VERSION_V2
+                    && self.header.flags & MODEL_FLAG_SIGNED_INPUT != 0,
+            },
+            dst_nhwc,
+            &mut workspace.taps,
+        )?;
+        if let Some(meta) = workspace.slots.get_mut(SLOT_MAIN) {
+            meta.channels = in_channels;
+            meta.c_pad = c_pad;
+            meta.height = dst_h;
+            meta.width = dst_w;
+            meta.populated = true;
+        }
+
+        self.execute_all_layers(workspace)?;
+        Ok(workspace)
+    }
+
+    /// # Errors
     ///
     /// Returns `VisionModelErrorCode::ModelCorrupt` on SHA-256 mismatch, truncation, or invalid payload metadata,
     /// or `VisionModelErrorCode::UnsupportedFormat` on unsupported magic, version, model kind, or op code.
@@ -348,68 +450,8 @@ impl SkvmModel {
         options: DecodeOptions,
         workspace: &mut InferenceWorkspace,
     ) -> VisionResult<InferenceOutput> {
-        let src_w = usize::try_from(width).map_err(|_err| {
-            VisionModelError::new(
-                VisionModelErrorCode::InvalidInput,
-                "image width exceeds addressable range",
-            )
-        })?;
-        let src_h = usize::try_from(height).map_err(|_err| {
-            VisionModelError::new(
-                VisionModelErrorCode::InvalidInput,
-                "image height exceeds addressable range",
-            )
-        })?;
-        let dst_w = usize::try_from(self.header.input_width).map_err(|_err| {
-            VisionModelError::new(
-                VisionModelErrorCode::ModelCorrupt,
-                "model input width exceeds addressable range",
-            )
-        })?;
-        let dst_h = usize::try_from(self.header.input_height).map_err(|_err| {
-            VisionModelError::new(
-                VisionModelErrorCode::ModelCorrupt,
-                "model input height exceeds addressable range",
-            )
-        })?;
-        let in_channels = usize::try_from(self.header.input_channels).map_err(|_err| {
-            VisionModelError::new(
-                VisionModelErrorCode::ModelCorrupt,
-                "model input channels exceed addressable range",
-            )
-        })?;
-
-        self.plan_workspace(dst_h, dst_w, workspace)?;
-        let c_pad = pad16(in_channels);
-        let in_len = dst_h.saturating_mul(dst_w).saturating_mul(c_pad);
-        let main_buf = workspace
-            .slots
-            .get(SLOT_MAIN)
-            .map_or(SLOT_MAIN, |meta| meta.active_buf);
-        let dst_nhwc = workspace.slice_buf_mut(main_buf, in_len)?;
-        resize_interleaved_to_nhwc_into(
-            pixels,
-            &ResizeToNhwcParams {
-                c_pad,
-                channels_stride,
-                dst_channels: in_channels,
-                dst_h,
-                dst_w,
-                src_h,
-                src_w,
-            },
-            dst_nhwc,
-        )?;
-        if let Some(meta) = workspace.slots.get_mut(SLOT_MAIN) {
-            meta.channels = in_channels;
-            meta.c_pad = c_pad;
-            meta.height = dst_h;
-            meta.width = dst_w;
-            meta.populated = true;
-        }
-
-        self.execute_all_layers(workspace)?;
-        let raw = extract_forward_output(workspace)?;
+        let outputs = self.forward_pixels(width, height, channels_stride, pixels, workspace)?;
+        let raw = extract_forward_output(outputs)?;
         self.decode_raw(&raw, options)
     }
 
@@ -520,8 +562,10 @@ impl SkvmModel {
             )
         })?;
         let num_slots = self.num_slots;
-        let mut caps = vec![0_usize; num_slots.saturating_add(1)];
-        let mut shapes: Vec<Option<(usize, usize, usize)>> = vec![None; num_slots];
+        let mut caps = [0_usize; 17];
+        let mut buffers: [usize; 16] = array::from_fn(convert::identity);
+        let mut pong = num_slots;
+        let mut shapes = [None; 16];
 
         let main_len = in_h
             .checked_mul(in_w)
@@ -549,7 +593,10 @@ impl SkvmModel {
             let Some(&(cur_c, cur_h, cur_w)) =
                 shapes.get(layer.input_slot).and_then(Option::as_ref)
             else {
-                continue;
+                return Err(VisionModelError::new(
+                    VisionModelErrorCode::InferenceFailed,
+                    "uninitialized graph input",
+                ));
             };
             let (out_c, out_h, out_w) = compute_layer_output_shape(layer, cur_c, cur_h, cur_w)?;
             let out_len = out_h
@@ -562,21 +609,33 @@ impl SkvmModel {
                     )
                 })?;
 
-            if let Some(dst_cap) = caps.get_mut(layer.output_slot) {
-                *dst_cap = (*dst_cap).max(out_len);
+            if layer.op == LayerOp::UpsampleBilinear2xAdd
+                && (cur_c != usize::from(layer.in_channels)
+                    || shapes.get(layer.aux_slot) != Some(&Some((out_c, out_h, out_w))))
+            {
+                return Err(VisionModelError::new(
+                    VisionModelErrorCode::InferenceFailed,
+                    "bilinear lateral shape mismatch",
+                ));
             }
-            let needs_pong = layer.output_slot == layer.input_slot
-                || (layer.is_residual_from_aux() && layer.output_slot == layer.aux_slot)
-                || (matches!(layer.op, LayerOp::Concat | LayerOp::ChannelMul)
-                    && layer.output_slot == layer.aux_slot);
-            if needs_pong {
-                let prev_in = cur_h.saturating_mul(cur_w).saturating_mul(pad16(cur_c));
-                if let Some(pong_cap) = caps.get_mut(num_slots) {
-                    *pong_cap = (*pong_cap).max(out_len).max(prev_in);
-                }
-                if let Some(dst_cap) = caps.get_mut(layer.output_slot) {
-                    *dst_cap = (*dst_cap).max(prev_in);
-                }
+            let Some(dst) = buffers.get_mut(layer.output_slot) else {
+                return Err(VisionModelError::new(
+                    VisionModelErrorCode::InferenceFailed,
+                    "invalid destination slot",
+                ));
+            };
+            if layer.input_slot == layer.output_slot
+                || (layer.aux_slot == layer.output_slot
+                    && (layer.is_residual_from_aux()
+                        || matches!(
+                            layer.op,
+                            LayerOp::ChannelMul | LayerOp::Concat | LayerOp::UpsampleBilinear2xAdd
+                        )))
+            {
+                mem::swap(dst, &mut pong);
+            }
+            if let Some(cap) = caps.get_mut(*dst) {
+                *cap = (*cap).max(out_len);
             }
             if let Some(shape) = shapes.get_mut(layer.output_slot) {
                 *shape = Some((out_c, out_h, out_w));
@@ -611,10 +670,16 @@ impl SkvmModel {
                 "input channels exceed addressable range",
             )
         })?;
-        if height == 0 || width == 0 {
+        if height == 0
+            || width == 0
+            || height
+                .checked_mul(width)
+                .and_then(|area| area.checked_mul(in_channels))
+                != Some(input_chw.len())
+        {
             return Err(VisionModelError::new(
                 VisionModelErrorCode::InvalidInput,
-                "input tensor height and width must be positive",
+                "invalid input tensor dimensions",
             ));
         }
         if input_chw.iter().any(|val| !val.is_finite()) {
@@ -870,6 +935,7 @@ fn parse_header(body: &[u8]) -> VisionResult<SkvmHeader> {
 fn expected_weight_count(spec: LayerShapeSpec) -> VisionResult<Option<usize>> {
     match spec.op {
         LayerOp::HeadDecode
+        | LayerOp::UpsampleBilinear2xAdd
         | LayerOp::UpsampleNearest2x
         | LayerOp::Concat
         | LayerOp::Gap
@@ -1075,30 +1141,7 @@ fn parse_layer(
     version: u32,
     num_slots: usize,
 ) -> VisionResult<SkvmLayer> {
-    let op_raw = body.get(offset).copied().ok_or_else(|| {
-        VisionModelError::new(
-            VisionModelErrorCode::ModelCorrupt,
-            "truncated layer descriptor op",
-        )
-    })?;
-    let act_raw = body.get(offset.saturating_add(1)).copied().ok_or_else(|| {
-        VisionModelError::new(
-            VisionModelErrorCode::ModelCorrupt,
-            "truncated layer descriptor activation",
-        )
-    })?;
-    let stride = body.get(offset.saturating_add(2)).copied().ok_or_else(|| {
-        VisionModelError::new(
-            VisionModelErrorCode::ModelCorrupt,
-            "truncated layer descriptor stride",
-        )
-    })?;
-    let layer_flags = body.get(offset.saturating_add(3)).copied().ok_or_else(|| {
-        VisionModelError::new(
-            VisionModelErrorCode::ModelCorrupt,
-            "truncated layer descriptor flags",
-        )
-    })?;
+    let [op_raw, act_raw, stride, layer_flags] = read_u32_le(body, offset)?.to_le_bytes();
 
     let op = LayerOp::from_u8(op_raw).ok_or_else(|| {
         VisionModelError::new(
@@ -1141,6 +1184,27 @@ fn parse_layer(
         return Err(VisionModelError::new(
             VisionModelErrorCode::ModelCorrupt,
             "layer buffer slot out of bounds",
+        ));
+    }
+
+    if op == LayerOp::UpsampleBilinear2xAdd
+        && (version != SKVM_VERSION_V2
+            || in_channels == 0
+            || in_channels != out_channels
+            || input_slot == aux_slot
+            || activation != Activation::None
+            || layer_flags != 0
+            || kernel_h != 0
+            || kernel_w != 0
+            || stride != 0
+            || stride_w != 0
+            || groups != 1
+            || act_scale.to_bits() != 1.0_f32.to_bits()
+            || act_shift != 0.0)
+    {
+        return Err(VisionModelError::new(
+            VisionModelErrorCode::ModelCorrupt,
+            "invalid bilinear add descriptor",
         ));
     }
 
@@ -1240,6 +1304,7 @@ fn pack_layer(layer: &SkvmLayer) -> VisionResult<PackedLayer> {
             }
         }
         LayerOp::HeadDecode
+        | LayerOp::UpsampleBilinear2xAdd
         | LayerOp::UpsampleNearest2x
         | LayerOp::Concat
         | LayerOp::Gap
@@ -1313,7 +1378,9 @@ fn compute_layer_output_shape(
         )),
         LayerOp::GapLinear => Ok((out_c, 1, 1)),
         LayerOp::Gap => Ok((in_c, 1, 1)),
-        LayerOp::UpsampleNearest2x => Ok((in_c, in_h.saturating_mul(2), in_w.saturating_mul(2))),
+        LayerOp::UpsampleBilinear2xAdd | LayerOp::UpsampleNearest2x => {
+            Ok((in_c, in_h.saturating_mul(2), in_w.saturating_mul(2)))
+        }
         LayerOp::Concat | LayerOp::HeadDecode => Ok((out_c, in_h, in_w)),
         LayerOp::ChannelMul => Ok((in_c, in_h, in_w)),
         LayerOp::CtcGreedy => Ok((2, 1, in_w)),
@@ -1383,7 +1450,10 @@ fn execute_layer(
     let out_c_pad = pad16(out_c);
     let out_len = out_h.saturating_mul(out_w).saturating_mul(out_c_pad);
 
-    let aux_meta = if matches!(layer.op, LayerOp::Concat | LayerOp::ChannelMul) {
+    let aux_meta = if matches!(
+        layer.op,
+        LayerOp::Concat | LayerOp::ChannelMul | LayerOp::UpsampleBilinear2xAdd
+    ) {
         Some(
             workspace
                 .slots
@@ -1593,6 +1663,11 @@ fn dispatch_aux_op(
             },
             split.dst,
         ),
+        LayerOp::UpsampleBilinear2xAdd => {
+            let lateral = split.aux.ok_or(INVALID)?;
+            upsample_add(split.input, lateral, in_meta, split.dst);
+            Ok(())
+        }
         LayerOp::UpsampleNearest2x => {
             run_upsample_nearest2x_nhwc(
                 split.input,
@@ -1721,6 +1796,7 @@ fn dispatch_layer_op(
             )
         }
         LayerOp::Gap
+        | LayerOp::UpsampleBilinear2xAdd
         | LayerOp::UpsampleNearest2x
         | LayerOp::Concat
         | LayerOp::ChannelMul

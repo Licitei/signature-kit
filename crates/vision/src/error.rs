@@ -5,6 +5,7 @@ use core::{error, fmt};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum VisionModelErrorCode {
+    CapacityExceeded,
     InferenceFailed,
     InvalidInput,
     ModelCorrupt,
@@ -17,6 +18,7 @@ impl VisionModelErrorCode {
     #[must_use]
     pub const fn as_abi_code(self) -> i32 {
         match self {
+            Self::CapacityExceeded => -6,
             Self::ModelCorrupt => -1,
             Self::UnsupportedFormat => -2,
             Self::InvalidInput => -3,
@@ -29,6 +31,7 @@ impl VisionModelErrorCode {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::CapacityExceeded => "vision.CAPACITY_EXCEEDED",
             Self::ModelNotLoaded => "vision.MODEL_NOT_LOADED",
             Self::ModelCorrupt => "vision.MODEL_CORRUPT",
             Self::UnsupportedFormat => "vision.UNSUPPORTED_FORMAT",
