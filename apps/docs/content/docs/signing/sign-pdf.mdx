@@ -5,14 +5,24 @@ description: "Abra uma sessão A1, prepare a assinatura, revise a prévia e conf
 
 A assinatura acontece em três etapas no worker: você abre uma sessão com o certificado A1, prepara a assinatura em uma revisão do documento e confirma depois que o signatário revisa a prévia. A chave privada é importada no WebCrypto como chave não extraível e nunca volta para a página.
 
+Neste exemplo, o campo fica na primeira página. Passe um canvas visível e uma função `waitForApproval` que aguarde a escolha do signatário. Ela deve retornar `true` apenas quando ele clicar em **Assinar**. Se ele cancelar, a função `sign` termina sem assinar e devolve `undefined`.
+
 ```ts
-import { LocalClient } from "@signature-kit/browser/client";
-import type { RevisionRef } from "@signature-kit/engine/rpc";
+import LocalWorker from "@signature-kit/browser/worker?worker";
+import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
+import { paintPage } from "@signature-kit/browser/viewer";
 import { Effect, Redacted } from "effect";
 
-const sign = (revision: RevisionRef, pfx: Uint8Array, password: string) =>
+const sign = (
+  pdf: Uint8Array,
+  pfx: Uint8Array<ArrayBuffer>,
+  password: string,
+  canvas: HTMLCanvasElement,
+  waitForApproval: () => Promise<boolean>,
+) =>
   Effect.gen(function* () {
     const client = yield* LocalClient;
+    const revision = yield* client.openDocument(pdf);
     const session = yield* client.openA1({
       pfx: Redacted.make(pfx),
       password: Redacted.make(password),
@@ -23,10 +33,19 @@ const sign = (revision: RevisionRef, pfx: Uint8Array, password: string) =>
       appearance: { kind: "visible" },
       policy: "icpBrasilAdRbV11",
     });
+    yield* paintPage(canvas, {
+      handle: preparation.previewRevision.handle,
+      pageIndex: 0,
+      scale: 1.5,
+    });
+    const approved = yield* Effect.promise(waitForApproval);
+    if (!approved) return;
     const receipt = yield* client.confirmPdf(preparation.preparationId);
     return yield* client.exportDocument(receipt.signedRevision.handle);
-  });
+  }).pipe(Effect.provide(localClientLayer(() => new LocalWorker())));
 ```
+
+Execute o efeito com `Effect.runPromise(sign(pdf, pfx, password, canvas, waitForApproval))`. O exemplo cria um worker por chamada e o encerra ao terminar, inclusive em caso de cancelamento.
 
 ## Sessão A1 [#session]
 

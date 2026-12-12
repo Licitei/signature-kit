@@ -54,12 +54,12 @@ Delivery order is fixed:
 - Document generation has three layers. The compose IR (`compose`) is a Schema
   contract that `crates/compose` lays out in `compose.wasm`. `rich-text`,
   `fonts`, `letterheads` and `graphics` (charts, SVG, codes) are UI-free
-  helpers on that IR. `pdf-ui`, `pdf-blocks` and
-  `pdf-letterheads` are the Effect UI vocabulary, view functions and
-  letterhead designs. They lower a prerendered element tree to the
-  IR, and only they import `@effect/ui`. Bundled fonts beyond Plex Sans load
-  through the `FontLibrary` service when a document uses them. Neither layer
-  is part of the signing worker.
+  helpers on that IR. `pdf-ui` lowers a prerendered Effect UI element tree to
+  the IR. The optional peer `@effect/ui` loads at runtime for `pdf-ui`,
+  `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models`.
+  The view helpers in `pdf-blocks` use its types only. Bundled fonts beyond
+  Plex Sans load through the `FontLibrary` service when a document uses them.
+  The signing worker does not load Effect UI.
   The signing worker and its helpers use the signing module for badge composition
   and font subsetting.
   The signing worker compiles the signing module
@@ -76,12 +76,13 @@ Delivery order is fixed:
 
 ## Core model
 
-- **Document and revision are immutable.** `documents.open(bytes)` takes
+- **Document and revision are immutable.** `documents.open(bytes)`
   snapshots the bytes and returns a `RevisionRef { handle, byteLength }`. The
   handle identifies a worker-owned buffer within one runtime instance.
-  When the PDF core is available, large documents warm a SHA-2 checkpoint after
-  open. Derived revisions can extend the parent's checkpoint. The SHA-256 digest
-  returned by `documents.digest(revision)` identifies content across machines. Every mutation (field creation, signing) yields a new revision;
+  Opening a document does no hashing. `documents.digest(revision)` computes
+  and caches the SHA-256 digest on demand. With the PDF core available,
+  large revisions can reuse an existing SHA-2 checkpoint for a shared prefix.
+  Every mutation (field creation, signing) yields a new revision;
   the previous one is never touched. `documents.release(handle)` is idempotent.
   Handles carry the runtime instance id, so a handle from a dead worker fails with
   a typed `staleHandle` error instead of resolving to the wrong buffer.

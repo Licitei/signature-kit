@@ -9,11 +9,11 @@ O SignatureKit tem dois catálogos de erro. `LocalError` (`@signature-kit/engine
 import { localErrorMessages } from "@signature-kit/engine/rpc";
 import { pdfCoreErrorMessages } from "@signature-kit/engine/wasm/config";
 
-const local = localErrorMessages.wrongPassword;
+const local = localErrorMessages["pt-BR"].wrongPassword;
 const core = pdfCoreErrorMessages["pt-BR"]["pdfCore.SIGNED_PDF"];
 ```
 
-`localErrorMessages` traz o texto padrão em inglês. `pdfCoreErrorMessages` traz `en-US` e `pt-BR`. Use o código para escolher o texto exibido na sua interface. Quando o worker não responde, `LocalError` também carrega `workerReason` (por exemplo `requestDeadline` ou `workerCreation`).
+Os dois catálogos oferecem mensagens em `pt-BR` e `en-US`. Use o código para escolher o texto exibido na sua interface. Quando o worker não responde, `LocalError` também carrega `workerReason` (por exemplo `requestDeadline` ou `workerCreation`).
 
 ## Runtime e documentos [#local-runtime]
 
@@ -35,6 +35,13 @@ const core = pdfCoreErrorMessages["pt-BR"]["pdfCore.SIGNED_PDF"];
 | `invalidPageIndex` | O índice de página está fora do documento. |
 | `renderTooLarge` | A página passa do limite de pixels nesta escala. Tente uma escala menor. |
 | `canvasUnavailable` | Não foi possível desenhar os pixels no canvas. |
+
+## Arquivos ZIP [#zip]
+
+| Código | Significado |
+| --- | --- |
+| `zipCreateFailed` | Não foi possível criar o arquivo ZIP. |
+| `zipExtractFailed` | Não foi possível extrair o conteúdo do arquivo ZIP. |
 
 ## Certificado e sessão A1 [#a1]
 
@@ -60,10 +67,17 @@ const core = pdfCoreErrorMessages["pt-BR"]["pdfCore.SIGNED_PDF"];
 | `placementNoMatch` | O texto do posicionamento não foi encontrado. |
 | `placementAmbiguous` | O texto do posicionamento apareceu mais de uma vez. |
 | `placementRectOutsidePage` | O retângulo da assinatura fica fora da página visível. |
+| `placementDuplicateName` | Duas posições de assinatura usam o mesmo nome de campo. |
 | `fieldNotFound` | O campo de assinatura não foi encontrado. |
 | `fieldAmbiguous` | O campo ou o widget de assinatura é ambíguo. |
 | `fieldSigned` | O campo de assinatura já está assinado. |
 | `documentLocked` | A certificação do documento ou um bloqueio de campo impede a assinatura. |
+| `signatoryMismatch` | O certificado não pertence ao signatário informado. |
+| `stampIdentityMismatch` | O selo indica identidade, horário ou nível legal que o certificado não comprova. |
+| `stampTimeOutOfRange` | O horário do selo está fora do intervalo permitido. Solicite novos dados do selo. |
+| `stampNeedsVisibleField` | O selo exige um campo de assinatura visível. |
+| `rubricForeignValue` | A rubrica foi preenchida fora da assinatura do próprio signatário. |
+| `preparationExpired` | A preparação expirou. Prepare a assinatura novamente. |
 | `preparationUnknown` | A preparação não está mais disponível. |
 | `preparationStale` | A revisão do PDF não corresponde à revisão informada. |
 | `signatureTooLarge` | O CMS passa da capacidade reservada em `/Contents`. |
@@ -101,3 +115,9 @@ const core = pdfCoreErrorMessages["pt-BR"]["pdfCore.SIGNED_PDF"];
 | `pdfCore.DOCUMENT_CLOSED` | O documento está fechado. |
 | `pdfCore.DAMAGED_XREF` | A tabela de referências cruzadas está danificada e não aceita uma atualização incremental. |
 | `pdfCore.SIGNED_PDF` | O PDF tem assinaturas e a operação as invalidaria. |
+| `pdfCore.DOCUMENT_LOCKED` | As permissões DocMDP ou FieldMDP impedem a alteração. |
+| `pdfCore.FIELD_AMBIGUOUS` | O nome do campo de assinatura já existe ou é ambíguo. |
+| `pdfCore.FIELD_NOT_FOUND` | O campo não existe ou não é um campo de assinatura terminal. |
+| `pdfCore.FIELD_SIGNED` | O campo de assinatura já está assinado. |
+| `pdfCore.PAGE_OUT_OF_RANGE` | O índice de página está fora do documento. |
+| `pdfCore.INCOMPLETE_REVISION` | A posição em bytes não corresponde ao fim de uma revisão completa do PDF. |

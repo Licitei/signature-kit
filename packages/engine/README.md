@@ -4,11 +4,15 @@ SignatureKit’s RPC contract and engine services for document revisions, A1 ses
 
 ## Install
 
+For the Node 24+ example below, install the engine and the matching Effect packages.
+Before publication, use the [local engine tarball](../../README.md#install) in place of `@signature-kit/engine`.
+
 ```sh
-bun add @signature-kit/engine effect
+npm install @signature-kit/engine effect@4.2.1 @effect/platform-node@4.2.1
 ```
 
-Apps that do not use Effect skip `effect` and use the Promise client (see [Without Effect](#without-effect)).
+The [Promise client](#without-effect) needs only the engine as a direct dependency.
+PDF inspection and A1 signing work without `@effect/ui`.
 
 ## Public surface
 
@@ -47,19 +51,22 @@ Apps that do not use Effect skip `effect` and use the Promise client (see [Witho
 `pdfCoreFileLayer` reads `new URL("./signature-kit.wasm", import.meta.url)` through the file system. The npm package ships `dist/wasm/signature-kit.wasm` next to `dist/wasm/file.js`. When deploying a server bundle, keep the package external and ship its files together so the relative URL still points to the Wasm file.
 
 - **Nitro 3 / Vercel.** With the `vercel` preset, include `traceDeps: ["@signature-kit/engine"]` in the Nitro config (or the `nitro({ ... })` Vite plugin options). Check that the traced package in the function output includes `dist/wasm/signature-kit.wasm`. [Nitro dependency tracing](https://nitro.build/config/build#tracedeps)
-- **Next.js.** Use the Node.js runtime and add `"@signature-kit/engine"` to `serverExternalPackages`. For a traced deployment, check the route's trace and, if necessary, add `"./node_modules/@signature-kit/engine/wasm/dist/wasm/signature-kit.wasm"` to `outputFileTracingIncludes` for the routes that use the layer. [External packages](https://nextjs.org/docs/app/api-reference/config/next-config-js/serverExternalPackages) · [Output file tracing](https://nextjs.org/docs/app/api-reference/config/next-config-js/output)
+- **Next.js.** Use the Node.js runtime and add `"@signature-kit/engine"` to `serverExternalPackages`. For a traced deployment, check the route's trace and, if necessary, add `"./node_modules/@signature-kit/engine/dist/wasm/signature-kit.wasm"` to `outputFileTracingIncludes` for the routes that use the layer. [External packages](https://nextjs.org/docs/app/api-reference/config/next-config-js/serverExternalPackages) · [Output file tracing](https://nextjs.org/docs/app/api-reference/config/next-config-js/output)
 - **esbuild.** Use `--platform=node --format=esm --external:@signature-kit/engine` and deploy the installed package with the bundle. The external flag also covers the `/file` subpath. [esbuild external](https://esbuild.github.io/api/#external)
 - **Vite.** For client and worker builds, use `pdfCoreBrowserLayer`. Vite 8's static asset handling rewrites its `new URL("./signature-kit.wasm", import.meta.url)` to the emitted Wasm asset in production, including when imported by the A1 worker. For a Vite SSR server using the file layer, keep the package external and ship the installed files. [Vite asset handling](https://vite.dev/guide/assets.html#new-url-url-import-meta-url)
 
-## Example
+## Inspect a PDF on Node
 
-```ts
+Save this as `inspect.mjs` and run `node inspect.mjs document.pdf` to print each page’s media box.
+
+```js
+import { readFile } from "node:fs/promises";
 import { NodeServices } from "@effect/platform-node";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer } from "effect";
 
-declare const pdf: Uint8Array;
+const pdf = await readFile(process.argv[2]);
 
 const program = Effect.gen(function* () {
   const core = yield* PdfCore;
@@ -67,7 +74,8 @@ const program = Effect.gen(function* () {
   return inspection.pages.map((page) => page.mediaBox);
 });
 
-program.pipe(Effect.provide(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))));
+const runtime = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+console.log(await Effect.runPromise(program.pipe(Effect.provide(runtime))));
 ```
 
 ### Compose a PDF
@@ -153,7 +161,9 @@ Unknown node types fall back to their children.
 
 ### Documents in Effect UI
 
-`@signature-kit/engine/pdf-ui` is an [Effect UI](https://github.com/Effect-TS/ui) vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine. Install the optional peer `@effect/ui` for `pdf-ui`, `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models`. These entry points load it at runtime. The view helpers in `pdf-blocks` reference its types only.
+`@signature-kit/engine/pdf-ui` is an [Effect UI](https://github.com/Effect-TS/ui) vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine.
+
+The optional peer `@effect/ui` is required at runtime by `pdf-ui`, `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models`. The view helpers in `pdf-blocks` reference its types only. At this revision, `@effect/ui` is unavailable on the public npm registry. The repository tests against a vendored build. Install it from a source checkout with `npm install /path/to/signature-kit/apps/docs/vendor/effect-ui-9a74c8278e18.tgz`. The engine tarball does not include it.
 
 `@signature-kit/engine/pdf-blocks` adds view functions for common documents: `DocumentHeader`, `SignatureBlock` (a signature field or an invisible anchor for v2 text placement), `ProposalItems` (repeated table header, totals and discount), and `CatalogGrid`.
 

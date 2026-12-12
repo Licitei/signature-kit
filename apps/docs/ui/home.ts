@@ -168,9 +168,16 @@ export interface HomeMessages<Msg> {
 
 export const homeSnippet = `import Worker from "@signature-kit/browser/worker?worker"
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client"
+import { paintPage } from "@signature-kit/browser/viewer"
 import { Effect, Redacted } from "effect"
 
-export const sign = (pdf: Uint8Array, pfx: Uint8Array, password: string) =>
+export const sign = (
+  pdf: Uint8Array,
+  pfx: Uint8Array<ArrayBuffer>,
+  password: string,
+  canvas: HTMLCanvasElement,
+  waitForApproval: () => Promise<boolean>,
+) =>
   Effect.gen(function* () {
     const client = yield* LocalClient
     const revision = yield* client.openDocument(pdf)
@@ -184,6 +191,13 @@ export const sign = (pdf: Uint8Array, pfx: Uint8Array, password: string) =>
       appearance: { kind: "visible" },
       policy: "icpBrasilAdRbV11",
     })
+    yield* paintPage(canvas, {
+      handle: prepared.previewRevision.handle,
+      pageIndex: 0,
+      scale: 1.5,
+    })
+    const approved = yield* Effect.promise(waitForApproval)
+    if (!approved) return
     const receipt = yield* client.confirmPdf(prepared.preparationId)
     return yield* client.exportDocument(receipt.signedRevision.handle)
   }).pipe(Effect.provide(localClientLayer(() => new Worker())))`;
@@ -256,7 +270,7 @@ export const homeView = <Msg>(
       h.p
         .attr("class", cx(landing.blockLead))
         .children(
-          "Abra o PDF e o certificado A1 em um worker dedicado. Prepare uma revisão com o campo de assinatura e confirme para exportar o documento assinado.",
+          "Abra o PDF e o certificado A1 em um worker dedicado. Mostre a prévia ao signatário. Depois da aprovação, confirme a assinatura e exporte o documento.",
         ),
       h.dl.attr("class", cx(landing.apiFacts)).children(
         ...homeFacts.map((fact) =>
