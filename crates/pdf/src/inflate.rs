@@ -16,15 +16,6 @@ pub(crate) fn inflate_prefix(data: &[u8], len: usize) -> Outcome<Vec<u8>> {
     signature_kit_flate::inflate_zlib_prefix(data, len).map_err(map_flate_error)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
-pub fn raw_decompress(data: &[u8], max_output: usize) -> Outcome<Vec<u8>> {
-    signature_kit_flate::inflate_raw(data, max_output).map_err(map_flate_error)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{inflate, inflate_prefix};

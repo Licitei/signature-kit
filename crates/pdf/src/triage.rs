@@ -8,7 +8,7 @@ use crate::font::{Font, Glyph};
 use crate::inspection::Limits;
 use crate::object::{ObjRef, Object, Resolver as _};
 use crate::syntax::{ContentLexer, Operand};
-use crate::text::{actual_text, matrix_from, tail_numbers, transformed_bounds};
+use crate::text::{actual_text, matrix_from, op, tail_numbers, transformed_bounds};
 
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 const MAX_OPERANDS: usize = 512;
@@ -700,15 +700,6 @@ impl<'doc, 'data> Walker<'doc, 'data> {
             self.push_decoded(&chunk);
             self.push_decoded(" ");
         }
-    }
-}
-
-const fn op(name: &[u8]) -> u32 {
-    match name {
-        [a] => u32::from_be_bytes([0, 0, 0, *a]),
-        [a, b] => u32::from_be_bytes([0, 0, *a, *b]),
-        [a, b, c] => u32::from_be_bytes([0, *a, *b, *c]),
-        _ => 0,
     }
 }
 

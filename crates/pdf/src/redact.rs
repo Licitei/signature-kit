@@ -16,16 +16,17 @@ use crate::object::{Dict, ObjRef, Object, Resolver as _, Stream};
 use crate::photo::jpeg_pixels;
 use crate::photo_encode::encode_jpeg;
 use crate::revision::contains_signature;
-use crate::syntax::{ContentLexer, Operand, is_delimiter, is_whitespace};
-use crate::text::tail_numbers;
-use crate::write::{Body, Changes, Packing, collect_refs, push_unsigned, rewrite, serialize};
+use crate::syntax::{ContentLexer, Operand};
+use crate::text::{matrix_from, op, rows, spans, tail_numbers, transformed_bounds};
+use crate::write::{
+    Body, Changes, Packing, collect_refs, push_name, push_unsigned, rewrite, serialize,
+};
 
 const BOLD_ASCENT: f64 = 0.962;
 const BOLD_DESCENT: f64 = 0.227;
 const DEFAULT_ASCENT: f64 = 0.945;
 const DEFAULT_DESCENT: f64 = 0.224;
 const FULL_IMAGE_DROP_COVERAGE: f64 = 0.98;
-const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 const MAX_FORM_DEPTH: usize = 24;
 const MAX_NAME_TRIES: usize = 10_000;
@@ -491,7 +492,7 @@ impl Rewriter<'_, '_> {
                 let new_name = scope.unique_xobject_name(self.document, "SKRedImg")?;
                 scope.added_xobjects.push((new_name.clone(), new_ref));
                 let _: bool = scope.removed_xobjects.insert(name.to_vec());
-                write_name(out, &new_name);
+                push_name(out, &new_name);
                 out.extend_from_slice(b" Do\n");
                 return Ok(true);
             }
@@ -583,7 +584,7 @@ impl Rewriter<'_, '_> {
         let new_name = scope.unique_xobject_name(self.document, "SKRedForm")?;
         scope.added_xobjects.push((new_name.clone(), new_ref));
         let _: bool = scope.removed_xobjects.insert(name.to_vec());
-        write_name(out, &new_name);
+        push_name(out, &new_name);
         out.extend_from_slice(b" Do\n");
         Ok(true)
     }
@@ -630,7 +631,7 @@ impl Rewriter<'_, '_> {
             {
                 let new_name = scope.unique_xobject_name(self.document, "SKRedImg")?;
                 scope.added_xobjects.push((new_name.clone(), new_ref));
-                write_name(out, &new_name);
+                push_name(out, &new_name);
                 out.extend_from_slice(b" Do\n");
             }
         }
@@ -1371,7 +1372,7 @@ fn append_redaction_boxes(
             out.push(b' ');
             write_real(out, local_h);
             out.extend_from_slice(b" re W n\nBT ");
-            write_name(out, font);
+            push_name(out, font);
             out.push(b' ');
             write_real(out, font_size);
             out.extend_from_slice(b" Tf 1 0 0 1 ");
@@ -1574,7 +1575,7 @@ fn flush_unclosed_marked(
             let _: bool = redacted_mcids.insert(mcid);
         }
         if frame.has_actual_text && frame.had_redaction {
-            write_name(root_out, &frame.tag);
+            push_name(root_out, &frame.tag);
             root_out.extend_from_slice(b" << >> BDC\n");
             if let Some(body) = strip_first_line(&frame.out) {
                 root_out.extend_from_slice(body);
@@ -1677,7 +1678,7 @@ fn handle_marked_op(
                 }
                 let parent = active_out(marked, root_out);
                 if frame.has_actual_text && frame.had_redaction {
-                    write_name(parent, &frame.tag);
+                    push_name(parent, &frame.tag);
                     parent.extend_from_slice(b" << >> BDC\n");
                     if let Some(body) = strip_first_line(&frame.out) {
                         parent.extend_from_slice(body);
@@ -1714,14 +1715,6 @@ const fn mark_redacted(marked: &mut [MarkedFrame]) {
     }
 }
 
-fn matrix_from(object: Option<&Object>) -> Option<Matrix> {
-    let items = object?.as_array()?;
-    if items.len() != 6 {
-        return None;
-    }
-    tail_numbers::<6, _>(items)
-}
-
 fn measure_glyph_hits(
     entry: &FontEntry,
     state: &GState,
@@ -1729,15 +1722,8 @@ fn measure_glyph_hits(
     glyphs: &[Glyph],
     targets: &[[f64; 4]],
 ) -> (Vec<(bool, f64, f64)>, f64, f64) {
-    let [a1, b1, c1, d1, e1, f1] = matrices.tm;
-    let [a2, b2, c2, d2, e2, f2] = state.ctm;
-    let a = a1 * a2 + b1 * c2;
-    let b = a1 * b2 + b1 * d2;
-    let c = c1 * a2 + d1 * c2;
-    let d = c1 * b2 + d1 * d2;
-    let e = e1 * a2 + f1 * c2 + e2;
-    let f = e1 * b2 + f1 * d2 + f2;
-    let mapping = [a, b, c, d, e, f];
+    let mapping = multiply(&matrices.tm, &state.ctm);
+    let [a, b, c, d, _, _] = mapping;
     let vertical = entry.font.is_vertical();
     let line = rows(
         &[a, b, c, d, 0.0_f64, 0.0_f64],
@@ -1792,23 +1778,6 @@ const fn normalize_rect(rect: [f64; 4]) -> [f64; 4] {
         rect[0].max(rect[2]),
         rect[1].max(rect[3]),
     ]
-}
-
-const fn op(name: &[u8]) -> u32 {
-    match name {
-        [a] => u32::from_be_bytes([0, 0, 0, *a]),
-        [a, b] => u32::from_be_bytes([0, 0, *a, *b]),
-        [a, b, c] => u32::from_be_bytes([0, *a, *b, *c]),
-        _ => 0,
-    }
-}
-
-const fn ordered(first: f64, second: f64) -> (f64, f64) {
-    if second < first {
-        (second, first)
-    } else {
-        (first, second)
-    }
 }
 
 fn push_tj_number(items: &mut Vec<TjItem>, value: f64) {
@@ -2786,21 +2755,6 @@ fn redact_page(
     })
 }
 
-const fn rows(matrix: &Matrix, y0: f64, y1: f64) -> [f64; 4] {
-    let [_, _, c, d, _, _] = *matrix;
-    let (c0, c1) = ordered(y0 * c, y1 * c);
-    let (d0, d1) = ordered(y0 * d, y1 * d);
-    [c0, d0, c1, d1]
-}
-
-const fn spans(matrix: &Matrix, x0: f64, x1: f64, row_bounds: [f64; 4]) -> [f64; 4] {
-    let [a, b, _, _, e, f] = *matrix;
-    let (a0, a1) = ordered(x0 * a, x1 * a);
-    let (b0, b1) = ordered(x0 * b, x1 * b);
-    let [c0, d0, c1, d1] = row_bounds;
-    [a0 + c0 + e, b0 + d0 + f, a1 + c1 + e, b1 + d1 + f]
-}
-
 fn strip_document_metadata(document: &Document<'_>, changes: &mut Changes) -> Outcome<()> {
     let trailer = document.trailer();
     if let Some(info_ref) = trailer.get(b"Info").and_then(Object::as_reference) {
@@ -2902,10 +2856,6 @@ fn strip_metadata_entry(object: &mut Object) -> bool {
     }
 }
 
-const fn transformed_bounds(matrix: &Matrix, x0: f64, y0: f64, x1: f64, y1: f64) -> [f64; 4] {
-    spans(matrix, x0, x1, rows(matrix, y0, y1))
-}
-
 fn validate_color(color: [f64; 3]) -> Outcome<()> {
     if color
         .iter()
@@ -2929,7 +2879,7 @@ fn visible_boxes(targets: &[[f64; 4]], crop_box: [f64; 4]) -> Vec<[f64; 4]> {
 pub(crate) fn write_inline_image(out: &mut Vec<u8>, dict: &Dict, data: &[u8]) {
     out.extend_from_slice(b"BI\n");
     for (key, value) in &dict.entries {
-        write_name(out, key);
+        push_name(out, key);
         out.push(b' ');
         serialize(out, value, &Object::Ref);
         out.push(b'\n');
@@ -2954,34 +2904,13 @@ fn write_literal_string(out: &mut Vec<u8>, bytes: &[u8]) {
     out.push(b')');
 }
 
-fn write_name(out: &mut Vec<u8>, name: &[u8]) {
-    out.push(b'/');
-    for &byte in name {
-        if byte == b'#'
-            || is_whitespace(byte)
-            || is_delimiter(byte)
-            || !(0x21..=0x7E).contains(&byte)
-        {
-            out.push(b'#');
-            if let Some(&high) = HEX_UPPER.get(usize::from(byte >> 4_u8)) {
-                out.push(high);
-            }
-            if let Some(&low) = HEX_UPPER.get(usize::from(byte & 0x0F)) {
-                out.push(low);
-            }
-        } else {
-            out.push(byte);
-        }
-    }
-}
-
 fn write_operand(out: &mut Vec<u8>, operand: &Operand<'_>) {
     match operand {
         Operand::Null => out.extend_from_slice(b"null"),
         Operand::Bool(value) => out.extend_from_slice(if *value { b"true" } else { b"false" }),
         Operand::Integer(value) => write_signed(out, *value),
         Operand::Real(value) => write_real(out, *value),
-        Operand::Name(name) => write_name(out, name),
+        Operand::Name(name) => push_name(out, name),
         Operand::Literal(bytes) => write_literal_string(out, bytes),
         Operand::Hex(raw) => {
             out.push(b'<');

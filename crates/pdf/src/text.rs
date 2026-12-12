@@ -191,12 +191,7 @@ struct Placement {
 }
 impl Placement {
     fn new(entry: &FontEntry, state: &GState, tm: &Matrix) -> Self {
-        let [a1, b1, c1, d1, _, _] = *tm;
-        let [a2, b2, c2, d2, _, _] = state.ctm;
-        let a = a1 * a2 + b1 * c2;
-        let b = a1 * b2 + b1 * d2;
-        let c = c1 * a2 + d1 * c2;
-        let d = c1 * b2 + d1 * d2;
+        let [a, b, c, d, _, _] = multiply(tm, &state.ctm);
         let vertical = entry.font.is_vertical();
         let (dir_x, dir_y) = if vertical { (-c, -d) } else { (a, b) };
         let dir_length = (dir_x * dir_x + dir_y * dir_y).sqrt();
@@ -1724,7 +1719,7 @@ fn space_gap(font: &Font) -> f64 {
     SPACE_GAP
 }
 
-const fn op(name: &[u8]) -> u32 {
+pub(crate) const fn op(name: &[u8]) -> u32 {
     match name {
         [a] => u32::from_be_bytes([0, 0, 0, *a]),
         [a, b] => u32::from_be_bytes([0, 0, *a, *b]),
@@ -1778,14 +1773,14 @@ pub(crate) fn transformed_bounds(matrix: &Matrix, x0: f64, y0: f64, x1: f64, y1:
     spans(matrix, x0, x1, rows(matrix, y0, y1))
 }
 
-fn rows(matrix: &Matrix, y0: f64, y1: f64) -> [f64; 4] {
+pub(crate) fn rows(matrix: &Matrix, y0: f64, y1: f64) -> [f64; 4] {
     let [_, _, c, d, _, _] = *matrix;
     let (c0, c1) = ordered(y0 * c, y1 * c);
     let (d0, d1) = ordered(y0 * d, y1 * d);
     [c0, d0, c1, d1]
 }
 
-fn spans(matrix: &Matrix, x0: f64, x1: f64, rows: [f64; 4]) -> [f64; 4] {
+pub(crate) fn spans(matrix: &Matrix, x0: f64, x1: f64, rows: [f64; 4]) -> [f64; 4] {
     let [a, b, _, _, e, f] = *matrix;
     let (a0, a1) = ordered(x0 * a, x1 * a);
     let (b0, b1) = ordered(x0 * b, x1 * b);

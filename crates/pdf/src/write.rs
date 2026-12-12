@@ -86,6 +86,79 @@ enum XrefEntry {
     Offset(usize),
 }
 
+#[cfg(feature = "tools")]
+pub(crate) struct PageResources {
+    fonts: ResourceEntries,
+    root: Dict,
+}
+
+#[cfg(feature = "tools")]
+impl PageResources {
+    pub(crate) fn add_font(&mut self, reference: ObjRef, prefix: &str) -> Vec<u8> {
+        self.fonts.add(reference, prefix)
+    }
+
+    pub(crate) fn finish(mut self) -> Dict {
+        self.fonts.install(&mut self.root, b"Font");
+        self.root
+    }
+
+    pub(crate) fn graphics_states(&self, document: &Document<'_>) -> Outcome<ResourceEntries> {
+        ResourceEntries::load(document, &self.root, b"ExtGState")
+    }
+
+    pub(crate) fn load(document: &Document<'_>, page: &Page) -> Outcome<Self> {
+        let base = page
+            .dict
+            .get(b"Resources")
+            .cloned()
+            .unwrap_or_else(|| page.resources_for_write());
+        let root = follow_dict(document, &base)?;
+        let fonts = ResourceEntries::load(document, &root, b"Font")?;
+        Ok(Self { fonts, root })
+    }
+}
+
+#[cfg(feature = "tools")]
+pub(crate) struct ResourceEntries {
+    entries: Dict,
+    used: HashSet<Vec<u8>>,
+}
+
+#[cfg(feature = "tools")]
+impl ResourceEntries {
+    pub(crate) fn add(&mut self, reference: ObjRef, prefix: &str) -> Vec<u8> {
+        for (name, value) in &self.entries.entries {
+            if *value == Object::Ref(reference) {
+                return name.clone();
+            }
+        }
+        let name = fresh_resource_name(&self.used, prefix);
+        let _: bool = self.used.insert(name.clone());
+        self.entries.insert(&name, Object::Ref(reference));
+        name
+    }
+
+    pub(crate) fn install(self, root: &mut Dict, key: &[u8]) {
+        if !self.entries.entries.is_empty() {
+            root.insert(key, Object::Dict(self.entries));
+        }
+    }
+
+    fn load(document: &Document<'_>, root: &Dict, key: &[u8]) -> Outcome<Self> {
+        let entries = match root.get(key) {
+            Some(value) => follow_dict(document, value)?,
+            None => Dict::default(),
+        };
+        let used = entries
+            .entries
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        Ok(Self { entries, used })
+    }
+}
+
 impl Changes {
     pub(crate) fn get(&self, number: u32) -> Option<&Body> {
         self.position(number)
@@ -1280,6 +1353,20 @@ pub(crate) fn follow_dict(document: &Document<'_>, object: &Object) -> Outcome<D
 }
 
 #[cfg(feature = "tools")]
+pub(crate) fn push_matrix(out: &mut Vec<u8>, matrix: [f64; 6]) {
+    for value in matrix {
+        push_number(out, value);
+        out.push(b' ');
+    }
+    out.extend_from_slice(b"cm\n");
+}
+
+#[cfg(feature = "tools")]
+pub(crate) fn push_number(out: &mut Vec<u8>, value: f64) {
+    serialize(out, &number_object(value), &Object::Ref);
+}
+
+#[cfg(feature = "tools")]
 pub(crate) fn fresh_resource_name(used: &HashSet<Vec<u8>>, prefix: &str) -> Vec<u8> {
     for counter in 0..MAX_NAME_TRIES {
         let candidate = format!("{prefix}{counter}").into_bytes();
@@ -1445,37 +1532,22 @@ fn push_be(out: &mut Vec<u8>, value: u64, width: usize) {
     );
 }
 
-fn push_name(out: &mut Vec<u8>, name: &[u8]) {
+pub(crate) fn push_name(out: &mut Vec<u8>, name: &[u8]) {
     out.push(b'/');
     for &byte in name {
-        if (0x21..=0x7e).contains(&byte)
-            && !matches!(
-                byte,
-                b'#' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
-            )
-        {
+        if (0x21..=0x7e).contains(&byte) && byte != b'#' && !is_delimiter(byte) {
             out.push(byte);
         } else {
             out.push(b'#');
-            push_hex_byte(out, byte);
+            out.extend_from_slice(&hex_pair(byte));
         }
     }
 }
 
-fn push_hex_byte(out: &mut Vec<u8>, byte: u8) {
+pub(crate) fn hex_pair(byte: u8) -> [u8; 2] {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    out.push(
-        DIGITS
-            .get(usize::from(byte >> 4_i32))
-            .copied()
-            .unwrap_or(b'0'),
-    );
-    out.push(
-        DIGITS
-            .get(usize::from(byte & 0x0f))
-            .copied()
-            .unwrap_or(b'0'),
-    );
+    [byte >> 4_i32, byte & 0x0f]
+        .map(|index| DIGITS.get(usize::from(index)).copied().unwrap_or(b'0'))
 }
 
 fn push_padded(out: &mut Vec<u8>, value: u64, width: usize) {
@@ -1549,7 +1621,7 @@ fn push_string(out: &mut Vec<u8>, bytes: &[u8]) {
     if !printable {
         out.push(b'<');
         for &byte in bytes {
-            push_hex_byte(out, byte);
+            out.extend_from_slice(&hex_pair(byte));
         }
         out.push(b'>');
         return;

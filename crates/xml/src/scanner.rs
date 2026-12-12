@@ -84,6 +84,35 @@ enum TagKind {
     Start,
 }
 
+pub trait XmlHandler {
+    fn handle_empty_element(&mut self, local: &str, attrs: &[XmlAttribute<'_>]);
+    fn handle_end_element(&mut self, local: &str);
+    fn handle_start_element(&mut self, local: &str, attrs: &[XmlAttribute<'_>]);
+    fn handle_text(&mut self, text: &str);
+
+    #[inline]
+    fn on_event(&mut self, event: XmlEvent<'_>) {
+        match event {
+            XmlEvent::StartElement { attributes, name } => {
+                self.handle_start_element(name.local, &attributes);
+            }
+            XmlEvent::EmptyElement { attributes, name } => {
+                self.handle_empty_element(name.local, &attributes);
+            }
+            XmlEvent::EndElement { name } => {
+                self.handle_end_element(name.local);
+            }
+            XmlEvent::Text(raw_text) => {
+                let decoded = decode_entities(raw_text);
+                self.handle_text(decoded.as_ref());
+            }
+            XmlEvent::CData(raw_text) => {
+                self.handle_text(raw_text);
+            }
+        }
+    }
+}
+
 impl<'data> QualifiedName<'data> {
     #[inline]
     #[must_use]

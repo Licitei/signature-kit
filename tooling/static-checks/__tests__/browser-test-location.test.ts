@@ -20,7 +20,7 @@ const collectFiles = (directory: string): readonly string[] =>
         const path = join(directory, entry);
         const stats = statSync(path);
         if (stats.isDirectory()) {
-          return collectFiles(path);
+          return existsSync(join(path, ".git")) ? [] : collectFiles(path);
         }
         return [path];
       })

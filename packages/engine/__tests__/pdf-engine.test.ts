@@ -14,6 +14,7 @@ import {
   pdfEngineLayer,
 } from "../src/engine.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
+import { loadRevision } from "../src/revision-hash.js";
 import { payloadWriter } from "../src/wasm/signing-payload.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
@@ -151,7 +152,16 @@ it.effect("optimizes a document revision into a new immutable revision", () =>
     const pdf = yield* PdfEngine;
     const input = createPages(2);
     const original = yield* documents.open(input);
-    const optimized = yield* pdf.optimize(original);
+    const { exit, spans } = yield* recordSpans(pdf.optimize(original));
+    const optimized = yield* exit;
+    const stored = yield* documents[loadRevision](optimized.revision.handle);
+    expect(stored.parts).toHaveLength(1);
+    expect(stored.parts[0]?.byteLength).toBe(optimized.revision.byteLength);
+    expect(
+      spans
+        .filter(({ name }) => name === "pdfCore.wasm.copyOut")
+        .map(({ attributes }) => attributes["signature_kit.wasm.output_bytes"]),
+    ).toEqual([optimized.revision.byteLength]);
     expect(optimized.stats.inputBytes).toBe(input.byteLength);
     expect(optimized.stats.outputBytes).toBeGreaterThan(0);
     expect(yield* documents.export(original.handle)).toEqual(input);

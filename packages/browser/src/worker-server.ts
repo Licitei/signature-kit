@@ -18,9 +18,8 @@ import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages }
 import type { DisplayListImageCache } from "./canvas.js";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
-import { codecsPrefetchBrowserLayer } from "@signature-kit/engine/wasm/signing-browser";
-import { localWorkerRuntime, signingHandlersLayer } from "./signing-worker-server.js";
-import type { LocalWorkerOptions } from "./signing-worker-server.js";
+import { localWorkerRuntime } from "./local-worker-runtime.js";
+import type { LocalWorkerOptions } from "./local-worker-runtime.js";
 
 const MAX_CACHED_IMAGE_DOCUMENTS = 8;
 
@@ -141,15 +140,11 @@ export const localWorker = (options: LocalWorkerOptions = {}) =>
     RpcServer.layer(LocalRpcs, {
       spanPrefix: "local.worker",
       disableTracing: options.tracing !== true,
-    }).pipe(
-      Layer.provide(viewerHandlersLayer(options)),
-      Layer.provide(signingHandlersLayer),
-      Layer.provide(documentImageCachesLayer),
-    ),
+    }).pipe(Layer.provide(viewerHandlersLayer(options))),
     options,
     workerModuleLoaderLayer(
       options.createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0,
     ),
+    documentImageCachesLayer,
     composeBrowserLayer,
-    codecsPrefetchBrowserLayer,
   );

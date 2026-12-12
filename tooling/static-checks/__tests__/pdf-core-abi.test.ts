@@ -10,6 +10,9 @@ const writeWorkspace = async (files: {
   readonly abi: string;
   readonly decoder: string;
   readonly signingDecoder?: string;
+  readonly signingPayload?: string;
+  readonly zip?: string;
+  readonly codecs?: string;
   readonly readme: string;
 }): Promise<string> => {
   const root = await mkdtemp(join(tmpdir(), "signature-kit-pdf-core-abi-"));
@@ -18,10 +21,27 @@ const writeWorkspace = async (files: {
   await mkdir(join(root, "crates/pdf/src"), { recursive: true });
   await mkdir(join(root, "packages/engine/src/wasm"), { recursive: true });
   await writeFile(join(root, "crates/wasm/src/abi.rs"), files.abi);
+  await writeFile(join(root, "crates/pdf/src/signing.rs"), "const REQUEST_MAGIC: u32 = 11;\n");
+  await writeFile(
+    join(root, "packages/engine/src/wasm/signing-payload.ts"),
+    files.signingPayload ?? "const REQUEST_MAGIC = 11;\n",
+  );
+  await writeFile(
+    join(root, "crates/wasm/src/zip.rs"),
+    files.zip ?? "const CREATE_FLAG_TIMESTAMP: u32 = 1 << 0;\n",
+  );
+  await writeFile(
+    join(root, "crates/wasm/src/codecs.rs"),
+    "const HEADER_LEN: usize = 8;\nconst STATUS_OK: u32 = 0;\n",
+  );
+  await writeFile(
+    join(root, "packages/engine/src/wasm/codecs.ts"),
+    files.codecs ?? "const HEADER_LEN = 8;\nconst STATUS_OK = 0;\n",
+  );
   await writeFile(join(root, "crates/pdf/src/edit.rs"), "const EDIT_VERSION: u32 = 1;\n");
   await writeFile(join(root, "packages/engine/src/wasm/pdf-core.ts"), files.decoder);
   await writeFile(
-    join(root, "packages/engine/src/wasm/pdf-signing-core.ts"),
+    join(root, "packages/engine/src/wasm/pdf-bindings.ts"),
     files.signingDecoder ?? signingDecoder,
   );
   await writeFile(join(root, "packages/engine/README.md"), files.readme);
@@ -38,6 +58,7 @@ const abi = [
 
 const decoder = "const EDIT_VERSION = 1;\n";
 const signingDecoder = [
+  "const CREATE_FLAG_TIMESTAMP = 1;",
   "const FLAG_TEXT = 1;",
   "const FLAG_RUNS = 32;",
   "const MAGIC = 0x4346_4450;",
@@ -79,6 +100,10 @@ describe("pdf-core ABI lockstep", () => {
   });
 
   it.each([
+    ["a mismatched signing payload magic", { signingPayload: "const REQUEST_MAGIC = 12;" }],
+    ["a different ZIP flag", { zip: "const CREATE_FLAG_TIMESTAMP: u32 = 1 << 2;" }],
+    ["an omitted codecs status", { codecs: "const HEADER_LEN = 8;" }],
+    ["a different codecs header length", { codecs: "const HEADER_LEN = 12; const STATUS_OK = 0;" }],
     [
       "a signing decoder value that differs",
       { signingDecoder: signingDecoder.replace("VERSION = 3", "VERSION = 2") },

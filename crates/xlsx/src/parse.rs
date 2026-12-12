@@ -6,8 +6,8 @@ use crate::model::{
 use alloc::{format, vec};
 use core::mem;
 use signature_kit_xml::{
-    OpcPackage, OpcRelationship, XmlAttribute, XmlEvent, XmlLimits, XmlScanner, attr_value,
-    attr_value_with_prefix, decode_entities,
+    OpcPackage, OpcRelationship, XmlAttribute, XmlEvent, XmlHandler, XmlLimits, XmlScanner,
+    attr_value, attr_value_with_prefix, decode_entities,
 };
 use signature_kit_zip::ZipLimits;
 
@@ -77,107 +77,7 @@ impl CellTypeTag {
     }
 }
 
-impl<'ctx> SheetParserState<'ctx> {
-    fn finalize_cell(&mut self) {
-        let Some(builder) = self.cell.take() else {
-            return;
-        };
-        let formula = builder.has_formula.then_some(builder.formula);
-        let value = match builder.cell_type {
-            CellTypeTag::SharedString => {
-                if !builder.has_value {
-                    XlsxCellValue::Blank
-                } else if let Ok(index) = builder.value_raw.trim().parse::<usize>()
-                    && let Some(text) = self.shared_strings.get(index)
-                {
-                    if text.is_empty() {
-                        XlsxCellValue::Blank
-                    } else {
-                        XlsxCellValue::Text(text.clone())
-                    }
-                } else {
-                    self.diagnostics.push(XlsxDiagnostic {
-                        cell_ref: Some(builder.reference.clone()),
-                        code: XlsxDiagnosticCode::SharedStringOutOfBounds,
-                        detail: format!(
-                            "shared string index '{}' out of bounds (table len {})",
-                            builder.value_raw.trim(),
-                            self.shared_strings.len()
-                        ),
-                        sheet: Some(self.sheet_name.to_owned()),
-                    });
-                    XlsxCellValue::Blank
-                }
-            }
-            CellTypeTag::InlineStr => {
-                if !builder.has_inline_str || builder.inline_str.is_empty() {
-                    XlsxCellValue::Blank
-                } else {
-                    XlsxCellValue::Text(builder.inline_str)
-                }
-            }
-            CellTypeTag::Str => {
-                if !builder.has_value || builder.value_raw.is_empty() {
-                    XlsxCellValue::Blank
-                } else {
-                    XlsxCellValue::Text(builder.value_raw)
-                }
-            }
-            CellTypeTag::Bool => {
-                if builder.has_value {
-                    let trimmed = builder.value_raw.trim();
-                    let flag = trimmed == "1" || trimmed.eq_ignore_ascii_case("true");
-                    XlsxCellValue::Bool(flag)
-                } else {
-                    XlsxCellValue::Blank
-                }
-            }
-            CellTypeTag::Error => {
-                if !builder.has_value || builder.value_raw.is_empty() {
-                    XlsxCellValue::Blank
-                } else {
-                    XlsxCellValue::Error(builder.value_raw)
-                }
-            }
-            CellTypeTag::Date => {
-                if !builder.has_value || builder.value_raw.is_empty() {
-                    XlsxCellValue::Blank
-                } else {
-                    XlsxCellValue::Date(builder.value_raw)
-                }
-            }
-            CellTypeTag::Number => {
-                if !builder.has_value || builder.value_raw.is_empty() {
-                    XlsxCellValue::Blank
-                } else {
-                    XlsxCellValue::Number(builder.value_raw)
-                }
-            }
-        };
-
-        self.row_cells.push(XlsxCell {
-            column: builder.column,
-            formula,
-            reference: builder.reference,
-            value,
-        });
-    }
-
-    fn finalize_row(&mut self) {
-        if !self.in_row {
-            return;
-        }
-        self.finalize_cell();
-        let mut cells = mem::take(&mut self.row_cells);
-        cells.sort_by_key(|cell| cell.column);
-        self.rows.push(XlsxRow {
-            cells,
-            row_number: self.row_cursor,
-        });
-        self.in_row = false;
-        self.col_cursor = 0;
-    }
-
+impl XmlHandler for SheetParserState<'_> {
     fn handle_empty_element(&mut self, local: &str, attrs: &[XmlAttribute<'_>]) {
         if self.phonetic_depth > 0 {
             return;
@@ -296,6 +196,108 @@ impl<'ctx> SheetParserState<'ctx> {
             CellTextTarget::InlineText => cell.inline_str.push_str(text),
             CellTextTarget::InlineContainer | CellTextTarget::None => {}
         }
+    }
+}
+
+impl<'ctx> SheetParserState<'ctx> {
+    fn finalize_cell(&mut self) {
+        let Some(builder) = self.cell.take() else {
+            return;
+        };
+        let formula = builder.has_formula.then_some(builder.formula);
+        let value = match builder.cell_type {
+            CellTypeTag::SharedString => {
+                if !builder.has_value {
+                    XlsxCellValue::Blank
+                } else if let Ok(index) = builder.value_raw.trim().parse::<usize>()
+                    && let Some(text) = self.shared_strings.get(index)
+                {
+                    if text.is_empty() {
+                        XlsxCellValue::Blank
+                    } else {
+                        XlsxCellValue::Text(text.clone())
+                    }
+                } else {
+                    self.diagnostics.push(XlsxDiagnostic {
+                        cell_ref: Some(builder.reference.clone()),
+                        code: XlsxDiagnosticCode::SharedStringOutOfBounds,
+                        detail: format!(
+                            "shared string index '{}' out of bounds (table len {})",
+                            builder.value_raw.trim(),
+                            self.shared_strings.len()
+                        ),
+                        sheet: Some(self.sheet_name.to_owned()),
+                    });
+                    XlsxCellValue::Blank
+                }
+            }
+            CellTypeTag::InlineStr => {
+                if !builder.has_inline_str || builder.inline_str.is_empty() {
+                    XlsxCellValue::Blank
+                } else {
+                    XlsxCellValue::Text(builder.inline_str)
+                }
+            }
+            CellTypeTag::Str => {
+                if !builder.has_value || builder.value_raw.is_empty() {
+                    XlsxCellValue::Blank
+                } else {
+                    XlsxCellValue::Text(builder.value_raw)
+                }
+            }
+            CellTypeTag::Bool => {
+                if builder.has_value {
+                    let trimmed = builder.value_raw.trim();
+                    let flag = trimmed == "1" || trimmed.eq_ignore_ascii_case("true");
+                    XlsxCellValue::Bool(flag)
+                } else {
+                    XlsxCellValue::Blank
+                }
+            }
+            CellTypeTag::Error => {
+                if !builder.has_value || builder.value_raw.is_empty() {
+                    XlsxCellValue::Blank
+                } else {
+                    XlsxCellValue::Error(builder.value_raw)
+                }
+            }
+            CellTypeTag::Date => {
+                if !builder.has_value || builder.value_raw.is_empty() {
+                    XlsxCellValue::Blank
+                } else {
+                    XlsxCellValue::Date(builder.value_raw)
+                }
+            }
+            CellTypeTag::Number => {
+                if !builder.has_value || builder.value_raw.is_empty() {
+                    XlsxCellValue::Blank
+                } else {
+                    XlsxCellValue::Number(builder.value_raw)
+                }
+            }
+        };
+
+        self.row_cells.push(XlsxCell {
+            column: builder.column,
+            formula,
+            reference: builder.reference,
+            value,
+        });
+    }
+
+    fn finalize_row(&mut self) {
+        if !self.in_row {
+            return;
+        }
+        self.finalize_cell();
+        let mut cells = mem::take(&mut self.row_cells);
+        cells.sort_by_key(|cell| cell.column);
+        self.rows.push(XlsxRow {
+            cells,
+            row_number: self.row_cursor,
+        });
+        self.in_row = false;
+        self.col_cursor = 0;
     }
 
     const fn new(
@@ -600,24 +602,7 @@ fn parse_sheet_xml(
     let mut state = SheetParserState::new(sheet_name, shared_strings, diagnostics);
 
     while let Some(event) = scanner.next_event()? {
-        match event {
-            XmlEvent::StartElement { attributes, name } => {
-                state.handle_start_element(name.local, &attributes);
-            }
-            XmlEvent::EmptyElement { attributes, name } => {
-                state.handle_empty_element(name.local, &attributes);
-            }
-            XmlEvent::EndElement { name } => {
-                state.handle_end_element(name.local);
-            }
-            XmlEvent::Text(raw_text) => {
-                let decoded = decode_entities(raw_text);
-                state.handle_text(decoded.as_ref());
-            }
-            XmlEvent::CData(raw_text) => {
-                state.handle_text(raw_text);
-            }
-        }
+        state.on_event(event);
     }
 
     state.finalize_row();

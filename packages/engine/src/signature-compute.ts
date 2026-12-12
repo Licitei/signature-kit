@@ -5,7 +5,11 @@ import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import type { CmsError } from "./cms/config.js";
 import type { A1Sessions, Documents, PdfEngine, PdfRevision } from "./engine.js";
-import { decodeSignatureContents, embedPreparedSignature } from "./pdf-contents.js";
+import {
+  decodeSignatureContents,
+  embedPreparedSignature,
+  validUpdateRange,
+} from "./pdf-contents.js";
 import { A1SessionBinding, LocalError, PdfPrepareOptionsSchema, PdfWidget } from "./rpc-signing.js";
 import type { PdfSignatureBadge } from "./rpc-signing.js";
 import {
@@ -198,16 +202,11 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
   signing: PdfCoreSigningVerificationSession,
 ) {
   const { contentsStart, contentsEnd, byteRange } = prepared;
-  const [start, firstLength, secondStart, secondLength] = byteRange;
+  const [, firstLength, secondStart] = byteRange;
   const byteLength = sourceLength + signed.byteLength;
   yield* Effect.annotateCurrentSpan("byteLength", byteLength);
   if (
-    start !== 0 ||
-    firstLength !== contentsStart - 1 ||
-    secondStart !== contentsEnd + 1 ||
-    secondStart + secondLength !== byteLength ||
-    contentsStart <= sourceLength ||
-    contentsEnd <= contentsStart ||
+    !validUpdateRange(prepared, sourceLength) ||
     signed.byteLength !== prepared.appendix.byteLength
   )
     return yield* new LocalError({ code: "selfVerificationFailed", check: "byteRange" });
@@ -355,17 +354,12 @@ export const makeLocalCompute = (
         ),
       );
     const sourceLength = revision.byteLength;
-    const { appendix, byteRange, contentsStart, contentsEnd } = prepared;
-    const [start, firstLength, secondStart, secondLength] = byteRange;
-    if (
-      start !== 0 ||
-      contentsStart <= sourceLength ||
-      contentsEnd <= contentsStart ||
-      firstLength !== contentsStart - 1 ||
-      secondStart !== contentsEnd + 1 ||
-      secondStart + secondLength !== sourceLength + appendix.byteLength
-    )
+    if (!validUpdateRange(prepared, sourceLength))
       return yield* new LocalError({ code: "pdfPrepareFailed" });
+    const {
+      appendix,
+      byteRange: [, firstLength, secondStart],
+    } = prepared;
     const hash = input.hash;
     const before = appendix.subarray(0, firstLength - sourceLength);
     const after = appendix.subarray(secondStart - sourceLength);

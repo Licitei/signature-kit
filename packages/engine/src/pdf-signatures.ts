@@ -1,3 +1,4 @@
+import { validUpdateRange } from "./pdf-contents.js";
 import { prefersCheckpoint } from "./revision-hash.js";
 import { checkTimestampSha256Imprint } from "./cms/timestamp-imprint.js";
 import { Codecs } from "./wasm/codecs.js";
@@ -121,26 +122,18 @@ export const pdfSignaturesLayer = Layer.effect(
     yield* Effect.addFinalizer(() => Ref.set(entries, undefined));
     const prepareTimestamp = Effect.fn(function* (source: PdfRevision) {
       const signing = yield* source.signing;
-      const {
-        appendix,
-        byteRange: [start, firstLength, secondStart, secondLength],
-        contentsStart,
-        contentsEnd,
-      } = yield* signing.prepareDocumentTimestamp.pipe(
+      const prepared = yield* signing.prepareDocumentTimestamp.pipe(
         Effect.mapError(
           ({ code }) => new LocalError({ code: "documentTimestampFailed", pdfCode: code }),
         ),
       );
-      if (
-        start !== 0 ||
-        contentsStart <= source.byteLength ||
-        contentsEnd <= contentsStart ||
-        firstLength !== contentsStart - 1 ||
-        secondStart !== contentsEnd + 1 ||
-        secondStart + secondLength !== source.byteLength + appendix.byteLength
-      ) {
+      if (!validUpdateRange(prepared, source.byteLength)) {
         return yield* new LocalError({ code: "documentTimestampFailed" });
       }
+      const {
+        appendix,
+        byteRange: [, firstLength, secondStart],
+      } = prepared;
       return yield* source.digest(
         "sha256",
         appendix.subarray(0, firstLength - source.byteLength),
@@ -236,7 +229,7 @@ export const pdfSignaturesLayer = Layer.effect(
             marks,
             ({ pdf, requireName }) =>
               Effect.acquireUseRelease(
-                documents.open(pdf, false),
+                documents.open(pdf),
                 (opened) =>
                   engine.withRevision(opened, ({ layout }) =>
                     Effect.flatMap(layout(), ({ pages, text, textLimited }) =>
@@ -319,17 +312,12 @@ export const pdfSignaturesLayer = Layer.effect(
                 ),
                 Effect.onError(() => compute.release(key)),
               );
-            const { appendix, byteRange, contentsStart, contentsEnd } = prepared;
-            const [start, firstLength, secondStart, secondLength] = byteRange;
-            if (
-              start !== 0 ||
-              contentsStart <= sourceLength ||
-              contentsEnd <= contentsStart ||
-              firstLength !== contentsStart - 1 ||
-              secondStart !== contentsEnd + 1 ||
-              secondStart + secondLength !== sourceLength + appendix.byteLength
-            )
+            if (!validUpdateRange(prepared, sourceLength))
               return yield* new LocalError({ code: "pdfPrepareFailed" });
+            const {
+              appendix,
+              byteRange: [, firstLength, secondStart],
+            } = prepared;
             const digest =
               prepared.digest ??
               (yield* source.digest(

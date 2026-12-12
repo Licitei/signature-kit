@@ -205,7 +205,8 @@ const main = async (): Promise<number> => {
     }
   }
 
-  if (suite === "all" || suite === "pdf-torture") {
+  const bin = join("target", "release", "examples", "torture");
+  if (suite === "all" || suite === "pdf-torture" || suite === "opendataloader") {
     const buildStatus = runCmd("cargo", [
       "build",
       "--release",
@@ -218,7 +219,8 @@ const main = async (): Promise<number> => {
     if (buildStatus !== 0) {
       return buildStatus;
     }
-    const bin = join("target", "release", "examples", "torture");
+  }
+  if (suite === "all" || suite === "pdf-torture") {
     for (const cmdArgs of [
       ["torture", join(cacheRoot, "safedocs")],
       ["unicode-passwords", join(cacheRoot, "safedocs")],
@@ -233,19 +235,6 @@ const main = async (): Promise<number> => {
   }
 
   if (suite === "all" || suite === "opendataloader") {
-    const buildStatus = runCmd("cargo", [
-      "build",
-      "--release",
-      "--locked",
-      "--example",
-      "torture",
-      "-p",
-      "signature-kit-pdf-core",
-    ]);
-    if (buildStatus !== 0) {
-      return buildStatus;
-    }
-    const bin = join("target", "release", "examples", "torture");
     const pdfs = join(cacheRoot, "opendataloader-bench", "pdfs");
     const outFull = join(cacheRoot, "predictions", "signature-kit-full");
     const outBook = join(cacheRoot, "predictions", "signature-kit-book");

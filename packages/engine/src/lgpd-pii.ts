@@ -1,3 +1,4 @@
+import { validCnpjDigits } from "./cnpj.js";
 import { Match, Schema } from "effect";
 
 import { fromVisible, PlacementBox, toVisible } from "./placement.js";
@@ -65,8 +66,6 @@ type CandidateMatch = {
 
 const defaultPaddingPt = 1.5;
 const allKinds: ReadonlyArray<PiiKind> = ["cpf", "cnpj", "rg", "email", "phone", "cep"];
-const cnpjWeightsFirst: ReadonlyArray<number> = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
-const cnpjWeightsSecond: ReadonlyArray<number> = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
 const columnSeparator = "\u001F";
 
 const onlyDigits = (value: string): string => value.replaceAll(/\D/g, "");
@@ -109,24 +108,7 @@ export const isValidCnpj = (value: string): boolean => {
   if (/^([0-9A-Z])\1{13}$/.test(normalized)) {
     return false;
   }
-  let sumFirst = 0;
-  for (let i = 0; i < 12; i += 1) {
-    const weight = cnpjWeightsFirst[i] ?? 0;
-    sumFirst += digitAt(normalized, i) * weight;
-  }
-  const remFirst = sumFirst % 11;
-  const checkFirst = remFirst < 2 ? 0 : 11 - remFirst;
-  if (checkFirst !== digitAt(normalized, 12)) {
-    return false;
-  }
-  let sumSecond = 0;
-  for (let i = 0; i < 13; i += 1) {
-    const weight = cnpjWeightsSecond[i] ?? 0;
-    sumSecond += digitAt(normalized, i) * weight;
-  }
-  const remSecond = sumSecond % 11;
-  const checkSecond = remSecond < 2 ? 0 : 11 - remSecond;
-  return checkSecond === digitAt(normalized, 13);
+  return validCnpjDigits(normalized);
 };
 
 const kindPriority = (kind: PiiKind): number =>

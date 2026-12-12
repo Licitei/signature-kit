@@ -16,16 +16,12 @@ import type {
   PdfCoreTransformSteps,
 } from "./wasm/tool-schemas.js";
 import type { PdfCoreService } from "./wasm/pdf-core.js";
-import {
-  PdfCore,
-  PdfCoreLoader,
-  SigningPdfCore,
-  pdfCoreBytesSource,
-} from "./wasm/pdf-signing-core.js";
+import { PdfCore, PdfCoreLoader, SigningPdfCore } from "./wasm/pdf-signing-core.js";
+import { pdfCoreBytesSource } from "./wasm/pdf-range.js";
 import type {
   PdfCoreSigningSession,
   PdfCoreSigningVerificationSession,
-} from "./wasm/pdf-signing-core.js";
+} from "./wasm/pdf-bindings.js";
 import {
   Array as Arr,
   Cache,
@@ -83,25 +79,20 @@ import type {
 import { withQueueTiming } from "./telemetry.js";
 import { copiedBytes, isArrayBufferBytes, joinBytes, recordCopy } from "./bytes.js";
 import { loadRevision, makeRevisionHash, prefersCheckpoint } from "./revision-hash.js";
-import type { RevisionHash } from "./revision-hash.js";
+import type { RevisionBytes } from "./revision-hash.js";
 
 const signingDigestSpareBytes = 128 * 1024;
 
 type DetachedSigner = Effect.Success<ReturnType<typeof makeDetachedSigner>>;
 const storeRevision = Symbol();
 const storeDocuments = Symbol();
-type RevisionBytes = {
-  readonly parts: ReadonlyArray<Uint8Array<ArrayBuffer>>;
-  readonly byteLength: number;
-  readonly hash: RevisionHash;
-};
 
 export class Documents extends Context.Service<
   Documents,
   {
     readonly open: (
       bytes: Uint8Array,
-      options?: boolean | DocumentOpenOptions,
+      options?: DocumentOpenOptions,
     ) => Effect.Effect<RevisionRef, LocalError>;
     readonly [storeRevision]: (
       source: RevisionBytes,
@@ -262,8 +253,8 @@ const documentsLayer = (instanceId: InstanceId) =>
         }),
         [loadRevision]: load,
         open: Effect.fn(
-          function* (bytes, options: boolean | DocumentOpenOptions = {}) {
-            const transfer = typeof options === "boolean" ? false : options.transfer === true;
+          function* (bytes, options: DocumentOpenOptions = {}) {
+            const transfer = options.transfer === true;
             const owned = transfer && isDedicatedBuffer(bytes);
             const stored = owned ? bytes : new Uint8Array(bytes);
             if (!owned) yield* recordCopy("documentCopy", stored.byteLength);
@@ -642,7 +633,6 @@ export class PdfEngine extends Context.Service<
 export const pdfEngineLayer = Layer.effectContext(
   Effect.gen(function* () {
     const documents = yield* Documents;
-    const digest = yield* Digest.Digest;
     const directCore = Option.getOrUndefined(yield* Effect.serviceOption(PdfCore));
     const tools =
       Option.getOrUndefined(yield* Effect.serviceOption(PdfCoreLoader)) ??
@@ -838,17 +828,7 @@ export const pdfEngineLayer = Layer.effectContext(
                   ({ code }) => new LocalError({ code: "pdfOptimizeFailed", pdfCode: code }),
                 ),
               );
-            const optimizedParts = [optimized.bytes];
-            const hash = yield* makeRevisionHash(
-              core,
-              digest,
-              optimizedParts,
-              optimized.bytes.byteLength,
-            );
-            const stored = yield* documents[storeRevision](
-              { parts: optimizedParts, byteLength: optimized.bytes.byteLength, hash },
-              new Uint8Array(),
-            );
+            const [stored] = yield* documents[storeDocuments]([optimized.bytes]);
             return { revision: stored, stats: optimized.stats };
           },
           (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.optimize")),

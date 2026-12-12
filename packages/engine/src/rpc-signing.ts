@@ -66,6 +66,7 @@ export const RpcMethod = Schema.Literals([
   "PdfConfirm",
   "PdfRelease",
   "PdfVerify",
+  "PdfValidate",
   "PdfAddSignatureFields",
   "PdfPlacementContext",
   "PdfCompare",
@@ -224,7 +225,6 @@ export type DocumentsExportZipInput = (typeof DocumentsExportZipInputSchema)["Ty
 
 export const DocumentOpenOptionsSchema = Schema.Struct({
   transfer: Schema.optional(Schema.Boolean),
-  warmCheckpoint: Schema.optional(Schema.Boolean),
 });
 export type DocumentOpenOptions = typeof DocumentOpenOptionsSchema.Type;
 

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::document::{Document, Page};
 use crate::failure::{Failure, FailureCode, Outcome};
@@ -7,8 +7,8 @@ use crate::inspection::{Limits, visual_frame};
 use crate::object::{Dict, ObjRef, Object};
 use crate::revision::contains_signature;
 use crate::write::{
-    Body, Changes, Packing, StreamEncoding, existing_contents, follow_dict, fresh_resource_name,
-    insert_stream, number_object, rewrite, serialize,
+    Body, Changes, Packing, PageResources, StreamEncoding, existing_contents, insert_stream,
+    push_matrix, push_number, rewrite, serialize,
 };
 
 const DEFAULT_ASCENT: f64 = 0.945;
@@ -141,52 +141,6 @@ impl SharedAssets {
     }
 }
 
-struct PageResources {
-    fonts: Dict,
-    root: Dict,
-    used_fonts: HashSet<Vec<u8>>,
-}
-
-impl PageResources {
-    fn add_font(&mut self, reference: ObjRef) -> Vec<u8> {
-        for (name, value) in &self.fonts.entries {
-            if *value == Object::Ref(reference) {
-                return name.clone();
-            }
-        }
-        let name = fresh_resource_name(&self.used_fonts, "SKOcrF");
-        let _: bool = self.used_fonts.insert(name.clone());
-        self.fonts.insert(&name, Object::Ref(reference));
-        name
-    }
-
-    fn finish(mut self) -> Dict {
-        if !self.fonts.entries.is_empty() {
-            self.root.insert(b"Font", Object::Dict(self.fonts));
-        }
-        self.root
-    }
-
-    fn load(document: &Document<'_>, page: &Page) -> Outcome<Self> {
-        let base = page
-            .dict
-            .get(b"Resources")
-            .cloned()
-            .unwrap_or_else(|| page.resources_for_write());
-        let root = follow_dict(document, &base)?;
-        let fonts = match root.get(b"Font") {
-            Some(value) => follow_dict(document, value)?,
-            None => Dict::default(),
-        };
-        let used_fonts = fonts.entries.iter().map(|(name, _)| name.clone()).collect();
-        Ok(Self {
-            fonts,
-            root,
-            used_fonts,
-        })
-    }
-}
-
 #[expect(
     clippy::missing_errors_doc,
     reason = "the TypeScript bindings document the public error contract"
@@ -260,7 +214,7 @@ fn inject_page_layer(
         .ok_or_else(|| Failure::invalid("page is missing an object reference"))?;
     let mut resources = PageResources::load(document, page)?;
     let font_ref = assets.font(changes)?;
-    let font_name = resources.add_font(font_ref);
+    let font_name = resources.add_font(font_ref, "SKOcrF");
     let box_rect = page.info.visible_box();
     let rotate = page.info.rotate;
     let (_, _, frame_ctm) = visual_frame(box_rect, rotate);
@@ -512,18 +466,6 @@ fn pdf_rect_to_visual(box_rect: [f64; 4], rotate: i32, rect: [f64; 4]) -> [f64; 
         270_i32 => [cy1 - uy1, ux0 - cx0, cy1 - uy0, ux1 - cx0],
         _ => [ux0 - cx0, uy0 - cy0, ux1 - cx0, uy1 - cy0],
     }
-}
-
-fn push_matrix(out: &mut Vec<u8>, matrix: [f64; 6]) {
-    for value in matrix {
-        push_number(out, value);
-        out.push(b' ');
-    }
-    out.extend_from_slice(b"cm\n");
-}
-
-fn push_number(out: &mut Vec<u8>, value: f64) {
-    serialize(out, &number_object(value), &Object::Ref);
 }
 
 #[cfg(test)]

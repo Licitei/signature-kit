@@ -1,3 +1,4 @@
+use signature_kit_csv::push_escaped_field;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum XlsxCellLookup<'cell> {
@@ -202,7 +203,7 @@ impl XlsxSheet {
                     out.push(',');
                 }
                 let text = row.cell_at(col).map_or("", XlsxCell::display_value);
-                push_rfc4180_field(&mut out, text);
+                push_escaped_field(&mut out, text, b',');
             }
         }
         out
@@ -237,23 +238,4 @@ impl XlsxWorkbook {
         }
         out
     }
-}
-
-fn push_rfc4180_field(out: &mut String, field: &str) {
-    let needs_quote = field
-        .bytes()
-        .any(|byte| matches!(byte, b',' | b'"' | b'\r' | b'\n'));
-    if !needs_quote {
-        out.push_str(field);
-        return;
-    }
-    out.push('"');
-    for ch in field.chars() {
-        if ch == '"' {
-            out.push_str("\"\"");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('"');
 }
