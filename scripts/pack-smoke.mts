@@ -7,6 +7,14 @@ import { Effect, Schema } from "effect";
 
 const root = resolve(import.meta.dirname, "..");
 const packages = ["engine", "browser"];
+const optionalEntrypoints = new Set([
+  "@signature-kit/engine/pdf-ui",
+  "@signature-kit/engine/pdf-stamps",
+  "@signature-kit/engine/pdf-validation-report",
+  "@signature-kit/engine/pdf-models",
+  "@signature-kit/engine/pdf-letterheads",
+  "@signature-kit/browser/telemetry-otlp",
+]);
 const publint = "publint@0.3.25";
 const attw = "@arethetypeswrong/cli@0.18.5";
 
@@ -48,6 +56,49 @@ for (const specifier of ${JSON.stringify(names)}) {
 }
 `;
 
+const signingProbe = `
+import { Effect, Layer, Redacted } from "effect";
+import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "@signature-kit/engine/engine";
+import { PdfSignatures, pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
+import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
+import { codecsLayer } from "@signature-kit/engine/wasm/codecs";
+import { pdfCoreLayer } from "@signature-kit/engine/wasm/pdf-core";
+
+const wasm = new URL(import.meta.resolve("@signature-kit/engine/signature-kit.wasm"));
+const compile = async (url) => WebAssembly.compile(await readFile(url));
+const runtime = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
+  Layer.provideMerge(pdfEngineLayer),
+  Layer.provideMerge(localRuntimeLayer()),
+  Layer.provide([
+    webCryptoLayer,
+    pdfCoreLayer(await compile(wasm)),
+    codecsLayer(Effect.promise(() => compile(new URL("codecs.wasm", wasm)))),
+  ]),
+);
+const pfx = await readFile(${JSON.stringify(join(root, "tooling/testing/fixtures/local/ecpf.p12"))});
+const pdf = await readFile(${JSON.stringify(join(root, "crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"))});
+await Effect.runPromise(Effect.gen(function* () {
+  const documents = yield* Documents;
+  const sessions = yield* A1Sessions;
+  const signatures = yield* PdfSignatures;
+  const session = yield* sessions.open({ pfx: Redacted.make(pfx), password: Redacted.make("changeit") });
+  const source = yield* documents.open(pdf);
+  const prepared = yield* signatures.prepare(source, {
+    session,
+    field: { kind: "create", name: "A1", page: 0, rect: [32, 28, 192, 76] },
+    appearance: { kind: "visible" },
+    policy: "icpBrasilAdRbV11",
+  });
+  const receipt = yield* signatures.confirm(prepared.preparationId);
+  const signed = yield* documents.export(receipt.signedRevision.handle);
+  const verifier = yield* PdfVerification;
+  const report = yield* verifier.verify(yield* documents.open(signed));
+  assert.equal(report.signatures.length, 1);
+  assert.equal(report.signatures[0].integrity, "valid");
+  console.log("signed PDF without optional peers", signed.byteLength);
+}).pipe(Effect.provide(runtime)));
+`;
+
 const program = Effect.gen(function* () {
   const directory = yield* workspace;
   const tarballs = join(directory, "tarballs");
@@ -63,7 +114,7 @@ const program = Effect.gen(function* () {
   );
   const install = ["install", "--no-audit", "--no-fund", "--ignore-scripts"];
   const specifiers: string[] = [];
-  const peers: string[] = [];
+  const peers = new Map<string, string>();
   for (const name of packages) {
     const cwd = join(root, "packages", name);
     const manifest = yield* Effect.promise(() => readFile(join(cwd, "package.json"), "utf8")).pipe(
@@ -92,7 +143,8 @@ const program = Effect.gen(function* () {
     );
     for (const [peer, range] of Object.entries(manifest.peerDependencies ?? {})) {
       const development = manifest.devDependencies?.[peer];
-      peers.push(
+      peers.set(
+        peer,
         development?.startsWith("file:") === true
           ? resolve(cwd, development.slice("file:".length))
           : `${peer}@${range}`,
@@ -100,55 +152,54 @@ const program = Effect.gen(function* () {
     }
     const specifier = (key: string) =>
       key === "." ? manifest.name : `${manifest.name}/${key.slice(2)}`;
-    if (name === "engine") {
-      yield* run("npm", [...install, "--omit=peer", join(tarballs, tarball)], consumer);
-      const wasm = join(consumer, "node_modules", manifest.name, "dist/wasm");
-      const packed = new Set(yield* Effect.promise(() => readdir(wasm)));
-      for (const file of [
-        "signature-kit.wasm",
-        "signature-kit-signing.wasm",
-        "compose.wasm",
-        "compose-full.wasm",
-        "compose-art.wasm",
-        "codecs.wasm",
-      ]) {
-        const bytes = yield* Effect.promise(() => readFile(join(wasm, file)));
-        yield* Effect.promise(() => WebAssembly.compile(bytes));
-        console.log("compiled", file, bytes.byteLength);
-      }
-      const fonts = yield* Effect.promise(() => readdir(join(cwd, "assets/fonts")));
-      for (const font of fonts) {
-        assert.ok(packed.has(font === "OFL.txt" ? "IBM-Plex-OFL.txt" : font), font);
-      }
-      const notice = "HYPHENATION-NOTICE";
-      assert.deepEqual(
-        yield* Effect.promise(() => readFile(join(wasm, notice))),
-        yield* Effect.promise(() => readFile(join(root, "crates/compose/data", notice))),
-      );
-      const ui = new Set([
-        "./pdf-ui",
-        "./pdf-stamps",
-        "./pdf-validation-report",
-        "./pdf-models",
-        "./pdf-letterheads",
-      ]);
-      const core = keys.filter((key) => !ui.has(key)).map(specifier);
-      yield* Effect.promise(() =>
-        writeFile(
-          join(consumer, "core.mjs"),
-          `
-import assert from "node:assert/strict";
-await assert.rejects(import("@effect/ui"), { code: "ERR_MODULE_NOT_FOUND" });
-${importProbe(core)}`,
-        ),
-      );
-      yield* run("node", ["core.mjs"], consumer);
-    }
     specifiers.push(...keys.map(specifier));
   }
 
-  const files = yield* Effect.promise(() => readdir(tarballs));
-  yield* run("npm", [...install, ...files.map((file) => join(tarballs, file)), ...peers], consumer);
+  const files = (yield* Effect.promise(() => readdir(tarballs))).map((file) =>
+    join(tarballs, file),
+  );
+  yield* run("npm", [...install, "--omit=peer", ...files], consumer);
+  const wasm = join(consumer, "node_modules/@signature-kit/engine/dist/wasm");
+  const packed = new Set(yield* Effect.promise(() => readdir(wasm)));
+  for (const file of [
+    "signature-kit.wasm",
+    "signature-kit-signing.wasm",
+    "compose.wasm",
+    "compose-full.wasm",
+    "compose-art.wasm",
+    "codecs.wasm",
+  ]) {
+    const bytes = yield* Effect.promise(() => readFile(join(wasm, file)));
+    yield* Effect.promise(() => WebAssembly.compile(bytes));
+    console.log("compiled", file, bytes.byteLength);
+  }
+  const fonts = yield* Effect.promise(() => readdir(join(root, "packages/engine/assets/fonts")));
+  for (const font of fonts) {
+    assert.ok(packed.has(font === "OFL.txt" ? "IBM-Plex-OFL.txt" : font), font);
+  }
+  const notice = "HYPHENATION-NOTICE";
+  assert.deepEqual(
+    yield* Effect.promise(() => readFile(join(wasm, notice))),
+    yield* Effect.promise(() => readFile(join(root, "crates/compose/data", notice))),
+  );
+
+  const core = specifiers.filter((name) => !optionalEntrypoints.has(name));
+  yield* Effect.promise(() =>
+    writeFile(
+      join(consumer, "core.mjs"),
+      `
+import assert from "node:assert/strict";
+for (const peer of ${JSON.stringify([...peers.keys()])}) {
+  assert.throws(() => import.meta.resolve(peer), { code: "ERR_MODULE_NOT_FOUND" });
+  console.log("absent", peer);
+}
+${importProbe(core)}
+${signingProbe}`,
+    ),
+  );
+  yield* run("node", ["core.mjs"], consumer);
+
+  yield* run("npm", [...install, ...files, ...peers.values()], consumer);
   yield* Effect.promise(() => writeFile(join(consumer, "probe.mjs"), importProbe(specifiers)));
   yield* run("node", ["probe.mjs"], consumer);
 });

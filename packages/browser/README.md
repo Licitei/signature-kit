@@ -1,6 +1,6 @@
 # @signature-kit/browser
 
-Local document revisions and A1 signing sessions for SignatureKit 2.0. The browser client takes a factory for a dedicated module worker. The same engine runs on Node 20+ and in the worker.
+Local document revisions and A1 signing sessions for SignatureKit 2.0. The browser client takes a factory for a dedicated module worker. The same engine runs on Node 24+ and in the worker.
 
 ```ts
 import LocalWorker from "@signature-kit/browser/worker?worker";
@@ -76,7 +76,7 @@ A raster may have up to 8,192 pixels on an edge and 16,777,216 pixels total.
 
 For a non-browser engine, import `pdfEngineLayer` from `@signature-kit/engine/engine` and provide it with `localRuntimeLayer()`,
 `webCryptoLayer` (Effect's WebCrypto `Digest`, `SecureRandom` and `Signature` services)
-and your platform's `PdfCore` layer. Use the `Documents` service returned by
+and your platform's `Codecs` and `PdfCore` layers. Use the `Documents` service returned by
 `pdfEngineLayer`; its release also closes the corresponding parsed WASM
 document. The display list returned by the engine can be painted at the
 platform boundary: `@signature-kit/browser/canvas` exports the Canvas 2D painter
@@ -169,8 +169,25 @@ counts. Its status is `embeddedEvidence`. Use `exportComparisonReport` from
 `@signature-kit/engine/rpc` to archive the report as JSON in stable key order. The report can
 contain signer CPF and CNPJ values.
 
-For a Node runtime, assemble `pdfSignaturesLayer` from `@signature-kit/engine/pdf-signatures`
-with `pdfEngineLayer`, `localRuntimeLayer()` and a `PdfCore` layer. The worker supplies its own browser WASM layer.
+On Node 24+, install `@effect/platform-node` alongside the engine and Effect.
+This layer provides `PdfSignatures`, `Documents` and `A1Sessions` using
+`signature-kit.wasm` and `codecs.wasm` from the engine package.
+The browser worker supplies its own layers.
+
+```ts
+import { NodeServices } from "@effect/platform-node";
+import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "@signature-kit/engine/engine";
+import { pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
+import { codecsFileLayer, pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { Layer } from "effect";
+
+const signingLayer = pdfSignaturesLayer.pipe(
+  Layer.provideMerge(pdfEngineLayer),
+  Layer.provideMerge(localRuntimeLayer()),
+  Layer.provide([webCryptoLayer, pdfCoreFileLayer, codecsFileLayer]),
+  Layer.provide(NodeServices.layer),
+);
+```
 
 See [warm A1 signing benchmarks](../engine/docs/signing-performance.md) for the Node and
 Chromium worker measurements and WASM copy breakdown.
