@@ -12,6 +12,7 @@ rust-version = "1.92"
 publish = false
 
 [dependencies]
+signature-kit-csv = { path = "../csv" }
 signature-kit-xml = { path = "../xml" }
 signature-kit-zip = { path = "../zip" }
 

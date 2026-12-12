@@ -54,7 +54,7 @@ const literalOffset = (text: string, schema: string) => {
 };
 
 const pdfCoreTs = source("packages/engine/src/wasm/pdf-core.ts");
-const signingCoreTs = source("packages/engine/src/wasm/pdf-signing-core.ts");
+const signingCoreTs = source("packages/engine/src/wasm/pdf-bindings.ts");
 const signingPayloadTs = source("packages/engine/src/wasm/signing-payload.ts");
 const codecsTs = source("packages/engine/src/wasm/codecs.ts");
 const composeTs = source("packages/engine/src/composition/runtime.ts");
@@ -253,43 +253,34 @@ describe("TypeScript and Rust agree at the WASM boundary", () => {
     expect(
       (contents?.slice(1) ?? []).reduce((product, factor) => product * Number(factor), 1),
     ).toBe(MAX_PDF_CORE_SIGNATURE_CONTENTS);
-    const hex = (value: string) => Number.parseInt(value.replaceAll("_", "").slice(2), 16);
-    const rustHeaders = [
-      ...[...abiRs.matchAll(/out\.u32\((0x[0-9a-f_]+5350)\);\s*out\.u32\((\d+)\);/gu)].map(
-        (match) => [hex(match[1] ?? ""), Number(match[2])],
-      ),
-      ...[
-        ...source("crates/pdf/src/signing.rs").matchAll(
-          /REQUEST_MAGIC \|\| reader\.u32\(\)\? != (\d+)/gu,
-        ),
-      ].map((match) => [
-        hex(
-          /const REQUEST_MAGIC: u32 = (0x[0-9a-f_]+);/u.exec(
-            source("crates/pdf/src/signing.rs"),
-          )?.[1] ?? "",
-        ),
-        Number(match[1]),
-      ]),
-    ];
-    const tsVersion = Number(
-      /this\.u32\(\) === magic && this\.u32\(\) === (\d+)/u.exec(signingPayloadTs)?.[1],
+    const signingRs = source("crates/pdf/src/signing.rs");
+    const headers = (text: string, pattern: RegExp) =>
+      [...text.matchAll(pattern)].map(([, magic]) => magic).sort();
+    const rustHeaders = headers(
+      abiRs,
+      /out\.u32\((\w+_MAGIC)\);\s*out\.u32\(SIGNING_RESULT_VERSION\);/gu,
     );
-    const tsMagics = [
-      ...[...signingPayloadTs.matchAll(/const \w+Magic = (0x[0-9a-f]+);/gu)].map((match) =>
-        hex(match[1] ?? ""),
-      ),
-      ...[...signingPayloadTs.matchAll(/header\((0x[0-9a-f]+)\)/gu)].map((match) =>
-        hex(match[1] ?? ""),
-      ),
-    ];
-    const prepareVersion = Number(
-      /writer\.u32\(prepareMagic\);\s*writer\.u32\((\d+)\);/u.exec(signingPayloadTs)?.[1],
+    const tsHeaders = headers(signingPayloadTs, /reader\.header\((\w+_MAGIC)\)/gu);
+    expect(rustHeaders).toHaveLength(4);
+    expect(tsHeaders).toEqual(rustHeaders);
+    expect(signingRs).toMatch(/!= REQUEST_MAGIC \|\| reader\.u32\(\)\? != REQUEST_VERSION/u);
+    expect(signingPayloadTs).toMatch(
+      /writer\.u32\(REQUEST_MAGIC\);\s*writer\.u32\(REQUEST_VERSION\);/u,
     );
-    expect(rustHeaders.length).toBe(5);
-    expect(new Set(rustHeaders.map(([magic]) => magic))).toEqual(new Set(tsMagics));
-    for (const [magic, version] of rustHeaders)
-      expect(version, magic?.toString(16)).toBe(
-        magic === hex("0x52505350") ? prepareVersion : tsVersion,
-      );
+    expect(signingPayloadTs).toContain(
+      "this.u32() === magic && this.u32() === SIGNING_RESULT_VERSION",
+    );
+    const names = [...rustHeaders, "REQUEST_MAGIC", "REQUEST_VERSION", "SIGNING_RESULT_VERSION"];
+    const values = (text: string) =>
+      names.map((name) => {
+        const literal = new RegExp("const " + name + "(?:: u32)? = ([0-9a-fx_]+);", "u").exec(
+          text,
+        )?.[1];
+        expect(literal).toBeDefined();
+        return Number(literal?.replaceAll("_", ""));
+      });
+    const rustValues = values(abiRs + signingRs);
+    expect(new Set(rustValues.slice(0, 5)).size).toBe(5);
+    expect(values(signingPayloadTs)).toEqual(rustValues);
   });
 });

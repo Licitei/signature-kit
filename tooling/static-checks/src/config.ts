@@ -54,7 +54,8 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "Layer.succeed",
     "webCryptoLayer",
   ],
-  "packages/browser/src/signing-worker-server.ts": [
+  "packages/browser/src/signing-worker-server.ts": ["unavailableHandlersLayer"],
+  "packages/browser/src/local-worker-runtime.ts": [
     "BrowserKeyValueStore.layerIndexedDb",
     "indexedDbWorkerLayer",
     "localTelemetryLayer",

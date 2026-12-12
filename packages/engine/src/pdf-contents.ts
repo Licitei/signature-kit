@@ -1,7 +1,27 @@
 import { MAX_PDF_CORE_SIGNATURE_CONTENTS } from "./wasm/config.js";
-import type { PdfCorePreparedSignature, PdfCoreSignatureDictionary } from "./wasm/config.js";
+import type {
+  PdfCorePreparedSignature,
+  PdfCorePreparedUpdate,
+  PdfCoreSignatureDictionary,
+} from "./wasm/config.js";
 import { Effect } from "effect";
 import { LocalError } from "./rpc-signing.js";
+
+export const validUpdateRange = (
+  {
+    appendix,
+    byteRange: [start, firstLength, secondStart, secondLength],
+    contentsStart,
+    contentsEnd,
+  }: PdfCorePreparedUpdate,
+  sourceLength: number,
+) =>
+  start === 0 &&
+  contentsStart > sourceLength &&
+  contentsEnd > contentsStart &&
+  firstLength === contentsStart - 1 &&
+  secondStart === contentsEnd + 1 &&
+  secondStart + secondLength === sourceLength + appendix.byteLength;
 
 export const signedPartsBytes = (
   parts: ReadonlyArray<Uint8Array>,

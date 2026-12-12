@@ -21,6 +21,6 @@ pub use opc::{
     relationship_local_type, rels_path_for, resolve_relative_target,
 };
 pub use scanner::{
-    QualifiedName, ScannedXml, XmlAttribute, XmlEvent, XmlLimits, XmlScanner, attr_value,
-    attr_value_raw, attr_value_with_prefix, scan_all,
+    QualifiedName, ScannedXml, XmlAttribute, XmlEvent, XmlHandler, XmlLimits, XmlScanner,
+    attr_value, attr_value_raw, attr_value_with_prefix, scan_all,
 };

@@ -1,3 +1,4 @@
+import { validCnpjDigits } from "./cnpj.js";
 import { Schema } from "effect";
 import { Hex } from "effect/encoding";
 import type { Theme } from "./compose.js";
@@ -5,28 +6,12 @@ import { PhotoAdjustments, PhotoFocus, PhotoSource } from "./composition/schemas
 import { FontFamily } from "./fonts.js";
 
 const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
-const cnpjValue = (character: string) => character.charCodeAt(0) - 48;
-const cnpjDigit = (characters: readonly string[]) => {
-  const total = characters.reduce(
-    (sum, character, index) =>
-      sum + cnpjValue(character) * (((characters.length - 1 - index) % 8) + 2),
-    0,
-  );
-  const remainder = total % 11;
-  return remainder < 2 ? 0 : 11 - remainder;
-};
 export const Cnpj = Schema.String.check(
   Schema.isPattern(/^[\dA-Z]{2}\.[\dA-Z]{3}\.[\dA-Z]{3}\/[\dA-Z]{4}-\d{2}$/),
   Schema.makeFilter((value: string) => {
-    const characters = value.replace(/[./-]/g, "").split("");
-    if (characters.every((character) => character === characters[0]))
-      return "A CNPJ cannot repeat a single character";
-    const base = characters.slice(0, 12);
-    const first = cnpjDigit(base);
-    const second = cnpjDigit([...base, String(first)]);
-    return characters[12] === String(first) && characters[13] === String(second)
-      ? true
-      : "The CNPJ check digits do not match";
+    const characters = value.replace(/[./-]/g, "");
+    if (/^([0-9A-Z])\1{13}$/.test(characters)) return "A CNPJ cannot repeat a single character";
+    return validCnpjDigits(characters) ? true : "The CNPJ check digits do not match";
   }),
 );
 const Pixels = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20000 }));

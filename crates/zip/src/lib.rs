@@ -25,9 +25,8 @@ pub use read::{
     ZipArchive, ZipEntryMeta, ZipLimits, inflate_raw, read_zip, read_zip_recovering,
     read_zip_recovering_with_limits, read_zip_with_limits,
 };
-pub use signature_kit_flate::{deflate_raw, deflate_raw_best};
 pub use time::DosDateTime;
 pub use write::{
     CompressionMethod, CompressionMode, ZipEntryInput, ZipWriteOptions, ZipWriter, write_zip,
-    write_zip_borrowed, write_zip_with_deflater, write_zip_with_options,
+    write_zip_borrowed, write_zip_with_options,
 };

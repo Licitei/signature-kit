@@ -162,32 +162,39 @@ pub fn string(tlv: Tlv<'_>) -> Result<String, Error> {
     match number {
         12 | 18 | 19 | 21 | 22 | 25 | 26 | 27 => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         20 => Ok(bytes.iter().copied().map(char::from).collect()),
-        28 => {
-            let (units, rest) = bytes.as_chunks::<4>();
-            let mut text: String = units
-                .iter()
-                .map(|unit| {
-                    char::from_u32(u32::from_be_bytes(*unit)).unwrap_or(char::REPLACEMENT_CHARACTER)
-                })
-                .collect();
-            if !rest.is_empty() {
-                text.push(char::REPLACEMENT_CHARACTER);
-            }
-            Ok(text)
-        }
-        30 => {
-            let (units, rest) = bytes.as_chunks::<2>();
-            let mut text: String =
-                char::decode_utf16(units.iter().map(|unit| u16::from_be_bytes(*unit)))
-                    .map(|decoded| decoded.unwrap_or(char::REPLACEMENT_CHARACTER))
-                    .collect();
-            if !rest.is_empty() {
-                text.push(char::REPLACEMENT_CHARACTER);
-            }
-            Ok(text)
-        }
+        28 => Ok(utf32be_text(&bytes)),
+        30 => Ok(utf16be_text(&bytes)),
         _ => Err(Error::new(Reason::UnexpectedTag)),
     }
+}
+
+#[inline]
+#[must_use]
+pub fn utf16be_text(bytes: &[u8]) -> String {
+    let (units, rest) = bytes.as_chunks::<2>();
+    let mut text: String = char::decode_utf16(units.iter().map(|unit| u16::from_be_bytes(*unit)))
+        .map(|decoded| decoded.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    if !rest.is_empty() {
+        text.push(char::REPLACEMENT_CHARACTER);
+    }
+    text
+}
+
+#[inline]
+#[must_use]
+pub fn utf32be_text(bytes: &[u8]) -> String {
+    let (units, rest) = bytes.as_chunks::<4>();
+    let mut text: String = units
+        .iter()
+        .map(|unit| {
+            char::from_u32(u32::from_be_bytes(*unit)).unwrap_or(char::REPLACEMENT_CHARACTER)
+        })
+        .collect();
+    if !rest.is_empty() {
+        text.push(char::REPLACEMENT_CHARACTER);
+    }
+    text
 }
 
 pub(crate) fn primitive_content(tlv: Tlv<'_>, number: u32) -> Result<&[u8], Error> {

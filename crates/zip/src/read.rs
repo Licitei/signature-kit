@@ -230,15 +230,7 @@ impl<'data> ZipArchive<'data> {
             .find(|(_, entry)| entry.name == name)
     }
 
-    fn extract_entry<F>(
-        &self,
-        entry: &ZipEntryMeta,
-        remaining_budget: u64,
-        decode_raw: &mut F,
-    ) -> ZipResult<Vec<u8>>
-    where
-        F: FnMut(&[u8], usize) -> ZipResult<Vec<u8>>,
-    {
+    fn extract_entry(&self, entry: &ZipEntryMeta, remaining_budget: u64) -> ZipResult<Vec<u8>> {
         let payload = self
             .data
             .get(entry.data_start..entry.data_end)
@@ -274,7 +266,7 @@ impl<'data> ZipArchive<'data> {
                     self.limits.max_compression_ratio,
                     self.limits.compression_ratio_threshold_bytes,
                 );
-                let inflated = decode_raw(payload, effective_cap)?;
+                let inflated = inflate_raw(payload, effective_cap)?;
                 let inflated_u64 = u64::try_from(inflated.len()).map_err(|_overflow| {
                     ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
                 })?;
@@ -471,22 +463,10 @@ impl<'data> ZipArchive<'data> {
         reason = "internal crate error contract is ZipResult"
     )]
     pub fn read_all(&self) -> ZipResult<Vec<(String, Vec<u8>)>> {
-        self.read_all_with_inflater(inflate_raw)
-    }
-
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is ZipResult"
-    )]
-    pub fn read_all_with_inflater<F>(&self, mut inflater: F) -> ZipResult<Vec<(String, Vec<u8>)>>
-    where
-        F: FnMut(&[u8], usize) -> ZipResult<Vec<u8>>,
-    {
         let mut results = Vec::with_capacity(self.entries.len());
         let mut remaining_budget = self.limits.max_total_uncompressed_bytes;
         for entry in &self.entries {
-            let bytes = self.extract_entry(entry, remaining_budget, &mut inflater)?;
+            let bytes = self.extract_entry(entry, remaining_budget)?;
             let actual_len = u64::try_from(bytes.len()).map_err(|_overflow| {
                 ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
             })?;
@@ -519,11 +499,7 @@ impl<'data> ZipArchive<'data> {
         let entry = self.entries.get(index).ok_or_else(|| {
             ZipError::new(ZipErrorCode::EntryNotFound, "entry index out of bounds")
         })?;
-        self.extract_entry(
-            entry,
-            self.limits.max_total_uncompressed_bytes,
-            &mut inflate_raw,
-        )
+        self.extract_entry(entry, self.limits.max_total_uncompressed_bytes)
     }
 }
 

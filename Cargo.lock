@@ -231,6 +231,7 @@ dependencies = [
 name = "signature-kit-xlsx"
 version = "0.0.0"
 dependencies = [
+ "signature-kit-csv",
  "signature-kit-xml",
  "signature-kit-zip",
 ]

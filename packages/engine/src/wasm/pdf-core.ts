@@ -103,10 +103,8 @@ import type {
 import type { PayloadWriter } from "./signing-payload.js";
 import { payloadWriter } from "./signing-payload.js";
 import {
-  PdfCore,
   makeSigningBindings,
   FLAG_PAGE_INDEXES,
-  MAX_UINT32,
   RESULT_HEADER_BYTES,
   STATUS_LIMIT_EXCEEDED,
   STATUS_OK,
@@ -114,26 +112,18 @@ import {
   align8,
   utf8,
   utf8Encoder,
-} from "./pdf-signing-core.js";
-import type {
-  PdfCoreRangeSource,
-  SigningPdfCoreService,
-  Allocation,
-  Entry,
-  ResultBlock,
-} from "./pdf-signing-core.js";
+} from "./pdf-bindings.js";
+import type { SigningPdfCoreService, Allocation, Entry, ResultBlock } from "./pdf-bindings.js";
 
-export {
-  PdfCore,
-  SigningModuleLoader,
-  pdfCoreBytesSource,
-  pdfCoreBlobSource,
-} from "./pdf-signing-core.js";
-export type {
-  PdfCoreSigningSession,
-  PdfCoreSigningVerificationSession,
-  PdfCoreRangeSource,
-} from "./pdf-signing-core.js";
+import { maxUint32, readU64, writeU64 } from "./integers.js";
+import { PdfCore } from "./pdf-signing-core.js";
+import type { PdfCoreRangeSource } from "./pdf-range.js";
+
+export { PdfCore, SigningModuleLoader } from "./pdf-signing-core.js";
+export type { PdfCoreSigningSession, PdfCoreSigningVerificationSession } from "./pdf-bindings.js";
+
+export type { PdfCoreRangeSource } from "./pdf-range.js";
+export { pdfCoreBytesSource, pdfCoreBlobSource } from "./pdf-range.js";
 
 export type PdfCoreLazyDocument = {
   readonly text: (options?: PdfCoreTextOptions) => Effect.Effect<PdfCoreText, PdfCoreError>;
@@ -267,6 +257,10 @@ const OPTIMIZE_REQUEST_MAGIC = 0x524f_4450;
 
 const OPTIMIZE_RESULT_MAGIC = 0x4f50_4450;
 
+const OPTIMIZE_REQUEST_VERSION = 2;
+const OPTIMIZE_TARGET_REQUEST_VERSION = 3;
+const OPTIMIZE_RESULT_VERSION = 1;
+const OPTIMIZE_TARGET_RESULT_VERSION = 2;
 const OPTIMIZE_RESULT_HEADER = 8 + 24 * 8;
 
 const OPTIMIZE_TARGET_RESULT_HEADER = 40;
@@ -348,6 +342,14 @@ const RENDER_MAGIC = 0x4c52_4450;
 
 const RENDER_VERSION = 1;
 
+const EXTRACT_FLAG_MAX_ENTRIES = 1;
+const EXTRACT_FLAG_MAX_ENTRY_BYTES = 2;
+const EXTRACT_FLAG_MAX_TOTAL_BYTES = 4;
+const EXTRACT_FLAG_MAX_RATIO = 8;
+const EXTRACT_FLAG_RATIO_THRESHOLD = 16;
+const EXTRACT_FLAG_MAX_PATH_BYTES = 32;
+const EXTRACT_FLAG_REJECT_DUPLICATES = 64;
+const EXTRACT_FLAG_REJECT_DUPLICATES_VALUE = 128;
 const ZIP_EXTRACT_MAGIC = 0x5a58_4450;
 
 const ZIP_EXTRACT_VERSION = 1;
@@ -376,7 +378,7 @@ const EDIT_INCREMENTAL = 1;
 
 const EDIT_REWRITE = 2;
 
-const EDIT_OBJECT_STREAMS = 4;
+const EDIT_FLAG_OBJECT_STREAMS = 4;
 
 const METRICS_MAGIC = 0x4d46_4450;
 
@@ -388,7 +390,7 @@ const MERGE_DROP_WIDGETS = 1;
 
 const MERGE_OBJECT_STREAMS = 2;
 
-const ALL_PAGES = MAX_UINT32;
+const ALL_PAGES = maxUint32;
 
 const EDIT_OPCODES = {
   setObject: 1,
@@ -616,6 +618,28 @@ const writeSplitPlan = (writer: PayloadWriter, plan: PdfCoreSplitPlan) => {
   );
 };
 
+const optimizeRequest = (options: PdfCoreOptimizeOptions, targetMaxBytes?: number) => {
+  const sanitize = options.sanitize ?? {};
+  const flags =
+    (options.invalidateSignatures === true ? OPTIMIZE_INVALIDATE_SIGNATURES : 0) |
+    (sanitize.info === true ? OPTIMIZE_REMOVE_INFO : 0) |
+    (sanitize.xmpMetadata === true ? OPTIMIZE_REMOVE_XMP : 0) |
+    (sanitize.pieceInfo === true ? OPTIMIZE_REMOVE_PIECE_INFO : 0) |
+    (sanitize.thumbnails === true ? OPTIMIZE_REMOVE_THUMBNAILS : 0) |
+    (sanitize.javascript === true ? OPTIMIZE_REMOVE_JAVASCRIPT : 0) |
+    (sanitize.embeddedFiles === true ? OPTIMIZE_REMOVE_EMBEDDED_FILES : 0);
+  const writer = payloadWriter();
+  writer.u32(OPTIMIZE_REQUEST_MAGIC);
+  writer.u32(
+    targetMaxBytes === undefined ? OPTIMIZE_REQUEST_VERSION : OPTIMIZE_TARGET_REQUEST_VERSION,
+  );
+  writer.u32(flags);
+  writer.u32(options.maxImageDpi ?? 0);
+  writer.u32(options.jpegQuality ?? 0);
+  if (targetMaxBytes !== undefined) writer.u64(targetMaxBytes);
+  return { request: writer.finish(), flags };
+};
+
 const splitParts = (bytes: Uint8Array): PdfCoreSplitDocuments | undefined => {
   if (bytes.byteLength < 12) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -656,6 +680,7 @@ export const makePdfCore = (
       copyIn,
       resultBlock,
       payloadBytes,
+      copyOut,
       failStatus,
       decodeZipError,
       invalidOptions,
@@ -1187,7 +1212,7 @@ export const makePdfCore = (
           Match.when("incremental", () => EDIT_INCREMENTAL),
           Match.when("rewrite", () => EDIT_REWRITE),
           Match.exhaustive,
-        ) | (options.objectStreams === true ? EDIT_OBJECT_STREAMS : 0),
+        ) | (options.objectStreams === true ? EDIT_FLAG_OBJECT_STREAMS : 0),
       );
       writer.u32(operations.length);
       for (const value of operations) writeOperation(writer, value);
@@ -1216,6 +1241,40 @@ export const makePdfCore = (
       return edited;
     });
 
+    const rewritePdf = <A>(
+      operation: PdfCoreOperation,
+      entry: (input: number, length: number, request: number, size: number) => number,
+      pdf: Uint8Array,
+      request: Uint8Array,
+      headerLength: number,
+      magic: number,
+      version: number,
+      decode: (header: DataView) => A,
+    ) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* copyIn(operation, pdf);
+          const req = yield* copyIn(operation, request);
+          const block = yield* resultBlock(operation, () =>
+            entry(input.pointer, pdf.byteLength, req.pointer, request.byteLength),
+          );
+          const header = new DataView(block.memory, block.pointer, RESULT_HEADER_BYTES);
+          if (header.getUint32(4, true) !== STATUS_OK) return yield* failStatus(operation, block);
+          const offset = RESULT_HEADER_BYTES + headerLength;
+          if (block.length < offset) return yield* unsupportedFormat(operation);
+          const view = new DataView(
+            block.memory,
+            block.pointer + RESULT_HEADER_BYTES,
+            headerLength,
+          );
+          if (view.getUint32(0, true) !== magic || view.getUint32(4, true) !== version)
+            return yield* unsupportedFormat(operation);
+          const metadata = decode(view);
+          const bytes = yield* copyOut(operation, block.pointer + offset, block.length - offset);
+          return { metadata, bytes };
+        }),
+      );
+
     const optimize = Effect.fn(PdfCoreOperationValue.optimize)(function* (
       pdf: Uint8Array,
       rawOptions: PdfCoreOptimizeOptions = {},
@@ -1224,22 +1283,7 @@ export const makePdfCore = (
       const options = yield* Schema.decodeUnknownEffect(PdfCoreOptimizeOptionsSchema)(
         rawOptions,
       ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.optimizeOptions)));
-      const sanitize = options.sanitize ?? {};
-      const flags =
-        (options.invalidateSignatures === true ? OPTIMIZE_INVALIDATE_SIGNATURES : 0) |
-        (sanitize.info === true ? OPTIMIZE_REMOVE_INFO : 0) |
-        (sanitize.xmpMetadata === true ? OPTIMIZE_REMOVE_XMP : 0) |
-        (sanitize.pieceInfo === true ? OPTIMIZE_REMOVE_PIECE_INFO : 0) |
-        (sanitize.thumbnails === true ? OPTIMIZE_REMOVE_THUMBNAILS : 0) |
-        (sanitize.javascript === true ? OPTIMIZE_REMOVE_JAVASCRIPT : 0) |
-        (sanitize.embeddedFiles === true ? OPTIMIZE_REMOVE_EMBEDDED_FILES : 0);
-      const writer = payloadWriter();
-      writer.u32(OPTIMIZE_REQUEST_MAGIC);
-      writer.u32(2);
-      writer.u32(flags);
-      writer.u32(options.maxImageDpi ?? 0);
-      writer.u32(options.jpegQuality ?? 0);
-      const request = writer.finish();
+      const { request, flags } = optimizeRequest(options);
       yield* Effect.annotateCurrentSpan({
         "signature_kit.pdf.bytes": pdf.byteLength,
         "signature_kit.pdf.optimize_flags": flags,
@@ -1249,59 +1293,41 @@ export const makePdfCore = (
         core.pdf_core_optimize,
         "The PDF core does not include optimization.",
       );
-      const optimized = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const input = yield* copyIn(operation, pdf);
-          const requestInput = yield* copyIn(operation, request);
-          const block = yield* resultBlock(operation, () =>
-            optimizeEntry(input.pointer, pdf.byteLength, requestInput.pointer, request.byteLength),
-          );
-          return yield* payloadBytes(operation, block);
+      const { bytes, metadata: stats } = yield* rewritePdf(
+        operation,
+        optimizeEntry,
+        pdf,
+        request,
+        OPTIMIZE_RESULT_HEADER,
+        OPTIMIZE_RESULT_MAGIC,
+        OPTIMIZE_RESULT_VERSION,
+        (view) => ({
+          duplicateBytesAfter: readU64(view, 8),
+          duplicateBytesBefore: readU64(view, 16),
+          duplicatesMerged: readU64(view, 24),
+          embeddedFilesRemoved: readU64(view, 32),
+          imageBytesAfter: readU64(view, 40),
+          imageBytesBefore: readU64(view, 48),
+          imagesDownsampled: readU64(view, 56),
+          imagesSeen: readU64(view, 64),
+          infoRemoved: readU64(view, 72),
+          inputBytes: readU64(view, 80),
+          javascriptRemoved: readU64(view, 88),
+          metadataBytesBefore: readU64(view, 96),
+          metadataEntriesRemoved: readU64(view, 104),
+          objectsAfter: readU64(view, 112),
+          objectsBefore: readU64(view, 120),
+          objectsDropped: readU64(view, 128),
+          outputBytes: readU64(view, 136),
+          pieceInfoRemoved: readU64(view, 144),
+          recompressedBytesAfter: readU64(view, 152),
+          recompressedBytesBefore: readU64(view, 160),
+          streamsRecompressed: readU64(view, 168),
+          streamsSeen: readU64(view, 176),
+          thumbnailsRemoved: readU64(view, 184),
+          xmpMetadataRemoved: readU64(view, 192),
         }),
       );
-      if (
-        optimized.byteLength < OPTIMIZE_RESULT_HEADER ||
-        new DataView(optimized.buffer, optimized.byteOffset, optimized.byteLength).getUint32(
-          0,
-          true,
-        ) !== OPTIMIZE_RESULT_MAGIC
-      ) {
-        return yield* new PdfCoreError({
-          code: PdfCoreErrorCodeValue.wasmLoadFailed,
-          operation,
-          reason: "The PDF core optimize result format is not supported by this package version.",
-        });
-      }
-      const view = new DataView(optimized.buffer, optimized.byteOffset, optimized.byteLength);
-      const u64 = (at: number): number =>
-        view.getUint32(at, true) + view.getUint32(at + 4, true) * 0x1_0000_0000;
-      const stats: PdfCoreOptimizeResult["stats"] = {
-        duplicateBytesAfter: u64(8),
-        duplicateBytesBefore: u64(16),
-        duplicatesMerged: u64(24),
-        embeddedFilesRemoved: u64(32),
-        imageBytesAfter: u64(40),
-        imageBytesBefore: u64(48),
-        imagesDownsampled: u64(56),
-        imagesSeen: u64(64),
-        infoRemoved: u64(72),
-        inputBytes: u64(80),
-        javascriptRemoved: u64(88),
-        metadataBytesBefore: u64(96),
-        metadataEntriesRemoved: u64(104),
-        objectsAfter: u64(112),
-        objectsBefore: u64(120),
-        objectsDropped: u64(128),
-        outputBytes: u64(136),
-        pieceInfoRemoved: u64(144),
-        recompressedBytesAfter: u64(152),
-        recompressedBytesBefore: u64(160),
-        streamsRecompressed: u64(168),
-        streamsSeen: u64(176),
-        thumbnailsRemoved: u64(184),
-        xmpMetadataRemoved: u64(192),
-      };
-      const bytes = optimized.slice(OPTIMIZE_RESULT_HEADER);
       yield* Effect.annotateCurrentSpan({
         "signature_kit.pdf.output_bytes": bytes.byteLength,
         "signature_kit.pdf.optimize_objects_dropped": stats.objectsDropped,
@@ -1322,57 +1348,35 @@ export const makePdfCore = (
       const options = yield* Schema.decodeUnknownEffect(PdfCoreOptimizeOptionsSchema)(
         rawOptions,
       ).pipe(Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.optimizeOptions)));
-      const sanitize = options.sanitize ?? {};
-      const flags =
-        (options.invalidateSignatures === true ? OPTIMIZE_INVALIDATE_SIGNATURES : 0) |
-        (sanitize.info === true ? OPTIMIZE_REMOVE_INFO : 0) |
-        (sanitize.xmpMetadata === true ? OPTIMIZE_REMOVE_XMP : 0) |
-        (sanitize.pieceInfo === true ? OPTIMIZE_REMOVE_PIECE_INFO : 0) |
-        (sanitize.thumbnails === true ? OPTIMIZE_REMOVE_THUMBNAILS : 0) |
-        (sanitize.javascript === true ? OPTIMIZE_REMOVE_JAVASCRIPT : 0) |
-        (sanitize.embeddedFiles === true ? OPTIMIZE_REMOVE_EMBEDDED_FILES : 0);
-      const writer = payloadWriter();
-      writer.u32(OPTIMIZE_REQUEST_MAGIC);
-      writer.u32(3);
-      writer.u32(flags);
-      writer.u32(options.maxImageDpi ?? 0);
-      writer.u32(options.jpegQuality ?? 0);
-      writer.u64(targetMaxBytes);
-      const request = writer.finish();
+      const { request } = optimizeRequest(options, targetMaxBytes);
       const optimizeEntry = yield* requireExport(
         operation,
         core.pdf_core_optimize,
         "The PDF core does not include optimization.",
       );
-      const payload = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const input = yield* copyIn(operation, pdf);
-          const requestInput = yield* copyIn(operation, request);
-          const block = yield* resultBlock(operation, () =>
-            optimizeEntry(input.pointer, pdf.byteLength, requestInput.pointer, request.byteLength),
-          );
-          return yield* payloadBytes(operation, block);
-        }),
+      const { bytes, metadata } = yield* rewritePdf(
+        operation,
+        optimizeEntry,
+        pdf,
+        request,
+        OPTIMIZE_TARGET_RESULT_HEADER,
+        OPTIMIZE_RESULT_MAGIC,
+        OPTIMIZE_TARGET_RESULT_VERSION,
+        (view) => {
+          const appliedDpi = view.getUint32(12, true);
+          const appliedQuality = view.getUint32(16, true);
+          return {
+            achieved: view.getUint32(8, true) !== 0,
+            ...(appliedDpi === 0 ? {} : { appliedDpi }),
+            ...(appliedQuality === 0 ? {} : { appliedQuality }),
+            originalBytes: readU64(view, 24),
+            finalBytes: readU64(view, 32),
+          };
+        },
       );
-      const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-      if (
-        payload.byteLength < OPTIMIZE_TARGET_RESULT_HEADER ||
-        view.getUint32(0, true) !== OPTIMIZE_RESULT_MAGIC ||
-        view.getUint32(4, true) !== 2
-      ) {
-        return yield* unsupportedFormat(operation);
-      }
-      const u64 = (at: number): number =>
-        view.getUint32(at, true) + view.getUint32(at + 4, true) * 0x1_0000_0000;
-      const appliedDpi = view.getUint32(12, true);
-      const appliedQuality = view.getUint32(16, true);
       return yield* Schema.decodeUnknownEffect(PdfCoreTargetSizeResultSchema)({
-        achieved: view.getUint32(8, true) !== 0,
-        ...(appliedDpi === 0 ? {} : { appliedDpi }),
-        ...(appliedQuality === 0 ? {} : { appliedQuality }),
-        originalBytes: u64(24),
-        finalBytes: u64(32),
-        bytes: payload.slice(OPTIMIZE_TARGET_RESULT_HEADER),
+        bytes,
+        ...metadata,
       }).pipe(
         Effect.mapError(
           malformedResult(
@@ -1491,31 +1495,23 @@ export const makePdfCore = (
         }
       }
       const payload = writer.finish();
-      const result = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const input = yield* copyIn(operation, pdf);
-          const req = yield* copyIn(operation, payload);
-          const block = yield* resultBlock(operation, () =>
-            entry(input.pointer, pdf.byteLength, req.pointer, payload.byteLength),
-          );
-          return yield* payloadBytes(operation, block);
+      const { bytes, metadata } = yield* rewritePdf(
+        operation,
+        entry,
+        pdf,
+        payload,
+        REDACT_RESULT_HEADER,
+        REDACT_MAGIC,
+        REDACT_VERSION,
+        (view) => ({
+          redactedPages: readU64(view, 8),
+          redactedTextOps: readU64(view, 16),
+          redactedImageOps: readU64(view, 24),
         }),
       );
-      const view = new DataView(result.buffer, result.byteOffset, result.byteLength);
-      if (
-        result.byteLength < REDACT_RESULT_HEADER ||
-        view.getUint32(0, true) !== REDACT_MAGIC ||
-        view.getUint32(4, true) !== REDACT_VERSION
-      ) {
-        return yield* unsupportedFormat(operation);
-      }
-      const u64 = (at: number): number =>
-        view.getUint32(at, true) + view.getUint32(at + 4, true) * 0x1_0000_0000;
       return yield* Schema.decodeUnknownEffect(PdfCoreRedactionReportSchema)({
-        redactedPages: u64(8),
-        redactedTextOps: u64(16),
-        redactedImageOps: u64(24),
-        bytes: result.slice(REDACT_RESULT_HEADER),
+        bytes,
+        ...metadata,
       }).pipe(
         Effect.mapError(
           malformedResult(
@@ -1749,35 +1745,27 @@ export const makePdfCore = (
       writer.u32(SANITIZE_VERSION);
       writer.u32(flags);
       const payload = writer.finish();
-      const result = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const input = yield* copyIn(operation, pdf);
-          const req = yield* copyIn(operation, payload);
-          const block = yield* resultBlock(operation, () =>
-            entry(input.pointer, pdf.byteLength, req.pointer, payload.byteLength),
-          );
-          return yield* payloadBytes(operation, block);
+      const { bytes, metadata } = yield* rewritePdf(
+        operation,
+        entry,
+        pdf,
+        payload,
+        SANITIZE_RESULT_HEADER,
+        SANITIZE_MAGIC,
+        SANITIZE_VERSION,
+        (view) => ({
+          stats: {
+            javascriptRemoved: readU64(view, 8),
+            actionsRemoved: readU64(view, 16),
+            attachmentsRemoved: readU64(view, 24),
+            metadataRemoved: readU64(view, 32),
+            hiddenTextOpsRemoved: readU64(view, 40),
+          },
         }),
       );
-      const view = new DataView(result.buffer, result.byteOffset, result.byteLength);
-      if (
-        result.byteLength < SANITIZE_RESULT_HEADER ||
-        view.getUint32(0, true) !== SANITIZE_MAGIC ||
-        view.getUint32(4, true) !== SANITIZE_VERSION
-      ) {
-        return yield* unsupportedFormat(operation);
-      }
-      const u64 = (at: number): number =>
-        view.getUint32(at, true) + view.getUint32(at + 4, true) * 0x1_0000_0000;
       return yield* Schema.decodeUnknownEffect(PdfCoreSanitizeResultSchema)({
-        bytes: result.slice(SANITIZE_RESULT_HEADER),
-        stats: {
-          javascriptRemoved: u64(8),
-          actionsRemoved: u64(16),
-          attachmentsRemoved: u64(24),
-          metadataRemoved: u64(32),
-          hiddenTextOpsRemoved: u64(40),
-        },
+        bytes,
+        ...metadata,
       }).pipe(
         Effect.mapError(
           malformedResult(
@@ -2624,19 +2612,13 @@ export const makePdfCore = (
         "The PDF core module does not export ZIP archive extraction.",
       );
       const totalLength = ZIP_EXTRACT_HEADER_BYTES + zip.byteLength;
-      if (totalLength > MAX_UINT32) {
+      if (totalLength > maxUint32) {
         return yield* new PdfCoreError({
           code: PdfCoreErrorCodeValue.limitExceeded,
           operation,
           reason: "The ZIP archive exceeds the 32-bit size limit.",
         });
       }
-      const writeU64 = (view: DataView, at: number, value: number) => {
-        const whole = Math.trunc(value);
-        const high = Math.trunc(whole / 0x1_0000_0000);
-        view.setUint32(at, whole - high * 0x1_0000_0000, true);
-        view.setUint32(at + 4, high, true);
-      };
       return yield* exclusive.withPermit(
         Effect.scoped(
           Effect.gen(function* () {
@@ -2644,14 +2626,16 @@ export const makePdfCore = (
             const memoryBytes = new Uint8Array(core.memory.buffer, input.pointer, totalLength);
             const view = new DataView(core.memory.buffer, input.pointer, totalLength);
             const flags =
-              (limits.maxEntries === undefined ? 0 : 1 << 0) |
-              (limits.maxEntryUncompressedBytes === undefined ? 0 : 1 << 1) |
-              (limits.maxTotalUncompressedBytes === undefined ? 0 : 1 << 2) |
-              (limits.maxCompressionRatio === undefined ? 0 : 1 << 3) |
-              (limits.compressionRatioThresholdBytes === undefined ? 0 : 1 << 4) |
-              (limits.maxPathBytes === undefined ? 0 : 1 << 5) |
-              (limits.rejectDuplicateNames === undefined ? 0 : 1 << 6) |
-              (limits.rejectDuplicateNames === true ? 1 << 7 : 0);
+              (limits.maxEntries === undefined ? 0 : EXTRACT_FLAG_MAX_ENTRIES) |
+              (limits.maxEntryUncompressedBytes === undefined ? 0 : EXTRACT_FLAG_MAX_ENTRY_BYTES) |
+              (limits.maxTotalUncompressedBytes === undefined ? 0 : EXTRACT_FLAG_MAX_TOTAL_BYTES) |
+              (limits.maxCompressionRatio === undefined ? 0 : EXTRACT_FLAG_MAX_RATIO) |
+              (limits.compressionRatioThresholdBytes === undefined
+                ? 0
+                : EXTRACT_FLAG_RATIO_THRESHOLD) |
+              (limits.maxPathBytes === undefined ? 0 : EXTRACT_FLAG_MAX_PATH_BYTES) |
+              (limits.rejectDuplicateNames === undefined ? 0 : EXTRACT_FLAG_REJECT_DUPLICATES) |
+              (limits.rejectDuplicateNames === true ? EXTRACT_FLAG_REJECT_DUPLICATES_VALUE : 0);
             view.setUint32(0, ZIP_EXTRACT_MAGIC, true);
             view.setUint32(4, ZIP_EXTRACT_VERSION, true);
             view.setUint32(8, flags, true);
@@ -2708,9 +2692,7 @@ export const makePdfCore = (
                   cursor += 4;
                   const crc32 = resultView.getUint32(cursor, true);
                   cursor += 4;
-                  const uncompressedSize =
-                    resultView.getUint32(cursor, true) +
-                    resultView.getUint32(cursor + 4, true) * 0x1_0000_0000;
+                  const uncompressedSize = readU64(resultView, cursor);
                   cursor += 8;
                   const dataLen = resultView.getUint32(cursor, true);
                   cursor += 4;

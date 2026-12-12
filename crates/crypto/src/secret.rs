@@ -74,7 +74,8 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     black_box(difference) == 0
 }
 
-pub(crate) fn wipe<T>(values: &mut [T])
+#[inline]
+pub fn wipe<T>(values: &mut [T])
 where
     T: Copy + Default,
 {

@@ -31,11 +31,8 @@ import {
   sliceParts,
 } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
-import {
-  PdfVerification,
-  pdfVerificationLayer,
-  readVerification,
-} from "../src/pdf-verification.js";
+import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
+import { readVerification } from "../src/verification-evidence.js";
 import { Codecs } from "../src/wasm/codecs.js";
 import { MAX_PDF_CORE_SIGNATURE_CONTENTS } from "../src/wasm/config.js";
 import type { PdfCoreSignatureDictionary } from "../src/wasm/config.js";

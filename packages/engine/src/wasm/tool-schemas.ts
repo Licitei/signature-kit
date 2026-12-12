@@ -139,8 +139,10 @@ export const PdfCoreOptimizeSanitizeSchema = Schema.Struct({
 });
 export type PdfCoreOptimizeSanitize = (typeof PdfCoreOptimizeSanitizeSchema)["Type"];
 
+const rewriteOptions = Schema.Struct({ invalidateSignatures: Schema.optional(Schema.Boolean) });
+
 export const PdfCoreOptimizeOptionsSchema = Schema.Struct({
-  invalidateSignatures: Schema.optional(Schema.Boolean),
+  ...rewriteOptions.fields,
   jpegQuality: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
   maxImageDpi: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2400 }))),
   sanitize: Schema.optional(PdfCoreOptimizeSanitizeSchema),
@@ -212,11 +214,7 @@ export type PdfCorePageNumberPosition = (typeof PdfCorePageNumberPositionSchema)
 export const PdfCoreOverlayLayerSchema = Schema.Literals(["above", "behind"]);
 export type PdfCoreOverlayLayer = (typeof PdfCoreOverlayLayerSchema)["Type"];
 
-const overlayPageRangeSchema = Schema.Struct({
-  start: pageIndexSchema,
-  end: pageIndexSchema,
-});
-const overlayPageRangesSchema = Schema.NonEmptyArray(overlayPageRangeSchema);
+const pdfCorePageRangesSchema = Schema.NonEmptyArray(PdfCoreBookRangeSchema);
 
 export const PdfCorePageNumbersOptionsSchema = Schema.Struct({
   bold: Schema.optional(Schema.Boolean),
@@ -225,7 +223,7 @@ export const PdfCorePageNumbersOptionsSchema = Schema.Struct({
   format: Schema.optional(Schema.NonEmptyString),
   margin: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 720 }))),
   opacity: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 1 }))),
-  pages: Schema.optional(overlayPageRangesSchema),
+  pages: Schema.optional(pdfCorePageRangesSchema),
   position: Schema.optional(PdfCorePageNumberPositionSchema),
   skipFirstPage: Schema.optional(Schema.Boolean),
   startPage: Schema.optional(
@@ -243,14 +241,14 @@ export const PdfCoreWatermarkOptionsSchema = Schema.Struct({
   fontSize: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 4, maximum: 500 }))),
   layer: Schema.optional(PdfCoreOverlayLayerSchema),
   opacity: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 1 }))),
-  pages: Schema.optional(overlayPageRangesSchema),
+  pages: Schema.optional(pdfCorePageRangesSchema),
   text: Schema.NonEmptyString,
   tiled: Schema.optional(Schema.Boolean),
 });
 export type PdfCoreWatermarkOptions = (typeof PdfCoreWatermarkOptionsSchema)["Type"];
 
 export const PdfCoreOverlayOptionsSchema = Schema.Struct({
-  invalidateSignatures: Schema.optional(Schema.Boolean),
+  ...rewriteOptions.fields,
   pageNumbers: Schema.optional(PdfCorePageNumbersOptionsSchema),
   watermark: Schema.optional(PdfCoreWatermarkOptionsSchema),
 });
@@ -266,7 +264,7 @@ export const PdfCoreRedactionRequestSchema = Schema.Struct({
   fillColor: Schema.optional(
     Schema.Tuple([colorChannelSchema, colorChannelSchema, colorChannelSchema]),
   ),
-  invalidateSignatures: Schema.optional(Schema.Boolean),
+  ...rewriteOptions.fields,
   label: Schema.optional(Schema.String),
   stripMetadata: Schema.optional(Schema.Boolean),
   targets: Schema.Array(PdfCorePageRedactionSchema),
@@ -296,9 +294,7 @@ export type PdfCoreOcrLayerPage = (typeof PdfCoreOcrLayerPageSchema)["Type"];
 export const PdfCoreOcrLayerPagesSchema = Schema.Array(PdfCoreOcrLayerPageSchema);
 export type PdfCoreOcrLayerPages = (typeof PdfCoreOcrLayerPagesSchema)["Type"];
 
-export const PdfCoreOcrLayerOptionsSchema = Schema.Struct({
-  invalidateSignatures: Schema.optional(Schema.Boolean),
-});
+export const PdfCoreOcrLayerOptionsSchema = rewriteOptions;
 export type PdfCoreOcrLayerOptions = (typeof PdfCoreOcrLayerOptionsSchema)["Type"];
 
 export const PdfCoreDiffOptionsSchema = Schema.Struct({
@@ -349,7 +345,7 @@ export const PdfCoreDiffReportSchema = Schema.Struct({
 export type PdfCoreDiffReport = (typeof PdfCoreDiffReportSchema)["Type"];
 
 export const PdfCoreSanitizeOptionsSchema = Schema.Struct({
-  invalidateSignatures: Schema.optional(Schema.Boolean),
+  ...rewriteOptions.fields,
   stripActions: Schema.optional(Schema.Boolean),
   stripAttachments: Schema.optional(Schema.Boolean),
   stripHiddenText: Schema.optional(Schema.Boolean),
@@ -501,7 +497,7 @@ export const PdfCoreResourceCategorySchema = Schema.Literals([
 ]);
 export type PdfCoreResourceCategory = (typeof PdfCoreResourceCategorySchema)["Type"];
 
-export const PdfCoreStandardFontSchema = Schema.Literals([
+export const PdfCoreWinAnsiFontSchema = Schema.Literals([
   "Courier",
   "Courier-Bold",
   "Courier-BoldOblique",
@@ -514,6 +510,10 @@ export const PdfCoreStandardFontSchema = Schema.Literals([
   "Times-Bold",
   "Times-BoldItalic",
   "Times-Italic",
+]);
+export type PdfCoreWinAnsiFont = (typeof PdfCoreWinAnsiFontSchema)["Type"];
+export const PdfCoreStandardFontSchema = Schema.Literals([
+  ...PdfCoreWinAnsiFontSchema.literals,
   "Symbol",
   "ZapfDingbats",
 ]);
@@ -645,11 +645,6 @@ const pageSideSchema = Schema.Finite.check(
   Schema.isLessThanOrEqualTo(MAX_PDF_CORE_PAGE_SIDE),
 );
 
-const pdfCorePageRangeSchema = Schema.Struct({
-  end: pageIndexSchema,
-  start: pageIndexSchema,
-});
-const pdfCorePageRangesSchema = Schema.NonEmptyArray(pdfCorePageRangeSchema);
 const pdfCorePositivePageCountSchema = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: maxUint32 }),
 );
@@ -680,9 +675,7 @@ export type PdfCoreTransformStep = (typeof PdfCoreTransformStepSchema)["Type"];
 export const PdfCoreTransformStepsSchema = Schema.Array(PdfCoreTransformStepSchema);
 export type PdfCoreTransformSteps = (typeof PdfCoreTransformStepsSchema)["Type"];
 
-export const PdfCoreTransformOptionsSchema = Schema.Struct({
-  invalidateSignatures: Schema.optional(Schema.Boolean),
-});
+export const PdfCoreTransformOptionsSchema = rewriteOptions;
 export type PdfCoreTransformOptions = (typeof PdfCoreTransformOptionsSchema)["Type"];
 
 export const PdfCoreSplitPlanSchema = Schema.Union([
@@ -695,9 +688,7 @@ export const PdfCoreSplitPlanSchema = Schema.Union([
 ]);
 export type PdfCoreSplitPlan = (typeof PdfCoreSplitPlanSchema)["Type"];
 
-export const PdfCoreSplitOptionsSchema = Schema.Struct({
-  invalidateSignatures: Schema.optional(Schema.Boolean),
-});
+export const PdfCoreSplitOptionsSchema = rewriteOptions;
 export type PdfCoreSplitOptions = (typeof PdfCoreSplitOptionsSchema)["Type"];
 
 export const PdfCoreSplitDocumentsSchema = Schema.NonEmptyArray(
@@ -714,22 +705,6 @@ export const PdfCoreCreateOptionsSchema = Schema.Struct({
   ).check(Schema.isMaxLength(10_000)),
 });
 export type PdfCoreCreateOptions = (typeof PdfCoreCreateOptionsSchema)["Type"];
-
-export const PdfCoreWinAnsiFontSchema = Schema.Literals([
-  "Courier",
-  "Courier-Bold",
-  "Courier-BoldOblique",
-  "Courier-Oblique",
-  "Helvetica",
-  "Helvetica-Bold",
-  "Helvetica-BoldOblique",
-  "Helvetica-Oblique",
-  "Times-Roman",
-  "Times-Bold",
-  "Times-BoldItalic",
-  "Times-Italic",
-]);
-export type PdfCoreWinAnsiFont = (typeof PdfCoreWinAnsiFontSchema)["Type"];
 
 export const PdfCoreFontMetricsSchema = Schema.Struct({
   baseFont: PdfCoreWinAnsiFontSchema,

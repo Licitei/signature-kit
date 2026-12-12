@@ -94,6 +94,25 @@ export type WebGpuProvider = {
   readonly requestAdapter: () => Promise<WebGpuAdapter | null>;
 };
 
+const activationWgsl = `fn apply_act(x: f32, act: u32) -> f32 {
+  if (act == 1u) {
+    return clamp(x, 0.0, 6.0);
+  }
+  if (act == 2u) {
+    return 1.0 / (1.0 + exp(-x));
+  }
+  if (act == 3u) {
+    return x * (clamp(x + 3.0, 0.0, 6.0) / 6.0);
+  }
+  if (act == 4u) {
+    return clamp(x + 3.0, 0.0, 6.0) / 6.0;
+  }
+  if (act == 5u) {
+    return x / (1.0 + exp(-x));
+  }
+  return x;
+}`;
+
 export const dwconv3x3Wgsl = `
 struct DwConvParams {
   in_h: u32,
@@ -113,24 +132,7 @@ struct DwConvParams {
 @group(0) @binding(4) var<storage, read> bias_buf: array<f32>;
 @group(0) @binding(5) var<storage, read_write> output_buf: array<f32>;
 
-fn apply_act(x: f32, act: u32) -> f32 {
-  if (act == 1u) {
-    return clamp(x, 0.0, 6.0);
-  }
-  if (act == 2u) {
-    return 1.0 / (1.0 + exp(-x));
-  }
-  if (act == 3u) {
-    return x * (clamp(x + 3.0, 0.0, 6.0) / 6.0);
-  }
-  if (act == 4u) {
-    return clamp(x + 3.0, 0.0, 6.0) / 6.0;
-  }
-  if (act == 5u) {
-    return x / (1.0 + exp(-x));
-  }
-  return x;
-}
+${activationWgsl}
 
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -213,24 +215,7 @@ struct PwConvParams {
 var<workgroup> tile_a: array<f32, 256>;
 var<workgroup> tile_b: array<f32, 256>;
 
-fn apply_act(x: f32, act: u32) -> f32 {
-  if (act == 1u) {
-    return clamp(x, 0.0, 6.0);
-  }
-  if (act == 2u) {
-    return 1.0 / (1.0 + exp(-x));
-  }
-  if (act == 3u) {
-    return x * (clamp(x + 3.0, 0.0, 6.0) / 6.0);
-  }
-  if (act == 4u) {
-    return clamp(x + 3.0, 0.0, 6.0) / 6.0;
-  }
-  if (act == 5u) {
-    return x / (1.0 + exp(-x));
-  }
-  return x;
-}
+${activationWgsl}
 
 @compute @workgroup_size(16, 16, 1)
 fn main(
@@ -316,24 +301,7 @@ var<workgroup> tile_a_q: array<u32, 256>;
 var<workgroup> tile_a_s: array<f32, 256>;
 var<workgroup> tile_b_q: array<u32, 256>;
 
-fn apply_act(x: f32, act: u32) -> f32 {
-  if (act == 1u) {
-    return clamp(x, 0.0, 6.0);
-  }
-  if (act == 2u) {
-    return 1.0 / (1.0 + exp(-x));
-  }
-  if (act == 3u) {
-    return x * (clamp(x + 3.0, 0.0, 6.0) / 6.0);
-  }
-  if (act == 4u) {
-    return clamp(x + 3.0, 0.0, 6.0) / 6.0;
-  }
-  if (act == 5u) {
-    return x / (1.0 + exp(-x));
-  }
-  return x;
-}
+${activationWgsl}
 
 @compute @workgroup_size(16, 16, 1)
 fn main(
@@ -433,24 +401,7 @@ struct GapLinearParams {
 
 var<workgroup> pooled_tile: array<f32, 64>;
 
-fn apply_act(x: f32, act: u32) -> f32 {
-  if (act == 1u) {
-    return clamp(x, 0.0, 6.0);
-  }
-  if (act == 2u) {
-    return 1.0 / (1.0 + exp(-x));
-  }
-  if (act == 3u) {
-    return x * (clamp(x + 3.0, 0.0, 6.0) / 6.0);
-  }
-  if (act == 4u) {
-    return clamp(x + 3.0, 0.0, 6.0) / 6.0;
-  }
-  if (act == 5u) {
-    return x / (1.0 + exp(-x));
-  }
-  return x;
-}
+${activationWgsl}
 
 @compute @workgroup_size(64, 1, 1)
 fn main(

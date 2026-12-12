@@ -35,9 +35,6 @@
       "@signature-kit/engine/pdf-ui": ["../../packages/engine/src/pdf-ui.ts"],
       "@signature-kit/engine/pdf-blocks": ["../../packages/engine/src/pdf-blocks.ts"],
       "@signature-kit/engine/pdf-letterheads": ["../../packages/engine/src/pdf-letterheads.ts"],
-      "@signature-kit/engine/pdf-letterhead-parts": [
-        "../../packages/engine/src/pdf-letterhead-parts.ts"
-      ],
       "@signature-kit/engine/stamp": ["../../packages/engine/src/stamp.ts"],
       "@signature-kit/engine/signatories": ["../../packages/engine/src/signatories.ts"],
       "@signature-kit/engine/pdf-stamps": ["../../packages/engine/src/pdf-stamps.ts"],
@@ -71,7 +68,6 @@
       "@signature-kit/engine/batch-storage": ["../../packages/engine/src/batch-storage.ts"],
       "@signature-kit/engine/evidence-fetcher": ["../../packages/engine/src/evidence-fetcher.ts"],
       "@signature-kit/engine/telemetry": ["../../packages/engine/src/telemetry.ts"],
-      "@signature-kit/engine/worker-pool": ["../../packages/engine/src/worker-pool.ts"],
       "@signature-kit/engine/wasm/config": ["../../packages/engine/src/wasm/config.ts"],
       "@signature-kit/engine/wasm/tool-schemas": ["../../packages/engine/src/wasm/tool-schemas.ts"],
       "@signature-kit/engine/wasm/pdf-core": ["../../packages/engine/src/wasm/pdf-core.ts"],

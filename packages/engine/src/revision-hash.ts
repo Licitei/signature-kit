@@ -6,7 +6,7 @@ import { joinBytes, recordCopy } from "./bytes.js";
 import { digestAlgorithm } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
 import type { PdfCoreError } from "./wasm/config.js";
-import type { SigningPdfCoreService } from "./wasm/pdf-signing-core.js";
+import type { SigningPdfCoreService } from "./wasm/pdf-bindings.js";
 type HashBackend = Effect.Effect<Pick<SigningPdfCoreService, "sha2">, PdfCoreError>;
 
 const checkpointMinBytes = 128 * 1024;
@@ -28,6 +28,12 @@ type CheckpointLookup = (
 export const loadRevision = Symbol();
 export const prefersCheckpoint = Symbol();
 
+export type RevisionBytes = {
+  readonly parts: ReadonlyArray<Uint8Array<ArrayBuffer>>;
+  readonly byteLength: number;
+  readonly hash: RevisionHash;
+};
+
 export type RevisionHash = {
   readonly partCount: number;
   readonly state: (hash: A1Hash) => Effect.Effect<Uint8Array | undefined>;
@@ -41,20 +47,6 @@ export type RevisionHash = {
     native: Effect.Effect<Option.Option<Uint8Array>, LocalError>,
   ) => Effect.Effect<Uint8Array, LocalError>;
 };
-
-export const digestByteRange = (
-  digest: Digest.Digest["Service"],
-  hash: A1Hash,
-  before: Uint8Array,
-  after: Uint8Array,
-  prefix?: CheckpointLookup,
-) =>
-  Effect.gen(function* () {
-    const checkpoint = yield* prefix?.(hash, before.byteLength) ?? Effect.undefined;
-    return checkpoint === undefined
-      ? yield* digest.digest(digestAlgorithm(hash), joinBytes([before, after]))
-      : yield* checkpoint.resume(before.subarray(checkpoint.byteLength), after);
-  }).pipe(Effect.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }));
 
 export const makeRevisionHash = Effect.fnUntraced(function* (
   core: HashBackend | undefined,

@@ -45,6 +45,6 @@ export default defineConfig({
         : Math.min(8, Math.max(2, Math.floor(availableParallelism() / 2))),
     teardownTimeout: 2000,
     provide: { badgeArtifactsDirectory: process.env.SIGNATURE_KIT_BADGE_ARTIFACTS },
-    exclude: [...configDefaults.exclude, "**/.cache/**", "**/*.live.test.*"],
+    exclude: [...configDefaults.exclude, ".claude/worktrees/**", "**/.cache/**", "**/*.live.test.*"],
   },
 });

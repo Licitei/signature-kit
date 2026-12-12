@@ -3,11 +3,11 @@
     reason = "the codec C ABI reads and returns WebAssembly buffers owned across the host boundary"
 )]
 
-use core::hint::black_box;
 use core::{ptr, slice, str};
 
 use signature_kit_cms::{self as cms, HashAlgorithm, Policy};
 use signature_kit_crypto::hash::Hash;
+use signature_kit_crypto::secret::wipe;
 use signature_kit_der as der;
 use signature_kit_pkcs12::{self as pkcs12, Password};
 use signature_kit_x509::{
@@ -89,15 +89,11 @@ impl From<x509::Error> for Fail {
 impl<'data> Input<'data> {
     pub(crate) fn bytes(&mut self) -> Result<&'data [u8], Fail> {
         let length = usize::try_from(self.u32()?).map_err(|_overflow| malformed())?;
-        let (field, rest) = self.rest.split_at_checked(length).ok_or_else(malformed)?;
-        self.rest = rest;
-        Ok(field)
+        self.rest.split_off(..length).ok_or_else(malformed)
     }
 
     pub(crate) fn i64(&mut self) -> Result<i64, Fail> {
-        let (field, rest) = self.rest.split_first_chunk::<8>().ok_or_else(malformed)?;
-        self.rest = rest;
-        Ok(i64::from_le_bytes(*field))
+        crate::read_le(&mut self.rest, i64::from_le_bytes).ok_or_else(malformed)
     }
 
     pub(crate) fn list(&mut self) -> Result<Vec<&'data [u8]>, Fail> {
@@ -114,9 +110,7 @@ impl<'data> Input<'data> {
     }
 
     pub(crate) fn u32(&mut self) -> Result<u32, Fail> {
-        let (field, rest) = self.rest.split_first_chunk::<4>().ok_or_else(malformed)?;
-        self.rest = rest;
-        Ok(u32::from_le_bytes(*field))
+        crate::read_le(&mut self.rest, u32::from_le_bytes).ok_or_else(malformed)
     }
 }
 
@@ -294,8 +288,7 @@ pub(crate) unsafe extern "C" fn codecs_wipe(data: *mut u8, len: usize) {
     if !data.is_null() {
         // SAFETY: the caller returns a block allocated by this ABI with its original length.
         let mut block = unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(data, len.max(1))) };
-        block.fill(0);
-        let _: &[u8] = black_box(&*block);
+        wipe(&mut block);
         drop(block);
     }
 }

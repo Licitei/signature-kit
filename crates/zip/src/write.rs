@@ -365,15 +365,11 @@ fn put_u64(buf: &mut [u8], at: usize, value: u64) {
     }
 }
 
-fn select_payload<'data, F>(
+fn select_payload<'data>(
     name: &str,
     raw: &'data [u8],
     mode: CompressionMode,
-    deflater: &mut F,
-) -> (CompressionMethod, EntryPayload<'data>)
-where
-    F: FnMut(&[u8]) -> Vec<u8>,
-{
+) -> (CompressionMethod, EntryPayload<'data>) {
     let try_deflate = match mode {
         CompressionMode::Store => false,
         CompressionMode::Deflate => true,
@@ -382,7 +378,7 @@ where
     if !try_deflate || raw.is_empty() {
         return (CompressionMethod::Store, EntryPayload::Borrowed(raw));
     }
-    let compressed = deflater(raw);
+    let compressed = deflate_raw(raw);
     if compressed.len() < raw.len() {
         (CompressionMethod::Deflate, EntryPayload::Owned(compressed))
     } else {
@@ -578,29 +574,23 @@ pub fn write_zip(entries: &[ZipEntryInput<'_>]) -> ZipResult<Vec<u8>> {
     clippy::missing_inline_in_public_items,
     reason = "internal crate error contract is ZipResult"
 )]
-pub fn write_zip_borrowed<F>(
+pub fn write_zip_borrowed(
     entries: &[(&str, &[u8], Option<CompressionMode>)],
     options: ZipWriteOptions,
-    deflater: F,
-) -> ZipResult<Vec<u8>>
-where
-    F: FnMut(&[u8]) -> Vec<u8>,
-{
+) -> ZipResult<Vec<u8>> {
     write_zip_iter(
         entries
             .iter()
             .map(|&(name, data, compression)| (name, data, compression, None)),
         entries.len(),
         options,
-        deflater,
     )
 }
 
-fn write_zip_iter<'data, I, F>(
+fn write_zip_iter<'data, I>(
     entries: I,
     entry_hint: usize,
     options: ZipWriteOptions,
-    mut deflater: F,
 ) -> ZipResult<Vec<u8>>
 where
     I: Iterator<
@@ -611,7 +601,6 @@ where
             Option<DosDateTime>,
         ),
     >,
-    F: FnMut(&[u8]) -> Vec<u8>,
 {
     let policy = if options.force_zip64 {
         Zip64Policy::Force
@@ -626,7 +615,7 @@ where
     for (raw_name, raw, compression, modified) in entries {
         let name = deduplicator.next_name(raw_name);
         let mode = compression.unwrap_or(options.default_compression);
-        let (method, payload) = select_payload(&name, raw, mode, &mut deflater);
+        let (method, payload) = select_payload(&name, raw, mode);
         let checksum = crc32(raw);
         let uncompressed_size = u64_from_usize(raw.len())?;
         let compressed_size = u64_from_usize(payload.as_slice().len())?;
@@ -722,14 +711,10 @@ where
     clippy::missing_inline_in_public_items,
     reason = "internal crate error contract is ZipResult"
 )]
-pub fn write_zip_with_deflater<F>(
+pub fn write_zip_with_options(
     entries: &[ZipEntryInput<'_>],
     options: ZipWriteOptions,
-    deflater: F,
-) -> ZipResult<Vec<u8>>
-where
-    F: FnMut(&[u8]) -> Vec<u8>,
-{
+) -> ZipResult<Vec<u8>> {
     write_zip_iter(
         entries.iter().map(|entry| {
             (
@@ -741,20 +726,7 @@ where
         }),
         entries.len(),
         options,
-        deflater,
     )
-}
-
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is ZipResult"
-)]
-pub fn write_zip_with_options(
-    entries: &[ZipEntryInput<'_>],
-    options: ZipWriteOptions,
-) -> ZipResult<Vec<u8>> {
-    write_zip_with_deflater(entries, options, deflate_raw)
 }
 
 fn write_zip64_eocd_and_locator(

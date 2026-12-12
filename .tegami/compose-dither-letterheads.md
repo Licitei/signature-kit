@@ -11,7 +11,7 @@ packages:
 
 `PixelGrid` generates vector dot and square grids for `Drawing`, and `noiseProfile` gives it a seeded height profile. `fitMinScale` sets how far `fitSingleLine` may shrink a line.
 
-`pdf-letterheads` gains six designs built only from these primitives, one module each: `chapada`, `scanline`, `horizon`, `stipple`, `bitmap`, and `riso`. Each has a hero at the top of the first page and footer art on every page. The art bleeds past the page edge and ends in curves that fade into the paper. The legal name, CNPJ, address, contacts, and page number appear once above the footer art. `Letterhead` accepts an optional `artwork` photo for `chapada` and `bitmap`, and a `highlights` mask for `chapada`. The building blocks are exported from `@signature-kit/engine/pdf-letterhead-parts`.
+`pdf-letterheads` gains six designs built only from these primitives, one module each: `chapada`, `scanline`, `horizon`, `stipple`, `bitmap`, and `riso`. Each has a hero at the top of the first page and footer art on every page. The art bleeds past the page edge and ends in curves that fade into the paper. The legal name, CNPJ, address, contacts, and page number appear once above the footer art. `Letterhead` accepts an optional `artwork` photo for `chapada` and `bitmap`, and a `highlights` mask for `chapada`.
 
 `Page` accepts `printSafe: { edge, coverage }`, both optional. The engine then rejects a background that inks past the unprinted edge (`printEdgeExceeded`) or covers more of the body area than allowed (`printCoverageExceeded`). The art letterheads apply `{ coverage: 0.08 }` by default; pass `printSafe` with an `edge` to pull the art inside the area an office printer reaches.
 

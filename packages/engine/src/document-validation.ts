@@ -15,12 +15,14 @@ import { Hex } from "effect/encoding";
 import { bytesEqual } from "./bytes.js";
 import { verifyIcpBrasilPolicyHash } from "./cms/icp-brasil.js";
 import { Documents, PdfEngine } from "./engine.js";
-import { contiguousParts, readVerification, reportPolicy } from "./pdf-verification.js";
+import { hasNonWhitespaceFrom, readVerification, reportPolicy } from "./verification-evidence.js";
 import type {
   SignatureEvidence,
   VerificationServices,
   VerifiedDocumentTimestamp,
-} from "./pdf-verification.js";
+} from "./verification-evidence.js";
+import { sliceParts } from "./pdf-contents.js";
+import type { RevisionBytes } from "./revision-hash.js";
 import { loadRevision } from "./revision-hash.js";
 import type { LocalError, PdfSignatureVerification, RevisionRef } from "./rpc.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
@@ -204,9 +206,6 @@ const signerDocument = (
     : cpf !== null
       ? { document: { kind: "cpf", masked: maskCpf(cpf) } }
       : {};
-
-const isWhitespace = (byte: number) =>
-  byte === 0 || byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32;
 
 const changeCategory = (kind: PdfCoreRevisionChanges["changes"][number]["kind"]): ChangeCategory =>
   Match.value(kind).pipe(
@@ -491,7 +490,8 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
 
 type SignatureContext = {
   readonly index: number;
-  readonly pdf: Uint8Array;
+  readonly parts: ReadonlyArray<Uint8Array>;
+  readonly byteLength: number;
   readonly sha256: string;
   readonly verification: PdfSignatureVerification;
   readonly evidence: SignatureEvidence | undefined;
@@ -891,11 +891,14 @@ const signatureReport = Effect.fn("validation.signature")(function* (
   const revisionSha256 =
     revisionEnd === undefined || integrity.status !== "intact"
       ? undefined
-      : revisionEnd === context.pdf.byteLength
+      : revisionEnd === context.byteLength
         ? context.sha256
         : Hex.encode(
             yield* services.digest
-              .digest(Digest.sha256, context.pdf.subarray(0, revisionEnd))
+              .digest(
+                Digest.sha256,
+                sliceParts(context.parts, 0, Math.min(revisionEnd, context.byteLength)),
+              )
               .pipe(Effect.orDie),
           );
 
@@ -1053,9 +1056,8 @@ const unreadableReport = (
 };
 
 const validatePdf = Effect.fn("validation.validate")(function* (
-  pdf: Uint8Array,
+  document: Uint8Array | RevisionBytes,
   source: Effect.Effect<Option.Option<Parameters<typeof readVerification>[0]>>,
-  checkpoint: Parameters<typeof readVerification>[4],
   input: unknown,
   services: VerificationServices,
   trustIndex: Effect.Effect<TrustIndex>,
@@ -1071,22 +1073,33 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     return yield* new ValidationError({ code: "networkUnavailable" });
   }
   const validatedAt = options.at ?? new Date(yield* Clock.currentTimeMillis);
-  const sha256 = Hex.encode(yield* services.digest.digest(Digest.sha256, pdf).pipe(Effect.orDie));
+  const { byteLength } = document;
+  const revision = ArrayBuffer.isView(document)
+    ? {
+        parts: [document],
+        hash: { digest: services.digest.digestHex(Digest.sha256, document), checkpoint: undefined },
+      }
+    : document;
+  const {
+    parts,
+    hash: { digest, checkpoint },
+  } = revision;
+  const sha256 = yield* digest;
   const signing = yield* source;
   if (Option.isNone(signing)) {
-    return unreadableReport(sha256, pdf.byteLength, validatedAt, options.mode, store);
+    return unreadableReport(sha256, byteLength, validatedAt, options.mode, store);
   }
   const { roots, anchorDigests, anchorSubjects } = yield* trustIndex;
   const verifyOptions = { trust: roots, tsaTrust: roots, at: validatedAt };
   const first = yield* readVerification(
     signing.value,
     services,
-    pdf,
+    parts,
     verifyOptions,
     checkpoint,
   ).pipe(Effect.result);
   if (Result.isFailure(first)) {
-    return unreadableReport(sha256, pdf.byteLength, validatedAt, options.mode, store);
+    return unreadableReport(sha256, byteLength, validatedAt, options.mode, store);
   }
   let pass = first.success;
   let fetched: FetchedEvidence | undefined;
@@ -1108,7 +1121,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
       const second = yield* readVerification(
         signing.value,
         services,
-        pdf,
+        parts,
         verifyOptions,
         checkpoint,
         {
@@ -1148,7 +1161,8 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     signatureReport(
       {
         index,
-        pdf,
+        parts,
+        byteLength,
         sha256,
         verification,
         evidence: pass.evidence[index],
@@ -1170,7 +1184,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   const signed = signatures.filter(({ kind }) => kind === "signature");
   if (signed.length === 0) documentIssues.push("noSignatures");
   const lastEnd = revisions.at(-1) ?? 0;
-  if (signatures.length > 0 && pdf.subarray(lastEnd).some((byte) => !isWhitespace(byte))) {
+  if (signatures.length > 0 && hasNonWhitespaceFrom(parts, lastEnd)) {
     documentIssues.push("trailingBytes");
   }
   if (signatures.some(({ modifications }) => modifications.status === "forbidden")) {
@@ -1191,7 +1205,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   return {
     format: "signature-kit/validation-report",
     version: VALIDATION_REPORT_VERSION,
-    document: { sha256, byteLength: pdf.byteLength, revisionCount: revisions.length },
+    document: { sha256, byteLength, revisionCount: revisions.length },
     validatedAt,
     mode: options.mode,
     trustStore: { id: store.id, version: store.version },
@@ -1254,37 +1268,16 @@ export const documentValidationLayer = Layer.effect(
             timeToLive: (exit) => (exit._tag === "Success" ? Duration.hours(1) : Duration.zero),
           }),
         };
-    const unreadable = (pdf: Uint8Array, options: ValidationOptions) =>
-      validatePdf(
-        pdf,
-        Effect.succeedNone,
-        undefined,
-        options,
-        services,
-        trustIndex,
-        store,
-        network,
-      );
     const validate = Effect.fn("validation.document")(function* (
       revision: RevisionRef,
       options: ValidationOptions,
     ) {
       const bytes = yield* documents[loadRevision](revision.handle);
-      const pdf = contiguousParts(bytes.parts);
+      const inspect = (source: Parameters<typeof validatePdf>[1]) =>
+        validatePdf(bytes, source, options, services, trustIndex, store, network);
       return yield* engine
-        .withRevision(revision, (source) =>
-          validatePdf(
-            pdf,
-            source.signing.pipe(Effect.option),
-            bytes.hash.checkpoint,
-            options,
-            services,
-            trustIndex,
-            store,
-            network,
-          ),
-        )
-        .pipe(Effect.catchTag("LocalError", () => unreadable(pdf, options)));
+        .withRevision(revision, (source) => inspect(source.signing.pipe(Effect.option)))
+        .pipe(Effect.catchTag("LocalError", () => inspect(Effect.succeedNone)));
     });
     return DocumentValidation.of({
       validate,
@@ -1292,7 +1285,9 @@ export const documentValidationLayer = Layer.effect(
         Effect.acquireUseRelease(
           documents.open(pdf).pipe(Effect.option),
           (revision) =>
-            Option.isSome(revision) ? validate(revision.value, options) : unreadable(pdf, options),
+            Option.isSome(revision)
+              ? validate(revision.value, options)
+              : validatePdf(pdf, Effect.succeedNone, options, services, trustIndex, store, network),
           (revision) =>
             Option.isSome(revision)
               ? documents.release(revision.value.handle).pipe(Effect.ignore)

@@ -5,12 +5,13 @@ use crate::write::{
 use crate::{
     CompressionMethod, CompressionMode, Crc32Hasher, DosDateTime, EntryNameDeduplicator,
     ZipArchive, ZipEntryInput, ZipErrorCode, ZipLimits, ZipWriteOptions, ZipWriter, crc32,
-    deflate_raw, deflate_raw_best, inflate_raw, is_archive_junk_path, read_zip,
-    read_zip_recovering, read_zip_recovering_with_limits, read_zip_with_limits,
-    sanitize_entry_name, sanitize_entry_name_with_max_bytes, write_zip, write_zip_with_options,
+    inflate_raw, is_archive_junk_path, read_zip, read_zip_recovering,
+    read_zip_recovering_with_limits, read_zip_with_limits, sanitize_entry_name,
+    sanitize_entry_name_with_max_bytes, write_zip, write_zip_with_options,
 };
 use alloc::format;
 use core::iter;
+use signature_kit_flate::{deflate_raw, deflate_raw_best};
 
 const PT_DECLARACAO_PDF: &str = "Declara\u{e7}\u{e3}o_Habilita\u{e7}\u{e3}o_N\u{ba}01.pdf";
 const PT_RELATORIO_ZIP64_PDF: &str = "Relat\u{f3}rio_ZIP64.pdf";

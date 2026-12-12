@@ -141,9 +141,9 @@ it.effect("copies a transferred view that does not own its whole buffer", () =>
     const documents = yield* Documents;
     const backing = Uint8Array.of(0, 1, 2, 3);
     const view = backing.subarray(1);
-    const revision = yield* documents.open(view, { transfer: true, warmCheckpoint: false });
+    const revision = yield* documents.open(view, { transfer: true });
     const owned = Uint8Array.of(4, 5, 6);
-    yield* documents.open(owned, { transfer: true, warmCheckpoint: false });
+    yield* documents.open(owned, { transfer: true });
     expect(Object.fromEntries(yield* counts).documentCopy).toBe(1);
     view.fill(9);
     expect(Array.from(yield* documents.export(revision.handle))).toEqual([1, 2, 3]);
@@ -169,7 +169,9 @@ it.effect("prepares a checkpointed revision without joining or re-reading its by
       ),
     );
     const session = yield* a1.open({ pfx, password: Redacted.make("changeit") });
-    const cold = yield* documents.open(source, { warmCheckpoint: false });
+    const cold = yield* documents.open(source);
+    const coldSource = yield* documents[loadRevision](cold.handle);
+    expect(yield* coldSource.hash.ready("sha256")).toBeUndefined();
     const beforeCold = yield* counts;
     const coldPreparation = yield* signatures.prepare(cold, signingOptions(session));
     expect((yield* counts).get("documentJoin")).toBe(beforeCold.get("documentJoin"));

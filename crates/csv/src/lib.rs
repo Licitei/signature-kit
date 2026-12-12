@@ -16,4 +16,4 @@ pub use parse::{
     parse_csv, parse_csv_bytes, parse_csv_bytes_with_options, parse_csv_with_options,
     sniff_delimiter,
 };
-pub use write::{CsvWriteFormat, write_csv, write_csv_bytes};
+pub use write::{CsvWriteFormat, push_escaped_field, write_csv, write_csv_bytes};

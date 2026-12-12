@@ -5,8 +5,8 @@ use crate::model::{
 use alloc::borrow::Cow;
 use core::mem;
 use signature_kit_xml::{
-    OpcPackage, OpcRelationship, XmlAttribute, XmlEvent, XmlLimits, XmlScanner, attr_value,
-    attr_value_with_prefix, decode_entities,
+    OpcPackage, OpcRelationship, XmlAttribute, XmlEvent, XmlHandler, XmlLimits, XmlScanner,
+    attr_value, attr_value_with_prefix,
 };
 use signature_kit_zip::ZipLimits;
 
@@ -217,63 +217,7 @@ impl TableBuilder {
     }
 }
 
-impl<'rels> ParserState<'rels> {
-    fn finalize_paragraph(&mut self) {
-        let Some(mut para) = self.paragraph.take() else {
-            return;
-        };
-        if let Some(active) = para.active_link.take() {
-            let trimmed = active.text.trim();
-            if !trimmed.is_empty() {
-                para.hyperlinks.push(DocxHyperlink {
-                    text: trimmed.to_owned(),
-                    url: active.url,
-                });
-            }
-        }
-        let trimmed = para.text.trim().to_owned();
-        if let Some(cell) = &mut self.cell {
-            if !trimmed.is_empty() {
-                cell.paragraphs.push(trimmed);
-            }
-            for link in para.hyperlinks {
-                self.all_hyperlinks.push(link.clone());
-                cell.hyperlinks.push(link);
-            }
-            return;
-        }
-        if trimmed.is_empty() {
-            return;
-        }
-        self.all_hyperlinks.extend(para.hyperlinks.iter().cloned());
-
-        if let Some(level) = detect_heading_level(para.style.as_deref(), para.outline_lvl) {
-            self.blocks.push(DocxBlock::Heading {
-                hyperlinks: para.hyperlinks,
-                level,
-                text: trimmed,
-            });
-            return;
-        }
-        if let Some(num_id) = para.num_id.as_deref()
-            && num_id != "0"
-        {
-            let ordered = self.numbering.is_ordered(num_id, para.list_level);
-            self.blocks.push(DocxBlock::ListItem {
-                hyperlinks: para.hyperlinks,
-                level: para.list_level,
-                ordered,
-                text: trimmed,
-            });
-            return;
-        }
-        self.blocks.push(DocxBlock::Paragraph(DocxParagraph {
-            hyperlinks: para.hyperlinks,
-            style: para.style,
-            text: trimmed,
-        }));
-    }
-
+impl XmlHandler for ParserState<'_> {
     fn handle_empty_element(&mut self, local: &str, attrs: &[XmlAttribute<'_>]) {
         if !self.in_body || self.skip_depth > 0 {
             return;
@@ -476,6 +420,73 @@ impl<'rels> ParserState<'rels> {
         }
     }
 
+    fn handle_text(&mut self, text: &str) {
+        if !self.in_body || self.skip_depth > 0 || !self.in_text {
+            return;
+        }
+        if let Some(para) = &mut self.paragraph {
+            para.push_str(text);
+        }
+    }
+}
+
+impl<'rels> ParserState<'rels> {
+    fn finalize_paragraph(&mut self) {
+        let Some(mut para) = self.paragraph.take() else {
+            return;
+        };
+        if let Some(active) = para.active_link.take() {
+            let trimmed = active.text.trim();
+            if !trimmed.is_empty() {
+                para.hyperlinks.push(DocxHyperlink {
+                    text: trimmed.to_owned(),
+                    url: active.url,
+                });
+            }
+        }
+        let trimmed = para.text.trim().to_owned();
+        if let Some(cell) = &mut self.cell {
+            if !trimmed.is_empty() {
+                cell.paragraphs.push(trimmed);
+            }
+            for link in para.hyperlinks {
+                self.all_hyperlinks.push(link.clone());
+                cell.hyperlinks.push(link);
+            }
+            return;
+        }
+        if trimmed.is_empty() {
+            return;
+        }
+        self.all_hyperlinks.extend(para.hyperlinks.iter().cloned());
+
+        if let Some(level) = detect_heading_level(para.style.as_deref(), para.outline_lvl) {
+            self.blocks.push(DocxBlock::Heading {
+                hyperlinks: para.hyperlinks,
+                level,
+                text: trimmed,
+            });
+            return;
+        }
+        if let Some(num_id) = para.num_id.as_deref()
+            && num_id != "0"
+        {
+            let ordered = self.numbering.is_ordered(num_id, para.list_level);
+            self.blocks.push(DocxBlock::ListItem {
+                hyperlinks: para.hyperlinks,
+                level: para.list_level,
+                ordered,
+                text: trimmed,
+            });
+            return;
+        }
+        self.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            hyperlinks: para.hyperlinks,
+            style: para.style,
+            text: trimmed,
+        }));
+    }
+
     fn handle_tc_pr_child(&mut self, local: &str, attrs: &[XmlAttribute<'_>]) {
         let Some(cell) = &mut self.cell else {
             return;
@@ -496,15 +507,6 @@ impl<'rels> ParserState<'rels> {
             } else {
                 VMergeKind::Continue
             };
-        }
-    }
-
-    fn handle_text(&mut self, text: &str) {
-        if !self.in_body || self.skip_depth > 0 || !self.in_text {
-            return;
-        }
-        if let Some(para) = &mut self.paragraph {
-            para.push_str(text);
         }
     }
 
@@ -684,24 +686,7 @@ pub fn parse_docx_with_limits(
     let mut state = ParserState::new(&rels, &numbering);
 
     while let Some(event) = scanner.next_event()? {
-        match event {
-            XmlEvent::StartElement { attributes, name } => {
-                state.handle_start_element(name.local, &attributes);
-            }
-            XmlEvent::EmptyElement { attributes, name } => {
-                state.handle_empty_element(name.local, &attributes);
-            }
-            XmlEvent::EndElement { name } => {
-                state.handle_end_element(name.local);
-            }
-            XmlEvent::Text(raw_text) => {
-                let decoded = decode_entities(raw_text);
-                state.handle_text(decoded.as_ref());
-            }
-            XmlEvent::CData(raw_text) => {
-                state.handle_text(raw_text);
-            }
-        }
+        state.on_event(event);
     }
 
     if state.paragraph.is_some() {

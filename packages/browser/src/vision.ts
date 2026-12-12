@@ -105,7 +105,7 @@ export const VisionDetectorOptionsSchema = Schema.Struct({
 });
 export type VisionDetectorOptions = (typeof VisionDetectorOptionsSchema)["Type"];
 
-export const SkvmHeaderSchema = Schema.Struct({
+const SkvmHeaderSchema = Schema.Struct({
   version: PositiveInt,
   modelKind: PositiveInt,
   inputWidth: PositiveInt,
@@ -117,9 +117,9 @@ export const SkvmHeaderSchema = Schema.Struct({
   numLayers: PositiveInt,
   flags: NonNegativeInt,
 });
-export type SkvmHeader = (typeof SkvmHeaderSchema)["Type"];
+type SkvmHeader = (typeof SkvmHeaderSchema)["Type"];
 
-export const SkvmLayerOpSchema = Schema.Literals([
+const SkvmLayerOpSchema = Schema.Literals([
   "dwconv3x3",
   "pwconv1x1",
   "gapLinear",
@@ -131,9 +131,9 @@ export const SkvmLayerOpSchema = Schema.Literals([
   "channelMul",
   "ctcGreedy",
 ]);
-export type SkvmLayerOp = (typeof SkvmLayerOpSchema)["Type"];
+type SkvmLayerOp = (typeof SkvmLayerOpSchema)["Type"];
 
-export const SkvmActivationSchema = Schema.Literals([
+const SkvmActivationSchema = Schema.Literals([
   "none",
   "relu6",
   "sigmoid",
@@ -141,9 +141,9 @@ export const SkvmActivationSchema = Schema.Literals([
   "hardsigmoid",
   "silu",
 ]);
-export type SkvmActivation = (typeof SkvmActivationSchema)["Type"];
+type SkvmActivation = (typeof SkvmActivationSchema)["Type"];
 
-export type ParsedSkvmLayer = {
+type ParsedSkvmLayer = {
   readonly op: SkvmLayerOp;
   readonly activation: SkvmActivation;
   readonly activationCode: number;
@@ -170,13 +170,13 @@ export type ParsedSkvmLayer = {
   readonly bias: Float32Array;
 };
 
-export type ParsedSkvmModel = {
+type ParsedSkvmModel = {
   readonly header: SkvmHeader;
   readonly layers: ReadonlyArray<ParsedSkvmLayer>;
   readonly sha256: Uint8Array;
 };
 
-export type SkvmForwardTensors = {
+type SkvmForwardTensors = {
   readonly backboneShape: readonly [number, number, number];
   readonly detShape: readonly [number, number, number];
   readonly detMap: Float32Array;
@@ -869,7 +869,7 @@ const buildAxisTaps = (srcLen: number, dstLen: number): ReadonlyArray<SampleTap>
   return taps;
 };
 
-export const resizeRgbaToChw = (
+const resizeRgbaToChw = (
   rgba: Uint8Array,
   srcW: number,
   srcH: number,
@@ -1629,7 +1629,7 @@ export const decodeSkvmOrientation = (
   return Effect.succeed({ orientation, orientationConfidence });
 };
 
-export const inferSkvmCpu = (
+const inferSkvmCpu = (
   model: ParsedSkvmModel,
   rawInput: OcrPageInput,
   options: VisionDetectorOptions = {},
@@ -2412,121 +2412,63 @@ const makeCpuFallbackDetector = (
         }),
       );
 
-export const visionDetectorCpuLayer = (
-  skvmBytes: Uint8Array,
-  rawOptions: VisionDetectorOptions = {},
-  runtime?: VisionBrowserRuntime,
-): Layer.Layer<VisionDetector, VisionError, Digest.Digest> =>
-  Layer.effect(
-    VisionDetector,
-    Effect.gen(function* () {
-      const options = yield* Schema.decodeUnknownEffect(VisionDetectorOptionsSchema)(
-        rawOptions,
-      ).pipe(
-        Effect.mapError(
-          () =>
-            new VisionError({
-              code: VisionCodeValue.invalidInput,
-              operation: VisionOperationValue.loadModel,
-              reason: "Vision detector options failed schema validation.",
-            }),
-        ),
-      );
-      const model = yield* parseSkvmModel(skvmBytes);
-      return yield* makeCpuFallbackDetector(skvmBytes, model, options, runtime);
-    }),
-  );
+const detectorLayer =
+  (forced?: VisionBackendSelection) =>
+  (
+    skvmBytes: Uint8Array,
+    rawOptions: VisionDetectorOptions = {},
+    runtime?: VisionBrowserRuntime,
+  ): Layer.Layer<VisionDetector, VisionError, Digest.Digest> =>
+    Layer.effect(
+      VisionDetector,
+      Effect.gen(function* () {
+        const options = yield* Schema.decodeUnknownEffect(VisionDetectorOptionsSchema)(
+          rawOptions,
+        ).pipe(
+          Effect.mapError(
+            () =>
+              new VisionError({
+                code: VisionCodeValue.invalidInput,
+                operation: VisionOperationValue.loadModel,
+                reason: "Vision detector options failed schema validation.",
+              }),
+          ),
+        );
+        const model = yield* parseSkvmModel(skvmBytes);
+        const requested = forced ?? options.backend ?? "auto";
 
-export const visionDetectorWebGpuLayer = (
-  skvmBytes: Uint8Array,
-  rawOptions: VisionDetectorOptions = {},
-  runtime?: VisionBrowserRuntime,
-): Layer.Layer<VisionDetector, VisionError, Digest.Digest> =>
-  Layer.effect(
-    VisionDetector,
-    Effect.gen(function* () {
-      const options = yield* Schema.decodeUnknownEffect(VisionDetectorOptionsSchema)(
-        rawOptions,
-      ).pipe(
-        Effect.mapError(
-          () =>
-            new VisionError({
-              code: VisionCodeValue.invalidInput,
-              operation: VisionOperationValue.loadModel,
-              reason: "Vision detector options failed schema validation.",
-            }),
-        ),
-      );
-      const model = yield* parseSkvmModel(skvmBytes);
-      const provider = runtime?.gpu !== undefined ? Option.some(runtime.gpu) : detectGlobalWebGpu();
-      if (Option.isNone(provider)) {
-        return yield* new VisionError({
-          code: VisionCodeValue.backendUnavailable,
-          operation: VisionOperationValue.loadModel,
-          reason: "WebGPU is not available in this runtime.",
-        });
-      }
-      const bundle = yield* acquireWebGpuBundle(provider.value, model, options);
-      return VisionDetector.of({
-        detectPage: (input) => runWebGpuInference(bundle, model, input, options),
-      });
-    }),
-  );
+        if (requested === "wasm-cpu") {
+          return yield* makeCpuFallbackDetector(skvmBytes, model, options, runtime);
+        }
 
-export const visionDetectorBrowserLayer = (
-  skvmBytes: Uint8Array,
-  rawOptions: VisionDetectorOptions = {},
-  runtime?: VisionBrowserRuntime,
-): Layer.Layer<VisionDetector, VisionError, Digest.Digest> =>
-  Layer.effect(
-    VisionDetector,
-    Effect.gen(function* () {
-      const options = yield* Schema.decodeUnknownEffect(VisionDetectorOptionsSchema)(
-        rawOptions,
-      ).pipe(
-        Effect.mapError(
-          () =>
-            new VisionError({
-              code: VisionCodeValue.invalidInput,
-              operation: VisionOperationValue.loadModel,
-              reason: "Vision detector options failed schema validation.",
-            }),
-        ),
-      );
-      const model = yield* parseSkvmModel(skvmBytes);
-      const requested = options.backend ?? "auto";
+        const provider =
+          runtime?.gpu !== undefined ? Option.some(runtime.gpu) : detectGlobalWebGpu();
 
-      if (requested === "wasm-cpu") {
-        return yield* makeCpuFallbackDetector(skvmBytes, model, options, runtime);
-      }
-
-      const provider = runtime?.gpu !== undefined ? Option.some(runtime.gpu) : detectGlobalWebGpu();
-
-      if (requested === "webgpu") {
-        if (Option.isNone(provider)) {
+        if (Option.isSome(provider)) {
+          const acquire = acquireWebGpuBundle(provider.value, model, options);
+          const bundle = yield* requested === "webgpu"
+            ? Effect.asSome(acquire)
+            : Effect.option(acquire);
+          if (Option.isSome(bundle)) {
+            return VisionDetector.of({
+              detectPage: (input) => runWebGpuInference(bundle.value, model, input, options),
+            });
+          }
+        } else if (requested === "webgpu") {
           return yield* new VisionError({
             code: VisionCodeValue.backendUnavailable,
             operation: VisionOperationValue.loadModel,
-            reason: "WebGPU backend was requested but navigator.gpu is unavailable.",
+            reason:
+              forced === "webgpu"
+                ? "WebGPU is not available in this runtime."
+                : "WebGPU backend was requested but navigator.gpu is unavailable.",
           });
         }
-        const bundle = yield* acquireWebGpuBundle(provider.value, model, options);
-        return VisionDetector.of({
-          detectPage: (input) => runWebGpuInference(bundle, model, input, options),
-        });
-      }
 
-      if (Option.isSome(provider)) {
-        const gpuAttempt = yield* acquireWebGpuBundle(provider.value, model, options).pipe(
-          Effect.option,
-        );
-        if (Option.isSome(gpuAttempt)) {
-          return VisionDetector.of({
-            detectPage: (input) => runWebGpuInference(gpuAttempt.value, model, input, options),
-          });
-        }
-      }
+        return yield* makeCpuFallbackDetector(skvmBytes, model, options, runtime);
+      }),
+    );
 
-      return yield* makeCpuFallbackDetector(skvmBytes, model, options, runtime);
-    }),
-  );
+export const visionDetectorCpuLayer = detectorLayer("wasm-cpu");
+export const visionDetectorWebGpuLayer = detectorLayer("webgpu");
+export const visionDetectorBrowserLayer = detectorLayer();

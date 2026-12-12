@@ -134,6 +134,11 @@ const RENDER_PAGE_HEADER_LEN: usize = 56;
 const ALIGNMENT: usize = 8;
 const SIGNATURES_MAGIC: u32 = 0x4753_4450;
 const SIGNATURES_VERSION: u32 = 2;
+const SIGNATURE_FIELDS_MAGIC: u32 = 0x4643_5350;
+const PREPARED_SIGNATURE_MAGIC: u32 = 0x4f50_5350;
+const PREPARED_UPDATE_MAGIC: u32 = 0x5550_5350;
+const REVISION_CHANGES_MAGIC: u32 = 0x4843_5350;
+const SIGNING_RESULT_VERSION: u32 = 1;
 const SIGNATURE_RECORD_LEN: usize = 80;
 #[cfg(feature = "tools")]
 const DOCUMENT_MAGIC: u32 = 0x4944_4450;
@@ -413,22 +418,19 @@ enum OptimizeRequest {
 
 #[cfg(feature = "tools")]
 struct PayloadReader<'data> {
-    at: usize,
-    bytes: &'data [u8],
+    length: usize,
+    rest: &'data [u8],
 }
 
 #[cfg(feature = "tools")]
 impl<'data> PayloadReader<'data> {
     fn f64(&mut self) -> Outcome<f64> {
-        let raw = self.take(8)?;
-        let array: [u8; 8] = raw
-            .try_into()
-            .map_err(|_err| Failure::request("payload is truncated"))?;
-        Ok(f64::from_le_bytes(array))
+        crate::read_le(&mut self.rest, f64::from_le_bytes)
+            .ok_or_else(|| Failure::request("payload is truncated"))
     }
 
     fn finish(&self) -> Outcome<()> {
-        if self.at == self.bytes.len() {
+        if self.rest.is_empty() {
             Ok(())
         } else {
             Err(Failure::request("payload has trailing bytes"))
@@ -436,7 +438,10 @@ impl<'data> PayloadReader<'data> {
     }
 
     const fn new(bytes: &'data [u8]) -> Self {
-        Self { at: 0, bytes }
+        Self {
+            length: bytes.len(),
+            rest: bytes,
+        }
     }
 
     fn page_ranges(&mut self) -> Outcome<Vec<PageRange>> {
@@ -465,39 +470,27 @@ impl<'data> PayloadReader<'data> {
 
     fn string(&mut self) -> Outcome<String> {
         let len = widen(self.u32()?);
-        let slice = self.take(len)?;
+        let consumed = self.length.saturating_sub(self.rest.len());
+        if consumed.checked_add(len).is_none() {
+            return Err(Failure::request("payload length overflow"));
+        }
+        let slice = self
+            .rest
+            .split_off(..len)
+            .ok_or_else(|| Failure::request("payload is truncated"))?;
         from_utf8(slice)
             .map(str::to_owned)
             .map_err(|_err| Failure::request("payload string must be valid UTF-8"))
     }
 
-    fn take(&mut self, len: usize) -> Outcome<&'data [u8]> {
-        let end = self
-            .at
-            .checked_add(len)
-            .ok_or_else(|| Failure::request("payload length overflow"))?;
-        let slice = self
-            .bytes
-            .get(self.at..end)
-            .ok_or_else(|| Failure::request("payload is truncated"))?;
-        self.at = end;
-        Ok(slice)
-    }
-
     fn u32(&mut self) -> Outcome<u32> {
-        let raw = self.take(4)?;
-        let array: [u8; 4] = raw
-            .try_into()
-            .map_err(|_err| Failure::request("payload is truncated"))?;
-        Ok(u32::from_le_bytes(array))
+        crate::read_le(&mut self.rest, u32::from_le_bytes)
+            .ok_or_else(|| Failure::request("payload is truncated"))
     }
 
     fn u64(&mut self) -> Outcome<u64> {
-        let raw = self.take(8)?;
-        let array: [u8; 8] = raw
-            .try_into()
-            .map_err(|_err| Failure::request("payload is truncated"))?;
-        Ok(u64::from_le_bytes(array))
+        crate::read_le(&mut self.rest, u64::from_le_bytes)
+            .ok_or_else(|| Failure::request("payload is truncated"))
     }
 }
 
@@ -1543,8 +1536,8 @@ fn encode_widgets(out: &mut Writer, widgets: &[Widget]) -> Outcome<()> {
 
 fn encode_signature_fields(report: &SignatureFields) -> Outcome<Writer> {
     let mut out = Writer::with_capacity(64);
-    out.u32(0x4643_5350);
-    out.u32(1);
+    out.u32(SIGNATURE_FIELDS_MAGIC);
+    out.u32(SIGNING_RESULT_VERSION);
     out.u32(report.doc_mdp.unwrap_or(0));
     out.u32(len32(report.revisions.len())?);
     for &end in &report.revisions {
@@ -1582,8 +1575,8 @@ fn encode_preparation(
     let pdf_len = pdf.len().saturating_add(result.appendix.len());
     let digest = sha512.unwrap_or_default();
     let mut out = Writer::with_capacity(pdf_len.saturating_add(72).saturating_add(digest.len()));
-    out.u32(0x4f50_5350);
-    out.u32(1);
+    out.u32(PREPARED_SIGNATURE_MAGIC);
+    out.u32(SIGNING_RESULT_VERSION);
     for offset in result.byte_range {
         out.u32(len32(offset)?);
     }
@@ -1599,8 +1592,8 @@ fn encode_preparation(
 
 fn encode_preparation_update(result: &PreparedUpdate) -> Outcome<Writer> {
     let mut out = Writer::with_capacity(result.appendix.len().saturating_add(36));
-    out.u32(0x5550_5350);
-    out.u32(1);
+    out.u32(PREPARED_UPDATE_MAGIC);
+    out.u32(SIGNING_RESULT_VERSION);
     for offset in result.byte_range {
         out.u32(len32(offset)?);
     }
@@ -1613,8 +1606,8 @@ fn encode_preparation_update(result: &PreparedUpdate) -> Outcome<Writer> {
 fn encode_revision_changes(report: &RevisionChanges) -> Outcome<Writer> {
     let mut out =
         Writer::with_capacity(20_usize.saturating_add(report.changes.len().saturating_mul(20)));
-    out.u32(0x4843_5350);
-    out.u32(1);
+    out.u32(REVISION_CHANGES_MAGIC);
+    out.u32(SIGNING_RESULT_VERSION);
     out.u32(u32::from(report.page_content_changed));
     out.u32(len32(report.from_revision_index)?);
     out.u32(len32(report.changes.len())?);

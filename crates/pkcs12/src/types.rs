@@ -1,9 +1,7 @@
 use core::{fmt, mem};
 
 use signature_kit_crypto::hash::Hash;
-use signature_kit_crypto::secret::SecretBytes;
-
-use crate::pbe::wipe;
+use signature_kit_crypto::secret::{SecretBytes, wipe};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]

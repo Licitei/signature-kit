@@ -6,7 +6,7 @@ use super::{
 };
 use crate::object::Resolver as _;
 use crate::revision::DocumentRevisions;
-use crate::write::incremental_update;
+use crate::write::{hex_pair, incremental_update};
 
 const KEYS: [&[u8]; 3] = [b"Certs", b"OCSPs", b"CRLs"];
 const MAX_ENTRIES: usize = 1024;
@@ -407,12 +407,10 @@ pub fn read_validation_data_in(
 )]
 #[must_use]
 pub fn vri_key(signature_contents: &[u8]) -> [u8; 40] {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let digest = sha1(signature_contents);
     let mut out = [b'0'; 40];
-    for ([hi, lo], byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
-        *hi = HEX.get(usize::from(byte >> 4_u32)).copied().unwrap_or(b'0');
-        *lo = HEX.get(usize::from(byte & 0x0f)).copied().unwrap_or(b'0');
+    for (pair, byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
+        *pair = hex_pair(byte);
     }
     out
 }

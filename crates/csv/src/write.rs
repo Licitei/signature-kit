@@ -23,7 +23,8 @@ impl CsvWriteFormat {
     }
 }
 
-fn push_escaped_field(out: &mut String, field: &str, delimiter: u8) {
+#[inline]
+pub fn push_escaped_field(out: &mut String, field: &str, delimiter: u8) {
     let needs_quote = field
         .bytes()
         .any(|byte| byte == delimiter || matches!(byte, b'"' | b'\r' | b'\n'));

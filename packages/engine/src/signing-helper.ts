@@ -54,7 +54,7 @@ export const signingHelperHandlersLayer = SigningHelperRpcs.toLayer(
       const existing = (yield* Ref.get(opened)).get(key);
       if (existing !== undefined) return existing;
       if (bytes === undefined) return yield* new LocalError({ code: "unknownHandle" });
-      const revision = yield* documents.open(bytes, { transfer: true, warmCheckpoint: false });
+      const revision = yield* documents.open(bytes, { transfer: true });
       yield* Ref.update(opened, (current) => new Map(current).set(key, revision));
       return revision;
     });

@@ -22,6 +22,7 @@ use crate::write::{incremental_update, number_object, rect_object, serialize};
 use signature_kit_crypto::sha2::{Sha512Variant, sha256_parts, sha512_parts};
 
 const REQUEST_MAGIC: u32 = 0x5250_5350;
+const REQUEST_VERSION: u32 = 1;
 const MAX_APPEARANCE_LINES: u32 = 1024;
 const PUSH_BUTTON: i64 = 0x0001_0000;
 const MAX_RUBRIC_MARKS: u32 = 8;
@@ -312,7 +313,7 @@ impl<'data> Request<'data> {
             data: payload,
             pos: 0,
         };
-        if reader.u32()? != REQUEST_MAGIC || reader.u32()? != 1 {
+        if reader.u32()? != REQUEST_MAGIC || reader.u32()? != REQUEST_VERSION {
             return Err(Failure::request(
                 "unsupported signature preparation payload",
             ));

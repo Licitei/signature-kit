@@ -1,3 +1,4 @@
+import { writeU64 } from "./integers.js";
 import { PdfCoreRevisionChangeKindSchema } from "./config.js";
 import type {
   PdfCoreNewSignatureFields,
@@ -40,10 +41,7 @@ export const payloadWriter = (): PayloadWriter => {
     u32,
     u64: (value) => {
       ensure(8);
-      const whole = Math.trunc(value);
-      const high = Math.trunc(whole / 0x1_0000_0000);
-      view.setUint32(length, whole - high * 0x1_0000_0000, true);
-      view.setUint32(length + 4, high, true);
+      writeU64(view, length, value);
       length += 8;
     },
     f64: (value) => {
@@ -67,10 +65,13 @@ export const payloadWriter = (): PayloadWriter => {
   };
 };
 
-const prepareMagic = 0x52505350;
-const fieldsMagic = 0x46435350;
-const preparedMagic = 0x4f505350;
-const changesMagic = 0x48435350;
+const REQUEST_MAGIC = 0x52505350;
+const SIGNATURE_FIELDS_MAGIC = 0x46435350;
+const PREPARED_SIGNATURE_MAGIC = 0x4f505350;
+const REVISION_CHANGES_MAGIC = 0x48435350;
+const PREPARED_UPDATE_MAGIC = 0x55505350;
+const REQUEST_VERSION = 1;
+const SIGNING_RESULT_VERSION = 1;
 const absentPage = 0xffffffff;
 
 const writeLock = (writer: PayloadWriter, lock: PdfCorePrepareSignatureRequest["lock"]) => {
@@ -97,8 +98,8 @@ export const encodeNewSignatureFields = (fields: PdfCoreNewSignatureFields) => {
 
 export const encodePrepareSignature = (request: PdfCorePrepareSignatureRequest): Uint8Array => {
   const writer = payloadWriter();
-  writer.u32(prepareMagic);
-  writer.u32(1);
+  writer.u32(REQUEST_MAGIC);
+  writer.u32(REQUEST_VERSION);
   const { field, appearance, lock } = request;
   writer.u32(field.kind === "create" ? 1 : 0);
   writer.text(field.name);
@@ -210,7 +211,7 @@ class PayloadReader {
   }
 
   header(magic: number): boolean {
-    return this.u32() === magic && this.u32() === 1;
+    return this.u32() === magic && this.u32() === SIGNING_RESULT_VERSION;
   }
 
   done(): boolean {
@@ -258,7 +259,7 @@ const readField = (reader: PayloadReader) => {
 
 export const decodeSignatureFields = (bytes: Uint8Array) => {
   const reader = new PayloadReader(bytes);
-  if (!reader.header(fieldsMagic)) return undefined;
+  if (!reader.header(SIGNATURE_FIELDS_MAGIC)) return undefined;
   const docMdp = reader.u32() || undefined;
   const revisions = reader.list(4, () => reader.u32());
   const fields = reader.list(20, () => readField(reader));
@@ -277,7 +278,7 @@ export const decodeSignatureFields = (bytes: Uint8Array) => {
 
 export const decodePreparedSignature = (bytes: Uint8Array) => {
   const reader = new PayloadReader(bytes);
-  if (!reader.header(preparedMagic)) return undefined;
+  if (!reader.header(PREPARED_SIGNATURE_MAGIC)) return undefined;
   const byteRange = [reader.u32(), reader.u32(), reader.u32(), reader.u32()];
   const contentsStart = reader.u32();
   const contentsEnd = reader.u32();
@@ -298,7 +299,7 @@ export const decodePreparedSignature = (bytes: Uint8Array) => {
 
 export const decodePreparedUpdate = (bytes: Uint8Array) => {
   const reader = new PayloadReader(bytes);
-  if (!reader.header(0x55505350)) return undefined;
+  if (!reader.header(PREPARED_UPDATE_MAGIC)) return undefined;
   const byteRange = [reader.u32(), reader.u32(), reader.u32(), reader.u32()];
   const contentsStart = reader.u32();
   const contentsEnd = reader.u32();
@@ -308,7 +309,7 @@ export const decodePreparedUpdate = (bytes: Uint8Array) => {
 
 export const decodeRevisionChanges = (bytes: Uint8Array) => {
   const reader = new PayloadReader(bytes);
-  if (!reader.header(changesMagic)) return undefined;
+  if (!reader.header(REVISION_CHANGES_MAGIC)) return undefined;
   const pageContentChanged = reader.u32() === 1;
   const fromRevisionIndex = reader.u32();
   const changes = reader.list(24, () => {

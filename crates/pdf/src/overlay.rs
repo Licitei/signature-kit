@@ -9,8 +9,8 @@ use crate::object::{Dict, ObjRef, Object};
 use crate::revision::contains_signature;
 use crate::transform::PageRange;
 use crate::write::{
-    Body, Changes, Packing, StreamEncoding, existing_contents, follow_dict, fresh_resource_name,
-    insert_stream, number_object, rewrite, serialize,
+    Body, Changes, Packing, PageResources, StreamEncoding, existing_contents, insert_stream,
+    number_object, push_matrix, push_number, rewrite, serialize,
 };
 
 const MAX_FONT_SIZE: f64 = 500.0;
@@ -302,81 +302,6 @@ impl SharedAssets {
     }
 }
 
-struct PageResources {
-    ext_gstates: Dict,
-    fonts: Dict,
-    root: Dict,
-    used_fonts: HashSet<Vec<u8>>,
-    used_gstates: HashSet<Vec<u8>>,
-}
-
-impl PageResources {
-    fn add_font(&mut self, reference: ObjRef) -> Vec<u8> {
-        for (name, value) in &self.fonts.entries {
-            if *value == Object::Ref(reference) {
-                return name.clone();
-            }
-        }
-        let name = fresh_resource_name(&self.used_fonts, "SkOvF");
-        let _: bool = self.used_fonts.insert(name.clone());
-        self.fonts.insert(&name, Object::Ref(reference));
-        name
-    }
-
-    fn add_gstate(&mut self, reference: ObjRef) -> Vec<u8> {
-        for (name, value) in &self.ext_gstates.entries {
-            if *value == Object::Ref(reference) {
-                return name.clone();
-            }
-        }
-        let name = fresh_resource_name(&self.used_gstates, "SkOvGs");
-        let _: bool = self.used_gstates.insert(name.clone());
-        self.ext_gstates.insert(&name, Object::Ref(reference));
-        name
-    }
-
-    fn finish(mut self) -> Dict {
-        if !self.fonts.entries.is_empty() {
-            self.root.insert(b"Font", Object::Dict(self.fonts));
-        }
-        if !self.ext_gstates.entries.is_empty() {
-            self.root
-                .insert(b"ExtGState", Object::Dict(self.ext_gstates));
-        }
-        self.root
-    }
-
-    fn load(document: &Document<'_>, page: &Page) -> Outcome<Self> {
-        let base = page
-            .dict
-            .get(b"Resources")
-            .cloned()
-            .unwrap_or_else(|| page.resources_for_write());
-        let root = follow_dict(document, &base)?;
-        let fonts = match root.get(b"Font") {
-            Some(value) => follow_dict(document, value)?,
-            None => Dict::default(),
-        };
-        let ext_gstates = match root.get(b"ExtGState") {
-            Some(value) => follow_dict(document, value)?,
-            None => Dict::default(),
-        };
-        let used_fonts = fonts.entries.iter().map(|(name, _)| name.clone()).collect();
-        let used_gstates = ext_gstates
-            .entries
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect();
-        Ok(Self {
-            ext_gstates,
-            fonts,
-            root,
-            used_fonts,
-            used_gstates,
-        })
-    }
-}
-
 #[expect(
     clippy::missing_errors_doc,
     reason = "the TypeScript bindings document the public error contract"
@@ -534,6 +459,7 @@ fn stamp_page(
         .obj_ref
         .ok_or_else(|| Failure::invalid("page is missing an object reference"))?;
     let mut resources = PageResources::load(document, page)?;
+    let mut states = resources.graphics_states(document)?;
     let (raw_w, raw_h, frame_ctm) = visual_frame(page.info.visible_box(), page.info.rotate);
     let vis_w = raw_w.max(1.0_f64);
     let vis_h = raw_h.max(1.0_f64);
@@ -546,10 +472,10 @@ fn stamp_page(
             FontWeight::Regular
         };
         let font_ref = assets.font(changes, weight)?;
-        let font_name = resources.add_font(font_ref);
+        let font_name = resources.add_font(font_ref, "SkOvF");
         let gs_name = if config.opacity < 1.0_f64 {
             let gs_ref = assets.opacity_state(changes, config.opacity)?;
-            Some(resources.add_gstate(gs_ref))
+            Some(states.add(gs_ref, "SkOvGs"))
         } else {
             None
         };
@@ -584,10 +510,10 @@ fn stamp_page(
             FontWeight::Regular
         };
         let font_ref = assets.font(changes, weight)?;
-        let font_name = resources.add_font(font_ref);
+        let font_name = resources.add_font(font_ref, "SkOvF");
         let gs_name = if config.opacity < 1.0_f64 {
             let gs_ref = assets.opacity_state(changes, config.opacity)?;
-            Some(resources.add_gstate(gs_ref))
+            Some(states.add(gs_ref, "SkOvGs"))
         } else {
             None
         };
@@ -621,7 +547,9 @@ fn stamp_page(
         content_items.push(Object::Ref(above_ref));
     }
     let mut updated_page = page.dict.clone();
-    updated_page.insert(b"Resources", Object::Dict(resources.finish()));
+    let mut root = resources.finish();
+    states.install(&mut root, b"ExtGState");
+    updated_page.insert(b"Resources", Object::Dict(root));
     if content_items.len() == 1 {
         if let Some(only) = content_items.into_iter().next() {
             updated_page.insert(b"Contents", only);
@@ -883,18 +811,6 @@ fn push_centered_rotated_text(
     out.extend_from_slice(b"Tm ");
     serialize(out, &Object::String(encoded.to_vec()), &Object::Ref);
     out.extend_from_slice(b" Tj ET\n");
-}
-
-fn push_matrix(out: &mut Vec<u8>, matrix: [f64; 6]) {
-    for value in matrix {
-        push_number(out, value);
-        out.push(b' ');
-    }
-    out.extend_from_slice(b"cm\n");
-}
-
-fn push_number(out: &mut Vec<u8>, value: f64) {
-    serialize(out, &number_object(value), &Object::Ref);
 }
 
 fn push_rgb_fill(out: &mut Vec<u8>, color: RgbColor) {

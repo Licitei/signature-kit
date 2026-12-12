@@ -7,7 +7,7 @@ use signature_kit_pdf_core::failure::{Failure, Outcome};
 use signature_kit_zip::{CompressionMethod, ZipLimits, read_zip_with_limits};
 use signature_kit_zip::{
     CompressionMode, DEFAULT_MAX_SANITIZED_NAME_BYTES, DosDateTime, ZipError, ZipWriteOptions,
-    deflate_raw, write_zip_borrowed,
+    write_zip_borrowed,
 };
 
 use crate::abi::{ZIP_CREATE_MAGIC, ZIP_CREATE_VERSION};
@@ -74,7 +74,7 @@ struct Cursor<'data> {
 impl<'data> Cursor<'data> {
     fn bytes(&mut self) -> Outcome<&'data [u8]> {
         let len = usize::try_from(self.u32()?).map_err(|_overflow| bad_request())?;
-        self.take(len)
+        self.rest.split_off(..len).ok_or_else(bad_request)
     }
 
     fn finish(self) -> Outcome<()> {
@@ -86,32 +86,20 @@ impl<'data> Cursor<'data> {
     }
 
     fn i64(&mut self) -> Outcome<i64> {
-        let raw = self.take(8)?;
-        let bytes = <[u8; 8]>::try_from(raw).map_err(|_len| bad_request())?;
-        Ok(i64::from_le_bytes(bytes))
+        crate::read_le(&mut self.rest, i64::from_le_bytes).ok_or_else(bad_request)
     }
 
     const fn new(data: &'data [u8]) -> Self {
         Self { rest: data }
     }
 
-    fn take(&mut self, len: usize) -> Outcome<&'data [u8]> {
-        let (head, tail) = self.rest.split_at_checked(len).ok_or_else(bad_request)?;
-        self.rest = tail;
-        Ok(head)
-    }
-
     fn u32(&mut self) -> Outcome<u32> {
-        let raw = self.take(4)?;
-        let bytes = <[u8; 4]>::try_from(raw).map_err(|_len| bad_request())?;
-        Ok(u32::from_le_bytes(bytes))
+        crate::read_le(&mut self.rest, u32::from_le_bytes).ok_or_else(bad_request)
     }
 
     #[cfg(feature = "tools")]
     fn u64(&mut self) -> Outcome<u64> {
-        let raw = self.take(8)?;
-        let bytes = <[u8; 8]>::try_from(raw).map_err(|_len| bad_request())?;
-        Ok(u64::from_le_bytes(bytes))
+        crate::read_le(&mut self.rest, u64::from_le_bytes).ok_or_else(bad_request)
     }
 }
 
@@ -171,7 +159,7 @@ pub(crate) fn create(request: &[u8]) -> Outcome<ZipCreateOutput> {
         },
     };
 
-    match write_zip_borrowed(&entries, options, deflate_raw) {
+    match write_zip_borrowed(&entries, options) {
         Ok(bytes) => Ok(ZipCreateOutput::Ok(bytes)),
         Err(error) => Ok(ZipCreateOutput::ZipError(error)),
     }

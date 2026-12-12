@@ -16,10 +16,12 @@ import {
   webCryptoLayer,
 } from "../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
-import { reportPolicy } from "../src/pdf-verification.js";
+import { recordSpans } from "../../../tooling/testing/tracing.js";
+import { reportPolicy } from "../src/verification-evidence.js";
 import { Codecs } from "../src/wasm/codecs.js";
 import type { PdfCoreRevisionChanges } from "../src/wasm/config.js";
 import {
+  DocumentValidation,
   ValidationReport,
   decodeValidationReport,
   documentValidationLayer,
@@ -193,6 +195,12 @@ describe("validateDocument", () => {
       const signed = (yield* pdf.confirm(prepared.preparationId)).signedRevision;
       const validBytes = yield* documents.read(signed);
       const validReport = yield* validateDocument(validBytes, offline);
+      const validation = yield* DocumentValidation;
+      const { exit, spans } = yield* recordSpans(validation.validate(signed, offline));
+      const storedReport = yield* exit;
+      expect(storedReport.document).toEqual(validReport.document);
+      expect(storedReport.document.sha256).toBe(yield* documents.digest(signed));
+      expect(spans.filter(({ name }) => name === "local.crypto.documentDigest")).toHaveLength(1);
       expect(validReport.signatures[0]?.integrity.status).toBe("intact");
       expect(validReport.signatures[0]?.policy).toEqual({
         oid: IcpBrasilPadesPolicy.adRbV11.policyOid,

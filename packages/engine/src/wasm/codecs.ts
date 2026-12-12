@@ -19,6 +19,10 @@ import type { HashAlgorithm, Pkcs12Result } from "../crypto/config.js";
 import { RevocationError, RevocationReason } from "../validation/config.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 
+const HEADER_LEN = 8;
+const STATUS_OK = 0;
+const STATUS_FAILED = 1;
+
 const Entry = Schema.declare(
   (value): value is (address: number, length: number) => number => typeof value === "function",
 );
@@ -197,10 +201,14 @@ const run = (exports: CodecExports, entry: CodecEntry, request: Uint8Array, secr
     const result = exports[entry](input, request.byteLength) >>> 0;
     release(input, request.byteLength);
     if (result === 0) return Effect.die("The codecs module returned no result.");
-    const header = new DataView(exports.memory.buffer, result, 8);
+    const header = new DataView(exports.memory.buffer, result, HEADER_LEN);
     const total = header.getUint32(0, true);
     const status = header.getUint32(4, true);
-    const payload = new Uint8Array(exports.memory.buffer, result + 8, total - 8).slice();
+    const payload = new Uint8Array(
+      exports.memory.buffer,
+      result + HEADER_LEN,
+      total - HEADER_LEN,
+    ).slice();
     release(result, total);
     return Effect.succeed({ status, payload });
   });
@@ -670,7 +678,8 @@ const makeCall =
     Effect.gen(function* () {
       const loaded = yield* exports;
       const { status, payload } = yield* run(loaded, entry, encodeRequest(fields), secret);
-      if (status !== 0) return yield* fail(yield* decodeFailure(payload));
+      if (status === STATUS_FAILED) return yield* fail(yield* decodeFailure(payload));
+      if (status !== STATUS_OK) return yield* Effect.die("Unknown codecs result status.");
       return yield* decode(reader(payload)).pipe(
         Effect.ensuring(Effect.sync(() => (secret ? payload.fill(0) : undefined))),
       );

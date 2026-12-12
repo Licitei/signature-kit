@@ -1,11 +1,9 @@
-use core::hint::black_box;
-
 use signature_kit_crypto::aes::aes_cbc_decrypt;
 use signature_kit_crypto::des::des_ede3_cbc_decrypt;
 use signature_kit_crypto::hash::Hash;
 use signature_kit_crypto::kdf::{KdfBudget, Pkcs12Purpose, pbkdf2, pkcs12_kdf};
 use signature_kit_crypto::rc2::rc2_cbc_decrypt;
-use signature_kit_crypto::secret::SecretBytes;
+use signature_kit_crypto::secret::{SecretBytes, wipe};
 use signature_kit_der::{Class, Form, Oid, Tlv, oid};
 
 use crate::error::Error;
@@ -244,9 +242,4 @@ fn pbes2(
     )
     .map_err(Error::from_crypto)?;
     cipher.decrypt(key.expose(), &iv, ciphertext)
-}
-
-pub(crate) fn wipe(bytes: &mut [u8]) {
-    bytes.fill(0);
-    let _: &[u8] = black_box(&*bytes);
 }
