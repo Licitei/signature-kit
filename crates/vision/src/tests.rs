@@ -1,5 +1,6 @@
 use crate::db::scalar;
 use crate::resize::input_shape;
+use core::array;
 use core::hint::black_box;
 use std::env;
 use std::fs;
@@ -2149,5 +2150,77 @@ fn db_scores_deferred_background_and_retraced_collinear_edges() {
         let [a, b, c, d] = detected[0].quad;
         assert!((b - a).cross(d - a) > 0.0);
         assert!(((a + c) - (b + d)).len() < 0.001);
+    }
+}
+
+#[test]
+fn compact_stem_keeps_rgb_taps_and_zero_padding_across_odd_rows() {
+    let header = TestHeaderV2 {
+        input_h: 9,
+        input_w: 17,
+        input_c: 3,
+        num_orientations: 4,
+        ..graph_header(SKVM_MODEL_KIND_SIGN_SPOTTER_V1)
+    };
+    let mut weights = vec![0; 27];
+    weights[0] = 1;
+    weights[13] = 2;
+    weights[26] = 4;
+    let layers = [
+        TestLayerV2Builder {
+            kernel_h: 3,
+            kernel_w: 3,
+            stride_h: 2,
+            stride_w: 2,
+            bias: vec![0.0],
+            scales: vec![1.0],
+            weights,
+            ..TestLayerV2Builder::no_weights(5, 0, 3, 1, 0, 1, 0)
+        },
+        TestLayerV2Builder {
+            kernel_h: 1,
+            kernel_w: 9,
+            stride_h: 1,
+            stride_w: 1,
+            bias: vec![0.0],
+            scales: vec![1.0],
+            weights: vec![1; 9],
+            ..TestLayerV2Builder::no_weights(1, 0, 1, 1, 1, 0, 0)
+        },
+    ];
+    let bytes = build_skvm_v2_bytes(&header, &layers);
+    let model = SkvmModel::from_bytes_with_payloads::<false>(&bytes).unwrap();
+    let mut ws = model.create_workspace().unwrap();
+    assert!(ws.arena_len() < 9 * 17 * 8);
+    let mut chw = vec![1.0; 9 * 17 * 3];
+    chw[153..306].fill(-1.0);
+    let rgb = [255, 0, 255].repeat(9 * 17);
+    let rgba = [255, 0, 255, 0].repeat(9 * 17);
+    for (stride, pixels) in [(3, rgb), (4, rgba), (0, Vec::new())] {
+        let outputs = if stride == 0 {
+            model.forward_chw(9, 17, &chw, &mut ws)
+        } else {
+            model.forward_pixels(17, 9, stride, &pixels, &mut ws)
+        }
+        .unwrap();
+        let stem = outputs.tensor(1).unwrap();
+        assert_eq!(stem.shape(), [5, 9, 1]);
+        let mut values = stem.pixels();
+        let filtered = outputs.tensor(0).unwrap();
+        let mut sums = filtered.pixels();
+        for y in 0_usize..5 {
+            let row = array::from_fn::<_, 9, _>(|x| {
+                let left = f32::from(u8::from(x > 0 && y > 0));
+                let right = f32::from(u8::from(x < 8 && y < 4));
+                left - 2.0 + 4.0 * right
+            });
+            for (x, expected) in row.iter().enumerate() {
+                assert_eq!(values.next().unwrap(), &[*expected]);
+                let sum = row[x.saturating_sub(4)..x.saturating_add(5).min(9)]
+                    .iter()
+                    .sum::<f32>();
+                assert_eq!(sums.next().unwrap(), &[sum]);
+            }
+        }
     }
 }

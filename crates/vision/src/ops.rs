@@ -7,8 +7,7 @@ use crate::error::{VisionModelError, VisionModelErrorCode, VisionResult};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::gemm::fma_val;
 use crate::gemm::{
-    GemmI8RunSpec, GemmRunSpec, MR, NR, PackedGemmF32, PackedGemmI8, apply_epilogue_val, pad4,
-    pad16, run_gemm_f32_rows, run_gemm_i8_rows,
+    GemmRunSpec, MR, NR, PackedGemmF32, apply_epilogue_val, pad4, pad8, run_gemm_f32_rows,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -342,10 +341,8 @@ pub(crate) struct PwConvParams<'data> {
     pub(crate) out_h: usize,
     pub(crate) out_w: usize,
     pub(crate) packed_f32: &'data PackedGemmF32,
-    pub(crate) packed_i8: Option<&'data PackedGemmI8>,
     pub(crate) stride_h: usize,
     pub(crate) stride_w: usize,
-    pub(crate) use_int8_act: bool,
 }
 
 pub(crate) struct DenseConvParams<'data> {
@@ -373,7 +370,6 @@ pub(crate) struct DenseConvParams<'data> {
 struct Im2ColGroupSlice {
     in_c_offset: usize,
     in_per_group: usize,
-    k_per_tap_pad: usize,
 }
 
 pub(crate) struct GapParams {
@@ -721,7 +717,7 @@ pub(crate) fn pack_dw_f32(
     weights: &[i8],
     scales: &[f32],
 ) -> VisionResult<PackedDwF32> {
-    let c_pad = pad16(channels);
+    let c_pad = pad8(channels);
     let taps = kernel_h.saturating_mul(kernel_w);
     let total = taps.checked_mul(c_pad).ok_or_else(|| {
         VisionModelError::new(
@@ -786,11 +782,10 @@ fn finish_dw_pixel(
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-#[cfg_attr(not(target_arch = "wasm32"), inline)]
-fn fma_slice_vec4(dst: &mut [f32], src: &[f32], weight: &[f32]) {
-    for ((out_val, &in_val), &w_val) in dst.iter_mut().zip(src.iter()).zip(weight.iter()) {
-        *out_val += in_val * w_val;
+#[inline]
+fn accumulate_tap(dst: &mut [f32], src: &[f32], weight: &[f32]) {
+    for ((value, &sample), &coefficient) in dst.iter_mut().zip(src).zip(weight) {
+        *value += sample * coefficient;
     }
 }
 
@@ -986,56 +981,39 @@ fn run_dwconv3x3_interior_row(
     ) else {
         return;
     };
-    let ox_end = params
-        .in_w
-        .saturating_sub(2)
-        .checked_div(params.stride_w)
-        .unwrap_or(0)
-        .saturating_add(1)
-        .min(params.out_w);
-
-    for ox in 1..ox_end {
-        let ix0 = ox
-            .saturating_mul(params.stride_w)
-            .saturating_sub(params.pad_w);
-        if ix0.saturating_add(2) >= params.in_w {
-            continue;
-        }
-        let col_start = ix0.saturating_mul(c_pad);
-        let col_mid = col_start.saturating_add(c_pad);
-        let col_end = col_mid.saturating_add(c_pad);
-        let out_off = ox.saturating_mul(c_pad);
-        let Some(dst_px) = out_row.get_mut(out_off..out_off.saturating_add(c_pad)) else {
+    let first = params.stride_w.saturating_sub(1).saturating_mul(c_pad);
+    let step = params.stride_w.saturating_mul(c_pad);
+    let [top_rows, mid_rows, bottom_rows] = [in_r0, in_r1, in_r2].map(|row| {
+        row.get(first..)
+            .unwrap_or(&[])
+            .windows(c_pad.saturating_mul(3))
+            .step_by(step)
+    });
+    let pixels = out_row.chunks_exact_mut(c_pad).skip(1);
+    for (idx, (((dst, top), mid), bottom)) in pixels
+        .zip(top_rows)
+        .zip(mid_rows)
+        .zip(bottom_rows)
+        .enumerate()
+    {
+        let Some(active) = dst.get_mut(..active_len) else {
             continue;
         };
-        let Some(dst_act) = dst_px.get_mut(..active_len) else {
-            continue;
-        };
-        if let (Some(s0), Some(s1), Some(s2)) = (
-            in_r0.get(col_start..col_start.saturating_add(active_len)),
-            in_r0.get(col_mid..col_mid.saturating_add(active_len)),
-            in_r0.get(col_end..col_end.saturating_add(active_len)),
-        ) {
-            fma3_row_init(dst_act, bias_act, [s0, s1, s2], [w0, w1, w2]);
-        } else {
-            dst_act.copy_from_slice(bias_act);
+        let (left, remaining) = top.split_at(c_pad);
+        let (center, right) = remaining.split_at(c_pad);
+        fma3_row_init(active, bias_act, [left, center, right], [w0, w1, w2]);
+        for (src, weights) in [(mid, [w3, w4, w5]), (bottom, [w6, w7, w8])] {
+            let (a, rest) = src.split_at(c_pad);
+            let (b, c) = rest.split_at(c_pad);
+            fma3_row_slice(active, [a, b, c], weights);
         }
-        if let (Some(s0), Some(s1), Some(s2)) = (
-            in_r1.get(col_start..col_start.saturating_add(active_len)),
-            in_r1.get(col_mid..col_mid.saturating_add(active_len)),
-            in_r1.get(col_end..col_end.saturating_add(active_len)),
-        ) {
-            fma3_row_slice(dst_act, [s0, s1, s2], [w3, w4, w5]);
-        }
-        if let (Some(s0), Some(s1), Some(s2)) = (
-            in_r2.get(col_start..col_start.saturating_add(active_len)),
-            in_r2.get(col_mid..col_mid.saturating_add(active_len)),
-            in_r2.get(col_end..col_end.saturating_add(active_len)),
-        ) {
-            fma3_row_slice(dst_act, [s0, s1, s2], [w6, w7, w8]);
-        }
-        let res_px = res_row.and_then(|row| row.get(out_off..out_off.saturating_add(c_pad)));
-        finish_dw_pixel(dst_px, res_px, params.epilogue, params.channels);
+        let offset = idx.saturating_add(1).saturating_mul(c_pad);
+        finish_dw_pixel(
+            dst,
+            res_row.and_then(|row| row.get(offset..)),
+            params.epilogue,
+            params.channels,
+        );
     }
 }
 
@@ -1058,38 +1036,61 @@ fn convolve_dw_pixel_general(
     let base_y = oy.saturating_mul(params.stride_h);
     let base_x = ox.saturating_mul(params.stride_w);
 
+    let first = params.pad_w.saturating_sub(base_x).min(kw);
+    let x = base_x.saturating_sub(params.pad_w);
+    let len = kw
+        .saturating_sub(first)
+        .min(params.in_w.saturating_sub(x))
+        .saturating_mul(c_pad);
     for ky in 0..kh {
-        let row_padded = base_y.saturating_add(ky);
-        if row_padded < params.pad_h {
+        let Some(iy) = base_y.saturating_add(ky).checked_sub(params.pad_h) else {
             continue;
-        }
-        let iy = row_padded.saturating_sub(params.pad_h);
-        if iy >= params.in_h {
+        };
+        let in_off = iy
+            .saturating_mul(params.in_w)
+            .saturating_add(x)
+            .saturating_mul(c_pad);
+        let w_off = ky
+            .saturating_mul(kw)
+            .saturating_add(first)
+            .saturating_mul(c_pad);
+        let (Some(src), Some(weights)) = (
+            input.get(in_off..in_off.saturating_add(len)),
+            params.packed.weights.get(w_off..w_off.saturating_add(len)),
+        ) else {
             continue;
+        };
+        let mut inputs = src.chunks_exact(c_pad.saturating_mul(4));
+        let mut taps = weights.chunks_exact(c_pad.saturating_mul(4));
+        for pair in inputs.by_ref().zip(taps.by_ref()) {
+            let [pixels, filters] = <[_; 2]>::from(pair).map(|slice| {
+                let (a, tail) = slice.split_at(c_pad);
+                let (b, last) = tail.split_at(c_pad);
+                let (c, d) = last.split_at(c_pad);
+                [a, b, c, d]
+            });
+            let [a, b, c, d] = pixels;
+            let [wa, wb, wc, wd] = filters;
+            for ((((((((value, &v0), &w0), &v1), &w1), &v2), &w2), &v3), &w3) in out_px
+                .iter_mut()
+                .zip(a)
+                .zip(wa)
+                .zip(b)
+                .zip(wb)
+                .zip(c)
+                .zip(wc)
+                .zip(d)
+                .zip(wd)
+            {
+                *value = *value + v0 * w0 + v1 * w1 + v2 * w2 + v3 * w3;
+            }
         }
-        let in_row_base = iy.saturating_mul(params.in_w);
-        let k_row_base = ky.saturating_mul(kw);
-        for kx in 0..kw {
-            let col_padded = base_x.saturating_add(kx);
-            if col_padded < params.pad_w {
-                continue;
-            }
-            let ix = col_padded.saturating_sub(params.pad_w);
-            if ix >= params.in_w {
-                continue;
-            }
-            let in_off = in_row_base.saturating_add(ix).saturating_mul(c_pad);
-            let w_off = k_row_base.saturating_add(kx).saturating_mul(c_pad);
-            let (Some(in_px), Some(w_tap)) = (
-                input.get(in_off..in_off.saturating_add(c_pad)),
-                params
-                    .packed
-                    .weights
-                    .get(w_off..w_off.saturating_add(c_pad)),
-            ) else {
-                continue;
-            };
-            fma_slice_vec4(out_px, in_px, w_tap);
+        for (pixel, tap) in inputs
+            .remainder()
+            .chunks_exact(c_pad)
+            .zip(taps.remainder().chunks_exact(c_pad))
+        {
+            accumulate_tap(out_px, pixel, tap);
         }
     }
 
@@ -1166,29 +1167,9 @@ pub(crate) fn run_pwconv1x1_nhwc(
     residual: Option<&[f32]>,
     output: &mut [f32],
     gather_tile: &mut [f32],
-    i8_tile: &mut [i8],
     params: &PwConvParams<'_>,
 ) -> VisionResult<()> {
     let total_px = params.out_h.saturating_mul(params.out_w);
-    if params.use_int8_act
-        && params.stride_h == 1
-        && params.stride_w == 1
-        && let Some(packed_i8) = params.packed_i8
-    {
-        let i8_spec = GemmI8RunSpec {
-            bias_pad: params.bias_pad,
-            epilogue: params.epilogue,
-            in_c_pad: params.in_c_pad,
-            out_c_pad: params.out_c_pad,
-            out_channels: params.out_channels,
-            packed: packed_i8,
-            residual,
-        };
-        run_gemm_i8_rows(input, total_px, i8_tile, output, &i8_spec);
-        zero_nhwc_tail(output, params.out_channels, params.out_c_pad);
-        return verify_finite_nhwc(output);
-    }
-
     let gemm_spec = GemmRunSpec {
         bias_pad: params.bias_pad,
         epilogue: params.epilogue,
@@ -1259,45 +1240,56 @@ fn fill_im2col_pixel(
     grp: Im2ColGroupSlice,
     params: &DenseConvParams<'_>,
 ) {
-    dst_row.fill(0.0);
     let base_y = oy.saturating_mul(params.stride_h);
     let base_x = ox.saturating_mul(params.stride_w);
-    let copy_len = if params.groups == 1 {
-        params.in_c_pad
-    } else {
-        grp.in_per_group
-    };
-
-    for ky in 0..params.kernel_h {
-        let row_padded = base_y.saturating_add(ky);
-        if row_padded < params.pad_h {
+    let first = params.pad_w.saturating_sub(base_x).min(params.kernel_w);
+    let x = base_x.saturating_sub(params.pad_w);
+    let count = params
+        .kernel_w
+        .saturating_sub(first)
+        .min(params.in_w.saturating_sub(x));
+    let channels = grp.in_per_group;
+    let span = count.saturating_mul(channels);
+    let start = first.saturating_mul(channels);
+    let row_len = params.kernel_w.saturating_mul(channels);
+    if count != params.kernel_w
+        || base_y < params.pad_h
+        || base_y.saturating_add(params.kernel_h) > params.in_h.saturating_add(params.pad_h)
+    {
+        dst_row.fill(0.0);
+    }
+    for (ky, row) in dst_row
+        .chunks_exact_mut(row_len)
+        .take(params.kernel_h)
+        .enumerate()
+    {
+        let Some(iy) = base_y.saturating_add(ky).checked_sub(params.pad_h) else {
             continue;
-        }
-        let iy = row_padded.saturating_sub(params.pad_h);
-        if iy >= params.in_h {
+        };
+        let src_off = iy
+            .saturating_mul(params.in_w)
+            .saturating_add(x)
+            .saturating_mul(params.in_c_pad);
+        let (Some(src), Some(dst)) = (
+            input.get(src_off..),
+            row.get_mut(start..start.saturating_add(span)),
+        ) else {
             continue;
-        }
-        let in_row_base = iy.saturating_mul(params.in_w);
-        let tap_row = ky.saturating_mul(params.kernel_w);
-        for kx in 0..params.kernel_w {
-            let col_padded = base_x.saturating_add(kx);
-            if col_padded < params.pad_w {
-                continue;
+        };
+        if channels == params.in_c_pad {
+            if let Some(values) = src.get(..span) {
+                dst.copy_from_slice(values);
             }
-            let ix = col_padded.saturating_sub(params.pad_w);
-            if ix >= params.in_w {
-                continue;
-            }
-            let src_off = in_row_base
-                .saturating_add(ix)
-                .saturating_mul(params.in_c_pad)
-                .saturating_add(grp.in_c_offset);
-            let dst_off = tap_row.saturating_add(kx).saturating_mul(grp.k_per_tap_pad);
-            if let (Some(src), Some(dst)) = (
-                input.get(src_off..src_off.saturating_add(copy_len)),
-                dst_row.get_mut(dst_off..dst_off.saturating_add(copy_len)),
-            ) {
-                dst.copy_from_slice(src);
+        } else {
+            for (pixel, tap) in src
+                .chunks_exact(params.in_c_pad)
+                .zip(dst.chunks_exact_mut(channels))
+            {
+                if let Some(values) =
+                    pixel.get(grp.in_c_offset..grp.in_c_offset.saturating_add(channels))
+                {
+                    tap.copy_from_slice(values);
+                }
             }
         }
     }
@@ -1314,11 +1306,6 @@ pub(crate) fn run_conv_nhwc(
     let groups = params.groups.max(1);
     let in_per_group = params.in_channels.checked_div(groups).unwrap_or(0);
     let out_per_group = params.out_channels.checked_div(groups).unwrap_or(0);
-    let k_per_tap_pad = if groups == 1 {
-        pad16(in_per_group)
-    } else {
-        pad4(in_per_group)
-    };
     let k_pad = params.packed_f32.k_pad;
     let total_px = params.out_h.saturating_mul(params.out_w);
     let group_weight_stride = params
@@ -1368,7 +1355,6 @@ pub(crate) fn run_conv_nhwc(
                         Im2ColGroupSlice {
                             in_c_offset: in_c_off,
                             in_per_group,
-                            k_per_tap_pad,
                         },
                         params,
                     );
@@ -1845,7 +1831,7 @@ mod tests {
         let epilogues = test_epilogues();
 
         for &channels in &channel_counts {
-            let c_pad = pad16(channels);
+            let c_pad = pad8(channels);
             let mut weights = vec![0.0_f32; 9_usize.saturating_mul(c_pad)];
             for tap in 0..9_usize {
                 let base = tap.saturating_mul(c_pad);
@@ -1949,7 +1935,7 @@ mod tests {
     #[test]
     fn dwconv3x3_extreme_values_match_scalar_reference() {
         let extreme_c = 5_usize;
-        let extreme_pad = pad16(extreme_c);
+        let extreme_pad = pad8(extreme_c);
         let mut extreme_w = vec![0.0_f32; 9_usize.saturating_mul(extreme_pad)];
         for tap in 0..9_usize {
             let base = tap.saturating_mul(extreme_pad);

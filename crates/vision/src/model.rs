@@ -7,8 +7,8 @@ use crate::db::INVALID;
 use crate::decode::{DecodeOptions, InferenceOutput, decode_detections, decode_orientation};
 use crate::error::{VisionModelError, VisionModelErrorCode, VisionResult};
 use crate::gemm::{
-    MR, PackGemmSpec, PackedGemmF32, PackedGemmI8, pack_gemm_f32, pack_gemm_i8_nr8_k4, pad4, pad8,
-    pad16,
+    GemmI8RunSpec, MR, PackGemmSpec, PackedGemmF32, PackedGemmI8, pack_gemm_f32,
+    pack_gemm_i8_nr8_k4, pad4, pad8, run_gemm_i8_rows,
 };
 use crate::ops::{
     Activation, ChannelMulMode, ChannelMulParams, ConcatParams, DenseConvParams, DwConvParams,
@@ -16,7 +16,7 @@ use crate::ops::{
     SlotMeta, SplitArena, SplitArenaRequest, ceil_div, chw_to_nhwc_into, conv_out_dim, nhwc_to_chw,
     pack_dw_f32, run_channel_mul_nhwc, run_concat_nhwc, run_conv_nhwc, run_ctc_greedy_nhwc,
     run_dwconv_nhwc, run_gap_linear_nhwc, run_gap_nhwc, run_pwconv1x1_nhwc,
-    run_upsample_nearest2x_nhwc, split_arena_mut, upsample_add, verify_finite_nhwc,
+    run_upsample_nearest2x_nhwc, split_arena_mut, upsample_add, verify_finite_nhwc, zero_nhwc_tail,
 };
 use crate::resize::{ResizeToNhwcParams, input_shape, resize_interleaved_to_nhwc_into};
 
@@ -120,11 +120,9 @@ pub struct RawForwardOutput {
 #[derive(Clone, Debug)]
 enum PackedLayerWeights {
     Dw(PackedDwF32),
-    Gemm {
-        f32_packed: PackedGemmF32,
-        i8_packed: Option<PackedGemmI8>,
-    },
+    Gemm(PackedGemmF32),
     None,
+    Quantized(PackedGemmI8),
 }
 
 #[derive(Clone, Debug)]
@@ -186,7 +184,7 @@ impl SkvmModel {
                 "model input width exceeds addressable range",
             )
         })?;
-        self.plan_workspace(in_h, in_w, &mut workspace)?;
+        let _stride = self.plan_workspace(in_h, in_w, &mut workspace)?;
         Ok(workspace)
     }
 
@@ -284,8 +282,7 @@ impl SkvmModel {
         })?;
 
         let (dst_h, dst_w) = input_shape(self.header.model_kind, src_h, src_w, max_h, max_w)?;
-        self.plan_workspace(dst_h, dst_w, workspace)?;
-        let c_pad = pad16(in_channels);
+        let c_pad = self.plan_workspace(dst_h, dst_w, workspace)?;
         let in_len = dst_h.saturating_mul(dst_w).saturating_mul(c_pad);
         let main_buf = workspace
             .slots
@@ -332,6 +329,12 @@ impl SkvmModel {
     /// or `VisionModelErrorCode::UnsupportedFormat` on unsupported magic, version, model kind, or op code.
     #[inline]
     pub fn from_bytes(bytes: &[u8]) -> VisionResult<Self> {
+        Self::from_bytes_with_payloads::<true>(bytes)
+    }
+
+    pub(crate) fn from_bytes_with_payloads<const RETAIN_PAYLOADS: bool>(
+        bytes: &[u8],
+    ) -> VisionResult<Self> {
         let min_len = HEADER_SIZE.saturating_add(SHA256_SIZE);
         if bytes.len() < min_len {
             return Err(VisionModelError::new(
@@ -389,8 +392,13 @@ impl SkvmModel {
         let mut packed = Vec::with_capacity(num_layers);
         for idx in 0..num_layers {
             let offset = HEADER_SIZE.saturating_add(idx.saturating_mul(desc_size));
-            let layer = parse_layer(body, offset, table_end, header.version, num_slots)?;
+            let mut layer = parse_layer(body, offset, table_end, header.version, num_slots)?;
             let packed_layer = pack_layer(&layer)?;
+            if !RETAIN_PAYLOADS {
+                layer.weights = Vec::new();
+                layer.scales = Vec::new();
+                layer.bias = Vec::new();
+            }
             layers.push(layer);
             packed.push(packed_layer);
         }
@@ -554,7 +562,7 @@ impl SkvmModel {
         in_h: usize,
         in_w: usize,
         workspace: &mut InferenceWorkspace,
-    ) -> VisionResult<()> {
+    ) -> VisionResult<usize> {
         let in_channels = usize::try_from(self.header.input_channels).map_err(|_err| {
             VisionModelError::new(
                 VisionModelErrorCode::ModelCorrupt,
@@ -567,9 +575,21 @@ impl SkvmModel {
         let mut pong = num_slots;
         let mut shapes = [None; 16];
 
+        let compact = matches!(self.layers.as_slice(), [stem, next, ..]
+            if stem.op == LayerOp::Conv3x3
+                && !stem.residual
+                && next.op == LayerOp::DwConv3x3
+                && next.input_slot == stem.output_slot
+                && !next.residual
+                && next.output_slot == SLOT_MAIN);
+        let input_stride = if compact {
+            in_channels
+        } else {
+            pad8(in_channels)
+        };
         let main_len = in_h
             .checked_mul(in_w)
-            .and_then(|area| area.checked_mul(pad16(in_channels)))
+            .and_then(|area| area.checked_mul(input_stride))
             .ok_or_else(|| {
                 VisionModelError::new(
                     VisionModelErrorCode::InferenceFailed,
@@ -583,7 +603,7 @@ impl SkvmModel {
             *shape = Some((in_channels, in_h, in_w));
         }
 
-        let mut gather_cap = pad16(in_channels);
+        let mut gather_cap = 0_usize;
         let mut i8_cap = 0_usize;
 
         for (layer, packed) in self.layers.iter().zip(self.packed.iter()) {
@@ -601,7 +621,7 @@ impl SkvmModel {
             let (out_c, out_h, out_w) = compute_layer_output_shape(layer, cur_c, cur_h, cur_w)?;
             let out_len = out_h
                 .checked_mul(out_w)
-                .and_then(|area| area.checked_mul(pad16(out_c)))
+                .and_then(|area| area.checked_mul(pad8(out_c)))
                 .ok_or_else(|| {
                     VisionModelError::new(
                         VisionModelErrorCode::InferenceFailed,
@@ -641,20 +661,29 @@ impl SkvmModel {
                 *shape = Some((out_c, out_h, out_w));
             }
 
-            if let PackedLayerWeights::Gemm {
-                f32_packed,
-                i8_packed,
-            } = &packed.weights
-            {
-                let tile_need = MR.saturating_mul(f32_packed.k_pad);
-                gather_cap = gather_cap.max(tile_need).max(pad16(cur_c));
-                if let Some(i8_p) = i8_packed {
-                    i8_cap = i8_cap.max(i8_p.k_blocks4.saturating_mul(4));
+            match &packed.weights {
+                PackedLayerWeights::Gemm(weights) => {
+                    let rows = if layer.op == LayerOp::GapLinear {
+                        1
+                    } else if layer.op == LayerOp::PwConv1x1
+                        && layer.stride == 1
+                        && layer.stride_w == 1
+                    {
+                        0
+                    } else {
+                        MR
+                    };
+                    gather_cap = gather_cap.max(rows.saturating_mul(weights.k_pad));
                 }
+                PackedLayerWeights::Quantized(weights) => {
+                    i8_cap = i8_cap.max(weights.k_blocks4.saturating_mul(4));
+                }
+                PackedLayerWeights::Dw(_) | PackedLayerWeights::None => {}
             }
         }
 
-        workspace.configure(num_slots, &caps, gather_cap, i8_cap)
+        workspace.configure(num_slots, &caps, gather_cap, i8_cap)?;
+        Ok(input_stride)
     }
 
     fn run_graph_from_chw(
@@ -689,8 +718,7 @@ impl SkvmModel {
             ));
         }
 
-        self.plan_workspace(height, width, workspace)?;
-        let c_pad = pad16(in_channels);
+        let c_pad = self.plan_workspace(height, width, workspace)?;
         let in_len = height.saturating_mul(width).saturating_mul(c_pad);
         let main_buf = workspace
             .slots
@@ -970,6 +998,7 @@ fn expected_weight_count(spec: LayerShapeSpec) -> VisionResult<Option<usize>> {
         LayerOp::PwConv1x1 => {
             if spec.in_c == 0
                 || spec.out_c == 0
+                || spec.groups != 1
                 || spec.kernel_h != 1
                 || spec.kernel_w != 1
                 || spec.stride_h == 0
@@ -994,7 +1023,7 @@ fn expected_weight_count(spec: LayerShapeSpec) -> VisionResult<Option<usize>> {
             Ok(Some(count))
         }
         LayerOp::GapLinear => {
-            if spec.in_c == 0 || spec.out_c == 0 {
+            if spec.in_c == 0 || spec.out_c == 0 || spec.groups != 1 {
                 return Err(VisionModelError::new(
                     VisionModelErrorCode::ModelCorrupt,
                     "invalid gap_linear layer parameters",
@@ -1263,7 +1292,7 @@ fn pack_layer(layer: &SkvmLayer) -> VisionResult<PackedLayer> {
         has_affine,
     };
     let out_c = usize::from(layer.out_channels);
-    let mut bias_pad = vec![0.0_f32; pad16(out_c)];
+    let mut bias_pad = vec![0.0_f32; pad8(out_c)];
     for (dst, &src) in bias_pad.iter_mut().zip(layer.bias.iter()) {
         *dst = src;
     }
@@ -1292,15 +1321,14 @@ fn pack_layer(layer: &SkvmLayer) -> VisionResult<PackedLayer> {
                 scales: &layer.scales,
                 weights: &layer.weights,
             };
-            let f32_packed = pack_gemm_f32(&spec)?;
-            let i8_packed = if layer.uses_int8_act() && layer.op == LayerOp::PwConv1x1 {
-                Some(pack_gemm_i8_nr8_k4(&spec)?)
+            if layer.uses_int8_act()
+                && layer.op == LayerOp::PwConv1x1
+                && layer.stride == 1
+                && layer.stride_w == 1
+            {
+                PackedLayerWeights::Quantized(pack_gemm_i8_nr8_k4(&spec)?)
             } else {
-                None
-            };
-            PackedLayerWeights::Gemm {
-                f32_packed,
-                i8_packed,
+                PackedLayerWeights::Gemm(pack_gemm_f32(&spec)?)
             }
         }
         LayerOp::HeadDecode
@@ -1447,7 +1475,7 @@ fn execute_layer(
 
     let (out_c, out_h, out_w) =
         compute_layer_output_shape(layer, in_meta.channels, in_meta.height, in_meta.width)?;
-    let out_c_pad = pad16(out_c);
+    let out_c_pad = pad8(out_c);
     let out_len = out_h.saturating_mul(out_w).saturating_mul(out_c_pad);
 
     let aux_meta = if matches!(
@@ -1564,18 +1592,31 @@ fn dispatch_conv_op(
                 stride_w: usize::from(layer.stride_w),
             },
         ),
-        (
-            LayerOp::PwConv1x1,
-            PackedLayerWeights::Gemm {
-                f32_packed,
-                i8_packed,
-            },
-        ) => run_pwconv1x1_nhwc(
+        (LayerOp::PwConv1x1, PackedLayerWeights::Quantized(weights)) => {
+            let spec = GemmI8RunSpec {
+                bias_pad: &packed.bias_pad,
+                epilogue: packed.epilogue,
+                in_c_pad: in_meta.c_pad,
+                out_c_pad: out_meta.c_pad,
+                out_channels: out_meta.channels,
+                packed: weights,
+                residual: split.res,
+            };
+            run_gemm_i8_rows(
+                split.input,
+                out_meta.height.saturating_mul(out_meta.width),
+                i8_tile,
+                split.dst,
+                &spec,
+            );
+            zero_nhwc_tail(split.dst, out_meta.channels, out_meta.c_pad);
+            verify_finite_nhwc(split.dst)
+        }
+        (LayerOp::PwConv1x1, PackedLayerWeights::Gemm(f32_packed)) => run_pwconv1x1_nhwc(
             split.input,
             split.res,
             split.dst,
             gather_tile,
-            i8_tile,
             &PwConvParams {
                 bias_pad: &packed.bias_pad,
                 epilogue: packed.epilogue,
@@ -1586,13 +1627,11 @@ fn dispatch_conv_op(
                 out_h: out_meta.height,
                 out_w: out_meta.width,
                 packed_f32: f32_packed,
-                packed_i8: i8_packed.as_ref(),
                 stride_h: usize::from(layer.stride),
                 stride_w: usize::from(layer.stride_w),
-                use_int8_act: layer.uses_int8_act(),
             },
         ),
-        (LayerOp::Conv3x3, PackedLayerWeights::Gemm { f32_packed, .. }) => run_conv_nhwc(
+        (LayerOp::Conv3x3, PackedLayerWeights::Gemm(f32_packed)) => run_conv_nhwc(
             split.input,
             split.res,
             split.dst,
@@ -1618,7 +1657,7 @@ fn dispatch_conv_op(
                 stride_w: usize::from(layer.stride_w),
             },
         ),
-        (LayerOp::GapLinear, PackedLayerWeights::Gemm { f32_packed, .. }) => run_gap_linear_nhwc(
+        (LayerOp::GapLinear, PackedLayerWeights::Gemm(f32_packed)) => run_gap_linear_nhwc(
             split.input,
             split.res,
             split.dst,

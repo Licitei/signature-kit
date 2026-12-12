@@ -89,6 +89,11 @@ pub struct DbScratch {
 }
 
 impl DbScratch {
+    #[cfg(feature = "wasm")]
+    pub(crate) const fn capacity(&self) -> usize {
+        self.mask.len()
+    }
+
     /// # Errors
     /// Rejects incompatible logits, invalid thresholds or exhausted scratch space.
     #[inline]

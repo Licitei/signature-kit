@@ -105,8 +105,17 @@ impl VisionState {
         let features = model
             .forward_pixels(width, height, 1, image, &mut self.workspace)?
             .tensor(0)?;
-        if self.db.is_none() {
-            self.db = Some(DbScratch::new(1024 * 1024)?);
+        let map_size = features
+            .width
+            .saturating_mul(features.height)
+            .saturating_mul(4)
+            .min(1024 * 1024);
+        if self
+            .db
+            .as_ref()
+            .is_none_or(|scratch| scratch.capacity() < map_size)
+        {
+            self.db = Some(DbScratch::new(map_size)?);
         }
         let candidates = self
             .db
@@ -349,7 +358,7 @@ pub extern "C" fn vision_load(ptr_buf: *const u8, len: u32) -> i32 {
     let Some(bytes) = uploaded(&buffers, ptr_buf, len) else {
         return INVALID.code().as_abi_code();
     };
-    let model = match SkvmModel::from_bytes(bytes) {
+    let model = match SkvmModel::from_bytes_with_payloads::<false>(bytes) {
         Ok(loaded) => loaded,
         Err(err) => return err.code().as_abi_code(),
     };
