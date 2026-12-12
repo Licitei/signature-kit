@@ -3,11 +3,7 @@
     reason = "the C ABI boundary hands raw pointers across the WebAssembly import surface"
 )]
 
-use alloc::alloc::{alloc, dealloc};
-use alloc::collections::BTreeMap;
-use core::alloc::Layout;
 use core::ptr;
-use core::slice;
 use std::sync::Mutex;
 
 use crate::db::{CAPACITY, INVALID};
@@ -16,17 +12,25 @@ use crate::error::VisionModelErrorCode;
 use crate::model::SkvmModel;
 use crate::ops::InferenceWorkspace;
 use crate::{
-    DbScratch, Point, Quad, SKVM_MODEL_KIND_OCR_DET_V1, SKVM_MODEL_KIND_OCR_REC_V1,
+    ALIGN_BYTES, DbScratch, Point, Quad, SKVM_MODEL_KIND_OCR_DET_V1, SKVM_MODEL_KIND_OCR_REC_V1,
     SKVM_MODEL_KIND_SIGN_SPOTTER_V1, VisionModelError, VisionResult, crop_line, order_lines,
 };
 
 static STATE: Mutex<VisionState> = Mutex::new(VisionState::new());
+static UPLOADS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+#[derive(Clone, Copy)]
+enum Inference {
+    Db,
+    Ocr(i32),
+    Page,
+}
 
 struct VisionState {
     crop: Vec<f32>,
     db: Option<DbScratch>,
     last_result: Vec<u8>,
-    models: BTreeMap<i32, SkvmModel>,
+    models: Vec<(i32, SkvmModel)>,
     next_handle: i32,
     tokens: Vec<CtcToken>,
     workspace: InferenceWorkspace,
@@ -38,7 +42,7 @@ impl VisionState {
             crop: Vec::new(),
             db: None,
             last_result: Vec::new(),
-            models: BTreeMap::new(),
+            models: Vec::new(),
             next_handle: 1,
             tokens: Vec::new(),
             workspace: InferenceWorkspace::empty(),
@@ -48,16 +52,23 @@ impl VisionState {
     fn run(
         &mut self,
         handle: i32,
-        rec: Option<i32>,
+        mode: Inference,
         size: [u16; 2],
         image: &[u8],
     ) -> VisionResult<()> {
         let missing =
             || VisionModelError::new(VisionModelErrorCode::ModelNotLoaded, "unknown model handle");
-        let model = self.models.get(&handle).ok_or_else(missing)?;
+        let lookup = |id| {
+            self.models
+                .iter()
+                .find(|(key, _)| *key == id)
+                .map(|(_, model)| model)
+                .ok_or_else(missing)
+        };
+        let model = lookup(handle)?;
         let [width, height] = size.map(u32::from);
         let result = &mut self.last_result;
-        let Some(rec_handle) = rec else {
+        if matches!(mode, Inference::Page) {
             if model.header().model_kind != SKVM_MODEL_KIND_SIGN_SPOTTER_V1 {
                 return Err(INVALID);
             }
@@ -75,18 +86,21 @@ impl VisionState {
                 }
             }
             return Ok(());
-        };
+        }
         if model.header().model_kind != SKVM_MODEL_KIND_OCR_DET_V1 {
             return Err(INVALID);
         }
-        let recognition = if rec_handle == 0_i32 {
-            None
-        } else {
-            let loaded = self.models.get(&rec_handle).ok_or_else(missing)?;
+        let recognition = if let Inference::Ocr(rec_handle) = mode {
+            if rec_handle <= 0_i32 {
+                return Err(INVALID);
+            }
+            let loaded = lookup(rec_handle)?;
             if loaded.header().model_kind != SKVM_MODEL_KIND_OCR_REC_V1 {
                 return Err(INVALID);
             }
             Some(loaded)
+        } else {
+            None
         };
         let features = model
             .forward_pixels(width, height, 1, image, &mut self.workspace)?
@@ -151,9 +165,22 @@ fn push_quad(out: &mut Vec<u8>, quad: Quad) {
     }
 }
 
-unsafe fn run_image(
+fn aligned(buffer: &[u8]) -> Option<&[u8]> {
+    buffer.get(buffer.as_ptr().align_offset(ALIGN_BYTES)..)
+}
+
+fn uploaded(buffers: &[Vec<u8>], address: *const u8, len: u32) -> Option<&[u8]> {
+    let size = usize::try_from(len).ok()?;
+    buffers
+        .iter()
+        .filter_map(|buf| aligned(buf))
+        .find(|buf| buf.as_ptr() == address)?
+        .get(..size)
+}
+
+fn run_image(
     handle: i32,
-    rec: Option<i32>,
+    mode: Inference,
     width: u16,
     height: u16,
     ptr_buf: *const u8,
@@ -163,15 +190,16 @@ unsafe fn run_image(
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
     state.last_result.clear();
-    let Ok(size) = usize::try_from(len) else {
+    let Ok(buffers) = UPLOADS.lock() else {
         return INVALID.code().as_abi_code();
     };
-    if ptr_buf.is_null() || size == 0 || isize::try_from(size).is_err() {
+    let Some(image) = uploaded(&buffers, ptr_buf, len) else {
+        return INVALID.code().as_abi_code();
+    };
+    if len == 0 {
         return INVALID.code().as_abi_code();
     }
-    // SAFETY: The ABI caller owns this readable buffer for the call.
-    let image = unsafe { slice::from_raw_parts(ptr_buf, size) };
-    match state.run(handle, rec, [width, height], image) {
+    match state.run(handle, mode, [width, height], image) {
         Ok(()) => 0,
         Err(err) => {
             state.last_result.clear();
@@ -180,41 +208,33 @@ unsafe fn run_image(
     }
 }
 
-/// # Safety
-/// The input must remain readable for len bytes and disjoint from the result buffer.
 #[unsafe(no_mangle)]
 #[must_use]
-pub unsafe extern "C" fn vision_page_rgba(
+pub extern "C" fn vision_page_rgba(
     handle: i32,
     width: u16,
     height: u16,
     rgba: *const u8,
     len: u32,
 ) -> i32 {
-    // SAFETY: The input lifetime and length are guaranteed by the caller.
-    unsafe { run_image(handle, None, width, height, rgba, len) }
+    run_image(handle, Inference::Page, width, height, rgba, len)
 }
 
-/// # Safety
-/// The input must remain readable for len bytes and disjoint from the result buffer.
 #[unsafe(no_mangle)]
 #[must_use]
-pub unsafe extern "C" fn vision_db_gray(
+pub extern "C" fn vision_db_gray(
     handle: i32,
     width: u16,
     height: u16,
     gray: *const u8,
     len: u32,
 ) -> i32 {
-    // SAFETY: The input lifetime and length are guaranteed by the caller.
-    unsafe { run_image(handle, Some(0), width, height, gray, len) }
+    run_image(handle, Inference::Db, width, height, gray, len)
 }
 
-/// # Safety
-/// The input must remain readable for len bytes and disjoint from the result buffer.
 #[unsafe(no_mangle)]
 #[must_use]
-pub unsafe extern "C" fn vision_ocr_gray(
+pub extern "C" fn vision_ocr_gray(
     handle: i32,
     rec: i32,
     width: u16,
@@ -222,11 +242,7 @@ pub unsafe extern "C" fn vision_ocr_gray(
     gray: *const u8,
     len: u32,
 ) -> i32 {
-    if rec <= 0_i32 {
-        return INVALID.code().as_abi_code();
-    }
-    // SAFETY: The input lifetime and length are guaranteed by the caller.
-    unsafe { run_image(handle, Some(rec), width, height, gray, len) }
+    run_image(handle, Inference::Ocr(rec), width, height, gray, len)
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -293,57 +309,51 @@ pub extern "C" fn vision_alloc(len: u32) -> *mut u8 {
     let Ok(size) = usize::try_from(len) else {
         return ptr::null_mut();
     };
-    if size == 0 {
+    let mut buffer = Vec::<u8>::new();
+    if size == 0
+        || buffer
+            .try_reserve_exact(size.saturating_add(ALIGN_BYTES.saturating_sub(1)))
+            .is_err()
+    {
         return ptr::null_mut();
     }
-    let Ok(layout) = Layout::from_size_align(size, 16) else {
+    let Ok(mut buffers) = UPLOADS.lock() else {
         return ptr::null_mut();
     };
-    // SAFETY: `size` is non-zero and `layout` is a valid 16-byte aligned layout.
-    unsafe { alloc(layout) }
+    let start = buffer.as_ptr().align_offset(ALIGN_BYTES);
+    buffer.resize(start.saturating_add(size), 0);
+    let address = buffer.as_mut_ptr().wrapping_add(start);
+    buffers.push(buffer);
+    address
 }
 
-/// # Safety
-///
-/// `ptr_buf` must be null or a pointer previously returned by `vision_alloc` with the exact same `len`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn vision_dealloc(ptr_buf: *mut u8, len: u32) {
-    if ptr_buf.is_null() {
-        return;
-    }
-    let Ok(size) = usize::try_from(len) else {
-        return;
-    };
-    if size == 0 {
-        return;
-    }
-    if let Ok(layout) = Layout::from_size_align(size, 16) {
-        // SAFETY: `ptr_buf` was allocated with `vision_alloc(len)` using the same 16-byte aligned layout.
-        unsafe { dealloc(ptr_buf, layout) };
+pub extern "C" fn vision_dealloc(ptr_buf: *mut u8, len: u32) {
+    if let Ok(mut buffers) = UPLOADS.lock()
+        && let Some(index) = buffers.iter().position(|buf| {
+            aligned(buf).is_some_and(|bytes| {
+                ptr::eq(bytes.as_ptr(), ptr_buf) && u32::try_from(bytes.len()) == Ok(len)
+            })
+        })
+    {
+        drop(buffers.swap_remove(index));
     }
 }
 
-/// # Safety
-///
-/// `ptr_buf` must be valid for reads of `len` bytes for the duration of this call.
 #[unsafe(no_mangle)]
 #[must_use]
-pub unsafe extern "C" fn vision_load(ptr_buf: *const u8, len: u32) -> i32 {
-    if ptr_buf.is_null() {
-        return VisionModelErrorCode::InvalidInput.as_abi_code();
-    }
-    let Ok(size) = usize::try_from(len) else {
-        return VisionModelErrorCode::InvalidInput.as_abi_code();
+pub extern "C" fn vision_load(ptr_buf: *const u8, len: u32) -> i32 {
+    let Ok(buffers) = UPLOADS.lock() else {
+        return INVALID.code().as_abi_code();
     };
-    if size == 0 {
-        return VisionModelErrorCode::ModelCorrupt.as_abi_code();
-    }
-    // SAFETY: Caller guarantees `ptr_buf` is valid for reads of `size` bytes.
-    let bytes = unsafe { slice::from_raw_parts(ptr_buf, size) };
+    let Some(bytes) = uploaded(&buffers, ptr_buf, len) else {
+        return INVALID.code().as_abi_code();
+    };
     let model = match SkvmModel::from_bytes(bytes) {
         Ok(loaded) => loaded,
         Err(err) => return err.code().as_abi_code(),
     };
+    drop(buffers);
     let Ok(mut state) = STATE.lock() else {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
@@ -352,7 +362,7 @@ pub unsafe extern "C" fn vision_load(ptr_buf: *const u8, len: u32) -> i32 {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
     state.next_handle = next;
-    drop(state.models.insert(handle, model));
+    state.models.push((handle, model));
     handle
 }
 
@@ -362,26 +372,23 @@ pub extern "C" fn vision_free(handle: i32) -> i32 {
     let Ok(mut state) = STATE.lock() else {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
-    if state.models.remove(&handle).is_some() {
-        if state.models.is_empty() {
-            let next_handle = state.next_handle;
-            *state = VisionState {
-                next_handle,
-                ..VisionState::new()
-            };
-        }
-        0
-    } else {
-        VisionModelErrorCode::ModelNotLoaded.as_abi_code()
+    let Some(index) = state.models.iter().position(|(id, _)| *id == handle) else {
+        return VisionModelErrorCode::ModelNotLoaded.as_abi_code();
+    };
+    drop(state.models.swap_remove(index));
+    if state.models.is_empty() {
+        let next_handle = state.next_handle;
+        *state = VisionState {
+            next_handle,
+            ..VisionState::new()
+        };
     }
+    0
 }
 
-/// # Safety
-///
-/// `rgba_ptr` must be valid for reads of `rgba_len` bytes for the duration of this call.
 #[unsafe(no_mangle)]
 #[must_use]
-pub unsafe extern "C" fn vision_infer_rgba(
+pub extern "C" fn vision_infer_rgba(
     handle: i32,
     width: u32,
     height: u32,
@@ -391,11 +398,15 @@ pub unsafe extern "C" fn vision_infer_rgba(
     iou_threshold_milli: u32,
     max_detections: u32,
 ) -> i32 {
-    if rgba_ptr.is_null() {
-        return VisionModelErrorCode::InvalidInput.as_abi_code();
-    }
-    let Ok(size) = usize::try_from(rgba_len) else {
-        return VisionModelErrorCode::InvalidInput.as_abi_code();
+    let Ok(mut state) = STATE.lock() else {
+        return VisionModelErrorCode::InferenceFailed.as_abi_code();
+    };
+    state.last_result.clear();
+    let Ok(buffers) = UPLOADS.lock() else {
+        return INVALID.code().as_abi_code();
+    };
+    let Some(rgba) = uploaded(&buffers, rgba_ptr, rgba_len) else {
+        return INVALID.code().as_abi_code();
     };
     let Ok(max_det) = usize::try_from(max_detections) else {
         return VisionModelErrorCode::InvalidInput.as_abi_code();
@@ -411,19 +422,13 @@ pub unsafe extern "C" fn vision_infer_rgba(
         f32::from(iou_u16) / 1000.0,
         max_det,
     );
-    // SAFETY: Caller guarantees `rgba_ptr` is valid for reads of `size` bytes.
-    let rgba = unsafe { slice::from_raw_parts(rgba_ptr, size) };
-
-    let Ok(mut state) = STATE.lock() else {
-        return VisionModelErrorCode::InferenceFailed.as_abi_code();
-    };
     let VisionState {
         models,
         workspace,
         last_result: encoded,
         ..
     } = &mut *state;
-    let Some(entry) = models.get(&handle) else {
+    let Some((_, entry)) = models.iter().find(|(id, _)| *id == handle) else {
         return VisionModelErrorCode::ModelNotLoaded.as_abi_code();
     };
     let output = match entry.infer_rgba_with_workspace(width, height, rgba, options, workspace) {
@@ -434,7 +439,6 @@ pub unsafe extern "C" fn vision_infer_rgba(
     let Ok(det_count) = u32::try_from(output.detections.len()) else {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
-    encoded.clear();
     encoded.extend_from_slice(&u32::from(output.orientation.degrees()).to_le_bytes());
     encoded.extend_from_slice(&output.orientation_confidence.to_le_bytes());
     encoded.extend_from_slice(&det_count.to_le_bytes());

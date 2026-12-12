@@ -21,3 +21,15 @@ Upload inputs through `vision_alloc`, then release them through `vision_dealloc`
 | `vision_ocr_gray(det, rec, width, height, ptr, len)` | Same as DB with a token list and word list appended to each line. Each list starts with its integer count. Each token contains integer class and timestep followed by confidence. Each word contains a quad. |
 
 Gray input uses one byte per pixel. A quad contains four source-pixel coordinate pairs in TL, TR, BR, BL order. The detector and recognizer return logits in slot 0. The detector emits four subpixel channels at stride four. The recognizer uses a 48-pixel-high crop with horizontal stride four, class 0 for CTC blank and class 1 for space. Use the model's ordered charset to convert classes to text.
+
+## Offline verification
+
+The canonical export directory must contain the three SKVM models, source pixels, interpreter tensors, charset, expected text and quads. The Rust comparison uses `~/.cache/signature-kit-ml/artifacts/canonical`. Run the ABI suite against a built module with an explicit export directory.
+
+```sh
+cargo test --release -p signature-kit-vision canonical_artifacts -- --ignored --nocapture
+cargo build -p signature-kit-vision --release --target wasm32-unknown-unknown --features wasm --locked
+node crates/vision/verify-abi.mjs target/wasm32-unknown-unknown/release/signature_kit_vision.wasm "$HOME/.cache/signature-kit-ml/artifacts/canonical"
+```
+
+Each input pointer must be the start of a live upload from `vision_alloc`. The length can be shorter than the allocation for reads. Deallocation requires the original length. An invalid range returns `-3` and a failed inference clears the result.

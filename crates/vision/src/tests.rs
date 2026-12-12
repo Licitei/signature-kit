@@ -902,14 +902,8 @@ fn wasm_c_abi_round_trip() {
     unsafe {
         copy_nonoverlapping(model_bytes.as_ptr(), ptr_buf, model_bytes.len());
     };
-    #[expect(unsafe_code, reason = "test loads model through C ABI")]
-    // SAFETY: `ptr_buf` holds `len_u32` valid initialized bytes.
-    let handle = unsafe { vision_load(ptr_buf, len_u32) };
-    #[expect(unsafe_code, reason = "test releases C ABI buffer")]
-    // SAFETY: `ptr_buf` was allocated by `vision_alloc(len_u32)`.
-    unsafe {
-        vision_dealloc(ptr_buf, len_u32);
-    };
+    let handle = vision_load(ptr_buf, len_u32);
+    vision_dealloc(ptr_buf, len_u32);
     assert!(handle >= 1_i32);
 
     let mut rgba = vec![255_u8; 8 * 8 * 4];
@@ -928,14 +922,8 @@ fn wasm_c_abi_round_trip() {
     unsafe {
         copy_nonoverlapping(rgba.as_ptr(), rgba_ptr, rgba.len());
     };
-    #[expect(unsafe_code, reason = "test runs C ABI inference")]
-    // SAFETY: `rgba_ptr` holds `rgba_len` valid initialized bytes.
-    let status = unsafe { vision_infer_rgba(handle, 8, 8, rgba_ptr, rgba_len, 350, 450, 64) };
-    #[expect(unsafe_code, reason = "test releases C ABI rgba buffer")]
-    // SAFETY: `rgba_ptr` was allocated by `vision_alloc(rgba_len)`.
-    unsafe {
-        vision_dealloc(rgba_ptr, rgba_len);
-    };
+    let status = vision_infer_rgba(handle, 8, 8, rgba_ptr, rgba_len, 350, 450, 64);
+    vision_dealloc(rgba_ptr, rgba_len);
     assert_eq!(status, 0_i32);
 
     let res_len = usize::try_from(vision_result_len()).unwrap();
@@ -1936,4 +1924,230 @@ fn mutual_neighbors_skew_rows_and_column_order() {
     let mut row = [line(85.0, 0.0, 30.0, 0.0), line(20.0, 4.0, 30.0, 0.0)];
     let (sorted_row, _row_angle) = order_lines(&mut row, [200, 140], 0.4).unwrap();
     assert_eq!(sorted_row[0].quad[0], Point(20.0, 4.0));
+}
+
+#[test]
+fn bilinear_slot_aliases_shapes_and_truncation() {
+    let mut hdr = graph_header(SKVM_MODEL_KIND_OCR_DET_V1);
+    let mut ws = crate::InferenceWorkspace::empty();
+    let build = |output, aux| {
+        [
+            TestLayerV2Builder::no_weights(6, 0, 1, 1, 0, 1, 0),
+            TestLayerV2Builder::no_weights(10, 0, 1, 1, 0, output, aux),
+        ]
+    };
+    for slot in [0, 1, 15] {
+        let bytes = build_skvm_v2_bytes(&hdr, &build(slot, 1));
+        for end in 0..bytes.len() {
+            assert_eq!(
+                SkvmModel::from_bytes(&bytes[..end]).unwrap_err().code(),
+                VisionModelErrorCode::ModelCorrupt
+            );
+        }
+        let model = SkvmModel::from_bytes(&bytes).unwrap();
+        for (height, width) in [(1_usize, 3_usize), (3, 5), (4, 6)] {
+            let data = vec![2.0; height.saturating_mul(width)];
+            let result = model
+                .forward_chw(height, width, &data, &mut ws)
+                .unwrap()
+                .tensor(usize::try_from(slot).unwrap())
+                .unwrap();
+            assert_eq!(
+                result.shape(),
+                [height.saturating_mul(2), width.saturating_mul(2), 1]
+            );
+            assert!(result.pixels().all(|px| px == [4.0]));
+        }
+        assert_eq!(
+            model
+                .forward_chw(1, 1, &[f32::MAX], &mut ws)
+                .unwrap_err()
+                .code(),
+            VisionModelErrorCode::InferenceFailed
+        );
+        for (height, width) in [(0, 1), (1, 0), (usize::MAX, 2), (2, usize::MAX)] {
+            assert_eq!(
+                model
+                    .forward_chw(height, width, &[], &mut ws)
+                    .unwrap_err()
+                    .code(),
+                VisionModelErrorCode::InvalidInput
+            );
+        }
+    }
+    for (slot, aux) in [(16, 1), (u32::MAX, 1), (1, 16), (1, 0)] {
+        assert_eq!(
+            SkvmModel::from_bytes(&build_skvm_v2_bytes(&hdr, &build(slot, aux)))
+                .unwrap_err()
+                .code(),
+            VisionModelErrorCode::ModelCorrupt
+        );
+    }
+    let mut mismatch = build(1, 1);
+    mismatch[0].op = 8;
+    let odd = SkvmModel::from_bytes(&build_skvm_v2_bytes(&hdr, &mismatch)).unwrap();
+    assert_eq!(
+        odd.forward_chw(3, 3, &[0.0; 9], &mut ws)
+            .unwrap_err()
+            .code(),
+        VisionModelErrorCode::InferenceFailed
+    );
+    hdr.input_w = 0;
+    assert_eq!(
+        SkvmModel::from_bytes(&build_skvm_v2_bytes(&hdr, &build(0, 1)))
+            .unwrap_err()
+            .code(),
+        VisionModelErrorCode::ModelCorrupt
+    );
+    hdr.input_w = u32::MAX;
+    let model = SkvmModel::from_bytes(&build_skvm_v2_bytes(&hdr, &build(0, 1))).unwrap();
+    assert_eq!(
+        model
+            .forward_pixels(1, 1, 1, &[0], &mut ws)
+            .unwrap_err()
+            .code(),
+        VisionModelErrorCode::InvalidInput
+    );
+}
+
+#[test]
+fn db_full_maps_reuse_bounded_scratch() {
+    let mut scratch = crate::DbScratch::new(480 * 480).unwrap();
+    let mut check = |data: &[f32]| {
+        scratch
+            .detect(&map_tensor(data, 480), [960, 960], 0.5, 0.6, 1.35)
+            .map(|lines| lines.len())
+            .map_err(|err| err.code())
+    };
+    let checker = logits_map(480, |x, y| x.is_multiple_of(2) == y.is_multiple_of(2));
+    let islands = logits_map(480, |x, y| x.is_multiple_of(2) && y.is_multiple_of(2));
+    let border = logits_map(480, |x, y| x.min(y) == 0 || x.max(y) == 479);
+    let spiral = logits_map(480, |x, y| {
+        let d = x
+            .min(y)
+            .min(479_usize.saturating_sub(x))
+            .min(479_usize.saturating_sub(y));
+        let ring = if x == d && y == d.saturating_add(1) {
+            d.saturating_add(1)
+        } else {
+            d
+        };
+        ring.is_multiple_of(2)
+    });
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(
+            check(&vec![invalid; 480 * 480]),
+            Err(VisionModelErrorCode::InvalidInput)
+        );
+    }
+    for _pass in 0_u8..2 {
+        assert_eq!(check(&checker), Ok(0));
+        assert_eq!(check(&islands), Ok(0));
+        assert_eq!(check(&spiral), Err(VisionModelErrorCode::CapacityExceeded));
+        assert_eq!(check(&border), Ok(0));
+        assert_eq!(
+            check(&vec![1.0; 480 * 480]),
+            Err(VisionModelErrorCode::CapacityExceeded)
+        );
+        assert_eq!(check(&vec![0.0; 480 * 480]), Ok(0));
+    }
+}
+
+#[test]
+fn degenerate_crops_and_empty_word_sequences() {
+    use crate::{Point, crop_line};
+    let mut buf = vec![0.0; 48 * 1600];
+    let gray = vec![255; 2048 * 2];
+    let rect = |width, height| {
+        [
+            Point(0.0, 0.0),
+            Point(width, 0.0),
+            Point(width, height),
+            Point(0.0, height),
+        ]
+    };
+    for quad in [rect(0.0, 1.0), rect(1.0, 1e-7), rect(f32::INFINITY, 1.0)] {
+        assert_eq!(
+            crop_line(&gray, [2048, 2], quad, &mut buf)
+                .unwrap_err()
+                .code(),
+            VisionModelErrorCode::InvalidInput
+        );
+    }
+    let crop = crop_line(&gray, [2048, 2], rect(2047.0, 1.0), &mut buf).unwrap();
+    assert_eq!(crop.width(), 1600);
+    let mut emitted = 0_usize;
+    crop.words(&[], 1, |_, _| emitted = emitted.saturating_add(1))
+        .unwrap();
+    for data in [[1.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 1.0]] {
+        let mut tokens = Vec::new();
+        crate::decode_ctc_into(
+            &crate::Tensor {
+                channels: 2,
+                stride: 2,
+                width: 2,
+                height: 1,
+                data: &data,
+            },
+            &mut tokens,
+        )
+        .unwrap();
+        crop.words(&tokens, 1, |_, _| emitted = emitted.saturating_add(1))
+            .unwrap();
+    }
+    assert_eq!(emitted, 0);
+}
+
+#[test]
+fn reading_order_rejects_nonfinite_geometry() {
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut line = crate::Line::default();
+        line.quad[1].1 = value;
+        assert_eq!(
+            crate::order_lines(&mut [line], [640, 480], 0.4)
+                .unwrap_err()
+                .code(),
+            VisionModelErrorCode::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn db_scores_deferred_background_and_retraced_collinear_edges() {
+    let mut scratch = crate::DbScratch::new(32 * 32).unwrap();
+    let mut frame = logits_map(32, |x, y| {
+        (4..12).contains(&x) && (4..12).contains(&y) && (x == 4 || x == 11 || y == 4 || y == 11)
+    });
+    for value in &mut frame {
+        if *value < 0.0 {
+            *value = -2.0;
+        }
+    }
+    for threshold in [0.12, 0.35, 0.5] {
+        let lines = scratch
+            .detect(&map_tensor(&frame, 32), [64, 64], threshold, 0.0, 1.0)
+            .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            (lines[0].score - (28.0 * 0.999_664_66 + 36.0 * 0.119_202_92) / 64.0).abs() < 0.00001
+        );
+    }
+    let low = scratch
+        .detect(&map_tensor(&frame, 32), [64, 64], 0.1, 0.0, 1.0)
+        .unwrap();
+    assert_eq!(low.len(), 1);
+    assert_eq!(low[0].quad[0], crate::Point::default());
+    for axis in [false, true] {
+        let line = logits_map(32, |x, y| {
+            let (along, across) = if axis { (x, y) } else { (y, x) };
+            (4..28).contains(&along) && across == 16
+        });
+        let detected = scratch
+            .detect(&map_tensor(&line, 32), [96, 96], 0.5, 0.6, 1.35)
+            .unwrap();
+        assert_eq!(detected.len(), 1);
+        let [a, b, c, d] = detected[0].quad;
+        assert!((b - a).cross(d - a) > 0.0);
+        assert!(((a + c) - (b + d)).len() < 0.001);
+    }
 }
