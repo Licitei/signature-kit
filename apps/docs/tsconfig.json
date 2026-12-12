@@ -14,45 +14,26 @@
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "jsx": "react-jsx",
     "incremental": true,
     "tsBuildInfoFile": ".cache/typecheck.tsbuildinfo",
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "allowedExperimentalApis": ["@effect/ui", "@effect/ui-kit"]
+      }
+    ],
     "paths": {
       "@/*": ["./*"]
     }
   },
-  "include": ["**/*.ts", "**/*.tsx"],
+  "include": ["**/*.ts"],
   "exclude": ["node_modules", "vitest.browser.config.ts"],
   "references": [
     {
-      "path": "../../formats/xml"
+      "path": "../../packages/engine"
     },
     {
-      "path": "../signing-domain"
-    },
-    {
-      "path": "../../core/signatures"
-    },
-    {
-      "path": "../../formats/react"
-    },
-    {
-      "path": "../../shared/pdf-core"
-    },
-    {
-      "path": "../../formats/pdf"
-    },
-    {
-      "path": "../../core/i18n"
-    },
-    {
-      "path": "../../shared/cms"
-    },
-    {
-      "path": "../../core/certificates"
-    },
-    {
-      "path": "../../signers/a1"
+      "path": "../../packages/browser"
     }
   ]
 }

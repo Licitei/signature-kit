@@ -1,0 +1,149 @@
+name: Mutants
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+    inputs:
+      shard:
+        description: Shard index to run (0-7). Empty selects the shard from the day of the year.
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check for Rust PDF changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.freshness.outputs.run }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check whether shards remain for current Rust PDF code
+        id: freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          should_run=true
+          if [[ "$EVENT" == "schedule" ]]; then
+            last_sha="$(git log -n 1 --format=%H -- crates/pdf crates/crypto crates/font Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/mutants.yml)"
+            if [[ -n "$last_sha" ]]; then
+              last_ts="$(git show -s --format=%ct "$last_sha")"
+              if completed="$(gh api "repos/$REPO/actions/workflows/mutants.yml/runs?branch=$REF_NAME&status=completed&per_page=20" --jq "[.workflow_runs[] | select((.conclusion == \"success\" or .conclusion == \"failure\") and (.created_at | fromdateiso8601) >= $last_ts)] | length")"; then
+                if [[ "$completed" -ge 8 ]]; then
+                  should_run=false
+                fi
+              fi
+            fi
+          fi
+
+          echo "run=$should_run" | tee -a "$GITHUB_OUTPUT"
+
+  mutants:
+    name: Mutants ${{ matrix.module }}
+    needs: check
+    if: needs.check.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        module:
+          - signing
+          - revision
+          - document
+          - inflate
+          - deflate
+          - filters
+          - jpeg_decode
+          - text_find
+          - book
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: mutants
+
+      - name: Restore cargo-mutants
+        id: cargo-mutants
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-${{ runner.os }}-27.1.0
+
+      - name: Install cargo-mutants
+        if: steps.cargo-mutants.outputs.cache-hit != 'true'
+        run: cargo install cargo-mutants --locked --version 27.1.0
+
+      - name: Run cargo-mutants on crates/pdf/src/${{ matrix.module }}.rs
+        env:
+          SHARD_INPUT: ${{ inputs.shard }}
+        run: |
+          shard="${SHARD_INPUT:-$(( 10#$(date -u +%j) % 8 ))}"
+          echo "shard $shard/8"
+          skip=""
+          if [ "${{ matrix.module }}" != "jpeg_decode" ]; then
+            skip="--skip single_byte_corruption_never_panics --skip every_truncation_is_rejected"
+          fi
+          status=0
+          ulimit -v 6000000
+          timeout 135m cargo mutants \
+            --package signature-kit-pdf-core \
+            --file "crates/pdf/src/${{ matrix.module }}.rs" \
+            --shard "$shard/8" \
+            --sharding round-robin \
+            --exclude-re "proofs::" \
+            --jobs 2 \
+            --timeout-multiplier 3 \
+            --output mutants-out \
+            --no-shuffle \
+            -- -- $skip || status=$?
+          {
+            echo "### ${{ matrix.module }} shard $shard/8 (exit $status)"
+            for kind in caught missed timeout unviable; do
+              file="mutants-out/mutants.out/$kind.txt"
+              count=0
+              [ -f "$file" ] && count=$(wc -l < "$file")
+              echo "- $kind: $count"
+            done
+            if [ -s mutants-out/mutants.out/missed.txt ]; then
+              echo '```'
+              cat mutants-out/mutants.out/missed.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Upload mutants report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-${{ matrix.module }}
+          path: mutants-out/mutants.out
+          retention-days: 30
+          if-no-files-found: ignore

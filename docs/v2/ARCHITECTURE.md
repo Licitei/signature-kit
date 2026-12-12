@@ -1,0 +1,138 @@
+# SignatureKit 2.0 — architecture
+
+SignatureKit 2.0 is rebuilt on the `v2` branch with **no backward compatibility**:
+no 1.x API, package name, export path, option or error shape is preserved, and
+there are no deprecated aliases or migration shims. Shared engines (`pdf-core`
+ABI, CMS, crypto, certificates) change freely when 2.0 needs it.
+
+The 1.x implementation and benchmark harness are gone from the 2.0 tree. The
+[recorded 1.x baseline](../local-first/baseline.md) and static PDF interoperability
+fixtures remain. Format interoperability is still required. Check real-world
+documents and signatures with independent tools such as qpdf, poppler
+`pdfsig`, OpenSSL, pdf.js and the ITI validator.
+
+Delivery order is fixed:
+
+1. **Local-first.** Everything runs in the browser, offline, with no network
+   dependency on the signing or verification path. Network access exists only as
+   an explicit, opt-in evidence fetcher (OCSP/CRL/TSA) that the caller provides.
+2. **Server.** Same protocol and engine on a server runtime (Effect Workflow /
+   Cluster only where durability needs them).
+3. **External providers.** Remote signers are rebuilt last on the 2.0 contracts.
+
+## Ownership
+
+| Owner                                                | Responsibility                                                                                                                        |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/pdf`                                         | PDF structure, rendering, revision analysis, AcroForm fields, appearance streams, incremental writes and ByteRange digests.           |
+| `crates/wasm`                                        | C ABI around the enabled Rust engines. Each call performs a complete operation.                                                       |
+| `crates/{der,crypto,x509,cms,pkcs12}`              | DER/BER, PKCS#12 ciphers and KDFs, X.509/CRL/OCSP parsing and path building, detached CMS and RFC 3161, assembled into the on-demand `codecs.wasm`. |
+| `packages/engine/src/{crypto,cms,certificates}`      | Effect services over `codecs.wasm`: PKCS#12 import, certificate profiles, the CAdES signer, CMS/timestamp verification and revocation evaluation. Public-key signature checks run through `effect/crypto`. |
+| WebCrypto                                            | Private-key operations. A1 keys are imported once per session as non-extractable `CryptoKey`s and remain in the worker.               |
+| `packages/browser`                                   | Browser transport, worker assembly, viewer and optional page-side OTLP export.                                                        |
+
+## Packages
+
+- `@signature-kit/engine/rpc` defines the versioned RPC group, Schema contracts
+  and typed errors. Page-side code can import it without loading WASM or engine
+  services.
+- `@signature-kit/engine/engine` owns `Documents`, `A1Sessions` and `PdfEngine`
+  services. `@signature-kit/engine/pdf-signatures` owns PDF preparation,
+  confirmation and verification.
+- Engine subpaths under `/wasm/` load one PDF engine. `signature-kit.wasm` is
+  the tools engine (text, book, tables, render, edit, merge, optimize, transform,
+  split, create, and the lazy viewer). `signature-kit-signing.wasm` is the signing
+  engine (inspect, findText, sha2, signature fields, preparation, revision changes
+  and completion, signature appearance and badge composition, DSS, DocTimeStamp,
+  and validation data).
+  The Cargo workspace builds both from the `crates/wasm` cdylib using the `tools`
+  and `signing` features. `tools` is the default and has a `pdf` alias.
+  `crates/pdf` is an rlib. The signing engine exposes the operations needed by
+  the signing-only worker and signing helpers. Book extraction, render, JPEG
+  recompression, transforms, and splitting are tools operations.
+  The tools worker uses the separate `compose.wasm` module for letterheads.
+- Document generation has three layers. The compose IR (`compose`) is a Schema
+  contract that `crates/compose` lays out in `compose.wasm`. `rich-text`,
+  `fonts`, `letterheads` and `graphics` (charts, SVG, codes) are UI-free
+  helpers on that IR. `pdf-ui`, `pdf-blocks` and
+  `pdf-letterheads` are the Effect UI vocabulary, view functions and
+  letterhead designs. They lower a prerendered element tree to the
+  IR, and only they import `@effect/ui`. Bundled fonts beyond Plex Sans load
+  through the `FontLibrary` service when a document uses them. Neither layer
+  is part of the signing worker.
+  The signing worker and its helpers use the signing module for badge composition
+  and font subsetting.
+  The signing worker compiles the signing module
+  in the background at startup. A tools worker compiles the tools module, and
+  compiles the signing module as well when it starts signing helpers. Helpers
+  receive the signing module. Compilation does not block the handshake.
+- `@signature-kit/browser/worker` assembles the worker RPC server from the public
+  engine subpaths. `@signature-kit/browser/signing-worker` assembles the same
+  protocol. Standalone composition, canvas rendering, optimization, transforms,
+  splitting, and verification report `operationUnavailable` on that worker.
+  Verification lives in its own `PdfVerification` service, and the CMS signer is
+  built on the in-house ASN.1 module, so the signing graph does not include PKI.js. `/client` provides the page-side client layer and `/viewer`
+  paints pages and transforms between PDF user space and canvas pixels.
+
+## Core model
+
+- **Document and revision are immutable.** `documents.open(bytes)` takes
+  snapshots the bytes and returns a `RevisionRef { handle, byteLength }`. The
+  handle identifies a worker-owned buffer within one runtime instance.
+  When the PDF core is available, large documents warm a SHA-2 checkpoint after
+  open. Derived revisions can extend the parent's checkpoint. The SHA-256 digest
+  returned by `documents.digest(revision)` identifies content across machines. Every mutation (field creation, signing) yields a new revision;
+  the previous one is never touched. `documents.release(handle)` is idempotent.
+  Handles carry the runtime instance id, so a handle from a dead worker fails with
+  a typed `staleHandle` error instead of resolving to the wrong buffer.
+- **A1 session.** `a1.open({ pfx, password })` parses the PKCS#12 exactly once,
+  imports the key into WebCrypto, derives the certificate profile (holder kind
+  e-CPF / e-CNPJ, validity, issuer chain) and returns `{ sessionId, generation,
+  profile }`. Password and PFX bytes stay `Redacted` and are dropped after import.
+  Closing or replacing the session bumps the generation; anything bound to an
+  older generation is rejected.
+- **Preparation is a real operation.** `pdf.prepare(revision, { session, field,
+  appearance, policy })` resolves the field, writes the `/AP` widget appearance,
+  reserves `/Contents`, writes one incremental update and computes the `ByteRange`
+  digest. Preparation resumes a checkpoint over an unchanged prefix when one
+  covers the source revision and uses WebCrypto for a full hash otherwise. The
+  result is an immutable
+  `Preparation` whose id is the hash of (certificate fingerprint, session
+  generation, field, appearance, policy, ByteRange digest); the ByteRange digest
+  covers the source revision and the prepared update.
+- **Preview and confirmation are bound to the preparation.** `pdf.preview`
+  renders the prepared bytes (the exact bytes that will be signed). `pdf.confirm
+  (preparationId)` re-checks the session generation and certificate validity at
+  confirmation time, signs the stored digest, embeds the CMS in place and
+  **self-verifies** (integrity, coverage, previous revisions byte-identical) before
+  returning a `Receipt`. Confirming the same preparation again returns the retained
+  receipt (idempotent) without signing again. Any change (field, page, certificate,
+  appearance, policy) requires a new preparation and preview.
+- **Verification is first class.** `pdf.verify(revision, { trust, at })` and
+  `pdf.compare(sent, returned, { trust })` report separately: integrity, coverage,
+  signer identity, trust (explicit roots only), changes after each signature
+  (recognised vs unknown), timestamp evidence and revocation. Revocation has three
+  distinct states: `notChecked`, `embeddedEvidence` (OCSP/CRL present but not
+  evaluated) and `verified { good | revoked | unknown }`. Present evidence is never
+  reported as verified. Each signature also reports its DocMDP/FieldMDP outcome,
+  verified time evidence and PAdES level (`B-B`, `B-T`, `B-LT`, `B-LTA`).
+
+## Runtime
+
+- Web Worker is the reference runtime; Node runs the same engine for tests.
+- The browser worker starts fetching and compiling the PDF engine it needs when the worker is created, while the `Hello` protocol handshake returns immediately without blocking on WASM download or compilation. The module is instantiated on the first PDF operation or during `prewarm()`. Await `prewarm()` (or the first operation) before going offline to guarantee that the WASM modules and signing helpers are loaded and ready to sign without network access.
+- RPC is Effect `RpcGroup` with Schema-encoded requests, typed errors and a
+  protocol version handshake. Abrupt worker death surfaces as a typed failure;
+  orderly shutdown drains in-flight work.
+- Batches use an exhaustive `BatchState` transition table over a `Ref` for the
+  batch lifecycle, `Queue.bounded` for admission with a separate byte budget,
+  and a `Stream` of `{ snapshot, seq }` events per observer.
+- Telemetry: Effect spans across UI → RPC → worker → queue → WASM → crypto, with
+  an attribute allowlist (no document bytes, file names, CPF/CNPJ, fingerprints,
+  PFX or password), a bounded offline buffer and an optional OTel exporter.
+
+## Evidence discipline
+
+Every PR states which evidence it carries and keeps them apart: local (developer
+host), CI, Chromium, other browsers, independent readers/validators (OpenSSL,
+pdf.js, ITI), and performance against the 1.x baseline.

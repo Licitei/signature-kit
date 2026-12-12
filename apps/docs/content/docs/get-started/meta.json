@@ -1,8 +1,1 @@
-{
-  "title": "Comece aqui",
-  "icon": "Rocket",
-  "pages": [
-    "installation",
-    "quickstart"
-  ]
-}
+{ "title": "Comece aqui", "pages": ["installation"] }

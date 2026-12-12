@@ -8,9 +8,20 @@ export type PdfCoreAbiDiagnostic = {
   readonly message: string;
 };
 
-const rustAbiPaths = ["shared/pdf-core/rust/src/abi.rs", "shared/pdf-core/rust/src/edit.rs"];
-const decoderPath = "shared/pdf-core/src/pdf-core.ts";
-const readmePath = "shared/pdf-core/README.md";
+const rustAbiPaths = [
+  "crates/wasm/src/abi.rs",
+  "crates/pdf/src/edit.rs",
+  "crates/pdf/src/signing.rs",
+  "crates/wasm/src/zip.rs",
+];
+const rustCodecs = "crates/wasm/src/codecs.rs";
+const tsCodecs = "packages/engine/src/wasm/codecs.ts";
+const decoderPaths = [
+  "packages/engine/src/wasm/pdf-bindings.ts",
+  "packages/engine/src/wasm/pdf-core.ts",
+  "packages/engine/src/wasm/signing-payload.ts",
+];
+const readmePath = "packages/engine/README.md";
 
 const payloadSections: Record<string, string> = {
   VERSION: "Payload",
@@ -25,29 +36,33 @@ const payloadSections: Record<string, string> = {
 };
 
 const isAbiConstant = (name: string): boolean =>
-  /^(?:(?:\w+_)?(?:MAGIC|VERSION)|FLAG_\w+)$/.test(name);
+  /^(?:(?:\w+_)?(?:MAGIC|VERSION)|(?:(?:CREATE|EXTRACT|EDIT)_)?FLAG_\w+)$/.test(name);
 
 const parseRustValue = (literal: string): number => {
   const shift = /^1 << (\d+)$/.exec(literal);
   return shift === null ? Number(literal.replaceAll("_", "")) : 2 ** Number(shift[1]);
 };
 
-const rustConstants = (rootDirectory: string): ReadonlyMap<string, readonly number[]> => {
+const rustConstants = (
+  rootDirectory: string,
+  paths: readonly string[],
+): ReadonlyMap<string, readonly number[]> => {
   const constants = new Map<string, number[]>();
-  for (const path of rustAbiPaths) {
+  for (const path of paths) {
     const source = readFileSync(join(rootDirectory, path), "utf8");
     for (const [, name = "", literal = ""] of source.matchAll(
-      /^(?:pub(?:\([a-z]+\))? )?const ([A-Z][A-Z0-9_]*): u32 = (0x[0-9A-Fa-f_]+|[0-9_]+|1 << \d+);/gm,
+      /^(?:pub(?:\([a-z]+\))? )?const ([A-Z][A-Z0-9_]*): (?:u32|usize) = (0x[0-9A-Fa-f_]+|[0-9_]+|1 << \d+);/gm,
     )) {
-      constants.set(name, [...(constants.get(name) ?? []), parseRustValue(literal)]);
+      const key = path.endsWith("/edit.rs") && name.startsWith("FLAG_") ? `EDIT_${name}` : name;
+      constants.set(key, [...(constants.get(key) ?? []), parseRustValue(literal)]);
     }
   }
   return constants;
 };
 
-const decoderConstants = (source: string): ReadonlyMap<string, number> => {
+const decoderConstants = (path: string, source: string): ReadonlyMap<string, number> => {
   const constants = new Map<string, number>();
-  for (const statement of parseSourceFile(decoderPath, source).statements) {
+  for (const statement of parseSourceFile(path, source).statements) {
     if (!ts.isVariableStatement(statement)) {
       continue;
     }
@@ -67,24 +82,47 @@ const decoderConstants = (source: string): ReadonlyMap<string, number> => {
 export const collectPdfCoreAbiDiagnostics = (
   rootDirectory = process.cwd(),
 ): readonly PdfCoreAbiDiagnostic[] => {
-  const files = [decoderPath, readmePath, ...rustAbiPaths];
+  const files = [...decoderPaths, readmePath, ...rustAbiPaths, rustCodecs, tsCodecs];
   const missing = files.filter((path) => !existsSync(join(rootDirectory, path)));
   if (missing.length > 0) {
     return missing.map((path) => ({ path, message: "pdf-core ABI file is missing." }));
   }
   const diagnostics: PdfCoreAbiDiagnostic[] = [];
-  const rust = rustConstants(rootDirectory);
-  const decoder = decoderConstants(readFileSync(join(rootDirectory, decoderPath), "utf8"));
-
-  for (const [name, value] of decoder) {
-    const values = rust.get(name) ?? [];
-    if (isAbiConstant(name) && (values.length !== 1 || values[0] !== value)) {
-      diagnostics.push({
-        path: decoderPath,
-        message: `${name} is ${value} in the decoder but [${values.join(", ")}] in ${rustAbiPaths.join(" and ")}.`,
-      });
+  const compare = (
+    sources: readonly string[],
+    decoders: readonly string[],
+    included: (name: string) => boolean,
+  ) => {
+    const rust = rustConstants(rootDirectory, sources);
+    const decoder = new Map<string, number>();
+    for (const path of decoders) {
+      for (const [name, value] of decoderConstants(
+        path,
+        readFileSync(join(rootDirectory, path), "utf8"),
+      )) {
+        if (!included(name)) continue;
+        const values = rust.get(name) ?? [];
+        if (decoder.has(name) || values.length !== 1 || values[0] !== value) {
+          diagnostics.push({
+            path,
+            message: `${name} must be unique and equal across the ABI. Decoder ${value}, Rust [${values.join(", ")}] in ${sources.join(", ")}.`,
+          });
+        }
+        decoder.set(name, value);
+      }
     }
-  }
+    for (const name of rust.keys()) {
+      if (included(name) && !decoder.has(name)) {
+        diagnostics.push({
+          path: decoders.join(", "),
+          message: `Missing decoder constant ${name}.`,
+        });
+      }
+    }
+    return decoder;
+  };
+  const decoder = compare(rustAbiPaths, decoderPaths, isAbiConstant);
+  compare([rustCodecs], [tsCodecs], (name) => name === "HEADER_LEN" || name.startsWith("STATUS_"));
 
   const readme = readFileSync(join(rootDirectory, readmePath), "utf8");
   const sections = new Map<
@@ -142,7 +180,7 @@ export const runPdfCoreAbiChecks = (rootDirectory = process.cwd()): boolean => {
   }
   if (diagnostics.length > 0) {
     console.error(
-      "pdf-core ABI check failed. Keep the Rust ABI constants, the pdf-core.ts decoder and the README payload sections in lockstep.",
+      "pdf-core ABI check failed. Keep the Rust ABI constants, the signing and tools decoders and the README payload sections in lockstep.",
     );
   }
   return diagnostics.length > 0;

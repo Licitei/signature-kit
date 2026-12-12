@@ -1,0 +1,105 @@
+---
+title: Escolher onde assinar
+description: "Deixe a pessoa arrastar o carimbo sobre a página, com encaixe nas linhas de assinatura, avisos de sobreposição e sugestão automática de posição."
+---
+
+`@signature-kit/engine/placement` é o modelo de posicionamento: funções puras, sem renderizar a página, que o seu visualizador chama a cada movimento do mouse ou do teclado. O worker só entra para ler a geometria do PDF e para assinar.
+
+Uma posição é uma `SignaturePlacement`: o índice da página e um retângulo `[x0, y0, x1, y1]` no espaço do PDF. É esse mesmo retângulo que vira o `/Rect` do campo `/Sig`.
+
+## Ler a página [#context]
+
+`pdfPlacementContext` devolve, em uma chamada, a geometria de cada página (MediaBox, CropBox, `/Rotate`), as caixas de texto do pdf-core, os campos de assinatura existentes e as zonas conhecidas:
+
+```ts
+const context = yield* client.pdfPlacementContext(revision);
+```
+
+Campos `/Sig` vazios entram como zonas `signature`. Você pode somar zonas do seu próprio modelo, como a área de assinatura, as áreas de rubrica e a arte de topo e rodapé de um timbrado (`signature`, `rubric` e `art`). A arte conta como obstáculo, igual a texto.
+
+## Do visualizador para o PDF [#viewer]
+
+O visualizador trabalha em pixels de tela, com a origem no canto superior esquerdo da página como a pessoa a vê. `pdfToViewer` e `viewerToPdf` fazem a conversão exata nos dois sentidos, considerando CropBox deslocada, `/Rotate` 0, 90, 180 e 270, `UserUnit` e o zoom:
+
+```ts
+import { pageSize, pdfToViewer, viewerToPdf } from "@signature-kit/engine/placement";
+
+const page = context.pages[pageIndex];
+const zoom = image.clientWidth / pageSize(page).width;
+const box = pdfToViewer(page, { zoom }, placement.rect);
+const rect = viewerToPdf(page, { zoom }, { x: 40, y: 60, width: 175, height: 56 });
+```
+
+Para desenhar em um `<canvas>`, `viewerToDevice` multiplica pelo `devicePixelRatio`. O pdf-core ainda não lê `/UserUnit`: se o seu PDF usa, preencha `userUnit` na página antes de converter. A conversão é testada contra a matriz do próprio renderizador do pdf-core.
+
+## Arrastar, redimensionar e encaixar [#edit]
+
+```ts
+import {
+  movePlacement,
+  resizePlacement,
+  snapPlacement,
+  stampSize,
+  viewerDelta,
+} from "@signature-kit/engine/placement";
+
+const { width, height } = stampSize();
+const moved = movePlacement(page, placement, viewerDelta(page, { zoom }, { dx, dy }));
+const resized = resizePlacement(
+  page,
+  placement,
+  { handle: "bottomRight", dx: 4, dy: 0 },
+  { aspectRatio: width / height },
+);
+const snapped = snapPlacement(context, moved);
+```
+
+- Toda edição devolve uma posição dentro da área segura da página (18 pt por padrão, `safeMargin` para mudar).
+- `resizePlacement` mantém a proporção do carimbo e o canto oposto fixo.
+- `snapPlacement` encaixa o carimbo em campos vazios e zonas de assinatura, em linhas `____` próximas de "Assinatura", "Assinado por" ou "Signatário", e nos próprios rótulos. Fora do alcance (18 pt por padrão), a posição não muda.
+- `stampSize()` é a única fonte da proporção do carimbo.
+
+## Avisos [#warnings]
+
+`placementWarnings` lista o que a posição cobre. Nada é bloqueado em silêncio: o app decide se mostra o aviso, pede confirmação ou deixa assinar.
+
+| `_tag`             | Quando aparece                                      |
+| ------------------ | --------------------------------------------------- |
+| `outsidePage`      | O retângulo sai da página visível.                  |
+| `outsideSafeArea`  | O retângulo invade a margem segura.                 |
+| `textOverlap`      | Cobre texto do documento. Linhas `____` não contam. |
+| `fieldOverlap`     | Cobre um campo de assinatura, assinado ou não.      |
+| `placementOverlap` | Cobre a posição de outro signatário (`others`).     |
+| `zoneOverlap`      | Cobre a arte do timbrado.                           |
+
+## Sugestão automática [#suggest]
+
+`suggestPlacement` escolhe uma posição só com a geometria, nesta ordem: campo vazio ou zona de assinatura, linha de assinatura, rótulo, espaço livre depois do último texto da última página. Se nada couber, a resposta é vazia e o app decide (por exemplo, pedir ao usuário que arraste o carimbo). `suggestSignerPlacements` faz o mesmo para vários signatários, sem que um cubra o outro:
+
+```ts
+const suggestions = suggestSignerPlacements(context, { size: stampSize(), signers: 2 });
+```
+
+## Texto extraído por página [#text-pages]
+
+`pdfPlacementContext(revision, pageIndexes)` extrai texto só das páginas pedidas; `textPages` diz quais páginas têm texto. Páginas fora dessa lista são desconhecidas: a sugestão e as rubricas não colocam nada nelas. Peça mais páginas quando precisar e junte com `mergePlacementContext(contexto, novo)`. Se o PDF passar dos limites de extração, o contexto volta só com a geometria e `textLimited: true`, para o app avisar que os alertas de sobreposição de texto não estão disponíveis.
+
+## Criar os campos e assinar [#apply]
+
+`signatureFieldsFor` confere nomes repetidos, páginas inexistentes e retângulos fora da página antes de chamar o worker:
+
+```ts
+import { signatureFieldsFor } from "@signature-kit/engine/signature-placement";
+
+const fields = yield* signatureFieldsFor(context.pages, [
+  { name: "Contratante", placement: first.placement },
+  { name: "Contratada", placement: second.placement },
+]);
+const prepared = yield* client.addPdfSignatureFields(revision, fields);
+```
+
+Cada signatário assina depois o próprio campo com `field: { kind: "existing", name }`. Para uma assinatura só, dá para pular essa etapa e criar o campo na preparação: `field: { kind: "create", name, ...placement }`.
+
+## Rubricas [#rubrics]
+
+`rubricPlacements` devolve um plano com `placements`, uma posição de rubrica para cada página menos as páginas com a assinatura completa, e `notices`, que avisa cada página sem rubrica (`textUnknown` quando o texto da página não foi extraído, `noSpace` quando outras posições ocupam todos os lugares) ou com rubrica sobre conteúdo (`overContent`). Um documento de uma página não recebe rubrica. A rubrica usa a zona `rubric` da página quando ela existe. Sem zona, vai para o primeiro canto livre de texto, nesta ordem: inferior direito, superior direito, inferior esquerdo e superior esquerdo. `overrides` troca a posição de páginas específicas e `avoid` lista posições que a rubrica não pode cobrir. Para vários signatários, `rubricPlacementsFor(context, { signaturePages, signers })` devolve as rubricas de cada um sem que uma cubra a outra.

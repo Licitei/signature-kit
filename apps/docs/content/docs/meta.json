@@ -1,13 +1,1 @@
-{
-  "title": "Documentação",
-  "root": true,
-  "pages": [
-    "index",
-    "get-started",
-    "a1-signing",
-    "recipes",
-    "concepts",
-    "signing",
-    "providers"
-  ]
-}
+{ "title": "Visão geral", "pages": ["index", "get-started", "pdf", "signing", "concepts", "reference"] }

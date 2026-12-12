@@ -20,7 +20,7 @@ const collectFiles = (directory: string): readonly string[] =>
         const path = join(directory, entry);
         const stats = statSync(path);
         if (stats.isDirectory()) {
-          return collectFiles(path);
+          return existsSync(join(path, ".git")) ? [] : collectFiles(path);
         }
         return [path];
       })
@@ -34,10 +34,8 @@ describe("browser integration test placement", () => {
       .sort();
     const allowedRoots = [
       "apps/docs/",
-      "formats/pdf/__tests__/",
-      "formats/react/__tests__/",
-      "shared/pdf-core/__tests__/",
-      "signers/a1/__tests__/",
+      "packages/engine/__tests__/",
+      "packages/browser/__tests__/",
     ];
 
     expect(browserTests.length).toBeGreaterThan(0);
@@ -68,7 +66,7 @@ describe("browser integration test placement", () => {
       .map(([, script]) => script)
       .join(" ");
 
-    expect(command).toContain("tooling/vitest/browser.config.ts shared signers formats");
+    expect(command).toContain("tooling/vitest/browser.config.ts packages");
     expect(command).toContain("apps/docs/vitest.browser.config.ts apps/docs");
     expect(command).not.toContain(".browser.test.");
   });

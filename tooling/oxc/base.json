@@ -32,7 +32,14 @@
     "effecttsgo/effect-map-void": "error",
     "effecttsgo/flat-map-to-map": "error",
     "effecttsgo/sync-to-succeed": "error",
-    "effecttsgo/any-unknown-in-error-context": "off",
+    "effecttsgo/any-unknown-in-error-context": "error",
+    "effecttsgo/effect-try-without-catch": "error",
+    "effecttsgo/prefer-schema-tagged-error": "error",
+    "effecttsgo/process-env": "error",
+    "effecttsgo/process-env-in-effect": "error",
+    "effecttsgo/abort-controller-in-effect": "error",
+    "effecttsgo/global-random": "error",
+    "effecttsgo/crypto-random-uuid": "error",
     "import/namespace": "warn",
     "typescript/no-base-to-string": "warn",
     "typescript/no-explicit-any": "error",
@@ -151,8 +158,8 @@
         "**/__tests__/**",
         "**/tooling/testing/**",
         "**/scripts/**",
-        "**/apps/docs/**",
-        "**/formats/react/src/a1.ts"
+        "**/bench/**",
+        "**/apps/docs/**"
       ],
       "rules": {
         "effecttsgo/strict-effect-provide": "off"
@@ -162,7 +169,24 @@
       "files": ["**/__tests__/**"],
       "rules": {
         "effecttsgo/multiple-effect-provide": "off",
-        "effecttsgo/unknown-in-effect-catch": "off"
+        "effecttsgo/unknown-in-effect-catch": "off",
+        "effecttsgo/global-random": "off",
+        "effecttsgo/crypto-random-uuid": "off"
+      }
+    },
+    {
+      "files": [
+        "**/__tests__/**",
+        "**/tooling/testing/**",
+        "**/scripts/**",
+        "**/bench/**",
+        "**/*.config.ts",
+        "**/apps/docs/ui/dev-server.ts",
+        "**/apps/docs/ui/site-origin.ts"
+      ],
+      "rules": {
+        "effecttsgo/process-env": "off",
+        "effecttsgo/process-env-in-effect": "off"
       }
     }
   ]

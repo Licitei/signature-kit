@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fumapressPlugin } from "@fumapress/tegami/tegami";
 import { createCli } from "tegami/cli";
 import { github } from "tegami/plugins/github";
 import { tegami } from "tegami";
@@ -9,6 +8,10 @@ export const createReleaseProject = (cwd = process.cwd()) =>
   tegami({
     cwd,
     changelogDir: ".tegami",
+    packages: {
+      "@signature-kit/engine": { prerelease: "alpha" },
+      "@signature-kit/browser": { prerelease: "alpha" },
+    },
     npm: {
       client: "bun",
       onBreakPeerDep: "error",
@@ -19,9 +22,6 @@ export const createReleaseProject = (cwd = process.cwd()) =>
       updateLockFile: true,
     },
     plugins: [
-      fumapressPlugin({
-        dir: "apps/docs/content/changelog",
-      }),
       github({
         repo: "Licitei/signature-kit",
         versionPr: {

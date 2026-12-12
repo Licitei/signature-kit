@@ -3,7 +3,7 @@ import { dirname, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import { parseSourceFile } from "./source-context";
 
-export type WorkspaceLayer = "shared" | "core" | "signers" | "formats" | "validators" | "apps";
+export type WorkspaceLayer = "engine" | "browser" | "apps";
 
 type JsonObject = { readonly [key: string]: unknown };
 
@@ -14,6 +14,7 @@ type WorkspacePackage = {
   readonly dependencies: readonly string[];
   readonly devDependencies: readonly string[];
   readonly tsconfigReferences: readonly string[];
+  readonly exports: readonly string[];
 };
 
 type WorkspaceExport = {
@@ -26,32 +27,13 @@ export type WorkspaceLayerDiagnostic = {
   readonly message: string;
 };
 
-const workspaceRoots: readonly string[] = [
-  "shared",
-  "core",
-  "signers",
-  "formats",
-  "validators",
-  "apps",
-];
+const workspaceRoots: readonly string[] = ["packages", "apps"];
 
 const allowedDependencyLayers: Record<WorkspaceLayer, readonly WorkspaceLayer[]> = {
-  shared: ["shared"],
-  core: ["shared", "core"],
-  signers: ["shared", "core", "signers"],
-  formats: ["shared", "core", "formats"],
-  validators: ["shared", "core", "formats", "validators"],
-  apps: ["shared", "core", "signers", "formats", "apps"],
+  engine: [],
+  browser: ["engine"],
+  apps: ["engine", "browser", "apps"],
 };
-const allowedCrossLayerPackageDependencies: Record<string, readonly string[]> = {
-  "@signature-kit/react": ["@signature-kit/a1"],
-};
-
-const hasAllowedCrossLayerPackageDependency = (
-  workspacePackage: WorkspacePackage,
-  dependency: WorkspacePackage,
-): boolean =>
-  allowedCrossLayerPackageDependencies[workspacePackage.name]?.includes(dependency.name) ?? false;
 
 const sourceExtensions: Record<string, true> = {
   ".ts": true,
@@ -68,18 +50,10 @@ const isJsonObject = (value: unknown): value is JsonObject =>
 const normalizePath = (path: string): string => path.replaceAll("\\", "/");
 
 const layerForDirectory = (directory: string): WorkspaceLayer | undefined => {
-  const segment = normalizePath(directory).split("/")[0];
-  switch (segment) {
-    case "shared":
-    case "core":
-    case "signers":
-    case "formats":
-    case "apps":
-    case "validators":
-      return segment;
-    default:
-      return undefined;
-  }
+  const [root, name] = normalizePath(directory).split("/");
+  if (root === "apps") return "apps";
+  if (root === "packages" && (name === "engine" || name === "browser")) return name;
+  return undefined;
 };
 
 const readJsonObject = (path: string): JsonObject | undefined => {
@@ -366,8 +340,7 @@ const packageForRelativePath = (
     (workspacePackage) =>
       path === workspacePackage.directory || path.startsWith(`${workspacePackage.directory}/`),
   );
-const librarySourcePathPattern =
-  /^(?:core|shared|signers|formats|validators)\/[^/]+\/src\/.+\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
+const librarySourcePathPattern = /^packages\/[^/]+\/src\/.+\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
 
 const hasPublishedModuleExtension = (specifier: string): boolean => {
   const extension = /\.([A-Za-z0-9]+)$/.exec(specifier)?.[1]?.toLowerCase();
@@ -411,6 +384,7 @@ export const collectWorkspacePackages = (
         dependencies: workspaceDependencyNames(packageJson.dependencies),
         devDependencies: workspaceDependencyNames(packageJson.devDependencies),
         tsconfigReferences: tsconfigReferences(rootDirectory, directory),
+        exports: isJsonObject(packageJson.exports) ? Object.keys(packageJson.exports) : [],
       },
     ];
   });
@@ -425,17 +399,14 @@ const dependencyDiagnostics = (
       return [];
     }
 
-    if (
-      allowedDependencyLayers[workspacePackage.layer].includes(dependency.layer) ||
-      hasAllowedCrossLayerPackageDependency(workspacePackage, dependency)
-    ) {
+    if (allowedDependencyLayers[workspacePackage.layer].includes(dependency.layer)) {
       return [];
     }
 
     return [
       {
         path: `${workspacePackage.directory}/package.json`,
-        message: `${workspacePackage.name} is a ${workspacePackage.layer} package and cannot depend on ${dependency.name} (${dependency.layer}).`,
+        message: `${workspacePackage.name} (${workspacePackage.layer}) cannot depend on ${dependency.name} (${dependency.layer}).`,
       },
     ];
   });
@@ -502,7 +473,8 @@ const packageImportDiagnostics = (
     return [];
   }
 
-  const importedPackage = packageForImportSpecifier(packagesByName, specifier);
+  const [moduleName = specifier] = specifier.split("?");
+  const importedPackage = packageForImportSpecifier(packagesByName, moduleName);
   if (importedPackage === undefined || importedPackage.name === workspacePackage.name) {
     return [];
   }
@@ -517,15 +489,29 @@ const packageImportDiagnostics = (
       message: `${workspacePackage.name} imports ${importedPackage.name} without declaring it in package.json.`,
     });
   }
-  if (
-    !sourcePath.includes("/__tests__/") &&
-    !allowedDependencyLayers[workspacePackage.layer].includes(importedPackage.layer) &&
-    !hasAllowedCrossLayerPackageDependency(workspacePackage, importedPackage)
-  ) {
+  if (!allowedDependencyLayers[workspacePackage.layer].includes(importedPackage.layer)) {
     diagnostics.push({
       path: sourcePath,
-      message: `${workspacePackage.name} is a ${workspacePackage.layer} package and cannot import ${importedPackage.name} (${importedPackage.layer}).`,
+      message: `${workspacePackage.name} (${workspacePackage.layer}) cannot import ${importedPackage.name} (${importedPackage.layer}).`,
     });
+  }
+  if (workspacePackage.layer === "browser" && importedPackage.layer === "engine") {
+    const subpath = moduleName.slice(importedPackage.name.length);
+    if (!subpath.startsWith("/") || !importedPackage.exports.includes(`.${subpath}`)) {
+      diagnostics.push({
+        path: sourcePath,
+        message: `${workspacePackage.name} must use a public ${importedPackage.name} subpath: ${specifier}.`,
+      });
+    }
+    if (
+      /^packages\/browser\/src\/(?:client|viewer|telemetry-otlp)\.ts$/.test(sourcePath) &&
+      subpath !== "/rpc"
+    ) {
+      diagnostics.push({
+        path: sourcePath,
+        message: `Page-side browser modules may only import ${importedPackage.name}/rpc.`,
+      });
+    }
   }
   return diagnostics;
 };
@@ -572,7 +558,7 @@ const importDiagnostics = (
 ): readonly WorkspaceLayerDiagnostic[] =>
   sourceFilePaths(
     `${rootDirectory}/${workspacePackage.directory}`,
-    `${rootDirectory}/apps/docs/dist-foldkit`,
+    `${rootDirectory}/apps/docs/dist-ui`,
   ).flatMap((absoluteSourcePath) => {
     const sourcePath = normalizePath(relative(rootDirectory, absoluteSourcePath));
     const source = readFileSync(absoluteSourcePath, "utf8");
@@ -588,109 +574,6 @@ const importDiagnostics = (
     ]);
   });
 
-const remoteSignerPascalNames: ReadonlyMap<string, string> = new Map([
-  ["docuseal", "DocuSeal"],
-  ["zapsign", "ZapSign"],
-]);
-
-const toPascalCase = (value: string): string =>
-  value
-    .split(/[-_]/)
-    .map((part) => part[0]?.toUpperCase() + part.slice(1))
-    .join("");
-
-const remoteSignerSurfaceDiagnostics = (
-  rootDirectory: string,
-  workspacePackage: WorkspacePackage,
-): readonly WorkspaceLayerDiagnostic[] => {
-  if (workspacePackage.layer !== "signers") {
-    return [];
-  }
-  const packageName = workspacePackage.directory.split("/")[1];
-  if (packageName === undefined || packageName === "a1") {
-    return [];
-  }
-  const sourcePath = `${rootDirectory}/${workspacePackage.directory}/src/index.ts`;
-  if (!existsSync(sourcePath)) {
-    return [
-      {
-        path: normalizePath(relative(rootDirectory, sourcePath)),
-        message: `${workspacePackage.name} remote signer must expose its uniform provider surface from src/index.ts.`,
-      },
-    ];
-  }
-  const source = readFileSync(sourcePath, "utf8");
-  const sourceFile = parseSourceFile(sourcePath, source);
-  const pascalName = remoteSignerPascalNames.get(packageName) ?? toPascalCase(packageName);
-  const valueExports = [
-    `${pascalName}ProviderId`,
-    `${pascalName}ProviderOptionsSchema`,
-    `${pascalName}SignatureRequest`,
-    "providers",
-    `get${pascalName}SignatureRequest`,
-    `list${pascalName}SignatureRequests`,
-    `delete${pascalName}SignatureRequest`,
-    `download${pascalName}SignedDocument`,
-  ];
-  const typeExports = [`${pascalName}ProviderOptions`, `${pascalName}SignatureRequest`];
-  const hasExport = (name: string, typeOnly: boolean): boolean => {
-    const hasExportModifier = (node: ts.Node): boolean => {
-      const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
-      return modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false;
-    };
-    for (const statement of sourceFile.statements) {
-      if (hasExportModifier(statement)) {
-        const declarationName = ts.isVariableStatement(statement)
-          ? statement.declarationList.declarations.find(
-              (declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name,
-            )
-          : undefined;
-        if (declarationName !== undefined && !typeOnly) {
-          return true;
-        }
-        if (
-          (ts.isFunctionDeclaration(statement) ||
-            ts.isClassDeclaration(statement) ||
-            ts.isInterfaceDeclaration(statement) ||
-            ts.isTypeAliasDeclaration(statement) ||
-            ts.isEnumDeclaration(statement)) &&
-          statement.name?.text === name &&
-          (typeOnly ||
-            (!ts.isInterfaceDeclaration(statement) && !ts.isTypeAliasDeclaration(statement)))
-        ) {
-          return true;
-        }
-      }
-      if (ts.isExportDeclaration(statement) && statement.exportClause !== undefined) {
-        if (!ts.isNamedExports(statement.exportClause)) {
-          continue;
-        }
-        for (const element of statement.exportClause.elements) {
-          if (
-            element.name.text === name &&
-            (typeOnly
-              ? statement.isTypeOnly || element.isTypeOnly
-              : !statement.isTypeOnly && !element.isTypeOnly)
-          ) {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
-  };
-  return [...valueExports, ...typeExports].flatMap((name) => {
-    const typeOnly = typeExports.includes(name);
-    return hasExport(name, typeOnly)
-      ? []
-      : [
-          {
-            path: normalizePath(relative(rootDirectory, sourcePath)),
-            message: `${workspacePackage.name} remote signer index must export ${typeOnly ? "type " : ""}${name}.`,
-          },
-        ];
-  });
-};
 export const collectWorkspaceLayerDiagnostics = (
   rootDirectory = process.cwd(),
 ): readonly WorkspaceLayerDiagnostic[] => {
@@ -710,7 +593,6 @@ export const collectWorkspaceLayerDiagnostics = (
     ...(workspacePackage.layer === "apps"
       ? []
       : [
-          ...remoteSignerSurfaceDiagnostics(rootDirectory, workspacePackage),
           ...exportPathDiagnostics(rootDirectory, workspacePackage, pathAliases),
           ...aliasPathDiagnostics(rootDirectory, workspacePackage, pathAliases),
           ...distParityDiagnostics(rootDirectory, workspacePackage),

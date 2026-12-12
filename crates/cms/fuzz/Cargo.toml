@@ -1,0 +1,85 @@
+[package]
+name = "signature-kit-codecs-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.signature-kit-der]
+path = "../../der"
+
+[dependencies.signature-kit-crypto]
+path = "../../crypto"
+
+[dependencies.signature-kit-x509]
+path = "../../x509"
+
+[dependencies.signature-kit-cms]
+path = ".."
+
+[dependencies.signature-kit-pkcs12]
+path = "../../pkcs12"
+
+[[bin]]
+name = "der"
+path = "fuzz_targets/der.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto_decrypt"
+path = "fuzz_targets/crypto_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto_derive"
+path = "fuzz_targets/crypto_derive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509"
+path = "fuzz_targets/x509.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "revocation"
+path = "fuzz_targets/revocation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cms"
+path = "fuzz_targets/cms.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "timestamp"
+path = "fuzz_targets/timestamp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pkcs12"
+path = "fuzz_targets/pkcs12.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

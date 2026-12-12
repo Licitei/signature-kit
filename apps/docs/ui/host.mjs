@@ -1,0 +1,161 @@
+import { realpath, stat } from "node:fs/promises";
+import { resolve, sep } from "node:path";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+import * as handler from "../dist-ui/server/entry.server.js";
+
+const root = resolve(import.meta.dirname, "..");
+const distRoot = resolve(root, "dist-ui");
+const manifest = await handler.decodeBuildManifest(
+  await Bun.file(resolve(distRoot, "server/ui.build.json")).json(),
+);
+const client = resolve(distRoot, manifest.client);
+const prerendered = new Map(
+  manifest.prerendered.map((path) => [
+    path,
+    resolve(client, ...path.split("/").filter(Boolean).map(decodeURIComponent), "index.html"),
+  ]),
+);
+const assets = manifest.assets;
+
+const encoded = new Map();
+const compressible = /^(?:text\/|application\/(?:javascript|json|xml)|image\/svg\+xml)/;
+
+const fileResponse = async (request, realFile, type, cacheControl) => {
+  const file = Bun.file(realFile);
+  const accept = request.headers.get("accept-encoding") ?? "";
+  const encoding =
+    compressible.test(type) === false || file.size < 1024
+      ? undefined
+      : accept.includes("br") === true
+        ? "br"
+        : accept.includes("gzip") === true
+          ? "gzip"
+          : undefined;
+  if (encoding === undefined)
+    return new Response(request.method === "HEAD" ? null : file, {
+      headers: {
+        "content-type": type,
+        "content-length": String(file.size),
+        "cache-control": cacheControl,
+        vary: "accept-encoding",
+      },
+    });
+  const key = `${encoding}:${realFile}`;
+  const body =
+    encoded.get(key) ??
+    (await file.bytes().then((bytes) => {
+      const compressed =
+        encoding === "br"
+          ? brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } })
+          : gzipSync(bytes, { level: 9 });
+      encoded.set(key, compressed);
+      return compressed;
+    }));
+  return new Response(request.method === "HEAD" ? null : body, {
+    headers: {
+      "content-type": type,
+      "content-encoding": encoding,
+      "content-length": String(body.byteLength),
+      "cache-control": cacheControl,
+      vary: "accept-encoding",
+    },
+  });
+};
+
+const htmlCacheControl = "public, max-age=0, s-maxage=300, stale-while-revalidate=86400";
+
+const notFound = () =>
+  new Response(handler.notFoundHtml, {
+    status: 404,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": htmlCacheControl },
+  });
+
+export const fetch = async (request) => {
+  const path = new URL(request.url).pathname;
+  const wantsMarkdown =
+    path.startsWith("/docs") === true &&
+    String(request.headers.get("accept") ?? "").includes("text/markdown") === true;
+  const agentPath =
+    path === "/llms.txt" ||
+    path === "/llms-full.txt" ||
+    path === "/robots.txt" ||
+    path === "/.well-known/search" ||
+    path === "/api/search.json" ||
+    (path.startsWith("/docs") === true && path.endsWith(".md") === true);
+  if (
+    (agentPath === true || wantsMarkdown === true) &&
+    (request.method === "GET" || request.method === "HEAD" || request.method === "QUERY")
+  ) {
+    const handled = await handler.serveRequest(request, assets);
+    return handled !== undefined ? handled : notFound();
+  }
+  if (request.method === "GET" || request.method === "HEAD") {
+    const filePath = prerendered.get(path);
+    if (typeof filePath === "string" && Boolean(filePath.startsWith(`${client}${sep}`))) {
+      const realClient = await realpath(client).catch(() => null);
+      const realFile = await realpath(filePath).catch(() => null);
+      if (
+        typeof realClient === "string" &&
+        typeof realFile === "string" &&
+        Boolean(realFile.startsWith(`${realClient}${sep}`)) &&
+        Boolean((await stat(realFile).catch(() => null))?.isFile())
+      ) {
+        return fileResponse(request, realFile, "text/html; charset=utf-8", htmlCacheControl);
+      }
+    }
+
+    const decoded = handler.decodeRequestPath(path);
+    if (typeof decoded !== "string") return new Response(null, { status: 400 });
+    const segments = decoded.split("/");
+    if (
+      segments.some(
+        (segment) =>
+          segment === "." ||
+          segment === ".." ||
+          segment.startsWith(".") ||
+          segment.includes("\\") ||
+          segment.includes("\0"),
+      )
+    ) {
+      return new Response(null, { status: 404 });
+    }
+    const name = (segments.at(-1) ?? "").toLowerCase();
+    if (
+      segments.includes("server") ||
+      name.endsWith(".html") ||
+      name.endsWith(".map") ||
+      /\.(?:ts|tsx|jsx|mjs|cjs)$/.test(name) ||
+      name === "manifest.json" ||
+      name === "ui.build.json"
+    ) {
+      return new Response(null, { status: 404 });
+    }
+    const staticPath = resolve(client, `.${decoded}`);
+    const realClient = await realpath(client).catch(() => null);
+    const realFile = await realpath(staticPath).catch(() => null);
+    if (
+      typeof realClient === "string" &&
+      typeof realFile === "string" &&
+      Boolean(realFile.startsWith(`${realClient}${sep}`)) &&
+      Boolean((await stat(realFile).catch(() => null))?.isFile())
+    ) {
+      return fileResponse(
+        request,
+        realFile,
+        Bun.file(realFile).type || "application/octet-stream",
+        decoded.startsWith("/assets/") === true
+          ? "public, max-age=31536000, immutable"
+          : "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800",
+      );
+    }
+  }
+  const handled = await handler.serveRequest(request, assets);
+  if (handled !== undefined) return handled;
+  if (request.method === "GET" || request.method === "HEAD") return notFound();
+  return new Response(null, { status: 404 });
+};
+
+if (import.meta.main === true) {
+  const server = Bun.serve({ port: Number(process.env.PORT ?? 3001), fetch });
+  console.log(`Listening on ${server.url}`);
+}

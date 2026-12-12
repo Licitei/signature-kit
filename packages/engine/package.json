@@ -1,0 +1,326 @@
+{
+  "name": "@signature-kit/engine",
+  "version": "2.0.0-alpha.1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Licitei/signature-kit.git"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./rpc": {
+      "types": "./dist/rpc.d.ts",
+      "import": "./dist/rpc.js"
+    },
+    "./rpc-signing": {
+      "types": "./dist/rpc-signing.d.ts",
+      "import": "./dist/rpc-signing.js"
+    },
+    "./engine": {
+      "types": "./dist/engine.d.ts",
+      "import": "./dist/engine.js"
+    },
+    "./placement": {
+      "types": "./dist/placement.d.ts",
+      "import": "./dist/placement.js"
+    },
+    "./signature-placement": {
+      "types": "./dist/signature-placement.d.ts",
+      "import": "./dist/signature-placement.js"
+    },
+    "./vision": {
+      "types": "./dist/vision.d.ts",
+      "import": "./dist/vision.js"
+    },
+    "./lgpd-pii": {
+      "types": "./dist/lgpd-pii.d.ts",
+      "import": "./dist/lgpd-pii.js"
+    },
+    "./certidoes": {
+      "types": "./dist/certidoes.d.ts",
+      "import": "./dist/certidoes.js"
+    },
+    "./pdf-signatures": {
+      "types": "./dist/pdf-signatures.d.ts",
+      "import": "./dist/pdf-signatures.js"
+    },
+    "./evidence-fetcher": {
+      "types": "./dist/evidence-fetcher.d.ts",
+      "import": "./dist/evidence-fetcher.js"
+    },
+    "./pdf-verification": {
+      "types": "./dist/pdf-verification.d.ts",
+      "import": "./dist/pdf-verification.js"
+    },
+    "./document-validation": {
+      "types": "./dist/document-validation.d.ts",
+      "import": "./dist/document-validation.js"
+    },
+    "./validation-presentation": {
+      "types": "./dist/validation-presentation.d.ts",
+      "import": "./dist/validation-presentation.js"
+    },
+    "./verification-link": {
+      "types": "./dist/verification-link.d.ts",
+      "import": "./dist/verification-link.js"
+    },
+    "./pdf-validation-report": {
+      "types": "./dist/pdf-validation-report.d.ts",
+      "import": "./dist/pdf-validation-report.js"
+    },
+    "./signature-compute": {
+      "types": "./dist/signature-compute.d.ts",
+      "import": "./dist/signature-compute.js"
+    },
+    "./signing-helper": {
+      "types": "./dist/signing-helper.d.ts",
+      "import": "./dist/signing-helper.js"
+    },
+    "./telemetry": {
+      "types": "./dist/telemetry.d.ts",
+      "import": "./dist/telemetry.js"
+    },
+    "./wasm/config": {
+      "types": "./dist/wasm/config.d.ts",
+      "import": "./dist/wasm/config.js"
+    },
+    "./wasm/tool-schemas": {
+      "types": "./dist/wasm/tool-schemas.d.ts",
+      "import": "./dist/wasm/tool-schemas.js"
+    },
+    "./wasm/pdf-core": {
+      "types": "./dist/wasm/pdf-core.d.ts",
+      "import": "./dist/wasm/pdf-core.js"
+    },
+    "./wasm/browser": {
+      "types": "./dist/wasm/browser.d.ts",
+      "import": "./dist/wasm/browser.js"
+    },
+    "./wasm/pdf-signing-core": {
+      "types": "./dist/wasm/pdf-signing-core.d.ts",
+      "import": "./dist/wasm/pdf-signing-core.js"
+    },
+    "./wasm/signing-browser": {
+      "types": "./dist/wasm/signing-browser.d.ts",
+      "import": "./dist/wasm/signing-browser.js"
+    },
+    "./wasm/file": {
+      "types": "./dist/wasm/file.d.ts",
+      "import": "./dist/wasm/file.js"
+    },
+    "./wasm/promise": {
+      "types": "./dist/wasm/promise.d.ts",
+      "import": "./dist/wasm/promise.js"
+    },
+    "./wasm/node": {
+      "types": "./dist/wasm/node.d.ts",
+      "import": "./dist/wasm/node.js"
+    },
+    "./wasm/codecs": {
+      "types": "./dist/wasm/codecs.d.ts",
+      "import": "./dist/wasm/codecs.js"
+    },
+    "./wasm/display-list": {
+      "types": "./dist/wasm/display-list.d.ts",
+      "import": "./dist/wasm/display-list.js"
+    },
+    "./signature-kit.wasm": "./dist/wasm/signature-kit.wasm",
+    "./signature-kit-signing.wasm": "./dist/wasm/signature-kit-signing.wasm",
+    "./compose": {
+      "types": "./dist/compose.d.ts",
+      "import": "./dist/compose.js"
+    },
+    "./wasm/compose": {
+      "types": "./dist/wasm/compose.d.ts",
+      "import": "./dist/wasm/compose.js"
+    },
+    "./fonts": {
+      "types": "./dist/fonts.d.ts",
+      "import": "./dist/fonts.js"
+    },
+    "./wasm/fonts": {
+      "types": "./dist/wasm/fonts.d.ts",
+      "import": "./dist/wasm/fonts.js"
+    },
+    "./templates": {
+      "types": "./dist/templates.d.ts",
+      "import": "./dist/templates.js"
+    },
+    "./graphics": {
+      "types": "./dist/graphics.d.ts",
+      "import": "./dist/graphics.js"
+    },
+    "./letterheads": {
+      "types": "./dist/letterheads.d.ts",
+      "import": "./dist/letterheads.js"
+    },
+    "./batches": {
+      "types": "./dist/batches.d.ts",
+      "import": "./dist/batches.js"
+    },
+    "./batch-storage": {
+      "types": "./dist/batch-storage.d.ts",
+      "import": "./dist/batch-storage.js"
+    },
+    "./rich-text": {
+      "types": "./dist/rich-text.d.ts",
+      "import": "./dist/rich-text.js"
+    },
+    "./pdf-ui": {
+      "types": "./dist/pdf-ui.d.ts",
+      "import": "./dist/pdf-ui.js"
+    },
+    "./pdf-blocks": {
+      "types": "./dist/pdf-blocks.d.ts",
+      "import": "./dist/pdf-blocks.js"
+    },
+    "./pdf-letterheads": {
+      "types": "./dist/pdf-letterheads.d.ts",
+      "import": "./dist/pdf-letterheads.js"
+    },
+    "./stamp": {
+      "types": "./dist/stamp.d.ts",
+      "import": "./dist/stamp.js"
+    },
+    "./signatories": {
+      "types": "./dist/signatories.d.ts",
+      "import": "./dist/signatories.js"
+    },
+    "./pdf-stamps": {
+      "types": "./dist/pdf-stamps.d.ts",
+      "import": "./dist/pdf-stamps.js"
+    },
+    "./pdf-models": {
+      "types": "./dist/pdf-models.d.ts",
+      "import": "./dist/pdf-models.js"
+    },
+    "./pdf-images": {
+      "types": "./dist/pdf-images.d.ts",
+      "import": "./dist/pdf-images.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@effect/ui": "file:../../apps/docs/vendor/effect-ui-9a74c8278e18.tgz",
+    "asn1js": "3.1.0",
+    "binaryen": "130.0.0",
+    "pkijs": "3.4.3"
+  },
+  "peerDependencies": {
+    "@effect/ui": "*"
+  },
+  "peerDependenciesMeta": {
+    "@effect/ui": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "nx": {
+    "targets": {
+      "build-wasm": {
+        "executor": "nx:run-commands",
+        "cache": true,
+        "inputs": [
+          "{workspaceRoot}/Cargo.toml",
+          "{workspaceRoot}/Cargo.lock",
+          "{workspaceRoot}/rust-toolchain.toml",
+          "{workspaceRoot}/crates/pdf/Cargo.toml",
+          "{workspaceRoot}/crates/pdf/build.rs",
+          "{workspaceRoot}/crates/pdf/src/**/*",
+          "{workspaceRoot}/crates/pdf/data/**/*",
+          "{workspaceRoot}/crates/wasm/Cargo.toml",
+          "{workspaceRoot}/crates/wasm/src/**/*",
+          "{workspaceRoot}/crates/wasm/scripts/*.sh",
+          "{workspaceRoot}/bun.lock",
+          {
+            "runtime": "rustc --version"
+          },
+          "{workspaceRoot}/crates/flate/**/*",
+          "{workspaceRoot}/crates/font/**/*",
+          "{workspaceRoot}/crates/compose/**/*",
+          "{workspaceRoot}/crates/crypto/**/*",
+          "{workspaceRoot}/crates/der/**/*",
+          "{workspaceRoot}/crates/x509/**/*",
+          "{workspaceRoot}/crates/cms/**/*",
+          "{workspaceRoot}/crates/pkcs12/**/*",
+          "{workspaceRoot}/crates/zip/**/*",
+          "{projectRoot}/assets/fonts/**/*",
+          "{projectRoot}/scripts/build-compose-fonts.ts"
+        ],
+        "outputs": [
+          "{projectRoot}/dist/wasm/signature-kit.wasm",
+          "{projectRoot}/dist/wasm/signature-kit-signing.wasm",
+          "{projectRoot}/dist/wasm/compose.wasm",
+          "{projectRoot}/dist/wasm/compose-full.wasm",
+          "{projectRoot}/dist/wasm/compose-art.wasm",
+          "{projectRoot}/dist/wasm/codecs.wasm",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Regular.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Medium.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Bold.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSans-Italic.otf",
+          "{projectRoot}/dist/wasm/IBMPlexSerif-Regular.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSerif-Medium.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSerif-SemiBold.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSerif-Bold.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexSerif-Italic.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexMono-Regular.ttf",
+          "{projectRoot}/dist/wasm/IBMPlexMono-Bold.ttf",
+          "{projectRoot}/dist/wasm/Geist-Regular.ttf",
+          "{projectRoot}/dist/wasm/Geist-Medium.ttf",
+          "{projectRoot}/dist/wasm/Geist-SemiBold.ttf",
+          "{projectRoot}/dist/wasm/Geist-Bold.ttf",
+          "{projectRoot}/dist/wasm/Geist-Italic.ttf",
+          "{projectRoot}/dist/wasm/HYPHENATION-NOTICE",
+          "{projectRoot}/dist/wasm/IBM-Plex-OFL.txt",
+          "{projectRoot}/dist/wasm/Geist-OFL.txt",
+          "{projectRoot}/dist/wasm/Sacramento-Regular.ttf",
+          "{projectRoot}/dist/wasm/MrDafoe-Regular.ttf",
+          "{projectRoot}/dist/wasm/Sacramento-OFL.txt",
+          "{projectRoot}/dist/wasm/MrDafoe-OFL.txt"
+        ],
+        "options": {
+          "command": "bash crates/wasm/scripts/build-wasm-cached.sh",
+          "cwd": "{workspaceRoot}"
+        }
+      },
+      "build": {
+        "cache": false,
+        "dependsOn": [
+          "...",
+          "build-wasm"
+        ],
+        "options": {
+          "command": "bun ../../scripts/prune-dist.mts && tsc --build tsconfig.json"
+        }
+      },
+      "npm-publish": {
+        "executor": "nx:run-commands",
+        "options": {
+          "command": "npm publish --access public",
+          "cwd": "{projectRoot}"
+        }
+      }
+    },
+    "tags": [
+      "npm:public",
+      "layer:engine"
+    ]
+  }
+}

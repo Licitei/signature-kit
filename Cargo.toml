@@ -1,0 +1,80 @@
+[workspace]
+members = ["crates/cms", "crates/compose", "crates/crypto", "crates/csv", "crates/der", "crates/docx", "crates/flate", "crates/font", "crates/pdf", "crates/pkcs12", "crates/rtf", "crates/vision", "crates/wasm", "crates/x509", "crates/xlsx", "crates/xml", "crates/zip"]
+exclude = ["crates/cms/fuzz", "crates/pdf/fuzz"]
+resolver = "3"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+unused_qualifications = "deny"
+unused_lifetimes = "deny"
+single_use_lifetimes = "deny"
+let_underscore_drop = "deny"
+trivial_casts = "deny"
+trivial_numeric_casts = "deny"
+unused_import_braces = "deny"
+redundant_lifetimes = "deny"
+unit_bindings = "deny"
+non_ascii_idents = "deny"
+meta_variable_misuse = "deny"
+unused = { level = "deny", priority = -1 }
+rust_2018_idioms = { level = "deny", priority = -1 }
+rust_2024_compatibility = { level = "deny", priority = -1 }
+missing_docs = "allow" # crate is internal behind a C ABI; public items are pub(crate) contracts documented in the TypeScript package
+absolute_paths_not_starting_with_crate = "deny"
+ambiguous_negative_literals = "deny"
+closure_returning_async_block = "deny"
+deprecated_in_future = "deny"
+deref_into_dyn_supertrait = "deny"
+ffi_unwind_calls = "deny"
+impl_trait_redundant_captures = "deny"
+keyword_idents_2018 = "deny"
+linker_info = "deny"
+macro_use_extern_crate = "deny"
+redundant_imports = "deny"
+unnameable_types = "deny"
+unstable_features = "deny"
+unused_crate_dependencies = "deny"
+unused_results = "deny"
+variant_size_differences = "deny"
+unfulfilled_lint_expectations = "deny"
+unknown_lints = "warn"
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(fuzzing)"] }
+
+[workspace.lints.rustdoc]
+all = { level = "deny", priority = -1 }
+missing_crate_level_docs = "allow" # cdylib consumed only through the C ABI; documentation lives in ../README.md
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+restriction = { level = "deny", priority = -1 }
+big_endian_bytes = "allow" # PDF, sfnt and CFF are big-endian formats; from_be_bytes is the correct decoder
+blanket_clippy_restriction_lints = "allow" # the restriction group is enabled on purpose and individual contradictions are allowed below
+else_if_without_else = "allow" # forces empty else blocks that needless_else rejects
+field_scoped_visibility_modifiers = "allow" # pub(crate) fields are the crate-internal contract style
+float_arithmetic = "allow" # PDF geometry is defined in floating point
+implicit_return = "allow" # contradicts needless_return
+imprecise_flops = "allow" # hypot lowers to a libm software call on wasm32 and the x86-64 baseline; (x * x + y * y).sqrt() is exact enough for PDF geometry
+little_endian_bytes = "allow" # the wasm ABI payload is little-endian by contract
+missing_docs_in_private_items = "allow" # repository rule forbids explanatory comments in code
+missing_trait_methods = "allow" # default trait methods are the intended behaviour
+pattern_type_mismatch = "allow" # contradicts needless_borrowed_reference and match ergonomics used throughout
+pub_with_shorthand = "allow" # contradicts pub_without_shorthand; rustfmt emits pub(crate)
+question_mark_used = "allow" # ? is the error propagation idiom required by the crate
+redundant_pub_crate = "allow" # contradicts unreachable_pub inside private modules
+rest_pattern_accessible_field = "allow" # contradicts unneeded_field_pattern: one of `..` or `field: _` must be allowed
+semicolon_inside_block = "allow" # contradicts semicolon_outside_block
+separated_literal_suffix = "allow" # contradicts unseparated_literal_suffix
+single_call_fn = "allow" # functions name concepts even when called once; contradicts too_many_lines
+suboptimal_flops = "allow" # fused mul_add lowers to a libm software call on wasm32 and the x86-64 baseline

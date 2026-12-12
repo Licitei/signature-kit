@@ -1,0 +1,73 @@
+---
+title: Tipografia e estrutura
+description: "Hifenização, texto justificado com quebra ótima, recursos OpenType, colunas, notas de rodapé, sumário, marcadores, campos de formulário e anexos."
+---
+
+O motor de composição faz a tipografia em Rust, sem dependências externas. Os recursos abaixo funcionam tanto nas funções de `@signature-kit/engine/compose` quanto nos componentes de `@signature-kit/engine/pdf-ui`.
+
+Todos esses recursos precisam ser pedidos de forma explícita. Um documento que não usa nenhum deles é composto pelo `compose.wasm` base. Se o documento usa algum deles, ou gráficos, SVG e códigos, o runtime carrega o `compose-full.wasm` só para ele. A escolha vem do próprio documento: o encoder marca o motor completo quando encontra algum destes itens:
+
+- hifenização ou quebra ótima;
+- variantes OpenType ou `baselineShift`;
+- hífen discricionário;
+- `pageRef`, `leader` ou `footnote`;
+- `columns`, `toc`, campos de formulário e `heading` com `outline` ou `id`;
+- anexos.
+
+O idioma de um trecho (`lang`) e `metadata` com `title`, `author`, `subject`, `keywords` ou `language` funcionam no motor base.
+
+O motor base recusa esses itens com um `ComposeError` tipado, e o motor de assinatura também não os aceita.
+
+## Parágrafos [#paragraphs]
+
+- `hyphens: "auto"` ativa a hifenização com padrões de Liang para português (`pt-BR`) e inglês (`en-US`). O padrão é `manual`. O idioma vem de `lang` no estilo ou de `metadata.language`. Com `auto`, URLs, e-mails, CPF, CNPJ, números e siglas curtas nunca são hifenizados nem quebrados no hífen; uma URL longa só quebra depois de uma barra do caminho, sem hífen.
+- `textAlign: "justify"` quebra as linhas uma de cada vez. Com `textWrap: "pretty"`, o texto justificado usa a quebra ótima de Knuth e Plass: o parágrafo inteiro é considerado de uma vez, com espaços que esticam e encolhem dentro de limites. Quando não existe solução aceitável, o motor volta para a quebra linha a linha.
+- `widowsOrphans: true` impede que uma linha isolada fique no fim ou no começo de uma página.
+- Um hífen discricionário (`­`, ou `<hyphen>` no pdf-ui) marca um ponto de quebra manual.
+
+## Recursos OpenType [#opentype]
+
+O kerning (GPOS e tabela `kern` legada) fica ligado por padrão. As ligaduras padrão (`liga`) ficam desligadas até que `fontVariantLigatures: "common-ligatures"` as ative. Elas só se formam entre letras, então setas de fontes como Geist não aparecem sozinhas em textos jurídicos.
+
+| Estilo | Recurso |
+| --- | --- |
+| `fontVariantNumeric: ["tabular-nums"]` | algarismos tabulares (`tnum`), bons para tabelas de valores |
+| `fontVariantNumeric: ["oldstyle-nums"]` | algarismos de texto (`onum`) |
+| `fontVariantCaps: "small-caps"` | versalete (`smcp`), quando a fonte tiver |
+| `fontVariantLigatures: "common-ligatures"` | liga as ligaduras padrão (`liga`) |
+| `fontKerning: "none"` | desliga o kerning |
+| `letterSpacing` | espaçamento entre letras, em pontos |
+
+O texto extraído continua correto: cada ligadura é registrada no `ToUnicode` com as letras originais.
+
+## Estrutura do documento [#structure]
+
+- `heading` cria um título estilizado pelo nível (`level`). Com `.outline(true)`, ou `.outline("Título")` para trocar o texto, o título ganha uma entrada no painel de marcadores do leitor de PDF. Com `.id("destino")`, ele vira um destino nomeado para links e `pageRef`. Quando o documento tem `toc`, todos os títulos entram no sumário e nos marcadores.
+- `toc` gera o sumário a partir dos títulos, com pontilhado e o número real da página de cada um.
+- `pageRef` escreve o número da página de um destino, e um link com `href: "#destino"` leva até ele.
+- `footnote` coloca a nota no pé da mesma página da chamada, numerada automaticamente.
+- `columns` distribui o conteúdo em colunas e equilibra a altura da última página.
+- `pageNumber` e `totalPages` compõem rodapés como "Página 3 de 9".
+- `metadata` aceita `title`, `author`, `subject`, `keywords` e `language`, que também marca o idioma do documento.
+
+```tsx
+h.heading.id("habilitacao").level(1).outline(true).children("5. Da habilitação"),
+h.text.style({ textAlign: "justify", textWrap: "pretty", hyphens: "auto" }).children(
+  "Os documentos serão conferidos nos sítios oficiais",
+  h.footnote.children("Dispensada a apresentação de cópias autenticadas."),
+  "; veja a página ",
+  h.pageRef.target("habilitacao"),
+  ".",
+),
+```
+
+## Formulários e anexos [#forms]
+
+`textField` e `checkbox` criam campos AcroForm que podem ser preenchidos no próprio leitor. `signature` reserva um campo de assinatura vazio, que a engine assina depois com `field: { kind: "existing", name }`. Para anexar arquivos, como a planilha de uma proposta, passe `attachments` nas opções de composição:
+
+```ts
+composeView(Proposta, props, {
+  metadata: { title: "Proposta comercial", language: "pt-BR" },
+  attachments: [{ name: "planilha.csv", mediaType: "text/csv", bytes }],
+});
+```

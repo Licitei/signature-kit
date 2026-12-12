@@ -1,0 +1,119 @@
+{
+  "name": "@signature-kit/browser",
+  "version": "2.0.0-alpha.1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Licitei/signature-kit.git"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "./dist/signing-helper.js",
+    "./dist/signing-worker.js",
+    "./dist/worker.js",
+    "./dist/worker-telemetry.js"
+  ],
+  "exports": {
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    },
+    "./canvas": {
+      "types": "./dist/canvas.d.ts",
+      "import": "./dist/canvas.js"
+    },
+    "./viewer": {
+      "types": "./dist/viewer.d.ts",
+      "import": "./dist/viewer.js"
+    },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "import": "./dist/worker.js"
+    },
+    "./worker-telemetry": {
+      "types": "./dist/worker-telemetry.d.ts",
+      "import": "./dist/worker-telemetry.js"
+    },
+    "./telemetry-otlp": {
+      "types": "./dist/telemetry-otlp.d.ts",
+      "import": "./dist/telemetry-otlp.js"
+    },
+    "./worker-server": {
+      "types": "./dist/worker-server.d.ts",
+      "import": "./dist/worker-server.js"
+    },
+    "./signing-worker": {
+      "types": "./dist/signing-worker.d.ts",
+      "import": "./dist/signing-worker.js"
+    },
+    "./signing-worker-server": {
+      "types": "./dist/signing-worker-server.d.ts",
+      "import": "./dist/signing-worker-server.js"
+    },
+    "./vision": {
+      "types": "./dist/vision.d.ts",
+      "import": "./dist/vision.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@effect/platform-browser": "4.2.1",
+    "@signature-kit/engine": "workspace:^",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@typeonce/effect-machine": "0.47.1",
+    "pdfjs-dist": "6.3.289"
+  },
+  "peerDependencies": {
+    "@effect/opentelemetry": "4.2.1",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/exporter-trace-otlp-http": "0.302.0"
+  },
+  "peerDependenciesMeta": {
+    "@effect/opentelemetry": {
+      "optional": true
+    },
+    "@opentelemetry/api": {
+      "optional": true
+    },
+    "@opentelemetry/exporter-trace-otlp-http": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "nx": {
+    "targets": {
+      "build": {
+        "cache": false,
+        "options": {
+          "command": "bun ../../scripts/prune-dist.mts && tsc --build tsconfig.json"
+        }
+      },
+      "npm-publish": {
+        "executor": "nx:run-commands",
+        "options": {
+          "command": "npm publish --access public",
+          "cwd": "{projectRoot}"
+        }
+      }
+    },
+    "tags": [
+      "npm:public",
+      "layer:browser"
+    ]
+  }
+}

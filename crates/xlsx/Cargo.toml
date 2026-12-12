@@ -1,0 +1,20 @@
+[package]
+name = "signature-kit-xlsx"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency hardened XLSX workbook parser and RFC 4180 CSV emitter for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["xlsx", "ooxml", "spreadsheet", "parser", "wasm"]
+categories = ["encoding", "parser-implementations", "wasm"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+signature-kit-csv = { path = "../csv" }
+signature-kit-xml = { path = "../xml" }
+signature-kit-zip = { path = "../zip" }
+
+[lints]
+workspace = true

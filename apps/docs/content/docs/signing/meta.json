@@ -1,11 +1,1 @@
-{
-  "title": "Referência",
-  "icon": "PenTool",
-  "pages": [
-    "signers",
-    "certificates",
-    "pdf",
-    "xml",
-    "errors"
-  ]
-}
+{ "title": "Assinatura A1", "pages": ["sign-pdf", "signature-badge", "text-placement", "choose-placement", "batch", "validate"] }
