@@ -1,0 +1,23 @@
+# Vision runtime
+
+The optional `wasm` feature exports the vision ABI from `signature_kit_vision.wasm`. Each instance owns one scratch arena shared across model handles. Free the last handle to release scratch storage. Model files and character sets are supplied separately.
+
+## SKVM v2
+
+The header is 48 bytes, each descriptor is 64 bytes, and the last 32 bytes contain the SHA-256 digest of the preceding bytes. The 16 graph slots are numbered from zero. Header flag `0x04` selects signed pixel normalization. Without it, pixel input uses the unit interval. `forward_chw` takes already normalized values.
+
+Operation 10 doubles both spatial axes with half-pixel bilinear sampling and adds the tensor in the auxiliary slot. Both tensors must have the same number of channels. The lateral tensor must already have the doubled shape. This operation has no weights, kernel, stride, activation or layer flags.
+
+Use `forward_pixels` or `forward_chw` once and borrow each output with `tensor(slot)`. The shape is height, width, channels. The pixel iterator omits internal channel padding.
+
+## Binary results
+
+Upload inputs through `vision_alloc`, then release them through `vision_dealloc`. A successful `vision_load` returns a positive handle. Inference returns zero on success or a negative error code, including `-6` for exhausted scratch capacity. Read `vision_result_ptr()` and `vision_result_len()` only after success and copy the bytes before the next inference or free. Integers below are little-endian u32 and floats are little-endian f32.
+
+| Call | Result |
+| --- | --- |
+| `vision_page_rgba(page, width, height, ptr, len)` | Four tensors in slot order 1–4, covering text, signature detection, orientation and layout. Each starts with three integer dimensions followed by contiguous HWC floats. |
+| `vision_db_gray(det, width, height, ptr, len)` | Skew in radians, integer line count, then lines in reading order. Each line contains a confidence float and a quad. |
+| `vision_ocr_gray(det, rec, width, height, ptr, len)` | Same as DB with a token list and word list appended to each line. Each list starts with its integer count. Each token contains integer class and timestep followed by confidence. Each word contains a quad. |
+
+Gray input uses one byte per pixel. A quad contains four source-pixel coordinate pairs in TL, TR, BR, BL order. The detector and recognizer return logits in slot 0. The detector emits four subpixel channels at stride four. The recognizer uses a 48-pixel-high crop with horizontal stride four, class 0 for CTC blank and class 1 for space. Use the model's ordered charset to convert classes to text.

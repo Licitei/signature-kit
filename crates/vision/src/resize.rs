@@ -6,7 +6,7 @@ const MAX_IMAGE_DIM: usize = 0x4000;
 const INV_255: f32 = 1.0 / 255.0;
 
 #[derive(Clone, Copy, Debug)]
-struct SampleTap {
+pub(crate) struct SampleTap {
     first: usize,
     second: usize,
     weight: f32,
@@ -17,6 +17,7 @@ struct PixelGrid<'data> {
     channels_stride: usize,
     dst_channels: usize,
     pixels: &'data [u8],
+    signed: bool,
 }
 
 pub(crate) struct ResizeToNhwcParams {
@@ -25,11 +26,17 @@ pub(crate) struct ResizeToNhwcParams {
     pub(crate) dst_channels: usize,
     pub(crate) dst_h: usize,
     pub(crate) dst_w: usize,
+    pub(crate) signed: bool,
     pub(crate) src_h: usize,
     pub(crate) src_w: usize,
 }
 
-fn build_axis_taps(src_len: usize, dst_len: usize, scale: usize) -> VisionResult<Vec<SampleTap>> {
+fn build_axis_taps(
+    src_len: usize,
+    dst_len: usize,
+    scale: usize,
+    taps: &mut Vec<SampleTap>,
+) -> VisionResult<()> {
     if src_len == 0 || dst_len == 0 || src_len > MAX_IMAGE_DIM || dst_len > MAX_IMAGE_DIM {
         return Err(VisionModelError::new(
             VisionModelErrorCode::InvalidInput,
@@ -51,7 +58,7 @@ fn build_axis_taps(src_len: usize, dst_len: usize, scale: usize) -> VisionResult
     let denom_float = f32::from(denom_int);
     let max_idx = src_len.saturating_sub(1);
 
-    let mut taps = Vec::with_capacity(dst_len);
+    taps.clear();
     for dst_idx in 0..dst_len {
         let num = dst_idx
             .checked_mul(2)
@@ -103,7 +110,7 @@ fn build_axis_taps(src_len: usize, dst_len: usize, scale: usize) -> VisionResult
             weight,
         });
     }
-    Ok(taps)
+    Ok(())
 }
 
 #[inline]
@@ -157,12 +164,19 @@ fn fill_nhwc_row(
             row1_off.saturating_add(x_tap.second),
         ];
         let weights = [wy0 * wx0, wy0 * wx1, wy1 * wx0, wy1 * wx1];
+        let normalize = |value| {
+            if grid.signed {
+                value * 2.0 - 1.0
+            } else {
+                value
+            }
+        };
         if grid.dst_channels == 1 && grid.channels_stride >= 3 {
             let red = sample_channel(grid.pixels, offsets, weights, 0);
             let green = sample_channel(grid.pixels, offsets, weights, 1);
             let blue = sample_channel(grid.pixels, offsets, weights, 2);
             if let Some(slot) = dst_px.first_mut() {
-                *slot = 0.299 * red + 0.587 * green + 0.114 * blue;
+                *slot = normalize(0.299 * red + 0.587 * green + 0.114 * blue);
             }
             if let Some(tail) = dst_px.get_mut(1..) {
                 tail.fill(0.0);
@@ -170,7 +184,7 @@ fn fill_nhwc_row(
         } else {
             for (ch, slot) in dst_px.iter_mut().enumerate().take(grid.dst_channels) {
                 let src_ch = ch.min(grid.channels_stride.saturating_sub(1));
-                *slot = sample_channel(grid.pixels, offsets, weights, src_ch);
+                *slot = normalize(sample_channel(grid.pixels, offsets, weights, src_ch));
             }
             if let Some(tail) = dst_px.get_mut(grid.dst_channels..) {
                 tail.fill(0.0);
@@ -183,6 +197,7 @@ pub(crate) fn resize_interleaved_to_nhwc_into(
     pixels: &[u8],
     params: &ResizeToNhwcParams,
     dst_nhwc: &mut [f32],
+    [y_taps, x_taps]: &mut [Vec<SampleTap>; 2],
 ) -> VisionResult<()> {
     if params.channels_stride != 1 && params.channels_stride != 3 && params.channels_stride != 4 {
         return Err(VisionModelError::new(
@@ -240,19 +255,65 @@ pub(crate) fn resize_interleaved_to_nhwc_into(
         ));
     }
 
-    let y_taps = build_axis_taps(params.src_h, params.dst_h, row_stride)?;
-    let x_taps = build_axis_taps(params.src_w, params.dst_w, params.channels_stride)?;
+    build_axis_taps(params.src_h, params.dst_h, row_stride, y_taps)?;
+    build_axis_taps(params.src_w, params.dst_w, params.channels_stride, x_taps)?;
     let grid = PixelGrid {
         channels_stride: params.channels_stride,
         dst_channels: params.dst_channels,
         pixels,
+        signed: params.signed,
     };
 
     if let Some(dst_active) = dst_nhwc.get_mut(..dst_total) {
         for (dst_row, &y_tap) in dst_active.chunks_exact_mut(dst_row_len).zip(y_taps.iter()) {
-            fill_nhwc_row(grid, y_tap, &x_taps, params.c_pad, dst_row);
+            fill_nhwc_row(grid, y_tap, x_taps, params.c_pad, dst_row);
         }
     }
 
     Ok(())
+}
+
+pub(crate) fn input_shape(
+    kind: u32,
+    height: usize,
+    width: usize,
+    max_h: usize,
+    max_w: usize,
+) -> VisionResult<(usize, usize)> {
+    if [height, width, max_h, max_w]
+        .iter()
+        .any(|&dim| dim == 0 || dim > MAX_IMAGE_DIM)
+    {
+        return Err(VisionModelError::new(
+            VisionModelErrorCode::InvalidInput,
+            "unsupported image dimensions",
+        ));
+    }
+    match kind {
+        crate::SKVM_MODEL_KIND_OCR_DET_V1 => {
+            let longest = height.max(width);
+            let side = max_h.max(max_w).min(longest.saturating_mul(2));
+            let rounded = |dim: usize| {
+                let denom = longest.saturating_mul(32);
+                let num = dim.saturating_mul(side);
+                let base = num.checked_div(denom).unwrap_or_default();
+                let rem = num.checked_rem(denom).unwrap_or_default().saturating_mul(2);
+                base.saturating_add(usize::from(
+                    rem > denom || (rem == denom && !base.is_multiple_of(2)),
+                ))
+                .max(1)
+                .saturating_mul(32)
+            };
+            Ok((rounded(height), rounded(width)))
+        }
+        crate::SKVM_MODEL_KIND_OCR_REC_V1 => Ok((
+            48,
+            width
+                .saturating_mul(48)
+                .div_ceil(height)
+                .next_multiple_of(4)
+                .clamp(4, 1600),
+        )),
+        _ => Ok((max_h, max_w)),
+    }
 }

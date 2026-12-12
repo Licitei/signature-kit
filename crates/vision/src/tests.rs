@@ -1,3 +1,5 @@
+use crate::db::scalar;
+use crate::resize::input_shape;
 use core::hint::black_box;
 use std::env;
 use std::fs;
@@ -1505,4 +1507,433 @@ dst.write_bytes(body)
     assert_eq!(shape, [128, 1, 32]);
     let tokens = decode_ctc_greedy(&logits, 128, 32).expect("ctc greedy decode");
     assert!(tokens.len() <= 32);
+}
+
+#[test]
+#[ignore = "requires offline canonical exports and original interpreter tensors"]
+#[expect(
+    clippy::print_stdout,
+    reason = "manual artifact verification reports numerical drift"
+)]
+fn canonical_artifacts() {
+    let root = PathBuf::from(env::var_os("HOME").unwrap())
+        .join(".cache/signature-kit-ml/artifacts/canonical");
+    let mut workspace = crate::InferenceWorkspace::empty();
+    for (name, width, height, channels, slots) in [
+        ("det_db_v1", 960, 384, 3, &[0_usize][..]),
+        ("page_vision_v2", 640, 896, 3, &[1, 2, 3, 4][..]),
+        ("rec_latin_v4", 352, 48, 1, &[0][..]),
+    ] {
+        let read = |suffix: &str| fs::read(root.join(format!("{name}.{suffix}"))).unwrap();
+        let bytes = read("skvm");
+        let model = SkvmModel::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            model.sha256(),
+            sha256(&bytes[..bytes.len().saturating_sub(32)])
+        );
+        let pixels = read("pixels");
+        let outputs = model
+            .forward_pixels(width, height, channels, &pixels, &mut workspace)
+            .unwrap();
+        for (idx, &slot) in slots.iter().enumerate() {
+            let tensor = outputs.tensor(slot).unwrap();
+            let expected = read_f32_le_slice(&read(&format!("{idx}.f32")));
+            assert_eq!(expected.len(), tensor.pixels().flatten().count());
+            let mut max_err = 0.0_f32;
+            for (&actual, reference) in tensor.pixels().flatten().zip(expected) {
+                assert!(actual.is_finite());
+                max_err = max_err.max((actual - reference).abs());
+            }
+            println!(
+                "{name} slot={slot} shape={}x{}x{} max_abs={max_err}",
+                tensor.height, tensor.width, tensor.channels
+            );
+            assert!(max_err < 0.001);
+        }
+        let charset = fs::read_to_string(root.join("charset.txt")).unwrap();
+        let recognize = |tensor: &crate::Tensor<'_>| {
+            let mut tokens = Vec::new();
+            crate::decode_ctc_into(tensor, &mut tokens).unwrap();
+            tokens
+                .iter()
+                .map(|token| {
+                    charset
+                        .lines()
+                        .nth(usize::try_from(token.class_id).unwrap())
+                        .unwrap()
+                })
+                .collect::<String>()
+        };
+        if name == "rec_latin_v4" {
+            let text = recognize(&outputs.tensor(0).unwrap());
+            println!("CTC: {text}");
+            assert_eq!(text, fs::read_to_string(root.join("expected.txt")).unwrap());
+        }
+        if name == "det_db_v1" {
+            let mut db = crate::DbScratch::new(480 * 192).unwrap();
+            let lines = db
+                .detect(&outputs.tensor(0).unwrap(), [960, 384], 0.35, 0.6, 1.35)
+                .unwrap();
+            let (ordered, _theta) = crate::order_lines(lines, [960, 384], 0.4).unwrap();
+            let quads = read_f32_le_slice(&fs::read(root.join("boxes.f32")).unwrap());
+            assert_eq!(ordered.len(), 2);
+            assert_eq!(quads.len(), 16);
+            let rec =
+                SkvmModel::from_bytes(&fs::read(root.join("rec_latin_v4.skvm")).unwrap()).unwrap();
+            let gray: Vec<_> = pixels.iter().step_by(3).copied().collect();
+            let mut buf = vec![0.0; 48 * 1600];
+            let mut lines_text = Vec::new();
+            for (line, reference) in ordered.iter().zip(quads.as_chunks::<8>().0) {
+                println!("DB confidence={}", line.score);
+                for (coord, &expected) in
+                    line.quad.iter().flat_map(|pt| [pt.0, pt.1]).zip(reference)
+                {
+                    assert!((coord - expected).abs() < 0.05);
+                }
+                let crop = crate::crop_line(&gray, [960, 384], line.quad, &mut buf).unwrap();
+                let logits = rec
+                    .forward_chw(
+                        48,
+                        crop.width(),
+                        &buf[..48_usize.saturating_mul(crop.width())],
+                        &mut workspace,
+                    )
+                    .unwrap()
+                    .tensor(0)
+                    .unwrap();
+                lines_text.push(recognize(&logits));
+            }
+            println!("OCR {}", lines_text.join(" / "));
+            assert_eq!(
+                lines_text.join("\n"),
+                fs::read_to_string(root.join("lines.txt")).unwrap()
+            );
+        }
+    }
+}
+
+fn graph_header(kind: u32) -> TestHeaderV2 {
+    TestHeaderV2 {
+        model_kind: kind,
+        input_h: 48,
+        input_w: 1600,
+        input_c: 1,
+        det_stride: 4,
+        num_classes: 1,
+        num_orientations: 0,
+    }
+}
+
+#[test]
+fn bilinear_add_borrows_heads_and_reuses_lateral_slot() {
+    let hdr = graph_header(SKVM_MODEL_KIND_OCR_DET_V1);
+    let mut layers = [
+        TestLayerV2Builder::no_weights(6, 0, 1, 1, 0, 1, 0),
+        TestLayerV2Builder::no_weights(10, 0, 1, 1, 0, 1, 1),
+        TestLayerV2Builder::no_weights(8, 0, 1, 1, 1, 2, 0),
+    ];
+    let model = SkvmModel::from_bytes(&build_skvm_v2_bytes(&hdr, &layers)).unwrap();
+    let mut ws = crate::InferenceWorkspace::empty();
+    for (height, width) in [(1_usize, 1_usize), (1, 3), (4, 1), (3, 4), (4, 5)] {
+        let values: Vec<_> = (0..height.saturating_mul(width)).map(scalar).collect();
+        let heads = model.forward_chw(height, width, &values, &mut ws).unwrap();
+        let map = heads.tensor(1).unwrap();
+        let pooled = heads.tensor(2).unwrap();
+        assert_eq!(pooled.shape(), [1, 1, 1]);
+        assert_eq!(
+            map.shape(),
+            [height.saturating_mul(2), width.saturating_mul(2), 1]
+        );
+        let mut sum = 0.0;
+        for (idx, px) in map.pixels().enumerate() {
+            let y = idx.checked_div(map.width).unwrap();
+            let x = idx.checked_rem(map.width).unwrap();
+            let weight = |pos, src, len: usize| {
+                let coord = (scalar(pos) * 0.5 - 0.25).clamp(0.0, scalar(len.saturating_sub(1)));
+                (1.0 - (coord - scalar(src)).abs()).max(0.0)
+            };
+            let mut expected = values[(y >> 1_u8).saturating_mul(width).saturating_add(x >> 1_u8)];
+            for (pos, val) in values.iter().enumerate() {
+                expected += val
+                    * weight(x, pos.checked_rem(width).unwrap(), width)
+                    * weight(y, pos.checked_div(width).unwrap(), height);
+            }
+            assert!((px[0] - expected).abs() < 1e-5);
+            sum += expected;
+        }
+        assert!(
+            (pooled.pixels().next().unwrap()[0] - sum / scalar(map.pixels().len())).abs() < 1e-5
+        );
+        assert_eq!(
+            heads.tensor(3).unwrap_err().code(),
+            VisionModelErrorCode::InferenceFailed
+        );
+    }
+    layers[1].aux_slot = 3;
+    assert_eq!(
+        SkvmModel::from_bytes(&build_skvm_v2_bytes(&hdr, &layers))
+            .unwrap()
+            .forward_chw(1, 1, &[0.0], &mut ws)
+            .unwrap_err()
+            .code(),
+        VisionModelErrorCode::InferenceFailed
+    );
+    layers[1].out_channels = 2;
+    assert_eq!(
+        SkvmModel::from_bytes(&build_skvm_v2_bytes(&hdr, &layers))
+            .unwrap_err()
+            .code(),
+        VisionModelErrorCode::ModelCorrupt
+    );
+}
+
+#[test]
+fn pixel_input_preserves_aspect_and_signed_range() {
+    let mut ws = crate::InferenceWorkspace::empty();
+    for (kind, shape) in [
+        (SKVM_MODEL_KIND_OCR_DET_V1, [64, 128, 1]),
+        (SKVM_MODEL_KIND_OCR_REC_V1, [48, 96, 1]),
+    ] {
+        let layers = [TestLayerV2Builder::no_weights(8, 0, 1, 1, 0, 1, 0)];
+        let mut bytes = build_skvm_v2_bytes(&graph_header(kind), &layers);
+        for signed in [true, false] {
+            if !signed {
+                bytes[40] = 3;
+                let len = bytes.len().saturating_sub(32);
+                let digest = sha256(&bytes[..len]);
+                bytes[len..].copy_from_slice(&digest);
+            }
+            let model = SkvmModel::from_bytes(&bytes).unwrap();
+            let mut pixels = vec![0_u8; 64 * 32];
+            pixels[32..64].fill(255);
+            let input = model
+                .forward_pixels(64, 32, 1, &pixels, &mut ws)
+                .unwrap()
+                .tensor(0)
+                .unwrap();
+            assert_eq!(input.shape(), shape);
+            let mut row = input.pixels();
+            assert!((row.next().unwrap()[0] - if signed { -1.0 } else { 0.0 }).abs() < 1e-6);
+            assert!(
+                (input.pixels().nth(shape[1].saturating_sub(1)).unwrap()[0] - 1.0).abs() < 1e-6
+            );
+        }
+    }
+    assert_eq!(
+        input_shape(SKVM_MODEL_KIND_OCR_REC_V1, 2, 1000, 48, 1600).unwrap(),
+        (48, 1600)
+    );
+    assert_eq!(
+        input_shape(SKVM_MODEL_KIND_OCR_DET_V1, 2000, 1000, 960, 960).unwrap(),
+        (960, 480)
+    );
+}
+
+fn logits_map<F>(side: usize, foreground: F) -> Vec<f32>
+where
+    F: Fn(usize, usize) -> bool,
+{
+    let mut data = Vec::new();
+    for y in (0..side).step_by(2) {
+        for x in (0..side).step_by(2) {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                data.push(if foreground(x.saturating_add(dx), y.saturating_add(dy)) {
+                    8.0
+                } else {
+                    -8.0
+                });
+            }
+        }
+    }
+    data
+}
+
+fn map_tensor(data: &[f32], size: usize) -> crate::Tensor<'_> {
+    crate::Tensor {
+        channels: 4,
+        stride: 4,
+        width: size >> 1_u8,
+        height: size >> 1_u8,
+        data,
+    }
+}
+
+#[test]
+fn db_polygon_score_calipers_and_miter() {
+    use crate::{DbScratch, Point};
+    let mut scratch = DbScratch::new(16 * 16).unwrap();
+    let frame = logits_map(16, |x, y| {
+        (3..=12).contains(&x) && (4..=9).contains(&y) && (x == 3 || x == 12 || y == 4 || y == 9)
+    });
+    let feat = map_tensor(&frame, 16);
+    assert_eq!(
+        scratch
+            .detect(&feat, [32, 32], 0.5, 0.6, 1.0)
+            .unwrap()
+            .len(),
+        0
+    );
+    let lines = scratch.detect(&feat, [32, 32], 0.5, 0.4, 1.0).unwrap();
+    assert_eq!(lines.len(), 1);
+    assert!((lines[0].score - 28.0 / 60.0).abs() < 0.001);
+    assert_eq!(
+        lines[0].quad,
+        [
+            Point(2.25, 4.25),
+            Point(29.75, 4.25),
+            Point(29.75, 23.75),
+            Point(2.25, 23.75)
+        ]
+    );
+    let skew = logits_map(16, |x, y| {
+        x.abs_diff(y) <= 1 && (6..=20).contains(&x.saturating_add(y))
+    });
+    let rotated = scratch
+        .detect(&map_tensor(&skew, 16), [48, 48], 0.5, 0.6, 1.0)
+        .unwrap();
+    assert_eq!(rotated.len(), 1);
+    let [a, b, c, d] = rotated[0].quad;
+    assert!(((b - a).0.abs() - (b - a).1.abs()).abs() < 0.001);
+    assert!((b - a).dot(c - b).abs() < 0.001);
+    assert!(((a + c) - (b + d)).len() < 0.001);
+    let corners = logits_map(16, |x, y| x == y);
+    assert_eq!(
+        scratch
+            .detect(&map_tensor(&corners, 16), [64, 64], 0.5, 0.7, 1.35)
+            .unwrap()
+            .len(),
+        0
+    );
+    let diag = logits_map(16, |x, y| x == y && (2..14).contains(&x));
+    assert_eq!(
+        scratch
+            .detect(&map_tensor(&diag, 16), [64, 64], 0.5, 0.7, 1.35)
+            .unwrap()
+            .len(),
+        1
+    );
+    let tiny = DbScratch::new(32)
+        .unwrap()
+        .detect(&feat, [32, 32], 0.5, 0.4, 1.0)
+        .unwrap_err();
+    assert_eq!(tiny.code(), VisionModelErrorCode::CapacityExceeded);
+}
+
+#[test]
+fn db_top_k_and_pathological_map_limits() {
+    let data = logits_map(200, |x, y| {
+        x.checked_rem(6).unwrap() < 4 && y.checked_rem(6).unwrap() < 4
+    });
+    let mut scratch = crate::DbScratch::new(512 * 512).unwrap();
+    let lines = scratch
+        .detect(&map_tensor(&data, 200), [400, 400], 0.5, 0.6, 1.0)
+        .unwrap();
+    assert_eq!(lines.len(), 1000);
+    let dense = vec![1.0; 512 * 512];
+    assert_eq!(
+        scratch
+            .detect(&map_tensor(&dense, 512), [512, 512], 0.5, 0.6, 1.0)
+            .unwrap_err()
+            .code(),
+        VisionModelErrorCode::CapacityExceeded
+    );
+}
+
+#[test]
+fn affine_and_perspective_crops_rotate_invert_and_project_words() {
+    use crate::{CtcToken, Point, crop_line};
+    let mut buffer = vec![0.0; 48 * 1600];
+    let mut gray = vec![0; 100 * 100];
+    for row in gray.as_chunks_mut::<100>().0.iter_mut().skip(20).take(20) {
+        row[20..80].fill(255);
+    }
+    let [a, b, c, d] = [
+        Point(0.0, 0.0),
+        Point(99.0, 0.0),
+        Point(99.0, 50.0),
+        Point(0.0, 50.0),
+    ];
+    let crop = crop_line(&gray, [100, 100], [a, b, c, d], &mut buffer).unwrap();
+    assert!(buffer[0] > 0.99);
+    assert!(buffer[30_usize.saturating_mul(crop.width()).saturating_add(42)] < -0.99);
+    let tall = crop_line(
+        &gray,
+        [100, 100],
+        [a, Point(20.0, 0.0), Point(20.0, 90.0), Point(0.0, 90.0)],
+        &mut buffer,
+    )
+    .unwrap();
+    assert_eq!(tall.width(), 196);
+    let clipped = [a, b, Point(84.0, 50.0), d];
+    let warped = crop_line(&gray, [100, 100], clipped, &mut buffer).unwrap();
+    let token = |class_id, timestep| CtcToken {
+        class_id,
+        timestep,
+        confidence: 1.0,
+    };
+    let tokens = [
+        token(8, 2),
+        token(3, 6),
+        token(1, 7),
+        token(4, 10),
+        token(9, 21),
+    ];
+    let mut boxes = Vec::new();
+    warped
+        .words(&tokens, 1, |word, quad| boxes.push((word.len(), quad)))
+        .unwrap();
+    assert_eq!(boxes.len(), 2);
+    assert_eq!(boxes[0].0, 2);
+    assert_eq!(boxes[0].1[0], a);
+    assert!((boxes[1].1[2] - clipped[2]).len() < 0.001);
+    assert!(boxes[1].1[1].0 > boxes[1].1[2].0);
+    assert_eq!(
+        crop_line(&gray, [100, 100], [a; 4], &mut buffer)
+            .unwrap_err()
+            .code(),
+        VisionModelErrorCode::InvalidInput
+    );
+    assert_eq!(
+        crop_line(&gray, [100, 100], clipped, &mut [])
+            .unwrap_err()
+            .code(),
+        VisionModelErrorCode::CapacityExceeded
+    );
+}
+
+#[test]
+fn mutual_neighbors_skew_rows_and_column_order() {
+    use crate::{Line, Point, order_lines};
+    let line = |x: f32, y: f32, width: f32, slope: f32| {
+        let start = Point(x, y);
+        let end = start + Point(width, width * slope);
+        let down = Point(0.0, 10.0);
+        Line {
+            quad: [start, end, end + down, start + down],
+            score: 0.9,
+        }
+    };
+    let mut fragments = [
+        line(66.0, 8.0, 30.0, 0.1),
+        line(0.0, 1.0, 30.0, 0.1),
+        line(33.0, 4.0, 30.0, 0.1),
+        line(30.0, 30.0, 40.0, 0.1),
+    ];
+    let (ordered, theta) = order_lines(&mut fragments, [120, 60], 0.4).unwrap();
+    assert_eq!(ordered.len(), 2);
+    assert!((ordered[0].quad[1].0 - 96.0).abs() < 0.01);
+    assert!((theta - 0.1).abs() < 0.02);
+    let mut columns = Vec::new();
+    for row in (0_u16..6).rev() {
+        for x in [125.0, 10.0] {
+            columns.push(line(x, 20.0 * f32::from(row), 60.0, 0.0));
+        }
+    }
+    let (sorted, _angle) = order_lines(&mut columns, [200, 140], 0.4).unwrap();
+    assert_eq!(sorted.len(), 12);
+    assert_eq!(sorted[5].quad[0], Point(10.0, 100.0));
+    assert_eq!(sorted[6].quad[0], Point(125.0, 0.0));
+    let mut row = [line(85.0, 0.0, 30.0, 0.0), line(20.0, 4.0, 30.0, 0.0)];
+    let (sorted_row, _row_angle) = order_lines(&mut row, [200, 140], 0.4).unwrap();
+    assert_eq!(sorted_row[0].quad[0], Point(20.0, 4.0));
 }

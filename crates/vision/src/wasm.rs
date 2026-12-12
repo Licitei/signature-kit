@@ -10,32 +10,223 @@ use core::ptr;
 use core::slice;
 use std::sync::Mutex;
 
-use crate::decode::DecodeOptions;
+use crate::db::{CAPACITY, INVALID};
+use crate::decode::{CtcToken, DecodeOptions, decode_ctc_into};
 use crate::error::VisionModelErrorCode;
 use crate::model::SkvmModel;
 use crate::ops::InferenceWorkspace;
+use crate::{
+    DbScratch, Point, Quad, SKVM_MODEL_KIND_OCR_DET_V1, SKVM_MODEL_KIND_OCR_REC_V1,
+    SKVM_MODEL_KIND_SIGN_SPOTTER_V1, VisionModelError, VisionResult, crop_line, order_lines,
+};
 
 static STATE: Mutex<VisionState> = Mutex::new(VisionState::new());
 
-struct LoadedModel {
-    model: SkvmModel,
-    workspace: InferenceWorkspace,
-}
-
 struct VisionState {
+    crop: Vec<f32>,
+    db: Option<DbScratch>,
     last_result: Vec<u8>,
-    models: BTreeMap<i32, LoadedModel>,
+    models: BTreeMap<i32, SkvmModel>,
     next_handle: i32,
+    tokens: Vec<CtcToken>,
+    workspace: InferenceWorkspace,
 }
 
 impl VisionState {
     const fn new() -> Self {
         Self {
+            crop: Vec::new(),
+            db: None,
             last_result: Vec::new(),
             models: BTreeMap::new(),
             next_handle: 1,
+            tokens: Vec::new(),
+            workspace: InferenceWorkspace::empty(),
         }
     }
+
+    fn run(
+        &mut self,
+        handle: i32,
+        rec: Option<i32>,
+        size: [u16; 2],
+        image: &[u8],
+    ) -> VisionResult<()> {
+        let missing =
+            || VisionModelError::new(VisionModelErrorCode::ModelNotLoaded, "unknown model handle");
+        let model = self.models.get(&handle).ok_or_else(missing)?;
+        let [width, height] = size.map(u32::from);
+        let result = &mut self.last_result;
+        let Some(rec_handle) = rec else {
+            if model.header().model_kind != SKVM_MODEL_KIND_SIGN_SPOTTER_V1 {
+                return Err(INVALID);
+            }
+            let outputs = model.forward_pixels(width, height, 4, image, &mut self.workspace)?;
+            for (slot, channels) in [(1, 2), (2, 8), (3, 4), (4, 5)] {
+                let tensor = outputs.tensor(slot)?;
+                if tensor.channels != channels {
+                    return Err(INVALID);
+                }
+                for dim in tensor.shape() {
+                    push_count(result, dim)?;
+                }
+                for value in tensor.pixels().flatten() {
+                    result.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            return Ok(());
+        };
+        if model.header().model_kind != SKVM_MODEL_KIND_OCR_DET_V1 {
+            return Err(INVALID);
+        }
+        let recognition = if rec_handle == 0_i32 {
+            None
+        } else {
+            let loaded = self.models.get(&rec_handle).ok_or_else(missing)?;
+            if loaded.header().model_kind != SKVM_MODEL_KIND_OCR_REC_V1 {
+                return Err(INVALID);
+            }
+            Some(loaded)
+        };
+        let features = model
+            .forward_pixels(width, height, 1, image, &mut self.workspace)?
+            .tensor(0)?;
+        if self.db.is_none() {
+            self.db = Some(DbScratch::new(1024 * 1024)?);
+        }
+        let candidates = self
+            .db
+            .as_mut()
+            .ok_or(CAPACITY)?
+            .detect(&features, size, 0.35, 0.6, 1.35)?;
+        let (lines, theta) = order_lines(candidates, size, 0.4)?;
+        result.extend_from_slice(&theta.to_le_bytes());
+        push_count(result, lines.len())?;
+        for line in lines {
+            result.extend_from_slice(&line.score.to_le_bytes());
+            push_quad(result, line.quad);
+            if let Some(recognizer) = recognition {
+                self.crop.resize(48 * 1600, 0.0);
+                let crop = crop_line(image, size, line.quad, &mut self.crop)?;
+                let input = self
+                    .crop
+                    .get(..crop.width().saturating_mul(48))
+                    .ok_or(CAPACITY)?;
+                let logits = recognizer
+                    .forward_chw(48, crop.width(), input, &mut self.workspace)?
+                    .tensor(0)?;
+                decode_ctc_into(&logits, &mut self.tokens)?;
+                push_count(result, self.tokens.len())?;
+                for token in &self.tokens {
+                    result.extend_from_slice(&token.class_id.to_le_bytes());
+                    result.extend_from_slice(&token.timestep.to_le_bytes());
+                    result.extend_from_slice(&token.confidence.to_le_bytes());
+                }
+                let offset = result.len();
+                let mut words = 0_u32;
+                result.extend_from_slice(&words.to_le_bytes());
+                crop.words(&self.tokens, 1, |_tokens, quad| {
+                    words = words.saturating_add(1);
+                    push_quad(result, quad);
+                })?;
+                result
+                    .get_mut(offset..offset.saturating_add(4))
+                    .ok_or(CAPACITY)?
+                    .copy_from_slice(&words.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn push_count(out: &mut Vec<u8>, count: usize) -> VisionResult<()> {
+    out.extend_from_slice(&u32::try_from(count).map_err(|_err| CAPACITY)?.to_le_bytes());
+    Ok(())
+}
+
+fn push_quad(out: &mut Vec<u8>, quad: Quad) {
+    for Point(x, y) in quad {
+        out.extend_from_slice(&x.to_le_bytes());
+        out.extend_from_slice(&y.to_le_bytes());
+    }
+}
+
+unsafe fn run_image(
+    handle: i32,
+    rec: Option<i32>,
+    width: u16,
+    height: u16,
+    ptr_buf: *const u8,
+    len: u32,
+) -> i32 {
+    let Ok(mut state) = STATE.lock() else {
+        return VisionModelErrorCode::InferenceFailed.as_abi_code();
+    };
+    state.last_result.clear();
+    let Ok(size) = usize::try_from(len) else {
+        return INVALID.code().as_abi_code();
+    };
+    if ptr_buf.is_null() || size == 0 || isize::try_from(size).is_err() {
+        return INVALID.code().as_abi_code();
+    }
+    // SAFETY: The ABI caller owns this readable buffer for the call.
+    let image = unsafe { slice::from_raw_parts(ptr_buf, size) };
+    match state.run(handle, rec, [width, height], image) {
+        Ok(()) => 0,
+        Err(err) => {
+            state.last_result.clear();
+            err.code().as_abi_code()
+        }
+    }
+}
+
+/// # Safety
+/// The input must remain readable for len bytes and disjoint from the result buffer.
+#[unsafe(no_mangle)]
+#[must_use]
+pub unsafe extern "C" fn vision_page_rgba(
+    handle: i32,
+    width: u16,
+    height: u16,
+    rgba: *const u8,
+    len: u32,
+) -> i32 {
+    // SAFETY: The input lifetime and length are guaranteed by the caller.
+    unsafe { run_image(handle, None, width, height, rgba, len) }
+}
+
+/// # Safety
+/// The input must remain readable for len bytes and disjoint from the result buffer.
+#[unsafe(no_mangle)]
+#[must_use]
+pub unsafe extern "C" fn vision_db_gray(
+    handle: i32,
+    width: u16,
+    height: u16,
+    gray: *const u8,
+    len: u32,
+) -> i32 {
+    // SAFETY: The input lifetime and length are guaranteed by the caller.
+    unsafe { run_image(handle, Some(0), width, height, gray, len) }
+}
+
+/// # Safety
+/// The input must remain readable for len bytes and disjoint from the result buffer.
+#[unsafe(no_mangle)]
+#[must_use]
+pub unsafe extern "C" fn vision_ocr_gray(
+    handle: i32,
+    rec: i32,
+    width: u16,
+    height: u16,
+    gray: *const u8,
+    len: u32,
+) -> i32 {
+    if rec <= 0_i32 {
+        return INVALID.code().as_abi_code();
+    }
+    // SAFETY: The input lifetime and length are guaranteed by the caller.
+    unsafe { run_image(handle, Some(rec), width, height, gray, len) }
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -153,10 +344,6 @@ pub unsafe extern "C" fn vision_load(ptr_buf: *const u8, len: u32) -> i32 {
         Ok(loaded) => loaded,
         Err(err) => return err.code().as_abi_code(),
     };
-    let workspace = match model.create_workspace() {
-        Ok(ws) => ws,
-        Err(err) => return err.code().as_abi_code(),
-    };
     let Ok(mut state) = STATE.lock() else {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
@@ -165,11 +352,7 @@ pub unsafe extern "C" fn vision_load(ptr_buf: *const u8, len: u32) -> i32 {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
     state.next_handle = next;
-    drop(
-        state
-            .models
-            .insert(handle, LoadedModel { model, workspace }),
-    );
+    drop(state.models.insert(handle, model));
     handle
 }
 
@@ -180,6 +363,13 @@ pub extern "C" fn vision_free(handle: i32) -> i32 {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
     if state.models.remove(&handle).is_some() {
+        if state.models.is_empty() {
+            let next_handle = state.next_handle;
+            *state = VisionState {
+                next_handle,
+                ..VisionState::new()
+            };
+        }
         0
     } else {
         VisionModelErrorCode::ModelNotLoaded.as_abi_code()
@@ -227,16 +417,16 @@ pub unsafe extern "C" fn vision_infer_rgba(
     let Ok(mut state) = STATE.lock() else {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
-    let Some(entry) = state.models.get_mut(&handle) else {
+    let VisionState {
+        models,
+        workspace,
+        last_result: encoded,
+        ..
+    } = &mut *state;
+    let Some(entry) = models.get(&handle) else {
         return VisionModelErrorCode::ModelNotLoaded.as_abi_code();
     };
-    let output = match entry.model.infer_rgba_with_workspace(
-        width,
-        height,
-        rgba,
-        options,
-        &mut entry.workspace,
-    ) {
+    let output = match entry.infer_rgba_with_workspace(width, height, rgba, options, workspace) {
         Ok(res) => res,
         Err(err) => return err.code().as_abi_code(),
     };
@@ -244,8 +434,7 @@ pub unsafe extern "C" fn vision_infer_rgba(
     let Ok(det_count) = u32::try_from(output.detections.len()) else {
         return VisionModelErrorCode::InferenceFailed.as_abi_code();
     };
-    let mut encoded =
-        Vec::with_capacity(12_usize.saturating_add(output.detections.len().saturating_mul(24)));
+    encoded.clear();
     encoded.extend_from_slice(&u32::from(output.orientation.degrees()).to_le_bytes());
     encoded.extend_from_slice(&output.orientation_confidence.to_le_bytes());
     encoded.extend_from_slice(&det_count.to_le_bytes());
@@ -256,7 +445,6 @@ pub unsafe extern "C" fn vision_infer_rgba(
             encoded.extend_from_slice(&coord.to_le_bytes());
         }
     }
-    state.last_result = encoded;
     0
 }
 
