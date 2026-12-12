@@ -759,7 +759,7 @@ fn emit(document: &Document<'_>, leaves: &[Leaf]) -> Outcome<Vec<u8>> {
 }
 
 fn ensure_writable(document: &Document<'_>, signatures: Signatures) -> Outcome<()> {
-    if matches!(signatures, Signatures::Invalidate) || !contains_signature(document.bytes()) {
+    if matches!(signatures, Signatures::Invalidate) || !contains_signature(document.bytes())? {
         Ok(())
     } else {
         Err(Failure::new(

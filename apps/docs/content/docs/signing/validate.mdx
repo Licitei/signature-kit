@@ -41,7 +41,7 @@ O documento recebe o pior veredito entre as assinaturas e as constatações do p
 
 - Bytes alterados, `ByteRange` que não cobre o arquivo, assinatura criptográfica inválida, raiz forjada (mesmo nome de uma raiz confiável, outra chave) e alterações proibidas depois da assinatura dão `invalid`.
 - Cadeia que não chega a uma raiz da lista, revogação não verificada e certificado revogado sem prova de que a assinatura é anterior dão `indeterminate`. A raiz embutida no PDF nunca é confiada.
-- `valid` exige integridade, cadeia confiável e revogação verificada no momento da assinatura.
+- `valid` exige integridade, cadeia confiável e revogação verificada. Com um carimbo RFC 3161 confiável da assinatura ou do documento, a validação considera a hora comprovada e também pode consultar evidências atuais. Sem esse carimbo, a referência é a hora da validação (`validationTime`). A hora declarada pelo signatário não comprova quando ele assinou.
 
 `status` também considera as alterações depois da assinatura. `indication` segue só a validação da assinatura em si, como na norma: uma violação de DocMDP aparece como `INDETERMINATE` com `SIG_CONSTRAINTS_FAILURE`, e o `status` fica `invalid`.
 
@@ -89,14 +89,14 @@ Cada resumo traz um `tone` (`success`, `warning`, `danger`, `neutral`) para a co
 `mode` é obrigatório e nada acessa a rede sem `mode: "online"`.
 
 - `offline` usa só o que está no PDF: certificados, respostas OCSP e CRLs da assinatura e do DSS.
-- `online` também busca certificados de emissor (AIA), OCSP e CRL. Precisa de um `EvidenceFetcher` no ambiente (`evidenceFetcherHttpLayer`). Sem ele, a validação falha com `networkUnavailable`.
+- `online` também busca certificados de emissor (AIA), OCSP e CRL. Precisa de um `EvidenceFetcher` no ambiente (`evidenceFetcherHttpLayer`). Sem ele, a validação falha com `networkUnavailable`. Defina em `network.hosts` uma lista não vazia de destinos confiáveis, como `ocsp.exemplo.br` ou `*.exemplo.br`. O transporte padrão com `FetchHttpClient` rejeita redirecionamentos. Se fornecer outro cliente HTTP, desative o seguimento automático de redirecionamentos.
 
 ```ts
 import { Duration } from "effect";
 
 const report = yield* validateDocument(pdfBytes, {
   mode: "online",
-  network: { timeout: Duration.seconds(10), maxFetches: 16 },
+  network: { hosts: ["ocsp.exemplo.br", "crl.exemplo.br"], timeout: Duration.seconds(10), maxFetches: 16 },
 });
 ```
 

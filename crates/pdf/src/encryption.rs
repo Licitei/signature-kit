@@ -157,11 +157,10 @@ impl Encryption {
                 return Ok(());
             }
             self.decrypt_stream(stream, reference, bytes)?;
-            self.decrypt_strings(&mut stream.dict, reference);
+            self.decrypt_strings(&mut stream.dict, reference)
         } else {
-            self.decrypt_value(object, reference);
+            self.decrypt_value(object, reference)
         }
-        Ok(())
     }
 
     fn decrypt_stream(&self, stream: &mut Stream, reference: ObjRef, bytes: &[u8]) -> Outcome<()> {
@@ -194,27 +193,35 @@ impl Encryption {
         Ok(())
     }
 
-    fn decrypt_strings(&self, dict: &mut Dict, reference: ObjRef) {
+    fn decrypt_strings(&self, dict: &mut Dict, reference: ObjRef) -> Outcome<()> {
         let signature = name_is(dict, b"Type", b"Sig")
             || name_is(dict, b"Type", b"DocTimeStamp")
             || dict.get(b"ByteRange").is_some();
         for (key, value) in &mut dict.entries {
             if !signature || key != b"Contents" {
-                self.decrypt_value(value, reference);
+                self.decrypt_value(value, reference)?;
             }
         }
+        Ok(())
     }
 
-    fn decrypt_value(&self, object: &mut Object, reference: ObjRef) {
+    fn decrypt_value(&self, object: &mut Object, reference: ObjRef) -> Outcome<()> {
         match object {
             Object::Array(items) => {
                 for item in items {
-                    self.decrypt_value(item, reference);
+                    self.decrypt_value(item, reference)?;
                 }
+                Ok(())
             }
             Object::Dict(dict) => self.decrypt_strings(dict, reference),
             Object::String(data) => {
-                let _: Option<()> = self.decrypt_bytes(data, self.string, reference);
+                self.decrypt_bytes(data, self.string, reference)
+                    .ok_or_else(|| {
+                        Failure::new(
+                            FailureCode::EncryptedPdf,
+                            "AES decryption failed on malformed string",
+                        )
+                    })
             }
             Object::Bool(_)
             | Object::Integer(_)
@@ -222,7 +229,7 @@ impl Encryption {
             | Object::Null
             | Object::Real(_)
             | Object::Ref(_)
-            | Object::Stream(_) => (),
+            | Object::Stream(_) => Ok(()),
         }
     }
 
@@ -452,9 +459,11 @@ fn decrypt_aes(data: &mut Vec<u8>, key: &[u8]) -> Option<()> {
         && ciphertext.get(end..).is_some_and(|tail| {
             tail.len() == pad && tail.iter().all(|&byte| usize::from(byte) == pad)
         });
-    let decrypted_len = if valid_pad { end } else { len };
-    data.copy_within(16..decrypted_len.saturating_add(16), 0);
-    data.truncate(decrypted_len);
+    if !valid_pad {
+        return None;
+    }
+    data.copy_within(16..end.saturating_add(16), 0);
+    data.truncate(end);
     Some(())
 }
 
@@ -1001,7 +1010,21 @@ mod tests {
             number: 10,
             generation: 0,
         };
-        for malformed in [vec![0x01_u8; 10], vec![0x02_u8; 16], vec![0x03_u8; 25]] {
+        let mut bad_padding = vec![0_u8; 32];
+        bad_padding[31] = 2;
+        aes_cbc(
+            &mut bad_padding[16..],
+            &encryption.key,
+            [0; 16],
+            Direction::Encrypt,
+        )
+        .expect("encrypt mismatched padding");
+        for malformed in [
+            vec![0x01_u8; 10],
+            vec![0x02_u8; 16],
+            vec![0x03_u8; 25],
+            bad_padding,
+        ] {
             let mut stream = Stream {
                 data: 0..malformed.len(),
                 decrypted: None,
@@ -1027,11 +1050,15 @@ mod tests {
             .expect("empty stream stays empty");
         assert_eq!(empty_stream.decrypted.as_deref(), Some(&[][..]));
 
-        let mut bad_string = Object::String(vec![0xAA_u8; 17]);
-        encryption
-            .decrypt_object(&mut bad_string, target, &[])
-            .expect("malformed AES dictionary string is left untouched");
-        assert_eq!(bad_string, Object::String(vec![0xAA_u8; 17]));
+        let mut dict = Dict::default();
+        dict.insert(
+            b"Title",
+            Object::Array(vec![Object::String(vec![0xAA_u8; 17])]),
+        );
+        let error = encryption
+            .decrypt_object(&mut Object::Dict(dict), target, &[])
+            .expect_err("malformed nested AES string must fail closed");
+        assert_eq!(error.code, FailureCode::EncryptedPdf);
     }
 
     #[test]

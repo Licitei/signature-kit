@@ -359,7 +359,7 @@ layer(testLayer)("PdfCore encrypted PDFs", (it) => {
     }),
   );
 
-  it.effect("keeps empty and malformed AES strings and preserves bytes with invalid padding", () =>
+  it.effect("keeps empty AES strings and rejects malformed strings and invalid padding", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;
       const badPadding = Buffer.from("Invalid padding!");
@@ -368,21 +368,25 @@ layer(testLayer)("PdfCore encrypted PDFs", (it) => {
         `<${aes256(Buffer.from("https://example.test")).toString("hex")}>`,
         " /Filter /FlateDecode",
       );
-      objects[0] = "<< /Type /Catalog /Pages 2 0 R /Lang () /Malformed (short) /Metadata 8 0 R >>";
-      const input = xrefTablePdf(
-        [
-          ...objects,
-          r5Dictionary,
-          stream(aes256(badPadding, false), " /Type /Metadata /Subtype /XML"),
-        ],
-        encryptedTrailer,
-      );
+      objects[0] = "<< /Type /Catalog /Pages 2 0 R /Lang () /Metadata 8 0 R >>";
+      const encrypted = (data: Buffer, entries = "") =>
+        xrefTablePdf(
+          [...objects, r5Dictionary, stream(data, ` /Type /Metadata /Subtype /XML${entries}`)],
+          encryptedTrailer,
+        );
+      const input = encrypted(aes256(badPadding));
       yield* Effect.scoped(compareLazy(input));
       expect(yield* core.inspect(input, options)).toEqual(yield* core.inspect(plain, options));
       const rewritten = Buffer.from(yield* core.edit(input, [], { mode: "rewrite" }));
       expect(rewritten.includes("/Lang ()")).toBe(true);
-      expect(rewritten.includes("/Malformed (short)")).toBe(true);
       expect(rewritten.includes(badPadding)).toBe(true);
+      for (const malformed of [
+        encrypted(aes256(badPadding), " /Malformed (short)"),
+        encrypted(aes256(badPadding, false)),
+      ]) {
+        const error = yield* Effect.flip(core.edit(malformed, [], { mode: "rewrite" }));
+        expect(error.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
+      }
     }),
   );
 

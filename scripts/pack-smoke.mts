@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -11,6 +12,7 @@ const attw = "@arethetypeswrong/cli@0.18.5";
 
 const Manifest = Schema.Struct({
   name: Schema.String,
+  engines: Schema.Struct({ node: Schema.Literal(">=24") }),
   exports: Schema.Record(Schema.String, Schema.Unknown),
   peerDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   devDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
@@ -53,6 +55,13 @@ const program = Effect.gen(function* () {
   yield* Effect.promise(() => mkdir(tarballs, { recursive: true }));
   yield* Effect.promise(() => mkdir(consumer, { recursive: true }));
 
+  yield* Effect.promise(() =>
+    writeFile(
+      join(consumer, "package.json"),
+      `${JSON.stringify({ name: "signature-kit-pack-smoke", private: true, type: "module" })}\n`,
+    ),
+  );
+  const install = ["install", "--no-audit", "--no-fund", "--ignore-scripts"];
   const specifiers: string[] = [];
   const peers: string[] = [];
   for (const name of packages) {
@@ -89,30 +98,57 @@ const program = Effect.gen(function* () {
           : `${peer}@${range}`,
       );
     }
-    for (const key of keys) {
-      specifiers.push(key === "." ? manifest.name : `${manifest.name}/${key.slice(2)}`);
+    const specifier = (key: string) =>
+      key === "." ? manifest.name : `${manifest.name}/${key.slice(2)}`;
+    if (name === "engine") {
+      yield* run("npm", [...install, "--omit=peer", join(tarballs, tarball)], consumer);
+      const wasm = join(consumer, "node_modules", manifest.name, "dist/wasm");
+      const packed = new Set(yield* Effect.promise(() => readdir(wasm)));
+      for (const file of [
+        "signature-kit.wasm",
+        "signature-kit-signing.wasm",
+        "compose.wasm",
+        "compose-full.wasm",
+        "compose-art.wasm",
+        "codecs.wasm",
+      ]) {
+        const bytes = yield* Effect.promise(() => readFile(join(wasm, file)));
+        yield* Effect.promise(() => WebAssembly.compile(bytes));
+        console.log("compiled", file, bytes.byteLength);
+      }
+      const fonts = yield* Effect.promise(() => readdir(join(cwd, "assets/fonts")));
+      for (const font of fonts) {
+        assert.ok(packed.has(font === "OFL.txt" ? "IBM-Plex-OFL.txt" : font), font);
+      }
+      const notice = "HYPHENATION-NOTICE";
+      assert.deepEqual(
+        yield* Effect.promise(() => readFile(join(wasm, notice))),
+        yield* Effect.promise(() => readFile(join(root, "crates/compose/data", notice))),
+      );
+      const ui = new Set([
+        "./pdf-ui",
+        "./pdf-stamps",
+        "./pdf-validation-report",
+        "./pdf-models",
+        "./pdf-letterheads",
+      ]);
+      const core = keys.filter((key) => !ui.has(key)).map(specifier);
+      yield* Effect.promise(() =>
+        writeFile(
+          join(consumer, "core.mjs"),
+          `
+import assert from "node:assert/strict";
+await assert.rejects(import("@effect/ui"), { code: "ERR_MODULE_NOT_FOUND" });
+${importProbe(core)}`,
+        ),
+      );
+      yield* run("node", ["core.mjs"], consumer);
     }
+    specifiers.push(...keys.map(specifier));
   }
 
   const files = yield* Effect.promise(() => readdir(tarballs));
-  yield* Effect.promise(() =>
-    writeFile(
-      join(consumer, "package.json"),
-      `${JSON.stringify({ name: "signature-kit-pack-smoke", private: true, type: "module" })}\n`,
-    ),
-  );
-  yield* run(
-    "npm",
-    [
-      "install",
-      "--no-audit",
-      "--no-fund",
-      "--ignore-scripts",
-      ...files.map((file) => join(tarballs, file)),
-      ...peers,
-    ],
-    consumer,
-  );
+  yield* run("npm", [...install, ...files.map((file) => join(tarballs, file)), ...peers], consumer);
   yield* Effect.promise(() => writeFile(join(consumer, "probe.mjs"), importProbe(specifiers)));
   yield* run("node", ["probe.mjs"], consumer);
 });

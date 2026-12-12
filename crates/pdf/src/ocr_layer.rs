@@ -209,7 +209,7 @@ pub fn embed_ocr_text_layer(
             "encrypted PDFs cannot be modified without a password",
         ));
     }
-    if !options.invalidate_signatures && contains_signature(bytes) {
+    if !options.invalidate_signatures && contains_signature(bytes)? {
         return Err(Failure::new(
             FailureCode::SignedPdf,
             "PDF contains signatures; pass invalidateSignatures to rewrite it",

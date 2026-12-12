@@ -12,6 +12,7 @@ import {
 } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
+import { bytesEqual } from "./bytes.js";
 import { verifyIcpBrasilPolicyHash } from "./cms/icp-brasil.js";
 import { Documents, PdfEngine } from "./engine.js";
 import { contiguousParts, readVerification, reportPolicy } from "./pdf-verification.js";
@@ -91,7 +92,7 @@ type CertificateDetails = {
 type Network = {
   readonly fetcher: EvidenceFetcher["Service"];
   readonly timeoutMillis: number;
-  readonly hosts: ReadonlyArray<string> | undefined;
+  readonly hosts: ReadonlyArray<string>;
   readonly crls: Cache.Cache<string, Uint8Array, EvidenceFetchError>;
   readonly issuers: Cache.Cache<string, Uint8Array, EvidenceFetchError>;
 };
@@ -392,12 +393,10 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
   };
   const allowed = (candidate: string) => {
     if (!/^https?:\/\//.test(candidate) || !URL.canParse(candidate)) return false;
-    const host = new URL(candidate).hostname.toLowerCase();
-    return (
-      network.hosts === undefined ||
-      network.hosts.some((pattern) =>
-        pattern.startsWith("*.") ? host.endsWith(pattern.slice(1)) : host === pattern,
-      )
+    const { hostname, username, password } = new URL(candidate);
+    if (username !== "" || password !== "") return false;
+    return network.hosts.some((pattern) =>
+      pattern.startsWith("*.") ? hostname.endsWith(pattern.slice(1)) : hostname === pattern,
     );
   };
   for (const [index, entry] of signatures.entries()) {
@@ -496,6 +495,7 @@ type SignatureContext = {
   readonly sha256: string;
   readonly verification: PdfSignatureVerification;
   readonly evidence: SignatureEvidence | undefined;
+  readonly embeddedPath: ReadonlyArray<Uint8Array>;
   readonly changes: PdfCoreRevisionChanges | undefined;
   readonly fields: PdfCoreSignatureFields;
   readonly fieldNames: ReadonlyArray<string>;
@@ -688,6 +688,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
     issues.push("certificateExpiredSinceSigning");
   }
 
+  let caRevocationEmbedded = true;
   let revocation: ValidationRevocation = { status: "notChecked", chain: "notApplicable" };
   if (isSignature && intact && trusted && evidence !== undefined) {
     const path = evidence.certificatePath;
@@ -717,6 +718,16 @@ const signatureReport = Effect.fn("validation.signature")(function* (
         }),
         ({ certificate, certificateIssuer }) => evaluate(certificate, certificateIssuer),
       );
+      caRevocationEmbedded = caLinks.every(({ origin }, index) => {
+        const embeddedIssuer = context.embeddedPath[index + 1];
+        const issuerDer = path[index + 1];
+        return (
+          origin === "embedded" &&
+          embeddedIssuer !== undefined &&
+          issuerDer !== undefined &&
+          bytesEqual(embeddedIssuer, issuerDer)
+        );
+      });
       const caStatuses = caLinks.map((link) =>
         link.report.kind === "verified" ? link.report.result.status : "notChecked",
       );
@@ -866,7 +877,10 @@ const signatureReport = Effect.fn("validation.signature")(function* (
   if (!timestamped) missing.push("timestamp");
   if (!(revocation.status === "good" && revocation.origin === "embedded"))
     missing.push("revocation");
-  if (revocation.chain !== "checked" && revocation.chain !== "notApplicable")
+  if (
+    !caRevocationEmbedded ||
+    (revocation.chain !== "checked" && revocation.chain !== "notApplicable")
+  )
     missing.push("caRevocation");
   if (verification.ltvLevel !== "B-LTA") missing.push("archiveTimestamp");
   const selfContained = missing.every((item) => item === "archiveTimestamp");
@@ -1077,12 +1091,17 @@ const validatePdf = Effect.fn("validation.validate")(function* (
   let pass = first.success;
   let fetched: FetchedEvidence | undefined;
   if (options.mode === "online" && network !== undefined) {
-    const timeoutMillis = Duration.toMillis(options.network?.timeout ?? DEFAULT_TIMEOUT);
+    const { timeout, hosts, maxFetches } = options.network;
+    const policy = {
+      ...network,
+      timeoutMillis: Duration.toMillis(timeout ?? DEFAULT_TIMEOUT),
+      hosts,
+    };
     fetched = yield* fetchOnline(
-      { ...network, timeoutMillis, hosts: options.network?.hosts },
+      policy,
       services,
       pass.evidence,
-      options.network?.maxFetches ?? DEFAULT_MAX_FETCHES,
+      maxFetches ?? DEFAULT_MAX_FETCHES,
       validatedAt,
     );
     if (fetched.certificates.length > 0) {
@@ -1101,7 +1120,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
       if (Result.isSuccess(second)) {
         pass = second.success;
         const more = yield* fetchOnline(
-          { ...network, timeoutMillis, hosts: options.network?.hosts },
+          policy,
           services,
           pass.evidence,
           fetched.remaining,
@@ -1133,6 +1152,7 @@ const validatePdf = Effect.fn("validation.validate")(function* (
         sha256,
         verification,
         evidence: pass.evidence[index],
+        embeddedPath: first.success.evidence[index]?.certificatePath ?? [],
         changes: pass.changes[index],
         fields: pass.fields,
         fieldNames,

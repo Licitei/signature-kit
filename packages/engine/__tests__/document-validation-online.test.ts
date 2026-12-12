@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Duration, Effect, Layer, Redacted } from "effect";
+import { Duration, Effect, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -17,6 +17,7 @@ import {
   webCryptoLayer,
 } from "../src/engine.js";
 import {
+  EvidenceFetcher,
   evidenceFetcherHttpLayer,
   requestOcsp,
   requestTimestampForImprint,
@@ -27,6 +28,7 @@ import {
   encodeValidationReport,
   trustStoreLayer,
   validateDocument,
+  ValidationOptionsSchema,
 } from "../src/document-validation.js";
 import type { ValidationOptions } from "../src/document-validation.js";
 import { existingField } from "../../../tooling/testing/cosign.js";
@@ -49,7 +51,7 @@ const runtime = pdfSignaturesLayer.pipe(
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
 );
 
-const pki = Effect.gen(function* () {
+const pki = Effect.fn(function* (parent?: { readonly config: string }) {
   const dir = yield* Effect.acquireRelease(
     Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-online-"))),
     (path) => Effect.promise(() => rm(path, { force: true, recursive: true })),
@@ -119,15 +121,13 @@ const pki = Effect.gen(function* () {
       "openssl",
       [
         "req",
-        "-x509",
+        ...(parent === undefined ? ["-x509", "-days", "30"] : ["-new"]),
         "-newkey",
         "rsa:2048",
         "-nodes",
         "-sha256",
-        "-days",
-        "30",
         "-subj",
-        "/CN=Online Test CA",
+        parent === undefined ? "/CN=Online Test CA" : "/CN=Intermediate",
         "-addext",
         "basicConstraints=critical,CA:TRUE",
         "-addext",
@@ -135,10 +135,29 @@ const pki = Effect.gen(function* () {
         "-keyout",
         "ca.key",
         "-out",
-        "ca.pem",
+        parent === undefined ? "ca.pem" : "ca.csr",
       ],
       { cwd: dir },
     );
+    if (parent !== undefined) {
+      await run(
+        "openssl",
+        [
+          "ca",
+          "-config",
+          parent.config,
+          "-batch",
+          "-notext",
+          "-extensions",
+          "intermediate",
+          "-in",
+          "ca.csr",
+          "-out",
+          "ca.pem",
+        ],
+        { cwd: dir },
+      );
+    }
     await writeFile(file("index.txt"), "");
     await writeFile(file("serial"), "1000\n");
     await writeFile(file("crlnumber"), "1000\n");
@@ -161,6 +180,10 @@ const pki = Effect.gen(function* () {
         "x509_extensions=leaf",
         "[policy]",
         "commonName=supplied",
+        "[intermediate]",
+        "basicConstraints=critical,CA:TRUE",
+        "keyUsage=critical,keyCertSign,cRLSign,digitalSignature",
+        `authorityInfoAccess=OCSP;URI:${base}/ocsp`,
         "[leaf]",
         "basicConstraints=critical,CA:FALSE",
         "keyUsage=critical,digitalSignature,nonRepudiation",
@@ -247,7 +270,16 @@ const pki = Effect.gen(function* () {
       { cwd: dir },
     ),
   );
-  return { ca, p12, signer, ocspUrl: `${base}/ocsp`, revoke, state, requests: server.requests };
+  return {
+    config: file("ca.cnf"),
+    ca,
+    p12,
+    signer,
+    ocspUrl: `${base}/ocsp`,
+    revoke,
+    state,
+    requests: server.requests,
+  };
 });
 
 const signedRevision = (p12: Uint8Array<ArrayBuffer>) =>
@@ -294,12 +326,32 @@ const anchored = (...roots: ReadonlyArray<Uint8Array>) =>
 
 const validation = (ca: Uint8Array) => documentValidationLayer.pipe(Layer.provide(anchored(ca)));
 
-const online: ValidationOptions = { mode: "online", network: { timeout: Duration.seconds(5) } };
+const online = {
+  mode: "online",
+  network: { hosts: ["127.0.0.1"], timeout: Duration.seconds(5) },
+} satisfies ValidationOptions;
+
+it.live("rejects evidence redirects before contacting the target", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const target = yield* localHttpServer(async () => ({ status: 200, body: "redirected" }));
+      const source = yield* localHttpServer(async () => ({
+        status: 307,
+        headers: { location: target.baseUrl },
+      }));
+      const fetcher = yield* EvidenceFetcher;
+      const failure = yield* Effect.flip(fetcher.crl(source.baseUrl));
+      expect(failure).toMatchObject({ code: "status", status: 307 });
+      expect(source.requests).toHaveLength(1);
+      expect(target.requests).toHaveLength(0);
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
 
 it.live("fetches revocation only in online mode and reports good, then revoked", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const fixture = yield* pki;
+      const fixture = yield* pki();
       const pdf = yield* signed(fixture.p12);
       const check = (options: ValidationOptions) =>
         validateDocument(pdf, options).pipe(Effect.provide(validation(fixture.ca)));
@@ -312,12 +364,23 @@ it.live("fetches revocation only in online mode and reports good, then revoked",
         subIndication: "TRY_LATER",
       });
 
+      const accepts = Schema.is(ValidationOptionsSchema);
+      expect(accepts({ mode: "online" })).toBe(false);
+      expect(accepts({ mode: "online", network: { hosts: [] } })).toBe(false);
+      const blocked = yield* check({ mode: "online", network: { hosts: ["example.org"] } });
+      expect(blocked.signatures[0]?.revocation.status).toBe("notChecked");
+      expect(fixture.requests).toHaveLength(0);
+
       const good = yield* check(online);
       expect(good.signatures[0]?.signer?.name).toBe("Online Test Signer");
       expect(yield* encodeValidationReport(good)).not.toContain("12345678909");
       expect(good.signatures[0]?.signer?.document).toEqual({
         kind: "cpf",
         masked: "***.456.789-**",
+      });
+      expect(good.signatures[0]?.time).toMatchObject({
+        source: "validationTime",
+        bestSignatureTime: good.validatedAt,
       });
       expect(good.signatures[0]?.revocation).toMatchObject({
         status: "good",
@@ -328,7 +391,7 @@ it.live("fetches revocation only in online mode and reports good, then revoked",
       expect(["valid", "validWithWarnings"]).toContain(good.verdict.status);
       expect(fixture.requests.map(({ pathname }) => pathname)).toEqual(["/ocsp"]);
 
-      const none = yield* check({ mode: "online", network: { maxFetches: 0 } });
+      const none = yield* check({ mode: "online", network: { ...online.network, maxFetches: 0 } });
       expect(none.signatures[0]?.revocation.status).toBe("notChecked");
       expect(fixture.requests).toHaveLength(1);
 
@@ -348,7 +411,10 @@ it.live("fetches revocation only in online mode and reports good, then revoked",
       });
 
       fixture.state.ocspDelayMillis = 1500;
-      const slow = yield* check({ mode: "online", network: { timeout: Duration.millis(500) } });
+      const slow = yield* check({
+        mode: "online",
+        network: { ...online.network, timeout: Duration.millis(500) },
+      });
       expect(slow.signatures[0]?.revocation).toMatchObject({
         status: "revoked",
         source: "crl",
@@ -359,7 +425,7 @@ it.live("fetches revocation only in online mode and reports good, then revoked",
       fixture.state.crlDelayMillis = 1500;
       const unreachable = yield* check({
         mode: "online",
-        network: { timeout: Duration.millis(500) },
+        network: { ...online.network, timeout: Duration.millis(500) },
       });
       expect(unreachable.signatures[0]?.revocation.status).toBe("notChecked");
       expect(unreachable.signatures[0]?.issues.map(({ code }) => code)).toContain(
@@ -369,6 +435,70 @@ it.live("fetches revocation only in online mode and reports good, then revoked",
         status: "indeterminate",
         subIndication: "TRY_LATER",
       });
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
+
+const stampWith =
+  (pdf: PdfSignatures["Service"], tsaUrl: string, ca: Uint8Array) =>
+  (revision: Parameters<typeof pdf.prepareDocumentTimestamp>[0]) =>
+    Effect.gen(function* () {
+      const imprint = yield* pdf.prepareDocumentTimestamp(revision);
+      const token = yield* requestTimestampForImprint({
+        imprint,
+        tsaUrl,
+        trustedRoots: [ca],
+        hashAlgorithm: "sha256",
+      });
+      return yield* pdf.addDocumentTimestamp(revision, token);
+    });
+
+it.live("requires embedded revocation for the intermediate even when online checks pass", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const root = yield* pki();
+      const intermediate = yield* pki(root);
+      const servers = yield* localEvidenceServers;
+      const documents = yield* Documents;
+      const pdf = yield* PdfSignatures;
+      const tsaRoot = yield* validationFixture("ca.der");
+      const stamp = stampWith(pdf, servers.tsaUrl, tsaRoot);
+      const stamped = yield* stamp(yield* signedRevision(intermediate.p12));
+      const leaf = yield* requestOcsp({
+        certificate: intermediate.signer,
+        issuer: intermediate.ca,
+        url: intermediate.ocspUrl,
+      });
+      const check = (ocsp: Uint8Array[], options: ValidationOptions) =>
+        Effect.gen(function* () {
+          const revision = yield* pdf.addValidationData(stamped, {
+            certificates: [intermediate.signer, intermediate.ca, root.ca],
+            ocsp,
+            crls: [],
+          });
+          const bytes = yield* documents.export((yield* stamp(revision)).handle);
+          const report = yield* validateDocument(bytes, options).pipe(
+            Effect.provide(documentValidationLayer.pipe(Layer.provide(anchored(root.ca, tsaRoot)))),
+          );
+          return report.signatures[0];
+        });
+      const live = yield* check([leaf], online);
+      expect(root.requests.map(({ pathname }) => pathname)).toEqual(["/ocsp"]);
+      expect(live).toMatchObject({
+        trust: { status: "trusted" },
+        revocation: { status: "good", origin: "embedded", chain: "checked" },
+        ltv: { selfContained: false },
+      });
+      expect(live?.ltv.missing).toContain("caRevocation");
+      expect(live?.ltv.missing).not.toContain("timestamp");
+      expect(live?.ltv.missing).not.toContain("revocation");
+      const issuer = yield* requestOcsp({
+        certificate: intermediate.ca,
+        issuer: root.ca,
+        url: root.ocspUrl,
+      });
+      const embedded = yield* check([leaf, issuer], { mode: "offline" });
+      expect(embedded?.ltv.selfContained).toBe(true);
     }).pipe(Effect.provide(runtime)),
   ),
 );
@@ -384,17 +514,7 @@ it.live("validates a B-LTA document offline from its own evidence", () =>
         validationFixture("signer.der"),
         validationFixture("tsa.der"),
       ]);
-      const timestamp = (revision: Parameters<typeof pdf.prepareDocumentTimestamp>[0]) =>
-        Effect.gen(function* () {
-          const imprint = yield* pdf.prepareDocumentTimestamp(revision);
-          const token = yield* requestTimestampForImprint({
-            imprint,
-            tsaUrl: servers.tsaUrl,
-            trustedRoots: [ca],
-            hashAlgorithm: "sha256",
-          });
-          return yield* pdf.addDocumentTimestamp(revision, token);
-        });
+      const timestamp = stampWith(pdf, servers.tsaUrl, ca);
       const base = yield* signedRevision(yield* validationFixture("signer.p12"));
       const stamped = yield* timestamp(base);
       const longTerm = yield* pdf.addValidationData(stamped, {
@@ -422,7 +542,7 @@ it.live("validates a B-LTA document offline from its own evidence", () =>
         integrity: { status: "intact" },
         trust: { status: "trusted" },
         revocation: { status: "good", source: "ocsp", origin: "embedded" },
-        ltv: { level: "B-LTA" },
+        ltv: { level: "B-LTA", selfContained: true },
         time: { source: "documentTimestamp" },
         modifications: { status: "permitted" },
       });
@@ -435,22 +555,12 @@ it.live("validates a B-LTA document offline from its own evidence", () =>
 it.live("keeps long-term evidence valid after the OCSP response expires", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const fixture = yield* pki;
+      const fixture = yield* pki();
       const servers = yield* localEvidenceServers;
       const documents = yield* Documents;
       const pdf = yield* PdfSignatures;
       const tsaRoot = yield* validationFixture("ca.der");
-      const timestamp = (revision: Parameters<typeof pdf.prepareDocumentTimestamp>[0]) =>
-        Effect.gen(function* () {
-          const imprint = yield* pdf.prepareDocumentTimestamp(revision);
-          const token = yield* requestTimestampForImprint({
-            imprint,
-            tsaUrl: servers.tsaUrl,
-            trustedRoots: [tsaRoot],
-            hashAlgorithm: "sha256",
-          });
-          return yield* pdf.addDocumentTimestamp(revision, token);
-        });
+      const timestamp = stampWith(pdf, servers.tsaUrl, tsaRoot);
       const stamped = yield* timestamp(yield* signedRevision(fixture.p12));
       const longTerm = yield* pdf.addValidationData(stamped, {
         certificates: [fixture.signer, fixture.ca],
@@ -471,7 +581,7 @@ it.live("keeps long-term evidence valid after the OCSP response expires", () =>
       expect(report.signatures[0]).toMatchObject({
         revocation: { status: "good", source: "ocsp", origin: "embedded" },
         time: { source: "documentTimestamp" },
-        ltv: { level: "B-LTA" },
+        ltv: { level: "B-LTA", selfContained: true },
       });
       expect(report.signatures[0]?.verdict.indication).toBe("TOTAL-PASSED");
     }).pipe(Effect.provide(runtime)),

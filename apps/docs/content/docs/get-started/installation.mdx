@@ -63,7 +63,7 @@ const runtime = localClientLayer(() => new LocalWorker(), { requestTimeout: "1 m
 
 No Vite, use `worker.format: "es"` no build de produção para manter as fontes embutidas da composição em um módulo carregado sob demanda. O Vite reescreve o `new URL("./signature-kit.wasm", import.meta.url)` do motor para o asset emitido, inclusive dentro do worker.
 
-Páginas que só assinam podem usar `@signature-kit/browser/signing-worker`, uma entrada menor que carrega apenas `signature-kit-signing.wasm`. Ela responde `operationUnavailable` para composição, renderização, otimização, transformação, divisão, verificação e comparação.
+Páginas que só assinam podem usar `@signature-kit/browser/signing-worker`, uma entrada menor que usa `signature-kit-signing.wasm` e `codecs.wasm`. Ela responde `operationUnavailable` para composição, renderização, otimização, transformação, divisão, verificação e comparação.
 
 ```ts
 import SigningWorker from "@signature-kit/browser/signing-worker?worker";
@@ -73,5 +73,7 @@ const runtime = localClientLayer(() => new SigningWorker());
 ```
 
 <Callout type="info" title="Sem servidor">
-  O worker e os dois arquivos WebAssembly são estáticos. Hospede-os junto com a sua aplicação; nenhuma chamada sai do navegador para abrir, renderizar ou assinar.
+  Para uso offline, hospede e mantenha em cache o worker e os arquivos estáticos usados pela aplicação. O motor completo usa `signature-kit.wasm`, a assinatura usa `signature-kit-signing.wasm` e os codecs criptográficos usam `codecs.wasm`. Para composição, inclua `compose.wasm`, `compose-full.wasm` e `compose-art.wasm`.
+
+  Preserve também as fontes `.ttf` e `.otf` de `@signature-kit/engine/dist/wasm/` (IBM Plex Sans, Serif e Mono, Geist, Sacramento e Mr Dafoe), os arquivos de licença `*-OFL.txt` e `HYPHENATION-NOTICE`.
 </Callout>

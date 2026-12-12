@@ -551,21 +551,20 @@ export const ValidationReportJson = Schema.fromJsonString(Schema.toCodecJson(Val
 export const encodeValidationReport = Schema.encodeEffect(ValidationReportJson);
 export const decodeValidationReport = Schema.decodeUnknownEffect(ValidationReportJson);
 
-export const ValidationOptionsSchema = Schema.Struct({
-  mode: ValidationMode,
-  at: Schema.optional(Schema.Date),
-  network: Schema.optional(
-    Schema.Struct({
+export const ValidationOptionsSchema = Schema.Union([
+  Schema.Struct({ mode: Schema.Literal("offline"), at: Schema.optional(Schema.Date) }),
+  Schema.Struct({
+    mode: Schema.Literal("online"),
+    at: Schema.optional(Schema.Date),
+    network: Schema.Struct({
       timeout: Schema.optional(Schema.Duration),
       maxFetches: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 64 }))),
-      hosts: Schema.optional(
-        Schema.Array(
-          Schema.String.check(Schema.isPattern(/^(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*$/)),
-        ).check(Schema.isMaxLength(256)),
-      ),
+      hosts: Schema.NonEmptyArray(
+        Schema.String.check(Schema.isPattern(/^(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*$/)),
+      ).check(Schema.isMaxLength(256)),
     }),
-  ),
-});
+  }),
+]);
 export type ValidationOptions = (typeof ValidationOptionsSchema)["Type"];
 
 export const ValidationErrorCode = Schema.Literals([

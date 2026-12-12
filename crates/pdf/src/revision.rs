@@ -2013,8 +2013,15 @@ impl Terminal {
     }
 }
 
-pub(crate) fn contains_signature(pdf: &[u8]) -> bool {
-    !analyze(pdf, Analysis::Dictionaries).dictionaries.is_empty()
+pub(crate) fn contains_signature(pdf: &[u8]) -> Outcome<bool> {
+    let report = analyze(pdf, Analysis::Dictionaries);
+    if let Some(reason) = report.failure {
+        return Err(index_reason(reason));
+    }
+    if report.flags.limit {
+        return Err(index_reason(Reason::TraversalBudget));
+    }
+    Ok(!report.dictionaries.is_empty())
 }
 
 #[must_use]

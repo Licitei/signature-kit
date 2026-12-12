@@ -455,7 +455,7 @@ pub fn apply_overlay(pdf: &[u8], options: &OverlayOptions, limits: &Limits) -> O
             "encrypted PDFs cannot be modified without a password",
         ));
     }
-    if !options.invalidate_signatures && contains_signature(pdf) {
+    if !options.invalidate_signatures && contains_signature(pdf)? {
         return Err(Failure::new(
             FailureCode::SignedPdf,
             "PDF contains signatures; pass invalidateSignatures to rewrite it",
