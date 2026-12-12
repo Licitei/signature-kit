@@ -8,7 +8,7 @@ use crate::wasm::dot_i8_panel_nr8_simd128;
 
 pub(crate) const MR: usize = 8;
 pub(crate) const NR: usize = 8;
-const MC_BLOCK: usize = 16;
+const MC_BLOCK: usize = 64;
 
 #[derive(Clone, Debug)]
 pub(crate) struct PackedGemmF32 {
@@ -59,17 +59,6 @@ pub(crate) struct GemmI8RunSpec<'data> {
     pub(crate) out_channels: usize,
     pub(crate) packed: &'data PackedGemmI8,
     pub(crate) residual: Option<&'data [f32]>,
-}
-
-#[inline]
-#[must_use]
-pub(crate) const fn pad16(value: usize) -> usize {
-    let rem = value & 15_usize;
-    if rem == 0 {
-        value
-    } else {
-        value.saturating_add(16_usize.saturating_sub(rem))
-    }
 }
 
 #[inline]
@@ -166,22 +155,13 @@ pub(crate) fn pack_gemm_f32(spec: &PackGemmSpec<'_>) -> VisionResult<PackedGemmF
     let in_per_group = spec.in_channels.checked_div(groups).unwrap_or(0);
     let out_per_group = spec.out_channels.checked_div(groups).unwrap_or(0);
     let kernel_area = spec.kernel_h.saturating_mul(spec.kernel_w);
-    let k_per_tap_pad = if groups == 1 {
-        pad16(in_per_group)
+    let k_active = kernel_area.saturating_mul(in_per_group);
+    let k_pad = if kernel_area == 1 && groups == 1 {
+        pad8(in_per_group)
     } else {
-        pad4(in_per_group)
+        k_active
     };
-    let k_pad = pad4(kernel_area.saturating_mul(k_per_tap_pad));
-    let k_active = if kernel_area == 1 && groups == 1 {
-        pad4(in_per_group)
-    } else {
-        k_pad
-    };
-    let n_pad_group = if groups == 1 {
-        pad16(out_per_group)
-    } else {
-        pad8(out_per_group)
-    };
+    let n_pad_group = pad8(out_per_group);
     let n_blocks_per_group = n_pad_group.checked_div(NR).unwrap_or(0);
     let total = groups
         .checked_mul(n_blocks_per_group)
@@ -213,7 +193,7 @@ pub(crate) fn pack_gemm_f32(spec: &PackGemmSpec<'_>) -> VisionResult<PackedGemmF
                 let oc = oc_base.saturating_add(local_oc);
                 let scale_oc = spec.scales.get(oc).copied().unwrap_or(0.0);
                 for tap in 0..kernel_area {
-                    let k_tap_base = tap.saturating_mul(k_per_tap_pad);
+                    let k_tap_base = tap.saturating_mul(in_per_group);
                     for ic in 0..in_per_group {
                         let quant = read_weight_i8(spec, oc, tap, ic);
                         let wf = f32::from(quant) * scale_oc;
@@ -243,7 +223,7 @@ pub(crate) fn pack_gemm_i8_nr8_k4(spec: &PackGemmSpec<'_>) -> VisionResult<Packe
     let k_dim = spec.in_channels.saturating_mul(kernel_area);
     let k_pad = pad4(k_dim);
     let k_blocks4 = k_pad.checked_div(4).unwrap_or(0);
-    let n_pad = pad16(spec.out_channels);
+    let n_pad = pad8(spec.out_channels);
     let n_blocks = n_pad.checked_div(NR).unwrap_or(0);
     let total = n_blocks
         .checked_mul(k_blocks4)
@@ -312,7 +292,6 @@ fn fma_row_8(acc: &mut [f32; 8], scalar: f32, weight: &[f32; 8]) {
     }
 }
 
-#[cfg(not(target_feature = "avx"))]
 #[inline]
 fn gemm_kernel_4x8(
     rows: [&[f32]; 4],
@@ -342,78 +321,6 @@ fn gemm_kernel_4x8(
     }
 
     [c0, c1, c2, c3]
-}
-
-#[inline]
-fn gemm_kernel_8x8(
-    rows: &[&[f32]; MR],
-    w_panel: &[f32],
-    bias8: [f32; NR],
-    k_active: usize,
-) -> [[f32; NR]; MR] {
-    #[cfg(target_feature = "avx")]
-    {
-        let mut c0 = bias8;
-        let mut c1 = bias8;
-        let mut c2 = bias8;
-        let mut c3 = bias8;
-        let mut c4 = bias8;
-        let mut c5 = bias8;
-        let mut c6 = bias8;
-        let mut c7 = bias8;
-
-        let (w_steps, _) = w_panel.as_chunks::<8>();
-        let r0 = rows[0].get(..k_active).unwrap_or(&[]);
-        let r1 = rows[1].get(..k_active).unwrap_or(&[]);
-        let r2 = rows[2].get(..k_active).unwrap_or(&[]);
-        let r3 = rows[3].get(..k_active).unwrap_or(&[]);
-        let r4 = rows[4].get(..k_active).unwrap_or(&[]);
-        let r5 = rows[5].get(..k_active).unwrap_or(&[]);
-        let r6 = rows[6].get(..k_active).unwrap_or(&[]);
-        let r7 = rows[7].get(..k_active).unwrap_or(&[]);
-
-        let iter_a = r0
-            .iter()
-            .zip(r1.iter())
-            .zip(r2.iter())
-            .zip(r3.iter())
-            .zip(r4.iter())
-            .zip(r5.iter())
-            .zip(r6.iter())
-            .zip(r7.iter());
-
-        for (w8, (((((((&a0, &a1), &a2), &a3), &a4), &a5), &a6), &a7)) in w_steps.iter().zip(iter_a)
-        {
-            fma_row_8(&mut c0, a0, w8);
-            fma_row_8(&mut c1, a1, w8);
-            fma_row_8(&mut c2, a2, w8);
-            fma_row_8(&mut c3, a3, w8);
-            fma_row_8(&mut c4, a4, w8);
-            fma_row_8(&mut c5, a5, w8);
-            fma_row_8(&mut c6, a6, w8);
-            fma_row_8(&mut c7, a7, w8);
-        }
-
-        [c0, c1, c2, c3, c4, c5, c6, c7]
-    }
-    #[cfg(not(target_feature = "avx"))]
-    {
-        let top = gemm_kernel_4x8(
-            [rows[0], rows[1], rows[2], rows[3]],
-            w_panel,
-            bias8,
-            k_active,
-        );
-        let bot = gemm_kernel_4x8(
-            [rows[4], rows[5], rows[6], rows[7]],
-            w_panel,
-            bias8,
-            k_active,
-        );
-        [
-            top[0], top[1], top[2], top[3], bot[0], bot[1], bot[2], bot[3],
-        ]
-    }
 }
 
 #[inline]
@@ -507,8 +414,10 @@ fn write_tile_8(
 
 fn read_bias8(bias_pad: &[f32], col_base: usize) -> [f32; NR] {
     let mut out = [0.0_f32; NR];
-    if let Some(slice) = bias_pad.get(col_base..col_base.saturating_add(NR)) {
-        out.copy_from_slice(slice);
+    if let Some(slice) = bias_pad.get(col_base..) {
+        for (dst, &value) in out.iter_mut().zip(slice) {
+            *dst = value;
+        }
     }
     out
 }
@@ -661,76 +570,44 @@ pub(crate) fn run_gemm_f32_rows(
     }
 
     let k_pad = spec.k_pad;
-    let k_active = spec.k_active;
-    let out_stride = spec.out_c_pad;
-    let panel_len = k_active.saturating_mul(NR);
-
-    let mut row_start = 0_usize;
-    while row_start < num_rows {
-        let block_rows = MC_BLOCK.min(num_rows.saturating_sub(row_start));
-        let full_8 = block_rows.checked_div(MR).unwrap_or(0);
-        let tail_rows = block_rows.checked_rem(MR).unwrap_or(0);
-
-        for nb in 0..spec.n_blocks {
-            let panel_off = nb.saturating_mul(panel_len);
-            let Some(w_panel) = spec
-                .w_packed
-                .get(panel_off..panel_off.saturating_add(panel_len))
-            else {
-                continue;
+    let panel_len = spec.k_active.saturating_mul(NR);
+    let input = input_rows
+        .get(..num_rows.saturating_mul(k_pad))
+        .unwrap_or(&[]);
+    let block_len = MC_BLOCK.saturating_mul(k_pad);
+    for (block, rows) in input.chunks(block_len).enumerate() {
+        let start = block.saturating_mul(MC_BLOCK);
+        for (nb, panel) in spec
+            .w_packed
+            .chunks_exact(panel_len)
+            .take(spec.n_blocks)
+            .enumerate()
+        {
+            let col = nb.saturating_mul(NR);
+            let offset = spec.out_col_offset.saturating_add(col);
+            let bias = read_bias8(spec.bias_pad, col);
+            let valid = spec.out_channels.saturating_sub(col).min(NR);
+            let mut out_off = start.saturating_mul(spec.out_c_pad).saturating_add(offset);
+            let mut write = |acc| {
+                let res = spec.residual.and_then(|buf| buf.get(out_off..));
+                if let Some(dst) = out_buf.get_mut(out_off..) {
+                    write_tile_8(dst, res, acc, spec.epilogue, valid);
+                }
+                out_off = out_off.saturating_add(spec.out_c_pad);
             };
-            let local_col = nb.saturating_mul(NR);
-            let col_off = spec.out_col_offset.saturating_add(local_col);
-            let bias8 = read_bias8(spec.bias_pad, local_col);
-            let valid_cols = spec.out_channels.saturating_sub(local_col).min(NR);
-
-            for tile_idx in 0..full_8 {
-                let m0 = row_start.saturating_add(tile_idx.saturating_mul(MR));
-                let in_base = m0.saturating_mul(k_pad);
-                let Some(in_block) =
-                    input_rows.get(in_base..in_base.saturating_add(MR.saturating_mul(k_pad)))
-                else {
-                    continue;
-                };
-                let (r0, rem1) = in_block.split_at(k_pad);
-                let (r1, rem2) = rem1.split_at(k_pad);
-                let (r2, rem3) = rem2.split_at(k_pad);
-                let (r3, rem4) = rem3.split_at(k_pad);
-                let (r4, rem5) = rem4.split_at(k_pad);
-                let (r5, rem6) = rem5.split_at(k_pad);
-                let (r6, r7) = rem6.split_at(k_pad);
-                let acc =
-                    gemm_kernel_8x8(&[r0, r1, r2, r3, r4, r5, r6, r7], w_panel, bias8, k_active);
-
-                for (local_r, row_acc) in acc.iter().enumerate() {
-                    let out_off = m0
-                        .saturating_add(local_r)
-                        .saturating_mul(out_stride)
-                        .saturating_add(col_off);
-                    let res_slice = spec.residual.and_then(|buf| buf.get(out_off..));
-                    if let Some(dst_slice) = out_buf.get_mut(out_off..) {
-                        write_tile_8(dst_slice, res_slice, *row_acc, spec.epilogue, valid_cols);
-                    }
+            let mut tiles = rows.chunks_exact(k_pad.saturating_mul(4));
+            for tile in tiles.by_ref() {
+                let (r0, rest) = tile.split_at(k_pad);
+                let (r1, last_pair) = rest.split_at(k_pad);
+                let (r2, r3) = last_pair.split_at(k_pad);
+                for acc in gemm_kernel_4x8([r0, r1, r2, r3], panel, bias, spec.k_active) {
+                    write(acc);
                 }
             }
-
-            let tail_base = row_start.saturating_add(full_8.saturating_mul(MR));
-            for tail_idx in 0..tail_rows {
-                let row_idx = tail_base.saturating_add(tail_idx);
-                let in_off = row_idx.saturating_mul(k_pad);
-                let Some(row_slice) = input_rows.get(in_off..in_off.saturating_add(k_pad)) else {
-                    continue;
-                };
-                let acc = gemm_kernel_1x8(row_slice, w_panel, bias8, k_active);
-                let out_off = row_idx.saturating_mul(out_stride).saturating_add(col_off);
-                let res_slice = spec.residual.and_then(|buf| buf.get(out_off..));
-                if let Some(dst_slice) = out_buf.get_mut(out_off..) {
-                    write_tile_8(dst_slice, res_slice, acc, spec.epilogue, valid_cols);
-                }
+            for row in tiles.remainder().chunks_exact(k_pad) {
+                write(gemm_kernel_1x8(row, panel, bias, spec.k_active));
             }
         }
-
-        row_start = row_start.saturating_add(block_rows);
     }
 }
 

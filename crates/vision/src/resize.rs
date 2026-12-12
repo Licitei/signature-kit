@@ -255,6 +255,38 @@ pub(crate) fn resize_interleaved_to_nhwc_into(
         ));
     }
 
+    if params.src_h == params.dst_h
+        && params.src_w == params.dst_w
+        && params.c_pad == params.dst_channels
+        && (params.channels_stride == 1 || params.dst_channels == 3)
+    {
+        let normalize = |channel: u8| {
+            let value = f32::from(channel) * INV_255;
+            if params.signed {
+                value * 2.0 - 1.0
+            } else {
+                value
+            }
+        };
+        if params.channels_stride == 1 {
+            for (dst, &gray) in dst_nhwc.chunks_exact_mut(params.c_pad).zip(pixels) {
+                dst.fill(normalize(gray));
+            }
+        } else {
+            for (dst, src) in dst_nhwc
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(pixels.chunks_exact(params.channels_stride))
+            {
+                for (slot, &channel) in dst.iter_mut().zip(src) {
+                    *slot = normalize(channel);
+                }
+            }
+        }
+        return Ok(());
+    }
+
     build_axis_taps(params.src_h, params.dst_h, row_stride, y_taps)?;
     build_axis_taps(params.src_w, params.dst_w, params.channels_stride, x_taps)?;
     let grid = PixelGrid {
