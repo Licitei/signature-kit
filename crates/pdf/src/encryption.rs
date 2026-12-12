@@ -995,6 +995,76 @@ mod tests {
     }
 
     #[test]
+    fn aes_accepts_only_complete_blocks_and_consistent_padding() {
+        for key in [&[42_u8; 16][..], &[42_u8; 32][..]] {
+            let mut empty = Vec::new();
+            assert_eq!(decrypt_aes(&mut empty, key), Some(()));
+            for length in 1..48 {
+                if length != 32 {
+                    assert_eq!(decrypt_aes(&mut vec![0; length], key), None);
+                }
+            }
+            for pad in 1_u8..=16 {
+                let mut block = vec![0; 32];
+                block[16..].fill(pad);
+                aes_cbc(&mut block[16..], key, [0; 16], Direction::Encrypt).unwrap();
+                assert_eq!(decrypt_aes(&mut block, key), Some(()));
+                assert_eq!(block, vec![pad; 16_usize.saturating_sub(usize::from(pad))]);
+            }
+            for tail in [[0, 0, 0], [17; 3], [3, 2, 3]] {
+                let mut block = vec![0; 32];
+                block[29..].copy_from_slice(&tail);
+                aes_cbc(&mut block[16..], key, [0; 16], Direction::Encrypt).unwrap();
+                assert_eq!(decrypt_aes(&mut block, key), None);
+            }
+        }
+    }
+
+    #[cfg(feature = "tools")]
+    #[test]
+    fn aes_signed_documents_preserve_empty_and_block_sized_strings() {
+        use crate::optimize::{OptimizeOptions, optimize};
+        use crate::redact::{RedactionRequest, redact};
+        use crate::test_pdf::build;
+        let plain = build(&[
+            (1,"<< /Type /Catalog /Pages 2 0 R /Empty () /Block (0123456789abcdef) /AcroForm << /Fields [4 0 R] >> >>".to_owned()),
+            (2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned()),
+            (3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned()),
+            (4,"<< /FT /Sig /V 5 0 R >>".to_owned()),
+            (5,"<< /Type /Sig /ByteRange [0 10 20 30] /Contents <00> >>".to_owned()),
+        ]);
+        let limits = Limits::default();
+        for (bits, flags) in [("128", &["--use-aes=y"][..]), ("256", &[][..])] {
+            let Some(pdf) = qpdf_encrypt(&plain, "signed", "user", "owner", bits, flags) else {
+                return;
+            };
+            let doc = Document::open_with_password(&pdf, b"user", &limits).unwrap();
+            let catalog = doc.catalog().unwrap().unwrap();
+            let dict = catalog.as_dict().unwrap();
+            assert_eq!(
+                dict.get(b"Empty").and_then(Object::as_string),
+                Some(&b""[..])
+            );
+            assert_eq!(
+                dict.get(b"Block").and_then(Object::as_string),
+                Some(&b"0123456789abcdef"[..])
+            );
+            assert_eq!(
+                optimize(&pdf, OptimizeOptions::default(), &limits)
+                    .unwrap_err()
+                    .code,
+                FailureCode::EncryptedPdf
+            );
+            assert_eq!(
+                redact(&pdf, &RedactionRequest::default(), &limits)
+                    .unwrap_err()
+                    .code,
+                FailureCode::EncryptedPdf
+            );
+        }
+    }
+
+    #[test]
     fn aes_decryption_fails_closed_without_marking_stream_decrypted() {
         let encryption = Encryption {
             dictionary: None,

@@ -556,6 +556,34 @@ layer(testLayer)("PdfCore", (it) => {
     }),
   );
 
+  it.effect("returns standalone PDF payloads for offset inputs across rewrite calls", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const original = yield* core.create({ pages: [{ width: 100, height: 200 }] });
+      const backing = new Uint8Array(original.length + 13).fill(255);
+      backing.set(original, 7);
+      const input = backing.subarray(7, 7 + original.length);
+      const optimized = yield* core.optimize(input);
+      const tooSmall = yield* core.optimizeToTargetSize(input, 1);
+      const sanitized = yield* core.sanitizePdf(input);
+      const redacted = yield* core.redact(input, {
+        targets: [{ pageIndex: 0, rects: [[1, 1, 2, 2]] }],
+      });
+      expect(optimized.stats.outputBytes).toBe(optimized.bytes.length);
+      expect(tooSmall.achieved).toBe(false);
+      expect(tooSmall.originalBytes).toBe(input.length);
+      expect(tooSmall.finalBytes).toBe(tooSmall.bytes.length);
+      for (const { bytes } of [optimized, tooSmall, sanitized, redacted]) {
+        expect(bytes.byteOffset).toBe(0);
+        expect(bytes.buffer.byteLength).toBe(bytes.byteLength);
+        expect(new TextDecoder().decode(bytes.subarray(0, 5))).toBe("%PDF-");
+        expect(new TextDecoder().decode(bytes.subarray(-10)).trimEnd()).toMatch(/%%EOF$/);
+        expect((yield* core.inspect(bytes, { text: false, links: false })).pages).toHaveLength(1);
+      }
+      expect(input).toEqual(original);
+    }),
+  );
+
   it.effect("exposes tools-only WASM ABI operations cleanly", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;

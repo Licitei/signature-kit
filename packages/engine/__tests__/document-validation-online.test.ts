@@ -51,7 +51,7 @@ const runtime = pdfSignaturesLayer.pipe(
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
 );
 
-const pki = Effect.fn(function* (parent?: { readonly config: string }) {
+const pki = Effect.fn(function* (parent?: { readonly config: string }, authority = "127.0.0.1") {
   const dir = yield* Effect.acquireRelease(
     Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-online-"))),
     (path) => Effect.promise(() => rm(path, { force: true, recursive: true })),
@@ -115,7 +115,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }) {
     }
     return { status: 404 };
   });
-  const base = server.baseUrl;
+  const base = server.baseUrl.replace("127.0.0.1", authority);
   yield* Effect.promise(async () => {
     await run(
       "openssl",
@@ -335,17 +335,59 @@ it.live("rejects evidence redirects before contacting the target", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const target = yield* localHttpServer(async () => ({ status: 200, body: "redirected" }));
-      const source = yield* localHttpServer(async () => ({
-        status: 307,
+      const source = yield* localHttpServer(async ({ pathname }) => ({
+        status: Number(pathname.slice(1)),
         headers: { location: target.baseUrl },
       }));
       const fetcher = yield* EvidenceFetcher;
-      const failure = yield* Effect.flip(fetcher.crl(source.baseUrl));
-      expect(failure).toMatchObject({ code: "status", status: 307 });
-      expect(source.requests).toHaveLength(1);
+      const statuses = [301, 302, 303, 307, 308];
+      for (const status of statuses) {
+        const url = new URL(String(status), source.baseUrl).href;
+        expect(yield* Effect.flip(fetcher.crl(url))).toMatchObject({ code: "status", status });
+        expect(yield* Effect.flip(fetcher.ocsp(url, new Uint8Array([1])))).toMatchObject({
+          code: "status",
+          status,
+        });
+      }
+      expect(source.requests).toHaveLength(statuses.length * 2);
       expect(target.requests).toHaveLength(0);
     }).pipe(Effect.provide(runtime)),
   ),
+);
+
+it.live(
+  "compares canonical URL hosts without accepting credentials or implicit loopback aliases",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const accepts = Schema.is(ValidationOptionsSchema);
+        expect(accepts({ mode: "online", network: {} })).toBe(false);
+        for (const pattern of ["", "LoCaLhOsT", "localhost:80", "::1", "[::1]", "a@localhost"]) {
+          expect(accepts({ mode: "online", network: { hosts: [pattern] } })).toBe(false);
+        }
+        for (const authority of ["LoCaLhOsT", "name:pass@localhost", "[::1]"]) {
+          const fixture = yield* pki(undefined, authority);
+          const pdf = yield* signed(fixture.p12);
+          const check = (host: string) =>
+            validateDocument(pdf, { mode: "online", network: { hosts: [host] } }).pipe(
+              Effect.provide(validation(fixture.ca)),
+            );
+          expect((yield* check("127.0.0.1")).signatures[0]?.revocation.status).toBe("notChecked");
+          expect(fixture.requests).toHaveLength(0);
+          const signature = (yield* check("localhost")).signatures[0];
+          if (authority === "LoCaLhOsT") {
+            expect(signature?.revocation.status).toBe("good");
+            expect(fixture.requests.map(({ pathname }) => pathname)).toEqual(["/ocsp"]);
+          } else {
+            expect(signature?.revocation.status).toBe("notChecked");
+            expect(signature?.issues.map(({ code }) => code)).not.toContain(
+              "revocationFetchFailed",
+            );
+            expect(fixture.requests).toHaveLength(0);
+          }
+        }
+      }).pipe(Effect.provide(runtime)),
+    ),
 );
 
 it.live("fetches revocation only in online mode and reports good, then revoked", () =>
