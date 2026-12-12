@@ -295,6 +295,7 @@
           "{projectRoot}/dist/wasm/Geist-SemiBold.ttf",
           "{projectRoot}/dist/wasm/Geist-Bold.ttf",
           "{projectRoot}/dist/wasm/Geist-Italic.ttf",
+          "{projectRoot}/dist/wasm/HYPHENATION-NOTICE",
           "{projectRoot}/dist/wasm/IBM-Plex-OFL.txt",
           "{projectRoot}/dist/wasm/Geist-OFL.txt",
           "{projectRoot}/dist/wasm/Sacramento-Regular.ttf",

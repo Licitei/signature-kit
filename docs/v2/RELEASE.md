@@ -103,7 +103,9 @@ these 1.x packages on npm, all published from the 1.x workspace at `614e69f9`:
 
 | Replaced by `@signature-kit/engine` | Replaced by `@signature-kit/browser` | No 2.0 replacement yet |
 | --- | --- | --- |
-| `pdf-core` 0.4.0, `pdf` 0.7.0, `core` 0.2.0, `a1` 0.5.0, `certificates` 0.4.0, `signatures` 0.4.0, `cms` 0.3.0, `asn1` 0.2.4, `crypto` 0.3.0, `xml` 0.3.0, `iti` 0.3.0 | `react` 0.2.0 | `http` 0.2.0, `i18n` 0.1.3, `assinafy`, `clicksign`, `documenso`, `docuseal`, `zapsign` (0.5.0) |
+| `pdf-core` 0.4.0, `pdf` 0.7.0, `core` 0.2.0, `a1` 0.5.0, `certificates` 0.4.0, `signatures` 0.4.0, `cms` 0.3.0, `asn1` 0.2.4, `crypto` 0.3.0, `iti` 0.3.0 | `react` 0.2.0 | `xml` 0.3.0, `http` 0.2.0, `i18n` 0.1.3, `assinafy`, `clicksign`, `documenso`, `docuseal`, `zapsign` (0.5.0) |
+
+Keep `@signature-kit/xml` available until the engine supports the full XML-DSig signing workflow.
 
 External providers are rebuilt on 2.0 contracts later (see the architecture), so the
 provider packages should only be deprecated once their replacement exists, or with a
@@ -111,7 +113,7 @@ message that says 1.x stays on `release/1.x`. The unscoped `signature-kit` packa
 belongs to another project; do not touch it.
 
 ```sh
-for name in pdf-core pdf core a1 certificates signatures cms asn1 crypto xml iti; do
+for name in pdf-core pdf core a1 certificates signatures cms asn1 crypto iti; do
   npm deprecate "@signature-kit/$name@*" "Replaced by @signature-kit/engine 2.0. 1.x fixes ship from release/1.x."
 done
 npm deprecate "@signature-kit/react@*" "Replaced by @signature-kit/browser 2.0. 1.x fixes ship from release/1.x."

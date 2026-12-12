@@ -1,5 +1,6 @@
-import { Duration, Effect, Layer, Schedule, Schema, Stream } from "effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import { Context, Duration, Effect, Layer, Schedule, Schema, Stream } from "effect";
+import type { Scope } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { joinBytes } from "./bytes.js";
 import { TimeoutMillisSchema } from "./cms/config.js";
 import { EvidenceFetchError } from "./validation/config.js";
@@ -63,6 +64,12 @@ export const evidenceFetcherHttpLayer = Layer.effect(
       const exchange = Effect.scoped(
         Effect.gen(function* () {
           const response = yield* client.execute(httpRequest).pipe(
+            Effect.updateContext((context: Context.Context<Scope.Scope>) =>
+              Context.add(context, FetchHttpClient.RequestInit, {
+                ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
+                redirect: "manual",
+              }),
+            ),
             Effect.withTracerEnabled(false),
             Effect.mapError(
               ({ reason }) =>

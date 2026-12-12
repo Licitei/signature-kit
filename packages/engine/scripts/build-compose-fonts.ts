@@ -37,3 +37,7 @@ await copyFile(
   new URL("../assets/fonts/Geist-OFL.txt", import.meta.url),
   new URL("Geist-OFL.txt", out),
 );
+await copyFile(
+  new URL("../../../crates/compose/data/HYPHENATION-NOTICE", import.meta.url),
+  new URL("HYPHENATION-NOTICE", out),
+);

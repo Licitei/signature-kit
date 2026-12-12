@@ -366,7 +366,7 @@ pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcom
             "encrypted PDFs cannot be optimized without a password",
         ));
     }
-    if !options.invalidate_signatures && contains_signature(pdf) {
+    if !options.invalidate_signatures && contains_signature(pdf)? {
         return Err(Failure::new(
             FailureCode::SignedPdf,
             "PDF contains signatures; pass invalidateSignatures to rewrite it",
@@ -605,7 +605,7 @@ pub fn sanitize_pdf(
             "encrypted PDFs cannot be sanitized without a password",
         ));
     }
-    if !options.invalidate_signatures && contains_signature(bytes) {
+    if !options.invalidate_signatures && contains_signature(bytes)? {
         return Err(Failure::new(
             FailureCode::SignedPdf,
             "PDF contains signatures; pass invalidateSignatures to sanitize it",
@@ -2543,9 +2543,14 @@ mod tests {
                 ),
             ],
         );
-        assert!(contains_signature(&pdf));
+        assert_eq!(contains_signature(&pdf), Ok(true));
         let rejected = optimize(&pdf, OptimizeOptions::default(), &Limits::default());
-        drop(rejected.unwrap_err());
+        assert_eq!(rejected.unwrap_err().code, FailureCode::SignedPdf);
+        let mut ambiguous = pdf.clone();
+        ambiguous.extend_from_slice(b"\n31 0 obj\n<< /Length 5 >>\nstream\nab");
+        let error =
+            optimize(&ambiguous, OptimizeOptions::default(), &Limits::default()).unwrap_err();
+        assert_eq!(error.code, FailureCode::InvalidPdf);
         let allowed = optimize(
             &pdf,
             OptimizeOptions {

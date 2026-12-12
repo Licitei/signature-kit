@@ -1202,7 +1202,7 @@ pub fn redact(
             "encrypted PDFs cannot be redacted without a password",
         ));
     }
-    if !request.invalidate_signatures && contains_signature(bytes) {
+    if !request.invalidate_signatures && contains_signature(bytes)? {
         return Err(Failure::new(
             FailureCode::SignedPdf,
             "PDF contains signatures; pass invalidate_signatures to redact it",
@@ -3445,34 +3445,22 @@ mod tests {
                 "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 30] /Contents <00> >>".to_owned(),
             ),
         ]);
-        assert!(contains_signature(&pdf));
-        let denied = redact(
-            &pdf,
-            &RedactionRequest {
-                targets: vec![PageRedaction {
-                    page_index: 0,
-                    rects: vec![[60.0_f64, 690.0_f64, 200.0_f64, 720.0_f64]],
-                }],
-                invalidate_signatures: false,
-                ..RedactionRequest::default()
-            },
-            &Limits::default(),
-        )
-        .unwrap_err();
+        assert_eq!(contains_signature(&pdf), Ok(true));
+        let mut request = RedactionRequest {
+            targets: vec![PageRedaction {
+                page_index: 0,
+                rects: vec![[60.0_f64, 690.0_f64, 200.0_f64, 720.0_f64]],
+            }],
+            ..RedactionRequest::default()
+        };
+        let denied = redact(&pdf, &request, &Limits::default()).unwrap_err();
         assert_eq!(denied.code, FailureCode::SignedPdf);
-        let allowed = redact(
-            &pdf,
-            &RedactionRequest {
-                targets: vec![PageRedaction {
-                    page_index: 0,
-                    rects: vec![[60.0_f64, 690.0_f64, 200.0_f64, 720.0_f64]],
-                }],
-                invalidate_signatures: true,
-                ..RedactionRequest::default()
-            },
-            &Limits::default(),
-        )
-        .unwrap();
+        let mut malformed = pdf.clone();
+        malformed.extend_from_slice(b"\n31 0 obj\n<< /A [1 2 >>\nendobj\n");
+        let error = redact(&malformed, &request, &Limits::default()).unwrap_err();
+        assert_eq!(error.code, FailureCode::InvalidPdf);
+        request.invalidate_signatures = true;
+        let allowed = redact(&pdf, &request, &Limits::default()).unwrap();
         assert_eq!(allowed.redacted_text_ops, 1);
         assert!(!extract_page_text(&allowed.bytes)[0].contains("123.456.789-00"));
     }

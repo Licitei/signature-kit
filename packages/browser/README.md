@@ -159,7 +159,8 @@ source, preview, and signed document handles independently with `releaseDocument
 can be inspected with `pdfSignatureFields` and verified with `verifyPdf`. Trust evaluation
 requires explicit DER roots and accepts an optional evaluation date. `validatePdf` returns a
 `ValidationReport` checked against the ICP-Brasil trust store; online revocation checks need
-`validationNetwork: true` in the `localWorker` options.
+`validationNetwork: true` in the `localWorker` options and a nonempty list of trusted hosts
+in `validatePdf` (for example, `{ mode: "online", network: { hosts: ["ocsp.example.org"] } }`).
 
 Open both the sent and returned PDFs and call `comparePdf(sent, returned, { trust, at })`.
 The report identifies the preserved revision, new signatures, their coverage and trust, and
