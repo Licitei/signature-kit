@@ -16,7 +16,7 @@ use crate::ops::{
     SlotMeta, SplitArena, SplitArenaRequest, ceil_div, chw_to_nhwc_into, conv_out_dim, nhwc_to_chw,
     pack_dw_f32, run_channel_mul_nhwc, run_concat_nhwc, run_conv_nhwc, run_ctc_greedy_nhwc,
     run_dwconv_nhwc, run_gap_linear_nhwc, run_gap_nhwc, run_pwconv1x1_nhwc,
-    run_upsample_nearest2x_nhwc, split_arena_mut, upsample_add,
+    run_upsample_nearest2x_nhwc, split_arena_mut, upsample_add, verify_finite_nhwc,
 };
 use crate::resize::{ResizeToNhwcParams, input_shape, resize_interleaved_to_nhwc_into};
 
@@ -1666,7 +1666,7 @@ fn dispatch_aux_op(
         LayerOp::UpsampleBilinear2xAdd => {
             let lateral = split.aux.ok_or(INVALID)?;
             upsample_add(split.input, lateral, in_meta, split.dst);
-            Ok(())
+            verify_finite_nhwc(split.dst)
         }
         LayerOp::UpsampleNearest2x => {
             run_upsample_nearest2x_nhwc(

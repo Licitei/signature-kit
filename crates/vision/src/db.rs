@@ -119,13 +119,18 @@ impl DbScratch {
         }
         self.heap.clear();
         self.lines.clear();
+        let defer_background = threshold >= sigmoid(-2.0);
         for (idx, px) in logits.pixels().enumerate() {
             let origin = 2 * (idx + idx.checked_div(logits.width).ok_or(INVALID)? * logits.width);
             for (&value, off) in px.iter().zip([0, 1, width, width + 1]) {
                 if !value.is_finite() {
                     return Err(INVALID);
                 }
-                let val = sigmoid(value);
+                let val = if defer_background && value <= -2.0 {
+                    value
+                } else {
+                    sigmoid(value)
+                };
                 self.prob[origin + off] = val;
                 self.mask[origin + off] = u8::from(val > threshold);
             }
@@ -231,6 +236,7 @@ impl DbScratch {
         let dx = axis * (wide * 0.5 + dist);
         let dy = axis.normal() * (high * 0.5 + dist);
         let [sw, sh] = source.map(f32::from);
+        let [max_x, max_y] = source.map(|side| f32::from(side.saturating_sub(1)));
         let quad = [
             center - dx - dy,
             center + dx - dy,
@@ -239,8 +245,8 @@ impl DbScratch {
         ];
         let scaled = quad.map(|pt| {
             Point(
-                (pt.0 * sw / scalar(width)).clamp(0.0, sw - 1.0),
-                (pt.1 * sh / scalar(height)).clamp(0.0, sh - 1.0),
+                (pt.0 * sw / scalar(width)).clamp(0.0, max_x),
+                (pt.1 * sh / scalar(height)).clamp(0.0, max_y),
             )
         });
         let [a, b, c, d] = scaled;
@@ -266,7 +272,8 @@ impl DbScratch {
                 let flags = self.mask[pos];
                 self.mask[pos] &= 3;
                 if inside || flags & 4 != 0 {
-                    sum += self.prob[pos];
+                    let value = self.prob[pos];
+                    sum += if value < 0.0 { sigmoid(value) } else { value };
                     count += 1.0;
                 }
                 inside ^= flags & 8 != 0;

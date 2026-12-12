@@ -3745,6 +3745,60 @@ mod tests {
         assert_eq!(malformed.failure, Some(Reason::ObjectStream));
     }
 
+    #[cfg(feature = "tools")]
+    #[test]
+    fn signed_rewrites_reject_damaged_or_hybrid_revisions() {
+        use crate::failure::FailureCode;
+        use crate::inspection::Limits;
+        use crate::optimize::{OptimizeOptions, optimize};
+        use crate::redact::{PageRedaction, RedactionRequest, redact};
+        let limits = Limits::default();
+        let request = RedactionRequest {
+            targets: vec![PageRedaction {
+                page_index: 0,
+                rects: vec![[1.0_f64, 1.0_f64, 10.0_f64, 10.0_f64]],
+            }],
+            ..RedactionRequest::default()
+        };
+        let reject = |bytes: &[u8]| {
+            let optimized = optimize(bytes, OptimizeOptions::default(), &limits).unwrap_err();
+            let redacted = redact(bytes, &request, &limits).unwrap_err();
+            assert_eq!(redacted.code, optimized.code);
+            assert!(matches!(
+                optimized.code,
+                FailureCode::SignedPdf | FailureCode::InvalidPdf
+            ));
+        };
+        for bytes in [
+            hybrid_pdf(Fixture::Valid),
+            hybrid_pdf(Fixture::Malformed),
+            xref_stream_pdf("malformed-predictor"),
+            raw_signature_with("Sig", padded, "<< /FT /Sig /V null >>", &[]).pdf,
+        ] {
+            reject(&bytes);
+        }
+        let raw = raw_signature();
+        let trailer = raw
+            .pdf
+            .windows(7)
+            .position(|part| part == b"trailer")
+            .unwrap();
+        for end in trailer..raw.pdf.len() {
+            reject(&raw.pdf[..end]);
+        }
+        let source = String::from_utf8(raw.pdf).unwrap();
+        for broken in [
+            source.replace("/AcroForm 3 0 R", "/AcroForm 9 0 R"),
+            source.replace(
+                "/Type /Sig /ByteRange",
+                "/Type /Sig /ByteRange null /ByteRange",
+            ),
+            source.replace("/Contents <00>", "/Contents null"),
+        ] {
+            reject(broken.as_bytes());
+        }
+    }
+
     #[test]
     fn merges_hybrid_supplemental_xref_streams() {
         let report = verify(&hybrid_pdf(Fixture::Valid));

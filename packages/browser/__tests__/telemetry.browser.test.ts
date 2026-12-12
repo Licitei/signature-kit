@@ -56,11 +56,13 @@ it("propagates a single trace through offline Chromium and exports the sanitized
         Effect.promise(() => commands.trackLocalRuntimeRequests("start")),
         () => Effect.promise(() => commands.trackLocalRuntimeRequests("stop")),
       );
+      const input = createPages(1);
       const batch = yield* Effect.gen(function* () {
         yield* offline;
-        const revision = yield* client.openDocument(createPages(1));
+        const revision = yield* client.openDocument(input);
         const { handle } = revision;
         expect(yield* client.documentDigest(revision)).toMatch(/^[0-9a-f]{64}$/);
+        yield* client.validatePdf(revision, { mode: "offline" });
         const canvas = document.createElement("canvas");
         yield* paintPage(canvas, { handle, pageIndex: 0, scale: 1 }).pipe(
           Effect.withSpan("local.viewer.paintPage", {
@@ -91,6 +93,8 @@ it("propagates a single trace through offline Chromium and exports the sanitized
       expect(summary.get("PdfRenderPage")?.wasmMs).toBeGreaterThan(0);
       expect(summary.get("PdfRenderPage")?.bytesToWasm).toBeGreaterThan(0);
       expect(summary.get("PdfRenderPage")?.bytesFromWasm).toBeGreaterThan(0);
+      expect(summary.get("PdfValidate")).toMatchObject({ success: 1, matchedRoundTrips: 1 });
+      expect(summary.get("PdfValidate")?.bytesToWasm).toBeGreaterThanOrEqual(input.byteLength);
       expect(summary.get("DocumentsDigest")?.cryptoMs).toBeGreaterThan(0);
 
       expect(yield* collectorPayload(endpoint)).toBe("null");

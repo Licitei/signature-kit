@@ -7,6 +7,7 @@
 
 use crate::db::{CAPACITY, INVALID, scalar};
 use crate::{CtcToken, Line, Point, Quad, VisionResult};
+use core::cmp::Ordering;
 use core::mem;
 
 #[derive(Clone, Copy, Debug)]
@@ -183,8 +184,13 @@ fn geometry(line: &Line) -> (Point, Point, f32, f32) {
     )
 }
 
+#[inline(never)]
+fn sort_lines(lines: &mut [Line], compare: &dyn Fn(&Line, &Line) -> Ordering) {
+    lines.sort_unstable_by(compare);
+}
+
 fn merge(lines: &mut [Line], gap: f32) -> usize {
-    lines.sort_unstable_by(|a, b| geometry(a).0.0.total_cmp(&geometry(b).0.0));
+    sort_lines(lines, &|a, b| geometry(a).0.0.total_cmp(&geometry(b).0.0));
     let mut left = [(f32::INFINITY, usize::MAX); 1000];
     let mut right = left;
     for (idx, a) in lines.iter().enumerate() {
@@ -236,27 +242,7 @@ fn merge(lines: &mut [Line], gap: f32) -> usize {
     count
 }
 
-/// # Errors
-/// Rejects empty image dimensions or more than 1000 candidates.
-#[inline]
-pub fn order_lines(
-    lines: &mut [Line],
-    source: [u16; 2],
-    gap: f32,
-) -> VisionResult<(&mut [Line], f32)> {
-    if lines.len() > 1000 {
-        return Err(CAPACITY);
-    }
-    if source.contains(&0) || !gap.is_finite() {
-        return Err(INVALID);
-    }
-    let count = if gap > 0.0 {
-        merge(lines, gap)
-    } else {
-        lines.len()
-    };
-    let active = &mut lines[..count];
-    let [width, height] = source.map(f32::from);
+fn skew(active: &mut [Line], width: f32) -> f32 {
     let angle = |line: &Line| {
         let (_, axis, len, high) = geometry(line);
         let rad = axis.1.atan2(axis.0);
@@ -267,7 +253,7 @@ pub fn order_lines(
         };
         (rad, weight)
     };
-    active.sort_unstable_by(|a, b| angle(a).0.total_cmp(&angle(b).0));
+    sort_lines(active, &|a, b| angle(a).0.total_cmp(&angle(b).0));
     let mut half = active.iter().map(|line| angle(line).1).sum::<f32>() * 0.5;
     let mut theta = 0.0;
     if active.iter().filter(|line| angle(line).1 > 0.0).count() >= 2 {
@@ -280,6 +266,40 @@ pub fn order_lines(
             }
         }
     }
+    theta
+}
+
+/// # Errors
+/// Rejects empty image dimensions or more than 1000 candidates.
+#[inline]
+pub fn order_lines(
+    lines: &mut [Line],
+    source: [u16; 2],
+    gap: f32,
+) -> VisionResult<(&mut [Line], f32)> {
+    if lines.len() > 1000 {
+        return Err(CAPACITY);
+    }
+    if source.contains(&0)
+        || !gap.is_finite()
+        || lines.iter().any(|line| {
+            !line.score.is_finite()
+                || line
+                    .quad
+                    .iter()
+                    .any(|pt| !pt.0.is_finite() || !pt.1.is_finite())
+        })
+    {
+        return Err(INVALID);
+    }
+    let count = if gap > 0.0 {
+        merge(lines, gap)
+    } else {
+        lines.len()
+    };
+    let active = &mut lines[..count];
+    let [width, height] = source.map(f32::from);
+    let theta = skew(active, width);
     let axis = Point(theta.cos(), theta.sin());
     let mid = Point(width, height) * 0.5;
     let bounds = |line: &Line| {
@@ -339,7 +359,7 @@ pub fn order_lines(
         };
         (col, lo.1.midpoint(hi.1), hi.1 - lo.1, lo.0)
     };
-    active.sort_unstable_by(|a, b| {
+    sort_lines(active, &|a, b| {
         let x = key(a);
         let y = key(b);
         x.0.cmp(&y.0).then(x.1.total_cmp(&y.1))
@@ -357,7 +377,9 @@ pub fn order_lines(
             center += (y - center) / scalar(end - start);
             high += (size - high) / scalar(end - start);
         }
-        active[start..end].sort_unstable_by(|a, b| key(a).3.total_cmp(&key(b).3));
+        sort_lines(&mut active[start..end], &|a, b| {
+            key(a).3.total_cmp(&key(b).3)
+        });
         start = end;
     }
     Ok((active, theta))
