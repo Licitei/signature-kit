@@ -615,3 +615,31 @@ fn unwrap_sample_candidate(line: &str) -> String {
     }
     String::from(line)
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::count_unquoted_delimiter;
+
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn semicolons_outside_quotes() {
+        let bytes: [u8; 6] = kani::any();
+        let Ok(line) = core::str::from_utf8(&bytes) else {
+            return;
+        };
+        let count = count_unquoted_delimiter(line, b';');
+        let mut quotes = 0;
+        let mut expected = 0;
+        for byte in bytes {
+            if byte == b'"' {
+                quotes += 1;
+            } else if byte == b';' && quotes % 2 == 0 {
+                expected += 1;
+            }
+        }
+        assert_eq!(count, expected);
+        kani::cover!(line == "\";\"\";\"" && count == 0);
+        kani::cover!(count == 6);
+        kani::cover!(quotes == 1 && count == 1);
+    }
+}

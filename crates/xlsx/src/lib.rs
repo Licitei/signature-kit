@@ -6,11 +6,13 @@
 
 extern crate alloc;
 
+mod date;
 mod error;
 mod model;
 mod parse;
 #[cfg(test)]
 mod tests;
+mod write;
 
 pub use error::{XlsxError, XlsxErrorCode, XlsxResult};
 pub use model::{
@@ -19,3 +21,4 @@ pub use model::{
 };
 pub use parse::{parse_xlsx, parse_xlsx_with_limits};
 pub use signature_kit_xml::XmlLimits;
+pub use write::write_xlsx;

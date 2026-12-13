@@ -282,3 +282,24 @@ fn reports_timings() {
         xml.len()
     );
 }
+
+#[test]
+fn nested_list_and_merged_table_retain_hyperlink_text_and_target() {
+    let xml = r#"<w:document><w:body>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="3"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Se&#231;&#227;o</w:t></w:r></w:p>
+    <w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr>
+    <w:p><w:hyperlink r:id="link"><w:r><w:t>A &amp; </w:t></w:r><w:r><w:t>B</w:t></w:r></w:hyperlink></w:p></w:tc></w:tr>
+    <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl></w:body></w:document>"#;
+    let rels = r#"<Relationships><Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org/?a=1&amp;b=2" TargetMode="External"/></Relationships>"#;
+    let doc = parse_docx(&build_docx(xml, &[("word/_rels/document.xml.rels", rels)])).unwrap();
+    assert!(
+        matches!(&doc.blocks[0],DocxBlock::ListItem{level:3,text,..} if text=="Se\u{e7}\u{e3}o")
+    );
+    let DocxBlock::Table(table) = &doc.blocks[1] else {
+        panic!()
+    };
+    let cell = &table.rows[0].cells[0];
+    assert_eq!((cell.col_span, cell.row_span), (2, 2));
+    assert_eq!(cell.text, "A & B");
+    assert_eq!(cell.hyperlinks[0].url, "https://example.org/?a=1&b=2");
+}

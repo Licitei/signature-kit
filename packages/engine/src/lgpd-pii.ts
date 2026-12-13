@@ -6,7 +6,7 @@ import type { PlacementContext, PlacementPage } from "./placement.js";
 import { normalizedBoxToPdfRect } from "./vision.js";
 import type { OcrPageResult } from "./vision.js";
 
-const PageIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const NonNegative = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
 const Confidence = Schema.Finite.check(
   Schema.isGreaterThanOrEqualTo(0),
@@ -18,11 +18,11 @@ export type PiiKind = (typeof PiiKindSchema)["Type"];
 
 export const PiiFindingSchema = Schema.Struct({
   kind: PiiKindSchema,
-  pageIndex: PageIndex,
+  pageIndex: NonNegativeInt,
   rect: PlacementBox,
   maskedPreview: Schema.String,
   confidence: Confidence,
-  wordIndexes: Schema.Array(PageIndex),
+  wordIndexes: Schema.Array(NonNegativeInt),
 });
 export type PiiFinding = (typeof PiiFindingSchema)["Type"];
 
@@ -35,7 +35,7 @@ export const PiiScanOptionsSchema = Schema.Struct({
 export type PiiScanOptions = (typeof PiiScanOptionsSchema)["Type"];
 
 export const PiiPageRedactionSchema = Schema.Struct({
-  pageIndex: PageIndex,
+  pageIndex: NonNegativeInt,
   rects: Schema.Array(PlacementBox),
 });
 export type PiiPageRedaction = (typeof PiiPageRedactionSchema)["Type"];
@@ -56,13 +56,14 @@ type PlacedSegment = {
   readonly end: number;
 };
 
-type CandidateMatch = {
-  readonly kind: PiiKind;
-  readonly start: number;
-  readonly end: number;
-  readonly maskedPreview: string;
-  readonly confidence: number;
-};
+export const TextPiiFindingSchema = Schema.Struct({
+  kind: PiiKindSchema,
+  start: NonNegativeInt,
+  end: NonNegativeInt,
+  maskedPreview: Schema.String,
+  confidence: Confidence,
+});
+export type TextPiiFinding = typeof TextPiiFindingSchema.Type;
 
 const defaultPaddingPt = 1.5;
 const allKinds: ReadonlyArray<PiiKind> = ["cpf", "cnpj", "rg", "email", "phone", "cep"];
@@ -200,8 +201,8 @@ const hasKeywordBefore = (text: string, start: number, pattern: RegExp): boolean
 const detectCnpjCandidates = (
   lineText: string,
   allowSet: ReadonlySet<string>,
-): ReadonlyArray<CandidateMatch> => {
-  const out: Array<CandidateMatch> = [];
+): ReadonlyArray<TextPiiFinding> => {
+  const out: Array<TextPiiFinding> = [];
   const regex = /[0-9A-Z]{2}[\s.]?[0-9A-Z]{3}[\s.]?[0-9A-Z]{3}[\s/]?[0-9A-Z]{4}[\s\-–]?\d{2}/gi;
   for (const match of lineText.matchAll(regex)) {
     const raw = match[0];
@@ -239,8 +240,8 @@ const detectCpfCandidates = (
   lineText: string,
   allowSet: ReadonlySet<string>,
   includeBareCpf: boolean,
-): ReadonlyArray<CandidateMatch> => {
-  const out: Array<CandidateMatch> = [];
+): ReadonlyArray<TextPiiFinding> => {
+  const out: Array<TextPiiFinding> = [];
   const regex = /\d{3}[\s.]?\d{3}[\s.]?\d{3}[\s\-–]?\d{2}/g;
   for (const match of lineText.matchAll(regex)) {
     const raw = match[0];
@@ -272,8 +273,8 @@ const detectCpfCandidates = (
   return out;
 };
 
-const detectEmailCandidates = (lineText: string): ReadonlyArray<CandidateMatch> => {
-  const out: Array<CandidateMatch> = [];
+const detectEmailCandidates = (lineText: string): ReadonlyArray<TextPiiFinding> => {
+  const out: Array<TextPiiFinding> = [];
   const regex = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
   for (const match of lineText.matchAll(regex)) {
     const raw = match[0];
@@ -296,8 +297,8 @@ const detectEmailCandidates = (lineText: string): ReadonlyArray<CandidateMatch> 
 const detectPhoneCandidates = (
   lineText: string,
   allowSet: ReadonlySet<string>,
-): ReadonlyArray<CandidateMatch> => {
-  const out: Array<CandidateMatch> = [];
+): ReadonlyArray<TextPiiFinding> => {
+  const out: Array<TextPiiFinding> = [];
   const regex =
     /(?:\+?55[\s.\-–]*)?(?:\([1-9][1-9]\)|[1-9][1-9])[\s.\-–]*(?:9[\s.\-–]?\d{4}|\d{4})[\s.\-–]?\d{4}/g;
   for (const match of lineText.matchAll(regex)) {
@@ -345,8 +346,8 @@ const detectPhoneCandidates = (
 const detectRgCandidates = (
   lineText: string,
   allowSet: ReadonlySet<string>,
-): ReadonlyArray<CandidateMatch> => {
-  const out: Array<CandidateMatch> = [];
+): ReadonlyArray<TextPiiFinding> => {
+  const out: Array<TextPiiFinding> = [];
   const regex =
     /(?:\bR\.?G\.?(?:\s*[:\-–º°.]|\s+n[º°.]?)?|\bRegistro\s+Geral\s*[:\-–]?|\bIdentidade\s*[:\-–]?)\s*(\d{1,2}\.?\d{3}\.?\d{3}[\s\-–]?[\dXx]|\d{7,9}(?:[\s\-–]?[\dXx])?)/gi;
   for (const match of lineText.matchAll(regex)) {
@@ -383,8 +384,8 @@ const detectRgCandidates = (
 const detectCepCandidates = (
   lineText: string,
   allowSet: ReadonlySet<string>,
-): ReadonlyArray<CandidateMatch> => {
-  const out: Array<CandidateMatch> = [];
+): ReadonlyArray<TextPiiFinding> => {
+  const out: Array<TextPiiFinding> = [];
   const regex = /\d{2}\.?\d{3}[\s\-–]?\d{3}/g;
   for (const match of lineText.matchAll(regex)) {
     const raw = match[0];
@@ -421,7 +422,7 @@ const detectCandidatesForKind = (
   lineText: string,
   allowSet: ReadonlySet<string>,
   includeBareCpf: boolean,
-): ReadonlyArray<CandidateMatch> =>
+): ReadonlyArray<TextPiiFinding> =>
   Match.value(kind).pipe(
     Match.when("cnpj", () => detectCnpjCandidates(lineText, allowSet)),
     Match.when("cpf", () => detectCpfCandidates(lineText, allowSet, includeBareCpf)),
@@ -433,8 +434,8 @@ const detectCandidatesForKind = (
   );
 
 const resolveOverlaps = (
-  candidates: ReadonlyArray<CandidateMatch>,
-): ReadonlyArray<CandidateMatch> => {
+  candidates: ReadonlyArray<TextPiiFinding>,
+): ReadonlyArray<TextPiiFinding> => {
   const sorted = [...candidates].sort((left, right) => {
     const priorityDiff = kindPriority(right.kind) - kindPriority(left.kind);
     if (priorityDiff !== 0) {
@@ -446,7 +447,7 @@ const resolveOverlaps = (
     }
     return left.start - right.start;
   });
-  const accepted: Array<CandidateMatch> = [];
+  const accepted: Array<TextPiiFinding> = [];
   for (const candidate of sorted) {
     const overlaps = accepted.some(
       (existing) => candidate.start < existing.end && existing.start < candidate.end,
@@ -631,6 +632,16 @@ const unionPdfRects = (rects: ReadonlyArray<PlacementBox>): PlacementBox => {
   return [x0, y0, x1, y1];
 };
 
+const scanLine = (
+  text: string,
+  kinds: ReadonlyArray<PiiKind>,
+  allowSet: ReadonlySet<string>,
+  includeBareCpf: boolean,
+) =>
+  resolveOverlaps(
+    kinds.flatMap((kind) => detectCandidatesForKind(kind, text, allowSet, includeBareCpf)),
+  );
+
 const scanIndexedPageWords = (
   pageIndex: number,
   page: PlacementPage | undefined,
@@ -644,11 +655,7 @@ const scanIndexedPageWords = (
   const findings: Array<PiiFinding> = [];
   for (const lineWords of lines) {
     const { text: lineText, segments } = buildLineText(lineWords);
-    const candidates: Array<CandidateMatch> = [];
-    for (const kind of enabledKinds) {
-      candidates.push(...detectCandidatesForKind(kind, lineText, allowSet, includeBareCpf));
-    }
-    const winners = resolveOverlaps(candidates);
+    const winners = scanLine(lineText, enabledKinds, allowSet, includeBareCpf);
     for (const winner of winners) {
       const covered = segments.filter(
         (segment) => segment.start < winner.end && winner.start < segment.end,
@@ -705,6 +712,24 @@ const resolveScanConfig = (options: PiiScanOptions | undefined) => {
   const paddingPt = options?.paddingPt ?? defaultPaddingPt;
   const includeBareCpf = options?.includeBareCpf === true;
   return { enabledKinds, allowSet, paddingPt, includeBareCpf };
+};
+
+export const scanTextForPii = (
+  text: string,
+  options?: PiiScanOptions,
+): ReadonlyArray<TextPiiFinding> => {
+  const { enabledKinds, allowSet, includeBareCpf } = resolveScanConfig(options);
+  const findings: Array<TextPiiFinding> = [];
+  for (const line of text.matchAll(/[^\r\n]+/g)) {
+    for (const finding of scanLine(line[0], enabledKinds, allowSet, includeBareCpf)) {
+      findings.push({
+        ...finding,
+        start: line.index + finding.start,
+        end: line.index + finding.end,
+      });
+    }
+  }
+  return findings;
 };
 
 export const scanPlacementContextForPii = (

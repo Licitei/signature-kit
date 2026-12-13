@@ -381,3 +381,110 @@ fn reports_timings() {
         sheet.len()
     );
 }
+
+fn styled_workbook(epoch: &str, cells: &str) -> crate::XlsxWorkbook {
+    let book = format!(
+        r#"<workbook><workbookPr date1904="{epoch}"/><sheets><sheet name="Datas &amp; valores" r:id="rId1"/></sheets></workbook>"#
+    );
+    let sheet = format!("<worksheet><sheetData><row>{cells}</row></sheetData></worksheet>");
+    let styles = r#"<styleSheet><numFmts>
+      <numFmt numFmtId="164" formatCode="[$-416]dd/mm/yyyy &quot;at&quot; hh:mm:ss"/>
+      <numFmt numFmtId="165" formatCode="&quot;R$ &quot;#,##0.00"/>
+      <numFmt numFmtId="166" formatCode="[Red]#,##0.00"/>
+      <numFmt numFmtId="167" formatCode="0.00\m\s &quot;days&quot;"/>
+      </numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs>
+      <cellXfs><xf/><xf numFmtId="14"/><xf numFmtId="164"></xf><xf numFmtId="165"/>
+      <xf numFmtId="166"/><xf numFmtId="167"/><xf numFmtId="36"/><xf numFmtId="50"/>
+      <xf numFmtId="46"/></cellXfs></styleSheet>"#;
+    parse_xlsx(&build_xlsx(&[
+        ("_rels/.rels", STANDARD_ROOT_RELS),
+        ("xl/workbook.xml", &book),
+        ("xl/_rels/workbook.xml.rels", STANDARD_WB_RELS),
+        ("xl/styles.xml", styles),
+        ("xl/worksheets/sheet1.xml", &sheet),
+    ]))
+    .unwrap()
+}
+
+#[test]
+fn serial_epochs_round_seconds_and_preserve_cached_formulas() {
+    let workbook = styled_workbook(
+        "0",
+        r#"
+       <c s="1"><v>0</v></c><c s="1"><v>1</v></c><c s="6"><v>59</v></c>
+       <c s="7" t="n"><v>60</v></c><c s="2"><f>A1+61.5</f><v>61.5</v></c>
+       <c s="8"><v>2.556925E4</v></c><c s="2"><v>45292.99998842592</v></c>
+       <c s="1"><v>2958465</v></c><c s="1"><v>60.999999999</v></c>"#,
+    );
+    let cells = &workbook.sheets[0].rows[0].cells;
+    assert_eq!(cells[4].formula.as_deref(), Some("A1+61.5"));
+    let expected = [
+        "1899-12-31",
+        "1900-01-01",
+        "1900-02-28",
+        "1900-02-29",
+        "1900-03-01T12:00:00",
+        "1970-01-01T06:00:00",
+        "2024-01-01T23:59:59",
+        "9999-12-31",
+        "1900-03-01",
+    ];
+    assert_eq!(cells.len(), expected.len());
+    for (cell, iso) in cells.iter().zip(expected) {
+        assert_eq!(cell.value, XlsxCellValue::Date(iso.to_owned()));
+    }
+    for flag in ["1", "true"] {
+        let mac = styled_workbook(
+            flag,
+            r#"<c s="1"><v>0</v></c><c s="2"><v>59.25</v></c><c s="1"><v>2957004</v></c>"#,
+        );
+        let values = &mac.sheets[0].rows[0].cells;
+        assert_eq!(values[0].display_value(), "1904-01-01");
+        assert_eq!(values[1].display_value(), "1904-02-29T06:00:00");
+        assert_eq!(values[2].value, XlsxCellValue::Number("2957004".to_owned()));
+    }
+}
+
+#[test]
+fn currency_escaped_literals_and_invalid_serials_remain_numbers() {
+    let workbook = styled_workbook(
+        "false",
+        r#"
+        <c s="0"><v>12</v></c><c s="3"><v>1250.00</v></c><c s="4"><v>1</v></c>
+        <c s="5"><v>2</v></c><c s="99"><v>60</v></c><c><v>3</v></c>
+        <c s="1"><v>-1</v></c><c s="1"><v>NaN</v></c><c s="2"><v>inf</v></c>
+        <c s="1"><v>2958466</v></c><c s="1"><v>1e300</v></c><c s="1"><v>1.2.3</v></c>
+        <c s="1" t="str"><v>60</v></c><c s="1" t="b"><v>1</v></c>"#,
+    );
+    let cells = &workbook.sheets[0].rows[0].cells;
+    assert!(
+        cells[..12]
+            .iter()
+            .all(|cell| matches!(cell.value, XlsxCellValue::Number(_)))
+    );
+    assert_eq!(cells[1].display_value(), "1250.00");
+    assert_eq!(cells[12].value, XlsxCellValue::Text("60".to_owned()));
+    assert_eq!(cells[13].value, XlsxCellValue::Bool(true));
+}
+
+#[test]
+fn writer_roundtrips_sparse_sheets_escaping_and_typed_cached_values() {
+    let mut workbook = styled_workbook(
+        "0",
+        r#"
+        <c t="inlineStr"><is><t> A &amp; B &lt;C&gt; &quot;D&quot; &#13;&#10;</t></is></c>
+        <c s="2"><v>45292.5</v></c><c t="b"><v>0</v></c><c/>
+        <c t="str"><f>IF(A1&lt;B1,"x","y")</f><v>x</v></c>
+        <c t="e"><v>#N/A</v></c><c r="AA1"><f>1+2</f><v>3.00</v></c><c><f>NOW()</f></c>"#,
+    );
+    let mut second = workbook.sheets[0].clone();
+    second.name = "A & B 'Q'".to_owned();
+    workbook.sheets.push(second);
+    let bytes = crate::write_xlsx(&workbook).unwrap();
+    assert_eq!(parse_xlsx(&bytes).unwrap(), workbook);
+    workbook.sheets[0].name = "bad/name".to_owned();
+    assert_eq!(
+        crate::write_xlsx(&workbook).unwrap_err().code(),
+        crate::XlsxErrorCode::InvalidPackage
+    );
+}

@@ -18,3 +18,21 @@ pub fn decode_cp1252(byte: u8) -> char {
         char::from(byte)
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::decode_cp1252;
+
+    #[kani::proof]
+    fn cp1252_mapping_is_injective() {
+        let a: u8 = kani::any();
+        let b: u8 = kani::any();
+        let decoded = decode_cp1252(a);
+        assert_eq!(decoded == decode_cp1252(b), a == b);
+        if !(0x80..=0x9f).contains(&a) {
+            assert_eq!(decoded, char::from(a));
+        }
+        kani::cover!(decoded == '\u{20ac}');
+        kani::cover!(decoded == '\u{e7}');
+    }
+}

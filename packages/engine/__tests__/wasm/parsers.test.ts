@@ -1,0 +1,281 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it, layer } from "@effect/vitest";
+import { extractText } from "@signature-kit/engine/extract-text";
+import { scanTextForPii } from "@signature-kit/engine/lgpd-pii";
+import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { Parsers, parsersFileLayer } from "@signature-kit/engine/wasm/parsers";
+import { Effect, Layer } from "effect";
+import { readFile } from "node:fs/promises";
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+const entry = (name: string, text: string) => ({ name, parts: [bytes(text)] });
+const relations = (path: string, kind = "officeDocument") =>
+  `<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}" Target="${path}"/></Relationships>`;
+
+layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
+  "standalone parser operations",
+  (test) => {
+    test.effect(
+      "writes UTF-8 RFC 4180 and Brazilian spreadsheets with escaped delimiters and line endings",
+      () =>
+        Effect.gen(function* () {
+          const api = yield* Parsers;
+          const rows = [
+            ["Nome", "Preço", "Contato"],
+            ['João "J"; A, B', "1.234,50", "ana@example.org"],
+            ["São\nPaulo", "0", ""],
+          ];
+          for (const format of ["excelBr", "rfc4180"] satisfies Array<"rfc4180" | "excelBr">) {
+            const csv = yield* api.writeCsv(rows, { format });
+            const parsed = yield* api.parseCsv(csv, { hasHeader: false });
+            expect(parsed.hadBom).toBe(format === "excelBr");
+            expect(parsed.delimiter).toBe(format === "excelBr" ? ";" : ",");
+            expect(parsed.rows).toEqual(rows);
+            const doc = yield* extractText(csv);
+            expect(doc.format).toBe("csv");
+            expect(doc.text).toBe(rows.map((row) => row.join("\t")).join("\n"));
+            expect(scanTextForPii(doc.text).map((item) => item.kind)).toEqual(["email"]);
+          }
+          const mixed = yield* api.parseCsv(bytes('A;B\r1;2\n3;4\r\n5;"sem fim'));
+          expect(mixed.rows).toEqual([
+            ["1", "2"],
+            ["3", "4"],
+            ["5", "sem fim"],
+          ]);
+          expect(mixed.diagnostics[0]?.code).toBe("unterminatedQuote");
+        }),
+    );
+    test.effect("preserves worksheet names, sparse typed cells, styles, formulas and merges", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        const file = yield* api.writeXlsx({
+          sheets: [
+            {
+              name: "Ação & preço",
+              rows: [
+                {
+                  rowNumber: 3,
+                  cells: [
+                    { column: 0, value: { kind: "text", value: ' <A & "B"> ' } },
+                    { column: 1, value: { kind: "bool", value: false } },
+                    {
+                      column: 2,
+                      value: { kind: "number", value: "3.00" },
+                      formula: "IF(B3<1,3,0)",
+                    },
+                    { column: 3, value: { kind: "blank" } },
+                    { column: 4, value: { kind: "error", value: "#DIV/0!" } },
+                    { column: 26, value: { kind: "date", value: "2024-02-29T15:30:00" } },
+                  ],
+                },
+              ],
+              mergedRanges: [{ reference: "E3:F3" }],
+            },
+            {
+              name: "Pessoas",
+              rows: [
+                {
+                  rowNumber: 1,
+                  cells: [{ column: 0, value: { kind: "text", value: "CPF 529.982.247-25" } }],
+                },
+              ],
+            },
+          ],
+        });
+        const book = yield* api.parseXlsx(file);
+        expect(book.sheets[0]?.rows[0]?.cells.map((cell) => cell.reference)).toEqual([
+          "A3",
+          "B3",
+          "C3",
+          "D3",
+          "E3",
+          "AA3",
+        ]);
+        expect(book.sheets[0]?.rows[0]?.cells[2]?.formula).toBe("IF(B3<1,3,0)");
+        expect(book.sheets[0]?.mergedRanges[0]?.reference).toBe("E3:F3");
+        expect(yield* api.parseXlsx(yield* api.writeXlsx(book))).toEqual(book);
+        expect(new TextDecoder().decode(yield* api.zipReadEntry(file, "xl/styles.xml"))).toContain(
+          'numFmtId="22"',
+        );
+        const doc = yield* extractText(file);
+        expect(doc.format).toBe("xlsx");
+        expect(doc.sections.map((section) => section.name)).toEqual(["Ação & preço", "Pessoas"]);
+        expect(doc.sections[0]?.text).toBe(
+          ' <A & "B"> \tFALSE\t3.00\t\t#DIV/0!\t2024-02-29T15:30:00',
+        );
+        expect(scanTextForPii(doc.text).map((item) => item.kind)).toEqual(["cpf"]);
+        expect((yield* Effect.flip(api.writeXlsx({ sheets: [] }))).code).toBe(
+          "xlsx.EMPTY_WORKBOOK",
+        );
+      }),
+    );
+    test.effect("uses only numeric styles for dates in both Excel calendars", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        for (const date1904 of ["0", "true"]) {
+          const file = yield* api.zipCreate([
+            entry("_rels/.rels", relations("xl/workbook.xml")),
+            entry(
+              "xl/workbook.xml",
+              `<workbook><workbookPr date1904="${date1904}"/><sheets><sheet name="Datas" r:id="rId1"/></sheets></workbook>`,
+            ),
+            entry("xl/_rels/workbook.xml.rels", relations("worksheets/sheet1.xml", "worksheet")),
+            entry(
+              "xl/styles.xml",
+              '<styleSheet><numFmts><numFmt numFmtId="164" formatCode="dd/mm/yyyy hh:mm"/><numFmt numFmtId="165" formatCode="[Red]&quot;R$ &quot;#,##0.00"/></numFmts><cellXfs><xf numFmtId="14"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs></styleSheet>',
+            ),
+            entry(
+              "xl/worksheets/sheet1.xml",
+              '<worksheet><sheetData><row><c s="0"><v>60</v></c><c s="1" t="n"><v>61.5</v></c><c s="2"><v>999.90</v></c><c t="str" s="0"><v>60</v></c></row></sheetData></worksheet>',
+            ),
+          ]);
+          expect(
+            (yield* api.parseXlsx(file)).sheets[0]?.rows[0]?.cells.map((cell) => cell.value),
+          ).toEqual([
+            { kind: "date", value: date1904 === "0" ? "1900-02-29" : "1904-03-01" },
+            {
+              kind: "date",
+              value: date1904 === "0" ? "1900-03-01T12:00:00" : "1904-03-02T12:00:00",
+            },
+            { kind: "number", value: "999.90" },
+            { kind: "text", value: "60" },
+          ]);
+        }
+      }),
+    );
+    test.effect("lists metadata and reads just one entry even with a damaged sibling", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        const name = "Anexos/Declaração.xml";
+        const good = "ação".repeat(100);
+        const file = yield* api.zipCreate([
+          { ...entry("bad", "bad"), compression: "store" },
+          { ...entry(name, good), compression: "deflate" },
+        ]);
+        file[33] = 0;
+        const list = yield* api.zipList(file);
+        expect(list.map((item) => item.name)).toEqual(["bad", name]);
+        expect(list[1]).toMatchObject({
+          method: "deflate",
+          uncompressedSize: bytes(good).length,
+          isDirectory: false,
+        });
+        expect(list[1]?.compressedSize).toBeLessThan(bytes(good).length);
+        expect(yield* api.zipReadEntry(file, name)).toEqual(bytes(good));
+        expect((yield* Effect.flip(api.zipReadEntry(file, "bad"))).code).toBe("zip.CRC_MISMATCH");
+        expect((yield* Effect.flip(api.zipReadEntry(file, "missing"))).code).toBe(
+          "zip.ENTRY_NOT_FOUND",
+        );
+        expect((yield* Effect.flip(api.zipList(file, { maxEntries: 1 }))).code).toBe(
+          "zip.LIMIT_EXCEEDED",
+        );
+        expect(
+          (yield* Effect.flip(
+            api.zipReadEntry(file, name, {
+              maxCompressionRatio: 2,
+              compressionRatioThresholdBytes: 1,
+            }),
+          )).code,
+        ).toBe("zip.COMPRESSION_RATIO_EXCEEDED");
+      }),
+    );
+    test.effect("decodes XML text and attributes once and leaves CDATA literal", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        const xml = bytes('\ufeff<n:a id="A&amp;B">S&#227;o <![CDATA[&amp;]]><b/></n:a>');
+        expect(yield* api.scanXml(xml)).toEqual({
+          truncated: false,
+          events: [
+            { kind: "start", name: "n:a", attributes: [{ name: "id", value: "A&B" }] },
+            { kind: "text", text: "São " },
+            { kind: "cdata", text: "&amp;" },
+            { kind: "empty", name: "b", attributes: [] },
+            { kind: "end", name: "n:a" },
+          ],
+        });
+        expect((yield* extractText(xml)).text).toBe("São &amp;");
+        expect((yield* api.scanXml(bytes("<a>cut"))).truncated).toBe(true);
+        expect((yield* Effect.flip(api.scanXml(xml, { maxDepth: 1 }))).code).toBe(
+          "xml.MAX_DEPTH_EXCEEDED",
+        );
+        expect(
+          (yield* Effect.flip(
+            api.scanXml(bytes('<!DOCTYPE x [<!ENTITY e SYSTEM "file:///blocked">]><x>&e;</x>')),
+          )).code,
+        ).toBe("xml.DTD_FORBIDDEN");
+      }),
+    );
+    test.effect("extracts visible DOCX lists and tables, RTF, Markdown and plain text", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        const docx = yield* api.zipCreate([
+          entry("_rels/.rels", relations("word/document.xml")),
+          entry(
+            "word/document.xml",
+            '<w:document><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>São Paulo</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>CEP 01001-000</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>',
+          ),
+        ]);
+        const doc = yield* extractText(docx);
+        expect(doc.format).toBe("docx");
+        expect(doc.sections).toEqual([
+          { kind: "listItem", text: "São Paulo" },
+          { kind: "table", text: "CEP 01001-000" },
+        ]);
+        expect(scanTextForPii(doc.text).map((item) => item.kind)).toEqual(["cep"]);
+        const rtf = yield* extractText(
+          bytes(String.raw`{\rtf1\ansi{\*\custom oculto}A\'e7\u227?o\par nova}`),
+        );
+        expect([rtf.format, rtf.text]).toEqual(["rtf", "Ação\nnova"]);
+        expect((yield* extractText(bytes("# Contrato\nTexto"))).format).toBe("md");
+        expect((yield* extractText(bytes("\ufeffação"))).text).toBe("ação");
+        expect((yield* extractText(bytes("# Texto"), { format: "txt" })).format).toBe("txt");
+        expect((yield* Effect.flip(extractText(Uint8Array.of(255)))).code).toBe("invalidUtf8");
+        expect(
+          (yield* Effect.flip(extractText(yield* api.zipCreate([entry("other", "x")])))).code,
+        ).toBe("unsupportedFormat");
+      }),
+    );
+    test.effect("requires PdfCore only for PDF and preserves page boundaries", () =>
+      Effect.gen(function* () {
+        const pdf = yield* Effect.promise(() =>
+          readFile(
+            new URL(
+              "../../../../crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf",
+              import.meta.url,
+            ),
+          ),
+        );
+        expect((yield* Effect.flip(extractText(pdf))).code).toBe("pdfCoreRequired");
+        const doc = yield* extractText(pdf).pipe(
+          Effect.provide(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+        );
+        expect(doc.format).toBe("pdf");
+        expect(doc.text).toContain("Declaração");
+        expect(doc.sections).toEqual([{ kind: "page", pageIndex: 0, text: doc.text }]);
+      }),
+    );
+  },
+);
+
+it("uses UTF-16 offsets, overlap priorities, masks and allowlists for all Brazilian PII kinds", () => {
+  const text =
+    "📄 Ação CPF 529.982.247-25\r\nCNPJ 12.ABC.345/01DE-35\nRG: 12.345.678-9\rana@example.com\n(11) 98765-4321\nCEP 01001-000";
+  const findings = scanTextForPii(text);
+  expect(findings.map((item) => item.kind)).toEqual(["cpf", "cnpj", "rg", "email", "phone", "cep"]);
+  expect(findings.map((item) => text.slice(item.start, item.end))).toEqual([
+    "529.982.247-25",
+    "12.ABC.345/01DE-35",
+    "12.345.678-9",
+    "ana@example.com",
+    "(11) 98765-4321",
+    "01001-000",
+  ]);
+  for (const item of findings)
+    expect(item.maskedPreview).not.toContain(text.slice(item.start, item.end));
+  expect(
+    scanTextForPii(text, { kinds: ["cnpj", "cpf"], allowDigits: ["12ABC34501DE35"] }).map(
+      (item) => item.kind,
+    ),
+  ).toEqual(["cpf"]);
+  expect(scanTextForPii("52998224725", { includeBareCpf: true })).toHaveLength(1);
+});

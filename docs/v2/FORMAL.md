@@ -5,7 +5,7 @@ solvers stay outside the published packages and WASM engines.
 
 ## Rust
 
-`bun run test:formal:rust` runs Kani on 27 bounded harnesses. The runner uses
+`bun run test:formal:rust` runs Kani on 31 bounded harnesses. The runner uses
 Python 3 to compare the workspace's `#[kani::proof]` functions with the
 per-crate lists in `tooling/formal/kani/` before invoking Kani. Missing,
 duplicate and stale entries or an empty selection fail the run. Each harness
@@ -16,6 +16,7 @@ reconciliation still covers every crate.
 
 | Crate | Module | Harnesses | Scope |
 | --- | --- | ---: | --- |
+| csv | parse | 1 | Unquoted semicolon counts against quote parity for six UTF-8 bytes, including doubled and unmatched quotes |
 | der | decode, value, oid | 3 | DER length prefixes through four length octets, indefinite rejection at the TLV boundary, minimal signed integers through three content bytes and re-encoding at three bytes, all unsigned 64-bit OID arcs and inputs through ten bytes |
 | flate | deflate | 1 | One arbitrary stale bucket across reset, including base overflow and inputs larger than the 32-bit address space |
 | flate | inflate | 1 | Two LSB-first reads of 0–16 bits from 0–9 bytes, including insufficient input and both refill paths |
@@ -25,9 +26,14 @@ reconciliation still covers every crate.
 | pdf | filters | 5 | PNG predictors, packed samples and distinct neighbors in four bytes at 1/2/4/8/16 bits, ASCIIHex and RunLength budgets, and valid full ASCII85 groups |
 | pdf | syntax | 3 | Object header parsing, unsigned digit consumption and first-match byte search on bounded buffers |
 | pdf | markdown | 2 | Trailing break-hyphen removal and body/footnote pairing on two blocks per page |
+| rtf | cp1252 | 1 | Injective decoding of all byte pairs and identity outside the Windows-1252 control interval |
 | vision | model, ops, wasm | 3 | One slot transition over 16 slots, arbitrary positive read and write ranges in eight floats, and live, interior, oversized and removed upload lookups |
 | x509 | certificate, path | 2 | Millisecond boundaries over calendar years 0000–9999 and V3 CA constraints with two potentially self-issued intermediates |
+| xlsx | date | 1 | Gregorian year, month and day for serials 0–61 and the final 31 days of 9999 in both epochs, including the fictitious 1900 leap day and rejection through the maximum unsigned 32-bit value above each limit |
+| xml | entity | 1 | Two-byte UTF-8 numeric entity bodies, exact decimal values and exclusion of NUL |
 | zip | read, path | 3 | Three nonempty spans, local data bounds against a symbolic central directory in 64 bytes, and UTF-8 paths through six bytes |
+
+The spreadsheet harness checks integer calendar arithmetic. Runtime tests cover decimal parsing, rounding fractional days to seconds, ISO formatting, and style resolution.
 
 The AES proof supplies arbitrary decrypted bytes at the CBC boundary. The
 incomplete-input proof uses the real CBC length check. The rewrite proof
@@ -43,7 +49,7 @@ makes no claim about caption recognition or exclusion. The Rust property test
 
 ## TypeScript and Effect
 
-`bun run test:formal:ts` discovers four `*.formal.test.ts` files. Their 44 Vitest
+`bun run test:formal:ts` discovers four `*.formal.test.ts` files. Their 46 Vitest
 cases include proof and executable conformance checks. A case can check multiple
 claims or models. Each proof requires satisfiable hypotheses before checking
 that adding the negated claim makes the constraints unsatisfiable. Unknown

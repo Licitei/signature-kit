@@ -1,3 +1,4 @@
+use crate::date::{Epoch, custom_date, serial_date};
 use crate::error::{XlsxError, XlsxErrorCode, XlsxResult};
 use crate::model::{
     XlsxCell, XlsxCellValue, XlsxDiagnostic, XlsxDiagnosticCode, XlsxMergedRange, XlsxRow,
@@ -27,6 +28,7 @@ enum CellTypeTag {
     Error,
     InlineStr,
     Number,
+    Serial,
     SharedString,
     Str,
 }
@@ -43,6 +45,11 @@ struct CellBuilder {
     value_raw: String,
 }
 
+struct DateStyles {
+    epoch: Epoch,
+    formats: Vec<bool>,
+}
+
 struct SheetEntry {
     name: String,
     rel_id: String,
@@ -51,6 +58,7 @@ struct SheetEntry {
 struct SheetParserState<'ctx> {
     cell: Option<CellBuilder>,
     col_cursor: u32,
+    dates: &'ctx DateStyles,
     diagnostics: &'ctx mut Vec<XlsxDiagnostic>,
     in_row: bool,
     merged_ranges: Vec<XlsxMergedRange>,
@@ -232,17 +240,17 @@ impl<'ctx> SheetParserState<'ctx> {
                 }
             }
             CellTypeTag::InlineStr => {
-                if !builder.has_inline_str || builder.inline_str.is_empty() {
-                    XlsxCellValue::Blank
-                } else {
+                if builder.has_inline_str {
                     XlsxCellValue::Text(builder.inline_str)
+                } else {
+                    XlsxCellValue::Blank
                 }
             }
             CellTypeTag::Str => {
-                if !builder.has_value || builder.value_raw.is_empty() {
-                    XlsxCellValue::Blank
-                } else {
+                if builder.has_value {
                     XlsxCellValue::Text(builder.value_raw)
+                } else {
+                    XlsxCellValue::Blank
                 }
             }
             CellTypeTag::Bool => {
@@ -268,9 +276,13 @@ impl<'ctx> SheetParserState<'ctx> {
                     XlsxCellValue::Date(builder.value_raw)
                 }
             }
-            CellTypeTag::Number => {
+            CellTypeTag::Number | CellTypeTag::Serial => {
                 if !builder.has_value || builder.value_raw.is_empty() {
                     XlsxCellValue::Blank
+                } else if builder.cell_type == CellTypeTag::Serial
+                    && let Some(iso) = serial_date(&builder.value_raw, self.dates.epoch)
+                {
+                    XlsxCellValue::Date(iso)
                 } else {
                     XlsxCellValue::Number(builder.value_raw)
                 }
@@ -303,11 +315,13 @@ impl<'ctx> SheetParserState<'ctx> {
     const fn new(
         sheet_name: &'ctx str,
         shared_strings: &'ctx [String],
+        dates: &'ctx DateStyles,
         diagnostics: &'ctx mut Vec<XlsxDiagnostic>,
     ) -> Self {
         Self {
             cell: None,
             col_cursor: 0,
+            dates,
             diagnostics,
             in_row: false,
             merged_ranges: Vec::new(),
@@ -323,7 +337,7 @@ impl<'ctx> SheetParserState<'ctx> {
 
     fn record_merge_cell(&mut self, attrs: &[XmlAttribute<'_>]) {
         if let Some(ref_val) = attr_value(attrs, "ref")
-            && let Some(range) = parse_cell_range(ref_val.as_ref())
+            && let Some(range) = XlsxMergedRange::parse(ref_val.as_ref())
         {
             self.merged_ranges.push(range);
         }
@@ -342,7 +356,18 @@ impl<'ctx> SheetParserState<'ctx> {
             (inferred_col, format_cell_ref(inferred_col, self.row_cursor))
         };
 
-        let cell_type = CellTypeTag::from_attr(attr_value(attrs, "t").as_deref());
+        let cell_type = match attr_value(attrs, "t").as_deref() {
+            None | Some("n")
+                if attr_value(attrs, "s")
+                    .and_then(|style| style.parse::<usize>().ok())
+                    .and_then(|index| self.dates.formats.get(index))
+                    .copied()
+                    == Some(true) =>
+            {
+                CellTypeTag::Serial
+            }
+            tag => CellTypeTag::from_attr(tag),
+        };
         self.cell = Some(CellBuilder {
             cell_type,
             column,
@@ -371,6 +396,24 @@ impl<'ctx> SheetParserState<'ctx> {
     }
 }
 
+impl XlsxMergedRange {
+    #[inline]
+    #[must_use]
+    pub fn parse(reference: &str) -> Option<Self> {
+        let trimmed = reference.trim();
+        let (start_str, end_str) = trimmed.split_once(':').unwrap_or((trimmed, trimmed));
+        let (start_col, start_row) = parse_cell_coord(start_str)?;
+        let (end_col, end_row) = parse_cell_coord(end_str)?;
+        Some(Self {
+            end_col: end_col.max(start_col),
+            end_row: end_row.max(start_row),
+            reference: trimmed.to_owned(),
+            start_col: start_col.min(end_col),
+            start_row: start_row.min(end_row),
+        })
+    }
+}
+
 fn column_index_to_letters(mut col: u32) -> String {
     let mut rev_bytes = Vec::with_capacity(6);
     loop {
@@ -388,9 +431,65 @@ fn column_index_to_letters(mut col: u32) -> String {
     out
 }
 
-fn format_cell_ref(col: u32, row: u32) -> String {
+pub(super) fn format_cell_ref(col: u32, row: u32) -> String {
     let letters = column_index_to_letters(col);
     format!("{letters}{row}")
+}
+
+fn load_date_formats(
+    pkg: &OpcPackage<'_>,
+    rels: &[OpcRelationship],
+    limits: XmlLimits,
+) -> XlsxResult<(Vec<bool>, bool)> {
+    let path = rels
+        .iter()
+        .find(|rel| !rel.is_external && rel.rel_type_local() == "styles")
+        .and_then(|rel| rel.target_path.as_deref())
+        .unwrap_or("xl/styles.xml");
+    let Some(bytes) = pkg.try_read_part(path)? else {
+        return Ok((Vec::new(), false));
+    };
+    let mut scanner = XmlScanner::from_bytes(&bytes, limits)?;
+    let mut custom = Vec::new();
+    let mut formats = Vec::new();
+    let mut section = None;
+    while let Some(event) = scanner.next_event()? {
+        match event {
+            XmlEvent::StartElement { name, .. } if matches!(name.local, "numFmts" | "cellXfs") => {
+                section = Some(name.local);
+            }
+            XmlEvent::EndElement { name } if section == Some(name.local) => section = None,
+            XmlEvent::StartElement { name, attributes }
+            | XmlEvent::EmptyElement { name, attributes } => {
+                let id =
+                    attr_value(&attributes, "numFmtId").and_then(|num| num.parse::<u32>().ok());
+                match (section, name.local) {
+                    (Some("numFmts"), "numFmt") => {
+                        if let Some(num) = id
+                            && attr_value(&attributes, "formatCode")
+                                .is_some_and(|code| custom_date(&code))
+                        {
+                            custom.push(num);
+                        }
+                    }
+                    (Some("cellXfs"), "xf") => formats.push(id),
+                    _ => {}
+                }
+            }
+            XmlEvent::Text(_) | XmlEvent::EndElement { .. } | XmlEvent::CData(_) => {}
+        }
+    }
+    custom.sort_unstable();
+    let dates = formats
+        .into_iter()
+        .map(|id| {
+            id.is_some_and(|num| {
+                matches!(num, 14..=22 | 27..=36 | 45..=47 | 50..=58)
+                    || custom.binary_search(&num).is_ok()
+            })
+        })
+        .collect();
+    Ok((dates, scanner.is_truncated()))
 }
 
 fn load_shared_strings(
@@ -577,29 +676,16 @@ fn parse_cell_coord(reference: &str) -> Option<(u32, u32)> {
     Some((col_one_based.saturating_sub(1), row_num))
 }
 
-fn parse_cell_range(reference: &str) -> Option<XlsxMergedRange> {
-    let trimmed = reference.trim();
-    let (start_str, end_str) = trimmed.split_once(':').unwrap_or((trimmed, trimmed));
-    let (start_col, start_row) = parse_cell_coord(start_str)?;
-    let (end_col, end_row) = parse_cell_coord(end_str)?;
-    Some(XlsxMergedRange {
-        end_col: end_col.max(start_col),
-        end_row: end_row.max(start_row),
-        reference: trimmed.to_owned(),
-        start_col: start_col.min(end_col),
-        start_row: start_row.min(end_row),
-    })
-}
-
 fn parse_sheet_xml(
     sheet_name: &str,
     raw: &[u8],
     shared_strings: &[String],
+    dates: &DateStyles,
     xml_limits: XmlLimits,
     diagnostics: &mut Vec<XlsxDiagnostic>,
 ) -> XlsxResult<XlsxSheet> {
     let mut scanner = XmlScanner::from_bytes(raw, xml_limits)?;
-    let mut state = SheetParserState::new(sheet_name, shared_strings, diagnostics);
+    let mut state = SheetParserState::new(sheet_name, shared_strings, dates, diagnostics);
 
     while let Some(event) = scanner.next_event()? {
         state.on_event(event);
@@ -627,9 +713,13 @@ fn parse_sheet_xml(
     })
 }
 
-fn parse_workbook_sheets(raw: &[u8], xml_limits: XmlLimits) -> XlsxResult<(Vec<SheetEntry>, bool)> {
+fn parse_workbook_sheets(
+    raw: &[u8],
+    xml_limits: XmlLimits,
+) -> XlsxResult<(Vec<SheetEntry>, Epoch, bool)> {
     let mut scanner = XmlScanner::from_bytes(raw, xml_limits)?;
     let mut entries = Vec::new();
+    let mut epoch = Epoch::Excel1900;
 
     while let Some(event) = scanner.next_event()? {
         let (name, attrs) = match event {
@@ -637,6 +727,16 @@ fn parse_workbook_sheets(raw: &[u8], xml_limits: XmlLimits) -> XlsxResult<(Vec<S
             | XmlEvent::EmptyElement { attributes, name } => (name, attributes),
             XmlEvent::CData(_) | XmlEvent::EndElement { .. } | XmlEvent::Text(_) => continue,
         };
+        if name.local == "workbookPr" {
+            epoch = if matches!(
+                attr_value(&attrs, "date1904").as_deref(),
+                Some("1" | "true")
+            ) {
+                Epoch::Excel1904
+            } else {
+                Epoch::Excel1900
+            };
+        }
         if name.local != "sheet" {
             continue;
         }
@@ -654,7 +754,7 @@ fn parse_workbook_sheets(raw: &[u8], xml_limits: XmlLimits) -> XlsxResult<(Vec<S
         });
     }
 
-    Ok((entries, scanner.is_truncated()))
+    Ok((entries, epoch, scanner.is_truncated()))
 }
 
 #[expect(
@@ -682,7 +782,7 @@ pub fn parse_xlsx_with_limits(
     let raw_wb = pkg.read_part(&wb_part)?;
 
     let mut diagnostics = Vec::new();
-    let (sheet_entries, wb_truncated) = parse_workbook_sheets(&raw_wb, xml_limits)?;
+    let (sheet_entries, epoch, wb_truncated) = parse_workbook_sheets(&raw_wb, xml_limits)?;
     if sheet_entries.is_empty() {
         return Err(XlsxError::new(
             XlsxErrorCode::EmptyWorkbook,
@@ -692,7 +792,9 @@ pub fn parse_xlsx_with_limits(
 
     let (shared_strings, sst_truncated) =
         load_shared_strings(&pkg, &wb_rels, xml_limits, &mut diagnostics)?;
-    let mut any_truncated = wb_truncated || sst_truncated;
+    let (formats, styles_truncated) = load_date_formats(&pkg, &wb_rels, xml_limits)?;
+    let dates = DateStyles { epoch, formats };
+    let mut any_truncated = wb_truncated || sst_truncated || styles_truncated;
     let mut sheets = Vec::with_capacity(sheet_entries.len());
 
     for entry in sheet_entries {
@@ -728,6 +830,7 @@ pub fn parse_xlsx_with_limits(
             &entry.name,
             &raw_sheet,
             &shared_strings,
+            &dates,
             xml_limits,
             &mut diagnostics,
         )?;

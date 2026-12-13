@@ -1429,3 +1429,26 @@ fn reader_adversarial_zip64_unicode_traversal_overlapping_and_lying_sizes() {
         ZipErrorCode::OverlappingEntries
     );
 }
+
+#[test]
+fn selective_read_isolates_corrupt_payloads_and_checks_unicode_names() {
+    let name = "a\u{e7}\u{e3}o/edi\u{e7}\u{e3}o.txt";
+    let mut corrupt = RawEntrySpec::stored(b"damaged.txt", b"bad");
+    corrupt.crc = crc32(b"old");
+    let raw = build_raw_zip(&[corrupt, RawEntrySpec::stored(name.as_bytes(), b"ok")]);
+    let archive = read_zip(&raw).unwrap();
+    assert_eq!(archive.entries().len(), 2);
+    assert_eq!(archive.read_by_name(name).unwrap(), b"ok");
+    assert_eq!(
+        archive.read_all().unwrap_err().code(),
+        ZipErrorCode::CrcMismatch
+    );
+    let duplicates = build_raw_zip(&[
+        RawEntrySpec::stored(name.as_bytes(), b"1"),
+        RawEntrySpec::stored(name.as_bytes(), b"2"),
+    ]);
+    assert_eq!(
+        read_zip(&duplicates).unwrap_err().code(),
+        ZipErrorCode::DuplicateEntry
+    );
+}

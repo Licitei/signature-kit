@@ -19,7 +19,7 @@ it.effect("loads an independent parser module within the size budget", () =>
     const wasm = yield* Effect.promise(() =>
       readFile(new URL("../dist/wasm/parsers.wasm", import.meta.url)),
     );
-    expect(wasm.byteLength).toBeLessThanOrEqual(280_000);
+    expect(wasm.byteLength).toBeLessThan(200_000);
     const module = yield* Effect.promise(() => WebAssembly.compile(wasm));
     expect(WebAssembly.Module.imports(module)).toEqual([]);
     expect(
@@ -190,7 +190,7 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
       "round-trips ZIP parts and rejects malformed, oversized and traversal archives",
       () =>
         Effect.gen(function* () {
-          const { zipCreate, zipExtract } = yield* Parsers;
+          const { zipCreate, zipExtract, zipList, zipReadEntry } = yield* Parsers;
           const archive = yield* zipCreate(
             [{ name: "xx/a.xml", parts: [bytes("<a"), bytes("/>")] }],
             { defaultCompression: "store", forceZip64: true },
@@ -211,6 +211,10 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
           )
             unsafe.write("..", index);
           expect((yield* Effect.flip(zipExtract(unsafe))).code).toBe("zip.UNSAFE_PATH");
+          expect((yield* Effect.flip(zipList(unsafe))).code).toBe("zip.UNSAFE_PATH");
+          expect((yield* Effect.flip(zipReadEntry(unsafe, "../a.xml"))).code).toBe(
+            "zip.UNSAFE_PATH",
+          );
         }),
     );
   },

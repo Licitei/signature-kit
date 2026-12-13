@@ -87,3 +87,26 @@ fn resolve_entity(entity: &str) -> Option<char> {
         _ => entity.strip_prefix('#').and_then(parse_numeric_entity),
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::parse_numeric_entity;
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn decimal_entity_pair() {
+        let bytes: [u8; 2] = kani::any();
+        let Ok(body) = core::str::from_utf8(&bytes) else {
+            return;
+        };
+        let decoded = parse_numeric_entity(body);
+        if bytes[0].is_ascii_digit() && bytes[1].is_ascii_digit() {
+            let value = (bytes[0] - b'0') * 10 + bytes[1] - b'0';
+            assert_eq!(decoded, (value != 0).then_some(char::from(value)));
+        }
+        assert_ne!(decoded, Some('\0'));
+        kani::cover!(body == "00" && decoded.is_none());
+        kani::cover!(body == "38" && decoded == Some('&'));
+        kani::cover!(body == "xA" && decoded == Some('\n'));
+    }
+}

@@ -1,0 +1,1 @@
+cp1252::proofs::cp1252_mapping_is_injective

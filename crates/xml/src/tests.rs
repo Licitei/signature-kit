@@ -328,3 +328,31 @@ fn reports_timings() {
         xml.len()
     );
 }
+
+#[test]
+fn cdata_keeps_entity_spelling_and_empty_elements_count_toward_depth() {
+    let raw = "\u{feff}<n:doc a='&#231;'><![CDATA[&amp;]]>&amp;&#x1F600;</n:doc>";
+    let mut scanner = XmlScanner::from_bytes(raw.as_bytes(), XmlLimits::default()).unwrap();
+    assert!(
+        matches!(scanner.next_event().unwrap(),Some(XmlEvent::StartElement {attributes,..}) if attributes[0].decode_value()=="\u{e7}")
+    );
+    assert_eq!(
+        scanner.next_event().unwrap(),
+        Some(XmlEvent::CData("&amp;"))
+    );
+    assert!(
+        matches!(scanner.next_event().unwrap(), Some(XmlEvent::Text(text)) if decode_entities(text)=="&\u{1f600}")
+    );
+    let nested = format!("{}<end/>", "<x>".repeat(256));
+    assert_eq!(
+        scan_all(&nested, XmlLimits::default()).unwrap_err().code(),
+        XmlErrorCode::MaxDepthExceeded
+    );
+    let forbidden = "<?xml version='1.0'?><!--ok--><!DOCTYPE x [<!ENTITY ext SYSTEM 'file:///blocked'>]><x>&ext;</x>";
+    assert_eq!(
+        scan_all(forbidden, XmlLimits::default())
+            .unwrap_err()
+            .code(),
+        XmlErrorCode::DtdForbidden
+    );
+}
