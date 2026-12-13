@@ -3937,11 +3937,22 @@ mod tests {
 
     #[test]
     fn parse_failures_fail_closed() {
-        let report = scan(b"%PDF-1.7\n1 0 obj\n<< /A [1 2 >>\nendobj\n");
+        use crate::failure::FailureCode;
+
+        let malformed = b"%PDF-1.7\n1 0 obj\n<< /A [1 2 >>\nendobj\n";
+        let report = scan(malformed);
+        assert_eq!(
+            contains_signature(malformed).unwrap_err().code,
+            FailureCode::InvalidPdf
+        );
         assert!(report.flags.parse_failed);
         assert!(has_byte_range(&report));
-        let truncated = scan(b"%PDF-1.7\n1 0 obj\n<< /Length 5 >>\nstream\nab");
-        assert!(truncated.flags.stream_failed);
+        let truncated = b"%PDF-1.7\n1 0 obj\n<< /Length 5 >>\nstream\nab";
+        assert!(scan(truncated).flags.stream_failed);
+        assert_eq!(
+            contains_signature(truncated).unwrap_err().code,
+            FailureCode::InvalidPdf
+        );
     }
 
     #[test]
@@ -3988,5 +3999,54 @@ mod tests {
         let subfilter_report = analyze(duplicate_subfilter, Analysis::Dictionaries);
         assert_eq!(subfilter_report.dictionaries.len(), 1);
         assert_eq!(subfilter_report.dictionaries[0].sub_filter, None);
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn inspection(input: &[u8], analysis: Analysis) -> Report {
+        assert_eq!(analysis, Analysis::Dictionaries);
+        let mut scan = Report::default();
+        scan.failure = match input[0] {
+            0 => None,
+            1 => Some(Reason::DictionaryParse),
+            2 => Some(Reason::StreamEnd),
+            _ => Some(Reason::TraversalBudget),
+        };
+        scan.flags.limit = input[1] != 0;
+        if input[2] != 0 {
+            scan.dictionaries.push(SignatureDictionary {
+                byte_range: None,
+                byte_range_values: None,
+                contents: None,
+                generation: 0,
+                number: 1,
+                object_start: 0,
+                sub_filter: None,
+                timestamp: false,
+                unsigned_placeholder: false,
+            });
+        }
+        scan
+    }
+
+    #[kani::proof]
+    #[kani::stub(analyze, inspection)]
+    #[kani::unwind(3)]
+    fn rewrite_requires_a_conclusive_unsigned_scan() {
+        let input: [u8; 3] = kani::any();
+        let result = contains_signature(&input);
+        if input[..2] == [0; 2] {
+            assert_eq!(result, Ok(input[2] != 0));
+        } else {
+            assert!(result.is_err());
+        }
+        kani::cover!(result == Ok(true));
+        kani::cover!(result == Ok(false));
+        kani::cover!(result.is_err() && input[0] == 1);
+        kani::cover!(result.is_err() && input[0] == 2);
+        kani::cover!(result.is_err() && input[0] == 0 && input[1] != 0);
     }
 }

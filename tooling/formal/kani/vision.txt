@@ -1,0 +1,3 @@
+model::proofs::output_planning_preserves_distinct_live_slots
+ops::proofs::arena_writes_never_alias_either_reader
+wasm::proofs::uploads_require_a_live_base_and_bounded_length

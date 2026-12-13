@@ -1,0 +1,3 @@
+read::proofs::local_spans_are_pairwise_disjoint
+read::proofs::local_data_stays_before_the_central_directory
+path::proofs::archive_paths_reject_escapes

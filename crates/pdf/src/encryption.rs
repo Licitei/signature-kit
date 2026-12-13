@@ -1209,3 +1209,48 @@ mod tests {
         ));
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::{Direction, decrypt_aes};
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn aes_empty_and_incomplete_inputs() {
+        let len: usize = kani::any();
+        kani::assume(len < 48 && len != 32);
+        let mut data = vec![0; len];
+        let accepted = decrypt_aes(&mut data, &[0; 16]).is_some();
+        assert_eq!(accepted, len == 0);
+        kani::cover!(accepted && data.is_empty());
+        kani::cover!(!accepted && len > 32);
+    }
+
+    fn plaintext(_: &mut [u8], _: &[u8], _: [u8; 16], _: Direction) -> Option<()> {
+        Some(())
+    }
+
+    #[kani::proof]
+    #[kani::stub(super::aes_cbc, plaintext)]
+    #[kani::unwind(18)]
+    fn aes_strips_exactly_valid_pkcs7_tails() {
+        let bytes: [u8; 32] = kani::any();
+        let mut data = bytes.to_vec();
+        let accepted = decrypt_aes(&mut data, &[0; 16]).is_some();
+        let pad = usize::from(bytes[31]);
+        let mut run = 1;
+        while run < 16 && bytes[31 - run] == bytes[31] {
+            run += 1;
+        }
+        assert_eq!(accepted, pad > 0 && pad <= run);
+        if accepted {
+            assert_eq!(data.len() + pad, 16);
+            assert_eq!(data, bytes[16..32 - pad]);
+        }
+        kani::cover!(accepted && pad == 16);
+        kani::cover!(accepted && !data.is_empty());
+        kani::cover!(!accepted && pad == 0);
+        kani::cover!(!accepted && pad > 16);
+        kani::cover!(!accepted && pad <= 16 && pad > run);
+    }
+}

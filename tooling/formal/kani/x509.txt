@@ -1,0 +1,2 @@
+certificate::proofs::validity_includes_only_the_closed_millisecond_window
+path::proofs::issuer_requires_ca_and_counts_non_self_issued_intermediates

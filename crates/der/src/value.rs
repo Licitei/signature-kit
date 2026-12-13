@@ -243,3 +243,39 @@ fn collect_leaves<'data>(
     }
     Ok(())
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::integer;
+    use crate::{Mode, Writer, parse};
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn der_integers_round_trip_without_redundant_sign_bytes() {
+        let [first, second, third]: [u8; 3] = kani::any();
+        assert!(integer(parse(&[2, 0], Mode::Der).unwrap()).is_err());
+        assert_eq!(
+            integer(parse(&[2, 1, first], Mode::Der).unwrap())
+                .unwrap()
+                .bytes(),
+            &[first]
+        );
+        let redundant = matches!((first, second), (0, 0..=127) | (255, 128..=255));
+        let short = [2, 2, first, second];
+        assert_eq!(
+            integer(parse(&short, Mode::Der).unwrap()).is_err(),
+            redundant
+        );
+        let input = [2, 3, first, second, third];
+        let result = integer(parse(&input, Mode::Der).unwrap());
+        assert_eq!(result.is_err(), redundant);
+        if let Ok(number) = result {
+            let mut writer = Writer::new();
+            writer.integer_bytes(number.bytes());
+            assert_eq!(writer.finish(), input);
+            kani::cover!(number.is_negative());
+            kani::cover!(first == 0);
+        }
+        kani::cover!(redundant && result.is_err());
+    }
+}

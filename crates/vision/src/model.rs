@@ -658,23 +658,19 @@ impl SkvmModel {
                     "bilinear lateral shape mismatch",
                 ));
             }
-            let Some(dst) = buffers.get_mut(layer.output_slot) else {
-                return Err(VisionModelError::new(
-                    VisionModelErrorCode::InferenceFailed,
-                    "invalid destination slot",
-                ));
-            };
-            if layer.input_slot == layer.output_slot
-                || (layer.aux_slot == layer.output_slot
-                    && (layer.is_residual_from_aux()
-                        || matches!(
-                            layer.op,
-                            LayerOp::ChannelMul | LayerOp::Concat | LayerOp::UpsampleBilinear2xAdd
-                        )))
-            {
-                mem::swap(dst, &mut pong);
-            }
-            if let Some(cap) = caps.get_mut(*dst) {
+            let reads_aux = layer.is_residual_from_aux()
+                || matches!(
+                    layer.op,
+                    LayerOp::ChannelMul | LayerOp::Concat | LayerOp::UpsampleBilinear2xAdd
+                );
+            let dst = plan_output(
+                &mut buffers,
+                &mut pong,
+                layer.input_slot,
+                layer.output_slot,
+                reads_aux.then_some(layer.aux_slot),
+            )?;
+            if let Some(cap) = caps.get_mut(dst) {
                 *cap = (*cap).max(out_len);
             }
             if let Some(shape) = shapes.get_mut(layer.output_slot) {
@@ -1367,6 +1363,25 @@ fn pack_layer(layer: &SkvmLayer) -> VisionResult<PackedLayer> {
     })
 }
 
+fn plan_output(
+    buffers: &mut [usize],
+    pong: &mut usize,
+    input: usize,
+    output: usize,
+    aux: Option<usize>,
+) -> VisionResult<usize> {
+    let dst = buffers.get_mut(output).ok_or_else(|| {
+        VisionModelError::new(
+            VisionModelErrorCode::InferenceFailed,
+            "invalid destination slot",
+        )
+    })?;
+    if input == output || aux == Some(output) {
+        mem::swap(dst, pong);
+    }
+    Ok(*dst)
+}
+
 fn compute_layer_output_shape(
     layer: &SkvmLayer,
     in_c: usize,
@@ -1905,4 +1920,43 @@ fn extract_forward_output(workspace: &InferenceWorkspace) -> VisionResult<RawFor
         det_shape,
         orient_logits,
     })
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::{NUM_SLOTS_V2, plan_output};
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn output_planning_preserves_distinct_live_slots() {
+        let input: usize = kani::any();
+        let aux: usize = kani::any();
+        let output: usize = kani::any();
+        let other: usize = kani::any();
+        kani::assume(input < NUM_SLOTS_V2 && aux < NUM_SLOTS_V2 && other < NUM_SLOTS_V2);
+        let before: [usize; NUM_SLOTS_V2] = kani::any();
+        let mut pong: usize = kani::any();
+        let mut buffers = before;
+        if output >= NUM_SLOTS_V2 {
+            assert!(plan_output(&mut buffers, &mut pong, input, output, Some(aux)).is_err());
+            kani::cover!(true);
+            return;
+        }
+        for slot in [input, aux, other, output] {
+            kani::assume(before[slot] != pong);
+            kani::assume(slot == output || before[slot] != before[output]);
+        }
+        let dst = plan_output(&mut buffers, &mut pong, input, output, Some(aux)).unwrap();
+        assert_eq!(buffers[output], dst);
+        assert_ne!(dst, before[input]);
+        assert_ne!(dst, before[aux]);
+        assert_ne!(buffers[other], pong);
+        if other != output {
+            assert_eq!(buffers[other], before[other]);
+            assert_ne!(buffers[other], dst);
+        }
+        kani::cover!(input == aux && aux == output && dst != before[output]);
+        kani::cover!(input != output && aux == output && dst != before[output]);
+        kani::cover!(input == aux && dst == before[output]);
+    }
 }

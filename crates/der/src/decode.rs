@@ -454,3 +454,50 @@ fn read_tag(input: &[u8]) -> Result<(Tag, u8), Error> {
     }
     Ok((Tag::new(class, form, number), index))
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::{Length, Mode, parse, read_length};
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn der_lengths_are_minimal_and_definite() {
+        let bytes: [u8; 5] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let input = &bytes[..len];
+        let result = read_length(input, 0, Mode::Der);
+        match input {
+            [0x80, ..] => {
+                assert_eq!(result.unwrap(), (Length::Indefinite, 1));
+                assert!(parse(&[0x30, bytes[0], 0, 0], Mode::Der).is_err());
+                kani::cover!(true);
+            }
+            [short @ 0..=127, ..] => {
+                assert_eq!(result.unwrap(), (Length::Definite(usize::from(*short)), 1));
+                kani::cover!(true);
+            }
+            [count @ 0x81..=0x84, first, ..]
+                if len > usize::from(count & 0x7f)
+                    && *first != 0
+                    && (*count != 0x81 || *first >= 128) =>
+            {
+                let (Length::Definite(size), end) = result.unwrap() else {
+                    panic!()
+                };
+                let n = usize::from(count & 0x7f);
+                assert_eq!(usize::from(end), n + 1);
+                assert!(size <= u32::MAX as usize);
+                let encoded = (size as u32).to_be_bytes();
+                assert!(encoded[..4 - n].iter().all(|b| *b == 0));
+                assert_eq!(&encoded[4 - n..], &input[1..=n]);
+                kani::cover!(n == 4);
+            }
+            _ => {
+                assert!(result.is_err());
+                kani::cover!(len == 5 && bytes[0] == 0x82 && bytes[1] == 0);
+                kani::cover!(len == 5 && bytes[0] == 0x81 && bytes[1] == 127);
+            }
+        }
+    }
+}
