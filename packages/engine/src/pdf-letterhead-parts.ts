@@ -1,4 +1,5 @@
 import type { View } from "effect/ui";
+import { EllipseShape, RadialTicks, Rosette } from "./compose.js";
 import type { DitherArt, Style, TextStyle, VectorShape } from "./compose.js";
 import {
   brandHeading,
@@ -153,16 +154,49 @@ export type Artwork = {
   readonly highlights?: Uint8Array | undefined;
 };
 
-export const at = (x: number, y: number, width: number, height: number): Style => ({
+export const at = (x: number, y: number, width: number, height?: number): Style => ({
   width,
-  height,
+  ...(height === undefined ? {} : { height }),
   margin: [y, 0, 0, x],
 });
 
-export const put = (x: number, y: number, width: number): Style => ({
-  width,
-  margin: [y, 0, 0, x],
-});
+export const Medallion = <M>(
+  h: H<M>,
+  size: number,
+  color: string,
+  name?: string,
+  family = "Plex Serif",
+  second = color,
+) => {
+  const center: [number, number] = [size / 2, size / 2];
+  const small = size < 30;
+  const strokeWidth = Math.max(0.35, size * 0.009);
+  const ring = { center, color, strokeWidth };
+  const box = { width: size, height: size, shrink: 0 } satisfies Style;
+  return h.layer.style(box).children(
+    h.drawing
+      .style(box)
+      .shapes([
+        RadialTicks({ ...ring, radius: size * 0.49, length: size * 0.044, count: small ? 24 : 64 }),
+        Rosette({ ...ring, radius: size * 0.42, innerRadius: size * 0.33, lobes: small ? 8 : 20 }),
+        EllipseShape(center, size * 0.288, { stroke: second, strokeWidth }),
+      ]),
+    name === undefined
+      ? undefined
+      : h.view.style({ ...box, ...centered }).children(
+          h.text
+            .style({
+              family,
+              color,
+              fontSize: size * 0.25,
+              fontWeight: 600,
+              lineHeight: 1,
+              textAlign: "center",
+            })
+            .children(initials(name)),
+        ),
+  );
+};
 
 export const Art = <M>(h: H<M>, box: Style, art: DitherArt) => h.dither.style(box).art(art);
 
@@ -269,7 +303,7 @@ export const moon = (
 
 export const Disc = <M>(
   h: H<M>,
-  page: Sheet,
+  page: Pick<Sheet, "edge" | "wide" | "bottom">,
   [x, y]: readonly [number, number],
   radius: number,
   art: Omit<DitherArt, "source">,

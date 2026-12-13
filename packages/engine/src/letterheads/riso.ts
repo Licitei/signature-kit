@@ -8,7 +8,7 @@ import {
   inks,
   INNER,
   Poster,
-  put,
+  at,
   Running,
   sheet,
   SIDE,
@@ -44,7 +44,7 @@ export const riso = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ground = [
     Disc(h, page, [WIDE * 0.3, TALL + 8], 8 + dome, print(ink.primary, 15)),
     Disc(h, page, [WIDE * 0.46, TALL + 14], 14 + dome * 0.7, print(ink.second, 75)),
-    Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
+    Imprint(h, brand, at(SIDE, page.textTop(foot), INNER)),
   ];
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
@@ -54,7 +54,7 @@ export const riso = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
         h.layer(
           Disc(h, page, [WIDE - 150, -14], 170, print(ink.primary, 15)),
           Disc(h, page, [WIDE - 330, -8], 124, print(ink.second, 75)),
-          h.view.style({ ...put(SIDE, 168, 380), gap: 14 }).children(
+          h.view.style({ ...at(SIDE, 168, 380), gap: 14 }).children(
             Poster(h, halves(shown), 380, 60, {
               family: "Geist",
               color: ink.night,
@@ -72,7 +72,7 @@ export const riso = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
           Running(
             h,
             { ...brand, name: shown },
-            { ...put(SIDE, 41, 300), color: ink.night, fontWeight: 700 },
+            { ...at(SIDE, 41, 300), color: ink.night, fontWeight: 700 },
           ),
           ...ground,
         ),

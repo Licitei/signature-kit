@@ -9,7 +9,6 @@ import {
   INNER,
   Lines,
   Poster,
-  put,
   Running,
   sheet,
   SIDE,
@@ -64,7 +63,7 @@ export const horizon = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
         }),
       ),
     ),
-    Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
+    Imprint(h, brand, at(SIDE, page.textTop(foot), INNER)),
   ];
   const sun = (x: number, radius: number) =>
     Lines(
@@ -85,7 +84,7 @@ export const horizon = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
       h.firstBackground(
         h.layer(
           sun(WIDE - SIDE - 92, 27),
-          h.view.style({ ...put(SIDE, 132, INNER), gap: 10 }).children(
+          h.view.style({ ...at(SIDE, 132, INNER), gap: 10 }).children(
             Poster(h, [shown], INNER, 76, {
               family: brandHeading(brand),
               color: ink.night,
@@ -102,7 +101,7 @@ export const horizon = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
           Running(
             h,
             { ...brand, name: shown },
-            { ...put(SIDE, 44, INNER - 80), color: ink.night, fontWeight: 700 },
+            { ...at(SIDE, 44, INNER - 80), color: ink.night, fontWeight: 700 },
           ),
           ...range,
         ),

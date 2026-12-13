@@ -1,4 +1,5 @@
 import { Match, Schema } from "effect";
+import { LineGrid, RadialGradient, RectShape, RegistrationMarks } from "./compose.js";
 import type { PrintSafe, Style } from "./compose.js";
 import {
   brandHeading,
@@ -18,14 +19,15 @@ import {
   TALL,
   SIDE,
   sheet,
-  display,
+  at,
+  brief,
+  Medallion,
   upper,
   centered,
   Note,
   Hairline,
   Bar,
   PageOf,
-  Contacts,
   ContactLines,
   Logo,
   Monogram,
@@ -112,124 +114,115 @@ const footer = <M>(h: H<M>, strip: View.Input<M, never>) => ({
 });
 type Foot<M> = ReturnType<typeof footer<M>>;
 
-const classic = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
-  ...classicMargins.classic,
-  bands: [
-    h.header
-      .style({ gap: 8, align: "center", margin: [0, 0, 30, 0] })
-      .children(
-        Running(h, brand, { textAlign: "center" }),
-        Bar(h, { background: "accent", height: 0.5, width: 36 }),
+const mono = { family: "Plex Mono", fontSize: 7.5 } satisfies Style;
+const title = { family: "Geist", fontWeight: 600, letterSpacing: -0.65 } satisfies Style;
+
+const wash = (width: number, height: number, x: number, color: string) =>
+  RectShape([0, 0], [width, height], {
+    blend: "multiply",
+    fill: RadialGradient([x, 0], 1, [
+      { offset: 0, color: mixColor(color, WHITE, 0.78) },
+      { offset: 0.56, color: mixColor(color, WHITE, 0.94) },
+      { offset: 1, color: WHITE },
+    ]),
+  });
+
+const classic = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
+  const rule = h.row.children(
+    Hairline(h, { width: 40, background: "accent" }),
+    Hairline(h, { grow: 1, basis: 1 }),
+  );
+  return {
+    ...classicMargins.classic,
+    bands: [
+      h.header
+        .style({ gap: 10, margin: [0, 0, 28, 0] })
+        .children(Running(h, brand, { color: "ink" }), Hairline(h)),
+      h.firstHeader
+        .style({ gap: 22, margin: [0, 0, 32, 0] })
+        .children(
+          h.row
+            .style({ gap: 20, align: "center" })
+            .children(
+              brand.logo === undefined
+                ? Monogram(
+                    h,
+                    brand,
+                    40,
+                    { background: "accent" },
+                    { family: "Geist", color: WHITE, fontWeight: 600 },
+                  )
+                : Logo(h, brand.logo, 144, 40),
+              h.view
+                .style({ basis: 1, grow: 1, gap: 4 })
+                .children(
+                  Name(h, brand, 19, { fontWeight: 600, letterSpacing: -0.3 }),
+                  Tagline(h, brand, { fontSize: 9 }),
+                ),
+            ),
+          rule,
+        ),
+      foot.children(
+        Hairline(h, { margin: [0, 0, 9, 0] }),
+        Footer(h, brand, { ...mono, color: "ink" }),
       ),
-    h.firstHeader.style({ gap: 10, align: "center", margin: [0, 0, 34, 0] }).children(
-      brand.logo === undefined
-        ? Monogram(
-            h,
-            brand,
-            46,
-            { borderRadius: 23, borderColor: "accent", borderWidth: 0.9 },
-            {
-              color: "accent",
-            },
-          )
-        : Logo(h, brand.logo, 180, 58),
-      h.view.style({ gap: 3, maxWidth: 400 }).children(
-        Name(h, brand, brand.logo === undefined ? 17 : 12.5, {
-          color: brand.logo === undefined ? "ink" : "accent",
-          textAlign: "center",
-        }),
-        Tagline(h, brand, { fontStyle: "italic", textAlign: "center" }),
-      ),
-      Bar(h, { background: "accent", height: 0.75, margin: [6, 0, 0, 0] }),
-    ),
-    foot
-      .style({ gap: 1 })
-      .children(
-        Hairline(h, { margin: [0, 0, 7, 0] }),
-        Legal(h, brand, { textAlign: "center" }),
-        Address(h, brand, { textAlign: "center" }),
-        Contacts(h, brand, { textAlign: "center" }),
-        PageOf(h, { textAlign: "center", margin: [5, 0, 0, 0] }),
-      ),
-  ],
-});
+    ],
+  };
+};
 
 const topBand = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
-  const fill = brandPrimary(brand);
-  const on = textOn(fill, "#1b2226");
-  const side = 56;
-  const edge = brandSecondary(brand, 0.28);
-  const bleed = (bottom: number): Style => ({ margin: [0, -side, bottom, -side] });
+  const primary = brandPrimary(brand);
+  const bar = Bar(h, { background: primary, height: 4, width: WIDE });
+  const heading = { ...brand, displayName: brief(brand) };
   return {
     ...classicMargins.topBand,
     bands: [
-      h.header.children(
-        h.row
-          .style({
-            gap: 16,
-            align: "center",
-            background: fill,
-            padding: [11, side, 10, side],
-            ...bleed(0),
-          })
-          .children(
-            Running(h, brand, { color: on.strong, fontWeight: 700, basis: 1, grow: 1 }),
-            Cnpj(h, brand, { color: on.soft, textAlign: "right", width: 150, shrink: 0 }),
-          ),
-        Bar(h, { background: edge, height: 2, ...bleed(26) }),
+      h.background.children(bar),
+      h.firstBackground.children(
+        bar,
+        h.drawing
+          .style({ width: WIDE, height: 124 })
+          .shapes([
+            wash(WIDE, 124, 0.18, primary),
+            wash(WIDE, 124, 0.92, brandSecondary(brand, 0.28)),
+          ]),
       ),
-      h.firstHeader.children(
-        h.row
-          .style({
-            gap: 18,
-            align: "center",
-            background: fill,
-            padding: [34, side, 28, side],
-            ...bleed(0),
-          })
-          .children(
-            brand.logo === undefined
-              ? Monogram(
-                  h,
-                  brand,
-                  44,
-                  { borderColor: on.strong, borderWidth: 1 },
-                  { color: on.strong },
-                )
-              : h.view
-                  .style({
-                    background: WHITE,
-                    padding: [8, 10, 8, 10],
-                    borderRadius: 2,
-                    shrink: 0,
-                  })
-                  .children(Logo(h, brand.logo, 132, 40)),
-            h.view
-              .style({ gap: 4, basis: 1, grow: 1 })
-              .children(
-                Name(h, brand, 19, { color: on.strong, lineHeight: 1.15 }),
-                Tagline(h, brand, { color: on.soft, fontSize: 9 }),
-              ),
-          ),
-        Bar(h, { background: edge, height: 3, ...bleed(0) }),
-        h.row
-          .style({ gap: 16, align: "center", padding: [9, 0, 9, 0] })
-          .children(
-            Cnpj(h, brand, { color: "ink", fontWeight: 500, width: 130, shrink: 0 }),
-            h.view
-              .style({ basis: 1, grow: 1 })
-              .children(Contacts(h, brand, { textAlign: "right" })),
-          ),
-        Hairline(h, { margin: [0, 0, 30, 0] }),
+      h.header
+        .style({ margin: [22, 0, 26, 0] })
+        .children(
+          h.row
+            .style({ align: "center" })
+            .children(
+              Running(h, heading, { color: "ink", basis: 1, grow: 1 }),
+              Cnpj(h, brand, mono),
+            ),
+        ),
+      h.firstHeader.style({ margin: [42, 0, 36, 0], gap: 24 }).children(
+        h.row.style({ align: "center", gap: 16 }).children(
+          brand.logo === undefined ? undefined : Logo(h, brand.logo, 108, 38),
+          h.view
+            .style({ basis: 1, grow: 1, gap: 5 })
+            .children(
+              Name(h, heading, 26, title),
+              Tagline(h, brand, { fontSize: 9.5, color: "ink" }),
+            ),
+          brand.cnpj === undefined
+            ? undefined
+            : h.view
+                .style({
+                  background: brandTint(brand, 0.88),
+                  width: 124,
+                  borderRadius: 12,
+                  padding: [5, 9, 5, 9],
+                  shrink: 0,
+                })
+                .children(Cnpj(h, brand, { ...mono, color: "ink", textAlign: "center" })),
+        ),
+        Hairline(h),
       ),
       foot.children(
         Hairline(h, { margin: [0, 0, 8, 0] }),
-        h.row
-          .style({ gap: 16, align: "end" })
-          .children(
-            h.view.style({ basis: 1, grow: 1 }).children(Legal(h, brand), Address(h, brand)),
-            h.view.style({ width: 90, shrink: 0 }).children(PageOf(h, { textAlign: "right" })),
-          ),
+        Footer(h, { ...brand, cnpj: undefined }, mono),
       ),
     ],
   };
@@ -349,48 +342,13 @@ const minimal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
 });
 
 const formal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
-  const seal = (size: number, letters: boolean) =>
-    h.view
-      .style({
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        borderColor: "accent",
-        borderWidth: Math.max(1, size * 0.022),
-        shrink: 0,
-        ...centered,
-      })
-      .children(
-        h.view
-          .style({
-            width: size * 0.82,
-            height: size * 0.82,
-            borderRadius: size * 0.41,
-            borderColor: "accent",
-            borderWidth: Math.max(0.5, size * 0.008),
-            ...centered,
-          })
-          .children(
-            letters &&
-              h.text
-                .style({
-                  fontSize: size * 0.3,
-                  fontWeight: 700,
-                  letterSpacing: size * 0.02,
-                  lineHeight: 1,
-                  color: "accent",
-                  textAlign: "center",
-                })
-                .children(initials(brand.displayName ?? brand.name)),
-          ),
-      );
-  const doubleRule = (heavy: number) =>
-    h.view
-      .style({ gap: 1.6 })
-      .children(
-        Bar(h, { background: "accent", height: heavy }),
-        Bar(h, { background: "accent", height: 0.4 }),
-      );
+  const color = inks(brand).primary;
+  const doubleRule = h.view
+    .style({ gap: 2, width: "100%" })
+    .children(
+      Hairline(h, { background: color, height: 0.65 }),
+      Hairline(h, { background: color, height: 0.4 }),
+    );
   return {
     ...classicMargins.formal,
     bands: [
@@ -398,38 +356,36 @@ const formal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
         .style({ height: "100%", ...centered })
         .children(
           brand.logo === undefined
-            ? h.view.style({ opacity: 0.05 }).children(seal(300, false))
-            : Logo(h, brand.logo, 320, 240, { opacity: 0.06, rotate: -30 }),
+            ? h.view.style({ width: 236, opacity: 0.055 }).children(Medallion(h, 236, color))
+            : Logo(h, brand.logo, 260, 200, { opacity: 0.045, rotate: -30 }),
         ),
-      h.header.style({ gap: 8, margin: [0, 0, 28, 0] }).children(
-        Running(h, brand, {
-          color: "ink",
-          fontWeight: 700,
-          letterSpacing: 1.8,
+      h.header
+        .style({ gap: 9, margin: [0, 0, 26, 0] })
+        .children(
+          Running(h, brand, { family: "Plex Serif", color, textAlign: "center" }),
+          doubleRule,
+        ),
+      h.firstHeader.style({ gap: 6, align: "center", margin: [0, 0, 30, 0] }).children(
+        brand.logo === undefined
+          ? Medallion(h, 52, color, brand.displayName ?? brand.name)
+          : Logo(h, brand.logo, 158, 52),
+        Name(h, brand, 17, {
+          family: "Plex Serif",
+          fontWeight: 600,
           textAlign: "center",
+          maxWidth: 440,
         }),
-        doubleRule(0.8),
-      ),
-      h.firstHeader.style({ gap: 6, align: "center", margin: [0, 0, 34, 0] }).children(
-        brand.logo === undefined ? seal(54, true) : Logo(h, brand.logo, 170, 58),
-        h.text
-          .style({
-            family: brandHeading(brand),
-            fontSize: display(brand.displayName ?? brand.name, 12),
-            fontWeight: 700,
-            letterSpacing: 2,
-            lineHeight: 1.3,
-            color: "ink",
-            textAlign: "center",
-            maxWidth: 420,
-          })
-          .children(upper(brand.displayName ?? brand.name)),
-        Tagline(h, brand, { fontSize: 8, letterSpacing: 0.6, textAlign: "center" }),
-        h.view.style({ width: "100%", margin: [6, 0, 0, 0] }).children(doubleRule(1.2)),
+        Tagline(h, brand, {
+          fontSize: 8,
+          letterSpacing: 0.5,
+          textAlign: "center",
+          margin: [0, 0, 6, 0],
+        }),
+        doubleRule,
       ),
       foot.children(
-        Bar(h, { background: "accent", height: 0.4, margin: [0, 0, 7, 0] }),
-        Footer(h, brand, { color: "ink" }),
+        Hairline(h, { background: color, height: 0.4, margin: [0, 0, 7, 0] }),
+        Footer(h, brand, { ...mono, color }),
       ),
     ],
   };
@@ -573,65 +529,63 @@ const ledger = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
 };
 
 const corner = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
-  const fill = brandPrimary(brand);
-  const marks = (top: number) =>
-    h.view
-      .style({ height: "100%", justify: "space-between" })
-      .children(
-        h.row
-          .style({ justify: "end" })
-          .children(Bar(h, { background: fill, width: 148, height: top })),
-        h.row
-          .style({ justify: "start" })
-          .children(Bar(h, { background: brandTint(brand, 0.55), width: 64, height: 4 })),
-      );
+  const color = inks(brand).primary;
+  const heading = { ...brand, displayName: brief(brand) };
+  const pitch = 12;
+  const columns = 12;
+  const rows = 5;
+  const width = pitch * columns;
+  const height = pitch * rows;
   return {
     ...classicMargins.corner,
     bands: [
-      h.background.children(marks(4)),
-      h.firstBackground.children(marks(10)),
+      h.firstBackground.children(
+        h.drawing
+          .style(at(WIDE - classicMargins.corner.margins[1] - width, 56, width, height))
+          .shapes([
+            wash(width, height, 1, brandPrimary(brand)),
+            LineGrid({ columns, rows, pitch, color: brandTint(brand, 0.76) }),
+            RegistrationMarks({
+              points: [
+                [0, 0],
+                [width, 0],
+                [width, height],
+                [0, height],
+              ],
+              size: 8,
+              color,
+            }),
+          ]),
+      ),
       h.header
-        .style({ margin: [0, 0, 24, 0] })
+        .style({ margin: [0, 0, 26, 0] })
         .children(
           h.row
-            .style({ gap: 16, align: "center" })
+            .style({ align: "center" })
             .children(
-              Running(h, brand, { color: "ink", letterSpacing: 1.1, basis: 1, grow: 1 }),
-              h.view.style({ width: 90, shrink: 0 }).children(PageOf(h, { textAlign: "right" })),
+              Running(h, heading, { color: "ink", grow: 1, basis: 1 }),
+              Cnpj(h, brand, mono),
             ),
         ),
       h.firstHeader
         .style({ margin: [0, 0, 36, 0] })
         .children(
           h.row
-            .style({ gap: 16, align: "center" })
+            .style({ gap: 14, align: "center", width: 328 })
             .children(
-              brand.logo === undefined
-                ? Monogram(
-                    h,
-                    brand,
-                    40,
-                    { borderColor: "accent", borderWidth: 1.2 },
-                    { color: "accent" },
-                  )
-                : Logo(h, brand.logo, 150, 44),
+              brand.logo === undefined ? undefined : Logo(h, brand.logo, 84, 40),
               h.view
-                .style({ basis: 1, grow: 1, gap: 2 })
-                .children(Name(h, brand, 15), Tagline(h, brand, { fontSize: 8.5 })),
-              h.view
-                .style({ width: 160, shrink: 0 })
-                .children(...ContactLines(h, brand, { textAlign: "right" })),
+                .style({ basis: 1, grow: 1, gap: 4 })
+                .children(
+                  Cnpj(h, brand, { ...mono, color }),
+                  Name(h, heading, 26, title),
+                  Tagline(h, brand, { fontSize: 9 }),
+                ),
             ),
         ),
       foot.children(
-        h.row
-          .style({ gap: 16, align: "end" })
-          .children(
-            h.view.style({ basis: 1, grow: 1 }).children(Legal(h, brand), Address(h, brand)),
-            h.view
-              .style({ width: 90, shrink: 0 })
-              .children(PageOf(h, { textAlign: "right", color: "accent" })),
-          ),
+        Hairline(h, { margin: [0, 0, 7, 0] }),
+        Footer(h, { ...brand, cnpj: undefined }, { ...mono, color }),
       ),
     ],
   };

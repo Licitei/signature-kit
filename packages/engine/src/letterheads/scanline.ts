@@ -7,7 +7,6 @@ import {
   Imprint,
   inks,
   INNER,
-  put,
   Running,
   sheet,
   SIDE,
@@ -73,7 +72,7 @@ export const scanline = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =
   const { hero, foot } = scanlineZone(brand);
   const ground = [
     sun(WIDE / 2, 168, dome, page.footTop(dome), ink.primary),
-    Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
+    Imprint(h, brand, at(SIDE, page.textTop(foot), INNER)),
   ];
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
@@ -84,7 +83,7 @@ export const scanline = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =
           sun(WIDE - SIDE - 60, 96, 84, page.edge, ink.second),
           word(lines[0] ?? "", top, first),
           lines[1] === undefined ? undefined : word(lines[1], top + first + 14, second - 14),
-          Tagline(h, brand, { ...put(SIDE, top + first + second + 14, INNER), fontSize: 10.5 }),
+          Tagline(h, brand, { ...at(SIDE, top + first + second + 14, INNER), fontSize: 10.5 }),
           ...ground,
         ),
       ),
@@ -94,7 +93,7 @@ export const scanline = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =
           Running(
             h,
             { ...brand, name: shown },
-            { ...put(SIDE, 41, INNER - 80), color: ink.primary, fontWeight: 700 },
+            { ...at(SIDE, 41, INNER - 80), color: ink.primary, fontWeight: 700 },
           ),
           ...ground,
         ),

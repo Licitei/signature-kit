@@ -15,6 +15,8 @@ import {
   Table,
   Text,
 } from "../../dist/compose.js";
+import { withFonts } from "../../dist/fonts.js";
+import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 import { Letterhead } from "../../dist/pdf-letterheads.js";
 import type { LetterheadDesign } from "../../dist/pdf-letterheads.js";
 import { component, renderDocument } from "../../dist/pdf-ui.js";
@@ -30,7 +32,9 @@ import type {
   Style,
 } from "../../src/composition/schemas.js";
 
-const testLayer = composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto]));
+const testLayer = Layer.merge(composeFileLayer, fontLibraryFileLayer).pipe(
+  Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+);
 
 const page = (body: ComposeNode): ComposeDocument => Document(Page([body], { margins: 36 }));
 const paragraph = (style: Style, content: Inline | readonly Inline[] = "Cláusula primeira.") =>
@@ -286,11 +290,17 @@ layer(testLayer)("compose engine selection", (it) => {
     }),
   );
 
-  it.effect("keeps a plain letterhead off the art engine", () =>
-    Effect.gen(function* () {
-      const { art } = yield* encode(yield* letterhead("classic"));
-      expect(art).toBe(false);
-    }),
+  it.effect.each(["classic", "corner", "formal", "topBand"] satisfies LetterheadDesign[])(
+    "renders the %s letterhead on the base engine",
+    (design) =>
+      Effect.gen(function* () {
+        const document = yield* letterhead(design);
+        const input = yield* encode(document, yield* withFonts(document));
+        expect(input.art).toBe(false);
+        expect(input.full).toBe(false);
+        const pdf = yield* (yield* ComposeRuntime).render(input);
+        expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe("%PDF-");
+      }),
   );
 
   it.effect("keeps a document with a table of contents on the full engine", () =>

@@ -1,4 +1,5 @@
 import { Effect, Schema, SchemaIssue } from "effect";
+import { PathShape } from "./composition/patterns.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
 import { ComposeRuntime, composeSignatureBadge, renderComposition } from "./composition/runtime.js";
 import type { ComposeRuntimeService } from "./composition/runtime.js";
@@ -78,7 +79,15 @@ export type {
   VectorShape,
 } from "./composition/schemas.js";
 export { listLabel, rasterImage } from "./composition/encode.js";
-export { noiseProfile, PixelGrid } from "./composition/patterns.js";
+export {
+  LineGrid,
+  noiseProfile,
+  PathShape,
+  PixelGrid,
+  RadialTicks,
+  RegistrationMarks,
+  Rosette,
+} from "./composition/patterns.js";
 
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
 
@@ -272,12 +281,6 @@ export const Glyphs = (art: GlyphArt, style: Style = {}): ComposeNode => ({
 });
 
 type Radii = number | readonly [number, number];
-
-export const PathShape = (segments: readonly PathSegment[], paint: ShapePaint): VectorShape => ({
-  kind: "path",
-  segments,
-  paint,
-});
 
 export const RectShape = (
   origin: readonly [number, number],
