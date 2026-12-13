@@ -16,7 +16,7 @@ For 960-side detectors, `forward_pixels` keeps the page aspect ratio and raises 
 
 The detector samples local background brightness and saturation before resizing. On dim or unevenly lit low-chroma pages, `InferenceWorkspace::normalized_pixels()` borrows the corrected source in the original pixel format. For grayscale OCR, pass that slice or the original gray raster when absent to `LineScratch::prepare`. Call `LineScratch::recognize` with the recognizer and the same workspace. The returned crop and tokens share one coordinate system for `Crop::words`, including lines decoded in overlapping strips. Reuse both scratch objects across calls. The single-crop `crop_line` API retains its 1600-pixel limit.
 
-The gray ABI performs these steps automatically. Detectors with both 7 × 7 depthwise convolution and bilinear upsample-add use the Apex box threshold, unclip ratio and merge gap (0.48, 1.4 and 0.25).
+The gray ABI performs these steps automatically. Detectors with both 7 × 7 depthwise convolution and bilinear upsample-add use the Apex box threshold, unclip ratio and merge gap (0.42, 1.48 and 0.25).
 
 ## Binary results
 
