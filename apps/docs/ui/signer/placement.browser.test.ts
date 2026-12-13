@@ -1,5 +1,5 @@
-import { Router } from "@effect/ui";
-import { BrowserHost } from "@effect/ui/html";
+import { Router } from "effect/ui";
+import { BrowserHost } from "effect/ui/html";
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
 import { component as pdfComponent, renderDocument } from "@signature-kit/engine/pdf-ui";
 import { findAnchors, pdfToViewer } from "@signature-kit/engine/placement";

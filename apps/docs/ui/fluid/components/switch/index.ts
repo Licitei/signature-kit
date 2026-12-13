@@ -1,6 +1,6 @@
-import { Mount } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
-import { Switch as KitSwitch } from '@effect/ui-kit';
+import { Mount } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
+import { Switch as KitSwitch } from 'effect/ui/kit';
 import { Effect, Queue, Stream } from 'effect';
 import { mountSwitch, type ThumbTransition } from './drag';
 import {

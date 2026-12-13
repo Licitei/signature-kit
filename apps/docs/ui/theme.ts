@@ -1,4 +1,4 @@
-import { Command, Component, Mount } from "@effect/ui";
+import { Command, Component, Mount } from "effect/ui";
 import { Effect, Schema } from "effect";
 
 export const Theme = Schema.Literals(["light", "dark"]);

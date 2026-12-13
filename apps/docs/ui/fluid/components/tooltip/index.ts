@@ -1,7 +1,7 @@
 import * as classes from './classes';
-import { Component, Mount, UiSchema, type View } from '@effect/ui';
-import { Html } from '@effect/ui/html';
-import { Tooltip as KitTooltip, type ButtonElement } from '@effect/ui-kit';
+import { Component, Mount, UiSchema, type View } from 'effect/ui';
+import { Html } from 'effect/ui/html';
+import { Tooltip as KitTooltip, type ButtonElement } from 'effect/ui/kit';
 import { Effect, Queue, Schema, Stream } from 'effect';
 import { animate, type AnimationPlaybackControls } from 'motion';
 import { KeyCaps } from '../key-cap';
@@ -126,7 +126,7 @@ export const FluidTooltip = Html.component({
   model: Schema.Struct({ open: Schema.Boolean, present: Schema.Boolean }),
   message: FluidTooltipMessage,
   events: FluidTooltipEvents,
-  reads: { group: { owner: FluidTooltipGroup, optional: true } },
+  reads: { group: { provider: FluidTooltipGroup, optional: true } },
 }).make({
   init: () => ({ open: false, present: false }),
   update: ($, message) =>

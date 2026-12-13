@@ -1,5 +1,5 @@
-import type { View } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
+import type { View } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
 import { colors, type Color } from './colors';
 import { badgeClass, dotClass, labelClass, dotStyle, solidStyle } from './classes';
 export { colors, type Color };

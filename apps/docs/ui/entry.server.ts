@@ -1,6 +1,6 @@
-import { Router } from "@effect/ui";
-import type { Renderer } from "@effect/ui";
-import { HtmlServer } from "@effect/ui/html";
+import { Router } from "effect/ui";
+import type { Renderer } from "effect/ui";
+import { HtmlServer } from "effect/ui/html";
 import { Effect, Option, Schema } from "effect";
 import { App } from "./App";
 import { AppRoute } from "./routes";

@@ -1,7 +1,7 @@
 import * as popupStyle from './classes';
 import { weightClass } from '../icons/classes';
-import type { View } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
+import type { View } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
 import { domMount } from '../dom-mount';
 import { KeyCaps } from '../key-cap';
 import { path, svg } from '../svg';

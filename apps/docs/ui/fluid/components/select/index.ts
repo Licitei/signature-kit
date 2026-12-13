@@ -1,7 +1,7 @@
 import * as popupStyle from '../popup/classes';
-import { Component, UiSchema, type View } from '@effect/ui';
-import { Html } from '@effect/ui/html';
-import { Select as KitSelect } from '@effect/ui-kit';
+import { Component, UiSchema, type View } from 'effect/ui';
+import { Html } from 'effect/ui/html';
+import { Select as KitSelect } from 'effect/ui/kit';
 import { Schema } from 'effect';
 import { domMount } from '../dom-mount';
 import { PopupVisuals, RowContent } from '../popup';

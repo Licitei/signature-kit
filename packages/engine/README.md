@@ -12,7 +12,6 @@ npm install @signature-kit/engine effect@4.2.1 @effect/platform-node@4.2.1
 ```
 
 The [Promise client](#without-effect) needs only the engine as a direct dependency.
-PDF inspection and A1 signing work without `@effect/ui`.
 
 ## Public surface
 
@@ -161,9 +160,9 @@ Unknown node types fall back to their children.
 
 ### Documents in Effect UI
 
-`@signature-kit/engine/pdf-ui` is an [Effect UI](https://github.com/Effect-TS/ui) vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine.
+`@signature-kit/engine/pdf-ui` is an Effect UI vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine.
 
-The optional peer `@effect/ui` is required at runtime by `pdf-ui`, `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models`. The view helpers in `pdf-blocks` reference its types only. At this revision, `@effect/ui` is unavailable on the public npm registry. The repository tests against a vendored build. Install it from a source checkout with `npm install /path/to/signature-kit/apps/docs/vendor/effect-ui-9a74c8278e18.tgz`. The engine tarball does not include it.
+`pdf-ui`, `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models` use `effect/ui`, included in the engine’s `effect` dependency. No additional UI package is required. The view helpers in `pdf-blocks` use only the UI types.
 
 `@signature-kit/engine/pdf-blocks` adds view functions for common documents: `DocumentHeader`, `SignatureBlock` (a signature field or an invisible anchor for v2 text placement), `ProposalItems` (repeated table header, totals and discount), and `CatalogGrid`.
 

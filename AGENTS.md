@@ -129,7 +129,7 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
   workspace dependencies, TypeScript references, and source aliases aligned.
   Imports used exclusively in tests belong in `devDependencies`.
 - `apps/docs` is the site (docs, blog and browser tools). It renders with
-  `@effect/ui` components from the Effect UI registry and assembles only public
+  `effect/ui` components from the Effect UI registry and assembles only public
   package capabilities.
 - Keep tests with their behavior.
 

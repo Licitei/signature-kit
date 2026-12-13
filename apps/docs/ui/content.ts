@@ -1,5 +1,5 @@
-import { Component } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import { Component } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import { Schema } from "effect";
 import type {
   ContentMeta,

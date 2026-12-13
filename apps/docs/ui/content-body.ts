@@ -1,4 +1,4 @@
-import { Html } from "@effect/ui/html";
+import { Html } from "effect/ui/html";
 import { Schema } from "effect";
 import type { ContentNode } from "./content";
 import { renderContent } from "./render-content";

@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect";
-import type { View } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
 import { landing } from "./styles/landing";
 import { tokens } from "./styles/tokens.stylex";

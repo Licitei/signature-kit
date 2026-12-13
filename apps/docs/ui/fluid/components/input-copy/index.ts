@@ -1,6 +1,6 @@
-import { Command, Component, UiSchema } from '@effect/ui';
-import { Html } from '@effect/ui/html';
-import { Button as KitButton, type ButtonElement } from '@effect/ui-kit';
+import { Command, Component, UiSchema } from 'effect/ui';
+import { Html } from 'effect/ui/html';
+import { Button as KitButton, type ButtonElement } from 'effect/ui/kit';
 import { Effect, Schema } from 'effect';
 import { writeClipboard } from '../copy-button/clipboard';
 import { Icon } from '../icons';

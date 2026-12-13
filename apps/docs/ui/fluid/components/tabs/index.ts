@@ -1,7 +1,7 @@
-import type { View } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
+import type { View } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
 import type { Scope } from 'effect';
-import { Tabs as KitTabs } from '@effect/ui-kit';
+import { Tabs as KitTabs } from 'effect/ui/kit';
 import { domMount } from '../dom-mount';
 import { mountTabs } from './behaviour';
 import * as classes from './classes';

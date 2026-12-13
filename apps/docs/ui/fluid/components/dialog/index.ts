@@ -1,7 +1,7 @@
-import { Component, Mount, type View } from '@effect/ui';
+import { Component, Mount, type View } from 'effect/ui';
 import { Effect, Schema } from 'effect';
-import type { Html } from '@effect/ui/html';
-import { Dialog as KitDialog, type ButtonElement } from '@effect/ui-kit';
+import type { Html } from 'effect/ui/html';
+import { Dialog as KitDialog, type ButtonElement } from 'effect/ui/kit';
 import { Button, type Variant } from '../button';
 import { Icon } from '../icons';
 import * as styles from './classes';

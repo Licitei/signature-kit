@@ -1,4 +1,4 @@
-import { Component, Renderer, View } from "@effect/ui";
+import { Component, Renderer, View } from "effect/ui";
 import { Effect, Predicate, Schema, SchemaIssue } from "effect";
 import { composeDecoded, DocumentSchema } from "./compose.js";
 import type {

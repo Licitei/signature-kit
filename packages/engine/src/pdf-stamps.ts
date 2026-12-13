@@ -1,4 +1,4 @@
-import type { View } from "@effect/ui";
+import type { View } from "effect/ui";
 import { Effect, Match, Schema } from "effect";
 import type { DitherArt, Style, VectorShape } from "./compose.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";

@@ -1,4 +1,4 @@
-import { Mount } from "@effect/ui";
+import { Mount } from "effect/ui";
 import { Effect } from "effect";
 
 const columns = 96;

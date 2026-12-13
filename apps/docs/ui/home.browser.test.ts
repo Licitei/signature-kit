@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect";
-import { Router } from "@effect/ui";
-import { BrowserHost } from "@effect/ui/html";
+import { Router } from "effect/ui";
+import { BrowserHost } from "effect/ui/html";
 import { expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";

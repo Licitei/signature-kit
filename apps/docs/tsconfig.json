@@ -19,7 +19,7 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        "allowedExperimentalApis": ["@effect/ui", "@effect/ui-kit"]
+        "allowedExperimentalApis": ["effect/ui", "effect/ui/html", "effect/ui/kit"]
       }
     ],
     "paths": {

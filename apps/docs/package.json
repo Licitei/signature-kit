@@ -13,8 +13,6 @@
   },
   "dependencies": {
     "@effect/platform-browser": "4.2.1",
-    "@effect/ui": "file:vendor/effect-ui-9a74c8278e18.tgz",
-    "@effect/ui-kit": "file:vendor/effect-ui-kit-9a74c8278e18.tgz",
     "@fontsource-variable/geist": "5.3.0",
     "@fontsource-variable/geist-mono": "5.3.0",
     "@signature-kit/browser": "workspace:^",

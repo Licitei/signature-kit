@@ -1,4 +1,4 @@
-import { Component, Mount } from '@effect/ui';
+import { Component, Mount } from 'effect/ui';
 import { Effect } from 'effect';
 
 /** A mount that attaches DOM behaviour for as long as its element lives and

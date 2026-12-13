@@ -1,4 +1,4 @@
-import type { View } from "@effect/ui";
+import type { View } from "effect/ui";
 import type { DitherArt, Style, TextStyle, VectorShape } from "./compose.js";
 import {
   brandHeading,

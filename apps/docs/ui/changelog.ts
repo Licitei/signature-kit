@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
-import type { View } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import type { Scope } from "effect";
 import type { ReleaseCover } from "./content";
 import { brandMark } from "./home";

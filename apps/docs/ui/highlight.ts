@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
-import type { View } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import type { Scope } from "effect";
 import { CodeBlock } from "./fluid/components/code-block";
 import { prose } from "./styles/prose";

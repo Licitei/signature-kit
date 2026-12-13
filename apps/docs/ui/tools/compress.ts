@@ -1,5 +1,5 @@
-import { Command, Component, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Command, Component, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
 import type { LocalError } from "@signature-kit/engine/rpc";
 import { Effect, Layer, Schema } from "effect";

@@ -1,12 +1,12 @@
-import { View } from '@effect/ui';
-import { Html } from '@effect/ui/html';
+import { View } from 'effect/ui';
+import { Html } from 'effect/ui/html';
 
 type SvgElement<Msg, Tag extends string> = View.Shorthand<
   Html.Element<Msg, never, Html.Events, HTMLElement, Tag>
 >;
 
 /**
- * `@effect/ui/html` supports SVG namespaces and case-sensitive SVG attributes in
+ * `effect/ui/html` supports SVG namespaces and case-sensitive SVG attributes in
  * both its DOM and SSR hosts (`dom.js` / `server.js` check `svgTags`), but does
  * not yet expose SVG tags on `Html.tags`. This small helper bridges that gap.
  */

@@ -81,7 +81,6 @@
     "z3-solver": "5.4.1"
   },
   "overrides": {
-    "@effect/ui": "file:apps/docs/vendor/effect-ui-9a74c8278e18.tgz",
     "esbuild": "0.28.2",
     "postcss": "8.5.31"
   },

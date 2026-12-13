@@ -1,6 +1,6 @@
 import * as classes from './classes';
-import type { Html } from '@effect/ui/html';
-import { Checkbox as KitCheckbox, type ButtonElement } from '@effect/ui-kit';
+import type { Html } from 'effect/ui/html';
+import { Checkbox as KitCheckbox, type ButtonElement } from 'effect/ui/kit';
 import { domMount } from '../dom-mount';
 import { path, svg } from '../svg';
 import { mountControlKeys } from './keys';

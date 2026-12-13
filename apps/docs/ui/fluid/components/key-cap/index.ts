@@ -1,4 +1,4 @@
-import type { Html } from '@effect/ui/html';
+import type { Html } from 'effect/ui/html';
 import { splitKeys } from './keys';
 import { capClass, capsClass, type Tone } from './classes';
 export { splitKeys };

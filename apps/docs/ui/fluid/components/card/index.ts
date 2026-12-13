@@ -1,6 +1,6 @@
 import * as classes from './classes';
-import type { View } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
+import type { View } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
 import { domMount } from '../dom-mount';
 import { Icon } from '../icons';
 import { mountCardGroup } from './behaviour';

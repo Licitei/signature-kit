@@ -39,7 +39,7 @@
     },
     {
       "name": "engine-core-is-ui-free",
-      "description": "Only the Effect UI document modules import @effect/ui; the compose IR, fonts, rich text and letterhead helpers stay UI-free.",
+      "description": "Only PDF document components may import effect/ui or its subpaths.",
       "paths": "packages/engine/src/**/*.{ts,tsx,js,jsx,mjs,cjs}",
       "excludeFiles": [
         "packages/engine/src/pdf-ui.ts",
@@ -51,8 +51,8 @@
         "packages/engine/src/letterheads/*.ts"
       ],
       "mustNot": {
-        "importValuesFrom": ["@effect/ui", "@effect/ui/*"],
-        "importTypesFrom": ["@effect/ui", "@effect/ui/*"]
+        "importValuesFrom": ["effect/ui", "effect/ui/*"],
+        "importTypesFrom": ["effect/ui", "effect/ui/*"]
       }
     },
     {

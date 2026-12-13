@@ -1,7 +1,7 @@
 import { content as scrollContent } from '../scroll-area/classes';
 import { weightClass } from '../icons/classes';
-import { Component, Mount, UiSchema, type View } from '@effect/ui';
-import { Html } from '@effect/ui/html';
+import { Component, Mount, UiSchema, type View } from 'effect/ui';
+import { Html } from 'effect/ui/html';
 import { Effect, Queue, Schema, type Scope, Stream } from 'effect';
 import { Icon } from '../icons';
 import { KeyCaps } from '../key-cap';
