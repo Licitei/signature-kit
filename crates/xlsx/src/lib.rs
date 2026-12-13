@@ -18,3 +18,4 @@ pub use model::{
     XlsxRow, XlsxSheet, XlsxWorkbook,
 };
 pub use parse::{parse_xlsx, parse_xlsx_with_limits};
+pub use signature_kit_xml::XmlLimits;

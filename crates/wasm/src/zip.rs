@@ -2,39 +2,90 @@
 
 use core::str::from_utf8;
 
+#[cfg(feature = "pdf-abi")]
 use signature_kit_pdf_core::failure::{Failure, Outcome};
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 use signature_kit_zip::{CompressionMethod, ZipLimits, read_zip_with_limits};
 use signature_kit_zip::{
     CompressionMode, DEFAULT_MAX_SANITIZED_NAME_BYTES, DosDateTime, ZipError, ZipWriteOptions,
     write_zip_borrowed,
 };
 
-use crate::abi::{ZIP_CREATE_MAGIC, ZIP_CREATE_VERSION};
-#[cfg(feature = "tools")]
-use crate::abi::{ZIP_EXTRACT_MAGIC, ZIP_EXTRACT_VERSION};
+#[cfg(not(feature = "pdf-abi"))]
+use crate::parsers::{Failure, Outcome};
+
+#[cfg(any(feature = "tools", feature = "parsers"))]
+macro_rules! archive_request {
+    ($cursor:ident, $zip_bytes:ident, $limits:ident) => {
+        let flags = $cursor.u32()?;
+        if flags & !EXTRACT_ALLOWED_FLAGS != 0 {
+            return Err(bad_request());
+        }
+        let max_entries = $cursor.u32()?;
+        let max_path_bytes = $cursor.u32()?;
+        let max_entry_uncompressed_bytes = $cursor.u64()?;
+        let max_total_uncompressed_bytes = $cursor.u64()?;
+        let max_compression_ratio = $cursor.u64()?;
+        let compression_ratio_threshold_bytes = $cursor.u64()?;
+        let $zip_bytes = $cursor.bytes()?;
+        $cursor.finish()?;
+
+        let mut $limits = ZipLimits::default();
+        if flags & EXTRACT_FLAG_MAX_ENTRIES != 0 {
+            $limits.max_entries =
+                usize::try_from(max_entries).map_err(|_overflow| bad_request())?;
+        }
+        if flags & EXTRACT_FLAG_MAX_ENTRY_BYTES != 0 {
+            $limits.max_entry_uncompressed_bytes = max_entry_uncompressed_bytes;
+        }
+        if flags & EXTRACT_FLAG_MAX_TOTAL_BYTES != 0 {
+            $limits.max_total_uncompressed_bytes = max_total_uncompressed_bytes;
+        }
+        if flags & EXTRACT_FLAG_MAX_RATIO != 0 {
+            $limits.max_compression_ratio =
+                (max_compression_ratio > 0).then_some(max_compression_ratio);
+        }
+        if flags & EXTRACT_FLAG_RATIO_THRESHOLD != 0 {
+            $limits.compression_ratio_threshold_bytes = compression_ratio_threshold_bytes;
+        }
+        if flags & EXTRACT_FLAG_MAX_PATH_BYTES != 0 {
+            $limits.max_path_bytes =
+                usize::try_from(max_path_bytes).map_err(|_overflow| bad_request())?;
+        }
+        if flags & EXTRACT_FLAG_REJECT_DUPLICATES != 0 {
+            $limits.reject_duplicate_names = flags & EXTRACT_FLAG_REJECT_DUPLICATES_VALUE != 0;
+        }
+    };
+}
+
+pub(crate) const ZIP_CREATE_MAGIC: u32 = 0x5A43_4450;
+pub(crate) const ZIP_CREATE_VERSION: u32 = 1;
+#[cfg(any(feature = "tools", feature = "parsers"))]
+pub(crate) const ZIP_EXTRACT_MAGIC: u32 = 0x5A58_4450;
+#[cfg(any(feature = "tools", feature = "parsers"))]
+pub(crate) const ZIP_EXTRACT_VERSION: u32 = 1;
 
 const CREATE_FLAG_TIMESTAMP: u32 = 1 << 0;
 const CREATE_FLAG_FORCE_ZIP64: u32 = 1 << 1;
 const CREATE_ALLOWED_FLAGS: u32 = CREATE_FLAG_TIMESTAMP | CREATE_FLAG_FORCE_ZIP64;
 
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_ENTRIES: u32 = 1 << 0;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_ENTRY_BYTES: u32 = 1 << 1;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_TOTAL_BYTES: u32 = 1 << 2;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_RATIO: u32 = 1 << 3;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_RATIO_THRESHOLD: u32 = 1 << 4;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_MAX_PATH_BYTES: u32 = 1 << 5;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_REJECT_DUPLICATES: u32 = 1 << 6;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_FLAG_REJECT_DUPLICATES_VALUE: u32 = 1 << 7;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 const EXTRACT_ALLOWED_FLAGS: u32 = EXTRACT_FLAG_MAX_ENTRIES
     | EXTRACT_FLAG_MAX_ENTRY_BYTES
     | EXTRACT_FLAG_MAX_TOTAL_BYTES
@@ -50,7 +101,7 @@ pub(crate) enum ZipCreateOutput {
     ZipError(ZipError),
 }
 
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 #[derive(Debug)]
 pub(crate) struct ZipExtractedItem {
     pub(crate) bytes: Vec<u8>,
@@ -60,24 +111,25 @@ pub(crate) struct ZipExtractedItem {
     pub(crate) uncompressed_size: u64,
 }
 
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "parsers"))]
 #[derive(Debug)]
 pub(crate) enum ZipExtractOutput {
     Ok(Vec<ZipExtractedItem>),
     ZipError(ZipError),
 }
 
-struct Cursor<'data> {
+#[derive(Debug)]
+pub(crate) struct Cursor<'data> {
     rest: &'data [u8],
 }
 
 impl<'data> Cursor<'data> {
-    fn bytes(&mut self) -> Outcome<&'data [u8]> {
+    pub(crate) fn bytes(&mut self) -> Outcome<&'data [u8]> {
         let len = usize::try_from(self.u32()?).map_err(|_overflow| bad_request())?;
         self.rest.split_off(..len).ok_or_else(bad_request)
     }
 
-    fn finish(self) -> Outcome<()> {
+    pub(crate) fn finish(self) -> Outcome<()> {
         if self.rest.is_empty() {
             Ok(())
         } else {
@@ -89,15 +141,15 @@ impl<'data> Cursor<'data> {
         crate::read_le(&mut self.rest, i64::from_le_bytes).ok_or_else(bad_request)
     }
 
-    const fn new(data: &'data [u8]) -> Self {
+    pub(crate) const fn new(data: &'data [u8]) -> Self {
         Self { rest: data }
     }
 
-    fn u32(&mut self) -> Outcome<u32> {
+    pub(crate) fn u32(&mut self) -> Outcome<u32> {
         crate::read_le(&mut self.rest, u32::from_le_bytes).ok_or_else(bad_request)
     }
 
-    #[cfg(feature = "tools")]
+    #[cfg(any(feature = "tools", feature = "parsers"))]
     fn u64(&mut self) -> Outcome<u64> {
         crate::read_le(&mut self.rest, u64::from_le_bytes).ok_or_else(bad_request)
     }
@@ -165,49 +217,19 @@ pub(crate) fn create(request: &[u8]) -> Outcome<ZipCreateOutput> {
     }
 }
 
-#[cfg(feature = "tools")]
+#[cfg(feature = "parsers")]
+pub(crate) fn archive_request(mut cursor: Cursor<'_>) -> Outcome<(&[u8], ZipLimits)> {
+    archive_request!(cursor, bytes, limits);
+    Ok((bytes, limits))
+}
+
+#[cfg(any(feature = "tools", feature = "parsers"))]
 pub(crate) fn extract(request: &[u8]) -> Outcome<ZipExtractOutput> {
     let mut cursor = Cursor::new(request);
     if cursor.u32()? != ZIP_EXTRACT_MAGIC || cursor.u32()? != ZIP_EXTRACT_VERSION {
         return Err(bad_request());
     }
-    let flags = cursor.u32()?;
-    if flags & !EXTRACT_ALLOWED_FLAGS != 0 {
-        return Err(bad_request());
-    }
-    let max_entries = cursor.u32()?;
-    let max_path_bytes = cursor.u32()?;
-    let max_entry_uncompressed_bytes = cursor.u64()?;
-    let max_total_uncompressed_bytes = cursor.u64()?;
-    let max_compression_ratio = cursor.u64()?;
-    let compression_ratio_threshold_bytes = cursor.u64()?;
-    let zip_bytes = cursor.bytes()?;
-    cursor.finish()?;
-
-    let mut limits = ZipLimits::default();
-    if flags & EXTRACT_FLAG_MAX_ENTRIES != 0 {
-        limits.max_entries = usize::try_from(max_entries).map_err(|_overflow| bad_request())?;
-    }
-    if flags & EXTRACT_FLAG_MAX_ENTRY_BYTES != 0 {
-        limits.max_entry_uncompressed_bytes = max_entry_uncompressed_bytes;
-    }
-    if flags & EXTRACT_FLAG_MAX_TOTAL_BYTES != 0 {
-        limits.max_total_uncompressed_bytes = max_total_uncompressed_bytes;
-    }
-    if flags & EXTRACT_FLAG_MAX_RATIO != 0 {
-        limits.max_compression_ratio = (max_compression_ratio > 0).then_some(max_compression_ratio);
-    }
-    if flags & EXTRACT_FLAG_RATIO_THRESHOLD != 0 {
-        limits.compression_ratio_threshold_bytes = compression_ratio_threshold_bytes;
-    }
-    if flags & EXTRACT_FLAG_MAX_PATH_BYTES != 0 {
-        limits.max_path_bytes =
-            usize::try_from(max_path_bytes).map_err(|_overflow| bad_request())?;
-    }
-    if flags & EXTRACT_FLAG_REJECT_DUPLICATES != 0 {
-        limits.reject_duplicate_names = flags & EXTRACT_FLAG_REJECT_DUPLICATES_VALUE != 0;
-    }
-
+    archive_request!(cursor, zip_bytes, limits);
     let archive = match read_zip_with_limits(zip_bytes, limits) {
         Ok(opened) => opened,
         Err(error) => return Ok(ZipExtractOutput::ZipError(error)),

@@ -212,10 +212,14 @@ dependencies = [
  "signature-kit-cms",
  "signature-kit-compose",
  "signature-kit-crypto",
+ "signature-kit-csv",
  "signature-kit-der",
+ "signature-kit-docx",
  "signature-kit-pdf-core",
  "signature-kit-pkcs12",
+ "signature-kit-rtf",
  "signature-kit-x509",
+ "signature-kit-xlsx",
  "signature-kit-zip",
 ]
 

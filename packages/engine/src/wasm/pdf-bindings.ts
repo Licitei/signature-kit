@@ -1,3 +1,5 @@
+import { decodeZipCreate, zipCreateRequest } from "./zip.js";
+import type { ZipCreateInputEntry } from "./zip.js";
 import { Effect, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";
 import type { A1Hash } from "../a1-certificate.js";
@@ -28,6 +30,7 @@ import {
 import { maxUint32 } from "./integers.js";
 import type { PdfSigningExports } from "./abi.js";
 import type {
+  ParsersError,
   PdfCoreValidationData,
   PdfCoreFindText,
   PdfCoreFindTextOptions,
@@ -43,7 +46,6 @@ import type {
   PdfCoreSchemaName,
   PdfCoreSignatureAnalysis,
   PdfCoreSignatureReport,
-  ZipCompressionMode,
   ZipCreateOptions,
   ZipErrorCode,
 } from "./config.js";
@@ -97,12 +99,6 @@ export type PdfCoreSigningSession = {
     appendix: Uint8Array,
     use: (session: PdfCoreSigningVerificationSession) => Effect.Effect<A, E>,
   ) => Effect.Effect<Option.Option<A>, PdfCoreError | E>;
-};
-
-type ZipCreateInputEntry = {
-  readonly name: string;
-  readonly parts: ReadonlyArray<Uint8Array>;
-  readonly compression?: ZipCompressionMode | undefined;
 };
 
 export type SigningPdfCoreService = {
@@ -197,17 +193,6 @@ const IMAGE_FLOATS = 4;
 const SIGNATURES_MAGIC = 0x4753_4450;
 
 const SIGNATURES_VERSION = 2;
-
-const CREATE_FLAG_TIMESTAMP = 1;
-const CREATE_FLAG_FORCE_ZIP64 = 2;
-const ZIP_CREATE_MAGIC = 0x5a43_4450;
-
-const ZIP_CREATE_VERSION = 1;
-
-const ZIP_COMPRESSION_MODES = { auto: 0, store: 1, deflate: 2 } satisfies Record<
-  ZipCompressionMode,
-  number
->;
 
 const isZipErrorCode = Schema.is(ZipErrorCodeSchema);
 
@@ -1543,38 +1528,44 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       );
     });
 
-    const decodeZipError = (
+    const zipFailure =
+      (operation: PdfCoreOperation) =>
+      ({ code, reason }: ParsersError) =>
+        isZipErrorCode(code)
+          ? new PdfCoreError({
+              code: zipErrorPdfCode(code),
+              operation,
+              zipCode: code,
+              ...(reason === undefined ? {} : { reason }),
+            })
+          : unsupportedFormat(operation);
+
+    const runZip = <A>(
       operation: PdfCoreOperation,
-      block: ResultBlock,
-      at: number,
-    ): Effect.Effect<never, PdfCoreError> => {
-      const view = new DataView(block.memory, block.pointer, block.length);
-      if (at + 4 > block.length) return Effect.fail(unsupportedFormat(operation));
-      const codeLen = view.getUint32(at, true);
-      const codeEnd = at + 4 + codeLen;
-      if (codeEnd + 4 > block.length) return Effect.fail(unsupportedFormat(operation));
-      const rawCode = utf8.decode(new Uint8Array(block.memory, block.pointer + at + 4, codeLen));
-      const msgLen = view.getUint32(codeEnd, true);
-      const msgEnd = codeEnd + 4 + msgLen;
-      if (msgEnd > block.length) return Effect.fail(unsupportedFormat(operation));
-      const reason = utf8.decode(new Uint8Array(block.memory, block.pointer + codeEnd + 4, msgLen));
-      return isZipErrorCode(rawCode)
-        ? Effect.fail(
-            new PdfCoreError({
-              code: zipErrorPdfCode(rawCode),
-              operation,
-              zipCode: rawCode,
-              reason,
-            }),
-          )
-        : Effect.fail(
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.wasmLoadFailed,
-              operation,
-              reason,
-            }),
-          );
-    };
+      entry: (pointer: number, length: number) => number,
+      { totalLength, write }: ReturnType<typeof zipCreateRequest>,
+      decode: (payload: Uint8Array) => Effect.Effect<A, ParsersError>,
+    ) =>
+      exclusive.withPermit(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const input = yield* allocate(operation, totalLength);
+            write(new Uint8Array(core.memory.buffer, input.pointer, totalLength));
+            const block = yield* resultBlock(operation, () => entry(input.pointer, totalLength));
+            return yield* decodeResult(block, (result) => {
+              const resultView = new DataView(result.memory, result.pointer, result.length);
+              if (resultView.getUint32(4, true) !== STATUS_OK) return failStatus(operation, result);
+              return decode(
+                new Uint8Array(
+                  result.memory,
+                  result.pointer + RESULT_HEADER_BYTES,
+                  result.length - RESULT_HEADER_BYTES,
+                ),
+              ).pipe(Effect.mapError(zipFailure(operation)));
+            });
+          }),
+        ),
+      );
 
     const zipCreate = Effect.fn(PdfCoreOperationValue.zipCreate)(function* (
       entries: ReadonlyArray<ZipCreateInputEntry>,
@@ -1589,88 +1580,15 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
         core.pdf_core_zip_create,
         "The PDF core module does not export ZIP archive creation.",
       );
-      const prepared = entries.map((entry) => {
-        const nameBytes = utf8Encoder.encode(entry.name);
-        const dataLength = entry.parts.reduce((sum, part) => sum + part.byteLength, 0);
-        return {
-          nameBytes,
-          dataLength,
-          parts: entry.parts,
-          compression:
-            entry.compression === undefined ? 3 : ZIP_COMPRESSION_MODES[entry.compression],
-        };
-      });
-      const totalLength = prepared.reduce(
-        (sum, item) => sum + 12 + item.nameBytes.byteLength + item.dataLength,
-        28,
-      );
-      if (totalLength > maxUint32) {
+      const request = zipCreateRequest(entries, options);
+      if (request.totalLength > maxUint32) {
         return yield* new PdfCoreError({
           code: PdfCoreErrorCodeValue.limitExceeded,
           operation,
           reason: "The ZIP creation request exceeds the 32-bit size limit.",
         });
       }
-      return yield* exclusive.withPermit(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const input = yield* allocate(operation, totalLength);
-            const memoryBytes = new Uint8Array(core.memory.buffer, input.pointer, totalLength);
-            const view = new DataView(core.memory.buffer, input.pointer, totalLength);
-            const flags =
-              (options.timestamp === undefined ? 0 : CREATE_FLAG_TIMESTAMP) |
-              (options.forceZip64 === true ? CREATE_FLAG_FORCE_ZIP64 : 0);
-            view.setUint32(0, ZIP_CREATE_MAGIC, true);
-            view.setUint32(4, ZIP_CREATE_VERSION, true);
-            view.setUint32(8, flags, true);
-            view.setBigInt64(12, BigInt(options.timestamp ?? 0), true);
-            view.setUint32(20, ZIP_COMPRESSION_MODES[options.defaultCompression ?? "auto"], true);
-            view.setUint32(24, prepared.length, true);
-            let offset = 28;
-            for (const item of prepared) {
-              view.setUint32(offset, item.compression, true);
-              offset += 4;
-              view.setUint32(offset, item.nameBytes.byteLength, true);
-              offset += 4;
-              memoryBytes.set(item.nameBytes, offset);
-              offset += item.nameBytes.byteLength;
-              view.setUint32(offset, item.dataLength, true);
-              offset += 4;
-              for (const part of item.parts) {
-                memoryBytes.set(part, offset);
-                offset += part.byteLength;
-              }
-            }
-            const block = yield* resultBlock(operation, () => entryFn(input.pointer, totalLength));
-            return yield* decodeResult(block, (result) => {
-              const resultView = new DataView(result.memory, result.pointer, result.length);
-              if (resultView.getUint32(4, true) !== STATUS_OK) {
-                return failStatus(operation, result);
-              }
-              const base = RESULT_HEADER_BYTES;
-              if (
-                base + 12 > result.length ||
-                resultView.getUint32(base, true) !== ZIP_CREATE_MAGIC ||
-                resultView.getUint32(base + 4, true) !== ZIP_CREATE_VERSION
-              ) {
-                return Effect.fail(unsupportedFormat(operation));
-              }
-              const outcome = resultView.getUint32(base + 8, true);
-              if (outcome === 1) return decodeZipError(operation, result, base + 12);
-              if (outcome !== 0 || base + 16 > result.length) {
-                return Effect.fail(unsupportedFormat(operation));
-              }
-              const zipLen = resultView.getUint32(base + 12, true);
-              if (base + 16 + zipLen > result.length) {
-                return Effect.fail(unsupportedFormat(operation));
-              }
-              return Effect.sync(() =>
-                new Uint8Array(result.memory, result.pointer + base + 16, zipLen).slice(),
-              );
-            });
-          }),
-        ),
-      );
+      return yield* runZip(operation, entryFn, request, decodeZipCreate);
     });
 
     const service: SigningPdfCoreService = {
@@ -1689,7 +1607,6 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       service,
       collectCopySizes,
       core,
-      exclusive,
       requireExport,
       allocate,
       readBlock,
@@ -1699,7 +1616,7 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       payloadBytes,
       copyOut,
       failStatus,
-      decodeZipError,
+      runZip,
       invalidOptions,
       malformedResult,
       unsupportedFormat,

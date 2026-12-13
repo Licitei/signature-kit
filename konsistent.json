@@ -62,12 +62,14 @@
       "mustNot": {
         "importValuesFrom": [
           "@signature-kit/engine",
+          "@signature-kit/engine/a1-raw",
           "@signature-kit/engine/engine",
           "@signature-kit/engine/wasm/*",
           "@signature-kit/engine/telemetry"
         ],
         "importTypesFrom": [
           "@signature-kit/engine",
+          "@signature-kit/engine/a1-raw",
           "@signature-kit/engine/engine",
           "@signature-kit/engine/wasm/*",
           "@signature-kit/engine/telemetry"

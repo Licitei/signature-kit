@@ -40,6 +40,12 @@ while [[ $# -gt 0 ]]; do
       OUT="$OUT_DIR/compose-art.wasm"
       FEATURES=(--no-default-features --features art)
       ;;
+    --parsers)
+      OUT="$OUT_DIR/parsers.wasm"
+      FEATURES=(--no-default-features --features parsers)
+      OPT_LEVEL=z
+      WASM_OPT_LEVEL=-Oz
+      ;;
     --codecs)
       OUT="$OUT_DIR/codecs.wasm"
       FEATURES=(--no-default-features --features codecs)

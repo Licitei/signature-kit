@@ -13,6 +13,7 @@ const writeWorkspace = async (files: {
   readonly signingPayload?: string;
   readonly zip?: string;
   readonly codecs?: string;
+  readonly parsers?: string;
   readonly readme: string;
 }): Promise<string> => {
   const root = await mkdtemp(join(tmpdir(), "signature-kit-pdf-core-abi-"));
@@ -38,6 +39,13 @@ const writeWorkspace = async (files: {
     join(root, "packages/engine/src/wasm/codecs.ts"),
     files.codecs ?? "const HEADER_LEN = 8;\nconst STATUS_OK = 0;\n",
   );
+  await writeFile(join(root, "crates/wasm/src/zip_payload.rs"), "");
+  await writeFile(join(root, "crates/wasm/src/parsers.rs"), "const CELL_BOOL: u32 = 1;");
+  await writeFile(
+    join(root, "packages/engine/src/wasm/parsers.ts"),
+    files.parsers ?? "const CELL_BOOL = 1;",
+  );
+  await writeFile(join(root, "packages/engine/src/wasm/zip.ts"), "");
   await writeFile(join(root, "crates/pdf/src/edit.rs"), "const EDIT_VERSION: u32 = 1;\n");
   await writeFile(join(root, "packages/engine/src/wasm/pdf-core.ts"), files.decoder);
   await writeFile(
@@ -102,6 +110,7 @@ describe("pdf-core ABI lockstep", () => {
   it.each([
     ["a mismatched signing payload magic", { signingPayload: "const REQUEST_MAGIC = 12;" }],
     ["a different ZIP flag", { zip: "const CREATE_FLAG_TIMESTAMP: u32 = 1 << 2;" }],
+    ["a mismatched parser cell tag", { parsers: "const CELL_BOOL = 2;" }],
     ["an omitted codecs status", { codecs: "const HEADER_LEN = 8;" }],
     ["a different codecs header length", { codecs: "const HEADER_LEN = 12; const STATUS_OK = 0;" }],
     [

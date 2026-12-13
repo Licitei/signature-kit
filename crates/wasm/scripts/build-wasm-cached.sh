@@ -11,6 +11,7 @@ VARIANTS=(
   compose-full.wasm
   compose-art.wasm
   codecs.wasm
+  parsers.wasm
 )
 
 cd "$ROOT"
@@ -23,6 +24,7 @@ variant_flag() {
     compose.wasm) echo "--compose" ;;
     compose-full.wasm) echo "--compose-full" ;;
     compose-art.wasm) echo "--compose-art" ;;
+    parsers.wasm) echo "--parsers" ;;
     codecs.wasm) echo "--codecs" ;;
     *)
       echo "unknown wasm variant: $1" >&2
@@ -40,7 +42,7 @@ variant_inputs() {
     crates/wasm/scripts/build-wasm.sh \
     crates/wasm/scripts/build-wasm-cached.sh \
     crates/wasm/scripts/wasm-cache.sh
-  find crates/wasm/src -type f
+  find crates/wasm/src -type f ! -name parsers.rs
   case "$1" in
     signature-kit.wasm)
       printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/zip/Cargo.toml
@@ -53,6 +55,10 @@ variant_inputs() {
     compose.wasm|compose-full.wasm|compose-art.wasm)
       printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/compose/Cargo.toml
       find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/compose/src crates/compose/data -type f
+      ;;
+    parsers.wasm)
+      printf '%s\n' crates/wasm/src/parsers.rs crates/{csv,docx,flate,rtf,xlsx,xml,zip}/Cargo.toml
+      find crates/{csv,docx,flate,rtf,xlsx,xml,zip}/src -type f
       ;;
     codecs.wasm)
       printf '%s\n' crates/cms/Cargo.toml crates/crypto/Cargo.toml crates/der/Cargo.toml crates/pkcs12/Cargo.toml crates/x509/Cargo.toml

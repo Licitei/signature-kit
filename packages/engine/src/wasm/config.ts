@@ -351,6 +351,42 @@ export const ZipExtractedEntrySchema = Schema.Struct({
 });
 export type ZipExtractedEntry = (typeof ZipExtractedEntrySchema)["Type"];
 
+export const ParsersErrorCode = Schema.Literals([
+  "wasmLoadFailed",
+  "invalidOptions",
+  "invalidResult",
+  "limitExceeded",
+  "csv.DOCUMENT_TOO_LARGE",
+  "csv.INVALID_UTF8",
+  "csv.TOO_MANY_COLUMNS",
+  "csv.TOO_MANY_ROWS",
+  "docx.EMPTY_DOCUMENT",
+  "docx.INVALID_PACKAGE",
+  "docx.INVALID_XML",
+  "docx.MISSING_DOCUMENT_PART",
+  "rtf.DOCUMENT_TOO_LARGE",
+  "rtf.EMPTY_DOCUMENT",
+  "rtf.INVALID_HEADER",
+  "rtf.MAX_DEPTH_EXCEEDED",
+  "xlsx.EMPTY_WORKBOOK",
+  "xlsx.INVALID_PACKAGE",
+  "xlsx.INVALID_XML",
+  "xlsx.MISSING_WORKBOOK_PART",
+  ...ZipErrorCodeSchema.literals,
+]);
+
+export class ParsersError extends Schema.TaggedError<
+  ParsersError,
+  { readonly brand: unique symbol }
+>()("ParsersError", {
+  code: ParsersErrorCode,
+  reason: Schema.optional(Schema.String),
+}) {
+  get message(): string {
+    return this.reason ?? this.code;
+  }
+}
+
 export class PdfCoreError extends Schema.TaggedError<
   PdfCoreError,
   { readonly brand: unique symbol }

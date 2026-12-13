@@ -53,20 +53,42 @@ import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer, webCryptoLaye
 import { PdfSignatures, pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
 import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
 import { codecsLayer } from "@signature-kit/engine/wasm/codecs";
+import { openA1RawSigner } from "@signature-kit/engine/a1-raw";
+import { Parsers, parsersBytesLayer } from "@signature-kit/engine/wasm/parsers";
 import { pdfCoreLayer } from "@signature-kit/engine/wasm/pdf-core";
 
 const wasm = new URL(import.meta.resolve("@signature-kit/engine/signature-kit.wasm"));
 const compile = async (url) => WebAssembly.compile(await readFile(url));
+const parsers = parsersBytesLayer(await readFile(new URL(import.meta.resolve("@signature-kit/engine/parsers.wasm"))));
+await Effect.runPromise(Parsers.use(api => Effect.gen(function* () {
+  const csv = new TextEncoder().encode("a;b\\n1;2");
+  const zip = yield* api.zipCreate([{ name: "items.csv", parts: [csv] }]);
+  const [entry] = yield* api.zipExtract(zip);
+  assert.deepEqual((yield* api.parseCsv(entry.bytes)).rows, [["1", "2"]]);
+  console.log("parsed CSV from a ZIP using only parsers.wasm");
+})).pipe(Effect.provide(parsers)));
+const codecs = codecsLayer(Effect.promise(() => compile(new URL("codecs.wasm", wasm))));
+await assert.rejects(Effect.runPromise(Effect.service(A1Sessions).pipe(
+  Effect.provide(localRuntimeLayer({ a1Hash: "sha1" }).pipe(Layer.provide(Layer.merge(codecs, webCryptoLayer)))),
+)), { _tag: "SchemaError", message: /a1Hash/ });
 const runtime = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
   Layer.provideMerge(localRuntimeLayer()),
   Layer.provide([
     webCryptoLayer,
     pdfCoreLayer(await compile(wasm)),
-    codecsLayer(Effect.promise(() => compile(new URL("codecs.wasm", wasm)))),
+    codecs,
   ]),
 );
 const pfx = await readFile(${JSON.stringify(join(root, "tooling/testing/fixtures/local/ecpf.p12"))});
+await Effect.runPromise(Effect.gen(function* () {
+  const signer = yield* openA1RawSigner({ pfx, password: Redacted.make("changeit"), hashes: ["sha1","sha256"] });
+  const content = new TextEncoder().encode("<SignedInfo/>");
+  for (const hash of ["sha1","sha256"]) {
+    assert.equal(yield* signer.verify(content, yield* signer.sign(content, hash), hash), true);
+  }
+  console.log("verified raw A1 signatures from the packed engine");
+}).pipe(Effect.provide(Layer.merge(codecs, webCryptoLayer))));
 const pdf = await readFile(${JSON.stringify(join(root, "crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"))});
 await Effect.runPromise(Effect.gen(function* () {
   const documents = yield* Documents;
@@ -168,6 +190,7 @@ ${name === "engine" ? signingProbe : ""}`,
     "compose-full.wasm",
     "compose-art.wasm",
     "codecs.wasm",
+    "parsers.wasm",
   ]) {
     const bytes = yield* Effect.promise(() => readFile(join(wasm, file)));
     yield* Effect.promise(() => WebAssembly.compile(bytes));
