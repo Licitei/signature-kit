@@ -123,7 +123,7 @@ impl VisionState {
             .iter()
             .any(|layer| layer.op == crate::LayerOp::UpsampleBilinear2xAdd)
         {
-            (0.48, 1.4, 0.25)
+            (0.42, 1.48, 0.25)
         } else {
             (0.6, 1.35, 0.4)
         };

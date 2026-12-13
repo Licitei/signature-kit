@@ -79,8 +79,8 @@ test("canonical models share one arena across load, run, release and reload", as
   assert.equal(detect(), -5);
   assert.equal(abi.vision_free(replacement), 0);
   assert.equal(abi.vision_result_len(), 0);
-  const apex = await load("det_apex_v3");
-  const latin = await load("rec_apex_v5");
+  const apex = await load("det_apex_v3b");
+  const latin = await load("rec_apex_v6");
   const shadow = gray.map((value, i) => (value * (45000 + (i % 960) * 43)) / 100000);
   new Uint8Array(abi.memory.buffer, g, shadow.length).set(shadow);
   const recognize = () => {

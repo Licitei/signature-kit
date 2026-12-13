@@ -73,6 +73,8 @@ The worker keeps the private key non-extractable and closes when the call finish
 
 The Cargo workspace under `crates/` contains the zero-dependency Rust engines (`pdf`, `compose`, `font`, `flate`, `crypto`, `der`, `x509`, `cms`, `pkcs12`, `zip`, `vision`, and format readers) and the WebAssembly C ABI in `crates/wasm`.
 
+- [sk-vision on Hugging Face](https://huggingface.co/Licitei/sk-vision) provides Apache-2.0 OCR and page analysis models.
+
 See [docs/v2/ARCHITECTURE.md](docs/v2/ARCHITECTURE.md) for the prepare, preview, confirm, and verification contracts.
 
 ## Development
