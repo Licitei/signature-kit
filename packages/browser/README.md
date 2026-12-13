@@ -69,8 +69,17 @@ rotation. The viewport matrix maps PDF user space to the canvas backing store.
 `[x0, y0, x1, y1]`. Apply any CSS scaling separately when positioning HTML
 over the canvas.
 
-`LocalClient.renderPage` is also available directly. It returns row-major RGBA
-pixels with an opaque white page background and transfers the buffer over RPC.
+`LocalClient.renderPage` transfers an `ImageBitmap` with an opaque white page
+background. Call `bitmap.close()` after drawing it. `paintPage` handles cleanup
+even if the canvas is unavailable. Both return `diagnostics`. Check `truncated`,
+`substitutedImages` and `unsupportedFeatures` before relying on a preview.
+
+Use `client.readPage({ handle, pageIndex })` to get positioned runs, links and text
+quality diagnostics. Append `textLayer(page, { zoom })`, `highlightLayer(searchPage(page,
+{ zoom }, query))` and `linkLayer(page, { zoom }, goToPage)` to a positioned container
+over the canvas. Zoom is in CSS pixels per point. Search is case insensitive within
+each run and estimates character widths from the run bounds. Internal navigation
+uses zero-based page indexes. Only HTTP and HTTPS links open external tabs.
 A raster may have up to 8,192 pixels on an edge and 16,777,216 pixels total.
 `renderTooLarge` lets callers retry at a smaller scale.
 
@@ -199,8 +208,12 @@ sign. It compiles `signature-kit-signing.wasm` in the background and shares the
 module with its signing helpers. The module composes vector signature badges and
 subsets their fonts. The same `LocalRpcs` protocol covers documents, inspection,
 A1 sessions, signature fields, preparation, confirmation, batches, and telemetry.
-The signing-only worker returns `operationUnavailable` for `composePdf`,
-`renderPage`, `optimizePdf`, `transformPdf`, `splitPdf`, `verifyPdf`, `comparePdf`, and `validatePdf`.
+The `Hello` handshake exposes optional RPC names in `client.capabilities`, for
+example `client.capabilities.includes("PdfReadPage")`. The signing-only worker
+advertises an empty list and returns `operationUnavailable` for tools. The full
+worker also exposes `mergePdfs`, `redactPdf`, `sanitizePdf`, `decryptPdf` and
+`optimizePdfToTarget`. Each writes a new revision. Pass a Redacted password to
+`decryptPdf` and release output handles after use.
 
 ```ts
 import SigningWorker from "@signature-kit/browser/signing-worker?worker";

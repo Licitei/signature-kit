@@ -27,6 +27,7 @@ export type PdfCorePageImage = {
   readonly width: number;
   readonly height: number;
   readonly image: Blob;
+  readonly diagnostics: PdfCoreDisplayList["diagnostics"];
 };
 export const DisplayListImageCacheOptionsSchema = Schema.Struct({
   maxEntries: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -433,7 +434,7 @@ export const paintDisplayList = (
   list: PdfCoreDisplayList,
   images: PdfCoreDisplayListImages,
   scale: number = list.scale,
-): Effect.Effect<void, PdfCoreError> =>
+): Effect.Effect<PdfCoreDisplayList["diagnostics"], PdfCoreError> =>
   Effect.try({
     try: () => paintOps(context, list, images, scale),
     catch: () =>
@@ -443,16 +444,14 @@ export const paintDisplayList = (
         reason: "The page display list could not be painted.",
       }),
   }).pipe(
-    Effect.flatMap((complete) =>
-      complete
-        ? Effect.void
-        : Effect.fail(
-            new PdfCoreError({
-              code: PdfCoreErrorCodeValue.paintFailed,
-              operation: PdfCoreOperationValue.paint,
-              reason: "The page display list is malformed.",
-            }),
-          ),
+    Effect.filterOrFail(
+      (diagnostics) => diagnostics !== undefined,
+      () =>
+        new PdfCoreError({
+          code: PdfCoreErrorCodeValue.paintFailed,
+          operation: PdfCoreOperationValue.paint,
+          reason: "The page display list is malformed.",
+        }),
     ),
   );
 
@@ -461,7 +460,8 @@ const paintOps = (
   list: PdfCoreDisplayList,
   images: PdfCoreDisplayListImages,
   scale: number,
-): boolean => {
+): PdfCoreDisplayList["diagnostics"] | undefined => {
+  let substitutedImages = list.diagnostics.substitutedImages;
   const base = displayListViewport(list, scale).transform;
   const reader = new OpReader(list.ops);
   const glyphs = new Map<number, Path2D>();
@@ -695,7 +695,10 @@ const paintOps = (
       case OP_IMAGE: {
         const image = reader.image();
         const source = images.get(image.blob);
-        if (source === undefined) break;
+        if (source === undefined) {
+          substitutedImages += 1;
+          break;
+        }
         applyTransform();
         context.save();
         context.globalAlpha *= image.alpha / 255;
@@ -742,10 +745,10 @@ const paintOps = (
         state.strokePattern = reader.gradient(true);
         break;
       default:
-        return false;
+        return undefined;
     }
   }
-  return !reader.failed;
+  return reader.failed ? undefined : { ...list.diagnostics, substitutedImages };
 };
 
 const objectTag = (value: unknown) => Object.prototype.toString.call(value);
@@ -1145,7 +1148,7 @@ export const renderDisplayListImage = (
     }
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, viewport.width, viewport.height);
-    yield* paintDisplayList(context, list, images, scale);
+    const diagnostics = yield* paintDisplayList(context, list, images, scale);
     const type = options.type ?? PDF_CORE_DEFAULT_PAGE_IMAGE_TYPE;
     const image = yield* Effect.tryPromise({
       try: () =>
@@ -1164,5 +1167,6 @@ export const renderDisplayListImage = (
       width: viewport.width,
       height: viewport.height,
       image,
+      diagnostics,
     };
   }).pipe(Effect.scoped);

@@ -141,6 +141,8 @@ export const fontsFor = Effect.fn("fontsFor")(function* (
       page.footer,
       page.body,
       page.background,
+      page.book?.rectoHeader,
+      page.book?.versoHeader,
       page.firstPage?.header,
       page.firstPage?.footer,
       page.firstPage?.background,

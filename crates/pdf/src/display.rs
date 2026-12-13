@@ -189,6 +189,9 @@ pub struct DisplayList {
     pub blob_bytes: usize,
     pub blobs: Vec<Vec<u8>>,
     pub ops: Vec<u8>,
+    pub substituted_images: u32,
+    pub truncated: bool,
+    pub unsupported_features: u32,
 }
 
 impl DisplayList {

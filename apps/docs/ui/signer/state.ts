@@ -43,7 +43,11 @@ export type SignerMode = typeof SignerMode.Type;
 export const DropTarget = Schema.Literals(["certificate", "documents", "logo"]);
 export type DropTarget = typeof DropTarget.Type;
 
-export const PageView = Schema.Struct({ image: Schema.String, viewport: PdfViewport });
+export const PageView = Schema.Struct({
+  image: Schema.String,
+  viewport: PdfViewport,
+  incomplete: Schema.Boolean,
+});
 export type PageView = typeof PageView.Type;
 
 export const SnapTarget = Schema.Literals(["zone", "signatureLine", "label", "line"]);
@@ -90,6 +94,7 @@ export const Preview = Schema.Struct({
   preparationId: PreparationId,
   page: Schema.Int,
   image: Schema.String,
+  incomplete: Schema.Boolean,
 });
 export type Preview = typeof Preview.Type;
 

@@ -190,12 +190,9 @@ describe("placement geometry", () => {
       const target = page(x, y, width, height, turns);
       const box = inner(target, a, b, c, d);
       const { transform } = displayListViewport({
-        pageIndex: 0,
         view: target.cropBox,
         rotate: target.rotate,
         scale: zoom,
-        ops: new Uint8Array(),
-        blobs: [],
       });
       const corners = [
         apply(transform, box[0], box[1]),

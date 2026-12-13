@@ -48,7 +48,27 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
 import type { Effect } from "effect";
 
+export const ToolMethod = Schema.Literals([
+  "ZipExtract",
+  "PdfOptimize",
+  "PdfTransform",
+  "PdfSplit",
+  "PdfCompose",
+  "PdfRenderPage",
+  "PdfVerify",
+  "PdfValidate",
+  "PdfCompare",
+  "PdfReadPage",
+  "PdfMerge",
+  "PdfRedact",
+  "PdfSanitize",
+  "PdfDecrypt",
+  "PdfOptimizeToTarget",
+]);
+export type ToolMethod = typeof ToolMethod.Type;
+
 export const RpcMethod = Schema.Literals([
+  ...ToolMethod.literals,
   "Hello",
   "Prewarm",
   "DocumentsOpen",
@@ -56,13 +76,7 @@ export const RpcMethod = Schema.Literals([
   "DocumentsExportZip",
   "DocumentsDigest",
   "DocumentsRelease",
-  "ZipExtract",
   "PdfInspect",
-  "PdfOptimize",
-  "PdfTransform",
-  "PdfSplit",
-  "PdfCompose",
-  "PdfRenderPage",
   "A1Open",
   "A1Close",
   "PdfSignatureFields",
@@ -70,11 +84,8 @@ export const RpcMethod = Schema.Literals([
   "PdfPrepare",
   "PdfConfirm",
   "PdfRelease",
-  "PdfVerify",
-  "PdfValidate",
   "PdfAddSignatureFields",
   "PdfPlacementContext",
-  "PdfCompare",
   "BatchPrepare",
   "BatchConfirm",
   "BatchCancel",
@@ -205,7 +216,7 @@ export class LocalTelemetry extends Context.Service<
   }
 >()("@signature-kit/engine/LocalTelemetry") {}
 
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -807,7 +818,12 @@ const Version = Schema.Int.check(Schema.isGreaterThan(0));
 export const SigningRpcs = RpcGroup.make(
   Rpc.make("Hello", {
     payload: { version: Version },
-    success: Schema.Struct({ instanceId: InstanceId, version: Version, telemetry: Schema.Boolean }),
+    success: Schema.Struct({
+      instanceId: InstanceId,
+      version: Version,
+      telemetry: Schema.Boolean,
+      capabilities: Schema.Array(ToolMethod),
+    }),
     error: LocalError,
   }),
   Rpc.make("DocumentsOpen", {

@@ -149,6 +149,12 @@ const Control = Schema.Struct({
   kind: Schema.Literals(["hardBreak", "softBreak", "pageNumber", "totalPages"]),
   style: Schema.optional(TextStyleSchema),
 });
+const MarkLevel = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }));
+const RunningHead = Schema.Struct({
+  kind: Schema.Literal("runningHead"),
+  level: MarkLevel,
+  style: Schema.optional(TextStyleSchema),
+});
 const PageReference = Schema.Struct({
   kind: Schema.Literal("pageRef"),
   target: AnchorId,
@@ -165,7 +171,15 @@ const Footnote = Schema.Struct({
   content: Schema.Array(FootnoteText).check(Schema.isMinLength(1)),
   style: Schema.optional(TextStyleSchema),
 });
-export const Inline = Schema.Union([Schema.String, Span, Control, PageReference, Leader, Footnote]);
+export const Inline = Schema.Union([
+  Schema.String,
+  Span,
+  Control,
+  RunningHead,
+  PageReference,
+  Leader,
+  Footnote,
+]);
 export type Inline = typeof Inline.Type;
 
 const Point = Schema.Tuple([Measure, Measure]);
@@ -575,7 +589,7 @@ const Leaf = Schema.Union([
     ...StyleField,
     kind: Schema.Literal("mark"),
     id: AnchorId,
-    level: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }))),
+    level: Schema.optional(MarkLevel),
     title: Schema.optional(Printable),
   }),
   Schema.Struct({
@@ -697,7 +711,19 @@ export const PrintSafeSchema = Schema.Struct({
 });
 export type PrintSafe = typeof PrintSafeSchema.Type;
 
+export const BookMasterSchema = Schema.Struct({
+  binding: Schema.optional(Schema.Literals(["left", "right"])),
+  inside: Measure,
+  outside: Measure,
+  pageBreak: Schema.optional(Schema.Literals(["any", "odd", "even"])),
+  rectoHeader: Schema.optional(NodeSchema),
+  versoHeader: Schema.optional(NodeSchema),
+  suppressOpenerHeader: Schema.optional(Schema.Boolean),
+});
+export type BookMaster = typeof BookMasterSchema.Type;
+
 export const PageSchema = Schema.Struct({
+  book: Schema.optional(BookMasterSchema),
   background: Schema.optional(NodeSchema),
   body: NodeSchema,
   firstPage: Schema.optional(FirstPageSchema),

@@ -298,10 +298,14 @@ export const makeComposeRuntime = (
   load: Effect.Effect<WebAssembly.Instance, ComposeError>,
   loadFull: Effect.Effect<WebAssembly.Instance, ComposeError>,
   loadArt: Effect.Effect<WebAssembly.Instance, ComposeError>,
-  readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
-  regularFont: BundledFontSpec,
-  extraFonts: ReadonlyArray<BundledFontSpec>,
-  mode: "file" | "browser" | "signing",
+  ...source:
+    | [
+        readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
+        regularFont: BundledFontSpec,
+        extraFonts: ReadonlyArray<BundledFontSpec>,
+        mode: "file" | "browser" | "signing",
+      ]
+    | []
 ) =>
   Layer.effect(
     ComposeRuntime,
@@ -309,30 +313,35 @@ export const makeComposeRuntime = (
       const digest = yield* Digest.Digest;
       const defaultBytes = new WeakSet<Uint8Array>();
       const assetHashes = new WeakMap<Uint8Array, AssetHashEntry>();
-      const readFace = ({ url, ...face }: BundledFontSpec) =>
-        readFont(url).pipe(
-          Effect.map((bytes) => {
-            defaultBytes.add(bytes);
-            return { ...face, bytes, family: "Plex Sans" };
-          }),
+      let badgeFonts: ComposeRuntimeService["fonts"] = Effect.succeed([]);
+      let fonts = badgeFonts;
+      if (source.length !== 0) {
+        const [readFont, regularFont, extraFonts, mode] = source;
+        const readFace = ({ url, ...face }: BundledFontSpec) =>
+          readFont(url).pipe(
+            Effect.map((bytes) => {
+              defaultBytes.add(bytes);
+              return { ...face, bytes, family: "Plex Sans" };
+            }),
+          );
+        badgeFonts = yield* Effect.cachedWithTTL(
+          readFace(regularFont).pipe(Effect.map((face) => [face])),
+          (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
         );
-      const badgeFonts = yield* Effect.cachedWithTTL(
-        readFace(regularFont).pipe(Effect.map((face) => [face])),
-        (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-      );
-      if (mode !== "file") yield* badgeFonts.pipe(Effect.ignore, Effect.forkScoped);
-      const fonts =
-        mode === "signing"
-          ? badgeFonts
-          : yield* Effect.cached(
-              Effect.all([
-                badgeFonts,
-                Effect.forEach(extraFonts, readFace, { concurrency: "unbounded" }),
-              ]).pipe(Effect.map(([badge, others]) => [...badge, ...others])),
-            );
+        if (mode !== "file") yield* badgeFonts.pipe(Effect.ignore, Effect.forkScoped);
+        fonts =
+          mode === "signing"
+            ? badgeFonts
+            : yield* Effect.cached(
+                Effect.all([
+                  badgeFonts,
+                  Effect.forEach(extraFonts, readFace, { concurrency: "unbounded" }),
+                ]).pipe(Effect.map(([badge, others]) => [...badge, ...others])),
+              );
+      }
       const base = yield* engineOf(load);
-      const full = yield* engineOf(loadFull);
-      const art = yield* engineOf(loadArt);
+      const full = loadFull === load ? base : yield* engineOf(loadFull);
+      const art = loadArt === load ? base : yield* engineOf(loadArt);
       const permit = yield* Semaphore.make(1);
       return ComposeRuntime.of({
         fonts,

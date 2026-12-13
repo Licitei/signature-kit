@@ -72,7 +72,9 @@ use signature_kit_pdf_core::revision::{Analysis, DocumentRevisions, Report, revi
 use signature_kit_pdf_core::table::Table;
 use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSearch, find_text};
 #[cfg(feature = "tools")]
-use signature_kit_pdf_core::transform::{PageRange, SplitDocument, from_payload, split_payload};
+use signature_kit_pdf_core::transform::{
+    Options, PageRange, SplitDocument, from_payload, split_payload,
+};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::write::{Packing, Widgets, create, merge};
 #[cfg(feature = "tools")]
@@ -132,11 +134,11 @@ const DIAGNOSTICS_VERSION: u32 = 1;
 #[cfg(feature = "tools")]
 const RENDER_MAGIC: u32 = 0x4C52_4450;
 #[cfg(feature = "tools")]
-const RENDER_VERSION: u32 = 1;
+const RENDER_VERSION: u32 = 2;
 #[cfg(feature = "tools")]
 const RENDER_HEADER_LEN: usize = 16;
 #[cfg(feature = "tools")]
-const RENDER_PAGE_HEADER_LEN: usize = 56;
+const RENDER_PAGE_HEADER_LEN: usize = 64;
 const ALIGNMENT: usize = 8;
 const SIGNATURES_MAGIC: u32 = 0x4753_4450;
 const SIGNATURES_VERSION: u32 = 2;
@@ -158,6 +160,8 @@ const DOCUMENT_ANNOTATION_RECORD_LEN: usize = 72;
 const MERGE_DROP_WIDGETS: u32 = 1;
 #[cfg(feature = "tools")]
 const MERGE_OBJECT_STREAMS: u32 = 2;
+#[cfg(feature = "tools")]
+const MERGE_INVALIDATE_SIGNATURES: u32 = 4;
 #[cfg(feature = "tools")]
 const ALL_PAGES: u32 = u32::MAX;
 #[cfg(feature = "tools")]
@@ -850,7 +854,9 @@ fn encode_render(pages: &[RenderedPage]) -> Outcome<Writer> {
         out.u32(len32(page.list.blobs.len())?);
         out.boxed(&page.view);
         out.u32(0);
-        out.u32(0);
+        out.u32(u32::from(page.list.truncated));
+        out.u32(page.list.substituted_images);
+        out.u32(page.list.unsupported_features);
         out.bytes(&page.list.ops);
         out.align();
         let mut cursor = 0_usize;
@@ -2470,7 +2476,16 @@ pub(crate) unsafe extern "C" fn pdf_core_merge(
         } else {
             Widgets::Drop
         };
-        let output = merge(&sources, &selections, widgets, layout, &Limits::default())?;
+        let output = merge(
+            &sources,
+            &selections,
+            widgets,
+            layout,
+            &Options {
+                invalidate_signatures: flags & MERGE_INVALIDATE_SIGNATURES != 0,
+            },
+            &Limits::default(),
+        )?;
         bytes_result(&output)
     }))
 }

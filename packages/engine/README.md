@@ -51,6 +51,8 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 
 ## Parse documents and ZIP archives
 
+For precompiled WebAssembly modules, import `parsersModuleLayer`, `codecsModuleLayer` and `composeModuleLayer` from the corresponding `@signature-kit/engine/wasm/parsers`, `/wasm/codecs` and `/wasm/compose` entry points. Each accepts a single `WebAssembly.Module`. Composition uses the supplied engine for all features, so use the full or art module when needed and supply the regular font in `options.fonts` with the theme's family name (default `Plex Sans`). These layers perform no file or network reads.
+
 Use `parsersBrowserLayer` in a worker, `parsersFileLayer` with the Effect file system and path services, or `parsersBytesLayer(bytes)` with a bundled module. All six methods use only `parsers.wasm`. They return Effects with typed `ParsersError` failures.
 
 ```ts
@@ -249,6 +251,8 @@ Plex Sans is built in. `@signature-kit/engine/fonts` adds `Plex Serif`, `Plex Mo
 Unknown node types fall back to their children.
 
 ### Documents in Effect UI
+
+Set `page.book` to a `BookMaster` with `inside` and `outside` margins. Choose `binding` (`left` or `right`), `pageBreak` (`any`, `odd` or `even`), `rectoHeader` and `versoHeader`. Use `suppressOpenerHeader` to omit the first header of a section. A `{ kind: "runningHead", level: 1 }` inline displays the current level-one title. Effect UI exposes `h.page.book(master)` and `h.runningHead.level(1)`.
 
 `@signature-kit/engine/pdf-ui` is an Effect UI vocabulary for PDF documents. Write a component with `component(...)`: `h.document`, `h.page`, `h.header`, `h.footer`, `h.view`, `h.row`, `h.text`, `h.span`, `h.link`, `h.list`/`h.item`, `h.table`/`h.thead`, `h.image`, `h.rule`, `h.pageNumber`, `h.totalPages`, `h.signature`, `h.anchor` and `h.fragment` (compose nodes, such as rich text) mirror the compose IR. `composeView(component, props, options)` prerenders the component with Effect UI's renderer, lowers the element tree to the Schema-validated IR, loads the fonts the document uses, and writes the PDF with the Rust/WASM engine.
 
@@ -550,6 +554,8 @@ PNG input is bounded to 16 MiB, 16 Mi pixels, 64 MiB of decoded scanlines and 4,
 
 `merge(sources, options)` copies pages into a new document: each source may select `pageIndexes`; inherited boxes, rotation, and resources are materialized, references to pages that are not copied become `null`, and `dropWidgets` removes widget annotations. `deflate(bytes)` returns a zlib stream.
 
+Page transforms retain the catalog's `/AF` and `/Names` entries, including embedded files. Merging copies compatible catalog entries and rejects conflicts with `pdfCore.UNSUPPORTED_FEATURE`. Merging or rewriting a signed PDF requires `invalidateSignatures: true`. Incremental edits keep the signed bytes.
+
 ## Optimizing PDFs
 
 `optimize(pdf, options)` performs a full rewrite for size reduction. It is lossless unless `jpegQuality` or `maxImageDpi` is set. It decodes Flate and uncompressed streams once, recompresses them with the in-house zlib encoder only when the result is smaller, deduplicates byte-identical streams and objects by content hash, rewrites references, drops unreachable objects, and writes object streams plus a cross-reference stream. JPX, JBIG2, and CCITT image data is always copied without re-encoding. DCT (JPEG) data is copied as well unless `jpegQuality` or `maxImageDpi` selects it for transcoding or downsampling, as described below.
@@ -576,10 +582,10 @@ The result is `{ bytes, stats }`. Stats include input/output bytes, object and s
 import { renderDisplayListImage } from "@signature-kit/browser/canvas";
 
 const lists = yield * core.renderPages(pdf, { pageIndexes: [0], scale: 150 / 72 });
-const thumbnail = yield * renderDisplayListImage(lists[0]); // { pageIndex, width, height, image: Blob }
+const thumbnail = yield * renderDisplayListImage(lists[0]); // { pageIndex, width, height, diagnostics, image: Blob }
 ```
 
-`scale` is device pixels per PDF point (default `150 / 72`, i.e. 150 DPI). Each display list carries `pageIndex`, `view` (crop box clipped to the media box), `rotate`, `scale`, the `ops` bytes, and `blobs`. `scale` also bounds image work: images larger than their device footprint are box-filtered down in Rust before they cross the wasm boundary. `renderDisplayListImage(list, { scale, type, quality })` paints into an `OffscreenCanvas` on a white background and encodes a `Blob` (`type` is `image/png` by default, or `image/jpeg` / `image/webp` with an optional `quality`); a page whose canvas would exceed 16 384 px per side or 16 384² px in area is painted at the largest scale that fits, so `width`/`height` report the clamped size. `paintDisplayList(context, list, images, scale)` returns an `Effect` that paints into any 2D context and fails with `pdfCore.PAINT_FAILED` when the display list is malformed (truncated operands, unknown opcodes or path verbs) or the canvas rejects an operation. `prepareDisplayListImages(list)` decodes the page images into a map keyed by blob index; it requires a `Scope`, and every `ImageBitmap` it creates is closed when that scope closes (including when a later image fails).
+`scale` is device pixels per PDF point (default `150 / 72`, i.e. 150 DPI). Each display list carries `pageIndex`, `view` (crop box clipped to the media box), `rotate`, `scale`, the `ops` bytes, `blobs` and `diagnostics`. Check `truncated`, `substitutedImages` and `unsupportedFeatures` before using a preview. Canvas painting also reports image failures from the browser decoder. `scale` also bounds image work: images larger than their device footprint are box-filtered down in Rust before they cross the wasm boundary. `renderDisplayListImage(list, { scale, type, quality })` paints into an `OffscreenCanvas` on a white background and encodes a `Blob` (`type` is `image/png` by default, or `image/jpeg` / `image/webp` with an optional `quality`); a page whose canvas would exceed 16 384 px per side or 16 384² px in area is painted at the largest scale that fits, so `width`/`height` report the clamped size. `paintDisplayList(context, list, images, scale)` returns an `Effect` that paints into any 2D context and fails with `pdfCore.PAINT_FAILED` when the display list is malformed (truncated operands, unknown opcodes or path verbs) or the canvas rejects an operation. `prepareDisplayListImages(list)` decodes the page images into a map keyed by blob index; it requires a `Scope`, and every `ImageBitmap` it creates is closed when that scope closes (including when a later image fails).
 
 PNG stays the default encoding: on 60 pages of five public tenders at 150 DPI in Chromium, PNG took 38 ms per page, JPEG (quality 0.92) 35 ms per page but lossy (a mean error of 3 levels on ink pixels), and WebP (quality 0.92) 376 ms per page. Images are drawn with smoothing only when they are downscaled or carry `/Interpolate true`, so upscaled 1-bit scans, QR codes and barcodes stay crisp.
 
@@ -843,7 +849,7 @@ The module exports `memory` and the functions below. The caller owns input and r
 | `pdf_core_revision_complete(pdf_ptr, pdf_len, end) -> u32`                                               | `1` when the first `end` bytes are a complete revision, else `0`.                                                |
 | `pdf_core_document(pdf_ptr, pdf_len, flags, pages_ptr, pages_len, prefix_ptr, prefix_len) -> result_ptr` | Document description; `flags` bit 2 selects annotation pages.                                                    |
 | `pdf_core_edit(pdf_ptr, pdf_len, ops_ptr, ops_len) -> result_ptr`                                        | Applies an edit payload; the result payload is the new PDF.                                                      |
-| `pdf_core_merge(payload_ptr, payload_len, flags) -> result_ptr`                                          | Merges sources; `flags` bit 0 drops widgets, bit 1 packs object streams.                                         |
+| `pdf_core_merge(payload_ptr, payload_len, flags) -> result_ptr`                                          | Merges sources; `flags` bit 0 drops widgets, bit 1 packs object streams, bit 2 allows signature invalidation.    |
 | `pdf_core_deflate(data_ptr, data_len) -> result_ptr`                                                     | The result payload is a zlib stream.                                                                             |
 | `pdf_core_create(sizes_ptr, sizes_len) -> result_ptr`                                                    | `sizes_len` `f64` values, width and height per page; the payload is the new PDF.                                 |
 | `pdf_core_font_metrics(name_ptr, name_len) -> result_ptr`                                                | Standard-14 font metrics; see the font metrics payload.                                                          |
@@ -915,7 +921,7 @@ Little-endian: `magic` (`0x4d464450`, "PDFM"), `version` (`1`), then 256 records
 
 ### Edit payload (version 1)
 
-Little-endian and unaligned: `magic` (`0x44455044`, "PDED"), `version` (`1`), `flags` (bits 0–1 mode: `0` auto, `1` incremental, `2` rewrite; bit 2 object streams), `count`, then `count` operations. Each operation starts with its opcode (`1` setObject … `10` image, `11` standardFont, `12` signature, `13` repairCatalog, `14` png). Byte strings are a `u32` length followed by the bytes; references are `number`, `generation`; optional references use number `0` for none; targets are `kind` (`0` catalog, `1` page, `2` object), two `u32` arguments (page index, or number and generation), a step count, and steps (`0` + key bytes, or `1` + `u32` index).
+Little-endian and unaligned: `magic` (`0x44455044`, "PDED"), `version` (`1`), `flags` (bits 0–1 mode: `0` auto, `1` incremental, `2` rewrite; bit 2 object streams, bit 3 allows signature invalidation), `count`, then `count` operations. Each operation starts with its opcode (`1` setObject … `10` image, `11` standardFont, `12` signature, `13` repairCatalog, `14` png). Byte strings are a `u32` length followed by the bytes; references are `number`, `generation`; optional references use number `0` for none; targets are `kind` (`0` catalog, `1` page, `2` object), two `u32` arguments (page index, or number and generation), a step count, and steps (`0` + key bytes, or `1` + `u32` index).
 
 ### Signature preparation and revision changes payloads
 
@@ -930,9 +936,9 @@ All values are little-endian and unaligned. Integers are `u32` unless specified.
 
 `count`, then per source `pdf_len` and `page_count` (`0xFFFFFFFF` for every page) followed by that many page indexes, then the PDFs back to back.
 
-### Render payload (version 1)
+### Render payload (version 2)
 
-`pdf_core_render` uses the same result block and status codes; only `flags` bit 2 applies. Header of 16 bytes: `magic` (`0x4C524450`, "PDRL"), `version` (`1`), `page_count`, padding (all `u32`). Then one section per page, 8-byte aligned: `page_index` (`u32`), `rotate` (`i32`), `ops_len` (`u32`), `blob_count` (`u32`), `view` (4 × `f64`), `section_len` (`u32`, from the section start to the next section), padding (`u32`); the `ops_len` op bytes, padded to 8; `blob_count` × (`offset`, `len`) `u32` pairs relative to the blob data, padded to 8; the blob data, each blob padded to 8.
+`pdf_core_render` uses the same result block and status codes; only `flags` bit 2 applies. Header of 16 bytes: `magic` (`0x4C524450`, "PDRL"), `version` (`2`), `page_count`, padding (all `u32`). Then one section per page, 8-byte aligned: `page_index` (`u32`), `rotate` (`i32`), `ops_len` (`u32`), `blob_count` (`u32`), `view` (4 × `f64`), `section_len` (`u32`, from the section start to the next section), `truncated`, `substituted_images` and unsupported feature bits (1 content stream, 2 XObject, 4 shading), all `u32`. Next come the `ops_len` op bytes, padded to 8; `blob_count` × (`offset`, `len`) `u32` pairs relative to the blob data, padded to 8; the blob data, each blob padded to 8.
 
 Ops are a byte code followed by little-endian operands (`f32` numbers, `u32` counts and ids). A matrix is 6 × `f32`; a path is `u32` verb count, verbs (`0` move 2, `1` line 2, `2` cubic 6, `3` close 0, `4` quadratic 4 coordinates), `u32` coordinate count, `f32` coordinates. Paths and images are in PDF user space under the last `TRANSFORM`; the painter maps user space to device pixels from `view`, `rotate` and the scale.
 

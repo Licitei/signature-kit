@@ -209,6 +209,35 @@ const encode = (document: ComposeDocument, options: ComposeOptions = {}) =>
   });
 
 layer(testLayer)("compose engine selection", (it) => {
+  it.effect("lowers book masters and running heads from the PDF UI", () =>
+    Effect.gen(function* () {
+      const book = yield* renderDocument(
+        component({
+          name: "RunningHeads",
+          props: Schema.Struct({}),
+          model: Schema.Struct({}),
+          message: Schema.Never,
+        }).make({
+          init: () => ({}),
+          update: ($) => $.model,
+          view: (h) =>
+            h.document(
+              h.page
+                .book({ inside: 52, outside: 24, binding: "right", pageBreak: "odd" })
+                .children(
+                  h.header(h.text.children(h.runningHead.level(2))),
+                  h.mark.id("second").level(2).title("Section"),
+                  h.text.children("Body"),
+                ),
+            ),
+        }),
+        {},
+      );
+      expect(book.pages[0]?.book).toMatchObject({ binding: "right", inside: 52, pageBreak: "odd" });
+      expect((yield* encode(book)).full).toBe(true);
+    }),
+  );
+
   it.effect("keeps documents without typography features on the base engine", () =>
     Effect.gen(function* () {
       const { full } = yield* encode(plain);

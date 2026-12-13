@@ -379,6 +379,7 @@ export class PreparePreview extends Command.Service<PreparePreview>()("signer/Pr
                 preparationId: preparation.preparationId,
                 page: item.placement.page,
                 image: page.image,
+                incomplete: page.incomplete,
               };
             }),
           );

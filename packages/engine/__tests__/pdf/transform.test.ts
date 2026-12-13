@@ -140,6 +140,19 @@ layer(testLayer)("pdf page toolbox", (it) => {
         core.split(signed, { kind: "everyPages", pages: 1 }),
       );
       expect(rejectedSplit.code).toBe(PdfCoreErrorCodeValue.signedPdf);
+      expect((yield* Effect.flip(core.merge([{ pdf: signed }]))).code).toBe(
+        PdfCoreErrorCodeValue.signedPdf,
+      );
+      expect((yield* Effect.flip(core.edit(signed, [], { mode: "rewrite" }))).code).toBe(
+        PdfCoreErrorCodeValue.signedPdf,
+      );
+      const rewritten = yield* core.edit(signed, [], {
+        mode: "rewrite",
+        invalidateSignatures: true,
+      });
+      const merged = yield* core.merge([{ pdf: signed }], { invalidateSignatures: true });
+      expect((yield* core.document(rewritten)).pages.length).toBeGreaterThan(0);
+      expect((yield* core.document(merged)).pages.length).toBeGreaterThan(0);
       const opened = yield* core.transform(signed, [], { invalidateSignatures: true });
       expect((yield* core.document(opened)).pages.length).toBeGreaterThan(0);
     }),

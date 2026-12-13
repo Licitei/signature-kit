@@ -44,6 +44,10 @@ it("signs documents and batches with vector badges offline on the signing-only w
       password: Redacted.make("changeit"),
     });
     const source = yield* client.openDocument(anchoredPdf());
+    expect(client.capabilities).toEqual([]);
+    expect(
+      yield* Effect.flip(client.readPage({ handle: source.handle, pageIndex: 0 })),
+    ).toMatchObject({ code: "operationUnavailable" });
     expect(yield* Effect.flip(client.validatePdf(source, { mode: "offline" }))).toMatchObject({
       code: "operationUnavailable",
     });

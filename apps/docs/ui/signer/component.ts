@@ -737,6 +737,15 @@ const placeView = SignerDef.fragment((h, model: SignerModel) => {
                     onPress: SignerMessage.RemovedDocument(),
                   }),
                 ),
+                (document.preview?.page === model.page
+                  ? document.preview.incomplete
+                  : document.pages[model.page]?.incomplete) === true
+                  ? h.p
+                      .attr("role", "alert")
+                      .children(
+                        "A prévia desta página está incompleta. Confira o PDF original antes de assinar.",
+                      )
+                  : null,
                 pageView(h, model, document),
                 placementStatusView(h, model, document),
               ],

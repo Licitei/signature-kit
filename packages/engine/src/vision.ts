@@ -51,7 +51,7 @@ export type NormalizedBox = (typeof NormalizedBoxSchema)["Type"];
 export const PageOrientationSchema = Schema.Literals([0, 90, 180, 270]);
 export type PageOrientation = (typeof PageOrientationSchema)["Type"];
 
-export const VisionBackendSchema = Schema.Literals(["webgpu", "wasm-cpu"]);
+export const VisionBackendSchema = Schema.Literals(["webgpu", "wasm-cpu", "js-cpu"]);
 export type VisionBackend = (typeof VisionBackendSchema)["Type"];
 
 export const OcrWordSchema = Schema.Struct({

@@ -4,11 +4,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::deflate::zlib_compress;
 use crate::document::{Document, Page};
-use crate::failure::{Failure, Outcome};
+use crate::failure::{Failure, FailureCode, Outcome};
 use crate::inspection::Limits;
 use crate::num::{f64_to_i64, sort_total, widen};
 use crate::object::{Dict, ObjRef, Object, Stream};
+use crate::revision::contains_signature;
 use crate::syntax::{is_delimiter, is_whitespace};
+use crate::transform::Options;
 
 const HEADER: &[u8] = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n";
 const OBJECTS_PER_STREAM: usize = 100;
@@ -590,8 +592,7 @@ impl<'data> MergeOutput<'data> {
         catalog_number: u32,
         kids: Vec<Object>,
         layout: Packing,
-        outlines: Option<u32>,
-        form: Option<u32>,
+        mut catalog: Dict,
     ) -> Vec<u8> {
         let mut pages_dict = Dict::default();
         pages_dict.insert(b"Type", Object::Name(b"Pages".to_vec()));
@@ -601,7 +602,6 @@ impl<'data> MergeOutput<'data> {
         );
         pages_dict.insert(b"Kids", Object::Array(kids));
         self.set(pages_number, Object::Dict(pages_dict), None);
-        let mut catalog = Dict::default();
         catalog.insert(b"Type", Object::Name(b"Catalog".to_vec()));
         catalog.insert(
             b"Pages",
@@ -610,24 +610,6 @@ impl<'data> MergeOutput<'data> {
                 generation: 0,
             }),
         );
-        if let Some(number) = outlines {
-            catalog.insert(
-                b"Outlines",
-                Object::Ref(ObjRef {
-                    number,
-                    generation: 0,
-                }),
-            );
-        }
-        if let Some(number) = form {
-            catalog.insert(
-                b"AcroForm",
-                Object::Ref(ObjRef {
-                    number,
-                    generation: 0,
-                }),
-            );
-        }
         self.set(catalog_number, Object::Dict(catalog), None);
         let mut trailer = Dict::default();
         trailer.insert(
@@ -834,8 +816,7 @@ pub fn create(sizes: &[[f64; 2]]) -> Outcome<Vec<u8>> {
         catalog_number,
         kids,
         Packing::Classic,
-        None,
-        None,
+        Dict::default(),
     ))
 }
 
@@ -984,6 +965,7 @@ pub fn merge(
     selections: &[Option<Vec<u32>>],
     widgets: Widgets,
     layout: Packing,
+    options: &Options,
     limits: &Limits,
 ) -> Outcome<Vec<u8>> {
     let mut output = MergeOutput {
@@ -995,7 +977,9 @@ pub fn merge(
     let pages_number = output.reserve();
     let catalog_number = output.reserve();
     let mut kids: Vec<Object> = Vec::new();
+    let mut catalog = Dict::default();
     for (position, source) in sources.iter().enumerate() {
+        ensure_writable(source, *options)?;
         let document = Document::open(source, limits)?;
         let pages = document.selected_pages(selections.get(position).and_then(Option::as_deref))?;
         let mut copier = Copier {
@@ -1028,9 +1012,40 @@ pub fn merge(
                 generation: 0,
             }));
         }
+        if let Some(root) = document.catalog()?
+            && let Some(dict) = root.as_dict()
+        {
+            for (key, value) in &dict.entries {
+                if matches!(key.as_slice(), b"Type" | b"Pages")
+                    || (widgets == Widgets::Drop && key == b"AcroForm")
+                    || (options.invalidate_signatures
+                        && matches!(key.as_slice(), b"Perms" | b"DSS"))
+                {
+                    continue;
+                }
+                let entry = copier.copy(value, &mut output)?;
+                if catalog.get(key).is_some_and(|existing| *existing != entry) {
+                    return Err(Failure::new(
+                        FailureCode::UnsupportedFeature,
+                        "merge would discard conflicting catalog entries",
+                    ));
+                }
+                catalog.insert(key, entry);
+            }
+        }
         copier.drain(&mut output)?;
     }
-    Ok(output.finish(pages_number, catalog_number, kids, layout, None, None))
+    Ok(output.finish(pages_number, catalog_number, kids, layout, catalog))
+}
+
+pub(crate) fn ensure_writable(pdf: &[u8], options: Options) -> Outcome<()> {
+    if !options.invalidate_signatures && contains_signature(pdf)? {
+        return Err(Failure::new(
+            FailureCode::SignedPdf,
+            "PDF contains signatures; pass invalidateSignatures to rewrite it",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn assemble_document(
@@ -1085,14 +1100,29 @@ pub(crate) fn assemble_document(
     }
     let outline_number = write_outline_root(outlines, &copier.page_numbers, &mut output);
     let form_number = write_form_fields(widgets, &mut copier, &mut output)?;
+    let mut catalog = Dict::default();
+    if let Some(root) = document.catalog()?
+        && let Some(dict) = root.as_dict()
+    {
+        for key in [b"AF".as_slice(), b"Names"] {
+            if let Some(value) = dict.get(key) {
+                catalog.insert(key, copier.copy(value, &mut output)?);
+            }
+        }
+    }
+    if let Some(number) = outline_number {
+        catalog.insert(b"Outlines", ref_object(number));
+    }
+    if let Some(number) = form_number {
+        catalog.insert(b"AcroForm", ref_object(number));
+    }
     copier.drain(&mut output)?;
     Ok(output.finish(
         pages_number,
         catalog_number,
         kids,
         Packing::Classic,
-        outline_number,
-        form_number,
+        catalog,
     ))
 }
 

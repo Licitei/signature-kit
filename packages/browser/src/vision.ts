@@ -126,6 +126,7 @@ const SkvmLayerOpSchema = Schema.Literals([
   "headDecode",
   "conv3x3",
   "upsampleNearest2x",
+  "upsampleBilinear2xAdd",
   "concat",
   "gap",
   "channelMul",
@@ -336,6 +337,8 @@ const decodeOp = (raw: number): SkvmLayerOp | undefined => {
       return "gap";
     case 9:
       return "channelMul";
+    case 10:
+      return "upsampleBilinear2xAdd";
     case 12:
       return "ctcGreedy";
     default:
@@ -460,6 +463,7 @@ const unpackNr8K4ToRowMajor = (packed: Int8Array, outChannels: number, kDim: num
 const isParameterlessOp = (op: SkvmLayerOp): boolean =>
   op === "headDecode" ||
   op === "upsampleNearest2x" ||
+  op === "upsampleBilinear2xAdd" ||
   op === "concat" ||
   op === "gap" ||
   op === "channelMul" ||
@@ -480,6 +484,7 @@ const expectedWeightsCount = (
   Match.value(op).pipe(
     Match.when("headDecode", () => 0),
     Match.when("upsampleNearest2x", () => 0),
+    Match.when("upsampleBilinear2xAdd", () => 0),
     Match.when("concat", () => 0),
     Match.when("gap", () => 0),
     Match.when("channelMul", () => 0),
@@ -745,7 +750,23 @@ export const parseSkvmModel = (
         groups,
         prepackedNr8K4,
       );
-      if (expectedW === undefined) {
+      if (
+        expectedW === undefined ||
+        (op === "upsampleBilinear2xAdd" &&
+          (version !== SKVM_VERSION_V2 ||
+            inChannels === 0 ||
+            inChannels !== outChannels ||
+            inputSlot === auxSlot ||
+            activation !== "none" ||
+            layerFlags !== 0 ||
+            kernelH !== 0 ||
+            kernelW !== 0 ||
+            stride !== 0 ||
+            strideW !== 0 ||
+            groups !== 1 ||
+            actScale !== 1 ||
+            actShift !== 0))
+      ) {
         return yield* new VisionError({
           code: VisionCodeValue.modelCorrupt,
           operation: VisionOperationValue.loadModel,
@@ -1164,6 +1185,29 @@ const runUpsampleNearest2xCpu = (input: CpuTensor): CpuTensor => {
   return { channels, height: outH, width: outW, data: outData };
 };
 
+const upsampleBilinear2xAdd = (input: CpuTensor, lateral: CpuTensor): CpuTensor => {
+  const { width, height, channels } = lateral;
+  const data = new Float32Array(lateral.data.length);
+  const neighbor = (pos: number, length: number) =>
+    Math.min(length - 1, Math.max(0, (pos >> 1) + (pos % 2 === 0 ? -1 : 1)));
+  for (let c = 0; c < channels; c += 1) {
+    for (let y = 0; y < height; y += 1) {
+      const row = (c * input.height + (y >> 1)) * input.width;
+      const other = (c * input.height + neighbor(y, input.height)) * input.width;
+      for (let x = 0; x < width; x += 1) {
+        const left = x >> 1;
+        const right = neighbor(x, input.width);
+        const index = (c * height + y) * width + x;
+        data[index] =
+          (lateral.data[index] ?? 0) +
+          ((input.data[row + left] ?? 0) * 0.75 + (input.data[row + right] ?? 0) * 0.25) * 0.75 +
+          ((input.data[other + left] ?? 0) * 0.75 + (input.data[other + right] ?? 0) * 0.25) * 0.25;
+      }
+    }
+  }
+  return { width, height, channels, data };
+};
+
 const runConcatCpu = (left: CpuTensor, right: CpuTensor): CpuTensor => {
   const outData = new Float32Array(left.data.length + right.data.length);
   outData.set(left.data, 0);
@@ -1299,6 +1343,23 @@ const executeSkvmCpuSlots = (
         );
       }
       out = runConcatCpu(input, right);
+    } else if (layer.op === "upsampleBilinear2xAdd") {
+      const lateral = slots[layer.auxSlot];
+      if (
+        lateral === undefined ||
+        lateral.height !== input.height * 2 ||
+        lateral.width !== input.width * 2 ||
+        lateral.channels !== input.channels
+      ) {
+        return Effect.fail(
+          new VisionError({
+            code: VisionCodeValue.inferenceFailed,
+            operation: VisionOperationValue.detectPage,
+            reason: "Bilinear add requires a lateral tensor with double the spatial dimensions.",
+          }),
+        );
+      }
+      out = upsampleBilinear2xAdd(input, lateral);
     } else if (layer.op === "channelMul") {
       const scaleT = slots[layer.auxSlot];
       if (scaleT === undefined || scaleT.channels !== input.channels) {
@@ -1674,7 +1735,7 @@ const inferSkvmCpu = (
       detections,
       orientation,
       orientationConfidence,
-      backend: "wasm-cpu",
+      backend: "js-cpu",
     };
   });
 
@@ -2398,20 +2459,6 @@ const runWebGpuInference = (
     };
   });
 
-const makeCpuFallbackDetector = (
-  skvmBytes: Uint8Array,
-  model: ParsedSkvmModel,
-  options: VisionDetectorOptions,
-  runtime?: VisionBrowserRuntime,
-) =>
-  runtime?.wasmModule !== undefined
-    ? acquireWasmCpuDetector(skvmBytes, runtime.wasmModule, options)
-    : Effect.succeed(
-        VisionDetector.of({
-          detectPage: (input) => inferSkvmCpu(model, input, options),
-        }),
-      );
-
 const detectorLayer =
   (forced?: VisionBackendSelection) =>
   (
@@ -2434,15 +2481,17 @@ const detectorLayer =
               }),
           ),
         );
-        const model = yield* parseSkvmModel(skvmBytes);
         const requested = forced ?? options.backend ?? "auto";
-
-        if (requested === "wasm-cpu") {
-          return yield* makeCpuFallbackDetector(skvmBytes, model, options, runtime);
+        if (requested !== "webgpu" && runtime?.wasmModule !== undefined) {
+          return yield* acquireWasmCpuDetector(skvmBytes, runtime.wasmModule, options);
         }
-
+        const model = yield* parseSkvmModel(skvmBytes);
         const provider =
-          runtime?.gpu !== undefined ? Option.some(runtime.gpu) : detectGlobalWebGpu();
+          requested === "wasm-cpu"
+            ? Option.none()
+            : runtime?.gpu !== undefined
+              ? Option.some(runtime.gpu)
+              : detectGlobalWebGpu();
 
         if (Option.isSome(provider)) {
           const acquire = acquireWebGpuBundle(provider.value, model, options);
@@ -2465,7 +2514,7 @@ const detectorLayer =
           });
         }
 
-        return yield* makeCpuFallbackDetector(skvmBytes, model, options, runtime);
+        return VisionDetector.of({ detectPage: (input) => inferSkvmCpu(model, input, options) });
       }),
     );
 

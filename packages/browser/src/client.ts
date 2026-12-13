@@ -48,6 +48,17 @@ import type {
   PdfTransformResult,
   PdfPageBitmap,
   PdfRenderInput,
+  ToolMethod,
+  PdfReadPageInput,
+  PdfReadPageResult,
+  PdfMergeInput,
+  PdfRedactInput,
+  PdfRedactResult,
+  PdfSanitizeInput,
+  PdfSanitizeResult,
+  PdfDecryptInput,
+  PdfOptimizeToTargetInput,
+  PdfOptimizeToTargetResult,
   PdfPreparation,
   PdfPrepareOptions,
   PdfReceipt,
@@ -71,6 +82,29 @@ export class LocalClient extends Context.Service<
   LocalClient,
   {
     readonly instanceId: InstanceId;
+    readonly capabilities: ReadonlyArray<ToolMethod>;
+    readonly readPage: (input: PdfReadPageInput) => Effect.Effect<PdfReadPageResult, LocalError>;
+    readonly mergePdfs: (
+      sources: PdfMergeInput["sources"],
+      options?: PdfMergeInput["options"],
+    ) => Effect.Effect<RevisionRef, LocalError>;
+    readonly redactPdf: (
+      revision: RevisionRef,
+      request: PdfRedactInput["request"],
+    ) => Effect.Effect<PdfRedactResult, LocalError>;
+    readonly sanitizePdf: (
+      revision: RevisionRef,
+      options?: PdfSanitizeInput["options"],
+    ) => Effect.Effect<PdfSanitizeResult, LocalError>;
+    readonly decryptPdf: (
+      revision: RevisionRef,
+      password: PdfDecryptInput["password"],
+    ) => Effect.Effect<RevisionRef, LocalError>;
+    readonly optimizePdfToTarget: (
+      revision: RevisionRef,
+      targetMaxBytes: number,
+      options?: PdfOptimizeToTargetInput["options"],
+    ) => Effect.Effect<PdfOptimizeToTargetResult, LocalError>;
     readonly prewarm: () => Effect.Effect<void, LocalError>;
     readonly openDocument: (
       bytes: Uint8Array,
@@ -212,6 +246,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
           });
           const {
             instanceId,
+            capabilities,
             version,
             telemetry: workerTelemetry,
           } = yield* trace(
@@ -275,6 +310,7 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
 
           return LocalClient.of({
             instanceId,
+            capabilities,
             prewarm: () => call(() => rpc.Prewarm(undefined)),
             openDocument: (bytes, options) =>
               call(() =>
@@ -305,6 +341,13 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
               call(() => rpc.PdfTransform({ revision, steps, options })),
             splitPdf: (revision, plan, options) =>
               call(() => rpc.PdfSplit({ revision, plan, options })),
+            readPage: (input) => call(() => rpc.PdfReadPage(input)),
+            mergePdfs: (sources, options) => call(() => rpc.PdfMerge({ sources, options })),
+            redactPdf: (revision, request) => call(() => rpc.PdfRedact({ revision, request })),
+            sanitizePdf: (revision, options) => call(() => rpc.PdfSanitize({ revision, options })),
+            decryptPdf: (revision, password) => call(() => rpc.PdfDecrypt({ revision, password })),
+            optimizePdfToTarget: (revision, targetMaxBytes, options) =>
+              call(() => rpc.PdfOptimizeToTarget({ revision, targetMaxBytes, options })),
             renderPage: (input) => call(() => rpc.PdfRenderPage(input)),
             openA1: ({ pfx, password }) =>
               call(() =>

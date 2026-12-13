@@ -22,6 +22,7 @@ use crate::png;
 use crate::render;
 use crate::revision::{Analysis, analyze, revision_complete};
 use crate::syntax::{ContentLexer, Grammar, Parser, find_bytes, parse_indirect_object};
+use crate::transform::Options;
 use crate::write::{Packing, Widgets, merge};
 use signature_kit_crypto::aes::{Direction, aes_cbc};
 use signature_kit_crypto::rc4::rc4;
@@ -184,6 +185,7 @@ pub fn edit_and_merge(data: &[u8]) {
             Widgets::Keep
         },
         packing,
+        &Options::default(),
         &Limits::default(),
     ) {
         reopens(&output);

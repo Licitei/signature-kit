@@ -1,4 +1,4 @@
-import { Schema, SchemaGetter } from "effect";
+import { Schema, SchemaGetter, Struct } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
@@ -25,10 +25,22 @@ import {
   ZipLimitsSchema,
 } from "./rpc-signing.js";
 import {
+  PdfCoreBoxSchema,
+  PdfCoreLinkSchema,
+  PdfCorePageSchema,
   PdfCorePrepareSignatureRequestSchema,
   PdfCoreRevisionChangesSchema,
 } from "./wasm/config.js";
 import {
+  PdfCoreMergeOptionsSchema,
+  PdfCoreMergeSourceSchema,
+  PdfCorePageDiagnosticsSchema,
+  PdfCoreRedactionReportSchema,
+  PdfCoreRedactionRequestSchema,
+  PdfCoreSanitizeOptionsSchema,
+  PdfCoreSanitizeStatsSchema,
+  PdfCoreTargetSizeResultSchema,
+  RenderDiagnosticsSchema,
   PdfCoreOptimizeOptionsSchema,
   PdfCoreOptimizeStatsSchema,
   PdfCoreSplitOptionsSchema,
@@ -38,15 +50,85 @@ import {
 } from "./wasm/tool-schemas.js";
 
 export * from "./rpc-signing.js";
+export { pdfToViewer } from "./placement.js";
+export type { PlacementViewport, ViewerRect } from "./placement.js";
 
 const PdfRotation = Schema.Literals([0, 90, 180, 270]);
 const PixelSize = Schema.Int.check(Schema.isGreaterThan(0));
+
+export const PdfReadPageInputSchema = Schema.Struct({ handle: Handle, pageIndex: PageIndex });
+export type PdfReadPageInput = typeof PdfReadPageInputSchema.Type;
+export const PdfReadPageResultSchema = Schema.Struct({
+  pageIndex: PageIndex,
+  page: PdfCorePageSchema,
+  runs: Schema.Array(
+    Schema.Struct({
+      text: Schema.String,
+      rect: PdfCoreBoxSchema,
+      fontSize: Schema.Finite,
+      style: Count,
+    }),
+  ),
+  links: Schema.Array(PdfCoreLinkSchema),
+  diagnostics: PdfCorePageDiagnosticsSchema.value,
+});
+export type PdfReadPageResult = typeof PdfReadPageResultSchema.Type;
+
+export const PdfMergeInputSchema = Schema.Struct({
+  sources: Schema.NonEmptyArray(
+    Schema.Struct({
+      revision: RevisionRef,
+      pageIndexes: PdfCoreMergeSourceSchema.fields.pageIndexes,
+    }),
+  ),
+  options: Schema.optional(PdfCoreMergeOptionsSchema),
+});
+export type PdfMergeInput = typeof PdfMergeInputSchema.Type;
+
+export const PdfDecryptInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  password: Schema.RedactedFromValue(Schema.String),
+});
+export type PdfDecryptInput = typeof PdfDecryptInputSchema.Type;
+
+export const PdfRedactInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  request: PdfCoreRedactionRequestSchema,
+});
+export type PdfRedactInput = typeof PdfRedactInputSchema.Type;
+export const PdfRedactResultSchema = Schema.Struct({
+  revision: RevisionRef,
+  ...Struct.omit(PdfCoreRedactionReportSchema.fields, ["bytes"]),
+});
+export type PdfRedactResult = typeof PdfRedactResultSchema.Type;
+
+export const PdfSanitizeInputSchema = Schema.Struct({
+  revision: RevisionRef,
+  options: Schema.optional(PdfCoreSanitizeOptionsSchema),
+});
+export type PdfSanitizeInput = typeof PdfSanitizeInputSchema.Type;
+export const PdfSanitizeResultSchema = Schema.Struct({
+  revision: RevisionRef,
+  stats: PdfCoreSanitizeStatsSchema,
+});
+export type PdfSanitizeResult = typeof PdfSanitizeResultSchema.Type;
 
 export const PdfOptimizeInputSchema = Schema.Struct({
   revision: RevisionRef,
   options: Schema.optional(PdfCoreOptimizeOptionsSchema),
 });
 export type PdfOptimizeInput = (typeof PdfOptimizeInputSchema)["Type"];
+
+export const PdfOptimizeToTargetInputSchema = Schema.Struct({
+  ...PdfOptimizeInputSchema.fields,
+  targetMaxBytes: PixelSize,
+});
+export type PdfOptimizeToTargetInput = typeof PdfOptimizeToTargetInputSchema.Type;
+export const PdfOptimizeToTargetResultSchema = Schema.Struct({
+  revision: RevisionRef,
+  ...Struct.omit(PdfCoreTargetSizeResultSchema.fields, ["bytes"]),
+});
+export type PdfOptimizeToTargetResult = typeof PdfOptimizeToTargetResultSchema.Type;
 
 export const PdfOptimizeResultSchema = Schema.Struct({
   revision: RevisionRef,
@@ -111,6 +193,7 @@ const TransferableImageBitmap = Transferable.schema(ImageBitmapSchema, (bitmap) 
 
 export const PdfPageBitmap = Schema.Struct({
   ...PdfViewport.fields,
+  diagnostics: RenderDiagnosticsSchema,
   bitmap: TransferableImageBitmap,
 });
 export type PdfPageBitmap = (typeof PdfPageBitmap)["Type"];
@@ -246,6 +329,37 @@ export const ZipExtractInputSchema = Schema.Struct({
 export type ZipExtractInput = (typeof ZipExtractInputSchema)["Type"];
 
 export const ToolsRpcs = RpcGroup.make(
+  Rpc.make("PdfReadPage", {
+    payload: PdfReadPageInputSchema,
+    success: PdfReadPageResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfMerge", {
+    payload: PdfMergeInputSchema,
+    success: RevisionRef,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfRedact", {
+    payload: PdfRedactInputSchema,
+    success: PdfRedactResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfSanitize", {
+    payload: PdfSanitizeInputSchema,
+    success: PdfSanitizeResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfDecrypt", {
+    payload: PdfDecryptInputSchema,
+    success: RevisionRef,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+  Rpc.make("PdfOptimizeToTarget", {
+    payload: PdfOptimizeToTargetInputSchema,
+    success: PdfOptimizeToTargetResultSchema,
+    error: LocalError,
+  }).annotate(Rpc.ParseOptions, { onExcessProperty: "error" }),
+
   Rpc.make("PdfCompose", {
     payload: PdfComposeInputSchema,
     success: RevisionRef,

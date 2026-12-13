@@ -2,6 +2,7 @@ import { Effect, FileSystem, Layer, Path } from "effect";
 import { ComposeError } from "../composition/config.js";
 import {
   fetchComposeFont,
+  instantiateCompose,
   instantiateComposeBytes,
   makeComposeRuntime,
 } from "../composition/runtime.js";
@@ -29,6 +30,11 @@ const fetchEngine = (url: URL, name: string) =>
     },
     catch: () => new ComposeError({ code: "assetLoadFailed", reason: `Could not load ${name}` }),
   }).pipe(Effect.flatMap(instantiateComposeBytes));
+
+export const composeModuleLayer = (module: WebAssembly.Module) => {
+  const load = instantiateCompose(() => WebAssembly.instantiate(module));
+  return makeComposeRuntime(load, load, load);
+};
 
 export const composeBrowserLayer = makeComposeRuntime(
   fetchEngine(wasm, "compose.wasm"),

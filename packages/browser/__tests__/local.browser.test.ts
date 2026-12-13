@@ -3,11 +3,19 @@ import { Duration, Effect, Layer, Redacted } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import { expect, it } from "vitest";
 import { commands } from "vitest/browser";
-import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
+import { createPages, pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { LocalClient, localClientLayer } from "../src/client.js";
 import { LocalRpcs, PROTOCOL_VERSION } from "@signature-kit/engine/rpc";
-import { canvasToPdfRect, paintPage, pdfToCanvasRect } from "@signature-kit/browser/viewer";
+import {
+  canvasToPdfRect,
+  paintPage,
+  pdfToCanvasRect,
+  textLayer,
+  searchPage,
+  highlightLayer,
+  linkLayer,
+} from "@signature-kit/browser/viewer";
 
 const createWorker = () =>
   new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
@@ -250,3 +258,88 @@ it("prepares, confirms, exports, and verifies in the real worker with network bl
     }).pipe(Effect.scoped, Effect.provide(localClientLayer(createWorker))),
   );
 }, 30_000);
+
+it("selects and searches worker text, filters links and reports degraded previews", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const client = yield* LocalClient;
+      expect(client.capabilities).toContain("PdfReadPage");
+      const content =
+        "BT /F 16 Tf 10 60 Td (Hello hello) Tj ET q 10 0 0 10 0 0 cm BI /W 100000 /H 100000 /CS /G /BPC 8 /F /AHx ID 80> EI Q";
+      const source = yield* client.openDocument(
+        pdfObjects([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Count 2 /Kids [3 0 R 6 0 R] >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R /Annots [7 0 R 8 0 R 9 0 R] >>",
+          "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+          `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>",
+          "<< /Subtype /Link /Rect [10 10 40 20] /A << /S /URI /URI (https://example.org/) >> >>",
+          "<< /Subtype /Link /Rect [50 10 80 20] /Dest [6 0 R /Fit] >>",
+          "<< /Subtype /Link /Rect [90 10 110 20] /A << /S /URI /URI (javascript:bad) >> >>",
+        ]),
+      );
+      const input = { handle: source.handle, pageIndex: 0, scale: 2 };
+      const page = yield* client.readPage({ handle: source.handle, pageIndex: 0 });
+      expect(page.diagnostics.glyphs).toBeGreaterThan(0);
+      const canvas = document.createElement("canvas");
+      const painted = yield* paintPage(canvas, input);
+      expect(painted.diagnostics.substitutedImages).toBe(1);
+      const unavailable = document.createElement("canvas");
+      unavailable.transferControlToOffscreen();
+      expect((yield* Effect.flip(paintPage(unavailable, input))).code).toBe("canvasUnavailable");
+      const container = yield* Effect.acquireRelease(
+        Effect.sync(() => document.body.appendChild(document.createElement("div"))),
+        (node) => Effect.sync(() => node.remove()),
+      );
+      container.style.position = "relative";
+      const viewport = { zoom: 2 };
+      container.append(textLayer(page, viewport));
+      const selection = window.getSelection();
+      selection?.selectAllChildren(container);
+      expect(selection?.toString()).toContain("Hello hello");
+      selection?.removeAllRanges();
+      const matches = searchPage(page, viewport, "hELLo");
+      expect(matches).toHaveLength(2);
+      expect(matches[0]?.x).toBeCloseTo(20);
+      let destination = -1;
+      container.append(
+        highlightLayer(matches),
+        linkLayer(page, viewport, (index) => {
+          destination = index;
+        }),
+      );
+      expect(container.querySelectorAll("mark")).toHaveLength(2);
+      const links = container.querySelectorAll("a");
+      expect(links).toHaveLength(2);
+      expect(links[0]?.href).toBe("https://example.org/");
+      expect(links[0]?.style.top).toBe("160px");
+      links[1]?.click();
+      expect(destination).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(localClientLayer(createWorker))),
+  );
+});
+
+it("rewrites immutable worker revisions and rejects stale input", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const client = yield* LocalClient;
+      const revision = yield* client.openDocument(createPages(2));
+      const merged = yield* client.mergePdfs([{ revision }, { revision, pageIndexes: [1] }]);
+      expect((yield* client.inspectPdf(merged.handle)).pageCount).toBe(3);
+      const sanitized = yield* client.sanitizePdf(merged, { stripMetadata: true });
+      const redacted = yield* client.redactPdf(sanitized.revision, {
+        targets: [{ pageIndex: 0, rects: [[40, 30, 100, 65]] }],
+      });
+      expect(redacted.redactedPages).toBe(1);
+      const optimized = yield* client.optimizePdfToTarget(redacted.revision, 100000);
+      expect(optimized.achieved).toBe(true);
+      const decrypted = yield* client.decryptPdf(optimized.revision, Redacted.make(""));
+      expect((yield* client.inspectPdf(decrypted.handle)).pageCount).toBe(3);
+      expect((yield* client.inspectPdf(revision.handle)).pageCount).toBe(2);
+      expect(
+        (yield* Effect.flip(client.mergePdfs([{ revision: { ...revision, byteLength: 1 } }]))).code,
+      ).toBe("preparationStale");
+    }).pipe(Effect.provide(localClientLayer(createWorker))),
+  );
+});

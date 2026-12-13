@@ -339,11 +339,11 @@ const DIAGNOSTICS_RECORD_BYTES = 24;
 
 const RENDER_MAGIC = 0x4c52_4450;
 
-const RENDER_VERSION = 1;
+const RENDER_VERSION = 2;
 
 const RENDER_HEADER_BYTES = 16;
 
-const RENDER_PAGE_HEADER_BYTES = 56;
+const RENDER_PAGE_HEADER_BYTES = 64;
 
 const DOCUMENT_MAGIC = 0x4944_4450;
 
@@ -364,6 +364,8 @@ const EDIT_INCREMENTAL = 1;
 const EDIT_REWRITE = 2;
 
 const EDIT_FLAG_OBJECT_STREAMS = 4;
+const EDIT_FLAG_INVALIDATE_SIGNATURES = 8;
+const MERGE_INVALIDATE_SIGNATURES = 4;
 
 const METRICS_MAGIC = 0x4d46_4450;
 
@@ -1196,7 +1198,9 @@ export const makePdfCore = (
           Match.when("incremental", () => EDIT_INCREMENTAL),
           Match.when("rewrite", () => EDIT_REWRITE),
           Match.exhaustive,
-        ) | (options.objectStreams === true ? EDIT_FLAG_OBJECT_STREAMS : 0),
+        ) |
+          (options.objectStreams === true ? EDIT_FLAG_OBJECT_STREAMS : 0) |
+          (options.invalidateSignatures === true ? EDIT_FLAG_INVALIDATE_SIGNATURES : 0),
       );
       writer.u32(operations.length);
       for (const value of operations) writeOperation(writer, value);
@@ -1784,6 +1788,7 @@ export const makePdfCore = (
       const total = sources.reduce((sum, source) => sum + source.pdf.byteLength, header.byteLength);
       const flags =
         (options.dropWidgets === true ? MERGE_DROP_WIDGETS : 0) |
+        (options.invalidateSignatures === true ? MERGE_INVALIDATE_SIGNATURES : 0) |
         (options.objectStreams === true ? MERGE_OBJECT_STREAMS : 0);
       yield* Effect.annotateCurrentSpan({
         "signature_kit.pdf.sources": sources.length,
@@ -2057,7 +2062,15 @@ export const makePdfCore = (
                 view.getUint32(tableAt + blob * 8 + 4, true),
               ),
             );
+            const unsupported = view.getUint32(cursor + 60, true);
             pages.push({
+              diagnostics: {
+                truncated: view.getUint32(cursor + 52, true) !== 0,
+                substitutedImages: view.getUint32(cursor + 56, true),
+                unsupportedFeatures: ["contentStream", "xObject", "shading"].filter(
+                  (_, bit) => (unsupported & (1 << bit)) !== 0,
+                ),
+              },
               pageIndex: view.getUint32(cursor, true),
               rotate: view.getInt32(cursor + 4, true),
               view: [

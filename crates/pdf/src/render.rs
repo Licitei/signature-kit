@@ -42,6 +42,9 @@ const MAX_MARKED_CONTENT: usize = 1024;
 const MAX_VISIBILITY_DEPTH: usize = 8;
 const BOX_DESCENT: f64 = -0.2;
 const BOX_ASCENT: f64 = 0.8;
+const CONTENT_STREAM: u32 = 1;
+const XOBJECT: u32 = 2;
+const SHADING: u32 = 4;
 const PLACEHOLDER: [u8; 4] = [217, 217, 217, 255];
 const FALLBACK_SERIF: u8 = 1;
 const FALLBACK_MONO: u8 = 2;
@@ -485,7 +488,6 @@ struct Renderer<'doc, 'data> {
     outline_work: usize,
     scale: f64,
     session: &'doc mut RenderSession,
-    truncated: bool,
 }
 
 struct PageTarget<'run, 'data> {
@@ -809,9 +811,9 @@ impl Renderer<'_, '_> {
     const fn count_operator(&mut self) -> bool {
         self.operators = self.operators.saturating_add(1);
         if self.operators > self.operator_limit || self.list.ops.len() > MAX_OPS_BYTES {
-            self.truncated = true;
+            self.list.truncated = true;
         }
-        !self.truncated
+        !self.list.truncated
     }
 
     fn define_glyph(&mut self, font: &RenderFont, gid: u16) -> Option<u32> {
@@ -840,7 +842,7 @@ impl Renderer<'_, '_> {
             if built.is_none() {
                 path.clear();
             }
-            self.truncated |= exhausted;
+            self.list.truncated |= exhausted;
             let shared = Rc::new(path);
             if cacheable && !exhausted && self.session.outlines.len() < MAX_CACHED_OUTLINES {
                 drop(self.session.outlines.insert(key, Rc::clone(&shared)));
@@ -943,11 +945,13 @@ impl Renderer<'_, '_> {
             parms: parms.as_ref(),
         };
         let decoded = if self.list.blob_bytes > MAX_BLOB_BYTES {
+            self.list.truncated = true;
             None
         } else {
             decode_image(&context, &input)
         };
         let Some(found) = decoded else {
+            self.list.substituted_images = self.list.substituted_images.saturating_add(1);
             let mut path = PathData::default();
             path.rect(0.0, 0.0, 1.0, 1.0);
             self.list.path(&path);
@@ -990,11 +994,13 @@ impl Renderer<'_, '_> {
         frame: &Frame,
         depth: usize,
     ) -> Outcome<()> {
-        if depth >= MAX_FORM_DEPTH || !self.count_operator() {
+        self.list.truncated |= depth >= MAX_FORM_DEPTH;
+        if !self.count_operator() {
             return Ok(());
         }
         if let Some(inner) = reference {
             if self.active.contains(&inner) {
+                self.list.unsupported_features |= XOBJECT;
                 return Ok(());
             }
             self.active.push(inner);
@@ -1444,7 +1450,7 @@ impl Renderer<'_, '_> {
     )]
     fn run(&mut self, data: &[u8], frame: &Frame, state: &mut GState, depth: usize) -> Outcome<()> {
         let Some(remaining) = self.budget.checked_sub(data.len()) else {
-            self.truncated = true;
+            self.list.truncated = true;
             return Ok(());
         };
         self.budget = remaining;
@@ -1462,7 +1468,12 @@ impl Renderer<'_, '_> {
         };
         let mut scratch: Vec<u8> = Vec::new();
         let mut lexer = ContentLexer::new(data);
-        while let Some(Ok(code)) = lexer.operator(&mut operands, MAX_OPERANDS) {
+        while let Some(token) = lexer.operator(&mut operands, MAX_OPERANDS) {
+            let Ok(code) = token else {
+                self.list.truncated = true;
+                self.list.unsupported_features |= CONTENT_STREAM;
+                break;
+            };
             if !self.count_operator() {
                 break;
             }
@@ -1471,9 +1482,11 @@ impl Renderer<'_, '_> {
             } else {
                 Visibility::Hidden
             };
+            self.list.truncated |= marked.overflow > 0;
             match code {
                 b"q" => {
                     if stack.len() >= MAX_STATE_STACK {
+                        self.list.truncated = true;
                         overflow = overflow.saturating_add(1);
                     } else {
                         stack.push(state.clone());
@@ -1745,6 +1758,10 @@ impl Renderer<'_, '_> {
                 }
             }
         }
+        if !operands.is_empty() && !self.list.truncated {
+            self.list.truncated = true;
+            self.list.unsupported_features |= CONTENT_STREAM;
+        }
         if text.clip {
             self.list.op(OP_TEXT_CLIP);
         }
@@ -1761,6 +1778,7 @@ impl Renderer<'_, '_> {
 
     fn shade(&mut self, name: &[u8], frame: &Frame, state: &GState) {
         let Some(object) = self.resource(frame, b"Shading", name) else {
+            self.list.unsupported_features |= SHADING;
             return;
         };
         let named = self.named_color_spaces(frame);
@@ -1770,6 +1788,7 @@ impl Renderer<'_, '_> {
             named.as_deref().and_then(Object::as_dict),
             state.fill_alpha,
         ) else {
+            self.list.unsupported_features |= SHADING;
             return;
         };
         self.sync_transform(&state.ctm);
@@ -1847,7 +1866,7 @@ impl Renderer<'_, '_> {
             }
         }
         for glyph in &glyphs {
-            if self.truncated {
+            if self.list.truncated {
                 break;
             }
             let metrics = vertical.then(|| font.font.vertical_metrics(glyph.code));
@@ -1867,6 +1886,7 @@ impl Renderer<'_, '_> {
                         }
                     }
                     Face::Type3(type3) => {
+                        self.list.truncated |= depth >= MAX_FORM_DEPTH;
                         if depth < MAX_FORM_DEPTH
                             && let Some(name) = font.font.render_name(glyph.code)
                             && let Some(procs) = type3.procs.as_deref().and_then(Object::as_dict)
@@ -1957,6 +1977,8 @@ impl Renderer<'_, '_> {
             return Rc::clone(found);
         }
         let Ok(raw) = self.document.stream_data(stream) else {
+            self.list.truncated = true;
+            self.list.unsupported_features |= CONTENT_STREAM;
             return Rc::from([]);
         };
         let data: Rc<[u8]> = Rc::from(raw);
@@ -2066,6 +2088,7 @@ impl Renderer<'_, '_> {
 
     fn xobject(&mut self, name: &[u8], frame: &Frame, state: &GState, depth: usize) -> Outcome<()> {
         let Some(entry) = self.resource_entry(frame, b"XObject", name) else {
+            self.list.unsupported_features |= XOBJECT;
             return Ok(());
         };
         let reference = if let Object::Ref(inner) = entry {
@@ -2074,9 +2097,11 @@ impl Renderer<'_, '_> {
             None
         };
         let Ok(object) = self.document.follow(&entry) else {
+            self.list.unsupported_features |= XOBJECT;
             return Ok(());
         };
         let Some(stream) = object.as_stream() else {
+            self.list.unsupported_features |= XOBJECT;
             return Ok(());
         };
         if stream
@@ -2098,7 +2123,10 @@ impl Renderer<'_, '_> {
                 );
                 Ok(())
             }
-            _ => Ok(()),
+            _ => {
+                self.list.unsupported_features |= XOBJECT;
+                Ok(())
+            }
         }
     }
 }
@@ -2382,7 +2410,7 @@ fn render_selected(
 }
 
 fn render_page(target: &PageTarget<'_, '_>, session: &mut RenderSession) -> Outcome<DisplayList> {
-    let data = target.document.content(target.page).unwrap_or_default();
+    let data = target.document.content(target.page);
     let resources = Rc::clone(&target.page.resources);
     let frame = Frame {
         base: IDENTITY,
@@ -2410,11 +2438,15 @@ fn render_page(target: &PageTarget<'_, '_>, session: &mut RenderSession) -> Outc
         outline_work: MAX_OUTLINE_WORK,
         scale: target.scale,
         session,
-        truncated: false,
     };
     let mut state = GState::initial();
     renderer.save();
-    renderer.run(&data, &frame, &mut state, 0)?;
+    if let Ok(bytes) = data {
+        renderer.run(&bytes, &frame, &mut state, 0)?;
+    } else {
+        renderer.list.truncated = true;
+        renderer.list.unsupported_features |= CONTENT_STREAM;
+    }
     renderer.restore();
     renderer.annotations(target.page, &frame)?;
     Ok(renderer.list)
@@ -2726,11 +2758,15 @@ mod tests {
             "/Type /XObject /Subtype /Image /Width 100000 /Height 100000 /ColorSpace /DeviceGray /BitsPerComponent 8",
             "x",
         );
-        let ops = render(&page_pdf(
+        let bytes = page_pdf(
             "<< /XObject << /Im0 5 0 R /Im1 6 0 R >> >>",
             "q 10 0 0 10 0 0 cm /Im0 Do /Im0 Do /Im1 Do Q",
             &[(5, image), (6, huge)],
-        ));
+        );
+        let pages =
+            render_pages(&bytes, PageRequest::Indexes(None), 2.0, &Limits::default()).unwrap();
+        assert_eq!(pages[0].list.substituted_images, 1);
+        let ops = decode(&pages[0].list);
         let images: Vec<&Op> = ops
             .iter()
             .filter(|op| matches!(op, Op::Image(..)))
@@ -3060,6 +3096,7 @@ mod tests {
         .unwrap();
         let ops = decode(&pages[0].list);
         assert!(balanced(&ops));
+        assert!(pages[0].list.truncated);
         let saves = ops.iter().filter(|op| **op == Op::Save).count();
         assert!(saves > 1000, "{saves}");
         assert!(saves <= limit, "{saves}");

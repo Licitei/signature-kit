@@ -66,6 +66,16 @@ import type {
   InstanceId,
   PdfInspection,
   PdfRenderInput,
+  PdfReadPageInput,
+  PdfReadPageResult,
+  PdfMergeInput,
+  PdfRedactInput,
+  PdfRedactResult,
+  PdfSanitizeInput,
+  PdfSanitizeResult,
+  PdfDecryptInput,
+  PdfOptimizeToTargetInput,
+  PdfOptimizeToTargetResult,
   PdfSplitResult,
   PdfTransformResult,
   PdfViewport,
@@ -597,6 +607,14 @@ export class PdfEngine extends Context.Service<
       plan: PdfCoreSplitPlan,
       options?: PdfCoreSplitOptions,
     ) => Effect.Effect<PdfSplitResult, LocalError>;
+    readonly readPage: (input: PdfReadPageInput) => Effect.Effect<PdfReadPageResult, LocalError>;
+    readonly merge: (input: PdfMergeInput) => Effect.Effect<RevisionRef, LocalError>;
+    readonly redact: (input: PdfRedactInput) => Effect.Effect<PdfRedactResult, LocalError>;
+    readonly sanitize: (input: PdfSanitizeInput) => Effect.Effect<PdfSanitizeResult, LocalError>;
+    readonly decrypt: (input: PdfDecryptInput) => Effect.Effect<RevisionRef, LocalError>;
+    readonly optimizeToTarget: (
+      input: PdfOptimizeToTargetInput,
+    ) => Effect.Effect<PdfOptimizeToTargetResult, LocalError>;
     readonly renderPage: (
       input: PdfRenderInput,
     ) => Effect.Effect<
@@ -777,6 +795,32 @@ export const pdfEngineLayer = Layer.effectContext(
         Effect.onError(() => ScopedCache.invalidate(cache, handle)),
       );
 
+    const revisionBytes = Effect.fnUntraced(function* (revision: RevisionRef) {
+      const { parts, byteLength } = yield* documents[loadRevision](revision.handle);
+      if (revision.byteLength !== byteLength)
+        return yield* new LocalError({ code: "preparationStale" });
+      return parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
+    });
+    const tool = <A>(
+      code: "pdfTransformFailed" | "pdfOptimizeFailed" | "pdfInspectFailed" | "pdfSplitFailed",
+      run: (backend: PdfCoreService) => Effect.Effect<A, LocalError | PdfCoreError>,
+    ) =>
+      lock(
+        useTools.pipe(
+          Effect.flatMap(run),
+          Effect.catchTag("PdfCoreError", (error) =>
+            Effect.fail(
+              new LocalError({
+                code:
+                  code === "pdfInspectFailed" && error.code === PdfCoreErrorCodeValue.pageOutOfRange
+                    ? "invalidPageIndex"
+                    : code,
+                pdfCode: error.code,
+              }),
+            ),
+          ),
+        ),
+      );
     return Context.make(
       PdfEngine,
       PdfEngine.of({
@@ -788,86 +832,139 @@ export const pdfEngineLayer = Layer.effectContext(
           lock(getView(handle).pipe(Effect.flatMap(({ inspection }) => inspection))).pipe(
             Effect.withSpan("local.pdf.inspect"),
           ),
-        optimize: Effect.fn(
-          function* (revision, options = {}) {
-            const { parts, byteLength } = yield* documents[loadRevision](revision.handle);
-            if (revision.byteLength !== byteLength) {
-              return yield* new LocalError({ code: "preparationStale" });
-            }
-            const bytes =
-              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
-            const backend = yield* useTools.pipe(
-              Effect.catchTag("PdfCoreError", ({ code }) =>
-                Effect.fail(new LocalError({ code: "pdfOptimizeFailed", pdfCode: code })),
-              ),
-            );
-            const optimized = yield* backend
-              .optimize(bytes, options)
-              .pipe(
-                Effect.mapError(
-                  ({ code }) => new LocalError({ code: "pdfOptimizeFailed", pdfCode: code }),
+        optimize: (revision, options = {}) =>
+          tool("pdfOptimizeFailed", (backend) =>
+            Effect.gen(function* () {
+              const { bytes, stats } = yield* backend.optimize(
+                yield* revisionBytes(revision),
+                options,
+              );
+              const [stored] = yield* documents[storeDocuments]([bytes]);
+              return { revision: stored, stats };
+            }),
+          ).pipe(Effect.withSpan("local.pdf.optimize")),
+        transform: (revision, steps, options = {}) =>
+          tool("pdfTransformFailed", (backend) =>
+            Effect.gen(function* () {
+              const bytes = yield* backend.transform(
+                yield* revisionBytes(revision),
+                steps,
+                options,
+              );
+              const [stored] = yield* documents[storeDocuments]([bytes]);
+              return { revision: stored };
+            }),
+          ).pipe(Effect.withSpan("local.pdf.transform")),
+        split: (revision, plan, options = {}) =>
+          tool("pdfSplitFailed", (backend) =>
+            Effect.gen(function* () {
+              const documentsOut = yield* backend.split(
+                yield* revisionBytes(revision),
+                plan,
+                options,
+              );
+              const revisions = yield* documents[storeDocuments](
+                Arr.map(documentsOut, ({ bytes }) => bytes),
+              );
+              const overBudget = documentsOut.flatMap(({ overBudget: flagged }, index) =>
+                flagged ? [index] : [],
+              );
+              return { revisions, overBudget };
+            }),
+          ).pipe(Effect.withSpan("local.pdf.split")),
+        readPage: ({ handle, pageIndex }) =>
+          tool("pdfInspectFailed", (backend) =>
+            Effect.gen(function* () {
+              const { parts } = yield* documents[loadRevision](handle);
+              const bytes =
+                parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
+              const pageIndexes = [pageIndex];
+              const { pages, links, text } = yield* backend.inspect(bytes, {
+                text: true,
+                runs: true,
+                links: true,
+                pageIndexes,
+              });
+              const page = pages[pageIndex];
+              if (page === undefined) return yield* new LocalError({ code: "invalidPageIndex" });
+              const [diagnostics] = yield* backend.pageDiagnostics(bytes, { pageIndexes });
+              if (diagnostics === undefined) return yield* Effect.die("Missing page diagnostics");
+              const runs = text.flatMap(({ rects, text, offsets, styles }) =>
+                Array.from(
+                  { length: offsets.length - 1 },
+                  (_, index): PdfReadPageResult["runs"][number] => {
+                    const i = index * 5;
+                    return {
+                      rect: [
+                        rects[i] ?? 0,
+                        rects[i + 1] ?? 0,
+                        rects[i + 2] ?? 0,
+                        rects[i + 3] ?? 0,
+                      ],
+                      text: text.slice(offsets[index], offsets[index + 1]),
+                      fontSize: rects[i + 4] ?? 0,
+                      style: styles[index] ?? 0,
+                    };
+                  },
                 ),
               );
-            const [stored] = yield* documents[storeDocuments]([optimized.bytes]);
-            return { revision: stored, stats: optimized.stats };
-          },
-          (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.optimize")),
-        ),
-        transform: Effect.fn(
-          function* (revision, steps, options = {}) {
-            const { parts, byteLength } = yield* documents[loadRevision](revision.handle);
-            if (revision.byteLength !== byteLength) {
-              return yield* new LocalError({ code: "preparationStale" });
-            }
-            const bytes =
-              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
-            const backend = yield* useTools.pipe(
-              Effect.catchTag("PdfCoreError", ({ code }) =>
-                Effect.fail(new LocalError({ code: "pdfTransformFailed", pdfCode: code })),
-              ),
-            );
-            const transformed = yield* backend
-              .transform(bytes, steps, options)
-              .pipe(
-                Effect.mapError(
-                  ({ code }) => new LocalError({ code: "pdfTransformFailed", pdfCode: code }),
-                ),
+              return {
+                pageIndex,
+                page,
+                runs,
+                links: links.filter((link) => link.pageIndex === pageIndex),
+                diagnostics,
+              };
+            }),
+          ),
+        merge: ({ sources, options }) =>
+          tool("pdfTransformFailed", (backend) =>
+            Effect.gen(function* () {
+              const inputs = yield* Effect.forEach(sources, ({ revision, pageIndexes }) =>
+                revisionBytes(revision).pipe(Effect.map((pdf) => ({ pdf, pageIndexes }))),
               );
-            const [stored] = yield* documents[storeDocuments]([transformed]);
-            return { revision: stored };
-          },
-          (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.transform")),
-        ),
-        split: Effect.fn(
-          function* (revision, plan, options = {}) {
-            const { parts, byteLength } = yield* documents[loadRevision](revision.handle);
-            if (revision.byteLength !== byteLength) {
-              return yield* new LocalError({ code: "preparationStale" });
-            }
-            const bytes =
-              parts.length === 1 && parts[0] !== undefined ? parts[0] : joinBytes(parts);
-            const backend = yield* useTools.pipe(
-              Effect.catchTag("PdfCoreError", ({ code }) =>
-                Effect.fail(new LocalError({ code: "pdfSplitFailed", pdfCode: code })),
-              ),
-            );
-            const documentsOut = yield* backend
-              .split(bytes, plan, options)
-              .pipe(
-                Effect.mapError(
-                  ({ code }) => new LocalError({ code: "pdfSplitFailed", pdfCode: code }),
-                ),
+              const bytes = yield* backend.merge(inputs, options);
+              return yield* documents.open(bytes, { transfer: true });
+            }),
+          ),
+        decrypt: ({ revision, password }) =>
+          tool("pdfTransformFailed", (backend) =>
+            Effect.gen(function* () {
+              const bytes = yield* backend.decryptPdf(yield* revisionBytes(revision), password);
+              return yield* documents.open(bytes, { transfer: true });
+            }),
+          ),
+        redact: ({ revision, request }) =>
+          tool("pdfTransformFailed", (backend) =>
+            Effect.gen(function* () {
+              const { bytes, ...report } = yield* backend.redact(
+                yield* revisionBytes(revision),
+                request,
               );
-            const revisions = yield* documents[storeDocuments](
-              Arr.map(documentsOut, ({ bytes }) => bytes),
-            );
-            const overBudget = documentsOut.flatMap(({ overBudget: flagged }, index) =>
-              flagged ? [index] : [],
-            );
-            return { revisions, overBudget };
-          },
-          (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.split")),
-        ),
+              return { revision: yield* documents.open(bytes, { transfer: true }), ...report };
+            }),
+          ),
+        sanitize: ({ revision, options }) =>
+          tool("pdfTransformFailed", (backend) =>
+            Effect.gen(function* () {
+              const { bytes, stats } = yield* backend.sanitizePdf(
+                yield* revisionBytes(revision),
+                options,
+              );
+              return { revision: yield* documents.open(bytes, { transfer: true }), stats };
+            }),
+          ),
+        optimizeToTarget: ({ revision, targetMaxBytes, options }) =>
+          tool("pdfOptimizeFailed", (backend) =>
+            Effect.gen(function* () {
+              const { bytes, ...report } = yield* backend.optimizeToTargetSize(
+                yield* revisionBytes(revision),
+                targetMaxBytes,
+                options,
+              );
+              return { revision: yield* documents.open(bytes, { transfer: true }), ...report };
+            }),
+          ),
         renderPage: Effect.fn(
           function* ({ handle, pageIndex, scale, rotation = 0 }) {
             const { pdf } = yield* getView(handle);
