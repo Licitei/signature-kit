@@ -1,3 +1,22 @@
+## @signature-kit/engine@2.0.0-rc.2 (rc)
+
+### PDF components use built-in Effect UI
+
+`pdf-ui`, `pdf-stamps`, `pdf-letterheads`, `pdf-models` and `pdf-validation-report` now use `effect/ui` from Effect 4.2.1. The engine needs no separate UI peer dependency.
+
+### Standalone document parsers and raw A1 signatures
+
+- Use `@signature-kit/engine/wasm/parsers` with `parsers.wasm` to read CSV, XLSX, DOCX and RTF and to create or extract ZIP archives without loading the PDF engine.
+- Use `@signature-kit/engine/a1-raw` to sign and verify bytes with an A1 certificate or an extracted PKCS#8 bundle. RSA supports legacy SHA-1 for XML-DSig integrations. PAdES retains its SHA-2 policy.
+
+### PDF editorial layout, formulas and diagrams
+
+- Compose selectable TeX formulas and Mermaid diagrams with `MathFormula`, `Diagram`, `h.math.source(...)` and `h.diagram.source(...)`. These blocks load the art engine on demand.
+- Set `breakBefore` to `odd` or `even` on flow blocks, control `widows`, `orphans` and `hangingPunctuation`, and insert `h.softBreak` in text. Duplicate page bands now fail with a composition error.
+- Letterheads accept a `displayName` for the heading and retain the full legal name in the footer. Art letterheads keep their coverage limit when only a print edge is specified.
+- Stamps support alphanumeric CNPJ identifiers, improve contrast and adapt handwriting to short fields. The ICP-Brasil badge now uses São Paulo time. QR codes include four white modules on each side.
+- Proposals round unit prices to cents before multiplying quantities and round each line before summing. Signature rows and validation findings can continue on another page.
+
 ## @signature-kit/engine@2.0.0-rc.1 (rc)
 
 ### Dither, glyph art, pixel grids and six art letterheads
