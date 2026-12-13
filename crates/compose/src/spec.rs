@@ -38,6 +38,30 @@ pub(crate) struct Document<'data> {
     pub(crate) sections: Vec<Section<'data>>,
 }
 
+impl Document<'_> {
+    pub(crate) fn validate_metadata(&self) -> Outcome<()> {
+        if !valid_date(self.metadata[2])
+            || self
+                .extension
+                .attachments
+                .iter()
+                .any(|file| !valid_date(file.modified))
+        {
+            return Err(Failure::request("Invalid PDF date"));
+        }
+        #[cfg(feature = "typography")]
+        if self.extension.conformance == Conformance::PdfA3b
+            && [self.metadata[0], self.metadata[1], self.extension.subject, self.extension.keywords]
+                .iter()
+                .any(|value| value.chars().any(|ch| matches!(ch,
+                    '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'
+                ))) {
+            return Err(Failure::request("Invalid XML character in PDF/A metadata"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Extension<'data> {
     pub(crate) attachments: Vec<Attachment<'data>>,
@@ -1238,6 +1262,42 @@ impl<'data> Reader<'data> {
         }
         Some(items)
     }
+}
+
+fn valid_date(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let Some(digits) = value
+        .strip_prefix("D:")
+        .and_then(|part| part.strip_suffix('Z'))
+    else {
+        return false;
+    };
+    if digits.len() != 14 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    let part = |range| {
+        digits
+            .get(range)
+            .and_then(|part: &str| part.parse::<u16>().ok())
+            .unwrap_or(0)
+    };
+    let year = part(0..4);
+    let max_day = match part(4..6) {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    year > 0
+        && (1..=max_day).contains(&part(6..8))
+        && part(8..10) < 24
+        && part(10..12) < 60
+        && part(12..14) < 60
 }
 
 pub(crate) fn link_allowed(uri: &str) -> bool {

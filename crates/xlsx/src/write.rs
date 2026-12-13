@@ -1,7 +1,9 @@
+use crate::date::leap_day_serial;
 use crate::parse::format_cell_ref;
 use crate::{
     XlsxCell, XlsxCellValue, XlsxError, XlsxErrorCode, XlsxResult, XlsxSheet, XlsxWorkbook,
 };
+use alloc::collections::BTreeSet;
 use alloc::format;
 use core::fmt::Write as _;
 use signature_kit_zip::ZipWriter;
@@ -35,9 +37,17 @@ fn push_cell(xml: &mut String, row: u32, cell: &XlsxCell) -> XlsxResult<()> {
         return Err(INVALID);
     }
     let reference = format_cell_ref(cell.column, row);
+    let serial = if let XlsxCellValue::Date(value) = &cell.value
+        && value.starts_with("1900-02-29")
+    {
+        Some(leap_day_serial(value).ok_or(INVALID)?)
+    } else {
+        None
+    };
     let kind = match &cell.value {
         XlsxCellValue::Blank | XlsxCellValue::Number(_) => "",
         XlsxCellValue::Bool(_) => " t=\"b\"",
+        XlsxCellValue::Date(_) if serial.is_some() => " s=\"1\"",
         XlsxCellValue::Date(value) if value.contains('T') => " t=\"d\" s=\"2\"",
         XlsxCellValue::Date(_) => " t=\"d\" s=\"1\"",
         XlsxCellValue::Error(_) => " t=\"e\"",
@@ -63,7 +73,10 @@ fn push_cell(xml: &mut String, row: u32, cell: &XlsxCell) -> XlsxResult<()> {
         | XlsxCellValue::Text(_)
         | XlsxCellValue::Date(_) => {
             xml.push_str("<v>");
-            escape(xml, cell.display_value())?;
+            escape(
+                xml,
+                serial.as_deref().unwrap_or_else(|| cell.display_value()),
+            )?;
             xml.push_str("</v>");
         }
     }
@@ -73,13 +86,19 @@ fn push_cell(xml: &mut String, row: u32, cell: &XlsxCell) -> XlsxResult<()> {
 
 fn worksheet(sheet: &XlsxSheet) -> XlsxResult<Vec<u8>> {
     let mut xml = format!("<worksheet xmlns=\"{MAIN}\"><sheetData>");
+    let mut rows = BTreeSet::new();
+    let mut columns = BTreeSet::new();
     for row in &sheet.rows {
         let number = row.row_number;
-        if !(1..=0x0010_0000).contains(&number) {
+        if !(1..=0x0010_0000).contains(&number) || !rows.insert(number) {
             return Err(INVALID);
         }
         write!(xml, "<row r=\"{number}\">").map_err(|_error| INVALID)?;
+        columns.clear();
         for cell in &row.cells {
+            if !columns.insert(cell.column) {
+                return Err(INVALID);
+            }
             push_cell(&mut xml, number, cell)?;
         }
         xml.push_str("</row>");
@@ -119,9 +138,14 @@ pub fn write_xlsx(workbook: &XlsxWorkbook) -> XlsxResult<Vec<u8>> {
     let mut book = format!(r#"<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets>"#);
     let mut rels =
         format!(r#"{REL_ROOT}<Relationship Id="styles" Type="{REL}/styles" Target="styles.xml"/>"#);
+    let mut names = BTreeSet::new();
     for (index, sheet) in workbook.sheets.iter().enumerate() {
-        if sheet.name.is_empty()
+        if sheet.name.trim().is_empty()
+            || sheet.name.starts_with('\'')
+            || sheet.name.ends_with('\'')
+            || sheet.name.chars().any(char::is_control)
             || sheet.name.chars().count() > 31
+            || !names.insert(sheet.name.to_lowercase())
             || sheet.name.contains(['[', ']', ':', '*', '?', '/', '\\'])
         {
             return Err(INVALID);

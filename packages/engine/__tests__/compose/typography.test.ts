@@ -167,6 +167,35 @@ it.effect("mirrors book margins and changes running heads after the opener", () 
   }).pipe(Effect.provide(files)),
 );
 
+it.effect("uses the explicit first page bands and margins before book continuations", () =>
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    const pdf = yield* compose(
+      Document(
+        Page([Text("Opening"), PageBreak(), Text("Next")], {
+          firstPage: { header: Text("Cover"), footer: Text("Private"), margins: [64, 60, 72, 96] },
+          footer: Text("Regular"),
+          book: {
+            inside: 72,
+            outside: 28,
+            binding: "left",
+            suppressOpenerHeader: true,
+            versoHeader: Text("Even"),
+          },
+        }),
+      ),
+    );
+    const { text } = yield* core.inspect(pdf, { text: true, links: false, runs: true });
+    expect(text).toHaveLength(2);
+    expect(text[0]?.text).toContain("Cover");
+    expect(text[0]?.text).toContain("Private");
+    expect(text[0]?.text).not.toContain("Regular");
+    expect(text[1]?.text).toContain("Even");
+    expect(text[1]?.text).toContain("Regular");
+    expect(text.map((page) => page.rects[0])).toEqual([96, 28]);
+  }).pipe(Effect.provide(files)),
+);
+
 it.effect("keeps the associated XML and name tree on rotation and merge", () =>
   Effect.scoped(
     Effect.gen(function* () {

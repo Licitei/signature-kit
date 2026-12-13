@@ -103,7 +103,7 @@ impl Default for CsvOptions {
             max_bytes: 64_usize.saturating_mul(1024).saturating_mul(1024),
             max_columns: 4_096,
             max_rows: 1_000_000,
-            unwrap_whole_line_quotes: true,
+            unwrap_whole_line_quotes: false,
         }
     }
 }
@@ -361,7 +361,7 @@ fn count_unquoted_delimiter(line: &str, delimiter: u8) -> usize {
     count
 }
 
-fn extract_sample_lines(input: &str) -> Vec<String> {
+fn extract_sample_lines(input: &str, sample: fn(&str) -> String) -> Vec<String> {
     let mut samples = Vec::new();
     let bytes = input.as_bytes();
     let mut start = 0_usize;
@@ -383,7 +383,7 @@ fn extract_sample_lines(input: &str) -> Vec<String> {
         if at_end || (!in_quotes && matches!(byte, Some(b'\n' | b'\r'))) {
             let line = input.get(start..index).unwrap_or_default();
             if !line.trim().is_empty() {
-                samples.push(unwrap_sample_candidate(line));
+                samples.push(sample(line));
             }
             if byte == Some(b'\r') && bytes.get(index.saturating_add(1)).copied() == Some(b'\n') {
                 index = index.saturating_add(2);
@@ -485,6 +485,9 @@ fn parse_csv_str_inner(input: &str, options: CsvOptions) -> CsvResult<CsvDocumen
         .map_or((false, input), |stripped| (true, stripped));
 
     let delimiter = match options.delimiter {
+        CsvDelimiter::Auto if options.unwrap_whole_line_quotes => {
+            detect(cleaned, unwrap_sample_candidate)
+        }
         CsvDelimiter::Auto => sniff_delimiter(cleaned),
         CsvDelimiter::Comma => b',',
         CsvDelimiter::Semicolon => b';',
@@ -590,8 +593,12 @@ fn score_delimiter(samples: &[String], delimiter: u8) -> u64 {
     reason = "sniffs delimiter across sampled lines between comma and semicolon"
 )]
 pub fn sniff_delimiter(input: &str) -> u8 {
+    detect(input, str::to_owned)
+}
+
+fn detect(input: &str, sample: fn(&str) -> String) -> u8 {
     let cleaned = input.strip_prefix('\u{FEFF}').unwrap_or(input);
-    let samples = extract_sample_lines(cleaned);
+    let samples = extract_sample_lines(cleaned, sample);
     if samples.is_empty() {
         return b',';
     }

@@ -67,19 +67,42 @@ export const searchPage = (
   query: string,
 ): ReadonlyArray<ViewerRect> => {
   if (query.length === 0) return [];
-  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+  const pattern = new RegExp(
+    query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"),
+    "giu",
+  );
   const geometry = { pageIndex: page.pageIndex, ...page.page };
-  return page.runs.flatMap(({ text, rect: [left, bottom, right, top] }) => {
-    const unit = (right - left) / text.length;
-    return Array.from(text.matchAll(pattern), (match) =>
-      pdfToViewer(geometry, viewport, [
-        left + unit * match.index,
-        bottom,
-        left + unit * (match.index + match[0].length),
-        top,
-      ]),
-    );
-  });
+  const spans: Array<{ start: number; end: number; rect: Rectangle }> = [];
+  let content = "";
+  for (const { text, rect } of page.runs) {
+    if (text.length === 0) continue;
+    if (content.length > 0 && !/\s/.test(content.slice(-1)) && !/^\s/.test(text)) content += " ";
+    const start = content.length;
+    content += text;
+    spans.push({ start, end: content.length, rect });
+  }
+  const matches: ViewerRect[] = [];
+  let first = 0;
+  for (const match of content.matchAll(pattern)) {
+    const from = match.index;
+    const to = from + match[0].length;
+    while (first < spans.length && (spans[first]?.end ?? 0) <= from) first++;
+    for (let index = first; index < spans.length; index++) {
+      const span = spans[index];
+      if (span === undefined || span.start >= to) break;
+      const [left, bottom, right, top] = span.rect;
+      const unit = (right - left) / (span.end - span.start);
+      matches.push(
+        pdfToViewer(geometry, viewport, [
+          left + unit * (Math.max(from, span.start) - span.start),
+          bottom,
+          left + unit * (Math.min(to, span.end) - span.start),
+          top,
+        ]),
+      );
+    }
+  }
+  return matches;
 };
 
 const position = (element: HTMLElement, { x, y, width, height }: ViewerRect) => {

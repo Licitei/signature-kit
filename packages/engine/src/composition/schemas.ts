@@ -740,7 +740,24 @@ export const DocumentSchema = Schema.Struct({
 });
 export type ComposeDocument = typeof DocumentSchema.Type;
 
-const PdfDate = Schema.String.check(Schema.isPattern(/^D:\d{14}Z$/));
+const PdfDate = Schema.String.check(
+  Schema.makeFilter((value) => {
+    if (!/^D:\d{14}Z$/.test(value)) return false;
+    const year = Number(value.slice(2, 6));
+    const month = Number(value.slice(6, 8));
+    const day = Number(value.slice(8, 10));
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    return (
+      year > 0 &&
+      day > 0 &&
+      day <= (days[month - 1] ?? 0) &&
+      Number(value.slice(10, 12)) < 24 &&
+      Number(value.slice(12, 14)) < 60 &&
+      Number(value.slice(14, 16)) < 60
+    );
+  }),
+);
 export const ComposeMetadata = Schema.Struct({
   title: Schema.optional(Schema.String),
   author: Schema.optional(Schema.String),
@@ -782,7 +799,18 @@ export const ComposeOptionsSchema = Schema.Struct({
   fonts: Schema.optional(Schema.Array(ComposeFont).check(Schema.isMaxLength(60))),
   metadata: Schema.optional(ComposeMetadata),
   theme: Schema.optional(ThemeSchema),
-});
+}).check(
+  Schema.makeFilter(({ conformance, metadata }) => {
+    if (conformance !== "pdfa-3b" || metadata === undefined) return true;
+    return (
+      [metadata.title, metadata.author, metadata.subject, ...(metadata.keywords ?? [])].every(
+        (value) =>
+          value === undefined ||
+          /^[\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]*$/u.test(value),
+      ) || "PDF/A metadata must contain only XML 1.0 characters"
+    );
+  }),
+);
 export type ComposeOptions = typeof ComposeOptionsSchema.Type;
 
 const decodedDocuments = new WeakSet<ComposeDocument>();

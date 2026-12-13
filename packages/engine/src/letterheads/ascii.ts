@@ -78,7 +78,7 @@ export const ascii = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
     bands: [
       h.firstBackground(
         h.layer(
-          field(page.edge, TOP - 34 - page.edge, true, 4.6),
+          ...(page.edge < TOP - 34 ? [field(page.edge, TOP - 34 - page.edge, true, 4.6)] : []),
           Lines(h, at(0, 0, WIDE, hero), [marks(frame)]),
           type(at(SIDE, TOP, INNER, height), {
             source: { kind: "text", text: word, family: "Geist", fontWeight: 700, align: "left" },
@@ -98,7 +98,7 @@ export const ascii = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
       ),
       h.background(
         h.layer(
-          field(page.edge, 26 - page.edge, true, 3.8),
+          ...(page.edge < 26 ? [field(page.edge, 26 - page.edge, true, 3.8)] : []),
           Running(
             h,
             { ...brand, name: shown },

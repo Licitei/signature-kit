@@ -961,7 +961,8 @@ const extension = Effect.fnUntraced(function* (
     wire.text(attachment.mediaType);
     wire.text(attachment.description ?? "");
     wire.text(
-      attachment.modifiedAt ?? (conformance === undefined ? "" : (metadata.createdAt ?? "")),
+      attachment.modifiedAt ??
+        (conformance === undefined ? "" : (metadata.createdAt ?? "D:19700101000000Z")),
     );
     wire.byte(AttachmentRelationship.literals.indexOf(attachment.relationship ?? "Supplement"));
   }

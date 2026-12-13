@@ -124,8 +124,7 @@ fn escaped(text: &str) -> String {
             '>' => output.push_str("&gt;"),
             '"' => output.push_str("&quot;"),
             '\'' => output.push_str("&apos;"),
-            '\t' | '\n' | '\r' => output.push(character),
-            control if control < ' ' => output.push(' '),
+            '\r' => output.push_str("&#13;"),
             other => output.push(other),
         }
     }
@@ -303,8 +302,8 @@ mod tests {
         assert_eq!(iso_date("D:2026121309Z"), None);
         assert_eq!(iso_date(""), None);
         assert_eq!(
-            escaped("A & B <c> \"d\" 'e'\u{1}"),
-            "A &amp; B &lt;c&gt; &quot;d&quot; &apos;e&apos; "
+            escaped("A & B <c> \"d\" 'e'\r"),
+            "A &amp; B &lt;c&gt; &quot;d&quot; &apos;e&apos;&#13;"
         );
     }
 }

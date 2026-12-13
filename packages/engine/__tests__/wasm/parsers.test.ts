@@ -26,6 +26,24 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
             ["São\nPaulo", "0", ""],
           ];
           for (const format of ["excelBr", "rfc4180"] satisfies Array<"rfc4180" | "excelBr">) {
+            for (const fields of [
+              [["São Paulo, SP"]],
+              [["São Paulo; SP"]],
+              [["a"], [""]],
+              [["a", ""]],
+              [[""]],
+              [['"a,b";\r\nc'], [';"d"']],
+              [
+                ["", "a;b", "c,d", ""],
+                ["", "", "", ""],
+              ],
+            ]) {
+              const roundTrip = yield* api.parseCsv(yield* api.writeCsv(fields, { format }), {
+                hasHeader: false,
+              });
+              expect(roundTrip.rows).toEqual(fields);
+              expect(roundTrip.diagnostics).toEqual([]);
+            }
             const csv = yield* api.writeCsv(rows, { format });
             const parsed = yield* api.parseCsv(csv, { hasHeader: false });
             expect(parsed.hadBom).toBe(format === "excelBr");
@@ -101,12 +119,91 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
         expect(doc.format).toBe("xlsx");
         expect(doc.sections.map((section) => section.name)).toEqual(["Ação & preço", "Pessoas"]);
         expect(doc.sections[0]?.text).toBe(
-          ' <A & "B"> \tFALSE\t3.00\t\t#DIV/0!\t2024-02-29T15:30:00',
+          ' <A & "B"> \tFALSE\t3.00\t\t#DIV/0!' + "\t".repeat(22) + "2024-02-29T15:30:00",
         );
         expect(scanTextForPii(doc.text).map((item) => item.kind)).toEqual(["cpf"]);
         expect((yield* Effect.flip(api.writeXlsx({ sheets: [] }))).code).toBe(
           "xlsx.EMPTY_WORKBOOK",
         );
+      }),
+    );
+    test.effect("writes serial 60 numerically and refuses conflicting worksheet data", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        const sheet = {
+          name: "Dados",
+          rows: [
+            {
+              rowNumber: 1,
+              cells: [
+                { column: 0, value: { kind: "date", value: "1900-02-29" } },
+                { column: 1, value: { kind: "date", value: "1900-02-29T12:00:00" } },
+              ],
+            },
+          ],
+        } satisfies Parameters<typeof api.writeXlsx>[0]["sheets"][number];
+        const xlsx = yield* api.writeXlsx({ sheets: [sheet] });
+        const xml = new TextDecoder().decode(
+          yield* api.zipReadEntry(xlsx, "xl/worksheets/sheet1.xml"),
+        );
+        expect(xml).toContain('<c r="A1" s="1"><v>60</v></c>');
+        expect(xml).toContain('<c r="B1" s="1"><v>60.5</v></c>');
+        expect((yield* api.parseXlsx(xlsx)).sheets).toMatchObject([sheet]);
+        expect(
+          (yield* Effect.flip(api.writeXlsx({ sheets: [sheet, { ...sheet, name: "DADOS" }] })))
+            .code,
+        ).toBe("xlsx.INVALID_PACKAGE");
+        expect(
+          (yield* Effect.flip(
+            api.writeXlsx({
+              sheets: [
+                {
+                  ...sheet,
+                  rows: sheet.rows.map((row) => ({ ...row, cells: [...row.cells, ...row.cells] })),
+                },
+              ],
+            }),
+          )).code,
+        ).toBe("xlsx.INVALID_PACKAGE");
+      }),
+    );
+    test.effect("propagates truncation and structured parser diagnostics", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        expect(yield* extractText(bytes("<a>cut"))).toMatchObject({ truncated: true, text: "cut" });
+        const docx = yield* api.zipCreate([
+          entry("_rels/.rels", relations("word/document.xml")),
+          entry("word/document.xml", "<w:document><w:body><w:p><w:r><w:t>cut</w:t></w:r></w:p>"),
+        ]);
+        expect(yield* extractText(docx)).toMatchObject({
+          truncated: true,
+          diagnostics: [{ code: "truncatedPart" }],
+        });
+        const xlsx = yield* api.zipCreate([
+          entry("_rels/.rels", relations("xl/workbook.xml")),
+          entry(
+            "xl/workbook.xml",
+            '<workbook><sheets><sheet name="Data" r:id="rId1"/></sheets></workbook>',
+          ),
+          entry("xl/_rels/workbook.xml.rels", relations("worksheets/sheet1.xml", "worksheet")),
+          entry(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet><sheetData><row><c r="C1"><v>2</v></c></row>',
+          ),
+        ]);
+        expect(yield* extractText(xlsx)).toMatchObject({
+          truncated: true,
+          text: "\t\t2",
+          diagnostics: [{ code: "truncatedPart", sheet: "Data" }],
+        });
+        expect(yield* extractText(bytes('a,"x'), { format: "csv" })).toMatchObject({
+          truncated: false,
+          diagnostics: [{ code: "unterminatedQuote", row: 0, column: 1 }],
+        });
+        expect(yield* extractText(bytes("{\\rtf1\\ansi\\ansicpg1251 text}"))).toMatchObject({
+          truncated: false,
+          diagnostics: [{ code: "unsupportedCodepage", codepage: 1251 }],
+        });
       }),
     );
     test.effect("uses only numeric styles for dates in both Excel calendars", () =>

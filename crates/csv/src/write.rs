@@ -27,7 +27,7 @@ impl CsvWriteFormat {
 pub fn push_escaped_field(out: &mut String, field: &str, delimiter: u8) {
     let needs_quote = field
         .bytes()
-        .any(|byte| byte == delimiter || matches!(byte, b'"' | b'\r' | b'\n'));
+        .any(|byte| byte == delimiter || matches!(byte, b',' | b';' | b'"' | b'\r' | b'\n'));
     if !needs_quote {
         out.push_str(field);
         return;
@@ -62,6 +62,12 @@ where
     for (row_idx, row) in rows.iter().enumerate() {
         if row_idx > 0 {
             out.push_str("\r\n");
+        }
+        if let [only] = row.as_ref()
+            && only.as_ref().is_empty()
+        {
+            out.push_str("\"\"");
+            continue;
         }
         for (col_idx, field) in row.as_ref().iter().enumerate() {
             if col_idx > 0 {

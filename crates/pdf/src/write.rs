@@ -10,7 +10,7 @@ use crate::num::{f64_to_i64, sort_total, widen};
 use crate::object::{Dict, ObjRef, Object, Stream};
 use crate::revision::contains_signature;
 use crate::syntax::{is_delimiter, is_whitespace};
-use crate::transform::Options;
+use crate::transform::{Options, destination_array};
 
 const HEADER: &[u8] = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n";
 const TRAILER_END: &[u8] = b">>\nstartxref\n";
@@ -685,6 +685,34 @@ struct Copier<'doc, 'data> {
 }
 
 impl<'data> Copier<'_, 'data> {
+    fn catalog_entry(
+        &mut self,
+        key: &[u8],
+        value: &Object,
+        output: &mut MergeOutput<'_>,
+    ) -> Outcome<Object> {
+        if !matches!(key, b"Dests" | b"Names") {
+            return self.copy(value, output);
+        }
+        let resolved = self.document.follow(value)?;
+        let mut retained = Dict::default();
+        if let Some(dict) = resolved.as_dict() {
+            for (name, item) in &dict.entries {
+                if key == b"Names" && name == b"Dests" {
+                    let pairs = self.destination_pairs(item)?;
+                    if !pairs.is_empty() {
+                        let mut tree = Dict::default();
+                        tree.insert(b"Names", Object::Array(pairs));
+                        retained.insert(name, Object::Dict(tree));
+                    }
+                } else if key != b"Dests" || self.keeps_destination(item)? {
+                    retained.insert(name, item.clone());
+                }
+            }
+        }
+        Ok(Object::Dict(self.copy_dict(&retained, output)?))
+    }
+
     fn copy(&mut self, object: &Object, output: &mut MergeOutput<'_>) -> Outcome<Object> {
         Ok(match object {
             Object::Ref(reference) => self.reference(*reference, output)?,
@@ -719,6 +747,44 @@ impl<'data> Copier<'_, 'data> {
         Ok(copied)
     }
 
+    fn destination_pairs(&self, root: &Object) -> Outcome<Vec<Object>> {
+        let mut pairs = Vec::new();
+        let mut pending = vec![root.clone()];
+        let mut seen = HashSet::new();
+        while let Some(node) = pending.pop() {
+            if let Some(reference) = node.as_reference()
+                && !seen.insert(reference.number)
+            {
+                continue;
+            }
+            let resolved = self.document.follow(&node)?;
+            let Some(dict) = resolved.as_dict() else {
+                continue;
+            };
+            if let Some(names) = dict.get(b"Names") {
+                let entries = self.document.follow(names)?;
+                for [name, destination] in entries.as_array().unwrap_or_default().as_chunks::<2>().0
+                {
+                    if self.keeps_destination(destination)? {
+                        pairs.extend([name.clone(), destination.clone()]);
+                    }
+                }
+            }
+            if let Some(kids) = dict.get(b"Kids") {
+                let children = self.document.follow(kids)?;
+                pending.extend(
+                    children
+                        .as_array()
+                        .unwrap_or_default()
+                        .iter()
+                        .rev()
+                        .cloned(),
+                );
+            }
+        }
+        Ok(pairs)
+    }
+
     fn drain(&mut self, output: &mut MergeOutput<'data>) -> Outcome<()> {
         while let Some((reference, number)) = self.queue.pop() {
             let loaded = self.document.load(reference)?;
@@ -731,6 +797,11 @@ impl<'data> Copier<'_, 'data> {
             output.set(number, copied, data);
         }
         Ok(())
+    }
+
+    fn keeps_destination(&self, destination: &Object) -> Outcome<bool> {
+        Ok(destination_array(self.document, destination)?
+            .is_some_and(|target| self.page_numbers.contains_key(&target.page)))
     }
 
     fn reference(&mut self, reference: ObjRef, output: &mut MergeOutput<'_>) -> Outcome<Object> {
@@ -1050,7 +1121,11 @@ pub fn merge(
                 {
                     continue;
                 }
-                let entry = copier.copy(value, &mut output)?;
+                let entry = if selections.get(position).is_some_and(Option::is_some) {
+                    copier.catalog_entry(key, value, &mut output)?
+                } else {
+                    copier.copy(value, &mut output)?
+                };
                 if catalog.get(key).is_some_and(|existing| *existing != entry) {
                     return Err(Failure::new(
                         FailureCode::UnsupportedFeature,
@@ -1131,9 +1206,9 @@ pub(crate) fn assemble_document(
     if let Some(root) = document.catalog()?
         && let Some(dict) = root.as_dict()
     {
-        for key in [b"AF".as_slice(), b"Names"] {
+        for key in [b"AF".as_slice(), b"Names", b"Dests"] {
             if let Some(value) = dict.get(key) {
-                catalog.insert(key, copier.copy(value, &mut output)?);
+                catalog.insert(key, copier.catalog_entry(key, value, &mut output)?);
             }
         }
     }

@@ -484,8 +484,8 @@ fn load_date_formats(
         .into_iter()
         .map(|id| {
             id.is_some_and(|num| {
-                matches!(num, 14..=22 | 27..=36 | 45..=47 | 50..=58)
-                    || custom.binary_search(&num).is_ok()
+                matches!(num, 14..=22 | 27..=36 | 50..=58)
+                    || (!(45..=47).contains(&num) && custom.binary_search(&num).is_ok())
             })
         })
         .collect();

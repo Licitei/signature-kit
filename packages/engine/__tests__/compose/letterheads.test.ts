@@ -317,6 +317,19 @@ layer(testLayer)((it) => {
     };
   });
 
+  it.effect("composes ASCII continuation pages with a 30 point safe edge", () =>
+    Effect.gen(function* () {
+      const brand = yield* decodeBrand(brands.logo);
+      const pdf = yield* composeView(
+        Pictured,
+        { design: "ascii", brand, printSafe: { edge: 30 } },
+        { theme: brandTheme(brand) },
+      );
+      const core = yield* PdfCore;
+      expect((yield* core.document(pdf)).pages.length).toBeGreaterThan(1);
+    }),
+  );
+
   it.effect.each(ArtDesign.literals)(
     "bleeds the %s art off the page and pulls it inside an opted-in safe area",
     (design) =>

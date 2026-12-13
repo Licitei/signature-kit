@@ -119,6 +119,7 @@ struct PageContext {
 impl<'data> Emitter<'data> {
     #[inline(never)]
     pub(crate) fn finish(mut self, document: &Document<'_>) -> Outcome<Vec<u8>> {
+        document.validate_metadata()?;
         let total = self.writer.pages.len();
         for (index, reference, page) in mem::take(&mut self.deferred) {
             write_page(
@@ -193,6 +194,8 @@ impl<'data> Emitter<'data> {
             &self.writer.pages,
             &self.writer.destinations,
             &document.extension.attachments,
+            #[cfg(feature = "typography")]
+            self.writer.archival.then_some(document.metadata[2]),
         )?;
         #[cfg(feature = "typography")]
         let archive = if self.writer.archival {
@@ -2813,17 +2816,14 @@ mod tests {
     }
 
     #[cfg(feature = "typography")]
-    #[test]
-    fn pdfa_3b_adds_output_intent_xmp_identifier_and_associated_files() {
-        let face = face();
-        let faces = slice::from_ref(&face);
-        let document = Document {
+    fn archival_document() -> Document<'static> {
+        Document {
             extension: Extension {
                 attachments: vec![Attachment {
                     bytes: b"<nfeProc/>",
                     description: "NF-e",
                     media_type: "application/xml",
-                    modified: "D:20261213093015Z",
+                    modified: "",
                     name: "nfe.xml",
                     relationship: Relationship::Data,
                 }],
@@ -2852,7 +2852,38 @@ mod tests {
                     },
                 },
             ])))],
-        };
+        }
+    }
+
+    #[cfg(feature = "typography")]
+    #[test]
+    fn rejects_invalid_archival_metadata() {
+        let mut document = archival_document();
+        for date in [
+            "D:19000229000000Z",
+            "D:20260230000000Z",
+            "D:20260431000000Z",
+            "D:20261301000000Z",
+            "D:20260101240000Z",
+            "D:20260101006000Z",
+            "D:20260101000060Z",
+        ] {
+            document.extension.attachments[0].modified = date;
+            assert!(document.validate_metadata().is_err());
+        }
+        document.extension.attachments[0].modified = "";
+        for value in ["\0", "\u{b}", "\u{1f}", "\u{fffe}", "\u{ffff}"] {
+            document.metadata[0] = value;
+            assert!(document.validate_metadata().is_err());
+        }
+    }
+
+    #[cfg(feature = "typography")]
+    #[test]
+    fn pdfa_3b_adds_output_intent_xmp_identifier_and_associated_files() {
+        let face = face();
+        let faces = slice::from_ref(&face);
+        let document = archival_document();
         let metrics = [FontMetrics::new(&face)];
         let layout = Layout {
             fonts: &metrics,
@@ -2883,6 +2914,7 @@ mod tests {
             "<pdf:Keywords>danfe, nf-e</pdf:Keywords>",
             "<pdf:Producer>SignatureKit</pdf:Producer>",
             "<xmp:CreatorTool>SignatureKit</xmp:CreatorTool>",
+            "/ModDate <443A32303236313231333039333031355A>",
             "<xmp:CreateDate>2026-12-13T09:30:15Z</xmp:CreateDate>",
             "/AFRelationship /Data",
             "/AF [",

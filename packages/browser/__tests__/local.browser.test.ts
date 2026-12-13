@@ -265,7 +265,7 @@ it("selects and searches worker text, filters links and reports degraded preview
       const client = yield* LocalClient;
       expect(client.capabilities).toContain("PdfReadPage");
       const content =
-        "BT /F 16 Tf 10 60 Td (Hello hello) Tj ET q 10 0 0 10 0 0 cm BI /W 100000 /H 100000 /CS /G /BPC 8 /F /AHx ID 80> EI Q";
+        "BT /F 16 Tf 10 60 Td (Hello hello) Tj ET BT /F 10 Tf 10 35 Td (Valor) Tj ET BT /F 10 Tf 75 35 Td (total) Tj ET BT /F 10 Tf 10 12 Td (devido hoje) Tj ET q 10 0 0 10 0 0 cm BI /W 100000 /H 100000 /CS /G /BPC 8 /F /AHx ID 80> EI Q";
       const source = yield* client.openDocument(
         pdfObjects([
           "<< /Type /Catalog /Pages 2 0 R >>",
@@ -302,6 +302,20 @@ it("selects and searches worker text, filters links and reports degraded preview
       const matches = searchPage(page, viewport, "hELLo");
       expect(matches).toHaveLength(2);
       expect(matches[0]?.x).toBeCloseTo(20);
+      expect(page.runs.slice(1).map((run) => run.text)).toEqual(["Valor", "total", "devido hoje"]);
+      const first = searchPage(page, viewport, "VALOR total");
+      expect(first.map(({ x }) => x)).toEqual([20, 150]);
+      const wrapped = searchPage(page, viewport, "total devido");
+      expect(wrapped.map(({ x }) => x)).toEqual([150, 20]);
+      expect(wrapped[0]?.y).not.toBe(wrapped[1]?.y);
+      expect(wrapped[1]?.width).toBeCloseTo(
+        ((searchPage(page, viewport, "devido hoje")[0]?.width ?? 0) * 6) / 11,
+      );
+      const partial = searchPage(page, viewport, "lor   to");
+      expect(partial).toHaveLength(2);
+      expect(partial[0]?.width).toBeCloseTo(((first[0]?.width ?? 0) * 3) / 5);
+      expect(partial[1]?.width).toBeCloseTo(((first[1]?.width ?? 0) * 2) / 5);
+      expect(searchPage(page, viewport, "Valor devido")).toEqual([]);
       let destination = -1;
       container.append(
         highlightLayer(matches),

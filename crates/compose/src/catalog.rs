@@ -196,6 +196,7 @@ pub(crate) fn names(
     pages: &[u32],
     destinations: &BTreeMap<&str, Destination>,
     attachments: &[Attachment<'_>],
+    #[cfg(feature = "typography")] archival_date: Option<&str>,
 ) -> Outcome<(String, Vec<u32>)> {
     let mut entries = String::new();
     if cfg!(not(feature = "typography")) {
@@ -227,7 +228,15 @@ pub(crate) fn names(
             return Err(Failure::limit("Attachments are too large"));
         }
         let key = unicode_string(attachment.name);
-        let specification = embed(pdf, attachment);
+        #[cfg(not(feature = "typography"))]
+        let modified = attachment.modified;
+        #[cfg(feature = "typography")]
+        let modified = match (attachment.modified, archival_date) {
+            ("", Some("")) => "D:19700101000000Z",
+            ("", Some(created)) => created,
+            _ => attachment.modified,
+        };
+        let specification = embed(pdf, attachment, modified);
         if files.insert(key, specification).is_some() {
             return Err(Failure::request("Attachment names must be unique"));
         }
@@ -244,18 +253,14 @@ pub(crate) fn names(
     Ok((entries, associated))
 }
 
-fn embed(pdf: &mut Composition, attachment: &Attachment<'_>) -> u32 {
+fn embed(pdf: &mut Composition, attachment: &Attachment<'_>, modified: &str) -> u32 {
     let mut dictionary = String::from("/Type /EmbeddedFile /Filter /FlateDecode");
     if !attachment.media_type.is_empty() {
         let _written: FmtResult = write!(dictionary, " /Subtype /{}", name(attachment.media_type));
     }
     let _size: FmtResult = write!(dictionary, " /Params << /Size {}", attachment.bytes.len());
-    if !attachment.modified.is_empty() {
-        let _date: FmtResult = write!(
-            dictionary,
-            " /ModDate {}",
-            literal_bytes(attachment.modified)
-        );
+    if !modified.is_empty() {
+        let _date: FmtResult = write!(dictionary, " /ModDate {}", literal_bytes(modified));
     }
     dictionary.push_str(" >>");
     let stream = pdf.stream(&dictionary, &zlib_compress(attachment.bytes));

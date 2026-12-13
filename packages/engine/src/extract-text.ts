@@ -1,5 +1,12 @@
 import { Effect, Option, Schema } from "effect";
-import { Parsers, ParsersError } from "./wasm/parsers.js";
+import {
+  CsvDocument,
+  DocxDocument,
+  Parsers,
+  ParsersError,
+  RtfDocument,
+  XlsxWorkbook,
+} from "./wasm/parsers.js";
 import type { ParsersService, XlsxCellValue } from "./wasm/parsers.js";
 import { PdfCore } from "./wasm/pdf-signing-core.js";
 
@@ -37,6 +44,13 @@ export const ExtractedTextSchema = Schema.Struct({
   format: TextFormatSchema,
   text: Schema.String,
   sections: Schema.Array(TextSectionSchema),
+  truncated: Schema.Boolean,
+  diagnostics: Schema.Union([
+    XlsxWorkbook.fields.diagnostics,
+    DocxDocument.fields.diagnostics,
+    CsvDocument.fields.diagnostics,
+    RtfDocument.fields.diagnostics,
+  ]),
 });
 export type ExtractedText = typeof ExtractedTextSchema.Type;
 
@@ -95,6 +109,8 @@ export const extractText = Effect.fn("extractText")(function* (
   const parsers = yield* Parsers;
   const format = options.format ?? (yield* sniff(bytes, parsers));
   const sections: Array<TextSection> = [];
+  let truncated = false;
+  let diagnostics: ExtractedText["diagnostics"] = [];
   switch (format) {
     case "pdf": {
       const core = yield* Effect.serviceOption(PdfCore);
@@ -105,6 +121,8 @@ export const extractText = Effect.fn("extractText")(function* (
     }
     case "docx": {
       const doc = yield* parsers.parseDocx(bytes);
+      truncated = doc.truncated;
+      diagnostics = doc.diagnostics;
       for (const block of doc.blocks) {
         const text =
           block.kind === "table"
@@ -116,26 +134,39 @@ export const extractText = Effect.fn("extractText")(function* (
     }
     case "xlsx": {
       const workbook = yield* parsers.parseXlsx(bytes);
+      truncated = workbook.truncated;
+      diagnostics = workbook.diagnostics;
       for (const sheet of workbook.sheets) {
-        const text = sheet.rows
-          .map((row) => row.cells.map((cell) => cellText(cell.value)).join("\t"))
-          .join("\n");
+        const rows: string[] = [];
+        for (const row of sheet.rows) {
+          const fields: string[] = [];
+          for (const cell of row.cells) {
+            if (cell.column >= 16384)
+              return yield* new ParsersError({ code: "xlsx.INVALID_PACKAGE" });
+            fields[cell.column] = cellText(cell.value);
+          }
+          rows.push(fields.join("\t"));
+        }
+        const text = rows.join("\n");
         sections.push({ kind: "sheet", name: sheet.name, text });
       }
       break;
     }
     case "csv": {
       const doc = yield* parsers.parseCsv(bytes, { hasHeader: false });
+      diagnostics = doc.diagnostics;
       for (const row of doc.rows) sections.push({ kind: "row", text: row.join("\t") });
       break;
     }
     case "rtf": {
       const doc = yield* parsers.parseRtf(bytes);
+      diagnostics = doc.diagnostics;
       for (const text of doc.paragraphs) sections.push({ kind: "paragraph", text });
       break;
     }
     case "xml": {
       const doc = yield* parsers.scanXml(bytes);
+      truncated = doc.truncated;
       let current = "";
       for (const event of doc.events) {
         if ("text" in event) current += event.text;
@@ -162,6 +193,8 @@ export const extractText = Effect.fn("extractText")(function* (
     format,
     text: sections.map((section) => section.text).join("\n"),
     sections,
+    truncated,
+    diagnostics,
   };
   return document;
 });
