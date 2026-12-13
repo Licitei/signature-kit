@@ -1,6 +1,6 @@
-import { Component } from "@effect/ui";
-import type { View } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import { Component } from "effect/ui";
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import { Match, Schema } from "effect";
 import { cx } from "./styles";
 import { kit } from "./styles/tools";

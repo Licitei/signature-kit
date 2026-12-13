@@ -1,6 +1,6 @@
-import { Command, Component, Head, Mount, Router, UiSchema } from "@effect/ui";
-import type { View } from "@effect/ui";
-import { Html, HtmlHead, HtmlSubscription } from "@effect/ui/html";
+import { Command, Component, Head, Mount, Router, UiSchema } from "effect/ui";
+import type { View } from "effect/ui";
+import { Html, HtmlHead, HtmlSubscription } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
 import { Effect, Option, Schema, Stream } from "effect";
 import type { Scope } from "effect";

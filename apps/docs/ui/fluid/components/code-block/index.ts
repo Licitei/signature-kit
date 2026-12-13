@@ -1,5 +1,5 @@
-import { Command, Component, UiSchema, type View } from '@effect/ui';
-import { Html } from '@effect/ui/html';
+import { Command, Component, UiSchema, type View } from 'effect/ui';
+import { Html } from 'effect/ui/html';
 import { Effect, Schema, type Scope } from 'effect';
 import { Button } from '../button';
 import { CopyButtonMessage, WriteClipboard } from '../copy-button';

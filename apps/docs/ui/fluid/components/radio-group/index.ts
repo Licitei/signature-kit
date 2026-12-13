@@ -1,5 +1,5 @@
-import type { Html } from '@effect/ui/html';
-import { RadioGroup as KitRadioGroup } from '@effect/ui-kit';
+import type { Html } from 'effect/ui/html';
+import { RadioGroup as KitRadioGroup } from 'effect/ui/kit';
 import { domMount } from '../dom-mount';
 import { mountRadioGroup } from './behaviour';
 import * as classes from './classes';

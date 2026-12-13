@@ -1,5 +1,5 @@
-import { Component, Mount, type View } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import { Component, Mount, type View } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import { Effect } from "effect";
 
 let nextMermaidId = 0;

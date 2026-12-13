@@ -1,6 +1,6 @@
-import { Command, Mount, UiSchema, type View } from '@effect/ui';
-import { Html } from '@effect/ui/html';
-import type { ButtonElement } from '@effect/ui-kit';
+import { Command, Mount, UiSchema, type View } from 'effect/ui';
+import { Html } from 'effect/ui/html';
+import type { ButtonElement } from 'effect/ui/kit';
 import { Effect, Queue, Schema, Stream, type Scope } from 'effect';
 import { Dropdown, DropdownItem } from '../dropdown';
 import { Icon } from '../icons';

@@ -1,4 +1,4 @@
-import { UiSchema } from "@effect/ui";
+import { UiSchema } from "effect/ui";
 import {
   A1SessionBinding,
   PdfViewport,

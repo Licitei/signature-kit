@@ -54,7 +54,7 @@ import {
 import type { SignaturePreview, StampSource } from "./pdf-stamps.js";
 import type { PlacementZone, PlacementZoneKind } from "./placement.js";
 import type { Signatory } from "./signatories.js";
-import type { View } from "@effect/ui";
+import type { View } from "effect/ui";
 
 const ClassicDesign = Schema.Literals([
   "classic",

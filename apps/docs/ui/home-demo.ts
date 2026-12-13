@@ -1,5 +1,5 @@
-import { Command, Component, Mount, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Command, Component, Mount, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { Effect, Exit, Schema } from "effect";
 import { captureDocsEvent } from "./analytics";
 import { landing } from "./styles/landing";

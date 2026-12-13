@@ -1,5 +1,5 @@
-import type { View } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
+import type { View } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
 import { mountHover } from '../../fluid-hover/engine';
 import { domMount } from '../dom-mount';
 import { group } from '../input-field/classes';

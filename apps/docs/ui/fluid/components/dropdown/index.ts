@@ -1,8 +1,8 @@
 import * as dStyle from './classes';
 import * as popupStyle from '../popup/classes';
-import { Component, UiSchema, type View } from '@effect/ui';
-import { Html } from '@effect/ui/html';
-import { Menu as KitMenu, type ButtonElement } from '@effect/ui-kit';
+import { Component, UiSchema, type View } from 'effect/ui';
+import { Html } from 'effect/ui/html';
+import { Menu as KitMenu, type ButtonElement } from 'effect/ui/kit';
 import { Schema, type Scope } from 'effect';
 import {
   ButtonContent,

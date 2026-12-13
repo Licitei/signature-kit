@@ -4,8 +4,8 @@ import * as commandStyle from './classes';
 // reads to let an open palette answer its own combo. The caller owns whether
 // it is open; each opening should pass a new `generation` so the menu starts
 // clean, as Foldkit's content unmounted on close.
-import { Mount } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
+import { Mount } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
 import { Schema, Stream } from 'effect';
 import { Dialog } from '../dialog';
 import { CommandMenu, type CommandMenuOptions } from './index';

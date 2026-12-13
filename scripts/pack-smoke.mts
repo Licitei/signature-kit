@@ -7,14 +7,6 @@ import { Effect, Schema } from "effect";
 
 const root = resolve(import.meta.dirname, "..");
 const packages = ["engine", "browser"];
-const optionalEntrypoints = new Set([
-  "@signature-kit/engine/pdf-ui",
-  "@signature-kit/engine/pdf-stamps",
-  "@signature-kit/engine/pdf-validation-report",
-  "@signature-kit/engine/pdf-models",
-  "@signature-kit/engine/pdf-letterheads",
-  "@signature-kit/browser/telemetry-otlp",
-]);
 const publint = "publint@0.3.25";
 const attw = "@arethetypeswrong/cli@0.18.5";
 
@@ -23,7 +15,6 @@ const Manifest = Schema.Struct({
   engines: Schema.Struct({ node: Schema.Literal(">=24") }),
   exports: Schema.Record(Schema.String, Schema.Unknown),
   peerDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  devDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 
 const run = (command: string, args: ReadonlyArray<string>, cwd: string) =>
@@ -114,6 +105,7 @@ const program = Effect.gen(function* () {
   );
   const install = ["install", "--no-audit", "--no-fund", "--ignore-scripts"];
   const specifiers: string[] = [];
+  const files: string[] = [];
   const peers = new Map<string, string>();
   for (const name of packages) {
     const cwd = join(root, "packages", name);
@@ -142,23 +134,31 @@ const program = Effect.gen(function* () {
       root,
     );
     for (const [peer, range] of Object.entries(manifest.peerDependencies ?? {})) {
-      const development = manifest.devDependencies?.[peer];
-      peers.set(
-        peer,
-        development?.startsWith("file:") === true
-          ? resolve(cwd, development.slice("file:".length))
-          : `${peer}@${range}`,
-      );
+      peers.set(peer, `${peer}@${range}`);
     }
-    const specifier = (key: string) =>
-      key === "." ? manifest.name : `${manifest.name}/${key.slice(2)}`;
-    specifiers.push(...keys.map(specifier));
+    const entries = keys.map((key) =>
+      key === "." ? manifest.name : `${manifest.name}/${key.slice(2)}`,
+    );
+    specifiers.push(...entries);
+    files.push(join(tarballs, tarball));
+    yield* run("npm", [...install, "--omit=peer", ...files], consumer);
+    const core = entries.filter((entry) => entry !== "@signature-kit/browser/telemetry-otlp");
+    yield* Effect.promise(() =>
+      writeFile(
+        join(consumer, "core.mjs"),
+        `
+import assert from "node:assert/strict";
+for (const peer of ${JSON.stringify([...peers.keys()])}) {
+  assert.throws(() => import.meta.resolve(peer), { code: "ERR_MODULE_NOT_FOUND" });
+  console.log("absent", peer);
+}
+${importProbe(core)}
+${name === "engine" ? signingProbe : ""}`,
+      ),
+    );
+    yield* run("node", ["core.mjs"], consumer);
   }
 
-  const files = (yield* Effect.promise(() => readdir(tarballs))).map((file) =>
-    join(tarballs, file),
-  );
-  yield* run("npm", [...install, "--omit=peer", ...files], consumer);
   const wasm = join(consumer, "node_modules/@signature-kit/engine/dist/wasm");
   const packed = new Set(yield* Effect.promise(() => readdir(wasm)));
   for (const file of [
@@ -182,22 +182,6 @@ const program = Effect.gen(function* () {
     yield* Effect.promise(() => readFile(join(wasm, notice))),
     yield* Effect.promise(() => readFile(join(root, "crates/compose/data", notice))),
   );
-
-  const core = specifiers.filter((name) => !optionalEntrypoints.has(name));
-  yield* Effect.promise(() =>
-    writeFile(
-      join(consumer, "core.mjs"),
-      `
-import assert from "node:assert/strict";
-for (const peer of ${JSON.stringify([...peers.keys()])}) {
-  assert.throws(() => import.meta.resolve(peer), { code: "ERR_MODULE_NOT_FOUND" });
-  console.log("absent", peer);
-}
-${importProbe(core)}
-${signingProbe}`,
-    ),
-  );
-  yield* run("node", ["core.mjs"], consumer);
 
   yield* run("npm", [...install, ...files, ...peers.values()], consumer);
   yield* Effect.promise(() => writeFile(join(consumer, "probe.mjs"), importProbe(specifiers)));

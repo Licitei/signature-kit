@@ -1,5 +1,5 @@
-import type { View } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import { Banner } from "../fluid/components/banner";
 import { ButtonContent } from "../fluid/components/button";
 import { buttonClass } from "../fluid/components/button/classes";

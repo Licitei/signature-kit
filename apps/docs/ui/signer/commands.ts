@@ -1,5 +1,5 @@
-import { Command } from "@effect/ui";
-import { HtmlFiles } from "@effect/ui/html";
+import { Command } from "effect/ui";
+import { HtmlFiles } from "effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
 import {
   A1SessionBinding,

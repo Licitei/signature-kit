@@ -1,5 +1,5 @@
-import { Command, Mount, Subscription, UiSchema } from '@effect/ui';
-import { Html } from '@effect/ui/html';
+import { Command, Mount, Subscription, UiSchema } from 'effect/ui';
+import { Html } from 'effect/ui/html';
 import { Effect, Queue, Schema, Stream } from 'effect';
 import { Button, type ButtonProps } from '../button';
 import { Icon } from '../icons';

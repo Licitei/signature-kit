@@ -1,8 +1,8 @@
 import { KeyCaps } from '../key-cap';
 import { ariaKeyShortcuts } from '../key-cap/keys';
-import type { View } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
-import { Button as KitButton, type ButtonElement } from '@effect/ui-kit';
+import type { View } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
+import { Button as KitButton, type ButtonElement } from 'effect/ui/kit';
 import { circle, g, svg } from '../svg';
 import {
   buttonClass,

@@ -1,5 +1,5 @@
-import type { View } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
+import type { View } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
 import { domMount } from '../dom-mount';
 import { Icon } from '../icons';
 import { linkDescriptions } from './behaviour';

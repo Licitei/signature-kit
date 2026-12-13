@@ -1,7 +1,7 @@
 import { previous as previousClass } from './classes';
-import { Mount, UiSchema, type View } from '@effect/ui';
-import { Html } from '@effect/ui/html';
-import { TooltipProvider } from '@effect/ui-kit';
+import { Mount, UiSchema, type View } from 'effect/ui';
+import { Html } from 'effect/ui/html';
+import { TooltipProvider } from 'effect/ui/kit';
 import { Effect, Queue, Schema, Stream } from 'effect';
 import { animate, type AnimationPlaybackControls } from 'motion';
 import { exitFallbackMs, spring } from '../motion';

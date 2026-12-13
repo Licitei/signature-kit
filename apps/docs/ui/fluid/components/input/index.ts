@@ -1,6 +1,6 @@
-import { Component, Mount } from '@effect/ui';
-import type { Html } from '@effect/ui/html';
-import { Input as KitInput, type InputElement } from '@effect/ui-kit';
+import { Component, Mount } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
+import { Input as KitInput, type InputElement } from 'effect/ui/kit';
 import { Effect, Schema } from 'effect';
 import { Icon } from '../icons';
 import { mountInputEnhancements } from './behaviour';

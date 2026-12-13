@@ -216,18 +216,9 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
-    "@effect/ui": "file:../../apps/docs/vendor/effect-ui-9a74c8278e18.tgz",
     "asn1js": "3.1.0",
     "binaryen": "130.0.0",
     "pkijs": "3.4.3"
-  },
-  "peerDependencies": {
-    "@effect/ui": "*"
-  },
-  "peerDependenciesMeta": {
-    "@effect/ui": {
-      "optional": true
-    }
   },
   "engines": {
     "node": ">=24"

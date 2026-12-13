@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect";
-import { Router } from "@effect/ui";
-import { BrowserHost } from "@effect/ui/html";
+import { Router } from "effect/ui";
+import { BrowserHost } from "effect/ui/html";
 import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { expect, it } from "vitest";

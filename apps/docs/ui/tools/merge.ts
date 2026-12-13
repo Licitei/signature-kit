@@ -1,5 +1,5 @@
-import { Command, Component, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Command, Component, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
 import type { PdfCoreError } from "@signature-kit/engine/wasm/config";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";

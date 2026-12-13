@@ -1,6 +1,6 @@
-import { Component } from "@effect/ui";
-import type { View } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import { Component } from "effect/ui";
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import type { Scope } from "effect";
 import type { ContentNode } from "./content";
 import { codeBlock, codeKey } from "./highlight";

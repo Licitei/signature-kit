@@ -55,7 +55,7 @@ Delivery order is fixed:
   contract that `crates/compose` lays out in `compose.wasm`. `rich-text`,
   `fonts`, `letterheads` and `graphics` (charts, SVG, codes) are UI-free
   helpers on that IR. `pdf-ui` lowers a prerendered Effect UI element tree to
-  the IR. The optional peer `@effect/ui` loads at runtime for `pdf-ui`,
+  the IR. Effect provides the `effect/ui` runtime used by `pdf-ui`,
   `pdf-stamps`, `pdf-validation-report`, `pdf-letterheads` and `pdf-models`.
   The view helpers in `pdf-blocks` use its types only. Bundled fonts beyond
   Plex Sans load through the `FontLibrary` service when a document uses them.

@@ -1,5 +1,5 @@
-import { Command, Component, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Command, Component, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { Effect, Layer, Schema } from "effect";
 import { CodeBlock } from "../fluid/components/code-block";
 import { PdfCoreExtractor } from "../pdf-core-extraction";

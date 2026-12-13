@@ -1,7 +1,7 @@
 import * as style from './classes';
-import { Command, Component, Mount, UiSchema } from '@effect/ui';
-import { Html } from '@effect/ui/html';
-import { Slider as KitSlider } from '@effect/ui-kit';
+import { Command, Component, Mount, UiSchema } from 'effect/ui';
+import { Html } from 'effect/ui/html';
+import { Slider as KitSlider } from 'effect/ui/kit';
 import { Effect, Queue, Schema, Stream } from 'effect';
 import { mountSliderVisuals, pressedFraction } from './behaviour';
 import {

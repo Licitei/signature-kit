@@ -1,7 +1,7 @@
 {
   "extends": "../../tooling/typescript/core.json",
   "compilerOptions": {
-    "plugins": [{ "name": "@effect/language-service", "allowedExperimentalApis": ["@effect/ui"] }]
+    "plugins": [{ "name": "@effect/language-service", "allowedExperimentalApis": ["effect/ui"] }]
   },
   "include": ["src/**/*.ts"]
 }

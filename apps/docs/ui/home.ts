@@ -1,6 +1,6 @@
-import { Command } from "@effect/ui";
-import type { View } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import { Command } from "effect/ui";
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import { Effect, Schema } from "effect";
 import type { Scope } from "effect";
 import { captureDocsEvent } from "./analytics";

@@ -1,5 +1,5 @@
-import { Command, Component, Mount } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Command, Component, Mount } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { Effect, Layer, Match, Redacted, Stream } from "effect";
 import { Accordion, toggleExpanded } from "../fluid/components/accordion";
 import { Badge } from "../fluid/components/badge";

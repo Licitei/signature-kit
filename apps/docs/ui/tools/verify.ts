@@ -1,6 +1,6 @@
-import { Command, Component, UiSchema } from "@effect/ui";
-import type { View } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Command, Component, UiSchema } from "effect/ui";
+import type { View } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { LocalClient } from "@signature-kit/browser/client";
 import { pdfToCanvasRect } from "@signature-kit/browser/viewer";
 import type { ComposeRuntime } from "@signature-kit/engine/compose";
