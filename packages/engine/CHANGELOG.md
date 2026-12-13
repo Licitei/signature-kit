@@ -1,3 +1,147 @@
+## @signature-kit/engine@2.0.0-rc.1 (rc)
+
+### Dither, glyph art, pixel grids and six art letterheads
+
+`Dither` draws an image, gradient, noise field, or fitted text as a 2 to 16 colour dithered image (Bayer, blue noise, Floyd–Steinberg, Atkinson, halftone dots and lines) with a chosen cell size, transparent paper colour, and multiply overprint. `fade` dissolves the art into the paper along an angle or, with `center` and `radius`, outward along an ellipse, which draws half-moons, arcs, and rising suns that blend into the page.
+
+`Glyphs` draws the same sources as one mark per grid cell: a character ramp, a repeated phrase used as a fill, or dots and squares sized by tone. Marks are vector outlines reused as Form XObjects, so readers do not extract the art as text.
+
+`PixelGrid` generates vector dot and square grids for `Drawing`, and `noiseProfile` gives it a seeded height profile. `fitMinScale` sets how far `fitSingleLine` may shrink a line.
+
+`pdf-letterheads` gains six designs built only from these primitives, one module each: `chapada`, `scanline`, `horizon`, `stipple`, `bitmap`, and `riso`. Each has a hero at the top of the first page and footer art on every page. The art bleeds past the page edge and ends in curves that fade into the paper. The legal name, CNPJ, address, contacts, and page number appear once above the footer art. `Letterhead` accepts an optional `artwork` photo for `chapada` and `bitmap`, and a `highlights` mask for `chapada`.
+
+`Page` accepts `printSafe: { edge, coverage }`, both optional. The engine then rejects a background that inks past the unprinted edge (`printEdgeExceeded`) or covers more of the body area than allowed (`printCoverageExceeded`). The art letterheads apply `{ coverage: 0.08 }` by default; pass `printSafe` with an `edge` to pull the art inside the area an office printer reaches.
+
+Dither, glyph art and the print-safe guard compile behind the compose crate's `art` feature and run in `compose-art.wasm`, the top engine that also holds photos (it replaces `compose-photo.wasm`). The runtime loads it only for documents that contain one of these nodes or a `printSafe` option; `compose.wasm` and `compose-full.wasm` do not include this code and reject such documents with a `ComposeError`.
+
+### Charts, SVG and bar codes in composed PDFs
+
+- `@signature-kit/engine/graphics` adds `Chart` for bar, line, area, pie, donut and scatter charts. It also adds `Sparkline`, `KpiTile`, `Svg`, `QrCode` and `Barcode`. Chart specs are Schemas (`ChartSpecSchema`, `SparklineSchema`, `KpiSchema`), and the output is vector PDF with selectable text.
+- `@signature-kit/engine/pdf-graphics` adds the same components as Effect UI view functions. `pdf-ui` gains the `svg` and `code` elements.
+- The compose IR gains `svg`, `code` and `plot` leaf nodes. They run in a new on-demand compose engine (`compose-full.wasm`), loaded only when a document contains them; `compose.wasm` stays the same size for documents without graphics. Charts, SVG and codes are drawn with the same vector primitives as `drawing` nodes (paths, groups, clips, gradients and opacity), so there is one vector renderer. SVG gradient stops now honour `stop-opacity`.
+- QR Codes cover levels L, M, Q and H and the byte, alphanumeric and numeric modes. Bar codes cover Code 128, EAN-13 and ITF.
+
+### Opt-in bookmarks for pdf-ui headings
+
+`heading` without options is now only a styled title and stays on the base `compose.wasm`. `.outline(true)` (or `.outline("Title")`) adds a bookmark, `.id("target")` adds a named destination, and a `toc` in the document still turns every heading into a bookmark. Run `lang` and document `subject`, `keywords` and `language` metadata (Info dictionary and Catalog `/Lang`) no longer require `compose-full.wasm`.
+
+### Photos in compose
+
+`Photo` places any user photo (JPEG, PNG or WebP, detected by signature) with `cover`/`contain` fit around a focal point, applies optional adjustments (exposure, levels, contrast, gamma, curve, saturation or grayscale, duotone/tritone from brand colors, blur, sharpen, edge enhancement, vignette, posterize) and resamples the photo to the printed size before embedding it as JPEG or as an indexed image when it has few colors. EXIF orientation is applied, embedded ICC profiles are converted to sRGB, and CMYK/YCCK JPEGs are converted to RGB. `Brand.photo` feeds the new `photo` letterhead design and the `BrandPhotoBand` helper.
+
+### Typography and document structure in composed PDFs
+
+Composed PDFs now hyphenate Portuguese and English with embedded Liang patterns (never inside URLs, e-mails, CPF, CNPJ or numbers, which also never break at their own hyphens; long URLs break only after a path slash) and justify paragraphs with Knuth–Plass optimal line breaking when `textWrap: "pretty"` is set. Fonts apply GSUB ligatures (opt-in with `fontVariantLigatures: "common-ligatures"`), tabular, proportional, oldstyle and lining figures and small caps when the face has them, with ToUnicode mappings that keep extracted text correct. New nodes and inlines add balanced multi-column flow, footnotes on the page of their reference, automatic tables of contents with real page numbers, bookmarks, internal links, page references, AcroForm text and checkbox fields, embedded file attachments and subject, keywords and language metadata. The `pdf-ui` vocabulary gains `heading`, `toc`, `footnote`, `pageRef`, `leader`, `columns`, `mark`, `textField`, `checkbox` and `hyphen`.
+
+Every typography feature is opt-in in the document. Documents that use none of them keep running on the base `compose.wasm`, which does not grow. Documents that use one of them load `compose-full.wasm` on demand. The same module also carries charts, SVG and codes. The base and signing engines reject typography features with a typed `ComposeError`.
+
+### Vector graphics in compose
+
+`Drawing` paints paths (lines, cubic and quadratic curves, elliptical arcs), rounded rectangles, and ellipses with fill, stroke, dashes, caps, and joins. Linear and radial gradients are native PDF shadings. Fill, stroke, and group opacity, blend modes, shape clipping, and transforms are supported. `Layer` stacks absolutely positioned children, and `Clip` clips layout children to a rounded box or a path.
+
+### In-house PDF composition
+
+`@signature-kit/engine/compose` describes documents with typed component functions (`Document`, `Page`, `Stack`, `Heading`, `Paragraph`, tables, images and shapes) and lays them out in `compose.wasm` with bundled IBM Plex fonts. Themes, page backgrounds, first-page overrides, rotation and text decoration are supported. The browser worker exposes the same operation as `LocalClient.composePdf`.
+
+### Document validation primitives
+
+`validateDocument(pdf, options)` validates every signature and document timestamp in a PDF and returns a versioned, serializable `ValidationReport` (`signature-kit/validation-report`, version 1). Each signature carries an ETSI EN 319 102-1 indication and subindication, a `status` (`valid`, `validWithWarnings`, `invalid`, `indeterminate`) that also accounts for changes after signing, the signer with masked CPF/CNPJ, the chain to the trust anchor, the ICP-Brasil signature policy, the Lei 14.063 level, claimed and timestamped times with their source, integrity and coverage, classified changes after signing, revocation with source and origin, the PAdES LTV level, algorithms and the field page and rectangle. Messages for every stable code are provided in pt-BR and en-US.
+
+Validation is `offline` (evidence inside the PDF) or `online` (AIA, OCSP and CRL fetched through `EvidenceFetcher` with a deadline, a request budget and caches). Nothing touches the network in offline mode. The ICP-Brasil roots ship as pinned, versioned data (`icpBrasilTrustStoreLayer`) and can be replaced with `trustStoreLayer`; embedded roots are never trusted, and a root that copies a trusted name with another key is reported as forged.
+
+`@signature-kit/engine/validation-presentation` turns the report into pt-BR or en-US summaries, a revision timeline and field highlights. `signedRevision` returns the bytes a signature covers. `@signature-kit/engine/pdf-validation-report` composes an A4 validation report with a QR code, and `@signature-kit/engine/verification-link` defines the QR link format (`#sk=1&d=<sha256>`). The browser client exposes `validatePdf`, and the worker option `validationNetwork` enables online validation.
+
+### Effect crypto services and named worker options
+
+Engine layers hash, sign and generate identifiers through Effect's `Digest`, `SecureRandom` and `Signature` services. `localRuntimeLayer`, `pdfEngineLayer`, `pdfSignaturesLayer`, `batchesLayer` and `pdfVerificationLayer` list them as requirements; provide `webCryptoLayer` from `@signature-kit/engine/engine` next to them. `requestTimestampForImprint` requires `Digest` and `SecureRandom`.
+
+`localWorker` and `signingWorker` take one options object: `localWorker({ tracing: true, signingWorkers: 2, createSigningHelper })`. Their entry points are `@signature-kit/browser/worker-server` and `@signature-kit/browser/signing-worker-server`.
+
+The Canvas 2D painter (`paintDisplayList`, `prepareDisplayListImages`, `renderDisplayListImage`, `displayListImageBlobs`) moved to `@signature-kit/browser/canvas`. `displayListViewport` is in `@signature-kit/engine/wasm/display-list`.
+
+Errors that wrap an ASN.1 decode failure carry its code in `asn1Code` instead of copying its message. Hash algorithm names are lowercase (`"sha256"`, `"sha384"`, `"sha512"`) in `a1Hash` options and revision digests.
+
+### PDF documents in Effect UI
+
+- `@signature-kit/engine/pdf-ui` is an Effect UI vocabulary for PDF documents. Its elements are `document`, `page`, `header`, `footer`, `view`, `row`, `text`, `span`, `link`, `list`, `table`, `image`, `pageNumber`, `signature` and the other primitives. `composeView` renders a component tree into the compose IR and writes the PDF in the Rust/WASM engine. `@effect/ui` is a peer dependency.
+- `@signature-kit/engine/pdf-blocks` adds `DocumentHeader`, `SignatureBlock`, `ProposalItems` (repeated header and totals) and `CatalogGrid`.
+- `@signature-kit/engine/pdf-letterheads` has nine letterhead designs as Effect UI view functions: `classic`, `topBand`, `sideStripe`, `minimal`, `formal`, `editorial`, `ledger`, `corner` and `institutional`.
+- `Brand` now requires only `name`. `typography` selects `Plex Sans`, `Plex Serif`, `Plex Mono` or `Geist`. Contacts are written as `tel:`, `mailto:` and `https:` links.
+- `@signature-kit/engine/rich-text` converts Tiptap/ProseMirror JSON into compose nodes.
+- `@signature-kit/engine/fonts` and `wasm/fonts` load the bundled faces lazily through the `FontLibrary` service.
+- The compose IR gains:
+  - lists
+  - per-side borders
+  - `textIndent`
+  - `keepWithNext`
+  - honest `keepTogether` breaks
+  - inline links
+  - vertical margins on splitting columns
+- The compose IR rejects non-PNG/JPEG images with `unsupportedImage`.
+
+### Local batch signing
+
+`prepareBatch` reviews a set of document revisions against one signing template (existing field, fixed placement or named anchor) and returns a snapshot with a typed reason for every item that needs attention. `confirmBatch` signs the reviewed items, `batchEvents` streams the snapshot and ordered deltas, and `releaseBatch` frees the batch-owned handles. Batches keep a per-batch byte reservation and resume after a page reload without re-signing committed items.
+
+### PAdES LTV and B-LTA
+
+Signed revisions can be extended with a Document Security Store (certificates, OCSP responses and CRLs) and a document timestamp, producing PAdES B-LT and B-LTA documents that stay verifiable after the signer certificate expires.
+
+### PDF toolbox
+
+`PdfCore` gains `optimize` (lossless rewrite, opt-in JPEG recompression with `jpegQuality` and `maxImageDpi` downsampling, and sanitize switches), page `transform` (select, delete, reorder, rotate, crop, insert blank pages, flatten), `split` with exact byte limits, book-to-Markdown extraction and `findText` anchors. The browser worker exposes `optimizePdf`, `transformPdf` and `splitPdf`.
+
+### WASM split per engine
+
+The tools engine (`signature-kit.wasm`), the signing engine (`signature-kit-signing.wasm`) and the composer (`compose.wasm`) ship as separate modules with their own size budgets. `@signature-kit/browser/signing-worker` loads only the signing engine and returns `operationUnavailable` for tools operations.
+
+### Choose where to sign
+
+- `@signature-kit/engine/placement` adds a pure placement model. `SignaturePlacement` is a page index plus a PDF-space rectangle. `pdfToViewer` and `viewerToPdf` convert exactly between viewer pixels and PDF space across shifted CropBoxes, `/Rotate` 0/90/180/270, `UserUnit`, zoom and device pixel ratio.
+- `movePlacement`, `resizePlacement` (keeps the stamp aspect ratio) and `clampPlacement` keep the stamp inside the page safe area. `snapPlacement` snaps to empty signature fields, letterhead signature zones, `____` lines next to "Assinatura"/"Assinado por" labels, and the labels themselves.
+- `placementWarnings` returns typed warnings for text, existing fields, other signers, letterhead art and the page edges. Nothing is blocked silently.
+- `suggestPlacement` and `suggestSignerPlacements` pick positions from geometry alone: signature zone, then text anchor, then free space after the last text. `rubricPlacements` and `rubricPlacementsFor` return rubric plans for every page except the signature pages, without overlapping other signers, and report typed notices for pages left without a rubric or rubricated over content. The context records `textPages` and `textLimited`; pages without extracted text are never auto-placed, and `mergePlacementContext` adds pages on demand.
+- `@signature-kit/engine/signature-placement` adds `signatureFieldsFor`, which validates named placements before `addPdfSignatureFields`.
+- The `PdfPlacementContext` RPC and `LocalClient.pdfPlacementContext` return page geometry, pdf-core text boxes, signature widgets and zones. The worker protocol is now 10.
+
+### Signable documents, rubrics and configurable stamps
+
+- `@signature-kit/engine/signatories` declares who signs: `Signatory`, `Signatories` (one to six, unique ids), `signatureFieldName`, `rubricFieldName` and `signatoryProgress`.
+- `Letterhead` accepts `signatories` and reserves one rubric slot per signatory on every page that does not carry a signature field. `letterheadZones` publishes each letterhead's safe area, art bands, rubric slots and preferred signature zone, and `letterheadStamp` derives a stamp and rubric from the letterhead. `letterheadPlacementZones` returns the same zones as `PlacementZone` values (`art`, `rubric`, `signature`) for the placement model.
+- `@signature-kit/engine/pdf-models` adds the `Proposal`, `Declaration`, `Contract` and `Minutes` documents and the `Parties`, `Clauses`, `Facts`, `Roster`, `Outcomes`, `SectionTitle` and `Prose` blocks.
+- `@signature-kit/engine/stamp` adds the `StampConfigSchema` schema, four plain presets and nine art presets, `stampSize` and `handwritingPath`. `@signature-kit/engine/pdf-stamps` renders stamps and rubrics as Effect UI components (`Stamp`, `RubricMark`, `stampViews`, `composeStamp`, `signatoryAppearance`), plus `SignaturePanel` (one `/Sig` field per signatory in one or two columns, never split across pages) and `RubricStrip`.
+- Art stamps (`ArtStamp`, `ArtRubric`, `stampSource`, `rubricSource`) use dither, halftone, glyph art, vector drawings or a duotone photo behind the text. `StampConfig.art` selects the style, intensity, fade shape, second color and photo. The art is composed as the page background under a print-safe coverage guard, so art that covers the text fails with `printCoverageExceeded`.
+- The compose IR gains the `rubric` node and `pdf-ui` the `rubric` element: a push-button form field with one widget per page.
+- `PdfSignatures.prepare` accepts `appearance: { kind: "stamp", pdf, signedAt, timeZone }`, `rubric: { name, marks }` (one composed mark per widget size) and `signatory`. The rubric is stamped in the same incremental revision as the signature, as a form fill. `PdfSignatures.fields` reports `rubrics` with the revision that wrote each value.
+- Stamp identity comes from the certificate. `PdfSignatures.stampFacts` (`LocalClient.pdfStampFacts`) returns the holder name, masked CPF or CNPJ, issuer, legal level and signing time. `prepare` reads the composed stamp and fails with `stampIdentityMismatch`, `signatoryMismatch`, `stampTimeOutOfRange`, `stampNeedsVisibleField` or `rubricForeignValue`.
+- The signing time is fixed at `prepare` (or by the stamp facts) and used for the signature dictionary, the CMS `signingTime` and the receipt. `confirm` fails with `preparationExpired` after 15 minutes.
+- Only a read-only push button named `rubric-<id>` without an action is a rubric. `signatoryProgress` reports `rubricForeign` for a value written outside the signatory's own signature revision.
+- `PdfVerification.compare` accepts a signatory's own rubric and the stamp's plain URI link in the revision of their signature. Revision changes gain the `link` kind.
+- The bundled fonts gain `Sacramento` and `Mr Dafoe` (OFL) for typed signatures.
+- The RPC protocol version is 13.
+
+### Signature policies, revocation and timestamps
+
+Preparation takes an explicit signature policy (for example `icpBrasilAdRbV11`). Verification checks the signer chain against OCSP and CRL evidence and validates RFC 3161 signature timestamps, reporting a typed status per signature.
+
+### Faster signing sessions on large PDFs
+
+Resident signing documents reuse one revision scan across field reads, preparation, verification and revision comparison, and skip the historical DocMDP/FieldMDP scan when the file is structurally a single unsigned, uncertified revision. One-shot `prepareSignature` no longer keeps a third copy of the PDF in WebAssembly memory.
+
+### Signing worker pool
+
+The shipped worker signs batch items on up to four helper workers. Helpers receive the non-extractable `CryptoKey`, the certificate chain and the compiled signing module from the runtime worker, so the PFX is parsed once and the WASM is fetched and compiled once. Custom entries set the count with the `signingWorkers` option (0–64).
+
+### Vector signature badge
+
+`appearance: { kind: "badge" }` composes a vector ICP-Brasil badge into the signature widget before the ByteRange is hashed. The badge picks a full or compact variant by widget size, masks the CPF, accepts a PNG or JPEG logo up to 256 KiB, and adds a verification link when the widget and document permissions allow it.
+
+### Vision runtime, conformance hardening, and zero-redundancy cutover
+
+- Added zero-dependency Rust/WASM vision inference (`crates/vision`) with canonical `.skvm` v2 execution, DBNet++ post-processing, skew-aware reading order, anisotropic routing, and long-line splitting compatible with [`Licitei/sk-vision`](https://huggingface.co/Licitei/sk-vision).
+- Added ECDSA P-256/P-384 signing, CAdES-B-T signature timestamps, `/DSS /VRI` support, strict AES decryption, fail-closed signed-PDF rewrite guards, online validation host allowlists with redirect rejection, and full-chain `ltv.selfContained` provenance.
+- Verified conformance against `x509-limbo`, `Wycheproof` (3,964 vectors), `opendataloader-bench`, and 703 torture PDFs, while consolidating duplicates and cutting WASM sizes across all six bundles.
+
 ## @signature-kit/engine@2.0.0-alpha.1 (alpha)
 
 ### Engine and browser packages

@@ -1,6 +1,8 @@
 ---
 packages:
-  "@signature-kit/engine": minor
+  "@signature-kit/engine":
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Dither, glyph art, pixel grids and six art letterheads

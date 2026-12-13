@@ -1,6 +1,8 @@
 ---
 packages:
-  "@signature-kit/engine": patch
+  "@signature-kit/engine":
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Faster signing sessions on large PDFs

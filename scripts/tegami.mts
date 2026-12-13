@@ -9,8 +9,8 @@ export const createReleaseProject = (cwd = process.cwd()) =>
     cwd,
     changelogDir: ".tegami",
     packages: {
-      "@signature-kit/engine": { prerelease: "alpha" },
-      "@signature-kit/browser": { prerelease: "alpha" },
+      "@signature-kit/engine": { prerelease: "rc" },
+      "@signature-kit/browser": { prerelease: "rc" },
     },
     npm: {
       client: "bun",
