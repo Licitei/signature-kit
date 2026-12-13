@@ -397,3 +397,37 @@ pub(crate) fn validate_archive_path(name: &str, max_path_bytes: usize) -> ZipRes
     }
     Ok(())
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::validate_archive_path;
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn archive_paths_reject_escapes() {
+        let bytes: [u8; 6] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let path = &bytes[..len];
+        let Ok(name) = core::str::from_utf8(path) else {
+            return;
+        };
+        let accepted = validate_archive_path(name, bytes.len()).is_ok();
+        let drive = matches!(path, [b'a'..=b'z' | b'A'..=b'Z', b':', ..]);
+        if accepted {
+            assert!(!drive && !path.starts_with(b"/"));
+            let i: usize = kani::any();
+            kani::assume(i < len);
+            assert!(!matches!(path[i], 0 | b'\\'));
+            if i == 0 || path[i - 1] == b'/' {
+                assert!(!matches!(&path[i..], b".." | [b'.', b'.', b'/', ..]));
+            }
+        }
+        kani::cover!(accepted && path == b"a/b");
+        kani::cover!(!accepted && path == b"a/../b");
+        kani::cover!(!accepted && drive);
+        kani::cover!(!accepted && path == b"a\\b");
+        kani::cover!(!accepted && path == b"/a");
+        kani::cover!(!accepted && path == b"a\0b");
+    }
+}

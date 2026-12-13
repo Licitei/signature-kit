@@ -97,7 +97,7 @@ jobs:
                 rust=true
               fi
 
-              if grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|tooling/formal/)' <<<"$files"; then
+              if grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|tooling/formal/kani(\.sh$|/))' <<<"$files"; then
                 kani=true
               fi
 

@@ -43,8 +43,11 @@ if not proofs or len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] not in
     sys.exit(f"Empty or invalid Kani selection: {sys.argv[1:]}")
 print(f"Kani inventory: {len(proofs)} proofs matched", flush=True)
 
+covers = 0
 for crate in sys.argv[1:] or lists:
-    args = ["cargo-kani", "-Z", "stubbing", "-j", os.getenv("KANI_JOBS", "4"), "--output-format=terse", "--exact"]
+    args = ["cargo-kani", "-Z", "stubbing", "-j", os.getenv("KANI_JOBS", "2"), "--output-format=terse", "--exact"]
+    if crate == "vision":
+        args.extend(["--features", "wasm"])
     for name in lists[crate]:
         args.extend(["--harness", name])
     with subprocess.Popen(args, cwd=Path("crates", crate), stdout=subprocess.PIPE, text=True) as run:
@@ -54,8 +57,10 @@ for crate in sys.argv[1:] or lists:
             result = re.search(r"(\d+) of (\d+) cover properties satisfied", line)
             if result and result[1] == result[2] and int(result[1]) > 0:
                 covered += 1
+                covers += int(result[1])
         if run.wait():
             sys.exit(run.returncode)
         if covered != len(lists[crate]):
             sys.exit(f"{crate}: only {covered} of {len(lists[crate])} harnesses fully covered")
+print(f"Kani: {covers} cover properties satisfied")
 PY

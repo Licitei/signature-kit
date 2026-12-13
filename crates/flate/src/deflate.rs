@@ -1398,3 +1398,40 @@ mod tests {
         drop(round_trip(&beyond_window));
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::{Matcher, WINDOW};
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn reset_excludes_every_previous_generation() {
+        let base: u32 = kani::any();
+        let last_len: u32 = kani::any();
+        let data_len: usize = kani::any();
+        let stale: u32 = kani::any();
+        let high = u64::from(base) + u64::from(last_len);
+        kani::assume(u64::from(stale) <= high);
+        let mut matcher = Matcher {
+            base,
+            last_len,
+            head: vec![stale],
+            previous: vec![0; data_len.min(WINDOW)],
+        };
+        matcher.reset(data_len);
+        let bump = high < u64::from(u32::MAX) && data_len < u32::MAX as usize - high as usize;
+        if bump {
+            assert_eq!(u64::from(matcher.base), high + 1);
+            assert_eq!(matcher.head[0], stale);
+        } else {
+            assert_eq!(matcher.base, 1);
+            assert_eq!(matcher.head[0], 0);
+        }
+        assert_eq!(matcher.last_len as usize, data_len.min(u32::MAX as usize));
+        assert!(matcher.head[0] < matcher.base);
+        assert_eq!(matcher.longest_hashed(b"aaaa", 1, 0, 1), (0, 0));
+        kani::cover!(bump && stale != 0);
+        kani::cover!(!bump && base == u32::MAX && stale != 0);
+        kani::cover!(!bump && high < u64::from(u32::MAX));
+    }
+}

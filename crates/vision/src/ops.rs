@@ -2135,3 +2135,52 @@ mod tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::{SplitArenaRequest, split_arena_mut};
+
+    #[kani::proof]
+    fn arena_writes_never_alias_either_reader() {
+        let offsets: [usize; 3] = kani::any();
+        let [input, aux, dst] = offsets;
+        let [n, m, w]: [usize; 3] = kani::any();
+        kani::assume(n > 0 && m > 0 && w > 0);
+        let mut arena = [0.0; 8];
+        let ptr = arena.as_ptr();
+        let request = SplitArenaRequest {
+            in_buf: 0,
+            in_len: n,
+            aux_buf: Some((1, m)),
+            res_buf: None,
+            dst_buf: 2,
+            dst_len: w,
+        };
+        let split = split_arena_mut(&mut arena, &offsets, &[n, m, w], &request);
+        let fits = |start: usize, len: usize| start as u128 + len as u128 <= 8;
+        let separate = |start: usize, len: usize| {
+            start as u128 + len as u128 <= dst as u128 || dst as u128 + w as u128 <= start as u128
+        };
+        let valid = fits(input, n)
+            && fits(aux, m)
+            && fits(dst, w)
+            && separate(input, n)
+            && separate(aux, m);
+        assert_eq!(split.is_ok(), valid);
+        if let Ok(slices) = split {
+            let second = slices.aux.unwrap();
+            assert_eq!(slices.input.as_ptr(), ptr.wrapping_add(input));
+            assert_eq!(second.as_ptr(), ptr.wrapping_add(aux));
+            assert_eq!(slices.dst.as_ptr(), ptr.wrapping_add(dst));
+            assert_eq!(
+                (slices.input.len(), second.len(), slices.dst.len()),
+                (n, m, w)
+            );
+            kani::cover!(input == aux && n == m && slices.input.as_ptr() == second.as_ptr());
+            kani::cover!(input < dst && aux > dst);
+        } else {
+            kani::cover!(input == dst && fits(dst, w));
+            kani::cover!(aux == dst && fits(dst, w));
+        }
+    }
+}

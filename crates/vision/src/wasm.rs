@@ -481,3 +481,30 @@ pub extern "C" fn vision_result_len() -> u32 {
     };
     u32::try_from(state.last_result.len()).unwrap_or(0)
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::{ALIGN_BYTES, aligned, uploaded};
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn uploads_require_a_live_base_and_bounded_length() {
+        let mut buffers = vec![vec![0; ALIGN_BYTES + 3], vec![1; ALIGN_BYTES + 3]];
+        let live = aligned(&buffers[0]).unwrap();
+        let address = live.as_ptr();
+        let len: u32 = kani::any();
+        let found = uploaded(&buffers, address, len);
+        assert_eq!(found.is_some(), len as usize <= live.len());
+        if let Some(bytes) = found {
+            assert_eq!(bytes.len(), len as usize);
+            assert_eq!(bytes.as_ptr(), address);
+        }
+        assert!(uploaded(&buffers, address.wrapping_add(1), len).is_none());
+        kani::cover!(found.is_some() && len > 0);
+        kani::cover!(found.is_none() && len == u32::MAX);
+        drop(buffers.swap_remove(0));
+        let freed = uploaded(&buffers, address, len);
+        assert!(freed.is_none());
+        kani::cover!(len == 1 && freed.is_none());
+    }
+}

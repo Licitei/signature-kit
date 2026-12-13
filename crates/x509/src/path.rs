@@ -380,3 +380,82 @@ pub fn build_with_usage_millis<'data>(
         checks,
     })
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    use crate::algorithm::{AlgorithmIdentifier, PublicKey, SubjectPublicKeyInfo};
+    use crate::certificate::Validity;
+    use crate::extensions::{BasicConstraints, Extensions};
+    use crate::name::Name;
+    use signature_kit_der::{Mode, Oid, integer, parse};
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn issuer_requires_ca_and_counts_non_self_issued_intermediates() {
+        let present: bool = kani::any();
+        let ca: bool = kani::any();
+        let path_len: Option<u32> = kani::any();
+        let algorithm = AlgorithmIdentifier {
+            oid: Oid::new(&[42]).unwrap(),
+            parameters: None,
+            raw: &[],
+        };
+        let name = |raw| Name {
+            raw,
+            attributes: Vec::new(),
+        };
+        let certificate = |same| Certificate {
+            extensions: Extensions {
+                basic_constraints: present.then_some(BasicConstraints { ca, path_len }),
+                ..Extensions::default()
+            },
+            issuer: name(b"a"),
+            subject: name(if same { b"a" } else { b"b" }),
+            raw: &[],
+            tbs: &[],
+            signature: &[],
+            serial: integer(parse(&[2, 1, 1], Mode::Der).unwrap()).unwrap(),
+            signature_algorithm: SignatureAlgorithm::Unsupported,
+            signature_algorithm_id: algorithm,
+            spki: SubjectPublicKeyInfo {
+                algorithm,
+                key: PublicKey::Unsupported,
+                raw: &[],
+                key_bits: &[],
+            },
+            validity: Validity {
+                not_before: 0,
+                not_after: 1,
+            },
+            version: Version::V3,
+        };
+        let first: bool = kani::any();
+        let second: bool = kani::any();
+        let issuer = certificate(false);
+        let search = Search {
+            at_millis: 0,
+            budget: SEARCH_BUDGET,
+            candidates: &[certificate(first), certificate(second)],
+            eligible: Vec::new(),
+            leaf: &issuer,
+            leaf_usage: LeafUsage::Any,
+            roots: &[],
+        };
+        let root = Link::Root(0);
+        let chain = [Link::Leaf, Link::Candidate(0), Link::Candidate(1), root];
+        let result = search.check_issuer(&chain, &issuer, root);
+        let below = u32::from(!first) + u32::from(!second);
+        if !present || !ca {
+            assert_eq!(result, Err(PathError::NotCertificateAuthority));
+        } else if path_len.is_some_and(|limit| limit < below) {
+            assert_eq!(result, Err(PathError::PathLengthExceeded));
+        } else {
+            assert!(result.is_ok());
+        }
+        kani::cover!(result.is_ok() && path_len == Some(1) && below == 1);
+        kani::cover!(result == Err(PathError::PathLengthExceeded));
+        kani::cover!(!present && result.is_err());
+        kani::cover!(present && !ca && result.is_err());
+    }
+}

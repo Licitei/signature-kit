@@ -151,3 +151,32 @@ fn subidentifier(bytes: &[u8]) -> Result<(u64, &[u8]), Error> {
     }
     Err(Error::new(Reason::TruncatedOid))
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::{push_base128, subidentifier};
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn oid_arcs_round_trip_and_reject_nonminimal_prefixes() {
+        let value: u64 = kani::any();
+        let mut encoded = Vec::with_capacity(10);
+        push_base128(&mut encoded, value);
+        assert_eq!(subidentifier(&encoded).unwrap(), (value, &[][..]));
+        kani::cover!(encoded.len() == 1);
+        kani::cover!(encoded.len() == 10);
+
+        let bytes: [u8; 10] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let input = &bytes[..len];
+        let result = subidentifier(input);
+        if input.first() == Some(&0x80) || input.iter().all(|byte| byte & 0x80 != 0) {
+            assert!(result.is_err());
+        }
+        if len == 10 && input[..9].iter().all(|byte| byte & 0x80 != 0) && bytes[0] > 0x81 {
+            assert!(result.is_err());
+        }
+        kani::cover!(len > 1 && bytes[0] == 0x80 && result.is_err());
+    }
+}

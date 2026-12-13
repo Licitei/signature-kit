@@ -12,7 +12,7 @@ import {
 } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
-import { bytesEqual } from "./bytes.js";
+import { decide, embeddedCaRevocation, signatureLtv } from "./validation/decisions.js";
 import { verifyIcpBrasilPolicyHash } from "./cms/icp-brasil.js";
 import { Documents, PdfEngine } from "./engine.js";
 import { hasNonWhitespaceFrom, readVerification, reportPolicy } from "./verification-evidence.js";
@@ -39,8 +39,6 @@ import {
 } from "./validation/report.js";
 import type {
   ChangeCategory,
-  EtsiIndication,
-  EtsiSubIndication,
   RevisionEvent,
   SignatureValidation,
   ValidationCertificate,
@@ -52,8 +50,6 @@ import type {
   ValidationReport,
   ValidationRevision,
   ValidationRevocation,
-  ValidationStatus,
-  ValidationVerdict,
 } from "./validation/report.js";
 import { evaluateRevocation } from "./validation/revocation.js";
 import type { EvidenceFetchError, RevocationReport } from "./validation/config.js";
@@ -104,85 +100,11 @@ const issue = (code: ValidationCode): ValidationIssue => ({
   severity: validationSeverities[code],
 });
 
-const modificationCodes = new Set<ValidationCode>([
-  "forgedTrustAnchor",
-  "modifiedAfterSigning",
-  "trailingBytes",
-  "unknownChangesAfterSigning",
-  "mdpViolation",
-  "pageContentChangedAfterSigning",
-  "unknownObjectsAfterSigning",
-  "forbiddenChangesAfterSigning",
-]);
-
-const subIndications: Partial<Record<ValidationCode, EtsiSubIndication>> = {
-  byteRangeInvalid: "FORMAT_FAILURE",
-  signatureDataMalformed: "FORMAT_FAILURE",
-  digestMismatch: "HASH_FAILURE",
-  signatureMismatch: "SIG_CRYPTO_FAILURE",
-  signerCertificateMissing: "NO_SIGNING_CERTIFICATE_FOUND",
-  chainUntrusted: "NO_CERTIFICATE_CHAIN_FOUND",
-  forgedTrustAnchor: "NO_CERTIFICATE_CHAIN_FOUND",
-  chainConstraintsFailure: "CHAIN_CONSTRAINTS_FAILURE",
-  chainGeneralFailure: "CERTIFICATE_CHAIN_GENERAL_FAILURE",
-  certificateExpired: "EXPIRED",
-  certificateNotYetValid: "NOT_YET_VALID",
-  certificateOutOfBoundsNoProof: "OUT_OF_BOUNDS_NO_POE",
-  revoked: "REVOKED",
-  revokedNoProof: "REVOKED_NO_POE",
-  caRevoked: "REVOKED_CA_NO_POE",
-  revocationNotChecked: "TRY_LATER",
-  noSignatures: "SIGNED_DATA_NOT_FOUND",
-  unreadableDocument: "FORMAT_FAILURE",
-  mdpViolation: "SIG_CONSTRAINTS_FAILURE",
-  pageContentChangedAfterSigning: "SIG_CONSTRAINTS_FAILURE",
-  unknownObjectsAfterSigning: "SIG_CONSTRAINTS_FAILURE",
-  forbiddenChangesAfterSigning: "SIG_CONSTRAINTS_FAILURE",
-  unknownChangesAfterSigning: "SIG_CONSTRAINTS_FAILURE",
-  modifiedAfterSigning: "SIG_CONSTRAINTS_FAILURE",
-  trailingBytes: "SIG_CONSTRAINTS_FAILURE",
-  weakDigestAlgorithm: "CRYPTO_CONSTRAINTS_FAILURE_NO_POE",
-  weakKey: "CRYPTO_CONSTRAINTS_FAILURE_NO_POE",
-  certificateNotForSigning: "CHAIN_CONSTRAINTS_FAILURE",
-  unsupportedSignatureFormat: "FORMAT_FAILURE",
-};
-
-const severityRank = { error: 3, indeterminate: 2, warning: 1, info: 0 };
-
 type TrustIndex = {
   readonly store: TrustStore["Service"];
   readonly roots: ReadonlyArray<Uint8Array>;
   readonly anchorDigests: ReadonlyMap<string, TrustAnchor>;
   readonly anchorSubjects: ReadonlySet<string>;
-};
-
-const decide = (
-  issues: ReadonlyArray<ValidationIssue>,
-  passed: ValidationCode,
-): ValidationVerdict => {
-  const top = [...issues].sort((a, b) => severityRank[b.severity] - severityRank[a.severity])[0];
-  const indication: EtsiIndication =
-    top?.severity === "error" && !modificationCodes.has(top.code)
-      ? "TOTAL-FAILED"
-      : top?.severity === "error" || top?.severity === "indeterminate"
-        ? "INDETERMINATE"
-        : "TOTAL-PASSED";
-  const status: ValidationStatus =
-    top?.severity === "error"
-      ? "invalid"
-      : top?.severity === "indeterminate"
-        ? "indeterminate"
-        : top?.severity === "warning"
-          ? "validWithWarnings"
-          : "valid";
-  const subIndication =
-    indication === "TOTAL-PASSED" || top === undefined ? undefined : subIndications[top.code];
-  return {
-    status,
-    indication,
-    ...(subIndication === undefined ? {} : { subIndication }),
-    reason: top !== undefined && top.severity !== "info" ? top.code : passed,
-  };
 };
 
 const maskCpf = (cpf: string) => `***.${cpf.slice(3, 6)}.${cpf.slice(6, 9)}-**`;
@@ -718,16 +640,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
         }),
         ({ certificate, certificateIssuer }) => evaluate(certificate, certificateIssuer),
       );
-      caRevocationEmbedded = caLinks.every(({ origin }, index) => {
-        const embeddedIssuer = context.embeddedPath[index + 1];
-        const issuerDer = path[index + 1];
-        return (
-          origin === "embedded" &&
-          embeddedIssuer !== undefined &&
-          issuerDer !== undefined &&
-          bytesEqual(embeddedIssuer, issuerDer)
-        );
-      });
+      caRevocationEmbedded = embeddedCaRevocation(caLinks, context.embeddedPath, path);
       const caStatuses = caLinks.map((link) =>
         link.report.kind === "verified" ? link.report.result.status : "notChecked",
       );
@@ -873,18 +786,15 @@ const signatureReport = Effect.fn("validation.signature")(function* (
   if (laterRevisions > 0) issues.push("laterRevisions");
 
   const timestamped = timestampStatus === "valid" || time.documentTimestamp !== undefined;
-  const missing: SignatureValidation["ltv"]["missing"][number][] = [];
-  if (!timestamped) missing.push("timestamp");
-  if (!(revocation.status === "good" && revocation.origin === "embedded"))
-    missing.push("revocation");
-  if (
-    !caRevocationEmbedded ||
-    (revocation.chain !== "checked" && revocation.chain !== "notApplicable")
-  )
-    missing.push("caRevocation");
-  if (verification.ltvLevel !== "B-LTA") missing.push("archiveTimestamp");
-  const selfContained = missing.every((item) => item === "archiveTimestamp");
-  if (isSignature && intact && trusted && !selfContained) issues.push("ltvIncomplete");
+  const trustedSignature = isSignature && intact && trusted;
+  const ltv = signatureLtv(
+    trustedSignature,
+    timestamped,
+    revocation,
+    caRevocationEmbedded,
+    verification.ltvLevel,
+  );
+  if (trustedSignature && !ltv.selfContained) issues.push("ltvIncomplete");
 
   if (isSignature && issues.length === 0 && intact) issues.push("signatureIntact");
 
@@ -971,11 +881,7 @@ const signatureReport = Effect.fn("validation.signature")(function* (
     },
     modifications,
     revocation,
-    ltv: {
-      ...(verification.ltvLevel === undefined ? {} : { level: verification.ltvLevel }),
-      selfContained: isSignature && intact && trusted && selfContained,
-      missing,
-    },
+    ltv,
     algorithms: {
       ...(signerReport?.digest === undefined ? {} : { digest: signerReport.digest }),
       ...(signerReport?.check === undefined ? {} : { signature: signerReport.check.scheme }),

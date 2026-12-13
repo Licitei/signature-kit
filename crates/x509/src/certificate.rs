@@ -266,3 +266,28 @@ fn version(wrapper: Tlv<'_>) -> Result<Version, Error> {
         _ => Err(Error::x509(INVALID)),
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::Validity;
+
+    #[kani::proof]
+    fn validity_includes_only_the_closed_millisecond_window() {
+        let validity = Validity {
+            not_before: kani::any(),
+            not_after: kani::any(),
+        };
+        kani::assume(validity.not_before >= -62_167_219_200);
+        kani::assume(validity.not_after <= 253_402_300_799);
+        kani::assume(validity.not_before <= validity.not_after);
+        let at: i64 = kani::any();
+        let start = validity.not_before * 1000;
+        let end = validity.not_after * 1000;
+        let valid = validity.contains_millis(at);
+        assert_eq!(valid, (start..=end).contains(&at));
+        kani::cover!(valid && at == start);
+        kani::cover!(valid && at == end);
+        kani::cover!(!valid && at == start - 1);
+        kani::cover!(!valid && at == end + 1);
+    }
+}

@@ -1595,3 +1595,51 @@ fn recover_from_local_headers(
         recovered: true,
     })
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn local_spans_are_pairwise_disjoint() {
+        let mut spans: [(usize, usize); 3] = kani::any();
+        let [a, b, c] = spans;
+        kani::assume(a.0 < a.1 && b.0 < b.1 && c.0 < c.1);
+        let disjoint = |x: (usize, usize), y: (usize, usize)| x.1 <= y.0 || y.1 <= x.0;
+        let accepted = verify_non_overlapping_spans(&mut spans).is_ok();
+        assert_eq!(accepted, disjoint(a, b) && disjoint(b, c) && disjoint(a, c));
+        kani::cover!(accepted && c.1 == b.0 && b.1 == a.0);
+        kani::cover!(!accepted && a.0 < c.0 && a.1 > c.1);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn local_data_stays_before_the_central_directory() {
+        let mut data = [0_u8; 64];
+        data[..4].copy_from_slice(&LFH_SIGNATURE.to_le_bytes());
+        data[6..8].copy_from_slice(&FLAG_DATA_DESCRIPTOR.to_le_bytes());
+        data[26] = 1;
+        data[30] = b'x';
+        let cd: usize = kani::any();
+        kani::assume(cd <= data.len());
+        let size: u64 = kani::any();
+        let expected = LocalHeaderExpected {
+            compressed_size: size,
+            uncompressed_size: size,
+            crc: 0,
+            method: CompressionMethod::Store,
+            name: b"x",
+            offset: 0,
+        };
+        let result = validate_local_header(&data, cd, &expected);
+        assert_eq!(result.is_ok(), 31 + u128::from(size) <= cd as u128);
+        if let Ok((start, end, _, _)) = result {
+            assert_eq!(start, 31);
+            assert!(end <= cd);
+            assert_eq!((end - start) as u64, size);
+        }
+        kani::cover!(result.is_ok() && size > 0);
+        kani::cover!(result.is_err() && cd >= 31 && size == u64::MAX);
+    }
+}
