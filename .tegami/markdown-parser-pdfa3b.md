@@ -1,6 +1,8 @@
 ---
 packages:
-  "@signature-kit/engine": minor
+  "@signature-kit/engine":
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Markdown, PDF/A-3b and the ASCII letterhead
