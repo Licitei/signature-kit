@@ -22,6 +22,7 @@ tools = ["pdf-abi", "signature-kit-pdf-core/tools"]
 compose = ["dep:signature-kit-compose"]
 full = ["compose", "signature-kit-compose/graphics", "signature-kit-compose/typography"]
 art = ["full", "signature-kit-compose/art", "signature-kit-compose/photo"]
+parsers = ["dep:signature-kit-csv", "dep:signature-kit-xlsx", "dep:signature-kit-docx", "dep:signature-kit-rtf", "dep:signature-kit-zip"]
 codecs = [
     "dep:signature-kit-cms",
     "dep:signature-kit-crypto",
@@ -34,10 +35,14 @@ codecs = [
 signature-kit-cms = { path = "../cms", optional = true }
 signature-kit-compose = { path = "../compose", optional = true, default-features = false }
 signature-kit-crypto = { path = "../crypto", optional = true }
+signature-kit-csv = { path = "../csv", optional = true }
 signature-kit-der = { path = "../der", optional = true }
+signature-kit-docx = { path = "../docx", optional = true }
 signature-kit-pdf-core = { path = "../pdf", optional = true, default-features = false }
 signature-kit-pkcs12 = { path = "../pkcs12", optional = true }
+signature-kit-rtf = { path = "../rtf", optional = true }
 signature-kit-x509 = { path = "../x509", optional = true }
+signature-kit-xlsx = { path = "../xlsx", optional = true }
 signature-kit-zip = { path = "../zip", optional = true }
 
 [lints]

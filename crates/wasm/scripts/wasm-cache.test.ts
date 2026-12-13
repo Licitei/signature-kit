@@ -91,6 +91,11 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
     "rust-toolchain.toml",
     "crates/wasm/Cargo.toml",
     "crates/wasm/src/lib.rs",
+    "crates/wasm/src/parsers.rs",
+    ...["csv", "docx", "rtf", "xlsx", "xml"].flatMap((name) => [
+      `crates/${name}/Cargo.toml`,
+      `crates/${name}/src/lib.rs`,
+    ]),
     "crates/wasm/scripts/build-wasm.sh",
     "crates/wasm/scripts/build-wasm-cached.sh",
     "crates/wasm/scripts/wasm-cache.sh",
@@ -122,8 +127,8 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
   await Promise.all(initialFiles.map((file) => seedFile(root, file, `v1:${file}`)));
 
   const base = await variantKeys(root);
-  expect(base.size).toBe(6);
-  expect(new Set(base.values()).size).toBe(6);
+  expect(base.size).toBe(7);
+  expect(new Set(base.values()).size).toBe(7);
 
   await seedFile(root, "crates/compose/tests/integration.rs", "v2:test-only");
   expect(await variantKeys(root)).toEqual(base);
@@ -165,6 +170,7 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
   expect(afterZip.get("compose.wasm")).toBe(afterPdf.get("compose.wasm"));
   expect(afterZip.get("compose-full.wasm")).toBe(afterPdf.get("compose-full.wasm"));
   expect(afterZip.get("compose-art.wasm")).toBe(afterPdf.get("compose-art.wasm"));
+  expect(afterZip.get("parsers.wasm")).not.toBe(afterPdf.get("parsers.wasm"));
   expect(afterZip.get("codecs.wasm")).toBe(afterPdf.get("codecs.wasm"));
 
   await seedFile(root, "crates/flate/src/lib.rs", "v2:flate");
@@ -175,4 +181,16 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
   );
   expect(afterFlate.get("compose.wasm")).not.toBe(afterZip.get("compose.wasm"));
   expect(afterFlate.get("codecs.wasm")).toBe(afterZip.get("codecs.wasm"));
+  expect(afterFlate.get("parsers.wasm")).not.toBe(afterZip.get("parsers.wasm"));
+  expect(afterPdf.get("parsers.wasm")).toBe(base.get("parsers.wasm"));
+  await seedFile(root, "crates/xlsx/src/lib.rs", "v2:xlsx");
+  const afterXlsx = await variantKeys(root);
+  await seedFile(root, "crates/wasm/src/parsers.rs", "v2:parsers");
+  const afterParsers = await variantKeys(root);
+  for (const [variant, key] of afterFlate) {
+    if (variant === "parsers.wasm") {
+      expect(afterXlsx.get(variant)).not.toBe(key);
+      expect(afterParsers.get(variant)).not.toBe(afterXlsx.get(variant));
+    } else expect(afterParsers.get(variant)).toBe(key);
+  }
 });

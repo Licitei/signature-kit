@@ -13,6 +13,7 @@ import {
 import { RevocationReason } from "../../../packages/engine/src/validation/config.js";
 import {
   MAX_PDF_CORE_SIGNATURE_CONTENTS,
+  ParsersErrorCode,
   PdfCoreErrorCodeSchema,
   PdfCoreErrorCodeValue,
   PdfCoreRevisionChangeKindSchema,
@@ -200,6 +201,10 @@ export const checkWasmBoundary = () => {
   }
 
   const rust = [
+    "crates/csv/src/error.rs",
+    "crates/docx/src/error.rs",
+    "crates/rtf/src/error.rs",
+    "crates/xlsx/src/error.rs",
     "crates/der/src/error.rs",
     "crates/pkcs12/src/error.rs",
     "crates/x509/src/error.rs",
@@ -217,6 +222,10 @@ export const checkWasmBoundary = () => {
     cms: CmsErrorCodeSchema.literals,
     pkcs12: CryptoOperationSchema.literals,
     zip: ZipErrorCodeSchema.literals,
+    csv: ParsersErrorCode.literals,
+    docx: ParsersErrorCode.literals,
+    rtf: ParsersErrorCode.literals,
+    xlsx: ParsersErrorCode.literals,
   };
   const emitted = [
     ...new Set(

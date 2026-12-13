@@ -1,7 +1,9 @@
+import { parsePkcs12 } from "./crypto/pkcs12.js";
+import type { Redacted } from "effect";
 import { Effect, Match, Schema } from "effect";
 import { Digest, Signature, WebCrypto } from "effect/crypto";
 import { BrazilianFieldsSchema } from "./certificates/config.js";
-import { digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
+import { CryptoErrorCodeValue, digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
 import { A1Profile, LocalError } from "./rpc-signing.js";
 import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
 
@@ -27,6 +29,26 @@ export type A1KeyKind = (typeof A1KeyKind)["Type"];
 export type A1SigningKey = Signature.PrivateKey<
   Signature.RsaPkcs1v15 | Signature.Ecdsa<"P-256"> | Signature.Ecdsa<"P-384">
 >;
+
+export const parseA1Pkcs12 = (
+  bytes: Uint8Array<ArrayBuffer>,
+  password: Redacted.Redacted<string>,
+  codecs: CodecsService,
+) =>
+  parsePkcs12(bytes, password, codecs).pipe(
+    Effect.withTracerEnabled(false),
+    Effect.ensuring(Effect.sync(() => bytes.fill(0))),
+    Effect.mapError((error) =>
+      error._tag === "PdfCoreError"
+        ? new LocalError({ code: "operationUnavailable", pdfCode: error.code })
+        : new LocalError({
+            code:
+              error.code === CryptoErrorCodeValue.wrongPassword ? "wrongPassword" : "invalidPkcs12",
+          }),
+    ),
+    Effect.tap(({ chain }) => Effect.annotateCurrentSpan("certificateCount", chain.length + 1)),
+    Effect.withSpan("local.a1.parsePkcs12"),
+  );
 
 const a1KeyKind = (certificate: CodecCertificate): Effect.Effect<A1KeyKind, LocalError> => {
   const publicKey = certificate.profile?.publicKey;
@@ -96,7 +118,12 @@ export const a1SessionCertificate = Effect.fn(function* (
   codecs: CodecsService,
 ) {
   const { certificate, profile } = yield* decodeA1Certificate(der, digest, codecs);
-  return { profile, keyKind: yield* a1KeyKind(certificate) };
+  return {
+    profile,
+    keyKind: yield* a1KeyKind(certificate),
+    publicKeyDer: certificate.publicKeyDer,
+    bits: certificate.profile?.publicKey.bits,
+  };
 });
 
 export const signingKey = (

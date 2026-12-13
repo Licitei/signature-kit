@@ -1,4 +1,4 @@
-import { writeU64 } from "./integers.js";
+import { readU64, writeU64 } from "./integers.js";
 import { PdfCoreRevisionChangeKindSchema } from "./config.js";
 import type {
   PdfCoreNewSignatureFields,
@@ -154,7 +154,7 @@ export const encodePrepareSignature = (request: PdfCorePrepareSignatureRequest):
   return writer.finish();
 };
 
-class PayloadReader {
+export class PayloadReader {
   private offset = 0;
   private failed = false;
   private readonly view: DataView;
@@ -177,6 +177,11 @@ class PayloadReader {
   u32(): number {
     const start = this.consume(4);
     return start === undefined ? 0 : this.view.getUint32(start, true);
+  }
+
+  u64(): number {
+    const start = this.consume(8);
+    return start === undefined ? 0 : readU64(this.view, start);
   }
 
   f64(): number {

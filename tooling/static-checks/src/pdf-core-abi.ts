@@ -13,10 +13,14 @@ const rustAbiPaths = [
   "crates/pdf/src/edit.rs",
   "crates/pdf/src/signing.rs",
   "crates/wasm/src/zip.rs",
+  "crates/wasm/src/zip_payload.rs",
 ];
 const rustCodecs = "crates/wasm/src/codecs.rs";
 const tsCodecs = "packages/engine/src/wasm/codecs.ts";
+const rustParsers = "crates/wasm/src/parsers.rs";
+const tsParsers = "packages/engine/src/wasm/parsers.ts";
 const decoderPaths = [
+  "packages/engine/src/wasm/zip.ts",
   "packages/engine/src/wasm/pdf-bindings.ts",
   "packages/engine/src/wasm/pdf-core.ts",
   "packages/engine/src/wasm/signing-payload.ts",
@@ -82,7 +86,15 @@ const decoderConstants = (path: string, source: string): ReadonlyMap<string, num
 export const collectPdfCoreAbiDiagnostics = (
   rootDirectory = process.cwd(),
 ): readonly PdfCoreAbiDiagnostic[] => {
-  const files = [...decoderPaths, readmePath, ...rustAbiPaths, rustCodecs, tsCodecs];
+  const files = [
+    ...decoderPaths,
+    readmePath,
+    ...rustAbiPaths,
+    rustCodecs,
+    tsCodecs,
+    rustParsers,
+    tsParsers,
+  ];
   const missing = files.filter((path) => !existsSync(join(rootDirectory, path)));
   if (missing.length > 0) {
     return missing.map((path) => ({ path, message: "pdf-core ABI file is missing." }));
@@ -122,6 +134,7 @@ export const collectPdfCoreAbiDiagnostics = (
     return decoder;
   };
   const decoder = compare(rustAbiPaths, decoderPaths, isAbiConstant);
+  compare([rustParsers], [tsParsers], () => true);
   compare([rustCodecs], [tsCodecs], (name) => name === "HEADER_LEN" || name.startsWith("STATUS_"));
 
   const readme = readFileSync(join(rootDirectory, readmePath), "utf8");

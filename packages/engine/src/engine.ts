@@ -1,8 +1,5 @@
 import { makeDetachedSigner } from "./cms/detached.js";
-import { CryptoErrorCodeValue } from "./crypto/config.js";
-import { parsePkcs12 } from "./crypto/pkcs12.js";
 import { Codecs } from "./wasm/codecs.js";
-import type { CodecsService } from "./wasm/codecs.js";
 import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type { PdfCoreError, PdfCoreInspection, PdfCoreSignatureFields } from "./wasm/config.js";
@@ -48,6 +45,7 @@ import {
   A1SigningProfile,
   a1KeyHash,
   a1SessionCertificate,
+  parseA1Pkcs12,
   ecdsaRawToDer,
   importA1SigningKey,
   signingKey,
@@ -356,26 +354,6 @@ type SessionState = {
   readonly active?: ActiveSession;
 };
 
-const parseA1Pkcs12 = (
-  bytes: Uint8Array<ArrayBuffer>,
-  password: Redacted.Redacted<string>,
-  codecs: CodecsService,
-) =>
-  parsePkcs12(bytes, password, codecs).pipe(
-    Effect.withTracerEnabled(false),
-    Effect.ensuring(Effect.sync(() => bytes.fill(0))),
-    Effect.mapError((error) =>
-      error._tag === "PdfCoreError"
-        ? new LocalError({ code: "operationUnavailable", pdfCode: error.code })
-        : new LocalError({
-            code:
-              error.code === CryptoErrorCodeValue.wrongPassword ? "wrongPassword" : "invalidPkcs12",
-          }),
-    ),
-    Effect.tap(({ chain }) => Effect.annotateCurrentSpan("certificateCount", chain.length + 1)),
-    Effect.withSpan("local.a1.parsePkcs12"),
-  );
-
 const a1SessionsLayer = (hash: A1Hash) =>
   Layer.effect(
     A1Sessions,
@@ -552,15 +530,17 @@ const a1SessionsLayer = (hash: A1Hash) =>
 
 export const localRuntimeLayer = (options: RuntimeOptions = {}) =>
   Layer.unwrap(
-    SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
-      Effect.map((instanceId) =>
-        Layer.mergeAll(
-          Layer.succeed(LocalRuntime, { instanceId }),
-          documentsLayer(instanceId),
-          a1SessionsLayer(options.a1Hash ?? "sha256"),
-        ),
-      ),
-    ),
+    Effect.gen(function* () {
+      const { a1Hash } = yield* Schema.decodeUnknownEffect(RuntimeOptionsSchema)(options).pipe(
+        Effect.orDie,
+      );
+      const instanceId = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
+      return Layer.mergeAll(
+        Layer.succeed(LocalRuntime, { instanceId }),
+        documentsLayer(instanceId),
+        a1SessionsLayer(a1Hash ?? "sha256"),
+      );
+    }),
   );
 
 export const webCryptoLayer = Layer.mergeAll(

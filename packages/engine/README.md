@@ -15,6 +15,8 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 
 ## Public surface
 
+- `@signature-kit/engine/wasm/parsers` — the `Parsers` service and layers for CSV, XLSX, DOCX, RTF and ZIP. Bundlers can resolve `@signature-kit/engine/parsers.wasm` directly.
+- `@signature-kit/engine/a1-raw` — local raw signatures for XML-DSig and SEFAZ integrations.
 - `@signature-kit/engine/rpc` — wire schemas, typed errors, the RPC group and protocol version.
 - `@signature-kit/engine/engine` — Effect services for documents, sessions and PDF operations.
 - `@signature-kit/engine/telemetry` — bounded tracing and telemetry summaries.
@@ -44,6 +46,47 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 - `@signature-kit/engine/signature-kit.wasm` — the tools engine for bundlers and custom loaders. `@signature-kit/engine/signature-kit-signing.wasm` is the signing engine.
 
 `WebAssembly`, `fetch`, `TextEncoder`, and `TextDecoder` are standard Web APIs and are part of this package's declared cross-runtime contract. Each layer compiles the module once. The browser worker loader starts that compile in the background at worker creation; instantiation stays on first use.
+
+## Parse documents and ZIP archives
+
+Use `parsersBrowserLayer` in a worker, `parsersFileLayer` with the Effect file system and path services, or `parsersBytesLayer(bytes)` with a bundled module. All six methods use only `parsers.wasm`. They return Effects with typed `ParsersError` failures.
+
+```ts
+import { Effect } from "effect";
+import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/wasm/parsers";
+
+const readReport = (bytes: Uint8Array) =>
+  Effect.gen(function* () {
+    const api = yield* Parsers;
+    const archive = yield* api.zipCreate([{ name: "report.csv", parts: [bytes] }]);
+    const entries = yield* api.zipExtract(archive, { maxEntries: 1 });
+    return yield* Effect.forEach(entries, (entry) =>
+      api.parseCsv(entry.bytes, { hasHeader: true, maxRows: 1000 }),
+    );
+  }).pipe(Effect.provide(parsersBrowserLayer));
+```
+
+CSV detects commas and semicolons. Specify `delimiter: "\t"` for tabs. Headers default to the first row and become `null` with `hasHeader: false`. Rows are arrays of strings. Both `parseXlsx` and `parseDocx` accept limits such as `{ zip: { maxEntries: 100 }, xml: { maxDepth: 64 } }`. Workbook row numbers start at one and columns at zero. Cell values use `kind` and preserve number and date strings. DOCX blocks retain paragraphs, headings, list items and tables in document order. `parseRtf` accepts `maxBytes` and `maxDepth` and reports the code page alongside text and paragraphs. Check `diagnostics` for recoverable issues.
+
+## Sign raw content with A1
+
+Run the signer in the worker that owns the key. Provide `webCryptoLayer` from the engine and a `Codecs` layer such as `codecsFileLayer` or `codecsBrowserLayer`. The caller prepares the exact bytes to sign, including canonicalization for XML-DSig.
+
+```ts
+import { Effect, Redacted } from "effect";
+import { openA1RawSigner } from "@signature-kit/engine/a1-raw";
+
+const signXml = (pfx: Uint8Array, password: Redacted.Redacted<string>, content: Uint8Array) =>
+  Effect.gen(function* () {
+    const signer = yield* openA1RawSigner({ pfx, password, hashes: ["sha256"] });
+    const signed = yield* signer.sign(content, "sha256");
+    return yield* signer.verify(content, signed, "sha256");
+  });
+```
+
+`openA1RawSignerFromBundle({ certificateDer, privateKeyPkcs8Der, chainDer, hashes })` accepts an existing PKCS#8 bundle. The caller retains and clears its original key bytes. The signer clears its own copies, keeps non-extractable keys, and exposes `certificateDer`, `chainDer`, `profile` and `keyKind`. Verification checks the signature against the leaf public key. Evaluate certificate trust separately.
+
+Omitting `hashes` enables every compatible hash. RSA uses PKCS#1 v1.5 with SHA-256, SHA-384, SHA-512 or legacy SHA-1. ECDSA uses SHA-256 on P-256 or SHA-384 on P-384 and returns fixed-width raw `r || s` bytes. PAdES sessions continue to accept only SHA-256, SHA-384 and SHA-512.
 
 ## Bundling
 
