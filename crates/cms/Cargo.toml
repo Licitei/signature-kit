@@ -1,0 +1,19 @@
+[package]
+name = "signature-kit-cms"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "CMS SignedData builder and parser and RFC 3161 codecs for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["cms", "pkcs7", "rfc3161", "signature", "wasm"]
+categories = ["encoding", "parser-implementations"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+signature-kit-crypto = { path = "../crypto" }
+signature-kit-der = { path = "../der" }
+
+[lints]
+workspace = true

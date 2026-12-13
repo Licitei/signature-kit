@@ -1,0 +1,17 @@
+[package]
+name = "signature-kit-rtf"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency byte state-machine RTF parser with cp1252 and Unicode support for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["rtf", "cp1252", "parser", "text", "wasm"]
+categories = ["encoding", "parser-implementations", "wasm"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

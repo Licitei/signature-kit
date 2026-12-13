@@ -1,69 +1,136 @@
 import * as ts from "typescript";
+import { docsPathPrefix, toolingPathPrefix } from "../config";
 import type { Check, CheckContext } from "../model";
 const hasHttpClientErrorInspector = (line: string): boolean =>
   /\b(?:const|function)\s+(?:isRecord|get[A-Za-z_$][\w$]*Error[A-Za-z_$\w$]*|create[A-Za-z_$][\w$]*Error[A-Za-z_$\w$]*)\b/.test(
     line,
   );
-const runtimeErrorLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
-const assertionThrowLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
+type RuntimeErrorLines = {
+  readonly tries: ReadonlySet<number>;
+  readonly throws: ReadonlySet<number>;
+  readonly assertionThrows: ReadonlySet<number>;
+  readonly errorInstanceofs: ReadonlySet<number>;
+  readonly classInstanceofs: ReadonlySet<number>;
+};
+const runtimeErrorLines = new WeakMap<ts.SourceFile, RuntimeErrorLines>();
+const errorClassNamePattern =
+  /(?:^|\.)(?:Error|DOMException|[A-Za-z_$][\w$]*(?:Error|Failure|Fault|Exception))$/;
+const librarySourcePattern = /^packages\/[^/]+\/src\/(?!(?:.*\/)?__tests__\/)/;
 
 const lineOf = (sourceFile: ts.SourceFile, node: ts.Node): number =>
   sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line;
 
-const getRuntimeErrorLines = (sourceFile: ts.SourceFile): ReadonlySet<number> => {
+const runtimeErrorLinesOf = (sourceFile: ts.SourceFile): RuntimeErrorLines => {
   const cached = runtimeErrorLines.get(sourceFile);
   if (cached !== undefined) {
     return cached;
   }
-  const lines = new Set<number>();
-  const assertions = new Set<number>();
+  const tries = new Set<number>();
+  const throws = new Set<number>();
+  const assertionThrows = new Set<number>();
+  const errorInstanceofs = new Set<number>();
+  const classInstanceofs = new Set<number>();
   const visit = (node: ts.Node): void => {
     if (ts.isTryStatement(node)) {
-      lines.add(lineOf(sourceFile, node));
+      tries.add(lineOf(sourceFile, node));
     }
     if (ts.isThrowStatement(node)) {
       const line = lineOf(sourceFile, node);
-      lines.add(line);
+      throws.add(line);
       const expression = node.expression;
       if (
-        expression !== undefined &&
         ts.isNewExpression(expression) &&
         ts.isIdentifier(expression.expression) &&
         expression.expression.text === "Error"
       ) {
-        assertions.add(line);
+        assertionThrows.add(line);
       }
     }
     if (
       ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
-      /(?:^|\.)(?:Error|DOMException|[A-Za-z_$][\w$]*(?:Error|Failure|Fault|Exception))$/.test(
-        node.right.getText(sourceFile),
-      )
+      node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword
+    ) {
+      const line = lineOf(sourceFile, node);
+      if (errorClassNamePattern.test(node.right.getText(sourceFile))) {
+        errorInstanceofs.add(line);
+      }
+      classInstanceofs.add(line);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  const lines = { tries, throws, assertionThrows, errorInstanceofs, classInstanceofs };
+  runtimeErrorLines.set(sourceFile, lines);
+  return lines;
+};
+
+const httpErrorNamePattern = new RegExp(
+  `\\b(?:${["isHTTP", "isTimeout", "HTTP", "Timeout"].map((name) => `${name}Error`).join("|")})\\b(?!\\s*:)`,
+);
+
+const hasRuntimeErrorHelpers = (context: CheckContext): boolean => {
+  const line = context.lineNumber - 1;
+  const lines = runtimeErrorLinesOf(context.sourceFile);
+  const isTestFile = /(?:^|\/)__tests__\/|(?:\.test|\.spec)\.[^./]+$/.test(context.path);
+  const isTooling = context.path.startsWith(toolingPathPrefix);
+  const isDocs = context.path.startsWith(docsPathPrefix);
+  if (lines.tries.has(line) && !isTooling) {
+    return true;
+  }
+  if (
+    lines.throws.has(line) &&
+    !isTooling &&
+    !isDocs &&
+    !(isTestFile && lines.assertionThrows.has(line))
+  ) {
+    return true;
+  }
+  if (lines.errorInstanceofs.has(line)) {
+    return true;
+  }
+  if (librarySourcePattern.test(context.path) && lines.classInstanceofs.has(line)) {
+    return true;
+  }
+  return httpErrorNamePattern.test(context.line);
+};
+
+const reasonMessageLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
+
+const isMemberNamed = (expression: ts.Expression, name: string): boolean => {
+  const inner = ts.isParenthesizedExpression(expression) ? expression.expression : expression;
+  return (
+    (ts.isPropertyAccessExpression(inner) || ts.isPropertyAccessChain(inner)) &&
+    inner.name.text === name &&
+    inner.expression.kind !== ts.SyntaxKind.ThisKeyword
+  );
+};
+
+const getReasonMessageLines = (sourceFile: ts.SourceFile): ReadonlySet<number> => {
+  const cached = reasonMessageLines.get(sourceFile);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const lines = new Set<number>();
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken) &&
+      ((isMemberNamed(node.left, "reason") && isMemberNamed(node.right, "message")) ||
+        (isMemberNamed(node.left, "message") && isMemberNamed(node.right, "reason")))
     ) {
       lines.add(lineOf(sourceFile, node));
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  runtimeErrorLines.set(sourceFile, lines);
-  assertionThrowLines.set(sourceFile, assertions);
+  reasonMessageLines.set(sourceFile, lines);
   return lines;
 };
 
-const hasRuntimeErrorHelpers = (context: CheckContext): boolean => {
-  const runtimeLines = getRuntimeErrorLines(context.sourceFile);
-  if (runtimeLines.has(context.lineNumber - 1)) {
-    const isTestFile = /(?:^|\/)__tests__\/|(?:\.test|\.spec)\.[^./]+$/.test(context.path);
-    if (
-      !isTestFile ||
-      assertionThrowLines.get(context.sourceFile)?.has(context.lineNumber - 1) !== true
-    ) {
-      return true;
-    }
-  }
-  return /\b(?:isHTTPError|isTimeoutError|HTTPError|TimeoutError)\b(?!\s*:)/.test(context.line);
-};
+const hasReasonMessageFallback = (context: CheckContext): boolean =>
+  getReasonMessageLines(context.sourceFile).has(context.lineNumber - 1);
+
 const hasErrorFactoryOrClassName = (line: string, _path: string, source: string): boolean => {
   if (/TaggedError/.test(line) || /Schema\.TaggedError/.test(line)) {
     return false;
@@ -148,6 +215,12 @@ export const errorHandlingChecks: readonly Check[] = [
     message:
       "Do not use String(error/reason/cause) or error.message as the only preserved error data.",
     test: ({ line }) => hasStringErrorOnlyMapping(line),
+    ignoreImportLine: false,
+  },
+  {
+    message:
+      "Do not launder an upstream error through `x.reason ?? x.message`; carry its typed code/_tag and stable reason instead.",
+    test: hasReasonMessageFallback,
     ignoreImportLine: false,
   },
   {

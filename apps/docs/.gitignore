@@ -19,4 +19,4 @@
 .env*.local
 .vercel
 
-/dist-foldkit/
+dist-ui/

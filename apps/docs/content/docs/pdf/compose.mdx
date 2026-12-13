@@ -1,0 +1,300 @@
+---
+title: Composição de PDF
+description: "Gere um PDF a partir de uma árvore de componentes tipados e veja o resultado renderizado no navegador."
+---
+
+A composição transforma uma árvore de componentes em PDF dentro do motor em WebAssembly, com a fonte IBM Plex Sans incluída no pacote. Escolha um modelo abaixo: o PDF é gerado e renderizado em um worker local, sem rede. Os exemplos usam dados fictícios.
+
+<ComposePreview />
+
+## Componha no Node ou no Bun [#compose]
+
+`@signature-kit/engine/compose` exporta funções de componente (`Document`, `Page`, `Stack`, `Row`, `Heading`, `Paragraph`, `Text`, `Table`, `Image`, `SignatureField` e outras) e a função `compose`, que precisa do serviço `ComposeRuntime`. No servidor, `composeFileLayer` lê o `compose.wasm` pelo `FileSystem` do Effect e usa o `Digest` do `effect/crypto` para identificar imagens e fontes enviadas:
+
+```ts
+import { NodeServices } from "@effect/platform-node";
+import { compose, Document, Heading, Page, Paragraph, Stack } from "@signature-kit/engine/compose";
+import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
+import { Effect, Layer } from "effect";
+import { Digest } from "effect/crypto";
+
+const report = Document(
+  Page([
+    Stack(
+      [
+        Heading("Relatório"),
+        Paragraph("Gerado localmente com a fonte IBM Plex Sans incluída no pacote."),
+      ],
+      { gap: "md" },
+    ),
+  ]),
+);
+
+const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
+  Effect.provide(
+    composeFileLayer.pipe(Layer.provide([NodeServices.layer, Digest.layerWebCrypto])),
+  ),
+);
+```
+
+## Componha no navegador [#browser]
+
+No navegador, o worker faz a mesma operação com `LocalClient.composePdf({ document })`. O resultado é uma revisão imutável que você pode inspecionar, renderizar, exportar e assinar:
+
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import { contractTemplate } from "@signature-kit/engine/templates";
+import { Effect } from "effect";
+
+const contract = Effect.gen(function* () {
+  const client = yield* LocalClient;
+  const revision = yield* client.composePdf({ document: contractTemplate() });
+  const { pageCount } = yield* client.inspectPdf(revision.handle);
+  return { revision, pageCount };
+});
+```
+
+`@signature-kit/engine/templates` traz os três modelos desta página: `contractTemplate`, `evidenceReportTemplate` e `receiptTemplate`.
+
+## Estilo [#style]
+
+- Campos de cor aceitam um token da paleta (`ink`, `muted`, `paper`, `line`, `accent`, `tint` e `white`) ou um hexadecimal `#rrggbb`. Passe `theme` nas opções de `compose` para remapear os tokens e definir `fontFamily`.
+- `textDecoration` aceita `"underline"` ou `"lineThrough"`, desenhados com as métricas da própria fonte, inclusive quando a linha quebra.
+- Um nó `background` da página ocupa o papel inteiro, ignora as margens e é pintado antes do cabeçalho, do corpo e do rodapé. `pageNumber` e `totalPages` funcionam nele como no cabeçalho.
+- `rotate` gira a caixa em graus no sentido horário em torno do centro, sem mudar o fluxo do layout. É assim que você posiciona uma marca d'água diagonal.
+- `firstPage` substitui margens, cabeçalho, rodapé e fundo na primeira página.
+- Uma `margin` pode ser negativa: um cabeçalho com margens negativas e `padding` equivalente pinta o fundo até a borda do papel e mantém o texto dentro das margens.
+
+## Gráficos vetoriais [#vector]
+
+`Drawing` desenha formas vetoriais dentro de uma caixa do layout. As coordenadas partem do canto superior esquerdo da caixa, em pontos, com o eixo Y para baixo. Com `viewBox`, o desenho escala para caber na caixa (`fit`: `"contain"`, `"cover"` ou `"stretch"`).
+
+```ts
+import {
+  Drawing,
+  EllipseShape,
+  GroupShape,
+  LinearGradient,
+  PathShape,
+  RectShape,
+  rotate,
+} from "@signature-kit/engine/compose";
+
+const mark = Drawing(
+  [
+    RectShape([0, 0], [240, 80], {
+      fill: LinearGradient([0, 0], [1, 0], [
+        { offset: 0, color: "#0b5275" },
+        { offset: 1, color: "#f66013" },
+      ]),
+    }, 12),
+    EllipseShape([40, 40], 22, { fill: "white", fillOpacity: 0.85 }),
+    GroupShape(
+      [
+        PathShape(
+          [
+            { kind: "move", to: [90, 60] },
+            { kind: "arc", radius: 30, to: [150, 60], sweep: true },
+          ],
+          { stroke: "white", strokeWidth: 3, lineCap: "round", dash: [8, 6] },
+        ),
+      ],
+      { transform: rotate(-8, [120, 40]), opacity: 0.9 },
+    ),
+  ],
+  { width: 240, height: 80 },
+);
+```
+
+- Formas: `PathShape` (segmentos `move`, `line`, `cubic`, `quadratic`, `arc` e `close`), `RectShape` (com raio de canto), `EllipseShape`, `LineShape` e `PolygonShape`.
+- Pintura: `fill` e `stroke` aceitam uma cor ou um gradiente. `LinearGradient` e `RadialGradient` viram shadings nativos do PDF, sem imagem. As coordenadas do gradiente são frações da caixa da forma; use `units: "user"` para coordenadas do desenho. Uma parada com `opacity` menor que 1 gera uma máscara suave.
+- Traço: `strokeWidth`, `dash`, `dashPhase`, `lineCap`, `lineJoin` e `miterLimit`.
+- Transparência: `fillOpacity`, `strokeOpacity`, `opacity` do grupo e `blend` (`multiply`, `screen`, `overlay`, `darken` e `lighten`).
+- `GroupShape` aplica `transform` (`translate`, `scale`, `rotate` e `multiply` montam a matriz), `clip` por forma e `opacity` aos filhos.
+- `Layer` empilha os filhos no mesmo ponto. Cada filho se posiciona com `margin`, então um `Layer` no `background` da página posiciona faixas, marcas d'água e ornamentos de forma absoluta, sangrando até a borda do papel.
+- `Clip` recorta os filhos do layout (texto, imagem, caixas) pela própria caixa arredondada (`borderRadius`) ou por um caminho.
+
+<Callout type="warn" title="Máscara suave no visualizador">
+  O visualizador do `@signature-kit/browser` ainda não compõe a máscara suave de um gradiente com paradas transparentes. O PDF abre corretamente em leitores como o Poppler e o pdf.js. Para um degradê que some no papel, termine o gradiente na cor do papel.
+</Callout>
+
+<Callout type="info" title="Papel timbrado">
+  Para propostas e ofícios com a identidade da empresa, use os modelos prontos de [papel timbrado](/docs/pdf/letterheads).
+</Callout>
+
+## Fotos [#photos]
+
+`Photo` coloca qualquer foto do usuário no documento: paisagem, obra, produto ou equipe. O formato vem da assinatura dos bytes, não da extensão: JPEG (baseline, progressivo, CMYK e YCCK), PNG (paleta, 16 bits, transparência) e WebP (com e sem perda, com transparência).
+
+```ts
+import { Effect } from "effect";
+import { Photo, photoSource } from "@signature-kit/engine/compose";
+
+const header = Effect.map(photoSource(bytes), (source) =>
+  Photo(
+    source,
+    {
+      fit: "cover",
+      focus: { x: 0.62, y: 0.4 },
+      dpi: 200,
+      quality: 80,
+      adjustments: { contrast: 0.15, saturation: -0.2, vignette: { amount: 0.3 } },
+    },
+    { height: 120 },
+  ),
+);
+```
+
+- `fit: "cover"` recorta a foto para preencher a caixa e mantém o ponto focal (`focus`, de 0 a 1 em cada eixo) visível; `"contain"` mostra a foto inteira dentro da caixa.
+- A orientação EXIF é aplicada e um perfil ICC embutido (Display P3, Adobe RGB ou outro perfil matriz) é convertido para sRGB.
+- Antes de embutir, a foto é recortada e reamostrada para o tamanho impresso na resolução `dpi` (padrão 200). Uma foto de 12 MP num cabeçalho de 3 cm vira poucos milhares de pixels. O JPEG é decodificado já reduzido no domínio DCT.
+- A foto ajustada é gravada como JPEG com `quality` (padrão 82), ou como imagem indexada sem perda quando tem até 256 cores (depois de `posterize` ou de um `tone` com poucas cores).
+- `adjustments`: `exposure` (em stops), `levels` (`black`, `white`), `brightness`, `contrast`, `gamma`, `curve` (até 16 pontos), `saturation`, `grayscale`, `tone` (duas ou três cores para duotone ou tritone, aceita tokens da paleta), `blur`, `sharpen` (`amount`, `radius`), `edges` (realce de borda, bom antes de um dither), `vignette` (`amount`, `softness`) e `posterize` (2 a 64 níveis). Os raios são em pixels da saída.
+- Em `pdf-ui`, use `h.photo.source(source).fit("cover").focus({ x, y }).adjustments({ ... })`.
+
+## Dither e meios-tons [#dither]
+
+`Dither` transforma uma fonte de tons em uma imagem de poucas cores, desenhada em células de tamanho fixo em pontos. O resultado é um XObject indexado de 1, 2 ou 4 bits com Flate, sem interpolação, então uma faixa de página inteira ocupa poucos kilobytes e imprime nítida.
+
+```ts
+import { Dither } from "@signature-kit/engine/compose";
+
+const band = Dither(
+  {
+    source: { kind: "image", bytes: photo, fit: "cover" },
+    palette: ["#071c26", "#0b5275", "#ffffff"],
+    method: "blueNoise",
+    cell: 1.3,
+    fade: { from: 0.6, to: 0.98 },
+  },
+  { height: 142 },
+);
+```
+
+```ts
+const risingSun = Dither(
+  {
+    source: { kind: "linear", angle: 270 },
+    palette: ["#0b5275", "#ffffff"],
+    cell: 1.3,
+    knockout: true,
+    fade: { center: [0.5, 1], radius: [0.6, 1], from: 0.4, to: 1 },
+  },
+  { height: 84 },
+);
+```
+
+- `source`: `image` (bytes PNG ou JPEG, convertidos para luminância, com `fit` `"cover"` ou `"contain"`), `linear` (ângulo em graus), `radial` (`center` e `radius` relativos à caixa), `noise` (ruído fractal, com `bands` para terraços de curvas de nível) ou `text` (a cobertura de um texto ajustado à caixa, com `family`, `fontWeight` e `align`).
+- `method`: `bayer2`, `bayer4`, `bayer8`, `blueNoise`, `floydSteinberg`, `atkinson`, `halftoneDots` ou `halftoneLines`. Os meios-tons usam `angle` e `period` (em células).
+- `palette`: de 2 a 16 cores, da mais escura para a mais clara. O tom 0 usa a primeira cor e o tom 1 usa a última.
+- `cell`: lado de cada célula em pontos. Para impressão em escritório use pelo menos 1,15 pt (0,4 mm).
+- `brightness`, `contrast` e `gamma` ajustam o tom antes do pontilhado. `contrast: -1` produz um tom constante.
+- `fade` dissolve a arte na última cor da paleta. Com `angle`, a dissolução segue uma direção. Com `center` e `radius` (relativos à caixa, e o centro pode ficar fora dela), ela segue uma elipse: a arte fica inteira até `from` raios do centro e some em `to`. É assim que se desenha uma meia-lua, um arco ou um sol nascente que se mistura ao papel.
+- `knockout` deixa a última cor transparente. Com duas cores o resultado é uma máscara de 1 bit.
+- `blend: "multiply"` sobrepõe a tinta à que está embaixo, como em uma impressão de duas cores.
+
+Uma foto vira duotone com duas camadas, e um letreiro vira hachura de varredura com a fonte `text`:
+
+```ts
+const riso = Layer([
+  Dither(
+    { source: { kind: "image", bytes: photo }, palette: ["#f0642d", "#ffffff"], method: "halftoneDots", cell: 1.15, period: 4.6, angle: 75, knockout: true },
+    { width: 560, height: 200 },
+  ),
+  Dither(
+    { source: { kind: "image", bytes: photo }, palette: ["#0b5275", "#ffffff"], method: "halftoneDots", cell: 1.15, period: 4.6, angle: 15, knockout: true, blend: "multiply" },
+    { width: 560, height: 200, margin: [4, 0, 0, 5] },
+  ),
+]);
+const hatched = Dither(
+  { source: { kind: "text", text: "AXEN", family: "Geist", fontWeight: 700 }, palette: ["#0b5275", "#ffffff"], method: "halftoneLines", cell: 1.2, period: 2, angle: 90, brightness: 0.5, knockout: true },
+  { width: 480, height: 84 },
+);
+```
+
+<Callout type="info">
+  Alguns leitores suavizam imagens ampliadas menos de quatro vezes. Na tela o pontilhado pode parecer levemente borrado em zoom baixo. No arquivo e na impressão as células são exatas.
+</Callout>
+
+## Arte em glifos, ASCII e matriz de pontos [#glyphs]
+
+`Glyphs` amostra a mesma fonte de tons em uma grade e desenha uma marca por célula. Cada marca distinta vira um único Form XObject reutilizado, e os caracteres são contornos vetoriais: leitores de PDF e a extração de texto não enxergam a arte como texto.
+
+```ts
+import { Glyphs } from "@signature-kit/engine/compose";
+
+const ascii = Glyphs(
+  {
+    source: { kind: "image", bytes: photo, fit: "cover" },
+    marks: { kind: "characters", ramp: "@%#*+=-:. ", family: "Plex Mono", fontWeight: 700 },
+    palette: ["#071c26", "#0b5275", "#7fa3b5"],
+    size: 6.2,
+    pitch: [3.7, 6],
+    dither: true,
+  },
+  { width: 133, height: 102 },
+);
+const phrase = Glyphs(
+  {
+    source: { kind: "text", text: "AX", family: "Geist", fontWeight: 700, align: "center" },
+    marks: { kind: "sequence", text: "axen-engenharia·", family: "Plex Mono" },
+    palette: ["#3d3d3d"],
+    size: 4.4,
+    pitch: [2.64, 4.7],
+    threshold: 0.5,
+  },
+  { width: 132, height: 132 },
+);
+const dotMatrix = Glyphs(
+  {
+    source: { kind: "text", text: "AXEN ENGENHARIA", family: "Geist", fontWeight: 700 },
+    marks: { kind: "dots" },
+    palette: ["#10344a"],
+    size: 2.3,
+    pitch: [2.5, 2.5],
+  },
+  { width: 480, height: 70 },
+);
+```
+
+- `marks`: `characters` (uma rampa do tom mais escuro ao mais claro; o espaço deixa a célula vazia), `sequence` (uma frase repetida que preenche só onde a fonte é mais escura que `threshold`), `dots` ou `squares` (o tamanho do ponto acompanha o tom).
+- `source`: as mesmas fontes de `Dither`. Com `text`, qualquer texto vira tipo em matriz de pontos ou um símbolo desenhado por uma frase.
+- `palette`: de 1 a 16 cores escolhidas pelo tom da célula.
+- `size` é o corpo da marca e `pitch` o passo horizontal e vertical da grade, em pontos.
+- `dither: true` mistura níveis vizinhos da rampa com ruído azul em vez de arredondar.
+- `brightness`, `contrast`, `gamma` e `blend` funcionam como em `Dither`.
+
+## Padrões vetoriais [#patterns]
+
+Os geradores abaixo devolvem formas para um `Drawing`. Não há imagem no PDF.
+
+| Gerador | O que desenha |
+| --- | --- |
+| `PixelGrid` | Grade de pontos ou quadrados acesos por uma função `lit(coluna, linha)`. Com `noiseProfile` desenha silhuetas e horizontes. |
+
+```ts
+import { Drawing, noiseProfile, PixelGrid } from "@signature-kit/engine/compose";
+
+const heights = noiseProfile({ count: 160, levels: 15, seed: 19, lift: 0.4 });
+const ridge = Drawing(
+  PixelGrid({ columns: 160, rows: 15, pitch: 3.4, color: "#0b5275", lit: (column, row) => row >= 15 - (heights[column] ?? 0) }),
+  { width: 544, height: 51 },
+);
+```
+
+## Área segura de impressão [#print-safe]
+
+`printSafe` faz a engine verificar o fundo de cada página antes de gerar o PDF. `edge` é a borda sem tinta, em pontos: nada do fundo pode passar dela. `coverage` é a fração máxima da área do corpo que o fundo pode cobrir de tinta, de 0 a 1. Os dois são opcionais: sem `edge`, a arte pode sangrar para fora da folha e só a cobertura é verificada. Cores quase brancas não contam, a opacidade pesa a cobertura e pinturas sobrepostas se somam.
+
+```ts
+import { Document, Page } from "@signature-kit/engine/compose";
+
+const page = Page(body, {
+  size: "A4",
+  margins: [120, 48, 72, 48],
+  background: art,
+  printSafe: { edge: 15.5, coverage: 0.08 },
+});
+```
+
+Quando a arte viola o limite, `compose` falha com `ComposeError` de código `printEdgeExceeded` ou `printCoverageExceeded`, e o motivo diz a medida encontrada. Em `pdf-ui` use `h.page.printSafe({ edge, coverage })`. Os timbrados artísticos sangram até a borda da folha e aplicam `{ coverage: 0.08 }` por padrão. Passe `printSafe` com `edge` em `Letterhead` para manter a arte dentro da área que a impressora alcança.

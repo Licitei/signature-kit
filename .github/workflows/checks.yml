@@ -2,8 +2,9 @@ name: Checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
   workflow_call:
 
@@ -12,8 +13,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: checks-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: checks-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   KANI_VERSION: "0.68.0"
@@ -21,34 +22,182 @@ env:
 jobs:
   changes:
     name: Detect changes
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
+      build: ${{ steps.filter.outputs.build }}
+      static: ${{ steps.filter.outputs.static }}
+      unit: ${{ steps.filter.outputs.unit }}
       rust: ${{ steps.filter.outputs.rust }}
+      kani: ${{ steps.filter.outputs.kani }}
+      packages: ${{ steps.filter.outputs.packages }}
+      docs: ${{ steps.filter.outputs.docs }}
+      formal: ${{ steps.filter.outputs.formal }}
+      performance: ${{ steps.filter.outputs.performance }}
     steps:
-      - name: Detect Rust changes
+      - name: Detect changed paths
         id: filter
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           REPO: ${{ github.repository }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+
+          build=true
+          static=true
+          unit=true
           rust=true
-          if [[ "$EVENT" == "pull_request" ]]; then
-            if files="$(gh api --paginate "repos/$REPO/pulls/$PULL_REQUEST/files" --jq '.[].filename')"; then
-              if ! grep -qE '^(shared/pdf-core/(rust|__tests__/fixtures)/|\.github/)' <<<"$files"; then
-                rust=false
+          kani=true
+          packages=true
+          docs=true
+          formal=true
+          performance=true
+
+          files=""
+          use_filter=false
+
+          if [[ "$EVENT" == "pull_request" && -n "$PULL_REQUEST" ]]; then
+            if files="$(gh api --paginate "repos/$REPO/pulls/$PULL_REQUEST/files" --jq '.[].filename')" && [[ -n "$files" ]]; then
+              file_count="$(printf '%s\n' "$files" | wc -l)"
+              if [[ "$file_count" -lt 3000 ]]; then
+                use_filter=true
+              fi
+            fi
+          elif [[ "$EVENT" == "push" && "$REF" != "refs/heads/main" && -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]]; then
+            if files="$(gh api "repos/$REPO/compare/$BEFORE...$SHA" --jq '.files[].filename')" && [[ -n "$files" ]]; then
+              file_count="$(printf '%s\n' "$files" | wc -l)"
+              if [[ "$file_count" -lt 300 ]]; then
+                use_filter=true
               fi
             fi
           fi
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
+          if [[ "$use_filter" == "true" ]]; then
+            if ! grep -qE '^(\.github/workflows/checks\.yml$|\.github/actions/|package\.json$|bun\.lock$|bunfig\.toml$|nx\.json$|patches/)' <<<"$files"; then
+              rust=false
+              kani=false
+              packages=false
+              docs=false
+              formal=false
+              performance=false
+              unit=false
+              static=false
+              build=false
+
+              if grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|tooling/formal/kani(\.sh$|/))' <<<"$files"; then
+                rust=true
+              fi
+
+              if grep -qE '^(crates/(pdf|wasm|crypto|font)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|tooling/formal/kani(\.sh$|/))' <<<"$files"; then
+                kani=true
+              fi
+
+              if grep -qE '^(crates/|packages/|tooling/(vitest|testing|typescript)/|vitest\.config\.ts$|tsconfig(\.test)?\.json$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files"; then
+                packages=true
+              fi
+
+              if grep -qE '^(apps/docs/|crates/|packages/|tooling/(vitest|testing|typescript)/|vitest\.config\.ts$|tsconfig(\.test)?\.json$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files"; then
+                docs=true
+              fi
+
+              if grep -qE '^(crates/|packages/engine/|tooling/formal/|tooling/vitest/formal\.config\.ts$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files"; then
+                formal=true
+              fi
+
+              if grep -qE '^(crates/|packages/|tooling/(vitest|testing)/|vitest\.config\.ts$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files"; then
+                performance=true
+              fi
+
+              if [[ "$packages" == "true" || "$docs" == "true" ]] || grep -qE '^(tooling/(static-checks|oxc|typescript|vitest|testing)/|scripts/|\.github/workflows/release\.yml$|konsistent\.json$)' <<<"$files"; then
+                unit=true
+              fi
+
+              if [[ "$unit" == "true" || "$formal" == "true" || "$rust" == "true" ]] || grep -qE '^(\.github/|tooling/.*\.(ts|tsx|mts|cts|js|mjs|cjs|json|yml|yaml)$|scripts/|konsistent\.json$|tsconfig(\.test)?\.json$|vitest\.config\.ts$)' <<<"$files"; then
+                static=true
+              fi
+
+              if [[ "$static" == "true" || "$unit" == "true" || "$packages" == "true" || "$docs" == "true" || "$formal" == "true" || "$performance" == "true" ]]; then
+                build=true
+              fi
+            fi
+          fi
+
+          {
+            echo "build=$build"
+            echo "static=$static"
+            echo "unit=$unit"
+            echo "rust=$rust"
+            echo "kani=$kani"
+            echo "packages=$packages"
+            echo "docs=$docs"
+            echo "formal=$formal"
+            echo "performance=$performance"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build packages
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up workspace
+        uses: ./.github/actions/setup
+        with:
+          wasm: "true"
+
+      - name: Restore Nx cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .nx/cache
+            .nx/workspace-data
+          key: nx-${{ runner.os }}-${{ github.sha }}
+          restore-keys: nx-${{ runner.os }}-
+
+      - name: Build packages
+        run: bun run build
+
+      - name: Upload package builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-dist
+          path: |
+            packages/engine/dist
+            packages/browser/dist
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Build docs
+        if: needs.changes.outputs.unit == 'true'
+        run: bunx nx run @signature-kit/docs:build --excludeTaskDependencies --output-style=static
+
+      - name: Upload docs build
+        if: needs.changes.outputs.unit == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-dist
+          path: apps/docs/dist-ui
+          retention-days: 1
+          if-no-files-found: error
 
   static:
     name: Static and type checks
+    needs: [changes, build]
+    if: needs.changes.outputs.static == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -59,20 +208,22 @@ jobs:
       - name: Set up workspace
         uses: ./.github/actions/setup
 
-      - name: Build packages
-        run: bun run build
+      - name: Download package builds
+        uses: actions/download-artifact@v4
+        with:
+          name: package-dist
+          path: packages
 
       - name: Run static and type checks
         run: bun run check:ts
 
-      - name: Build production site
-        run: bun run site:build
-
-      - name: Pack public npm tarballs
+      - name: Pack, lint and import the public npm tarballs
         run: bun run pack:npm
 
   test:
     name: Tests (${{ matrix.shard }}/2)
+    needs: [changes, build]
+    if: needs.changes.outputs.unit == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -89,28 +240,44 @@ jobs:
       - name: Set up workspace
         uses: ./.github/actions/setup
 
-      - name: Build packages
-        run: bun run build
+      - name: Download package builds
+        uses: actions/download-artifact@v4
+        with:
+          name: package-dist
+          path: packages
+
+      - name: Download docs build
+        uses: actions/download-artifact@v4
+        with:
+          name: docs-dist
+          path: apps/docs/dist-ui
+
+      - name: Install independent PDF and CMS validators
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update --fix-missing && sudo apt-get install -y qpdf poppler-utils openssl; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          exit 1
 
       - name: Run non-browser tests
-        run: bun run test:unit --shard=${{ matrix.shard }}/2
+        run: >-
+          bunx vitest run --exclude '**/*.browser.test.*' --exclude '**/*.integration.test.*'
+          --exclude '**/*.performance.test.*' --exclude '**/*.formal.test.*'
+          --shard=${{ matrix.shard }}/2
 
-      - name: Run server integration tests
-        if: matrix.shard == 1
-        run: bunx nx run @tooling/integration-tests:test:server --outputStyle=static
-
-      - name: Run local performance tests
-        if: matrix.shard == 1
-        run: bun run test:performance
-
-  browser:
-    name: Browser integration (${{ matrix.suite }})
+  performance:
+    name: Performance (${{ matrix.shard }}/2)
+    needs: [changes, build]
+    if: needs.changes.outputs.performance == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        suite: [packages, docs]
+        shard: [1, 2]
 
     steps:
       - name: Checkout
@@ -119,15 +286,89 @@ jobs:
       - name: Set up workspace
         uses: ./.github/actions/setup
 
-      - name: Install Chromium and build packages
+      - name: Set up Chromium
+        uses: ./.github/actions/chromium
+
+      - name: Download package builds
+        uses: actions/download-artifact@v4
+        with:
+          name: package-dist
+          path: packages
+
+      - name: Run Node performance tests
+        if: matrix.shard == 2
+        run: bun run test:performance:node
+
+      - name: Run browser performance tests
+        run: bun run test:performance:browser --shard=${{ matrix.shard }}/2
+
+  browser-packages:
+    name: Browser integration (packages)
+    needs: [changes, build]
+    if: needs.changes.outputs.packages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up workspace
+        uses: ./.github/actions/setup
+
+      - name: Install independent PDF and CMS validators
         run: |
-          bunx playwright install --with-deps chromium &
-          chromium=$!
-          bun run build
-          wait "$chromium"
+          for attempt in 1 2 3; do
+            if sudo apt-get update --fix-missing && sudo apt-get install -y qpdf poppler-utils openssl; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+      - name: Set up Chromium
+        uses: ./.github/actions/chromium
+
+      - name: Download package builds
+        uses: actions/download-artifact@v4
+        with:
+          name: package-dist
+          path: packages
+
+      - name: Allow unprivileged user namespaces for the loopback network
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Run browser integration tests
-        run: bun run test:integration:browser:${{ matrix.suite }}
+        run: bun run test:integration:browser:packages
+
+  browser-docs:
+    name: Browser integration (docs)
+    needs: [changes, build]
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up workspace
+        uses: ./.github/actions/setup
+
+      - name: Set up Chromium
+        uses: ./.github/actions/chromium
+
+      - name: Download package builds
+        uses: actions/download-artifact@v4
+        with:
+          name: package-dist
+          path: packages
+
+      - name: Allow unprivileged user namespaces for the loopback network
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Run browser integration tests
+        run: bun run test:integration:browser:docs
 
   rust:
     name: Rust checks and tests
@@ -142,8 +383,6 @@ jobs:
 
       - name: Set up workspace
         uses: ./.github/actions/setup
-        with:
-          wasm: "false"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -154,8 +393,8 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: shared/pdf-core/rust
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: .
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v2' }}
 
       - name: Run Rust static checks
         run: bun run check:rust
@@ -164,9 +403,9 @@ jobs:
         run: bun run test:rust
 
   kani:
-    name: Kani proofs (pdf-core)
+    name: Kani proofs
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.kani == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -198,28 +437,48 @@ jobs:
           done
           exit 1
 
-      - name: Verify pdf-core harnesses
-        working-directory: shared/pdf-core/rust
-        env:
-          RUSTFLAGS: --cap-lints=warn
-        run: |
-          cargo-kani -Z stubbing -j 4 --output-format=terse --exact \
-            --harness columns::proofs::column_slots_cover_every_item_and_split_both_sides \
-            --harness markdown::proofs::glue_only_drops_a_trailing_break_hyphen \
-            --harness markdown::proofs::page_joins_pair_body_with_body_and_notes_with_notes \
-            --harness syntax::proofs::object_headers_never_panic \
-            --harness syntax::proofs::unsigned_numbers_read_every_leading_digit \
-            --harness syntax::proofs::find_bytes_returns_the_first_match_at_or_after_the_start \
-            --harness filters::proofs::png_reconstruction_matches_the_png_specification \
-            --harness filters::proofs::packed_samples_round_trip_and_leave_neighbours_alone \
-            --harness filters::proofs::ascii_hex_output_respects_its_budget \
-            --harness filters::proofs::ascii85_full_groups_decode_to_big_endian_words \
-            --harness inflate::proofs::bit_reader_returns_bits_lsb_first_and_never_overreads
+      - name: Verify Kani harnesses
+        run: sh tooling/formal/kani.sh
+
+  formal:
+    name: Formal proofs (TypeScript/Effect)
+    needs: [changes, build]
+    if: needs.changes.outputs.formal == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up workspace
+        uses: ./.github/actions/setup
+
+      - name: Download package builds
+        uses: actions/download-artifact@v4
+        with:
+          name: package-dist
+          path: packages
+
+      - name: Run formal suite
+        run: bun run test:formal:ts
 
   ci:
     name: CI
-    if: always()
-    needs: [changes, static, test, browser, rust, kani]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    needs:
+      [
+        changes,
+        build,
+        static,
+        test,
+        performance,
+        browser-packages,
+        browser-docs,
+        rust,
+        kani,
+        formal,
+      ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
 

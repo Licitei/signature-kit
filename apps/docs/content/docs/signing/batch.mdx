@@ -1,0 +1,46 @@
+---
+title: Assinatura em lote
+description: "Prepare três contratos de exemplo, revise os PDFs e assine os selecionados com uma única sessão A1 no navegador."
+---
+
+Um lote prepara vários documentos com a mesma sessão A1 e o mesmo template de assinatura. Você revisa as prévias, escolhe o que assinar e confirma de uma vez.
+
+Experimente abaixo: selecione um certificado A1 e informe a senha para preparar três contratos de exemplo. O certificado e a senha ficam no worker deste navegador. Ao final, baixe cada PDF assinado.
+
+<BatchDemo />
+
+## Preparar [#prepare]
+
+`prepareBatch` recebe a sessão, as revisões dos documentos e um template compartilhado. O template seleciona um campo existente pelo nome, cria um campo em posição fixa ou resolve uma âncora nomeada no mapa `anchors` de cada documento:
+
+```ts
+const batch = yield* client.prepareBatch({
+  documents: [first, second, third],
+  session,
+  template: {
+    field: { kind: "existing", name: "assinatura-contratante" },
+    appearance: { kind: "visible" },
+    policy: "cades",
+  },
+});
+```
+
+O retrato de revisão traz a prévia preparada de cada item pronto e um motivo tipado para cada item que precisa de atenção.
+
+## Confirmar e acompanhar [#confirm]
+
+Passe os pares `itemId` e `preparationId` revisados para `confirmBatch`. `batchEvents` entrega o retrato inicial e os eventos em ordem até o estado final do lote. Se faltar um número de sequência, leia `batchSnapshot` e descarte os eventos até a sequência dele.
+
+```ts
+yield* client.confirmBatch(batch.batchId, selection);
+yield* client.batchEvents(batch.batchId).pipe(Stream.runDrain);
+const result = yield* client.batchSnapshot(batch.batchId);
+```
+
+Exporte as prévias e as revisões assinadas com `exportDocument`. `releaseBatch` invalida os handles do lote e devolve os contadores finais de bytes.
+
+## Desempenho e memória [#workers]
+
+O worker padrão assina os itens em `min(4, navigator.hardwareConcurrency - 1)` workers auxiliares. Os auxiliares recebem do worker principal a `CryptoKey` não extraível da sessão e o módulo de assinatura já compilado, então o `.pfx` é lido uma única vez. O worker reserva bytes por lote para os documentos, as prévias e as saídas assinadas, e recusa itens que não cabem no orçamento com `itemExceedsBudget` ou `batchBudgetFull`.
+
+Para retomar um lote depois de recarregar a página, crie um worker próprio com `localWorker({ resumeBatches: true })` de `@signature-kit/browser/worker-server` e passe um UUID estável em `resumeId`.

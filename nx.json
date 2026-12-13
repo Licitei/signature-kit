@@ -1,6 +1,8 @@
 {
   "$schema": "./node_modules/nx/schemas/nx-schema.json",
   "defaultBase": "main",
+  "cacheDirectory": ".nx/cache",
+  "useDaemonProcess": false,
   "namedInputs": {
     "default": ["{projectRoot}/**/*", "sharedGlobals"],
     "production": [
@@ -50,10 +52,6 @@
       "dependsOn": ["build"],
       "inputs": ["default", "^production"]
     },
-    "npm-pack": {
-      "dependsOn": ["build"],
-      "cache": false
-    },
     "npm-publish": {
       "dependsOn": ["build", "^npm-publish"],
       "cache": false
@@ -62,14 +60,7 @@
   "plugins": [
     {
       "plugin": "@nx/js/typescript",
-      "include": [
-        "core/**/tsconfig.json",
-        "formats/**/tsconfig.json",
-        "shared/**/tsconfig.json",
-        "signers/**/tsconfig.json",
-        "validators/**/tsconfig.json",
-        "apps/signing-domain/tsconfig.json"
-      ],
+      "include": ["packages/**/tsconfig.json"],
       "options": {
         "compiler": "tsc",
         "typecheck": {

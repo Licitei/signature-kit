@@ -8,7 +8,6 @@ import { checks } from "../src/rule-set";
 import { schemaContractChecks } from "../src/rules/schema-contracts";
 import { errorHandlingChecks } from "../src/rules/error-handling";
 import { typeSafetyChecks } from "../src/rules/type-safety";
-import { architectureChecks } from "../src/rules/architecture";
 import { effectBoundaryChecks } from "../src/rules/effect-boundaries";
 import { observabilityCatalogChecks } from "../src/rules/observability-catalogs";
 import { configChecks } from "../src/rules/config";
@@ -29,11 +28,10 @@ const expectedChecks = [
   ...observabilityCatalogChecks,
   ...configChecks,
   ...dependencyChecks,
-  ...architectureChecks,
 ];
 
 const context = (line: string) => {
-  const first = createCheckContexts("core/example/src/index.ts", line)[0];
+  const first = createCheckContexts("packages/example/src/index.ts", line)[0];
   if (first === undefined) {
     throw new Error("fixture context missing");
   }
@@ -81,12 +79,40 @@ describe("declarative smell rules", () => {
     }
   });
 
-  it("allows instanceof for structural parsed-node discrimination", () => {
+  it("rejects instanceof against any class in library source", () => {
     for (const line of [
       "if (object instanceof PDFNumber) return object.asNumber();",
       "if (value instanceof asn1js.Sequence) return value.valueBlock.value;",
+      "const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);",
     ]) {
-      expect(anyCheckMatches(errorHandlingChecks, line)).toBe(false);
+      expect(anyCheckMatches(errorHandlingChecks, line)).toBe(true);
+    }
+  });
+
+  it("rejects instanceof through asn1js/pkijs import bindings in library source", () => {
+    const path = "packages/engine/src/cms/verify.ts";
+    for (const source of [
+      'import * as asn1 from "asn1js";\nconst ok = value instanceof asn1.Sequence;',
+      'import { Sequence as Seq } from "asn1js";\nconst ok = value instanceof Seq;',
+      'import pkijs from "pkijs";\nconst ok =\n  value instanceof\n    pkijs.ExtKeyUsage;',
+      'import * as asn1 from "./asn1";\nconst ok = value instanceof asn1.Sequence;',
+    ]) {
+      expect(anyCheckMatchesSource(errorHandlingChecks, path, source)).toBe(true);
+    }
+  });
+
+  it("limits the any-class instanceof ban to library source", () => {
+    for (const path of [
+      "apps/docs/ui/view.ts",
+      "tooling/vitest/command.ts",
+      "packages/engine/__tests__/value.test.ts",
+    ]) {
+      expect(
+        anyCheckMatchesSource(errorHandlingChecks, path, "const ok = node instanceof HTMLElement;"),
+      ).toBe(false);
+      expect(
+        anyCheckMatchesSource(errorHandlingChecks, path, "const ok = cause instanceof LocalError;"),
+      ).toBe(true);
     }
   });
 
@@ -105,9 +131,28 @@ describe("declarative smell rules", () => {
     expect(anyCheckMatches(errorHandlingChecks, "cause: cause.message,")).toBe(true);
     expect(anyCheckMatches(errorHandlingChecks, "message: unknown.message,")).toBe(true);
     expect(anyCheckMatches(errorHandlingChecks, "issueMessage: String(issue),")).toBe(false);
-    expect(anyCheckMatches(errorHandlingChecks, "reason: error.reason ?? error.message,")).toBe(
-      false,
-    );
+  });
+
+  it("rejects reason/message fallbacks that launder upstream errors", () => {
+    for (const source of [
+      "reason: error.reason ?? error.message,",
+      "reason: `Invalid: ${error?.reason ?? error?.message}`,",
+      "reason: (cause.message || cause.reason),",
+      "const reason =\n  error.reason ??\n  error.message;",
+    ]) {
+      expect(
+        anyCheckMatchesSource(errorHandlingChecks, "packages/engine/src/cms/inspect.ts", source),
+      ).toBe(true);
+    }
+    for (const source of [
+      "return this.reason ?? defaultMessage;",
+      "return this.reason ?? this.message;",
+      "reason: error.reason ?? fallbackReason,",
+    ]) {
+      expect(
+        anyCheckMatchesSource(errorHandlingChecks, "packages/engine/src/cms/config.ts", source),
+      ).toBe(false);
+    }
   });
 
   it("requires catalog values for domain code, operation, and phase strings", () => {
@@ -124,32 +169,11 @@ describe("declarative smell rules", () => {
     expect(anyCheckMatches(observabilityCatalogChecks, 'name: "document.pdf",')).toBe(false);
   });
 
-  it("rejects all TypeScript as casts including const assertions", () => {
-    expect(anyCheckMatches(typeSafetyChecks, "const codes = ['A'] as const;")).toBe(true);
-  });
-
-  it("scans test files for casts without general exceptions", () => {
-    expect(
-      anyCheckMatchesSource(
-        typeSafetyChecks,
-        "core/example/__tests__/fixture.test.ts",
-        "const value = input as unknown;",
-      ),
-    ).toBe(true);
-    expect(
-      anyCheckMatchesSource(
-        typeSafetyChecks,
-        "core/example/__tests__/fixture.test.ts",
-        "const values = ['ok'] as const;",
-      ),
-    ).toBe(true);
-  });
-
   it("rejects throwing even a typed SignatureKit error from library code", () => {
     expect(
       anyCheckMatchesSource(
         errorHandlingChecks,
-        "core/example/src/runtime.ts",
+        "packages/example/src/runtime.ts",
         "throw new SignatureKitError({ code: 'invalid' });",
       ),
     ).toBe(true);
@@ -159,51 +183,26 @@ describe("declarative smell rules", () => {
     expect(
       anyCheckMatchesSource(
         errorHandlingChecks,
-        "core/example/__tests__/fixture.test.ts",
+        "packages/example/__tests__/fixture.test.ts",
         "try { await run(); } finally { cleanup(); }",
       ),
     ).toBe(true);
     expect(
       anyCheckMatchesSource(
         errorHandlingChecks,
-        "core/example/__tests__/fixture.test.ts",
+        "packages/example/__tests__/fixture.test.ts",
         'throw new Error("expected failure");',
       ),
     ).toBe(false);
   });
 
-  it("allows Effect.as because it is a method call, not a TypeScript cast", () => {
-    expect(anyCheckMatches(typeSafetyChecks, "Effect.as({ ok: true })")).toBe(false);
-  });
-
-  it("does not treat aliases in multiline imports as TypeScript casts", () => {
-    expect(
-      anyCheckMatchesSource(
-        typeSafetyChecks,
-        "formats/xml/src/runtime.ts",
-        `import {
-  Signature as XmlDsigSignature,
-} from "xmldsigjs";`,
-      ),
-    ).toBe(false);
-  });
-  it("allows real package entry modules", () => {
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/clicksign/src/index.ts",
-        'import { Effect } from "effect";\nexport const clicksign = () => Effect.void;',
-      ),
-    ).toBe(false);
-  });
-
-  it("requires reasoned Effect run escapes in allowed React or docs paths", () => {
+  it("requires reasoned Effect run escapes in docs paths", () => {
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "formats/react/src/a1.ts",
+        "apps/docs/src/hooks.ts",
         `
-// effect-boundary: React hook event action [allow-run: hook event-action boundary]
+// effect-boundary: docs event action [allow-run: hook event-action boundary]
 const result = await Effect.runPromise(program);
 `,
       ),
@@ -211,9 +210,9 @@ const result = await Effect.runPromise(program);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "formats/react/src/a1.ts",
+        "apps/docs/src/hooks.ts",
         `
-// effect-boundary: React hook event action [allow-run]
+// effect-boundary: docs event action [allow-run]
 const result = await Effect.runPromise(program);
 `,
       ),
@@ -221,9 +220,9 @@ const result = await Effect.runPromise(program);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "core/signatures/src/signatures.ts",
+        "packages/engine/src/certificates/signatures.ts",
         `
-// effect-boundary: React hook event action [allow-run: hook event-action boundary]
+// effect-boundary: docs event action [allow-run: hook event-action boundary]
 const result = await Effect.runPromise(program);
 `,
       ),
@@ -231,9 +230,9 @@ const result = await Effect.runPromise(program);
   });
 
   it.each([
-    ["shared/pdf-core/src/promise.ts", false],
-    ["shared/pdf-core/src/node.ts", false],
-    ["shared/pdf-core/src/pdf-core.ts", true],
+    ["packages/engine/src/wasm/promise.ts", false],
+    ["packages/engine/src/wasm/node.ts", false],
+    ["packages/engine/src/wasm/pdf-core.ts", true],
   ])("limits Promise entry run escapes and node imports to their modules (%s)", (path, flagged) => {
     const run = `
 // effect-boundary: promise entry point [allow-run: rejects with the tagged error]
@@ -246,14 +245,14 @@ const client = Effect.runPromise(program);
         path,
         'import { readFile } from "node:fs/promises";',
       ),
-    ).toBe(path !== "shared/pdf-core/src/node.ts");
+    ).toBe(path !== "packages/engine/src/wasm/node.ts");
   });
 
-  it("requires a reasoned provide marker immediately before a React provide call", () => {
+  it("requires a reasoned provide marker immediately before a docs provide call", () => {
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "formats/react/src/a1.ts",
+        "apps/docs/src/hooks.ts",
         `
 // effect-boundary: browser worker injection [allow-provide: browser worker layer boundary]
 Effect.provide(Layer.empty);
@@ -263,7 +262,7 @@ Effect.provide(Layer.empty);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "formats/react/src/a1.ts",
+        "apps/docs/src/hooks.ts",
         `
 // effect-boundary: browser worker injection [allow-provide]
 Effect.provide(Layer.empty);
@@ -273,7 +272,7 @@ Effect.provide(Layer.empty);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "formats/react/src/a1.ts",
+        "apps/docs/src/hooks.ts",
         `
 // effect-boundary: browser worker injection [allow-provide: browser worker layer boundary]
 const program = Effect.void;
@@ -287,21 +286,21 @@ Effect.provide(Layer.empty);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "core/signatures/src/runtime.ts",
+        "packages/engine/src/certificates/runtime.ts",
         "const result = Effect.either(program);",
       ),
     ).toBe(true);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "core/signatures/src/runtime.ts",
+        "packages/engine/src/certificates/runtime.ts",
         'const module = import("./runtime-helper");',
       ),
     ).toBe(true);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "core/signatures/src/runtime.ts",
+        "packages/engine/src/certificates/runtime.ts",
         "const module = import(moduleName);",
       ),
     ).toBe(false);
@@ -311,14 +310,14 @@ Effect.provide(Layer.empty);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "core/signatures/src/runtime.ts",
+        "packages/engine/src/certificates/runtime.ts",
         'import { runPromise } from "effect";\nconst result = runPromise(program);',
       ),
     ).toBe(true);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "core/signatures/src/runtime.ts",
+        "packages/engine/src/certificates/runtime.ts",
         'import { readFile } from "node:fs/promises";',
       ),
     ).toBe(true);
@@ -331,11 +330,11 @@ Effect.provide(Layer.empty);
     ).toBe(false);
   });
 
-  it("requires reasoned secret escapes in allowed React or docs paths", () => {
+  it("requires reasoned secret escapes in docs paths", () => {
     expect(
       anyCheckMatchesSource(
         configChecks,
-        "formats/react/src/config.ts",
+        "apps/docs/src/config.ts",
         `
 const CredentialsSchema = Schema.Struct({
   // secret-boundary: UI password import boundary [allow-string-secret: hook event-action boundary]
@@ -347,7 +346,7 @@ const CredentialsSchema = Schema.Struct({
     expect(
       anyCheckMatchesSource(
         configChecks,
-        "formats/react/src/config.ts",
+        "apps/docs/src/config.ts",
         `
 const CredentialsSchema = Schema.Struct({
   // secret-boundary: UI password import boundary [allow-string-secret]
@@ -359,7 +358,7 @@ const CredentialsSchema = Schema.Struct({
     expect(
       anyCheckMatchesSource(
         configChecks,
-        "core/signatures/src/signatures.ts",
+        "packages/engine/src/certificates/signatures.ts",
         `
 const CredentialsSchema = Schema.Struct({
   // secret-boundary: UI password import boundary [allow-string-secret: hook event-action boundary]
@@ -369,154 +368,89 @@ const CredentialsSchema = Schema.Struct({
       ),
     ).toBe(true);
   });
+  it("accepts reasoned docs directives on the same or the previous line only", () => {
+    const docs = "apps/docs/ui/mount.ts";
+    for (const source of [
+      "const fiber = Effect.runForkWith(context)(effect); // [allow-run: DOM handler boundary]",
+      "/* [allow-run: DOM handler boundary] */\nconst fiber = Effect.runForkWith(context)(effect);",
+      "/*\n * [allow-run: DOM handler boundary]\n */\nEffect.runPromise(program);",
+    ]) {
+      expect(anyCheckMatchesSource(effectBoundaryChecks, docs, source)).toBe(false);
+    }
+    for (const source of [
+      "Effect.runForkWith(context)(\n  // [allow-run: DOM handler boundary]\n  effect,\n);",
+      "// [allow-run: DOM handler boundary]\n\nEffect.runPromise(program);",
+      "// [allow-run:   ]\nEffect.runPromise(program);",
+      "// [allow-provide: wrong directive kind]\nEffect.runPromise(program);",
+      'const note = "[allow-run: inside a string]"; Effect.runPromise(program);',
+    ]) {
+      expect(anyCheckMatchesSource(effectBoundaryChecks, docs, source)).toBe(true);
+    }
+  });
+
+  it("rejects directives outside apps/docs and directives without a reason", async () => {
+    const root = await mkdtemp(join(tmpdir(), "signature-kit-directives-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const run = (path: string, source: string) =>
+      runFileDeclarativeChecks(join(root, path), source, root);
+    expect(
+      run("apps/docs/ui/a.ts", "// [allow-provide: docs boundary]\nexport const a = 1;\n"),
+    ).toBe(false);
+    expect(run("apps/docs/ui/a.ts", "// [allow-provide]\nexport const a = 1;\n")).toBe(true);
+    expect(run("apps/docs/ui/a.ts", "// [allow-throw: invented]\nexport const a = 1;\n")).toBe(
+      true,
+    );
+    expect(run("tooling/vitest/a.ts", "// [allow-run: tooling]\nexport const a = 1;\n")).toBe(true);
+    expect(
+      run("packages/engine/src/a.ts", "// [allow-provide: library]\nexport const a = 1;\n"),
+    ).toBe(true);
+    expect(
+      run(
+        "packages/engine/src/wasm/promise.ts",
+        "// effect-boundary: promise entry [allow-run: rejects with the tagged error]\nexport const a = 1;\n",
+      ),
+    ).toBe(false);
+    expect(
+      run(
+        "packages/engine/src/wasm/promise.ts",
+        "// [allow-provide: not a run]\nexport const a = 1;\n",
+      ),
+    ).toBe(true);
+  });
+
+  it("scans apps/docs and tooling code but not docs content", async () => {
+    expect(roots).toEqual(expect.arrayContaining(["packages", "apps/docs", "tooling"]));
+    const root = await mkdtemp(join(tmpdir(), "signature-kit-roots-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, "apps/docs/content"), { recursive: true });
+    await mkdir(join(root, "apps/docs/ui"), { recursive: true });
+    await mkdir(join(root, "tooling/vitest"), { recursive: true });
+    await writeFile(join(root, "apps/docs/content/post.mdx"), "Use it as a guide.\n");
+    expect(runDeclarativeChecks(root, ["apps/docs/content"])).toBe(false);
+    await writeFile(
+      join(root, "apps/docs/ui/view.ts"),
+      'export const value: import("./types").View = input;\n',
+    );
+    expect(runDeclarativeChecks(root, ["apps/docs/ui"])).toBe(true);
+    await writeFile(
+      join(root, "tooling/vitest/run.ts"),
+      'export const value: import("./types").Runner = input;\n',
+    );
+    expect(runDeclarativeChecks(root, ["tooling/vitest"])).toBe(true);
+  });
+
   it("scans package manifests so dependency checks are live", () => {
-    expect(hasCheckedExtension("core/signatures/package.json")).toBe(true);
-  });
-
-  it("rejects retained Alchemy providers without an explicit no-op diff seam", () => {
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/example/src/index.ts",
-        `
-export const Example = Resource<ExampleResource>("Example.Resource", { defaultRemovalPolicy: "retain" });
-export const ExampleProvider = () =>
-  Provider.effect(
-    Example,
-    Effect.gen(function* () {
-      return Example.Provider.of({
-        list: () => Effect.succeed([]),
-        reconcile: Effect.fn(function* ({ output }) {
-          return output ?? { id: "created" };
-        }),
-        delete: Effect.fn(function* ({ output }) {
-          yield* deleteRemote(output.id);
-        }),
-      });
-    }),
-  );
-`,
-      ),
-    ).toBe(true);
-  });
-
-  it("rejects retained Alchemy provider delete branches without output", () => {
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/example/src/index.ts",
-        `
-export const Example = Resource<ExampleResource>("Example.Resource", { defaultRemovalPolicy: "retain" });
-export const ExampleProvider = () =>
-  Provider.effect(
-    Example,
-    Effect.gen(function* () {
-      return Example.Provider.of({
-        diff: Effect.fn(function* () {
-          return { action: "noop" };
-        }),
-        list: () => Effect.succeed([]),
-        reconcile: Effect.fn(function* ({ output }) {
-          return output ?? { id: "created" };
-        }),
-        delete: Effect.fn(function* ({ output }) {
-          if (output === undefined) {
-            const all = yield* listEverything();
-            yield* Effect.forEach(all, deleteRemote);
-            return;
-          }
-          yield* deleteRemote(output.id);
-        }),
-      });
-    }),
-  );
-`,
-      ),
-    ).toBe(true);
-  });
-
-  it("rejects ambient NODE_ENV base URL selection in remote signers", () => {
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/example/src/index.ts",
-        'const baseUrl = process.env.NODE_ENV === "production" ? productionUrl : sandboxUrl;',
-      ),
-    ).toBe(true);
-  });
-
-  it("checks Alchemy provider rules in every remote signer source module but excludes A1", () => {
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/example/src/provider.ts",
-        'const baseUrl = process.env.NODE_ENV === "production" ? productionUrl : sandboxUrl;',
-      ),
-    ).toBe(true);
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/a1/src/signer.ts",
-        'const baseUrl = process.env.NODE_ENV === "production" ? productionUrl : sandboxUrl;',
-      ),
-    ).toBe(false);
-  });
-
-  it("rejects hidden live HTTP transport in remote signer provider layers", () => {
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/example/src/index.ts",
-        "Layer.provide(signatureHttpClientLive)",
-      ),
-    ).toBe(true);
-  });
-
-  it("rejects remote signer provider option decode wrappers", () => {
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/example/src/index.ts",
-        "const decodeClicksignProviderOptions = (options: ClicksignProviderOptions) => Effect.void;",
-      ),
-    ).toBe(true);
-  });
-
-  it("rejects provider list array clones", () => {
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/example/src/index.ts",
-        "list: () => listRequests().pipe(Effect.map((requests) => Array.from(requests))),",
-      ),
-    ).toBe(true);
-  });
-
-  it("rejects memoized provider layers under per-call credential wrappers", () => {
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/example/src/index.ts",
-        "Layer.provide(exampleSignatureRequestProvider)",
-      ),
-    ).toBe(true);
-    expect(
-      anyCheckMatchesSource(
-        architectureChecks,
-        "signers/example/src/index.ts",
-        "Layer.provide(Layer.fresh(exampleSignatureRequestProvider))",
-      ),
-    ).toBe(false);
+    expect(hasCheckedExtension("packages/engine/package.json")).toBe(true);
   });
 
   it("flags public package scripts that shadow inferred TypeScript targets", () => {
     expect(
       anyCheckMatchesSource(
         dependencyChecks,
-        "formats/pdf/package.json",
+        "packages/engine/package.json",
         `
 {
-  "name": "@signature-kit/pdf",
+  "name": "@signature-kit/engine",
   "scripts": {
     "build": "tsc -b tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -532,10 +466,10 @@ export const ExampleProvider = () =>
     expect(
       anyCheckMatchesSource(
         dependencyChecks,
-        "formats/pdf/package.json",
+        "packages/engine/package.json",
         `
 {
-  "name": "@signature-kit/pdf",
+  "name": "@signature-kit/engine",
   "scripts": {
     "test": "vitest run"
   }
@@ -560,88 +494,25 @@ export const ExampleProvider = () =>
     ).toBe(false);
   });
 
-  it("flags core package manifest dependencies on product packages", () => {
-    expect(
-      anyCheckMatchesSource(
-        dependencyChecks,
-        "core/signatures/package.json",
-        `
-{
-  "name": "@signature-kit/signatures",
-  "version": "1.0.0",
-  "dependencies": {
-    "@signature-kit/clicksign": "workspace:*",
-    "@signature-kit/documenso": "workspace:*",
-    "@signature-kit/pdf": "workspace:*",
-    "@signature-kit/iti": "workspace:*"
-  }
-}
-`,
-      ),
-    ).toBe(true);
-  });
-  it("flags validator package manifest dependencies on signer packages", () => {
-    expect(
-      anyCheckMatchesSource(
-        dependencyChecks,
-        "validators/iti/package.json",
-        `
-{
-  "name": "@signature-kit/iti",
-  "version": "1.0.0",
-  "dependencies": {
-    "@signature-kit/clicksign": "workspace:*"
-  }
-}
-`,
-      ),
-    ).toBe(true);
-  });
-
-  it("does not flag signer manifests depending on focused core packages or core imports from shared packages", () => {
-    expect(
-      anyCheckMatchesSource(
-        dependencyChecks,
-        "signers/clicksign/package.json",
-        `
-{
-  "name": "@signature-kit/clicksign",
-  "dependencies": {
-    "@signature-kit/signatures": "workspace:*",
-    "@signature-kit/http": "workspace:*"
-  }
-}
-`,
-      ),
-    ).toBe(false);
-
-    expect(
-      anyCheckMatchesSource(
-        dependencyChecks,
-        "core/signatures/src/signatures.ts",
-        'import { Effect } from "effect";',
-      ),
-    ).toBe(false);
-  });
   it("uses stateful comment normalization for multiline blocks", () => {
     expect(
       anyCheckMatchesSource(
         errorHandlingChecks,
-        "core/example/src/comments.ts",
+        "packages/example/src/comments.ts",
         "/*\nthrow new Error('comment');\ntry {\n}\n*/\nexport const value = true;\n",
       ),
     ).toBe(false);
     expect(
       anyCheckMatchesSource(
         errorHandlingChecks,
-        "core/example/src/runtime.ts",
+        "packages/example/src/runtime.ts",
         "try\n{\n  run();\n}\n",
       ),
     ).toBe(true);
     expect(
       anyCheckMatchesSource(
         errorHandlingChecks,
-        "core/example/src/runtime.ts",
+        "packages/example/src/runtime.ts",
         "throw\nnew SignatureKitError({ code: 'invalid' });\n",
       ),
     ).toBe(true);
@@ -651,14 +522,14 @@ export const ExampleProvider = () =>
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "core/example/src/runtime.ts",
+        "packages/example/src/runtime.ts",
         'import { runPromise } from "effect";\nclient.runPromise(program);\nEffect.effectfulApi(program);\nEffect.eitherThing(program);\n',
       ),
     ).toBe(false);
     expect(
       anyCheckMatchesSource(
         effectBoundaryChecks,
-        "core/example/src/runtime.ts",
+        "packages/example/src/runtime.ts",
         'import { runPromise } from "effect";\nrunPromise(program);\n',
       ),
     ).toBe(true);
@@ -668,21 +539,21 @@ export const ExampleProvider = () =>
     expect(
       anyCheckMatchesSource(
         schemaContractChecks,
-        "core/example/src/contracts.ts",
+        "packages/example/src/contracts.ts",
         "const StatusCodes = [\n  'pending',\n  'complete',\n];\n",
       ),
     ).toBe(true);
     expect(
       anyCheckMatchesSource(
         schemaContractChecks,
-        "core/example/src/contracts.ts",
+        "packages/example/src/contracts.ts",
         "export interface ExampleConfig {\n  enabled: boolean;\n}\nconst ExampleConfigSchema = 1;\n",
       ),
     ).toBe(true);
     expect(
       anyCheckMatchesSource(
         schemaContractChecks,
-        "core/example/src/contracts.ts",
+        "packages/example/src/contracts.ts",
         "export interface ExampleConfig {\n  enabled: boolean;\n}\nconst ExampleConfigSchema = Schema.Struct({ enabled: Schema.Boolean });\n",
       ),
     ).toBe(false);
@@ -692,30 +563,31 @@ export const ExampleProvider = () =>
     expect(
       anyCheckMatchesSource(
         typeSafetyChecks,
-        "core/example/src/runtime.ts",
-        'const value: import("@signature-kit/signatures").Signatures = input;\n',
+        "packages/example/src/runtime.ts",
+        'const value: import("@signature-kit/certificates").Certificate = input;\n',
       ),
     ).toBe(true);
     expect(
       anyCheckMatchesSource(
         typeSafetyChecks,
-        "core/example/src/runtime.ts",
-        'import type { Signatures } from "@signature-kit/signatures";\nconst value: Signatures = input;\n',
+        "packages/example/src/runtime.ts",
+        'import type { Certificate } from "@signature-kit/certificates";\nconst value: Certificate = input;\n',
       ),
     ).toBe(false);
   });
 
-  it("selects the signing domain and applies application boundary rules", async () => {
-    const root = await mkdtemp(join(tmpdir(), "signature-kit-domain-selection-"));
+  it("selects the local runtime and applies library boundary rules", async () => {
+    const root = await mkdtemp(join(tmpdir(), "signature-kit-runtime-selection-"));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
-    const domainRoot = "apps/signing-domain";
-    expect(roots).toContain(domainRoot);
-    await mkdir(join(root, domainRoot, "src"), { recursive: true });
-    await writeFile(join(root, domainRoot, "src/signing.ts"), "Effect.runPromise(program);\n");
+    const packagesRoot = "packages";
+    const packageRoot = "packages/browser";
+    expect(roots).toContain(packagesRoot);
+    await mkdir(join(root, packageRoot, "src"), { recursive: true });
+    await writeFile(join(root, packageRoot, "src/signing.ts"), "Effect.runPromise(program);\n");
     expect(
       runDeclarativeChecks(
         root,
-        roots.filter((path) => path === domainRoot),
+        roots.filter((path) => path === packagesRoot),
       ),
     ).toBe(true);
     expect(
@@ -724,10 +596,17 @@ export const ExampleProvider = () =>
         "Effect.runPromise(program);\n",
         root,
       ),
+    ).toBe(true);
+    expect(
+      runFileDeclarativeChecks(
+        join(root, "apps/docs/src/page.ts"),
+        "Effect.runPromise(program); // [allow-run: page boundary]\n",
+        root,
+      ),
     ).toBe(false);
     expect(
       runFileDeclarativeChecks(
-        join(root, domainRoot, "src/signing.ts"),
+        join(root, packageRoot, "src/signing.ts"),
         "// [allow-run: fixture]\nEffect.runPromise(program);\n",
         root,
       ),
@@ -736,34 +615,41 @@ export const ExampleProvider = () =>
 
   it("skips package tooling directories but keeps library sources and tests", () => {
     for (const path of [
-      "shared/pdf-core/scripts/generate-font-tables.ts",
-      "shared/pdf-core/scripts/generate-corpus.ts",
-      "shared/pdf-core/bench/measure-speed.ts",
-      "formats/pdf/scripts/capture-anchor-goldens.ts",
-      "/repo/formats/pdf/scripts/render-corpus.ts",
+      "packages/engine/scripts/generate-font-tables.ts",
+      "packages/engine/scripts/generate-corpus.ts",
+      "packages/engine/bench/measure-speed.ts",
+      "packages/engine/scripts/capture-anchor-goldens.ts",
+      "/repo/packages/engine/scripts/render-corpus.ts",
     ]) {
       expect(shouldSkip(path)).toBe(true);
     }
     for (const path of [
-      "shared/pdf-core/src/pdf-core.ts",
-      "formats/pdf/__tests__/text-anchors-golden.test.ts",
-      "formats/pdf/src/scripts/anchors.ts",
-      "core/signatures/src/bench.ts",
+      "packages/engine/src/wasm/pdf-core.ts",
+      "packages/engine/__tests__/text-anchors-golden.test.ts",
+      "packages/engine/src/wasm/scripts/anchors.ts",
+      "packages/engine/src/certificates/bench.ts",
     ]) {
       expect(shouldSkip(path)).toBe(false);
     }
   });
 
+  it("skips the vendored docs component library but keeps docs sources", () => {
+    expect(shouldSkip("apps/docs/ui/fluid/components/button/index.ts")).toBe(true);
+    expect(shouldSkip("/repo/apps/docs/ui/fluid/lib/cn.ts")).toBe(true);
+    expect(shouldSkip("apps/docs/ui/tools/badge.ts")).toBe(false);
+    expect(shouldSkip("apps/docs/ui/fluid-demo.ts")).toBe(false);
+  });
+
   it("runs fixtures through the declarative entry point", async () => {
     const root = await mkdtemp(join(tmpdir(), "signature-kit-static-"));
-    const file = join(root, "core/example/src/index.ts");
-    await mkdir(join(root, "core/example/src"), { recursive: true });
+    const file = join(root, "packages/example/src/index.ts");
+    await mkdir(join(root, "packages/example/src"), { recursive: true });
     await writeFile(
       file,
       "/*\nthrow new Error('comment');\nimport '@signature-kit/unused';\n*/\nexport const value = true;\n",
     );
     expect(runDeclarativeChecks(root, [file])).toBe(false);
-    const badFile = join(root, "core/example/src/bad.ts");
+    const badFile = join(root, "packages/example/src/bad.ts");
     await writeFile(badFile, "throw\nnew SignatureKitError({ code: 'invalid' });\n");
     expect(runDeclarativeChecks(root, [badFile])).toBe(true);
     await rm(root, { recursive: true, force: true });

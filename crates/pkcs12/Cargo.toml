@@ -1,0 +1,19 @@
+[package]
+name = "signature-kit-pkcs12"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "PKCS#12 / PFX opening with MAC verification, PBES2 and legacy PBE decryption for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["pkcs12", "pfx", "a1", "wasm", "signature"]
+categories = ["cryptography", "parser-implementations"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+signature-kit-crypto = { path = "../crypto" }
+signature-kit-der = { path = "../der" }
+
+[lints]
+workspace = true

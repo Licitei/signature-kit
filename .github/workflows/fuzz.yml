@@ -1,0 +1,146 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Fuzzing time per target, in seconds.
+        default: "600"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  targets:
+    name: List fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.list.outputs.run }}
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: List fuzz targets
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          should_run=true
+          if [[ "$EVENT" == "schedule" ]]; then
+            last_sha="$(git log -n 1 --format=%H -- crates Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/fuzz.yml)"
+            if [[ -n "$last_sha" ]]; then
+              last_ts="$(git show -s --format=%ct "$last_sha")"
+              if completed="$(gh api "repos/$REPO/actions/workflows/fuzz.yml/runs?branch=$REF_NAME&status=completed&per_page=10" --jq "[.workflow_runs[] | select((.conclusion == \"success\" or .conclusion == \"failure\") and (.created_at | fromdateiso8601) >= $last_ts)] | length")"; then
+                if [[ "$completed" -ge 1 ]]; then
+                  should_run=false
+                fi
+              fi
+            fi
+          fi
+
+          list() {
+            find "$1/fuzz_targets" -name '*.rs' -printf '%f\n' | sed 's/\.rs$//' | sort |
+              jq -Rc --arg dir "$1" --arg seed "$2" 'select(length > 0) | {dir: $dir, target: ., seed: $seed}'
+          }
+          targets="$(
+            {
+              list crates/pdf/fuzz "crates/pdf/tests/fixtures/pdf/*.pdf" | jq -c 'if .target == "photos" then .seed = "crates/pdf/tests/fixtures/jpeg/**/*.jpg crates/pdf/tests/fixtures/photo/**/*.{jpg,png,webp} crates/compose/tests/fixtures/**/*.{jpg,png,webp}" else . end'
+              list crates/cms/fuzz "packages/engine/__tests__/certificates/fixtures/*.pfx tooling/testing/fixtures/**/*.p12 tooling/testing/fixtures/**/*.der crates/cms/tests/fixtures/*.der crates/x509/tests/fixtures/*.der"
+            } | jq -sc .
+          )"
+          echo "run=$should_run"
+          echo "$targets"
+          {
+            echo "run=$should_run"
+            echo "targets=$targets"
+          } >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    needs: targets
+    if: needs.targets.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.targets) }}
+    env:
+      SECONDS_PER_TARGET: ${{ inputs.seconds || '600' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust nightly
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache Rust fuzz build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.dir }}
+          key: fuzz-${{ matrix.dir }}
+
+      - name: Restore cargo-fuzz
+        id: cargo-fuzz
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ runner.os }}-0.13.2
+
+      - name: Install cargo-fuzz
+        if: steps.cargo-fuzz.outputs.cache-hit != 'true'
+        run: cargo +nightly install cargo-fuzz --locked --version 0.13.2
+
+      - name: Restore corpus
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.dir }}/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.dir }}-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.dir }}-${{ matrix.target }}-
+
+      - name: Seed the corpus with the fixtures
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          shopt -s globstar nullglob
+          corpus="${{ matrix.dir }}/corpus/${{ matrix.target }}"
+          mkdir -p "$corpus"
+          for file in $SEED; do
+            [ -e "$corpus/${file##*/}" ] || cp "$file" "$corpus/"
+          done
+
+      - name: Fuzz ${{ matrix.target }}
+        working-directory: ${{ matrix.dir }}
+        run: |
+          cargo +nightly fuzz run --fuzz-dir . "${{ matrix.target }}" -- \
+            -max_total_time="$SECONDS_PER_TARGET" \
+            -timeout=30 \
+            -rss_limit_mb=2048 \
+            -print_final_stats=1
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: ${{ matrix.dir }}/artifacts/${{ matrix.target }}
+          retention-days: 30
+          if-no-files-found: ignore

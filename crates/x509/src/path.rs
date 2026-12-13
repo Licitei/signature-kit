@@ -1,0 +1,382 @@
+use core::{error, fmt};
+
+use crate::algorithm::SignatureAlgorithm;
+use crate::certificate::{Certificate, Version};
+use crate::extensions::KeyUsageBit;
+use crate::oids;
+
+pub const MAX_CANDIDATES: usize = 256;
+pub const MAX_LENGTH: usize = 10;
+
+const SEARCH_BUDGET: u32 = 4_096;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum LeafUsage {
+    Any,
+    DocumentSigning,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum Link {
+    Candidate(usize),
+    Leaf,
+    Root(usize),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Path<'data> {
+    pub anchor: usize,
+    pub chain: Vec<Link>,
+    pub checks: Vec<SignatureCheck<'data>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum PathError {
+    IssuerNotFound,
+    KeyCertSignMissing,
+    NotCertificateAuthority,
+    OutsideValidity,
+    PathLengthExceeded,
+    SigningKeyUsageMissing,
+    TooLong,
+    TooManyCandidates,
+    UnsupportedExtension,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct SignatureCheck<'data> {
+    pub algorithm: SignatureAlgorithm,
+    pub issuer_spki: &'data [u8],
+    pub signature: &'data [u8],
+    pub tbs: &'data [u8],
+}
+
+struct Search<'set, 'data> {
+    at_millis: i64,
+    budget: u32,
+    candidates: &'set [Certificate<'data>],
+    eligible: Vec<usize>,
+    leaf: &'set Certificate<'data>,
+    leaf_usage: LeafUsage,
+    roots: &'set [Certificate<'data>],
+}
+
+impl PathError {
+    #[inline]
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IssuerNotFound => "No issuer chain reaches a trusted root",
+            Self::KeyCertSignMissing => "Issuer key usage does not permit certificate signing",
+            Self::NotCertificateAuthority => "Issuer is not a certificate authority",
+            Self::OutsideValidity => "Certificate is outside its validity period",
+            Self::PathLengthExceeded => "Issuer path length constraint exceeded",
+            Self::SigningKeyUsageMissing => "Signer key usage does not permit document signing",
+            Self::TooLong => "Certification path exceeds the supported length",
+            Self::TooManyCandidates => "Too many candidate certificates for path building",
+            Self::UnsupportedExtension => {
+                "Certificate carries a critical extension or name constraints that cannot be enforced"
+            }
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::IssuerNotFound => "issuerNotFound",
+            Self::KeyCertSignMissing => "keyCertSignMissing",
+            Self::NotCertificateAuthority => "notCertificateAuthority",
+            Self::OutsideValidity => "outsideValidity",
+            Self::PathLengthExceeded => "pathLengthExceeded",
+            Self::SigningKeyUsageMissing => "signingKeyUsageMissing",
+            Self::TooLong => "tooLong",
+            Self::TooManyCandidates => "tooManyCandidates",
+            Self::UnsupportedExtension => "unsupportedExtension",
+        }
+    }
+
+    const fn rank(self) -> u8 {
+        match self {
+            Self::IssuerNotFound => 0,
+            Self::TooLong | Self::TooManyCandidates => 1,
+            Self::KeyCertSignMissing
+            | Self::NotCertificateAuthority
+            | Self::OutsideValidity
+            | Self::PathLengthExceeded
+            | Self::SigningKeyUsageMissing
+            | Self::UnsupportedExtension => 2,
+        }
+    }
+}
+
+impl fmt::Display for PathError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl error::Error for PathError {}
+
+impl<'set, 'data> Search<'set, 'data> {
+    fn admit(&mut self) -> Result<(), PathError> {
+        let mut names = vec![self.leaf.issuer.raw];
+        let mut admitted = vec![false; self.candidates.len()];
+        let mut taken: Vec<&[u8]> = Vec::new();
+        let mut next = 0_usize;
+        while let Some(name) = names.get(next).copied() {
+            next = next.saturating_add(1);
+            for (candidate, slot) in self.candidates.iter().zip(admitted.iter_mut()) {
+                if candidate.subject.raw != name
+                    || taken.contains(&candidate.raw)
+                    || self.aliases_root(candidate)
+                {
+                    continue;
+                }
+                if taken.len() >= MAX_CANDIDATES {
+                    return Err(PathError::TooManyCandidates);
+                }
+                taken.push(candidate.raw);
+                *slot = true;
+                if !names.contains(&candidate.issuer.raw) {
+                    names.push(candidate.issuer.raw);
+                }
+            }
+        }
+        self.eligible = admitted
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &slot)| slot.then_some(index))
+            .collect();
+        Ok(())
+    }
+
+    fn aliases_root(&self, certificate: &Certificate<'data>) -> bool {
+        self.roots.iter().any(|root| {
+            root.raw == certificate.raw
+                || (root.subject.raw == certificate.subject.raw
+                    && root.spki.raw == certificate.spki.raw)
+        })
+    }
+
+    fn anchor(&self, link: Link, certificate: &Certificate<'data>) -> Option<usize> {
+        match link {
+            Link::Root(index) => Some(index),
+            Link::Leaf => self
+                .roots
+                .iter()
+                .position(|root| root.raw == certificate.raw),
+            Link::Candidate(_) => None,
+        }
+    }
+
+    fn certificate(&self, link: Link) -> Option<&'set Certificate<'data>> {
+        match link {
+            Link::Leaf => Some(self.leaf),
+            Link::Candidate(index) => self.candidates.get(index),
+            Link::Root(index) => self.roots.get(index),
+        }
+    }
+
+    fn check_issuer(
+        &self,
+        chain: &[Link],
+        certificate: &Certificate<'data>,
+        link: Link,
+    ) -> Result<(), PathError> {
+        let trust_anchor_v1 = matches!(link, Link::Root(_)) && certificate.version == Version::V1;
+        if trust_anchor_v1 {
+            return Ok(());
+        }
+        if certificate
+            .extensions
+            .all
+            .iter()
+            .any(|extension| extension.oid == oids::NAME_CONSTRAINTS)
+        {
+            return Err(PathError::UnsupportedExtension);
+        }
+        let constraints = certificate
+            .extensions
+            .basic_constraints
+            .filter(|constraints| constraints.ca)
+            .ok_or(PathError::NotCertificateAuthority)?;
+        if certificate
+            .extensions
+            .key_usage
+            .is_some_and(|usage| !usage.contains(KeyUsageBit::KeyCertSign))
+        {
+            return Err(PathError::KeyCertSignMissing);
+        }
+        if let Some(limit) = constraints.path_len {
+            let below = chain
+                .get(1..chain.len().saturating_sub(1))
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|intermediate| self.certificate(*intermediate))
+                .filter(|intermediate| !intermediate.is_self_issued())
+                .count();
+            if u64::try_from(below).unwrap_or(u64::MAX) > u64::from(limit) {
+                return Err(PathError::PathLengthExceeded);
+            }
+        }
+        Ok(())
+    }
+
+    fn issuers(&self, certificate: &Certificate<'data>, chain: &[Link]) -> Vec<Link> {
+        let roots = (0..self.roots.len()).map(Link::Root);
+        let candidates = self.eligible.iter().copied().map(Link::Candidate);
+        let mut preferred = Vec::new();
+        let mut others = Vec::new();
+        for link in roots.chain(candidates) {
+            let Some(issuer) = self.certificate(link) else {
+                continue;
+            };
+            if issuer.subject.raw != certificate.issuer.raw
+                || chain.iter().any(|seen| {
+                    *seen == link
+                        || self
+                            .certificate(*seen)
+                            .is_some_and(|known| known.raw == issuer.raw)
+                })
+            {
+                continue;
+            }
+            match (
+                certificate.extensions.authority_key_identifier,
+                issuer.extensions.subject_key_identifier,
+            ) {
+                (Some(authority), Some(subject)) if authority == subject => preferred.push(link),
+                (Some(_), Some(_)) => {}
+                _ => others.push(link),
+            }
+        }
+        preferred.extend(others);
+        preferred
+    }
+
+    fn walk(&mut self, chain: &mut Vec<Link>) -> Result<usize, PathError> {
+        self.budget = self.budget.checked_sub(1).ok_or(PathError::TooLong)?;
+        let link = *chain.last().ok_or(PathError::IssuerNotFound)?;
+        let certificate = self.certificate(link).ok_or(PathError::IssuerNotFound)?;
+        if !certificate.validity.contains_millis(self.at_millis) {
+            return Err(PathError::OutsideValidity);
+        }
+        if certificate.extensions.unknown_critical {
+            return Err(PathError::UnsupportedExtension);
+        }
+        if chain.len() == 1 {
+            if matches!(self.leaf_usage, LeafUsage::DocumentSigning)
+                && certificate.extensions.key_usage.is_some_and(|usage| {
+                    !usage.contains(KeyUsageBit::DigitalSignature)
+                        && !usage.contains(KeyUsageBit::ContentCommitment)
+                })
+            {
+                return Err(PathError::SigningKeyUsageMissing);
+            }
+        } else {
+            self.check_issuer(chain, certificate, link)?;
+        }
+        if let Some(anchor) = self.anchor(link, certificate) {
+            return Ok(anchor);
+        }
+        if chain.len() >= MAX_LENGTH {
+            return Err(PathError::TooLong);
+        }
+        let mut failure = PathError::IssuerNotFound;
+        for issuer in self.issuers(certificate, chain) {
+            chain.push(issuer);
+            match self.walk(chain) {
+                Ok(anchor) => return Ok(anchor),
+                Err(error) => {
+                    if error.rank() > failure.rank() {
+                        failure = error;
+                    }
+                    chain.truncate(chain.len().saturating_sub(1));
+                }
+            }
+        }
+        Err(failure)
+    }
+}
+
+/// # Errors
+///
+/// Returns the most specific [`PathError`] met while searching when no chain from `leaf` through
+/// `candidates` reaches one of `roots` under the structural RFC 5280 rules at `at` (Unix seconds).
+#[inline]
+pub fn build<'data>(
+    leaf: &Certificate<'data>,
+    candidates: &[Certificate<'data>],
+    roots: &[Certificate<'data>],
+    at: i64,
+) -> Result<Path<'data>, PathError> {
+    build_millis(leaf, candidates, roots, at.saturating_mul(1_000))
+}
+
+/// # Errors
+///
+/// Same as [`build`], with `at_millis` in Unix milliseconds.
+#[inline]
+pub fn build_millis<'data>(
+    leaf: &Certificate<'data>,
+    candidates: &[Certificate<'data>],
+    roots: &[Certificate<'data>],
+    at_millis: i64,
+) -> Result<Path<'data>, PathError> {
+    build_with_usage_millis(leaf, candidates, roots, at_millis, LeafUsage::Any)
+}
+
+/// # Errors
+///
+/// Same as [`build_millis`], additionally enforcing `leaf_usage` constraints on `leaf`.
+#[expect(
+    clippy::missing_inline_in_public_items,
+    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
+)]
+pub fn build_with_usage_millis<'data>(
+    leaf: &Certificate<'data>,
+    candidates: &[Certificate<'data>],
+    roots: &[Certificate<'data>],
+    at_millis: i64,
+    leaf_usage: LeafUsage,
+) -> Result<Path<'data>, PathError> {
+    let mut search = Search {
+        at_millis,
+        budget: SEARCH_BUDGET,
+        candidates,
+        eligible: Vec::new(),
+        leaf,
+        leaf_usage,
+        roots,
+    };
+    search.admit()?;
+    let mut chain = vec![Link::Leaf];
+    let anchor = search.walk(&mut chain)?;
+    let mut checks = Vec::new();
+    for pair in chain.windows(2) {
+        let (Some(child), Some(issuer)) = (
+            pair.first().and_then(|link| search.certificate(*link)),
+            pair.get(1).and_then(|link| search.certificate(*link)),
+        ) else {
+            return Err(PathError::IssuerNotFound);
+        };
+        checks.push(SignatureCheck {
+            algorithm: child.signature_algorithm,
+            issuer_spki: issuer.spki.raw,
+            signature: child.signature,
+            tbs: child.tbs,
+        });
+    }
+    Ok(Path {
+        anchor,
+        chain,
+        checks,
+    })
+}

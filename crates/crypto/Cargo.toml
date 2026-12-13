@@ -1,0 +1,17 @@
+[package]
+name = "signature-kit-crypto"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency hashes, MACs, KDFs and block ciphers for SignatureKit codecs"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["crypto", "wasm", "signature"]
+categories = ["cryptography", "wasm"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

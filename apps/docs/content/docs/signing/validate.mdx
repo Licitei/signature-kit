@@ -1,0 +1,177 @@
+---
+title: Validar assinaturas
+description: "Valide um PDF assinado com um relatório estável e versionado: veredito ETSI em português, cadeia até a ICP-Brasil, revogação, carimbo do tempo, alterações depois da assinatura e relatório em PDF."
+---
+
+`@signature-kit/engine/document-validation` valida todas as assinaturas e carimbos do tempo de um PDF e devolve um `ValidationReport`. O relatório é dado puro, serializável e versionado: você monta a sua página com ele, guarda o JSON junto do documento e mostra o mesmo resultado depois. O pacote não traz interface; os textos prontos vêm de funções puras em `@signature-kit/engine/validation-presentation`.
+
+## Validar um PDF [#validate]
+
+```ts
+import { Effect } from "effect";
+import { validateDocument } from "@signature-kit/engine/document-validation";
+
+const report = yield* validateDocument(pdfBytes, { mode: "offline" });
+
+report.verdict.status; // "valid" | "validWithWarnings" | "invalid" | "indeterminate"
+report.verdict.reason; // código estável, por exemplo "revocationNotChecked"
+```
+
+No navegador, a validação roda no worker do visualizador:
+
+```ts
+const revision = yield* client.openDocument(pdfBytes);
+const report = yield* client.validatePdf(revision, { mode: "offline" });
+```
+
+`validateDocument` precisa do serviço `DocumentValidation` (`documentValidationLayer`), que depende de `Documents`, `PdfEngine`, `Codecs`, `Digest`, `Signature` e de uma lista de confiança (`TrustStore`). Um PDF que não abre gera um relatório `invalid` com o motivo `unreadableDocument`, nunca uma exceção.
+
+## Veredito [#verdict]
+
+Cada assinatura e o documento inteiro recebem um veredito com três partes:
+
+| Campo | Conteúdo |
+| --- | --- |
+| `status` | `valid`, `validWithWarnings`, `invalid` ou `indeterminate` |
+| `indication` | indicação da ETSI EN 319 102-1: `TOTAL-PASSED`, `INDETERMINATE` ou `TOTAL-FAILED` |
+| `subIndication` | subindicação ETSI, por exemplo `HASH_FAILURE`, `REVOKED_NO_POE`, `TRY_LATER` |
+| `reason` | o código mais grave entre as constatações |
+
+O documento recebe o pior veredito entre as assinaturas e as constatações do próprio arquivo. Regras que valem sempre:
+
+- Bytes alterados, `ByteRange` que não cobre o arquivo, assinatura criptográfica inválida, raiz forjada (mesmo nome de uma raiz confiável, outra chave) e alterações proibidas depois da assinatura dão `invalid`.
+- Cadeia que não chega a uma raiz da lista, revogação não verificada e certificado revogado sem prova de que a assinatura é anterior dão `indeterminate`. A raiz embutida no PDF nunca é confiada.
+- `valid` exige integridade, cadeia confiável e revogação verificada. Com um carimbo RFC 3161 confiável da assinatura ou do documento, a validação considera a hora comprovada e também pode consultar evidências atuais. Sem esse carimbo, a referência é a hora da validação (`validationTime`). A hora declarada pelo signatário não comprova quando ele assinou.
+
+`status` também considera as alterações depois da assinatura. `indication` segue só a validação da assinatura em si, como na norma: uma violação de DocMDP aparece como `INDETERMINATE` com `SIG_CONSTRAINTS_FAILURE`, e o `status` fica `invalid`.
+
+## O que vem em cada assinatura [#signature]
+
+`report.signatures[i]` traz:
+
+- `signer`: nome, CPF ou CNPJ mascarado (`***.456.789-**`, `12.345.678/0001-**`), tipo e-CPF/e-CNPJ, tipo de certificado ICP-Brasil (A1, A3, SE-S, T3...).
+- `chain`: a cadeia do signatário até a raiz, com a âncora usada.
+- `legalLevel`: nível da Lei 14.063/2020. `qualified` quando a cadeia chega a uma raiz ICP-Brasil, `advanced` quando chega a uma raiz própria da sua lista e `simple` quando a assinatura está íntegra mas a cadeia não é confiável.
+- `policy`: política de assinatura ICP-Brasil (AD-RB, AD-RT, AD-RV, AD-RC, AD-RA) e versão.
+- `time`: a hora declarada pelo signatário, o carimbo do tempo da assinatura e o do documento, e `source`, que diz de onde veio a melhor hora (`signatureTimestamp`, `documentTimestamp` ou `validationTime`).
+- `integrity` e `coverage`: se os bytes conferem e se a assinatura cobre o documento inteiro ou uma revisão anterior (`revisionIndex`, `revisionEnd`, SHA-256 da revisão, quantos bytes vieram depois).
+- `modifications`: cada alteração depois da assinatura, por categoria (`signature`, `formFill`, `annotation`, `pageContent`, `unknown`...), e se a permissão DocMDP/FieldMDP permite.
+- `revocation`: `good`, `revoked`, `unknown`, `notChecked` ou `failed`, com fonte (`ocsp` ou `crl`), origem (`embedded` ou `fetched`) e a hora da verificação.
+- `ltv`: nível PAdES (`B-B`, `B-T`, `B-LT`, `B-LTA`) e o que falta para validar no futuro sem rede.
+- `algorithms`: resumo, algoritmo e tamanho da chave. SHA-1 e RSA abaixo de 2048 bits geram aviso.
+- `widget`: página e retângulo do campo, no espaço do PDF.
+- `issues`: todas as constatações, com código e gravidade.
+
+## Mensagens [#messages]
+
+Os códigos são estáveis. `validationMessages` traz o texto em `pt-BR` e `en-US`, e `validationSeverities` a gravidade de cada código. Para telas prontas, use as funções de apresentação:
+
+```ts
+import {
+  revisionTimeline,
+  signatureHighlights,
+  summarizeReport,
+  summarizeSignature,
+} from "@signature-kit/engine/validation-presentation";
+
+const summary = summarizeReport(report, { locale: "pt-BR" });
+const cards = report.signatures.map((signature) =>
+  summarizeSignature(signature, { locale: "pt-BR" }),
+);
+const timeline = revisionTimeline(report, { locale: "pt-BR" });
+const highlights = signatureHighlights(report, { locale: "pt-BR" });
+```
+
+Cada resumo traz um `tone` (`success`, `warning`, `danger`, `neutral`) para a cor e datas no fuso de `America/Sao_Paulo` (troque com `timeZone`). `signatureHighlights` devolve a página e o retângulo de cada campo para desenhar no visualizador com `pdfToViewer`.
+
+## Offline e online [#modes]
+
+`mode` é obrigatório e nada acessa a rede sem `mode: "online"`.
+
+- `offline` usa só o que está no PDF: certificados, respostas OCSP e CRLs da assinatura e do DSS.
+- `online` também busca certificados de emissor (AIA), OCSP e CRL. Precisa de um `EvidenceFetcher` no ambiente (`evidenceFetcherHttpLayer`). Sem ele, a validação falha com `networkUnavailable`. Defina em `network.hosts` uma lista não vazia de destinos confiáveis, como `ocsp.exemplo.br` ou `*.exemplo.br`. O transporte padrão com `FetchHttpClient` rejeita redirecionamentos. Se fornecer outro cliente HTTP, desative o seguimento automático de redirecionamentos.
+
+```ts
+import { Duration } from "effect";
+
+const report = yield* validateDocument(pdfBytes, {
+  mode: "online",
+  network: { hosts: ["ocsp.exemplo.br", "crl.exemplo.br"], timeout: Duration.seconds(10), maxFetches: 16 },
+});
+```
+
+Cada busca respeita o `timeout`. CRLs e certificados de emissor ficam em cache dentro do serviço. Uma busca que falha vira a constatação `revocationFetchFailed`, e a assinatura fica `indeterminate`.
+
+No navegador, o modo online precisa do worker criado com `validationNetwork: true`. Os servidores OCSP e CRL da ICP-Brasil em geral não enviam cabeçalhos CORS; para validar online a partir de uma página, faça a busca no seu servidor ou passe por um proxy seu.
+
+## Lista de confiança [#trust]
+
+`icpBrasilTrustStoreLayer` traz as raízes da ICP-Brasil como dados versionados (`icpBrasilTrustStoreSource`, versão `2026-12-08`). Cada raiz tem o certificado, o SHA-256 conferido ao carregar e a URL de origem.
+
+| Raiz | Válida até |
+| --- | --- |
+| Autoridade Certificadora Raiz Brasileira v5 | 02/03/2029 |
+| Autoridade Certificadora Raiz Brasileira v10 | 01/07/2032 |
+| Autoridade Certificadora Raiz Brasileira v11 | 01/07/2032 |
+| Autoridade Certificadora Raiz Brasileira v12 | 22/10/2037 |
+
+Os certificados vêm de `https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/` e foram conferidos contra o pacote "Cadeia Vigente" publicado pelo ITI, cujo SHA-512 também é publicado. As raízes v1, v2 e v3 expiraram ou foram revogadas, assim como v8 e v9. As raízes v4 e v13 (brainpoolP512r1 com parâmetros explícitos), v6 (Ed448) e v7 (algoritmo próprio) ficam de fora: o leitor de certificados ainda não decodifica essas chaves, e as cadeias dessas raízes não emitem certificados de assinatura de documentos.
+
+Para usar outra lista, passe a sua com `trustStoreLayer`. Raízes de `kind: "custom"` dão nível `advanced`:
+
+```ts
+import { trustStoreLayer } from "@signature-kit/engine/document-validation";
+
+const store = trustStoreLayer({
+  id: "minha-empresa",
+  version: "2026-12",
+  source: "https://pki.exemplo.com.br/",
+  retrievedAt: "2026-12-08",
+  anchors: [
+    {
+      id: "raiz-interna",
+      name: "Raiz Interna",
+      kind: "custom",
+      certificate: certificateBase64,
+      sha256: certificateSha256Hex,
+      notAfter: "2036-01-01T00:00:00.000Z",
+    },
+  ],
+});
+```
+
+Um `sha256` que não confere com o certificado interrompe o carregamento.
+
+## Versão assinada [#signed-revision]
+
+`signedRevision(pdf, report, signatureIndex)` devolve os bytes do documento exatamente como estavam quando aquela assinatura foi feita. Ele confere o SHA-256 do PDF com o relatório (`documentMismatch`) e exige que a assinatura esteja íntegra (`signatureNotFound`).
+
+## Relatório em PDF [#report-pdf]
+
+`@signature-kit/engine/pdf-validation-report` monta um relatório A4 com o veredito, um QR code, o SHA-256 do documento, um cartão por assinatura e a linha do tempo das revisões:
+
+```ts
+import { validationReportPdf } from "@signature-kit/engine/pdf-validation-report";
+
+const bytes = yield* validationReportPdf(report, {
+  locale: "pt-BR",
+  documentName: "contrato.pdf",
+  verificationUrl: "https://licitei.com.br/validar",
+});
+```
+
+Ele usa o motor de composição, então precisa de `ComposeRuntime` e `FontLibrary` no ambiente.
+
+## Link de verificação [#verification-link]
+
+O QR code do relatório aponta para a sua página de validação. O formato é definido por `VerificationLink` em `@signature-kit/engine/verification-link`:
+
+```text
+https://<sua página>#sk=1&d=<sha256 do documento>[&s=<índice da assinatura>]
+```
+
+O hash fica no fragmento (`#`), então não chega aos logs do servidor. `parseVerificationLink` lê o conteúdo de um QR code e `matchVerificationLink` compara com o relatório do arquivo enviado: `document` (mesmo arquivo), `signedRevision` (o link aponta para a versão de uma assinatura), `differentDocument` ou `externalService` (links do validar.iti.gov.br). Só `https` é aceito.
+
+## Formato do relatório [#format]
+
+O relatório tem `format: "signature-kit/validation-report"` e `version: 1`. Use `encodeValidationReport` e `decodeValidationReport` para gravar e ler o JSON; datas viram texto ISO 8601 e a ida e volta é exata. Uma versão nova do formato muda `version`.

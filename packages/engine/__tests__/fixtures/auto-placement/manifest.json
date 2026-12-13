@@ -1,0 +1,2647 @@
+[
+  {
+    "file": "docx-libreoffice/contrato-01.pdf",
+    "category": "docx-libreoffice",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Maria Eduarda Schmitt Zanella",
+        "document": "879.735.729-45",
+        "role": "CONTRATANTE"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [215.25, 562.38, 390.25, 563.88],
+        "rect": [215.25, 563.88, 390.25, 603.43]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines as underscore text."
+  },
+  {
+    "file": "docx-libreoffice/contrato-02.pdf",
+    "category": "docx-libreoffice",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Guaraná Soluções Ambientais Ltda. EPP"
+      },
+      {
+        "name": "Lucas de Ferreira Cardoso"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [214.0, 547.7, 413.95, 547.7],
+        "rect": [214.0, 547.7, 413.95, 596.23]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [214.0, 635.0, 413.95, 635.0],
+        "rect": [214.0, 635.0, 413.95, 683.58]
+      }
+    ],
+    "rubrics": true,
+    "notes": "Signature lines as paragraph bottom border."
+  },
+  {
+    "file": "docx-libreoffice/contrato-03.pdf",
+    "category": "docx-libreoffice",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Litoral Informática"
+      },
+      {
+        "name": "João Souza"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [322.7, 298.99, 535.3, 298.99],
+        "rect": [322.7, 298.99, 535.3, 366.8]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [82.1, 298.99, 294.6, 298.99],
+        "rect": [82.1, 298.99, 294.6, 366.8]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines as table cell top borders."
+  },
+  {
+    "file": "docx-libreoffice/contrato-04.pdf",
+    "category": "docx-libreoffice",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "document": "18463570000183"
+      },
+      {
+        "document": "03590788852"
+      },
+      {
+        "document": "41752389565"
+      },
+      {
+        "document": "51229723978"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [338.8, 357.88, 522.24, 359.38],
+        "rect": [338.8, 359.38, 522.24, 422.88]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [338.8, 252.38, 522.24, 253.88],
+        "rect": [338.8, 253.88, 522.24, 311.38]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [101.2, 252.38, 284.64, 253.88],
+        "rect": [101.2, 253.88, 284.64, 311.38]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [101.2, 357.88, 284.64, 359.38],
+        "rect": [101.2, 359.38, 284.64, 422.88]
+      }
+    ],
+    "rubrics": true,
+    "notes": "Signature lines as underscore text."
+  },
+  {
+    "file": "docx-libreoffice/contrato-05.pdf",
+    "category": "docx-libreoffice",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "role": "LOCADOR"
+      },
+      {
+        "role": "FIADOR"
+      },
+      {
+        "role": "LOCATÁRIO"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [100.9, 661.0, 302.05, 661.0],
+        "rect": [100.9, 661.0, 302.05, 731.0]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [100.9, 555.6, 302.05, 555.6],
+        "rect": [100.9, 555.6, 302.05, 622.17]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [343.9, 661.0, 545.05, 661.0],
+        "rect": [343.9, 661.0, 545.05, 731.0]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines as paragraph bottom border."
+  },
+  {
+    "file": "docx-libreoffice/contrato-06.pdf",
+    "category": "docx-libreoffice",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Renata Vitória de Fontana Oliveira"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 6,
+        "line": [217.6, 123.39, 417.7, 123.39],
+        "rect": [217.6, 123.39, 417.7, 193.39]
+      }
+    ],
+    "rubrics": true,
+    "notes": "Signature lines as table cell top borders."
+  },
+  {
+    "file": "chrome-print/termo-01.pdf",
+    "category": "chrome-print",
+    "source": "chrome",
+    "signers": [{}],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [202.5, 492.42, 393.0, 493.17],
+        "rect": [202.5, 493.17, 393.0, 534.76]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Chrome print, border lines, grid layout with 1 column(s). Signers carry no identifying data: expected order is document order."
+  },
+  {
+    "file": "chrome-print/termo-02.pdf",
+    "category": "chrome-print",
+    "source": "chrome",
+    "signers": [
+      {
+        "document": "03.442.785/0001-40"
+      },
+      {
+        "document": "807.986.990-19"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [343.5, 693.0, 533.25, 693.75],
+        "rect": [343.5, 693.75, 533.25, 763.75]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [87.75, 693.0, 277.5, 693.75],
+        "rect": [87.75, 693.75, 277.5, 763.75]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Chrome print, hr lines, grid layout with 2 column(s)."
+  },
+  {
+    "file": "chrome-print/termo-03.pdf",
+    "category": "chrome-print",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Eduardo Gabriel Almeida Nascimento",
+        "role": "INTERVENIENTE"
+      },
+      {
+        "name": "Débora Nascimento Teixeira",
+        "role": "CONTRATANTE"
+      },
+      {
+        "name": "Serra Azul Construções S.A.",
+        "role": "CONTRATADA"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [210.84, 611.17, 400.66, 611.17],
+        "rect": [210.84, 611.17, 400.66, 643.51]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [88.59, 669.67, 278.41, 669.67],
+        "rect": [88.59, 669.67, 278.41, 721.51]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [332.34, 669.67, 522.16, 669.67],
+        "rect": [332.34, 669.67, 522.16, 721.51]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Chrome print, svg lines, flex layout with 3 column(s)."
+  },
+  {
+    "file": "chrome-print/termo-04.pdf",
+    "category": "chrome-print",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Alfa Soluções Ambientais Ltda.",
+        "document": "81.703.680/0001-01",
+        "role": "CONTRATADA"
+      },
+      {
+        "name": "Marcelo Eduardo de Vieira Martins",
+        "document": "424.409.511-02",
+        "role": "Testemunha 1"
+      },
+      {
+        "name": "Patrícia Cristina Souza Oliveira",
+        "document": "551.335.226-57",
+        "role": "CONTRATANTE"
+      },
+      {
+        "name": "Luciana de Cardoso Souza",
+        "document": "301.509.199-99",
+        "role": "Testemunha 2"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 2,
+        "line": [334.5, 676.92, 525.0, 677.67],
+        "rect": [334.5, 677.67, 525.0, 731.09]
+      },
+      {
+        "signer": 1,
+        "page": 2,
+        "line": [95.25, 601.92, 285.0, 602.67],
+        "rect": [95.25, 602.67, 285.0, 632.84]
+      },
+      {
+        "signer": 2,
+        "page": 2,
+        "line": [95.25, 676.92, 285.0, 677.67],
+        "rect": [95.25, 677.67, 285.0, 731.09]
+      },
+      {
+        "signer": 3,
+        "page": 2,
+        "line": [334.5, 601.92, 525.0, 602.67],
+        "rect": [334.5, 602.67, 525.0, 632.84]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Chrome print, border lines, flex layout with 2 column(s)."
+  },
+  {
+    "file": "chrome-print/termo-05.pdf",
+    "category": "chrome-print",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Beatriz Cristina de Araújo Martins"
+      },
+      {
+        "name": "Litoral Informática ME"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [117.9, 333.84, 282.84, 335.34],
+        "rect": [117.9, 335.34, 282.84, 403.84]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [362.14, 333.84, 527.08, 335.34],
+        "rect": [362.14, 335.34, 527.08, 403.84]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Chrome print, text lines, grid layout with 2 column(s)."
+  },
+  {
+    "file": "chrome-print/termo-06.pdf",
+    "category": "chrome-print",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Rodrigo Fontana"
+      },
+      {
+        "name": "Joaquim Moreira"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [231.0, 421.5, 420.75, 422.25],
+        "rect": [231.0, 422.25, 420.75, 453.17]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [231.0, 483.0, 420.75, 483.75],
+        "rect": [231.0, 483.75, 420.75, 545.42]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Chrome print, border lines, grid layout with 1 column(s)."
+  },
+  {
+    "file": "reportlab/instrumento-01.pdf",
+    "category": "reportlab",
+    "source": "reportlab",
+    "signers": [
+      {
+        "document": "57133450000170"
+      },
+      {
+        "document": "31628074680"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [194.64, 208.99, 404.64, 208.99],
+        "rect": [194.64, 208.99, 404.64, 248.92]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [194.64, 290.49, 404.64, 290.49],
+        "rect": [194.64, 290.49, 404.64, 327.42]
+      }
+    ],
+    "rubrics": false,
+    "notes": "ReportLab canvas, path signature lines."
+  },
+  {
+    "file": "reportlab/instrumento-02.pdf",
+    "category": "reportlab",
+    "source": "reportlab",
+    "signers": [
+      {
+        "role": "CONTRATANTE"
+      },
+      {
+        "role": "CONTRATADA"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [97.75, 448.95, 277.75, 449.75],
+        "rect": [97.75, 449.75, 277.75, 496.91]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [343.25, 448.95, 523.25, 449.75],
+        "rect": [343.25, 449.75, 523.25, 496.91]
+      }
+    ],
+    "rubrics": true,
+    "notes": "ReportLab canvas, rect signature lines. Rubric footer underscores on every page (decoy)."
+  },
+  {
+    "file": "reportlab/instrumento-03.pdf",
+    "category": "reportlab",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Fernanda Luiza Cardoso Rodrigues"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [184.64, 548.89, 424.64, 548.89],
+        "rect": [184.64, 548.89, 424.64, 584.16]
+      }
+    ],
+    "rubrics": false,
+    "notes": "ReportLab canvas, dashed signature lines."
+  },
+  {
+    "file": "reportlab/instrumento-04.pdf",
+    "category": "reportlab",
+    "source": "reportlab",
+    "signers": [{}, {}, {}, {}],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [107.37, 253.18, 274.77, 254.68],
+        "rect": [107.37, 254.68, 274.77, 295.23]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [339.51, 253.18, 506.91, 254.68],
+        "rect": [339.51, 254.68, 506.91, 295.23]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [107.37, 169.43, 274.77, 170.93],
+        "rect": [107.37, 170.93, 274.77, 215.18]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [339.51, 169.43, 506.91, 170.93],
+        "rect": [339.51, 170.93, 506.91, 215.18]
+      }
+    ],
+    "rubrics": true,
+    "notes": "ReportLab canvas, text signature lines. Rubric footer underscores on every page (decoy). Signers carry no identifying data: expected order is document order."
+  },
+  {
+    "file": "reportlab/instrumento-05.pdf",
+    "category": "reportlab",
+    "source": "reportlab",
+    "signers": [
+      {
+        "document": "496.738.334-35"
+      },
+      {
+        "document": "329.285.766-06"
+      },
+      {
+        "document": "335.669.902-48"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [80.0, 466.5, 214.67, 466.5],
+        "rect": [80.0, 466.5, 214.67, 524.84]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [238.67, 466.5, 373.33, 466.5],
+        "rect": [238.67, 466.5, 373.33, 505.34]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [397.33, 466.5, 532.0, 466.5],
+        "rect": [397.33, 466.5, 532.0, 524.84]
+      }
+    ],
+    "rubrics": false,
+    "notes": "ReportLab canvas, path signature lines."
+  },
+  {
+    "file": "reportlab/instrumento-06.pdf",
+    "category": "reportlab",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Maria Carolina Rocha Barbosa",
+        "role": "Testemunha"
+      },
+      {
+        "name": "Rodrigo Bittencourt Teixeira",
+        "role": "CONTRATANTE"
+      },
+      {
+        "name": "Ipê Construções Ltda.",
+        "role": "CONTRATADA"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 6,
+        "line": [182.14, 258.39, 442.14, 259.19],
+        "rect": [182.14, 259.19, 442.14, 312.76]
+      },
+      {
+        "signer": 1,
+        "page": 6,
+        "line": [182.14, 456.89, 442.14, 457.69],
+        "rect": [182.14, 457.69, 442.14, 508.96]
+      },
+      {
+        "signer": 2,
+        "page": 6,
+        "line": [182.14, 357.64, 442.14, 358.44],
+        "rect": [182.14, 358.44, 442.14, 412.01]
+      }
+    ],
+    "rubrics": true,
+    "notes": "ReportLab canvas, rect signature lines. Rubric footer underscores on every page (decoy)."
+  },
+  {
+    "file": "path-lines/acordo-01.pdf",
+    "category": "path-lines",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Ipê Serviços ME",
+        "document": "23.365.895/0001-63",
+        "role": "CONTRATADA"
+      },
+      {
+        "name": "Maria Luiza de Souza Bittencourt",
+        "document": "039.221.913-12",
+        "role": "CONTRATANTE"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [197.64, 105.26, 397.64, 105.26],
+        "rect": [197.64, 105.26, 397.64, 147.22]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [197.64, 190.64, 397.64, 190.64],
+        "rect": [197.64, 190.64, 397.64, 229.94]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines are vector paths only; name, CPF/CNPJ and role printed under each line."
+  },
+  {
+    "file": "path-lines/acordo-02.pdf",
+    "category": "path-lines",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Litoral Tecnologia Ltda."
+      },
+      {
+        "name": "Luciana Eduarda de Moreira Martins"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [330.0, 541.5, 530.25, 542.25],
+        "rect": [330.0, 542.25, 530.25, 582.27]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [81.75, 541.5, 282.0, 542.25],
+        "rect": [81.75, 542.25, 282.0, 582.27]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines are vector paths only; name, CPF/CNPJ and role printed under each line."
+  },
+  {
+    "file": "path-lines/acordo-03.pdf",
+    "category": "path-lines",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Otávio Martins"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [197.7, 554.79, 397.65, 554.79],
+        "rect": [197.7, 554.79, 397.65, 598.77]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines are vector paths only; name, CPF/CNPJ and role printed under each line."
+  },
+  {
+    "file": "path-lines/acordo-04.pdf",
+    "category": "path-lines",
+    "source": "reportlab",
+    "signers": [
+      {
+        "document": "15093149896"
+      },
+      {
+        "document": "06803597881"
+      },
+      {
+        "document": "24079238045"
+      },
+      {
+        "document": "75184669000180"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 2,
+        "line": [326.0, 697.6, 526.0, 698.4],
+        "rect": [326.0, 698.4, 526.0, 768.4]
+      },
+      {
+        "signer": 1,
+        "page": 2,
+        "line": [326.0, 612.23, 526.0, 613.02],
+        "rect": [326.0, 613.02, 526.0, 654.58]
+      },
+      {
+        "signer": 2,
+        "page": 2,
+        "line": [86.0, 612.23, 286.0, 613.02],
+        "rect": [86.0, 613.02, 286.0, 654.58]
+      },
+      {
+        "signer": 3,
+        "page": 2,
+        "line": [86.0, 697.6, 286.0, 698.4],
+        "rect": [86.0, 698.4, 286.0, 768.4]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines are vector paths only; name, CPF/CNPJ and role printed under each line."
+  },
+  {
+    "file": "path-lines/acordo-05.pdf",
+    "category": "path-lines",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "role": "CONTRATANTE"
+      },
+      {
+        "role": "ANUENTE"
+      },
+      {
+        "role": "CONTRATADA"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [66.1, 568.49, 283.7, 568.49],
+        "rect": [66.1, 568.49, 283.7, 624.32]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [66.1, 469.39, 283.7, 469.39],
+        "rect": [66.1, 469.39, 283.7, 519.27]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [311.6, 568.49, 529.3, 568.49],
+        "rect": [311.6, 568.49, 529.3, 624.32]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines are vector paths only; name, CPF/CNPJ and role printed under each line."
+  },
+  {
+    "file": "text-lines/contrato-01.pdf",
+    "category": "text-lines",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Araucária Consultoria Ltda. EPP"
+      },
+      {
+        "document": "91971985104"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [203.14, 320.46, 392.14, 321.96],
+        "rect": [203.14, 321.96, 392.14, 360.59]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [203.14, 403.84, 392.14, 405.34],
+        "rect": [203.14, 405.34, 392.14, 441.31]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines are underscore text runs only."
+  },
+  {
+    "file": "text-lines/contrato-02.pdf",
+    "category": "text-lines",
+    "source": "chrome",
+    "signers": [{}, {}, {}, {}],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [92.74, 598.9, 260.74, 600.4],
+        "rect": [92.74, 600.4, 260.74, 648.65]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [334.75, 598.9, 502.75, 600.4],
+        "rect": [334.75, 600.4, 502.75, 648.65]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [92.74, 514.15, 260.74, 515.65],
+        "rect": [92.74, 515.65, 260.74, 557.9]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [334.75, 514.15, 502.75, 515.65],
+        "rect": [334.75, 515.65, 502.75, 557.9]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines are underscore text runs only. Signers carry no identifying data: expected order is document order."
+  },
+  {
+    "file": "text-lines/contrato-03.pdf",
+    "category": "text-lines",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "document": "624.251.475-35"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [212.7, 529.38, 399.22, 530.88],
+        "rect": [212.7, 530.88, 399.22, 570.98]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines are underscore text runs only."
+  },
+  {
+    "file": "text-lines/contrato-04.pdf",
+    "category": "text-lines",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Helena Cristina de Ferreira Moreira",
+        "role": "PROMITENTE VENDEDOR"
+      },
+      {
+        "name": "Patrícia Almeida Nascimento",
+        "role": "PROMISSÁRIO COMPRADOR"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [89.95, 473.92, 257.95, 475.42],
+        "rect": [89.95, 475.42, 257.95, 521.52]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [337.55, 473.92, 505.55, 475.42],
+        "rect": [337.55, 475.42, 505.55, 521.52]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature lines are underscore text runs only."
+  },
+  {
+    "file": "text-lines/contrato-05.pdf",
+    "category": "text-lines",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Gustavo de Teixeira Souza",
+        "document": "149.499.014-86",
+        "role": "Testemunha"
+      },
+      {
+        "name": "Pampa Comércio de Materiais EIRELI",
+        "document": "57.348.552/0001-02",
+        "role": "CONTRATADA"
+      },
+      {
+        "name": "Pedro Gabriel Zanella Pereira",
+        "document": "708.124.696-66",
+        "role": "CONTRATANTE"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 2,
+        "line": [90.5, 423.68, 279.5, 425.18],
+        "rect": [90.5, 425.18, 279.5, 463.8]
+      },
+      {
+        "signer": 1,
+        "page": 2,
+        "line": [332.5, 507.05, 521.5, 508.55],
+        "rect": [332.5, 508.55, 521.5, 544.53]
+      },
+      {
+        "signer": 2,
+        "page": 2,
+        "line": [90.5, 507.05, 279.5, 508.55],
+        "rect": [90.5, 508.55, 279.5, 544.53]
+      }
+    ],
+    "rubrics": true,
+    "notes": "Signature lines are underscore text runs only."
+  },
+  {
+    "file": "two-column/edital-01.pdf",
+    "category": "two-column",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Alfa Engenharia ME"
+      },
+      {
+        "name": "Isadora Pereira Barbosa"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [338.24, 671.67, 507.74, 672.42],
+        "rect": [338.24, 672.42, 507.74, 714.01]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [88.5, 671.67, 258.0, 672.42],
+        "rect": [88.5, 672.42, 258.0, 714.01]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Two-column body. Signature block spans the full width after the columns."
+  },
+  {
+    "file": "two-column/edital-02.pdf",
+    "category": "two-column",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Fernanda Araújo"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [221.25, 155.26, 391.49, 156.01],
+        "rect": [221.25, 156.01, 391.49, 197.6]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Two-column body. Signature block spans the full width after the columns."
+  },
+  {
+    "file": "two-column/edital-03.pdf",
+    "category": "two-column",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "document": "62008166201"
+      },
+      {
+        "document": "67258640584"
+      },
+      {
+        "document": "50828892490"
+      },
+      {
+        "document": "19693962000100"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [94.95, 578.88, 244.95, 580.38],
+        "rect": [94.95, 580.38, 244.95, 623.93]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [350.55, 578.88, 500.55, 580.38],
+        "rect": [350.55, 580.38, 500.55, 623.93]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [94.95, 659.08, 244.95, 660.58],
+        "rect": [94.95, 660.58, 244.95, 710.13]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [350.55, 659.08, 500.55, 660.58],
+        "rect": [350.55, 660.58, 500.55, 710.13]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Two-column body. Signature block spans the full width after the columns."
+  },
+  {
+    "file": "two-column/edital-04.pdf",
+    "category": "two-column",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "role": "OUTORGADO"
+      },
+      {
+        "role": "OUTORGANTE"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [352.4, 690.1, 523.55, 690.1],
+        "rect": [352.4, 690.1, 523.55, 760.1]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [88.4, 690.1, 259.55, 690.1],
+        "rect": [88.4, 690.1, 259.55, 760.1]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Two-column body. Signature block spans the full width after the columns."
+  },
+  {
+    "file": "two-column/edital-05.pdf",
+    "category": "two-column",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Pampa Tecnologia S.A."
+      },
+      {
+        "document": "67121018241"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [97.32, 267.39, 247.32, 267.39],
+        "rect": [97.32, 267.39, 247.32, 311.22]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [97.32, 352.89, 247.32, 352.89],
+        "rect": [97.32, 352.89, 247.32, 393.72]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Two-column body. Signature block flows inside a text column."
+  },
+  {
+    "file": "mid-page/contrato-anexo-01.pdf",
+    "category": "mid-page",
+    "source": "reportlab",
+    "signers": [{}, {}],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [88.82, 416.49, 268.82, 416.49],
+        "rect": [88.82, 416.49, 268.82, 457.42]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [326.46, 416.49, 506.46, 416.49],
+        "rect": [326.46, 416.49, 506.46, 457.42]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature block in the middle of a page, followed by an annex that continues on later pages. Signers carry no identifying data: expected order is document order."
+  },
+  {
+    "file": "mid-page/contrato-anexo-02.pdf",
+    "category": "mid-page",
+    "source": "chrome",
+    "signers": [
+      {
+        "document": "222.023.116-02"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [216.0, 453.0, 396.0, 453.75],
+        "rect": [216.0, 453.75, 396.0, 495.38]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature block in the middle of a page, followed by an annex that continues on later pages."
+  },
+  {
+    "file": "mid-page/contrato-anexo-03.pdf",
+    "category": "mid-page",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Gustavo Eduardo Schmitt Zanella",
+        "role": "CONTRATANTE"
+      },
+      {
+        "name": "Guaraná Engenharia S.A.",
+        "role": "CONTRATADA"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [91.95, 736.38, 251.95, 737.88],
+        "rect": [91.95, 737.88, 251.95, 807.88]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [343.55, 736.38, 503.55, 737.88],
+        "rect": [343.55, 737.88, 503.55, 807.88]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature block in the middle of a page, followed by an annex that continues on later pages."
+  },
+  {
+    "file": "mid-page/contrato-anexo-04.pdf",
+    "category": "mid-page",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Marcelo Gabriel Pinheiro Moreira",
+        "document": "823.112.602-35",
+        "role": "Testemunha 2"
+      },
+      {
+        "name": "Helena Correia Martins",
+        "document": "210.391.467-83",
+        "role": "CONTRATANTE"
+      },
+      {
+        "name": "Araucária Serviços ME",
+        "document": "49.342.427/0001-67",
+        "role": "CONTRATADA"
+      },
+      {
+        "name": "Joaquim José Fontana Correia",
+        "document": "743.118.528-60",
+        "role": "Testemunha 1"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [339.0, 174.6, 519.0, 174.6],
+        "rect": [339.0, 174.6, 519.0, 218.53]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [93.0, 260.1, 273.0, 260.1],
+        "rect": [93.0, 260.1, 273.0, 301.03]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [339.0, 260.1, 519.0, 260.1],
+        "rect": [339.0, 260.1, 519.0, 301.03]
+      },
+      {
+        "signer": 3,
+        "page": 0,
+        "line": [93.0, 174.6, 273.0, 174.6],
+        "rect": [93.0, 174.6, 273.0, 218.53]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature block in the middle of a page, followed by an annex that continues on later pages."
+  },
+  {
+    "file": "mid-page/contrato-anexo-05.pdf",
+    "category": "mid-page",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Pampa Tecnologia Ltda. EPP"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [207.75, 583.92, 387.75, 584.67],
+        "rect": [207.75, 584.67, 387.75, 626.3]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature block in the middle of a page, followed by an annex that continues on later pages."
+  },
+  {
+    "file": "signature-table/ata-01.pdf",
+    "category": "signature-table",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Vinícius Almeida"
+      },
+      {
+        "name": "Ana Fontana"
+      },
+      {
+        "name": "Camila Araújo"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [356.11, 481.49, 541.28, 482.49],
+        "rect": [357.61, 483.49, 539.78, 514.49]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [356.11, 515.49, 541.28, 516.49],
+        "rect": [357.61, 517.49, 539.78, 548.49]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [356.11, 447.49, 541.28, 448.49],
+        "rect": [357.61, 449.49, 539.78, 480.49]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Ruled signature table; expected rect is the empty Assinatura cell of the signer's row; line is the cell's bottom rule."
+  },
+  {
+    "file": "signature-table/ata-02.pdf",
+    "category": "signature-table",
+    "source": "reportlab",
+    "signers": [
+      {
+        "document": "67712142572"
+      },
+      {
+        "document": "77912021078"
+      },
+      {
+        "document": "99189975910"
+      },
+      {
+        "document": "67330137707"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [396.72, 179.1, 558.0, 180.1],
+        "rect": [398.22, 181.1, 556.5, 218.1]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [396.72, 99.1, 558.0, 100.1],
+        "rect": [398.22, 101.1, 556.5, 138.1]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [396.72, 139.1, 558.0, 140.1],
+        "rect": [398.22, 141.1, 556.5, 178.1]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [396.72, 672.5, 558.0, 673.5],
+        "rect": [398.22, 674.5, 556.5, 711.5]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Ruled signature table; expected rect is the empty Assinatura cell of the signer's row; line is the cell's bottom rule."
+  },
+  {
+    "file": "signature-table/ata-03.pdf",
+    "category": "signature-table",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Juliana de Moreira Oliveira"
+      },
+      {
+        "name": "Renata Cristina Souza Fontana"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [438.37, 574.79, 541.12, 575.79],
+        "rect": [439.87, 576.79, 539.62, 616.54]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [438.37, 532.04, 541.12, 533.04],
+        "rect": [439.87, 534.04, 539.62, 573.79]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Ruled signature table; expected rect is the empty Assinatura cell of the signer's row; line is the cell's bottom rule."
+  },
+  {
+    "file": "signature-table/ata-04.pdf",
+    "category": "signature-table",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Felipe Eduardo de Cardoso Fontana"
+      },
+      {
+        "document": "24692387149"
+      },
+      {
+        "name": "Rodrigo Cardoso"
+      },
+      {
+        "role": "Membro suplente"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [466.12, 673.04, 541.12, 674.04],
+        "rect": [467.62, 675.04, 539.62, 706.54]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [466.12, 603.29, 541.12, 604.29],
+        "rect": [467.62, 605.29, 539.62, 637.54]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [466.12, 638.54, 541.12, 639.54],
+        "rect": [467.62, 640.54, 539.62, 672.04]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [466.12, 568.79, 541.12, 569.79],
+        "rect": [467.62, 570.79, 539.62, 602.29]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Ruled signature table; expected rect is the empty Assinatura cell of the signer's row; line is the cell's bottom rule."
+  },
+  {
+    "file": "signature-table/ata-05.pdf",
+    "category": "signature-table",
+    "source": "libreoffice",
+    "signers": [{}, {}, {}],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [384.6, 403.85, 552.6, 404.85],
+        "rect": [386.1, 405.85, 551.1, 445.35]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [384.6, 361.35, 552.6, 362.35],
+        "rect": [386.1, 363.35, 551.1, 402.85]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [384.6, 318.85, 552.6, 319.85],
+        "rect": [386.1, 320.85, 551.1, 360.35]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Ruled signature table; expected rect is the empty Assinatura cell of the signer's row; line is the cell's bottom rule. Signers carry no identifying data: expected order is document order."
+  },
+  {
+    "file": "side-by-side/contrato-01.pdf",
+    "category": "side-by-side",
+    "source": "reportlab",
+    "signers": [
+      {
+        "document": "020.566.565-90"
+      },
+      {
+        "document": "077.164.916-95"
+      },
+      {
+        "document": "514.452.046-49"
+      },
+      {
+        "document": "93.397.128/0001-11"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [88.82, 210.29, 258.82, 210.29],
+        "rect": [88.82, 210.29, 258.82, 250.85]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [98.82, 118.34, 248.82, 118.34],
+        "rect": [98.82, 118.34, 248.82, 154.9]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [346.46, 118.34, 496.46, 118.34],
+        "rect": [346.46, 118.34, 496.46, 170.57]
+      },
+      {
+        "signer": 3,
+        "page": 0,
+        "line": [336.46, 210.29, 506.46, 210.29],
+        "rect": [336.46, 210.29, 506.46, 250.85]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature columns side by side (parties, then witnesses)."
+  },
+  {
+    "file": "side-by-side/contrato-02.pdf",
+    "category": "side-by-side",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Luciana Cristina Teixeira Rodrigues",
+        "role": "CONTRATANTE"
+      },
+      {
+        "name": "Guaraná Construções EIRELI",
+        "role": "CONTRATADA"
+      },
+      {
+        "name": "Renata Luiza de Carvalho Araújo",
+        "role": "INTERVENIENTE ANUENTE"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [84.0, 180.96, 253.5, 181.71],
+        "rect": [84.0, 181.71, 253.5, 242.95]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [336.75, 180.96, 506.25, 181.71],
+        "rect": [336.75, 181.71, 506.25, 223.45]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [589.5, 180.96, 759.0, 181.71],
+        "rect": [589.5, 181.71, 759.0, 242.95]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature columns side by side (parties, then witnesses)."
+  },
+  {
+    "file": "side-by-side/contrato-03.pdf",
+    "category": "side-by-side",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Horizonte Engenharia EIRELI",
+        "document": "17.012.742/0001-30",
+        "role": "CONTRATADA"
+      },
+      {
+        "name": "Rafael Ribeiro Pinheiro",
+        "document": "382.346.603-81",
+        "role": "CONTRATANTE"
+      },
+      {
+        "name": "Pedro Antônio Oliveira Vieira",
+        "document": "780.560.183-60",
+        "role": "Testemunha 2"
+      },
+      {
+        "name": "Pedro José Martins Ribeiro",
+        "document": "487.785.563-76",
+        "role": "Testemunha 1"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [320.0, 685.1, 562.0, 685.1],
+        "rect": [320.0, 685.1, 562.0, 755.1]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [50.0, 685.1, 292.0, 685.1],
+        "rect": [50.0, 685.1, 292.0, 755.1]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [320.0, 575.3, 562.0, 575.3],
+        "rect": [320.0, 575.3, 562.0, 640.65]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [50.0, 575.3, 292.0, 575.3],
+        "rect": [50.0, 575.3, 292.0, 623.75]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature columns side by side (parties, then witnesses)."
+  },
+  {
+    "file": "side-by-side/contrato-04.pdf",
+    "category": "side-by-side",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "João Gabriel Araújo Souza"
+      },
+      {
+        "name": "Guaraná Comércio de Materiais EIRELI"
+      },
+      {
+        "name": "Joaquim Eduardo Tavares Vieira"
+      },
+      {
+        "name": "Vinícius Gabriel Moreira Martins"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [95.25, 409.92, 245.25, 410.67],
+        "rect": [95.25, 410.67, 245.25, 444.91]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [341.25, 502.92, 510.75, 503.67],
+        "rect": [341.25, 503.67, 510.75, 545.41]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [85.5, 502.92, 255.0, 503.67],
+        "rect": [85.5, 503.67, 255.0, 545.41]
+      },
+      {
+        "signer": 3,
+        "page": 0,
+        "line": [351.0, 409.92, 501.0, 410.67],
+        "rect": [351.0, 410.67, 501.0, 465.91]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature columns side by side (parties, then witnesses)."
+  },
+  {
+    "file": "side-by-side/contrato-05.pdf",
+    "category": "side-by-side",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Juliana Cardoso"
+      },
+      {
+        "name": "Otávio Barbosa"
+      },
+      {
+        "name": "Serra Azul"
+      },
+      {
+        "name": "Marcelo Fontana"
+      },
+      {
+        "name": "Maria Vieira"
+      },
+      {
+        "name": "Lucas Almeida"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [62.0, 333.5, 208.67, 333.5],
+        "rect": [62.0, 333.5, 208.67, 370.06]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [62.0, 253.88, 208.67, 253.88],
+        "rect": [62.0, 253.88, 208.67, 293.78]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [349.0, 425.45, 519.0, 425.45],
+        "rect": [349.0, 425.45, 519.0, 466.01]
+      },
+      {
+        "signer": 3,
+        "page": 0,
+        "line": [232.67, 333.5, 379.33, 333.5],
+        "rect": [232.67, 333.5, 379.33, 385.73]
+      },
+      {
+        "signer": 4,
+        "page": 0,
+        "line": [93.0, 425.45, 263.0, 425.45],
+        "rect": [93.0, 425.45, 263.0, 466.01]
+      },
+      {
+        "signer": 5,
+        "page": 0,
+        "line": [403.33, 333.5, 550.0, 333.5],
+        "rect": [403.33, 333.5, 550.0, 385.73]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Signature columns side by side (parties, then witnesses)."
+  },
+  {
+    "file": "br-roles/ata-pregao-01.pdf",
+    "category": "br-roles",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Rafael Augusto Teixeira Fontana"
+      },
+      {
+        "name": "Leandro de Tavares Lima"
+      },
+      {
+        "name": "Maria Eduarda Teixeira Barbosa"
+      },
+      {
+        "name": "Rodrigo José Cardoso Tavares"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [190.01, 230.91, 405.26, 232.41],
+        "rect": [190.01, 232.41, 405.26, 281.51]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [89.82, 325.04, 269.82, 325.04],
+        "rect": [89.82, 325.04, 269.82, 360.89]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [187.64, 404.42, 407.64, 404.42],
+        "rect": [187.64, 404.42, 407.64, 447.61]
+      },
+      {
+        "signer": 3,
+        "page": 0,
+        "line": [325.46, 325.04, 505.46, 325.04],
+        "rect": [325.46, 325.04, 505.46, 360.89]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Pregoeiro(a), two Equipe de apoio members and the bidder's Representante legal; 'Local e data' underscore line is a decoy."
+  },
+  {
+    "file": "br-roles/ata-pregao-02.pdf",
+    "category": "br-roles",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Gustavo Tavares Almeida",
+        "role": "Representante legal"
+      },
+      {
+        "name": "Maria Luiza Rodrigues Pereira",
+        "role": "Equipe de apoio"
+      },
+      {
+        "name": "Vinícius de Araújo Rocha",
+        "role": "Equipe de apoio"
+      },
+      {
+        "name": "Felipe José de Araújo Moreira",
+        "role": "Pregoeiro(a)"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [201.0, 639.4, 395.25, 640.9],
+        "rect": [201.0, 640.9, 395.25, 703.4]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [330.0, 745.17, 510.0, 745.92],
+        "rect": [330.0, 745.92, 510.0, 815.92]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [86.25, 745.17, 266.25, 745.92],
+        "rect": [86.25, 745.92, 266.25, 815.92]
+      },
+      {
+        "signer": 3,
+        "page": 0,
+        "line": [188.25, 136.17, 408.0, 136.92],
+        "rect": [188.25, 136.92, 408.0, 179.9]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Pregoeiro(a), two Equipe de apoio members and the bidder's Representante legal; 'Local e data' underscore line is a decoy."
+  },
+  {
+    "file": "br-roles/ata-pregao-03.pdf",
+    "category": "br-roles",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Felipe Gabriel de Bittencourt Pinheiro"
+      },
+      {
+        "document": "25909046000159"
+      },
+      {
+        "name": "Isadora Almeida"
+      },
+      {
+        "name": "Vinícius Correia Pereira"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [196.0, 617.0, 415.95, 617.0],
+        "rect": [196.0, 617.0, 415.95, 665.03]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [209.0, 423.13, 403.25, 424.63],
+        "rect": [209.0, 424.63, 403.25, 476.83]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [320.0, 526.0, 550.0, 526.0],
+        "rect": [320.0, 526.0, 550.0, 579.88]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [62.0, 526.0, 292.0, 526.0],
+        "rect": [62.0, 526.0, 292.0, 579.88]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Pregoeiro(a), two Equipe de apoio members and the bidder's Representante legal; 'Local e data' underscore line is a decoy."
+  },
+  {
+    "file": "br-roles/contrato-papeis-01.pdf",
+    "category": "br-roles",
+    "source": "reportlab",
+    "signers": [
+      {
+        "role": "Testemunha 2"
+      },
+      {
+        "role": "CONTRATADA"
+      },
+      {
+        "role": "CONTRATANTE"
+      },
+      {
+        "role": "Testemunha 1"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [351.16, 170.53, 506.84, 172.03],
+        "rect": [351.16, 172.03, 506.84, 206.53]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [340.04, 248.03, 517.96, 249.53],
+        "rect": [340.04, 249.53, 517.96, 319.53]
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [94.04, 248.03, 271.96, 249.53],
+        "rect": [94.04, 249.53, 271.96, 295.03]
+      },
+      {
+        "signer": 3,
+        "page": 0,
+        "line": [105.16, 170.53, 260.84, 172.03],
+        "rect": [105.16, 172.03, 260.84, 206.53]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Roles printed above the names under each line; standalone 'Local e data' underscore lines must not be chosen."
+  },
+  {
+    "file": "br-roles/contrato-papeis-02.pdf",
+    "category": "br-roles",
+    "source": "chrome",
+    "signers": [
+      {
+        "document": "17438701000100"
+      },
+      {
+        "document": "64937486748"
+      },
+      {
+        "document": "37104074864"
+      },
+      {
+        "document": "63366558490"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [330.75, 571.92, 510.75, 572.67],
+        "rect": [330.75, 572.67, 510.75, 642.67]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [95.25, 494.67, 255.0, 495.42],
+        "rect": [95.25, 495.42, 255.0, 532.55]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [340.5, 494.67, 500.25, 495.42],
+        "rect": [340.5, 495.42, 500.25, 532.55]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [84.75, 571.92, 264.75, 572.67],
+        "rect": [84.75, 572.67, 264.75, 620.3]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Roles printed above the names under each line; standalone 'Local e data' underscore lines must not be chosen."
+  },
+  {
+    "file": "br-roles/contrato-papeis-03.pdf",
+    "category": "br-roles",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Simone Vitória Pinheiro Vieira",
+        "document": "125.064.766-52",
+        "role": "Testemunha 1"
+      },
+      {
+        "name": "Luciana Aparecida Martins Pereira",
+        "document": "655.613.577-19",
+        "role": "CONTRATANTE"
+      },
+      {
+        "name": "Pampa Engenharia Ltda. EPP",
+        "document": "62.015.364/0001-00",
+        "role": "CONTRATADA"
+      },
+      {
+        "name": "Camila Luiza Rodrigues Pereira",
+        "document": "520.990.127-09",
+        "role": "Testemunha 2"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [94.1, 333.88, 249.75, 335.38],
+        "rect": [94.1, 335.38, 249.75, 380.88]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [82.95, 415.88, 260.84, 417.38],
+        "rect": [82.95, 417.38, 260.84, 472.88]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [334.6, 415.88, 512.49, 417.38],
+        "rect": [334.6, 417.38, 512.49, 487.38]
+      },
+      {
+        "signer": 3,
+        "page": 1,
+        "line": [345.7, 333.88, 501.35, 335.38],
+        "rect": [345.7, 335.38, 501.35, 380.88]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Roles printed above the names under each line; standalone 'Local e data' underscore lines must not be chosen."
+  },
+  {
+    "file": "rotated/documento-01.pdf",
+    "category": "rotated",
+    "source": "reportlab",
+    "signers": [
+      {
+        "document": "82454278960"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [207.64, 332.39, 387.64, 332.39],
+        "rect": [207.64, 332.39, 387.64, 373.32]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Page 2 (signature page) carries /Rotate 90; content is upright in user space."
+  },
+  {
+    "file": "rotated/documento-02.pdf",
+    "category": "rotated",
+    "source": "chrome",
+    "signers": [
+      {
+        "role": "CONTRATANTE"
+      },
+      {
+        "role": "CONTRATADA"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [89.25, 677.25, 269.25, 678.0],
+        "rect": [89.25, 678.0, 269.25, 719.63]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [342.75, 677.25, 522.75, 678.0],
+        "rect": [342.75, 678.0, 522.75, 719.63]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Every page carries /Rotate 180."
+  },
+  {
+    "file": "rotated/documento-03.pdf",
+    "category": "rotated",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Thiago Eduardo Souza Ferreira"
+      },
+      {
+        "document": "68621790807"
+      },
+      {
+        "name": "Jacarandá Serviços"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [150.47, 501.28, 330.47, 501.28],
+        "rect": [150.47, 501.28, 330.47, 571.28]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [150.47, 415.78, 330.47, 415.78],
+        "rect": [150.47, 415.78, 330.47, 459.71]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [511.42, 501.28, 691.42, 501.28],
+        "rect": [511.42, 501.28, 691.42, 571.28]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Landscape A4 MediaBox (no /Rotate)."
+  },
+  {
+    "file": "rotated/documento-04.pdf",
+    "category": "rotated",
+    "source": "reportlab",
+    "signers": [{}],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [357.9, 306.0, 357.9, 486.0],
+        "rect": [316.97, 306.0, 357.9, 486.0]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Portrait MediaBox with /Rotate 90; content drawn sideways so it reads upright when displayed (scanner-style). Lines are vertical in user space. Signers carry no identifying data: expected order is document order."
+  },
+  {
+    "file": "rotated/documento-05.pdf",
+    "category": "rotated",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "document": "257.306.191-46"
+      },
+      {
+        "document": "39.372.031/0001-09"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [201.9, 517.84, 201.9, 698.99],
+        "rect": [201.9, 517.84, 253.29, 698.99]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [201.9, 142.94, 201.9, 324.09],
+        "rect": [201.9, 142.94, 253.29, 324.09]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Portrait MediaBox with /Rotate 270; content upright on display. Lines are vertical in user space."
+  },
+  {
+    "file": "rotated/documento-06.pdf",
+    "category": "rotated",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Rodrigo Gabriel Correia Almeida",
+        "role": "Testemunha"
+      },
+      {
+        "name": "Simone Luiza de Bittencourt Correia",
+        "role": "CONTRATANTE"
+      },
+      {
+        "name": "Boto Tecnologia Ltda.",
+        "role": "CONTRATADA"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [87.1, 428.99, 264.99, 430.49],
+        "rect": [87.1, 430.49, 264.99, 473.99]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [87.1, 508.99, 264.99, 510.49],
+        "rect": [87.1, 510.49, 264.99, 559.99]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [347.15, 508.99, 525.04, 510.49],
+        "rect": [347.15, 510.49, 525.04, 559.99]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Every page carries /Rotate 270; content upright in user space."
+  },
+  {
+    "file": "sig-fields/contrato-campos-01.pdf",
+    "category": "sig-fields",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Serra Azul Informática Ltda.",
+        "document": "62.951.341/0001-08",
+        "role": "CONTRATADA"
+      },
+      {
+        "name": "Helena Eduarda de Souza Ribeiro",
+        "document": "492.110.849-89",
+        "role": "CONTRATANTE"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [182.64, 581.39, 412.64, 581.39],
+        "rect": [182.64, 582.39, 412.64, 624.39],
+        "field": "Assinatura_Contratada"
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [182.64, 674.76, 412.64, 674.76],
+        "rect": [182.64, 675.76, 412.64, 717.76],
+        "field": "Assinatura_Contratante"
+      }
+    ],
+    "rubrics": true,
+    "notes": "Empty /Sig fields over both signature lines; date underscores and rubric footer are decoys."
+  },
+  {
+    "file": "sig-fields/lista-campos-02.pdf",
+    "category": "sig-fields",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Pedro Augusto Bittencourt Correia"
+      },
+      {
+        "name": "Otávio Gabriel Carvalho Barbosa"
+      },
+      {
+        "name": "Camila Aparecida Tavares Vieira"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [445.12, 399.63, 539.62, 400.63],
+        "rect": [447.62, 402.63, 537.12, 441.88],
+        "field": "sig_membro"
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [445.12, 443.88, 539.62, 444.88],
+        "rect": [447.62, 446.88, 537.12, 486.88],
+        "field": "sig_relator"
+      },
+      {
+        "signer": 2,
+        "page": 0,
+        "line": [445.12, 488.88, 539.62, 489.88],
+        "rect": [447.62, 491.88, 537.12, 531.88],
+        "field": "sig_coord"
+      }
+    ],
+    "rubrics": false,
+    "notes": "Empty /Sig fields inside the Assinatura cells of a ruled table (SigFlags 1)."
+  },
+  {
+    "file": "sig-fields/contrato-campos-03.pdf",
+    "category": "sig-fields",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Larissa Souza"
+      },
+      {
+        "name": "Beatriz Souza"
+      },
+      {
+        "name": "Araucária Engenharia"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [72.1, 660.99, 283.7, 660.99],
+        "rect": [72.1, 661.99, 283.7, 703.99],
+        "field": "ContratanteSig"
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [209.75, 563.46, 385.75, 564.96],
+        "rect": [209.75, 564.96, 385.75, 609.61]
+      },
+      {
+        "signer": 2,
+        "page": 1,
+        "line": [311.6, 660.99, 523.3, 660.99],
+        "rect": [311.6, 661.99, 523.3, 703.99],
+        "field": "ContratadaSig"
+      }
+    ],
+    "rubrics": false,
+    "notes": "Fields for CONTRATANTE and CONTRATADA only; the witness has no field, so its expectation is the underscore line."
+  },
+  {
+    "file": "sig-fields/manual-04.pdf",
+    "category": "sig-fields",
+    "source": "handwritten",
+    "signers": [
+      {
+        "document": "35825299912"
+      },
+      {
+        "document": "80436621428"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [322.0, 547.89, 532.0, 547.89],
+        "rect": [322, 549.89, 532, 593.89],
+        "field": "signature2"
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [72.0, 547.89, 282.0, 547.89],
+        "rect": [72, 549.89, 282, 593.89],
+        "field": "signature1"
+      }
+    ],
+    "rubrics": false,
+    "notes": "Hand-written PDF objects (no generator library): Helvetica text, stroked lines and empty /Sig widgets with empty appearance streams; 'Visto' underscore line is a decoy."
+  },
+  {
+    "file": "sig-fields/manual-05.pdf",
+    "category": "sig-fields",
+    "source": "handwritten",
+    "signers": [
+      {
+        "role": "EMITENTE"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [72.0, 498.0, 282.0, 498.0],
+        "rect": [72, 500.0, 282, 544.0],
+        "field": "signature1"
+      }
+    ],
+    "rubrics": false,
+    "notes": "Hand-written PDF objects (no generator library): Helvetica text, stroked lines and empty /Sig widgets with empty appearance streams; 'Visto' underscore line is a decoy."
+  },
+  {
+    "file": "sig-fields/termo-campo-06.pdf",
+    "category": "sig-fields",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Lucas José Cardoso Moreira"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "rect": [72.0, 118.66, 292.0, 178.66],
+        "field": "CampoAssinaturaResponsavel"
+      }
+    ],
+    "rubrics": false,
+    "notes": "The only signer owns an empty /Sig field placed in a reserved box below the visible lines; both drawn lines are decoys."
+  },
+  {
+    "file": "no-anchor/declaracao-01.pdf",
+    "category": "no-anchor",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Larissa Carolina Moreira Souza"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "rect": [72.0, 72.0, 523.28, 523.3]
+      }
+    ],
+    "rubrics": false,
+    "notes": "No signature line at all; expected rect is the blank area after the last text on the last page (between body margins)."
+  },
+  {
+    "file": "no-anchor/declaracao-02.pdf",
+    "category": "no-anchor",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Cecília Carolina Rodrigues Barbosa"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "rect": [72.0, 72.0, 540.0, 218.87]
+      }
+    ],
+    "rubrics": false,
+    "notes": "No signature line at all; expected rect is the blank area after the last text on the last page (between body margins)."
+  },
+  {
+    "file": "no-anchor/declaracao-03.pdf",
+    "category": "no-anchor",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Marcelo Augusto Pinheiro Schmitt"
+      }
+    ],
+    "expected": [],
+    "rubrics": false,
+    "expectWarning": true,
+    "notes": "No signature line and the last page is filled down to the bottom margin: no confident placement."
+  },
+  {
+    "file": "no-anchor/declaracao-04.pdf",
+    "category": "no-anchor",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Otávio José Pereira Schmitt"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "rect": [72.0, 72.0, 540.0, 134.66]
+      }
+    ],
+    "rubrics": false,
+    "notes": "No signature line at all; expected rect is the blank area after the last text on the last page (between body margins)."
+  },
+  {
+    "file": "no-anchor/declaracao-05.pdf",
+    "category": "no-anchor",
+    "source": "chrome",
+    "signers": [
+      {
+        "name": "Maria Eduarda Vieira Carvalho"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "rect": [72.0, 72.0, 523.5, 434.54]
+      }
+    ],
+    "rubrics": false,
+    "notes": "No signature line at all; expected rect is the blank area after the last text on the last page (between body margins)."
+  },
+  {
+    "file": "no-anchor/declaracao-06.pdf",
+    "category": "no-anchor",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "name": "Maria Eduarda Rodrigues Araújo"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "rect": [72.1, 72.0, 539.4, 574.72]
+      }
+    ],
+    "rubrics": false,
+    "notes": "No signature line at all; expected rect is the blank area after the last text on the last page (between body margins)."
+  },
+  {
+    "file": "scanned/digitalizado-01.pdf",
+    "category": "scanned",
+    "source": "scan",
+    "signers": [
+      {
+        "name": "Isadora Eduarda de Barbosa Bittencourt"
+      }
+    ],
+    "expected": [],
+    "rubrics": false,
+    "expectWarning": true,
+    "notes": "Image-only scan covering every full page (noise + skew, no text layer): no geometry for placement. The page visibly ends with blank space, but it is part of the raster."
+  },
+  {
+    "file": "scanned/digitalizado-02.pdf",
+    "category": "scanned",
+    "source": "scan",
+    "signers": [
+      {
+        "name": "Thiago Oliveira Martins"
+      },
+      {
+        "name": "Luciana Pereira Oliveira"
+      }
+    ],
+    "expected": [],
+    "rubrics": false,
+    "expectWarning": true,
+    "notes": "Image-only scan covering every full page (noise + skew, no text layer): no geometry for placement. Signature lines exist only as pixels."
+  },
+  {
+    "file": "scanned/digitalizado-03.pdf",
+    "category": "scanned",
+    "source": "scan",
+    "signers": [
+      {
+        "name": "Pedro Eduardo de Barbosa Araújo"
+      },
+      {
+        "name": "Juliana Carolina Almeida Nascimento"
+      }
+    ],
+    "expected": [],
+    "rubrics": false,
+    "expectWarning": true,
+    "notes": "Image-only scan covering every full page (noise + skew, no text layer): no geometry for placement. Signature lines exist only as pixels."
+  },
+  {
+    "file": "scanned/digitalizado-04.pdf",
+    "category": "scanned",
+    "source": "scan",
+    "signers": [
+      {
+        "name": "Maria Carolina Martins Tavares"
+      },
+      {
+        "name": "Simone Ferreira Rodrigues"
+      }
+    ],
+    "expected": [],
+    "rubrics": false,
+    "expectWarning": true,
+    "notes": "Image-only scan covering every full page (noise + skew, no text layer): no geometry for placement. Signature lines exist only as pixels."
+  },
+  {
+    "file": "scanned/digitalizado-05.pdf",
+    "category": "scanned",
+    "source": "scan",
+    "signers": [
+      {
+        "name": "Débora Eduarda Bittencourt Tavares"
+      }
+    ],
+    "expected": [],
+    "rubrics": false,
+    "expectWarning": true,
+    "notes": "Image-only scan covering every full page (noise + skew, no text layer): no geometry for placement. The page visibly ends with blank space, but it is part of the raster."
+  },
+  {
+    "file": "scanned/recorte-01.pdf",
+    "category": "scanned",
+    "source": "scan",
+    "signers": [
+      {
+        "name": "Isadora Carolina Rocha Rodrigues"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "rect": [65.6, 72, 528.8, 583.89]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Image-only page(s); the last page holds the scanned content band as 1 image strip(s) on a white page, so the blank area below the images is found by geometry."
+  },
+  {
+    "file": "scanned/recorte-02.pdf",
+    "category": "scanned",
+    "source": "scan",
+    "signers": [
+      {
+        "name": "Isadora Vitória Ferreira Vieira"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "rect": [64.8, 72, 546.3, 529.5]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Image-only page(s); the last page holds the scanned content band as 3 image strip(s) on a white page, so the blank area below the images is found by geometry."
+  },
+  {
+    "file": "scanned/recorte-03.pdf",
+    "category": "scanned",
+    "source": "scan",
+    "signers": [
+      {
+        "name": "Fernanda Vitória de Vieira Fontana"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "rect": [66.24, 72, 527.76, 349.89]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Image-only page(s); the last page holds the scanned content band as 1 image strip(s) on a white page, so the blank area below the images is found by geometry."
+  },
+  {
+    "file": "scanned/recorte-04.pdf",
+    "category": "scanned",
+    "source": "scan",
+    "signers": [
+      {
+        "name": "Rodrigo Gabriel Fontana Pereira"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "rect": [64.38, 72, 546.35, 143.93]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Image-only page(s); the last page holds the scanned content band as 4 image strip(s) on a white page, so the blank area below the images is found by geometry."
+  },
+  {
+    "file": "mixed/contrato-anexo-digitalizado-01.pdf",
+    "category": "mixed",
+    "source": "reportlab",
+    "signers": [
+      {
+        "name": "Jacarandá Tecnologia ME"
+      },
+      {
+        "document": "10143251619"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 0,
+        "line": [320.46, 206.99, 500.46, 206.99],
+        "rect": [320.46, 206.99, 500.46, 248.29]
+      },
+      {
+        "signer": 1,
+        "page": 0,
+        "line": [94.82, 206.99, 274.82, 206.99],
+        "rect": [94.82, 206.99, 274.82, 248.29]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Digital contract pages followed by a scanned (image-only) annex page; signatures belong on the digital signature lines."
+  },
+  {
+    "file": "mixed/contrato-anexo-digitalizado-02.pdf",
+    "category": "mixed",
+    "source": "chrome",
+    "signers": [{}, {}],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [95.25, 335.25, 275.25, 336.0],
+        "rect": [95.25, 336.0, 275.25, 377.48]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [336.75, 335.25, 516.75, 336.0],
+        "rect": [336.75, 336.0, 516.75, 377.48]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Digital contract pages followed by a scanned (image-only) annex page; signatures belong on the digital signature lines. Signers carry no identifying data: expected order is document order."
+  },
+  {
+    "file": "mixed/contrato-anexo-digitalizado-03.pdf",
+    "category": "mixed",
+    "source": "libreoffice",
+    "signers": [
+      {
+        "document": "96.858.461/0001-79"
+      },
+      {
+        "document": "631.324.788-49"
+      }
+    ],
+    "expected": [
+      {
+        "signer": 0,
+        "page": 1,
+        "line": [338.8, 387.42, 496.3, 388.92],
+        "rect": [338.8, 388.92, 496.3, 439.02]
+      },
+      {
+        "signer": 1,
+        "page": 1,
+        "line": [99.2, 387.42, 256.7, 388.92],
+        "rect": [99.2, 388.92, 256.7, 439.02]
+      }
+    ],
+    "rubrics": false,
+    "notes": "Digital contract pages followed by a scanned (image-only) annex page; signatures belong on the digital signature lines."
+  }
+]

@@ -1,9 +1,10 @@
 import * as ts from "typescript";
 import type { Check, CheckContext } from "../model";
-import { allowedEffectProvideSites, nodeBoundaryModules, promiseBoundaryModules } from "../config";
+import { allowedEffectProvideSites, nodeBoundaryModules } from "../config";
+import { hasDirectiveFor } from "../directives";
 
 const librarySourcePathPattern =
-  /^(?:core|shared|signers|formats|validators)\/[^/]+\/src\/(?!__tests__\/).+\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
+  /^packages\/[^/]+\/src\/(?!__tests__\/).+\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
 const effectCallLines = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
 const forbiddenEffectLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
 const dynamicImportLines = new WeakMap<ts.SourceFile, ReadonlySet<number>>();
@@ -123,19 +124,8 @@ const hasDirectNodeOrPlatformImport = (context: CheckContext): boolean =>
   !nodeBoundaryModules.includes(context.path) &&
   getDirectNodeImportLines(context.sourceFile).has(context.lineNumber - 1);
 
-const hasLocalEffectRunBoundary = (context: CheckContext): boolean => {
-  if (
-    !context.path.startsWith("formats/react/src/") &&
-    !context.path.startsWith("apps/docs/") &&
-    !promiseBoundaryModules.includes(context.path)
-  ) {
-    return false;
-  }
-  const current = context.rawLine;
-  const previous = context.rawLines[context.lineNumber - 2] ?? "";
-  const boundaryPattern = /\/\/\s*effect-boundary:\s*\S[\s\S]*\[allow-run:\s*[^\]]+\]/;
-  return boundaryPattern.test(current) || boundaryPattern.test(previous);
-};
+const hasLocalEffectRunBoundary = (context: CheckContext): boolean =>
+  hasDirectiveFor(context.sourceFile, context.path, "run", context.lineNumber - 1);
 
 const effectMethodCallOnLine = (
   context: CheckContext,
@@ -175,6 +165,10 @@ const getNamedEffectEscapeLines = (sourceFile: ts.SourceFile): ReadonlySet<numbe
           "runPromise",
           "runFork",
           "runCallback",
+          "runSyncWith",
+          "runPromiseWith",
+          "runForkWith",
+          "runCallbackWith",
           "decodeUnknownSync",
           "decodeSync",
           "decodeUnknownPromise",
@@ -219,6 +213,12 @@ const hasEscapedEffectBoundary = (context: CheckContext): boolean =>
     "runPromiseExit",
     "runForkExit",
     "runCallbackExit",
+    "runSyncWith",
+    "runPromiseWith",
+    "runForkWith",
+    "runCallbackWith",
+    "runSyncExitWith",
+    "runPromiseExitWith",
   ]) ||
     effectMethodCallOnLine(context, "Schema", [
       "decodeSync",
@@ -234,11 +234,8 @@ const hasEscapedEffectBoundary = (context: CheckContext): boolean =>
 const hasLegacyEffectServiceApi = (line: string): boolean =>
   /\b(?:Context\.(?:Reference|Tag|GenericTag)|Effect\.(?:Tag|Service))\s*[<(]/.test(line);
 
-const hasLocalEffectBoundary = (context: CheckContext): boolean => {
-  const previous = context.rawLines[context.lineNumber - 2] ?? "";
-  const boundaryPattern = /\/\/\s*effect-boundary:\s*\S[\s\S]*\[allow-provide:\s*[^\]]+\]/;
-  return boundaryPattern.test(previous);
-};
+const hasLocalEffectBoundary = (context: CheckContext): boolean =>
+  hasDirectiveFor(context.sourceFile, context.path, "provide", context.lineNumber - 1);
 
 const hasEffectProvideCall = (context: CheckContext): boolean =>
   effectMethodCallOnLine(context, "Effect", [

@@ -1,0 +1,53 @@
+---
+title: Otimizar PDFs
+description: "Reduza o tamanho de um PDF com uma reescrita sem perdas, recompressão de JPEG opcional e limpeza de metadados."
+---
+
+A otimização reescreve o PDF inteiro para reduzir o tamanho. Ela decodifica uma vez os fluxos Flate e não comprimidos, recomprime cada um com o zlib próprio do motor apenas quando o resultado fica menor, elimina fluxos e objetos idênticos, remove objetos inalcançáveis e grava fluxos de objetos com uma tabela de referências cruzadas em fluxo.
+
+No navegador, chame `LocalClient.optimizePdf(revision, options)`. O resultado é uma nova revisão com as estatísticas da otimização:
+
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+import { Effect } from "effect";
+
+const shrink = (revision: RevisionRef) =>
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const { revision: optimized, stats } = yield* client.optimizePdf(revision, {
+      jpegQuality: 75,
+      maxImageDpi: 150,
+      sanitize: { info: true, xmpMetadata: true, javascript: true },
+    });
+    return { optimized, saved: stats.inputBytes - stats.outputBytes };
+  });
+```
+
+## Opções [#options]
+
+| Opção | Efeito |
+| --- | --- |
+| `jpegQuality` | Inteiro de 1 a 100. Recomprime JPEGs de 8 bits em tons de cinza e YCbCr. |
+| `maxImageDpi` | Reduz imagens cuja resolução efetiva na página passa desse valor. Sem `jpegQuality`, a qualidade é estimada da tabela de quantização original, com teto 85. |
+| `sanitize` | Chaves independentes para remover o dicionário Info, metadados XMP, PieceInfo, miniaturas, JavaScript e arquivos incorporados. |
+| `invalidateSignatures` | Permite reescrever um PDF assinado, o que invalida as assinaturas. |
+
+Toda limpeza é opcional. Um JPEG só é substituído quando o novo fluxo fica menor que o original; imagens com máscara e JPEGs com transformações de cor não suportadas são preservados. Dados DCT, JPX, JBIG2 e CCITT sem `jpegQuality` são copiados sem recodificação.
+
+<Callout type="warn" title="PDFs assinados e criptografados">
+  Como a otimização reescreve o arquivo, um PDF assinado falha com `pdfCore.SIGNED_PDF`. Passe `invalidateSignatures: true` apenas se você aceita perder as assinaturas. PDFs criptografados falham com `pdfCore.ENCRYPTED_PDF` em vez de serem corrompidos.
+</Callout>
+
+## Dividir e transformar páginas [#transform]
+
+O mesmo worker aplica operações de página. `transformPdf(revision, steps)` executa os passos em ordem: `select`, `delete`, `reorder`, `rotate`, `crop`, `flatten` e `insertBlank`. `splitPdf(revision, plan)` divide em documentos independentes a cada N páginas (`everyPages`), por intervalos (`ranges`) ou por tamanho máximo (`maxBytes`):
+
+```ts
+const pieces = yield* client.splitPdf(revision, { kind: "everyPages", pages: 10 });
+const turned = yield* client.transformPdf(revision, [
+  { op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] },
+]);
+```
+
+`splitPdf` retorna `{ revisions, overBudget }`: `overBudget` lista os índices das revisões que ficaram acima do limite de bytes, o que acontece quando uma única página já é maior que o limite. Libere os handles retornados com `releaseDocument` quando não precisar mais deles.

@@ -1,0 +1,18 @@
+[package]
+name = "signature-kit-zip"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency deterministic ZIP writer and anti-zip-bomb reader for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["zip", "archive", "deflate", "wasm"]
+categories = ["compression", "encoding", "parser-implementations", "wasm"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+signature-kit-flate = { path = "../flate" }
+
+[lints]
+workspace = true

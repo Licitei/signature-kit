@@ -1,0 +1,46 @@
+---
+title: SignatureKit 2.0 no navegador
+date: 2026-12-07T12:00:00.000Z
+packages:
+  "@signature-kit/engine":
+    version: 2.0.0-alpha.1
+  "@signature-kit/browser":
+    version: 2.0.0-alpha.1
+cover:
+  kind: states
+  caption: Do documento ao PDF assinado, sem sair do navegador
+  states:
+    - Compor
+    - Revisar
+    - Assinar
+    - Exportar
+  code: 'client.preparePdf(revision, { policy: "icpBrasilAdRbV11" })'
+---
+
+## SignatureKit 2.0 no navegador
+
+A 2.0 reconstrói o SignatureKit em torno de um runtime local. Os pacotes da 1.x saem de cena e dão lugar a dois: `@signature-kit/engine`, com o contrato RPC, os serviços e o motor de PDF em WebAssembly, e `@signature-kit/browser`, com o worker, o cliente e o visualizador. Esta é uma versão alfa: a API ainda pode mudar antes da 2.0 estável, e não há compatibilidade com a 1.x.
+
+### Runtime local em um worker
+
+Um worker dedicado guarda as revisões dos documentos e responde à página por RPC tipado, com versão de protocolo conferida na abertura. Depois que o worker e o WebAssembly carregam, abrir, inspecionar, renderizar e assinar PDFs funciona sem rede. O visualizador desenha páginas em canvas com `paintPage`, sem pdf.js.
+
+### A1 com chave não extraível
+
+O `.pfx` e a senha chegam ao worker como `Redacted`. A chave privada é importada no WebCrypto como chave não extraível e nunca volta para a página. A assinatura é preparada, revisada sobre a prévia e só então confirmada, com verificação do PDF assinado antes da exportação. As políticas são CAdES detached e ICP-Brasil AD-RB, gravada como PAdES com SubFilter `ETSI.CAdES.detached`.
+
+### Composição, papel timbrado e selo
+
+PDFs podem ser gerados a partir de uma árvore de componentes tipados, com fontes embutidas. Cinco modelos de papel timbrado partem dos dados da empresa, com CNPJ validado. O selo de assinatura vetorial mostra titular, documento, data e link de verificação, com CPF mascarado.
+
+### Ferramentas de PDF
+
+O worker otimiza PDFs com uma reescrita sem perdas e recompressão opcional de JPEG, divide documentos por páginas, intervalos ou tamanho, transforma páginas (selecionar, excluir, reordenar, girar, recortar, achatar e inserir em branco) e renderiza páginas em imagem. A assinatura também pode ser posicionada por um texto do documento.
+
+### Lotes
+
+Um lote prepara vários documentos com a mesma sessão A1, mostra as prévias para revisão e assina os itens confirmados em workers auxiliares, com orçamento de memória por lote e retomada opcional após recarregar a página.
+
+### API nativa do Effect
+
+Toda API pública retorna um `Effect` tipado, com serviços em `Context.Service` e `Layer`, erros com códigos estáveis em `LocalError` e `PdfCoreError`, e segredos em `Redacted`. Veja a [documentação](/docs) para começar.

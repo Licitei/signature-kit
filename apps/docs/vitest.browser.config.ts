@@ -2,30 +2,54 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import stylex from "@stylexjs/unplugin";
-import { mergeConfig } from "vitest/config";
+import tailwindcss from "@tailwindcss/vite";
+import { defineConfig } from "vitest/config";
 import { playwright } from "@vitest/browser-playwright";
-
-import baseBrowserConfig from "../../tooling/vitest/browser.config";
-import { feedbackBfcache } from "./foldkit/feedback-bfcache-command";
-import { feedbackBrowserServer } from "./foldkit/feedback-browser-server";
-import { homeBrowserServer } from "./foldkit/home-browser-server";
+import { contentPlugin } from "./ui/content-plugin";
 
 const docsRoot = path.dirname(fileURLToPath(import.meta.url));
 
-export default mergeConfig(baseBrowserConfig, {
+export default defineConfig({
+  cacheDir: "node_modules/.vite/signature-kit-docs-browser",
+  assetsInclude: ["**/*.p12"],
   plugins: [
+    contentPlugin(),
+    tailwindcss(),
     stylex.vite({
       useCSSLayers: true,
       runtimeInjection: false,
       dev: false,
       unstable_moduleResolution: { type: "commonJS", rootDir: docsRoot },
     }),
-    feedbackBrowserServer(docsRoot),
-    homeBrowserServer(),
   ],
+  optimizeDeps: {
+    entries: ["apps/docs/**/*.browser.test.*", "apps/docs/ui/compose-worker.ts"],
+    include: [
+      "posthog-js",
+      "@effect/platform-browser",
+      "@effect/platform-browser/BrowserRuntime",
+      "effect/persistence/KeyValueStore",
+      "@effect/platform-browser/BrowserWorkerRunner",
+      "effect/encoding",
+      "effect/rpc/RpcServer",
+      "effect/workers/WorkerRunner",
+    ],
+    exclude: ["@typeonce/effect-machine"],
+  },
   test: {
+    include: ["apps/docs/**/*.browser.test.*"],
+    setupFiles: [path.join(docsRoot, "ui/styles/fluid.css")],
+    teardownTimeout: 2000,
+    deps: {
+      optimizer: {
+        client: { enabled: false },
+        ssr: { enabled: false },
+      },
+    },
     browser: {
-      commands: { feedbackBfcache },
+      enabled: true,
+      headless: true,
+      instances: [{ browser: "chromium" }],
       provider: playwright({
         launchOptions: { channel: "chromium", ignoreDefaultArgs: ["--disable-back-forward-cache"] },
         contextOptions: { permissions: ["clipboard-read", "clipboard-write"] },
@@ -33,9 +57,9 @@ export default mergeConfig(baseBrowserConfig, {
     },
   },
   resolve: {
-    dedupe: ["react", "react-dom"],
     alias: {
       "@": docsRoot,
+      "posthog-js": path.join(docsRoot, "node_modules/posthog-js"),
     },
   },
 });

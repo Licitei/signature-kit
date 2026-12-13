@@ -1,0 +1,18 @@
+[package]
+name = "signature-kit-xml"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency pull-scanner XML parser and OPC package helper for SignatureKit"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["xml", "ooxml", "opc", "parser", "wasm"]
+categories = ["encoding", "parser-implementations", "wasm"]
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+signature-kit-zip = { path = "../zip" }
+
+[lints]
+workspace = true

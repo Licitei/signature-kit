@@ -1,0 +1,422 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { Effect, Layer, Redacted, Schema } from "effect";
+import { Digest, Signature } from "effect/crypto";
+import { Hex } from "effect/encoding";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { makeDetachedSigner } from "../src/cms/detached.js";
+import { IcpBrasilPadesPolicy } from "../src/cms/icp-brasil.js";
+import {
+  A1Sessions,
+  Documents,
+  localRuntimeLayer,
+  pdfEngineLayer,
+  webCryptoLayer,
+} from "../src/engine.js";
+import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
+import { recordSpans } from "../../../tooling/testing/tracing.js";
+import { reportPolicy } from "../src/verification-evidence.js";
+import { Codecs } from "../src/wasm/codecs.js";
+import type { PdfCoreRevisionChanges } from "../src/wasm/config.js";
+import {
+  DocumentValidation,
+  ValidationReport,
+  decodeValidationReport,
+  documentValidationLayer,
+  encodeValidationReport,
+  icpBrasilTrustStoreLayer,
+  signedRevision,
+  trustStoreLayer,
+  validateDocument,
+} from "../src/document-validation.js";
+import type {
+  TrustStore,
+  TrustStoreSource,
+  ValidationOptions,
+} from "../src/document-validation.js";
+import { existingField, trustAt } from "../../../tooling/testing/cosign.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
+
+const fixturePath = (name: string) =>
+  new URL(`../../../tooling/testing/fixtures/${name}`, import.meta.url);
+const fixture = (name: string) =>
+  Effect.promise(async () => new Uint8Array(await readFile(fixturePath(name))));
+const readFixture = async (name: string) => new Uint8Array(await readFile(fixturePath(name)));
+
+const anchor = (id: string, der: Uint8Array): TrustStoreSource["anchors"][number] => ({
+  id,
+  name: id,
+  kind: "custom",
+  certificate: Buffer.from(der).toString("base64"),
+  sha256: createHash("sha256").update(der).digest("hex"),
+  notAfter: "2036-11-22T00:00:00.000Z",
+});
+
+const runtime = Layer.mergeAll(
+  pdfEngineLayer.pipe(
+    Layer.provideMerge(
+      localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
+    ),
+    Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  ),
+);
+
+const withStore = (store: Layer.Layer<TrustStore>) =>
+  documentValidationLayer.pipe(Layer.provideMerge(Layer.merge(runtime, store)));
+
+const customStore = (root: Uint8Array) =>
+  trustStoreLayer({
+    id: "test",
+    version: "1",
+    source: "fixtures",
+    retrievedAt: "2026-12-08",
+    anchors: [anchor("test-root", root)],
+  }).pipe(Layer.provide(webCryptoLayer));
+
+const root = await readFixture("cosign/root.der");
+const forged = await readFixture("cosign/forged-root.der");
+const offline: ValidationOptions = { mode: "offline", at: trustAt };
+
+describe("validateDocument", () => {
+  it.effect("reports both signatures of a co-signed contract", () =>
+    Effect.gen(function* () {
+      const report = yield* validateDocument(yield* fixture("cosign/cosigned.pdf"), offline);
+      expect(report.format).toBe("signature-kit/validation-report");
+      expect(report.signatures).toHaveLength(2);
+      expect(report.signatures.map(({ integrity }) => integrity.status)).toEqual([
+        "intact",
+        "intact",
+      ]);
+      expect(report.signatures.map(({ trust }) => trust.status)).toEqual(["trusted", "trusted"]);
+      expect(report.signatures[0]?.coverage.kind).toBe("earlierRevision");
+      expect(report.signatures[1]?.coverage.kind).toBe("wholeDocument");
+      expect(report.signatures[0]?.signer?.document).toMatchObject({
+        kind: "cpf",
+        masked: "***.000.000-**",
+      });
+      expect(report.verdict.status).not.toBe("invalid");
+      expect(report.verdict.status).not.toBe("valid");
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.effect("does not trust the chain without its anchor", () =>
+    Effect.gen(function* () {
+      const report = yield* validateDocument(yield* fixture("cosign/cosigned.pdf"), offline);
+      expect(report.verdict.status).toBe("indeterminate");
+      expect(report.signatures[0]?.verdict.subIndication).toBe("NO_CERTIFICATE_CHAIN_FOUND");
+      expect(report.signatures[0]?.legalLevel).toBe("simple");
+    }).pipe(
+      Effect.provide(withStore(icpBrasilTrustStoreLayer.pipe(Layer.provide(webCryptoLayer)))),
+    ),
+  );
+
+  it.effect("rejects a forged anchor with the trusted root name", () =>
+    Effect.gen(function* () {
+      const report = yield* validateDocument(yield* fixture("cosign/cosigned.pdf"), offline);
+      expect(report.verdict.status).toBe("invalid");
+      expect(report.signatures[0]?.verdict.reason).toBe("forgedTrustAnchor");
+    }).pipe(Effect.provide(withStore(customStore(forged)))),
+  );
+
+  it.effect.each([
+    ["integrity-failure.pdf", "invalid"],
+    ["page-changed.pdf", "invalid"],
+    ["unknown.pdf", "invalid"],
+  ])("classifies %s as %s", ([file, status]) =>
+    Effect.gen(function* () {
+      const report = yield* validateDocument(yield* fixture(`cosign/${file}`), offline);
+      expect(report.verdict.status).toBe(status);
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.effect("never reports hostile bytes as valid", () =>
+    Effect.gen(function* () {
+      const source = yield* fixture("cosign/cosigned.pdf");
+      const text = new TextDecoder("latin1").decode(source);
+      const hidden = new TextEncoder().encode(
+        `${text}\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n0\n%%EOF\n`,
+      );
+      const samples = [
+        new Uint8Array(),
+        new TextEncoder().encode("%PDF-1.7\n%%EOF"),
+        source.slice(0, source.byteLength >> 1),
+        hidden,
+        ...Array.from({ length: 12 }, (_, index) => {
+          const copy = source.slice();
+          const at = Math.floor(((index + 1) * copy.byteLength) / 13);
+          copy[at] = (copy[at] ?? 0) ^ 0x20;
+          return copy;
+        }),
+      ];
+      const statuses = yield* Effect.forEach(samples, (sample) =>
+        validateDocument(sample, offline).pipe(Effect.map(({ verdict }) => verdict.status)),
+      );
+      expect(statuses.filter((status) => status === "valid")).toEqual([]);
+      expect(statuses[3]).toBe("invalid");
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.effect("round-trips the report through JSON and extracts the signed revision", () =>
+    Effect.gen(function* () {
+      const pdf = yield* fixture("cosign/cosigned.pdf");
+      const report = yield* validateDocument(pdf, offline);
+      const json = yield* encodeValidationReport(report);
+      expect(yield* decodeValidationReport(json)).toEqual(report);
+      expect(yield* encodeValidationReport(yield* decodeValidationReport(json))).toBe(json);
+      expect(Schema.is(ValidationReport)(report)).toBe(true);
+      const first = yield* signedRevision(pdf, report, 0);
+      expect(first.byteLength).toBe(report.signatures[0]?.coverage.revisionEnd);
+      expect(yield* Effect.flip(signedRevision(pdf.slice(1), report, 0))).toMatchObject({
+        code: "documentMismatch",
+      });
+    }).pipe(Effect.provide(withStore(customStore(root)))),
+  );
+
+  it.live("verifies ICP-Brasil AD-RB SigPolicyHash before reporting policy conformance", () =>
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const a1 = yield* A1Sessions;
+      const pdf = yield* PdfSignatures;
+      const codecs = yield* Codecs;
+      const digest = yield* Digest.Digest;
+      const signature = yield* Signature.Signature;
+      const pfxBytes = yield* fixture("validation/signer.p12");
+      const source = yield* documents.open(yield* fixture("cosign/sent.pdf"));
+      const session = yield* a1.open({
+        pfx: Redacted.make(pfxBytes),
+        password: Redacted.make("changeit"),
+      });
+      const prepared = yield* pdf.prepare(source, {
+        ...existingField(session, "Contratante"),
+        policy: "icpBrasilAdRbV11",
+      });
+      const signed = (yield* pdf.confirm(prepared.preparationId)).signedRevision;
+      const validBytes = yield* documents.read(signed);
+      const validReport = yield* validateDocument(validBytes, offline);
+      const validation = yield* DocumentValidation;
+      const { exit, spans } = yield* recordSpans(validation.validate(signed, offline));
+      const storedReport = yield* exit;
+      expect(storedReport.document).toEqual(validReport.document);
+      expect(storedReport.document.sha256).toBe(yield* documents.digest(signed));
+      expect(spans.filter(({ name }) => name === "local.crypto.documentDigest")).toHaveLength(1);
+      expect(validReport.signatures[0]?.integrity.status).toBe("intact");
+      expect(validReport.signatures[0]?.policy).toEqual({
+        oid: IcpBrasilPadesPolicy.adRbV11.policyOid,
+        family: "PAdES",
+        kind: "AD-RB",
+        version: "1.1",
+      });
+      expect(validReport.signatures[0]?.issues.map(({ code }) => code)).not.toContain(
+        "noSignaturePolicy",
+      );
+
+      const byteRange = validReport.signatures[0]?.integrity.byteRange;
+      if (byteRange === undefined) return yield* Effect.die("Missing signature ByteRange.");
+      const [start, firstLen, secondStart, secondLen] = byteRange;
+      const signedPayload = new Uint8Array(firstLen + secondLen);
+      signedPayload.set(validBytes.subarray(start, start + firstLen), 0);
+      signedPayload.set(validBytes.subarray(secondStart, secondStart + secondLen), firstLen);
+      const messageDigest = yield* digest.digest(Digest.sha256, signedPayload);
+      const opened = yield* codecs.pkcs12(pfxBytes, Redacted.make("changeit"));
+      const privateKey = yield* Effect.promise(() =>
+        crypto.subtle.importKey(
+          "pkcs8",
+          new Uint8Array(opened.privateKey),
+          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+          false,
+          ["sign"],
+        ),
+      );
+      const detachedSigner = yield* makeDetachedSigner(
+        {
+          certificateDer: opened.certificate,
+          chainDer: opened.chain,
+          hashAlgorithm: "sha256",
+        },
+        signature,
+        codecs,
+      );
+      const detached = yield* detachedSigner({
+        messageDigest,
+        icpBrasil: {
+          ...IcpBrasilPadesPolicy.adRbV11,
+          policyHash: new Uint8Array(32).fill(0x55),
+        },
+      });
+      const tamperedCms = yield* detached.sign((data) =>
+        Effect.promise(
+          async () =>
+            new Uint8Array(
+              await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, new Uint8Array(data)),
+            ),
+        ),
+      );
+      const tamperedBytes = new Uint8Array(validBytes);
+      const hexCapacity = secondStart - firstLen - 2;
+      const paddedHex = Hex.encode(tamperedCms).padEnd(hexCapacity, "0");
+      tamperedBytes.set(
+        Uint8Array.from(paddedHex, (char) => char.charCodeAt(0) & 0xff),
+        firstLen + 1,
+      );
+      const tamperedReport = yield* validateDocument(tamperedBytes, offline);
+      expect(tamperedReport.signatures[0]?.integrity.status).toBe("intact");
+      expect(tamperedReport.signatures[0]?.policy).toBeUndefined();
+      expect(tamperedReport.signatures[0]?.issues.map(({ code }) => code)).toContain(
+        "noSignaturePolicy",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          pdfSignaturesLayer.pipe(Layer.provideMerge(runtime)),
+          withStore(customStore(root)),
+        ),
+      ),
+    ),
+  );
+});
+
+describe("reportPolicy", () => {
+  const ref = (number: number) => ({ number, generation: 0 });
+  const policy = {
+    byteRange: [0, 10, 20, 30] satisfies [number, number, number, number],
+    fieldName: "Contratante",
+    fieldLocks: [],
+  };
+  const changes = (
+    entries: ReadonlyArray<{
+      readonly kind: PdfCoreRevisionChanges["changes"][number]["kind"];
+      readonly change: "added" | "modified" | "removed";
+      readonly fieldNames: ReadonlyArray<string>;
+    }>,
+  ): PdfCoreRevisionChanges => ({
+    fromRevisionIndex: 1,
+    changes: entries.map((entry, index) => ({ ...entry, ref: ref(index + 10), revisionEnd: 900 })),
+    policies: [],
+    pageContentChanged: false,
+  });
+  const fields = ["Contratante", "Contratada"];
+
+  it("permits a verified document timestamp revision that only adds its own field", () => {
+    const classified = reportPolicy(
+      { ...policy, docMdp: 1 },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "modified", fieldNames: [] },
+        { kind: "widgetAppearance", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "acroForm", change: "modified", fieldNames: [] },
+        { kind: "dss", change: "added", fieldNames: [] },
+      ]),
+      fields,
+      [{ revisionEnd: 900, fieldName: "Timestamp" }],
+    );
+    expect(classified?.violations).toEqual([]);
+  });
+
+  it("rejects an unverified document timestamp revision under P=1", () => {
+    const classified = reportPolicy(
+      { ...policy, docMdp: 1 },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "acroForm", change: "modified", fieldNames: [] },
+      ]),
+      fields,
+      [],
+    );
+    expect(classified?.violations.map(({ kind }) => kind)).toEqual([
+      "docTimeStamp",
+      "signatureField",
+      "acroForm",
+    ]);
+  });
+
+  it("rejects an approval signature piggybacked into a verified document timestamp revision", () => {
+    const classified = reportPolicy(
+      { ...policy, docMdp: 1 },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signature", change: "added", fieldNames: ["Piggybacked"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Piggybacked"] },
+        { kind: "widgetAppearance", change: "added", fieldNames: ["Piggybacked"] },
+        { kind: "acroForm", change: "modified", fieldNames: [] },
+      ]),
+      fields,
+      [{ revisionEnd: 900, fieldName: "Timestamp" }],
+    );
+    expect(classified?.violations.map(({ kind }) => kind)).toEqual([
+      "signature",
+      "signatureField",
+      "widgetAppearance",
+      "acroForm",
+    ]);
+    const fieldLocked = reportPolicy(
+      {
+        ...policy,
+        docMdp: 2,
+        fieldLocks: [{ action: "Include", fields: ["Contratada"] }],
+      },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signature", change: "added", fieldNames: ["Contratada"] },
+        { kind: "signatureField", change: "modified", fieldNames: ["Contratada"] },
+      ]),
+      fields,
+      [{ revisionEnd: 900, fieldName: "Timestamp" }],
+    );
+    expect(fieldLocked?.violations.map(({ kind }) => kind)).toEqual([
+      "signature",
+      "signatureField",
+    ]);
+  });
+
+  it("rejects a timestamp revision that also rewrites an existing signature widget", () => {
+    const classified = reportPolicy(
+      { ...policy, docMdp: 1 },
+      changes([
+        { kind: "docTimeStamp", change: "added", fieldNames: ["Timestamp"] },
+        { kind: "signatureField", change: "modified", fieldNames: ["Contratante"] },
+        { kind: "widgetAppearance", change: "modified", fieldNames: ["Contratante"] },
+      ]),
+      fields,
+      [{ revisionEnd: 900, fieldName: "Timestamp" }],
+    );
+    expect(classified?.violations.map(({ kind }) => kind)).toEqual([
+      "signatureField",
+      "widgetAppearance",
+    ]);
+  });
+
+  it("lets a later signature fill only its own field under P=2", () => {
+    const own = reportPolicy(
+      { ...policy, docMdp: 2 },
+      changes([
+        { kind: "signature", change: "added", fieldNames: ["Contratada"] },
+        { kind: "signatureField", change: "modified", fieldNames: ["Contratada"] },
+        { kind: "widgetAppearance", change: "modified", fieldNames: ["Contratada"] },
+        { kind: "acroForm", change: "modified", fieldNames: [] },
+      ]),
+      fields,
+    );
+    expect(own?.violations).toEqual([]);
+    const other = reportPolicy(
+      { ...policy, docMdp: 2 },
+      changes([
+        { kind: "signature", change: "added", fieldNames: ["Contratada"] },
+        { kind: "widgetAppearance", change: "modified", fieldNames: ["Contratante"] },
+      ]),
+      fields,
+    );
+    expect(other?.violations.map(({ fieldNames }) => fieldNames)).toEqual([["Contratante"]]);
+    const repainted = reportPolicy(
+      { ...policy, docMdp: 2 },
+      changes([{ kind: "widgetAppearance", change: "modified", fieldNames: ["Contratante"] }]),
+      fields,
+    );
+    expect(repainted?.violations).toHaveLength(1);
+  });
+});

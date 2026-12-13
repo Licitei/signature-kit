@@ -1,59 +1,79 @@
 ---
 title: Instalação
-description: "Instale o runtime e o signer A1, configure a layer Signatures e adicione os pacotes de XML e PDF quando precisar."
+description: "Instale os pacotes da 2.0, registre o worker e abra o primeiro documento no navegador."
 ---
 
-Você vai instalar o runtime, carregar um certificado A1 e preparar a layer que os pacotes de formato consomem. Adicionar XML, PDF ou provedores depois não muda o contrato da sua aplicação.
+O SignatureKit 2.0 é publicado como dois pacotes: `@signature-kit/engine` com o contrato e o motor, e `@signature-kit/browser` com o worker e o cliente da página. As APIs retornam Effects, então você também instala o `effect`.
 
 <Steps>
   <Step title="Instale os pacotes">
-    Comece pelo runtime `@signature-kit/signatures`, pelo signer `@signature-kit/a1` e pelo `effect`.
 
-    ```package-install
-    @signature-kit/signatures @signature-kit/a1 effect
-    ```
+```sh
+bun add @signature-kit/browser @signature-kit/engine effect
+```
+
   </Step>
+  <Step title="Crie o cliente local">
 
-  <Step title="Forneça a layer Signatures">
-    O `a1SignaturesLayer` recebe os bytes do `.pfx` e a senha em `Redacted`, abre o PKCS#12 e fornece o serviço `Signatures`.
+O cliente recebe uma função que cria o worker. Com o Vite, importe a entrada do worker com o sufixo `?worker`:
 
-    ```ts title="signature-kit.ts"
-    import { a1SignaturesLayer } from "@signature-kit/a1/signer"
-    import { Redacted } from "effect"
+```ts
+import LocalWorker from "@signature-kit/browser/worker?worker";
+import { localClientLayer } from "@signature-kit/browser/client";
 
-    export const layer = a1SignaturesLayer({
-      pfx,                                          // Uint8Array com os bytes do .pfx/.p12
-      password: Redacted.make(process.env.A1_PASSWORD ?? ""),
-    })
-    ```
+export const runtime = localClientLayer(() => new LocalWorker());
+```
 
-    <Callout type="info">
-      A senha é um `Redacted.Redacted<string>`. Envolva-a com `Redacted.make(...)` para que o segredo não apareça em logs.
-    </Callout>
   </Step>
+  <Step title="Abra e exporte um documento">
 
-  <Step title="Adicione XML e PDF">
-    Os dois formatos usam a mesma layer. O XML também exige o `xmlRuntimeLayer`. O PDF exige a layer do motor `PdfCore`: `pdfCoreFileLayer` no Node e no Bun (com os serviços de arquivo de `@effect/platform-node`) ou `pdfCoreBrowserLayer` no navegador.
+```ts
+import { LocalClient } from "@signature-kit/browser/client";
+import { Effect } from "effect";
+import { runtime } from "./runtime";
 
-    ```package-install
-    @signature-kit/xml @signature-kit/pdf @signature-kit/pdf-core @effect/platform-node
-    ```
+declare const bytes: Uint8Array;
 
-    O [primeiro uso](/docs/get-started/quickstart) mostra como assinar bytes, XML e PDF com essas layers.
+const readBack = (bytes: Uint8Array) =>
+  Effect.gen(function* () {
+    const client = yield* LocalClient;
+    const { handle } = yield* client.openDocument(bytes);
+    return yield* client
+      .exportDocument(handle)
+      .pipe(Effect.ensuring(client.releaseDocument(handle).pipe(Effect.ignore)));
+  });
+
+const pdf = await Effect.runPromise(readBack(bytes).pipe(Effect.provide(runtime)));
+```
+
   </Step>
 </Steps>
 
-## Erros que você pode encontrar
+## Ciclo de vida do worker [#lifecycle]
 
-Toda falha chega como um `SignatureKitError` tipado no canal de erro. Os mais comuns ao carregar o certificado:
+O cliente confere a versão do protocolo quando a layer inicia. Mantenha a layer aberta enquanto você precisar dos handles de documento e da sessão A1: ao fechar o escopo, o cliente espera as chamadas em andamento dentro do prazo de cada uma e encerra o worker. Cada chamada tem prazo padrão de 30 segundos, configurável com um `Duration` do Effect:
 
-- [`signature-kit.WRONG_PASSWORD`](/docs/signing/errors#error-catalog): senha do certificado incorreta.
-- [`signature-kit.NO_PRIVATE_KEY`](/docs/signing/errors#error-catalog): o arquivo não contém uma chave privada.
-- [`signature-kit.INVALID_FORMAT`](/docs/signing/errors#error-catalog): o arquivo não é um certificado PKCS#12 (`.pfx`/`.p12`).
+```ts
+const runtime = localClientLayer(() => new LocalWorker(), { requestTimeout: "1 minute" });
+```
 
-## Próximos passos
+`prewarm()` aquece o motor de PDF e os auxiliares de assinatura antes do primeiro documento. Para fazer isso no tempo ocioso do navegador, passe `{ prewarmOnIdle: true }`: o cliente agenda um único `requestIdleCallback` e o cancela se o runtime fechar antes.
 
-<Cards>
-  <Card title="Primeiro uso" href="/docs/get-started/quickstart">Assine e verifique bytes, XML e PDF em um programa Effect.</Card>
-  <Card title="A camada de assinatura" href="/docs/signing/signers">O `SignerAdapter`, por onde entra o poder de assinar.</Card>
-</Cards>
+## Bundlers [#bundlers]
+
+No Vite, use `worker.format: "es"` no build de produção para manter as fontes embutidas da composição em um módulo carregado sob demanda. O Vite reescreve o `new URL("./signature-kit.wasm", import.meta.url)` do motor para o asset emitido, inclusive dentro do worker.
+
+Páginas que só assinam podem usar `@signature-kit/browser/signing-worker`, uma entrada menor que usa `signature-kit-signing.wasm` e `codecs.wasm`. Ela responde `operationUnavailable` para composição, renderização, otimização, transformação, divisão, verificação e comparação.
+
+```ts
+import SigningWorker from "@signature-kit/browser/signing-worker?worker";
+import { localClientLayer } from "@signature-kit/browser/client";
+
+const runtime = localClientLayer(() => new SigningWorker());
+```
+
+<Callout type="info" title="Sem servidor">
+  Para uso offline, hospede e mantenha em cache o worker e os arquivos estáticos usados pela aplicação. O motor completo usa `signature-kit.wasm`, a assinatura usa `signature-kit-signing.wasm` e os codecs criptográficos usam `codecs.wasm`. Para composição, inclua `compose.wasm`, `compose-full.wasm` e `compose-art.wasm`.
+
+  Preserve também as fontes `.ttf` e `.otf` de `@signature-kit/engine/dist/wasm/` (IBM Plex Sans, Serif e Mono, Geist, Sacramento e Mr Dafoe), os arquivos de licença `*-OFL.txt` e `HYPHENATION-NOTICE`.
+</Callout>

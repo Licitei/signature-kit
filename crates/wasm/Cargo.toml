@@ -1,0 +1,44 @@
+[package]
+name = "signature-kit-wasm"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "WebAssembly C ABI for SignatureKit engines"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["pdf", "wasm", "signature"]
+categories = ["wasm"]
+rust-version = "1.92"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["tools"]
+pdf-abi = ["dep:signature-kit-crypto", "dep:signature-kit-pdf-core", "dep:signature-kit-zip"]
+signing = ["pdf-abi", "compose"]
+tools = ["pdf-abi", "signature-kit-pdf-core/tools"]
+compose = ["dep:signature-kit-compose"]
+full = ["compose", "signature-kit-compose/graphics", "signature-kit-compose/typography"]
+art = ["full", "signature-kit-compose/art", "signature-kit-compose/photo"]
+codecs = [
+    "dep:signature-kit-cms",
+    "dep:signature-kit-crypto",
+    "dep:signature-kit-der",
+    "dep:signature-kit-pkcs12",
+    "dep:signature-kit-x509",
+]
+
+[dependencies]
+signature-kit-cms = { path = "../cms", optional = true }
+signature-kit-compose = { path = "../compose", optional = true, default-features = false }
+signature-kit-crypto = { path = "../crypto", optional = true }
+signature-kit-der = { path = "../der", optional = true }
+signature-kit-pdf-core = { path = "../pdf", optional = true, default-features = false }
+signature-kit-pkcs12 = { path = "../pkcs12", optional = true }
+signature-kit-x509 = { path = "../x509", optional = true }
+signature-kit-zip = { path = "../zip", optional = true }
+
+[lints]
+workspace = true

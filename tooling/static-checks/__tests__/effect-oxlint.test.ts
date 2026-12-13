@@ -27,8 +27,10 @@ describe("Effect Oxlint integration", () => {
                 compilerOptions: {
                   strict: true,
                   target: "ES2022",
+                  lib: ["ES2022", "DOM"],
                   module: "ESNext",
                   moduleResolution: "Bundler",
+                  types: ["bun"],
                   skipLibCheck: true,
                 },
                 include: ["*.ts"],
@@ -39,7 +41,24 @@ describe("Effect Oxlint integration", () => {
           yield* Effect.promise(() =>
             writeFile(
               fixture,
-              'import { Effect, Schema } from "effect";\nEffect.succeed(1);\nexport const redundant = Effect.succeed(1).pipe(Effect.map(() => undefined));\nexport const unbounded = Schema.Number;\n',
+              [
+                'import { Data, Effect, Schema } from "effect";',
+                "Effect.succeed(1);",
+                "export const redundant = Effect.succeed(1).pipe(Effect.map(() => undefined));",
+                "export const unbounded = Schema.Number;",
+                "export const cast = 1 as unknown;",
+                'export const constCast = ["a"] as const;',
+                "export const erasedEffect = (value: any): Effect.Effect<void, any> => Effect.fail(value);",
+                "export const unknownErrorEffect = (value: unknown) => Effect.fail(value);",
+                'export class PlainError extends Data.TaggedError("PlainError")<{ readonly detail: any }> {}',
+                "export const untypedTry = Effect.try(() => 1);",
+                "export const envValue = process.env.SIGNATURE_KIT_DEMO;",
+                "export const envInEffect = Effect.gen(function* () { return yield* Effect.succeed(process.env.SIGNATURE_KIT_DEMO); });",
+                "export const abortInEffect = Effect.gen(function* () { const controller = new AbortController(); return yield* Effect.succeed(controller); });",
+                "export const randomValue = Math.random();",
+                "export const randomId = crypto.randomUUID();",
+                "",
+              ].join("\n"),
             ),
           );
           const rejected = spawnSync(
@@ -65,12 +84,35 @@ describe("Effect Oxlint integration", () => {
               "effecttsgo(floating-effect)",
               "effecttsgo(effect-map-void)",
               "effecttsgo(schema-number)",
+              "typescript(consistent-type-assertions)",
+              "typescript(no-explicit-any)",
+              "effecttsgo(any-unknown-in-error-context)",
+              "effecttsgo(effect-try-without-catch)",
+              "effecttsgo(prefer-schema-tagged-error)",
+              "effecttsgo(process-env)",
+              "effecttsgo(process-env-in-effect)",
+              "effecttsgo(abort-controller-in-effect)",
+              "effecttsgo(global-random)",
+              "effecttsgo(crypto-random-uuid)",
             ]),
           );
           yield* Effect.promise(() =>
             writeFile(
               fixture,
-              'import { Effect, Schema } from "effect";\nexport const valid = Effect.void;\nexport const finite = Schema.Finite;\n',
+              [
+                'import { Config, Effect, Schema } from "effect";',
+                'import { SecureRandom } from "effect/crypto";',
+                "export class ValidError extends Schema.TaggedError<",
+                "  ValidError,",
+                "  { readonly brand: unique symbol }",
+                '>()("ValidError", { detail: Schema.String }) {}',
+                "export const valid: Effect.Effect<void, ValidError> = Effect.void;",
+                "export const finite = Schema.Finite;",
+                'export const typedTry = Effect.try({ try: () => 1, catch: () => new ValidError({ detail: "failed" }) });',
+                'export const configValue = Config.String("SIGNATURE_KIT_DEMO");',
+                "export const secureValue = SecureRandom.SecureRandom.use((random) => random.uuidV4());",
+                "",
+              ].join("\n"),
             ),
           );
           const accepted = spawnSync(
