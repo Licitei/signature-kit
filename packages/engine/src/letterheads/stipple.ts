@@ -10,7 +10,6 @@ import {
   INNER,
   moon,
   Poster,
-  put,
   Running,
   sheet,
   SIDE,
@@ -45,7 +44,7 @@ export const stipple = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
       source: { kind: "linear", angle: 270 },
       ...moon("up", 0.58, 0.05),
     }),
-    Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
+    Imprint(h, brand, at(SIDE, page.textTop(foot), INNER)),
   ];
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
@@ -55,7 +54,7 @@ export const stipple = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
         h.layer(
           Disc(h, page, [WIDE * 0.74, -60], 244, dust(ink.primary, 0.55)),
           Disc(h, page, [WIDE * 0.56, 92], 58, dust(ink.second, 0.62)),
-          h.view.style({ ...put(SIDE, 196, INNER), gap: 12 }).children(
+          h.view.style({ ...at(SIDE, 196, INNER), gap: 12 }).children(
             Poster(h, [shown], INNER, 72, {
               family: "Plex Serif",
               fontWeight: 600,
@@ -73,7 +72,7 @@ export const stipple = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
           Running(
             h,
             { ...brand, name: shown },
-            { ...put(SIDE, 41, INNER - 90), color: ink.night, fontWeight: 700 },
+            { ...at(SIDE, 41, INNER - 90), color: ink.night, fontWeight: 700 },
           ),
           ...ground,
         ),

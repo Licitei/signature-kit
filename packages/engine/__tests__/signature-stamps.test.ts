@@ -232,6 +232,7 @@ layer(signableLayer)((it) => {
       Effect.gen(function* () {
         const size = stampSize(stampPresets[preset]);
         const bytes = yield* composeStamp(stampViews[preset], { data, size });
+        expect(bytes.length).toBeLessThan(25_000);
         const found = yield* fitsPage(bytes, size);
         const text = found.map(({ text }) => text).join(" ");
         expect(text).toContain("Maria Aparecida de Souza");
@@ -242,8 +243,23 @@ layer(signableLayer)((it) => {
           data,
           size: RUBRIC_SIZE,
         });
+        expect(rubric.length).toBeLessThan(25_000);
         yield* fitsPage(rubric, RUBRIC_SIZE);
       }),
+    );
+
+    it.effect.each([...presets, "guilloche", "horizon", "stipple", "riso"] satisfies StampPreset[])(
+      "%s retains the signer and timestamp in a 160 × 52 pt stamp",
+      (preset) =>
+        Effect.gen(function* () {
+          const size = { width: 160, height: 52 };
+          const pdf = yield* composeStamp(stampViews[preset], { data, size });
+          expect(pdf.length).toBeLessThan(25_000);
+          const found = yield* fitsPage(pdf, size);
+          const text = found.map(({ text }) => text).join(" ");
+          expect(text).toContain(data.name);
+          expect(text).toContain(stampTime(data.signedAt));
+        }),
     );
 
     it.effect(
@@ -347,7 +363,7 @@ layer(signableLayer)((it) => {
           const config = stampPresets[style];
           const design = ArtStamp(config);
           const bytes = yield* composeStamp(design, { data, size: artSize });
-          expect(bytes.length, `${style}: ${bytes.length} B`).toBeLessThanOrEqual(25_000);
+          expect(bytes.length, `${style}: ${bytes.length} B`).toBeLessThan(25_000);
           const found = yield* fitsPage(bytes, artSize);
           const text = found.map((word) => word.text).join(" ");
           expect(text).toContain("Maria Aparecida de Souza");
@@ -355,7 +371,7 @@ layer(signableLayer)((it) => {
           expect(text).toContain("08/12/2026, 10:15 (UTC-03:00)");
           const [, , , left] = design.text(artSize);
           const backdrop = yield* composeStamp(design.art, { data, size: artSize });
-          const { ink, muted } = stampColors(config.colors);
+          const { ink, muted, accent } = stampColors(config.colors);
           for (const word of found.filter(({ box }) => box[0] >= left - 1)) {
             const tone = gray(yield* toneAt(backdrop, 0, word.box));
             expect(contrastRatio(ink, tone), `${style}: "${word.text}" on ${tone}`).toBeGreaterThan(
@@ -364,13 +380,30 @@ layer(signableLayer)((it) => {
             expect(
               contrastRatio(muted, tone),
               `${style}: "${word.text}" on ${tone}`,
-            ).toBeGreaterThan(3);
+            ).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(accent, tone)).toBeGreaterThanOrEqual(4.5);
           }
           const rubric = yield* composeStamp(ArtRubric(config), { data, size: RUBRIC_SIZE });
-          expect(rubric.length).toBeLessThanOrEqual(25_000);
+          expect(rubric.length).toBeLessThan(25_000);
           yield* fitsPage(rubric, RUBRIC_SIZE);
         }),
       60_000,
+    );
+
+    it.effect.each(["horizon", "stipple", "riso"] satisfies StampArtStyle[])(
+      "retains the second ink of the %s motif at rubric size",
+      (style) =>
+        Effect.gen(function* () {
+          const config = stampPresets[style];
+          const props = { data, size: RUBRIC_SIZE };
+          const original = yield* composeStamp(ArtRubric(config), props);
+          const changed = yield* composeStamp(
+            ArtRubric({ ...config, art: { style, second: "#000000" } }),
+            props,
+          );
+          const box: Box = [0, 0, RUBRIC_SIZE.width * 0.4, RUBRIC_SIZE.height];
+          expect(yield* toneAt(original, 0, box)).not.toBe(yield* toneAt(changed, 0, box));
+        }),
     );
 
     it.effect(

@@ -13,7 +13,6 @@ import {
   moon,
   photoSource,
   Poster,
-  put,
   Running,
   sheet,
   SIDE,
@@ -98,7 +97,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
       knockout: true,
       ...moon("up", 0.56, 0.3),
     }),
-    Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
+    Imprint(h, brand, at(SIDE, page.textTop(foot), INNER)),
   ];
   const top = tall + 4;
   return {
@@ -109,7 +108,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
         h.layer(
           ...hero,
           h.view
-            .style({ ...put(SIDE, top, INNER), gap: 8 })
+            .style({ ...at(SIDE, top, INNER), gap: 8 })
             .children(
               Poster(h, [shown], INNER, 72, { family: "Geist", color: sky, letterSpacing: -2.4 }),
               Tagline(h, brand, { fontSize: 10.5 }),
@@ -123,7 +122,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
           Running(
             h,
             { ...brand, name: shown },
-            { ...put(SIDE, 52, INNER), color: sky, fontWeight: 700 },
+            { ...at(SIDE, 52, INNER), color: sky, fontWeight: 700 },
           ),
           ...ground,
         ),

@@ -1,8 +1,10 @@
 import type { View } from "effect/ui";
 import { Effect, Match, Schema } from "effect";
-import type { DitherArt, Style, VectorShape } from "./compose.js";
+import { RegistrationMarks } from "./compose.js";
+import { at, Disc, Medallion, WHITE } from "./pdf-letterhead-parts.js";
+import type { DitherArt, Style } from "./compose.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
-import { initials, mixColor } from "./letterheads.js";
+import { contrastRatio, initials, mixColor } from "./letterheads.js";
 import { component, composeView } from "./pdf-ui.js";
 import type { H } from "./pdf-ui.js";
 import type { PdfPrepareOptions, PdfSignatureFields } from "./rpc-signing.js";
@@ -67,19 +69,8 @@ const DROP: ReadonlyArray<StampLine["field"]> = [
 ];
 const LEGIBLE = 1.07;
 
-const legible = (
-  entries: ReadonlyArray<StampLine>,
-  height: number,
-  gap: number,
-): ReadonlyArray<StampLine> => {
-  const needed = (lines: ReadonlyArray<StampLine>) =>
-    lines.reduce((sum, line) => sum + line.size * LEADING, 0) + gap * Math.max(0, lines.length - 1);
-  return DROP.reduce(
-    (kept, field) =>
-      needed(kept) * LEGIBLE <= height ? kept : kept.filter((line) => line.field !== field),
-    entries,
-  );
-};
+const textHeight = (lines: ReadonlyArray<StampLine>, gap: number) =>
+  lines.reduce((sum, line) => sum + line.size * LEADING, 0) + gap * Math.max(0, lines.length - 1);
 
 const Lines = <M>(
   h: H<M>,
@@ -89,50 +80,71 @@ const Lines = <M>(
   height: number,
   textAlign: "left" | "center",
 ) => {
-  const family = config.fontFamily ?? "Plex Sans";
-  const gap = config.layout === "compact" ? 0.4 : 1.3;
+  const family = config.fontFamily ?? (config.art === undefined ? "Geist" : "Plex Sans");
+  const gap = config.layout === "compact" || height < 36 ? 0.6 : 1.3;
+  const colors = stampColors(config.colors);
+  const tint = mixColor(colors.paper, colors.accent, 0.08);
+  const pill =
+    config.art === undefined &&
+    config.fields.includes("time") &&
+    width >= 140 &&
+    (config.layout !== "compact" || height >= 50) &&
+    contrastRatio(colors.ink, tint) >= 4.5;
   const [first, ...rest] = entries;
   const wraps =
     first !== undefined &&
     config.fields[0] === "name" &&
     first.text.length * first.size * 0.5 > width * 1.25 &&
     first.text.includes(" ");
-  const shown = legible(
-    first === undefined
-      ? []
-      : wraps
-        ? [...splitName(first.text).map((text) => ({ ...first, text })), ...rest]
-        : [first, ...rest],
-    height,
-    gap,
+  const available = height - (pill ? 2 : 0);
+  const shown = DROP.reduce<ReadonlyArray<StampLine>>(
+    (kept, field) =>
+      textHeight(kept, gap) * LEGIBLE <= height ||
+      (field === "document" && config.layout === "vertical")
+        ? kept
+        : kept.filter((line) => line.field !== field),
+    wraps ? [...splitName(first.text).map((text) => ({ ...first, text })), ...rest] : entries,
   );
-  const needed =
-    shown.reduce((sum, line) => sum + line.size * LEADING, 0) + gap * Math.max(0, shown.length - 1);
-  const scale = Math.max(0.2, Math.min(1.3, height / Math.max(needed, 1)));
+  const scale = Math.max(0.2, Math.min(1.3, available / Math.max(textHeight(shown, gap), 1)));
   return h.view
     .style({
       gap: gap * scale,
       width,
       height,
       justify: "center",
-      ...(config.art === undefined ? {} : { background: stampColors(config.colors).paper }),
+      ...(config.art === undefined ? {} : { background: colors.paper }),
     })
     .children(
       ...shown.map((line) => {
+        const mono = line.field !== "name" && line.field !== "role";
+        const inset = pill && line.field === "time" ? 4 : 0;
+        const advance = mono ? 0.56 : line.text === line.text.toUpperCase() ? 0.76 : 0.6;
+        const fontSize = Math.min(
+          line.size * scale,
+          (width - 2 * inset) / (Math.max(line.text.length, 1) * advance),
+        );
         const text = h.text
           .style({
-            family,
+            family: mono ? "Plex Mono" : line.field === "role" ? "Plex Sans" : family,
             color: line.color,
-            fontSize: line.size * scale,
+            fontSize,
             fontWeight: line.weight ?? 400,
-            lineHeight: LEADING,
-            fitSingleLine: true,
-            fitMinScale: 0.3,
+            lineHeight: (LEADING * fontSize) / Math.max(11, fontSize),
+            letterSpacing: mono ? -0.045 * fontSize : 0,
             textAlign,
-            width,
+            width: width - 2 * inset,
             ...(line.href === undefined ? {} : { textDecoration: "underline" }),
           })
           .children(line.text);
+        if (inset > 0)
+          return h.view
+            .style({
+              width,
+              background: tint,
+              borderRadius: fontSize,
+              padding: [1, inset, 1, inset],
+            })
+            .children(text);
         return line.href === undefined
           ? text
           : h.link.href(line.href).style({ width }).children(text);
@@ -162,22 +174,22 @@ export const Handwriting = <M>(
         ? h.image.src(bytes).fit("contain").style({ width, height })
         : h.photo.source({ bytes, format }).fit("contain").style({ width, height });
     }),
-    Match.when({ kind: "typed" }, ({ font }): View.Input<M, never> =>
-      h.view.style({ width, height, justify: "center" }).children(
+    Match.when({ kind: "typed" }, ({ font }): View.Input<M, never> => {
+      const name = stampText(data.name);
+      const fontSize = Math.min(height * 0.62, width / (Math.max(name.length, 1) * 0.45));
+      return h.view.style({ width, height, justify: "center" }).children(
         h.text
           .style({
             family: font,
             color: ink,
-            fontSize: height * 0.62,
-            lineHeight: 1.1,
-            fitSingleLine: true,
-            fitMinScale: 0.1,
+            fontSize,
+            lineHeight: fontSize / Math.max(fontSize, 11),
             textAlign: "center",
             width,
           })
-          .children(stampText(data.name)),
-      ),
-    ),
+          .children(name),
+      );
+    }),
     Match.exhaustive,
   );
 };
@@ -187,48 +199,7 @@ export const Seal = <M>(
   config: Pick<StampConfig, "colors" | "fontFamily">,
   data: StampData,
   size: number,
-) => {
-  const { accent } = stampColors(config.colors);
-  return h.view
-    .style({
-      width: size,
-      height: size,
-      borderRadius: size / 2,
-      borderColor: accent,
-      borderWidth: Math.max(0.7, size * 0.03),
-      justify: "center",
-      align: "center",
-      shrink: 0,
-    })
-    .children(
-      h.view
-        .style({
-          width: size * 0.84,
-          height: size * 0.84,
-          borderRadius: size * 0.42,
-          borderColor: accent,
-          borderWidth: Math.max(0.4, size * 0.012),
-          justify: "center",
-          align: "center",
-        })
-        .children(
-          h.text
-            .style({
-              family: config.fontFamily ?? "Plex Sans",
-              color: accent,
-              fontSize: size * 0.34,
-              fontWeight: 700,
-              lineHeight: 1,
-              letterSpacing: size * 0.02,
-              textAlign: "center",
-              fitSingleLine: true,
-              fitMinScale: 0.3,
-              width: size * 0.7,
-            })
-            .children(initials(data.name)),
-        ),
-    );
-};
+) => Medallion(h, size, stampColors(config.colors).accent, data.name, config.fontFamily);
 
 const framed = (config: StampConfig, size: StampSize, pad: number): Style => {
   const colors = stampColors(config.colors);
@@ -254,7 +225,13 @@ export const RubricMark =
     const { width, height } = size;
     const pad = Math.min(2, height * 0.08);
     const inner = { width: width - pad * 2, height: height - pad * 2 };
-    const written = Handwriting(h, config, data, inner);
+    if (config.mark === "seal" && config.handwriting === undefined)
+      return h.view
+        .style({ ...size, align: "center", justify: "center" })
+        .children(Seal(h, config, data, Math.min(width, height)));
+    const letters = initials(data.name);
+    const written = Handwriting(h, config, { ...data, name: letters }, inner);
+    const marks = config.art === undefined && config.mark === "bar" && inner.width >= 36;
     return h.view.style({ width, height, padding: pad }).children(
       written ??
         h.view.style({ ...inner, justify: "center" }).children(
@@ -262,22 +239,31 @@ export const RubricMark =
             .style({
               family: config.fontFamily ?? "Plex Sans",
               color: ink,
-              fontSize: inner.height * 0.62,
+              fontSize: Math.min(inner.height * 0.62, inner.width * 0.44),
               fontWeight: 700,
               lineHeight: 1,
               letterSpacing: inner.height * 0.04,
               textAlign: "center",
-              fitSingleLine: true,
-              fitMinScale: 0.2,
               width: inner.width,
             })
-            .children(initials(data.name)),
-          h.shape.style({
-            width: inner.width * 0.5,
-            height: Math.max(0.5, inner.height * 0.04),
-            background: accent,
-            margin: [inner.height * 0.08, 0, 0, inner.width * 0.25],
-          }),
+            .children(letters),
+          marks
+            ? h.drawing.style({ width: inner.width, height: 4 }).shapes([
+                RegistrationMarks({
+                  points: [
+                    [3, 2],
+                    [inner.width - 3, 2],
+                  ],
+                  size: 4,
+                  color: accent,
+                }),
+              ])
+            : h.shape.style({
+                width: inner.width * 0.5,
+                height: Math.max(0.5, inner.height * 0.04),
+                background: accent,
+                margin: [inner.height * 0.08, 0, 0, inner.width * 0.25],
+              }),
         ),
     );
   };
@@ -302,9 +288,9 @@ export const Stamp =
             .style({ width: side, height: side, shrink: 0 })
         : undefined;
     const codeWidth = code === undefined ? 0 : side + pad;
-    if (config.layout === "vertical" && (config.handwriting === undefined || width < 2 * height)) {
+    if (config.layout === "vertical") {
       const signHeight =
-        config.handwriting === undefined ? 0 : Math.min(innerHeight * 0.44, innerWidth * 0.34);
+        config.handwriting === undefined ? 0 : Math.min(innerHeight * 0.36, innerWidth * 0.25);
       const written = Handwriting(h, config, data, { width: innerWidth, height: signHeight });
       const textHeight = innerHeight - signHeight - (written === undefined ? 0 : 1.6 + pad * 0.6);
       return h.view.style(framed(config, size, pad)).children(
@@ -312,10 +298,10 @@ export const Stamp =
         written === undefined
           ? undefined
           : h.shape.style({
-              width: innerWidth * 0.72,
+              width: innerWidth * 0.36,
               height: 0.6,
               background: accent,
-              margin: [1, 0, pad * 0.6, innerWidth * 0.14],
+              margin: [1, 0, pad * 0.6, innerWidth * 0.32],
             }),
         Lines(h, config, entries, innerWidth, textHeight, "center"),
       );
@@ -325,7 +311,7 @@ export const Stamp =
       config.handwriting === undefined ? 0 : Math.min(innerWidth * 0.32, innerHeight * 2.4);
     const written = Handwriting(h, config, data, { width: signWidth, height: innerHeight });
     const sealSize = mark === "seal" && written === undefined ? Math.min(innerHeight, 46) : 0;
-    const barWidth = Math.max(1.4, height * 0.03);
+    const markWidth = innerWidth - codeWidth >= 140 && innerHeight >= 36 ? 7 : 0;
     const tile = Math.min(innerHeight * 0.5, innerWidth * 0.16);
     const art =
       detail === undefined || written !== undefined
@@ -338,14 +324,17 @@ export const Stamp =
       art ??
       (sealSize > 0
         ? Seal(h, config, data, sealSize)
-        : mark === "bar"
-          ? h.shape.style({
-              width: barWidth,
-              height: innerHeight,
-              background: accent,
-              borderRadius: 1,
-              shrink: 0,
-            })
+        : mark === "bar" && markWidth > 0
+          ? h.drawing.style({ width: markWidth, height: innerHeight, shrink: 0 }).shapes([
+              RegistrationMarks({
+                points: [
+                  [markWidth / 2, markWidth / 2],
+                  [markWidth / 2, innerHeight - markWidth / 2],
+                ],
+                size: 6,
+                color: accent,
+              }),
+            ])
           : undefined);
     const leadWidth =
       written !== undefined
@@ -355,7 +344,7 @@ export const Stamp =
           : sealSize > 0
             ? sealSize
             : mark === "bar"
-              ? barWidth
+              ? markWidth
               : 0;
     const textWidth = innerWidth - codeWidth - (lead === undefined ? 0 : leadWidth + gap);
     return h.row
@@ -363,28 +352,20 @@ export const Stamp =
       .children(lead, Lines(h, config, entries, textWidth, innerHeight, "left"), code);
   };
 
-const PAPER = "#ffffff";
 const ART_COVERAGE = 0.04;
-const ART_WEIGHT = 600;
 
-const place = (x: number, y: number, width: number, height: number): Style => ({
-  width,
-  height,
-  margin: [y, 0, 0, x],
-});
-
-const artFade = (shape: StampFade, lead: number): NonNullable<DitherArt["fade"]> =>
+const artFade = (shape: StampFade): NonNullable<DitherArt["fade"]> =>
   Match.value(shape).pipe(
-    Match.when("linear", () => ({ angle: 0, from: lead * 0.25, to: lead * 0.94 })),
+    Match.when("linear", () => ({ angle: 0, from: 0.25, to: 0.94 })),
     Match.when("radial", () => ({
-      center: [lead * 0.5, 0.5] satisfies [number, number],
-      radius: [lead * 0.47, 0.6] satisfies [number, number],
+      center: [0.5, 0.5] satisfies [number, number],
+      radius: [0.47, 0.6] satisfies [number, number],
       from: 0.25,
       to: 1,
     })),
     Match.when("moon", () => ({
-      center: [lead * 0.5, 1] satisfies [number, number],
-      radius: [lead * 0.47, 1.05] satisfies [number, number],
+      center: [0.5, 1] satisfies [number, number],
+      radius: [0.47, 1.05] satisfies [number, number],
       from: 0.22,
       to: 1,
     })),
@@ -403,62 +384,22 @@ const artFades = {
   guilloche: "radial",
 } satisfies Record<StampArtStyle, StampFade>;
 
-const rosette = (radius: number, color: string, second: string): ReadonlyArray<VectorShape> =>
-  Array.from({ length: 12 }, (_, index): VectorShape => {
-    const turn = (index * Math.PI) / 12;
-    const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
-    return {
-      kind: "group",
-      transform: [cos, sin, -sin, cos, radius, radius],
-      children: [
-        {
-          kind: "ellipse",
-          center: [0, 0],
-          radius: [radius * 0.98, radius * (0.2 + (index % 4) * 0.12)],
-          paint: {
-            stroke: index % 3 === 0 ? second : color,
-            strokeWidth: Math.max(0.35, radius * 0.012),
-            strokeOpacity: 0.85,
-          },
-        },
-      ],
-    };
-  });
-
 const Backdrop = <M>(
   h: H<M>,
   art: StampArt,
   colors: { readonly accent: string; readonly second: string },
   size: StampSize,
-  lead: number,
+  name?: string,
+  family?: string,
 ): ReadonlyArray<View.Input<M, never>> => {
   const { width, height } = size;
   const strength = Math.max(0, Math.min(1, art.intensity ?? 0.6));
   const gamma = (base: number) => Math.max(0.15, Math.min(6, base + (0.6 - strength) * 1.4));
-  const fade = artFade(art.fade ?? artFades[art.style], lead / width);
-  const full = place(0, 0, width, height);
+  const fade = artFade(art.fade ?? artFades[art.style]);
+  const full = at(0, 0, width, height);
   const wash = (spec: Omit<DitherArt, "palette" | "fade" | "knockout">): View.Input<M, never> =>
-    h.dither.style(full).art({ ...spec, palette: [colors.accent, PAPER], fade, knockout: true });
-  const disc = (
-    x: number,
-    y: number,
-    radius: number,
-    spec: Omit<DitherArt, "source" | "knockout">,
-  ): View.Input<M, never> => {
-    const left = Math.max(0, x - radius);
-    const top = Math.max(0, y - radius);
-    const wide = Math.min(width, x + radius) - left;
-    const tall = Math.min(height, y + radius) - top;
-    return h.dither.style(place(left, top, wide, tall)).art({
-      ...spec,
-      knockout: true,
-      source: {
-        kind: "radial",
-        center: [(x - left) / wide, (y - top) / tall],
-        radius: radius / Math.max(wide, tall),
-      },
-    });
-  };
+    h.dither.style(full).art({ ...spec, palette: [colors.accent, WHITE], fade, knockout: true });
+  const bounds = { edge: 0, wide: width, bottom: height };
   const middle = height / 2;
   return Match.value(art.style).pipe(
     Match.when("chapada", () => [
@@ -473,8 +414,9 @@ const Backdrop = <M>(
         angle: 45,
         gamma: gamma(0.7),
       }),
-      disc(lead * 0.72, height * 0.3, lead * 0.22, {
-        palette: [colors.second, PAPER],
+      Disc(h, bounds, [width * 0.72, height * 0.3], width * 0.22, {
+        knockout: true,
+        palette: [colors.second, WHITE],
         method: "halftoneDots",
         cell: 0.4,
         period: 2,
@@ -494,15 +436,17 @@ const Backdrop = <M>(
       }),
     ]),
     Match.when("stipple", () => [
-      disc(lead * 0.42, middle, lead * 0.52, {
-        palette: [colors.accent, PAPER],
+      Disc(h, bounds, [width * 0.42, middle], width * 0.52, {
+        knockout: true,
+        palette: [colors.accent, WHITE],
         method: "blueNoise",
         cell: 0.6,
         gamma: gamma(0.55),
         blend: "multiply",
       }),
-      disc(lead * 0.78, height * 0.24, lead * 0.17, {
-        palette: [colors.second, PAPER],
+      Disc(h, bounds, [width * 0.78, height * 0.24], width * 0.17, {
+        knockout: true,
+        palette: [colors.second, WHITE],
         method: "blueNoise",
         cell: 0.6,
         gamma: gamma(0.5),
@@ -510,8 +454,9 @@ const Backdrop = <M>(
       }),
     ]),
     Match.when("riso", () => [
-      disc(lead * 0.4, middle * 1.08, lead * 0.4, {
-        palette: [colors.accent, PAPER],
+      Disc(h, bounds, [width * 0.4, middle * 1.08], width * 0.4, {
+        knockout: true,
+        palette: [colors.accent, WHITE],
         method: "halftoneDots",
         cell: 0.45,
         period: 3,
@@ -519,8 +464,9 @@ const Backdrop = <M>(
         gamma: gamma(0.75),
         blend: "multiply",
       }),
-      disc(lead * 0.66, middle * 0.82, lead * 0.3, {
-        palette: [colors.second, PAPER],
+      Disc(h, bounds, [width * 0.66, middle * 0.82], width * 0.3, {
+        knockout: true,
+        palette: [colors.second, WHITE],
         method: "halftoneDots",
         cell: 0.45,
         period: 3,
@@ -538,30 +484,31 @@ const Backdrop = <M>(
       }),
     ]),
     Match.when("ascii", () => [
-      h.glyphs.style(place(0, 0, lead * 0.94, height)).art({
+      h.glyphs.style(at(0, 0, width * 0.94, height)).art({
         source: { kind: "linear", angle: 180 },
-        marks: { kind: "characters", ramp: " .:-=+*#%@", family: "Plex Mono", fontWeight: 500 },
+        marks: { kind: "characters", ramp: " .:+#@", family: "Plex Mono", fontWeight: 500 },
         palette: [colors.accent],
         size: Math.max(2.6, height * 0.075),
         gamma: gamma(1.1),
       }),
     ]),
     Match.when("portrait", () => {
-      const tile = Math.min(lead, height) * 0.86;
-      const [x, y] = [(lead - tile) / 2 + height * 0.04, (height - tile) / 2];
+      const tile = Math.min(width, height) * 0.86;
+      const [x, y] = [(width - tile) / 2 + height * 0.04, (height - tile) / 2];
       return art.photo === undefined
         ? [
-            disc(lead * 0.5, middle, tile * 0.56, {
-              palette: [colors.accent, PAPER],
+            Disc(h, bounds, [width * 0.5, middle], tile * 0.56, {
+              knockout: true,
+              palette: [colors.accent, WHITE],
               method: "blueNoise",
               cell: 0.55,
               gamma: gamma(0.5),
             }),
           ]
         : [
-            h.dither.style(place(x, y, tile, tile)).art({
+            h.dither.style(at(x, y, tile, tile)).art({
               source: { kind: "image", bytes: art.photo, fit: "cover" },
-              palette: [mixColor(colors.accent, "#000000", 0.35), PAPER],
+              palette: [mixColor(colors.accent, "#000000", 0.35), WHITE],
               method: "halftoneDots",
               cell: 0.35,
               period: 2,
@@ -572,12 +519,11 @@ const Backdrop = <M>(
           ];
     }),
     Match.when("guilloche", () => {
-      const radius = Math.min(lead, height) * 0.46;
+      const side = Math.min(width, height) * 0.94;
       return [
-        h.drawing
-          .style(place(lead / 2 - radius + height * 0.02, middle - radius, radius * 2, radius * 2))
-          .viewBox([0, 0, radius * 2, radius * 2])
-          .shapes(rosette(radius, colors.accent, colors.second)),
+        h.view
+          .style(at((width - side) / 2, middle - side / 2, side, side))
+          .children(Medallion(h, side, colors.accent, name, family, colors.second)),
       ];
     }),
     Match.exhaustive,
@@ -595,7 +541,7 @@ export const ArtStamp = (config: StampConfig): StampDesign => {
   const frame = config.frame ?? "line";
   const shape = (size: StampSize) => {
     const pad = Math.max(2, Math.min(7, size.height * 0.085));
-    const lead = Math.min(size.height * 0.74, size.width * 0.255);
+    const lead = Math.min(size.height * 0.68, size.width * 0.22);
     return { pad, lead };
   };
   const text = (size: StampSize): readonly [number, number, number, number] => {
@@ -605,49 +551,21 @@ export const ArtStamp = (config: StampConfig): StampDesign => {
   const backdrop: StampView = (h, { data, size }) => {
     const { pad, lead } = shape(size);
     const { width, height } = size;
-    const side = Math.min(lead, height) - pad * 2;
     const written = Handwriting(h, config, data, { width: lead - pad, height: height - pad * 2 });
-    const pictured = art.style === "portrait" && art.photo !== undefined;
-    const mark =
-      written !== undefined
-        ? h.view.style(place(pad, pad, lead - pad, height - pad * 2)).children(written)
-        : pictured
-          ? undefined
-          : h.view
-              .style({
-                ...place((lead - side) / 2 + pad * 0.3, (height - side) / 2, side, side),
-                justify: "center",
-              })
-              .children(
-                h.text
-                  .style({
-                    family: config.fontFamily ?? "Plex Sans",
-                    color: colors.ink,
-                    fontSize: side * 0.46,
-                    background: colors.paper,
-                    borderRadius: side * 0.1,
-                    fontWeight: ART_WEIGHT,
-                    lineHeight: 1,
-                    letterSpacing: side * 0.02,
-                    textAlign: "center",
-                    fitSingleLine: true,
-                    fitMinScale: 0.3,
-                    width: side,
-                  })
-                  .children(initials(data.name)),
-              );
     return h.layer(
       frame === "card"
-        ? h.shape.style({ ...place(0, 0, width, height), background: colors.paper })
+        ? h.shape.style({ ...at(0, 0, width, height), background: colors.paper })
         : undefined,
       ...(written === undefined
-        ? Backdrop(h, art, colors, size, lead)
-        : Backdrop(h, art, colors, { width: lead * 0.36, height }, lead * 0.3)),
-      mark,
+        ? Backdrop(h, art, colors, { width: lead, height }, data.name, config.fontFamily)
+        : Backdrop(h, art, colors, { width: lead * 0.3, height })),
+      written === undefined
+        ? undefined
+        : h.view.style(at(pad, pad, lead - pad, height - pad * 2)).children(written),
       frame === "none"
         ? undefined
         : h.view.style({
-            ...place(0, 0, width, height),
+            ...at(0, 0, width, height),
             borderColor: colors.line,
             borderWidth: Math.max(0.4, Math.min(0.8, height * 0.012)),
             borderRadius: Math.min(3, height * 0.05),
@@ -655,14 +573,7 @@ export const ArtStamp = (config: StampConfig): StampDesign => {
     );
   };
   const content: StampView = (h, { data, size }) =>
-    Lines(
-      h,
-      config,
-      stampLines(config, data).map((line) => ({ ...line, weight: ART_WEIGHT })),
-      size.width,
-      size.height,
-      "left",
-    );
+    Lines(h, config, stampLines(config, data), size.width, size.height, "left");
   return {
     art: backdrop,
     content,
@@ -677,7 +588,7 @@ export const ArtStamp = (config: StampConfig): StampDesign => {
       return h.layer(
         backdrop(h, props),
         h.view
-          .style(place(left, top, body.width, body.height))
+          .style(at(left, top, body.width, body.height))
           .children(content(h, { data: props.data, size: body })),
       );
     },
@@ -687,8 +598,8 @@ export const ArtStamp = (config: StampConfig): StampDesign => {
 export const ArtRubric = (config: StampConfig): StampDesign => {
   const art = config.art ?? { style: "stipple" };
   const colors = artColors(config);
-  const mark = RubricMark({ ...config, frame: "none" });
-  const lead = (size: StampSize) => size.width * 0.3;
+  const mark = RubricMark(config);
+  const lead = (size: StampSize) => Math.min(size.width * 0.4, size.height);
   const text = (size: StampSize): readonly [number, number, number, number] => [
     0,
     0,
@@ -696,7 +607,7 @@ export const ArtRubric = (config: StampConfig): StampDesign => {
     lead(size),
   ];
   const backdrop: StampView = (h, { size }) =>
-    h.layer(...Backdrop(h, art, colors, size, lead(size)).slice(0, 1));
+    h.layer(...Backdrop(h, art, colors, { width: lead(size), height: size.height }));
   return {
     art: backdrop,
     content: mark,
@@ -708,7 +619,7 @@ export const ArtRubric = (config: StampConfig): StampDesign => {
       return h.layer(
         backdrop(h, props),
         h.view
-          .style(place(left, 0, body.width, body.height))
+          .style(at(left, 0, body.width, body.height))
           .children(mark(h, { data: props.data, size: body })),
       );
     },

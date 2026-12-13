@@ -14,9 +14,13 @@ import {
   Drawing,
   Glyphs,
   Layer,
+  LineGrid,
   noiseProfile,
   Page,
   PixelGrid,
+  RegistrationMarks,
+  RadialTicks,
+  Rosette,
   Text,
 } from "../../dist/compose.js";
 import type { ComposeNode, ComposePage } from "../../dist/compose.js";
@@ -244,6 +248,37 @@ layer(testLayer)((it) => {
     }),
   );
 
+  it.effect.skipIf(!available)(
+    "keeps the grid registered and leaves a clear center inside the engraving",
+    () =>
+      Effect.gen(function* () {
+        const center: [number, number] = [140, 60];
+        const { pixel, count } = yield* render([
+          Drawing(
+            [
+              LineGrid({ columns: 4, rows: 5, pitch: 12, color: ink, strokeWidth: 2 }),
+              RegistrationMarks({ points: [[24, 24]], size: 10, color: "#ff0000", strokeWidth: 2 }),
+              RadialTicks({ center, count: 24, radius: 48, length: 6, color: ink, strokeWidth: 2 }),
+              Rosette({
+                center,
+                radius: 38,
+                innerRadius: 24,
+                lobes: 12,
+                color: ink,
+                strokeWidth: 2,
+              }),
+            ],
+            { width: 200, height: 120 },
+          ),
+        ]);
+        expect(pixel(12, 18)).toBe(inked);
+        expect(pixel(24, 24)).toBe("255,0,0");
+        expect(pixel(185, 60)).toBe(inked);
+        expect(pixel(177, 60)).toBe(inked);
+        expect(count(inked, [124, 44, 156, 76])).toBe(0);
+      }),
+  );
+
   it.effect.skipIf(!available)("draws pixel grids and lit cells as vectors", () =>
     Effect.gen(function* () {
       const profile = noiseProfile({ count: 20, levels: 5, seed: 3 });
@@ -273,7 +308,7 @@ layer(testLayer)((it) => {
                   size: 6,
                   shape: "square",
                   color: "#0000ff",
-                  lit: (column) => column % 2 === 0,
+                  lit: (column) => column % 2 === 0 || column >= 7,
                 }),
               },
             ],
@@ -282,11 +317,12 @@ layer(testLayer)((it) => {
         ]),
       ]);
       expect(text.includes("/Subtype /Image")).toBe(false);
-      expect(pixel(5, 5)).toBe("255,0,0");
+      for (let x = 5; x < 100; x += 10) expect(pixel(x, 5)).toBe("255,0,0");
       expect(pixel(95, 15)).toBe("255,0,0");
       expect(pixel(45, 15)).toBe("255,255,255");
       expect(pixel(5, 25)).toBe("0,0,255");
       expect(pixel(15, 25)).toBe("255,255,255");
+      expect(pixel(97, 25)).toBe("0,0,255");
     }),
   );
 

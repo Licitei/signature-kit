@@ -178,7 +178,7 @@ export const stampPresets = {
     fields: ["name", "role", "document", "time", "issuer", "verification"],
     mark: "seal",
     frame: "line",
-    fontFamily: "Geist",
+    fontFamily: "Plex Serif",
     colors: { ink: "#101418", accent: "#0b6e4f", muted: "#55606a", line: "#0b6e4f" },
   },
   compact: {

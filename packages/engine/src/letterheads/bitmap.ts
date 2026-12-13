@@ -10,7 +10,6 @@ import {
   moon,
   photoSource,
   Poster,
-  put,
   Running,
   sheet,
   SIDE,
@@ -49,7 +48,7 @@ export const bitmap = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => 
       gamma: 0.7,
       ...crisp("up"),
     }),
-    Imprint(h, brand, put(SIDE, page.textTop(foot), INNER)),
+    Imprint(h, brand, at(SIDE, page.textTop(foot), INNER)),
   ];
   return {
     margins: [86, SIDE, page.footMargin(foot), SIDE],
@@ -74,7 +73,7 @@ export const bitmap = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => 
                   ...crisp("down"),
                 },
           ),
-          h.view.style({ ...put(SIDE, tall + 22, INNER), gap: 8 }).children(
+          h.view.style({ ...at(SIDE, tall + 22, INNER), gap: 8 }).children(
             Poster(h, [upper(shown)], INNER, 76, {
               family: "Geist",
               color: ink.primary,
@@ -95,7 +94,7 @@ export const bitmap = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => 
           Running(
             h,
             { ...brand, name: shown },
-            { ...put(SIDE, 41, INNER - 110), color: ink.primary, fontWeight: 700 },
+            { ...at(SIDE, 41, INNER - 110), color: ink.primary, fontWeight: 700 },
           ),
           ...ground,
         ),
