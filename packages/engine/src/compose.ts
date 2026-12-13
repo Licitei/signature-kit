@@ -41,7 +41,10 @@ export {
 } from "./composition/config.js";
 export type { ComposeErrorMessages, DitherMethod, Theme } from "./composition/config.js";
 export {
+  AttachmentRelationship,
+  ComposeAttachment,
   ComposeOptionsSchema,
+  Conformance,
   DocumentSchema,
   BookMasterSchema,
   FirstPageSchema,

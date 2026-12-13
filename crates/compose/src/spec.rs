@@ -41,6 +41,8 @@ pub(crate) struct Document<'data> {
 #[derive(Debug, Default)]
 pub(crate) struct Extension<'data> {
     pub(crate) attachments: Vec<Attachment<'data>>,
+    #[cfg(feature = "typography")]
+    pub(crate) conformance: Conformance,
     pub(crate) keywords: &'data str,
     pub(crate) language: &'data str,
     pub(crate) notes: Vec<Node<'data>>,
@@ -54,6 +56,47 @@ pub(crate) struct Attachment<'data> {
     pub(crate) media_type: &'data str,
     pub(crate) modified: &'data str,
     pub(crate) name: &'data str,
+    pub(crate) relationship: Relationship,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Relationship {
+    Alternative,
+    Data,
+    Source,
+    Supplement,
+    Unspecified,
+}
+
+impl Relationship {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Alternative => "Alternative",
+            Self::Data => "Data",
+            Self::Source => "Source",
+            Self::Supplement => "Supplement",
+            Self::Unspecified => "Unspecified",
+        }
+    }
+
+    const fn parse(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Source),
+            1 => Some(Self::Data),
+            2 => Some(Self::Alternative),
+            3 => Some(Self::Supplement),
+            4 => Some(Self::Unspecified),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "typography")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Conformance {
+    PdfA3b,
+    #[default]
+    Plain,
 }
 
 #[cfg(feature = "typography")]
@@ -617,6 +660,7 @@ impl<'data> Reader<'data> {
                 media_type: reader.string()?,
                 description: reader.string()?,
                 modified: reader.string()?,
+                relationship: Relationship::parse(reader.byte()?)?,
             })
         })?;
         if attachments.iter().any(|attachment| {
@@ -628,8 +672,19 @@ impl<'data> Reader<'data> {
         }) {
             return None;
         }
+        #[cfg(feature = "typography")]
+        let conformance = if self.bytes.is_empty() {
+            Conformance::Plain
+        } else {
+            match self.byte()? {
+                1 => Conformance::PdfA3b,
+                _ => return None,
+            }
+        };
         Some(Extension {
             attachments,
+            #[cfg(feature = "typography")]
+            conformance,
             keywords,
             language,
             notes,

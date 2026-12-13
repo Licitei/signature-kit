@@ -749,12 +749,21 @@ export const ComposeMetadata = Schema.Struct({
   keywords: Schema.optional(Schema.Array(Printable)),
   language: Schema.optional(Language),
 });
+export const AttachmentRelationship = Schema.Literals([
+  "Source",
+  "Data",
+  "Alternative",
+  "Supplement",
+  "Unspecified",
+]);
+export type AttachmentRelationship = typeof AttachmentRelationship.Type;
 export const ComposeAttachment = Schema.Struct({
   name: Printable.check(Schema.isPattern(/^[^/\\]{1,160}$/)),
   bytes: Schema.Uint8Array,
   mediaType: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/)),
   description: Schema.optional(Printable),
   modifiedAt: Schema.optional(PdfDate),
+  relationship: Schema.optional(AttachmentRelationship),
 });
 export type ComposeAttachment = typeof ComposeAttachment.Type;
 export const ComposeFont = Schema.Struct({
@@ -765,8 +774,11 @@ export const ComposeFont = Schema.Struct({
 });
 export type ComposeFont = typeof ComposeFont.Type;
 
+export const Conformance = Schema.Literal("pdfa-3b");
+export type Conformance = typeof Conformance.Type;
 export const ComposeOptionsSchema = Schema.Struct({
   attachments: Schema.optional(Schema.Array(ComposeAttachment).check(Schema.isMaxLength(64))),
+  conformance: Schema.optional(Conformance),
   fonts: Schema.optional(Schema.Array(ComposeFont).check(Schema.isMaxLength(60))),
   metadata: Schema.optional(ComposeMetadata),
   theme: Schema.optional(ThemeSchema),

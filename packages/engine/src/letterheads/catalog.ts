@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import type { Brand } from "../letterheads.js";
 import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
+import { ascii, asciiZone } from "./ascii.js";
 import { bitmap, bitmapZone } from "./bitmap.js";
 import { chapada, chapadaZone } from "./chapada.js";
 import { horizon, horizonZone } from "./horizon.js";
@@ -16,6 +17,7 @@ export const ArtDesign = Schema.Literals([
   "stipple",
   "bitmap",
   "riso",
+  "ascii",
 ]);
 export type ArtDesign = typeof ArtDesign.Type;
 
@@ -31,6 +33,7 @@ const frames: {
   stipple,
   bitmap,
   riso,
+  ascii,
 };
 
 export const artFrame = <M>(h: H<M>, design: ArtDesign, brand: Brand, artwork: Artwork): Frame<M> =>
@@ -43,6 +46,7 @@ const zones: { readonly [Design in ArtDesign]: (brand: Brand) => ArtZone } = {
   stipple: stippleZone,
   bitmap: bitmapZone,
   riso: risoZone,
+  ascii: asciiZone,
 };
 
 export const artZone = (design: ArtDesign, brand: Brand): ArtZone => zones[design](brand);
