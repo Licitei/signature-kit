@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use core::cmp::Ordering;
+use core::f32::consts::LOG2_E;
 
 use crate::Tensor;
 use crate::error::{VisionModelError, VisionModelErrorCode, VisionResult};
@@ -517,7 +518,7 @@ fn decode_ctc(
                     .saturating_mul(class_stride)
                     .saturating_add(step.saturating_mul(time_stride));
                 if let Some(&logit) = data.get(idx) {
-                    exp_sum += (logit - best_val).exp();
+                    exp_sum += ((logit - best_val) * LOG2_E).exp2();
                 }
             }
             let confidence = if exp_sum > 0.0 && exp_sum.is_finite() {

@@ -10,6 +10,14 @@ Operation 10 doubles both spatial axes with half-pixel bilinear sampling and add
 
 Use `forward_pixels` or `forward_chw` once and borrow each output with `tensor(slot)`. The shape is height, width, channels. The pixel iterator omits internal channel padding.
 
+## OCR
+
+For 960-side detectors, `forward_pixels` keeps the page aspect ratio and raises the maximum side to 1280 above 2200 source pixels and 1536 above 3200. Portrait pages with a height-to-width ratio of at least 1.25, an edge autocorrelation peak of at least 0.24 and an estimated 50 or more lines use 640 × 1472 (width × height).
+
+The detector samples local background brightness and saturation before resizing. On dim or unevenly lit low-chroma pages, `InferenceWorkspace::normalized_pixels()` borrows the corrected source in the original pixel format. For grayscale OCR, pass that slice or the original gray raster when absent to `LineScratch::prepare`. Call `LineScratch::recognize` with the recognizer and the same workspace. The returned crop and tokens share one coordinate system for `Crop::words`, including lines decoded in overlapping strips. Reuse both scratch objects across calls. The single-crop `crop_line` API retains its 1600-pixel limit.
+
+The gray ABI performs these steps automatically. Detectors with both 7 × 7 depthwise convolution and bilinear upsample-add use the Apex box threshold, unclip ratio and merge gap (0.48, 1.4 and 0.25).
+
 ## Binary results
 
 Upload inputs through `vision_alloc`, then release them through `vision_dealloc`. A successful `vision_load` returns a positive handle. Inference returns zero on success or a negative error code, including `-6` for exhausted scratch capacity. Read `vision_result_ptr()` and `vision_result_len()` only after success and copy the bytes before the next inference or free. Integers below are little-endian u32 and floats are little-endian f32.
@@ -24,11 +32,11 @@ Gray input uses one byte per pixel. A quad contains four source-pixel coordinate
 
 ## Offline verification
 
-The canonical export directory must contain the three SKVM models, source pixels, interpreter tensors, charset, expected text and quads. The Rust comparison uses `~/.cache/signature-kit-ml/artifacts/canonical`. Run the ABI suite against a built module with an explicit export directory.
+The canonical export directory must contain the page, legacy OCR and Apex OCR SKVM models, source pixels, interpreter tensors, charset, expected text and quads. The Rust comparison uses `~/.cache/signature-kit-ml/artifacts/canonical`. Run the ABI suite against a built module with an explicit export directory.
 
 ```sh
-cargo test --release -p signature-kit-vision canonical_artifacts -- --ignored --nocapture
-cargo build -p signature-kit-vision --release --target wasm32-unknown-unknown --features wasm --locked
+cargo test --release -p signature-kit-vision canonical_ -- --ignored --nocapture
+RUSTFLAGS="-Ctarget-feature=+simd128" cargo build -p signature-kit-vision --release --target wasm32-unknown-unknown --features wasm --locked
 node crates/vision/verify-abi.mjs target/wasm32-unknown-unknown/release/signature_kit_vision.wasm "$HOME/.cache/signature-kit-ml/artifacts/canonical"
 ```
 

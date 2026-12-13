@@ -67,6 +67,88 @@ impl Crop {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct LineScratch {
+    crop: Option<Crop>,
+    decoded: Vec<CtcToken>,
+    segment: Vec<f32>,
+    strip: Vec<f32>,
+    tokens: Vec<CtcToken>,
+}
+
+impl LineScratch {
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            crop: None,
+            decoded: Vec::new(),
+            segment: Vec::new(),
+            strip: Vec::new(),
+            tokens: Vec::new(),
+        }
+    }
+
+    /// # Errors
+    /// Rejects invalid rasters, degenerate quads and strips exceeding the coordinate range.
+    #[inline]
+    pub fn prepare(&mut self, gray: &[u8], size: [u16; 2], quad: Quad) -> VisionResult<()> {
+        self.crop = None;
+        let (crop, inner) = line_geometry::<true>(gray, size, quad)?;
+        self.strip.resize(crop.width * 48, 0.0);
+        sample_line(gray, size, crop, inner, &mut self.strip)?;
+        self.crop = Some(crop);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Requires a prepared line and a compatible CTC recognizer.
+    #[inline]
+    pub fn recognize(
+        &mut self,
+        model: &crate::SkvmModel,
+        workspace: &mut crate::InferenceWorkspace,
+    ) -> VisionResult<(Crop, &[CtcToken])> {
+        let crop = self.crop.ok_or(INVALID)?;
+        let width = crop.width;
+        if width <= 1600 {
+            let logits = model
+                .forward_chw(48, width, &self.strip, workspace)?
+                .tensor(0)?;
+            crate::decode_ctc_into(&logits, &mut self.tokens)?;
+        } else {
+            self.tokens.clear();
+            let mut start = 0;
+            while start < width {
+                let end = if width - start <= 1024 {
+                    width
+                } else {
+                    valley(&self.strip, width, start) + 32
+                };
+                let span = end - start;
+                self.segment.clear();
+                for row in self.strip.chunks_exact(width) {
+                    self.segment.extend_from_slice(&row[start..end]);
+                }
+                let logits = model
+                    .forward_chw(48, span, &self.segment, workspace)?
+                    .tensor(0)?;
+                crate::decode_ctc_into(&logits, &mut self.decoded)?;
+                stitch(
+                    &mut self.tokens,
+                    &mut self.decoded,
+                    u32::try_from(start.div_euclid(4)).map_err(|_err| CAPACITY)?,
+                )?;
+                if end == width {
+                    break;
+                }
+                start = end - 64;
+            }
+        }
+        Ok((crop, &self.tokens))
+    }
+}
+
 fn floor_index(value: f32) -> usize {
     const UNIT_SPACING: f32 = 8_388_608.0;
     usize::try_from((UNIT_SPACING + value.floor()).to_bits() - UNIT_SPACING.to_bits())
@@ -76,12 +158,17 @@ fn floor_index(value: f32) -> usize {
 /// # Errors
 /// Requires a convex quad, grayscale raster and space for the padded line.
 #[inline]
-pub fn crop_line(
+pub fn crop_line(gray: &[u8], size: [u16; 2], quad: Quad, out: &mut [f32]) -> VisionResult<Crop> {
+    let (crop, inner) = line_geometry::<false>(gray, size, quad)?;
+    sample_line(gray, size, crop, inner, out)?;
+    Ok(crop)
+}
+
+fn line_geometry<const SPLIT: bool>(
     gray: &[u8],
     size: [u16; 2],
     mut quad: Quad,
-    out: &mut [f32],
-) -> VisionResult<Crop> {
+) -> VisionResult<(Crop, usize)> {
     let [width, height] = size.map(usize::from);
     if width == 0
         || height == 0
@@ -108,7 +195,18 @@ pub fn crop_line(
     {
         return Err(INVALID);
     }
-    let inner = floor_index((40.0 * wide / high).round().clamp(8.0, 1584.0));
+    let natural = 40.0 * wide / high;
+    if !natural.is_finite() || !high.is_finite() {
+        return Err(INVALID);
+    }
+    let inner = if SPLIT && natural > 1.15 * 1584.0 {
+        if natural > 65516.0 {
+            return Err(CAPACITY);
+        }
+        floor_index(natural.round()).next_multiple_of(4)
+    } else {
+        floor_index(natural.round().clamp(8.0, 1584.0))
+    };
     let stride = (inner + 16).next_multiple_of(4);
     let crop = Crop {
         origin: a,
@@ -117,6 +215,18 @@ pub fn crop_line(
         perspective: Point(gx, gy),
         width: stride,
     };
+    Ok((crop, inner))
+}
+
+fn sample_line(
+    gray: &[u8],
+    size: [u16; 2],
+    crop: Crop,
+    inner: usize,
+    out: &mut [f32],
+) -> VisionResult<()> {
+    let [width, height] = size.map(usize::from);
+    let stride = crop.width;
     let buffer = out.get_mut(..stride * 48).ok_or(CAPACITY)?;
     let mut hist = [0_usize; 256];
     let mut border = [0_usize; 256];
@@ -126,6 +236,9 @@ pub fn crop_line(
                 (scalar(col) + 0.5) / scalar(inner),
                 (scalar(row) + 0.5) / 40.0,
             );
+            if !pt.0.is_finite() || !pt.1.is_finite() {
+                return Err(INVALID);
+            }
             let x = pt.0.clamp(0.0, scalar(width - 1));
             let y = pt.1.clamp(0.0, scalar(height - 1));
             let ix = floor_index(x);
@@ -170,7 +283,75 @@ pub fn crop_line(
             *val = (sample * (2.0 / 255.0) - 1.0) * if invert { -1.0 } else { 1.0 };
         }
     }
-    Ok(crop)
+    Ok(())
+}
+
+fn valley(strip: &[f32], width: usize, start: usize) -> usize {
+    let target = if width - start <= 1984 {
+        start.midpoint(width)
+    } else {
+        start + 928
+    };
+    let last = (start + 992).min(target + 96);
+    let mut cut = start;
+    let mut minimum = f32::INFINITY;
+    for x in ((target - 96).next_multiple_of(4)..=last).step_by(4) {
+        let mut ink = 0.0;
+        for row in strip.chunks_exact(width).skip(4).take(40) {
+            for &value in &row[x - 3..x + 3] {
+                ink += 1.0 - value;
+            }
+        }
+        if ink < minimum || (ink <= minimum && x.abs_diff(target) < cut.abs_diff(target)) {
+            cut = x;
+            minimum = ink;
+        }
+    }
+    cut
+}
+
+fn stitch(tokens: &mut Vec<CtcToken>, next: &mut [CtcToken], offset: u32) -> VisionResult<()> {
+    for token in &mut *next {
+        token.timestep = token.timestep.checked_add(offset).ok_or(INVALID)?;
+    }
+    if offset == 0 {
+        tokens.extend_from_slice(next);
+        return Ok(());
+    }
+    let seam = offset + 8;
+    let mut keep = tokens.partition_point(|token| token.timestep < seam);
+    let mut skip = next.partition_point(|token| token.timestep < seam);
+    let mut best = u32::MAX;
+    for (left, a) in tokens
+        .iter()
+        .enumerate()
+        .rev()
+        .take_while(|(_, token)| token.timestep >= offset)
+    {
+        for (right, b) in next
+            .iter()
+            .enumerate()
+            .take_while(|(_, token)| token.timestep < offset + 16)
+        {
+            let drift = a.timestep.abs_diff(b.timestep);
+            let cost = a.timestep.abs_diff(seam) + drift;
+            if a.class_id == b.class_id && drift <= 2 && cost < best {
+                best = cost;
+                keep = left + 1;
+                skip = right + 1;
+            }
+        }
+    }
+    tokens.truncate(keep);
+    if let Some(last) = tokens.last() {
+        while next.get(skip).is_some_and(|token| {
+            token.timestep <= last.timestep || (token.class_id == 1 && last.class_id == 1)
+        }) {
+            skip += 1;
+        }
+    }
+    tokens.extend_from_slice(&next[skip..]);
+    Ok(())
 }
 
 fn geometry(line: &Line) -> (Point, Point, f32, f32) {
@@ -383,4 +564,85 @@ pub fn order_lines(
         start = end;
     }
     Ok((active, theta))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token(class_id: u32, timestep: u32) -> CtcToken {
+        CtcToken {
+            class_id,
+            timestep,
+            confidence: 1.0,
+        }
+    }
+
+    #[test]
+    fn overlap_matches_shifted_tokens_and_keeps_real_repeats() {
+        let mut left = vec![token(2, 10), token(3, 18), token(4, 23), token(4, 26)];
+        let mut right = [
+            token(3, 2),
+            token(4, 8),
+            token(4, 10),
+            token(1, 13),
+            token(5, 25),
+        ];
+        stitch(&mut left, &mut right, 16).unwrap();
+        assert_eq!(
+            left,
+            [
+                token(2, 10),
+                token(3, 18),
+                token(4, 23),
+                token(4, 26),
+                token(1, 29),
+                token(5, 41)
+            ]
+        );
+        let mut missing = [token(6, 1), token(7, 9)];
+        stitch(&mut left, &mut missing, 40).unwrap();
+        assert_eq!(left.last(), Some(&token(7, 49)));
+        assert_eq!(left.len(), 7);
+        assert!(stitch(&mut left, &mut [token(5, u32::MAX)], 16).is_err());
+    }
+
+    #[test]
+    fn split_at_whitespace_preserves_full_line_coordinates() {
+        let mut line = LineScratch::new();
+        let quad = |wide| {
+            [
+                Point(0.0, 0.0),
+                Point(wide, 0.0),
+                Point(wide, 40.0),
+                Point(0.0, 40.0),
+            ]
+        };
+        let mut gray = vec![255; 2400 * 40];
+        for row in gray.as_chunks_mut::<2400>().0.iter_mut().skip(6).take(28) {
+            row[800..1030].fill(0);
+            row[873..887].fill(255);
+        }
+        line.prepare(&gray, [2400, 40], quad(1821.0)).unwrap();
+        assert_eq!(line.crop.unwrap().width(), 1600);
+        line.prepare(&gray, [2400, 40], quad(2400.0)).unwrap();
+        let crop = line.crop.unwrap();
+        let cut = valley(&line.strip, crop.width(), 0);
+        assert!((884..=892).contains(&cut));
+        assert!(cut.is_multiple_of(4));
+        let mut words = Vec::new();
+        crop.words(
+            &[token(2, 2), token(1, 6), token(3, 402), token(5, 601)],
+            1,
+            |_, bounds| words.push(bounds),
+        )
+        .unwrap();
+        assert_eq!(words.len(), 2);
+        assert!((words[1][0].0 - 1600.0).abs() < 0.01);
+        assert!((words[1][2].0 - 2400.0).abs() < 0.01);
+        assert!(line.prepare(&gray, [2400, 40], quad(f32::NAN)).is_err());
+        assert!(line.crop.is_none());
+        assert!(line.prepare(&gray, [2400, 40], quad(f32::MAX)).is_err());
+        assert!(line.prepare(&gray, [2400, 40], quad(100_000.0)).is_err());
+    }
 }

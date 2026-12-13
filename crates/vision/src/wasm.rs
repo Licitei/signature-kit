@@ -7,13 +7,14 @@ use core::ptr;
 use std::sync::Mutex;
 
 use crate::db::{CAPACITY, INVALID};
-use crate::decode::{CtcToken, DecodeOptions, decode_ctc_into};
+use crate::decode::DecodeOptions;
 use crate::error::VisionModelErrorCode;
 use crate::model::SkvmModel;
 use crate::ops::InferenceWorkspace;
 use crate::{
-    ALIGN_BYTES, DbScratch, Point, Quad, SKVM_MODEL_KIND_OCR_DET_V1, SKVM_MODEL_KIND_OCR_REC_V1,
-    SKVM_MODEL_KIND_SIGN_SPOTTER_V1, VisionModelError, VisionResult, crop_line, order_lines,
+    ALIGN_BYTES, DbScratch, LineScratch, Point, Quad, SKVM_MODEL_KIND_OCR_DET_V1,
+    SKVM_MODEL_KIND_OCR_REC_V1, SKVM_MODEL_KIND_SIGN_SPOTTER_V1, VisionModelError, VisionResult,
+    order_lines,
 };
 
 static STATE: Mutex<VisionState> = Mutex::new(VisionState::new());
@@ -27,24 +28,22 @@ enum Inference {
 }
 
 struct VisionState {
-    crop: Vec<f32>,
     db: Option<DbScratch>,
     last_result: Vec<u8>,
+    line: LineScratch,
     models: Vec<(i32, SkvmModel)>,
     next_handle: i32,
-    tokens: Vec<CtcToken>,
     workspace: InferenceWorkspace,
 }
 
 impl VisionState {
     const fn new() -> Self {
         Self {
-            crop: Vec::new(),
             db: None,
             last_result: Vec::new(),
+            line: LineScratch::new(),
             models: Vec::new(),
             next_handle: 1,
-            tokens: Vec::new(),
             workspace: InferenceWorkspace::empty(),
         }
     }
@@ -117,30 +116,34 @@ impl VisionState {
         {
             self.db = Some(DbScratch::new(map_size)?);
         }
+        let (score, ratio, gap) = if model.layers().iter().any(|layer| {
+            layer.op == crate::LayerOp::DwConv3x3 && layer.kernel_h == 7 && layer.kernel_w == 7
+        }) && model
+            .layers()
+            .iter()
+            .any(|layer| layer.op == crate::LayerOp::UpsampleBilinear2xAdd)
+        {
+            (0.48, 1.4, 0.25)
+        } else {
+            (0.6, 1.35, 0.4)
+        };
         let candidates = self
             .db
             .as_mut()
             .ok_or(CAPACITY)?
-            .detect(&features, size, 0.35, 0.6, 1.35)?;
-        let (lines, theta) = order_lines(candidates, size, 0.4)?;
+            .detect(&features, size, 0.35, score, ratio)?;
+        let (lines, theta) = order_lines(candidates, size, gap)?;
         result.extend_from_slice(&theta.to_le_bytes());
         push_count(result, lines.len())?;
         for line in lines {
             result.extend_from_slice(&line.score.to_le_bytes());
             push_quad(result, line.quad);
             if let Some(recognizer) = recognition {
-                self.crop.resize(48 * 1600, 0.0);
-                let crop = crop_line(image, size, line.quad, &mut self.crop)?;
-                let input = self
-                    .crop
-                    .get(..crop.width().saturating_mul(48))
-                    .ok_or(CAPACITY)?;
-                let logits = recognizer
-                    .forward_chw(48, crop.width(), input, &mut self.workspace)?
-                    .tensor(0)?;
-                decode_ctc_into(&logits, &mut self.tokens)?;
-                push_count(result, self.tokens.len())?;
-                for token in &self.tokens {
+                let gray = self.workspace.normalized_pixels().unwrap_or(image);
+                self.line.prepare(gray, size, line.quad)?;
+                let (crop, tokens) = self.line.recognize(recognizer, &mut self.workspace)?;
+                push_count(result, tokens.len())?;
+                for token in tokens {
                     result.extend_from_slice(&token.class_id.to_le_bytes());
                     result.extend_from_slice(&token.timestep.to_le_bytes());
                     result.extend_from_slice(&token.confidence.to_le_bytes());
@@ -148,7 +151,7 @@ impl VisionState {
                 let offset = result.len();
                 let mut words = 0_u32;
                 result.extend_from_slice(&words.to_le_bytes());
-                crop.words(&self.tokens, 1, |_tokens, quad| {
+                crop.words(tokens, 1, |_tokens, quad| {
                     words = words.saturating_add(1);
                     push_quad(result, quad);
                 })?;

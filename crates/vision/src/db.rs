@@ -395,3 +395,65 @@ fn min_rect(hull: &[Point]) -> Option<(Point, Point, f32, f32)> {
     }
     best
 }
+
+pub(crate) fn dense_page(pixels: &[u8], width: usize, height: usize, channels: usize) -> bool {
+    if width < 96 || height < 400 || height * 4 < width * 5 {
+        return false;
+    }
+    let mut profile = [0.0_f32; 1536];
+    let count = height.min(profile.len());
+    let rows = &mut profile[..count];
+    let stride = width * channels;
+    let step = width.div_euclid(96).max(1) * channels;
+    let delta = width.div_euclid(800).max(1) * channels;
+    for (y, edge) in rows.iter_mut().enumerate() {
+        let start = (y * height).div_euclid(count) * stride;
+        let row = &pixels[start..start + stride];
+        let energy: u16 = row
+            .iter()
+            .zip(&row[delta..])
+            .step_by(step)
+            .map(|(&a, &b)| u16::from(a.abs_diff(b)))
+            .sum();
+        *edge = f32::from(energy);
+    }
+    let mean = rows.iter().sum::<f32>() / scalar(count);
+    let band = count.div_euclid(8);
+    if mean < 120.0
+        || rows
+            .chunks_exact(band)
+            .filter(|part| part.iter().sum::<f32>() >= mean * scalar(band) * 0.25)
+            .count()
+            < 6
+    {
+        return false;
+    }
+    for value in &mut *rows {
+        *value = value.min(mean * 4.0) - mean;
+    }
+    let power = rows.iter().map(|val| val * val).sum::<f32>();
+    if power < scalar(count) * mean * mean * 0.04 {
+        return false;
+    }
+    let correlation = |lag| {
+        rows.iter()
+            .zip(&rows[lag..])
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            / power
+    };
+    let mut previous = correlation(3);
+    let mut peak = correlation(4);
+    let mut best = 0.0;
+    let mut period = count;
+    for lag in 4..=count.div_euclid(20) {
+        let next = correlation(lag + 1);
+        if peak > previous && peak >= next && peak >= 0.24 && peak > best * 1.15 {
+            best = peak;
+            period = lag;
+        }
+        previous = peak;
+        peak = next;
+    }
+    count >= 50 * period
+}

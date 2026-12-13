@@ -79,6 +79,37 @@ test("canonical models share one arena across load, run, release and reload", as
   assert.equal(detect(), -5);
   assert.equal(abi.vision_free(replacement), 0);
   assert.equal(abi.vision_result_len(), 0);
+  const apex = await load("det_apex_v3");
+  const latin = await load("rec_apex_v5");
+  const shadow = gray.map((value, i) => (value * (45000 + (i % 960) * 43)) / 100000);
+  new Uint8Array(abi.memory.buffer, g, shadow.length).set(shadow);
+  const recognize = () => {
+    assert.equal(abi.vision_ocr_gray(apex, latin, 960, 384, g, shadow.length), 0);
+    return Buffer.from(result());
+  };
+  const bytes = recognize();
+  const memory = abi.memory.buffer.byteLength;
+  assert.deepEqual(recognize(), bytes);
+  assert.equal(abi.memory.buffer.byteLength, memory);
+  const charset = (await read("charset.txt")).toString().split("\n");
+  const lines = [];
+  let offset = 8;
+  for (let count = bytes.readUInt32LE(4); count > 0; count--) {
+    offset += 36;
+    const tokens = bytes.readUInt32LE(offset);
+    offset += 4;
+    let text = "";
+    for (let i = 0; i < tokens; i++) {
+      text += charset[bytes.readUInt32LE(offset)];
+      offset += 12;
+    }
+    lines.push(text);
+    offset += 4 + 32 * bytes.readUInt32LE(offset);
+  }
+  assert.equal(offset, bytes.length);
+  assert.equal(lines.join("\n"), (await read("lines.txt")).toString());
+  assert.equal(abi.vision_free(apex), 0);
+  assert.equal(abi.vision_free(latin), 0);
   abi.vision_dealloc(g, gray.length);
   abi.vision_dealloc(p, rgba.length);
 });

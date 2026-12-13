@@ -3,7 +3,7 @@
 use core::{array, convert, mem};
 use signature_kit_crypto::sha2::sha256;
 
-use crate::db::INVALID;
+use crate::db::{INVALID, dense_page};
 use crate::decode::{DecodeOptions, InferenceOutput, decode_detections, decode_orientation};
 use crate::error::{VisionModelError, VisionModelErrorCode, VisionResult};
 use crate::gemm::{
@@ -18,7 +18,9 @@ use crate::ops::{
     run_dwconv_nhwc, run_gap_linear_nhwc, run_gap_nhwc, run_pwconv1x1_nhwc,
     run_upsample_nearest2x_nhwc, split_arena_mut, upsample_add, verify_finite_nhwc, zero_nhwc_tail,
 };
-use crate::resize::{ResizeToNhwcParams, input_shape, resize_interleaved_to_nhwc_into};
+use crate::resize::{
+    ResizeToNhwcParams, input_shape, normalize_paper, resize_interleaved_to_nhwc_into,
+};
 
 pub const SKVM_MAGIC: [u8; 4] = *b"SKVM";
 pub const SKVM_VERSION: u32 = 1;
@@ -281,7 +283,21 @@ impl SkvmModel {
             )
         })?;
 
-        let (dst_h, dst_w) = input_shape(self.header.model_kind, src_h, src_w, max_h, max_w)?;
+        let mut shape = input_shape(self.header.model_kind, src_h, src_w, max_h, max_w)?;
+        if !matches!(channels_stride, 1 | 3 | 4)
+            || pixels.len() != src_h.saturating_mul(src_w).saturating_mul(channels_stride)
+        {
+            return Err(INVALID);
+        }
+        if self.header.model_kind == SKVM_MODEL_KIND_OCR_DET_V1 {
+            if max_h.max(max_w) == 960 && dense_page(pixels, src_w, src_h, channels_stride) {
+                shape = (1472, 640);
+            }
+            normalize_paper(pixels, src_w, src_h, channels_stride, &mut workspace.paper)?;
+        } else {
+            workspace.paper.clear();
+        }
+        let (dst_h, dst_w) = shape;
         let c_pad = self.plan_workspace(dst_h, dst_w, workspace)?;
         let in_len = dst_h.saturating_mul(dst_w).saturating_mul(c_pad);
         let main_buf = workspace
@@ -296,7 +312,11 @@ impl SkvmModel {
                 VisionModelError::new(VisionModelErrorCode::InferenceFailed, "invalid input range")
             })?;
         resize_interleaved_to_nhwc_into(
-            pixels,
+            if workspace.paper.is_empty() {
+                pixels
+            } else {
+                &workspace.paper
+            },
             &ResizeToNhwcParams {
                 c_pad,
                 channels_stride,
