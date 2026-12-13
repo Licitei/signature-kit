@@ -222,6 +222,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
           expect(cpf).not.toBeNull();
           expect(inspection.text[0]?.text).toContain(formatBadgeDocumentId(cpf ?? ""));
           expect(inspection.text[0]?.text).not.toContain(cpf ?? "");
+          expect(inspection.text[0]?.text).toContain("31/12/2026, 21:00 (UTC-03:00)");
           expect(inspection.text[0]?.text).toContain(
             "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)",
           );
@@ -1088,11 +1089,11 @@ describe("signature badge copy", () => {
     expect(formatBadgeDocumentId("12345678000190")).toBe("12.345.678/0001-90");
   });
 
-  it("formats the signing time like the pt-BR short UTC date and time", () => {
+  it("formats the signing time like the pt-BR short São Paulo date and time", () => {
     const reference = new Intl.DateTimeFormat("pt-BR", {
       dateStyle: "short",
       timeStyle: "short",
-      timeZone: "UTC",
+      timeZone: "America/Sao_Paulo",
     });
     const dates = [
       new Date(Date.UTC(1950, 0, 1)),
@@ -1120,6 +1121,7 @@ describe("signature badge copy", () => {
   });
 
   it("selects compact badges for small rectangles", () => {
+    expect(badgeVariant("auto", 170, 113.8098 - 57.8098)).toBe("full");
     expect(badgeVariant("auto", 220, 70)).toBe("full");
     expect(badgeVariant("auto", 160, 70)).toBe("compact");
     expect(badgeVariant("auto", 220, 48)).toBe("compact");

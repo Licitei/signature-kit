@@ -118,6 +118,8 @@ describe("stamp configuration", () => {
         colors: { ink: "#ffffff", paper: "#111111", accent: "#99ccff", muted: "#bbbbbb" },
       })._tag,
     ).toBe("Success");
+    for (const colors of [{ accent: "#777777" }, { muted: "#777777" }])
+      expect(decode({ ...base, colors })._tag).toBe("Failure");
     expect(decode({ ...base, width: 12 })._tag).toBe("Failure");
     expect(decode({ ...base, verificationUrl: "http://insecure.example" })._tag).toBe("Failure");
   });
@@ -141,6 +143,8 @@ describe("stamp configuration", () => {
   it("masks CPFs, keeps CNPJs and formats the signing time with its offset", () => {
     expect(maskDocument("123.456.789-09")).toBe("***.456.789-**");
     expect(maskDocument("11222333000181")).toBe("11.222.333/0001-81");
+    expect(maskDocument("12ABC34501DE35")).toBe("12.ABC.345/01DE-35");
+    expect(maskDocument("12.ABC.345/01DE-35")).toBe("12.ABC.345/01DE-35");
     expect(maskDocument("123")).toBeUndefined();
     expect(stampTime(data.signedAt)).toBe("08/12/2026, 10:15 (UTC-03:00)");
     expect(stampTime(data.signedAt, "UTC")).toBe("08/12/2026, 13:15 (UTC+00:00)");

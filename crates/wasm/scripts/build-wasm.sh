@@ -39,6 +39,8 @@ while [[ $# -gt 0 ]]; do
     --compose-art)
       OUT="$OUT_DIR/compose-art.wasm"
       FEATURES=(--no-default-features --features art)
+      OPT_LEVEL=s
+      WASM_OPT_LEVEL=-Oz
       ;;
     --parsers)
       OUT="$OUT_DIR/parsers.wasm"

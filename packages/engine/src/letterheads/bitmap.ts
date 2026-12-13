@@ -25,12 +25,12 @@ import type { H } from "../pdf-ui.js";
 const TALL_ART = 246;
 const DOME = 74;
 
-export const bitmapZone = (_brand: Brand): ArtZone => ({ hero: TALL_ART + 150, foot: DOME + 44 });
+export const bitmapZone = (_brand: Brand): ArtZone => ({ hero: TALL_ART + 150, foot: DOME + 60 });
 
 export const bitmap = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
-  const shown = brief(brand.name);
+  const shown = brief(brand);
   const tall = TALL_ART;
   const dome = DOME;
   const { hero, foot } = bitmapZone(brand);
@@ -44,7 +44,7 @@ export const bitmap = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => 
       ...art,
     });
   const ground = [
-    bits(at(page.edge, page.footTop(dome), page.wide, dome), {
+    bits(at(page.edge, page.footTop(dome), page.wide * 0.56, dome), {
       source: { kind: "linear", angle: 270 },
       gamma: 0.7,
       ...crisp("up"),

@@ -351,7 +351,20 @@ export const multiply = (first: Matrix, then: Matrix): Matrix => [
   first[4] * then[1] + first[5] * then[3] + then[5],
 ];
 
-export const PageBreak = (): ComposeNode => ({ kind: "pageBreak", style: {} });
+export const PageBreak = (breakBefore?: Style["breakBefore"]): ComposeNode => ({
+  kind: "pageBreak",
+  style: breakBefore === undefined ? {} : { breakBefore },
+});
+export const MathFormula = (source: string, style: Style = {}): ComposeNode => ({
+  kind: "math",
+  source,
+  style,
+});
+export const Diagram = (source: string, style: Style = {}): ComposeNode => ({
+  kind: "diagram",
+  source,
+  style,
+});
 
 export const KeepTogether = (children: readonly ComposeNode[], style: Style = {}): ComposeNode =>
   Stack(children, { ...style, keepTogether: true });

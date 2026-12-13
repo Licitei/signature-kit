@@ -23,12 +23,12 @@ import type { H } from "../pdf-ui.js";
 
 const DOME = 84;
 
-export const stippleZone = (_brand: Brand): ArtZone => ({ hero: 318, foot: DOME + 44 });
+export const stippleZone = (_brand: Brand): ArtZone => ({ hero: 326, foot: DOME + 60 });
 
 export const stipple = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
-  const shown = brief(brand.name);
+  const shown = brief(brand);
   const dome = DOME;
   const { hero, foot } = stippleZone(brand);
   const dust = (color: string, gamma: number): Omit<DitherArt, "source"> => ({
@@ -53,7 +53,7 @@ export const stipple = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
     bands: [
       h.firstBackground(
         h.layer(
-          Disc(h, page, [WIDE * 0.74, -40], 270, dust(ink.primary, 0.55)),
+          Disc(h, page, [WIDE * 0.74, -60], 244, dust(ink.primary, 0.55)),
           Disc(h, page, [WIDE * 0.56, 92], 58, dust(ink.second, 0.62)),
           h.view.style({ ...put(SIDE, 196, INNER), gap: 12 }).children(
             Poster(h, [shown], INNER, 72, {

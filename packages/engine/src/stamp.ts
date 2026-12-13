@@ -1,8 +1,8 @@
 import { Match, Schema } from "effect";
 import type { PathCommand } from "./compose.js";
 import { FontFamily, ScriptFamily } from "./fonts.js";
-import { contrastRatio } from "./letterheads.js";
-import { StampFactsSchema, StampTimeZone, stampText, stampTime } from "./stamp-facts.js";
+import { contrastRatio } from "./composition/colors.js";
+import { StampFactsSchema, StampTimeZone, stampText, stampTime, stampType } from "./stamp-facts.js";
 
 const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
 const Label = Schema.NonEmptyString.check(Schema.isMaxLength(160));
@@ -121,8 +121,9 @@ export const StampConfigSchema = Schema.Struct({
   Schema.makeFilter(({ colors }: { readonly colors?: StampColors | undefined }) => {
     const { ink, accent, muted, paper } = stampColors(colors);
     if (contrastRatio(ink, paper) < 4.5) return "Stamp ink needs a 4.5:1 contrast against paper";
-    if (contrastRatio(accent, paper) < 3) return "Stamp accent needs a 3:1 contrast against paper";
-    if (contrastRatio(muted, paper) < 3) return "Stamp muted text needs a 3:1 contrast";
+    if (contrastRatio(accent, paper) < 4.5)
+      return "Stamp accent needs a 4.5:1 contrast against paper";
+    if (contrastRatio(muted, paper) < 4.5) return "Stamp muted text needs a 4.5:1 contrast";
     return true;
   }),
 );
@@ -283,14 +284,19 @@ export type StampLine = {
 export const stampLines = (config: StampConfig, data: StampData): readonly StampLine[] => {
   const colors = stampColors(config.colors);
   const compact = config.layout === "compact";
-  const detail = compact ? 5.6 : 6.4;
+  const detail = compact ? 5.6 : stampType.detail;
   const fine = compact ? 4.8 : 5.3;
   const url = config.verificationUrl ?? "https://validar.iti.gov.br";
   const role = config.role ?? data.role;
   const build = (field: StampField): ReadonlyArray<Omit<StampLine, "field">> =>
     Match.value(field).pipe(
       Match.when("name", () => [
-        { text: stampText(data.name), size: compact ? 7.6 : 9.4, color: colors.ink, weight: 600 },
+        {
+          text: stampText(data.name),
+          size: compact ? 7.6 : stampType.name,
+          color: colors.ink,
+          weight: 600,
+        },
       ]),
       Match.when("document", () => {
         const text = [data.document, stampText(data.organization ?? "")]

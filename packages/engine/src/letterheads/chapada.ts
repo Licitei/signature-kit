@@ -27,7 +27,7 @@ import type { H } from "../pdf-ui.js";
 const TALL_ART = 278;
 const DOME = 78;
 
-export const chapadaZone = (_brand: Brand): ArtZone => ({ hero: TALL_ART + 126, foot: DOME + 46 });
+export const chapadaZone = (_brand: Brand): ArtZone => ({ hero: TALL_ART + 126, foot: DOME + 60 });
 
 export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
@@ -39,7 +39,7 @@ export const chapada = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
   const tall = TALL_ART;
   const dome = DOME;
   const { hero: firstTop, foot } = chapadaZone(brand);
-  const shown = brief(brand.name);
+  const shown = brief(brand);
   const box = at(page.edge, page.edge, page.wide, tall);
   const hang = moon("down", 0.6, 0.5);
   const hero =

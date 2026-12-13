@@ -1,4 +1,11 @@
+import { compactCnpj, formattedCnpj } from "./cnpj.js";
 import { Schema } from "effect";
+
+export const DocumentId = Schema.Union([
+  Schema.String.check(Schema.isPattern(/^(?:\d{11}|\d{3}\.\d{3}\.\d{3}-\d{2})$/)),
+  Schema.String.check(Schema.isPattern(compactCnpj)),
+  Schema.String.check(Schema.isPattern(formattedCnpj)),
+]);
 
 let zones: ReadonlySet<string> | undefined;
 const supportedZones = () => (zones ??= new Set(Intl.supportedValuesOf("timeZone")));
@@ -37,10 +44,13 @@ export type SignerIdentity = {
   readonly brazilian: { readonly cpf: string | null; readonly cnpj: string | null };
 };
 
+const documentId = (value: string | null | undefined) =>
+  (value ?? "").replaceAll(/[./\s-]/g, "").toUpperCase();
+
 export const maskDocument = (value: string): string | undefined => {
-  const digits = value.replaceAll(/\D/g, "");
-  if (digits.length === 11) return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
-  if (digits.length === 14)
+  const digits = documentId(value);
+  if (/^\d{11}$/.test(digits)) return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
+  if (compactCnpj.test(digits))
     return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`;
   return undefined;
 };
@@ -55,15 +65,16 @@ export const stampText = (value: string): string =>
       (cpf) => maskDocument(cpf) ?? "",
     );
 
-export const stampTime = (
-  signedAt: Date,
-  timeZone: StampTimeZone = "America/Sao_Paulo",
-): string => {
-  const parts = new Intl.DateTimeFormat("pt-BR", {
-    dateStyle: "short",
-    timeStyle: "short",
-    timeZone,
-  }).format(signedAt);
+const defaultZone = "America/Sao_Paulo";
+export const stampDateTime = (signedAt: Date, timeZone: StampTimeZone = defaultZone) =>
+  new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone }).format(
+    signedAt,
+  );
+
+export const stampType = { name: 9.4, detail: 6.4, leading: 1.24 };
+
+export const stampTime = (signedAt: Date, timeZone: StampTimeZone = defaultZone): string => {
+  const parts = stampDateTime(signedAt, timeZone);
   const zone =
     new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" })
       .formatToParts(signedAt)
@@ -73,7 +84,7 @@ export const stampTime = (
 };
 
 const holderName = (subjectName: string) =>
-  stampText(subjectName.replace(/:\d{11,14}$/, "")) || "Signatário";
+  stampText(subjectName.replace(/:(?:\d{11}|[\dA-Z]{12}\d{2})$/, "")) || "Signatário";
 
 export const signerFacts = (identity: SignerIdentity, signedAt: Date): StampFacts => {
   const { cpf, cnpj } = identity.brazilian;
@@ -111,13 +122,12 @@ const fold = (value: string) =>
     .toLocaleUpperCase("pt-BR")
     .replaceAll(/[^\p{L}\p{N}]/gu, "");
 
-const digits = (value: string | null | undefined) => (value ?? "").replaceAll(/\D/g, "");
-
 export const signatoryMatches = (declared: DeclaredSignatory, identity: SignerIdentity) => {
-  const document = digits(declared.document);
+  const document = documentId(declared.document);
   if (document !== "") {
     return (
-      document === digits(identity.brazilian.cpf) || document === digits(identity.brazilian.cnpj)
+      document === documentId(identity.brazilian.cpf) ||
+      document === documentId(identity.brazilian.cnpj)
     );
   }
   return fold(declared.name) === fold(holderName(identity.subjectName));
@@ -127,7 +137,7 @@ export const StampTextIssue = Schema.Literals(["name", "document", "time", "leve
 export type StampTextIssue = typeof StampTextIssue.Type;
 
 const DOCUMENTS =
-  /\*{3}\.\d{3}\.\d{3}-\*{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|(?<!\d)(?:\d{11}|\d{14})(?!\d)/g;
+  /\*{3}\.\d{3}\.\d{3}-\*{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|[\dA-Z]{2}\.[\dA-Z]{3}\.[\dA-Z]{3}\/[\dA-Z]{4}-\d{2}|(?<!\d)(?:\d{11}|\d{14})(?!\d)/g;
 const TIMES = /\d{2}\/\d{2}\/\d{4},?\d{2}:\d{2}/g;
 
 export const stampTextIssue = (

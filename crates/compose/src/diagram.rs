@@ -2109,7 +2109,7 @@ fn emit_gantt_rows(
     }
 }
 
-fn label_left_x(label: &TextLabel, face: Option<&Face<'_>>) -> f64 {
+pub(crate) fn label_left_x(label: &TextLabel, face: Option<&Face<'_>>) -> f64 {
     match label.align {
         TextAlign::Left => label.x,
         TextAlign::Center => label.x - measure_text(&label.text, label.font_size, face) * 0.5_f64,

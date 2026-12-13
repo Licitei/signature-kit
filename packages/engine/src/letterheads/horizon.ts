@@ -23,17 +23,17 @@ import type { H } from "../pdf-ui.js";
 const PITCH = 4;
 const ROWS = 22;
 
-export const horizonZone = (_brand: Brand): ArtZone => ({ hero: 262, foot: ROWS * PITCH + 40 });
+export const horizonZone = (_brand: Brand): ArtZone => ({ hero: 262, foot: ROWS * PITCH + 60 });
 
 export const horizon = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
   const pitch = PITCH;
-  const columns = Math.floor(page.wide / pitch);
+  const columns = Math.floor((page.wide * 0.56) / pitch);
   const rows = ROWS;
   const rise = rows * pitch;
   const { hero, foot } = horizonZone(brand);
-  const shown = brief(brand.name);
+  const shown = brief(brand);
   const swell = (column: number) =>
     Math.sqrt(Math.max(0, 1 - ((column + 0.5 - columns / 2) / (columns * 0.54)) ** 2));
   const ridge = (seed: number, lift: number, reach: number, swing: number) =>
@@ -53,7 +53,7 @@ export const horizon = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> =>
   const range = [
     Lines(
       h,
-      at(page.edge + (page.wide - columns * pitch) / 2, page.footTop(rise), columns * pitch, rise),
+      at(page.edge + pitch * 0.5, page.footTop(rise), columns * pitch, rise),
       ranges.flatMap(({ color }, index) =>
         PixelGrid({
           columns,

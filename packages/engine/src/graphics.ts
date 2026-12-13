@@ -1,3 +1,4 @@
+import { textOn } from "./composition/colors.js";
 import { Match } from "effect";
 import { Box, Row, Span, Stack, Text } from "./compose.js";
 import type { ComposeNode, PlotLabel, PlotMark, Style } from "./composition/schemas.js";
@@ -86,8 +87,7 @@ const palette = (spec: ChartSpec, count: number): readonly Paint[] => {
         : ((mono ? monochromePalette : categoricalPalette)[
             index % (mono ? monochromePalette.length : categoricalPalette.length)
           ] ?? "accent");
-    const inside: Color =
-      fill === "#f2a600" || fill === "#a9b3b2" || fill === "#d3d9d8" ? "ink" : "white";
+    const inside: Color = fill === "accent" ? "onAccent" : textOn(fill, "#142127").strong;
     return {
       fill,
       hatch: patterned ? (hatchOrder[index % hatchOrder.length] ?? "none") : "none",
@@ -96,7 +96,7 @@ const palette = (spec: ChartSpec, count: number): readonly Paint[] => {
   });
 };
 
-const fallbackPaint: Paint = { fill: "accent", hatch: "none", inside: "white" };
+const fallbackPaint: Paint = { fill: "accent", hatch: "none", inside: "onAccent" };
 const paintAt = (paints: readonly Paint[], index: number): Paint => paints[index] ?? fallbackPaint;
 
 const swatch = (paint: Paint): ComposeNode =>

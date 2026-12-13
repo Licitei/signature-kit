@@ -24,7 +24,7 @@ import {
   LetterheadDesign,
   PhotoDesign,
 } from "../../dist/pdf-letterheads.js";
-import { component, composeView } from "../../dist/pdf-ui.js";
+import { component, composeView, renderDocument } from "../../dist/pdf-ui.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
@@ -147,6 +147,21 @@ describe("Brand defaults", () => {
 });
 
 layer(testLayer)((it) => {
+  it.effect("uses the supplied display name without losing the legal imprint", () =>
+    Effect.gen(function* () {
+      const brand = yield* decodeBrand({ ...brands.logo, displayName: "Construtora Vale Azul" });
+      const pdf = yield* composeView(
+        Sample,
+        { brand, design: "horizon", pages: 1 },
+        { theme: brandTheme(brand) },
+      );
+      const [first = ""] = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+      expect(first).toContain("Construtora Vale Azul");
+      expect(first).toContain(brand.name);
+      expect(first).toMatch(/01310[‑-]200/);
+    }),
+  );
+
   const artDesigns = new Set<LetterheadDesign>(ArtDesign.literals);
   const qpdfTargets = new Set<LetterheadDesign>(["classic", "stipple", "photo"]);
   const classic: LetterheadDesign = "classic";
@@ -312,6 +327,12 @@ layer(testLayer)((it) => {
         const printSafe = { edge: 15.5, coverage: 0.08 };
         const safe = yield* composeView(Pictured, { design, brand, printSafe }, options);
         expect(safe).not.toEqual(bleed);
+        const inset = yield* renderDocument(Pictured, {
+          design,
+          brand,
+          printSafe: { edge: printSafe.edge },
+        });
+        expect(inset.pages[0]?.printSafe).toEqual(printSafe);
         if (!pdftoppm) return;
         const [open, kept] = [yield* inked(bleed), yield* inked(safe)];
         const { height } = open(0, 0);

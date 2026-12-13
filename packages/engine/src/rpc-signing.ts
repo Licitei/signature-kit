@@ -34,7 +34,12 @@ export type {
 } from "./wasm/config.js";
 import { Asn1ErrorCodeSchema } from "./asn1.js";
 import { PlacementContext } from "./placement.js";
-import { DeclaredSignatorySchema, StampFactsSchema, StampTimeZone } from "./stamp-facts.js";
+import {
+  DeclaredSignatorySchema,
+  DocumentId,
+  StampFactsSchema,
+  StampTimeZone,
+} from "./stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "./stamp-facts.js";
 import { Context, Schema } from "effect";
@@ -297,13 +302,7 @@ export const BadgeSigningTimeSchema = Schema.Date.check(
 
 export const PdfSignatureBadgeContentSchema = Schema.Struct({
   signerName: Schema.optional(BadgeText),
-  documentId: Schema.optional(
-    Schema.String.check(
-      Schema.isPattern(
-        /^(?:\d{11}|\d{3}\.\d{3}\.\d{3}-\d{2}|\d{14}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})$/,
-      ),
-    ),
-  ),
+  documentId: Schema.optional(DocumentId),
   organization: Schema.optional(BadgeText),
   issuerName: Schema.optional(BadgeText),
   signingTime: Schema.optional(BadgeSigningTimeSchema),

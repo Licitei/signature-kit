@@ -9,6 +9,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { composeFileLayer } from "../dist/wasm/compose.js";
 import { fontLibraryFileLayer } from "../dist/wasm/fonts.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../src/engine.js";
@@ -177,6 +178,42 @@ describe("validation presentation", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect("paginates long chains and findings and labels a hash-only QR", () =>
+    Effect.gen(function* () {
+      const value = yield* report;
+      const first = value.signatures[0];
+      const cert = first?.chain[0];
+      if (first === undefined || cert === undefined)
+        return yield* Effect.die("Missing signing certificate");
+      const pdf = yield* validationReportPdf(
+        {
+          ...value,
+          signatures: [
+            {
+              ...first,
+              chain: Array.from({ length: 120 }, (_, i) => ({
+                ...cert,
+                commonName: `Certificado ${i}`,
+              })),
+              issues: Array.from({ length: 80 }, () => ({
+                code: "chainUntrusted",
+                severity: "indeterminate",
+              })),
+            },
+          ],
+        },
+        { locale: "pt-BR" },
+      );
+      const pages = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+      const all = pages.join(" ").replace(/\s+/g, " ");
+      expect(pages.length).toBeGreaterThan(3);
+      expect(all).toContain("Certificado 119");
+      expect(all.match(/Indeterminado/g)?.length).toBeGreaterThanOrEqual(80);
+      expect(all).toContain("Escaneie para obter o hash");
+      expect(all).not.toContain("Escaneie para verificar");
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("composes a PDF report that external readers accept", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -196,6 +233,7 @@ describe("validation presentation", () => {
         yield* Effect.promise(() => run("qpdf", ["--check", file]));
         const { stdout } = yield* Effect.promise(() => run("pdftotext", ["-layout", file, "-"]));
         expect(stdout).toContain("contrato.pdf");
+        expect(stdout).toContain("Escaneie para verificar");
         expect(stdout).toContain("SignatureKit Test Person");
         expect(stdout.replace(/\s+/g, "")).toContain(value.document.sha256);
         expect(stdout).not.toContain("00000000001");

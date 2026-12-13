@@ -23,7 +23,7 @@ const DOME = 92;
 const TOP = 132;
 
 const wordmark = (brand: Brand) => {
-  const [head = "", ...tail] = upper(brief(brand.name)).split(" ");
+  const [head = "", ...tail] = upper(brief(brand)).split(" ");
   return tail.length === 0 ? [head] : [head, tail.join(" ")];
 };
 const rise = (text: string) => Math.min(128, INNER / (text.length * 0.93));
@@ -31,13 +31,13 @@ const rise = (text: string) => Math.min(128, INNER / (text.length * 0.93));
 export const scanlineZone = (brand: Brand): ArtZone => {
   const lines = wordmark(brand);
   const second = lines[1] === undefined ? 0 : rise(lines[1]) + 14;
-  return { hero: TOP + rise(lines[0] ?? "") + second + 58, foot: DOME + 44 };
+  return { hero: TOP + rise(lines[0] ?? "") + second + 58, foot: DOME + 60 };
 };
 
 export const scanline = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
-  const shown = brief(brand.name);
+  const shown = brief(brand);
   const lines = wordmark(brand);
   const scan = (box: Style, art: Partial<DitherArt> & Pick<DitherArt, "source">) =>
     Art(h, box, {

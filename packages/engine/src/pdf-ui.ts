@@ -226,8 +226,12 @@ export class FieldElement<out Msg, out R = never, out Tag extends string = strin
   }
 }
 
-export class SvgElement<out Msg, out R = never> extends PdfVoid<Msg, R, "svg"> {
-  declare readonly "~With"?: SvgElement<Msg, R | this["~Add"]>;
+export class SvgElement<
+  out Msg,
+  out R = never,
+  out Tag extends "svg" | "math" | "diagram" = "svg",
+> extends PdfVoid<Msg, R, Tag> {
+  declare readonly "~With"?: SvgElement<Msg, R | this["~Add"], Tag>;
   source(value: string): this {
     return this.prop("source", value);
   }
@@ -308,7 +312,15 @@ const Containers = Schema.Literals([
   "footnote",
 ]);
 type Container = typeof Containers.Type;
-const Voids = Schema.Literals(["rule", "pageBreak", "pageNumber", "totalPages", "br", "hyphen"]);
+const Voids = Schema.Literals([
+  "rule",
+  "pageBreak",
+  "pageNumber",
+  "totalPages",
+  "br",
+  "softBreak",
+  "hyphen",
+]);
 type Void = typeof Voids.Type;
 
 export type Tags<Msg> = {
@@ -331,6 +343,8 @@ export type Tags<Msg> = {
   readonly rubric: AnchorElement<Msg, never, "rubric">;
   readonly shape: ShapeElement<Msg>;
   readonly svg: SvgElement<Msg>;
+  readonly math: SvgElement<Msg, never, "math">;
+  readonly diagram: SvgElement<Msg, never, "diagram">;
   readonly code: CodeElement<Msg>;
   readonly fragment: FragmentElement<Msg>;
   readonly columns: View.Shorthand<ColumnsElement<Msg>>;
@@ -372,6 +386,7 @@ const tags: Tags<never> = {
   item: container("item"),
   footnote: container("footnote"),
   rule: new PdfVoid("rule"),
+  softBreak: new PdfVoid("softBreak"),
   hyphen: new PdfVoid("hyphen"),
   pageBreak: new PdfVoid("pageBreak"),
   pageNumber: new PdfVoid("pageNumber"),
@@ -392,6 +407,8 @@ const tags: Tags<never> = {
   rubric: new AnchorElement("rubric"),
   shape: new ShapeElement("shape"),
   svg: new SvgElement("svg"),
+  math: new SvgElement("math"),
+  diagram: new SvgElement("diagram"),
   code: new CodeElement("code"),
   fragment: new FragmentElement("fragment"),
   columns: View.shorthand(new ColumnsElement("columns")),
@@ -430,6 +447,7 @@ const inlineControls: Readonly<Record<string, string>> = {
   pageNumber: "pageNumber",
   totalPages: "totalPages",
   br: "hardBreak",
+  softBreak: "softBreak",
 };
 
 const inlines = (
@@ -601,8 +619,10 @@ const lower = (
         };
       case "shape":
         return { kind: "shape", style, path: props.path ?? [] };
+      case "math":
+      case "diagram":
       case "svg":
-        return { kind: "svg", style, source: props.source };
+        return { kind: node.tag, style, source: props.source };
       case "code":
         return {
           kind: "code",
@@ -625,7 +645,7 @@ const lower = (
       case "rubric":
         return { kind: "rubric", name: props.name, style: { height: 22, ...style } };
       case "pageBreak":
-        return { kind: "pageBreak", style: {} };
+        return { kind: "pageBreak", style };
       case "columns":
         return {
           kind: "columns",
@@ -712,6 +732,8 @@ const section = (
           "firstBackground",
         ].includes(child.tag)
       ) {
+        if (bands[child.tag] !== undefined)
+          return yield* invalid(`Duplicate <${child.tag}> on page`);
         bands[child.tag] = stack(child.props.style, yield* lowerAll(child.children));
       } else body.push(child);
     }

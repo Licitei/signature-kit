@@ -104,6 +104,10 @@ const facesOf = (
       }
       return;
     }
+    case "math":
+    case "diagram":
+      note(appearance);
+      return;
     case "plot":
       note(appearance);
       for (const axis of [node.left, node.bottom]) note({ ...appearance, ...axis.style });

@@ -72,20 +72,20 @@ export const Monogram = <M>(
         textAlign: "center",
         ...letters,
       })
-      .children(initials(brand.name)),
+      .children(initials(brand.displayName ?? brand.name)),
   );
 
 export const Name = <M>(h: H<M>, brand: Brand, size: number, style: Style = {}) =>
   h.text
     .style({
       family: brandHeading(brand),
-      fontSize: display(brand.name, size),
+      fontSize: display(brand.displayName ?? brand.name, size),
       fontWeight: 700,
       lineHeight: 1.18,
       color: "ink",
       ...style,
     })
-    .children(brand.name);
+    .children(brand.displayName ?? brand.name);
 
 export const Tagline = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
   brand.tagline === undefined
@@ -103,7 +103,11 @@ export const Legal = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
       );
 
 export const Address = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
-  brand.address === undefined ? undefined : Note(h, style).children(brand.address);
+  brand.address === undefined
+    ? undefined
+    : Note(h, { family: "Plex Sans", ...style }).children(
+        brand.address.replace(/(\d{5})-(\d{3})\b/g, "$1‑$2"),
+      );
 
 export const Cnpj = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
   brand.cnpj === undefined ? undefined : Note(h, style).children(`CNPJ ${brand.cnpj}`);
@@ -117,7 +121,7 @@ export const Running = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
       color: "muted",
       ...style,
     })
-    .children(upper(brand.name));
+    .children(upper(brand.displayName ?? brand.name));
 
 export const Footer = <M>(h: H<M>, brand: Brand, page: Style = {}) =>
   h.row
@@ -182,7 +186,8 @@ export const inks = (brand: Brand) => {
   };
 };
 
-export const brief = (name: string) => {
+export const brief = ({ name, displayName }: Brand) => {
+  if (displayName !== undefined) return displayName;
   const stops = new Set(["e", "de", "da", "do", "das", "dos", "em", "&"]);
   const words: string[] = [];
   for (const word of name.split(/\s+/)) {
@@ -290,20 +295,20 @@ export const Imprint = <M>(
   text: Style = {},
   quiet: Style = text,
 ) => {
-  const small = { fontSize: 7, lineHeight: 0.92 } satisfies Style;
+  const small = { fontSize: 7.8, lineHeight: 1.2 } satisfies Style;
   return h.row
-    .style({ gap: 22, align: "start", ...box })
+    .style({ gap: 14, align: "start", ...box })
     .children(
       brand.logo === undefined ? undefined : Logo(h, brand.logo, 64, 26),
       h.view
-        .style({ basis: 1, grow: 1.5 })
+        .style({ basis: 1, grow: 1 })
         .children(
           Note(h, { ...small, color: "ink", fontWeight: 600, ...text }).children(brand.name),
           Cnpj(h, brand, { ...small, ...quiet }),
+          Address(h, brand, { ...small, ...quiet }),
         ),
-      h.view.style({ basis: 1, grow: 1.25 }).children(Address(h, brand, { ...small, ...quiet })),
       h.view
-        .style({ basis: 1, grow: 1 })
+        .style({ width: 130, shrink: 0 })
         .children(
           ...ContactLines(h, brand, { ...small, textAlign: "right", ...quiet }),
           PageOf(h, { ...small, textAlign: "right", ...text }),

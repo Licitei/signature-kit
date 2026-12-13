@@ -30,6 +30,7 @@ export const Palette = Schema.Literals([
   "paper",
   "line",
   "accent",
+  "onAccent",
   "tint",
   "white",
 ]);
@@ -88,6 +89,7 @@ export const TextStyleSchema = Schema.Struct({
 });
 export type TextStyle = typeof TextStyleSchema.Type;
 
+const Lines = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 255 }));
 export const StyleSchema = Schema.Struct({
   ...TextStyleSchema.fields,
   align: Schema.optional(Schema.Literals(["stretch", "start", "center", "end", "baseline"])),
@@ -121,6 +123,10 @@ export const StyleSchema = Schema.Struct({
   shrink: Schema.optional(Factor),
   textAlign: Schema.optional(Schema.Literals(["left", "center", "right", "justify"])),
   textIndent: Schema.optional(Measure),
+  breakBefore: Schema.optional(Schema.Literals(["odd", "even"])),
+  hangingPunctuation: Schema.optional(Schema.Boolean),
+  widows: Schema.optional(Lines),
+  orphans: Schema.optional(Lines),
   widowsOrphans: Schema.optional(Schema.Boolean),
   width: Schema.optional(Dimension),
   wrap: Schema.optional(Schema.Boolean),
@@ -581,6 +587,11 @@ const Leaf = Schema.Union([
     checked: Schema.optional(Schema.Boolean),
     multiline: Schema.optional(Schema.Boolean),
     fontSize: Schema.optional(Positive.check(Schema.isLessThanOrEqualTo(72))),
+  }),
+  Schema.Struct({
+    ...StyleField,
+    kind: Schema.Literals(["math", "diagram"]),
+    source: Schema.NonEmptyString.check(Schema.isMaxLength(16384)),
   }),
   Schema.Struct({
     ...StyleField,

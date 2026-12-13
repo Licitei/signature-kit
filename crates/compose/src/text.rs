@@ -401,7 +401,7 @@ impl Typesetter<'_, '_, '_> {
         Ok(line)
     }
 
-    fn font(&self, style: TextStyle) -> Outcome<&FontMetrics<'_, '_>> {
+    pub(crate) fn font(&self, style: TextStyle) -> Outcome<&FontMetrics<'_, '_>> {
         self.fonts
             .get(style.face)
             .ok_or_else(|| Failure::request("Unknown font face"))
