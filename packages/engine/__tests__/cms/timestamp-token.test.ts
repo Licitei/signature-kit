@@ -46,7 +46,8 @@ it.effect("verifies a standalone OpenSSL RFC 3161 token against explicit TSA roo
     ]);
     const data = new TextEncoder().encode("SignatureKit timestamp fixture\n");
     const horizon = new Date("2040-01-01T00:00:00Z");
-    const genTime = yield* verifyTimestampToken(token, data, [root], horizon);
+    const { genTime, path } = yield* verifyTimestampToken(token, data, [root], horizon);
+    expect(path).toHaveLength(2);
     expect(genTime.getUTCFullYear()).toBeGreaterThanOrEqual(2026);
     expect(yield* Effect.flip(verifyTimestampToken(token, data, [wrong], horizon))).toMatchObject({
       code: "cms.TIMESTAMP_ERROR",

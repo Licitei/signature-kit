@@ -62,6 +62,8 @@
       "mustNot": {
         "importValuesFrom": [
           "@signature-kit/engine",
+          "@signature-kit/engine/cades",
+          "@signature-kit/engine/icp-brasil",
           "@signature-kit/engine/a1-raw",
           "@signature-kit/engine/engine",
           "@signature-kit/engine/wasm/*",
@@ -69,6 +71,8 @@
         ],
         "importTypesFrom": [
           "@signature-kit/engine",
+          "@signature-kit/engine/cades",
+          "@signature-kit/engine/icp-brasil",
           "@signature-kit/engine/a1-raw",
           "@signature-kit/engine/engine",
           "@signature-kit/engine/wasm/*",

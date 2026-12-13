@@ -123,6 +123,14 @@
       "types": "./dist/wasm/node.d.ts",
       "import": "./dist/wasm/node.js"
     },
+    "./cades": {
+      "types": "./dist/cades.d.ts",
+      "import": "./dist/cades.js"
+    },
+    "./icp-brasil": {
+      "types": "./dist/icp-brasil.d.ts",
+      "import": "./dist/icp-brasil.js"
+    },
     "./a1-raw": {
       "types": "./dist/a1-raw.d.ts",
       "import": "./dist/a1-raw.js"

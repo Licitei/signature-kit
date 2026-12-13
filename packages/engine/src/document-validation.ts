@@ -12,7 +12,15 @@ import {
 } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
-import { decide, embeddedCaRevocation, signatureLtv } from "./validation/decisions.js";
+import { makeRevocationCaches, resolveRevocation } from "./validation/resolve-revocation.js";
+import {
+  conclusiveRevocation,
+  decide,
+  legalLevel,
+  profileEvidence,
+  embeddedCaRevocation,
+  signatureLtv,
+} from "./validation/decisions.js";
 import { verifyIcpBrasilPolicyHash } from "./cms/icp-brasil.js";
 import { Documents, PdfEngine } from "./engine.js";
 import { hasNonWhitespaceFrom, readVerification, reportPolicy } from "./verification-evidence.js";
@@ -87,11 +95,9 @@ type CertificateDetails = {
   readonly sha256: string;
 };
 
-type Network = {
-  readonly fetcher: EvidenceFetcher["Service"];
+type Network = Effect.Success<ReturnType<typeof makeRevocationCaches>> & {
   readonly timeoutMillis: number;
   readonly hosts: ReadonlyArray<string>;
-  readonly crls: Cache.Cache<string, Uint8Array, EvidenceFetchError>;
   readonly issuers: Cache.Cache<string, Uint8Array, EvidenceFetchError>;
 };
 
@@ -370,35 +376,25 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
         at,
         services,
       ).pipe(Effect.orElseSucceed((): RevocationReport => ({ kind: "notChecked" })));
-      if (known.kind === "verified" && known.result.status !== "unknown") continue;
+      if (conclusiveRevocation(known)) continue;
       const info = yield* services.codecs.certificate(certificate).pipe(Effect.option);
       const profile = Option.getOrUndefined(info)?.profile;
       const ocspUrl = profile?.ocspUrls.find(allowed);
       const crlUrl = profile?.crlUrls.find(allowed);
-      let resolved = false;
-      if (ocspUrl !== undefined && take()) {
-        const response = yield* services.codecs.ocspRequest(certificate, issuer).pipe(
-          Effect.flatMap((request) =>
-            network.fetcher.ocsp(ocspUrl, request, network.timeoutMillis),
-          ),
-          Effect.option,
-        );
-        if (Option.isSome(response)) {
-          fetched.ocsp.push(response.value);
-          resolved = true;
-        }
-      }
-      if (!resolved && crlUrl !== undefined && take()) {
-        const crl = yield* Cache.get(network.crls, crlUrl).pipe(
-          Effect.timeout(Duration.millis(network.timeoutMillis)),
-          Effect.option,
-        );
-        if (Option.isSome(crl)) {
-          fetched.crls.push(crl.value);
-          resolved = true;
-        }
-      }
-      if (!resolved && (ocspUrl !== undefined || crlUrl !== undefined)) {
+      const resolved = yield* resolveRevocation(
+        services,
+        network,
+        certificate,
+        issuer,
+        at,
+        ocspUrl,
+        crlUrl,
+        Duration.millis(network.timeoutMillis),
+        take,
+      );
+      if (resolved !== undefined) {
+        fetched[resolved.source === "ocsp" ? "ocsp" : "crls"].push(resolved.bytes);
+      } else if (ocspUrl !== undefined || crlUrl !== undefined) {
         fetched.failures.add(index);
       }
     }
@@ -787,12 +783,23 @@ const signatureReport = Effect.fn("validation.signature")(function* (
 
   const timestamped = timestampStatus === "valid" || time.documentTimestamp !== undefined;
   const trustedSignature = isSignature && intact && trusted;
+  const tsaPaths = evidence?.tsaPaths ?? [];
+  const tsaRevocation =
+    tsaPaths.length > 0 &&
+    evidence !== undefined &&
+    (yield* Effect.forEach(tsaPaths, ({ path, genTime }) =>
+      evaluateRevocation(evidence.revocation, path, genTime, services).pipe(
+        Effect.map((report) => report.kind === "verified" && report.result.status === "good"),
+        Effect.orElseSucceed(() => false),
+      ),
+    )).every(Boolean);
   const ltv = signatureLtv(
     trustedSignature,
     timestamped,
     revocation,
     caRevocationEmbedded,
     verification.ltvLevel,
+    tsaRevocation,
   );
   if (trustedSignature && !ltv.selfContained) issues.push("ltvIncomplete");
 
@@ -817,19 +824,32 @@ const signatureReport = Effect.fn("validation.signature")(function* (
     profile === undefined ? undefined : icpBrasilCertificateType(profile.policies);
   const cpf = signerDetails?.info.cpf ?? null;
   const cnpj = signerDetails?.info.cnpj ?? null;
-  const legalLevel: SignatureValidation["legalLevel"] = !intact
-    ? undefined
-    : trusted
-      ? anchor.kind === "icpBrasil"
-        ? "qualified"
-        : "advanced"
-      : signerDetails === undefined
-        ? undefined
-        : "simple";
-
   const verdict = decide(
     unique,
     verification.kind === "documentTimestamp" ? "documentTimestampValid" : "signatureIntact",
+  );
+  const passed = verdict.indication === "TOTAL-PASSED";
+  const evidenceProfile = profileEvidence(
+    evidence?.observedLevel,
+    policy,
+    policyHashValid,
+    intact,
+    trusted,
+    passed,
+    timestamped,
+    verification.ltvLevel === "B-LTA",
+    ltv,
+  );
+  const level = legalLevel(
+    passed,
+    trustedSignature && revocation.status === "good" && revocation.chain === "checked",
+    anchor?.kind === "icpBrasil",
+    evidenceProfile.complete,
+    timestamped
+      ? tsaRevocation && timestampStatus !== "invalid" && timestampStatus !== "untrusted"
+      : timestampStatus === undefined &&
+          !evidenceProfile.missing.includes("timestamp") &&
+          !evidenceProfile.missing.includes("tsaChain"),
   );
   return {
     index: context.index,
@@ -861,7 +881,8 @@ const signatureReport = Effect.fn("validation.signature")(function* (
       ? { status: "trusted", anchor: anchor.id, anchorKind: anchor.kind }
       : { status: "untrusted" },
     ...(policy === undefined ? {} : { policy }),
-    ...(legalLevel === undefined || verdict.status === "invalid" ? {} : { legalLevel }),
+    ...(isSignature ? { profileEvidence: evidenceProfile } : {}),
+    ...(level === undefined ? {} : { legalLevel: level }),
     time,
     integrity,
     coverage: {
@@ -1116,7 +1137,10 @@ const validatePdf = Effect.fn("validation.validate")(function* (
     mode: options.mode,
     trustStore: { id: store.id, version: store.version },
     verdict,
-    signatures,
+    signatures:
+      verdict.indication === "TOTAL-PASSED" && !documentIssues.includes("documentTimestampInvalid")
+        ? signatures
+        : signatures.map(({ legalLevel: _level, ...signature }) => signature),
     revisions: revisionTimeline(revisions, allChanges, signatures),
     issues,
   } satisfies ValidationReport;
@@ -1164,11 +1188,7 @@ export const documentValidationLayer = Layer.effect(
     const network = Option.isNone(fetcher)
       ? undefined
       : {
-          fetcher: fetcher.value,
-          crls: yield* Cache.makeWith((url: string) => fetcher.value.crl(url), {
-            capacity: 64,
-            timeToLive: (exit) => (exit._tag === "Success" ? Duration.minutes(10) : Duration.zero),
-          }),
+          ...(yield* makeRevocationCaches(fetcher.value)),
           issuers: yield* Cache.makeWith((url: string) => fetcher.value.certificate(url), {
             capacity: 64,
             timeToLive: (exit) => (exit._tag === "Success" ? Duration.hours(1) : Duration.zero),

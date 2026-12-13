@@ -1,4 +1,4 @@
-import { verifyTimestampTokenImprint } from "./cms/timestamp.js";
+import { readTimestamp } from "./cms/timestamp.js";
 import type { Digest, Signature } from "effect/crypto";
 import { digestAlgorithm } from "./crypto/config.js";
 import { evaluateRevocation } from "./validation/revocation.js";
@@ -232,24 +232,6 @@ export type VerificationServices = {
   readonly signature: Signature.Signature["Service"];
 };
 
-const readTimestamp = Effect.fn(function* (
-  tokens: readonly Uint8Array[],
-  hash: Parameters<typeof verifyTimestampTokenImprint>[1],
-  roots: readonly Uint8Array[],
-  at: Date,
-  services: VerificationServices,
-): Effect.fn.Return<PdfSignatureVerification["timestampEvidence"]> {
-  if (tokens.length === 0) return { kind: "absent" };
-  if (roots.length === 0) return { kind: "unverified", reason: "tsaTrustMissing" };
-  const times = yield* Effect.forEach(tokens, (token) =>
-    verifyTimestampTokenImprint(token, hash, roots, at, services).pipe(Effect.option),
-  );
-  const genTime = times.flatMap(Option.toArray).sort((a, b) => a.getTime() - b.getTime())[0];
-  return genTime === undefined
-    ? { kind: "unverified", reason: "invalidToken" }
-    : { kind: "verified", genTime };
-});
-
 const isSingleBytes = (value: Uint8Array | ReadonlyArray<Uint8Array>): value is Uint8Array =>
   !Array.isArray(value);
 
@@ -311,6 +293,11 @@ const pdfRangeDigest =
     );
 
 export type SignatureEvidence = {
+  readonly observedLevel: PdfLtvLevel | undefined;
+  readonly tsaPaths: ReadonlyArray<{
+    readonly genTime: Date;
+    readonly path: readonly Uint8Array[];
+  }>;
   readonly outcome: SignatureOutcome;
   readonly signerReport: SignerReport;
   readonly cmsCertificates: ReadonlyArray<Uint8Array>;
@@ -492,7 +479,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
               ...covered,
               integrity: "valid",
               trust: "trusted",
-              timestampEvidence: evidence,
+              timestampEvidence: { kind: "verified", genTime: evidence.genTime },
               evaluationTime: { at: evidence.genTime, source: "documentTimestamp" },
             };
           return {
@@ -584,7 +571,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
                 at,
                 services,
               )
-            : covered.timestampEvidence;
+            : ({ kind: "absent" } as const);
         const effectiveTime: PdfSignatureVerification["evaluationTime"] =
           timestampEvidence.kind === "verified"
             ? { at: timestampEvidence.genTime, source: "signatureTimestamp" }
@@ -683,13 +670,33 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
             .filter(({ kind }) => kind === "dss")
             .map(({ revisionEnd: end }) => end),
         );
-        const archived = documentTimestamps.some(
+        const covering = documentTimestamps.filter(
+          (entry) => entry !== undefined && entry.offset >= revisionEnd,
+        );
+        const stamps = covering.flatMap((entry) =>
+          entry?.timestampEvidence.kind === "verified" ? [entry.timestampEvidence] : [],
+        );
+        if (timestampEvidence.kind === "verified") stamps.push(timestampEvidence);
+        const observedLevel: PdfLtvLevel | undefined =
+          dictionary.subFilter !== "ETSI.CAdES.detached"
+            ? undefined
+            : timestampTokens.length === 0 && covering.length === 0
+              ? "B-B"
+              : embeddedData === undefined ||
+                  embeddedData.crls.length + embeddedData.ocsp.length === 0
+                ? "B-T"
+                : covering.some((entry) => entry !== undefined && entry.offset >= validationDataEnd)
+                  ? "B-LTA"
+                  : "B-LT";
+        const archived = covering.some(
           (entry) =>
             entry !== undefined &&
             entry.timestampEvidence.kind === "verified" &&
-            entry.revisionEnd > validationDataEnd,
+            entry.offset >= validationDataEnd,
         );
         evidence[dictionaryIndex] = {
+          observedLevel,
+          tsaPaths: stamps,
           outcome: verifiedValue.outcome,
           signerReport: verifiedValue.signerReport,
           cmsCertificates: verifiedValue.cmsCertificates,
@@ -719,7 +726,10 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           signer,
           ...(signerError === undefined ? {} : { signerError }),
           claimedSigningTime,
-          timestampEvidence,
+          timestampEvidence:
+            timestampEvidence.kind === "verified"
+              ? { kind: "verified", genTime: timestampEvidence.genTime }
+              : timestampEvidence,
           evaluationTime: effectiveTime,
           trust,
           ...(trustError === undefined ? {} : { trustError }),

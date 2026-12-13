@@ -1,0 +1,171 @@
+import { Clock, Duration, Effect, Exit, Option, Schema } from "effect";
+import { Digest, Signature } from "effect/crypto";
+import { bytesEqual } from "./bytes.js";
+import { requestTimestampForImprint, SignatureTimestampSchema } from "./cms/timestamp.js";
+import { Documents, PdfEngine } from "./engine.js";
+import { decodeSignatureContents, sliceParts } from "./pdf-contents.js";
+import { PdfSignatures } from "./pdf-signatures.js";
+import type { PdfSigningInput } from "./pdf-signatures.js";
+import { loadRevision } from "./revision-hash.js";
+import { LocalError } from "./rpc-signing.js";
+import type { RevisionRef } from "./rpc-signing.js";
+import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
+import { makeRevocationCaches, resolveRevocation } from "./validation/resolve-revocation.js";
+import { evaluateRevocation } from "./validation/revocation.js";
+import { readVerification } from "./verification-evidence.js";
+import { Codecs } from "./wasm/codecs.js";
+
+const ValidationSourcesSchema = Schema.Struct({
+  trustedRoots: Schema.NonEmptyArray(Schema.Uint8Array),
+  hosts: Schema.optional(Schema.Array(Schema.NonEmptyString)),
+  ocspUrl: Schema.optional(Schema.NonEmptyString),
+  crlUrl: Schema.optional(Schema.NonEmptyString),
+  timeout: Schema.optional(Schema.Duration),
+});
+export type ValidationSources = typeof ValidationSourcesSchema.Type;
+
+const IcpBrasilPdfOptionsSchema = Schema.Union([
+  Schema.Struct({ policy: Schema.Literal("AD-RB") }),
+  Schema.Struct({ policy: Schema.Literal("AD-RT"), timestamp: SignatureTimestampSchema }),
+  Schema.Struct({
+    policy: Schema.Literals(["AD-RV", "AD-RA"]),
+    timestamp: SignatureTimestampSchema,
+    validation: ValidationSourcesSchema,
+  }),
+]);
+export type IcpBrasilPdfOptions = PdfSigningInput & typeof IcpBrasilPdfOptionsSchema.Type;
+
+const failed = () => new LocalError({ code: "validationDataFailed" });
+
+export const collectValidationData = Effect.fn("icpBrasil.collectValidationData")(function* (
+  revision: RevisionRef,
+  fieldName: string,
+  validation: ValidationSources,
+  tsaTrust: readonly Uint8Array[],
+) {
+  const documents = yield* Documents;
+  const engine = yield* PdfEngine;
+  const services = {
+    codecs: yield* Codecs,
+    digest: yield* Digest.Digest,
+    signature: yield* Signature.Signature,
+  };
+  const { parts, hash } = yield* documents[loadRevision](revision.handle);
+  const at = new Date(yield* Clock.currentTimeMillis);
+  const report = yield* engine.withRevision(revision, (source) =>
+    source.signing.pipe(
+      Effect.flatMap((signing) =>
+        readVerification(
+          signing,
+          services,
+          parts,
+          { trust: validation.trustedRoots, tsaTrust, at },
+          hash.checkpoint,
+        ),
+      ),
+    ),
+  );
+  const index = report.signatures.findIndex(
+    (entry) => entry.fieldName === fieldName && entry.kind === "signature",
+  );
+  const evidence = report.evidence[index];
+  if (evidence === undefined || evidence.outcome !== "valid" || evidence.tsaPaths.length === 0)
+    return yield* failed();
+  const fetcher = yield* Effect.serviceOption(EvidenceFetcher);
+  if (Option.isNone(fetcher)) return yield* failed();
+  const caches = yield* makeRevocationCaches(fetcher.value);
+  const certificates: Uint8Array[] = [];
+  const ocsp: Uint8Array[] = [];
+  const crls: Uint8Array[] = [];
+  const entries = { certificates, ocsp, crls };
+  const allowed = (url: string) =>
+    URL.canParse(url) && validation.hosts?.includes(new URL(url).hostname);
+  const paths = [evidence.certificatePath, ...evidence.tsaPaths.map(({ path }) => path)];
+  for (const path of paths) {
+    if (path.length < 2) return yield* failed();
+    for (const [offset, certificate] of path.entries()) {
+      if (certificates.some((der) => bytesEqual(der, certificate))) continue;
+      certificates.push(certificate);
+      const issuer = path[offset + 1];
+      if (issuer === undefined) continue;
+      const { profile } = yield* services.codecs
+        .certificate(certificate)
+        .pipe(Effect.mapError(failed));
+      const resolved = yield* resolveRevocation(
+        services,
+        caches,
+        certificate,
+        issuer,
+        at,
+        validation.ocspUrl ?? profile?.ocspUrls.find(allowed),
+        validation.crlUrl ?? profile?.crlUrls.find(allowed),
+        validation.timeout ?? Duration.seconds(10),
+        () => true,
+      );
+      if (resolved === undefined) return yield* failed();
+      const list = resolved.source === "ocsp" ? ocsp : crls;
+      if (!list.some((bytes) => bytesEqual(bytes, resolved.bytes))) list.push(resolved.bytes);
+    }
+    const status = yield* evaluateRevocation(entries, path, at, services).pipe(
+      Effect.mapError(failed),
+    );
+    if (status.kind !== "verified" || status.result.status !== "good") return yield* failed();
+  }
+  const [, start, end] = evidence.byteRange;
+  const contents = yield* decodeSignatureContents(sliceParts(parts, start + 1, end - 1));
+  const key = yield* services.digest.digestHex(Digest.sha1, contents).pipe(Effect.mapError(failed));
+  return { ...entries, vriKey: key.toUpperCase() };
+});
+
+export const signIcpBrasilPdf = Effect.fn("icpBrasil.signPdf")(function* (
+  revision: RevisionRef,
+  options: IcpBrasilPdfOptions,
+) {
+  if (!Schema.is(IcpBrasilPdfOptionsSchema)(options)) return yield* failed();
+  const pdf = yield* PdfSignatures;
+  const documents = yield* Documents;
+  return yield* Effect.acquireUseRelease(
+    pdf
+      .prepare(revision, options)
+      .pipe(Effect.map((prepared) => ({ prepared, owned: [prepared.previewRevision] }))),
+    ({ prepared, owned }) =>
+      Effect.gen(function* () {
+        const { signedRevision, fieldName } = yield* pdf.confirm(prepared.preparationId);
+        owned.push(signedRevision);
+        if (options.policy === "AD-RB" || options.policy === "AD-RT") return signedRevision;
+        const evidence = yield* collectValidationData(
+          signedRevision,
+          fieldName,
+          options.validation,
+          options.timestamp.trustedRoots,
+        );
+        const longTerm = yield* pdf.addValidationData(signedRevision, evidence);
+        owned.push(longTerm);
+        if (options.policy === "AD-RV") return longTerm;
+        const imprint = yield* pdf.prepareDocumentTimestamp(longTerm);
+        const token = yield* requestTimestampForImprint({
+          ...options.timestamp,
+          imprint,
+          hashAlgorithm: "sha256",
+        });
+        const archived = yield* pdf.addDocumentTimestamp(longTerm, token);
+        owned.push(archived);
+        return archived;
+      }),
+    ({ prepared, owned }, exit) =>
+      pdf
+        .release(prepared.preparationId)
+        .pipe(
+          Effect.andThen(
+            Effect.forEach(
+              owned,
+              ({ handle }) =>
+                Exit.isSuccess(exit) && exit.value.handle === handle
+                  ? Effect.void
+                  : documents.release(handle).pipe(Effect.ignore),
+              { discard: true },
+            ),
+          ),
+        ),
+  );
+});

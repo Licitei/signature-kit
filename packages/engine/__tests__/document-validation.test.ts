@@ -106,7 +106,7 @@ describe("validateDocument", () => {
       const report = yield* validateDocument(yield* fixture("cosign/cosigned.pdf"), offline);
       expect(report.verdict.status).toBe("indeterminate");
       expect(report.signatures[0]?.verdict.subIndication).toBe("NO_CERTIFICATE_CHAIN_FOUND");
-      expect(report.signatures[0]?.legalLevel).toBe("simple");
+      expect(report.signatures[0]?.legalLevel).toBeUndefined();
     }).pipe(
       Effect.provide(withStore(icpBrasilTrustStoreLayer.pipe(Layer.provide(webCryptoLayer)))),
     ),

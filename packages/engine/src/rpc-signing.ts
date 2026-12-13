@@ -140,6 +140,14 @@ const SpanName = Schema.Union([
     "pdfCore.lazy.plan",
   ]),
 ]);
+const PdfSigningPolicy = Schema.Literals(["cades", "icpBrasilAdRbV11"]);
+export const PdfPreparationPolicy = Schema.Literals([
+  ...PdfSigningPolicy.literals,
+  "AD-RB",
+  "AD-RT",
+  "AD-RV",
+  "AD-RA",
+]);
 export const Attribute = Schema.Union([
   Schema.Tuple([
     Schema.Literals([
@@ -154,7 +162,7 @@ export const Attribute = Schema.Union([
     ]),
     Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   ]),
-  Schema.Tuple([Schema.Literal("policy"), Schema.Literals(["cades", "icpBrasilAdRbV11"])]),
+  Schema.Tuple([Schema.Literal("policy"), PdfPreparationPolicy]),
   Schema.Tuple([Schema.Literal("holderKind"), Schema.Literals(["e-cpf", "e-cnpj", "other"])]),
   Schema.Tuple([Schema.Literal("rpc.system.name"), Schema.Literal("effect_rpc")]),
   Schema.Tuple([Schema.Literal("rpc.method"), RpcMethod]),
@@ -290,7 +298,6 @@ export type A1SessionBinding = (typeof A1SessionBinding)["Type"];
 export const PreparationId = Sha256.pipe(Schema.brand("LocalPdfPreparationId"));
 export type PreparationId = (typeof PreparationId)["Type"];
 
-const PdfSigningPolicy = Schema.Literals(["cades", "icpBrasilAdRbV11"]);
 const BadgeText = Schema.NonEmptyString.check(Schema.isMaxLength(256));
 
 export const BadgeSigningTimeSchema = Schema.Date.check(
@@ -428,7 +435,7 @@ export const PdfPreparation = Schema.Struct({
     certificateFingerprint: Sha256,
     session: A1SessionBinding,
     fieldName: Schema.String,
-    policy: PdfSigningPolicy,
+    policy: PdfPreparationPolicy,
   }),
 });
 export type PdfPreparation = (typeof PdfPreparation)["Type"];
@@ -537,7 +544,7 @@ const localErrorMessagesEnUs = {
   runtimeClosed: "The local runtime is closed.",
   digestFailed: "The document digest could not be computed.",
   keyImportFailed: "The A1 signing key could not be imported.",
-  signFailed: "The A1 signing operation failed.",
+  signFailed: "The signing operation failed.",
   pdfReadFailed: "The PDF signature data could not be read.",
   pdfPrepareFailed: "The PDF could not be prepared for signing.",
   validationDataFailed: "The PDF validation data could not be appended.",

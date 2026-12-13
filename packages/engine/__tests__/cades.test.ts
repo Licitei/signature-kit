@@ -1,0 +1,139 @@
+import { expect, it } from "@effect/vitest";
+import { openA1RawSigner } from "@signature-kit/engine/a1-raw";
+import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
+import { webCryptoLayer } from "@signature-kit/engine/engine";
+import { evidenceFetcherHttpLayer } from "@signature-kit/engine/evidence-fetcher";
+import { Effect, Layer, Redacted } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import {
+  localEvidenceServers,
+  validationFixture,
+} from "../../../tooling/testing/evidence-servers.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
+import { ecdsaRawToDer } from "../src/a1-certificate.js";
+import { ecPfx } from "./fixtures/ec-pfx.js";
+
+const run = promisify(execFile);
+const layer = Layer.mergeAll(
+  webCryptoLayer,
+  codecsTestLayer,
+  evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer)),
+);
+const content = Uint8Array.of(0, 255, 1, 2, 3, 10, 13, 0);
+const open = (pfx: Uint8Array) => openA1RawSigner({ pfx, password: Redacted.make("changeit") });
+
+it.live(
+  "round-trips arbitrary detached bytes through OpenSSL and detects wrong content and roots",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const cwd = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-cades-"))),
+          (dir) => Effect.promise(() => rm(dir, { force: true, recursive: true })),
+        );
+        const root = yield* validationFixture("ca.der");
+        const wrong = yield* validationFixture("unrelated-root.der");
+        for (const pfx of [yield* validationFixture("signer.p12"), yield* ecPfx("prime256v1")]) {
+          const signer = yield* open(pfx);
+          const cms = yield* signDetachedCms(content, { signer, policy: "AD-RB" });
+          const verified = yield* verifyDetachedCms(content, cms, { trustedRoots: [root] });
+          expect(verified).toMatchObject({
+            valid: true,
+            integrity: "valid",
+            chainValid: signer.keyKind.kind === "rsa",
+            timestampEvidence: { kind: "absent" },
+            policy: { oid: "2.16.76.1.7.1.1.2.4", hashValid: true },
+          });
+          expect(verified.claimedSigningTime).toBeInstanceOf(Date);
+          expect(
+            (yield* verifyDetachedCms(content, cms, { trustedRoots: [wrong] })).chainValid,
+          ).toBe(false);
+          expect(yield* verifyDetachedCms(content.slice(1), cms)).toMatchObject({
+            valid: false,
+            integrity: "digestMismatch",
+          });
+          yield* Effect.promise(async () => {
+            await writeFile(join(cwd, "content"), content);
+            await writeFile(join(cwd, "file.p7s"), cms);
+            await run(
+              "openssl",
+              [
+                "cms",
+                "-verify",
+                "-inform",
+                "DER",
+                "-binary",
+                "-in",
+                "file.p7s",
+                "-content",
+                "content",
+                "-noverify",
+                "-out",
+                "output",
+              ],
+              { cwd },
+            );
+            expect(new Uint8Array(await readFile(join(cwd, "output")))).toEqual(content);
+          });
+        }
+        expect(yield* Effect.flip(verifyDetachedCms(content, Uint8Array.of(0)))).toMatchObject({
+          _tag: "CmsError",
+        });
+      }).pipe(Effect.provide(layer)),
+    ),
+);
+
+it.live("validates the RFC 3161 signature imprint separately from signer trust", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tsaUrl } = yield* localEvidenceServers;
+      const root = yield* validationFixture("ca.der");
+      const signer = yield* open(yield* validationFixture("signer.p12"));
+      const cms = yield* signDetachedCms(content, {
+        signer,
+        policy: "AD-RT",
+        timestamp: { tsaUrl, trustedRoots: [root] },
+      });
+      const report = yield* verifyDetachedCms(content, cms, { trustedRoots: [root] });
+      expect(report).toMatchObject({
+        valid: true,
+        chainValid: true,
+        policy: { oid: "2.16.76.1.7.1.2.2.4", hashValid: true },
+        timestampEvidence: { kind: "verified", genTime: report.evaluatedAt },
+      });
+      expect(
+        (yield* verifyDetachedCms(content, cms, { trustedRoots: [root], tsaTrust: [] }))
+          .timestampEvidence,
+      ).toMatchObject({ kind: "unverified", reason: "tsaTrustMissing" });
+      const wrong = yield* validationFixture("unrelated-root.der");
+      expect(
+        (yield* verifyDetachedCms(content, cms, { trustedRoots: [root], tsaTrust: [wrong] }))
+          .timestampEvidence,
+      ).toMatchObject({ kind: "unverified", reason: "invalidToken" });
+    }).pipe(Effect.provide(layer)),
+  ),
+);
+
+it.live("signs an empty file with an asynchronous DER ECDSA provider", () =>
+  Effect.gen(function* () {
+    const key = yield* open(yield* ecPfx("secp384r1"));
+    const empty = new Uint8Array();
+    const cms = yield* signDetachedCms(empty, {
+      signer: {
+        certificateDer: key.certificateDer,
+        ecdsaFormat: "der",
+        sign: Effect.fn(function* (attributes, hash, digest) {
+          yield* Effect.yieldNow;
+          expect(digest).toHaveLength(48);
+          return yield* key.sign(attributes, hash).pipe(Effect.flatMap(ecdsaRawToDer));
+        }),
+      },
+    });
+    expect(yield* verifyDetachedCms(empty, cms)).toMatchObject({ valid: true, integrity: "valid" });
+  }).pipe(Effect.provide(layer)),
+);
