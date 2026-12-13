@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+use crate::db::{CAPACITY, INVALID};
 use crate::error::{VisionModelError, VisionModelErrorCode, VisionResult};
+use core::array;
 
 const MAX_IMAGE_DIM: usize = 0x4000;
 const INV_255: f32 = 1.0 / 255.0;
@@ -199,32 +201,10 @@ pub(crate) fn resize_interleaved_to_nhwc_into(
     dst_nhwc: &mut [f32],
     [y_taps, x_taps]: &mut [Vec<SampleTap>; 2],
 ) -> VisionResult<()> {
-    if params.channels_stride != 1 && params.channels_stride != 3 && params.channels_stride != 4 {
-        return Err(VisionModelError::new(
-            VisionModelErrorCode::InvalidInput,
-            "input pixel stride must be 1 (Gray), 3 (RGB), or 4 (RGBA)",
-        ));
-    }
     if params.dst_channels == 0 || params.dst_channels > params.c_pad {
         return Err(VisionModelError::new(
             VisionModelErrorCode::InvalidInput,
             "destination channel count exceeds padded stride",
-        ));
-    }
-    let expected_len = params
-        .src_w
-        .checked_mul(params.src_h)
-        .and_then(|area| area.checked_mul(params.channels_stride))
-        .ok_or_else(|| {
-            VisionModelError::new(
-                VisionModelErrorCode::InvalidInput,
-                "input image byte length overflow",
-            )
-        })?;
-    if pixels.len() != expected_len {
-        return Err(VisionModelError::new(
-            VisionModelErrorCode::InvalidInput,
-            "input pixel buffer length does not match width * height * channels",
         ));
     }
     let row_stride = params
@@ -324,7 +304,12 @@ pub(crate) fn input_shape(
     match kind {
         crate::SKVM_MODEL_KIND_OCR_DET_V1 => {
             let longest = height.max(width);
-            let side = max_h.max(max_w).min(longest.saturating_mul(2));
+            let limit = match (max_h.max(max_w), longest) {
+                (960, 3201..) => 1536,
+                (960, 2201..) => 1280,
+                (side, _) => side,
+            };
+            let side = limit.min(longest.saturating_mul(2));
             let rounded = |dim: usize| {
                 let denom = longest.saturating_mul(32);
                 let num = dim.saturating_mul(side);
@@ -348,4 +333,118 @@ pub(crate) fn input_shape(
         )),
         _ => Ok((max_h, max_w)),
     }
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "validated raster up to 16384 per axis, fixed sample grid and bounded Q12 gains"
+)]
+pub(crate) fn normalize_paper(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+    scratch: &mut Vec<u8>,
+) -> VisionResult<()> {
+    const SIDE: usize = 16;
+    const UNIT: u32 = 4096;
+    scratch.clear();
+    if width.min(height) < 64 {
+        return Ok(());
+    }
+    let mut gains = [[0_u32; SIDE + 1]; SIDE + 1];
+    let mut bright = 0;
+    let mut dark = 0;
+    let mut dim = 0;
+    let mut colorful = 0;
+    for (gy, line) in gains.iter_mut().enumerate() {
+        for (gx, gain) in line.iter_mut().enumerate() {
+            let mut samples = [0_u8; 64];
+            for (index, sample) in samples.iter_mut().enumerate() {
+                let coord = |cell: usize, offset: usize, side: usize| {
+                    ((cell * 8 + offset).saturating_sub(4) * side)
+                        .div_euclid(SIDE * 8)
+                        .min(side - 1)
+                };
+                let x = coord(gx, index.rem_euclid(8), width);
+                let y = coord(gy, index.div_euclid(8), height);
+                let pos = (y * width + x) * channels;
+                let red = pixels[pos];
+                *sample = if channels == 1 {
+                    red
+                } else {
+                    let green = pixels[pos + 1];
+                    let blue = pixels[pos + 2];
+                    let high = red.max(green).max(blue);
+                    let low = red.min(green).min(blue);
+                    if u16::from(high - low) * 255 > 45 * u16::from(high) {
+                        colorful += 1;
+                    }
+                    red.midpoint(blue).midpoint(green)
+                };
+            }
+            let bg = *samples.select_nth_unstable(54).1;
+            bright += usize::from(bg >= 225);
+            dark += usize::from(bg < 185);
+            dim += usize::from(bg < 210);
+            *gain = (235 * UNIT)
+                .div_euclid(u32::from(bg) + 8)
+                .clamp((UNIT * 7).div_euclid(10), (UNIT * 28).div_euclid(10));
+        }
+    }
+    let nodes = (SIDE + 1) * (SIDE + 1);
+    if colorful * 2 > nodes * 64 || (dim * 2 < nodes && bright.min(dark) * 10 < nodes) {
+        return Ok(());
+    }
+    scratch
+        .try_reserve_exact(pixels.len())
+        .map_err(|_err| CAPACITY)?;
+    scratch.extend_from_slice(pixels);
+    for (y, row) in scratch.chunks_exact_mut(width * channels).enumerate() {
+        let gy = (y * SIDE).div_euclid(height);
+        let frac = u32::try_from(((y * SIDE).rem_euclid(height) * 256).div_euclid(height))
+            .unwrap_or_default();
+        let line: [u32; SIDE + 1] = array::from_fn(|idx| {
+            (gains[gy][idx] * (256 - frac) + gains[gy + 1][idx] * frac) >> 8_u32
+        });
+        for (gx, pair) in line.windows(2).enumerate() {
+            let left = (gx * width).div_euclid(SIDE);
+            let right = ((gx + 1) * width).div_euclid(SIDE);
+            let span = u32::try_from(right - left).map_err(|_err| INVALID)?;
+            let &[first, second] = pair else {
+                return Err(INVALID);
+            };
+            let step = (first.abs_diff(second) << 16_u32).div_euclid(span);
+            let delta = if second < first {
+                step.wrapping_neg()
+            } else {
+                step
+            };
+            let mut weight = first << 16_u32;
+            let correct = |value: u8, gain: u32| {
+                u8::try_from((u32::from(value) * gain + UNIT.div_euclid(2)) >> 12_u32)
+                    .unwrap_or(255)
+            };
+            let tile = &mut row[left * channels..right * channels];
+            if channels == 1 {
+                for value in tile {
+                    *value = correct(*value, weight >> 16_u32);
+                    weight = weight.wrapping_add(delta);
+                }
+            } else {
+                for pixel in tile.chunks_exact_mut(channels) {
+                    let [red, green, blue, ..] = pixel else {
+                        return Err(INVALID);
+                    };
+                    let gain = weight >> 16_u32;
+                    *red = correct(*red, gain);
+                    *green = correct(*green, gain);
+                    *blue = correct(*blue, gain);
+                    weight = weight.wrapping_add(delta);
+                }
+            }
+        }
+    }
+    Ok(())
 }

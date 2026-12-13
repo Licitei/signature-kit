@@ -33,7 +33,7 @@ pub use model::{
     SKVM_MODEL_KIND_SIGN_SPOTTER_V1, SKVM_VERSION, SKVM_VERSION_V2, SLOT_BACKBONE, SLOT_DET_HEAD,
     SLOT_DET_OUT, SLOT_MAIN, SLOT_ORIENT_OUT, SkvmHeader, SkvmLayer, SkvmModel,
 };
-pub use ocr::{Crop, crop_line, order_lines};
+pub use ocr::{Crop, LineScratch, crop_line, order_lines};
 pub use ops::{Activation, InferenceWorkspace, LayerOp, Tensor};
 #[cfg(feature = "wasm")]
 pub use wasm::{

@@ -1,4 +1,4 @@
-use crate::db::scalar;
+use crate::db::{dense_page, scalar};
 use crate::resize::input_shape;
 use core::array;
 use core::hint::black_box;
@@ -2223,4 +2223,208 @@ fn compact_stem_keeps_rgb_taps_and_zero_padding_across_odd_rows() {
             }
         }
     }
+}
+
+#[test]
+fn detector_routes_dense_portraits_only() {
+    let mut hdr = graph_header(SKVM_MODEL_KIND_OCR_DET_V1);
+    hdr.input_h = 960;
+    hdr.input_w = 960;
+    let layers = [TestLayerV2Builder::no_weights(8, 0, 1, 1, 0, 1, 0)];
+    let model = SkvmModel::from_bytes(&build_skvm_v2_bytes(&hdr, &layers)).unwrap();
+    let mut ws = crate::InferenceWorkspace::empty();
+    let mut pixels = vec![255; 640 * 800];
+    let fill = |data: &mut [u8], period: usize| {
+        for (y, row) in data.as_chunks_mut::<640>().0.iter_mut().enumerate() {
+            row.fill(255);
+            if y.rem_euclid(period) < 7 {
+                for px in row.iter_mut().step_by(3) {
+                    *px = 0;
+                }
+            }
+        }
+    };
+    fill(&mut pixels, 16);
+    let tensor = model
+        .forward_pixels(640, 800, 1, &pixels, &mut ws)
+        .unwrap()
+        .tensor(0)
+        .unwrap();
+    assert_eq!(tensor.shape(), [1472, 640, 1]);
+    assert!(!dense_page(&pixels, 800, 640, 1));
+    assert!(!dense_page(&pixels[..640 * 799], 640, 799, 1));
+    pixels[640 * 240..].fill(255);
+    assert!(!dense_page(&pixels, 640, 800, 1));
+    fill(&mut pixels, 17);
+    let sparse = model
+        .forward_pixels(640, 800, 1, &pixels, &mut ws)
+        .unwrap()
+        .tensor(0)
+        .unwrap();
+    assert_eq!(sparse.shape(), [960, 768, 1]);
+    for (y, row) in pixels.as_chunks_mut::<640>().0.iter_mut().enumerate() {
+        row.fill(if y.is_multiple_of(12) { 0 } else { 255 });
+    }
+    assert!(!dense_page(&pixels, 640, 800, 1));
+    for (channels, raster) in [(1, &pixels[..99]), (0, &[][..])] {
+        assert_eq!(
+            model
+                .forward_pixels(640, 800, channels, raster, &mut ws)
+                .unwrap_err()
+                .code(),
+            VisionModelErrorCode::InvalidInput
+        );
+    }
+    for (height, width, expected) in [
+        (2200, 1100, (960, 480)),
+        (2400, 1200, (1280, 640)),
+        (1800, 3600, (768, 1536)),
+    ] {
+        assert_eq!(
+            input_shape(SKVM_MODEL_KIND_OCR_DET_V1, height, width, 960, 960).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn paper_gain_is_local_chroma_gated_and_reusable() {
+    use crate::resize::normalize_paper;
+    let mut out = Vec::new();
+    let mut page = vec![255; 128 * 128];
+    for row in page.as_chunks_mut::<128>().0 {
+        row[..48].fill(100);
+        row[12..16].fill(0);
+    }
+    normalize_paper(&page, 128, 128, 1, &mut out).unwrap();
+    assert_eq!(out[8], 218);
+    assert_eq!(out[13], 0);
+    assert_eq!(out[112], 228);
+    let capacity = out.capacity();
+    page.fill(255);
+    normalize_paper(&page, 128, 128, 1, &mut out).unwrap();
+    assert_eq!(out.len(), 0);
+    for (blue, expected) in [(140, true), (139, false)] {
+        let rgba = [170, 150, blue, 57].repeat(64 * 64);
+        normalize_paper(&rgba, 64, 64, 4, &mut out).unwrap();
+        assert_eq!(!out.is_empty(), expected);
+        if expected {
+            assert!(out[0] > 170);
+            assert_eq!(out[3], 57);
+        }
+    }
+    assert_eq!(capacity, out.capacity());
+}
+
+#[test]
+#[ignore = "requires offline Apex exports and reference rasters"]
+#[expect(
+    clippy::print_stdout,
+    reason = "offline verification reports recognized text"
+)]
+fn canonical_apex_ocr() {
+    use crate::{DbScratch, InferenceWorkspace, LayerOp, LineScratch, Point, order_lines};
+    let root = PathBuf::from(env::var_os("HOME").unwrap())
+        .join(".cache/signature-kit-ml/artifacts/canonical");
+    let read = |name: &str| fs::read(root.join(name)).unwrap();
+    let det = SkvmModel::from_bytes(&read("det_apex_v3.skvm")).unwrap();
+    let rec = SkvmModel::from_bytes(&read("rec_apex_v5.skvm")).unwrap();
+    assert_eq!(det.layers().len(), 49);
+    assert!(
+        det.layers()
+            .iter()
+            .any(|op| op.op == LayerOp::UpsampleBilinear2xAdd)
+    );
+    for (model, slots) in [(&det, 6), (&rec, 3)] {
+        assert_eq!(
+            model
+                .layers()
+                .iter()
+                .map(|op| op.output_slot)
+                .max()
+                .unwrap()
+                .saturating_add(1),
+            slots
+        );
+    }
+    let charset = fs::read_to_string(root.join("charset.txt")).unwrap();
+    let text = |tokens: &[crate::CtcToken]| {
+        tokens
+            .iter()
+            .map(|tok| {
+                charset
+                    .lines()
+                    .nth(usize::try_from(tok.class_id).unwrap())
+                    .unwrap()
+            })
+            .collect::<String>()
+    };
+    let mut ws = InferenceWorkspace::empty();
+    let mut scratch = LineScratch::new();
+    let gray: Vec<_> = read("det_db_v1.pixels")
+        .into_iter()
+        .step_by(3)
+        .enumerate()
+        .map(|(idx, val)| {
+            let gain = 45_000_usize.saturating_add(idx.rem_euclid(960).saturating_mul(43));
+            u8::try_from(usize::from(val).saturating_mul(gain).div_euclid(100_000)).unwrap()
+        })
+        .collect();
+    let features = det
+        .forward_pixels(960, 384, 1, &gray, &mut ws)
+        .unwrap()
+        .tensor(0)
+        .unwrap();
+    let mut db = DbScratch::new(480 * 192).unwrap();
+    let size = [960, 384];
+    let lines = db.detect(&features, size, 0.35, 0.48, 1.4).unwrap();
+    let (ordered, _) = order_lines(lines, size, 0.25).unwrap();
+    let mut lines_text = Vec::new();
+    for line in ordered {
+        scratch
+            .prepare(ws.normalized_pixels().unwrap(), size, line.quad)
+            .unwrap();
+        let (_, tokens) = scratch.recognize(&rec, &mut ws).unwrap();
+        lines_text.push(text(tokens));
+    }
+    println!("Apex OCR {}", lines_text.join(" / "));
+    assert_eq!(
+        lines_text.join("\n"),
+        fs::read_to_string(root.join("lines.txt")).unwrap()
+    );
+    let strip = read("rec_latin_v4.pixels")
+        .as_chunks::<352>()
+        .0
+        .iter()
+        .flat_map(|row| row.repeat(6))
+        .collect::<Vec<_>>();
+    scratch
+        .prepare(
+            &strip,
+            [2112, 48],
+            [
+                Point(0.0, 4.0),
+                Point(2112.0, 4.0),
+                Point(2112.0, 44.0),
+                Point(0.0, 44.0),
+            ],
+        )
+        .unwrap();
+    let (crop, tokens) = scratch.recognize(&rec, &mut ws).unwrap();
+    let wide = text(tokens);
+    println!("Apex long line: {wide}");
+    assert!(crop.width() > 1600);
+    assert!(tokens.is_sorted_by(|a, b| a.timestep < b.timestep));
+    assert_eq!(
+        wide,
+        format!(
+            "{}{}",
+            "Contrato 123".repeat(5),
+            fs::read_to_string(root.join("expected.txt")).unwrap()
+        )
+    );
+    crop.words(tokens, 1, |_, quad| {
+        assert!(quad[0].0 <= quad[2].0 && quad[2].0 <= 2112.0);
+    })
+    .unwrap();
 }
