@@ -64,14 +64,24 @@ const cases = LetterheadDesign.literals.flatMap((design) =>
   brandNames.map((brand) => ({ design, brand })),
 );
 
-const artWithoutZones = new Set(["topBand", "photo", "horizon"]);
-const knownArtCollision = ({
-  design,
-  brand,
-}: {
-  readonly design: string;
-  readonly brand: string;
-}) => artWithoutZones.has(design) || (design === "bitmap" && brand !== "noLogo");
+const expectedCollisions = (design: LetterheadDesign, brand: (typeof brandNames)[number]) => {
+  const collision = (signer: number, page: number, art: number) =>
+    `rubric of signer ${signer} on page ${page} meets art #${art}`;
+  if (design === "topBand")
+    return brand === "longName" ? [collision(0, 0, 0), collision(1, 0, 0)] : [collision(0, 0, 0)];
+  if (design === "photo")
+    return [
+      collision(0, 0, 0),
+      collision(1, 0, 0),
+      ...(brand === "noLogo" ? [] : [collision(1, 1, 0)]),
+    ];
+  if (design === "horizon")
+    return [0, 1].flatMap((page) =>
+      [0, 1, 2].flatMap((signer) => [1, 2, 3].map((art) => collision(signer, page, art))),
+    );
+  if (design === "bitmap") return brand === "noLogo" ? [] : [collision(0, 0, 7)];
+  return [];
+};
 
 const plan = Effect.fn(function* (
   design: LetterheadDesign,
@@ -145,9 +155,7 @@ const zoneFailures = Effect.fn(function* (
         failures.push(`${target.name} on page ${page.pageIndex} leaves the safe area`);
       for (const obstacle of target.obstacles)
         if (area(target.rect, obstacle.rect) > 0)
-          failures.push(
-            `${target.name} on page ${page.pageIndex} meets ${obstacle.name} ${JSON.stringify(obstacle.rect.map(Math.round))} vs ${JSON.stringify(target.rect.map(Math.round))}`,
-          );
+          failures.push(`${target.name} on page ${page.pageIndex} meets ${obstacle.name}`);
     }
     for (const [index, left] of targets.entries())
       for (const right of targets.slice(index + 1))
@@ -166,22 +174,11 @@ describe("letterhead signature and rubric zones (exhaustive over the design cata
     expect(literal.literals).toEqual(["A4", "Letter"]);
   });
 
-  it.effect.each(cases.filter((entry) => !knownArtCollision(entry)))(
-    "$design × $brand: the signature zone and every signer's rubric stay off text, art, fields and each other",
+  it.effect.each(cases)(
+    "$design × $brand: only the known rubric and art collisions occur",
     ({ design, brand }) =>
       Effect.gen(function* () {
-        const failures = yield* zoneFailures(design, brand);
-        expect(failures, `${design} × ${brand}:\n${failures.join("\n")}`).toEqual([]);
-      }).pipe(Effect.provide(layer)),
-    60_000,
-  );
-
-  it.effect.each(cases.filter(knownArtCollision))(
-    "$design × $brand: art without placement zones still collides (promote to the strict list once art zones land)",
-    ({ design, brand }) =>
-      Effect.gen(function* () {
-        const failures = yield* zoneFailures(design, brand);
-        expect(failures.length).toBeGreaterThan(0);
+        expect(yield* zoneFailures(design, brand)).toEqual(expectedCollisions(design, brand));
       }).pipe(Effect.provide(layer)),
     60_000,
   );

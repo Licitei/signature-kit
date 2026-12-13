@@ -1781,6 +1781,8 @@ mod proofs {
             expected = expected * 10 + u64::from(bytes[end] - b'0');
             end += 1;
         }
+        kani::cover!(parsed.is_some() && end == bytes.len());
+        kani::cover!(parsed.is_none() && start < bytes.len());
         if end == start {
             assert!(parsed.is_none());
             assert_eq!(pos, start);
@@ -1807,6 +1809,8 @@ mod proofs {
             }
             at += 1;
         }
+        kani::cover!(found.is_some_and(|at| at > from));
+        kani::cover!(found.is_none() && from == 0);
         assert_eq!(found, expected);
     }
 
@@ -1816,7 +1820,10 @@ mod proofs {
         let bytes: [u8; 8] = kani::any();
         let offset: usize = kani::any();
         kani::assume(offset <= bytes.len() + 1);
-        if let Some((_, end)) = parse_object_header(&bytes, offset) {
+        let header = parse_object_header(&bytes, offset);
+        kani::cover!(header.is_some());
+        kani::cover!(header.is_none() && offset == 0);
+        if let Some((_, end)) = header {
             assert!(end <= bytes.len());
         }
         let mut pos: usize = kani::any();

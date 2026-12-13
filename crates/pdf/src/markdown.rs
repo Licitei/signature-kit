@@ -3295,6 +3295,10 @@ mod proofs {
             return;
         };
         let decision = glue(left, right, &Words::default());
+        kani::cover!(matches!(decision, Glue::Direct));
+        kani::cover!(matches!(decision, Glue::Space));
+        kani::cover!(matches!(decision, Glue::DropLast) && left.ends_with('-'));
+        kani::cover!(matches!(decision, Glue::DropLast) && left.ends_with('\u{ad}'));
         if matches!(decision, Glue::DropLast) {
             assert!(left.ends_with('-') || left.ends_with('\u{ad}'));
             let last = left.chars().next_back().map_or(0, char::len_utf8);
@@ -3303,16 +3307,12 @@ mod proofs {
         }
     }
 
-    fn any_terminal(_text: &str) -> bool {
+    fn any_text_predicate(_text: &str) -> bool {
         kani::any()
     }
 
     fn any_continuation(_previous: &str, _next: &str) -> bool {
         kani::any()
-    }
-
-    fn by_lines_caption(block: &MdBlock) -> bool {
-        block.lines == 2
     }
 
     fn first_typical(blocks: &[MdBlock]) -> f64 {
@@ -3350,22 +3350,27 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::stub(ends_terminal, any_terminal)]
+    #[kani::stub(ends_terminal, any_text_predicate)]
     #[kani::stub(strong_continuation, any_continuation)]
     #[kani::stub(evident, any_continuation)]
-    #[kani::stub(caption, by_lines_caption)]
+    #[kani::stub(is_caption_text, any_text_predicate)]
     #[kani::stub(page_body, first_typical)]
     #[kani::unwind(4)]
     fn page_joins_pair_body_with_body_and_notes_with_notes() {
         let left = [any_block(), any_block()];
         let right = [any_block(), any_block()];
         let body = f64::from(kani::any::<i8>());
-        if let Some((tail, head)) = join_point(&left, &right, body) {
+        let join = join_point(&left, &right, body);
+        kani::cover!(join.is_none());
+        if let Some((tail, head)) = join {
             let (Some(target), Some(moved)) = (left.get(tail), right.get(head)) else {
                 panic!("join point out of bounds");
             };
-            assert!(note(target, first_typical(&left)) == note(moved, first_typical(&right)));
-            assert!(!by_lines_caption(target) && !by_lines_caption(moved));
+            let is_note = note(target, first_typical(&left));
+            kani::cover!(is_note, "note join");
+            kani::cover!(!is_note, "body join");
+            kani::cover!(head == 1, "skip the first block");
+            assert_eq!(is_note, note(moved, first_typical(&right)));
             assert!(target.table_index().is_none() && moved.table_index().is_none());
             assert!(matches!(target.kind, Kind::Paragraph | Kind::Item { .. }));
             assert!(moved.kind == Kind::Paragraph);

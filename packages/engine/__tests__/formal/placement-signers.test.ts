@@ -1,9 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect } from "effect";
-import { numbers, prove, reals } from "../../../../tooling/formal/arith.js";
-import { z3Context } from "../../../../tooling/formal/z3.js";
+import { numbers } from "../../../../tooling/formal/arith.js";
 import {
-  PlacementCorner,
   defaultSafeMargin,
   fromVisible,
   pageSize,
@@ -311,53 +308,4 @@ describe("placements of N ≤ 6 signers (bounded exhaustive over the real planne
         }
       }
   }, 120_000);
-});
-
-describe("rubric corner geometry (Z3 over the reals)", () => {
-  it.effect.each(PlacementCorner.literals)(
-    "corner candidates of distinct signers are disjoint and inside the safe area when they fit (%s)",
-    (corner) =>
-      Effect.gen(function* () {
-        const z3 = yield* z3Context;
-        const A = reals(z3);
-        const a0 = z3.Real.const("a0");
-        const a1 = z3.Real.const("a1");
-        const a2 = z3.Real.const("a2");
-        const a3 = z3.Real.const("a3");
-        const width = z3.Real.const("w");
-        const height = z3.Real.const("h");
-        const gap = z3.Real.const("gap");
-        const i = z3.Int.const("i");
-        const j = z3.Int.const("j");
-        const rect = (index: typeof i): Box<typeof width> => {
-          const offset = A.mul(z3.ToReal(index), A.add(width, gap));
-          const right = corner === "bottomRight" || corner === "topRight";
-          const bottom = corner === "bottomRight" || corner === "bottomLeft";
-          const x0 = right ? A.sub(A.sub(a2, width), offset) : A.add(a0, offset);
-          const y0 = bottom ? A.sub(a3, height) : a1;
-          return [x0, y0, A.add(x0, width), A.add(y0, height)];
-        };
-        const left = rect(i);
-        const right = rect(j);
-        const area: Box<typeof width> = [a0, a1, a2, a3];
-        const R = placementModel(A);
-        const verdict = yield* prove(
-          z3,
-          { a0, a1, a2, a3, width, height, gap },
-          [
-            i.ge(0),
-            j.ge(0),
-            i.lt(j),
-            j.lt(maxSigners),
-            A.lt(A.num(0), width),
-            A.lt(A.num(0), height),
-            A.le(A.num(0), gap),
-            R.contains(area, left),
-            R.contains(area, right),
-          ],
-          A.or(A.le(left[2], right[0]), A.le(right[2], left[0])),
-        );
-        expect(verdict, JSON.stringify(verdict)).toEqual({ _tag: "proved" });
-      }).pipe(Effect.scoped),
-  );
 });

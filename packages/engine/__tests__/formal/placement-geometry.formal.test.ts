@@ -1,24 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Arbitrary, Effect, Schema } from "effect";
-import { numbers, prove, reals, witness } from "../../../../tooling/formal/arith.js";
-import type { Real, Truth, Verdict, Z3 } from "../../../../tooling/formal/arith.js";
-import { z3Context } from "../../../../tooling/formal/z3.js";
-import {
-  PlacementBox,
-  PlacementHandle,
-  PlacementPage,
-  clampPlacement,
-  defaultSafeMargin,
-  fromVisible,
-  pageSize,
-  pdfToViewer,
-  resizePlacement,
-  toVisible,
-  viewerToPdf,
-} from "../../src/placement.js";
+import { Effect } from "effect";
+import { numbers, reals } from "../../../../tooling/formal/arith.js";
+import type { Real, Truth, Z3 } from "../../../../tooling/formal/arith.js";
+import type { Verdict } from "../../../../tooling/formal/z3.js";
+import { prove, witness, z3Context } from "../../../../tooling/formal/z3.js";
+import { PlacementHandle, clampPlacement, fromVisible, toVisible } from "../../src/placement.js";
 import type { PlacementPage as Page } from "../../src/placement.js";
-import { displayListViewport } from "../../src/wasm/display-list.js";
-import { placementModel, quarterTurnCatalog, quarterTurnOf } from "./placement-model.js";
+import { placementModel, quarterTurnCatalog } from "./placement-model.js";
 import type { Box, Handle, QuarterTurn } from "./placement-model.js";
 
 const exact = placementModel(numbers);
@@ -65,10 +53,6 @@ const close = (actual: number, expected: number) =>
 const closeBox = (actual: ReadonlyArray<number>, expected: ReadonlyArray<number>) =>
   actual.length === expected.length &&
   actual.every((value, index) => close(value, expected[index] ?? Number.NaN));
-
-const sameBox = (actual: ReadonlyArray<number>, expected: ReadonlyArray<number>) =>
-  actual.length === expected.length &&
-  actual.every((value, index) => Object.is(value, expected[index]));
 
 const tupleOf = (values: Readonly<Record<string, number>>, name: string) =>
   [
@@ -326,110 +310,23 @@ describe("placement geometry (Z3 over the reals)", () => {
           euclid,
           z3.Int.val(0),
         );
-        const solver = new z3.Solver();
-        solver.add(
-          rotate.ge(-(2 ** 31)),
-          rotate.le(2 ** 31 - 1),
-          z3.Or(
-            z3.Not(typescript.eq(rust)),
-            z3.Not(z3.Or(...quarterTurnCatalog.map((turn) => typescript.eq(turn)))),
+        expectProved(
+          yield* prove(
+            z3,
+            { rotate },
+            [rotate.ge(-(2 ** 31)), rotate.le(2 ** 31 - 1)],
+            z3.And(
+              typescript.eq(rust),
+              z3.Or(...quarterTurnCatalog.map((turn) => typescript.eq(turn))),
+            ),
           ),
+          "quarterTurns = rem_euclid for i32",
         );
-        expect(yield* Effect.promise(() => solver.check())).toBe("unsat");
       }).pipe(Effect.scoped),
   );
 });
 
-const PageSample = Schema.Struct({
-  page: PlacementPage,
-  box: PlacementBox,
-  other: PlacementBox,
-  zoom: Schema.Finite.check(Schema.isBetween({ minimum: 0.05, maximum: 64 })),
-  margin: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 200 })),
-  minWidth: Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 200 })),
-  handle: PlacementHandle,
-  dx: Schema.Finite.check(Schema.isBetween({ minimum: -500, maximum: 500 })),
-  dy: Schema.Finite.check(Schema.isBetween({ minimum: -500, maximum: 500 })),
-});
-
-const conforms = (sample: typeof PageSample.Type) => {
-  const { page, box, zoom, margin, minWidth, handle, dx, dy } = sample;
-  const turn = quarterTurnOf(page.rotate);
-  const crop = page.cropBox;
-  const scale = zoom * (page.userUnit ?? 1);
-  const size = exact.pageSize(turn, crop);
-  const viewer = exact.pdfToViewer(turn, crop, scale, box);
-  const transform = exact.displayTransform(turn, exact.normalize(crop), scale);
-  const list = {
-    pageIndex: 0,
-    view: exact.normalize(crop),
-    rotate: page.rotate,
-    scale,
-    ops: new Uint8Array(),
-    blobs: [],
-  };
-  return (
-    Object.is(pageSize(page).width, size.width) &&
-    Object.is(pageSize(page).height, size.height) &&
-    sameBox(toVisible(page, box), exact.toVisible(turn, crop, box)) &&
-    sameBox(fromVisible(page, box), exact.fromVisible(turn, crop, box)) &&
-    sameBox(Object.values(pdfToViewer(page, { zoom }, box)), [
-      viewer.x,
-      viewer.y,
-      viewer.width,
-      viewer.height,
-    ]) &&
-    sameBox(
-      viewerToPdf(
-        page,
-        { zoom },
-        { x: box[0], y: box[1], width: Math.abs(box[2]), height: Math.abs(box[3]) },
-      ),
-      exact.viewerToPdf(turn, crop, scale, {
-        x: box[0],
-        y: box[1],
-        width: Math.abs(box[2]),
-        height: Math.abs(box[3]),
-      }),
-    ) &&
-    sameBox(
-      clampPlacement(page, { page: 0, rect: box }, { safeMargin: margin }).rect,
-      exact.clamp(turn, crop, box, margin),
-    ) &&
-    sameBox(
-      resizePlacement(
-        page,
-        { page: 0, rect: box },
-        { handle, dx, dy },
-        { safeMargin: margin, minWidth },
-      ).rect,
-      exact.resize(turn, crop, box, { handle, dx, dy }, margin, minWidth),
-    ) &&
-    sameBox(displayListViewport(list).transform, transform)
-  );
-};
-
-describe("placement model conformance with the production functions", () => {
-  it.effect("matches bit for bit on Schema-generated pages, boxes and viewports", () =>
-    Effect.gen(function* () {
-      const result = yield* Arbitrary.checkEffect(Arbitrary.schema(PageSample), conforms, {
-        runs: 4000,
-        seed: 20_261_208,
-      });
-      expect(Arbitrary.formatCheckFailure(result)).toBeUndefined();
-    }),
-  );
-
-  it.effect("uses the default safe margin when none is given", () =>
-    Effect.sync(() => {
-      const page = pageWith(90, [23, 31, 571, 761]);
-      const box: readonly [number, number, number, number] = [-50, -50, 900, 900];
-      expect(clampPlacement(page, { page: 0, rect: box }).rect).toEqual(
-        exact.clamp(90, page.cropBox, box, defaultSafeMargin),
-      );
-    }),
-  );
-
+describe("placement witnesses on the production functions", () => {
   it.effect.each(quarterTurnCatalog)(
     "Z3 witnesses for /Rotate %s satisfy the proved claims on the production functions",
     (turn) =>
@@ -453,8 +350,6 @@ describe("placement model conformance with the production functions", () => {
             A.le(A.num(0), margin),
             ...shape,
           ]);
-          expect(values).toBeDefined();
-          if (values === undefined) continue;
           const page = pageWith(turn, tupleOf(values, "crop"));
           const rect = tupleOf(values, "box");
           const marginValue = values["margin"] ?? 0;

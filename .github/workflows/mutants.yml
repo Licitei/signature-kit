@@ -43,7 +43,7 @@ jobs:
 
           should_run=true
           if [[ "$EVENT" == "schedule" ]]; then
-            last_sha="$(git log -n 1 --format=%H -- crates/pdf crates/crypto crates/font Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/mutants.yml)"
+            last_sha="$(git log -n 1 --format=%H -- crates/pdf crates/flate crates/crypto crates/font Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/mutants.yml)"
             if [[ -n "$last_sha" ]]; then
               last_ts="$(git show -s --format=%ct "$last_sha")"
               if completed="$(gh api "repos/$REPO/actions/workflows/mutants.yml/runs?branch=$REF_NAME&status=completed&per_page=20" --jq "[.workflow_runs[] | select((.conclusion == \"success\" or .conclusion == \"failure\") and (.created_at | fromdateiso8601) >= $last_ts)] | length")"; then
@@ -100,7 +100,7 @@ jobs:
         if: steps.cargo-mutants.outputs.cache-hit != 'true'
         run: cargo install cargo-mutants --locked --version 27.1.0
 
-      - name: Run cargo-mutants on crates/pdf/src/${{ matrix.module }}.rs
+      - name: Run cargo-mutants on ${{ matrix.module }}.rs
         env:
           SHARD_INPUT: ${{ inputs.shard }}
         run: |
@@ -110,11 +110,16 @@ jobs:
           if [ "${{ matrix.module }}" != "jpeg_decode" ]; then
             skip="--skip single_byte_corruption_never_panics --skip every_truncation_is_rejected"
           fi
+          crate=pdf
+          package=signature-kit-pdf-core
+          case "${{ matrix.module }}" in
+            inflate|deflate) crate=flate; package=signature-kit-flate ;;
+          esac
           status=0
           ulimit -v 6000000
           timeout 135m cargo mutants \
-            --package signature-kit-pdf-core \
-            --file "crates/pdf/src/${{ matrix.module }}.rs" \
+            --package "$package" \
+            --file "crates/$crate/src/${{ matrix.module }}.rs" \
             --shard "$shard/8" \
             --sharding round-robin \
             --exclude-re "proofs::" \

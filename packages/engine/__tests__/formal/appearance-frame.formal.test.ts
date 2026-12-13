@@ -4,9 +4,9 @@ import { Effect, Layer } from "effect";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import type { PdfCorePrepareSignatureRequest } from "../../dist/wasm/config.js";
-import { numbers, prove, reals, witness } from "../../../../tooling/formal/arith.js";
+import { numbers, reals } from "../../../../tooling/formal/arith.js";
 import type { Algebra, Real } from "../../../../tooling/formal/arith.js";
-import { z3Context } from "../../../../tooling/formal/z3.js";
+import { prove, witness, z3Context } from "../../../../tooling/formal/z3.js";
 import { toVisible } from "../../src/placement.js";
 import { placementModel, quarterTurnCatalog, quarterTurnOf } from "./placement-model.js";
 import type { Box, Matrix, QuarterTurn } from "./placement-model.js";
@@ -256,7 +256,7 @@ describe("appearance_frame conformance with the Rust signing engine", () => {
           [A.lt(rx0, rx1), A.lt(ry0, ry1), A.lt(A.num(500), cy0), A.lt(A.num(90), A.sub(rx1, rx0))],
         ];
         const cases: Array<Case> = [];
-        for (const [index, shape] of shapes.entries()) {
+        for (const shape of shapes) {
           const values = yield* witness(z3, terms, [
             A.lt(A.num(200), A.sub(cx1, cx0)),
             A.lt(A.num(200), A.sub(cy1, cy0)),
@@ -270,8 +270,7 @@ describe("appearance_frame conformance with the Rust signing engine", () => {
             A.lt(A.num(20), A.sub(A.max(ry0, ry1), A.min(ry0, ry1))),
             ...shape,
           ]);
-          expect(values, `shape ${index}`).toBeDefined();
-          const value = (name: keyof typeof terms) => sixtyFourths(values?.[name] ?? 0);
+          const value = (name: keyof typeof terms) => sixtyFourths(values[name] ?? 0);
           for (const rotate of [0, 90, 180, 270, -90, 450, 1260, 45])
             cases.push({
               rotate,

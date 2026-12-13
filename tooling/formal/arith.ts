@@ -1,5 +1,4 @@
-import { Effect } from "effect";
-import type { Arith, Bool, Context, Model } from "z3-solver";
+import type { Arith, Bool, Context } from "z3-solver";
 
 export type Algebra<N, B> = {
   readonly num: (value: number) => N;
@@ -54,7 +53,8 @@ export const exactRational = (value: number) => {
 export const reals = (z3: Z3): Algebra<Real, Truth> => {
   const pick = (condition: Truth, onTrue: Real, onFalse: Real): Real => {
     const chosen = z3.If(condition, onTrue, onFalse);
-    return z3.isArith(chosen) ? chosen : onTrue;
+    if (!z3.isArith(chosen)) throw new Error("Expected an arithmetic Z3 If expression");
+    return chosen;
   };
   return {
     num: (value) => z3.Real.val(exactRational(value)),
@@ -74,61 +74,3 @@ export const reals = (z3: Z3): Algebra<Real, Truth> => {
     not: (condition) => z3.Not(condition),
   };
 };
-
-export const modelNumber = (model: Model<"formal">, term: Real): number => {
-  const text = model.eval(term, true).sexpr();
-  const [numerator = Number.NaN, denominator = 1] = (text.match(/\d+(?:\.\d+)?/gu) ?? []).map(
-    Number,
-  );
-  const sign = (text.match(/\(-/gu)?.length ?? 0) % 2 === 1 ? -1 : 1;
-  return (sign * numerator) / denominator;
-};
-
-export type Verdict =
-  | { readonly _tag: "proved" }
-  | { readonly _tag: "counterexample"; readonly values: Readonly<Record<string, number>> }
-  | { readonly _tag: "unknown" };
-
-export const prove = Effect.fn("formal.prove")(function* (
-  z3: Z3,
-  variables: Readonly<Record<string, Real>>,
-  hypotheses: ReadonlyArray<Truth>,
-  claim: Truth,
-) {
-  const solver = new z3.Solver();
-  solver.set("timeout", 60_000);
-  solver.add(...hypotheses, z3.Not(claim));
-  const result = yield* Effect.promise(() => solver.check());
-  if (result === "unsat") {
-    const verdict: Verdict = { _tag: "proved" };
-    return verdict;
-  }
-  if (result === "unknown") {
-    const verdict: Verdict = { _tag: "unknown" };
-    return verdict;
-  }
-  const model = solver.model();
-  const verdict: Verdict = {
-    _tag: "counterexample",
-    values: Object.fromEntries(
-      Object.entries(variables).map(([name, term]) => [name, modelNumber(model, term)]),
-    ),
-  };
-  return verdict;
-});
-
-export const witness = Effect.fn("formal.witness")(function* (
-  z3: Z3,
-  variables: Readonly<Record<string, Real>>,
-  constraints: ReadonlyArray<Truth>,
-) {
-  const solver = new z3.Solver();
-  solver.set("timeout", 60_000);
-  solver.add(...constraints);
-  const result = yield* Effect.promise(() => solver.check());
-  if (result !== "sat") return undefined;
-  const model = solver.model();
-  return Object.fromEntries(
-    Object.entries(variables).map(([name, term]) => [name, modelNumber(model, term)]),
-  );
-});

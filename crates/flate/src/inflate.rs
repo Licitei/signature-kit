@@ -928,7 +928,10 @@ mod proofs {
     #[kani::unwind(18)]
     fn bit_reader_returns_bits_lsb_first_and_never_overreads() {
         let data: [u8; 9] = kani::any();
-        let mut reader = BitReader::new(&data);
+        let len: usize = kani::any();
+        kani::assume(len <= data.len());
+        let data = &data[..len];
+        let mut reader = BitReader::new(data);
         let mut consumed = 0_usize;
         for _ in 0..2 {
             let count: u8 = kani::any();
@@ -937,15 +940,24 @@ mod proofs {
             let available = data.len() * 8 - consumed;
             if usize::from(count) > available {
                 assert!(taken.is_none());
+                kani::cover!(consumed > 0, "exhaustion after a successful read");
                 return;
             }
             let value = taken.unwrap();
             let mut expected = 0_u32;
             for bit in 0..usize::from(count) {
-                expected |= bit_at(&data, consumed + bit) << bit;
+                expected |= bit_at(data, consumed + bit) << bit;
             }
             assert_eq!(value, expected);
             consumed += usize::from(count);
         }
+        kani::cover!(
+            consumed == 32 && len >= 8,
+            "two full reads with word refill"
+        );
+        kani::cover!(
+            consumed == 32 && len == 4,
+            "exact exhaustion with byte refill"
+        );
     }
 }

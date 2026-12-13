@@ -97,7 +97,7 @@ jobs:
                 rust=true
               fi
 
-              if grep -qE '^(crates/(pdf|wasm|crypto|font)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|tooling/formal/kani(\.sh$|/))' <<<"$files"; then
+              if grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|tooling/formal/)' <<<"$files"; then
                 kani=true
               fi
 
@@ -117,7 +117,7 @@ jobs:
                 performance=true
               fi
 
-              if [[ "$packages" == "true" || "$docs" == "true" ]] || grep -qE '^(tooling/(static-checks|oxc|typescript|vitest|testing)/|scripts/|\.github/workflows/release\.yml$|konsistent\.json$)' <<<"$files"; then
+              if [[ "$packages" == "true" || "$docs" == "true" ]] || grep -qE '^(tooling/(formal|static-checks|oxc|typescript|vitest|testing)/|scripts/|\.github/workflows/release\.yml$|konsistent\.json$)' <<<"$files"; then
                 unit=true
               fi
 
