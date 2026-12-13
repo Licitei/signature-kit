@@ -352,6 +352,9 @@ export const ZipExtractedEntrySchema = Schema.Struct({
 export type ZipExtractedEntry = (typeof ZipExtractedEntrySchema)["Type"];
 
 export const ParsersErrorCode = Schema.Literals([
+  "invalidUtf8",
+  "unsupportedFormat",
+  "pdfCoreRequired",
   "wasmLoadFailed",
   "invalidOptions",
   "invalidResult",
@@ -368,6 +371,13 @@ export const ParsersErrorCode = Schema.Literals([
   "rtf.EMPTY_DOCUMENT",
   "rtf.INVALID_HEADER",
   "rtf.MAX_DEPTH_EXCEEDED",
+  "xml.DOCUMENT_TOO_LARGE",
+  "xml.DTD_FORBIDDEN",
+  "xml.INVALID_ATTRIBUTE",
+  "xml.INVALID_UTF8",
+  "xml.MALFORMED_TAG",
+  "xml.MAX_ATTRIBUTES_EXCEEDED",
+  "xml.MAX_DEPTH_EXCEEDED",
   "xlsx.EMPTY_WORKBOOK",
   "xlsx.INVALID_PACKAGE",
   "xlsx.INVALID_XML",

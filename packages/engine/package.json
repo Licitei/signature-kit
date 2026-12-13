@@ -39,6 +39,10 @@
       "types": "./dist/vision.d.ts",
       "import": "./dist/vision.js"
     },
+    "./extract-text": {
+      "types": "./dist/extract-text.d.ts",
+      "import": "./dist/extract-text.js"
+    },
     "./lgpd-pii": {
       "types": "./dist/lgpd-pii.d.ts",
       "import": "./dist/lgpd-pii.js"

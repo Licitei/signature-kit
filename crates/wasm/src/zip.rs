@@ -145,6 +145,11 @@ impl<'data> Cursor<'data> {
         Self { rest: data }
     }
 
+    #[cfg(feature = "parsers")]
+    pub(crate) fn text(&mut self) -> Outcome<&'data str> {
+        from_utf8(self.bytes()?).map_err(|_utf8| bad_request())
+    }
+
     pub(crate) fn u32(&mut self) -> Outcome<u32> {
         crate::read_le(&mut self.rest, u32::from_le_bytes).ok_or_else(bad_request)
     }

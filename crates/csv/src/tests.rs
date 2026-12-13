@@ -240,3 +240,17 @@ fn reports_timings() {
         csv.len()
     );
 }
+
+#[test]
+fn brazilian_rows_mix_record_endings_and_preserve_quoted_line_breaks() {
+    let raw = "\u{feff}Nome;Valor\rJo\u{e3}o;12,30\n\"S\u{e3}o; \"\"Paulo\"\"\";4,20\r\n\"a\r\nb\";1,00\r\"aberto";
+    let doc = parse_csv(raw).unwrap();
+    assert_eq!(doc.delimiter, b';');
+    assert_eq!(doc.rows[0].fields, ["Jo\u{e3}o", "12,30"]);
+    assert_eq!(doc.rows[1].fields, ["S\u{e3}o; \"Paulo\"", "4,20"]);
+    assert_eq!(doc.rows[2].fields, ["a\r\nb", "1,00"]);
+    assert_eq!(
+        doc.diagnostics.last().unwrap().code,
+        CsvDiagnosticCode::UnterminatedQuote
+    );
+}

@@ -15,7 +15,9 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 
 ## Public surface
 
-- `@signature-kit/engine/wasm/parsers` — the `Parsers` service and layers for CSV, XLSX, DOCX, RTF and ZIP. Bundlers can resolve `@signature-kit/engine/parsers.wasm` directly.
+- `@signature-kit/engine/wasm/parsers` — the `Parsers` service and layers for CSV, XLSX, DOCX, RTF, XML and ZIP. Bundlers can resolve `@signature-kit/engine/parsers.wasm` directly.
+- `@signature-kit/engine/extract-text` — `extractText` returns plain text and ordered sections.
+- `@signature-kit/engine/lgpd-pii` — `scanTextForPii` finds Brazilian personal data in a string.
 - `@signature-kit/engine/cades` — `ExternalSigner`, `signDetachedCms` and `verifyDetachedCms` for detached binary CMS files.
 - `@signature-kit/engine/icp-brasil` — `signIcpBrasilPdf` and `collectValidationData` for PDF profiles.
 - `@signature-kit/engine/a1-raw` — local raw signatures for XML-DSig and SEFAZ integrations.
@@ -53,7 +55,7 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 
 For precompiled WebAssembly modules, import `parsersModuleLayer`, `codecsModuleLayer` and `composeModuleLayer` from the corresponding `@signature-kit/engine/wasm/parsers`, `/wasm/codecs` and `/wasm/compose` entry points. Each accepts a single `WebAssembly.Module`. Composition uses the supplied engine for all features, so use the full or art module when needed and supply the regular font in `options.fonts` with the theme's family name (default `Plex Sans`). These layers perform no file or network reads.
 
-Use `parsersBrowserLayer` in a worker, `parsersFileLayer` with the Effect file system and path services, or `parsersBytesLayer(bytes)` with a bundled module. All six methods use only `parsers.wasm`. They return Effects with typed `ParsersError` failures.
+Use `parsersBrowserLayer` in a worker, `parsersFileLayer` with the Effect file system and path services, or `parsersBytesLayer(bytes)` with a bundled module. The parser methods use only `parsers.wasm`. They return Effects with typed `ParsersError` failures.
 
 ```ts
 import { Effect } from "effect";
@@ -71,6 +73,30 @@ const readReport = (bytes: Uint8Array) =>
 ```
 
 CSV detects commas and semicolons. Specify `delimiter: "\t"` for tabs. Headers default to the first row and become `null` with `hasHeader: false`. Rows are arrays of strings. Both `parseXlsx` and `parseDocx` accept limits such as `{ zip: { maxEntries: 100 }, xml: { maxDepth: 64 } }`. Workbook row numbers start at one and columns at zero. Cell values use `kind` and preserve number and date strings. DOCX blocks retain paragraphs, headings, list items and tables in document order. `parseRtf` accepts `maxBytes` and `maxDepth` and reports the code page alongside text and paragraphs. Check `diagnostics` for recoverable issues.
+
+`writeCsv(rows, { format: "excelBr" })` writes UTF-8 bytes with a BOM and semicolon separators. The default `"rfc4180"` uses commas. `writeXlsx({ sheets })` accepts the sheets returned by `parseXlsx`. For new sheets, supply a name and rows with `rowNumber` and `cells`. A cell has a zero-based `column`, a tagged `value` and an optional `formula` without a leading equals sign. Formulas retain their cached values. The writer creates a new workbook with inline strings, typed ISO dates and optional merged ranges. Original formatting and unrelated package parts are discarded.
+
+Numeric date cells use the workbook's 1900 or 1904 epoch. The parser preserves Excel's fictitious `1900-02-29`, rounds times to seconds and leaves invalid or out-of-range serials as numbers.
+
+`zipList(bytes, limits)` returns central-directory metadata. `zipReadEntry(bytes, name, limits)` checks and decompresses only the selected entry. Both enforce archive limits. `scanXml(bytes, limits)` returns ordered events with qualified names, decoded attributes and text, literal CDATA and a truncation flag. DTDs are rejected.
+
+### Extract and scan text
+
+`extractText(bytes, { format })` accepts `pdf`, `docx`, `xlsx`, `csv`, `rtf`, `xml`, `txt` or `md`. Omit the hint to detect the format. Use a hint for ambiguous inputs such as one-row CSV or Markdown without headings. Markdown retains its source markup. Provide `Parsers` and, for PDF, `PdfCore`. Text extraction reads the PDF text layer. Scanned images require separate OCR.
+
+```ts
+import { Effect } from "effect";
+import { extractText } from "@signature-kit/engine/extract-text";
+import { scanTextForPii } from "@signature-kit/engine/lgpd-pii";
+
+const scan = (bytes: Uint8Array) =>
+  Effect.gen(function* () {
+    const { text } = yield* extractText(bytes);
+    return scanTextForPii(text, { kinds: ["cpf", "cnpj", "email"] });
+  });
+```
+
+Findings include a masked preview, confidence and UTF-16 offsets for `text.slice(start, end)`. Matches are line-local. Review the findings before redaction.
 
 ## Sign raw content with A1
 

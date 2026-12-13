@@ -3,11 +3,12 @@ import {
   ParsersError,
   ParsersErrorCode,
   ZipCreateOptionsSchema,
+  ZipCompressionMethodSchema,
   ZipLimitsSchema,
 } from "./config.js";
 import type { ZipCreateOptions, ZipLimits } from "./config.js";
-import { byteOffsetSchema, maxUint32 } from "./integers.js";
-import { PayloadReader } from "./signing-payload.js";
+import { byteOffsetSchema, maxUint32, safeOffsetSchema } from "./integers.js";
+import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
   decodeZipCreate,
   decodeZipExtract,
@@ -28,6 +29,16 @@ const DOCX = 3;
 const RTF = 4;
 const ZIP_CREATE = 5;
 const ZIP_EXTRACT = 6;
+const WRITE_CSV = 7;
+const WRITE_XLSX = 8;
+const SCAN_XML = 9;
+const ZIP_LIST = 10;
+const ZIP_READ_ENTRY = 11;
+const XML_START = 0;
+const XML_EMPTY = 1;
+const XML_END = 2;
+const XML_TEXT = 3;
+const XML_CDATA = 4;
 const CELL_BLANK = 0;
 const CELL_BOOL = 1;
 const CELL_DATE = 2;
@@ -64,16 +75,40 @@ export const CsvDocument = Schema.Struct({
     }),
   ),
 });
+export const CsvWriteOptions = Schema.Struct({
+  format: Schema.optional(Schema.Literals(["rfc4180", "excelBr"])),
+});
+export const XmlLimits = Schema.Struct({
+  maxBytes: limit,
+  maxDepth: limit,
+  maxAttributesPerTag: limit,
+  maxTokenBytes: limit,
+});
 export const OfficeLimits = Schema.Struct({
   zip: Schema.optional(ZipLimitsSchema),
-  xml: Schema.optional(
-    Schema.Struct({
-      maxBytes: limit,
-      maxDepth: limit,
-      maxAttributesPerTag: limit,
-      maxTokenBytes: limit,
-    }),
+  xml: Schema.optional(XmlLimits),
+});
+export const ScannedXml = Schema.Struct({
+  events: Schema.Array(
+    Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literals(["start", "empty"]),
+        name: Schema.String,
+        attributes: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })),
+      }),
+      Schema.Struct({ kind: Schema.Literal("end"), name: Schema.String }),
+      Schema.Struct({ kind: Schema.Literals(["text", "cdata"]), text: Schema.String }),
+    ]),
   ),
+  truncated: Schema.Boolean,
+});
+export const ZipEntryMetadata = Schema.Struct({
+  name: Schema.String,
+  method: ZipCompressionMethodSchema,
+  crc32: byteOffsetSchema,
+  compressedSize: safeOffsetSchema,
+  uncompressedSize: safeOffsetSchema,
+  isDirectory: Schema.Boolean,
 });
 export const XlsxCellValue = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("blank") }),
@@ -83,11 +118,22 @@ export const XlsxCellValue = Schema.Union([
     value: Schema.String,
   }),
 ]);
-const xlsxCell = Schema.Struct({
+const writeCell = Schema.Struct({
   column: byteOffsetSchema,
-  reference: Schema.String,
   formula: Schema.optional(Schema.String),
   value: XlsxCellValue,
+});
+const xlsxCell = Schema.Struct({ ...writeCell.fields, reference: Schema.String });
+export const XlsxWriteWorkbook = Schema.Struct({
+  sheets: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      rows: Schema.Array(
+        Schema.Struct({ rowNumber: byteOffsetSchema, cells: Schema.Array(writeCell) }),
+      ),
+      mergedRanges: Schema.optional(Schema.Array(Schema.Struct({ reference: Schema.String }))),
+    }),
+  ),
 });
 const mergedRange = Schema.Struct({
   reference: Schema.String,
@@ -273,6 +319,75 @@ const readRtf = (reader: PayloadReader) => {
   };
 };
 
+const readXml = (reader: PayloadReader) => ({
+  events: reader.list(8, () => {
+    const tag = reader.u32();
+    switch (tag) {
+      case XML_START:
+      case XML_EMPTY:
+        return {
+          kind: tag === XML_START ? "start" : "empty",
+          name: reader.text(),
+          attributes: reader.list(8, () => ({ name: reader.text(), value: reader.text() })),
+        };
+      case XML_END:
+        return { kind: "end", name: reader.text() };
+      case XML_TEXT:
+        return { kind: "text", text: reader.text() };
+      case XML_CDATA:
+        return { kind: "cdata", text: reader.text() };
+      default:
+        return undefined;
+    }
+  }),
+  truncated: reader.u32() !== 0,
+});
+const readZipList = (reader: PayloadReader) =>
+  reader.list(32, () => ({
+    name: reader.text(),
+    method: ZipCompressionMethodSchema.literals[reader.u32()],
+    crc32: reader.u32(),
+    compressedSize: reader.u64(),
+    uncompressedSize: reader.u64(),
+    isDirectory: reader.u32() !== 0,
+  }));
+const cellTags = {
+  blank: CELL_BLANK,
+  bool: CELL_BOOL,
+  date: CELL_DATE,
+  error: CELL_ERROR,
+  number: CELL_NUMBER,
+  text: CELL_TEXT,
+} satisfies Record<typeof XlsxCellValue.Type.kind, number>;
+const encodeWorkbook = (input: typeof XlsxWriteWorkbook.Type) => {
+  const writer = payloadWriter();
+  writer.u32(input.sheets.length);
+  for (const sheet of input.sheets) {
+    writer.text(sheet.name);
+    writer.u32(sheet.rows.length);
+    for (const row of sheet.rows) {
+      writer.u32(row.rowNumber);
+      writer.u32(row.cells.length);
+      for (const { column, formula, value } of row.cells) {
+        writer.u32(column);
+        writer.u32(formula === undefined ? 0 : 1);
+        if (formula !== undefined) writer.text(formula);
+        writer.u32(cellTags[value.kind]);
+        if (value.kind === "bool") writer.u32(value.value ? 1 : 0);
+        else if (value.kind !== "blank") writer.text(value.value);
+      }
+    }
+    writer.u32(sheet.mergedRanges?.length ?? 0);
+    for (const range of sheet.mergedRanges ?? []) writer.text(range.reference);
+  }
+  return writer.finish();
+};
+const binaryRequest = (payload: Uint8Array) => ({
+  totalLength: payload.byteLength,
+  write: (target: Uint8Array) => target.set(payload),
+});
+const copyOutput = (payload: Uint8Array) => Effect.succeed(payload.slice());
+
 const ParserExports = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
   parsers_alloc: Schema.declare(
@@ -313,12 +428,14 @@ const documentRequest = (
     },
   };
 };
+const xmlOptions = (xml?: typeof XmlLimits.Type) => [
+  xml?.maxBytes,
+  xml?.maxDepth,
+  xml?.maxAttributesPerTag,
+  xml?.maxTokenBytes,
+];
 const officeRequest = (bytes: Uint8Array, { xml, zip }: typeof OfficeLimits.Type) =>
-  documentRequest(
-    bytes,
-    [xml?.maxBytes, xml?.maxDepth, xml?.maxAttributesPerTag, xml?.maxTokenBytes],
-    zip ?? {},
-  );
+  documentRequest(bytes, xmlOptions(xml), zip ?? {});
 
 const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
   const instance = yield* Effect.tryPromise({
@@ -407,6 +524,67 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       });
     });
   return {
+    writeCsv: Effect.fn(function* (
+      rows: ReadonlyArray<ReadonlyArray<string>>,
+      options: typeof CsvWriteOptions.Type = {},
+    ) {
+      const input = yield* Schema.decodeUnknownEffect(Schema.Array(strings))(rows).pipe(
+        Effect.mapError(invalidOptions),
+      );
+      const { format } = yield* Schema.decodeUnknownEffect(CsvWriteOptions)(options).pipe(
+        Effect.mapError(invalidOptions),
+      );
+      const writer = payloadWriter();
+      writer.u32(format === "excelBr" ? 1 : 0);
+      writer.u32(input.length);
+      for (const row of input) {
+        writer.u32(row.length);
+        row.forEach(writer.text);
+      }
+      return yield* run(WRITE_CSV, binaryRequest(writer.finish()), copyOutput);
+    }),
+    writeXlsx: Effect.fn(function* (workbook: typeof XlsxWriteWorkbook.Type) {
+      const input = yield* Schema.decodeUnknownEffect(XlsxWriteWorkbook)(workbook).pipe(
+        Effect.mapError(invalidOptions),
+      );
+      return yield* run(WRITE_XLSX, binaryRequest(encodeWorkbook(input)), copyOutput);
+    }),
+    scanXml: parse(
+      SCAN_XML,
+      XmlLimits,
+      (bytes, limits) => documentRequest(bytes, xmlOptions(limits)),
+      ScannedXml,
+      readXml,
+    ),
+    zipList: parse(
+      ZIP_LIST,
+      ZipLimitsSchema,
+      (bytes, limits) => documentRequest(bytes, [], limits),
+      Schema.Array(ZipEntryMetadata),
+      readZipList,
+    ),
+    zipReadEntry: Effect.fn(function* (bytes: Uint8Array, name: string, limits: ZipLimits = {}) {
+      if (!Schema.is(Schema.Uint8Array)(bytes) || typeof name !== "string")
+        return yield* invalidOptions();
+      const validated = yield* Schema.decodeUnknownEffect(ZipLimitsSchema)(limits).pipe(
+        Effect.mapError(invalidOptions),
+      );
+      const writer = payloadWriter();
+      writer.text(name);
+      const prefix = writer.finish();
+      const archive = documentRequest(bytes, [], validated);
+      return yield* run(
+        ZIP_READ_ENTRY,
+        {
+          totalLength: prefix.byteLength + archive.totalLength,
+          write: (target) => {
+            target.set(prefix);
+            archive.write(target.subarray(prefix.byteLength));
+          },
+        },
+        copyOutput,
+      );
+    }),
     parseCsv: parse(
       CSV,
       CsvOptions,

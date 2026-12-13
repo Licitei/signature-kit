@@ -9,13 +9,18 @@ use crate::zip::{
 };
 use core::{ptr, slice};
 use signature_kit_csv::{
-    CsvDelimiter, CsvDiagnosticCode, CsvOptions, parse_csv_bytes_with_options,
+    CsvDelimiter, CsvDiagnosticCode, CsvOptions, CsvWriteFormat, parse_csv_bytes_with_options,
+    write_csv_bytes,
 };
 use signature_kit_docx::{DocxBlock, DocxHyperlink, parse_docx_with_limits};
 #[cfg(feature = "pdf-abi")]
 use signature_kit_pdf_core::failure::Failure as PdfFailure;
 use signature_kit_rtf::{RtfLimits, parse_rtf_with_limits};
-use signature_kit_xlsx::{XlsxCellValue, XlsxDiagnosticCode, XmlLimits, parse_xlsx_with_limits};
+use signature_kit_xlsx::{
+    XlsxCell, XlsxCellValue, XlsxDiagnosticCode, XlsxMergedRange, XlsxRow, XlsxSheet, XlsxWorkbook,
+    XmlLimits, parse_xlsx_with_limits, write_xlsx,
+};
+use signature_kit_xml::{XmlEvent, XmlScanner, decode_entities};
 
 const HEADER_LEN: usize = 8;
 const STATUS_OK: u32 = 0;
@@ -26,6 +31,16 @@ const DOCX: u32 = 3;
 const RTF: u32 = 4;
 const ZIP_CREATE: u32 = 5;
 const ZIP_EXTRACT: u32 = 6;
+const WRITE_CSV: u32 = 7;
+const WRITE_XLSX: u32 = 8;
+const SCAN_XML: u32 = 9;
+const ZIP_LIST: u32 = 10;
+const ZIP_READ_ENTRY: u32 = 11;
+const XML_START: u32 = 0;
+const XML_EMPTY: u32 = 1;
+const XML_END: u32 = 2;
+const XML_TEXT: u32 = 3;
+const XML_CDATA: u32 = 4;
 const CELL_BLANK: u32 = 0;
 const CELL_BOOL: u32 = 1;
 const CELL_DATE: u32 = 2;
@@ -331,6 +346,157 @@ fn rtf(mut input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
     out.strings(&doc.paragraphs)
 }
 
+fn csv_output(mut input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
+    let format = match input.u32()? {
+        0 => CsvWriteFormat::Rfc4180,
+        1 => CsvWriteFormat::ExcelBr,
+        _ => return Err(invalid()),
+    };
+    let mut rows = Vec::new();
+    for _ in 0..input.u32()? {
+        let mut fields = Vec::new();
+        for _ in 0..input.u32()? {
+            fields.push(input.text()?);
+        }
+        rows.push(fields);
+    }
+    input.finish()?;
+    out.0.extend_from_slice(&write_csv_bytes(&rows, format));
+    Ok(())
+}
+
+fn read_cell(input: &mut Cursor<'_>) -> Outcome<XlsxCell> {
+    let column = input.u32()?;
+    let formula = if input.u32()? == 0 {
+        None
+    } else {
+        Some(input.text()?.to_owned())
+    };
+    let value = match input.u32()? {
+        CELL_BLANK => XlsxCellValue::Blank,
+        CELL_BOOL => XlsxCellValue::Bool(input.u32()? != 0),
+        CELL_DATE => XlsxCellValue::Date(input.text()?.to_owned()),
+        CELL_NUMBER => XlsxCellValue::Number(input.text()?.to_owned()),
+        CELL_TEXT => XlsxCellValue::Text(input.text()?.to_owned()),
+        CELL_ERROR => XlsxCellValue::Error(input.text()?.to_owned()),
+        _ => return Err(invalid()),
+    };
+    Ok(XlsxCell {
+        column,
+        formula,
+        reference: String::new(),
+        value,
+    })
+}
+
+fn xlsx_output(mut input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
+    let mut sheets = Vec::new();
+    for _ in 0..input.u32()? {
+        let name = input.text()?.to_owned();
+        let mut rows = Vec::new();
+        for _ in 0..input.u32()? {
+            let row_number = input.u32()?;
+            let mut cells = Vec::new();
+            for _ in 0..input.u32()? {
+                cells.push(read_cell(&mut input)?);
+            }
+            rows.push(XlsxRow { cells, row_number });
+        }
+        let mut merged_ranges = Vec::new();
+        for _ in 0..input.u32()? {
+            merged_ranges.push(
+                XlsxMergedRange::parse(input.text()?)
+                    .ok_or_else(|| Failure::request("invalidOptions"))?,
+            );
+        }
+        sheets.push(XlsxSheet {
+            name,
+            rows,
+            merged_ranges,
+            truncated: false,
+        });
+    }
+    input.finish()?;
+    let bytes = write_xlsx(&XlsxWorkbook {
+        sheets,
+        diagnostics: Vec::new(),
+        truncated: false,
+    })
+    .map_err(|err| Failure::request(err.code().as_str()))?;
+    out.0.extend_from_slice(&bytes);
+    Ok(())
+}
+
+fn scan_xml(mut input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
+    let limits = xml_limits(&mut input)?;
+    let mut scanner = XmlScanner::from_bytes(data(input)?, limits)
+        .map_err(|err| Failure::request(err.code().as_str()))?;
+    let offset = out.0.len();
+    let mut count = 0_u32;
+    out.u32(0);
+    while let Some(event) = scanner
+        .next_event()
+        .map_err(|err| Failure::request(err.code().as_str()))?
+    {
+        count = count.checked_add(1).ok_or_else(invalid)?;
+        let empty = matches!(event, XmlEvent::EmptyElement { .. });
+        match event {
+            XmlEvent::StartElement { name, attributes }
+            | XmlEvent::EmptyElement { name, attributes } => {
+                out.u32(if empty { XML_EMPTY } else { XML_START });
+                out.text(name.raw)?;
+                out.u32(len32(attributes.len())?);
+                for attr in attributes {
+                    out.text(attr.name.raw)?;
+                    out.text(&attr.decode_value())?;
+                }
+            }
+            XmlEvent::EndElement { name } => {
+                out.u32(XML_END);
+                out.text(name.raw)?;
+            }
+            XmlEvent::Text(raw) => {
+                out.u32(XML_TEXT);
+                out.text(&decode_entities(raw))?;
+            }
+            XmlEvent::CData(raw) => {
+                out.u32(XML_CDATA);
+                out.text(raw)?;
+            }
+        }
+    }
+    out.0
+        .get_mut(offset..offset.saturating_add(4))
+        .ok_or_else(invalid)?
+        .copy_from_slice(&count.to_le_bytes());
+    out.u32(u32::from(scanner.is_truncated()));
+    Ok(())
+}
+
+fn open_archive(input: Cursor<'_>) -> Outcome<signature_kit_zip::ZipArchive<'_>> {
+    let (bytes, limits) = zip::archive_request(input)?;
+    signature_kit_zip::read_zip_with_limits(bytes, limits)
+        .map_err(|error| Failure::request(error.code().as_str()))
+}
+
+fn zip_list(input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
+    let archive = open_archive(input)?;
+    out.u32(len32(archive.len())?);
+    for entry in archive.entries() {
+        out.text(entry.name())?;
+        out.u32(match entry.method() {
+            signature_kit_zip::CompressionMethod::Store => 0,
+            signature_kit_zip::CompressionMethod::Deflate => 1,
+            _ => return Err(invalid()),
+        });
+        out.u32(entry.crc32());
+        out.u64(entry.compressed_size());
+        out.u64(entry.uncompressed_size());
+        out.u32(u32::from(entry.is_dir()));
+    }
+    Ok(())
+}
+
 fn parse(operation: u32, request: &[u8]) -> Outcome<Writer> {
     if operation == ZIP_CREATE {
         return encode_zip_create(&zip::create(request)?);
@@ -345,6 +511,18 @@ fn parse(operation: u32, request: &[u8]) -> Outcome<Writer> {
         XLSX => xlsx(input, &mut out)?,
         DOCX => docx(input, &mut out)?,
         RTF => rtf(input, &mut out)?,
+        WRITE_CSV => csv_output(input, &mut out)?,
+        WRITE_XLSX => xlsx_output(input, &mut out)?,
+        SCAN_XML => scan_xml(input, &mut out)?,
+        ZIP_LIST => zip_list(input, &mut out)?,
+        ZIP_READ_ENTRY => {
+            let mut cursor = input;
+            let name = cursor.text()?;
+            let bytes = open_archive(cursor)?
+                .read_by_name(name)
+                .map_err(|err| Failure::request(err.code().as_str()))?;
+            out.0.extend_from_slice(&bytes);
+        }
         _ => return Err(invalid()),
     }
     out.done()

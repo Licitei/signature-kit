@@ -220,6 +220,7 @@ dependencies = [
  "signature-kit-rtf",
  "signature-kit-x509",
  "signature-kit-xlsx",
+ "signature-kit-xml",
  "signature-kit-zip",
 ]
 

@@ -162,3 +162,28 @@ fn reports_timings() {
         bytes.len()
     );
 }
+
+#[test]
+fn skipped_groups_obey_depth_and_restore_fallback_for_accented_text() {
+    let mut raw = br"{\rtf1\ansi\ansicpg1252 A\'e7\u227?o{\*\custom ".to_vec();
+    raw.extend([b'{'; 200]);
+    raw.extend_from_slice(br"\uc0\u8364 private");
+    raw.extend([b'}'; 200]);
+    raw.extend_from_slice(br"}\par S\u227?o Paulo \'80}");
+    assert_eq!(
+        parse_rtf(&raw).unwrap().text,
+        "A\u{e7}\u{e3}o\nS\u{e3}o Paulo \u{20ac}"
+    );
+    assert_eq!(
+        parse_rtf_with_limits(
+            &raw,
+            RtfLimits {
+                max_depth: 128,
+                ..RtfLimits::default()
+            }
+        )
+        .unwrap_err()
+        .code(),
+        RtfErrorCode::MaxDepthExceeded
+    );
+}
