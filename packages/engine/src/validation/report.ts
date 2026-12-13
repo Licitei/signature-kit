@@ -448,12 +448,36 @@ export const ValidationRevocation = Schema.Struct({
 });
 export type ValidationRevocation = (typeof ValidationRevocation)["Type"];
 
+const MissingLtv = Schema.Literals([
+  "timestamp",
+  "revocation",
+  "caRevocation",
+  "tsaRevocation",
+  "archiveTimestamp",
+]);
+export const ProfileEvidence = Schema.Struct({
+  observedLevel: Schema.optional(PdfLtvLevel),
+  verifiedLevel: Schema.optional(PdfLtvLevel),
+  policyHashValid: Schema.optional(Schema.Boolean),
+  complete: Schema.Boolean,
+  missing: Schema.Array(
+    Schema.Literals([
+      ...MissingLtv.literals,
+      "policy",
+      "signerChain",
+      "tsaChain",
+      "validationData",
+      "integrity",
+      "verdict",
+    ]),
+  ),
+});
+export type ProfileEvidence = typeof ProfileEvidence.Type;
+
 export const ValidationLtv = Schema.Struct({
   level: Schema.optional(PdfLtvLevel),
   selfContained: Schema.Boolean,
-  missing: Schema.Array(
-    Schema.Literals(["timestamp", "revocation", "caRevocation", "archiveTimestamp"]),
-  ),
+  missing: Schema.Array(MissingLtv),
 });
 export type ValidationLtv = (typeof ValidationLtv)["Type"];
 
@@ -489,6 +513,7 @@ export const SignatureValidation = Schema.Struct({
   trust: ValidationTrust,
   policy: Schema.optional(ValidationPolicySchema),
   legalLevel: Schema.optional(LegalLevel),
+  profileEvidence: Schema.optional(ProfileEvidence),
   time: ValidationTime,
   integrity: ValidationIntegrity,
   coverage: ValidationCoverage,

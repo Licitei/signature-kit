@@ -1,5 +1,9 @@
+import type { RevocationReport } from "./config.js";
 import { bytesEqual } from "../bytes.js";
 import type {
+  ProfileEvidence,
+  ValidationPolicy,
+  LegalLevel,
   EtsiIndication,
   EtsiSubIndication,
   ValidationCode,
@@ -106,9 +110,11 @@ export const signatureLtv = (
   revocation: ValidationRevocation,
   caRevocationEmbedded: boolean,
   level: ValidationLtv["level"],
+  tsaRevocation: boolean,
 ): ValidationLtv => {
   const missing: ValidationLtv["missing"][number][] = [];
   if (!timestamped) missing.push("timestamp");
+  else if (!tsaRevocation) missing.push("tsaRevocation");
   if (!(revocation.status === "good" && revocation.origin === "embedded"))
     missing.push("revocation");
   if (
@@ -122,4 +128,68 @@ export const signatureLtv = (
     selfContained: trustedSignature && missing.every((item) => item === "archiveTimestamp"),
     missing,
   };
+};
+
+export const conclusiveRevocation = (report: RevocationReport) =>
+  report.kind === "verified" && report.result.status !== "unknown";
+
+export const profileEvidence = (
+  observedLevel: ProfileEvidence["observedLevel"],
+  policy: ValidationPolicy | undefined,
+  policyHashValid: boolean | undefined,
+  intact: boolean,
+  trusted: boolean,
+  passed: boolean,
+  timestamped: boolean,
+  archiveVerified: boolean,
+  ltv: ValidationLtv,
+): ProfileEvidence => {
+  const missing: ProfileEvidence["missing"][number][] = [];
+  const pades = policy?.family === "PAdES" && policyHashValid === true;
+  const archive = policy?.kind === "AD-RA" || observedLevel === "B-LTA";
+  const longTerm =
+    archive || policy?.kind === "AD-RC" || policy?.kind === "AD-RV" || observedLevel === "B-LT";
+  const needsTime = longTerm || policy?.kind === "AD-RT" || observedLevel === "B-T";
+  if (!intact) missing.push("integrity");
+  if (!trusted) missing.push("signerChain");
+  if (!passed) missing.push("verdict");
+  if (!pades) missing.push("policy");
+  if (needsTime && !timestamped) missing.push(observedLevel === "B-B" ? "timestamp" : "tsaChain");
+  const hasData = observedLevel === "B-LT" || observedLevel === "B-LTA";
+  if (needsTime && ltv.missing.includes("tsaRevocation")) missing.push("tsaRevocation");
+  if (longTerm) {
+    if (!hasData) missing.push("validationData");
+    for (const item of ltv.missing) {
+      if (item === "revocation" || item === "caRevocation") missing.push(item);
+    }
+  }
+  if (archive && !archiveVerified) missing.push("archiveTimestamp");
+  const verifiedLevel =
+    !intact || !trusted || observedLevel === undefined
+      ? undefined
+      : !timestamped
+        ? "B-B"
+        : !hasData || !ltv.selfContained
+          ? "B-T"
+          : archiveVerified && observedLevel === "B-LTA"
+            ? "B-LTA"
+            : "B-LT";
+  return {
+    observedLevel,
+    verifiedLevel,
+    policyHashValid,
+    complete: verifiedLevel !== undefined && missing.length === 0,
+    missing,
+  };
+};
+
+export const legalLevel = (
+  passed: boolean,
+  trusted: boolean,
+  icpBrasil: boolean,
+  complete: boolean,
+  tsaComplete: boolean,
+): LegalLevel | undefined => {
+  if (!passed || !trusted || !tsaComplete) return undefined;
+  return icpBrasil && complete ? "qualified" : "advanced";
 };

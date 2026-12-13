@@ -53,6 +53,8 @@ import { A1Sessions, Documents, localRuntimeLayer, pdfEngineLayer, webCryptoLaye
 import { PdfSignatures, pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
 import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
 import { codecsLayer } from "@signature-kit/engine/wasm/codecs";
+import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
+import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
 import { openA1RawSigner } from "@signature-kit/engine/a1-raw";
 import { Parsers, parsersBytesLayer } from "@signature-kit/engine/wasm/parsers";
 import { pdfCoreLayer } from "@signature-kit/engine/wasm/pdf-core";
@@ -87,6 +89,8 @@ await Effect.runPromise(Effect.gen(function* () {
   for (const hash of ["sha1","sha256"]) {
     assert.equal(yield* signer.verify(content, yield* signer.sign(content, hash), hash), true);
   }
+  const p7s = yield* signDetachedCms(content, {signer,policy:"AD-RB"});
+  assert.equal((yield* verifyDetachedCms(content,p7s)).valid,true);
   console.log("verified raw A1 signatures from the packed engine");
 }).pipe(Effect.provide(Layer.merge(codecs, webCryptoLayer))));
 const pdf = await readFile(${JSON.stringify(join(root, "crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"))});
@@ -96,6 +100,8 @@ await Effect.runPromise(Effect.gen(function* () {
   const signatures = yield* PdfSignatures;
   const session = yield* sessions.open({ pfx: Redacted.make(pfx), password: Redacted.make("changeit") });
   const source = yield* documents.open(pdf);
+  const rb = yield* signIcpBrasilPdf(source, {session,policy:"AD-RB",appearance:{kind:"none"},field:{kind:"create",name:"Policy",page:0,rect:[32,28,192,76]}});
+  assert.equal((yield* (yield* PdfVerification).verify(rb)).signatures[0].integrity,"valid");
   const prepared = yield* signatures.prepare(source, {
     session,
     field: { kind: "create", name: "A1", page: 0, rect: [32, 28, 192, 76] },

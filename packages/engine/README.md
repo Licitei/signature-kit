@@ -16,6 +16,8 @@ The [Promise client](#without-effect) needs only the engine as a direct dependen
 ## Public surface
 
 - `@signature-kit/engine/wasm/parsers` — the `Parsers` service and layers for CSV, XLSX, DOCX, RTF and ZIP. Bundlers can resolve `@signature-kit/engine/parsers.wasm` directly.
+- `@signature-kit/engine/cades` — `ExternalSigner`, `signDetachedCms` and `verifyDetachedCms` for detached binary CMS files.
+- `@signature-kit/engine/icp-brasil` — `signIcpBrasilPdf` and `collectValidationData` for PDF profiles.
 - `@signature-kit/engine/a1-raw` — local raw signatures for XML-DSig and SEFAZ integrations.
 - `@signature-kit/engine/rpc` — wire schemas, typed errors, the RPC group and protocol version.
 - `@signature-kit/engine/engine` — Effect services for documents, sessions and PDF operations.
@@ -87,6 +89,51 @@ const signXml = (pfx: Uint8Array, password: Redacted.Redacted<string>, content: 
 `openA1RawSignerFromBundle({ certificateDer, privateKeyPkcs8Der, chainDer, hashes })` accepts an existing PKCS#8 bundle. The caller retains and clears its original key bytes. The signer clears its own copies, keeps non-extractable keys, and exposes `certificateDer`, `chainDer`, `profile` and `keyKind`. Verification checks the signature against the leaf public key. Evaluate certificate trust separately.
 
 Omitting `hashes` enables every compatible hash. RSA uses PKCS#1 v1.5 with SHA-256, SHA-384, SHA-512 or legacy SHA-1. ECDSA uses SHA-256 on P-256 or SHA-384 on P-384 and returns fixed-width raw `r || s` bytes. PAdES sessions continue to accept only SHA-256, SHA-384 and SHA-512.
+
+## Detached signatures and external keys
+
+Use the same `Codecs` and `webCryptoLayer` as raw A1 signing. The original bytes stay separate from the DER `.p7s` file.
+
+```ts
+import { Effect } from "effect";
+import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
+import type { ExternalSigner } from "@signature-kit/engine/cades";
+
+const signFile = (content: Uint8Array, signer: ExternalSigner, root: Uint8Array) =>
+  Effect.gen(function* () {
+    const p7s = yield* signDetachedCms(content, { signer, policy: "AD-RB" });
+    const report = yield* verifyDetachedCms(content, p7s, { trustedRoots: [root] });
+    return { p7s, report };
+  });
+```
+
+Pass the result of `openA1RawSigner` directly or supply `{ certificateDer, chainDer, sign }`. The callback `sign(signedAttributesDer, hash, contentDigest)` returns an Effect with the signature bytes. Sign the DER attributes using RSA PKCS#1 v1.5 or ECDSA. A provider that accepts a digest needs the hash of those DER attributes. The separate content digest identifies the file or PDF byte range. Use fixed-width ECDSA `r || s` by default or set `ecdsaFormat: "der"`. RSA defaults to SHA-256. P-256 uses SHA-256 and P-384 uses SHA-384. The callback runs in the engine runtime and never crosses worker RPC.
+
+`valid` reports integrity. Check `chainValid`, `revocationStatus` and `timestampEvidence` separately. Verification uses explicit roots or the provided `TrustStore`. TSA trust defaults to the signer roots unless you supply `tsaTrust`. Only a verified token changes `evaluatedAt`. To sign with CAdES AD-RT, pass `policy: "AD-RT"` and `timestamp: { tsaUrl, trustedRoots: [tsaRoot] }`. Provide `EvidenceFetcher` for timestamp requests.
+
+## ICP-Brasil PDF signing
+
+`PdfSignatures.stampFacts(signer)` and `prepare(revision, { signer, field, appearance, policy })` accept the same external signer. The callback runs on `confirm(preparationId)`. A1 callers continue to pass `session`. Provide `evidenceFetcherHttpLayer` with an HTTP client to both `pdfSignaturesLayer` and the calling program for timestamped profiles.
+
+```ts
+import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
+import type { ExternalSigner } from "@signature-kit/engine/cades";
+import type { RevisionRef } from "@signature-kit/engine/rpc";
+
+const archive = (revision: RevisionRef, signer: ExternalSigner, root: Uint8Array, tsaUrl: string) =>
+  signIcpBrasilPdf(revision, {
+    signer,
+    field: { kind: "existing", name: "Signature" },
+    appearance: { kind: "visible" },
+    policy: "AD-RA",
+    timestamp: { tsaUrl, trustedRoots: [root] },
+    validation: { trustedRoots: [root], hosts: ["ocsp.example.org", "crl.example.org"] },
+  });
+```
+
+AD-RB signs a base revision. AD-RT adds a signature timestamp. AD-RV requests B-LT with signer and TSA validation data in DSS/VRI. Provide the PDF tools layer (or its lazy loader) to `pdfSignaturesLayer` for AD-RV and AD-RA. The incremental editor writes each evidence stream once and references it from both dictionaries. The [ITI PAdES policy list](https://www.gov.br/iti/pt-br/assuntos/repositorio/lista-de-politicas-de-assinatura) calls this complete-data policy **AD-RC**. The PDF and report use its actual OID. AD-RA adds a document timestamp covering the evidence. Configure exact allowed hosts for certificate URLs or supply trusted `ocspUrl` and `crlUrl` overrides. Release the returned revision through `Documents` when finished.
+
+`profileEvidence.observedLevel` describes the PDF structure. `verifiedLevel`, `policyHashValid`, `complete` and `missing` describe the evidence the engine verified. A valid B-T timestamp alone leaves revocation unresolved offline. The policy checks cover the signed identifier and digest plus the reported evidence requirements. They do not certify regulatory compliance or replace an independent validator.
 
 ## Bundling
 

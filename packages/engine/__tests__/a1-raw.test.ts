@@ -1,3 +1,5 @@
+import { ecPfx } from "./fixtures/ec-pfx.js";
+import { readFile } from "node:fs/promises";
 import { expect, layer } from "@effect/vitest";
 import {
   openA1RawSigner,
@@ -7,68 +9,13 @@ import {
 import { webCryptoLayer } from "@signature-kit/engine/engine";
 import { Codecs } from "@signature-kit/engine/wasm/codecs";
 import { Effect, Layer, Redacted, Schema } from "effect";
-import { execFile } from "node:child_process";
 import { createHash, verify, X509Certificate } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
 import { readSigningFixture } from "../../../tooling/testing/fixtures.js";
 import { A1Hash } from "../src/a1-certificate.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
-const run = promisify(execFile);
 const password = Redacted.make("changeit");
 const content = new TextEncoder().encode("<SignedInfo/>");
-const ecPfx = (curve: string) =>
-  Effect.acquireUseRelease(
-    Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-raw-"))),
-    (cwd) =>
-      Effect.promise(async () => {
-        await run(
-          "openssl",
-          [
-            "req",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            `ec_paramgen_curve:${curve}`,
-            "-nodes",
-            "-x509",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=Raw Signer",
-            "-addext",
-            "basicConstraints=CA:FALSE",
-            "-keyout",
-            "leaf.key",
-            "-out",
-            "leaf.pem",
-          ],
-          { cwd },
-        );
-        await run(
-          "openssl",
-          [
-            "pkcs12",
-            "-export",
-            "-inkey",
-            "leaf.key",
-            "-in",
-            "leaf.pem",
-            "-passout",
-            "pass:changeit",
-            "-out",
-            "leaf.p12",
-          ],
-          { cwd },
-        );
-        return new Uint8Array(await readFile(join(cwd, "leaf.p12")));
-      }),
-    (cwd) => Effect.promise(() => rm(cwd, { recursive: true, force: true })),
-  );
-
 layer(Layer.merge(webCryptoLayer, codecsTestLayer))("raw A1 signatures", (it) => {
   it.effect("verifies RSA signatures independently across hashes while PAdES rejects SHA-1", () =>
     Effect.gen(function* () {

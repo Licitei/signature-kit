@@ -107,7 +107,7 @@ const pathRevocationStatus = (links: ReadonlyArray<LinkStatus>): CmsRevocationSt
           ? "partial"
           : "not_checked";
 
-const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
+export const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
   input: VerifyDetachedSignedDataEvidenceInput,
   checkRevocation: boolean,
   services: CmsVerifyServices,

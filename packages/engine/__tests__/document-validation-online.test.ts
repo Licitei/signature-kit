@@ -56,7 +56,13 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
     Effect.promise(() => mkdtemp(join(tmpdir(), "signature-kit-online-"))),
     (path) => Effect.promise(() => rm(path, { force: true, recursive: true })),
   );
-  const state = { ocspDelayMillis: 0, crlDelayMillis: 0, crlOnly: false };
+  const state = {
+    ocspDelayMillis: 0,
+    crlDelayMillis: 0,
+    crlOnly: false,
+    badOcsp: false,
+    unknownOcsp: false,
+  };
   const file = (name: string) => join(dir, name);
   let sequence = 0;
   const server = yield* localHttpServer(async (request): Promise<LocalResponse> => {
@@ -91,7 +97,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
         [
           "ocsp",
           "-index",
-          "index.txt",
+          state.unknownOcsp ? "unknown.txt" : "index.txt",
           "-CA",
           "ca.pem",
           "-rsigner",
@@ -102,15 +108,19 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
           query,
           "-respout",
           reply,
+          "-resp_no_certs",
           "-ndays",
           "1",
         ],
         { cwd: dir },
       );
+      const response = await readFile(reply);
+      if (state.badOcsp)
+        response[response.length - 16] = response.readUInt8(response.length - 16) ^ 1;
       return {
         status: 200,
         headers: { "content-type": "application/ocsp-response" },
-        body: await readFile(reply),
+        body: response,
       };
     }
     return { status: 404 };
@@ -159,6 +169,7 @@ const pki = Effect.fn(function* (parent?: { readonly config: string }, authority
       );
     }
     await writeFile(file("index.txt"), "");
+    await writeFile(file("unknown.txt"), "");
     await writeFile(file("serial"), "1000\n");
     await writeFile(file("crlnumber"), "1000\n");
     await writeFile(
@@ -540,7 +551,17 @@ it.live("requires embedded revocation for the intermediate even when online chec
         url: root.ocspUrl,
       });
       const embedded = yield* check([leaf, issuer], { mode: "offline" });
-      expect(embedded?.ltv.selfContained).toBe(true);
+      expect(embedded?.ltv.selfContained).toBe(false);
+      expect(embedded?.ltv.missing).toEqual(["tsaRevocation"]);
+      expect(embedded?.legalLevel).toBeUndefined();
+      const tsa = yield* requestOcsp({
+        certificate: yield* validationFixture("tsa.der"),
+        issuer: tsaRoot,
+        url: servers.ocspUrl,
+      });
+      expect((yield* check([leaf, issuer, tsa], { mode: "offline" }))?.ltv.selfContained).toBe(
+        true,
+      );
     }).pipe(Effect.provide(runtime)),
   ),
 );
@@ -608,6 +629,11 @@ it.live("keeps long-term evidence valid after the OCSP response expires", () =>
         certificates: [fixture.signer, fixture.ca],
         ocsp: [
           yield* requestOcsp({
+            certificate: yield* validationFixture("tsa.der"),
+            issuer: tsaRoot,
+            url: servers.ocspUrl,
+          }),
+          yield* requestOcsp({
             certificate: fixture.signer,
             issuer: fixture.ca,
             url: fixture.ocspUrl,
@@ -626,6 +652,40 @@ it.live("keeps long-term evidence valid after the OCSP response expires", () =>
         ltv: { level: "B-LTA", selfContained: true },
       });
       expect(report.signatures[0]?.verdict.indication).toBe("TOTAL-PASSED");
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
+
+it.live("discards bad OCSP signatures, falls back to CRL and rechecks cached OCSP validity", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fixture = yield* pki();
+      const pdf = yield* signed(fixture.p12);
+      yield* Effect.gen(function* () {
+        fixture.state.badOcsp = true;
+        const fallback = yield* validateDocument(pdf, online);
+        expect(fallback.signatures[0]?.revocation).toMatchObject({ status: "good", source: "crl" });
+        expect(fixture.requests.map(({ pathname }) => pathname)).toEqual(["/ocsp", "/crl"]);
+        fixture.state.badOcsp = false;
+        fixture.state.unknownOcsp = true;
+        const unknown = yield* validateDocument(pdf, online);
+        expect(unknown.signatures[0]?.revocation).toMatchObject({ status: "good", source: "crl" });
+        fixture.state.unknownOcsp = false;
+        for (let i = 0; i < 2; i++) {
+          const report = yield* validateDocument(pdf, online);
+          expect(report.signatures[0]?.revocation).toMatchObject({
+            status: "good",
+            source: "ocsp",
+          });
+        }
+        expect(fixture.requests).toHaveLength(4);
+        const expired = yield* validateDocument(pdf, {
+          ...online,
+          at: new Date(Date.now() + 2 * 86_400_000),
+        });
+        expect(expired.signatures[0]?.revocation.status).not.toBe("good");
+        expect(fixture.requests.filter(({ pathname }) => pathname === "/ocsp")).toHaveLength(4);
+      }).pipe(Effect.provide(validation(fixture.ca)));
     }).pipe(Effect.provide(runtime)),
   ),
 );
