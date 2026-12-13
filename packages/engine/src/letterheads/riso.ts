@@ -22,12 +22,12 @@ import type { H } from "../pdf-ui.js";
 
 const DOME = 90;
 
-export const risoZone = (_brand: Brand): ArtZone => ({ hero: 330, foot: DOME + 44 });
+export const risoZone = (_brand: Brand): ArtZone => ({ hero: 330, foot: DOME + 60 });
 
 export const riso = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
   const ink = inks(brand);
   const page = sheet(artwork.inset);
-  const shown = brief(brand.name);
+  const shown = brief(brand);
   const dome = DOME;
   const { hero, foot } = risoZone(brand);
   const print = (color: string, angle: number): Omit<DitherArt, "source"> => ({
@@ -52,7 +52,7 @@ export const riso = <M>(h: H<M>, brand: Brand, artwork: Artwork): Frame<M> => {
     bands: [
       h.firstBackground(
         h.layer(
-          Disc(h, page, [WIDE - 150, 10], 196, print(ink.primary, 15)),
+          Disc(h, page, [WIDE - 150, -14], 170, print(ink.primary, 15)),
           Disc(h, page, [WIDE - 330, -8], 124, print(ink.second, 75)),
           h.view.style({ ...put(SIDE, 168, 380), gap: 14 }).children(
             Poster(h, halves(shown), 380, 60, {

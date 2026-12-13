@@ -5,17 +5,14 @@ import { composeSignatureBadge } from "./composition/runtime.js";
 import type { ComposeRuntimeService } from "./composition/runtime.js";
 import type { ComposeDocument, ComposeNode, Style, TextStyle } from "./composition/schemas.js";
 import { LocalError } from "./rpc-signing.js";
-import { maskDocument, stampText } from "./stamp-facts.js";
+import { maskDocument, stampText, stampTime, stampType } from "./stamp-facts.js";
 import type { A1SigningProfile } from "./a1-certificate.js";
 import type { A1SessionBinding, PdfSignatureBadge } from "./rpc-signing.js";
 
 const legalBasis = "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)";
 const verificationLabel = "Verifique em validar.iti.gov.br";
 const verificationUrl = "https://validar.iti.gov.br";
-const twoDigits = (value: number) => String(value).padStart(2, "0");
-
-export const formatBadgeSigningTime = (value: Date): string =>
-  `${twoDigits(value.getUTCDate())}/${twoDigits(value.getUTCMonth() + 1)}/${String(value.getUTCFullYear()).padStart(4, "0")}, ${twoDigits(value.getUTCHours())}:${twoDigits(value.getUTCMinutes())}`;
+export { stampDateTime as formatBadgeSigningTime } from "./stamp-facts.js";
 
 export const formatBadgeDocumentId = maskDocument;
 
@@ -25,7 +22,7 @@ export const badgeVariant = (
   height: number,
 ): "full" | "compact" => {
   if (requested === "full" || requested === "compact") return requested;
-  return width >= 170 && height >= 56 ? "full" : "compact";
+  return width + 0.001 >= 170 && height + 0.001 >= 56 ? "full" : "compact";
 };
 
 const copy = stampText;
@@ -66,7 +63,9 @@ const badgeLine = (
   Text(value, {
     color,
     fontSize,
-    lineHeight: 1.26,
+    lineHeight: 1.12,
+    ...(value === legalBasis ? { letterSpacing: -0.13 } : {}),
+    fitMinScale: Math.min(1, 6 / fontSize),
     fitSingleLine: true,
     ...(link ? { textDecoration: "underline" } : {}),
   });
@@ -111,7 +110,7 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
     );
     const organization = copy(content?.organization ?? profile.organization ?? "");
     const issuer = copy(content?.issuerName ?? profile.issuerName);
-    const time = `${formatBadgeSigningTime(content?.signingTime ?? preparedAt)} (UTC+00:00)`;
+    const time = stampTime(content?.signingTime ?? preparedAt);
     const basis = copy(
       content?.legalBasis ??
         (profile.holderKind === "other" ? "Assinatura eletrônica" : legalBasis),
@@ -142,18 +141,23 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
       binding = session;
     }
     const render = Effect.suspend(() => {
-      const detail = (full ? 6.5 : 5.4) * scale;
+      const detail = full ? Math.max(6, stampType.detail * scale) : 5.4 * scale;
+      const tight = full && (width < 215 || height < 68);
+      const legal =
+        tight && basis === legalBasis
+          ? ["Assinatura digital qualificada ICP-Brasil", "MP 2.200-2/2001 · Lei 14.063/2020"]
+          : [basis];
       const lines = [
-        badgeLine(`Signatário · ${name}`, (full ? 9.4 : 7.0) * scale, "accent"),
+        badgeLine(`Signatário · ${name}`, (full ? stampType.name : 7.0) * scale, "accent"),
         ...(id === undefined && organization === ""
           ? []
           : [badgeLine([id, organization].filter(Boolean).join(" · "), detail, "ink")]),
         badgeLine(`Assinado em ${time}`, detail),
         badgeLine(`Certificado emitido por ${issuer}`, detail, "muted"),
-        badgeLine(basis, (full ? 5.2 : 4.5) * scale, "muted"),
+        ...legal.map((line) => badgeLine(line, full ? 6 : 4.5 * scale, "muted")),
         ...(showLink ? [Link(url, [badgeLine(label, detail, "accent", true)])] : []),
       ];
-      const details = Stack(lines, { gap: (full ? 1.6 : 0.35) * scale, grow: 1 });
+      const details = Stack(lines, { gap: (full && !tight ? 1.6 : 0.35) * scale, grow: 1 });
       const body = Stack(
         [
           logo === undefined
@@ -166,7 +170,7 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
         {
           width,
           height,
-          padding: (full ? 6 : 2) * scale,
+          padding: (full && !tight ? 6 : 2) * scale,
           background: "paper",
           borderColor: "line",
           borderWidth: 0.7 * scale,

@@ -106,8 +106,12 @@ const label = {
 } satisfies Style;
 
 const body = {
-  fontSize: 10.2,
-  lineHeight: 1.58,
+  fontSize: 10.5,
+  lineHeight: 1.42,
+  lang: "pt-BR",
+  hyphens: "auto",
+  textWrap: "pretty",
+  widowsOrphans: true,
   color: "ink",
   textAlign: "justify",
 } satisfies Style;
@@ -118,9 +122,10 @@ const ordinal = (index: number) => String(index + 1).padStart(2, "0");
 
 const identity = (value: string | undefined) => {
   if (value === undefined || value === "") return undefined;
-  const digits = value.replaceAll(/\D/g, "").length;
-  const masked = digits === 11 ? maskDocument(value) : undefined;
-  return `${digits === 14 ? "CNPJ" : digits === 11 ? "CPF" : "Documento"} ${masked ?? value}`;
+  const masked = maskDocument(value);
+  return masked === undefined
+    ? `Documento ${value}`
+    : `${masked.includes("/") ? "CNPJ" : "CPF"} ${masked}`;
 };
 
 export const Prose = <M>(h: H<M>, paragraphs: ReadonlyArray<string>, style: Style = {}) =>
@@ -291,16 +296,18 @@ export const Roster = <M>(h: H<M>, entries: ReadonlyArray<RosterEntry>) =>
     ),
   );
 
-export const Outcomes = <M>(h: H<M>, outcomes: ReadonlyArray<Outcome>) =>
-  h.table.style({ margin: [0, 0, 14, 0] }).children(
+export const Outcomes = <M>(h: H<M>, outcomes: ReadonlyArray<Outcome>) => {
+  const value = outcomes.some((row) => row.value?.trim());
+  const status = outcomes.some((row) => row.status?.trim());
+  return h.table.style({ margin: [0, 0, 14, 0] }).children(
     h.thead(
       h.row
         .style({ gap: 10, padding: [0, 0, 5, 0], borderBottomWidth: 0.8, borderColor: "ink" })
         .children(
           h.text.style({ ...label, ...cell(26) }).children("Nº"),
           h.text.style({ ...label, ...cell(undefined) }).children("ITEM"),
-          h.text.style({ ...label, ...cell(92, true) }).children("VALOR"),
-          h.text.style({ ...label, ...cell(96, true) }).children("RESULTADO"),
+          value ? h.text.style({ ...label, ...cell(92, true) }).children("VALOR") : undefined,
+          status ? h.text.style({ ...label, ...cell(96, true) }).children("RESULTADO") : undefined,
         ),
     ),
     ...outcomes.map((outcome, index) =>
@@ -333,20 +340,25 @@ export const Outcomes = <M>(h: H<M>, outcomes: ReadonlyArray<Outcome>) =>
                     .style({ fontSize: 8.3, color: "muted", lineHeight: 1.38 })
                     .children(outcome.detail),
             ),
-          h.text
-            .style({
-              fontSize: 9,
-              color: "ink",
-              fontVariantNumeric: ["tabular-nums"],
-              ...cell(92, true),
-            })
-            .children(outcome.value ?? ""),
-          h.text
-            .style({ fontSize: 8.6, fontWeight: 700, color: "accent", ...cell(96, true) })
-            .children(outcome.status ?? ""),
+          value
+            ? h.text
+                .style({
+                  fontSize: 9,
+                  color: "ink",
+                  fontVariantNumeric: ["tabular-nums"],
+                  ...cell(92, true),
+                })
+                .children(outcome.value ?? "")
+            : undefined,
+          status
+            ? h.text
+                .style({ fontSize: 8.6, fontWeight: 700, color: "accent", ...cell(96, true) })
+                .children(outcome.status ?? "")
+            : undefined,
         ),
     ),
   );
+};
 
 const head = <M>(h: H<M>, props: typeof Heading.Type) =>
   DocumentHeader(h, {

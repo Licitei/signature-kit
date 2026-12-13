@@ -91,7 +91,7 @@ const classicMargins: {
   };
 } = {
   classic: { margins: [40, 64, 34, 64], firstMargins: [46, 64, 34, 64] },
-  topBand: { margins: [0, 56, 30, 56] },
+  topBand: { margins: [0, 56, 54, 56] },
   sideStripe: { margins: [40, 54, 32, 84], firstMargins: [52, 54, 32, 84] },
   minimal: { margins: [38, 60, 32, 60], firstMargins: [44, 60, 32, 60] },
   formal: { margins: [40, 64, 34, 64], firstMargins: [44, 64, 34, 64] },
@@ -99,7 +99,7 @@ const classicMargins: {
   ledger: { margins: [40, 56, 34, 56], firstMargins: [44, 56, 34, 56] },
   corner: { margins: [40, 58, 36, 58], firstMargins: [56, 58, 36, 58] },
   institutional: { margins: [40, 60, 36, 60], firstMargins: [48, 60, 36, 60] },
-  photo: { margins: [0, 56, 30, 56] },
+  photo: { margins: [0, 56, 54, 56] },
 };
 
 const footer = <M>(h: H<M>, strip: View.Input<M, never>) => ({
@@ -302,7 +302,7 @@ const minimal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
           .children(
             h.text
               .style({ fontSize: 7.5, fontWeight: 500, color: "ink", basis: 1, grow: 1 })
-              .children(brand.name),
+              .children(brand.displayName ?? brand.name),
             h.view.style({ width: 90, shrink: 0 }).children(PageOf(h, { textAlign: "right" })),
           ),
         Hairline(h),
@@ -320,12 +320,12 @@ const minimal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
                 width: 34,
                 shrink: 0,
               })
-              .children(initials(brand.name))
+              .children(initials(brand.displayName ?? brand.name))
           : Logo(h, brand.logo, 96, 26),
         h.view
           .style({ gap: 1, basis: 1, grow: 1 })
           .children(
-            Name(h, brand, 10.5, { fontWeight: 500, lineHeight: 1.25 }),
+            Name(h, brand, 12, { fontWeight: 500, lineHeight: 1.25 }),
             Tagline(h, brand, { fontSize: 8 }),
           ),
         h.view
@@ -381,7 +381,7 @@ const formal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
                   color: "accent",
                   textAlign: "center",
                 })
-                .children(initials(brand.name)),
+                .children(initials(brand.displayName ?? brand.name)),
           ),
       );
   const doubleRule = (heavy: number) =>
@@ -415,7 +415,7 @@ const formal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
         h.text
           .style({
             family: brandHeading(brand),
-            fontSize: display(brand.name, 12),
+            fontSize: display(brand.displayName ?? brand.name, 12),
             fontWeight: 700,
             letterSpacing: 2,
             lineHeight: 1.3,
@@ -423,7 +423,7 @@ const formal = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => {
             textAlign: "center",
             maxWidth: 420,
           })
-          .children(upper(brand.name)),
+          .children(upper(brand.displayName ?? brand.name)),
         Tagline(h, brand, { fontSize: 8, letterSpacing: 0.6, textAlign: "center" }),
         h.view.style({ width: "100%", margin: [6, 0, 0, 0] }).children(doubleRule(1.2)),
       ),
@@ -449,7 +449,7 @@ const editorial = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
             basis: 1,
             grow: 1,
           })
-          .children(brand.name),
+          .children(brand.displayName ?? brand.name),
         h.view.style({ width: 90, shrink: 0 }).children(PageOf(h, { textAlign: "right" })),
       ),
       Hairline(h),
@@ -652,8 +652,7 @@ const institutional = <M>(h: H<M>, brand: Brand, foot: Foot<M>): Frame<M> => ({
         .children(
           h.text
             .style({ fontSize: 8, fontWeight: 600, color: "ink", basis: 1, grow: 1 })
-            .children(brand.name),
-          h.view.style({ width: 90, shrink: 0 }).children(PageOf(h, { textAlign: "right" })),
+            .children(brand.displayName ?? brand.name),
         ),
     ),
     h.firstHeader.style({ gap: 14, margin: [0, 0, 32, 0] }).children(
@@ -822,7 +821,7 @@ export const Letterhead = <M>(
   const bands =
     isArt(design) && strip !== undefined ? [...frame.bands, h.footer.children(strip)] : frame.bands;
   const sized = h.page.margins(margins);
-  const guard = printSafe ?? (isArt(design) ? ART_PRINT_SAFE : undefined);
+  const guard = isArt(design) ? { ...ART_PRINT_SAFE, ...printSafe } : printSafe;
   const page = guard === undefined ? sized : sized.printSafe(guard);
   return h.view.forward((body) =>
     (firstMargins === undefined ? page : page.firstMargins(firstMargins)).children(...bands, body),
@@ -837,7 +836,7 @@ const classicBands: {
   };
 } = {
   classic: { first: 208, rest: 105, foot: 160 },
-  topBand: { first: 222, rest: 89, foot: 107 },
+  topBand: { first: 222, rest: 89, foot: 131 },
   sideStripe: { first: 218, rest: 116, foot: 123 },
   minimal: { first: 137, rest: 99, foot: 111 },
   formal: { first: 220, rest: 105, foot: 134 },
@@ -845,7 +844,7 @@ const classicBands: {
   ledger: { first: 207, rest: 110, foot: 112 },
   corner: { first: 176, rest: 104, foot: 105 },
   institutional: { first: 162, rest: 94, foot: 154 },
-  photo: { first: 320, rest: 50, foot: 80 },
+  photo: { first: 320, rest: 80, foot: 104 },
 };
 
 const Box = Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]);

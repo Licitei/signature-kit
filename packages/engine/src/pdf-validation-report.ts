@@ -66,6 +66,13 @@ const copy = {
     timeline: "Linha do tempo do documento",
     none: "Nenhuma assinatura encontrada neste documento.",
     scan: "Escaneie para verificar",
+    hash: "Escaneie para obter o hash",
+    severity: {
+      error: "Erro",
+      warning: "Aviso",
+      indeterminate: "Indeterminado",
+      info: "Informação",
+    },
     footer: "Relatório gerado pelo SignatureKit",
     note: "Este relatório descreve a validação feita no momento indicado, com a lista de confiança indicada. Ele não substitui o documento assinado.",
     bytes: (count: number) => `${new Intl.NumberFormat("pt-BR").format(count)} bytes`,
@@ -93,6 +100,8 @@ const copy = {
     timeline: "Document timeline",
     none: "No signature was found in this document.",
     scan: "Scan to verify",
+    hash: "Scan for the hash",
+    severity: { error: "Error", warning: "Warning", indeterminate: "Indeterminate", info: "Info" },
     footer: "Report produced by SignatureKit",
     note: "This report describes the validation made at the time shown, with the trust list shown. It does not replace the signed document.",
     bytes: (count: number) => `${new Intl.NumberFormat("en-US").format(count)} bytes`,
@@ -128,22 +137,25 @@ const pair = <M>(h: H<M>, label: string, value: string, style: Style = {}) =>
       h.text.style({ fontSize: 9, color: "ink" }).children(value),
     );
 
-const messageList = <M>(h: H<M>, messages: ReadonlyArray<PresentedMessage>) =>
-  h.view.style({ gap: 3 }).children(
-    ...messages.map((message) =>
-      h.row.style({ gap: 6, align: "start" }).children(
-        h.shape.style({
-          width: 5,
-          height: 5,
-          borderRadius: 3,
-          background: tones[severityTone[message.severity]].color,
-          margin: [3, 0, 0, 0],
-          shrink: 0,
-        }),
-        h.text.style({ fontSize: 8.6, color: "ink", grow: 1, basis: 1 }).children(message.text),
+const messageList = <M>(
+  h: H<M>,
+  messages: ReadonlyArray<PresentedMessage>,
+  labels: (typeof copy)["pt-BR"]["severity"],
+) =>
+  h.view
+    .style({ gap: 4 })
+    .children(
+      ...messages.map(({ severity, text }) =>
+        h.row
+          .style({ gap: 8, align: "start", keepTogether: true })
+          .children(
+            h.view
+              .style({ width: 78, shrink: 0 })
+              .children(pill(h, labels[severity], severityTone[severity])),
+            h.text.style({ fontSize: 8.6, color: "ink", grow: 1, basis: 1 }).children(text),
+          ),
       ),
-    ),
-  );
+    );
 
 const signatureCard = <M>(
   h: H<M>,
@@ -154,81 +166,83 @@ const signatureCard = <M>(
   const rows = Array.from({ length: Math.ceil(summary.fields.length / 3) }, (_, index) =>
     summary.fields.slice(index * 3, index * 3 + 3),
   );
-  return h.view
-    .style({
-      borderWidth: 0.7,
-      borderColor: tones[summary.tone].border,
-      borderRadius: 6,
-      padding: 12,
-      gap: 9,
-      keepTogether: true,
-    })
-    .children(
-      h.row
-        .style({ gap: 10, align: "start" })
-        .children(
-          h.view
-            .style({ grow: 1, basis: 1, gap: 2 })
-            .children(
-              h.text.style(caption).children(text.signature(summary.index)),
-              h.text
-                .style({ fontSize: 12.5, fontWeight: 700, color: "ink" })
-                .children(summary.signer),
-              h.text
-                .style({ fontSize: 8.6, color: "muted" })
-                .children(
-                  [summary.document, summary.holderProfile, summary.issuer]
-                    .filter((part) => part !== undefined)
-                    .join("  ·  "),
-                ),
-            ),
-          pill(h, summary.statusLabel, summary.tone),
-        ),
-      h.text
-        .style({ fontSize: 9.4, fontWeight: 600, color: tones[summary.tone].color })
-        .children(summary.headline),
-      h.row
-        .style({ gap: 12 })
-        .children(
-          pair(h, text.signedAt, `${summary.signedAt} — ${summary.timeSource}`, { grow: 2 }),
-          summary.legalLevel === undefined ? undefined : pair(h, text.legal, summary.legalLevel),
-          summary.policy === undefined ? undefined : pair(h, text.policy, summary.policy),
-        ),
-      h.view
-        .style({ borderTopWidth: 0.5, borderColor: "line", padding: [8, 0, 0, 0], gap: 7 })
-        .children(
-          ...rows.map((row) =>
-            h.row
-              .style({ gap: 12 })
+  return h.view.style({ gap: 9 }).children(
+    h.view
+      .style({
+        borderWidth: 0.7,
+        borderColor: tones[summary.tone].border,
+        borderRadius: 6,
+        padding: 12,
+        gap: 9,
+        keepTogether: true,
+      })
+      .children(
+        h.row
+          .style({ gap: 10, align: "start" })
+          .children(
+            h.view
+              .style({ grow: 1, basis: 1, gap: 2 })
               .children(
-                ...row.map((field) => pair(h, field.label, field.value)),
-                ...Array.from({ length: 3 - row.length }, () =>
-                  h.view.style({ basis: 1, grow: 1 }),
-                ),
-              ),
-          ),
-        ),
-      chain.length === 0
-        ? undefined
-        : h.view
-            .style({ gap: 2 })
-            .children(
-              h.text.style(caption).children(text.chain.toUpperCase()),
-              ...chain.map((entry, depth) =>
+                h.text.style(caption).children(text.signature(summary.index)),
                 h.text
-                  .style({ fontSize: 8.2, color: "ink", margin: [0, 0, 0, depth * 8] })
-                  .children(`${depth === 0 ? "" : "↳ "}${entry}`),
+                  .style({ fontSize: 12.5, fontWeight: 700, color: "ink" })
+                  .children(summary.signer),
+                h.text
+                  .style({ fontSize: 8.6, color: "muted" })
+                  .children(
+                    [summary.document, summary.holderProfile, summary.issuer]
+                      .filter((part) => part !== undefined)
+                      .join("  ·  "),
+                  ),
               ),
+            pill(h, summary.statusLabel, summary.tone),
+          ),
+        h.text
+          .style({ fontSize: 9.4, fontWeight: 600, color: tones[summary.tone].color })
+          .children(summary.headline),
+        h.row
+          .style({ gap: 12 })
+          .children(
+            pair(h, text.signedAt, `${summary.signedAt} — ${summary.timeSource}`, { grow: 2 }),
+            summary.legalLevel === undefined ? undefined : pair(h, text.legal, summary.legalLevel),
+            summary.policy === undefined ? undefined : pair(h, text.policy, summary.policy),
+          ),
+        h.view
+          .style({ borderTopWidth: 0.5, borderColor: "line", padding: [8, 0, 0, 0], gap: 7 })
+          .children(
+            ...rows.map((row) =>
+              h.row
+                .style({ gap: 12 })
+                .children(
+                  ...row.map((field) => pair(h, field.label, field.value)),
+                  ...Array.from({ length: 3 - row.length }, () =>
+                    h.view.style({ basis: 1, grow: 1 }),
+                  ),
+                ),
             ),
-      summary.messages.length === 0
-        ? undefined
-        : h.view
-            .style({ gap: 4 })
-            .children(
-              h.text.style(caption).children(text.findings.toUpperCase()),
-              messageList(h, summary.messages),
+          ),
+      ),
+    chain.length === 0
+      ? undefined
+      : h.view
+          .style({ gap: 2 })
+          .children(
+            h.text.style({ ...caption, keepWithNext: true }).children(text.chain.toUpperCase()),
+            ...chain.map((entry, depth) =>
+              h.text
+                .style({ fontSize: 8.2, color: "ink", margin: [0, 0, 0, Math.min(depth, 5) * 8] })
+                .children(`${depth === 0 ? "" : "↳ "}${entry}`),
             ),
-    );
+          ),
+    summary.messages.length === 0
+      ? undefined
+      : h.view
+          .style({ gap: 4 })
+          .children(
+            h.text.style({ ...caption, keepWithNext: true }).children(text.findings.toUpperCase()),
+            messageList(h, summary.messages, text.severity),
+          ),
+  );
 };
 
 const ValidationReportView = component({
@@ -303,7 +317,7 @@ const ValidationReportView = component({
                     .style({ width: 86, height: 86 }),
                   h.text
                     .style({ fontSize: 6.8, color: "muted", textAlign: "center" })
-                    .children(text.scan),
+                    .children(options.verificationUrl === undefined ? text.hash : text.scan),
                 ),
             ),
             h.view
@@ -344,8 +358,10 @@ const ValidationReportView = component({
                     grow: 2,
                   }),
                 ),
-                document.messages.length === 0 ? undefined : messageList(h, document.messages),
               ),
+            document.messages.length === 0
+              ? undefined
+              : messageList(h, document.messages, text.severity),
             h.text
               .style({ fontSize: 13, fontWeight: 700, color: "ink", keepWithNext: true })
               .children(text.signatures),

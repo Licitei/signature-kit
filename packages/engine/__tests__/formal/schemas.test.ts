@@ -28,13 +28,17 @@ const roundTrips = Effect.fn(function* <S extends Schema.Codec<unknown, unknown>
 const digit = (char: string | undefined) =>
   char !== undefined && char.length === 1 && char >= "0" && char <= "9";
 
-const documentTemplates = ["###########", "###.###.###-##", "##############", "##.###.###/####-##"];
+const documentTemplates = ["###########", "###.###.###-##", "XXXXXXXXXXXX##", "XX.XXX.XXX/XXXX-##"];
 const documentSpec = (value: string) =>
   documentTemplates.some(
     (template) =>
       value.length === template.length &&
       Array.from(template).every((slot, index) =>
-        slot === "#" ? digit(value[index]) : value[index] === slot,
+        slot === "X"
+          ? /^[A-Z0-9]$/.test(value[index] ?? "")
+          : slot === "#"
+            ? digit(value[index])
+            : value[index] === slot,
       ),
   );
 
@@ -72,12 +76,14 @@ const fill = (template: string, digits: ReadonlyArray<number>) => {
   );
 };
 
-const alphabet = ["0", "7", ".", "/", "-", " ", "a", "\n", "٣", "０", "😀"];
+const alphabet = ["A", "0", "7", ".", "/", "-", " ", "a", "\n", "٣", "０", "😀"];
 
 const documentBoundary = () => {
   const cpf = cpfCheck([5, 2, 9, 9, 8, 2, 2, 4, 7]);
   const cnpj = cnpjCheck([1, 1, 4, 4, 4, 7, 7, 7, 0, 0, 0, 1]);
   const seeds = [
+    "12.ABC.345/01DE-35",
+    "12ABC34501DE35",
     fill("###########", cpf),
     fill("###.###.###-##", cpf),
     fill("###.###.###-##", [
@@ -102,7 +108,9 @@ const documentBoundary = () => {
 };
 
 const maskedSpec = (value: string) => {
-  const digits = Array.from(value).filter(digit).join("");
+  const digits = Array.from(value)
+    .filter((char) => digit(char) || /^[A-Z]$/.test(char))
+    .join("");
   return digits.length === 11
     ? `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`
     : `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12, 14)}`;
@@ -190,13 +198,13 @@ describe("boundary Schemas accept exactly their specification", () => {
           const text = formatBadgeSigningTime(signingTime);
           const parts = /^(\d{2})\/(\d{2})\/(\d{4}), (\d{2}):(\d{2})$/u.exec(text);
           expect(parts, text).not.toBeNull();
-          expect(parts?.slice(1).map(Number)).toEqual([
-            signingTime.getUTCDate(),
-            signingTime.getUTCMonth() + 1,
-            signingTime.getUTCFullYear(),
-            signingTime.getUTCHours(),
-            signingTime.getUTCMinutes(),
-          ]);
+          expect(text).toBe(
+            signingTime.toLocaleString("pt-BR", {
+              timeZone: "America/Sao_Paulo",
+              dateStyle: "short",
+              timeStyle: "short",
+            }),
+          );
         }
         for (const day of leapDays) expect(formatBadgeSigningTime(day).slice(0, 5)).toBe("29/02");
       }),

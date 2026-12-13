@@ -1,3 +1,6 @@
+export const formattedCnpj = /^[\dA-Z]{2}\.[\dA-Z]{3}\.[\dA-Z]{3}\/[\dA-Z]{4}-\d{2}$/;
+export const compactCnpj = /^[\dA-Z]{12}\d{2}$/;
+
 const digit = (value: string, length: number) => {
   let sum = 0;
   for (let index = 0; index < length; index += 1) {

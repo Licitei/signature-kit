@@ -48,6 +48,10 @@ pub(crate) enum Curve {
 pub(crate) enum Graphic<'data> {
     Chart(Chart<'data>),
     Code(Code<'data>),
+    #[cfg(feature = "art")]
+    Diagram(Run<'data>),
+    #[cfg(feature = "art")]
+    Math(Run<'data>),
     Svg(&'data [u8]),
 }
 
@@ -361,6 +365,10 @@ pub(crate) fn parse(payload: &[u8]) -> Option<Graphic<'_>> {
         }
         1 => cursor.code().map(Graphic::Code),
         2 => cursor.chart().map(Graphic::Chart),
+        #[cfg(feature = "art")]
+        3 => cursor.run().map(Graphic::Math),
+        #[cfg(feature = "art")]
+        4 => cursor.run().map(Graphic::Diagram),
         _ => None,
     }?;
     cursor.bytes.is_empty().then_some(graphic)

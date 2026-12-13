@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compose, Document, Page, Text } from "../../dist/compose.js";
+import { Box, compose, Document, Page, Text } from "../../dist/compose.js";
 import {
   Barcode,
   Chart,
@@ -98,6 +98,23 @@ layer(testLayer)("graphics rendering", (it) => {
         "Verifique a autenticidade",
       ])
         expect(text).toContain(label);
+    }),
+  );
+
+  it.effect.skipIf(!poppler)("paints a four-module white border over a dark QR surface", () =>
+    Effect.gen(function* () {
+      const qr = QrCode("SK", { color: "#000000", style: { width: 116 } });
+      const page = Page([Box([qr], { background: "#000000" })], { size: [116, 116], margins: 0 });
+      const { file } = yield* save(yield* compose(Document(page)));
+      const image = spawnSync("pdftoppm", ["-r", "72", "-gray", "-singlefile", file]);
+      expect(image.status).toBe(0);
+      const pixels = image.stdout.subarray(-116 * 116);
+      const ink = Array.from(pixels.keys()).filter((i) => (pixels[i] ?? 255) < 128);
+      const x = ink.map((i) => i % 116);
+      const y = ink.map((i) => Math.floor(i / 116));
+      expect([Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]).toEqual([
+        16, 16, 99, 99,
+      ]);
     }),
   );
 

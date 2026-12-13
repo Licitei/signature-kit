@@ -17,6 +17,7 @@ import type {
   Style,
   TextStyle,
 } from "./schemas.js";
+import { textOn } from "./colors.js";
 import { drawing, segments } from "./vector.js";
 import { color, noColor, Wire } from "./wire.js";
 
@@ -29,6 +30,7 @@ const palette = new Map(
     paper: 0xf6f8f7,
     line: 0xd4dedb,
     accent: 0x126759,
+    onAccent: 0xffffff,
     tint: 0xe8f2ee,
     white: 0xffffff,
   }),
@@ -144,7 +146,13 @@ function writeStyle(wire: Wire, value: Style, colors: ReadonlyMap<string, number
   const indent = value.textIndent ?? 0;
   const hyphens = value.hyphens === "auto";
   const pretty = value.textWrap === "pretty";
-  const extended = sided || indent > 0 || hyphens || pretty;
+  const lines = value.widows !== undefined || value.orphans !== undefined;
+  const typography =
+    (hyphens ? 1 : 0) |
+    (pretty ? 2 : 0) |
+    (value.hangingPunctuation === true ? 4 : 0) |
+    (lines ? 8 : 0);
+  const extended = sided || indent > 0 || typography !== 0;
   const flags =
     (value.direction === "row" ? 0 : 1) |
     (value.wrap === true ? 2 : 0) |
@@ -187,9 +195,13 @@ function writeStyle(wire: Wire, value: Style, colors: ReadonlyMap<string, number
   if (extended) {
     for (const side of sides) wire.number(side ?? 0);
     wire.number(indent);
-    wire.byte((hyphens ? 1 : 0) | (pretty ? 2 : 0));
+    wire.byte(typography);
+    if (lines) {
+      wire.byte(value.widows ?? 0);
+      wire.byte(value.orphans ?? 0);
+    }
   }
-  return hyphens || pretty;
+  return typography !== 0;
 }
 
 function pathCommand(wire: Wire, command: PathCommand): void {
@@ -468,9 +480,18 @@ class Encoder {
     return index;
   }
 
-  private *children(nodes: readonly ComposeNode[], parent: TextStyle, depth: number) {
-    this.wire.word(nodes.length);
-    for (const node of nodes) yield* this.node(node, parent, depth);
+  private *children(nodes: readonly ComposeNode[], parent: TextStyle, depth: number, flow = false) {
+    const breaks = (node: ComposeNode) =>
+      flow && node.kind !== "pageBreak" && node.style.breakBefore !== undefined;
+    this.wire.word(
+      flow ? nodes.reduce((n, node) => n + Number(breaks(node)), nodes.length) : nodes.length,
+    );
+    for (const node of nodes) {
+      const { breakBefore } = node.style;
+      if (breakBefore !== undefined && breaks(node))
+        yield* this.node({ kind: "pageBreak", style: { breakBefore } }, parent, depth);
+      yield* this.node(node, parent, depth);
+    }
   }
 
   *node(node: ComposeNode, parent: TextStyle, depth: number): Effect.fn.Return<void, ComposeError> {
@@ -485,7 +506,7 @@ class Encoder {
       case "view":
         wire.byte(0);
         this.style(node.style);
-        yield* this.children(node.children, appearance, depth + 1);
+        yield* this.children(node.children, appearance, depth + 1, true);
         return;
       case "text":
         wire.byte(1);
@@ -561,8 +582,12 @@ class Encoder {
         wire.byte(2);
         return;
       case "pageBreak":
-        wire.byte(5);
+        wire.byte(node.style.breakBefore === undefined ? 5 : 51);
         this.style(node.style);
+        if (node.style.breakBefore !== undefined) {
+          this.full = true;
+          wire.byte(node.style.breakBefore === "odd" ? 1 : 2);
+        }
         return;
       case "table":
         wire.byte(6);
@@ -714,6 +739,8 @@ class Encoder {
         }
         return;
       }
+      case "math":
+      case "diagram":
       case "svg":
       case "code":
       case "plot":
@@ -726,11 +753,20 @@ class Encoder {
   }
 
   private *graphic(
-    node: Extract<ComposeNode, { readonly kind: "svg" | "code" | "plot" }>,
+    node: Extract<ComposeNode, { readonly kind: "math" | "diagram" | "svg" | "code" | "plot" }>,
     appearance: TextStyle,
   ) {
     const payload = new Wire();
     switch (node.kind) {
+      case "math":
+      case "diagram":
+        this.art = true;
+        payload.byte(node.kind === "math" ? 3 : 4);
+        yield* this.plain(payload, node.source, {
+          fontSize: node.kind === "math" ? 16 : 10,
+          ...appearance,
+        });
+        break;
       case "svg":
         payload.byte(0);
         payload.bytes(utf8.encode(node.source));
@@ -877,6 +913,8 @@ const themed = (theme: ComposeOptions["theme"]): ReadonlyMap<string, number> => 
     if (value !== undefined) next.set(name, Number.parseInt(value.slice(1), 16));
   };
   paint("accent", theme.accent);
+  if (theme.accent !== undefined)
+    paint("onAccent", textOn(theme.accent, theme.ink ?? "#142127").strong);
   paint("ink", theme.ink);
   paint("line", theme.line);
   paint("muted", theme.muted);

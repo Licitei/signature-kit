@@ -64,25 +64,6 @@ const cases = LetterheadDesign.literals.flatMap((design) =>
   brandNames.map((brand) => ({ design, brand })),
 );
 
-const expectedCollisions = (design: LetterheadDesign, brand: (typeof brandNames)[number]) => {
-  const collision = (signer: number, page: number, art: number) =>
-    `rubric of signer ${signer} on page ${page} meets art #${art}`;
-  if (design === "topBand")
-    return brand === "longName" ? [collision(0, 0, 0), collision(1, 0, 0)] : [collision(0, 0, 0)];
-  if (design === "photo")
-    return [
-      collision(0, 0, 0),
-      collision(1, 0, 0),
-      ...(brand === "noLogo" ? [] : [collision(1, 1, 0)]),
-    ];
-  if (design === "horizon")
-    return [0, 1].flatMap((page) =>
-      [0, 1, 2].flatMap((signer) => [1, 2, 3].map((art) => collision(signer, page, art))),
-    );
-  if (design === "bitmap") return brand === "noLogo" ? [] : [collision(0, 0, 7)];
-  return [];
-};
-
 const plan = Effect.fn(function* (
   design: LetterheadDesign,
   brandName: (typeof brandNames)[number],
@@ -175,10 +156,10 @@ describe("letterhead signature and rubric zones (exhaustive over the design cata
   });
 
   it.effect.each(cases)(
-    "$design × $brand: only the known rubric and art collisions occur",
+    "$design × $brand: signature and rubric zones are clear",
     ({ design, brand }) =>
       Effect.gen(function* () {
-        expect(yield* zoneFailures(design, brand)).toEqual(expectedCollisions(design, brand));
+        expect(yield* zoneFailures(design, brand)).toEqual([]);
       }).pipe(Effect.provide(layer)),
     60_000,
   );

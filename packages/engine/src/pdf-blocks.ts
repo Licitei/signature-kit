@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { BigDecimal, Schema } from "effect";
 import type { Style } from "./compose.js";
 import { BrandLogo, fitLogo } from "./letterheads.js";
 import type { H } from "./pdf-ui.js";
@@ -84,16 +84,29 @@ export const CatalogGridProps = Schema.Struct({
 });
 export type CatalogGridProps = typeof CatalogGridProps.Type;
 
+const cents = (amount: BigDecimal.BigDecimal) =>
+  BigDecimal.scale(BigDecimal.round(amount, { scale: 2, mode: "half-from-zero" }), 2).value;
+
+const lineAmounts = ({ quantity, unitPrice }: ProposalItem) => {
+  const unit = cents(BigDecimal.fromNumberUnsafe(unitPrice));
+  const total = cents(
+    BigDecimal.multiply(BigDecimal.make(unit, 2), BigDecimal.fromNumberUnsafe(quantity)),
+  );
+  return { unit, total };
+};
+
 export const proposalTotals = ({
   items,
   discount = 0,
 }: Pick<ProposalItemsProps, "items" | "discount">) => {
-  const subtotal = items.reduce(
-    (sum, { quantity, unitPrice }) => sum + Math.round(quantity * unitPrice * 100),
-    0,
-  );
-  const off = Math.min(subtotal, Math.round(discount * 100));
-  return { subtotal: subtotal / 100, discount: off / 100, total: (subtotal - off) / 100 };
+  const subtotal = items.reduce((sum, item) => sum + lineAmounts(item).total, 0n);
+  const requested = cents(BigDecimal.fromNumberUnsafe(discount));
+  const off = requested > subtotal ? subtotal : requested;
+  return {
+    subtotal: Number(subtotal) / 100,
+    discount: Number(off) / 100,
+    total: Number(subtotal - off) / 100,
+  };
 };
 
 const caption = {
@@ -200,6 +213,7 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
   const totals = proposalTotals(props);
   const cell = (width: number | undefined, right: boolean): Style => ({
     ...(width === undefined ? { basis: 1, grow: 1 } : { width, shrink: 0 }),
+    ...(right ? { fontVariantNumeric: ["tabular-nums"] } : {}),
     textAlign: right ? "right" : "left",
   });
   const columns = [
@@ -233,6 +247,7 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
       h.text
         .style({
           width: 100,
+          fontVariantNumeric: ["tabular-nums"],
           shrink: 0,
           textAlign: "right",
           fontSize: strong ? 10.5 : 9,
@@ -240,6 +255,20 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
           color: "ink",
         })
         .children(money.format(value)),
+    );
+  const summary = h.view
+    .style({ keepTogether: true, margin: [6, 0, 0, 0] })
+    .children(
+      totals.discount > 0 ? sum(labels.subtotal ?? "Subtotal", totals.subtotal, false) : undefined,
+      totals.discount > 0 ? sum(labels.discount ?? "Desconto", -totals.discount, false) : undefined,
+      h.view
+        .style({ borderTopWidth: 0.8, borderColor: "ink", margin: [2, 0, 0, 0] })
+        .children(sum(labels.grandTotal ?? "Valor global", totals.total, true)),
+      props.totalNote === undefined
+        ? undefined
+        : h.text
+            .style({ fontSize: 8.5, color: "muted", textAlign: "right", fontStyle: "italic" })
+            .children(props.totalNote),
     );
   return h.view.style({ margin: [0, 0, 16, 0] }).children(
     h.table.children(
@@ -257,8 +286,9 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
             ),
           ),
       ),
-      ...props.items.map((item, row) =>
-        h.row
+      ...props.items.map((item, row) => {
+        const { unit, total } = lineAmounts(item);
+        const entry = h.row
           .style({
             gap: 8,
             padding: [5, 0, 5, 0],
@@ -282,31 +312,19 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
               ),
             h.text.style({ fontSize: 9, ...cell(34, false) }).children(item.unit ?? ""),
             h.text.style({ fontSize: 9, ...cell(44, true) }).children(amount.format(item.quantity)),
-            h.text.style({ fontSize: 9, ...cell(74, true) }).children(money.format(item.unitPrice)),
+            h.text
+              .style({ fontSize: 9, ...cell(74, true) })
+              .children(money.format(Number(unit) / 100)),
             h.text
               .style({ fontSize: 9, fontWeight: 600, ...cell(80, true) })
-              .children(money.format(Math.round(item.quantity * item.unitPrice * 100) / 100)),
-          ),
-      ),
+              .children(money.format(Number(total) / 100)),
+          );
+        return row === props.items.length - 1
+          ? h.view.style({ keepTogether: true }).children(entry, summary)
+          : entry;
+      }),
     ),
-    h.view
-      .style({ keepTogether: true, margin: [6, 0, 0, 0] })
-      .children(
-        totals.discount > 0
-          ? sum(labels.subtotal ?? "Subtotal", totals.subtotal, false)
-          : undefined,
-        totals.discount > 0
-          ? sum(labels.discount ?? "Desconto", -totals.discount, false)
-          : undefined,
-        h.view
-          .style({ borderTopWidth: 0.8, borderColor: "ink", margin: [2, 0, 0, 0] })
-          .children(sum(labels.grandTotal ?? "Valor global", totals.total, true)),
-        props.totalNote === undefined
-          ? undefined
-          : h.text
-              .style({ fontSize: 8.5, color: "muted", textAlign: "right", fontStyle: "italic" })
-              .children(props.totalNote),
-      ),
+    props.items.length === 0 ? summary : undefined,
   );
 };
 

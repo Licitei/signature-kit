@@ -11,13 +11,22 @@ import {
   CatalogGrid,
   DocumentHeader,
   ProposalItems,
+  proposalTotals,
   SignatureBlock,
 } from "../../dist/pdf-blocks.js";
 import type { ProposalItem } from "../../dist/pdf-blocks.js";
-import { EllipseShape, LinearGradient, RectShape } from "../../dist/compose.js";
+import {
+  Diagram,
+  MathFormula,
+  EllipseShape,
+  LinearGradient,
+  RectShape,
+} from "../../dist/compose.js";
 import { component, composeView, renderDocument } from "../../dist/pdf-ui.js";
 import type { H, PdfElement } from "../../dist/pdf-ui.js";
 
+import { Outcomes } from "../../dist/pdf-models.js";
+import { SignaturePanel } from "../../dist/pdf-stamps.js";
 import { richText } from "../../dist/rich-text.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
@@ -132,6 +141,126 @@ const Proposal = component({
 });
 
 layer(testLayer)((it) => {
+  it.effect("typesets vector TeX and Mermaid blocks with selectable text", () =>
+    Effect.gen(function* () {
+      const formula = "\\frac{a+b}{c}";
+      const diagram = "flowchart LR\nA[Entrada] --> B[Saída]";
+      const Art = view((h) => h.page.children(h.math.source(formula), h.diagram.source(diagram)));
+      const document = yield* renderDocument(Art, {});
+      expect(document.pages[0]?.body).toMatchObject({
+        children: [MathFormula(formula), Diagram(diagram)],
+      });
+      const pdf = yield* composeView(Art, {});
+      const core = yield* PdfCore;
+      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
+      expect(pages).toHaveLength(1);
+      for (const part of ["a", "+", "b", "c", "Entrada", "Saída"]) expect(pages[0]).toContain(part);
+      if (available) expect(yield* validate(pdf, 1)).toContain("Entrada");
+      for (const bad of [
+        view((h) => h.page(h.math.source("\\frac{a}"))),
+        view((h) => h.page(h.diagram.source("invalid"))),
+      ]) {
+        expect(yield* Effect.flip(composeView(bad, {}))).toMatchObject({ _tag: "ComposeError" });
+      }
+    }),
+  );
+
+  it.effect("honors odd and even breaks, soft opportunities and paragraph controls", () =>
+    Effect.gen(function* () {
+      const Book = view((h) =>
+        h.page(
+          h.text
+            .style({ width: 44, hangingPunctuation: true, widows: 2, orphans: 3 })
+            .children("Texto", h.softBreak, "legal"),
+          h.text.style({ breakBefore: "odd" }).children("Terceira"),
+          h.pageBreak.style({ breakBefore: "even" }),
+          h.text("Quarta"),
+        ),
+      );
+      const pdf = yield* composeView(Book, {});
+      const pages = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+      expect(pages).toHaveLength(4);
+      expect(pages[0]).toMatch(/Texto\s+legal/);
+      expect(pages[1]?.trim()).toBe("");
+      expect(pages[2]).toContain("Terceira");
+      expect(pages[3]).toContain("Quarta");
+    }),
+  );
+
+  it.effect("rejects duplicate page bands", () =>
+    Effect.gen(function* () {
+      const bands = Schema.Literals([
+        "header",
+        "footer",
+        "firstHeader",
+        "firstFooter",
+        "background",
+        "firstBackground",
+      ]);
+      for (const band of bands.literals) {
+        const Duplicate = view((h) => {
+          const element: PdfElement<never> = h[band];
+          return h.page(element.children(h.text("A")), element.children(h.text("B")));
+        });
+        expect(yield* Effect.flip(renderDocument(Duplicate, {}))).toMatchObject({
+          code: "invalidDocument",
+          reason: expect.stringContaining(band),
+        });
+      }
+    }),
+  );
+
+  it.effect("keeps cent-rounded prices, the final item and totals on the same page", () =>
+    Effect.gen(function* () {
+      const item = { description: "Último lote", quantity: 1, unitPrice: 1.005 };
+      expect(
+        proposalTotals({ items: [item, { ...item, quantity: 2.5 }], discount: 0.005 }),
+      ).toEqual({ subtotal: 3.54, discount: 0.01, total: 3.53 });
+      const Quote = view((h) =>
+        h.page
+          .size([520, 200])
+          .margins(20)
+          .children(ProposalItems(h, { items: [...items(8), item], discount: 0.005 })),
+      );
+      const pdf = yield* composeView(Quote, {});
+      const pages = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+      expect(pages.length).toBeGreaterThan(1);
+      const last = pages.at(-1);
+      expect(last).toContain("Último lote");
+      expect(last?.match(/1,01/g)).toHaveLength(2);
+      expect(last).toContain("Valor global");
+    }),
+  );
+
+  it.effect("paginates whole signature rows and omits empty outcome columns", () =>
+    Effect.gen(function* () {
+      const signatories = Array.from({ length: 6 }, (_, index) => ({
+        id: String(index),
+        name: `Pessoa ${index}`,
+        role: "Diretoria",
+        organization: `Empresa ${index}`,
+        document: "12ABC34501DE35",
+      }));
+      const Panel = view((h) =>
+        h.page
+          .size([540, 264])
+          .margins(16)
+          .children(Outcomes(h, [{ label: "Deliberação" }]), SignaturePanel(h, { signatories })),
+      );
+      const pdf = yield* composeView(Panel, {});
+      const pages = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+      expect(pages.join("")).not.toMatch(/VALOR|RESULTADO/);
+      expect(pages).toHaveLength(3);
+      for (const [index, page] of pages.entries()) {
+        for (const n of [2 * index, 2 * index + 1]) {
+          expect(page).toContain(`Pessoa ${n}`);
+          expect(page).toContain(`Empresa ${n}`);
+        }
+        expect(page).toContain("CNPJ 12.ABC.345/01DE-35");
+      }
+    }),
+  );
+
   it.effect.skipIf(!available)(
     "renders a multi-page proposal with repeated headers and a findable anchor",
     () =>

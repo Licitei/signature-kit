@@ -1,13 +1,14 @@
-import { validCnpjDigits } from "./cnpj.js";
+import { formattedCnpj, validCnpjDigits } from "./cnpj.js";
 import { Schema } from "effect";
-import { Hex } from "effect/encoding";
+import { BLACK, WHITE, legible, mixColor } from "./composition/colors.js";
+export { contrastRatio, mixColor, relativeLuminance, textOn } from "./composition/colors.js";
 import type { Theme } from "./compose.js";
 import { PhotoAdjustments, PhotoFocus, PhotoSource } from "./composition/schemas.js";
 import { FontFamily } from "./fonts.js";
 
 const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
 export const Cnpj = Schema.String.check(
-  Schema.isPattern(/^[\dA-Z]{2}\.[\dA-Z]{3}\.[\dA-Z]{3}\/[\dA-Z]{4}-\d{2}$/),
+  Schema.isPattern(formattedCnpj),
   Schema.makeFilter((value: string) => {
     const characters = value.replace(/[./-]/g, "");
     if (/^([0-9A-Z])\1{13}$/.test(characters)) return "A CNPJ cannot repeat a single character";
@@ -44,6 +45,7 @@ export const BrandPhoto = Schema.Struct({
 export type BrandPhoto = typeof BrandPhoto.Type;
 export const Brand = Schema.Struct({
   name: Schema.NonEmptyString,
+  displayName: Schema.optional(Schema.NonEmptyString),
   cnpj: Schema.optional(Cnpj),
   address: Schema.optional(Schema.NonEmptyString),
   contact: Schema.optional(BrandContact),
@@ -55,50 +57,6 @@ export const Brand = Schema.Struct({
 });
 export type Brand = typeof Brand.Type;
 export const defaultBrandColors = { primary: "#2f4f5f", neutral: "#5d6970" };
-
-const WHITE = "#ffffff";
-const BLACK = "#000000";
-const channels = (hex: string) =>
-  [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16));
-const linear = (value: number) => {
-  const unit = value / 255;
-  return unit <= 0.04045 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
-};
-export const relativeLuminance = (hex: string) => {
-  const [red = 0, green = 0, blue = 0] = channels(hex).map(linear);
-  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-};
-export const contrastRatio = (first: string, second: string) => {
-  const [light, dark] = [relativeLuminance(first), relativeLuminance(second)].sort(
-    (left, right) => right - left,
-  );
-  return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
-};
-export const mixColor = (from: string, to: string, amount: number) => {
-  const target = channels(to);
-  return `#${Hex.encode(
-    Uint8Array.from(channels(from), (value, index) =>
-      Math.round(value + ((target[index] ?? value) - value) * amount),
-    ),
-  )}`;
-};
-const legible = (color: string, background: string, minimum: number) => {
-  const toward = relativeLuminance(background) > 0.18 ? BLACK : WHITE;
-  const step = Array.from({ length: 21 }, (_, index) => index / 20).find(
-    (amount) => contrastRatio(mixColor(color, toward, amount), background) >= minimum,
-  );
-  return mixColor(color, toward, step ?? 1);
-};
-export const textOn = (background: string, ink: string) => {
-  const strong = [WHITE, ink, BLACK].find((color) => contrastRatio(color, background) >= 4.5);
-  const chosen =
-    strong ??
-    (contrastRatio(WHITE, background) >= contrastRatio(BLACK, background) ? WHITE : BLACK);
-  const soft = [0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0]
-    .map((amount) => mixColor(chosen, background, amount))
-    .find((color) => contrastRatio(color, background) >= 4.5);
-  return { strong: chosen, soft: soft ?? chosen };
-};
 
 export const brandPrimary = (brand: Brand) => brand.colors?.primary ?? defaultBrandColors.primary;
 export const brandSecondary = (brand: Brand, fallback: number) =>

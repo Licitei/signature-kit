@@ -48,6 +48,7 @@ type Draft = {
   readonly design: LetterheadDesign;
   readonly count: number;
   readonly size: number;
+  readonly signatureRows?: ReadonlyArray<number>;
 };
 
 const sizeOf = (kind: SignableKind) => (kind === "contract" ? 9 : kind === "proposal" ? 9 : 4);
@@ -88,18 +89,20 @@ const checkGeometry = Effect.fn(function* (bytes: Uint8Array, input: Draft, page
   const people = signers(input.count);
   const placed = layout(report, people);
   const label = `${input.kind}/${input.design}/${input.count}/${pages}p`;
-  const signaturePage = pages - 1;
+  const rows =
+    input.signatureRows ?? Array.from({ length: Math.ceil(input.count / 2) }, () => pages - 1);
+  expect(rows.at(-1), label).toBe(pages - 1);
   expect(report.fields.map(({ name }) => name).sort(), label).toEqual(
     people.map(({ id }) => signatureFieldName(id)).sort(),
   );
   const boxes: Array<{ readonly page: number; readonly box: Box }> = [];
   for (const [index, entry] of placed.entries()) {
     expect(entry.widgets, label).toBe(1);
-    expect(entry.page, label).toBe(signaturePage);
+    expect(entry.page, label).toBe(rows[Math.floor(index / 2)]);
     expect(
       entry.rubrics.map(({ page }) => page),
       label,
-    ).toEqual(Array.from({ length: pages - 1 }, (_, page) => page));
+    ).toEqual(Array.from({ length: rows[0] ?? 0 }, (_, page) => page));
     boxes.push({ page: entry.page, box: entry.box });
     for (const rubric of entry.rubrics) {
       const zones = letterheadZones({
@@ -182,7 +185,14 @@ const signAll = Effect.fn(function* (
 
 const geometryCases = [
   { kind: "proposal", design: "chapada", count: 1, size: sizeOf("proposal"), sign: false },
-  { kind: "proposal", design: "horizon", count: 6, size: sizeOf("proposal"), sign: false },
+  {
+    kind: "proposal",
+    design: "horizon",
+    count: 6,
+    size: sizeOf("proposal"),
+    signatureRows: [2, 2, 3],
+    sign: true,
+  },
   { kind: "declaration", design: "scanline", count: 1, size: sizeOf("declaration"), sign: false },
   { kind: "declaration", design: "stipple", count: 6, size: sizeOf("declaration"), sign: false },
   { kind: "contract", design: "classic", count: 1, size: sizeOf("contract"), sign: false },

@@ -14,6 +14,8 @@ use crate::layout::{Area, Paint};
 use crate::layout::{Item, Layout};
 #[cfg(feature = "graphics")]
 use crate::svg;
+#[cfg(feature = "art")]
+use crate::typeset;
 #[cfg(feature = "graphics")]
 use crate::vector::{Drawing, Segment};
 
@@ -42,6 +44,10 @@ pub(crate) fn layout<'doc>(
                 };
                 Ok(drawing_block(width, height, drawing))
             }
+            #[cfg(feature = "art")]
+            Graphic::Math(run) => typeset::formula(&layout.typesetter(), run, width, fixed),
+            #[cfg(feature = "art")]
+            Graphic::Diagram(run) => typeset::diagram(&layout.typesetter(), run, width, fixed),
             Graphic::Code(code) => code_block(code, width, fixed),
             Graphic::Chart(spec) => chart::layout(layout.typesetter(), spec, width, fixed),
         }
@@ -49,7 +55,11 @@ pub(crate) fn layout<'doc>(
 }
 
 #[cfg(feature = "graphics")]
-fn drawing_block<'doc>(width: f64, height: f64, drawing: Drawing) -> (f64, Vec<Item<'doc>>) {
+pub(crate) fn drawing_block<'doc>(
+    width: f64,
+    height: f64,
+    drawing: Drawing,
+) -> (f64, Vec<Item<'doc>>) {
     (
         height,
         vec![Item {
@@ -83,7 +93,9 @@ fn count(value: usize) -> f64 {
 
 #[cfg(feature = "graphics")]
 fn matrix_drawing(matrix: &Matrix, side: f64, color: u32) -> Drawing {
-    let module = side / count(matrix.size).max(1.0_f64);
+    let module = side / (count(matrix.size) + 8.0_f64);
+    let mut paper = Vec::new();
+    rectangle(&mut paper, 0.0_f64, 0.0_f64, side, side);
     let mut segments = Vec::new();
     for (row, cells) in matrix.modules.chunks(matrix.size.max(1)).enumerate() {
         let mut column = 0_usize;
@@ -95,8 +107,8 @@ fn matrix_drawing(matrix: &Matrix, side: f64, color: u32) -> Drawing {
                 }
                 rectangle(
                     &mut segments,
-                    count(start) * module,
-                    count(row) * module,
+                    (count(start) + 4.0_f64) * module,
+                    (count(row) + 4.0_f64) * module,
                     count(column.saturating_sub(start)) * module,
                     module,
                 );
@@ -108,7 +120,10 @@ fn matrix_drawing(matrix: &Matrix, side: f64, color: u32) -> Drawing {
     canvas(
         side,
         side,
-        vec![path(Some(tint(color, 1.0_f64)), None, Vec::new(), segments)],
+        vec![
+            path(Some(tint(0xff_ffff, 1.0_f64)), None, Vec::new(), paper),
+            path(Some(tint(color, 1.0_f64)), None, Vec::new(), segments),
+        ],
     )
 }
 

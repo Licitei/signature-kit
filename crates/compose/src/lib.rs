@@ -54,6 +54,8 @@ mod spec;
 #[cfg(feature = "graphics")]
 mod svg;
 mod text;
+#[cfg(feature = "art")]
+mod typeset;
 #[cfg(feature = "typography")]
 mod typography;
 mod vector;

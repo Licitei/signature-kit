@@ -8,7 +8,7 @@ import type { H } from "./pdf-ui.js";
 import type { PdfPrepareOptions, PdfSignatureFields } from "./rpc-signing.js";
 import { rubricFieldName, SIGNATURE_FIELD_SIZE, signatureFieldName } from "./signatories.js";
 import type { Signatory, SignatoryId } from "./signatories.js";
-import { maskDocument, previewFacts, stampText } from "./stamp-facts.js";
+import { maskDocument, previewFacts, stampText, stampType } from "./stamp-facts.js";
 import type { DeclaredSignatory, StampFacts, StampTimeZone } from "./stamp-facts.js";
 import { PdfCore } from "./wasm/pdf-signing-core.js";
 import {
@@ -53,7 +53,7 @@ export const stampView = (source: StampSource): StampView =>
 
 export type StampDetail = <M>(h: H<M>, size: StampSize) => View.Input<M, never>;
 
-const LEADING = 1.24;
+const LEADING = stampType.leading;
 const VERIFY = "https://validar.iti.gov.br";
 
 const DROP: ReadonlyArray<StampLine["field"]> = [
@@ -109,27 +109,35 @@ const Lines = <M>(
   const needed =
     shown.reduce((sum, line) => sum + line.size * LEADING, 0) + gap * Math.max(0, shown.length - 1);
   const scale = Math.max(0.2, Math.min(1.3, height / Math.max(needed, 1)));
-  return h.view.style({ gap: gap * scale, width, height, justify: "center" }).children(
-    ...shown.map((line) => {
-      const text = h.text
-        .style({
-          family,
-          color: line.color,
-          fontSize: line.size * scale,
-          fontWeight: line.weight ?? 400,
-          lineHeight: LEADING,
-          fitSingleLine: true,
-          fitMinScale: 0.3,
-          textAlign,
-          width,
-          ...(line.href === undefined ? {} : { textDecoration: "underline" }),
-        })
-        .children(line.text);
-      return line.href === undefined
-        ? text
-        : h.link.href(line.href).style({ width }).children(text);
-    }),
-  );
+  return h.view
+    .style({
+      gap: gap * scale,
+      width,
+      height,
+      justify: "center",
+      ...(config.art === undefined ? {} : { background: stampColors(config.colors).paper }),
+    })
+    .children(
+      ...shown.map((line) => {
+        const text = h.text
+          .style({
+            family,
+            color: line.color,
+            fontSize: line.size * scale,
+            fontWeight: line.weight ?? 400,
+            lineHeight: LEADING,
+            fitSingleLine: true,
+            fitMinScale: 0.3,
+            textAlign,
+            width,
+            ...(line.href === undefined ? {} : { textDecoration: "underline" }),
+          })
+          .children(line.text);
+        return line.href === undefined
+          ? text
+          : h.link.href(line.href).style({ width }).children(text);
+      }),
+    );
 };
 
 export const Handwriting = <M>(
@@ -294,7 +302,7 @@ export const Stamp =
             .style({ width: side, height: side, shrink: 0 })
         : undefined;
     const codeWidth = code === undefined ? 0 : side + pad;
-    if (config.layout === "vertical") {
+    if (config.layout === "vertical" && (config.handwriting === undefined || width < 2 * height)) {
       const signHeight =
         config.handwriting === undefined ? 0 : Math.min(innerHeight * 0.44, innerWidth * 0.34);
       const written = Handwriting(h, config, data, { width: innerWidth, height: signHeight });
@@ -314,7 +322,7 @@ export const Stamp =
     }
     const gap = pad * 0.9;
     const signWidth =
-      config.handwriting === undefined ? 0 : Math.min(innerWidth * 0.36, innerHeight * 2.4);
+      config.handwriting === undefined ? 0 : Math.min(innerWidth * 0.32, innerHeight * 2.4);
     const written = Handwriting(h, config, data, { width: signWidth, height: innerHeight });
     const sealSize = mark === "seal" && written === undefined ? Math.min(innerHeight, 46) : 0;
     const barWidth = Math.max(1.4, height * 0.03);
@@ -409,7 +417,7 @@ const rosette = (radius: number, color: string, second: string): ReadonlyArray<V
           radius: [radius * 0.98, radius * (0.2 + (index % 4) * 0.12)],
           paint: {
             stroke: index % 3 === 0 ? second : color,
-            strokeWidth: Math.max(0.18, radius * 0.012),
+            strokeWidth: Math.max(0.35, radius * 0.012),
             strokeOpacity: 0.85,
           },
         },
@@ -607,7 +615,7 @@ export const ArtStamp = (config: StampConfig): StampDesign => {
           ? undefined
           : h.view
               .style({
-                ...place((lead - side) / 2 + pad * 0.3, pad, side, side),
+                ...place((lead - side) / 2 + pad * 0.3, (height - side) / 2, side, side),
                 justify: "center",
               })
               .children(
@@ -615,7 +623,9 @@ export const ArtStamp = (config: StampConfig): StampDesign => {
                   .style({
                     family: config.fontFamily ?? "Plex Sans",
                     color: colors.ink,
-                    fontSize: side * 0.5,
+                    fontSize: side * 0.46,
+                    background: colors.paper,
+                    borderRadius: side * 0.1,
                     fontWeight: ART_WEIGHT,
                     lineHeight: 1,
                     letterSpacing: side * 0.02,
@@ -897,19 +907,33 @@ export const signatureColumns = (count: number) => (count <= 1 ? 1 : 2);
 export const RUBRIC_GAP = 6;
 const PANEL_GAP = 22;
 const PANEL_TOP = 26;
-const CELL_TEXT = 52;
-
-export const signaturePanelHeight = (count: number, size: StampSize = SIGNATURE_FIELD_SIZE) => {
-  const rows = Math.ceil(count / signatureColumns(count));
-  return PANEL_TOP + PANEL_GAP + rows * (size.height + CELL_TEXT) + (rows - 1) * PANEL_GAP;
-};
-
 const caption = {
   fontSize: 8,
   color: "muted",
   lineHeight: 1.35,
   textAlign: "center",
 } satisfies Style;
+
+const signerName = {
+  ...caption,
+  fontSize: 9,
+  fontWeight: 600,
+  color: "ink",
+  lineHeight: 1.25,
+} satisfies Style;
+const rule = { background: "ink", height: 0.6, margin: [3, 0, 5, 0] } satisfies Style;
+const CELL_TEXT = Math.ceil(
+  rule.margin[0] +
+    rule.height +
+    rule.margin[2] +
+    signerName.fontSize * signerName.lineHeight +
+    3 * caption.fontSize * caption.lineHeight,
+);
+
+export const signaturePanelHeight = (count: number, size: StampSize = SIGNATURE_FIELD_SIZE) => {
+  const rows = Math.ceil(count / signatureColumns(count));
+  return PANEL_TOP + PANEL_GAP + rows * (size.height + CELL_TEXT) + (rows - 1) * PANEL_GAP;
+};
 
 export const SignatureCell = <M>(
   h: H<M>,
@@ -918,33 +942,26 @@ export const SignatureCell = <M>(
   preview?: SignaturePreview,
 ) => {
   const document = signatory.document === undefined ? undefined : maskDocument(signatory.document);
-  const digits = signatory.document?.replace(/\D/g, "").length;
-  return h.view.style({ width: size.width, shrink: 0, keepTogether: true }).children(
-    preview === undefined
-      ? h.signature.name(signatureFieldName(signatory.id)).style(size)
-      : h.view
-          .style(size)
-          .children(stampView(preview.stamp)(h, { data: previewData(signatory, preview), size })),
-    h.shape.style({ background: "ink", height: 0.6, margin: [3, 0, 5, 0] }),
-    h.text
-      .style({
-        fontSize: 9,
-        fontWeight: 600,
-        color: "ink",
-        lineHeight: 1.25,
-        textAlign: "center",
-      })
-      .children(signatory.name),
-    signatory.role === undefined ? undefined : h.text.style(caption).children(signatory.role),
-    signatory.organization === undefined
-      ? undefined
-      : h.text.style(caption).children(signatory.organization),
-    document === undefined
-      ? undefined
-      : h.text
-          .style({ ...caption, fontVariantNumeric: ["tabular-nums"] })
-          .children(`${digits === 14 ? "CNPJ" : "CPF"} ${document}`),
-  );
+  return h.view
+    .style({ width: size.width, shrink: 0, keepTogether: true })
+    .children(
+      preview === undefined
+        ? h.signature.name(signatureFieldName(signatory.id)).style(size)
+        : h.view
+            .style(size)
+            .children(stampView(preview.stamp)(h, { data: previewData(signatory, preview), size })),
+      h.shape.style(rule),
+      h.text.style(signerName).children(signatory.name),
+      signatory.role === undefined ? undefined : h.text.style(caption).children(signatory.role),
+      signatory.organization === undefined
+        ? undefined
+        : h.text.style(caption).children(signatory.organization),
+      document === undefined
+        ? undefined
+        : h.text
+            .style({ ...caption, fontVariantNumeric: ["tabular-nums"] })
+            .children(`${document.includes("/") ? "CNPJ" : "CPF"} ${document}`),
+    );
 };
 
 export const SignaturePanel = <M>(h: H<M>, props: SignaturePanelProps) => {
@@ -953,22 +970,22 @@ export const SignaturePanel = <M>(h: H<M>, props: SignaturePanelProps) => {
   const rows = Array.from({ length: Math.ceil(props.signatories.length / columns) }, (_, index) =>
     props.signatories.slice(index * columns, index * columns + columns),
   );
-  return h.view
-    .style({ keepTogether: true, gap: PANEL_GAP, margin: [PANEL_TOP, 0, 0, 0], ...props.style })
-    .children(
-      props.place === undefined
-        ? undefined
-        : h.text.style({ fontSize: 10, color: "ink", textAlign: "right" }).children(props.place),
-      ...rows.map((row) =>
-        h.row
-          .style({
-            justify: row.length === 1 ? "center" : "space-around",
-            align: "start",
-            keepTogether: true,
-          })
-          .children(...row.map((signatory) => SignatureCell(h, signatory, size, props.preview))),
-      ),
-    );
+  return h.view.style({ gap: PANEL_GAP, margin: [PANEL_TOP, 0, 0, 0], ...props.style }).children(
+    props.place === undefined
+      ? undefined
+      : h.text
+          .style({ fontSize: 10, color: "ink", textAlign: "right", keepWithNext: true })
+          .children(props.place),
+    ...rows.map((row) =>
+      h.row
+        .style({
+          justify: row.length === 1 ? "center" : "space-around",
+          align: "start",
+          keepTogether: true,
+        })
+        .children(...row.map((signatory) => SignatureCell(h, signatory, size, props.preview))),
+    ),
+  );
 };
 
 export const RubricStrip = <M>(

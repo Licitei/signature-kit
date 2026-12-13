@@ -412,7 +412,7 @@ const preparation =
 
 Auto selects full at 170 × 56 pt or larger and compact below that size. The
 minimum widget size is 18 × 10 pt. The default date is the preparation time in
-pt-BR at UTC+00:00, shown to the minute. The badge exposes only the middle six
+pt-BR in `America/Sao_Paulo`, with the UTC offset and minute precision. The badge exposes only the middle six
 CPF digits (`***.123.456-**`) and formats CNPJ in full. `content` overrides
 the signer name, ID, organization, issuer, displayed time, legal copy, and
 verification label and URL. An optional `logo` accepts up to 256 KiB of PNG or

@@ -1,3 +1,4 @@
+import { DocumentId } from "./stamp-facts.js";
 import { Schema } from "effect";
 import type { PdfSignatureFields } from "./rpc-signing.js";
 
@@ -8,13 +9,7 @@ export const Signatory = Schema.Struct({
   id: SignatoryId,
   name: Schema.NonEmptyString.check(Schema.isMaxLength(160)),
   role: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(160))),
-  document: Schema.optional(
-    Schema.String.check(
-      Schema.isPattern(
-        /^(?:\d{11}|\d{3}\.\d{3}\.\d{3}-\d{2}|\d{14}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})$/,
-      ),
-    ),
-  ),
+  document: Schema.optional(DocumentId),
   organization: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(160))),
 });
 export type Signatory = typeof Signatory.Type;

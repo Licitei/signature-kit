@@ -4,9 +4,11 @@ import { Effect, Layer, Schema } from "effect";
 import { Digest } from "effect/crypto";
 import {
   ComposeRuntime,
+  Diagram,
   Dither,
   Document,
   Glyphs,
+  MathFormula,
   Page,
   Paragraph,
   Stack,
@@ -88,6 +90,8 @@ const typographic: ReadonlyArray<readonly [string, ComposeDocument, ComposeOptio
 ];
 
 const artistic: ReadonlyArray<readonly [string, ComposeDocument]> = [
+  ["TeX", page(MathFormula("x^2"))],
+  ["Mermaid", page(Diagram("flowchart LR\nA --> B"))],
   [
     "dither",
     page(

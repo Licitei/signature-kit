@@ -693,7 +693,7 @@ fn hatch(ops: &mut Vec<Shape>, clip: Vec<Segment>, bounds: [f64; 4], kind: u8, c
     })));
 }
 
-const fn label_style(text_align: u8) -> Style {
+pub(crate) const fn label_style(text_align: u8) -> Style {
     Style {
         align: 0,
         background: NO_COLOR,
@@ -976,7 +976,7 @@ fn stack_ends(ends: Vec<(f64, Text)>, plot: Plot, height: f64) -> Vec<(f64, Text
     stacked
 }
 
-fn stroked(segments: Vec<Segment>, color: u32, width: f64, dash: Vec<f64>) -> Shape {
+pub(crate) fn stroked(segments: Vec<Segment>, color: u32, width: f64, dash: Vec<f64>) -> Shape {
     path(
         None,
         Some(Stroke {
@@ -1064,7 +1064,7 @@ fn thinning(bottom: &[(f64, Text)], offset: f64, width: f64) -> usize {
         .unwrap_or_else(|| centers.len().max(1))
 }
 
-fn trace(points: &[[f64; 2]], curve: Curve) -> Vec<Segment> {
+pub(crate) fn trace(points: &[[f64; 2]], curve: Curve) -> Vec<Segment> {
     if curve == Curve::Smooth {
         return monotone(points);
     }
