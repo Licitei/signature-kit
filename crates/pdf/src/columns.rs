@@ -734,10 +734,13 @@ mod proofs {
         let side: Ordering = kani::any::<i8>().cmp(&0);
         let slot = slot_of(line, &gutter, side);
         assert!(slot < 4);
+        kani::cover!(slot == 0);
+        kani::cover!(slot == 3);
         let other: usize = kani::any();
         if (gutter.first..=gutter.last).contains(&line)
             && (gutter.first..=gutter.last).contains(&other)
         {
+            kani::cover!(line != other, "two items inside the gutter");
             assert_eq!(slot_of(line, &gutter, Ordering::Less), 1);
             assert_eq!(slot_of(other, &gutter, Ordering::Greater), 2);
             assert_eq!(slot_of(other, &gutter, Ordering::Equal), 2);

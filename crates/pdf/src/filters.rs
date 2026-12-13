@@ -1276,6 +1276,10 @@ mod proofs {
     #[kani::proof]
     fn png_reconstruction_matches_the_png_specification() {
         let (filter, raw, left, up, up_left): (u8, u8, u8, u8, u8) = kani::any();
+        kani::cover!(
+            filter == 4 && left != up && up != up_left,
+            "Paeth with distinct predictors"
+        );
         let prediction = match filter {
             1 => left,
             2 => up,
@@ -1292,7 +1296,7 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(17)]
     fn packed_samples_round_trip_and_leave_neighbours_alone() {
-        let mut row: [u8; 3] = kani::any();
+        let mut row: [u8; 4] = kani::any();
         let before = row;
         let bits = match kani::any::<u8>() {
             0 => 1,
@@ -1302,13 +1306,18 @@ mod proofs {
             _ => 16,
         };
         let sample: usize = kani::any();
-        kani::assume(sample < 24 / bits);
+        kani::assume(sample < row.len() * 8 / bits);
         let value: u32 = kani::any();
         write_sample(&mut row, sample, bits, value);
         let mask = (1_u32 << bits) - 1;
         assert_eq!(read_sample(&row, sample, bits), value & mask);
         let other: usize = kani::any();
-        kani::assume(other < 24 / bits && other != sample);
+        kani::assume(other < row.len() * 8 / bits && other != sample);
+        kani::cover!(bits == 16, "distinct 16-bit samples");
+        kani::cover!(
+            bits < 8 && sample * bits / 8 == other * bits / 8,
+            "shared byte"
+        );
         assert_eq!(
             read_sample(&row, other, bits),
             read_sample(&before, other, bits)
@@ -1321,7 +1330,11 @@ mod proofs {
         let data: [u8; 5] = kani::any();
         let max_output: usize = kani::any();
         kani::assume(max_output <= 4);
-        if let Ok(out) = ascii_hex_decode(&data, max_output) {
+        let result = ascii_hex_decode(&data, max_output);
+        kani::cover!(matches!(&result, Err(err) if err.code == FailureCode::LimitExceeded));
+        kani::cover!(matches!(&result, Err(err) if err.code == FailureCode::InvalidPdf));
+        if let Ok(out) = result {
+            kani::cover!(!out.is_empty() && out.len() == max_output);
             assert!(out.len() <= max_output);
             assert!(out.len() <= 3);
         }
@@ -1333,7 +1346,11 @@ mod proofs {
         let data: [u8; 3] = kani::any();
         let max_output: usize = kani::any();
         kani::assume(max_output <= 3);
-        if let Ok(out) = run_length_decode(&data, max_output) {
+        let result = run_length_decode(&data, max_output);
+        kani::cover!(matches!(&result, Err(err) if err.code == FailureCode::LimitExceeded));
+        kani::cover!(matches!(&result, Err(err) if err.code == FailureCode::InvalidPdf));
+        if let Ok(out) = result {
+            kani::cover!(!out.is_empty() && out.len() == max_output);
             assert!(out.len() <= max_output);
         }
     }
@@ -1348,6 +1365,7 @@ mod proofs {
             expected = expected * 85 + u64::from(byte - 0x21);
         }
         kani::assume(expected <= u64::from(u32::MAX));
+        kani::cover!(expected == u64::from(u32::MAX), "largest valid group");
         let mut out = Vec::new();
         assert!(push_ascii85_group(&mut out, &group, Ascii85Group::Full, 4).is_ok());
         assert_eq!(out, u32::try_from(expected).unwrap().to_be_bytes());

@@ -15,7 +15,8 @@ import {
 } from "../src/engine.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { loadRevision } from "../src/revision-hash.js";
-import { payloadWriter } from "../src/wasm/signing-payload.js";
+import { PdfCoreRevisionChangeKindSchema } from "../src/wasm/config.js";
+import { decodeRevisionChanges, payloadWriter } from "../src/wasm/signing-payload.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const layer = pdfEngineLayer.pipe(
@@ -121,6 +122,19 @@ it.effect("caches layout per handle and normalized pageIndexes until release", (
     yield* documents.release(reopened.handle);
   }).pipe(Effect.provide(layer)),
 );
+
+it("decodes every revision change kind and rejects malformed result frames", () => {
+  const writer = payloadWriter();
+  const kinds = PdfCoreRevisionChangeKindSchema.literals;
+  [0x48435350, 1, 0, 0, kinds.length].forEach(writer.u32);
+  for (const index of kinds.keys()) [index + 1, 0, index, 1, 100, 0].forEach(writer.u32);
+  writer.u32(0);
+  const bytes = writer.finish();
+  expect(decodeRevisionChanges(bytes)?.changes.map((entry) => entry.kind)).toEqual(kinds);
+  expect(decodeRevisionChanges(bytes.subarray(0, -1))).toBeUndefined();
+  expect(decodeRevisionChanges(bytes.slice().fill(0, 0, 4))).toBeUndefined();
+  expect(decodeRevisionChanges(bytes.slice().fill(0, 4, 8))).toBeUndefined();
+});
 
 it.effect("encodes binary payloads across buffer growth without extra copies", () =>
   Effect.sync(() => {
