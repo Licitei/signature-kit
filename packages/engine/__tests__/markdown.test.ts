@@ -341,6 +341,7 @@ describe("markdownNodes", () => {
         ].join("\n\n"),
       );
       expect(kinds(nodes)).toEqual([
+        "mark",
         "text",
         "text",
         "list",
@@ -353,7 +354,7 @@ describe("markdownNodes", () => {
         "shape",
         "image",
       ]);
-      const [heading, paragraph, ordered, tasks, , code] = nodes;
+      const [, heading, paragraph, ordered, tasks, , code] = nodes;
       expect(heading).toMatchObject({ style: { fontWeight: 700, fontSize: 22 } });
       const runs = paragraph?.kind === "text" ? paragraph.runs : [];
       expect(runs).toContainEqual({
@@ -380,6 +381,14 @@ describe("markdownNodes", () => {
 
   it.effect("fails with a typed error when image bytes are missing or unsupported", () =>
     Effect.gen(function* () {
+      for (const source of [
+        "[![x](lost)](https://example.org)",
+        "**![x](lost)**",
+        "# ![x](lost)",
+        "| ![x](lost) |\n| --- |",
+      ]) {
+        expect((yield* Effect.flip(markdownNodes(source))).code).toBe("unsupportedImage");
+      }
       const missing = yield* Effect.flip(markdownNodes("![x](logo.png)"));
       expect(missing.code).toBe("unsupportedImage");
       const gif = yield* Effect.flip(
@@ -434,6 +443,46 @@ layer(testLayer)("markdown round trip", (it) => {
       const result = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
       expect(result.status, result.stdout + result.stderr).toBe(0);
     }).pipe(Effect.scoped);
+
+  it.effect(
+    "resolves repeated heading links and renders images inside links, emphasis and headings",
+    () =>
+      Effect.gen(function* () {
+        const nodes = yield* markdownNodes(
+          [
+            "[Jump](#summary) [Again](#summary-1) [End](#summary-2)",
+            "# Summary",
+            "## **Summary**!",
+            "### Summary",
+            "[![x](pixel)](https://example.org)",
+            "*![y](pixel)*",
+            "## Figure ![z](pixel)",
+          ].join("\n\n"),
+          { images: { pixel: png } },
+        );
+        expect(nodes.flatMap((node) => (node.kind === "mark" ? [node.id] : []))).toEqual([
+          "summary",
+          "summary-1",
+          "summary-2",
+          "figure-z",
+        ]);
+        expect(nodes).toContainEqual(
+          expect.objectContaining({
+            kind: "link",
+            uri: "https://example.org",
+            children: [expect.objectContaining({ kind: "image" })],
+          }),
+        );
+        expect(nodes).toContainEqual(expect.objectContaining({ kind: "image" }));
+        expect(nodes.at(-1)).toMatchObject({
+          kind: "view",
+          children: [{ kind: "text" }, { kind: "image" }],
+        });
+        const pdf = yield* compose(pageOf(nodes));
+        yield* check(pdf);
+        expect(new TextDecoder("latin1").decode(pdf)).toContain("/Dests");
+      }),
+  );
 
   it.effect("composes extracted Markdown from a corpus PDF back into a valid PDF", () =>
     Effect.gen(function* () {

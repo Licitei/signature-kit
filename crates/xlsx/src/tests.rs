@@ -1,3 +1,4 @@
+use crate::date::custom_date;
 use crate::{XlsxCellLookup, XlsxCellValue, XlsxDiagnosticCode, parse_xlsx};
 use signature_kit_zip::{ZipEntryInput, write_zip};
 
@@ -392,10 +393,12 @@ fn styled_workbook(epoch: &str, cells: &str) -> crate::XlsxWorkbook {
       <numFmt numFmtId="165" formatCode="&quot;R$ &quot;#,##0.00"/>
       <numFmt numFmtId="166" formatCode="[Red]#,##0.00"/>
       <numFmt numFmtId="167" formatCode="0.00\m\s &quot;days&quot;"/>
+      <numFmt numFmtId="168" formatCode="[h]:mm:ss"/>
+      <numFmt numFmtId="169" formatCode="mm:ss;[HH]"/>
       </numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs>
       <cellXfs><xf/><xf numFmtId="14"/><xf numFmtId="164"></xf><xf numFmtId="165"/>
       <xf numFmtId="166"/><xf numFmtId="167"/><xf numFmtId="36"/><xf numFmtId="50"/>
-      <xf numFmtId="46"/></cellXfs></styleSheet>"#;
+      <xf numFmtId="46"/><xf numFmtId="45"/><xf numFmtId="47"/><xf numFmtId="168"/><xf numFmtId="169"/></cellXfs></styleSheet>"#;
     parse_xlsx(&build_xlsx(&[
         ("_rels/.rels", STANDARD_ROOT_RELS),
         ("xl/workbook.xml", &book),
@@ -413,7 +416,7 @@ fn serial_epochs_round_seconds_and_preserve_cached_formulas() {
         r#"
        <c s="1"><v>0</v></c><c s="1"><v>1</v></c><c s="6"><v>59</v></c>
        <c s="7" t="n"><v>60</v></c><c s="2"><f>A1+61.5</f><v>61.5</v></c>
-       <c s="8"><v>2.556925E4</v></c><c s="2"><v>45292.99998842592</v></c>
+       <c s="2"><v>2.556925E4</v></c><c s="2"><v>45292.99998842592</v></c>
        <c s="1"><v>2958465</v></c><c s="1"><v>60.999999999</v></c>"#,
     );
     let cells = &workbook.sheets[0].rows[0].cells;
@@ -478,7 +481,7 @@ fn writer_roundtrips_sparse_sheets_escaping_and_typed_cached_values() {
         <c t="e"><v>#N/A</v></c><c r="AA1"><f>1+2</f><v>3.00</v></c><c><f>NOW()</f></c>"#,
     );
     let mut second = workbook.sheets[0].clone();
-    second.name = "A & B 'Q'".to_owned();
+    second.name = "A & B 'Q' sheet".to_owned();
     workbook.sheets.push(second);
     let bytes = crate::write_xlsx(&workbook).unwrap();
     assert_eq!(parse_xlsx(&bytes).unwrap(), workbook);
@@ -487,4 +490,58 @@ fn writer_roundtrips_sparse_sheets_escaping_and_typed_cached_values() {
         crate::write_xlsx(&workbook).unwrap_err().code(),
         crate::XlsxErrorCode::InvalidPackage
     );
+}
+
+#[test]
+fn elapsed_time_is_numeric_and_excel_leap_day_round_trips() {
+    for token in ["h", "HH", "M", "mm", "s", "Ss"] {
+        assert!(!custom_date(&format!("[{token}]:mm:ss")));
+    }
+    let book = styled_workbook(
+        "0",
+        r#"<c s="8"><v>1.5</v></c><c s="9"><v>1.5</v></c><c s="10"><v>1.5</v></c><c s="11"><v>1.5</v></c><c s="12"><v>1.5</v></c><c s="1"><v>60</v></c><c s="2"><v>60.5</v></c><c s="2"><v>60.999988426</v></c>"#,
+    );
+    let cells = &book.sheets[0].rows[0].cells;
+    for cell in &cells[..5] {
+        assert_eq!(cell.value, XlsxCellValue::Number("1.5".to_owned()));
+    }
+    assert_eq!(cells[6].display_value(), "1900-02-29T12:00:00");
+    assert_eq!(cells[7].display_value(), "1900-02-29T23:59:59");
+    assert_eq!(
+        parse_xlsx(&crate::write_xlsx(&book).unwrap()).unwrap(),
+        book
+    );
+}
+
+#[test]
+fn writer_rejects_conflicting_coordinates_and_sheet_names() {
+    let book = styled_workbook("0", "<c><v>1</v></c>");
+    let invalid = |candidate: &crate::XlsxWorkbook| {
+        assert_eq!(
+            crate::write_xlsx(candidate).unwrap_err().code(),
+            crate::XlsxErrorCode::InvalidPackage
+        );
+    };
+    for name in [
+        "",
+        " ",
+        "12345678901234567890123456789012",
+        "illegal?",
+        "'bad",
+        "DATAS & VALORES",
+    ] {
+        let mut other = book.clone();
+        let mut sheet = book.sheets[0].clone();
+        sheet.name = name.to_owned();
+        other.sheets.push(sheet);
+        invalid(&other);
+    }
+    let mut duplicate = book.clone();
+    duplicate.sheets[0].rows[0]
+        .cells
+        .push(book.sheets[0].rows[0].cells[0].clone());
+    invalid(&duplicate);
+    let mut repeated = book.clone();
+    repeated.sheets[0].rows.push(book.sheets[0].rows[0].clone());
+    invalid(&repeated);
 }

@@ -82,9 +82,8 @@ browser and worker lifecycles.
 
 `bun run test:unit` covers the solver's failure behavior, schema contracts,
 binary decoding, 4,000 generated placement samples including user-unit scaling,
-the planner for up to six signers, and letterhead layouts. Eleven design and
-brand combinations have known collisions with art. Their tests require the
-specific expected collisions.
+the planner for up to six signers, and letterhead layouts. All 51 design and brand
+combinations are checked for zero collisions between text and artwork.
 
 `bun run check:declarative-errors` checks Rust and TypeScript ABI constants,
 enum mappings, error codes, revocation reasons, limits and signing headers.

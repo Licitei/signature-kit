@@ -167,6 +167,64 @@ layer(testLayer)("PDF/A-3b composition", (it) => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect(
+    "uses the epoch for undated attachments and rejects invalid calendar and XML data",
+    () =>
+      Effect.gen(function* () {
+        const text = latin1(yield* compose(document, { ...options, metadata: {} }));
+        const stamp = Buffer.from("D:19700101000000Z").toString("hex").toUpperCase();
+        expect(text.split("/ModDate <" + stamp + ">")).toHaveLength(3);
+        for (const createdAt of [
+          "D:19000229000000Z",
+          "D:20260230000000Z",
+          "D:20260001000000Z",
+          "D:20261301000000Z",
+          "D:20260100000000Z",
+          "D:20260101240000Z",
+          "D:20260101006000Z",
+          "D:20260101000060Z",
+        ]) {
+          expect(
+            (yield* Effect.flip(compose(document, { ...options, metadata: { createdAt } }))).code,
+          ).toBe("invalidDocument");
+        }
+        for (const value of ["\0", "\u000b", "\u000c", "\u001f", "\ufffe", "\uffff"]) {
+          for (const metadata of [
+            { title: value },
+            { author: value },
+            { subject: value },
+            { keywords: [value] },
+          ]) {
+            expect((yield* Effect.flip(compose(document, { ...options, metadata }))).code).toBe(
+              "invalidDocument",
+            );
+          }
+        }
+        expect(
+          latin1(
+            yield* compose(document, { ...options, metadata: { createdAt: "D:20000229235959Z" } }),
+          ),
+        ).toContain("2000-02-29T23:59:59Z");
+      }),
+  );
+
+  it.effect("rejects invalid dates and XML characters on the direct WASM path", () =>
+    Effect.gen(function* () {
+      const runtime = yield* ComposeRuntime;
+      const fonts = yield* runtime.fonts;
+      for (const metadata of [
+        { createdAt: "D:20260230000000Z" },
+        { title: "\0" },
+        { author: "\u000b" },
+        { subject: "\ufffe" },
+        { keywords: ["\uffff"] },
+      ]) {
+        const input = yield* encodeComposition(document, fonts, { ...options, metadata });
+        expect((yield* Effect.flip(runtime.render(input))).code).toBe("composeFailed");
+      }
+    }),
+  );
+
   it.effect("keeps plain compositions free of PDF/A structures", () =>
     Effect.gen(function* () {
       const { conformance: _conformance, ...plain } = options;

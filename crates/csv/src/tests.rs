@@ -42,6 +42,7 @@ fn unwraps_whole_line_double_quoted_rows() {
     let doc = parse_csv_with_options(
         single_wrapped,
         CsvOptions {
+            unwrap_whole_line_quotes: true,
             has_header: false,
             ..CsvOptions::default()
         },
@@ -52,7 +53,14 @@ fn unwraps_whole_line_double_quoted_rows() {
     assert_eq!(doc.rows[0].fields, ["sku", "caneta"]);
 
     let br_wrapped = "\"item;descricao;preco\"\r\n\"001;\"\"Caneta; Azul\"\";12,50\"";
-    let doc_br = parse_csv(br_wrapped).unwrap();
+    let doc_br = parse_csv_with_options(
+        br_wrapped,
+        CsvOptions {
+            unwrap_whole_line_quotes: true,
+            ..CsvOptions::default()
+        },
+    )
+    .unwrap();
     assert_eq!(doc_br.delimiter, b';');
     assert_eq!(
         doc_br.headers.as_deref(),
@@ -252,5 +260,39 @@ fn brazilian_rows_mix_record_endings_and_preserve_quoted_line_breaks() {
     assert_eq!(
         doc.diagnostics.last().unwrap().code,
         CsvDiagnosticCode::UnterminatedQuote
+    );
+}
+
+#[test]
+fn quoted_delimiters_and_empty_fields_round_trip() {
+    let options = CsvOptions {
+        has_header: false,
+        ..CsvOptions::default()
+    };
+    for fmt in [CsvWriteFormat::Rfc4180, CsvWriteFormat::ExcelBr] {
+        for rows in [
+            vec![vec!["S\u{e3}o Paulo, SP"]],
+            vec![vec!["S\u{e3}o Paulo; SP"]],
+            vec![vec!["a"], vec![""]],
+            vec![vec!["a", ""]],
+            vec![vec![""]],
+            vec![vec!["\"a,b\";\r\nc"], vec![";\"d\""]],
+            vec![vec!["", "a;b", "c,d", ""], vec!["", "", "", ""]],
+        ] {
+            let doc = parse_csv_with_options(&write_csv(&rows, fmt), options).unwrap();
+            assert_eq!(doc.diagnostics.len(), 0);
+            assert_eq!(
+                doc.rows
+                    .into_iter()
+                    .map(|row| row.fields)
+                    .collect::<Vec<_>>(),
+                rows
+            );
+        }
+    }
+    assert_eq!(sniff_delimiter("\"a;b;c\""), b',');
+    assert_eq!(
+        parse_csv_with_options("a,", options).unwrap().rows[0].fields,
+        ["a", ""]
     );
 }

@@ -7,6 +7,7 @@ import {
   Heading,
   Image,
   InlineLink,
+  Link,
   List,
   MathFormula,
   Paragraph,
@@ -949,12 +950,25 @@ const MONO = "Plex Mono";
 const HEADING_SIZES = [22, 17, 14, 12.5, 11.5, 11];
 const DATA_IMAGE = /^data:image\/(?:png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/;
 
+const slug = (title: string) =>
+  title
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[^a-z0-9_ -]/g, "")
+    .replaceAll(" ", "-")
+    .slice(0, 128) || "section";
+
+type Part =
+  | Inline
+  | { readonly kind: "image"; readonly src: string; readonly href: string | undefined };
+
 const runs = (
   nodes: readonly MarkdownInline[],
   style: TextStyle,
   href: string | undefined,
-): Inline[] =>
-  nodes.flatMap((node): Inline[] => {
+): Part[] =>
+  nodes.flatMap((node): Part[] => {
     const span = (text: string, look: TextStyle) =>
       href === undefined ? Span(text, look) : InlineLink(text, href, look);
     switch (node.kind) {
@@ -969,7 +983,7 @@ const runs = (
       case "hardBreak":
         return [HardBreak()];
       case "image":
-        return [span(node.alt, { ...style, fontStyle: "italic" })];
+        return [{ kind: "image", src: node.src, href }];
       case "emphasis":
         return runs(node.children, { ...style, fontStyle: "italic" }, href);
       case "strong":
@@ -980,23 +994,14 @@ const runs = (
         return runs(
           node.children,
           { ...style, color: "accent", textDecoration: "underline" },
-          isLink(node.href) ? node.href : href,
+          node.href.startsWith("#") && node.href.length > 1
+            ? "#" + slug(node.href.slice(1))
+            : isLink(node.href)
+              ? node.href
+              : href,
         );
     }
   });
-
-const collectImages = (blocks: readonly MarkdownBlock[], into: Set<string>): Set<string> => {
-  for (const block of blocks) {
-    if (block.kind === "paragraph") {
-      for (const node of block.children) if (node.kind === "image") into.add(node.src);
-    } else if (block.kind === "blockquote") {
-      collectImages(block.children, into);
-    } else if (block.kind === "list") {
-      for (const item of block.items) collectImages(item.children, into);
-    }
-  }
-  return into;
-};
 
 const imageBytes = (source: string, options: MarkdownComposeOptions) => {
   const encoded = DATA_IMAGE.exec(source)?.[1];
@@ -1009,7 +1014,7 @@ const imageBytes = (source: string, options: MarkdownComposeOptions) => {
         : undefined;
   const format = bytes === undefined ? undefined : detectPhotoFormat(bytes);
   return bytes !== undefined && (format === "png" || format === "jpeg")
-    ? Effect.succeed<readonly [string, Uint8Array]>([source, bytes])
+    ? Effect.succeed(bytes)
     : Effect.fail(
         new ComposeError({
           code: "unsupportedImage",
@@ -1018,34 +1023,48 @@ const imageBytes = (source: string, options: MarkdownComposeOptions) => {
       );
 };
 
-type Images = ReadonlyMap<string, Uint8Array>;
+type Compilation = {
+  readonly options: MarkdownComposeOptions;
+  readonly images: Map<string, Uint8Array>;
+  readonly headings: Map<string, number>;
+};
 
 const spacing = (gap: number): Style["margin"] => [0, 0, gap, 0];
 
-const paragraph = (nodes: readonly MarkdownInline[], images: Images, gap: number) => {
+const richText = Effect.fnUntraced(function* (
+  nodes: readonly MarkdownInline[],
+  context: Compilation,
+  text: (content: Inline[]) => ComposeNode,
+  style: Style,
+  look: TextStyle = {},
+) {
   const pieces: ComposeNode[] = [];
-  let pending: MarkdownInline[] = [];
+  let pending: Inline[] = [];
   const flush = () => {
-    if (pending.some((node) => node.kind !== "softBreak" && node.kind !== "hardBreak")) {
-      pieces.push(Paragraph(runs(pending, {}, undefined)));
-    }
+    if (pending.some((part) => typeof part === "string" || part.kind !== "hardBreak"))
+      pieces.push(text(pending));
     pending = [];
   };
-  for (const node of nodes) {
-    const bytes = node.kind === "image" ? images.get(node.src) : undefined;
-    if (bytes === undefined) {
-      pending.push(node);
+  for (const part of runs(nodes, look, undefined)) {
+    if (typeof part === "string" || part.kind !== "image") {
+      pending.push(part);
       continue;
     }
     flush();
-    pieces.push(Image(bytes, { maxWidth: "100%", align: "start" }));
+    let bytes = context.images.get(part.src);
+    if (bytes === undefined) {
+      bytes = yield* imageBytes(part.src, context.options);
+      context.images.set(part.src, bytes);
+    }
+    const image = Image(bytes, { maxWidth: "100%", align: "start" });
+    pieces.push(part.href === undefined ? image : Link(part.href, [image]));
   }
   flush();
   const [only] = pieces;
   return pieces.length === 1 && only !== undefined
-    ? { ...only, style: { ...only.style, margin: spacing(gap) } }
-    : Stack(pieces, { gap: 4, margin: spacing(gap) });
-};
+    ? { ...only, style: { ...only.style, ...style } }
+    : Stack(pieces, { gap: 4, ...style });
+});
 
 const checkbox = (checked: boolean) =>
   Drawing(
@@ -1078,23 +1097,53 @@ const cellStyle = (align: MarkdownAlignment | undefined, width: `${number}%`): S
 
 const compileBlocks = (
   blocks: readonly MarkdownBlock[],
-  images: Images,
+  context: Compilation,
   gap: number,
-): ComposeNode[] => blocks.map((block) => compileBlock(block, images, gap));
+): Effect.Effect<ComposeNode[], ComposeError> =>
+  Effect.gen(function* () {
+    const nodes: ComposeNode[] = [];
+    for (const block of blocks) {
+      if (block.kind !== "heading") {
+        nodes.push(yield* compileBlock(block, context, gap));
+        continue;
+      }
+      const title = plain(block.children).replace(/\s+/g, " ").trim();
+      const base = slug(title);
+      let id = base;
+      let index = context.headings.get(base) ?? 0;
+      while (context.headings.has(id)) {
+        const suffix = "-" + ++index;
+        id = base.slice(0, 128 - suffix.length) + suffix;
+      }
+      context.headings.set(base, index);
+      context.headings.set(id, 0);
+      nodes.push(
+        { kind: "mark", id, title, level: block.level, style: { keepWithNext: true } },
+        yield* richText(
+          block.children,
+          context,
+          (content) =>
+            Heading(content, {
+              fontSize: HEADING_SIZES[block.level - 1] ?? 11,
+              lineHeight: 1.2,
+              ...(block.level === 6 ? { color: "muted" } : {}),
+            }),
+          { keepWithNext: true, margin: [block.level <= 2 ? 6 : 2, 0, gap, 0] },
+        ),
+      );
+    }
+    return nodes;
+  });
 
-const compileBlock = (block: MarkdownBlock, images: Images, gap: number): ComposeNode => {
+const compileBlock = Effect.fnUntraced(function* (
+  block: Exclude<MarkdownBlock, { kind: "heading" }>,
+  context: Compilation,
+  gap: number,
+) {
   const margin = spacing(gap);
   switch (block.kind) {
-    case "heading":
-      return Heading(runs(block.children, {}, undefined), {
-        fontSize: HEADING_SIZES[block.level - 1] ?? 11,
-        lineHeight: 1.2,
-        keepWithNext: true,
-        margin: [block.level <= 2 ? 6 : 2, 0, gap, 0],
-        ...(block.level === 6 ? { color: "muted" } : {}),
-      });
     case "paragraph":
-      return paragraph(block.children, images, gap);
+      return yield* richText(block.children, context, Paragraph, { margin });
     case "code":
       return Stack(
         [
@@ -1119,25 +1168,28 @@ const compileBlock = (block: MarkdownBlock, images: Images, gap: number): Compos
     case "table": {
       const width = percent(Math.max(1, block.header.length));
       const row = (cells: readonly (readonly MarkdownInline[])[], style: TextStyle) =>
-        cells.map((cell, column) =>
-          Text(runs(cell, style, undefined), cellStyle(block.align[column], width)),
+        Effect.forEach(cells, (cell, column) =>
+          richText(cell, context, Text, cellStyle(block.align[column], width), style),
         );
       return Table(
         [
-          Row(row(block.header, { fontWeight: 700 }), {
+          Row(yield* row(block.header, { fontWeight: 700 }), {
             background: "tint",
             borderBottomWidth: 1,
             borderColor: "line",
           }),
         ],
-        block.rows.map((cells) =>
-          Row(row(cells, {}), { borderBottomWidth: 0.5, borderColor: "line" }),
+        yield* Effect.forEach(
+          block.rows,
+          Effect.fnUntraced(function* (cells) {
+            return Row(yield* row(cells, {}), { borderBottomWidth: 0.5, borderColor: "line" });
+          }),
         ),
         { margin, fontSize: 10 },
       );
     }
     case "blockquote":
-      return Stack(compileBlocks(block.children, images, 6), {
+      return Stack(yield* compileBlocks(block.children, context, 6), {
         borderLeftWidth: 2,
         borderColor: "line",
         padding: [2, 0, 2, 10],
@@ -1148,15 +1200,18 @@ const compileBlock = (block: MarkdownBlock, images: Images, gap: number): Compos
       const inner = block.tight ? 2 : 6;
       const tasks = block.items.every((item) => item.checked !== undefined);
       return List(
-        block.items.map((item) => {
-          const body = Stack(compileBlocks(item.children, images, inner), {
-            grow: 1,
-            shrink: 1,
-          });
-          return item.checked === undefined
-            ? body
-            : Row([checkbox(item.checked), body], { gap: 6, align: "start" });
-        }),
+        yield* Effect.forEach(
+          block.items,
+          Effect.fnUntraced(function* (item) {
+            const body = Stack(yield* compileBlocks(item.children, context, inner), {
+              grow: 1,
+              shrink: 1,
+            });
+            return item.checked === undefined
+              ? body
+              : Row([checkbox(item.checked), body], { gap: 6, align: "start" });
+          }),
+        ),
         {
           marker: tasks ? "none" : block.ordered ? "decimal" : "disc",
           ...(block.ordered ? { start: block.start } : {}),
@@ -1165,15 +1220,17 @@ const compileBlock = (block: MarkdownBlock, images: Images, gap: number): Compos
       );
     }
   }
-};
+});
 
 export const markdownNodes = Effect.fn("markdownNodes")(function* (
   source: string,
   options: MarkdownComposeOptions = {},
 ) {
   const document = parseMarkdown(source);
-  const sources = [...collectImages(document.children, new Set())];
-  const images = new Map(yield* Effect.forEach(sources, (image) => imageBytes(image, options)));
-  const nodes: ReadonlyArray<ComposeNode> = compileBlocks(document.children, images, 10);
+  const nodes: ReadonlyArray<ComposeNode> = yield* compileBlocks(
+    document.children,
+    { options, images: new Map(), headings: new Map() },
+    10,
+  );
   return nodes;
 });

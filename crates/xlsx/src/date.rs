@@ -8,10 +8,20 @@ pub(super) enum Epoch {
 
 pub(super) fn custom_date(code: &str) -> bool {
     let mut chars = code.chars();
+    let mut date = false;
     while let Some(ch) = chars.next() {
         match ch {
             '"' | '[' => {
                 let end = if ch == '[' { ']' } else { '"' };
+                let start = chars.as_str();
+                if ch == '['
+                    && let Some((token, _)) = start.split_once(']')
+                    && ["h", "hh", "m", "mm", "s", "ss"]
+                        .iter()
+                        .any(|item| token.eq_ignore_ascii_case(item))
+                {
+                    return false;
+                }
                 for part in chars.by_ref() {
                     if part == end {
                         break;
@@ -21,11 +31,42 @@ pub(super) fn custom_date(code: &str) -> bool {
             '\\' | '_' | '*' => {
                 let _escaped = chars.next();
             }
-            'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' => return true,
+            'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' => date = true,
             _ => {}
         }
     }
-    false
+    date
+}
+
+pub(super) fn leap_day_serial(value: &str) -> Option<String> {
+    let tail = value.strip_prefix("1900-02-29")?;
+    if tail.is_empty() {
+        return Some(String::from("60"));
+    }
+    let time = tail.strip_prefix('T')?;
+    let mut parts = time.split(':');
+    let mut component = |limit| {
+        let part = parts.next()?;
+        if part.len() != 2 || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<u64>().ok().filter(|&number| number < limit)
+    };
+    let seconds = component(24)?
+        .checked_mul(3600)?
+        .checked_add(component(60)?.checked_mul(60)?)?
+        .checked_add(component(60)?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let fraction = seconds.checked_mul(1_000_000_000)?.div_euclid(86400);
+    let serial = format!("60.{fraction:09}");
+    Some(
+        serial
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned(),
+    )
 }
 
 fn serial_parts(raw: &str) -> Option<(u32, u32)> {

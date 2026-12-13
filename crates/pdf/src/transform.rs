@@ -172,8 +172,8 @@ struct OutlineNode {
     title: Object,
 }
 
-struct ExplicitDest {
-    page: u32,
+pub(crate) struct ExplicitDest {
+    pub(crate) page: u32,
     tail: Vec<Object>,
 }
 
@@ -794,7 +794,10 @@ fn explicit_destination(document: &Document<'_>, object: &Object) -> Outcome<Opt
     destination_array(document, &resolved)
 }
 
-fn destination_array(document: &Document<'_>, object: &Object) -> Outcome<Option<ExplicitDest>> {
+pub(crate) fn destination_array(
+    document: &Document<'_>,
+    object: &Object,
+) -> Outcome<Option<ExplicitDest>> {
     let resolved = document.follow(object)?;
     let destination = resolved
         .as_dict()
@@ -2459,6 +2462,41 @@ mod tests {
         let page = &reopened.selected_pages(None).expect("pages")[0];
         assert!(page.dict.get(b"Resources").is_some());
         assert!(page.dict.get(b"MediaBox").is_some());
+    }
+
+    #[test]
+    fn page_selection_prunes_both_destination_catalogs() {
+        let bytes = build(&[
+            (1, "<< /Type /Catalog /Pages 2 0 R /Dests << /Stay [3 0 R /Fit] /Gone 7 0 R >> /Names 5 0 R >>".to_owned()),
+            (2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned()),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned()),
+            (4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned()),
+            (5, "<< /Dests << /Kids [6 0 R] >> /EmbeddedFiles << /Names [] >> >>".to_owned()),
+            (6, "<< /Names [(drop) 7 0 R (keep) << /D [3 0 R /XYZ 0 700 0] >>] /Limits [(drop) (keep)] >>".to_owned()),
+            (7, "<< /D [4 0 R /XYZ 0 700 0] >>".to_owned()),
+        ]);
+        for step in [
+            Step::Select {
+                ranges: vec![range(0, 0)],
+            },
+            Step::Delete {
+                ranges: vec![range(1, 1)],
+            },
+        ] {
+            let output = transform(&bytes, &[step], &Options::default(), &Limits::default())
+                .expect("transform");
+            let doc = Document::open(&output, &Limits::default()).expect("open");
+            for name in [b"Stay", b"keep"] {
+                assert!(
+                    super::named_destination(&doc, name)
+                        .expect("resolve")
+                        .is_some()
+                );
+            }
+            let raw = String::from_utf8_lossy(&output);
+            assert!(raw.contains("/EmbeddedFiles"));
+            assert!(!raw.contains("Gone") && !raw.contains("drop") && !raw.contains("null /XYZ"));
+        }
     }
 
     #[test]

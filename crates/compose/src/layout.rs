@@ -89,6 +89,7 @@ struct BookContext<'layout, 'faces, 'data> {
     background: Option<Block<'faces>>,
     book: &'faces BookMaster<'faces>,
     bottom: f64,
+    first: Option<&'layout Frame<'faces>>,
     footer: Block<'faces>,
     header_height: f64,
     layout: &'layout Layout<'faces, 'data>,
@@ -161,6 +162,13 @@ impl<'faces> PageEmitter<'_, 'faces, '_, '_> {
                 assemble_page(body, origin, frame, self.size)
             }
             Assembler::Book(ctx) => {
+                if index == 0
+                    && let Some(frame) = ctx.first
+                {
+                    return self
+                        .target
+                        .push(assemble_page(body, origin, frame, self.size));
+                }
                 let is_recto = (current_page & 1) == 1;
                 let left = match (ctx.book.binding, is_recto) {
                     (Binding::Left, true) | (Binding::Right, false) => ctx.book.inside,
@@ -1274,7 +1282,7 @@ impl<'faces> Layout<'faces, '_> {
         &self,
         section: &'doc Section<'doc>,
         background: Option<&'doc Node<'doc>>,
-        header: &'doc Node<'doc>,
+        header: Option<&'doc Node<'doc>>,
         footer: &'doc Node<'doc>,
         margins: [f64; 4],
     ) -> Outcome<Frame<'doc>> {
@@ -1285,7 +1293,10 @@ impl<'faces> Layout<'faces, '_> {
         if width <= 0.0_f64 || available <= 0.0_f64 {
             return Err(Failure::request("Page margins exceed the page size"));
         }
-        let band = self.block(header, width, available, BlockWidth::Styled, None)?;
+        let band = match header {
+            Some(node) => self.block(node, width, available, BlockWidth::Styled, None)?,
+            None => Block::default(),
+        };
         let tail = self.block(footer, width, available, BlockWidth::Styled, None)?;
         let capacity = available - band.height - tail.height;
         if capacity <= 0.0_f64 {
@@ -1417,7 +1428,7 @@ impl<'faces> Layout<'faces, '_> {
             return self.frame(
                 section,
                 section.background.as_ref(),
-                &section.header,
+                Some(&section.header),
                 &section.footer,
                 section.margins,
             );
@@ -1425,7 +1436,7 @@ impl<'faces> Layout<'faces, '_> {
         self.frame(
             section,
             spec.background.as_ref().or(section.background.as_ref()),
-            spec.header.as_ref().unwrap_or(&section.header),
+            Some(spec.header.as_ref().unwrap_or(&section.header)),
             spec.footer.as_ref().unwrap_or(&section.footer),
             spec.margins.unwrap_or(section.margins),
         )
@@ -1756,7 +1767,33 @@ impl<'faces> Layout<'faces, '_> {
             .as_ref()
             .map(|node| self.block(node, page_width, page_height, BlockWidth::Styled, None))
             .transpose()?;
-        let notes = self.note_blocks(self.notes, width)?;
+        let first = if let Some(spec) = &section.first {
+            let recto = state.page_number & 1 == 1;
+            let (left, right) = if (book.binding == Binding::Left) == recto {
+                (book.inside, book.outside)
+            } else {
+                (book.outside, book.inside)
+            };
+            let header = spec.header.as_ref().or_else(|| {
+                (!book.suppress_opener_header).then_some(if recto {
+                    recto_node
+                } else {
+                    verso_node
+                })
+            });
+            Some(self.frame(
+                section,
+                spec.background.as_ref().or(section.background.as_ref()),
+                header,
+                spec.footer.as_ref().unwrap_or(&section.footer),
+                spec.margins.unwrap_or([top, right, bottom, left]),
+            )?)
+        } else {
+            None
+        };
+        let first_width = first.as_ref().map_or(width, |frame| frame.width);
+        let first_capacity = first.as_ref().map_or(capacity, |frame| frame.capacity);
+        let notes = self.note_blocks(self.notes, first_width)?;
         let start_page = state.page_number;
         let mut emitter = PageEmitter {
             assembler: Assembler::Book(Box::new(BookContext {
@@ -1764,6 +1801,7 @@ impl<'faces> Layout<'faces, '_> {
                 background,
                 book,
                 bottom,
+                first: first.as_ref(),
                 footer,
                 header_height,
                 layout: self,
@@ -1779,8 +1817,24 @@ impl<'faces> Layout<'faces, '_> {
             state,
             target,
         };
-        let mut flow = Flow::stream(width, capacity, start_page, self.notes, notes, &mut emitter);
-        self.flow(&section.body, &mut flow)?;
+        let mut flow = Flow::stream(
+            first_width,
+            first_capacity,
+            start_page,
+            self.notes,
+            notes,
+            &mut emitter,
+        );
+        if let Some(frame) = &first {
+            flow.origin = [frame.left, frame.top + frame.header.height];
+            flow.full = capacity;
+            flow.rest_capacity = capacity;
+            flow.rest_width = width;
+            flow.switch_frame = true;
+            flow.variable_width = (first_width - width).abs() > 0.001_f64
+                || (first_capacity - capacity).abs() > 0.001_f64;
+        }
+        self.flow_body(&section.body, &mut flow)?;
         flow.next()
     }
 
@@ -1796,7 +1850,7 @@ impl<'faces> Layout<'faces, '_> {
             Some(_) => Some(self.frame(
                 section,
                 section.background.as_ref(),
-                &section.header,
+                Some(&section.header),
                 &section.footer,
                 section.margins,
             )?),
