@@ -2,6 +2,7 @@ import { Component, Renderer, View } from "effect/ui";
 import { Effect, Predicate, Schema, SchemaIssue } from "effect";
 import { composeDecoded, DocumentSchema } from "./compose.js";
 import type {
+  BookMaster,
   ComposeNode,
   ComposeOptions,
   DitherArt,
@@ -50,6 +51,13 @@ export class PdfElement<out Msg, out R = never, out Tag extends string = string>
 type Edges = NonNullable<Style["padding"]>;
 type PageSize = "A4" | "Letter" | readonly [number, number];
 
+export class RunningHeadElement<out Msg, out R = never> extends PdfVoid<Msg, R, "runningHead"> {
+  declare readonly "~With"?: RunningHeadElement<Msg, R | this["~Add"]>;
+  level(value: number): this {
+    return this.prop("level", value);
+  }
+}
+
 export class PageElement<out Msg, out R = never> extends PdfElement<Msg, R, "page"> {
   declare readonly "~With"?: PageElement<Msg, R | this["~Add"]>;
   size(value: PageSize): this {
@@ -60,6 +68,9 @@ export class PageElement<out Msg, out R = never> extends PdfElement<Msg, R, "pag
   }
   firstMargins(value: Edges): this {
     return this.prop("firstMargins", value);
+  }
+  book(value: BookMaster): this {
+    return this.prop("book", value);
   }
   printSafe(value: PrintSafe): this {
     return this.prop("printSafe", value);
@@ -328,6 +339,7 @@ export type Tags<Msg> = {
 } & {
   readonly [K in Void]: PdfVoid<Msg, never, K>;
 } & {
+  readonly runningHead: RunningHeadElement<Msg>;
   readonly page: View.Shorthand<PageElement<Msg>>;
   readonly link: View.Shorthand<LinkElement<Msg, never, "link">>;
   readonly span: View.Shorthand<LinkElement<Msg, never, "span">>;
@@ -389,6 +401,7 @@ const tags: Tags<never> = {
   softBreak: new PdfVoid("softBreak"),
   hyphen: new PdfVoid("hyphen"),
   pageBreak: new PdfVoid("pageBreak"),
+  runningHead: new RunningHeadElement("runningHead"),
   pageNumber: new PdfVoid("pageNumber"),
   totalPages: new PdfVoid("totalPages"),
   br: new PdfVoid("br"),
@@ -475,6 +488,14 @@ const inlines = (
       }
       if (node.tag === "hyphen") {
         out.push("\u00ad");
+        continue;
+      }
+      if (node.tag === "runningHead") {
+        out.push({
+          kind: "runningHead",
+          level: node.props.level ?? 1,
+          style: { ...style, ...record(node.props.style) },
+        });
         continue;
       }
       if (node.tag === "pageRef") {
@@ -751,6 +772,7 @@ const section = (
       body: stack(page.props.style, yield* lowerAll(body)),
       ...optional("background", bands.background),
       ...optional("printSafe", page.props.printSafe),
+      ...optional("book", page.props.book),
       ...(Object.keys(first).length === 0 ? {} : { firstPage: first }),
     };
   });

@@ -42,6 +42,7 @@ export type { ComposeErrorMessages, DitherMethod, Theme } from "./composition/co
 export {
   ComposeOptionsSchema,
   DocumentSchema,
+  BookMasterSchema,
   FirstPageSchema,
   PrintSafeSchema,
   LinkUri,
@@ -63,6 +64,7 @@ export type {
   ComposeNode,
   ComposeOptions,
   ComposePage,
+  BookMaster,
   FirstPage,
   PrintSafe,
   Gradient,
@@ -89,6 +91,7 @@ export const Page = (
   header: options.header ?? Stack([]),
   footer: options.footer ?? Stack([]),
   body: Stack(children),
+  ...(options.book === undefined ? {} : { book: options.book }),
   ...(options.background === undefined ? {} : { background: options.background }),
   ...(options.firstPage === undefined ? {} : { firstPage: options.firstPage }),
   ...(options.printSafe === undefined ? {} : { printSafe: options.printSafe }),
@@ -119,6 +122,11 @@ export const InlineLink = (text: string, href: string, style: TextStyle = {}): I
 });
 export const SoftBreak = (): Inline => ({ kind: "softBreak" });
 export const HardBreak = (): Inline => ({ kind: "hardBreak" });
+export const RunningHead = (level = 1, style: TextStyle = {}): Inline => ({
+  kind: "runningHead",
+  level,
+  style,
+});
 export const PageNumber = (style: TextStyle = {}): Inline => ({ kind: "pageNumber", style });
 export const TotalPages = (style: TextStyle = {}): Inline => ({ kind: "totalPages", style });
 

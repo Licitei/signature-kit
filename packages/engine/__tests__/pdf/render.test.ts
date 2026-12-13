@@ -37,6 +37,21 @@ const singlePage = (content: string, resources = "<< >>"): Uint8Array => {
 };
 
 layer(testLayer)("PdfCore.renderPages", (it) => {
+  it.effect("reports image substitutions and an interrupted content stream", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const [image] = yield* core.renderPages(
+        singlePage("q 10 0 0 10 0 0 cm BI /W 100000 /H 100000 /CS /G /BPC 8 /F /AHx ID 80> EI Q"),
+      );
+      expect(image?.diagnostics.substitutedImages).toBe(1);
+      const [broken] = yield* core.renderPages(singlePage("BT (unterminated"));
+      expect(broken?.diagnostics).toMatchObject({
+        truncated: true,
+        unsupportedFeatures: ["contentStream"],
+      });
+    }),
+  );
+
   it.effect("renders every corpus fixture into display lists", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;

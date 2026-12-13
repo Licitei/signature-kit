@@ -11,7 +11,13 @@ import {
 } from "@signature-kit/engine/document-validation";
 import { evidenceFetcherHttpLayer } from "@signature-kit/engine/evidence-fetcher";
 import { FetchHttpClient } from "effect/http";
-import { LocalRpcs, LocalError, LocalTelemetry, ToolsRpcs } from "@signature-kit/engine/rpc";
+import {
+  LocalRpcs,
+  LocalError,
+  LocalTelemetry,
+  ToolMethod,
+  ToolsRpcs,
+} from "@signature-kit/engine/rpc";
 import type { Handle } from "@signature-kit/engine/rpc";
 import { withQueueTiming } from "@signature-kit/engine/telemetry";
 import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages } from "./canvas.js";
@@ -68,6 +74,12 @@ const viewerHandlers = Effect.gen(function* () {
   const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
   const raster = withQueueTiming(yield* Semaphore.make(1), telemetry, "local.queue.raster");
   return {
+    PdfReadPage: pdf.readPage,
+    PdfMerge: pdf.merge,
+    PdfRedact: pdf.redact,
+    PdfSanitize: pdf.sanitize,
+    PdfDecrypt: pdf.decrypt,
+    PdfOptimizeToTarget: pdf.optimizeToTarget,
     PdfCompose: ({ document, options }) =>
       compose(document, options).pipe(
         Effect.mapError(
@@ -98,14 +110,18 @@ const viewerHandlers = Effect.gen(function* () {
           context.fillStyle = "#ffffff";
           context.fillRect(0, 0, width, height);
           const imageCache = yield* imageCaches.forDocument(input.handle);
-          yield* prepareDisplayListImages(list, imageCache).pipe(
+          const diagnostics = yield* prepareDisplayListImages(list, imageCache).pipe(
             Effect.flatMap((images) => paintDisplayList(context, list, images)),
             Effect.mapError(
               ({ code }) => new LocalError({ code: "pdfRenderFailed", pdfCode: code }),
             ),
           );
           return yield* Effect.try({
-            try: () => ({ ...viewport, bitmap: canvas.transferToImageBitmap() }),
+            try: () => ({
+              ...viewport,
+              diagnostics,
+              bitmap: canvas.transferToImageBitmap(),
+            }),
             catch: () => new LocalError({ code: "canvasUnavailable" }),
           });
         }).pipe(Effect.scoped),
@@ -146,5 +162,6 @@ export const localWorker = (options: LocalWorkerOptions = {}) =>
       options.createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0,
     ),
     documentImageCachesLayer,
+    ToolMethod.literals,
     composeBrowserLayer,
   );

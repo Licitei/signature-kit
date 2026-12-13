@@ -226,6 +226,7 @@ type SyntheticLayer = {
   readonly kernelH: number;
   readonly kernelW: number;
   readonly inputSlot: number;
+  readonly auxSlot?: number;
   readonly outputSlot: number;
   readonly weights: ReadonlyArray<number>;
   readonly scales: ReadonlyArray<number>;
@@ -237,9 +238,10 @@ const buildSyntheticSkvm = (
   inputH: number,
   detStride: number,
   layers: ReadonlyArray<SyntheticLayer>,
+  version = 1,
 ): Effect.Effect<Uint8Array, never, Digest.Digest> =>
   Effect.gen(function* () {
-    const tableEnd = 48 + layers.length * 48;
+    const tableEnd = 48 + layers.length * (version === 2 ? 64 : 48);
     const payloadStart = Math.ceil(tableEnd / 16) * 16;
     const payload: Array<number> = [];
     const descriptors: Array<number> = [];
@@ -282,11 +284,17 @@ const buildSyntheticSkvm = (
       pushU32(descriptors, bLen);
       pushU32(descriptors, layer.inputSlot);
       pushU32(descriptors, layer.outputSlot);
-      pushU32(descriptors, 0);
+      pushU32(descriptors, layer.auxSlot ?? 0);
+      if (version === 2) {
+        descriptors.push(0, 0, 0, 1);
+        pushF32(descriptors, 1);
+        pushF32(descriptors, 0);
+        pushU32(descriptors, 0);
+      }
     }
 
     const body: Array<number> = [0x53, 0x4b, 0x56, 0x4d];
-    pushU32(body, 1);
+    pushU32(body, version);
     pushU32(body, 1);
     pushU32(body, inputW);
     pushU32(body, inputH);
@@ -586,8 +594,25 @@ describe("@signature-kit/browser/vision", () => {
     }).pipe(Effect.provide(digestLayer)),
   );
 
+  it.effect("checks the supplied WASM backend before parsing model bytes in JavaScript", () =>
+    Effect.gen(function* () {
+      const wasmModule = yield* Effect.promise(() =>
+        WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)),
+      );
+      const failure = yield* Effect.service(VisionDetector).pipe(
+        Effect.provide(
+          visionDetectorBrowserLayer(new Uint8Array(0), {}, { wasmModule }).pipe(
+            Layer.provide(digestLayer),
+          ),
+        ),
+        Effect.flip,
+      );
+      expect(failure.code).toBe("vision.BACKEND_UNAVAILABLE");
+    }),
+  );
+
   it.effect(
-    "auto-selects wasm-cpu fallback when navigator.gpu is absent and feeds VisionPageResult into mergeVisionIntoPlacementContext + autoPlace",
+    "auto-selects js-cpu fallback when navigator.gpu is absent and feeds VisionPageResult into mergeVisionIntoPlacementContext + autoPlace",
     () =>
       Effect.gen(function* () {
         const modelBytes = yield* buildPlacementAwareMiniatureModel();
@@ -625,7 +650,7 @@ describe("@signature-kit/browser/vision", () => {
           Effect.provide(visionDetectorBrowserLayer(modelBytes).pipe(Layer.provide(digestLayer))),
         );
 
-        expect(pageResult.backend).toBe("wasm-cpu");
+        expect(pageResult.backend).toBe("js-cpu");
         expect(pageResult.orientation).toBe(0);
         expect(pageResult.orientationConfidence ?? 0).toBeGreaterThan(0.8);
         expect(pageResult.detections.some((d) => d.kind === "existingSignature")).toBe(true);
@@ -1125,3 +1150,34 @@ describe("@signature-kit/browser/vision", () => {
       }).pipe(Effect.provide(digestLayer)),
   );
 });
+
+it.effect("runs SKVM v2 bilinear upsampling with a lateral add and edge replication", () =>
+  Effect.gen(function* () {
+    const common = {
+      activation: 0,
+      stride: 0,
+      flags: 0,
+      inChannels: 3,
+      outChannels: 3,
+      kernelH: 0,
+      kernelW: 0,
+      weights: [],
+      scales: [],
+      bias: [],
+    };
+    const bytes = yield* buildSyntheticSkvm(
+      2,
+      1,
+      1,
+      [
+        { ...common, op: 6, inputSlot: 0, outputSlot: 1 },
+        { ...common, op: 10, inputSlot: 0, auxSlot: 1, outputSlot: 1 },
+      ],
+      2,
+    );
+    const model = yield* parseSkvmModel(bytes);
+    const result = yield* inferSkvmSlotChwCpu(model, 1, 2, Float32Array.of(0, 4, 0, 4, 0, 4), 1);
+    expect(result.shape).toEqual([3, 2, 4]);
+    expect(Array.from(result.data.slice(0, 8))).toEqual([0, 1, 7, 8, 0, 1, 7, 8]);
+  }).pipe(Effect.provide(digestLayer)),
+);

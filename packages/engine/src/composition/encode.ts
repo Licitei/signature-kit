@@ -46,6 +46,7 @@ const controls = [
   "totalPages",
   "pageRef",
   "leader",
+  "runningHead",
 ];
 const languages: Readonly<Record<Language, number>> = { "pt-BR": 1, "en-US": 2 };
 const numeric = {
@@ -438,9 +439,11 @@ class Encoder {
           ? value.text
           : value.kind === "pageRef"
             ? value.target
-            : value.kind === "leader"
-              ? (value.character ?? ".")
-              : "";
+            : value.kind === "runningHead"
+              ? String(value.level)
+              : value.kind === "leader"
+                ? (value.character ?? ".")
+                : "";
     if (bits !== 0 || rise !== 0 || note !== 0 || kind > 4 || text.includes("\u00ad")) {
       this.full = true;
     }
@@ -997,7 +1000,10 @@ export const encodeComposition = Effect.fn(function* (
         first.margins !== undefined);
     const guard = page.printSafe;
     wire.byte(
-      (page.background === undefined ? 0 : 1) | (hasFirst ? 2 : 0) | (guard === undefined ? 0 : 4),
+      (page.background === undefined ? 0 : 1) |
+        (hasFirst ? 2 : 0) |
+        (guard === undefined ? 0 : 4) |
+        (page.book === undefined ? 0 : 8),
     );
     if (page.background !== undefined) yield* encoder.node(page.background, {}, 0);
     if (first !== undefined && hasFirst) {
@@ -1016,6 +1022,21 @@ export const encodeComposition = Effect.fn(function* (
       wire.number(guard.edge ?? -14_400);
       wire.number(guard.coverage ?? -1);
       encoder.art = true;
+    }
+    const book = page.book;
+    if (book !== undefined) {
+      encoder.full = true;
+      wire.byte(book.binding === "right" ? 1 : 0);
+      wire.byte(book.pageBreak === "odd" ? 1 : book.pageBreak === "even" ? 2 : 0);
+      wire.number(book.inside);
+      wire.number(book.outside);
+      wire.byte(
+        (book.suppressOpenerHeader === true ? 1 : 0) |
+          (book.versoHeader === undefined ? 0 : 2) |
+          (book.rectoHeader === undefined ? 0 : 4),
+      );
+      if (book.versoHeader !== undefined) yield* encoder.node(book.versoHeader, {}, 0);
+      if (book.rectoHeader !== undefined) yield* encoder.node(book.rectoHeader, {}, 0);
     }
   }
   yield* extension(encoder, options.metadata ?? {}, options.attachments ?? []);

@@ -13,6 +13,12 @@ export type { LocalWorkerOptions } from "./local-worker-runtime.js";
 
 const unavailable = () => Effect.fail(new LocalError({ code: "operationUnavailable" }));
 const unavailableHandlers = {
+  PdfReadPage: unavailable,
+  PdfMerge: unavailable,
+  PdfRedact: unavailable,
+  PdfSanitize: unavailable,
+  PdfDecrypt: unavailable,
+  PdfOptimizeToTarget: unavailable,
   PdfCompose: unavailable,
   PdfOptimize: unavailable,
   PdfTransform: unavailable,

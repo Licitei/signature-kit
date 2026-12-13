@@ -3,7 +3,7 @@ import type { PdfCoreDisplayList } from "./tool-schemas.js";
 export type Matrix = readonly [number, number, number, number, number, number];
 
 export const displayListViewport = (
-  list: PdfCoreDisplayList,
+  list: Pick<PdfCoreDisplayList, "view" | "rotate" | "scale">,
   scale: number = list.scale,
 ): { readonly width: number; readonly height: number; readonly transform: Matrix } => {
   const [x0, y0, x1, y1] = list.view;

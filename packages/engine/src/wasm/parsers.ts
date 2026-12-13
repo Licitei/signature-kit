@@ -462,6 +462,9 @@ export const parsersLayer = <R>(
   Layer.effect(Parsers, Effect.flatMap(load, makeParsers));
 const compile = (bytes: Uint8Array) =>
   Effect.tryPromise({ try: () => WebAssembly.compile(new Uint8Array(bytes)), catch: loadFailed });
+export const parsersModuleLayer = (module: WebAssembly.Module) =>
+  parsersLayer(Effect.succeed(module));
+
 export const parsersBytesLayer = (bytes: Uint8Array) => parsersLayer(compile(bytes));
 const wasm = new URL("./parsers.wasm", import.meta.url);
 export const parsersFileLayer = parsersLayer(

@@ -1,6 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer, it } from "@effect/vitest";
-import { Parsers, parsersBytesLayer, parsersFileLayer } from "@signature-kit/engine/wasm/parsers";
+import {
+  Parsers,
+  parsersBytesLayer,
+  parsersFileLayer,
+  parsersModuleLayer,
+} from "@signature-kit/engine/wasm/parsers";
 import { Effect, Layer } from "effect";
 import { readFile } from "node:fs/promises";
 
@@ -15,7 +20,7 @@ it.effect("loads an independent parser module within the size budget", () =>
       readFile(new URL("../dist/wasm/parsers.wasm", import.meta.url)),
     );
     expect(wasm.byteLength).toBeLessThanOrEqual(280_000);
-    const module = new WebAssembly.Module(wasm);
+    const module = yield* Effect.promise(() => WebAssembly.compile(wasm));
     expect(WebAssembly.Module.imports(module)).toEqual([]);
     expect(
       WebAssembly.Module.exports(module)
@@ -27,6 +32,10 @@ it.effect("loads an independent parser module within the size budget", () =>
       Effect.provide(parsersBytesLayer(wasm)),
     );
     expect(csv.headers).toEqual(["one", "two"]);
+    const precompiled = yield* Parsers.use((service) => service.parseCsv(bytes("one,two"))).pipe(
+      Effect.provide(parsersModuleLayer(module)),
+    );
+    expect(precompiled).toEqual(csv);
     const error = yield* Effect.flip(
       Effect.service(Parsers).pipe(Effect.provide(parsersBytesLayer(bytes("invalid")))),
     );

@@ -1,7 +1,8 @@
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
 import { paintPage } from "@signature-kit/browser/viewer";
 import { LocalError } from "@signature-kit/engine/rpc";
-import type { Handle, PdfViewport } from "@signature-kit/engine/rpc";
+import type { PageView } from "./state.js";
+import type { Handle } from "@signature-kit/engine/rpc";
 import { Context, Effect, Layer, Option, Ref } from "effect";
 
 const createWorker = () =>
@@ -21,7 +22,7 @@ export class SignerEngine extends Context.Service<
       group: string,
       handle: Handle,
       pageIndex: number,
-    ) => Effect.Effect<{ readonly image: string; readonly viewport: PdfViewport }, LocalError>;
+    ) => Effect.Effect<PageView, LocalError>;
     readonly stageCertificate: (file: File) => Effect.Effect<void>;
     readonly certificate: Effect.Effect<Option.Option<File>>;
     readonly stageLogo: (logo: Option.Option<Uint8Array>) => Effect.Effect<void>;
@@ -75,7 +76,12 @@ export class SignerEngine extends Context.Service<
                 try: () => canvas.convertToBlob({ type: "image/png" }),
                 catch: () => new LocalError({ code: "canvasUnavailable" }),
               });
-              return { image: yield* objectUrl(group, blob), viewport };
+              const { truncated, substitutedImages, unsupportedFeatures } = viewport.diagnostics;
+              return {
+                image: yield* objectUrl(group, blob),
+                viewport,
+                incomplete: truncated || substitutedImages > 0 || unsupportedFeatures.length > 0,
+              };
             }),
           ),
         stageCertificate: (file) => Ref.set(certificate, Option.some(file)),

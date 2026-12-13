@@ -16,6 +16,7 @@ import {
   webCryptoLayer,
 } from "../../src/engine.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../../src/pdf-signatures.js";
+import { compose, Document, Page, Text, PageBreak, RunningHead } from "../../dist/compose.js";
 import { composeView } from "../../dist/pdf-ui.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
@@ -128,4 +129,83 @@ it.effect.skipIf(!available)("signs the composed edital in its empty signature f
     const signed = yield* documents.read(receipt.signedRevision);
     yield* verifyIndependently(signed, 1);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("mirrors book margins and changes running heads after the opener", () =>
+  Effect.gen(function* () {
+    const core = yield* PdfCore;
+    const pdf = yield* compose(
+      Document(
+        Page(
+          [
+            { kind: "mark", style: {}, level: 1, id: "chapter", title: "Orbits" },
+            Text("First"),
+            PageBreak(),
+            Text("Second"),
+            PageBreak(),
+            Text("Third"),
+          ],
+          {
+            book: {
+              inside: 72,
+              outside: 28,
+              binding: "left",
+              suppressOpenerHeader: true,
+              rectoHeader: Text(["Odd ", RunningHead()]),
+              versoHeader: Text(["Even ", RunningHead()]),
+            },
+          },
+        ),
+      ),
+    );
+    const { text } = yield* core.inspect(pdf, { text: true, links: false, runs: true });
+    expect(text).toHaveLength(3);
+    expect(text[0]?.text).toBe("First");
+    expect(text[1]?.text).toContain("Even Orbits");
+    expect(text[2]?.text).toContain("Odd Orbits");
+    expect(text.map((page) => page.rects[0])).toEqual([72, 28, 72]);
+  }).pipe(Effect.provide(files)),
+);
+
+it.effect("keeps the associated XML and name tree on rotation and merge", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const xml = "<invoice>42</invoice>";
+      const source = yield* compose(Document(Page([Text("Invoice")])), {
+        attachments: [
+          {
+            name: "invoice.xml",
+            bytes: new TextEncoder().encode(xml),
+            mediaType: "application/xml",
+          },
+        ],
+      });
+      const rotated = yield* core.transform(source, [
+        { op: "rotate", degrees: 90, pages: [{ start: 0, end: 0 }] },
+      ]);
+      expect((yield* core.document(rotated)).pages[0]?.rotate).toBe(90);
+      const merged = yield* core.merge([
+        { pdf: rotated },
+        { pdf: yield* core.create({ pages: [{ width: 200, height: 300 }] }) },
+      ]);
+      const conflict = yield* Effect.flip(core.merge([{ pdf: source }, { pdf: rotated }]));
+      expect(conflict.code).toBe("pdfCore.UNSUPPORTED_FEATURE");
+      const tmp = yield* directory;
+      for (const bytes of [rotated, merged]) {
+        const raw = new TextDecoder().decode(bytes);
+        expect(raw).toContain("/AF ");
+        expect(raw).toContain("/EmbeddedFiles");
+        expect(raw).toContain("/Names");
+        if (available) {
+          const file = join(tmp, "invoice.pdf");
+          const output = join(tmp, "invoice.xml");
+          yield* Effect.promise(() => writeFile(file, bytes));
+          yield* run("qpdf", ["--check", file]);
+          yield* run("pdfdetach", ["-savefile", "invoice.xml", "-o", output, file]);
+          expect(yield* Effect.promise(() => readFile(output, "utf8"))).toBe(xml);
+        }
+      }
+    }),
+  ).pipe(Effect.provide(files)),
 );

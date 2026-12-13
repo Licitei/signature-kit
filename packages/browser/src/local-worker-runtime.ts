@@ -19,6 +19,7 @@ import {
   BatchConfigSchema,
   LocalError,
   SigningRpcs,
+  type ToolMethod,
   LocalTelemetry,
   PROTOCOL_VERSION,
 } from "@signature-kit/engine/rpc-signing";
@@ -33,63 +34,70 @@ import type { SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core
 import { batchDatabase, indexedDbBatchStorageLayer } from "./batch-storage.js";
 import { SigningPoolSizeSchema, signingPoolLayer } from "./signing-pool.js";
 
-const signingHandlersLayer = SigningRpcs.toLayer(
-  Effect.gen(function* () {
-    const { instanceId } = yield* LocalRuntime;
-    const documents = yield* Documents;
-    const a1 = yield* A1Sessions;
-    const pdf = yield* PdfEngine;
-    const signatures = yield* PdfSignatures;
-    const batches = yield* Batches;
-    const pool = Option.getOrUndefined(yield* Effect.serviceOption(SignaturePool));
-    const telemetry = Option.getOrUndefined(yield* Effect.serviceOption(LocalTelemetry));
-    return SigningRpcs.of({
-      Hello: Effect.fn("local.hello")(function* ({ version }) {
-        if (version !== PROTOCOL_VERSION)
-          return yield* new LocalError({ code: "protocolMismatch" });
-        return { instanceId, version: PROTOCOL_VERSION, telemetry: telemetry !== undefined };
-      }),
-      Prewarm: () => signatures.prewarm.pipe(Effect.andThen(pool?.prewarm ?? Effect.void)),
-      DocumentsOpen: ({ bytes }) => documents.open(bytes, { transfer: true }),
-      DocumentsExport: ({ handle }) => documents.export(handle),
-      DocumentsExportZip: ({ entries, timestamp, defaultCompression, forceZip64 }) =>
-        documents.exportZip(entries, {
-          ...(timestamp === undefined ? {} : { timestamp }),
-          ...(defaultCompression === undefined ? {} : { defaultCompression }),
-          ...(forceZip64 === undefined ? {} : { forceZip64 }),
+const signingHandlersLayer = (capabilities: ReadonlyArray<ToolMethod>) =>
+  SigningRpcs.toLayer(
+    Effect.gen(function* () {
+      const { instanceId } = yield* LocalRuntime;
+      const documents = yield* Documents;
+      const a1 = yield* A1Sessions;
+      const pdf = yield* PdfEngine;
+      const signatures = yield* PdfSignatures;
+      const batches = yield* Batches;
+      const pool = Option.getOrUndefined(yield* Effect.serviceOption(SignaturePool));
+      const telemetry = Option.getOrUndefined(yield* Effect.serviceOption(LocalTelemetry));
+      return SigningRpcs.of({
+        Hello: Effect.fn("local.hello")(function* ({ version }) {
+          if (version !== PROTOCOL_VERSION)
+            return yield* new LocalError({ code: "protocolMismatch" });
+          return {
+            instanceId,
+            capabilities,
+            version: PROTOCOL_VERSION,
+            telemetry: telemetry !== undefined,
+          };
         }),
-      DocumentsDigest: ({ revision }) => documents.digest(revision),
-      DocumentsRelease: ({ handle }) => documents.release(handle),
-      PdfInspect: ({ handle }) => pdf.inspect(handle),
-      A1Open: a1.open,
-      A1Close: a1.close,
-      PdfSignatureFields: ({ revision }) => signatures.fields(revision),
-      PdfAddSignatureFields: ({ revision, fields }) => signatures.addFields(revision, fields),
-      PdfPlacementContext: ({ revision, pageIndexes }) =>
-        signatures.placementContext(revision, pageIndexes),
-      PdfAddValidationData: ({ revision, evidence }) =>
-        signatures.addValidationData(revision, evidence),
-      PdfPrepareDocumentTimestamp: ({ revision }) => signatures.prepareDocumentTimestamp(revision),
-      PdfAddDocumentTimestamp: ({ revision, token }) =>
-        signatures.addDocumentTimestamp(revision, token),
-      PdfStampFacts: ({ session }) => signatures.stampFacts(session),
-      PdfPrepare: ({ revision, options }) => signatures.prepare(revision, options),
-      PdfConfirm: ({ preparationId }) => signatures.confirm(preparationId),
-      PdfRelease: ({ preparationId }) => signatures.release(preparationId),
-      BatchPrepare: batches.prepare,
-      BatchConfirm: ({ batchId, selection }) => batches.confirm(batchId, selection),
-      BatchCancel: ({ batchId }) => batches.cancel(batchId),
-      BatchRetry: ({ batchId, itemIds }) => batches.retry(batchId, itemIds),
-      BatchSnapshot: ({ batchId }) => batches.snapshot(batchId),
-      BatchEvents: ({ batchId }) => batches.events(batchId),
-      BatchRelease: ({ batchId }) => batches.release(batchId),
-      BatchDelete: ({ batchId }) => batches.delete(batchId),
-      TelemetryDrain: () =>
-        telemetry?.drain ??
-        Effect.succeed({ spans: [], bytes: 0, droppedSpans: 0, droppedAttributes: 0 }),
-    });
-  }),
-);
+        Prewarm: () => signatures.prewarm.pipe(Effect.andThen(pool?.prewarm ?? Effect.void)),
+        DocumentsOpen: ({ bytes }) => documents.open(bytes, { transfer: true }),
+        DocumentsExport: ({ handle }) => documents.export(handle),
+        DocumentsExportZip: ({ entries, timestamp, defaultCompression, forceZip64 }) =>
+          documents.exportZip(entries, {
+            ...(timestamp === undefined ? {} : { timestamp }),
+            ...(defaultCompression === undefined ? {} : { defaultCompression }),
+            ...(forceZip64 === undefined ? {} : { forceZip64 }),
+          }),
+        DocumentsDigest: ({ revision }) => documents.digest(revision),
+        DocumentsRelease: ({ handle }) => documents.release(handle),
+        PdfInspect: ({ handle }) => pdf.inspect(handle),
+        A1Open: a1.open,
+        A1Close: a1.close,
+        PdfSignatureFields: ({ revision }) => signatures.fields(revision),
+        PdfAddSignatureFields: ({ revision, fields }) => signatures.addFields(revision, fields),
+        PdfPlacementContext: ({ revision, pageIndexes }) =>
+          signatures.placementContext(revision, pageIndexes),
+        PdfAddValidationData: ({ revision, evidence }) =>
+          signatures.addValidationData(revision, evidence),
+        PdfPrepareDocumentTimestamp: ({ revision }) =>
+          signatures.prepareDocumentTimestamp(revision),
+        PdfAddDocumentTimestamp: ({ revision, token }) =>
+          signatures.addDocumentTimestamp(revision, token),
+        PdfStampFacts: ({ session }) => signatures.stampFacts(session),
+        PdfPrepare: ({ revision, options }) => signatures.prepare(revision, options),
+        PdfConfirm: ({ preparationId }) => signatures.confirm(preparationId),
+        PdfRelease: ({ preparationId }) => signatures.release(preparationId),
+        BatchPrepare: batches.prepare,
+        BatchConfirm: ({ batchId, selection }) => batches.confirm(batchId, selection),
+        BatchCancel: ({ batchId }) => batches.cancel(batchId),
+        BatchRetry: ({ batchId, itemIds }) => batches.retry(batchId, itemIds),
+        BatchSnapshot: ({ batchId }) => batches.snapshot(batchId),
+        BatchEvents: ({ batchId }) => batches.events(batchId),
+        BatchRelease: ({ batchId }) => batches.release(batchId),
+        BatchDelete: ({ batchId }) => batches.delete(batchId),
+        TelemetryDrain: () =>
+          telemetry?.drain ??
+          Effect.succeed({ spans: [], bytes: 0, droppedSpans: 0, droppedAttributes: 0 }),
+      });
+    }),
+  );
 
 const indexedDbWorkerLayer = Layer.effect(
   IndexedDb.IndexedDb,
@@ -128,6 +136,7 @@ export const localWorkerRuntime = <E, R, Services, Caches>(
   options: LocalWorkerOptions,
   moduleLoader: Layer.Layer<SigningPdfCore | SigningModuleLoader | Services>,
   documentCaches: Layer.Layer<Caches, never, Documents | Digest.Digest>,
+  capabilities: ReadonlyArray<ToolMethod> = [],
   composeLayer: Layer.Layer<
     ComposeRuntime,
     never,
@@ -152,7 +161,7 @@ export const localWorkerRuntime = <E, R, Services, Caches>(
         );
   return Layer.launch(
     server.pipe(
-      Layer.provide(signingHandlersLayer),
+      Layer.provide(signingHandlersLayer(capabilities)),
       Layer.provide(documentCaches),
       Layer.provide(batchesLayer(batchConfig)),
       Layer.provide(options.resumeBatches === true ? resumeLayer : Layer.empty),

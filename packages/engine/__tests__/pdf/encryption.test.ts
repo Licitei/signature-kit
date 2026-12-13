@@ -404,7 +404,11 @@ layer(testLayer)("PdfCore encrypted PDFs", (it) => {
       expect(signature?.unsignedPlaceholder).toBe(false);
       const contentsToken = input.toString("ascii", span.valueStart, span.valueEnd);
       expect(contentsToken.startsWith("<30")).toBe(true);
-      const rewritten = Buffer.from(yield* core.edit(input, [], { mode: "rewrite" }));
+      const refused = yield* Effect.flip(core.edit(input, []));
+      expect(refused.code).toBe(PdfCoreErrorCodeValue.signedPdf);
+      const rewritten = Buffer.from(
+        yield* core.edit(input, [], { mode: "rewrite", invalidateSignatures: true }),
+      );
       expect(rewritten.includes(`/Contents ${contentsToken}`)).toBe(true);
       expect(rewritten.includes("/Encrypt")).toBe(false);
     }),

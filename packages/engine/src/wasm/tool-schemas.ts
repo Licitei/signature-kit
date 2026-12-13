@@ -112,7 +112,15 @@ export type PdfCoreTable = (typeof PdfCoreTableSchema)["Type"];
 export const PdfCoreTablesSchema = Schema.Array(PdfCoreTableSchema);
 export type PdfCoreTables = (typeof PdfCoreTablesSchema)["Type"];
 
+export const RenderDiagnosticsSchema = Schema.Struct({
+  truncated: Schema.Boolean,
+  substitutedImages: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  unsupportedFeatures: Schema.Array(Schema.String),
+});
+export type RenderDiagnostics = typeof RenderDiagnosticsSchema.Type;
+
 export const PdfCoreDisplayListSchema = Schema.Struct({
+  diagnostics: RenderDiagnosticsSchema,
   pageIndex: pageIndexSchema,
   view: PdfCoreBoxSchema,
   rotate: Schema.Int,
@@ -616,6 +624,7 @@ export const PdfCoreWriteModeSchema = Schema.Literals(["auto", "incremental", "r
 export type PdfCoreWriteMode = (typeof PdfCoreWriteModeSchema)["Type"];
 
 export const PdfCoreEditOptionsSchema = Schema.Struct({
+  ...rewriteOptions.fields,
   mode: Schema.optional(PdfCoreWriteModeSchema),
   objectStreams: Schema.optional(Schema.Boolean),
 });
@@ -633,6 +642,7 @@ export const PdfCoreMergeSourcesSchema = Schema.Array(PdfCoreMergeSourceSchema).
 export type PdfCoreMergeSources = (typeof PdfCoreMergeSourcesSchema)["Type"];
 
 export const PdfCoreMergeOptionsSchema = Schema.Struct({
+  ...rewriteOptions.fields,
   dropWidgets: Schema.optional(Schema.Boolean),
   objectStreams: Schema.optional(Schema.Boolean),
 });

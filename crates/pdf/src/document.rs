@@ -2,6 +2,7 @@ use crate::num::{f64_to_i64, f64_to_usize, sort_total, widen};
 use crate::syntax::is_whitespace;
 use crate::text::Session;
 use crate::text::{Capture, Reposition, extract_content};
+use crate::transform::link_page;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use core::cell::{Cell, Ref, RefCell};
@@ -652,11 +653,19 @@ impl<'data> Document<'data> {
 
     pub(crate) fn links(&self, pages: &[Page]) -> Outcome<Vec<LinkInfo>> {
         let mut links = Vec::new();
+        let mut destinations = HashMap::new();
+        for (index, page) in pages.iter().enumerate() {
+            if cfg!(feature = "tools")
+                && let Some(reference) = page.obj_ref
+            {
+                let _previous = destinations.insert(reference.number, index.saturating_add(1));
+            }
+        }
         for (index, page) in pages.iter().enumerate() {
             let Ok(page_index) = u32::try_from(index) else {
                 break;
             };
-            self.page_links(page, page_index, &mut links)?;
+            self.page_links_with_destinations(page, page_index, &mut links, &destinations)?;
         }
         Ok(links)
     }
@@ -1069,6 +1078,16 @@ impl<'data> Document<'data> {
         page_index: u32,
         links: &mut Vec<LinkInfo>,
     ) -> Outcome<()> {
+        self.page_links_with_destinations(page, page_index, links, &HashMap::new())
+    }
+
+    fn page_links_with_destinations(
+        &self,
+        page: &Page,
+        page_index: u32,
+        links: &mut Vec<LinkInfo>,
+        destinations: &HashMap<u32, usize>,
+    ) -> Outcome<()> {
         let Some(annots) = page.dict.get(b"Annots") else {
             return Ok(());
         };
@@ -1085,7 +1104,16 @@ impl<'data> Document<'data> {
             let Some(dict) = annotation.as_dict() else {
                 continue;
             };
-            let Some(uri_next) = self.link_uri(dict)? else {
+            let uri_next = if let Some(uri) = self.link_uri(dict)? {
+                uri
+            } else if cfg!(feature = "tools")
+                && !destinations.is_empty()
+                && name_is(dict, b"Subtype", b"Link")
+                && let Some(target) = lenient(link_page(self, dict))?.flatten()
+                && let Some(number) = destinations.get(&target)
+            {
+                format!("#page={number}")
+            } else {
                 continue;
             };
             let Some(rect) = dict.get(b"Rect") else {
@@ -3504,7 +3532,12 @@ mod tests {
         )
         .bytes;
         let result = inspect_all(&bytes).unwrap();
-        assert_eq!(result.links.len(), 2);
+        assert_eq!(
+            result.links.len(),
+            if cfg!(feature = "tools") { 3 } else { 2 }
+        );
+        #[cfg(feature = "tools")]
+        assert_eq!(result.links[2].uri, "#page=1");
         assert_eq!(
             result.links[0],
             LinkInfo {
@@ -3516,7 +3549,7 @@ mod tests {
         assert_eq!(result.links[1].uri, "http://\u{e9}");
         assert_exact(&result.links[1].rect, &[0.0_f64, 0.0_f64, 5.0_f64, 5.0_f64]);
         let indirect = build_classic(&link_objects("/Annots 10 0 R"), "", 0).bytes;
-        assert_eq!(inspect_all(&indirect).unwrap().links.len(), 2);
+        assert_eq!(inspect_all(&indirect).unwrap().links, result.links);
         let none = inspect(&indirect, &InspectOptions::default(), &Limits::default()).unwrap();
         assert_eq!(none.links, []);
     }

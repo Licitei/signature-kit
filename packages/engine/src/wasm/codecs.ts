@@ -861,6 +861,9 @@ export class Codecs extends Context.Service<Codecs, CodecsService>()(
   "@signature-kit/engine/Codecs",
 ) {}
 
+export const codecsModuleLayer = (module: WebAssembly.Module) =>
+  codecsLayer(Effect.succeed(module));
+
 export const codecsLayer = (
   load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
 ): Layer.Layer<Codecs> => Layer.effect(Codecs, makeCodecs(load));

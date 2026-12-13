@@ -3,12 +3,11 @@ use core::slice::from_ref;
 use std::collections::{HashMap, HashSet};
 
 use crate::document::{Document, Page};
-use crate::failure::{Failure, FailureCode, Outcome};
+use crate::failure::{Failure, Outcome};
 use crate::font_tables::{encode_win_ansi, win_ansi_unicode};
 use crate::inspection::Limits;
 use crate::num::f64_to_i64;
 use crate::object::{Dict, ObjRef, Object};
-use crate::revision::contains_signature;
 use crate::write::{self, rect_object, serialize};
 
 const DOCUMENT_OVERHEAD: u64 = 4_096;
@@ -270,7 +269,7 @@ pub fn transform(
 ) -> Outcome<Vec<u8>> {
     let document = Document::open(bytes, limits)?;
     let signatures = signature_policy(*options);
-    ensure_writable(&document, signatures)?;
+    write::ensure_writable(bytes, *options)?;
     let mut leaves = initial_leaves(&document)?;
     for step in steps {
         leaves = apply_step(&document, leaves, step, signatures)?;
@@ -297,7 +296,7 @@ pub fn split(
     limits: &Limits,
 ) -> Outcome<Vec<SplitDocument>> {
     let document = Document::open(bytes, limits)?;
-    ensure_writable(&document, signature_policy(*options))?;
+    write::ensure_writable(bytes, *options)?;
     let leaves = initial_leaves(&document)?;
     let groups = groups_for(&document, &leaves, plan)?;
     let budget = match plan {
@@ -333,7 +332,7 @@ pub fn split_by_max_bytes(
         return Err(Failure::request("maxChunkBytes must be at least 1"));
     }
     let document = Document::open(bytes, limits)?;
-    ensure_writable(&document, signature_policy(*options))?;
+    write::ensure_writable(bytes, *options)?;
     let leaves = initial_leaves(&document)?;
     let costs = page_costs(&document, &leaves)?;
     let mut chunks = Vec::new();
@@ -758,17 +757,6 @@ fn emit(document: &Document<'_>, leaves: &[Leaf]) -> Outcome<Vec<u8>> {
     write::assemble_document(document, &pages, &outline_pieces(document, &kept)?, &fields)
 }
 
-fn ensure_writable(document: &Document<'_>, signatures: Signatures) -> Outcome<()> {
-    if matches!(signatures, Signatures::Invalidate) || !contains_signature(document.bytes())? {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            FailureCode::SignedPdf,
-            "PDF contains signatures; pass invalidateSignatures to rewrite it",
-        ))
-    }
-}
-
 fn expand_ranges(len: usize, ranges: &[PageRange]) -> Outcome<Vec<usize>> {
     if ranges.is_empty() {
         return Err(Failure::request("page range list is empty"));
@@ -803,7 +791,17 @@ fn explicit_destination(document: &Document<'_>, object: &Object) -> Outcome<Opt
     if let Some(name) = resolved.as_string().map(<[u8]>::to_vec) {
         return named_destination(document, &name);
     }
-    let Some(items) = resolved.as_array() else {
+    destination_array(document, &resolved)
+}
+
+fn destination_array(document: &Document<'_>, object: &Object) -> Outcome<Option<ExplicitDest>> {
+    let resolved = document.follow(object)?;
+    let destination = resolved
+        .as_dict()
+        .and_then(|dict| dict.get(b"D"))
+        .map(|value| document.follow(value))
+        .transpose()?;
+    let Some(items) = destination.as_deref().unwrap_or(&resolved).as_array() else {
         return Ok(None);
     };
     let Some(first) = items.first() else {
@@ -1606,7 +1604,7 @@ fn named_destination(document: &Document<'_>, wanted: &[u8]) -> Outcome<Option<E
     if let Some(destinations) = dict.get(b"Dests") {
         let resolved = document.follow(destinations)?;
         if let Some(found) = resolved.as_dict().and_then(|map| map.get(wanted)) {
-            return explicit_destination(document, found);
+            return destination_array(document, found);
         }
     }
     let Some(names) = dict.get(b"Names") else {
@@ -1619,7 +1617,7 @@ fn named_destination(document: &Document<'_>, wanted: &[u8]) -> Outcome<Option<E
     let Some(found) = name_tree_get(document, tree, wanted, 0)? else {
         return Ok(None);
     };
-    explicit_destination(document, &found)
+    destination_array(document, &found)
 }
 
 fn neighbour_media(leaves: &[Leaf], index: usize) -> Outcome<[f64; 4]> {
@@ -1699,6 +1697,15 @@ fn outline_items(
         current = dict.get(b"Next").cloned();
     }
     Ok(nodes)
+}
+
+pub(crate) fn link_page(document: &Document<'_>, dict: &Dict) -> Outcome<Option<u32>> {
+    let destination = if let Some(dest) = dict.get(b"Dest") {
+        explicit_destination(document, dest)?
+    } else {
+        action_destination(document, dict)?
+    };
+    Ok(destination.map(|dest| dest.page))
 }
 
 fn action_destination(document: &Document<'_>, dict: &Dict) -> Outcome<Option<ExplicitDest>> {

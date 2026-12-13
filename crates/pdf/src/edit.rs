@@ -20,7 +20,8 @@ use crate::object::{Dict, ObjRef, Object, Stream};
 use crate::png::{self, Image};
 use crate::revision::{DocumentRevisions, revision_complete};
 use crate::syntax::{Grammar, Parser, skip_whitespace_at};
-use crate::write::{Body, Changes, Packing, incremental, rewrite};
+use crate::transform::Options;
+use crate::write::{Body, Changes, Packing, ensure_writable, incremental, rewrite};
 
 const EDIT_MAGIC: u32 = 0x4445_4450;
 const EDIT_VERSION: u32 = 1;
@@ -28,6 +29,7 @@ const MODE_MASK: u32 = 3;
 const MODE_INCREMENTAL: u32 = 1;
 const MODE_REWRITE: u32 = 2;
 const FLAG_OBJECT_STREAMS: u32 = 4;
+const FLAG_INVALIDATE_SIGNATURES: u32 = 8;
 const OP_SET_OBJECT: u32 = 1;
 const OP_SET_STREAM: u32 = 2;
 const OP_DICT_SET: u32 = 3;
@@ -811,12 +813,16 @@ pub fn edit(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
         Packing::ObjectStreams
     };
     let intact = !document.is_encrypted() && intact_xref(&document, document.bytes());
-    match mode {
-        MODE_INCREMENTAL => incremental(&document, &store.changed),
-        MODE_REWRITE => rewrite(&document, &store.changed, layout),
-        _ if intact && layout == Packing::Classic => incremental(&document, &store.changed),
-        _ => rewrite(&document, &store.changed, layout),
+    if mode == MODE_INCREMENTAL || (mode != MODE_REWRITE && intact && layout == Packing::Classic) {
+        return incremental(&document, &store.changed);
     }
+    ensure_writable(
+        pdf,
+        Options {
+            invalidate_signatures: flags & FLAG_INVALIDATE_SIGNATURES != 0,
+        },
+    )?;
+    rewrite(&document, &store.changed, layout)
 }
 
 #[expect(
@@ -2089,6 +2095,7 @@ mod tests {
             &[Some(vec![0]), None],
             Widgets::Drop,
             Packing::Classic,
+            &Options::default(),
             &limits(),
         )
         .unwrap();
@@ -2124,6 +2131,7 @@ mod tests {
             &[Some(vec![1])],
             Widgets::Keep,
             Packing::ObjectStreams,
+            &Options::default(),
             &limits(),
         )
         .unwrap();
