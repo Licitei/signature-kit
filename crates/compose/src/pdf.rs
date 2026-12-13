@@ -12,6 +12,8 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
+#[cfg(feature = "typography")]
+use crate::archive;
 use crate::catalog::{self, Destination, Hit};
 use crate::dither::Art;
 #[cfg(feature = "art")]
@@ -26,6 +28,8 @@ use crate::layout::{Area, Decoration, Item, NO_COLOR, Page, Paint};
 #[cfg(feature = "art")]
 use crate::mosaic::Sheet;
 use crate::photo::{Index as PhotoIndex, Painter};
+#[cfg(feature = "typography")]
+use crate::spec::Conformance;
 use crate::spec::{
     Anchor, Document, Field, FieldKind, LANGUAGE_ENGLISH, LANGUAGE_PORTUGUESE, PathCommand,
     TextStyle, link_allowed,
@@ -56,6 +60,8 @@ pub(crate) struct Emitter<'data> {
 #[derive(Debug)]
 struct Writer<'data> {
     adjustments: HashMap<u64, String>,
+    #[cfg(feature = "typography")]
+    archival: bool,
     #[cfg(feature = "art")]
     artwork: String,
     compressor: ZlibCompressor,
@@ -138,7 +144,7 @@ impl<'data> Emitter<'data> {
             self.writer.pdf.set(
                 annotation,
                 format!(
-                    "<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /Dest {destination} >>"
+                    "<< /Type /Annot /Subtype /Link /F 4 /Rect {rect} /Border [0 0 0] /Dest {destination} >>"
                 ),
             );
         }
@@ -188,16 +194,28 @@ impl<'data> Emitter<'data> {
             &self.writer.destinations,
             &document.extension.attachments,
         )?;
+        #[cfg(feature = "typography")]
+        let archive = if self.writer.archival {
+            archive::catalog_entries(&mut self.writer.pdf, document)
+        } else {
+            String::new()
+        };
         let catalog_body = catalog_dictionary(
             &self.writer,
             self.parent,
             outline,
             &names,
             &associated,
+            #[cfg(feature = "typography")]
+            &archive,
             document,
         );
         self.writer.pdf.set(self.root, catalog_body);
         let info = self.writer.pdf.add(information(document));
+        #[cfg(feature = "typography")]
+        if self.writer.archival {
+            return Ok(self.writer.pdf.finish_identified(self.root, info));
+        }
         Ok(self.writer.pdf.finish(self.root, info))
     }
 
@@ -239,6 +257,8 @@ impl<'data> Emitter<'data> {
             opacities: BTreeMap::new(),
             pages: Vec::new(),
             pdf,
+            #[cfg(feature = "typography")]
+            archival: document.extension.conformance == Conformance::PdfA3b,
             #[cfg(feature = "typography")]
             pending_links: Vec::new(),
             photos,
@@ -366,10 +386,31 @@ impl Writer<'_> {
         }
         let encoded = unicode_string(name);
         let rect = pdf_rect(page.height, area);
+        #[cfg(not(feature = "typography"))]
         let annotation = self.pdf.add(format!(
             "<< /Type /Annot /Subtype /Widget /FT /Sig /F 4 /T {encoded} /P {} 0 R /Rect {rect} >>",
             page.reference
         ));
+        #[cfg(feature = "typography")]
+        let annotation = {
+            let appearance = if self.archival {
+                let form = self.pdf.stream(
+                    &format!(
+                        "/Type /XObject /Subtype /Form /BBox [0 0 {} {}]",
+                        fixed(area.width, 4),
+                        fixed(area.height, 4)
+                    ),
+                    &[],
+                );
+                format!(" /AP << /N {form} 0 R >>")
+            } else {
+                String::new()
+            };
+            self.pdf.add(format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /F 4 /T {encoded} /P {} 0 R /Rect {rect}{appearance} >>",
+                page.reference
+            ))
+        };
         if self.fields.insert(String::from(name), annotation).is_some() {
             return Err(Failure::request("Signature field names must be unique"));
         }
@@ -1019,7 +1060,7 @@ impl Writer<'_> {
             if let Some(&target) = self.destinations.get(id) {
                 let destination = catalog::explicit(&self.pages, target);
                 return Ok(self.pdf.add(format!(
-                    "<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /Dest {destination} >>"
+                    "<< /Type /Annot /Subtype /Link /F 4 /Rect {rect} /Border [0 0 0] /Dest {destination} >>"
                 )));
             }
             let annotation = self.pdf.reserve();
@@ -1028,7 +1069,15 @@ impl Writer<'_> {
             return Ok(annotation);
         }
         let encoded = literal_bytes(uri);
-        Ok(self.pdf.add(format!("<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>")))
+        #[cfg(not(feature = "typography"))]
+        let annotation = format!(
+            "<< /Type /Annot /Subtype /Link /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>"
+        );
+        #[cfg(feature = "typography")]
+        let annotation = format!(
+            "<< /Type /Annot /Subtype /Link /F 4 /Rect {rect} /Border [0 0 0] /A << /S /URI /URI {encoded} >> >>"
+        );
+        Ok(self.pdf.add(annotation))
     }
 
     fn number(&self, page: PageContext, symbol: Symbol) -> Outcome<Option<String>> {
@@ -1726,6 +1775,7 @@ fn catalog_dictionary(
     outline: Option<u32>,
     names: &str,
     associated: &[u32],
+    #[cfg(feature = "typography")] archive: &str,
     document: &Document<'_>,
 ) -> String {
     let mut body =
@@ -1764,6 +1814,8 @@ fn catalog_dictionary(
     if !associated.is_empty() {
         let _written: FmtResult = write!(body, " /AF [{}]", references(associated));
     }
+    #[cfg(feature = "typography")]
+    body.push_str(archive);
     body.push_str(" >>");
     body
 }
@@ -2170,8 +2222,8 @@ mod tests {
     use crate::layout::{Area, Layout, NO_COLOR, Page};
     #[cfg(feature = "typography")]
     use crate::spec::{
-        Attachment, Available, Document, DropCap, Extension, FEATURE_LIGATURES, Field, FieldKind,
-        Lines, Mark, PageBreak,
+        Anchor, Attachment, Available, Conformance, Document, DropCap, Extension,
+        FEATURE_LIGATURES, Field, FieldKind, Lines, Mark, PageBreak, Relationship,
     };
     use crate::spec::{Hyphens, Kind, Node, Run, Section, Style, TextStyle, Wrap};
     use crate::text::FontMetrics;
@@ -2246,6 +2298,8 @@ mod tests {
             opacities: BTreeMap::new(),
             pages: vec![1, 2],
             pdf: Composition::default(),
+            #[cfg(feature = "typography")]
+            archival: false,
             #[cfg(feature = "typography")]
             pending_links: Vec::new(),
             photos: Painter::default(),
@@ -2648,11 +2702,12 @@ mod tests {
                     media_type: "text/csv",
                     modified: "D:20261207120000Z",
                     name: "planilha.csv",
+                    relationship: Relationship::Supplement,
                 }],
                 keywords: "edital, contrato",
                 language: "pt-BR",
-                notes: Vec::new(),
                 subject: "Contrato sint\u{e9}tico",
+                ..Extension::default()
             },
             fonts: vec![0],
             images: Vec::new(),
@@ -2747,7 +2802,6 @@ mod tests {
             "/DR << /Font << /F0",
             "/EmbeddedFiles << /Names [",
             "/Subtype /text#2Fcsv",
-            "/AFRelationship /Supplement",
             "/Lang (pt-BR)",
             "/DisplayDocTitle true",
             "/Subject <FEFF",
@@ -2756,6 +2810,118 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle}");
         }
+    }
+
+    #[cfg(feature = "typography")]
+    #[test]
+    fn pdfa_3b_adds_output_intent_xmp_identifier_and_associated_files() {
+        let face = face();
+        let faces = slice::from_ref(&face);
+        let document = Document {
+            extension: Extension {
+                attachments: vec![Attachment {
+                    bytes: b"<nfeProc/>",
+                    description: "NF-e",
+                    media_type: "application/xml",
+                    modified: "D:20261213093015Z",
+                    name: "nfe.xml",
+                    relationship: Relationship::Data,
+                }],
+                conformance: Conformance::PdfA3b,
+                keywords: "danfe, nf-e",
+                language: "pt-BR",
+                notes: Vec::new(),
+                subject: "Nota & fiscal",
+            },
+            fonts: vec![0],
+            images: Vec::new(),
+            links: Vec::new(),
+            metadata: ["DANFE <1>", "Licitei", "D:20261213093015Z"],
+            #[cfg(feature = "photo")]
+            photo_nodes: Vec::new(),
+            #[cfg(feature = "photo")]
+            photos: Vec::new(),
+            references: Vec::new(),
+            sections: vec![page_section(node(Kind::View(vec![
+                node(Kind::Text(vec![run("nota", 0, 0)])),
+                Node {
+                    kind: Kind::Anchor("assinatura", Anchor::SignatureField),
+                    style: Style {
+                        height: 40.0,
+                        ..style()
+                    },
+                },
+            ])))],
+        };
+        let metrics = [FontMetrics::new(&face)];
+        let layout = Layout {
+            fonts: &metrics,
+            hyphenator: Hyphenator::new(),
+            images: &[],
+            lines: RefCell::default(),
+            marks: Cell::new([""; 7]),
+            notes: &[],
+            photos: &[],
+        };
+        let pages: Vec<_> = document
+            .sections
+            .iter()
+            .flat_map(|section| layout.section(section).expect("layout"))
+            .collect();
+        let bytes = super::write(pages, faces, &[], Painter::default(), &document).expect("write");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.starts_with("%PDF-1.7\n%"));
+        for needle in [
+            "/OutputIntents [",
+            "/Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /RegistryName (http://www.color.org) /Info (sRGB IEC61966-2.1) /DestOutputProfile ",
+            "/Type /Metadata /Subtype /XML >>",
+            "<pdfaid:part>3</pdfaid:part>",
+            "<pdfaid:conformance>B</pdfaid:conformance>",
+            "<rdf:li xml:lang=\"x-default\">DANFE &lt;1&gt;</rdf:li>",
+            "<rdf:Seq><rdf:li>Licitei</rdf:li></rdf:Seq>",
+            "<rdf:li xml:lang=\"x-default\">Nota &amp; fiscal</rdf:li>",
+            "<pdf:Keywords>danfe, nf-e</pdf:Keywords>",
+            "<pdf:Producer>SignatureKit</pdf:Producer>",
+            "<xmp:CreatorTool>SignatureKit</xmp:CreatorTool>",
+            "<xmp:CreateDate>2026-12-13T09:30:15Z</xmp:CreateDate>",
+            "/AFRelationship /Data",
+            "/AF [",
+            "/FT /Sig /F 4",
+            "/AP << /N ",
+        ] {
+            assert!(text.contains(needle), "missing {needle}");
+        }
+        let metadata = text
+            .split("/Type /Metadata /Subtype /XML >>")
+            .nth(1)
+            .and_then(|tail| tail.split("endstream").next())
+            .expect("metadata stream");
+        assert!(metadata.contains("<?xpacket begin=\"\u{feff}\""));
+        assert!(!text.contains("/Type /Metadata /Subtype /XML /Filter"));
+        let trailer = text.rsplit("trailer").next().expect("trailer");
+        let identifier = trailer
+            .split("/ID [<")
+            .nth(1)
+            .and_then(|tail| tail.split('>').next())
+            .expect("trailer identifier");
+        assert_eq!(identifier.len(), 32);
+        assert!(identifier.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(trailer.matches(identifier).count(), 2, "{trailer}");
+        assert_eq!(
+            super::write(
+                document
+                    .sections
+                    .iter()
+                    .flat_map(|section| layout.section(section).expect("layout"))
+                    .collect(),
+                faces,
+                &[],
+                Painter::default(),
+                &document
+            )
+            .expect("write"),
+            bytes
+        );
     }
 
     #[cfg(feature = "typography")]

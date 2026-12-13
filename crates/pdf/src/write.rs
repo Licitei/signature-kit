@@ -13,6 +13,7 @@ use crate::syntax::{is_delimiter, is_whitespace};
 use crate::transform::Options;
 
 const HEADER: &[u8] = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n";
+const TRAILER_END: &[u8] = b">>\nstartxref\n";
 const OBJECTS_PER_STREAM: usize = 100;
 const REAL_SCALE: f64 = 10_000_000_000.0;
 const REAL_DIGITS: u64 = 10_000_000_000;
@@ -248,6 +249,32 @@ impl Composition {
         }
         written.xref(&trailer, None, XrefForm::Table, 0);
         written.out
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn finish_identified(self, root: u32, info: u32) -> Vec<u8> {
+        let mut out = self.finish(root, info);
+        let Some(at) = out
+            .windows(TRAILER_END.len())
+            .rposition(|window| window == TRAILER_END)
+        else {
+            return out;
+        };
+        let digest = fingerprint(out.get(..at).unwrap_or_default(), 0);
+        let mut identifier = b"/ID [".to_vec();
+        for _copy in 0..2_u8 {
+            identifier.push(b'<');
+            for &byte in &digest {
+                identifier.extend_from_slice(&hex_pair(byte));
+            }
+            identifier.push(b'>');
+        }
+        identifier.push(b']');
+        let tail = out.split_off(at);
+        out.extend_from_slice(&identifier);
+        out.extend_from_slice(&tail);
+        out
     }
 
     #[inline]

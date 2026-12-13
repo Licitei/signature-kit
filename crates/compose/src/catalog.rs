@@ -271,9 +271,10 @@ fn embed(pdf: &mut Composition, attachment: &Attachment<'_>) -> u32 {
         })
         .collect();
     let mut specification = format!(
-        "<< /Type /Filespec /F {} /UF {} /EF << /F {stream} 0 R /UF {stream} 0 R >> /AFRelationship /Supplement",
+        "<< /Type /Filespec /F {} /UF {} /EF << /F {stream} 0 R /UF {stream} 0 R >> /AFRelationship /{}",
         literal_bytes(&ascii),
-        unicode_string(attachment.name)
+        unicode_string(attachment.name),
+        attachment.relationship.name()
     );
     if !attachment.description.is_empty() {
         let _written: FmtResult = write!(

@@ -15,6 +15,7 @@ Os documentos usam componentes de `effect/ui`, que já vem com o pacote `effect`
 | `stipple` | Nuvem de pontos estocásticos que sai pelo canto da folha. | Meia-lua de pontos sedimentados. |
 | `bitmap` | Meia-lua de bitmap de uma cor sobre o nome em caixa alta. Aceita foto. | Meia-lua de retícula. |
 | `riso` | Dois discos de meio-tom sobrepostos em duas tintas, cortados pela borda. | Dois meios discos de meio-tom. |
+| `ascii` | O nome em caixa alta desenhado com caracteres monoespaçados, entre marcas de registro, sob um campo de caracteres que nasce da borda superior. | Campo de caracteres que se adensa até a borda inferior. |
 
 Os modelos que aceitam foto recebem `artwork`, uma imagem PNG ou JPEG do usuário, convertida para tons e pontilhada com as cores da marca. `chapada` aceita também `highlights`, uma máscara pintada na cor secundária. Sem foto, cada um gera a própria arte.
 
@@ -43,8 +44,10 @@ Cada modelo é um arquivo curto que só combina primitivos públicos de [`compos
 | Dither: `fade` com `center` (meia-lua) | `bitmap`, `chapada`, `scanline`, `stipple` |
 | Meios-tons (`halftoneDots`/`halftoneLines`) | `riso`, `scanline` |
 | Overprint `multiply` | `riso`, `stipple` |
+| Glyphs: rampa de caracteres (`characters`) com fonte `text` e gradiente `linear` | `ascii` |
+| `RegistrationMarks` | `ascii` |
 | `PixelGrid` + `noiseProfile` | `horizon` |
-| Título ajustado (`Poster`) | todos, menos `scanline` |
+| Título ajustado (`Poster`) | todos, menos `ascii` e `scanline` |
 | Folha e rodapé (`sheet`, `moon`, `Disc`, `Imprint`) | todos |
 
 Os demais são compostos apenas de texto e faixas:

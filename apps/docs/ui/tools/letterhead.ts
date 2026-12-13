@@ -205,6 +205,7 @@ const artDesigns: ReadonlyArray<{ readonly value: LetterheadDesign; readonly lab
   { value: "stipple", label: "Pontilhismo" },
   { value: "bitmap", label: "Bitmap monocor" },
   { value: "riso", label: "Risografia" },
+  { value: "ascii", label: "ASCII" },
 ];
 
 const designs: ReadonlyArray<{ readonly value: LetterheadDesign; readonly label: string }> = [

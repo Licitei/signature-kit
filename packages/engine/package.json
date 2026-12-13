@@ -190,6 +190,10 @@
       "types": "./dist/batch-storage.d.ts",
       "import": "./dist/batch-storage.js"
     },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "import": "./dist/markdown.js"
+    },
     "./rich-text": {
       "types": "./dist/rich-text.d.ts",
       "import": "./dist/rich-text.js"

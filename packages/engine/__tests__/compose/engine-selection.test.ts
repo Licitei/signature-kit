@@ -91,6 +91,7 @@ const typographic: ReadonlyArray<readonly [string, ComposeDocument, ComposeOptio
     { attachments: [{ name: "planilha.csv", bytes: new Uint8Array([49]), mediaType: "text/csv" }] },
   ],
   ["graphics", page({ kind: "code", symbology: "qr", data: "SK", style: {} }), undefined],
+  ["PDF/A-3b conformance", plain, { conformance: "pdfa-3b" }],
 ];
 
 const artistic: ReadonlyArray<readonly [string, ComposeDocument]> = [

@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "typography")]
+mod archive;
 #[cfg(feature = "art")]
 mod blue;
 mod catalog;

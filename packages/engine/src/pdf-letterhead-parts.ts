@@ -107,7 +107,9 @@ export const Address = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
   brand.address === undefined
     ? undefined
     : Note(h, { family: "Plex Sans", ...style }).children(
-        brand.address.replace(/(\d{5})-(\d{3})\b/g, "$1‑$2"),
+        brand.address
+          .replace(/\bCEP\s+(\d{5})-(\d{3})\b/g, "CEP\u00A0$1‑$2")
+          .replace(/(\d{5})-(\d{3})\b/g, "$1‑$2"),
       );
 
 export const Cnpj = <M>(h: H<M>, brand: Brand, style: Style = {}) =>

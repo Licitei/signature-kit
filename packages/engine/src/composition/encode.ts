@@ -17,6 +17,7 @@ import type {
   Style,
   TextStyle,
 } from "./schemas.js";
+import { AttachmentRelationship } from "./schemas.js";
 import { textOn } from "./colors.js";
 import { drawing, segments } from "./vector.js";
 import { color, noColor, Wire } from "./wire.js";
@@ -931,15 +932,19 @@ const extension = Effect.fnUntraced(function* (
   encoder: Encoder,
   metadata: NonNullable<ComposeOptions["metadata"]>,
   attachments: readonly ComposeAttachment[],
+  conformance: ComposeOptions["conformance"],
 ) {
   const extended =
     encoder.notes.length > 0 ||
     attachments.length > 0 ||
+    conformance !== undefined ||
     metadata.subject !== undefined ||
     metadata.keywords !== undefined ||
     metadata.language !== undefined;
   if (!extended) return;
-  if (encoder.notes.length > 0 || attachments.length > 0) encoder.full = true;
+  if (encoder.notes.length > 0 || attachments.length > 0 || conformance !== undefined) {
+    encoder.full = true;
+  }
   const { wire } = encoder;
   wire.bytes(utf8.encode("SKX1"));
   wire.text(metadata.subject ?? "");
@@ -955,8 +960,12 @@ const extension = Effect.fnUntraced(function* (
     wire.text(attachment.name);
     wire.text(attachment.mediaType);
     wire.text(attachment.description ?? "");
-    wire.text(attachment.modifiedAt ?? "");
+    wire.text(
+      attachment.modifiedAt ?? (conformance === undefined ? "" : (metadata.createdAt ?? "")),
+    );
+    wire.byte(AttachmentRelationship.literals.indexOf(attachment.relationship ?? "Supplement"));
   }
+  if (conformance === "pdfa-3b") wire.byte(1);
 });
 
 export const encodeComposition = Effect.fn(function* (
@@ -1039,7 +1048,7 @@ export const encodeComposition = Effect.fn(function* (
       if (book.rectoHeader !== undefined) yield* encoder.node(book.rectoHeader, {}, 0);
     }
   }
-  yield* extension(encoder, options.metadata ?? {}, options.attachments ?? []);
+  yield* extension(encoder, options.metadata ?? {}, options.attachments ?? [], options.conformance);
   if (encoder.images.length > 256) {
     return yield* new ComposeError({ code: "invalidDocument", reason: "Too many image assets" });
   }
