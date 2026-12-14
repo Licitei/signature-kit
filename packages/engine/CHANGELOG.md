@@ -1,3 +1,18 @@
+## @signature-kit/engine@2.0.0-rc.5 (rc)
+
+### Composition, signing and viewer improvements
+
+- Compose PDFs with typed styles, conditional style merging, inherited typography and column-based data tables.
+- Use custom A4 artwork for letterheads, browse bilingual letterhead and stamp catalogs, and check WCAG AA contrast.
+- Generate rubric marks from a preset or configuration in Node and the browser worker.
+- Navigate, rotate, zoom, search and validate PDFs with a disposable DOM viewer controller.
+
+### Node PDF signing, certificate serial numbers and target-size optimization in Promise APIs
+
+- `@signature-kit/engine/node` (`@signature-kit/engine/wasm/node`) now exports `signPdfNode` and `nodePdfSigningLayer` (`createPdfSignerClient` in `@signature-kit/engine/promise`) for complete PAdES PDF signing with configurable stamps and zero-PII events in plain Node/Bun apps without `effect`.
+- `A1SigningProfile` now includes `serialNumber` directly on `parseA1Node().profile` and `readA1Certificate().profile`.
+- `@signature-kit/browser/promise` `PdfDocument` now exposes `optimizeToTarget(targetMaxBytes, options)` backed by the worker's `optimizePdfToTarget` RPC.
+
 ## @signature-kit/engine@2.0.0-rc.4 (rc)
 
 ### Browser Promise client, worker tools, viewer and zero-PII events

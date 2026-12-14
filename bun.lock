@@ -74,7 +74,7 @@
     },
     "packages/browser": {
       "name": "@signature-kit/browser",
-      "version": "2.0.0-rc.3",
+      "version": "2.0.0-rc.4",
       "dependencies": {
         "@effect/platform-browser": "4.2.1",
         "@signature-kit/engine": "workspace:^",
@@ -97,7 +97,7 @@
     },
     "packages/engine": {
       "name": "@signature-kit/engine",
-      "version": "2.0.0-rc.4",
+      "version": "2.0.0-rc.5",
       "dependencies": {
         "effect": "4.2.1",
       },
