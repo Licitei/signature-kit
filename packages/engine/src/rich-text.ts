@@ -1,5 +1,17 @@
 import { Effect, Schema, SchemaIssue } from "effect";
-import { HardBreak, Image, List, Rule, Stack, Table, Text, Row } from "./compose.js";
+import {
+  Diagram,
+  HardBreak,
+  Image,
+  isSupportedDiagram,
+  List,
+  MathFormula,
+  Rule,
+  Stack,
+  Table,
+  Text,
+  Row,
+} from "./compose.js";
 import type { ComposeNode, Inline, ListMarker, Style, TextStyle } from "./compose.js";
 import { ComposeError } from "./composition/config.js";
 import { rasterImage } from "./composition/encode.js";
@@ -40,6 +52,8 @@ export const RichTextOptionsSchema = Schema.Struct({
   ),
   monoFamily: Schema.optional(Schema.NonEmptyString),
   images: Schema.optional(Schema.Record(Schema.String, Schema.Uint8Array)),
+  hyphens: Schema.optional(Schema.Literals(["auto", "manual"])),
+  onInvalidDiagram: Schema.optional(Schema.Literals(["error", "codeBlock"])),
 });
 export type RichTextOptions = typeof RichTextOptionsSchema.Type;
 
@@ -105,11 +119,23 @@ const markStyle = (marks: ReadonlyArray<RichTextMark>, mono: string) => {
   return { style, href };
 };
 
+const mentionName = (node: RichTextNode) => {
+  const label = attribute(node, "label");
+  if (typeof label === "string" && label.trim() !== "") return label.trim();
+  const id = attribute(node, "id");
+  return typeof id === "string" && id.trim() !== "" ? id.trim() : undefined;
+};
+
 const inlines = (nodes: ReadonlyArray<RichTextNode>, mono: string): Inline[] => {
   const out: Inline[] = [];
   for (const node of nodes) {
     if (node.type === "hardBreak") {
       out.push(HardBreak());
+      continue;
+    }
+    const mention = node.type === "mention" ? mentionName(node) : undefined;
+    if (mention !== undefined) {
+      out.push({ kind: "span", text: `@${mention}`, style: { color: "accent", fontWeight: 500 } });
       continue;
     }
     if (node.type === "text" && node.text !== undefined && node.text.length > 0) {
@@ -161,6 +187,7 @@ const block = (node: RichTextNode, context: Context): ComposeNode[] => {
           widowsOrphans: true,
           margin: [0, 0, spacing, 0],
           ...(align === undefined ? {} : { textAlign: align }),
+          ...(options.hyphens === undefined ? {} : { hyphens: options.hyphens }),
           ...(context.indent && options.textIndent !== undefined && options.textIndent > 0
             ? { textIndent: options.textIndent }
             : {}),
@@ -227,6 +254,14 @@ const block = (node: RichTextNode, context: Context): ComposeNode[] => {
       ];
     case "codeBlock": {
       const text = plain(node);
+      const language = attribute(node, "language");
+      const source = text.trim();
+      if (language === "mermaid" && source !== "") {
+        if (options.onInvalidDiagram !== "codeBlock" || isSupportedDiagram(source))
+          return [Diagram(source, { margin: [0, 0, spacing, 0] })];
+      }
+      if ((language === "math" || language === "latex") && source !== "")
+        return [MathFormula(source, { margin: [0, 0, spacing, 0] })];
       const short = text.split("\n").length <= 30;
       return [
         Text(text, {

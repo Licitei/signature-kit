@@ -146,6 +146,17 @@ const cms = await signDetachedCmsNode({ pfx, password: "changeit", content });
 assert.equal((await verifyDetachedCmsNode(content, cms)).valid, true);
 await assert.rejects(parseA1Node({ pfx, password: "errada" }), (error) =>
   formatSignatureKitError(error) === "Senha do certificado incorreta.");
+const events = [];
+const nodeEntry = await import("@signature-kit/engine/node");
+const { toByteBucket } = await import("@signature-kit/engine/events");
+const { isSignatureKitError } = await import("@signature-kit/engine/errors");
+await nodeEntry.extractTextNode(markdown, {}, { onEvent: (event) => events.push(event) });
+assert.equal(events[0]?.type, "parser.parsed");
+assert.equal(events[0]?.byteBucket, toByteBucket(markdown.byteLength));
+assert.ok(typeof (await import("@signature-kit/engine/parsers")).parsersFileLayer === "object");
+const core = await nodeEntry.loadPdfCoreNode();
+assert.equal(pdfHeader(await core.decryptPdf(markdown, "")), "%PDF-");
+await assert.rejects(core.decryptPdf(new Uint8Array([1, 2, 3]), ""), isSignatureKitError);
 console.log("ran Promise entry points without importing effect");
 `;
 

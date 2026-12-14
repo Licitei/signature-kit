@@ -656,6 +656,52 @@ it.live("keeps long-term evidence valid after the OCSP response expires", () =>
   ),
 );
 
+it.live("passes the caller's timeout to the transport and refetches a stale cached CRL", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fixture = yield* pki();
+      const pdf = yield* signed(fixture.p12);
+      const budgets: Array<number | undefined> = [];
+      const budgeted = Layer.effect(
+        EvidenceFetcher,
+        Effect.gen(function* () {
+          const http = yield* EvidenceFetcher;
+          return EvidenceFetcher.of({
+            ...http,
+            ocsp: (url, request, timeoutMillis) => {
+              budgets.push(timeoutMillis);
+              return http.ocsp(url, request, timeoutMillis);
+            },
+            crl: (url, timeoutMillis) => {
+              budgets.push(timeoutMillis);
+              return http.crl(url, timeoutMillis);
+            },
+          });
+        }),
+      );
+      const patient = {
+        mode: "online",
+        network: { hosts: ["127.0.0.1"], timeout: Duration.seconds(30) },
+      } satisfies ValidationOptions;
+      const crls = () => fixture.requests.filter(({ pathname }) => pathname === "/crl").length;
+      yield* Effect.gen(function* () {
+        fixture.state.crlOnly = true;
+        const viaCrl = yield* validateDocument(pdf, patient);
+        expect(viaCrl.signatures[0]?.revocation).toMatchObject({ status: "good", source: "crl" });
+        expect(crls()).toBe(1);
+        expect(budgets.length).toBeGreaterThan(0);
+        expect(budgets.every((budget) => budget === 30_000)).toBe(true);
+        yield* validateDocument(pdf, { ...patient, at: new Date(Date.now() + 2 * 86_400_000) });
+        expect(crls()).toBe(2);
+      }).pipe(
+        Effect.provide(
+          documentValidationLayer.pipe(Layer.provide([anchored(fixture.ca), budgeted])),
+        ),
+      );
+    }).pipe(Effect.provide(runtime)),
+  ),
+);
+
 it.live("discards bad OCSP signatures, falls back to CRL and rechecks cached OCSP validity", () =>
   Effect.scoped(
     Effect.gen(function* () {

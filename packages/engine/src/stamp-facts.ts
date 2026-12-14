@@ -65,15 +65,18 @@ export const stampText = (value: string): string =>
       (cpf) => maskDocument(cpf) ?? "",
     );
 
-const defaultZone = "America/Sao_Paulo";
-export const stampDateTime = (signedAt: Date, timeZone: StampTimeZone = defaultZone) =>
+export const DEFAULT_STAMP_TIME_ZONE = "America/Sao_Paulo";
+export const stampDateTime = (signedAt: Date, timeZone: StampTimeZone = DEFAULT_STAMP_TIME_ZONE) =>
   new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone }).format(
     signedAt,
   );
 
 export const stampType = { name: 9.4, detail: 6.4, leading: 1.24 };
 
-export const stampTime = (signedAt: Date, timeZone: StampTimeZone = defaultZone): string => {
+export const stampTime = (
+  signedAt: Date,
+  timeZone: StampTimeZone = DEFAULT_STAMP_TIME_ZONE,
+): string => {
   const parts = stampDateTime(signedAt, timeZone);
   const zone =
     new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" })

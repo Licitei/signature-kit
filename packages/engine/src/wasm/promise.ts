@@ -1,4 +1,4 @@
-import { Effect, Exit, Scope } from "effect";
+import { Effect, Exit, Redacted, Scope } from "effect";
 
 import { pdfCoreBrowserModule } from "./browser.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
@@ -26,8 +26,10 @@ export type PdfCorePromiseDocument = PromiseMethods<Omit<PdfCoreLazyDocument, "s
 };
 
 export type PdfCoreClient = PromiseMethods<
-  Omit<PdfCoreService, "openLazy" | "openSigningDocument" | "sha2">
+  Omit<PdfCoreService, "openLazy" | "openSigningDocument" | "sha2" | "decryptPdf">
 > & {
+  // [allow-string-secret: Promise callers pass plain strings; wrapped in Redacted before use]
+  readonly decryptPdf: (pdf: Uint8Array, password: string) => Promise<Uint8Array<ArrayBuffer>>;
   readonly openLazy: (
     source: PdfCorePromiseRangeSource,
     options?: PdfCoreLazyOptions,
@@ -105,7 +107,7 @@ const toClient = (core: PdfCoreService): PdfCoreClient => ({
   overlay: (...args) => run(core.overlay(...args)),
   redact: (...args) => run(core.redact(...args)),
   embedOcrTextLayer: (...args) => run(core.embedOcrTextLayer(...args)),
-  decryptPdf: (...args) => run(core.decryptPdf(...args)),
+  decryptPdf: (pdf, password) => run(core.decryptPdf(pdf, Redacted.make(password))),
   diffPdfs: (...args) => run(core.diffPdfs(...args)),
   sanitizePdf: (...args) => run(core.sanitizePdf(...args)),
   merge: (...args) => run(core.merge(...args)),

@@ -574,6 +574,28 @@ const importDiagnostics = (
     ]);
   });
 
+const versionDiagnostics = (
+  rootDirectory: string,
+  workspacePackage: WorkspacePackage,
+): readonly WorkspaceLayerDiagnostic[] => {
+  const versionPath = `${workspacePackage.directory}/src/version.ts`;
+  if (!existsSync(`${rootDirectory}/${versionPath}`)) {
+    return [];
+  }
+  const packageJson = readJsonObject(`${rootDirectory}/${workspacePackage.directory}/package.json`);
+  const declared = /export const [A-Z_]+_VERSION = "([^"]+)";/.exec(
+    readFileSync(`${rootDirectory}/${versionPath}`, "utf8"),
+  )?.[1];
+  return packageJson !== undefined && declared === packageJson.version
+    ? []
+    : [
+        {
+          path: versionPath,
+          message: `${versionPath} must declare the ${workspacePackage.name} package.json version.`,
+        },
+      ];
+};
+
 export const collectWorkspaceLayerDiagnostics = (
   rootDirectory = process.cwd(),
 ): readonly WorkspaceLayerDiagnostic[] => {
@@ -596,6 +618,7 @@ export const collectWorkspaceLayerDiagnostics = (
           ...exportPathDiagnostics(rootDirectory, workspacePackage, pathAliases),
           ...aliasPathDiagnostics(rootDirectory, workspacePackage, pathAliases),
           ...distParityDiagnostics(rootDirectory, workspacePackage),
+          ...versionDiagnostics(rootDirectory, workspacePackage),
         ]),
     ...importDiagnostics(rootDirectory, workspacePackage, packages, byName),
   ]);

@@ -438,6 +438,33 @@ layer(signableLayer)((it) => {
     );
 
     it.effect(
+      "renders and checks the stamp in the one time zone the caller chose",
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(trustAt.getTime());
+          const documents = yield* Documents;
+          const pdf = yield* PdfSignatures;
+          const source = yield* documents.open(yield* contract([person], 1));
+          const session = yield* openSession("ecpf");
+          const appearance = yield* signatoryAppearance({
+            report: yield* pdf.fields(source),
+            id: person.id,
+            facts: yield* pdf.stampFacts(session),
+            timeZone: "UTC",
+          });
+          expect(appearance.appearance.timeZone).toBe("UTC");
+          const prepared = yield* pdf.prepare(source, { session, policy: "cades", ...appearance });
+          const signed = yield* exported(
+            (yield* pdf.confirm(prepared.preparationId)).signedRevision,
+          );
+          expect(yield* signatureReport(signed)).toEqual({ valid: 1, coversWhole: true });
+          const text = (yield* words(signed)).map((word) => word.text).join(" ");
+          expect(text).toContain("Assinado em 01/01/2027, 00:00 (UTC+00:00)");
+        }),
+      60_000,
+    );
+
+    it.effect(
       "uses one signing time for the stamp, the signature dictionary and the CMS",
       () =>
         Effect.gen(function* () {

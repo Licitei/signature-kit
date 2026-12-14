@@ -7,6 +7,7 @@ import {
   Heading,
   Image,
   InlineLink,
+  isSupportedDiagram,
   Link,
   List,
   MathFormula,
@@ -1249,23 +1250,6 @@ const imageBytes = (source: string, options: MarkdownComposeOptions) => {
       );
 };
 
-const MERMAID_DIRECTIONS = new Set(["TD", "TB", "LR"]);
-
-const supportedDiagram = (source: string) => {
-  const header =
-    source
-      .split("\n")
-      .map((line) => line.replace(/%%.*$/, "").trim())
-      .find((line) => line !== "") ?? "";
-  const [kind = "", direction = "TD"] = header.split(/\s+/);
-  return (
-    kind === "sequenceDiagram" ||
-    kind === "gantt" ||
-    ((kind === "flowchart" || kind === "graph") &&
-      MERMAID_DIRECTIONS.has(direction.replace(/;+$/, "")))
-  );
-};
-
 type Compilation = {
   readonly options: MarkdownComposeOptions;
   readonly images: Map<string, Uint8Array>;
@@ -1417,7 +1401,7 @@ const compileBlock = Effect.fnUntraced(function* (
     case "math":
       return MathFormula(block.value, { margin });
     case "diagram":
-      return context.options.onInvalidDiagram === "codeBlock" && !supportedDiagram(block.value)
+      return context.options.onInvalidDiagram === "codeBlock" && !isSupportedDiagram(block.value)
         ? codeBlock(block.value, margin)
         : Diagram(block.value, { margin });
     case "thematicBreak":

@@ -84,28 +84,45 @@ export const CatalogGridProps = Schema.Struct({
 });
 export type CatalogGridProps = typeof CatalogGridProps.Type;
 
-const cents = (amount: BigDecimal.BigDecimal) =>
-  BigDecimal.scale(BigDecimal.round(amount, { scale: 2, mode: "half-from-zero" }), 2).value;
+const QUANTITY_DIGITS = 6;
 
-const lineAmounts = ({ quantity, unitPrice }: ProposalItem) => {
-  const unit = cents(BigDecimal.fromNumberUnsafe(unitPrice));
-  const total = cents(
-    BigDecimal.multiply(BigDecimal.make(unit, 2), BigDecimal.fromNumberUnsafe(quantity)),
-  );
+const roundTo = (amount: BigDecimal.BigDecimal, scale: number) =>
+  BigDecimal.scale(BigDecimal.round(amount, { scale, mode: "half-from-zero" }), scale);
+
+const currencyDigits = (locale: string, currency: string) =>
+  new Intl.NumberFormat(locale, { style: "currency", currency }).resolvedOptions()
+    .maximumFractionDigits ?? 2;
+
+const proposalQuantity = (quantity: number) =>
+  BigDecimal.toNumberUnsafe(roundTo(BigDecimal.fromNumberUnsafe(quantity), QUANTITY_DIGITS));
+
+const lineAmounts = ({ quantity, unitPrice }: ProposalItem, digits: number) => {
+  const unit = roundTo(BigDecimal.fromNumberUnsafe(unitPrice), digits).value;
+  const total = roundTo(
+    BigDecimal.multiply(
+      BigDecimal.make(unit, digits),
+      roundTo(BigDecimal.fromNumberUnsafe(quantity), QUANTITY_DIGITS),
+    ),
+    digits,
+  ).value;
   return { unit, total };
 };
 
 export const proposalTotals = ({
   items,
   discount = 0,
-}: Pick<ProposalItemsProps, "items" | "discount">) => {
-  const subtotal = items.reduce((sum, item) => sum + lineAmounts(item).total, 0n);
-  const requested = cents(BigDecimal.fromNumberUnsafe(discount));
+  locale = "pt-BR",
+  currency = "BRL",
+}: Pick<ProposalItemsProps, "items" | "discount" | "locale" | "currency">) => {
+  const digits = currencyDigits(locale, currency);
+  const scale = 10 ** digits;
+  const subtotal = items.reduce((sum, item) => sum + lineAmounts(item, digits).total, 0n);
+  const requested = roundTo(BigDecimal.fromNumberUnsafe(discount), digits).value;
   const off = requested > subtotal ? subtotal : requested;
   return {
-    subtotal: Number(subtotal) / 100,
-    discount: Number(off) / 100,
-    total: Number(subtotal - off) / 100,
+    subtotal: Number(subtotal) / scale,
+    discount: Number(off) / scale,
+    total: Number(subtotal - off) / scale,
   };
 };
 
@@ -208,7 +225,11 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
     style: "currency",
     currency: props.currency ?? "BRL",
   });
-  const amount = new Intl.NumberFormat(props.locale ?? "pt-BR", { maximumFractionDigits: 4 });
+  const amount = new Intl.NumberFormat(props.locale ?? "pt-BR", {
+    maximumFractionDigits: QUANTITY_DIGITS,
+  });
+  const digits = currencyDigits(props.locale ?? "pt-BR", props.currency ?? "BRL");
+  const scale = 10 ** digits;
   const labels = props.labels ?? {};
   const totals = proposalTotals(props);
   const cell = (width: number | undefined, right: boolean): Style => ({
@@ -287,7 +308,7 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
           ),
       ),
       ...props.items.map((item, row) => {
-        const { unit, total } = lineAmounts(item);
+        const { unit, total } = lineAmounts(item, digits);
         const entry = h.row
           .style({
             gap: 8,
@@ -311,13 +332,15 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
                       .children(item.detail),
               ),
             h.text.style({ fontSize: 9, ...cell(34, false) }).children(item.unit ?? ""),
-            h.text.style({ fontSize: 9, ...cell(44, true) }).children(amount.format(item.quantity)),
+            h.text
+              .style({ fontSize: 9, ...cell(44, true) })
+              .children(amount.format(proposalQuantity(item.quantity))),
             h.text
               .style({ fontSize: 9, ...cell(74, true) })
-              .children(money.format(Number(unit) / 100)),
+              .children(money.format(Number(unit) / scale)),
             h.text
               .style({ fontSize: 9, fontWeight: 600, ...cell(80, true) })
-              .children(money.format(Number(total) / 100)),
+              .children(money.format(Number(total) / scale)),
           );
         return row === props.items.length - 1
           ? h.view.style({ keepTogether: true }).children(entry, summary)

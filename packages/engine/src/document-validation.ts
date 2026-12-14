@@ -12,7 +12,11 @@ import {
 } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
-import { makeRevocationCaches, resolveRevocation } from "./validation/resolve-revocation.js";
+import {
+  fetchTimeoutMillis,
+  makeRevocationCaches,
+  resolveRevocation,
+} from "./validation/resolve-revocation.js";
 import {
   conclusiveRevocation,
   decide,
@@ -32,7 +36,7 @@ import type {
 import { sliceParts } from "./pdf-contents.js";
 import type { RevisionBytes } from "./revision-hash.js";
 import { loadRevision } from "./revision-hash.js";
-import type { LocalError, PdfSignatureVerification, RevisionRef } from "./rpc.js";
+import type { LocalError, LocalErrorCode, PdfSignatureVerification, RevisionRef } from "./rpc.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
 import {
   icpBrasilCertificateType,
@@ -98,7 +102,11 @@ type CertificateDetails = {
 type Network = Effect.Success<ReturnType<typeof makeRevocationCaches>> & {
   readonly timeoutMillis: number;
   readonly hosts: ReadonlyArray<string>;
-  readonly issuers: Cache.Cache<string, Uint8Array, EvidenceFetchError>;
+  readonly issuers: Cache.Cache<
+    { readonly url: string; readonly timeoutMillis: number },
+    Uint8Array,
+    EvidenceFetchError
+  >;
 };
 
 const issue = (code: ValidationCode): ValidationIssue => ({
@@ -338,10 +346,10 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
         const urls = Option.getOrUndefined(info)?.profile?.caIssuerUrls ?? [];
         const url = urls.find(allowed);
         if (url === undefined || !take()) break;
-        const body = yield* Cache.get(network.issuers, url).pipe(
-          Effect.timeout(Duration.millis(network.timeoutMillis)),
-          Effect.option,
-        );
+        const body = yield* Cache.get(network.issuers, {
+          url,
+          timeoutMillis: fetchTimeoutMillis(Duration.millis(network.timeoutMillis)),
+        }).pipe(Effect.timeout(Duration.millis(network.timeoutMillis)), Effect.option);
         if (Option.isNone(body)) {
           fetched.failures.add(index);
           break;
@@ -960,6 +968,12 @@ const revisionTimeline = (
   });
 };
 
+const unreadableCodes: ReadonlySet<LocalErrorCode> = new Set([
+  "pdfReadFailed",
+  "pdfInspectFailed",
+  "pdfRenderFailed",
+]);
+
 const unreadableReport = (
   sha256: string,
   byteLength: number,
@@ -1189,10 +1203,14 @@ export const documentValidationLayer = Layer.effect(
       ? undefined
       : {
           ...(yield* makeRevocationCaches(fetcher.value)),
-          issuers: yield* Cache.makeWith((url: string) => fetcher.value.certificate(url), {
-            capacity: 64,
-            timeToLive: (exit) => (exit._tag === "Success" ? Duration.hours(1) : Duration.zero),
-          }),
+          issuers: yield* Cache.makeWith(
+            ({ url, timeoutMillis }: { readonly url: string; readonly timeoutMillis: number }) =>
+              fetcher.value.certificate(url, timeoutMillis),
+            {
+              capacity: 64,
+              timeToLive: (exit) => (exit._tag === "Success" ? Duration.hours(1) : Duration.zero),
+            },
+          ),
         };
     const validate = Effect.fn("validation.document")(function* (
       revision: RevisionRef,
@@ -1203,7 +1221,12 @@ export const documentValidationLayer = Layer.effect(
         validatePdf(bytes, source, options, services, trustIndex, store, network);
       return yield* engine
         .withRevision(revision, (source) => inspect(source.signing.pipe(Effect.option)))
-        .pipe(Effect.catchTag("LocalError", () => inspect(Effect.succeedNone)));
+        .pipe(
+          Effect.catchIf(
+            (error) => error._tag === "LocalError" && unreadableCodes.has(error.code),
+            () => inspect(Effect.succeedNone),
+          ),
+        );
     });
     return DocumentValidation.of({
       validate,

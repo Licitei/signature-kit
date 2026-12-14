@@ -340,8 +340,11 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: tr
 
         expect(Result.isFailure(verification)).toBe(true);
         if (Result.isFailure(verification)) {
-          expect(verification.failure.code).toBe("cms.DECODE_ERROR");
-          expect(verification.failure.reason).toContain("exactly one SignerInfo");
+          expect(verification.failure).toMatchObject({
+            code: "cms.UNSUPPORTED_SIGNER_COUNT",
+            signerCount: 2,
+          });
+          expect(verification.failure.message).toContain("exactly one SignerInfo");
         }
       }),
     );

@@ -157,6 +157,7 @@ export type StampFields = typeof StampFieldsSchema.Type;
 export const StampDataSchema = Schema.Struct({
   ...StampFactsSchema.fields,
   ...StampFieldsSchema.fields,
+  timeZone: Schema.optional(StampTimeZone),
 });
 export type StampData = typeof StampDataSchema.Type;
 
@@ -334,7 +335,7 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
       ),
       Match.when("time", () => [
         {
-          text: `Assinado em ${stampTime(data.signedAt, config.timeZone)}`,
+          text: `Assinado em ${stampTime(data.signedAt, data.timeZone ?? config.timeZone)}`,
           size: detail,
           color: colors.ink,
         },

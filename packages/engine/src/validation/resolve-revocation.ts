@@ -1,20 +1,35 @@
 import { Cache, Clock, Duration, Effect, Option } from "effect";
+import { MAX_NATIVE_TIMEOUT_MILLIS } from "../cms/config.js";
 import type { EvidenceFetcher } from "./evidence-fetcher.js";
 import { evaluateRevocation } from "./revocation.js";
 import type { RevocationServices } from "./revocation.js";
 import { conclusiveRevocation } from "./decisions.js";
 
-type OcspKey = { readonly url: string; readonly request: Uint8Array };
+type OcspKey = {
+  readonly url: string;
+  readonly request: Uint8Array;
+  readonly timeoutMillis: number;
+};
+type CrlKey = { readonly url: string; readonly timeoutMillis: number };
+
+export const fetchTimeoutMillis = (timeout: Duration.Duration) =>
+  Math.min(MAX_NATIVE_TIMEOUT_MILLIS, Math.ceil(Duration.toMillis(timeout)));
 
 export const makeRevocationCaches = Effect.fn(function* (fetcher: EvidenceFetcher["Service"]) {
-  const crls = yield* Cache.makeWith((url: string) => fetcher.crl(url), {
-    capacity: 64,
-    timeToLive: (exit) => (exit._tag === "Success" ? Duration.minutes(10) : Duration.zero),
-  });
-  const ocsp = yield* Cache.makeWith(({ url, request }: OcspKey) => fetcher.ocsp(url, request), {
-    capacity: 64,
-    timeToLive: (exit) => (exit._tag === "Success" ? Duration.minutes(10) : Duration.zero),
-  });
+  const crls = yield* Cache.makeWith(
+    ({ url, timeoutMillis }: CrlKey) => fetcher.crl(url, timeoutMillis),
+    {
+      capacity: 64,
+      timeToLive: (exit) => (exit._tag === "Success" ? Duration.minutes(10) : Duration.zero),
+    },
+  );
+  const ocsp = yield* Cache.makeWith(
+    ({ url, request, timeoutMillis }: OcspKey) => fetcher.ocsp(url, request, timeoutMillis),
+    {
+      capacity: 64,
+      timeToLive: (exit) => (exit._tag === "Success" ? Duration.minutes(10) : Duration.zero),
+    },
+  );
   return { crls, ocsp };
 });
 
@@ -29,6 +44,7 @@ export const resolveRevocation = Effect.fn("validation.resolveRevocation")(funct
   timeout: Duration.Duration,
   take: () => boolean,
 ) {
+  const timeoutMillis = fetchTimeoutMillis(timeout);
   const evaluate = (source: "ocsp" | "crl", bytes: Uint8Array, time: Date) =>
     evaluateRevocation(
       source === "ocsp" ? { ocsp: [bytes], crls: [] } : { ocsp: [], crls: [bytes] },
@@ -42,7 +58,7 @@ export const resolveRevocation = Effect.fn("validation.resolveRevocation")(funct
   if (ocspUrl !== undefined && take()) {
     const request = yield* services.codecs.ocspRequest(certificate, issuer).pipe(Effect.option);
     if (Option.isSome(request)) {
-      const key = { url: ocspUrl, request: request.value };
+      const key = { url: ocspUrl, request: request.value, timeoutMillis };
       const cached = yield* Cache.has(caches.ocsp, key);
       for (let attempt = 0; attempt <= Number(cached); attempt++) {
         const response = yield* Cache.get(caches.ocsp, key).pipe(
@@ -62,11 +78,14 @@ export const resolveRevocation = Effect.fn("validation.resolveRevocation")(funct
     }
   }
   if (crlUrl !== undefined && take()) {
-    const crl = yield* Cache.get(caches.crls, crlUrl).pipe(Effect.timeout(timeout), Effect.option);
-    if (Option.isSome(crl)) {
+    const key = { url: crlUrl, timeoutMillis };
+    const cached = yield* Cache.has(caches.crls, key);
+    for (let attempt = 0; attempt <= Number(cached); attempt++) {
+      const crl = yield* Cache.get(caches.crls, key).pipe(Effect.timeout(timeout), Effect.option);
+      if (Option.isNone(crl)) break;
       if (yield* evaluate("crl", crl.value, at))
         return { source: "crl", bytes: crl.value } as const;
-      yield* Cache.invalidate(caches.crls, crlUrl);
+      yield* Cache.invalidate(caches.crls, key);
     }
   }
   return undefined;

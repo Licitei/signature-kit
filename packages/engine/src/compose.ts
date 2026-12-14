@@ -380,6 +380,23 @@ export const Diagram = (source: string, style: Style = {}): ComposeNode => ({
   style,
 });
 
+const MERMAID_DIRECTIONS = new Set(["TD", "TB", "LR"]);
+
+export const isSupportedDiagram = (source: string) => {
+  const header =
+    source
+      .split("\n")
+      .map((line) => line.replace(/%%.*$/, "").trim())
+      .find((line) => line !== "") ?? "";
+  const [kind = "", direction = "TD"] = header.split(/\s+/);
+  return (
+    kind === "sequenceDiagram" ||
+    kind === "gantt" ||
+    ((kind === "flowchart" || kind === "graph") &&
+      MERMAID_DIRECTIONS.has(direction.replace(/;+$/, "")))
+  );
+};
+
 export const KeepTogether = (children: readonly ComposeNode[], style: Style = {}): ComposeNode =>
   Stack(children, { ...style, keepTogether: true });
 

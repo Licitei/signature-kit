@@ -7,6 +7,7 @@ import {
   analyzeCertidaoPlacementContext,
   analyzeCertidaoText,
   CertidaoAnalysisSchema,
+  parseCertidao,
   suggestCertidaoFilename,
 } from "../src/certidoes.js";
 import type { PlacementContext } from "../src/placement.js";
@@ -294,6 +295,52 @@ describe("certidoes classification and metadata extraction", () => {
       yield* Schema.decodeUnknownEffect(CertidaoAnalysisSchema)(labeled);
       expect(labeled.cnpj).toBe("12ABC34501DE35");
       expect(labeled.suggestedFilename).toBe("CND_Federal_PGFN_12ABC34501DE35_val_2026-12-31.pdf");
+    }),
+  );
+
+  it.effect("checks validity ranges, holder CNPJs and wrapped CNDT titles", () =>
+    Effect.gen(function* () {
+      expect(parseCertidao).toBe(analyzeCertidaoText);
+      const future = parseCertidao(
+        `CERTIDÃO NEGATIVA DE DÉBITOS RELATIVOS AOS TRIBUTOS FEDERAIS E À DÍVIDA ATIVA DA UNIÃO
+         Procuradoria-Geral da Fazenda Nacional
+         Validade: 01/05/2026 a 30/10/2026`,
+        { referenceDate },
+      );
+      yield* Schema.decodeUnknownEffect(CertidaoAnalysisSchema)(future);
+      expect(future).toMatchObject({
+        status: "notYetValid",
+        validFrom: "2026-05-01",
+        validUntil: "2026-10-30",
+      });
+      const current = parseCertidao(`PGFN Validade: 01/04/2026 a 30/10/2026`, { referenceDate });
+      expect(current.status).toBe("valid");
+      for (const range of ["30/10/2026 a 01/04/2026", "31/02/2026 a 30/10/2026"]) {
+        const rejected = parseCertidao(`PGFN Validade: ${range}`, { referenceDate });
+        yield* Schema.decodeUnknownEffect(CertidaoAnalysisSchema)(rejected);
+        expect(rejected.status, range).toBe("unknown");
+        expect(rejected.validUntil, range).toBeUndefined();
+        expect(rejected.validFrom, range).toBeUndefined();
+      }
+
+      const holder = parseCertidao(
+        `Certidão Negativa de Débitos
+Trabalhistas
+         Emissor: 11.222.333/0001-81
+         CNPJ: 34785515000166
+         Válida até 30/09/2026`,
+        { referenceDate },
+      );
+      expect(holder.kind).toBe("cndtTrabalhista");
+      expect(holder.cnpj).toBe("34785515000166");
+      expect(
+        parseCertidao(`CNDT\nEmissor: 11.222.333/0001-81\nCNPJ: 34.785.515/0001-66`, {
+          referenceDate,
+        }).cnpj,
+      ).toBe("34785515000166");
+      expect(parseCertidao(`CNDT CNPJ: 11.222.333/0001-81`, { referenceDate }).cnpj).toBe(
+        "11222333000181",
+      );
     }),
   );
 });

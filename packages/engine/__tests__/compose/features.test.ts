@@ -382,4 +382,71 @@ layer(testLayer)((it) => {
       expect(badOptions).toMatchObject({ code: "invalidDocument" });
     }),
   );
+
+  it.effect("renders TipTap diagrams, formulas, mentions and hyphenated paragraphs", () =>
+    Effect.gen(function* () {
+      const source = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Responsável: " },
+              { type: "mention", attrs: { id: "u-17", label: "Maria" } },
+              { type: "text", text: " e " },
+              { type: "mention", attrs: { id: "u-18" } },
+            ],
+          },
+          {
+            type: "codeBlock",
+            attrs: { language: "mermaid" },
+            content: [{ type: "text", text: "flowchart LR\n  A[Edital] --> B[Proposta]" }],
+          },
+          {
+            type: "codeBlock",
+            attrs: { language: "math" },
+            content: [{ type: "text", text: "\\sum_{i=1}^{n} v_i" }],
+          },
+          {
+            type: "codeBlock",
+            attrs: { language: "latex" },
+            content: [{ type: "text", text: "x^2" }],
+          },
+          {
+            type: "codeBlock",
+            attrs: { language: "mermaid" },
+            content: [{ type: "text", text: 'pie\n  "A": 1' }],
+          },
+        ],
+      };
+      const nodes = yield* richText(source, { hyphens: "auto", onInvalidDiagram: "codeBlock" });
+      expect(nodes.map(({ kind }) => kind)).toEqual(["text", "diagram", "math", "math", "text"]);
+      const [paragraph] = nodes;
+      expect(paragraph).toMatchObject({
+        style: { hyphens: "auto" },
+        runs: [
+          "Responsável: ",
+          { kind: "span", text: "@Maria", style: { color: "accent", fontWeight: 500 } },
+          " e ",
+          { kind: "span", text: "@u-18" },
+        ],
+      });
+      const strict = yield* richText(source);
+      expect(strict.map(({ kind }) => kind)).toEqual([
+        "text",
+        "diagram",
+        "math",
+        "math",
+        "diagram",
+      ]);
+      expect(yield* Effect.flip(richText(source, { hyphens: "always" }))).toMatchObject({
+        code: "invalidDocument",
+      });
+      const document = Document(Page(nodes));
+      const pdf = yield* compose(document, yield* withFonts(document));
+      const text = (yield* (yield* PdfCore).text(pdf)).join("").replace(/\s+/g, "");
+      for (const fragment of ["@Maria", "@u-18", "Edital", "Proposta", "pie"])
+        expect(text).toContain(fragment);
+    }),
+  );
 });

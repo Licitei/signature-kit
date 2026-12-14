@@ -187,12 +187,6 @@ const isDigitBoundary = (text: string, start: number, end: number): boolean => {
   return !/\d/.test(before) && !/\d/.test(after);
 };
 
-const isAlnumBoundary = (text: string, start: number, end: number): boolean => {
-  const before = start > 0 ? text.charAt(start - 1) : "";
-  const after = end < text.length ? text.charAt(end) : "";
-  return !/[0-9A-Za-z]/.test(before) && !/[0-9A-Za-z]/.test(after);
-};
-
 const hasKeywordBefore = (text: string, start: number, pattern: RegExp): boolean => {
   const prefix = text.slice(Math.max(0, start - 28), start);
   return pattern.test(prefix);
@@ -203,7 +197,8 @@ const detectCnpjCandidates = (
   allowSet: ReadonlySet<string>,
 ): ReadonlyArray<TextPiiFinding> => {
   const out: Array<TextPiiFinding> = [];
-  const regex = /[0-9A-Z]{2}[\s.]?[0-9A-Z]{3}[\s.]?[0-9A-Z]{3}[\s/]?[0-9A-Z]{4}[\s\-–]?\d{2}/gi;
+  const regex =
+    /(?<![0-9A-Za-z])[0-9A-Z]{2}[\s.]?[0-9A-Z]{3}[\s.]?[0-9A-Z]{3}[\s/]?[0-9A-Z]{4}[\s\-–]?\d{2}(?![0-9A-Za-z])/gi;
   for (const match of lineText.matchAll(regex)) {
     const raw = match[0];
     const start = match.index;
@@ -211,9 +206,6 @@ const detectCnpjCandidates = (
       continue;
     }
     const end = start + raw.length;
-    if (!isAlnumBoundary(lineText, start, end)) {
-      continue;
-    }
     const normalized = stripDocumentSeparators(raw).toUpperCase();
     if (!isValidCnpj(normalized) || isAllowlisted(normalized, allowSet)) {
       continue;
@@ -349,7 +341,7 @@ const detectRgCandidates = (
 ): ReadonlyArray<TextPiiFinding> => {
   const out: Array<TextPiiFinding> = [];
   const regex =
-    /(?:\bR\.?G\.?(?:\s*[:\-–º°.]|\s+n[º°.]?)?|\bRegistro\s+Geral\s*[:\-–]?|\bIdentidade\s*[:\-–]?)\s*(\d{1,2}\.?\d{3}\.?\d{3}[\s\-–]?[\dXx]|\d{7,9}(?:[\s\-–]?[\dXx])?)/gi;
+    /(?:\bR\.?G\.?(?:\s*[:\-–º°.]|\s+n[º°.]?)?|\bRegistro\s+Geral\s*[:\-–]?|\bIdentidade\s*[:\-–]?)\s*(\d{1,2}\.?\d{3}\.?\d{3}[\s\-–]?[\dXx]|\d{7,9}(?:[\s\-–]?[\dXx])?)(?![\dXx])/gi;
   for (const match of lineText.matchAll(regex)) {
     const full = match[0];
     const value = match[1];
