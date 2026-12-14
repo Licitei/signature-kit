@@ -102,6 +102,7 @@ type SignRequest = Omit<Rpc.WorkerPrepareOptions, "session" | "policy" | "appear
   readonly appearance?: Rpc.WorkerPrepareOptions["appearance"];
   readonly field?: Rpc.WorkerPrepareOptions["field"];
   readonly signatoryId?: string;
+  readonly rubricConfig?: SignRequest["stamp"];
   readonly stamp?: Extract<
     Rpc.WorkerPrepareOptions["appearance"],
     { kind: "stampConfig" }
@@ -383,7 +384,7 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
   const document = (revision: Rpc.RevisionRef): PdfDocument => {
     const { handle } = revision;
     const prepare = async (request: SignRequest): Promise<PdfPreparation> => {
-      const { session, stamp, signatoryId, policy = "cades", ...rest } = request;
+      const { session, stamp, rubricConfig, signatoryId, policy = "cades", ...rest } = request;
       const field =
         request.field ??
         (signatoryId === undefined
@@ -405,6 +406,15 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
         client.preparePdf(revision, {
           ...rest,
           field,
+          rubric:
+            request.rubric ??
+            (rubricConfig === undefined
+              ? undefined
+              : {
+                  kind: "rubricConfig",
+                  config: rubricConfig,
+                  name: signatoryId === undefined ? undefined : "rubric-" + signatoryId,
+                }),
           appearance,
           policy,
           session: { generation: session.generation, sessionId: session.sessionId },

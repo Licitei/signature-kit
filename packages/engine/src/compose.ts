@@ -92,6 +92,15 @@ export {
   Rosette,
 } from "./composition/patterns.js";
 
+export const createStyles = <const T extends Record<string, Style>>(styles: T): T => styles;
+
+export const cx = (...styles: ReadonlyArray<Style | false | null | undefined>): Style => {
+  const result: Style = {};
+  for (const style of styles)
+    if (typeof style === "object" && style !== null) Object.assign(result, style);
+  return result;
+};
+
 export const Document = (...pages: readonly ComposePage[]): ComposeDocument => ({ pages });
 
 export const Page = (
@@ -103,6 +112,7 @@ export const Page = (
   header: options.header ?? Stack([]),
   footer: options.footer ?? Stack([]),
   body: Stack(children),
+  ...(options.style === undefined ? {} : { style: options.style }),
   ...(options.book === undefined ? {} : { book: options.book }),
   ...(options.background === undefined ? {} : { background: options.background }),
   ...(options.firstPage === undefined ? {} : { firstPage: options.firstPage }),
@@ -159,6 +169,73 @@ export const Table = (
   rows: readonly ComposeNode[],
   style: Style = {},
 ): ComposeNode => ({ kind: "table", style, header, rows });
+
+export type DataTableColumn<Row> = {
+  readonly key?: keyof Row;
+  readonly label: string;
+  readonly width?: number;
+  readonly grow?: number;
+  readonly align?: "left" | "center" | "right";
+  readonly headerStyle?: Style;
+  readonly cellStyle?: Style;
+  readonly render?: (row: Row, index: number) => ComposeNode | string | number;
+};
+
+export type DataTableProps<Row> = {
+  readonly columns: ReadonlyArray<DataTableColumn<Row>>;
+  readonly rows: ReadonlyArray<Row>;
+  readonly headerStyle?: Style;
+  readonly cellStyle?: Style;
+  readonly rowStyle?: Style | ((row: Row, index: number) => Style | undefined);
+  readonly zebra?: boolean | string;
+  readonly repeatHeader?: boolean;
+  readonly style?: Style;
+};
+
+export const DataTable = <Row>({
+  columns,
+  rows,
+  headerStyle,
+  cellStyle,
+  rowStyle,
+  zebra,
+  repeatHeader = true,
+  style,
+}: DataTableProps<Row>): ComposeNode => {
+  const cells = columns.map((column) => {
+    const { width, grow, align } = column;
+    const layout: Style = {
+      ...(width === undefined ? { grow: grow ?? 1, basis: 1 } : { width, shrink: 0 }),
+      ...(align === undefined ? {} : { textAlign: align }),
+    };
+    return {
+      column,
+      header: Text(column.label, cx(headerStyle, column.headerStyle, layout)),
+      body: cx(cellStyle, column.cellStyle, layout),
+    };
+  });
+  const header = Row(cells.map((cell) => cell.header));
+  const body = rows.map((row, index) =>
+    Row(
+      cells.map(({ column, body }) => {
+        const value =
+          column.render === undefined
+            ? String(column.key === undefined ? "" : (row[column.key] ?? ""))
+            : column.render(row, index);
+        return typeof value === "object"
+          ? { ...value, style: cx(value.style, body) }
+          : Text(String(value), body);
+      }),
+      cx(
+        zebra !== undefined && zebra !== false && index % 2 === 1
+          ? { background: zebra === true ? "tint" : zebra }
+          : undefined,
+        typeof rowStyle === "function" ? rowStyle(row, index) : rowStyle,
+      ),
+    ),
+  );
+  return repeatHeader ? Table([header], body, style) : Table([], [header, ...body], style);
+};
 
 export const Image = (
   bytes: Uint8Array,

@@ -1,3 +1,4 @@
+import type { BrowserClient, PdfDocument } from "./promise.js";
 import { Effect, Option, Schema } from "effect";
 import { LocalError, pdfToViewer } from "@signature-kit/engine/rpc";
 import type {
@@ -393,4 +394,211 @@ export const mountPage = async (
       controller.abort();
       return Promise.reject(error);
     });
+};
+
+type Rotation = NonNullable<PageRenderOptions["rotation"]>;
+type ValidationReport = Awaited<ReturnType<PdfDocument["validate"]>>;
+export type ViewerMatch = Pick<PageMatch, "index" | "text"> & { readonly pageIndex: number };
+export type ViewerState = {
+  readonly mounted: boolean;
+  readonly closed: boolean;
+  readonly pageIndex: number;
+  readonly pageCount: number;
+  readonly zoom: number;
+  readonly rotation: Rotation;
+  readonly query: string;
+  readonly matches: ReadonlyArray<ViewerMatch>;
+  readonly activeMatchIndex: number;
+  readonly validation?: ValidationReport;
+};
+
+export const createViewerController = ({
+  container,
+  document,
+  client,
+  initialPage = 0,
+  zoom = 1,
+  devicePixelRatio = 1,
+  rotation = 0,
+}: {
+  readonly container: HTMLElement;
+  readonly document: PdfDocument;
+  readonly client?: Pick<BrowserClient, "validationReportPdf">;
+  readonly initialPage?: number;
+  readonly zoom?: number;
+  readonly devicePixelRatio?: number;
+  readonly rotation?: Rotation;
+}) => {
+  const listeners = new Set<(state: ViewerState) => void>();
+  let state: ViewerState = {
+    mounted: false,
+    closed: false,
+    pageIndex: initialPage,
+    pageCount: 0,
+    zoom,
+    rotation,
+    query: "",
+    matches: [],
+    activeMatchIndex: -1,
+  };
+  let page: MountedPage | undefined;
+  let painting: AbortController | undefined;
+  let searching: AbortController | undefined;
+  let validating: AbortController | undefined;
+  let searchOptions: SearchOptions = {};
+  const update = (change: Partial<ViewerState>) => {
+    state = { ...state, ...change };
+    for (const listener of listeners) listener(state);
+  };
+  const highlight = () => {
+    const active = state.matches[state.activeMatchIndex];
+    page?.search(state.query, {
+      ...searchOptions,
+      activeIndex: active?.pageIndex === state.pageIndex ? active.index : undefined,
+    });
+  };
+  const render = async (change: Partial<Pick<ViewerState, "pageIndex" | "zoom" | "rotation">>) => {
+    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    const target = { ...state, ...change };
+    if (
+      !Number.isInteger(target.pageIndex) ||
+      target.pageIndex < 0 ||
+      (target.pageCount > 0 && target.pageIndex >= target.pageCount)
+    )
+      return Promise.reject(new LocalError({ code: "invalidPageIndex" }));
+    if (
+      !(
+        Number.isFinite(target.zoom) &&
+        target.zoom > 0 &&
+        Number.isFinite(devicePixelRatio) &&
+        devicePixelRatio > 0
+      )
+    )
+      return Promise.reject(
+        new RangeError("Zoom and device pixel ratio must be finite and positive"),
+      );
+    painting?.abort();
+    const controller = new AbortController();
+    painting = controller;
+    const { signal } = controller;
+    page = undefined;
+    update({ ...change, mounted: false });
+    const paint = async () => {
+      const count = target.pageCount > 0 ? target.pageCount : (await document.inspect()).pageCount;
+      signal.throwIfAborted();
+      if (target.pageIndex >= count)
+        return Promise.reject(new LocalError({ code: "invalidPageIndex" }));
+      const mounted = await mountPage(container, document, {
+        pageIndex: target.pageIndex,
+        zoom: target.zoom,
+        rotation: target.rotation,
+        devicePixelRatio,
+        signal,
+        onPage: (pageIndex) => {
+          if (pageIndex < count) void goToPage(pageIndex);
+        },
+      });
+      signal.throwIfAborted();
+      page = mounted;
+      highlight();
+      update({ pageCount: count, mounted: true });
+    };
+    await paint().catch((error: unknown) => (signal.aborted ? undefined : Promise.reject(error)));
+  };
+  const goToPage = (pageIndex: number) => render({ pageIndex });
+  const select = async (index: number) => {
+    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    if (state.matches.length === 0) return;
+    const activeMatchIndex = (index + state.matches.length) % state.matches.length;
+    const match = state.matches[activeMatchIndex];
+    if (match === undefined) return;
+    update({ activeMatchIndex });
+    if (match.pageIndex !== state.pageIndex || page === undefined) await goToPage(match.pageIndex);
+    else highlight();
+  };
+  const clearSearch = () => {
+    searching?.abort();
+    if (state.closed) return;
+    update({ query: "", matches: [], activeMatchIndex: -1 });
+    highlight();
+  };
+  const search = async (
+    query: string,
+    options: SearchOptions = {},
+  ): Promise<ReadonlyArray<ViewerMatch>> => {
+    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    clearSearch();
+    if (query.length === 0) return [];
+    const controller = new AbortController();
+    searching = controller;
+    const { signal } = controller;
+    const scan = async () => {
+      const count = state.pageCount > 0 ? state.pageCount : (await document.inspect()).pageCount;
+      const matches: ViewerMatch[] = [];
+      for (let pageIndex = 0; pageIndex < count; pageIndex++) {
+        signal.throwIfAborted();
+        const read = await document.readPage(pageIndex, signal);
+        for (const { index, text } of findPageMatches(read, { zoom: 1 }, query, options))
+          matches.push({ pageIndex, index, text });
+      }
+      signal.throwIfAborted();
+      searchOptions = options;
+      update({ query, matches, pageCount: count });
+      await select(options.activeIndex ?? 0);
+      return matches;
+    };
+    return scan().catch((error: unknown) => (signal.aborted ? [] : Promise.reject(error)));
+  };
+  const validate: PdfDocument["validate"] = async (options) => {
+    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    validating?.abort();
+    const controller = new AbortController();
+    validating = controller;
+    const validation = await document.validate(options);
+    controller.signal.throwIfAborted();
+    update({ validation });
+    return validation;
+  };
+  const exportValidationReport = async (
+    options?: Parameters<BrowserClient["validationReportPdf"]>[1],
+  ) => {
+    if (state.closed) return Promise.reject(new LocalError({ code: "runtimeClosed" }));
+    if (client === undefined)
+      return Promise.reject(new LocalError({ code: "operationUnavailable" }));
+    return client.validationReportPdf(state.validation ?? (await validate()), options);
+  };
+  const release = async (closed: boolean) => {
+    if (state.closed) return;
+    painting?.abort();
+    searching?.abort();
+    validating?.abort();
+    page = undefined;
+    update({ mounted: false, closed });
+    if (closed) listeners.clear();
+  };
+  const close = () => release(true);
+  return {
+    mount: () => render({}),
+    unmount: () => release(false),
+    close,
+    [Symbol.asyncDispose]: close,
+    goToPage,
+    nextPage: () => goToPage(Math.min(state.pageIndex + 1, Math.max(0, state.pageCount - 1))),
+    prevPage: () => goToPage(Math.max(0, state.pageIndex - 1)),
+    setZoom: (zoom: number) => render({ zoom }),
+    setRotation: (rotation: Rotation) => render({ rotation }),
+    search,
+    clearSearch,
+    nextMatch: () => select(state.activeMatchIndex + 1),
+    prevMatch: () => select(state.activeMatchIndex - 1),
+    validate,
+    exportValidationReport,
+    getState: () => state,
+    subscribe: (listener: (snapshot: ViewerState) => void) => {
+      if (!state.closed) listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
 };

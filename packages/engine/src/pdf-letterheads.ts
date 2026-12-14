@@ -13,7 +13,7 @@ import {
   mixColor,
   textOn,
 } from "./letterheads.js";
-import type { Brand, BrandPhoto, ClassicDesign } from "./letterheads.js";
+import type { Brand, BrandPhoto, ClassicDesign, CustomImageLetterhead } from "./letterheads.js";
 import {
   WHITE,
   WIDE,
@@ -41,7 +41,13 @@ import {
   Footer,
   inks,
 } from "./pdf-letterhead-parts.js";
-import { ArtDesign, artFrame, artZone, PhotoDesign } from "./letterheads/catalog.js";
+import {
+  ArtDesign,
+  artFrame,
+  artZone,
+  customImageFrame,
+  PhotoDesign,
+} from "./letterheads/catalog.js";
 import type { Frame } from "./pdf-letterhead-parts.js";
 import type { H } from "./pdf-ui.js";
 
@@ -60,14 +66,21 @@ import type { Signatory } from "./signatories.js";
 import type { View } from "effect/ui";
 
 export { ArtDesign, PhotoDesign, LetterheadDesign };
-export type LetterheadProps = {
-  readonly design: LetterheadDesign;
-  readonly brand: Brand;
-  readonly signatories?: ReadonlyArray<Signatory> | undefined;
+export type LetterheadLayout = (
+  | CustomImageLetterhead
+  | {
+      readonly design: LetterheadDesign;
+      readonly brand: Brand;
+      readonly artwork?: Uint8Array | undefined;
+      readonly highlights?: Uint8Array | undefined;
+    }
+) & {
   readonly preview?: SignaturePreview | undefined;
-  readonly artwork?: Uint8Array | undefined;
-  readonly highlights?: Uint8Array | undefined;
   readonly printSafe?: PrintSafe | undefined;
+};
+
+export type LetterheadProps = LetterheadLayout & {
+  readonly signatories?: ReadonlyArray<Signatory> | undefined;
 };
 
 type Edges4 = readonly [number, number, number, number];
@@ -737,10 +750,8 @@ const ART_RUBRIC_GAP = 10;
 const CLASSIC_RUBRIC_GAP = 6;
 const ART_PRINT_SAFE = { coverage: 0.08 } satisfies PrintSafe;
 
-export const Letterhead = <M>(
-  h: H<M>,
-  { design, brand, artwork, highlights, printSafe, preview, signatories = [] }: LetterheadProps,
-) => {
+export const Letterhead = <M>(h: H<M>, props: LetterheadProps) => {
+  const { design, printSafe, preview, signatories = [] } = props;
   const strip =
     signatories.length === 0
       ? undefined
@@ -750,13 +761,16 @@ export const Letterhead = <M>(
           { margin: [isArt(design) ? ART_RUBRIC_GAP : CLASSIC_RUBRIC_GAP, 0, 0, 0] },
           preview,
         );
-  const frame = isArt(design)
-    ? artFrame(h, design, brand, {
-        photo: artwork,
-        highlights,
-        inset: printSafe?.edge === undefined ? 0 : printSafe.edge + 0.5,
-      })
-    : classicFrame(h, design, brand, footer(h, strip));
+  const frame =
+    design === "customImage"
+      ? customImageFrame(h, props, strip)
+      : isArt(design)
+        ? artFrame(h, design, props.brand, {
+            photo: props.artwork,
+            highlights: props.highlights,
+            inset: printSafe?.edge === undefined ? 0 : printSafe.edge + 0.5,
+          })
+        : classicFrame(h, design, props.brand, footer(h, strip));
   const { margins, firstMargins } = frame;
   const bands =
     isArt(design) && strip !== undefined ? [...frame.bands, h.footer.children(strip)] : frame.bands;

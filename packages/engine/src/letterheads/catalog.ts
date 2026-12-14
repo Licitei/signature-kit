@@ -1,6 +1,8 @@
+import type { RubricStrip } from "../pdf-stamps.js";
 import { ArtDesign, PhotoDesign } from "../letterheads.js";
 export { ArtDesign, PhotoDesign };
-import type { Brand } from "../letterheads.js";
+import type { Brand, CustomImageLetterhead } from "../letterheads.js";
+import { WIDE, TALL, Footer } from "../pdf-letterhead-parts.js";
 import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
 import { ascii, asciiZone } from "./ascii.js";
@@ -37,3 +39,15 @@ const zones: { readonly [Design in ArtDesign]: (brand: Brand) => ArtZone } = {
 };
 
 export const artZone = (design: ArtDesign, brand: Brand): ArtZone => zones[design](brand);
+
+export const customImageFrame = <M>(
+  h: H<M>,
+  { image, safeMargins, brand }: CustomImageLetterhead,
+  strip: ReturnType<typeof RubricStrip<M>> | undefined,
+): Frame<M> => ({
+  margins: safeMargins ?? [52, 52, 52, 52],
+  bands: [
+    h.background.children(h.image.src(image).fit("cover").style({ width: WIDE, height: TALL })),
+    h.footer.children(brand === undefined ? undefined : Footer(h, brand), strip),
+  ],
+});

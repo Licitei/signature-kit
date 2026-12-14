@@ -9,8 +9,7 @@ import { extractTextWithPdf } from "@signature-kit/engine/extract-text";
 import { validationReportPdf } from "@signature-kit/engine/pdf-validation-report";
 import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
 import {
-  composeStamp,
-  signatoryAppearance,
+  resolveStampOptions,
   stampSource,
   rubricSource,
   SignaturePanel,
@@ -19,13 +18,11 @@ import {
 import { Letterhead } from "@signature-kit/engine/pdf-letterheads";
 import { brandTheme } from "@signature-kit/engine/letterheads";
 import { renderView } from "@signature-kit/engine/pdf-ui";
-import { stampPresets, stampSize } from "@signature-kit/engine/stamp";
+import { stampConfig } from "@signature-kit/engine/stamp";
 import { markdownNodes } from "@signature-kit/engine/markdown";
-import type { StampConfig, StampPreset } from "@signature-kit/engine/stamp";
 import type {
   Handle,
   PdfComposeDocumentInput,
-  PdfPrepareOptions,
   WorkerPrepareOptions,
   RevisionRef,
 } from "@signature-kit/engine/rpc";
@@ -56,9 +53,6 @@ import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { localWorkerRuntime, StampResolver } from "./local-worker-runtime.js";
 import type { LocalWorkerOptions } from "./local-worker-runtime.js";
-
-const stampConfig = (stamp: StampConfig | StampPreset): StampConfig =>
-  typeof stamp === "string" ? stampPresets[stamp] : stamp;
 
 const composeDocument = Effect.fn(function* (input: PdfComposeDocumentInput) {
   if ("pages" in input) return yield* compose(input, yield* withFonts(input));
@@ -91,7 +85,7 @@ const composeDocument = Effect.fn(function* (input: PdfComposeDocumentInput) {
       );
   });
   const settings =
-    letterhead === undefined ? options : { theme: brandTheme(letterhead.brand), ...options };
+    letterhead?.brand === undefined ? options : { theme: brandTheme(letterhead.brand), ...options };
   return yield* compose(document, yield* withFonts(document, settings));
 });
 
@@ -104,49 +98,14 @@ const stampResolverLayer = Layer.effect(
     const fonts = yield* FontLibrary;
     return StampResolver.of(
       Effect.fn(function* (revision: RevisionRef, options: WorkerPrepareOptions) {
-        const { appearance, field, session } = options;
-        if (appearance.kind !== "stampConfig") return { ...options, appearance };
-        const config = stampConfig(appearance.config);
-        const identity = yield* signatures.stampFacts(session);
-        const facts = { ...identity, signedAt: appearance.signedAt ?? identity.signedAt };
         const core = yield* load.pipe(
           Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
         );
-        const resolved = yield* Effect.gen(function* () {
-          if (field.kind === "existing" && field.name.startsWith("signature-")) {
-            return yield* signatoryAppearance({
-              report: yield* signatures.fields(revision),
-              id: field.name.slice("signature-".length),
-              facts,
-              fields: appearance.fields,
-              timeZone: config.timeZone,
-              stamp: stampSource(config),
-              rubric: rubricSource(config),
-              fit: "shrink",
-            });
-          }
-          const pdf = yield* composeStamp(
-            stampSource(config),
-            {
-              data: { ...facts, ...appearance.fields, timeZone: config.timeZone },
-              size: stampSize(config),
-            },
-            "shrink",
-          );
-          return {
-            appearance: { kind: "stamp", pdf, signedAt: facts.signedAt, timeZone: config.timeZone },
-          } satisfies Pick<PdfPrepareOptions, "appearance">;
-        }).pipe(
+        return yield* resolveStampOptions(signatures, revision, options).pipe(
           Effect.provideService(PdfCore, core),
           Effect.provideService(ComposeRuntime, runtime),
           Effect.provideService(FontLibrary, fonts),
-          Effect.catchTag("ComposeError", ({ code, reason }) =>
-            Effect.fail(
-              new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason }),
-            ),
-          ),
         );
-        return { ...options, ...resolved };
       }),
     );
   }),

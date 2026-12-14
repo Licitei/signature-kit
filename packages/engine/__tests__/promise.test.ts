@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
-import { Document, Page, Text } from "../dist/compose.js";
+import { Document, Page, Rubric, SignatureField, Text } from "../dist/compose.js";
 import { formatSignatureKitError, isSignatureKitError } from "../dist/errors.js";
 import type { SignatureKitEvent } from "../dist/events.js";
 import { DocumentHeader } from "../dist/pdf-blocks.js";
@@ -119,6 +119,31 @@ describe("Promise entry points without Effect", () => {
     expect(rejected).toMatchObject({ _tag: "LocalError", code: "wrongPassword" });
     expect(formatSignatureKitError(rejected)).toBe("Senha do certificado incorreta.");
     expect(formatSignatureKitError(rejected, "en-US")).toBe("The PKCS#12 password is incorrect.");
+  });
+
+  it("signs with configured rubrics independently of the signature appearance", async () => {
+    const pfx = await fixture("tooling/testing/fixtures/validation/signer.p12");
+    const pdf = await composePdfNode(
+      Document(
+        Page([Text("First"), Rubric("rubric-ana", { width: 46 })]),
+        Page([Text("Second"), Rubric("rubric-ana", { width: 64, height: 32 })]),
+        Page([SignatureField("signature-ana", { width: 208, height: 74 })]),
+      ),
+    );
+    const input = { pdf, pfx, password: "changeit", signatoryId: "ana" };
+    const signed = await signPdfNode({ ...input, rubricConfig: "compact" });
+    const core = await loadPdfCoreNode();
+    const fields = await core.signatureFields(signed.pdf);
+    expect(fields.rubrics).toMatchObject([
+      { name: "rubric-ana", stamped: true, widgets: [{ page: 0 }, { page: 1 }] },
+    ]);
+    expect(fields.rubrics[0]?.revisionEnd).toBe(fields.fields[0]?.signature?.revisionEnd);
+    await expect(
+      signPdfNode({
+        ...input,
+        rubric: { kind: "rubricConfig", name: "rubric-missing", config: "classic" },
+      }),
+    ).rejects.toMatchObject({ code: "fieldNotFound" });
   });
 
   it("formats every SignatureKit error family in both locales", () => {

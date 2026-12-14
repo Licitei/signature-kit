@@ -1,6 +1,6 @@
 import * as P from "./parser-schemas.js";
 import { ZipCreateInputEntry } from "./wasm/zip.js";
-import { Brand, LetterheadDesign } from "./letterheads.js";
+import { Brand, CustomImageLetterhead, LetterheadDesign } from "./letterheads.js";
 import { Signatories } from "./signatories.js";
 
 import { ValidationReportPdfOptionsSchema } from "./validation/report-options.js";
@@ -378,12 +378,15 @@ export const PdfComposeDocumentInputSchema = Schema.Union([
   Schema.Struct({
     markdown: Schema.String,
     letterhead: Schema.optional(
-      Schema.Struct({
-        design: LetterheadDesign,
-        brand: Brand,
-        artwork: Schema.optional(Schema.Uint8Array),
-        highlights: Schema.optional(Schema.Uint8Array),
-      }),
+      Schema.Union([
+        CustomImageLetterhead,
+        Schema.Struct({
+          design: LetterheadDesign,
+          brand: Brand,
+          artwork: Schema.optional(Schema.Uint8Array),
+          highlights: Schema.optional(Schema.Uint8Array),
+        }),
+      ]),
     ),
     signatories: Schema.optional(Signatories),
     stampPreview: Schema.optional(

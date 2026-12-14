@@ -136,7 +136,12 @@ function edges(wire: Wire, value: NonNullable<Style["padding"]>): void {
   for (const edge of values) wire.number(space(edge));
 }
 
-function writeStyle(wire: Wire, value: Style, colors: ReadonlyMap<string, number>): boolean {
+function writeStyle(
+  wire: Wire,
+  value: Style,
+  colors: ReadonlyMap<string, number>,
+  inheritedLineHeight?: number,
+): boolean {
   const rotate = value.rotate ?? 0;
   const sides = [
     value.borderTopWidth,
@@ -191,7 +196,7 @@ function writeStyle(wire: Wire, value: Style, colors: ReadonlyMap<string, number
   wire.number(value.grow ?? 0);
   wire.number(value.shrink ?? 1);
   wire.number(dimension(value.basis));
-  wire.number(value.lineHeight ?? 1.24);
+  wire.number(value.lineHeight ?? inheritedLineHeight ?? 1.24);
   if (rotate !== 0) wire.number(rotate);
   if (value.fitSingleLine === true) wire.number(value.fitMinScale ?? 0.8);
   if (extended) {
@@ -279,8 +284,8 @@ class Encoder {
     this.language = language;
   }
 
-  private style(value: Style): void {
-    if (writeStyle(this.wire, value, this.colors)) this.full = true;
+  private style(value: Style, inheritedLineHeight?: number): void {
+    if (writeStyle(this.wire, value, this.colors, inheritedLineHeight)) this.full = true;
   }
 
   face(font: Pick<ComposeFont, "family" | "style" | "weight">): number | undefined {
@@ -489,7 +494,7 @@ class Encoder {
     return index;
   }
 
-  private *children(nodes: readonly ComposeNode[], parent: TextStyle, depth: number, flow = false) {
+  private *children(nodes: readonly ComposeNode[], parent: Style, depth: number, flow = false) {
     const breaks = (node: ComposeNode) =>
       flow && node.kind !== "pageBreak" && node.style.breakBefore !== undefined;
     this.wire.word(
@@ -503,7 +508,7 @@ class Encoder {
     }
   }
 
-  *node(node: ComposeNode, parent: TextStyle, depth: number): Effect.fn.Return<void, ComposeError> {
+  *node(node: ComposeNode, parent: Style, depth: number): Effect.fn.Return<void, ComposeError> {
     if (depth > 48)
       return yield* new ComposeError({
         code: "invalidDocument",
@@ -519,7 +524,7 @@ class Encoder {
         return;
       case "text":
         wire.byte(1);
-        this.style(node.style);
+        this.style(node.style, parent.lineHeight);
         wire.word(node.runs.length);
         for (const run of node.runs) yield* this.run(run, appearance);
         return;
@@ -1008,9 +1013,10 @@ export const encodeComposition = Effect.fn(function* (
       page.size === "A4" ? [595.2756, 841.8898] : page.size === "Letter" ? [612, 792] : page.size;
     for (const measure of dimensions) wire.number(measure);
     edges(wire, page.margins);
-    yield* encoder.node(page.header, {}, 0);
-    yield* encoder.node(page.footer, {}, 0);
-    yield* encoder.node(page.body, {}, 0);
+    const parent = page.style ?? {};
+    yield* encoder.node(page.header, parent, 0);
+    yield* encoder.node(page.footer, parent, 0);
+    yield* encoder.node(page.body, parent, 0);
     const first = page.firstPage;
     const hasFirst =
       first !== undefined &&
@@ -1025,7 +1031,7 @@ export const encodeComposition = Effect.fn(function* (
         (guard === undefined ? 0 : 4) |
         (page.book === undefined ? 0 : 8),
     );
-    if (page.background !== undefined) yield* encoder.node(page.background, {}, 0);
+    if (page.background !== undefined) yield* encoder.node(page.background, parent, 0);
     if (first !== undefined && hasFirst) {
       wire.byte(
         (first.margins === undefined ? 0 : 1) |
@@ -1034,9 +1040,9 @@ export const encodeComposition = Effect.fn(function* (
           (first.background === undefined ? 0 : 8),
       );
       if (first.margins !== undefined) edges(wire, first.margins);
-      if (first.header !== undefined) yield* encoder.node(first.header, {}, 0);
-      if (first.footer !== undefined) yield* encoder.node(first.footer, {}, 0);
-      if (first.background !== undefined) yield* encoder.node(first.background, {}, 0);
+      if (first.header !== undefined) yield* encoder.node(first.header, parent, 0);
+      if (first.footer !== undefined) yield* encoder.node(first.footer, parent, 0);
+      if (first.background !== undefined) yield* encoder.node(first.background, parent, 0);
     }
     if (guard !== undefined) {
       wire.number(guard.edge ?? -14_400);
@@ -1055,8 +1061,8 @@ export const encodeComposition = Effect.fn(function* (
           (book.versoHeader === undefined ? 0 : 2) |
           (book.rectoHeader === undefined ? 0 : 4),
       );
-      if (book.versoHeader !== undefined) yield* encoder.node(book.versoHeader, {}, 0);
-      if (book.rectoHeader !== undefined) yield* encoder.node(book.rectoHeader, {}, 0);
+      if (book.versoHeader !== undefined) yield* encoder.node(book.versoHeader, parent, 0);
+      if (book.rectoHeader !== undefined) yield* encoder.node(book.rectoHeader, parent, 0);
     }
   }
   yield* extension(encoder, options.metadata ?? {}, options.attachments ?? [], options.conformance);

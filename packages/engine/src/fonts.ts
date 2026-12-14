@@ -147,7 +147,8 @@ export const fontsFor = Effect.fn("fontsFor")(function* (
       page.firstPage?.footer,
       page.firstPage?.background,
     ];
-    for (const root of roots) if (root !== undefined) facesOf(root, {}, found, family);
+    for (const root of roots)
+      if (root !== undefined) facesOf(root, page.style ?? {}, found, family);
   }
   const wanted = new Map<string, FontFace>();
   for (const face of found.values()) {

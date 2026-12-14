@@ -18,6 +18,9 @@ export const contrastRatio = (first: string, second: string) => {
   );
   return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
 };
+export const meetsWcagAA = (foreground: string, background: string, largeText = false) =>
+  contrastRatio(foreground, background) >= (largeText ? 3 : 4.5);
+
 export const mixColor = (from: string, to: string, amount: number) => {
   const target = channels(to);
   return `#${Hex.encode(

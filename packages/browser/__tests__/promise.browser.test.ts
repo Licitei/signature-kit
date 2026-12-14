@@ -1,3 +1,5 @@
+import { createViewerController } from "@signature-kit/browser/viewer";
+import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { expect, it } from "vitest";
 import { commands } from "vitest/browser";
 import {
@@ -256,3 +258,132 @@ it("streams real review events and releases a signing-only worker", async () => 
   await client.releaseBatch(batch.batchId);
   expect(events).toHaveLength(0);
 }, 15000);
+
+it("renders an explicit rubric configuration on external widgets without a stamp", async () => {
+  await using client = await openClient({ createWorker });
+  await using source = await client.openPdf(await blob(contractUrl));
+  await using withRubrics = await source.addRubricFields([
+    { name: "rubric-one", page: 0, rect: [60, 60, 106, 82] },
+    { name: "rubric-one", page: 0, rect: [120, 60, 166, 82] },
+    { name: "rubric-one", page: 0, rect: [180, 60, 240, 90] },
+  ]);
+  await using fields = await withRubrics.addSignatureFields([
+    { name: "signature-one", page: 0, rect: [60, 120, 320, 210] },
+  ]);
+  await using session = await client.openA1(await blob(personUrl), "changeit");
+  await using signed = await fields.sign({ session, signatoryId: "one", rubricConfig: "compact" });
+  const report = await signed.signatureFields();
+  expect(report.rubrics[0]?.widgets).toHaveLength(3);
+  expect(report.rubrics[0]?.stamped).toBe(true);
+  expect(report.rubrics[0]?.revisionEnd).toBe(report.fields[0]?.signature?.revisionEnd);
+  expect((await signed.verify()).signatures[0]?.integrity).toBe("valid");
+  await using explicit = await fields.sign({
+    session,
+    field: { kind: "existing", name: "signature-one" },
+    stamp: "classic",
+    rubric: {
+      kind: "rubricConfig",
+      name: "rubric-one",
+      config: { layout: "rubric", fields: ["name"] },
+      fields: { role: "Gerente" },
+    },
+  });
+  expect((await explicit.signatureFields()).rubrics[0]?.stamped).toBe(true);
+}, 20000);
+
+it("mounts custom letterhead artwork without requiring a brand", async () => {
+  await using client = await openClient({ createWorker });
+  const artwork = new OffscreenCanvas(210, 297);
+  const context = artwork.getContext("2d");
+  if (context === null) return expect.fail("Canvas unavailable");
+  context.fillStyle = "#224466";
+  context.fillRect(0, 0, 210, 16);
+  const image = new Uint8Array(await (await artwork.convertToBlob()).arrayBuffer());
+  await using pdf = await client.composeDocument({
+    markdown: "Contrato",
+    letterhead: { design: "customImage", image, safeMargins: [72, 36, 72, 36] },
+    signatories: [{ id: "ana", name: "Ana" }],
+  });
+  expect((await pdf.signatureFields()).fields[0]?.name).toBe("signature-ana");
+  const canvas = document.createElement("canvas");
+  await paintPageToCanvas(canvas, pdf);
+  expect(canvas.getContext("2d")?.getImageData(10, 10, 1, 1).data.slice(0, 3)).toEqual(
+    new Uint8ClampedArray([34, 68, 102]),
+  );
+}, 15000);
+
+it("navigates, searches across pages, validates and disposes a DOM viewer", async () => {
+  await using client = await openClient({ createWorker });
+  await using pdf = await client.composeDocument(
+    Document(
+      Page([Text("Licitação pública")]),
+      Page([Text("Anexo")]),
+      Page([Text("LICITAÇÃO e licitação")]),
+    ),
+  );
+  const container = document.createElement("div");
+  await using viewer = createViewerController({
+    container,
+    document: pdf,
+    client,
+    initialPage: 1,
+    devicePixelRatio: 2,
+  });
+  const seen: number[] = [];
+  const unsubscribe = viewer.subscribe((state) => {
+    if (state.mounted) seen.push(state.pageIndex);
+  });
+  await viewer.mount();
+  expect(viewer.getState()).toMatchObject({ pageCount: 3, pageIndex: 1, mounted: true });
+  expect(container.textContent).toContain("Anexo");
+  await viewer.nextPage();
+  await viewer.prevPage();
+  expect(seen).toEqual([1, 2, 1]);
+  unsubscribe();
+  await viewer.goToPage(0);
+  await expect(viewer.goToPage(3)).rejects.toMatchObject({ code: "invalidPageIndex" });
+  const width = container.querySelector("canvas")?.width ?? 0;
+  await viewer.setZoom(1.25);
+  expect(container.querySelector("canvas")?.width).toBeGreaterThan(width);
+  await viewer.setRotation(90);
+  expect(container.querySelector("span")?.style.transform).toContain("rotate(90deg)");
+  expect(await viewer.search("licitacao", { accentInsensitive: false })).toHaveLength(0);
+  const matches = await viewer.search("licitacao");
+  expect(matches.map(({ pageIndex, text }) => [pageIndex, text])).toEqual([
+    [0, "Licitação"],
+    [2, "LICITAÇÃO"],
+    [2, "licitação"],
+  ]);
+  await viewer.nextMatch();
+  expect(viewer.getState()).toMatchObject({ pageIndex: 2, activeMatchIndex: 1 });
+  expect(container.querySelectorAll(".sk-search-highlight-active")).toHaveLength(1);
+  await viewer.prevMatch();
+  await viewer.prevMatch();
+  expect(viewer.getState()).toMatchObject({ pageIndex: 2, activeMatchIndex: 2 });
+  viewer.clearSearch();
+  expect(container.querySelector("mark")).toBeNull();
+  const pending = viewer.search("Anexo");
+  viewer.clearSearch();
+  await pending;
+  expect(viewer.getState().matches).toHaveLength(0);
+  await Promise.all([viewer.goToPage(0), viewer.goToPage(1)]);
+  expect(container.querySelectorAll("canvas")).toHaveLength(1);
+  expect(container.textContent).toContain("Anexo");
+  const validation = await viewer.validate();
+  expect(viewer.getState().validation).toBe(validation);
+  await using report = await client.openDocument(
+    await viewer.exportValidationReport({ locale: "pt-BR" }),
+  );
+  expect((await report.inspect()).pageCount).toBeGreaterThan(0);
+  await viewer.unmount();
+  expect(container.childNodes).toHaveLength(0);
+  await viewer.mount();
+  expect(container.querySelectorAll("canvas")).toHaveLength(1);
+  const last = viewer.nextPage();
+  await viewer[Symbol.asyncDispose]();
+  await last;
+  expect(container.childNodes).toHaveLength(0);
+  expect(seen).toEqual([1, 2, 1]);
+  await expect(viewer.mount()).rejects.toMatchObject({ code: "runtimeClosed" });
+  expect((await pdf.inspect()).pageCount).toBe(3);
+}, 30000);

@@ -456,15 +456,28 @@ export const PdfPrepareOptionsSchema = Schema.Struct({
 export type PdfPrepareOptions = (typeof PdfPrepareOptionsSchema)["Type"];
 
 export const StampSelection = Schema.Union([StampPreset, StampConfigSchema]);
+const stampOptions = {
+  config: StampSelection,
+  fields: Schema.optional(StampFieldsSchema),
+  signedAt: Schema.optional(Schema.Date),
+};
 export const WorkerPrepareOptionsSchema = Schema.Struct({
   ...PdfPrepareOptionsSchema.fields,
+  rubric: Schema.optional(
+    Schema.Union([
+      PdfRubricSchema,
+      Schema.Struct({
+        kind: Schema.Literal("rubricConfig"),
+        name: Schema.optional(PdfRubricSchema.fields.name),
+        ...stampOptions,
+      }),
+    ]),
+  ),
   appearance: Schema.Union([
     ...PdfAppearance.members,
     Schema.Struct({
       kind: Schema.Literal("stampConfig"),
-      config: StampSelection,
-      fields: Schema.optional(StampFieldsSchema),
-      signedAt: Schema.optional(Schema.Date),
+      ...stampOptions,
     }),
   ]),
 });
