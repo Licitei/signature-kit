@@ -16,6 +16,7 @@ import { openA1RawSigner, readA1Certificate } from "./a1-raw.js";
 import { signDetachedCms, verifyDetachedCms } from "./cades.js";
 import type { DetachedCmsVerificationOptions } from "./cades.js";
 import { SignatureTimestampSchema } from "./cms/timestamp.js";
+import { A1Sessions, Documents } from "./engine.js";
 import { compose, ComposeOptionsSchema, Document, Page } from "./compose.js";
 import type { ComposeDocument, ComposeOptions, ComposeRuntime } from "./compose.js";
 import { ComposeErrorCode } from "./composition/config.js";
@@ -37,13 +38,25 @@ import { withFonts } from "./fonts.js";
 import type { FontLibrary } from "./fonts.js";
 import { markdownNodes, MarkdownComposeOptionsSchema } from "./markdown.js";
 import type { MarkdownComposeOptions } from "./markdown.js";
+import { PdfSignatures } from "./pdf-signatures.js";
+import { composeStamp, rubricSource, signatoryAppearance, stampSource } from "./pdf-stamps.js";
 import { composeView, renderView, staticPdf } from "./pdf-ui.js";
 import type { StaticPdfRender } from "./pdf-ui.js";
+import {
+  LocalError,
+  PdfReceipt,
+  StampSelection,
+  WorkerPrepareOptionsSchema,
+} from "./rpc-signing.js";
+import type { PdfPrepareOptions, WorkerPrepareOptions } from "./rpc-signing.js";
+import { stampPresets, stampSize } from "./stamp.js";
+import type { StampConfig, StampPreset } from "./stamp.js";
 import type { Codecs } from "./wasm/codecs.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
 import { PdfCoreErrorCodeSchema } from "./wasm/config.js";
 import { Parsers } from "./wasm/parsers.js";
 import type { ParsersService } from "./wasm/parsers.js";
+import type { PdfCore } from "./wasm/pdf-core.js";
 
 export { formatSignatureKitError, isSignatureKitError, SignatureKitErrorLocale } from "./errors.js";
 export type { StaticPdfRender } from "./pdf-ui.js";
@@ -453,3 +466,204 @@ export const parseA1CertificatePromise = <E>(
       (error: unknown) => client.dispose().then(() => Promise.reject(error)),
     ),
   );
+
+export const A1PdfSignInputSchema = Schema.Struct({
+  ...A1CertificateFields,
+  pdf: Schema.Uint8Array,
+  validateValidity: Schema.optional(Schema.Boolean),
+  field: Schema.optional(WorkerPrepareOptionsSchema.fields.field),
+  signatoryId: Schema.optional(Schema.String),
+  appearance: Schema.optional(WorkerPrepareOptionsSchema.fields.appearance),
+  stamp: Schema.optional(StampSelection),
+  policy: Schema.optional(WorkerPrepareOptionsSchema.fields.policy),
+  rubric: WorkerPrepareOptionsSchema.fields.rubric,
+  signatory: WorkerPrepareOptionsSchema.fields.signatory,
+  reason: WorkerPrepareOptionsSchema.fields.reason,
+  location: WorkerPrepareOptionsSchema.fields.location,
+  docMdp: WorkerPrepareOptionsSchema.fields.docMdp,
+});
+export type A1PdfSignInput = typeof A1PdfSignInputSchema.Type;
+
+export const SignedPdfResultSchema = Schema.Struct({
+  pdf: Schema.Uint8Array,
+  receipt: PdfReceipt,
+});
+export type SignedPdfResult = typeof SignedPdfResultSchema.Type;
+
+export type PdfSignerClient = Disposable & {
+  readonly signPdf: (input: A1PdfSignInput) => Promise<SignedPdfResult>;
+};
+
+const resolveStamp = (stamp: StampConfig | StampPreset): StampConfig =>
+  typeof stamp === "string" ? stampPresets[stamp] : stamp;
+
+const signA1Pdf = Effect.fnUntraced(function* (input: A1PdfSignInput) {
+  const documents = yield* Documents;
+  const sessions = yield* A1Sessions;
+  const signatures = yield* PdfSignatures;
+  const {
+    pdf,
+    pfx,
+    password,
+    validateValidity,
+    signatoryId,
+    stamp,
+    policy = "cades",
+    ...rest
+  } = input;
+  const field =
+    input.field ??
+    (signatoryId === undefined
+      ? undefined
+      : ({
+          kind: "existing",
+          name: `signature-${signatoryId}`,
+        } satisfies PdfPrepareOptions["field"]));
+  if (field === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+  const rawAppearance =
+    input.appearance ??
+    (stamp === undefined
+      ? ({ kind: "none" } satisfies PdfPrepareOptions["appearance"])
+      : ({ kind: "stampConfig", config: stamp } satisfies WorkerPrepareOptions["appearance"]));
+  const revision = yield* documents.open(pdf);
+  const session = yield* sessions
+    .open({
+      pfx: Redacted.make(new Uint8Array(pfx)),
+      password: Redacted.make(password),
+      ...(validateValidity === undefined ? {} : { validateValidity }),
+    })
+    .pipe(Effect.onError(() => documents.release(revision.handle).pipe(Effect.ignore)));
+  const binding = { generation: session.generation, sessionId: session.sessionId };
+  return yield* Effect.gen(function* () {
+    let prepareOptions: PdfPrepareOptions;
+    if (rawAppearance.kind === "stampConfig") {
+      const config = resolveStamp(rawAppearance.config);
+      const identity = yield* signatures.stampFacts(binding);
+      const facts = { ...identity, signedAt: rawAppearance.signedAt ?? identity.signedAt };
+      const resolved = yield* (
+        field.kind === "existing" && field.name.startsWith("signature-")
+          ? signatoryAppearance({
+              report: yield* signatures.fields(revision),
+              id: field.name.slice("signature-".length),
+              facts,
+              fields: rawAppearance.fields,
+              timeZone: config.timeZone,
+              stamp: stampSource(config),
+              rubric: rubricSource(config),
+              fit: "shrink",
+            })
+          : composeStamp(
+              stampSource(config),
+              {
+                data: { ...facts, ...rawAppearance.fields, timeZone: config.timeZone },
+                size: stampSize(config),
+              },
+              "shrink",
+            ).pipe(
+              Effect.map(
+                (stampPdf) =>
+                  ({
+                    appearance: {
+                      kind: "stamp",
+                      pdf: stampPdf,
+                      signedAt: facts.signedAt,
+                      timeZone: config.timeZone,
+                    },
+                  }) satisfies Pick<PdfPrepareOptions, "appearance">,
+              ),
+            )
+      ).pipe(
+        Effect.catchTag("ComposeError", ({ code, reason }) =>
+          Effect.fail(
+            new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason }),
+          ),
+        ),
+      );
+      prepareOptions = { ...rest, field, policy, session: binding, ...resolved };
+    } else {
+      prepareOptions = { ...rest, field, appearance: rawAppearance, policy, session: binding };
+    }
+    const prepared = yield* signatures.prepare(revision, prepareOptions);
+    return yield* Effect.gen(function* () {
+      const receipt = yield* signatures.confirm(prepared.preparationId);
+      const signedBytes = yield* documents
+        .export(receipt.signedRevision.handle)
+        .pipe(
+          Effect.ensuring(documents.release(receipt.signedRevision.handle).pipe(Effect.ignore)),
+        );
+      return { pdf: signedBytes, receipt } satisfies SignedPdfResult;
+    }).pipe(
+      Effect.ensuring(
+        Effect.all(
+          [
+            signatures.release(prepared.preparationId).pipe(Effect.ignore),
+            documents.release(prepared.previewRevision.handle).pipe(Effect.ignore),
+          ],
+          { discard: true },
+        ),
+      ),
+    );
+  }).pipe(
+    Effect.ensuring(
+      Effect.all(
+        [
+          sessions.close(session.generation).pipe(Effect.ignore),
+          documents.release(revision.handle).pipe(Effect.ignore),
+        ],
+        { discard: true },
+      ),
+    ),
+  );
+});
+
+export const createPdfSignerClient = async <E>(
+  layer: Layer.Layer<
+    PdfSignatures | Documents | A1Sessions | ComposeRuntime | FontLibrary | PdfCore,
+    E
+  >,
+  options: PromiseTelemetryOptions = {},
+): Promise<PdfSignerClient> => {
+  const { runtime, disposable } = await managed(layer);
+  const emitter = eventEmitter(options);
+  return {
+    ...disposable,
+    signPdf: (input) =>
+      runtime.runPromise(
+        observe(
+          emitter,
+          signA1Pdf(input),
+          ({ pdf }) => {
+            const appearanceKind =
+              input.appearance !== undefined
+                ? input.appearance.kind === "stampConfig"
+                  ? "stamp"
+                  : input.appearance.kind
+                : input.stamp !== undefined
+                  ? "stamp"
+                  : "none";
+            const stampPreset =
+              input.appearance?.kind === "stampConfig" &&
+              typeof input.appearance.config === "string"
+                ? input.appearance.config
+                : typeof input.stamp === "string"
+                  ? input.stamp
+                  : undefined;
+            return {
+              type: "pdf.signed",
+              format: "pades",
+              policy: input.policy ?? "cades",
+              byteBucket: toByteBucket(pdf.byteLength),
+              appearanceKind,
+              ...(stampPreset === undefined ? {} : { stampPreset }),
+            };
+          },
+          (cause) => ({
+            type: "pdf.signFailed",
+            format: "pades",
+            code: toEventErrorCode(cause),
+            ...causeCodes(cause),
+          }),
+        ),
+      ),
+  };
+};

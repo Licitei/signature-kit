@@ -138,6 +138,10 @@ export type PdfDocument = Resource<{
   ) => Promise<Rpc.ComparisonReport>;
   readonly validate: (options?: ValidationSettings) => Promise<Rpc.ValidationReport>;
   readonly optimize: (options?: Rpc.PdfOptimizeInput["options"]) => Promise<PdfDocument>;
+  readonly optimizeToTarget: (
+    targetMaxBytes: number,
+    options?: Rpc.PdfOptimizeToTargetInput["options"],
+  ) => Promise<PdfDocument>;
   readonly transform: (
     steps: Rpc.PdfTransformInput["steps"],
     options?: Rpc.PdfTransformInput["options"],
@@ -483,6 +487,10 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
         })),
       optimize: (options) =>
         run(client.optimizePdf(revision, options)).then((result) => document(result.revision)),
+      optimizeToTarget: (targetMaxBytes, options) =>
+        run(client.optimizePdfToTarget(revision, targetMaxBytes, options)).then((result) =>
+          document(result.revision),
+        ),
       transform: (steps, options) =>
         run(client.transformPdf(revision, steps, options)).then((result) =>
           document(result.revision),

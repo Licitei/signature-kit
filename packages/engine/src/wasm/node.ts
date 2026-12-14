@@ -7,15 +7,23 @@ import { Digest } from "effect/crypto";
 
 import type { DetachedCmsVerificationOptions } from "../cades.js";
 import type { ComposeDocument, ComposeOptions } from "../compose.js";
-import { webCryptoLayer } from "../engine.js";
+import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
 import type { ExtractTextOptions } from "../extract-text.js";
-import { createCmsClient, createComposeClient, createParsersClient } from "../promise.js";
+import { pdfSignaturesLayer } from "../pdf-signatures.js";
+import {
+  createCmsClient,
+  createComposeClient,
+  createParsersClient,
+  createPdfSignerClient,
+} from "../promise.js";
 import type {
   A1CertificateInput,
   A1DetachedCmsInput,
+  A1PdfSignInput,
   MarkdownPdfOptions,
   ParsersClient,
   PromiseTelemetryOptions,
+  SignedPdfResult,
 } from "../promise.js";
 import type { StaticPdfRender } from "../pdf-ui.js";
 import { composeFileLayer } from "./compose.js";
@@ -101,6 +109,10 @@ export const nodeEngineLayer = Layer.mergeAll(
   webCryptoLayer,
 );
 
+const nodePdfBaseLayer = Layer.provideMerge(localRuntimeLayer(), nodeEngineLayer);
+const nodePdfEngineLayer = Layer.provideMerge(pdfEngineLayer, nodePdfBaseLayer);
+export const nodePdfSigningLayer = Layer.provideMerge(pdfSignaturesLayer, nodePdfEngineLayer);
+
 const shared = <A>(make: () => Promise<A>) => {
   let value: Promise<A> | undefined;
   return () =>
@@ -129,6 +141,9 @@ const composeNode = sharedByTelemetry((telemetry) =>
 );
 const parsersNode = sharedByTelemetry((telemetry) => createParsersNode(telemetry));
 const cmsNode = sharedByTelemetry((telemetry) => createCmsClient(nodeCodecsLayer, telemetry));
+const pdfSignerNode = sharedByTelemetry((telemetry) =>
+  createPdfSignerClient(nodePdfSigningLayer, telemetry),
+);
 
 export const composePdfNode = (
   document: ComposeDocument,
@@ -171,6 +186,11 @@ export const verifyDetachedCmsNode = (
   options?: DetachedCmsVerificationOptions,
   telemetry?: PromiseTelemetryOptions,
 ) => cmsNode(telemetry).then((client) => client.verifyDetached(content, cms, options));
+
+export const signPdfNode = (
+  input: A1PdfSignInput,
+  telemetry?: PromiseTelemetryOptions,
+): Promise<SignedPdfResult> => pdfSignerNode(telemetry).then((client) => client.signPdf(input));
 
 export const loadPdfCoreNode = (): Promise<PdfCoreClient> =>
   // effect-boundary: promise entry point for Node apps without Effect [allow-run: rejects with the PdfCoreError]
