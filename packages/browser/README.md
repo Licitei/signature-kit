@@ -64,6 +64,26 @@ Pass PFX bytes and passwords to `openA1` as `Redacted` values. A successful open
 
 ## Offline PDF viewer
 
+Use `createViewerController` with the Promise client for a single visible page and document-wide search. Page indexes start at zero. Search ignores accents and case by default. The controller remounts the page when the zoom or rotation changes and keeps the active match highlighted.
+
+```ts
+import type { BrowserClient, PdfDocument } from "@signature-kit/browser/promise";
+import { createViewerController } from "@signature-kit/browser/viewer";
+
+async function review(container: HTMLElement, document: PdfDocument, client: BrowserClient) {
+  await using viewer = createViewerController({ container, document, client });
+  await viewer.mount();
+  const matches = await viewer.search("licitacao");
+  if (matches.length > 1) await viewer.nextMatch();
+  await viewer.validate({ mode: "offline" });
+  return await viewer.exportValidationReport({ locale: "pt-BR" });
+}
+```
+
+Use `getState()` for the initial snapshot and `subscribe(listener)` for changes. The returned function removes the listener. `unmount()` removes the page and allows another `mount()`. Closing the controller releases its DOM and subscriptions. The caller retains ownership of the document and client. Only report export requires the client.
+
+The default worker accepts `rubricConfig` on `pdf.prepare` and `pdf.sign`. For example, `{ session, signatoryId: "owner", stamp: "classic", rubricConfig: "compact" }` uses the existing `signature-owner` and `rubric-owner` fields. The worker creates vector marks for each distinct widget size. A configured rubric requires a matching field.
+
 Host the Vite-built worker and its emitted WASM assets with your application. The
 `Hello` protocol handshake returns immediately while the worker fetches and
 compiles the bundled tools engine `signature-kit.wasm` (and starts any signing

@@ -125,9 +125,9 @@ const signingHandlersLayer = (
           signatures.addDocumentTimestamp(revision, token),
         PdfStampFacts: ({ session }) => signatures.stampFacts(session),
         PdfPrepare: Effect.fn(function* ({ revision, options }) {
-          const { appearance } = options;
-          if (appearance.kind !== "stampConfig")
-            return yield* signatures.prepare(revision, { ...options, appearance });
+          const { appearance, rubric } = options;
+          if (appearance.kind !== "stampConfig" && (rubric === undefined || !("kind" in rubric)))
+            return yield* signatures.prepare(revision, { ...options, appearance, rubric });
           if (resolveStamp === undefined)
             return yield* new LocalError({ code: "operationUnavailable" });
           return yield* signatures.prepare(revision, yield* resolveStamp(revision, options));

@@ -1,7 +1,10 @@
+import type { PresetEntry } from "./preset-catalog.js";
+import { artCopy, presetCopy } from "./preset-catalog.js";
 import { Effect, Match, Schema } from "effect";
 import type { PathCommand } from "./compose.js";
 import { FontFamily, ScriptFamily } from "./fonts.js";
-import { contrastRatio } from "./composition/colors.js";
+export { contrastRatio, meetsWcagAA } from "./composition/colors.js";
+import { meetsWcagAA } from "./composition/colors.js";
 import { ComposeError } from "./composition/config.js";
 import { StampFactsSchema, StampTimeZone, stampText, stampTime, stampType } from "./stamp-facts.js";
 
@@ -75,14 +78,11 @@ export const stampColors = (colors: StampColors = {}): StampPalette => ({
   line: colors.line ?? defaultColors.line,
 });
 
-const WCAG_AA = 4.5;
-
 const stampContrastIssue = (colors: StampColors | undefined): string | undefined => {
   const { ink, accent, muted, paper } = stampColors(colors);
-  if (contrastRatio(ink, paper) < WCAG_AA) return "Stamp ink needs a 4.5:1 contrast against paper";
-  if (contrastRatio(accent, paper) < WCAG_AA)
-    return "Stamp accent needs a 4.5:1 contrast against paper";
-  if (contrastRatio(muted, paper) < WCAG_AA) return "Stamp muted text needs a 4.5:1 contrast";
+  if (!meetsWcagAA(ink, paper)) return "Stamp ink needs a 4.5:1 contrast against paper";
+  if (!meetsWcagAA(accent, paper)) return "Stamp accent needs a 4.5:1 contrast against paper";
+  if (!meetsWcagAA(muted, paper)) return "Stamp muted text needs a 4.5:1 contrast";
   return undefined;
 };
 
@@ -258,6 +258,9 @@ export const stampPresets = {
     colors: { ink: "#12201a", accent: "#14603f", muted: "#506158", line: "#a9cbb9" },
   },
 } satisfies Record<StampPreset, StampConfig>;
+
+export const stampConfig = (stamp: StampConfig | StampPreset): StampConfig =>
+  typeof stamp === "string" ? stampPresets[stamp] : stamp;
 
 export const RUBRIC_SIZE = { width: 46, height: 22 } satisfies StampSize;
 
@@ -455,3 +458,46 @@ export const handwritingPath = (
   }
   return commands;
 };
+
+const stampCopy = {
+  ...artCopy,
+  classic: presetCopy(
+    "Clássico",
+    "Classic",
+    "Cartão com barra lateral e dados da assinatura.",
+    "A card with a side bar and signature details.",
+  ),
+  manuscript: presetCopy(
+    "Manuscrito",
+    "Handwritten",
+    "Nome em letra cursiva acima dos dados.",
+    "A cursive name above the signing details.",
+  ),
+  seal: presetCopy("Selo", "Seal", "Selo com tipografia serifada.", "A seal with serif lettering."),
+  compact: presetCopy(
+    "Compacto",
+    "Compact",
+    "Dados essenciais em pouco espaço.",
+    "Essential details for small spaces.",
+  ),
+  portrait: presetCopy(
+    "Retrato",
+    "Portrait",
+    "Retrato ao lado dos dados da assinatura.",
+    "A portrait beside the signature details.",
+  ),
+  guilloche: presetCopy(
+    "Guilhochê",
+    "Guilloche",
+    "Linhas finas entrelaçadas.",
+    "Fine interlaced curves.",
+  ),
+};
+
+export const STAMP_CATALOG: ReadonlyArray<PresetEntry<StampPreset>> = StampPreset.literals.map(
+  (id) => ({
+    id,
+    group: Schema.is(StampArtStyle)(id) ? "art" : "classic",
+    ...stampCopy[id],
+  }),
+);

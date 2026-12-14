@@ -1,8 +1,16 @@
+import type { PresetEntry } from "./preset-catalog.js";
+import { artCopy, presetCopy } from "./preset-catalog.js";
 import { cnpjIssue, formatCnpj, formattedCnpj, tryCnpj } from "./cnpj.js";
 import { Schema, SchemaTransformation } from "effect";
 export { formatCnpj, tryCnpj } from "./cnpj.js";
 import { BLACK, WHITE, legible, mixColor } from "./composition/colors.js";
-export { contrastRatio, mixColor, relativeLuminance, textOn } from "./composition/colors.js";
+export {
+  contrastRatio,
+  meetsWcagAA,
+  mixColor,
+  relativeLuminance,
+  textOn,
+} from "./composition/colors.js";
 import type { Theme } from "./compose.js";
 import { PhotoAdjustments, PhotoFocus, PhotoSource } from "./composition/schemas.js";
 import { FontFamily } from "./fonts.js";
@@ -164,3 +172,83 @@ export const ClassicDesign = Schema.Literals([
 
 export const LetterheadDesign = Schema.Literals([...ClassicDesign.literals, ...ArtDesign.literals]);
 export type LetterheadDesign = typeof LetterheadDesign.Type;
+
+const margin = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
+export const CustomImageLetterhead = Schema.Struct({
+  design: Schema.Literal("customImage"),
+  image: Schema.Uint8Array,
+  safeMargins: Schema.optional(Schema.Tuple([margin, margin, margin, margin])),
+  brand: Schema.optional(Brand),
+});
+export type CustomImageLetterhead = typeof CustomImageLetterhead.Type;
+
+const letterheadCopy = {
+  ...artCopy,
+  classic: presetCopy(
+    "Clássico",
+    "Classic",
+    "Marca e nome acima de um filete.",
+    "Logo and name above a fine rule.",
+  ),
+  topBand: presetCopy(
+    "Faixa no topo",
+    "Top band",
+    "Faixa colorida no topo da página.",
+    "A colored band across the top of the page.",
+  ),
+  sideStripe: presetCopy(
+    "Faixa lateral",
+    "Side stripe",
+    "Duas faixas na margem esquerda.",
+    "Twin stripes along the left margin.",
+  ),
+  minimal: presetCopy(
+    "Minimalista",
+    "Minimal",
+    "Cabeçalho discreto com contatos.",
+    "A compact header with contact details.",
+  ),
+  formal: presetCopy(
+    "Formal",
+    "Formal",
+    "Título centralizado e marca-d’água.",
+    "A centered title and watermark.",
+  ),
+  editorial: presetCopy(
+    "Editorial",
+    "Editorial",
+    "Título grande com contatos à direita.",
+    "A large title with contacts on the right.",
+  ),
+  ledger: presetCopy(
+    "Grade",
+    "Ledger",
+    "Dados da empresa separados por linhas.",
+    "Company details arranged in a ruled grid.",
+  ),
+  corner: presetCopy(
+    "Canto",
+    "Corner",
+    "Grade decorativa no canto superior.",
+    "A decorative grid in the top corner.",
+  ),
+  institutional: presetCopy(
+    "Institucional",
+    "Institutional",
+    "Identificação com filete vertical.",
+    "Company name beside a vertical rule.",
+  ),
+  photo: presetCopy(
+    "Fotografia",
+    "Photography",
+    "Faixa fotográfica acima da marca.",
+    "A photo banner above the logo.",
+  ),
+};
+
+export const LETTERHEAD_CATALOG: ReadonlyArray<PresetEntry<LetterheadDesign>> =
+  LetterheadDesign.literals.map((id) => ({
+    id,
+    group: Schema.is(ArtDesign)(id) ? "art" : "classic",
+    ...letterheadCopy[id],
+  }));

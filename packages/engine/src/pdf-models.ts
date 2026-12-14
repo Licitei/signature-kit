@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import type { Style } from "./compose.js";
 import { DocumentHeader, DocumentMeta, ProposalItems, ProposalItemsProps } from "./pdf-blocks.js";
 import { Letterhead } from "./pdf-letterheads.js";
-import type { LetterheadProps } from "./pdf-letterheads.js";
+import type { LetterheadLayout } from "./pdf-letterheads.js";
 import { SignaturePanel } from "./pdf-stamps.js";
 import type { H } from "./pdf-ui.js";
 import { Signatories } from "./signatories.js";
@@ -96,7 +96,7 @@ export const MinutesProps = Schema.Struct({
 });
 export type MinutesProps = typeof MinutesProps.Type;
 
-export type Lettered = { readonly letterhead: Omit<LetterheadProps, "signatories"> };
+export type Lettered = { readonly letterhead: LetterheadLayout };
 
 const label = {
   fontSize: 7.5,

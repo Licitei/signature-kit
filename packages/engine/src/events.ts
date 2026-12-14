@@ -4,7 +4,7 @@ import { CmsErrorCodeSchema } from "./cms/config.js";
 import { ComposeErrorCode } from "./composition/config.js";
 import { Conformance } from "./composition/schemas.js";
 import { CryptoErrorCodeSchema } from "./crypto/config.js";
-import { LetterheadDesign } from "./letterheads.js";
+import { CustomImageLetterhead, LetterheadDesign } from "./letterheads.js";
 import { BatchState, LocalErrorCode, PdfPreparationPolicy } from "./rpc-signing.js";
 import { StampPreset } from "./stamp.js";
 import { PdfLtvLevel } from "./validation/config.js";
@@ -208,7 +208,9 @@ export const SignatureKitEventSchema = Schema.Union([
     byteBucket: ByteBucket,
     pageBucket: Schema.optional(PageBucket),
     conformance: Schema.optional(Conformance),
-    letterheadDesign: Schema.optional(LetterheadDesign),
+    letterheadDesign: Schema.optional(
+      Schema.Union([LetterheadDesign, CustomImageLetterhead.fields.design]),
+    ),
   }),
   Schema.Struct({
     ...base,

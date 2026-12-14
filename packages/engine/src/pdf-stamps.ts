@@ -2,12 +2,21 @@ import type { View } from "effect/ui";
 import { Effect, Match, Schema } from "effect";
 import { RegistrationMarks } from "./compose.js";
 import { at, Disc, Medallion, WHITE } from "./pdf-letterhead-parts.js";
-import type { DitherArt, Style } from "./compose.js";
+import type { FontLibrary } from "./fonts.js";
+import type { ComposeRuntime, DitherArt, Style } from "./compose.js";
 import { ComposeError, detectPhotoFormat } from "./composition/config.js";
 import { contrastRatio, initials, mixColor } from "./letterheads.js";
 import { component, composeView } from "./pdf-ui.js";
 import type { H } from "./pdf-ui.js";
-import type { PdfPrepareOptions, PdfSignatureFields } from "./rpc-signing.js";
+import type { Context } from "effect";
+import type { PdfSignatures } from "./pdf-signatures.js";
+import { LocalError } from "./rpc-signing.js";
+import type {
+  PdfPrepareOptions,
+  PdfSignatureFields,
+  RevisionRef,
+  WorkerPrepareOptions,
+} from "./rpc-signing.js";
 import { rubricFieldName, SIGNATURE_FIELD_SIZE, signatureFieldName } from "./signatories.js";
 import type { Signatory, SignatoryId } from "./signatories.js";
 import {
@@ -23,6 +32,8 @@ import {
   handwritingPath,
   RUBRIC_SIZE,
   splitName,
+  stampConfig,
+  stampSize,
   stampColors,
   stampLines,
   stampPresets,
@@ -760,6 +771,35 @@ const extent = (
     : { width: right - left, height: top - bottom };
 };
 
+const composeRubric = Effect.fnUntraced(function* (
+  report: PdfSignatureFields,
+  name: string,
+  source: StampSource,
+  data: StampData,
+  fit: StampFit = "strict",
+) {
+  const zone = report.rubrics.find((candidate) => candidate.name === name);
+  if (zone === undefined) return undefined;
+  const slots = new Map<string, StampSize>();
+  for (const widget of zone.widgets) {
+    const slot = extent(report, widget);
+    if (slot !== undefined) slots.set(slot.width + "x" + slot.height, slot);
+  }
+  if (slots.size === 0) return undefined;
+  if (slots.size > 8)
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: "A rubric supports up to eight widget sizes",
+    });
+  const marks = yield* Effect.forEach(slots.values(), (size) =>
+    Effect.map(composeStamp(source, { data, size }, fit), (pdf) => ({ ...size, pdf })),
+  );
+  return { name, marks };
+});
+
+const signatorySize = (report: PdfSignatureFields, name: string) =>
+  extent(report, report.fields.find((candidate) => candidate.name === name)?.widgets[0] ?? {});
+
 export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
   input: SignatoryStampProps,
 ) {
@@ -767,48 +807,94 @@ export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
   const timeZone = input.timeZone ?? DEFAULT_STAMP_TIME_ZONE;
   const data = { ...facts, ...input.fields, timeZone };
   const name = signatureFieldName(id);
-  const field = report.fields.find((candidate) => candidate.name === name);
-  const size = extent(report, field?.widgets[0] ?? {});
+  const size = signatorySize(report, name);
   if (size === undefined) {
     return yield* new ComposeError({
       code: "invalidDocument",
       reason: `The document declares no visible signature field for ${id}`,
     });
   }
-  const zone = report.rubrics.find((candidate) => candidate.name === rubricFieldName(id));
-  const slots = new Map(
-    (zone?.widgets ?? []).flatMap((widget) => {
-      const slot = extent(report, widget);
-      return slot === undefined
-        ? []
-        : [
-            [`${Math.round(slot.width)}x${Math.round(slot.height)}`, slot] satisfies [
-              string,
-              StampSize,
-            ],
-          ];
-    }),
-  );
   const stamp = yield* composeStamp(input.stamp ?? stampViews.classic, { data, size }, fit);
-  const marks = yield* Effect.forEach([...slots.values()], (slot) =>
-    Effect.map(composeStamp(input.rubric ?? RubricMark(), { data, size: slot }, fit), (pdf) => ({
-      width: slot.width,
-      height: slot.height,
-      pdf,
-    })),
+  const rubric = yield* composeRubric(
+    report,
+    rubricFieldName(id),
+    input.rubric ?? RubricMark(),
+    data,
+    fit,
   );
   return {
     field: { kind: "existing", name },
-    appearance: {
-      kind: "stamp",
-      pdf: stamp,
-      signedAt: facts.signedAt,
-      timeZone,
-    },
-    ...(zone === undefined || marks.length === 0 ? {} : { rubric: { name: zone.name, marks } }),
+    appearance: { kind: "stamp", pdf: stamp, signedAt: facts.signedAt, timeZone },
+    ...(rubric === undefined ? {} : { rubric }),
     ...(signatory === undefined ? {} : { signatory }),
   } satisfies Pick<PdfPrepareOptions, "field" | "appearance" | "rubric" | "signatory">;
 });
+
+export const resolveStampOptions = Effect.fn("resolveStampOptions")(
+  function* (
+    signatures: Pick<Context.Service.Shape<typeof PdfSignatures>, "stampFacts" | "fields">,
+    revision: RevisionRef,
+    options: WorkerPrepareOptions,
+  ): Effect.fn.Return<
+    PdfPrepareOptions,
+    LocalError | ComposeError,
+    ComposeRuntime | FontLibrary | PdfCore
+  > {
+    const { appearance, rubric, ...rest } = options;
+    const { field, session } = rest;
+    const configured = rubric !== undefined && "kind" in rubric;
+    if (appearance.kind !== "stampConfig" && !configured) return { ...rest, appearance, rubric };
+    const identity = yield* signatures.stampFacts(session);
+    const signatory =
+      field.kind === "existing" && field.name.startsWith("signature-")
+        ? field.name.slice("signature-".length)
+        : undefined;
+    const report =
+      configured || signatory !== undefined ? yield* signatures.fields(revision) : undefined;
+    let resolved: PdfPrepareOptions["appearance"];
+    let mark: PdfPrepareOptions["rubric"] = configured ? undefined : rubric;
+    if (appearance.kind === "stampConfig") {
+      const config = stampConfig(appearance.config);
+      const signedAt = appearance.signedAt ?? identity.signedAt;
+      const timeZone = config.timeZone ?? DEFAULT_STAMP_TIME_ZONE;
+      const data = { ...identity, ...appearance.fields, signedAt, timeZone };
+      const size =
+        signatory === undefined || report === undefined
+          ? stampSize(config)
+          : signatorySize(report, signatureFieldName(signatory));
+      if (size === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+      const pdf = yield* composeStamp(stampSource(config), { data, size }, "shrink");
+      resolved = { kind: "stamp", pdf, signedAt, timeZone };
+      if (rubric === undefined && signatory !== undefined && report !== undefined)
+        mark = yield* composeRubric(
+          report,
+          rubricFieldName(signatory),
+          rubricSource(config),
+          data,
+          "shrink",
+        );
+    } else resolved = appearance;
+    if (configured && report !== undefined) {
+      const name =
+        rubric.name ?? (signatory === undefined ? undefined : rubricFieldName(signatory));
+      if (name === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+      const config = stampConfig(rubric.config);
+      const data = {
+        ...identity,
+        ...rubric.fields,
+        signedAt:
+          rubric.signedAt ?? (resolved.kind === "stamp" ? resolved.signedAt : identity.signedAt),
+        timeZone: config.timeZone ?? DEFAULT_STAMP_TIME_ZONE,
+      };
+      mark = yield* composeRubric(report, name, rubricSource(config), data, "shrink");
+      if (mark === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+    }
+    return { ...rest, appearance: resolved, rubric: mark } satisfies PdfPrepareOptions;
+  },
+  Effect.catchTag("ComposeError", ({ code, reason }) =>
+    Effect.fail(new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason })),
+  ),
+);
 
 export type SignaturePreview = {
   readonly stamp: StampSource;

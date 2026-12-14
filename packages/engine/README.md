@@ -223,6 +223,30 @@ const pdf = compose(report, { metadata: { title: "Relatório" } }).pipe(
 );
 ```
 
+Define reusable styles with `createStyles`. The last supplied value wins in `cx`, which skips `false`, `null` and `undefined`. Text inherits typography from the page and enclosing stacks and rows. A more specific value overrides the inherited one.
+
+```ts
+import { createStyles, cx, DataTable, Document, Page } from "@signature-kit/engine/compose";
+
+const styles = createStyles({
+  body: { family: "Plex Sans", fontSize: 11, lineHeight: 1.4 },
+  heading: { fontWeight: 700 },
+  accent: { color: "accent" },
+});
+const items = DataTable({
+  rows: [{ description: "Papel A4", quantity: 10 }],
+  columns: [
+    { label: "Item", key: "description", grow: 1 },
+    { label: "Quantidade", key: "quantity", width: 90, align: "right" },
+  ],
+  headerStyle: cx(styles.heading, styles.accent),
+  zebra: true,
+});
+const order = Document(Page([items], { style: styles.body }));
+```
+
+Each column can use `render(row, index)` to return text, a number or a compose node. The column width and alignment apply to both header and body. Use `repeatHeader: false` for a header on the first page only.
+
 Color fields accept a palette token or a `#rrggbb` hex string. Tokens are `ink`, `muted`, `paper`, `line`, `accent`, `tint`, and `white`. Pass `theme` on the compose options (it is document metadata, next to fonts) to remap those tokens and to set `fontFamily`. The built-in palette and `Plex Sans` stay in force when `theme` is omitted, and tokens are resolved once during encoding.
 
 `textDecoration` on a text style or span is `"underline"` or `"lineThrough"`. Each run is a filled rectangle taken from the font's `post` underline metrics or `OS/2` strikeout metrics, in that span's color, including across line wraps.
@@ -306,6 +330,12 @@ Set `page.book` to a `BookMaster` with `inside` and `outside` margins. Choose `b
 `pdf-ui` adds `h.svg.source(svg)` and `h.code.symbology(...).data(...)` leaf elements, and `h.fragment.nodes([...])` embeds any `graphics` node directly.
 
 ### Letterheads
+
+Use `Letterhead(h, { design: "customImage", image, safeMargins: [72, 48, 72, 48] })` to cover every A4 page with PNG or JPEG bytes. Margins are in points, ordered top, right, bottom, left, and default to 52 on each side. An optional `brand` adds a footer. Pass `signatories` to reserve the rubric strip.
+
+`LETTERHEAD_CATALOG` from `@signature-kit/engine/letterheads` and `STAMP_CATALOG` from `@signature-kit/engine/stamp` list presets with `id`, `group`, `labels` and `descriptions` in `pt-BR` and `en-US`. Both modules export `contrastRatio(foreground, background)` and `meetsWcagAA(foreground, background, largeText?)` for six-digit hex colors.
+
+`signPdfNode` accepts `rubricConfig` independently of `stamp`. Pass a stamp preset or configuration with `signatoryId` for the corresponding rubric field. For a specific field, use `rubric: { kind: "rubricConfig", name: "rubric-owner", config: "compact" }`. An explicit `rubric` takes precedence over `rubricConfig`.
 
 `@signature-kit/engine/pdf-letterheads` turns a `Brand` into letterhead ("papel timbrado") page furniture. The art designs are `chapada`, `scanline`, `horizon`, `stipple`, `bitmap`, and `riso`. Each is one module under `src/letterheads/` that only combines the public dither and vector pattern primitives with internal letterhead components. Each design has two art zones: a hero at the top of the first page and footer art on every page. The art bleeds 3 pt past the page edges it touches and ends in curves whose dither density falls off into the paper, never in a straight band. `sheet(inset)` gives the art its box (full bleed by default, inside the safe edge when `printSafe.edge` is set), `footMargin(height)` reserves the footer in the page's bottom margin so body text never runs into it, and `Imprint` places the legal name, CNPJ, address, contacts, and page number once on the paper above the footer art. Later pages carry a one-line header. The designs assume A4 pages and put no texture behind body text. `chapada` and `bitmap` take an optional `artwork` photo (PNG or JPEG bytes) and dither it in the brand colours; `chapada` also takes a `highlights` mask. The plain designs are `classic`, `topBand`, `sideStripe`, `minimal`, `formal`, `editorial`, `ledger`, `corner`, and `institutional`. Each puts the full letterhead on page 1 and a slim header on later pages. Its footer carries the legal name, the CNPJ, the address, contacts as `tel:`/`mailto:`/`https:` links, and "Página X de Y". Logos keep their aspect ratio inside a fixed box; without a logo the designs draw a mark from the company initials. Text on a brand band is white or ink, whichever meets WCAG AA (4.5:1) against the band color.
 
