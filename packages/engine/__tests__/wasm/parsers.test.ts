@@ -1,10 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, layer } from "@effect/vitest";
-import { extractText } from "@signature-kit/engine/extract-text";
+import { extractText, extractTextWithPdf } from "@signature-kit/engine/extract-text";
 import { scanTextForPii } from "@signature-kit/engine/lgpd-pii";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Parsers, parsersFileLayer } from "@signature-kit/engine/wasm/parsers";
+import type { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Effect, Layer } from "effect";
+import { expectTypeOf } from "vitest";
 import { readFile } from "node:fs/promises";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -349,6 +351,47 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
         expect(doc.format).toBe("pdf");
         expect(doc.text).toContain("Declaração");
         expect(doc.sections).toEqual([{ kind: "page", pageIndex: 0, text: doc.text }]);
+        const explicit = extractTextWithPdf(pdf);
+        expectTypeOf<Effect.Services<typeof explicit>>().toEqualTypeOf<Parsers | PdfCore>();
+        expect(
+          yield* explicit.pipe(
+            Effect.provide(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+          ),
+        ).toEqual(doc);
+      }),
+    );
+    test.effect("sniffs comma prose as text and keeps tabular CSV across UTF-8 boundaries", () =>
+      Effect.gen(function* () {
+        for (const prose of [
+          "Prezado senhor, conforme edital, anexo 1.\nInformamos, portanto, o seguinte.\n",
+          "Prezado senhor, conforme edital, anexo 1.\nInformamos, portanto, o seguinte.\nAtenciosamente, a comissão, de licitação.\n",
+        ]) {
+          expect((yield* extractText(bytes(prose))).format).toBe("txt");
+        }
+        expect((yield* extractText(bytes("nome;valor\nCadeira;10\nMesa;20\n"))).format).toBe("csv");
+        expect((yield* extractText(bytes("item,qtd\nmesa,2\n"))).format).toBe("csv");
+        const wide = bytes("chave;" + "ção;preço;situação\n".repeat(400));
+        expect((wide[4096] ?? 0) & 0xc0).toBe(0x80);
+        expect((yield* extractText(wide)).format).toBe("csv");
+      }),
+    );
+    test.effect("compacts far sparse spreadsheet columns", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        const text = (column: number) => ({ column, value: { kind: "text" as const, value: "x" } });
+        const file = yield* api.writeXlsx({
+          sheets: [
+            {
+              name: "Esparsa",
+              rows: [
+                { rowNumber: 1, cells: [text(0), text(16383)] },
+                { rowNumber: 2, cells: [text(16383)] },
+                { rowNumber: 3, cells: [text(0), text(64)] },
+              ],
+            },
+          ],
+        });
+        expect((yield* extractText(file)).text).toBe(`x\tx\n\tx\nx${"\t".repeat(64)}x`);
       }),
     );
   },

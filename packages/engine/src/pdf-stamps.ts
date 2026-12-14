@@ -65,6 +65,7 @@ const DROP: ReadonlyArray<StampLine["field"]> = [
   "reason",
   "verification",
   "role",
+  "organization",
   "document",
 ];
 const LEGIBLE = 1.07;

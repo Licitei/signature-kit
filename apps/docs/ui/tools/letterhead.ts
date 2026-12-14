@@ -399,6 +399,7 @@ const stampControlLabels: Readonly<Record<StampControl, string>> = {
 const stampFieldLabels: Readonly<Record<StampField, string>> = {
   name: "Nome",
   document: "CPF ou CNPJ",
+  organization: "Organização",
   role: "Cargo",
   time: "Data e hora",
   reason: "Motivo",

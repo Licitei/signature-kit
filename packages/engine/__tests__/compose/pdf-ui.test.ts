@@ -22,7 +22,13 @@ import {
   LinearGradient,
   RectShape,
 } from "../../dist/compose.js";
-import { component, composeView, renderDocument } from "../../dist/pdf-ui.js";
+import {
+  component,
+  composeView,
+  renderDocument,
+  renderView,
+  staticPdf,
+} from "../../dist/pdf-ui.js";
 import type { H, PdfElement } from "../../dist/pdf-ui.js";
 
 import { Outcomes } from "../../dist/pdf-models.js";
@@ -141,6 +147,28 @@ const Proposal = component({
 });
 
 layer(testLayer)((it) => {
+  it.effect("renders and composes static views without component boilerplate", () =>
+    Effect.gen(function* () {
+      const render = (h: H<never>) =>
+        h.document(
+          h.page.margins(48).children(
+            DocumentHeader(h, {
+              reference: "Pregão eletrônico 12/2026",
+              title: "Ata de sessão",
+              issuer: { name: "Móveis Exemplo Ltda.", details: ["CNPJ 11.222.333/0001-81"] },
+              meta: [],
+            }),
+            h.text("Sessão aberta às 9h."),
+          ),
+        );
+      const document = yield* renderView(render);
+      expect(document).toEqual(yield* renderDocument(staticPdf(render), {}));
+      expect(document.pages).toHaveLength(1);
+      const pdf = yield* composeView(staticPdf(render), {});
+      expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe("%PDF-");
+      if (available) yield* validate(pdf, 1);
+    }),
+  );
   it.effect("typesets vector TeX and Mermaid blocks with selectable text", () =>
     Effect.gen(function* () {
       const formula = "\\frac{a+b}{c}";

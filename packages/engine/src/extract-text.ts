@@ -54,8 +54,43 @@ export const ExtractedTextSchema = Schema.Struct({
 });
 export type ExtractedText = typeof ExtractedTextSchema.Type;
 
+const SNIFF_BYTES = 4096;
+const MAX_EMPTY_COLUMNS = 64;
+
+const sniffSample = (bytes: Uint8Array) => {
+  if (bytes.length <= SNIFF_BYTES) return bytes;
+  let end = SNIFF_BYTES;
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+  const head = bytes.subarray(0, end);
+  const newline = head.lastIndexOf(0x0a);
+  return newline > 0 ? head.subarray(0, newline + 1) : head;
+};
+
+const proseLine = (line: string) =>
+  /[.!?…]["')\]]?$/.test(line) || (/[,;] /.test(line) && !/[,;](?! )/.test(line));
+
+const tabular = Effect.fnUntraced(function* (sample: Uint8Array, parsers: ParsersService) {
+  const lines = new TextDecoder()
+    .decode(sample)
+    .split(/\r\n?|\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  if (lines.length < 2) return false;
+  const { rows } = yield* parsers.parseCsv(sample, { hasHeader: false });
+  const counts = new Map<number, number>();
+  for (const row of rows) counts.set(row.length, (counts.get(row.length) ?? 0) + 1);
+  const [columns, matching] = [...counts].reduce<readonly [number, number]>(
+    (best, entry) => (entry[1] > best[1] ? entry : best),
+    [0, 0],
+  );
+  if (columns < 2 || matching * 2 <= rows.length) return false;
+  const prose = lines.filter(proseLine).length;
+  return rows.length >= 3 ? prose * 2 < lines.length : prose === 0;
+});
+
 const sniff = Effect.fnUntraced(function* (bytes: Uint8Array, parsers: ParsersService) {
-  const sample = new TextDecoder().decode(bytes.subarray(0, 4096)).trimStart();
+  const head = sniffSample(bytes);
+  const sample = new TextDecoder().decode(head).trimStart();
   if (sample.startsWith("%PDF-")) return "pdf";
   if (sample.startsWith("{\\rtf")) return "rtf";
   if (sample.startsWith("PK\x03\x04") || sample.startsWith("PK\x05\x06")) {
@@ -78,11 +113,8 @@ const sniff = Effect.fnUntraced(function* (bytes: Uint8Array, parsers: ParsersSe
   }
   if (sample.startsWith("<")) return "xml";
   if (/^(?:#{1,6}[ \t]|\x60{3}|~~~|[-*+] \[[ xX]\])/m.test(sample)) return "md";
-  if (/[,;]/.test(sample) && /[\r\n]/.test(sample)) {
-    const { headers, rows } = yield* parsers.parseCsv(new TextEncoder().encode(sample));
-    if (headers !== null && headers.length > 1 && rows.some((row) => row.length === headers.length))
-      return "csv";
-  }
+  if (/[,;\t]/.test(sample) && /[\r\n]/.test(sample) && (yield* tabular(head, parsers)))
+    return "csv";
   return "txt";
 });
 
@@ -100,9 +132,21 @@ const cellText = (value: typeof XlsxCellValue.Type) => {
   }
 };
 
-export const extractText = Effect.fn("extractText")(function* (
+const rowText = (cells: ReadonlyArray<{ readonly column: number; readonly text: string }>) => {
+  let line = "";
+  let previous = 0;
+  for (const { column, text } of cells) {
+    const gap = column - previous;
+    line += "\t".repeat(gap > MAX_EMPTY_COLUMNS ? 1 : gap) + text;
+    previous = column;
+  }
+  return line;
+};
+
+const extractWith = Effect.fnUntraced(function* (
   bytes: Uint8Array,
-  options: ExtractTextOptions = {},
+  options: ExtractTextOptions,
+  core: Option.Option<PdfCore["Service"]>,
 ) {
   if (!Schema.is(Schema.Uint8Array)(bytes) || !Schema.is(ExtractTextOptionsSchema)(options))
     return yield* new ParsersError({ code: "invalidOptions" });
@@ -113,7 +157,6 @@ export const extractText = Effect.fn("extractText")(function* (
   let diagnostics: ExtractedText["diagnostics"] = [];
   switch (format) {
     case "pdf": {
-      const core = yield* Effect.serviceOption(PdfCore);
       if (Option.isNone(core)) return yield* new ParsersError({ code: "pdfCoreRequired" });
       const pages = yield* core.value.text(bytes);
       pages.forEach((text, pageIndex) => sections.push({ kind: "page", pageIndex, text }));
@@ -139,13 +182,20 @@ export const extractText = Effect.fn("extractText")(function* (
       for (const sheet of workbook.sheets) {
         const rows: string[] = [];
         for (const row of sheet.rows) {
-          const fields: string[] = [];
+          const fields = new Map<number, string>();
           for (const cell of row.cells) {
             if (cell.column >= 16384)
               return yield* new ParsersError({ code: "xlsx.INVALID_PACKAGE" });
-            fields[cell.column] = cellText(cell.value);
+            fields.set(cell.column, cellText(cell.value));
           }
-          rows.push(fields.join("\t"));
+          rows.push(
+            rowText(
+              [...fields]
+                .filter(([, text]) => text !== "")
+                .sort(([left], [right]) => left - right)
+                .map(([column, text]) => ({ column, text })),
+            ),
+          );
         }
         const text = rows.join("\n");
         sections.push({ kind: "sheet", name: sheet.name, text });
@@ -197,4 +247,18 @@ export const extractText = Effect.fn("extractText")(function* (
     diagnostics,
   };
   return document;
+});
+
+export const extractText = Effect.fn("extractText")(function* (
+  bytes: Uint8Array,
+  options: ExtractTextOptions = {},
+) {
+  return yield* extractWith(bytes, options, yield* Effect.serviceOption(PdfCore));
+});
+
+export const extractTextWithPdf = Effect.fn("extractTextWithPdf")(function* (
+  bytes: Uint8Array,
+  options: ExtractTextOptions = {},
+) {
+  return yield* extractWith(bytes, options, Option.some(yield* PdfCore));
 });

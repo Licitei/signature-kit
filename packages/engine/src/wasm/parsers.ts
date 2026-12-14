@@ -2,11 +2,13 @@ import { Context, Effect, FileSystem, Layer, Path, Schema, Semaphore } from "eff
 import {
   ParsersError,
   ParsersErrorCode,
+  parsersErrorMessages,
+  ParsersErrorMessagesSchema,
   ZipCreateOptionsSchema,
   ZipCompressionMethodSchema,
   ZipLimitsSchema,
 } from "./config.js";
-import type { ZipCreateOptions, ZipLimits } from "./config.js";
+import type { ParsersErrorMessages, ZipCreateOptions, ZipLimits } from "./config.js";
 import { byteOffsetSchema, maxUint32, safeOffsetSchema } from "./integers.js";
 import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
@@ -18,7 +20,14 @@ import {
   ZipCreateInputEntry,
 } from "./zip.js";
 
-export { ParsersError, ParsersErrorCode, ZipCreateInputEntry };
+export {
+  ParsersError,
+  ParsersErrorCode,
+  parsersErrorMessages,
+  ParsersErrorMessagesSchema,
+  ZipCreateInputEntry,
+};
+export type { ParsersErrorMessages };
 
 const HEADER_LEN = 8;
 const STATUS_OK = 0;

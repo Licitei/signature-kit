@@ -14,6 +14,8 @@ import {
   contactLinks,
   contrastRatio,
   fitLogo,
+  formatCnpj,
+  tryCnpj,
   initials,
   legalLine,
   textOn,
@@ -58,21 +60,38 @@ const Sample = component({
 describe("Brand", () => {
   it.effect("accepts numeric and alphanumeric CNPJs with valid check digits", () =>
     Effect.gen(function* () {
-      for (const cnpj of ["11.222.333/0001-81", "12.ABC.345/01DE-35"]) {
-        const brand = yield* decodeBrand({ ...brands.logo, cnpj });
+      for (const [input, cnpj] of [
+        ["11.222.333/0001-81", "11.222.333/0001-81"],
+        ["12.ABC.345/01DE-35", "12.ABC.345/01DE-35"],
+        ["11222333000181", "11.222.333/0001-81"],
+        ["12ABC34501DE35", "12.ABC.345/01DE-35"],
+      ]) {
+        const brand = yield* decodeBrand({ ...brands.logo, cnpj: input });
         expect(brand.cnpj).toBe(cnpj);
+        expect(legalLine({ ...brands.logo, cnpj: input })).toContain(`CNPJ ${cnpj}`);
       }
       for (const cnpj of [
         "11.222.333/0001-82",
-        "11222333000181",
+        "11222333000182",
         "00.000.000/0000-00",
+        "00000000000000",
         "12.abc.345/01de-35",
+        "1122233300018",
       ]) {
         const result = yield* Effect.result(decodeBrand({ ...brands.logo, cnpj }));
         expect(Result.isFailure(result), cnpj).toBe(true);
       }
     }),
   );
+
+  it("formats and validates CNPJs without Effect", () => {
+    expect(formatCnpj("11222333000181")).toBe("11.222.333/0001-81");
+    expect(formatCnpj("12abc")).toBe("12abc");
+    expect(tryCnpj(" 11222333000181 ")).toBe("11.222.333/0001-81");
+    expect(tryCnpj("12.ABC.345/01DE-35")).toBe("12.ABC.345/01DE-35");
+    expect(tryCnpj("11222333000182")).toBeUndefined();
+    expect(tryCnpj("11.222333/0001-81")).toBeUndefined();
+  });
 
   it("derives initials from significant words", () => {
     expect(initials("Horizonte Serviços de Manutenção Predial Ltda.")).toBe("HS");

@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { Redacted } from "effect";
 import { Digest, KeyFormat, Signature, WebCrypto } from "effect/crypto";
-import { a1SessionCertificate, parseA1Pkcs12 } from "./a1-certificate.js";
+import { a1Profile, a1SessionCertificate, parseA1Pkcs12 } from "./a1-certificate.js";
 import { digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
 import { LocalError } from "./rpc-signing.js";
 import { Codecs } from "./wasm/codecs.js";
@@ -140,3 +140,25 @@ export const openA1RawSigner = ({
       );
     }),
   );
+
+export const readA1Certificate = Effect.fn("a1.readCertificate")(function* ({
+  pfx,
+  password,
+}: {
+  readonly pfx: Uint8Array;
+  readonly password: Redacted.Redacted<string>;
+}) {
+  const codecs = yield* Codecs;
+  const digest = yield* Digest.Digest;
+  const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
+    new Uint8Array(pfx),
+    password,
+    codecs,
+  );
+  privateKey.fill(0);
+  return {
+    profile: yield* a1Profile(certificate, digest, codecs),
+    certificateDer: certificate,
+    chainDer: chain,
+  };
+});

@@ -127,6 +127,14 @@
       "types": "./dist/wasm/node.d.ts",
       "import": "./dist/wasm/node.js"
     },
+    "./promise": {
+      "types": "./dist/promise.d.ts",
+      "import": "./dist/promise.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
     "./cades": {
       "types": "./dist/cades.d.ts",
       "import": "./dist/cades.js"
