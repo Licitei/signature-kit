@@ -1,3 +1,55 @@
+## @signature-kit/engine@2.0.0-rc.4 (rc)
+
+### Browser Promise client, worker tools, viewer and zero-PII events
+
+Add disposable Promise clients (`@signature-kit/browser/promise`), privacy-preserving zero-PII events on the default worker, worker-side document composition (`withFonts`), configurable stamps, validation reports, rubric fields, lazy parsers and text extraction, and an accent-insensitive, rotation-aware page viewer (`mountPage`). Improve worker startup and cleanup in Safari and browsers with restricted storage.
+
+### Privacy-safe events, rich-text diagrams and engine hardening
+
+- `@signature-kit/engine/events` defines `SignatureKitEventSchema`, a closed union of 14 event types (`worker.ready`, `worker.error`, `wasm.compiled`, `a1.opened`, `a1.failed`, `pdf.composed`, `pdf.composeFailed`, `pdf.signed`, `pdf.signFailed`, `pdf.rendered`, `pdf.validated`, `parser.parsed`, `parser.failed`, `batch.progress`). Events carry only closed codes, durations, size and page buckets (`toByteBucket`, `toPageBucket`) and closed enum metadata. They never carry names, CPF/CNPJ, passwords, hashes, fingerprints, issuer text, URLs, file names, free-form reasons or stacks. `classifyUnsupportedFeature(raw)` maps a raw PDF feature string to an `UnsupportedFeatureCode`, and `toEventErrorCode(cause)` maps a failure to a closed code.
+- `createEventEmitter(config)` adds `schemaVersion`, `engineVersion` and `appVersion` to each event and rejects any event that does not decode with no extra keys. It samples successes (`sampleRate`, default `0.05`) and failures (`errorSampleRate`, default `1`) per operation, drops repeated failures inside `dedupeWindowMs` (default 5 s), caps delivery at `maxEventsPerMinute` (default 120) with a fifth of the budget kept for failures, and ignores errors thrown by the listener.
+- The Promise clients (`createComposeClient`, `createParsersClient`, `createCmsClient`, `parseA1CertificatePromise`) take `{ telemetry }` or `{ onEvent }`. The `@signature-kit/engine/wasm/node` helpers take the same object as their last argument.
+- `@signature-kit/engine/rich-text`: a `codeBlock` with `language: "mermaid"` renders a `Diagram` (`onInvalidDiagram: "codeBlock"` keeps an unsupported diagram as code), `"math"` or `"latex"` renders a `MathFormula`, an inline `mention` prints `@label` (or `@id`) in the accent colour, and `hyphens: "auto" | "manual"` applies to paragraphs. `isSupportedDiagram(source)` is exported from `@signature-kit/engine/compose`.
+- `PdfCoreClient.decryptPdf(pdf, password)` takes a plain string. `isSignatureKitError(cause)` is exported from `@signature-kit/engine/errors` and `@signature-kit/engine/promise`.
+- Certidões: a validity range that starts after the reference date is `notYetValid`, with `validFrom` in the analysis; inverted ranges and impossible dates give `unknown`. A CNPJ labelled as the holder wins over an issuer CNPJ, labels split across lines still classify (`Certidão Negativa de Débitos\nTrabalhistas`), and `parseCertidao` aliases `analyzeCertidaoText`.
+- `scanTextForPii` finds unmasked CNPJs and RGs right after their label (`CNPJ 34785515000166`, `RG 1234567890`).
+- `ProposalItems` prints quantities at the precision used for the line total, and computes totals in the currency's minor unit (three decimals for `KWD`, none for `JPY`). `proposalTotals` accepts `locale` and `currency`.
+- `signatoryAppearance` resolves one time zone (default `America/Sao_Paulo`) and uses it for the stamp, the rubric and the identity check, so `timeZone: "UTC"` no longer fails with `stampIdentityMismatch`. Vertical stamps draw the verification QR Code when `qr: true`.
+- `DocumentValidation.validate` returns lifecycle `LocalError`s such as `preparationStale` instead of an unreadable-document report.
+- Verification links validate URLs the same way when generated and parsed: `https://:`, fragments in the base URL, ITI hosts in SignatureKit links and invalid signature indexes such as `s=-1` are rejected. ITI links keep their fragment.
+- Online validation and ICP-Brasil LTV collection pass the caller's timeout to the OCSP, CRL and issuer fetches, and a cached CRL that no longer proves status is fetched again in the same call.
+- The validation report PDF says that no OCSP/CRL lookup happened when online mode fetched nothing. `timeZone` in `ValidationReportPdfOptionsSchema` and `PresentationOptionsSchema` must be an IANA zone; an invalid one fails with `invalidOptions`.
+- Verifying a detached CMS with more than one SignerInfo fails with `cms.UNSUPPORTED_SIGNER_COUNT` and the `signerCount`.
+- New subpaths `@signature-kit/engine/events`, `@signature-kit/engine/node` (same module as `./wasm/node`) and `@signature-kit/engine/parsers` (same module as `./wasm/parsers`).
+
+### Glyph fallback, batch resume and loader hardening
+
+- Text set in a custom font falls back to the first loaded face that has the glyph, so `compose(Document(Page([MathFormula("\\sum_{i=1}^{n} x_i")])), { theme: { fontFamily: "Sora" }, fonts })` no longer fails with `Font has no glyph for U+2211` when the brand font lacks math or Greek symbols. Documents in a custom family, and math formulas, register Plex Sans (and Plex Serif when it is in the font list) as fallbacks; a fallback face is embedded only when a glyph uses it. Composition still fails when no loaded face has the glyph.
+- The stored batch plan (version 2) records the signer certificate fingerprint. Resuming a batch with another certificate fails with `batchResumeMismatch`. Plans stored with version 1 no longer decode and report `batchStorageCorrupt`.
+- Resuming a batch whose stamp has expired accepts a stamp with a new signing time and appearance in the same time zone. The plan is rewritten and pending items are prepared again for a new review.
+- `Batches.prepare` can be interrupted while documents are being prepared. The batch is rolled back and its storage lock released, so the same `resumeId` can be prepared again. Only registering the prepared batch is uninterruptible.
+- Batches reserve memory for a helper copy of a document only when a signing pool has live helpers, and `signingWorkers` in snapshots reports the pool's current helper count.
+- `PdfSignatures.prepare` releases the helper copy of a preparation that is not registered, including after a late failure, a closed runtime or a duplicate preparation.
+- A failed fetch or compile of the PDF core, signing, codecs or compose WebAssembly module is no longer cached. The next call loads it again, concurrent callers share one load, and a successful load stays cached.
+
+### PDF signing boundaries and multi-page decorated containers
+
+Fix PDF co-signing after portal footers (`%%EOF` trailing bytes), report displaced cross-references (`DAMAGED_XREF`), and preserve stamp dimensions near page edges. Paginate decorated tables and stacks (`border*`, `background`, `borderRadius`), include block measurements in overflow errors, and keep signature field names out of page text with an optional `placeholder`.
+
+### Markdown and text extraction fixes, Promise and Node entry points
+
+- Markdown no longer opens inline math at a `$` that follows an ASCII letter (`R$`, `US$`, `CA$`) or that precedes a signed or unsigned number (`$-100`, `$+50`, `$5`). `parseMarkdown("Desconto de R$-100,00 até R$-200,00.")` is plain text.
+- Inline `$…$` math is set as Unicode: `\sum`, `\int`, `\prod`, Greek letters, `\le`, `\ge`, `\neq`, `\approx`, `\times`, `\cdot`, `\pm`, `\infty`, `\to`, `\frac{a}{b}`, `\sqrt{…}`, and `^`/`_` scripts. Digit scripts use superscript and subscript digits; other scripts are smaller spans on a shifted baseline. `inlineMathText(latex)` returns the plain-text form.
+- `markdownNodes` options: `resolveImage(src)` supplies image bytes on demand; `onMissingImage: "error" | "alt" | "skip"` (default `"error"`) replaces a missing image with its italic alt text or drops it; `onInvalidDiagram: "error" | "codeBlock"` (default `"error"`) renders an unsupported Mermaid diagram type as a monospaced code block.
+- `extractText` detects CSV only when most lines share a multi-column structure and do not read as prose, so comma-separated Portuguese sentences are `txt`. The sniff sample never cuts a UTF-8 code point. Spreadsheet rows collapse runs of more than 64 empty columns to one tab, so a stray cell in column `XFD` no longer adds 16,383 tabs.
+- `extractTextWithPdf` declares `Parsers | PdfCore` in its requirements. `signIcpBrasilPdf` requires `EvidenceFetcher` at compile time for `AD-RV` and `AD-RA` only; `collectValidationData` requires it too.
+- `staticPdf(render)` and `renderView(render)` in `@signature-kit/engine/pdf-ui` build a view from `(h) => h.document(…)` without `component(…).make(…)`.
+- `parsersErrorMessages` (`pt-BR`, `en-US`) sits next to `ParsersError`. `@signature-kit/engine/errors` exports `formatSignatureKitError(error, locale = "pt-BR")` for `LocalError`, `PdfCoreError`, `ComposeError`, `ParsersError` and `ValidationError`; other values get a generic message, never their raw text.
+- `Brand.cnpj` accepts unmasked 14-character CNPJs and decodes them to `XX.XXX.XXX/XXXX-XX`, still checking the check digits. `formatCnpj` and `tryCnpj` are exported from `@signature-kit/engine/letterheads`.
+- `StampField` adds `"organization"`, which prints the organization on its own line; without it the document line keeps the organization as before. `assertStampContrast(config)` fails with `ComposeError` when stamp colors are below WCAG AA (4.5:1).
+- `@signature-kit/engine/wasm/node` adds Node and Bun layers that need no `@effect/platform-node`: `nodeFileSystemLayer`, `nodeParsersLayer`, `nodeComposeLayer`, `nodeFontLibraryLayer`, `nodeCodecsLayer`, `nodePdfCoreLayer` and `nodeEngineLayer`, and Promise functions: `composePdfNode`, `renderPdfViewNode`, `markdownToPdfNode`, `createParsersNode`, `extractTextNode`, `parseA1Node`, `signDetachedCmsNode` and `verifyDetachedCmsNode`.
+- `@signature-kit/engine/promise` is the portable Promise entry point: `renderViewPromise`, `markdownNodesPromise`, `createComposeClient(layer)`, `createParsersClient(layer)`, `createCmsClient(codecsLayer)`, `parseA1CertificatePromise` and `formatSignatureKitError`. Apps call these with `async`/`await` and never import `effect`.
+
 ## @signature-kit/engine@2.0.0-rc.3 (rc)
 
 ### External signers, detached CMS and ICP-Brasil PDF profiles
