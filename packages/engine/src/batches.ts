@@ -143,7 +143,8 @@ export const batchesLayer = (
         const needsHelpers = input.documents.some(
           ({ revision }) => revision.byteLength < localComputeBytes,
         );
-        const signingWorkers = pool === undefined || !needsHelpers ? 0 : yield* pool.available;
+        const signingWorkers =
+          pool === undefined || !needsHelpers ? Effect.succeed(0) : pool.available;
         const compute = pool;
         const lock = yield* Semaphore.make(1);
         const bytes = yield* Semaphore.make(config.byteBudget);
@@ -198,12 +199,12 @@ export const batchesLayer = (
             };
           }),
         );
-        const snapshot = Effect.all([Ref.get(lifecycle), progress]).pipe(
-          Effect.map(([{ seq, state, reason }, current]): BatchSnapshot => ({
+        const snapshot = Effect.all([Ref.get(lifecycle), progress, signingWorkers]).pipe(
+          Effect.map(([{ seq, state, reason }, current, workers]): BatchSnapshot => ({
             batchId: id,
             seq,
             state,
-            signingWorkers,
+            signingWorkers: workers,
             items: Array.from(items.values()),
             progress: current,
             reason,
@@ -352,7 +353,10 @@ export const batchesLayer = (
             if (field.kind === "anchor" && placement === undefined) {
               return yield* new LocalError({ code: "fieldNotFound" });
             }
-            const helperCopy = revision.byteLength >= localComputeBytes ? 0 : revision.byteLength;
+            const helperCopy =
+              revision.byteLength >= localComputeBytes || (yield* signingWorkers) === 0
+                ? 0
+                : revision.byteLength;
             const sourceBytes = revision.byteLength + helperCopy;
             yield* reserveReview(sourceBytes, 0, sourceBytes);
             owned = sourceBytes;
@@ -415,8 +419,10 @@ export const batchesLayer = (
 
         const prepare = Effect.gen(function* () {
           if (persistence !== undefined) {
+            const { profile } = yield* a1.certificate(input.session);
             const plan = BatchPlan.make({
-              version: 1,
+              version: 2,
+              signerFingerprint: profile.fingerprintSha256,
               template: input.template,
               documents: yield* Effect.forEach(input.documents, ({ itemId, revision, anchors }) =>
                 documents.digest(revision).pipe(
@@ -440,9 +446,20 @@ export const batchesLayer = (
             if (existing === undefined) {
               yield* persistence.writePlan(id, plan);
             } else {
-              const before = yield* encodePlan(existing).pipe(Effect.orDie);
+              const stored = existing.template.appearance;
+              const next = plan.template.appearance;
+              const refreshed =
+                stored.kind === "stamp" &&
+                next.kind === "stamp" &&
+                stored.timeZone === next.timeZone;
+              const before = yield* encodePlan(
+                refreshed
+                  ? { ...existing, template: { ...existing.template, appearance: next } }
+                  : existing,
+              ).pipe(Effect.orDie);
               const after = yield* encodePlan(plan).pipe(Effect.orDie);
               if (before !== after) return yield* new LocalError({ code: "batchResumeMismatch" });
+              if (refreshed) yield* persistence.writePlan(id, plan);
             }
           }
           yield* Effect.forEach(input.documents, prepareOne, {
@@ -730,6 +747,11 @@ export const batchesLayer = (
       const batches = yield* Ref.make(
         new Map<string, Effect.Success<ReturnType<typeof makeBatch>>>(),
       );
+      const preparing = yield* Ref.make<ReadonlySet<string>>(new Set());
+      const occupied = (id: string) =>
+        Effect.all([Ref.get(batches), Ref.get(preparing)]).pipe(
+          Effect.map(([current, pending]) => current.has(id) || pending.has(id)),
+        );
       const find = (id: string) =>
         Ref.get(batches).pipe(
           Effect.flatMap((current) => {
@@ -754,20 +776,41 @@ export const batchesLayer = (
           }
           yield* a1.validate(parsed.session);
           const id = parsed.resumeId ?? (yield* random.uuidV4());
-          const scope = yield* Scope.fork(runtimeScope);
-          return yield* Effect.gen(function* () {
-            if ((yield* Ref.get(batches)).has(id))
-              return yield* new LocalError({ code: "batchLocked" });
-            const batch = yield* Scope.provide(makeBatch(id, parsed, scope), scope);
-            const snapshot = yield* batch.prepare;
-            yield* Ref.update(batches, (current) => new Map(current).set(id, batch));
-            return snapshot;
-          }).pipe(
-            (effect) => registryLock.withPermit(effect),
-            Effect.onExit((exit) =>
-              Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void,
-            ),
-            Effect.uninterruptible,
+          return yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              yield* registryLock.withPermit(
+                Effect.gen(function* () {
+                  if (yield* occupied(id)) return yield* new LocalError({ code: "batchLocked" });
+                  yield* Ref.update(preparing, (current) => new Set(current).add(id));
+                }),
+              );
+              const scope = yield* Scope.fork(runtimeScope);
+              const exit = yield* Effect.exit(
+                restore(
+                  Effect.gen(function* () {
+                    const batch = yield* Scope.provide(makeBatch(id, parsed, scope), scope);
+                    return { batch, snapshot: yield* batch.prepare };
+                  }),
+                ),
+              );
+              if (Exit.isFailure(exit)) yield* Scope.close(scope, exit);
+              yield* registryLock.withPermit(
+                Effect.gen(function* () {
+                  yield* Ref.update(preparing, (current) => {
+                    const next = new Set(current);
+                    next.delete(id);
+                    return next;
+                  });
+                  if (Exit.isSuccess(exit)) {
+                    yield* Ref.update(batches, (current) =>
+                      new Map(current).set(id, exit.value.batch),
+                    );
+                  }
+                }),
+              );
+              if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
+              return exit.value.snapshot;
+            }),
           );
         }),
         confirm: (id, selection) =>
@@ -796,8 +839,7 @@ export const batchesLayer = (
               Effect.gen(function* () {
                 if (storage === undefined)
                   return yield* new LocalError({ code: "batchResumeUnavailable" });
-                if ((yield* Ref.get(batches)).has(id))
-                  return yield* new LocalError({ code: "batchLocked" });
+                if (yield* occupied(id)) return yield* new LocalError({ code: "batchLocked" });
                 yield* storage.lock(id);
                 yield* storage.delete(id);
               }),

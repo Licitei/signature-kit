@@ -4,7 +4,8 @@ import { BatchDocument, BatchItem, BatchTemplate, Sha256 } from "./rpc-signing.j
 import type { LocalError } from "./rpc-signing.js";
 
 export const BatchPlan = Schema.Struct({
-  version: Schema.Literal(1),
+  version: Schema.Literal(2),
+  signerFingerprint: Sha256,
   template: BatchTemplate,
   documents: Schema.Array(
     Schema.Struct({

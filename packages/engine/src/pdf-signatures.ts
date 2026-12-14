@@ -415,128 +415,137 @@ export const pdfSignaturesLayer = Layer.effect(
             const sourceLength = source.byteLength;
             const compute = allocation?.compute ?? local;
             const key = `${revision.handle}/${yield* random.uuidV4()}`;
-            const { widget, prepared } = yield* compute
-              .prepare(
-                { key, revision: source },
-                {
-                  options: resolvedOptions,
-                  defaultLines: [
-                    profile.subjectName,
-                    holderLabel[profile.holderKind],
-                    now.toISOString().slice(0, 10),
-                  ],
-                  date: "D:" + now.toISOString().slice(0, 19).replace(/[-:T]/g, "") + "Z",
-                  ...(options.appearance.kind === "badge" ? { profile, signedAt: now } : {}),
-                  ...(options.rubric === undefined ? {} : { rubricCaption: facts.name }),
-                  contentsCapacity,
-                  hash: (yield* source[prefersCheckpoint](certificate.hash))
-                    ? undefined
-                    : certificate.hash,
-                },
-              )
-              .pipe(
-                Effect.tap(({ prepared: { appendix } }) =>
-                  allocation === undefined
-                    ? Effect.void
-                    : allocation.reserve({
-                        appendixBytes: appendix.byteLength,
-                        digestBytes: digestAlgorithm(certificate.hash).outputLength,
-                        previewBytes: sourceLength + appendix.byteLength,
-                        preparedPayloadBytes: appendix.byteLength + PREPARED_HEADER_BYTES,
-                        contentsCapacity,
-                      }),
-                ),
-                Effect.onError(() => compute.release(key)),
-              );
-            if (!validUpdateRange(prepared, sourceLength))
-              return yield* new LocalError({ code: "pdfPrepareFailed" });
-            const {
-              appendix,
-              byteRange: [, firstLength, secondStart],
-            } = prepared;
-            const digest =
-              prepared.digest ??
-              (yield* source.digest(
-                certificate.hash,
-                appendix.subarray(0, firstLength - sourceLength),
-                appendix.subarray(secondStart - sourceLength),
-              ));
-            if (digest.byteLength !== digestAlgorithm(certificate.hash).outputLength) {
-              return yield* new LocalError({ code: "pdfPrepareFailed" });
-            }
+            let held = true;
             return yield* Effect.gen(function* () {
-              const previewRevision = yield* source.append(appendix);
-              const binding = {
-                certificateFingerprint: profile.fingerprintSha256,
-                session,
-                fieldName: field.name,
-                policy,
-              };
-              const preparationId = PreparationId.make(
-                yield* idDigest(
-                  JSON.stringify([
-                    binding.certificateFingerprint,
-                    session.generation,
-                    ...(external === undefined &&
-                    (policy === "cades" || policy === "icpBrasilAdRbV11")
-                      ? []
-                      : [key]),
-                    field.kind === "create"
-                      ? [field.kind, field.name, field.page, field.rect]
-                      : [field.kind, field.name],
-                    options.appearance.kind,
-                    options.rubric?.name,
-                    policy,
-                    certificate.hash,
-                    Hex.encode(digest),
-                    ...(allocation === undefined ? [] : [allocation.nonce]),
-                  ]),
-                ),
-              );
-              if (external === undefined)
-                yield* a1
-                  .validate(session)
-                  .pipe(
-                    Effect.onError(() =>
-                      documents.release(previewRevision.handle).pipe(Effect.ignore),
-                    ),
-                  );
-              const entry = {
-                owner: allocation?.identity,
-                lock: yield* Semaphore.make(1),
-                state: yield* Ref.make<Preparation | PdfReceipt | undefined>({
-                  binding,
-                  external,
-                  timestamp,
-                  key,
-                  source,
-                  compute,
-                  prepared,
-                  digest,
-                  signedAt: now,
-                }),
-              };
-              const stored = yield* Ref.modify(entries, (current) =>
-                current === undefined
-                  ? [false, current]
-                  : [
-                      true,
-                      HashMap.has(current, preparationId)
-                        ? current
-                        : HashMap.set(current, preparationId, entry),
+              const { widget, prepared } = yield* compute
+                .prepare(
+                  { key, revision: source },
+                  {
+                    options: resolvedOptions,
+                    defaultLines: [
+                      profile.subjectName,
+                      holderLabel[profile.holderKind],
+                      now.toISOString().slice(0, 10),
                     ],
-              );
-              if (!stored) {
-                yield* documents.release(previewRevision.handle).pipe(Effect.ignore);
-                return yield* new LocalError({ code: "runtimeClosed" });
+                    date: "D:" + now.toISOString().slice(0, 19).replace(/[-:T]/g, "") + "Z",
+                    ...(options.appearance.kind === "badge" ? { profile, signedAt: now } : {}),
+                    ...(options.rubric === undefined ? {} : { rubricCaption: facts.name }),
+                    contentsCapacity,
+                    hash: (yield* source[prefersCheckpoint](certificate.hash))
+                      ? undefined
+                      : certificate.hash,
+                  },
+                )
+                .pipe(
+                  Effect.tap(({ prepared: { appendix } }) =>
+                    allocation === undefined
+                      ? Effect.void
+                      : allocation.reserve({
+                          appendixBytes: appendix.byteLength,
+                          digestBytes: digestAlgorithm(certificate.hash).outputLength,
+                          previewBytes: sourceLength + appendix.byteLength,
+                          preparedPayloadBytes: appendix.byteLength + PREPARED_HEADER_BYTES,
+                          contentsCapacity,
+                        }),
+                  ),
+                );
+              if (!validUpdateRange(prepared, sourceLength))
+                return yield* new LocalError({ code: "pdfPrepareFailed" });
+              const {
+                appendix,
+                byteRange: [, firstLength, secondStart],
+              } = prepared;
+              const digest =
+                prepared.digest ??
+                (yield* source.digest(
+                  certificate.hash,
+                  appendix.subarray(0, firstLength - sourceLength),
+                  appendix.subarray(secondStart - sourceLength),
+                ));
+              if (digest.byteLength !== digestAlgorithm(certificate.hash).outputLength) {
+                return yield* new LocalError({ code: "pdfPrepareFailed" });
               }
-              return {
-                preparationId,
-                previewRevision,
-                widget,
-                binding: { ...binding, session: { ...session } },
-              };
-            }).pipe(Effect.uninterruptible);
+              return yield* Effect.gen(function* () {
+                const previewRevision = yield* source.append(appendix);
+                const binding = {
+                  certificateFingerprint: profile.fingerprintSha256,
+                  session,
+                  fieldName: field.name,
+                  policy,
+                };
+                const preparationId = PreparationId.make(
+                  yield* idDigest(
+                    JSON.stringify([
+                      binding.certificateFingerprint,
+                      session.generation,
+                      ...(external === undefined &&
+                      (policy === "cades" || policy === "icpBrasilAdRbV11")
+                        ? []
+                        : [key]),
+                      field.kind === "create"
+                        ? [field.kind, field.name, field.page, field.rect]
+                        : [field.kind, field.name],
+                      options.appearance.kind,
+                      options.rubric?.name,
+                      policy,
+                      certificate.hash,
+                      Hex.encode(digest),
+                      ...(allocation === undefined ? [] : [allocation.nonce]),
+                    ]),
+                  ),
+                );
+                if (external === undefined)
+                  yield* a1
+                    .validate(session)
+                    .pipe(
+                      Effect.onError(() =>
+                        documents.release(previewRevision.handle).pipe(Effect.ignore),
+                      ),
+                    );
+                const entry = {
+                  owner: allocation?.identity,
+                  lock: yield* Semaphore.make(1),
+                  state: yield* Ref.make<Preparation | PdfReceipt | undefined>({
+                    binding,
+                    external,
+                    timestamp,
+                    key,
+                    source,
+                    compute,
+                    prepared,
+                    digest,
+                    signedAt: now,
+                  }),
+                };
+                const stored = yield* Ref.modify(
+                  entries,
+                  (
+                    current: HashMap.HashMap<PreparationId, Entry> | undefined,
+                  ): readonly [
+                    "closed" | "existing" | "stored",
+                    HashMap.HashMap<PreparationId, Entry> | undefined,
+                  ] =>
+                    current === undefined
+                      ? ["closed", current]
+                      : HashMap.has(current, preparationId)
+                        ? ["existing", current]
+                        : ["stored", HashMap.set(current, preparationId, entry)],
+                );
+                if (stored === "closed") {
+                  yield* documents.release(previewRevision.handle).pipe(Effect.ignore);
+                  return yield* new LocalError({ code: "runtimeClosed" });
+                }
+                if (stored === "stored") held = false;
+                return {
+                  preparationId,
+                  previewRevision,
+                  widget,
+                  binding: { ...binding, session: { ...session } },
+                };
+              }).pipe(Effect.uninterruptible);
+            }).pipe(
+              Effect.ensuring(Effect.suspend(() => (held ? compute.release(key) : Effect.void))),
+            );
           }),
         );
       }),

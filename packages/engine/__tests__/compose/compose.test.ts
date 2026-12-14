@@ -4,7 +4,7 @@ import { expect, layer } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
   Document,
   Image,
   Link,
+  MathFormula,
   Row,
   Page,
   PageNumber,
@@ -30,6 +31,7 @@ import {
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
+import type { ComposeOptions } from "../../src/composition/schemas.js";
 
 const testLayer = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
@@ -250,6 +252,42 @@ layer(testLayer)((it) => {
         expect(extracted).toContain(label);
       }
     }),
+  );
+
+  it.effect.skipIf(!available)(
+    "falls back to Plex for glyphs a brand font lacks and embeds only the faces it uses",
+    () =>
+      Effect.gen(function* () {
+        const bytes = new Uint8Array(
+          yield* Effect.promise(() =>
+            readFile(new URL("../../assets/fonts/Sacramento-Regular.ttf", import.meta.url)),
+          ),
+        );
+        const options: ComposeOptions = {
+          theme: { fontFamily: "Brand" },
+          fonts: [{ family: "Brand", weight: 400, style: "normal", bytes }],
+        };
+        const core = yield* PdfCore;
+        const tmp = yield* directory;
+        const fontsOf = Effect.fnUntraced(function* (name: string, pdf: Uint8Array) {
+          const file = join(tmp, `${name}.pdf`);
+          yield* Effect.promise(() => writeFile(file, pdf));
+          yield* program("qpdf", ["--check", file]);
+          return (yield* program("pdffonts", [file])).trim().split("\n").slice(2);
+        });
+        const formula = yield* compose(
+          Document(Page([MathFormula("\\sum_{i=1}^{n} x_i")])),
+          options,
+        );
+        expect((yield* core.text(formula)).join("")).toContain("\u2211");
+        expect(yield* fontsOf("formula", formula)).toHaveLength(2);
+        const message = "Total \u2211 \u03b1 \u2264 \u03b2 \u2265 3 \u00d7 2 \u00b1 1";
+        const symbols = yield* compose(Document(Page([Text(message)])), options);
+        expect(yield* core.text(symbols)).toEqual([message]);
+        expect(yield* fontsOf("symbols", symbols)).toHaveLength(2);
+        const plain = yield* compose(Document(Page([Text("Proposta")])), options);
+        expect(yield* fontsOf("plain", plain)).toHaveLength(1);
+      }),
   );
 
   it.effect("repeats table headers at automatic breaks and validates style keys", () =>

@@ -302,6 +302,11 @@ class Encoder {
     return index;
   }
 
+  fallbacks(): void {
+    this.face({ family: "Plex Sans", style: "normal", weight: 400 });
+    this.face({ family: "Plex Serif", style: "normal", weight: 400 });
+  }
+
   private *artFace(face: ArtFace, fallback: string) {
     const family = face.family ?? fallback;
     const weight = face.fontWeight ?? 400;
@@ -768,6 +773,7 @@ class Encoder {
       case "math":
       case "diagram":
         this.art = true;
+        if (node.kind === "math") this.fallbacks();
         payload.byte(node.kind === "math" ? 3 : 4);
         yield* this.plain(payload, node.source, {
           fontSize: node.kind === "math" ? 16 : 10,
@@ -990,6 +996,7 @@ export const encodeComposition = Effect.fn(function* (
       reason: "The default font face is unavailable",
     });
   }
+  if (family !== "Plex Sans") encoder.fallbacks();
   const { wire } = encoder;
   const { metadata = {} } = options;
   wire.text(metadata.title ?? "");

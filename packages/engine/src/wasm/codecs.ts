@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Match, Option, Redacted, Schema } from "effect";
+import { Context, Duration, Effect, Exit, Layer, Match, Option, Redacted, Schema } from "effect";
 import { KeyFormat, Signature } from "effect/crypto";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import {
@@ -688,8 +688,12 @@ const makeCall =
 export const makeCodecs = Effect.fnUntraced(function* (
   load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
 ) {
-  const module = yield* Effect.cached(load);
-  const exports = yield* Effect.cached(Effect.flatMap(module, instantiate));
+  const module = yield* Effect.cachedWithTTL(load, (exit) =>
+    Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+  );
+  const exports = yield* Effect.cachedWithTTL(Effect.flatMap(module, instantiate), (exit) =>
+    Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+  );
   const call = makeCall(exports);
   const pkcs12Open = (pfx: Uint8Array, phrase: Uint8Array) =>
     call(

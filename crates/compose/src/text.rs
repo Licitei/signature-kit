@@ -209,29 +209,8 @@ impl Symbol {
 
 impl<'face, 'data> FontMetrics<'face, 'data> {
     fn character(&self, character: char) -> Outcome<(u16, f64)> {
-        if character.is_ascii() {
-            let slot = usize::from(u8::try_from(u32::from(character)).unwrap_or(0));
-            let mut ascii = self.ascii.borrow_mut();
-            if let Some(&Some(metrics)) = ascii.get(slot) {
-                return Ok(metrics);
-            }
-            let index = glyph(self.face, character)?;
-            let width = self.width(index)?;
-            if let Some(cell) = ascii.get_mut(slot) {
-                *cell = Some((index, width));
-            }
-            return Ok((index, width));
-        }
-        let mut glyphs = self.glyphs.borrow_mut();
-        if let Some(&metrics) = glyphs.get(&character) {
-            return Ok(metrics);
-        }
-        let index = glyph(self.face, character)?;
-        let width = self.width(index)?;
-        if glyphs.len() < 8_192 {
-            let _previous = glyphs.insert(character, (index, width));
-        }
-        Ok((index, width))
+        self.lookup(character)?
+            .ok_or_else(|| missing_glyph(character))
     }
 
     fn kern(&self, left: u16, right: u16) -> f64 {
@@ -255,6 +234,36 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
             *cell = (key, kern);
         }
         kern
+    }
+
+    fn lookup(&self, character: char) -> Outcome<Option<(u16, f64)>> {
+        if character.is_ascii() {
+            let slot = usize::from(u8::try_from(u32::from(character)).unwrap_or(0));
+            let mut ascii = self.ascii.borrow_mut();
+            if let Some(&Some(metrics)) = ascii.get(slot) {
+                return Ok(Some(metrics));
+            }
+            let Some(index) = self.face.glyph(character) else {
+                return Ok(None);
+            };
+            let width = self.width(index)?;
+            if let Some(cell) = ascii.get_mut(slot) {
+                *cell = Some((index, width));
+            }
+            return Ok(Some((index, width)));
+        }
+        let mut glyphs = self.glyphs.borrow_mut();
+        if let Some(&metrics) = glyphs.get(&character) {
+            return Ok(Some(metrics));
+        }
+        let Some(index) = self.face.glyph(character) else {
+            return Ok(None);
+        };
+        let width = self.width(index)?;
+        if glyphs.len() < 8_192 {
+            let _previous = glyphs.insert(character, (index, width));
+        }
+        Ok(Some((index, width)))
     }
 
     pub(crate) fn new(face: &'face Face<'data>) -> Self {
@@ -282,6 +291,24 @@ impl<'face, 'data> FontMetrics<'face, 'data> {
 }
 
 impl Typesetter<'_, '_, '_> {
+    fn covering(&self, requested: usize, character: char) -> Outcome<(usize, (u16, f64))> {
+        let font = self
+            .fonts
+            .get(requested)
+            .ok_or_else(|| Failure::request("Unknown font face"))?;
+        if let Some(metrics) = font.lookup(character)? {
+            return Ok((requested, metrics));
+        }
+        for (index, fallback) in self.fonts.iter().enumerate() {
+            if index != requested
+                && let Some(metrics) = fallback.lookup(character)?
+            {
+                return Ok((index, metrics));
+            }
+        }
+        Err(missing_glyph(character))
+    }
+
     #[cfg(feature = "typography")]
     #[inline(never)]
     pub(crate) fn drop_cap_lines(
@@ -322,11 +349,11 @@ impl Typesetter<'_, '_, '_> {
         let cap_target =
             f64::from(drop_cap.lines.saturating_sub(1)) * leading + body_size * 0.72_f64;
         let cap_size = cap_target / 0.72_f64;
-        let font = self.font(cap_piece.style)?;
-        let (cap_glyph, unit_width) = font.character(character)?;
+        let (face, (cap_glyph, unit_width)) = self.covering(cap_piece.style.face, character)?;
         let cap_width = unit_width * cap_size / 1_000.0_f64;
         let inset = (cap_width + drop_cap.standoff()).min(width * 0.5_f64);
         let cap_style = TextStyle {
+            face,
             size: cap_size,
             tracking: 0.0_f64,
             ..cap_piece.style
@@ -691,18 +718,31 @@ impl Typesetter<'_, '_, '_> {
         let mut letters: Vec<Letter> = Vec::with_capacity(pieces.len());
         let mut index = 0_usize;
         while let Some(piece) = pieces.get(index) {
-            let font = self.font(piece.style)?;
-            let size = piece.style.size / 1_000.0_f64;
-            let (glyph, width, symbol, consumed, opportunity) = match piece.symbol {
+            let mut style = piece.style;
+            let covered = match piece.symbol {
                 Symbol::Character(character) => {
-                    let (base, base_width) = font.character(character)?;
-                    let glyph = typography::substitute(
-                        font,
-                        base,
-                        piece.style.features,
-                        Case::of(character),
-                    );
-                    match self.ligature(pieces, index, glyph)? {
+                    let (face, metrics) = self.covering(piece.style.face, character)?;
+                    style.face = face;
+                    Some(metrics)
+                }
+                Symbol::Cluster(..)
+                | Symbol::Counter(_)
+                | Symbol::Hyphen(_)
+                | Symbol::Leader(..)
+                | Symbol::Reference(..) => None,
+            };
+            let font = self.font(style)?;
+            let size = style.size / 1_000.0_f64;
+            let (glyph, width, symbol, consumed, opportunity) = match (piece.symbol, covered) {
+                (Symbol::Character(character), Some((base, base_width))) => {
+                    let glyph =
+                        typography::substitute(font, base, style.features, Case::of(character));
+                    let joined = if style.face == piece.style.face {
+                        self.ligature(pieces, index, glyph)?
+                    } else {
+                        None
+                    };
+                    match joined {
                         Some((ligature, symbol, count, opportunity)) => {
                             (ligature, font.width(ligature)?, symbol, count, opportunity)
                         }
@@ -719,7 +759,7 @@ impl Typesetter<'_, '_, '_> {
                         ),
                     }
                 }
-                Symbol::Counter(_) | Symbol::Reference(..) => {
+                (Symbol::Counter(_) | Symbol::Reference(..), _) => {
                     let (glyph, width) = font.character('0')?;
                     let digits = if matches!(piece.symbol, Symbol::Counter(_)) {
                         4.0_f64
@@ -728,22 +768,22 @@ impl Typesetter<'_, '_, '_> {
                     };
                     (glyph, width * digits, piece.symbol, 1, piece.opportunity)
                 }
-                Symbol::Leader(character, _) => {
+                (Symbol::Leader(character, _), _) => {
                     let (glyph, _) = font.character(character)?;
                     (glyph, 0.0_f64, piece.symbol, 1, piece.opportunity)
                 }
-                Symbol::Cluster(..) | Symbol::Hyphen(_) => {
+                (Symbol::Character(_), None) | (Symbol::Cluster(..) | Symbol::Hyphen(_), _) => {
                     return Err(Failure::request("Unexpected shaped symbol"));
                 }
             };
             let kern = letters.last().map_or(0.0_f64, |previous| {
                 if matches!(previous.symbol, Symbol::Character(_) | Symbol::Cluster(..))
                     && matches!(symbol, Symbol::Character(_) | Symbol::Cluster(..))
-                    && piece.style.features & FEATURE_NO_KERNING == 0
-                    && previous.style.face == piece.style.face
-                    && previous.style.size.to_bits() == piece.style.size.to_bits()
-                    && previous.style.features == piece.style.features
-                    && previous.style.rise.to_bits() == piece.style.rise.to_bits()
+                    && style.features & FEATURE_NO_KERNING == 0
+                    && previous.style.face == style.face
+                    && previous.style.size.to_bits() == style.size.to_bits()
+                    && previous.style.features == style.features
+                    && previous.style.rise.to_bits() == style.rise.to_bits()
                 {
                     font.kern(previous.glyph, glyph) * size
                 } else {
@@ -754,12 +794,12 @@ impl Typesetter<'_, '_, '_> {
                 advance: if matches!(symbol, Symbol::Leader(..)) {
                     0.0_f64
                 } else {
-                    width * size + piece.style.tracking
+                    width * size + style.tracking
                 },
                 glyph,
                 kern,
                 opportunity,
-                style: piece.style,
+                style,
                 symbol,
             });
             index = index.saturating_add(consumed);
@@ -769,12 +809,15 @@ impl Typesetter<'_, '_, '_> {
 }
 
 pub(crate) fn glyph(face: &Face<'_>, character: char) -> Outcome<u16> {
-    face.glyph(character).ok_or_else(|| {
-        Failure::request(format!(
-            "Font has no glyph for U+{:04X}",
-            u32::from(character)
-        ))
-    })
+    face.glyph(character)
+        .ok_or_else(|| missing_glyph(character))
+}
+
+fn missing_glyph(character: char) -> Failure {
+    Failure::request(format!(
+        "Font has no glyph for U+{:04X}",
+        u32::from(character)
+    ))
 }
 
 pub(crate) fn pieces(runs: &[Run<'_>]) -> Vec<Vec<Piece>> {
@@ -1116,6 +1159,11 @@ mod tests {
     use super::*;
     use crate::spec::LANGUAGE_PORTUGUESE;
 
+    const BRAND: &[u8] =
+        include_bytes!("../../../packages/engine/assets/fonts/Sacramento-Regular.ttf");
+    const SANS: &[u8] =
+        include_bytes!("../../../packages/engine/assets/fonts/IBMPlexSans-Regular.ttf");
+
     fn style() -> TextStyle {
         TextStyle {
             size: 11.0,
@@ -1145,5 +1193,67 @@ mod tests {
             Opportunity::After
         };
         assert_eq!(first.get(2).map(|piece| piece.opportunity), Some(soft));
+    }
+
+    fn shaped(faces: &[Face<'_>], text: &str) -> Outcome<Vec<Letter>> {
+        let fonts: Vec<FontMetrics<'_, '_>> = faces.iter().map(FontMetrics::new).collect();
+        let hyphenator = Hyphenator::new();
+        let typesetter = Typesetter {
+            fonts: &fonts,
+            hyphenator: &hyphenator,
+        };
+        let runs = [Run {
+            kind: 0,
+            reference: 0,
+            style: style(),
+            text,
+        }];
+        let paragraph = pieces(&runs).into_iter().next().unwrap_or_default();
+        typesetter.shape(&paragraph)
+    }
+
+    #[test]
+    fn missing_glyphs_fall_back_to_the_first_covering_face() {
+        let brand = Face::parse(BRAND).expect("brand face");
+        let sans = Face::parse(SANS).expect("sans face");
+        assert!(brand.glyph('\u{2211}').is_none());
+        assert!(brand.glyph('\u{3B1}').is_none());
+        let letters = shaped(&[brand, sans], "x \u{2211}\u{3B1}\u{2264}\u{2265}").expect("shaped");
+        let faces: Vec<(char, usize)> = letters
+            .iter()
+            .filter_map(|letter| match letter.symbol {
+                Symbol::Character(character) => Some((character, letter.style.face)),
+                Symbol::Cluster(..)
+                | Symbol::Counter(_)
+                | Symbol::Hyphen(_)
+                | Symbol::Leader(..)
+                | Symbol::Reference(..) => None,
+            })
+            .collect();
+        assert_eq!(
+            faces,
+            [
+                ('x', 0),
+                (' ', 0),
+                ('\u{2211}', 1),
+                ('\u{3B1}', 1),
+                ('\u{2264}', 0),
+                ('\u{2265}', 0)
+            ]
+        );
+        let sum = letters.get(2).expect("sum letter");
+        assert_eq!(
+            Some(sum.glyph),
+            Face::parse(SANS).and_then(|face| face.glyph('\u{2211}'))
+        );
+        assert!(sum.advance > 0.0_f64);
+        assert!(letters.get(3).is_some_and(|letter| letter.kern == 0.0_f64));
+    }
+
+    #[test]
+    fn glyphs_missing_from_every_face_still_fail() {
+        let brand = Face::parse(BRAND).expect("brand face");
+        let failure = shaped(&[brand], "\u{2211}").expect_err("no face covers U+2211");
+        assert!(format!("{failure:?}").contains("Font has no glyph for U+2211"));
     }
 }

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect";
+import { Context, Duration, Effect, Exit, Layer } from "effect";
 
 import { ComposeError } from "../composition/config.js";
 import {
@@ -57,7 +57,9 @@ export const compileBrowserModule = (url: URL): Effect.Effect<WebAssembly.Module
   }).pipe(Effect.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }));
 
 export const backgroundLoader = <A>(load: Effect.Effect<A, PdfCoreError>) =>
-  Effect.cached(load).pipe(
+  Effect.cachedWithTTL(load, (exit) =>
+    Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+  ).pipe(
     Effect.tap((load) =>
       Effect.gen(function* () {
         const scope = yield* Effect.scope;

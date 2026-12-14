@@ -1,5 +1,5 @@
 import { decodeZipExtract, zipExtractRequest } from "./zip.js";
-import { Effect, Layer, Match, Redacted, Ref, Schema, Semaphore } from "effect";
+import { Duration, Effect, Exit, Layer, Match, Redacted, Ref, Schema, Semaphore } from "effect";
 import type { Scope } from "effect";
 import {
   PdfCoreError,
@@ -2655,4 +2655,6 @@ export const pdfCoreLayer = (module: WebAssembly.Module): Layer.Layer<PdfCore, P
   Layer.effect(PdfCore, makePdfCore(module));
 
 export const makeLazyPdfCore = (loadModule: Effect.Effect<WebAssembly.Module, PdfCoreError>) =>
-  Effect.cached(Effect.flatMap(loadModule, makePdfCore));
+  Effect.cachedWithTTL(Effect.flatMap(loadModule, makePdfCore), (exit) =>
+    Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+  );

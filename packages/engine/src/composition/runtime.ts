@@ -106,11 +106,16 @@ type Engine = {
 };
 
 const engineOf = (load: Effect.Effect<WebAssembly.Instance, ComposeError>) =>
-  Effect.map(Effect.cached(load.pipe(Effect.flatMap(decodeExports))), (exports): Engine => ({
-    exports,
-    registry: new Map(),
-    resident: 0,
-  }));
+  Effect.map(
+    Effect.cachedWithTTL(load.pipe(Effect.flatMap(decodeExports)), (exit) =>
+      Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+    ),
+    (exports): Engine => ({
+      exports,
+      registry: new Map(),
+      resident: 0,
+    }),
+  );
 
 type AssetHashEntry = {
   readonly key: string;
@@ -332,11 +337,12 @@ export const makeComposeRuntime = (
         fonts =
           mode === "signing"
             ? badgeFonts
-            : yield* Effect.cached(
+            : yield* Effect.cachedWithTTL(
                 Effect.all([
                   badgeFonts,
                   Effect.forEach(extraFonts, readFace, { concurrency: "unbounded" }),
                 ]).pipe(Effect.map(([badge, others]) => [...badge, ...others])),
+                (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
               );
       }
       const base = yield* engineOf(load);
