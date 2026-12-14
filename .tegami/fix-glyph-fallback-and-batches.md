@@ -1,6 +1,8 @@
 ---
 packages:
-  "@signature-kit/engine": patch
+  "@signature-kit/engine":
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
 ---
 
 ## Glyph fallback, batch resume and loader hardening

@@ -1,3 +1,9 @@
+## @signature-kit/browser@2.0.0-rc.3 (rc)
+
+### Browser Promise client, worker tools, viewer and zero-PII events
+
+Add disposable Promise clients (`@signature-kit/browser/promise`), privacy-preserving zero-PII events on the default worker, worker-side document composition (`withFonts`), configurable stamps, validation reports, rubric fields, lazy parsers and text extraction, and an accent-insensitive, rotation-aware page viewer (`mountPage`). Improve worker startup and cleanup in Safari and browsers with restricted storage.
+
 ## @signature-kit/browser@2.0.0-rc.2 (rc)
 
 ### PDF previews, local tools and book layout
