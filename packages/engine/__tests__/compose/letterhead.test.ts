@@ -37,8 +37,8 @@ const testLayer = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
 
 const stable = {
   contract: {
-    bytes: 40654,
-    sha256: "6cca41f024c8ee25ab1e22c3a49ff2874f2870b15a1abdf138ac7129d2bd1c85",
+    bytes: 40899,
+    sha256: "f95f024c9254081ce6d87538c1fcf43b02636f950bd399ebdbd2f2c05f47df6a",
   },
   report: {
     bytes: 38660,

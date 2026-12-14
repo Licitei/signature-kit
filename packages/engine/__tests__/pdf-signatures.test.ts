@@ -594,7 +594,9 @@ layer(baseLayer)("local PDF signatures", (it) => {
           const fromV2 = yield* documents.export(receipt.signedRevision.handle);
           const second = yield* a1.open({ pfx: yield* fixture("ecnpj"), password });
 
-          for (const original of [fromV1, fromV2]) {
+          const footer = encoder.encode("\r\nrodape do portal\r\n");
+          const withFooter = new Uint8Array([...fromV2, ...footer]);
+          for (const original of [fromV1, fromV2, withFooter]) {
             const preceding = yield* documents.open(original);
             const preparation = yield* pdf.prepare(preceding, options(second, "Co-approval"));
             const cosigned = yield* pdf.confirm(preparation.preparationId);
@@ -606,16 +608,54 @@ layer(baseLayer)("local PDF signatures", (it) => {
                 integrity: "valid",
                 coverage: {
                   kind: "partial",
-                  bytesAfter: exported.byteLength - original.byteLength,
+                  bytesAfter:
+                    exported.byteLength - (original === withFooter ? fromV2 : original).byteLength,
                 },
                 changes: { unknown: [], pageContentChanged: false },
               },
               { integrity: "valid", coverage: { kind: "wholeFile", bytesAfter: 0 } },
             ]);
+            if (original === withFooter) {
+              const core = yield* PdfCore;
+              const changed = yield* core.edit(
+                exported,
+                [
+                  {
+                    op: "set",
+                    target: { base: { kind: "page", pageIndex: 0 } },
+                    key: "Rotate",
+                    value: "90",
+                  },
+                ],
+                { mode: "incremental" },
+              );
+              expect(
+                (yield* core.revisionChanges(changed, fromV2.byteLength)).pageContentChanged,
+              ).toBe(true);
+              expect(
+                (yield* Effect.flip(core.revisionChanges(exported, original.byteLength))).code,
+              ).toBe("pdfCore.INCOMPLETE_REVISION");
+            }
             yield* verifyIndependently(exported, 2);
           }
         }),
       30_000,
+    );
+
+    it.effect("reports damaged cross-references on a prefixed signed PDF", () =>
+      Effect.gen(function* () {
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const signed = yield* readPdfFixture("icp-signed.pdf");
+        const prefixed = new Uint8Array([
+          ...encoder.encode("lixo antes do cabecalho\n"),
+          ...signed,
+        ]);
+        const revision = yield* documents.open(prefixed);
+        expect(yield* Effect.flip(pdf.fields(revision))).toMatchObject({
+          pdfCode: "pdfCore.DAMAGED_XREF",
+        });
+      }),
     );
 
     it.effect("distinguishes permitted signing from incremental page changes", () =>

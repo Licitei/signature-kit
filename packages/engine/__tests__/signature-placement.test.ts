@@ -13,6 +13,7 @@ import {
   webCryptoLayer,
   pdfEngineLayer,
 } from "../src/engine.js";
+import { positionTextStamp } from "../src/signature-placement.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { composeFileLayer } from "../dist/wasm/compose.js";
@@ -83,6 +84,88 @@ const textField = (session: A1SessionInfo, text: string, fallback = false): PdfP
 });
 
 describe("signature text placement", () => {
+  it("shifts partially off-page stamps, accepts exact fits and rejects excessive heights", () => {
+    const box: readonly [number, number, number, number] = [0, 0, 300, 200];
+    const page = { pageIndex: 0, rotate: 0, cropBox: box, mediaBox: box };
+    const anchor: readonly [number, number, number, number] = [20, 40, 100, 55];
+    const place = (position: "left" | "right" | "over", width: number, height: number) =>
+      positionTextStamp(page, anchor, {
+        kind: "text",
+        name: "Approval",
+        text: "anchor",
+        position,
+        size: { width, height },
+      });
+    expect(place("left", 240, 82)).toEqual([0, 78, 240, 160]);
+    expect(place("right", 240, 82)).toEqual([60, 78, 300, 160]);
+    expect(place("over", 300, 200)).toEqual(box);
+    expect(place("over", 240, 201)).toBeUndefined();
+  });
+
+  it.effect(
+    "flips vertical placements near either edge and shifts horizontally without shrinking",
+    () =>
+      Effect.gen(function* () {
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const session = yield* openSession;
+        const options = textField(session, "Anchor");
+        if (options.field.kind !== "text") return yield* Effect.die("expected text placement");
+        for (const top of [12, 40, 265]) {
+          const page = Page([Text("Anchor")], { size: [300, 300], margins: [top, 0, 0, 120] });
+          const source = yield* documents.open(yield* compose(Document(page)));
+          const preparation = yield* pdf.prepare(source, {
+            ...options,
+            field: {
+              ...options.field,
+              position: top < 100 ? "above" : "below",
+              size: { width: 240, height: 82 },
+            },
+          });
+          if (preparation.widget.kind !== "visible")
+            return yield* Effect.die("expected visible widget");
+          const [left, bottom, right, upper] = preparation.widget.rect;
+          expect(left).toBeCloseTo(60);
+          expect(right).toBeCloseTo(300);
+          expect(upper - bottom).toBeCloseTo(82);
+          if (top < 100) expect(upper).toBeLessThan(300 - top);
+          else expect(bottom).toBeGreaterThan(300 - top);
+          yield* pdf.release(preparation.preparationId);
+        }
+      }).pipe(Effect.provide(layer)),
+    15_000,
+  );
+
+  it.effect(
+    "rejects oversized stamps or uses the configured last page fallback",
+    () =>
+      Effect.gen(function* () {
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const session = yield* openSession;
+        const source = yield* documents.open(
+          yield* compose(
+            Document(
+              Page([Text("Anchor")], { size: [300, 300] }),
+              Page([Text("Last")], { size: [400, 400] }),
+            ),
+          ),
+        );
+        const options = textField(session, "Anchor", true);
+        if (options.field.kind !== "text") return yield* Effect.die("expected text placement");
+        const field = { ...options.field, size: { width: 301, height: 82 } };
+        expect(
+          (yield* Effect.flip(
+            pdf.prepare(source, { ...options, field: { ...field, fallback: undefined } }),
+          )).code,
+        ).toBe("placementRectOutsidePage");
+        const prepared = yield* pdf.prepare(source, { ...options, field });
+        expect(prepared.widget).toMatchObject({ page: 1, rect: [280, 20, 380, 60] });
+        yield* pdf.release(prepared.preparationId);
+      }).pipe(Effect.provide(layer)),
+    15_000,
+  );
+
   it.effect(
     "signs through a text anchor and validates the signed field",
     () =>

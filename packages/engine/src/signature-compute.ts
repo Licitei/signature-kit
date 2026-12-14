@@ -206,6 +206,7 @@ export const prepareErrorCode = (code: PdfCoreErrorCode): LocalError["code"] =>
 const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
   prepared: SignComputeInput["prepared"],
   sourceLength: number,
+  sourceRevisionEnd: number,
   verifyCms: (cms: Uint8Array) => Effect.Effect<boolean, CmsError>,
   signed: Uint8Array,
   signing: PdfCoreSigningVerificationSession,
@@ -254,7 +255,7 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
       ),
     ),
   );
-  const revisionChanges = signing.changes(sourceLength).pipe(
+  const revisionChanges = signing.changes(sourceRevisionEnd).pipe(
     Effect.mapError(
       ({ code }) =>
         new LocalError({
@@ -355,8 +356,11 @@ export const signPrepared = Effect.fnUntraced(function* (
     },
     cms,
   ).pipe(Effect.withSpan("local.pdf.embed"));
+  const sourceRevisionEnd = (yield* revision.fields).revisions.at(-1);
+  if (sourceRevisionEnd === undefined || sourceRevisionEnd > sourceLength)
+    return yield* new LocalError({ code: "selfVerificationFailed", check: "revisionChanges" });
   yield* revision.check(signed, (document) =>
-    selfVerify(prepared, sourceLength, verify, signed, document),
+    selfVerify(prepared, sourceLength, sourceRevisionEnd, verify, signed, document),
   );
   return signed;
 });

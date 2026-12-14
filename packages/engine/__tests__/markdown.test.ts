@@ -12,9 +12,12 @@ import { compose, Document, Page } from "../dist/compose.js";
 import type { ComposeNode } from "../dist/compose.js";
 import { markdownNodes, MarkdownDocumentSchema, parseMarkdown } from "../dist/markdown.js";
 import type { MarkdownBlock, MarkdownDocument, MarkdownInline } from "../dist/markdown.js";
+import { withFonts } from "../dist/fonts.js";
+import { fontLibraryFileLayer } from "../dist/wasm/fonts.js";
 import { composeFileLayer } from "../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../dist/wasm/file.js";
 import { PdfCore } from "../dist/wasm/pdf-core.js";
+import { plainText } from "./fixtures/signable.js";
 import { PDF_CORE_FIXTURES_DIR } from "./pdf/corpus.ts";
 
 const blocks = (source: string) => parseMarkdown(source).children;
@@ -401,7 +404,7 @@ describe("markdownNodes", () => {
   );
 });
 
-const testLayer = Layer.merge(composeFileLayer, pdfCoreFileLayer).pipe(
+const testLayer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
 );
 const qpdf = spawnSync("qpdf", ["--version"]).status === 0;
@@ -443,6 +446,24 @@ layer(testLayer)("markdown round trip", (it) => {
       const result = spawnSync("qpdf", ["--check", file], { encoding: "utf8" });
       expect(result.status, result.stdout + result.stderr).toBe(0);
     }).pipe(Effect.scoped);
+
+  it.effect.each(["code", "blockquote"])("paginates a decorated Markdown %s", (kind) =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const lines = Array.from({ length: kind === "code" ? 100 : 80 }, (_, i) => `item${i}`);
+      const source =
+        kind === "code"
+          ? ["~~~", ...lines, "~~~"].join("\n")
+          : lines.map((line) => `> ${line}  `).join("\n");
+      const document = pageOf(yield* markdownNodes(source));
+      const pdf = yield* compose(document, yield* withFonts(document));
+      yield* check(pdf);
+      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
+      expect(pages.length).toBeGreaterThan(1);
+      expect(pages.join(" ").match(/item\d+/g)).toEqual(lines);
+      expect((yield* plainText(pdf)).match(/item\d+/g)).toEqual(lines);
+    }),
+  );
 
   it.effect(
     "resolves repeated heading links and renders images inside links, emphasis and headings",

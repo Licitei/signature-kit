@@ -2268,6 +2268,7 @@ fn patch(
 mod tests {
     use super::*;
     use crate::num::u64_to_f64;
+    use crate::revision::changes::{ChangeKind, revision_changes};
     use crate::revision::{Analysis, Reason, analyze};
     use crate::test_pdf::build;
     use crate::write::{Body, incremental};
@@ -2692,6 +2693,12 @@ mod tests {
         .unwrap();
         assert!(first.pdf.starts_with(pdf));
         fill_contents(&mut first);
+        let mut prefixed = b"lixo antes do cabecalho\n".to_vec();
+        prefixed.extend_from_slice(&first.pdf);
+        assert_eq!(
+            signature_fields(&prefixed, &limits).unwrap_err().code,
+            FailureCode::DamagedXref
+        );
         let first_range = first.byte_range;
         let first_end = first.pdf.len();
         assert_eq!(
@@ -2717,6 +2724,24 @@ mod tests {
         .unwrap();
         assert!(second.pdf.starts_with(&first.pdf));
         fill_contents(&mut second);
+        let source = signature_fields(&first.pdf, &limits).unwrap();
+        let end = *source.revisions.last().unwrap();
+        assert_eq!(end, first_end);
+        let changes = revision_changes(&second.pdf, end, &limits).unwrap();
+        assert!(!changes.page_content_changed);
+        assert!(
+            changes
+                .changes
+                .iter()
+                .any(|change| change.kind == ChangeKind::Signature
+                    && change.revision_end == second.pdf.len())
+        );
+        assert_eq!(
+            revision_changes(&second.pdf, first.pdf.len(), &limits)
+                .unwrap_err()
+                .code,
+            FailureCode::IncompleteRevision
+        );
         let report = analyze(&second.pdf, Analysis::Verification);
         assert_eq!(report.dictionaries.len(), 2);
         let fields = signature_fields(&second.pdf, &limits).unwrap();
