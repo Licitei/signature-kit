@@ -133,10 +133,17 @@ export const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     CmsOperationValue.verify,
   );
   const signer = report.signer;
-  if (report.signerCount !== 1 || signer === undefined) {
+  if (report.signerCount !== 1) {
+    return yield* new CmsError({
+      code: CmsErrorCodeValue.unsupportedSignerCount,
+      operation: CmsOperationValue.verify,
+      signerCount: report.signerCount,
+    });
+  }
+  if (signer === undefined) {
     return yield* new CmsError({
       code: CmsErrorCodeValue.decodeError,
-      reason: "CMS SignedData must contain exactly one SignerInfo.",
+      reason: "CMS SignedData has no readable SignerInfo.",
       operation: CmsOperationValue.verify,
     });
   }

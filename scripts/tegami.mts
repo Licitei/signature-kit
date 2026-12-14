@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createCli } from "tegami/cli";
@@ -5,32 +7,35 @@ import { github } from "tegami/plugins/github";
 import { tegami } from "tegami";
 
 export const createReleaseProject = (cwd = process.cwd()) =>
-  tegami({
-    cwd,
-    changelogDir: ".tegami",
-    packages: {
-      "@signature-kit/engine": { prerelease: "rc" },
-      "@signature-kit/browser": { prerelease: "rc" },
-    },
-    npm: {
-      client: "bun",
-      onBreakPeerDep: "error",
-      trustedPublish: {
-        provider: "github",
-        workflow: "release.yml",
+  Object.assign(
+    tegami({
+      cwd,
+      changelogDir: ".tegami",
+      packages: {
+        "@signature-kit/engine": { prerelease: "rc" },
+        "@signature-kit/browser": { prerelease: "rc" },
       },
-      updateLockFile: true,
-    },
-    plugins: [
-      github({
-        repo: "Licitei/signature-kit",
-        versionPr: {
-          branch: "tegami/version-packages",
-          base: "main",
+      npm: {
+        client: "bun",
+        onBreakPeerDep: "error",
+        trustedPublish: {
+          provider: "github",
+          workflow: "release.yml",
         },
-      }),
-    ],
-  });
+        updateLockFile: true,
+      },
+      plugins: [
+        github({
+          repo: "Licitei/signature-kit",
+          versionPr: {
+            branch: "tegami/version-packages",
+            base: "main",
+          },
+        }),
+      ],
+    }),
+    { cwd },
+  );
 
 export const runReleaseCli = async (
   project: ReturnType<typeof createReleaseProject>,
@@ -51,6 +56,22 @@ export const runReleaseCli = async (
     }
   }
   await createCli(project).parseAsync([...argv]);
+  if (command === "version") await syncEngineVersion(project.cwd);
+};
+
+export const syncEngineVersion = async (cwd: string): Promise<void> => {
+  const manifestPath = resolve(cwd, "packages/engine/package.json");
+  if (!existsSync(manifestPath)) return;
+  const manifest: unknown = JSON.parse(await readFile(manifestPath, "utf8"));
+  const version =
+    typeof manifest === "object" && manifest !== null && "version" in manifest
+      ? manifest.version
+      : undefined;
+  if (typeof version !== "string") throw new Error("packages/engine/package.json has no version.");
+  await writeFile(
+    resolve(cwd, "packages/engine/src/version.ts"),
+    `export const ENGINE_VERSION = ${JSON.stringify(version)};\n`,
+  );
 };
 
 if (resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1] ?? "")) {

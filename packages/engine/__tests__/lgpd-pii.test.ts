@@ -9,6 +9,7 @@ import {
   PiiScanOptionsSchema,
   scanOcrPagesForPii,
   scanPlacementContextForPii,
+  scanTextForPii,
   toPageRedactions,
 } from "../src/lgpd-pii.js";
 import type { PlacementContext, PlacementPage } from "../src/placement.js";
@@ -280,5 +281,20 @@ describe("lgpd-pii detection, masking, allowlisting, and redaction conversion", 
     });
     expect(withBareCpf.map((finding) => finding.kind)).toEqual(["cpf"]);
     expect(withBareCpf[0]?.maskedPreview).toBe("***.982.247-**");
+  });
+
+  it("detects unmasked CNPJ and RG values right after their labels", () => {
+    expect(isValidCnpj("34785515000166")).toBe(true);
+    const cnpj = scanTextForPii("CNPJ 34785515000166");
+    expect(cnpj.map(({ kind, start, end }) => ({ kind, start, end }))).toEqual([
+      { kind: "cnpj", start: 5, end: 19 },
+    ]);
+    expect(scanTextForPii("CNPJ:34785515000166").map(({ kind }) => kind)).toEqual(["cnpj"]);
+    const rg = scanTextForPii("RG 1234567890", { kinds: ["rg"] });
+    expect(rg.map(({ kind, start, end }) => ({ kind, start, end }))).toEqual([
+      { kind: "rg", start: 3, end: 13 },
+    ]);
+    expect(scanTextForPii("RG 12.345.678-9", { kinds: ["rg"] })).toHaveLength(1);
+    expect(scanTextForPii("XCNPJ34785515000166Z")).toEqual([]);
   });
 });

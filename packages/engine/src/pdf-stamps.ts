@@ -10,7 +10,13 @@ import type { H } from "./pdf-ui.js";
 import type { PdfPrepareOptions, PdfSignatureFields } from "./rpc-signing.js";
 import { rubricFieldName, SIGNATURE_FIELD_SIZE, signatureFieldName } from "./signatories.js";
 import type { Signatory, SignatoryId } from "./signatories.js";
-import { maskDocument, previewFacts, stampText, stampType } from "./stamp-facts.js";
+import {
+  DEFAULT_STAMP_TIME_ZONE,
+  maskDocument,
+  previewFacts,
+  stampText,
+  stampType,
+} from "./stamp-facts.js";
 import type { DeclaredSignatory, StampFacts, StampTimeZone } from "./stamp-facts.js";
 import { PdfCore } from "./wasm/pdf-signing-core.js";
 import {
@@ -280,20 +286,22 @@ export const Stamp =
     const [innerWidth, innerHeight] = [width - pad * 2, height - pad * 2];
     const entries = stampLines(config, data);
     const mark = config.mark ?? "bar";
-    const side = Math.min(innerHeight, 44);
-    const code =
-      config.qr === true && config.fields.includes("verification") && innerHeight >= 30
-        ? h.code
-            .symbology("qr")
-            .data(config.verificationUrl ?? VERIFY)
-            .style({ width: side, height: side, shrink: 0 })
-        : undefined;
-    const codeWidth = code === undefined ? 0 : side + pad;
+    const qr = config.qr === true && config.fields.includes("verification") && innerHeight >= 30;
+    const qrCode = (side: number) =>
+      h.code
+        .symbology("qr")
+        .data(config.verificationUrl ?? VERIFY)
+        .style({ width: side, height: side, shrink: 0 });
     if (config.layout === "vertical") {
       const signHeight =
         config.handwriting === undefined ? 0 : Math.min(innerHeight * 0.36, innerWidth * 0.25);
       const written = Handwriting(h, config, data, { width: innerWidth, height: signHeight });
-      const textHeight = innerHeight - signHeight - (written === undefined ? 0 : 1.6 + pad * 0.6);
+      const qrSide = qr ? Math.min(innerHeight * 0.3, innerWidth * 0.4, 44) : 0;
+      const textHeight =
+        innerHeight -
+        signHeight -
+        (written === undefined ? 0 : 1.6 + pad * 0.6) -
+        (qrSide > 0 ? qrSide + pad * 0.6 : 0);
       return h.view.style(framed(config, size, pad)).children(
         written,
         written === undefined
@@ -305,8 +313,16 @@ export const Stamp =
               margin: [1, 0, pad * 0.6, innerWidth * 0.32],
             }),
         Lines(h, config, entries, innerWidth, textHeight, "center"),
+        qrSide > 0
+          ? h.view
+              .style({ width: innerWidth, align: "center", margin: [pad * 0.6, 0, 0, 0] })
+              .children(qrCode(qrSide))
+          : undefined,
       );
     }
+    const side = Math.min(innerHeight, 44);
+    const code = qr ? qrCode(side) : undefined;
+    const codeWidth = code === undefined ? 0 : side + pad;
     const gap = pad * 0.9;
     const signWidth =
       config.handwriting === undefined ? 0 : Math.min(innerWidth * 0.32, innerHeight * 2.4);
@@ -747,8 +763,9 @@ const extent = (
 export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
   input: SignatoryStampProps,
 ) {
-  const { report, id, facts, fit, signatory, timeZone } = input;
-  const data = { ...facts, ...input.fields };
+  const { report, id, facts, fit, signatory } = input;
+  const timeZone = input.timeZone ?? DEFAULT_STAMP_TIME_ZONE;
+  const data = { ...facts, ...input.fields, timeZone };
   const name = signatureFieldName(id);
   const field = report.fields.find((candidate) => candidate.name === name);
   const size = extent(report, field?.widgets[0] ?? {});
@@ -786,7 +803,7 @@ export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
       kind: "stamp",
       pdf: stamp,
       signedAt: facts.signedAt,
-      ...(timeZone === undefined ? {} : { timeZone }),
+      timeZone,
     },
     ...(zone === undefined || marks.length === 0 ? {} : { rubric: { name: zone.name, marks } }),
     ...(signatory === undefined ? {} : { signatory }),

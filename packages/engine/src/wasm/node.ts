@@ -15,6 +15,7 @@ import type {
   A1DetachedCmsInput,
   MarkdownPdfOptions,
   ParsersClient,
+  PromiseTelemetryOptions,
 } from "../promise.js";
 import type { StaticPdfRender } from "../pdf-ui.js";
 import { composeFileLayer } from "./compose.js";
@@ -109,38 +110,67 @@ const shared = <A>(make: () => Promise<A>) => {
     }));
 };
 
-const composeNode = shared(() =>
-  createComposeClient(Layer.mergeAll(nodeComposeLayer, nodeFontLibraryLayer)),
+const sharedByTelemetry = <A>(make: (telemetry: PromiseTelemetryOptions) => Promise<A>) => {
+  const plain = shared(() => make({}));
+  const observed = new WeakMap<object, () => Promise<A>>();
+  return (telemetry: PromiseTelemetryOptions = {}) => {
+    const key = telemetry.telemetry ?? telemetry.onEvent;
+    if (key === undefined) return plain();
+    const known = observed.get(key);
+    if (known !== undefined) return known();
+    const created = shared(() => make(telemetry));
+    observed.set(key, created);
+    return created();
+  };
+};
+
+const composeNode = sharedByTelemetry((telemetry) =>
+  createComposeClient(Layer.mergeAll(nodeComposeLayer, nodeFontLibraryLayer), telemetry),
 );
-const parsersNode = shared(() => createParsersNode());
-const cmsNode = shared(() => createCmsClient(nodeCodecsLayer));
+const parsersNode = sharedByTelemetry((telemetry) => createParsersNode(telemetry));
+const cmsNode = sharedByTelemetry((telemetry) => createCmsClient(nodeCodecsLayer, telemetry));
 
-export const composePdfNode = (document: ComposeDocument, options?: ComposeOptions) =>
-  composeNode().then((client) => client.compose(document, options));
+export const composePdfNode = (
+  document: ComposeDocument,
+  options?: ComposeOptions,
+  telemetry?: PromiseTelemetryOptions,
+) => composeNode(telemetry).then((client) => client.compose(document, options));
 
-export const renderPdfViewNode = (render: StaticPdfRender, options?: ComposeOptions) =>
-  composeNode().then((client) => client.composeView(render, options));
+export const renderPdfViewNode = (
+  render: StaticPdfRender,
+  options?: ComposeOptions,
+  telemetry?: PromiseTelemetryOptions,
+) => composeNode(telemetry).then((client) => client.composeView(render, options));
 
-export const markdownToPdfNode = (source: string, options?: MarkdownPdfOptions) =>
-  composeNode().then((client) => client.markdownToPdf(source, options));
+export const markdownToPdfNode = (
+  source: string,
+  options?: MarkdownPdfOptions,
+  telemetry?: PromiseTelemetryOptions,
+) => composeNode(telemetry).then((client) => client.markdownToPdf(source, options));
 
-export const createParsersNode = (): Promise<ParsersClient> =>
-  createParsersClient(Layer.mergeAll(nodeParsersLayer, nodePdfCoreLayer));
+export const createParsersNode = (telemetry?: PromiseTelemetryOptions): Promise<ParsersClient> =>
+  createParsersClient(Layer.mergeAll(nodeParsersLayer, nodePdfCoreLayer), telemetry);
 
-export const extractTextNode = (bytes: Uint8Array, options?: ExtractTextOptions) =>
-  parsersNode().then((client) => client.extractText(bytes, options));
+export const extractTextNode = (
+  bytes: Uint8Array,
+  options?: ExtractTextOptions,
+  telemetry?: PromiseTelemetryOptions,
+) => parsersNode(telemetry).then((client) => client.extractText(bytes, options));
 
-export const parseA1Node = (input: A1CertificateInput) =>
-  cmsNode().then((client) => client.readA1(input));
+export const parseA1Node = (input: A1CertificateInput, telemetry?: PromiseTelemetryOptions) =>
+  cmsNode(telemetry).then((client) => client.readA1(input));
 
-export const signDetachedCmsNode = (input: A1DetachedCmsInput) =>
-  cmsNode().then((client) => client.signDetached(input));
+export const signDetachedCmsNode = (
+  input: A1DetachedCmsInput,
+  telemetry?: PromiseTelemetryOptions,
+) => cmsNode(telemetry).then((client) => client.signDetached(input));
 
 export const verifyDetachedCmsNode = (
   content: Uint8Array,
   cms: Uint8Array,
   options?: DetachedCmsVerificationOptions,
-) => cmsNode().then((client) => client.verifyDetached(content, cms, options));
+  telemetry?: PromiseTelemetryOptions,
+) => cmsNode(telemetry).then((client) => client.verifyDetached(content, cms, options));
 
 export const loadPdfCoreNode = (): Promise<PdfCoreClient> =>
   // effect-boundary: promise entry point for Node apps without Effect [allow-run: rejects with the PdfCoreError]

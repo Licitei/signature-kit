@@ -1,12 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { Schema } from "effect";
 import { Document, Page, Text } from "../dist/compose.js";
-import { formatSignatureKitError } from "../dist/errors.js";
+import { formatSignatureKitError, isSignatureKitError } from "../dist/errors.js";
+import type { SignatureKitEvent } from "../dist/events.js";
 import { DocumentHeader } from "../dist/pdf-blocks.js";
 import type { H } from "../dist/pdf-ui.js";
 import {
   createComposeClient,
   createParsersClient,
+  isSignatureKitError as promiseIsSignatureKitError,
   markdownNodesPromise,
   renderViewPromise,
 } from "../dist/promise.js";
@@ -14,6 +17,7 @@ import {
   composePdfNode,
   createParsersNode,
   extractTextNode,
+  loadPdfCoreNode,
   markdownToPdfNode,
   nodeEngineLayer,
   nodeParsersLayer,
@@ -117,5 +121,73 @@ describe("Promise entry points without Effect", () => {
       expect(formatSignatureKitError(error)).toBe(ptBr);
       expect(formatSignatureKitError(error, "en-US")).toBe(enUs);
     }
+  });
+
+  it("emits closed, PII-free events from the Promise helpers", async () => {
+    const events: SignatureKitEvent[] = [];
+    const telemetry = { onEvent: (event: SignatureKitEvent) => events.push(event) };
+    const pdf = await composePdfNode(Document(Page([Text("Proposta de Maria")])), {}, telemetry);
+    await markdownToPdfNode("# Ata", { compose: { conformance: "pdfa-3b" } }, telemetry);
+    const extracted = await extractTextNode(pdf, {}, telemetry);
+    expect(extracted.text).toContain("Maria");
+    await using parsers = await createParsersClient(nodeParsersLayer, telemetry);
+    await parsers.parseCsv(new TextEncoder().encode('a,"b'), { hasHeader: false });
+    await parsers.parseRtf(new TextEncoder().encode("not rtf")).catch(() => undefined);
+    const pfx = await fixture("tooling/testing/fixtures/validation/signer.p12");
+    await parseA1Node({ pfx, password: "changeit" }, telemetry);
+    await parseA1Node({ pfx, password: "errada" }, telemetry).catch(() => undefined);
+    const content = new TextEncoder().encode("contrato sigiloso");
+    const cms = await signDetachedCmsNode({ pfx, password: "changeit", content }, telemetry);
+    await verifyDetachedCmsNode(content, cms, {}, telemetry);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events.map(({ type }) => type)).toEqual([
+      "pdf.composed",
+      "pdf.composed",
+      "parser.parsed",
+      "parser.parsed",
+      "parser.failed",
+      "a1.opened",
+      "a1.failed",
+      "pdf.signed",
+      "pdf.validated",
+    ]);
+    expect(events[1]).toMatchObject({ format: "markdown", conformance: "pdfa-3b" });
+    expect(events[2]).toMatchObject({ format: "pdf", pageBucket: "1", byteBucket: "<100KB" });
+    expect(events[3]).toMatchObject({ format: "csv", diagnosticCodes: ["unterminatedQuote"] });
+    expect(events[5]).toMatchObject({ holderKind: expect.any(String) });
+    expect(events[6]).toMatchObject({ code: "wrongPassword" });
+    expect(events[7]).toMatchObject({ format: "cades", policy: "cades" });
+    for (const event of events) {
+      expect(event).toMatchObject({ schemaVersion: 1, engineVersion: expect.any(String) });
+      expect(event.durationMs).toBeGreaterThanOrEqual(0);
+      const serialized = JSON.stringify(event);
+      for (const secret of ["Maria", "changeit", "errada", "contrato", "Proposta", "signer"])
+        expect(serialized).not.toContain(secret);
+    }
+    expect(new Set(events.map(({ operationId }) => operationId)).size).toBe(events.length);
+  });
+
+  it("exposes primary subpaths, plain-string decryption and an error guard", async () => {
+    const core = await loadPdfCoreNode();
+    const pdf = await composePdfNode(Document(Page([Text("Aberto")])));
+    expect(header(await core.decryptPdf(pdf, ""))).toBe("%PDF-");
+    const rejected = await core.decryptPdf(new Uint8Array([1, 2, 3]), "").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(isSignatureKitError(rejected)).toBe(true);
+    expect(promiseIsSignatureKitError(rejected)).toBe(true);
+    expect(isSignatureKitError(new Error("boom"))).toBe(false);
+    const manifest = await Schema.decodeUnknownPromise(
+      Schema.fromJsonString(
+        Schema.Struct({ exports: Schema.Record(Schema.String, Schema.Unknown) }),
+      ),
+    )(new TextDecoder().decode(await fixture("packages/engine/package.json")));
+    expect(manifest.exports["./node"]).toEqual(manifest.exports["./wasm/node"]);
+    expect(manifest.exports["./parsers"]).toEqual(manifest.exports["./wasm/parsers"]);
+    expect(manifest.exports["./events"]).toEqual({
+      types: "./dist/events.d.ts",
+      import: "./dist/events.js",
+    });
   });
 });

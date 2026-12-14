@@ -3,7 +3,37 @@ import { ValidationError } from "./validation/report.js";
 import type { ValidationReport } from "./validation/report.js";
 
 const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
-const HttpsUrl = Schema.String.check(Schema.isPattern(/^https:\/\/[^\s#]+$/));
+
+const itiHosts = new Set(["validar.iti.gov.br", "verificador.iti.gov.br", "verificador.iti.br"]);
+
+const httpsUrl = (value: string, fragment: boolean) => {
+  if (/\s/.test(value) || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" &&
+    url.hostname !== "" &&
+    url.username === "" &&
+    url.password === "" &&
+    (fragment || !value.includes("#"))
+  );
+};
+
+const ItiUrl = Schema.String.check(
+  Schema.makeFilter((value: string) =>
+    httpsUrl(value, true) && itiHosts.has(new URL(value).hostname)
+      ? true
+      : "Expected an ITI https URL",
+  ),
+);
+export const VerificationUrlSchema = Schema.String.check(
+  Schema.makeFilter((value: string) => {
+    if (!httpsUrl(value, false)) return "Expected an https URL without credentials or fragment";
+    return itiHosts.has(new URL(value).hostname)
+      ? "ITI hosts cannot carry SignatureKit links"
+      : true;
+  }),
+);
+const SignatureIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 export const VERIFICATION_LINK_VERSION = 1;
 
@@ -11,18 +41,18 @@ export const VerificationLink = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("signatureKit"),
     version: Schema.Literal(VERIFICATION_LINK_VERSION),
-    url: HttpsUrl,
+    url: VerificationUrlSchema,
     documentSha256: Sha256Hex,
-    signatureIndex: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    signatureIndex: Schema.optional(SignatureIndex),
   }),
-  Schema.Struct({ kind: Schema.Literal("iti"), url: HttpsUrl }),
+  Schema.Struct({ kind: Schema.Literal("iti"), url: ItiUrl }),
 ]);
 export type VerificationLink = (typeof VerificationLink)["Type"];
 
 export const VerificationLinkInputSchema = Schema.Struct({
-  url: HttpsUrl,
+  url: VerificationUrlSchema,
   documentSha256: Sha256Hex,
-  signatureIndex: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  signatureIndex: Schema.optional(SignatureIndex),
 });
 export type VerificationLinkInput = (typeof VerificationLinkInputSchema)["Type"];
 
@@ -33,8 +63,6 @@ export const VerificationMatch = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("externalService"), url: Schema.String }),
 ]);
 export type VerificationMatch = (typeof VerificationMatch)["Type"];
-
-const itiHosts = new Set(["validar.iti.gov.br", "verificador.iti.gov.br", "verificador.iti.br"]);
 
 export const verificationLinkUrl = Effect.fn("verificationLink.encode")(function* (
   input: VerificationLinkInput,
@@ -59,26 +87,35 @@ export const parseVerificationLink = Effect.fn("verificationLink.parse")(functio
   content: string,
 ) {
   const trimmed = content.trim();
-  if (!URL.canParse(trimmed))
+  if (!httpsUrl(trimmed, true))
     return yield* new ValidationError({ code: "invalidVerificationLink" });
   const parsed = new URL(trimmed);
-  if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
-    return yield* new ValidationError({ code: "invalidVerificationLink" });
-  }
   const base = `${parsed.origin}${parsed.pathname}${parsed.search}`;
   if (itiHosts.has(parsed.hostname)) {
-    return yield* Schema.decodeUnknownEffect(VerificationLink)({ kind: "iti", url: base }).pipe(
-      Effect.mapError(() => new ValidationError({ code: "invalidVerificationLink" })),
+    return yield* Schema.decodeUnknownEffect(VerificationLink)({
+      kind: "iti",
+      url: `${base}${parsed.hash}`,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ValidationError({ code: "invalidVerificationLink", issueMessage: String(cause) }),
+      ),
     );
   }
   const fragment = new URLSearchParams(parsed.hash.replace(/^#/, ""));
   const index = fragment.get("s");
+  if (index !== null && !/^\d+$/.test(index)) {
+    return yield* new ValidationError({
+      code: "invalidVerificationLink",
+      issueMessage: "The signature index must be a non-negative integer",
+    });
+  }
   return yield* Schema.decodeUnknownEffect(VerificationLink)({
     kind: "signatureKit",
     version: Number(fragment.get("sk")),
     url: base,
     documentSha256: fragment.get("d") ?? "",
-    ...(index === null || !/^\d+$/.test(index) ? {} : { signatureIndex: Number(index) }),
+    ...(index === null ? {} : { signatureIndex: Number(index) }),
   }).pipe(
     Effect.mapError(
       (cause) =>

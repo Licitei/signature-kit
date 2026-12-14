@@ -1,4 +1,5 @@
 import { Match, Schema } from "effect";
+import { StampTimeZone } from "./stamp-facts.js";
 import {
   ValidationCode,
   ValidationLocale,
@@ -20,7 +21,7 @@ export type PresentationTone = (typeof PresentationTone)["Type"];
 
 export const PresentationOptionsSchema = Schema.Struct({
   locale: ValidationLocale,
-  timeZone: Schema.optional(Schema.String),
+  timeZone: Schema.optional(StampTimeZone),
 });
 export type PresentationOptions = (typeof PresentationOptionsSchema)["Type"];
 

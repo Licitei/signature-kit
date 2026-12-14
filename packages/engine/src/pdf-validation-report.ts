@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import type { Style } from "./compose.js";
 import { component, composeView } from "./pdf-ui.js";
+import { StampTimeZone } from "./stamp-facts.js";
 import type { H } from "./pdf-ui.js";
 import {
   revisionTimeline,
@@ -13,13 +14,13 @@ import type {
   SignatureSummary,
 } from "./validation-presentation.js";
 import { ValidationError, ValidationLocale, ValidationReport } from "./validation/report.js";
-import { verificationLinkUrl } from "./verification-link.js";
+import { VerificationUrlSchema, verificationLinkUrl } from "./verification-link.js";
 
 export const ValidationReportPdfOptionsSchema = Schema.Struct({
   locale: ValidationLocale,
-  timeZone: Schema.optional(Schema.String),
+  timeZone: Schema.optional(StampTimeZone),
   documentName: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
-  verificationUrl: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\/[^\s#]+$/))),
+  verificationUrl: Schema.optional(VerificationUrlSchema),
   issuer: Schema.optional(Schema.String.check(Schema.isMaxLength(120))),
 });
 export type ValidationReportPdfOptions = (typeof ValidationReportPdfOptionsSchema)["Type"];
@@ -55,7 +56,11 @@ const copy = {
     validatedAt: "Validado em",
     mode: "Modo",
     trust: "Lista de confiança",
-    modes: { offline: "offline (somente dados do PDF)", online: "online (OCSP/LCR consultados)" },
+    modes: {
+      offline: "offline (somente dados do PDF)",
+      online: "online (OCSP/LCR consultados)",
+      onlineIdle: "online (nenhuma consulta OCSP/LCR realizada)",
+    },
     signatures: "Assinaturas",
     signature: (index: number) => `ASSINATURA ${String(index + 1).padStart(2, "0")}`,
     signedAt: "Assinado em",
@@ -89,7 +94,11 @@ const copy = {
     validatedAt: "Validated at",
     mode: "Mode",
     trust: "Trust list",
-    modes: { offline: "offline (PDF data only)", online: "online (OCSP/CRL looked up)" },
+    modes: {
+      offline: "offline (PDF data only)",
+      online: "online (OCSP/CRL looked up)",
+      onlineIdle: "online (no OCSP/CRL lookup performed)",
+    },
     signatures: "Signatures",
     signature: (index: number) => `SIGNATURE ${String(index + 1).padStart(2, "0")}`,
     signedAt: "Signed at",
@@ -245,6 +254,17 @@ const signatureCard = <M>(
   );
 };
 
+const reportMode = (report: ValidationReport) =>
+  report.mode === "offline"
+    ? "offline"
+    : report.signatures.some(
+          ({ revocation, issues }) =>
+            revocation.origin === "fetched" ||
+            issues.some(({ code }) => code === "revocationFetchFailed"),
+        )
+      ? "online"
+      : "onlineIdle";
+
 const ValidationReportView = component({
   name: "ValidationReport",
   props: Props,
@@ -353,7 +373,7 @@ const ValidationReportView = component({
                     pair(h, text.validatedAt, document.validatedAt),
                   ),
                 h.row.style({ gap: 12 }).children(
-                  pair(h, text.mode, text.modes[report.mode]),
+                  pair(h, text.mode, text.modes[reportMode(report)]),
                   pair(h, text.trust, `${report.trustStore.id} ${report.trustStore.version}`, {
                     grow: 2,
                   }),

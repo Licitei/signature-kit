@@ -87,6 +87,18 @@
       "types": "./dist/signing-helper.d.ts",
       "import": "./dist/signing-helper.js"
     },
+    "./events": {
+      "types": "./dist/events.d.ts",
+      "import": "./dist/events.js"
+    },
+    "./node": {
+      "types": "./dist/wasm/node.d.ts",
+      "import": "./dist/wasm/node.js"
+    },
+    "./parsers": {
+      "types": "./dist/wasm/parsers.d.ts",
+      "import": "./dist/wasm/parsers.js"
+    },
     "./telemetry": {
       "types": "./dist/telemetry.d.ts",
       "import": "./dist/telemetry.js"

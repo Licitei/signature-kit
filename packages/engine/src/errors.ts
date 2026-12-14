@@ -21,7 +21,8 @@ export const SignatureKitErrorSchema = Schema.Union([
 ]);
 export type SignatureKitError = typeof SignatureKitErrorSchema.Type;
 
-const isSignatureKitError = Schema.is(SignatureKitErrorSchema);
+export const isSignatureKitError: (cause: unknown) => cause is SignatureKitError =
+  Schema.is(SignatureKitErrorSchema);
 
 const unexpected = {
   "pt-BR": "Ocorreu um erro inesperado.",

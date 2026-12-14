@@ -12,8 +12,9 @@ import { promisify } from "node:util";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { composeFileLayer } from "../dist/wasm/compose.js";
 import { fontLibraryFileLayer } from "../dist/wasm/fonts.js";
-import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../src/engine.js";
+import { Documents, localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../src/engine.js";
 import {
+  DocumentValidation,
   ValidationCode,
   documentValidationLayer,
   trustStoreLayer,
@@ -239,5 +240,105 @@ describe("validation presentation", () => {
         expect(stdout).not.toContain("00000000001");
       }),
     ).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("shares strict link validation between the generator and the parser", () =>
+    Effect.gen(function* () {
+      const sha = "a".repeat(64);
+      for (const url of [
+        "https://:",
+        "https://",
+        "https://licitei.example/v#x",
+        "https://validar.iti.gov.br/",
+      ]) {
+        expect(
+          yield* Effect.flip(verificationLinkUrl({ url, documentSha256: sha })),
+          url,
+        ).toMatchObject({
+          code: "invalidVerificationLink",
+        });
+      }
+      expect(
+        yield* Effect.flip(
+          verificationLinkUrl({
+            url: "https://licitei.example/v",
+            documentSha256: sha,
+            signatureIndex: -1,
+          }),
+        ),
+      ).toMatchObject({ code: "invalidVerificationLink" });
+      for (const hostile of [
+        "https://:",
+        "https://licitei.example/v#sk=1&d=" + sha + "&s=-1",
+        "https://licitei.example/v#sk=1&d=" + sha + "&s=1.5",
+        "https://licitei.example/v#sk=1&d=" + sha + "&s=",
+      ]) {
+        expect(yield* Effect.flip(parseVerificationLink(hostile)), hostile).toMatchObject({
+          code: "invalidVerificationLink",
+        });
+      }
+      expect(
+        yield* parseVerificationLink("https://licitei.example/v#sk=1&d=" + sha + "&s=2"),
+      ).toMatchObject({
+        kind: "signatureKit",
+        signatureIndex: 2,
+      });
+      expect(
+        yield* parseVerificationLink(
+          "https://verificador.iti.gov.br/verifier/index.html#/resultado?id=7",
+        ),
+      ).toEqual({
+        kind: "iti",
+        url: "https://verificador.iti.gov.br/verifier/index.html#/resultado?id=7",
+      });
+    }),
+  );
+
+  it.effect("labels online reports by the lookups that happened and validates time zones", () =>
+    Effect.gen(function* () {
+      const value = yield* report;
+      const idle = yield* validationReportPdf({ ...value, mode: "online" }, { locale: "pt-BR" });
+      const text = (yield* (yield* PdfCore).text(idle, { dropRunningHeaders: false }))
+        .join(" ")
+        .replace(/\s+/g, " ");
+      expect(text).toContain("nenhuma consulta OCSP/LCR realizada");
+      expect(text).not.toContain("OCSP/LCR consultados");
+      const first = value.signatures[0];
+      if (first === undefined) return yield* Effect.die("Missing signature.");
+      const fetched = yield* validationReportPdf(
+        {
+          ...value,
+          mode: "online",
+          signatures: [{ ...first, revocation: { ...first.revocation, origin: "fetched" } }],
+        },
+        { locale: "en-US", timeZone: "UTC" },
+      );
+      const english = (yield* (yield* PdfCore).text(fetched, { dropRunningHeaders: false }))
+        .join(" ")
+        .replace(/\s+/g, " ");
+      expect(english).toContain("OCSP/CRL looked up");
+      expect(
+        yield* Effect.flip(
+          validationReportPdf(value, { locale: "pt-BR", timeZone: "Mars/Olympus" }),
+        ),
+      ).toMatchObject({ _tag: "ValidationError", code: "invalidOptions" });
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps lifecycle errors instead of reporting an unreadable document", () =>
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const revision = yield* documents.open(cosigned);
+      const validation = yield* DocumentValidation;
+      const stale = yield* Effect.flip(
+        validation.validate(
+          { ...revision, byteLength: revision.byteLength + 1 },
+          { mode: "offline" },
+        ),
+      );
+      expect(stale).toMatchObject({ _tag: "LocalError", code: "preparationStale" });
+      const fresh = yield* validation.validate(revision, { mode: "offline", at: trustAt });
+      expect(fresh.signatures).toHaveLength(2);
+    }).pipe(Effect.provide(layer)),
   );
 });

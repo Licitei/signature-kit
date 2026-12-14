@@ -18,7 +18,7 @@ import {
 } from "../dist/pdf-stamps.js";
 import { contrastRatio } from "../dist/letterheads.js";
 import type { StampSource, StampView } from "../dist/pdf-stamps.js";
-import { composeView } from "../dist/pdf-ui.js";
+import { composeView, renderView } from "../dist/pdf-ui.js";
 import { SIGNATURE_FIELD_SIZE, signatureFieldName } from "../dist/signatories.js";
 import {
   assertStampContrast,
@@ -228,6 +228,30 @@ describe("stamp configuration", () => {
       })._tag,
     ).toBe("Failure");
   });
+
+  it.effect("draws the verification QR Code in vertical stamps", () =>
+    Effect.gen(function* () {
+      const config = {
+        ...stampPresets.manuscript,
+        fields: ["name", "document", "time", "verification"],
+        qr: true,
+      } satisfies StampConfig;
+      const size = stampSize(config);
+      const tree = (qr: boolean) =>
+        renderView((h) =>
+          h.document(
+            h.page
+              .size([size.width, size.height])
+              .margins(0)
+              .children(Stamp({ ...config, qr })(h, { data, size })),
+          ),
+        );
+      const drawn = JSON.stringify(yield* tree(true));
+      expect(drawn).toContain('"symbology":"qr"');
+      expect(drawn).toContain("https://validar.iti.gov.br");
+      expect(JSON.stringify(yield* tree(false))).not.toContain('"symbology":"qr"');
+    }),
+  );
 
   it("turns drawn strokes into closed, bounded outlines", () => {
     const next = random(7);

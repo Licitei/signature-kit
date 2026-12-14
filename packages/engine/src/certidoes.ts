@@ -22,6 +22,7 @@ export type CertidaoKind = (typeof CertidaoKindSchema)["Type"];
 
 export const CertidaoStatusSchema = Schema.Literals([
   "valid",
+  "notYetValid",
   "expiringSoon",
   "expired",
   "unknown",
@@ -39,6 +40,7 @@ export const CertidaoAnalysisSchema = Schema.Struct({
   status: CertidaoStatusSchema,
   cnpj: Schema.optional(CnpjDigitsSchema),
   issuedAt: Schema.optional(IsoDateSchema),
+  validFrom: Schema.optional(IsoDateSchema),
   validUntil: Schema.optional(IsoDateSchema),
   daysRemaining: Schema.optional(Schema.Int),
   authenticityCode: Schema.optional(Schema.String),
@@ -79,6 +81,7 @@ const normalizeAsciiLower = (value: string): string =>
   value
     .normalize("NFD")
     .replaceAll(/[\u0300-\u036f]/g, "")
+    .replaceAll(/\s+/g, " ")
     .toLowerCase();
 
 const isLeapYear = (year: number): boolean =>
@@ -169,9 +172,13 @@ const firstDateMatching = (
   return undefined;
 };
 
-const extractValidityAndRange = (
-  normalizedText: string,
-): { readonly validUntil: string | undefined; readonly rangeStart: string | undefined } => {
+type Validity = {
+  readonly validUntil: string | undefined;
+  readonly validFrom: string | undefined;
+  readonly invalid: boolean;
+};
+
+const extractValidity = (normalizedText: string): Validity => {
   const rangePattern = new RegExp(
     `(?:validade|vigencia|prazo\\s+de\\s+validade)\\s*(?::|de)?\\s*(${dateFragmentPattern})\\s*(?:a|ate|-)\\s*(${dateFragmentPattern})`,
     "i",
@@ -180,9 +187,12 @@ const extractValidityAndRange = (
   if (rangeMatch !== null) {
     const first = rangeMatch[1] !== undefined ? parseDateFragment(rangeMatch[1]) : undefined;
     const second = rangeMatch[2] !== undefined ? parseDateFragment(rangeMatch[2]) : undefined;
-    if (second !== undefined) {
-      return { validUntil: second, rangeStart: first };
+    const start = first === undefined ? undefined : parseIsoToDays(first);
+    const end = second === undefined ? undefined : parseIsoToDays(second);
+    if (start === undefined || end === undefined || start > end) {
+      return { validUntil: undefined, validFrom: undefined, invalid: true };
     }
+    return { validUntil: second, validFrom: first, invalid: false };
   }
   const singlePatterns: ReadonlyArray<RegExp> = [
     new RegExp(
@@ -196,7 +206,8 @@ const extractValidityAndRange = (
   ];
   return {
     validUntil: firstDateMatching(normalizedText, singlePatterns),
-    rangeStart: undefined,
+    validFrom: undefined,
+    invalid: false,
   };
 };
 
@@ -214,27 +225,41 @@ const extractIssuedAt = (normalizedText: string): string | undefined => {
   return firstDateMatching(normalizedText, patterns);
 };
 
+type CnpjCandidate = { readonly cnpj: string; readonly rank: number; readonly index: number };
+
+const issuerContext =
+  /\b(?:emissor|emitente|emitid[ao]\s+por|expedid[ao]\s+por|orgao\s+(?:emissor|expedidor)|entidade\s+emissora)\b/;
+const holderContext = /\bcnpj\b[\s:./\-–º°n]*(?:d[oa]\s+(?:contribuinte|empresa|requerente))?$/;
+
+const cnpjRank = (text: string, start: number): number => {
+  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+  const context = normalizeAsciiLower(text.slice(Math.max(lineStart, start - 48), start));
+  if (issuerContext.test(context)) return 0;
+  return holderContext.test(context) ? 2 : 1;
+};
+
 const extractValidCnpj = (text: string): string | undefined => {
-  const formattedRegex = /[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}\/[0-9A-Za-z]{4}-\d{2}/g;
-  for (const match of text.matchAll(formattedRegex)) {
-    const normalized = match[0].replaceAll(/[^0-9A-Za-z]/g, "").toUpperCase();
-    if (isValidCnpj(normalized)) {
-      return normalized;
+  const candidates: Array<CnpjCandidate> = [];
+  const patterns: ReadonlyArray<RegExp> = [
+    /(?<![0-9A-Za-z])[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}\/[0-9A-Za-z]{4}-\d{2}(?![0-9A-Za-z])/g,
+    /(?<=\bcnpj\b[\s:./\-–º°n]*)[0-9A-Za-z]{2}[\s.]?[0-9A-Za-z]{3}[\s.]?[0-9A-Za-z]{3}[\s/]?[0-9A-Za-z]{4}[\s\-–]?\d{2}(?![0-9A-Za-z])/gi,
+  ];
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      const normalized = match[0].replaceAll(/[^0-9A-Za-z]/g, "").toUpperCase();
+      if (isValidCnpj(normalized)) {
+        candidates.push({
+          cnpj: normalized,
+          rank: cnpjRank(text, match.index),
+          index: match.index,
+        });
+      }
     }
   }
-  const labeledRegex =
-    /\bcnpj\b[\s:./\-–º°n]*([0-9A-Za-z]{2}[\s.]?[0-9A-Za-z]{3}[\s.]?[0-9A-Za-z]{3}[\s/]?[0-9A-Za-z]{4}[\s\-–]?\d{2})/gi;
-  for (const match of text.matchAll(labeledRegex)) {
-    const raw = match[1];
-    if (raw === undefined) {
-      continue;
-    }
-    const normalized = raw.replaceAll(/[^0-9A-Za-z]/g, "").toUpperCase();
-    if (isValidCnpj(normalized)) {
-      return normalized;
-    }
-  }
-  return undefined;
+  const [best] = candidates.sort(
+    (left, right) => right.rank - left.rank || left.index - right.index,
+  );
+  return best?.cnpj;
 };
 
 const extractAuthenticityCode = (text: string): string | undefined => {
@@ -489,19 +514,22 @@ export const suggestCertidaoFilename = (parts: {
 };
 
 const resolveStatus = (
-  validUntil: string | undefined,
+  validity: Validity,
   referenceDate: string,
   expiringSoonDays: number,
 ): { readonly status: CertidaoStatus; readonly daysRemaining: number | undefined } => {
-  if (validUntil === undefined) {
-    return { status: "unknown", daysRemaining: undefined };
-  }
-  const validDays = parseIsoToDays(validUntil);
   const refDays = parseIsoToDays(referenceDate);
-  if (validDays === undefined || refDays === undefined) {
+  const validDays =
+    validity.validUntil === undefined ? undefined : parseIsoToDays(validity.validUntil);
+  if (validity.invalid || validDays === undefined || refDays === undefined) {
     return { status: "unknown", daysRemaining: undefined };
   }
   const daysRemaining = validDays - refDays;
+  const startDays =
+    validity.validFrom === undefined ? undefined : parseIsoToDays(validity.validFrom);
+  if (startDays !== undefined && refDays < startDays) {
+    return { status: "notYetValid", daysRemaining };
+  }
   if (daysRemaining < 0) {
     return { status: "expired", daysRemaining };
   }
@@ -518,12 +546,13 @@ export const analyzeCertidaoText = (
   const normalized = normalizeAsciiLower(text);
   const kind = classifyKind(normalized);
   const cnpj = extractValidCnpj(text);
-  const { validUntil, rangeStart } = extractValidityAndRange(normalized);
-  const issuedAt = extractIssuedAt(normalized) ?? rangeStart;
+  const validity = extractValidity(normalized);
+  const { validUntil, validFrom } = validity;
+  const issuedAt = extractIssuedAt(normalized) ?? validFrom;
   const authenticityCode = extractAuthenticityCode(text);
   const expiringSoonDays = options.expiringSoonDays ?? defaultExpiringSoonDays;
   const { status, daysRemaining } = resolveStatus(
-    validUntil,
+    validity,
     options.referenceDate,
     expiringSoonDays,
   );
@@ -538,12 +567,15 @@ export const analyzeCertidaoText = (
     status,
     ...(cnpj !== undefined ? { cnpj } : {}),
     ...(issuedAt !== undefined ? { issuedAt } : {}),
+    ...(validFrom !== undefined ? { validFrom } : {}),
     ...(validUntil !== undefined ? { validUntil } : {}),
     ...(daysRemaining !== undefined ? { daysRemaining } : {}),
     ...(authenticityCode !== undefined ? { authenticityCode } : {}),
     suggestedFilename,
   };
 };
+
+export const parseCertidao = analyzeCertidaoText;
 
 export const analyzeCertidaoPages = (
   pages: ReadonlyArray<string>,

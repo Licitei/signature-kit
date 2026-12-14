@@ -260,6 +260,47 @@ layer(testLayer)((it) => {
     }),
   );
 
+  it.effect(
+    "prints quantities at the precision used for totals and honours currency minor units",
+    () =>
+      Effect.gen(function* () {
+        const tiny = { description: "Insumo", quantity: 0.00004, unitPrice: 100_000 };
+        expect(proposalTotals({ items: [tiny] })).toEqual({ subtotal: 4, discount: 0, total: 4 });
+        expect(
+          proposalTotals({
+            items: [{ description: "Serviço", quantity: 3, unitPrice: 1.2345 }],
+            currency: "KWD",
+            locale: "en-US",
+          }),
+        ).toEqual({ subtotal: 3.705, discount: 0, total: 3.705 });
+        expect(
+          proposalTotals({
+            items: [{ description: "Peça", quantity: 1, unitPrice: 999.5 }],
+            currency: "JPY",
+            locale: "ja-JP",
+          }).total,
+        ).toBe(1000);
+        const Quote = view((h) =>
+          h.page
+            .size([520, 260])
+            .margins(20)
+            .children(
+              ProposalItems(h, {
+                items: [{ description: "Serviço", quantity: 3, unitPrice: 1.2345 }, tiny],
+                currency: "KWD",
+                locale: "en-US",
+              }),
+            ),
+        );
+        const pdf = yield* composeView(Quote, {});
+        const text = (yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false })).join(" ");
+        expect(text).toContain("0.00004");
+        expect(text).toMatch(/KWD\s*1\.235/);
+        expect(text).toMatch(/KWD\s*3\.705/);
+        expect(text).toMatch(/KWD\s*4\.000/);
+      }),
+  );
+
   it.effect("paginates whole signature rows and omits empty outcome columns", () =>
     Effect.gen(function* () {
       const signatories = Array.from({ length: 6 }, (_, index) => ({

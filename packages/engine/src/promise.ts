@@ -1,4 +1,15 @@
-import { Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect";
+import {
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Random,
+  Redacted,
+  Schema,
+} from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
 import { openA1RawSigner, readA1Certificate } from "./a1-raw.js";
@@ -7,8 +18,19 @@ import type { DetachedCmsVerificationOptions } from "./cades.js";
 import { SignatureTimestampSchema } from "./cms/timestamp.js";
 import { compose, ComposeOptionsSchema, Document, Page } from "./compose.js";
 import type { ComposeDocument, ComposeOptions, ComposeRuntime } from "./compose.js";
+import { ComposeErrorCode } from "./composition/config.js";
 import { PageSchema } from "./composition/schemas.js";
 import { evidenceFetcherHttpLayer } from "./evidence-fetcher.js";
+import {
+  createEventEmitter,
+  DiagnosticCode,
+  EventListenerSchema,
+  TelemetryConfigSchema,
+  toByteBucket,
+  toEventErrorCode,
+  toPageBucket,
+} from "./events.js";
+import type { EventEmitter, ParserFormat, SignatureKitEventInput } from "./events.js";
 import { extractText } from "./extract-text.js";
 import type { ExtractTextOptions } from "./extract-text.js";
 import { withFonts } from "./fonts.js";
@@ -18,10 +40,12 @@ import type { MarkdownComposeOptions } from "./markdown.js";
 import { composeView, renderView, staticPdf } from "./pdf-ui.js";
 import type { StaticPdfRender } from "./pdf-ui.js";
 import type { Codecs } from "./wasm/codecs.js";
+import { CmsErrorCodeSchema } from "./cms/config.js";
+import { PdfCoreErrorCodeSchema } from "./wasm/config.js";
 import { Parsers } from "./wasm/parsers.js";
 import type { ParsersService } from "./wasm/parsers.js";
 
-export { formatSignatureKitError, SignatureKitErrorLocale } from "./errors.js";
+export { formatSignatureKitError, isSignatureKitError, SignatureKitErrorLocale } from "./errors.js";
 export type { StaticPdfRender } from "./pdf-ui.js";
 
 export const MarkdownPdfOptionsSchema = Schema.Struct({
@@ -35,6 +59,85 @@ export const MarkdownPdfOptionsSchema = Schema.Struct({
   compose: Schema.optional(ComposeOptionsSchema),
 });
 export type MarkdownPdfOptions = typeof MarkdownPdfOptionsSchema.Type;
+
+export const PromiseTelemetryOptionsSchema = Schema.Struct({
+  telemetry: Schema.optional(TelemetryConfigSchema),
+  onEvent: Schema.optional(EventListenerSchema),
+});
+export type PromiseTelemetryOptions = typeof PromiseTelemetryOptionsSchema.Type;
+
+type EventDetails = SignatureKitEventInput extends infer Event
+  ? Event extends SignatureKitEventInput
+    ? Omit<Event, "timestamp" | "operationId" | "durationMs">
+    : never
+  : never;
+
+const emitters = new WeakMap<object, EventEmitter>();
+
+const eventEmitter = (options: PromiseTelemetryOptions = {}): EventEmitter | undefined => {
+  const key = options.telemetry ?? options.onEvent;
+  if (key === undefined) return undefined;
+  const known = emitters.get(key);
+  if (known !== undefined) return known;
+  const emitter = createEventEmitter(
+    options.telemetry ?? {
+      onEvent: key === options.onEvent ? key : () => undefined,
+      sampleRate: 1,
+    },
+  );
+  emitters.set(key, emitter);
+  return emitter;
+};
+
+const CauseCodes = Schema.Struct({
+  pdfCode: Schema.optional(PdfCoreErrorCodeSchema),
+  cmsCode: Schema.optional(CmsErrorCodeSchema),
+});
+
+const causeCodes = (cause: unknown) => {
+  if (!Schema.is(CauseCodes)(cause)) return {};
+  return {
+    ...(cause.pdfCode === undefined ? {} : { pdfCode: cause.pdfCode }),
+    ...(cause.cmsCode === undefined ? {} : { cmsCode: cause.cmsCode }),
+  };
+};
+
+const Diagnostics = Schema.Struct({
+  diagnostics: Schema.Array(Schema.Struct({ code: DiagnosticCode })),
+});
+
+const diagnosticCodes = (value: unknown) =>
+  Schema.is(Diagnostics)(value) ? [...new Set(value.diagnostics.map(({ code }) => code))] : [];
+
+const byteLengthOf = (values: ReadonlyArray<unknown>) =>
+  values.find(Schema.is(Schema.Uint8Array))?.byteLength ?? 0;
+
+const observe = <A, E, R>(
+  emitter: EventEmitter | undefined,
+  effect: Effect.Effect<A, E, R>,
+  success: (value: A) => EventDetails,
+  failure: (cause: unknown) => EventDetails,
+): Effect.Effect<A, E, R> =>
+  emitter === undefined
+    ? effect
+    : Effect.gen(function* () {
+        const [duration, exit] = yield* Effect.timed(Effect.exit(effect));
+        const timestamp = yield* Clock.currentTimeMillis;
+        const nonce = yield* Random.nextIntBetween(0, 2 ** 31);
+        const operationId = `${timestamp.toString(36)}-${nonce.toString(36)}`;
+        const durationMs = Math.round(Duration.toMillis(duration));
+        if (Exit.isSuccess(exit)) {
+          emitter.emit({ ...success(exit.value), timestamp, operationId, durationMs });
+        } else if (!Cause.hasInterruptsOnly(exit.cause)) {
+          emitter.emit({
+            ...failure(Cause.squash(exit.cause)),
+            timestamp,
+            operationId,
+            durationMs,
+          });
+        }
+        return yield* exit;
+      });
 
 type Disposable = {
   readonly dispose: () => Promise<void>;
@@ -76,15 +179,49 @@ export type ComposeClient = Disposable & {
 
 export const createComposeClient = async <E>(
   layer: Layer.Layer<ComposeRuntime | FontLibrary, E>,
+  options: PromiseTelemetryOptions = {},
 ): Promise<ComposeClient> => {
   const { runtime, disposable } = await managed(layer);
+  const emitter = eventEmitter(options);
+  const observed = <E>(
+    format: "document" | "view" | "markdown",
+    conformance: ComposeOptions["conformance"],
+    effect: Effect.Effect<Uint8Array, E, ComposeRuntime | FontLibrary>,
+  ) =>
+    runtime.runPromise(
+      observe(
+        emitter,
+        effect,
+        (bytes) => ({
+          type: "pdf.composed",
+          format,
+          byteBucket: toByteBucket(bytes.byteLength),
+          ...(conformance === undefined ? {} : { conformance }),
+        }),
+        (cause) => {
+          const code = toEventErrorCode(cause);
+          return {
+            type: "pdf.composeFailed",
+            format,
+            composeCode: Schema.is(ComposeErrorCode)(code) ? code : "unexpected",
+          };
+        },
+      ),
+    );
   return {
     ...disposable,
-    compose: (document, options = {}) => runtime.runPromise(composeDocument(document, options)),
-    composeView: (render, options = {}) =>
-      runtime.runPromise(composeView(staticPdf(render), {}, options)),
+    compose: (document, composeOptions = {}) =>
+      observed("document", composeOptions.conformance, composeDocument(document, composeOptions)),
+    composeView: (render, composeOptions = {}) =>
+      observed(
+        "view",
+        composeOptions.conformance,
+        composeView(staticPdf(render), {}, composeOptions),
+      ),
     markdownToPdf: (source, { page, compose: composeOptions = {}, ...markdown } = {}) =>
-      runtime.runPromise(
+      observed(
+        "markdown",
+        composeOptions.conformance,
         markdownNodes(source, markdown).pipe(
           Effect.flatMap((nodes) =>
             composeDocument(Document(Page([...nodes], page)), composeOptions),
@@ -112,23 +249,64 @@ export type ParsersClient = Disposable &
 
 export const createParsersClient = async <E>(
   layer: Layer.Layer<Parsers, E>,
+  options: PromiseTelemetryOptions = {},
 ): Promise<ParsersClient> => {
   const { runtime, disposable } = await managed(layer);
   const parsers = await runtime.runPromise(Effect.service(Parsers));
+  const emitter = eventEmitter(options);
+  const observed = <A, E>(
+    format: ParserFormat | undefined,
+    args: ReadonlyArray<unknown>,
+    effect: Effect.Effect<A, E, Parsers>,
+    describe: (value: A) => {
+      readonly format?: ParserFormat;
+      readonly pages?: number;
+    } = () => ({}),
+  ) =>
+    runtime.runPromise(
+      observe(
+        emitter,
+        effect,
+        (value) => {
+          const details = describe(value);
+          return {
+            type: "parser.parsed",
+            format: details.format ?? format ?? "txt",
+            byteBucket: toByteBucket(byteLengthOf([...args, value])),
+            diagnosticCodes: diagnosticCodes(value),
+            ...(details.pages === undefined ? {} : { pageBucket: toPageBucket(details.pages) }),
+          };
+        },
+        (cause) => ({
+          type: "parser.failed",
+          code: toEventErrorCode(cause),
+          ...(format === undefined ? {} : { format }),
+        }),
+      ),
+    );
   return {
     ...disposable,
-    writeCsv: (...args) => runtime.runPromise(parsers.writeCsv(...args)),
-    writeXlsx: (...args) => runtime.runPromise(parsers.writeXlsx(...args)),
-    scanXml: (...args) => runtime.runPromise(parsers.scanXml(...args)),
-    zipList: (...args) => runtime.runPromise(parsers.zipList(...args)),
-    zipReadEntry: (...args) => runtime.runPromise(parsers.zipReadEntry(...args)),
-    parseCsv: (...args) => runtime.runPromise(parsers.parseCsv(...args)),
-    parseDocx: (...args) => runtime.runPromise(parsers.parseDocx(...args)),
-    parseXlsx: (...args) => runtime.runPromise(parsers.parseXlsx(...args)),
-    parseRtf: (...args) => runtime.runPromise(parsers.parseRtf(...args)),
-    zipCreate: (...args) => runtime.runPromise(parsers.zipCreate(...args)),
-    zipExtract: (...args) => runtime.runPromise(parsers.zipExtract(...args)),
-    extractText: (bytes, options = {}) => runtime.runPromise(extractText(bytes, options)),
+    writeCsv: (...args) => observed("csv", args, parsers.writeCsv(...args)),
+    writeXlsx: (...args) => observed("xlsx", args, parsers.writeXlsx(...args)),
+    scanXml: (...args) => observed("xml", args, parsers.scanXml(...args)),
+    zipList: (...args) => observed("zip", args, parsers.zipList(...args)),
+    zipReadEntry: (...args) => observed("zip", args, parsers.zipReadEntry(...args)),
+    parseCsv: (...args) => observed("csv", args, parsers.parseCsv(...args)),
+    parseDocx: (...args) => observed("docx", args, parsers.parseDocx(...args)),
+    parseXlsx: (...args) => observed("xlsx", args, parsers.parseXlsx(...args)),
+    parseRtf: (...args) => observed("rtf", args, parsers.parseRtf(...args)),
+    zipCreate: (...args) => observed("zip", args, parsers.zipCreate(...args)),
+    zipExtract: (...args) => observed("zip", args, parsers.zipExtract(...args)),
+    extractText: (bytes, extractOptions = {}) =>
+      observed(
+        extractOptions.format,
+        [bytes],
+        extractText(bytes, extractOptions),
+        ({ format, sections }) => {
+          const pages = sections.filter(({ kind }) => kind === "page").length;
+          return pages === 0 ? { format } : { format, pages };
+        },
+      ),
   };
 };
 
@@ -202,22 +380,74 @@ export type CmsClient = Disposable & {
   ) => Promise<Effect.Success<ReturnType<typeof verifyDetachedCms>>>;
 };
 
-export const createCmsClient = async <E>(codecs: Layer.Layer<Codecs, E>): Promise<CmsClient> => {
+export const createCmsClient = async <E>(
+  codecs: Layer.Layer<Codecs, E>,
+  options: PromiseTelemetryOptions = {},
+): Promise<CmsClient> => {
   const { runtime, disposable } = await managed(cmsLayer(codecs));
+  const emitter = eventEmitter(options);
   return {
     ...disposable,
-    readA1: (input) => runtime.runPromise(readA1(input)),
-    signDetached: (input) => runtime.runPromise(signA1Detached(input)),
-    verifyDetached: (content, cms, options = {}) =>
-      runtime.runPromise(verifyDetachedCms(content, cms, options)),
+    readA1: (input) =>
+      runtime.runPromise(
+        observe(
+          emitter,
+          readA1(input),
+          ({ profile }) => ({ type: "a1.opened", holderKind: profile.holderKind }),
+          (cause) => ({ type: "a1.failed", code: toEventErrorCode(cause) }),
+        ),
+      ),
+    signDetached: (input) =>
+      runtime.runPromise(
+        observe(
+          emitter,
+          signA1Detached(input),
+          () => ({
+            type: "pdf.signed",
+            format: "cades",
+            byteBucket: toByteBucket(input.content.byteLength),
+            policy: input.policy ?? "cades",
+          }),
+          (cause) => ({
+            type: "pdf.signFailed",
+            format: "cades",
+            code: toEventErrorCode(cause),
+            ...causeCodes(cause),
+          }),
+        ),
+      ),
+    verifyDetached: (content, cms, verifyOptions = {}) =>
+      runtime.runPromise(
+        observe(
+          emitter,
+          verifyDetachedCms(content, cms, verifyOptions),
+          (verification) => ({
+            type: "pdf.validated",
+            check: "detachedCms",
+            status: verification.valid ? "valid" : "invalid",
+            issueCodes: [],
+            ltvLevels: [],
+            byteBucket: toByteBucket(content.byteLength),
+          }),
+          () => ({
+            type: "pdf.validated",
+            check: "detachedCms",
+            status: "indeterminate",
+            issueCodes: [],
+            ltvLevels: [],
+            byteBucket: toByteBucket(content.byteLength),
+          }),
+        ),
+      ),
   };
 };
 
 export const parseA1CertificatePromise = <E>(
   input: A1CertificateInput,
   codecs: Layer.Layer<Codecs, E>,
+  options: PromiseTelemetryOptions = {},
 ) =>
-  createCmsClient(codecs).then((client) =>
+  createCmsClient(codecs, options).then((client) =>
     client.readA1(input).then(
       (certificate) => client.dispose().then(() => certificate),
       (error: unknown) => client.dispose().then(() => Promise.reject(error)),

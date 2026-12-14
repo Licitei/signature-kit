@@ -13,6 +13,7 @@ export const CmsErrorCodeSchema = Schema.Literals([
   "cms.UNSUPPORTED_ALGORITHM",
   "cms.TIMESTAMP_ERROR",
   "cms.POLICY_ERROR",
+  "cms.UNSUPPORTED_SIGNER_COUNT",
   "cms.UNKNOWN",
 ]);
 export type CmsErrorCode = (typeof CmsErrorCodeSchema)["Type"];
@@ -26,6 +27,7 @@ export const CmsErrorCodeValue = {
   unsupportedAlgorithm: "cms.UNSUPPORTED_ALGORITHM",
   timestampError: "cms.TIMESTAMP_ERROR",
   policyError: "cms.POLICY_ERROR",
+  unsupportedSignerCount: "cms.UNSUPPORTED_SIGNER_COUNT",
   unknown: "cms.UNKNOWN",
 } satisfies Record<string, CmsErrorCode>;
 
@@ -39,6 +41,7 @@ const cmsErrorMessagesEnUs = {
   "cms.UNSUPPORTED_ALGORITHM": "Unsupported CMS algorithm.",
   "cms.TIMESTAMP_ERROR": "RFC 3161 timestamp request failed.",
   "cms.POLICY_ERROR": "ICP-Brasil policy resolution failed.",
+  "cms.UNSUPPORTED_SIGNER_COUNT": "CMS SignedData must contain exactly one SignerInfo.",
   "cms.UNKNOWN": "Unknown CMS failure.",
 } satisfies Record<CmsErrorCode, string>;
 
@@ -52,6 +55,7 @@ const cmsErrorReasonOverridableByCode = {
   "cms.UNSUPPORTED_ALGORITHM": true,
   "cms.TIMESTAMP_ERROR": true,
   "cms.POLICY_ERROR": true,
+  "cms.UNSUPPORTED_SIGNER_COUNT": false,
   "cms.UNKNOWN": true,
 } satisfies Record<CmsErrorCode, boolean>;
 
@@ -163,6 +167,7 @@ export class CmsError extends Schema.TaggedError<CmsError, { readonly brand: uni
     reason: Schema.optional(Schema.String),
     operation: Schema.optional(CmsOperationSchema),
     asn1Code: Schema.optional(Asn1ErrorCodeSchema),
+    signerCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   },
 ) {
   get message(): string {
