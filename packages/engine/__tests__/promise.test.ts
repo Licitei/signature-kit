@@ -24,6 +24,7 @@ import {
   parseA1Node,
   renderPdfViewNode,
   signDetachedCmsNode,
+  signPdfNode,
   verifyDetachedCmsNode,
 } from "../dist/wasm/node.js";
 
@@ -78,6 +79,33 @@ describe("Promise entry points without Effect", () => {
     const root = await fixture("tooling/testing/fixtures/validation/ca.der");
     const certificate = await parseA1Node({ pfx, password: "changeit" });
     expect(certificate.profile.subjectName.length).toBeGreaterThan(0);
+    expect(certificate.profile.serialNumber).toMatch(/^[0-9a-f]+$/i);
+    const unsigned = await composePdfNode(Document(Page([Text("Contrato para assinatura")])));
+    const events: SignatureKitEvent[] = [];
+    const signed = await signPdfNode(
+      {
+        pdf: unsigned,
+        pfx,
+        password: "changeit",
+        field: { kind: "create", name: "sig-node", page: 0, rect: [48, 48, 288, 128] },
+        stamp: "classic",
+        policy: "cades",
+      },
+      { onEvent: (event) => events.push(event) },
+    );
+    expect(header(signed.pdf)).toBe("%PDF-");
+    expect(signed.receipt.fieldName).toBe("sig-node");
+    expect(signed.receipt.certificateFingerprint).toBe(certificate.profile.fingerprintSha256);
+    const core = await loadPdfCoreNode();
+    expect((await core.signatures(signed.pdf, "verification")).dictionaries).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events[0]).toMatchObject({
+      type: "pdf.signed",
+      format: "pades",
+      policy: "cades",
+      appearanceKind: "stamp",
+      stampPreset: "classic",
+    });
     const content = new TextEncoder().encode("contrato");
     const cms = await signDetachedCmsNode({ pfx, password: "changeit", content, policy: "AD-RB" });
     expect(await verifyDetachedCmsNode(content, cms, { trustedRoots: [root] })).toMatchObject({

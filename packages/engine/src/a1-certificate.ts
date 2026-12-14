@@ -9,6 +9,7 @@ import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
 
 export const A1SigningProfile = Schema.Struct({
   ...A1Profile.fields,
+  serialNumber: Schema.String,
   organization: Schema.NullOr(Schema.String),
   brazilian: BrazilianFieldsSchema,
 });
@@ -94,6 +95,7 @@ const decodeA1Certificate = Effect.fnUntraced(function* (
     profile: {
       holderKind: certificate.holderKind,
       subjectName: certificate.subject.commonName ?? certificate.subject.raw,
+      serialNumber: certificate.serialNumber,
       organization: certificate.subject.organization,
       brazilian: { cpf: certificate.cpf, cnpj: certificate.cnpj },
       notBefore: certificate.notBefore,

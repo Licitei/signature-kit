@@ -202,6 +202,8 @@ it("adds external rubric widgets and releases aborted or superseded viewer mount
   await using fields = await withRubric.addSignatureFields([
     { name: "signature-one", page: 0, rect: [60, 120, 320, 210] },
   ]);
+  await using optimized = await source.optimizeToTarget(100_000);
+  expect((await optimized.export()).byteLength).toBeLessThanOrEqual(100_000);
   await using session = await client.openA1(await blob(personUrl), "changeit");
   await using signed = await fields.sign({ session, signatoryId: "one", stamp: "classic" });
   expect((await signed.signatureFields()).rubrics[0]?.stamped).toBe(true);
