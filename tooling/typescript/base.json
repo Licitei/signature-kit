@@ -94,6 +94,11 @@
       "@signature-kit/engine/wasm/parsers": ["../../packages/engine/src/wasm/parsers.ts"],
       "@signature-kit/engine/wasm/codecs": ["../../packages/engine/src/wasm/codecs.ts"],
       "@signature-kit/engine/wasm/display-list": ["../../packages/engine/src/wasm/display-list.ts"],
+      "@signature-kit/browser/promise": ["../../packages/browser/src/promise.ts"],
+      "@signature-kit/browser/signing-helper": ["../../packages/browser/src/signing-helper.ts"],
+      "@signature-kit/browser/signing-helper-server": [
+        "../../packages/browser/src/signing-helper-server.ts"
+      ],
       "@signature-kit/browser/client": ["../../packages/browser/src/client.ts"],
       "@signature-kit/browser/canvas": ["../../packages/browser/src/canvas.ts"],
       "@signature-kit/browser/viewer": ["../../packages/browser/src/viewer.ts"],

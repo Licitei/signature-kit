@@ -1,59 +1,17 @@
 import { Effect, Option, Schema } from "effect";
-import {
-  CsvDocument,
-  DocxDocument,
-  Parsers,
-  ParsersError,
-  RtfDocument,
-  XlsxWorkbook,
-} from "./wasm/parsers.js";
+import { Parsers, ParsersError } from "./wasm/parsers.js";
 import type { ParsersService, XlsxCellValue } from "./wasm/parsers.js";
 import { PdfCore } from "./wasm/pdf-signing-core.js";
 
-export const TextFormatSchema = Schema.Literals([
-  "pdf",
-  "docx",
-  "xlsx",
-  "csv",
-  "rtf",
-  "xml",
-  "txt",
-  "md",
-]);
-export const ExtractTextOptionsSchema = Schema.Struct({
-  format: Schema.optional(TextFormatSchema),
-});
-export type ExtractTextOptions = typeof ExtractTextOptionsSchema.Type;
-export const TextSectionSchema = Schema.Struct({
-  kind: Schema.Literals([
-    "page",
-    "sheet",
-    "row",
-    "paragraph",
-    "heading",
-    "listItem",
-    "table",
-    "text",
-  ]),
-  text: Schema.String,
-  name: Schema.optional(Schema.String),
-  pageIndex: Schema.optional(Schema.Int),
-});
-export type TextSection = typeof TextSectionSchema.Type;
-export const ExtractedTextSchema = Schema.Struct({
-  format: TextFormatSchema,
-  text: Schema.String,
-  sections: Schema.Array(TextSectionSchema),
-  truncated: Schema.Boolean,
-  diagnostics: Schema.Union([
-    XlsxWorkbook.fields.diagnostics,
-    DocxDocument.fields.diagnostics,
-    CsvDocument.fields.diagnostics,
-    RtfDocument.fields.diagnostics,
-  ]),
-});
-export type ExtractedText = typeof ExtractedTextSchema.Type;
-
+export {
+  TextFormatSchema,
+  ExtractTextOptionsSchema,
+  TextSectionSchema,
+  ExtractedTextSchema,
+} from "./parser-schemas.js";
+export type { ExtractTextOptions, ExtractedText, TextSection } from "./parser-schemas.js";
+import { ExtractTextOptionsSchema } from "./parser-schemas.js";
+import type { ExtractedText, ExtractTextOptions, TextSection } from "./parser-schemas.js";
 const SNIFF_BYTES = 4096;
 const MAX_EMPTY_COLUMNS = 64;
 

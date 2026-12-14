@@ -1,4 +1,5 @@
-import { Effect, Layer, Option, Schema, Stream } from "effect";
+import { Deferred, Effect, Fiber, Layer, Option, Schema, Stream } from "effect";
+import * as TestClock from "effect/testing/TestClock";
 import { commands } from "vitest/browser";
 import { expect, it } from "vitest";
 import { contractTemplate } from "@signature-kit/engine/templates";
@@ -315,3 +316,35 @@ it("signs a batch of 50 offline on signing helpers started by explicit prewarm",
 it("signs a batch of 50 offline on the runtime worker when no signing helper starts", async () => {
   await Effect.runPromise(signOffline("missing"));
 }, 120_000);
+
+it("keeps a subscribed review open across the request deadline", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const client = yield* LocalClient;
+      const { batchId } = yield* prepareContracts(1, yield* beginSession);
+      const reviewing = yield* Deferred.make<void>();
+      const subscription = yield* client.batchEvents(batchId).pipe(
+        Stream.tap((event) =>
+          (event._tag === "snapshot" && event.snapshot.state === "reviewing") ||
+          (event._tag === "batchStateChanged" && event.state === "reviewing")
+            ? Deferred.succeed(reviewing, undefined)
+            : Effect.void,
+        ),
+        Stream.runDrain,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(reviewing);
+      yield* TestClock.adjust("31 seconds");
+      yield* client.cancelBatch(batchId);
+      yield* Fiber.join(subscription);
+      expect((yield* client.releaseBatch(batchId)).progress.retainedBytes).toBe(0);
+    }).pipe(
+      Effect.provide(TestClock.layer()),
+      Effect.provide(
+        localClientLayer(
+          () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" }),
+        ),
+      ),
+    ),
+  );
+}, 15000);

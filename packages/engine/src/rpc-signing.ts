@@ -1,3 +1,4 @@
+import { StampConfigSchema, StampFieldsSchema, StampPreset } from "./stamp.js";
 import { ComposeErrorCode, ThemeSchema } from "./composition/config.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
 import {
@@ -54,6 +55,21 @@ export const ToolMethod = Schema.Literals([
   "PdfTransform",
   "PdfSplit",
   "PdfCompose",
+  "PdfComposeDocument",
+  "PdfValidationReport",
+  "PdfAddRubricFields",
+  "ParserParseCsv",
+  "ParserWriteCsv",
+  "ParserParseXlsx",
+  "ParserWriteXlsx",
+  "ParserParseDocx",
+  "ParserParseRtf",
+  "ParserScanXml",
+  "ParserZipList",
+  "ParserZipReadEntry",
+  "ParserZipCreate",
+  "ParserZipExtract",
+  "ParserExtractText",
   "PdfRenderPage",
   "PdfVerify",
   "PdfValidate",
@@ -79,6 +95,7 @@ export const RpcMethod = Schema.Literals([
   "PdfInspect",
   "A1Open",
   "A1Close",
+  "A1Details",
   "PdfSignatureFields",
   "PdfStampFacts",
   "PdfPrepare",
@@ -216,7 +233,7 @@ export class LocalTelemetry extends Context.Service<
   }
 >()("@signature-kit/engine/LocalTelemetry") {}
 
-export const PROTOCOL_VERSION = 15;
+export const PROTOCOL_VERSION = 16;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -278,7 +295,17 @@ export const A1SessionInfo = Schema.Struct({
 });
 export type A1SessionInfo = (typeof A1SessionInfo)["Type"];
 
+export const A1Details = Schema.Struct({
+  ...A1Profile.fields,
+  serialNumber: Schema.String,
+  cpf: Schema.NullOr(Schema.String),
+  cnpj: Schema.NullOr(Schema.String),
+  organization: Schema.NullOr(Schema.String),
+});
+export type A1Details = typeof A1Details.Type;
+
 export const A1OpenInputSchema = Schema.Struct({
+  validateValidity: Schema.optional(Schema.Boolean),
   pfx: Schema.RedactedFromValue(Transferable.Uint8Array),
   password: Schema.RedactedFromValue(Schema.String),
 });
@@ -427,6 +454,21 @@ export const PdfPrepareOptionsSchema = Schema.Struct({
   docMdp: PdfCorePrepareSignatureRequestSchema.fields.docMdp,
 });
 export type PdfPrepareOptions = (typeof PdfPrepareOptionsSchema)["Type"];
+
+export const StampSelection = Schema.Union([StampPreset, StampConfigSchema]);
+export const WorkerPrepareOptionsSchema = Schema.Struct({
+  ...PdfPrepareOptionsSchema.fields,
+  appearance: Schema.Union([
+    ...PdfAppearance.members,
+    Schema.Struct({
+      kind: Schema.Literal("stampConfig"),
+      config: StampSelection,
+      fields: Schema.optional(StampFieldsSchema),
+      signedAt: Schema.optional(Schema.Date),
+    }),
+  ]),
+});
+export type WorkerPrepareOptions = typeof WorkerPrepareOptionsSchema.Type;
 
 export const PdfWidget = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("invisible") }),
@@ -702,6 +744,7 @@ export class LocalError extends Schema.TaggedError<LocalError, { readonly brand:
     asn1Code: Schema.optional(Asn1ErrorCodeSchema),
     cmsCode: Schema.optional(CmsErrorCodeSchema),
     composeCode: Schema.optional(ComposeErrorCode),
+    detail: Schema.optional(Schema.String),
     check: Schema.optional(SelfVerificationCheck),
     workerReason: Schema.optional(WorkerUnavailableReason),
   },
@@ -815,6 +858,13 @@ export type BatchEvent = typeof BatchEventSchema.Type;
 
 const Version = Schema.Int.check(Schema.isGreaterThan(0));
 
+export const OperationalCapabilities = Schema.Struct({
+  offscreenCanvas: Schema.Boolean,
+  persistence: Schema.Boolean,
+  onlineValidation: Schema.Boolean,
+});
+export type OperationalCapabilities = typeof OperationalCapabilities.Type;
+
 export const SigningRpcs = RpcGroup.make(
   Rpc.make("Hello", {
     payload: { version: Version },
@@ -823,6 +873,7 @@ export const SigningRpcs = RpcGroup.make(
       version: Version,
       telemetry: Schema.Boolean,
       capabilities: Schema.Array(ToolMethod),
+      ...OperationalCapabilities.fields,
     }),
     error: LocalError,
   }),
@@ -860,7 +911,15 @@ export const SigningRpcs = RpcGroup.make(
     success: A1SessionInfo,
     error: LocalError,
   }),
-  Rpc.make("A1Close", { error: LocalError }),
+  Rpc.make("A1Close", {
+    payload: { generation: Schema.optional(A1SessionInfo.fields.generation) },
+    error: LocalError,
+  }),
+  Rpc.make("A1Details", {
+    payload: { session: A1SessionBinding },
+    success: A1Details,
+    error: LocalError,
+  }),
   Rpc.make("BatchPrepare", {
     payload: BatchPrepareInputSchema,
     success: BatchSnapshot,
@@ -911,7 +970,7 @@ export const SigningRpcs = RpcGroup.make(
     error: LocalError,
   }),
   Rpc.make("PdfPrepare", {
-    payload: { revision: RevisionRef, options: PdfPrepareOptionsSchema },
+    payload: { revision: RevisionRef, options: WorkerPrepareOptionsSchema },
     success: PdfPreparation,
     error: LocalError,
   }),

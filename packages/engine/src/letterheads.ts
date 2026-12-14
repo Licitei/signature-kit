@@ -134,3 +134,33 @@ export const fitLogo = (logo: BrandLogo, maxWidth: number, maxHeight: number) =>
   const width = Math.min(maxWidth, (maxHeight * logo.width) / logo.height);
   return { width, height: (width * logo.height) / logo.width };
 };
+
+export const ArtDesign = Schema.Literals([
+  "chapada",
+  "horizon",
+  "scanline",
+  "stipple",
+  "bitmap",
+  "riso",
+  "ascii",
+]);
+export type ArtDesign = typeof ArtDesign.Type;
+
+export const PhotoDesign = Schema.Literals(["chapada", "bitmap"]);
+export type PhotoDesign = typeof PhotoDesign.Type;
+
+export const ClassicDesign = Schema.Literals([
+  "classic",
+  "topBand",
+  "sideStripe",
+  "minimal",
+  "formal",
+  "editorial",
+  "ledger",
+  "corner",
+  "institutional",
+  "photo",
+]);
+
+export const LetterheadDesign = Schema.Literals([...ClassicDesign.literals, ...ArtDesign.literals]);
+export type LetterheadDesign = typeof LetterheadDesign.Type;

@@ -25,6 +25,7 @@ export default defineConfig({
       "@opentelemetry/exporter-trace-otlp-http",
       "effect/rpc/RpcServer",
       "effect/encoding",
+      "effect/testing/TestClock",
     ],
     exclude: ["@typeonce/effect-machine"],
   },

@@ -1,7 +1,36 @@
 import { Context, Effect, Layer, Option, ScopedCache, Semaphore } from "effect";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
-import { compose } from "@signature-kit/engine/compose";
+import { withFonts, FontLibrary } from "@signature-kit/engine/fonts";
+import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
+import { PdfCore, PdfCoreLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
+import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/wasm/parsers";
+import { extractTextWithPdf } from "@signature-kit/engine/extract-text";
+import { validationReportPdf } from "@signature-kit/engine/pdf-validation-report";
+import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
+import {
+  composeStamp,
+  signatoryAppearance,
+  stampSource,
+  rubricSource,
+  SignaturePanel,
+  RubricStrip,
+} from "@signature-kit/engine/pdf-stamps";
+import { Letterhead } from "@signature-kit/engine/pdf-letterheads";
+import { brandTheme } from "@signature-kit/engine/letterheads";
+import { renderView } from "@signature-kit/engine/pdf-ui";
+import { stampPresets, stampSize } from "@signature-kit/engine/stamp";
+import { markdownNodes } from "@signature-kit/engine/markdown";
+import type { StampConfig, StampPreset } from "@signature-kit/engine/stamp";
+import type {
+  Handle,
+  PdfComposeDocumentInput,
+  PdfPrepareOptions,
+  WorkerPrepareOptions,
+  RevisionRef,
+} from "@signature-kit/engine/rpc";
+import { addRubricFields } from "./rubric-fields.js";
+import { compose, ComposeRuntime } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
 import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
 import {
@@ -12,20 +41,116 @@ import {
 import { evidenceFetcherHttpLayer } from "@signature-kit/engine/evidence-fetcher";
 import { FetchHttpClient } from "effect/http";
 import {
+  isDedicatedBuffer,
   LocalRpcs,
   LocalError,
   LocalTelemetry,
   ToolMethod,
   ToolsRpcs,
 } from "@signature-kit/engine/rpc";
-import type { Handle } from "@signature-kit/engine/rpc";
+
 import { withQueueTiming } from "@signature-kit/engine/telemetry";
 import { makeDisplayListImageCache, paintDisplayList, prepareDisplayListImages } from "./canvas.js";
 import type { DisplayListImageCache } from "./canvas.js";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
-import { localWorkerRuntime } from "./local-worker-runtime.js";
+import { localWorkerRuntime, StampResolver } from "./local-worker-runtime.js";
 import type { LocalWorkerOptions } from "./local-worker-runtime.js";
+
+const stampConfig = (stamp: StampConfig | StampPreset): StampConfig =>
+  typeof stamp === "string" ? stampPresets[stamp] : stamp;
+
+const composeDocument = Effect.fn(function* (input: PdfComposeDocumentInput) {
+  if ("pages" in input) return yield* compose(input, yield* withFonts(input));
+  if ("document" in input)
+    return yield* compose(input.document, yield* withFonts(input.document, input.options));
+  const { markdown, letterhead, signatories = [], stampPreview, options } = input;
+  const nodes = yield* markdownNodes(markdown);
+  const preview =
+    stampPreview === undefined
+      ? undefined
+      : {
+          ...stampPreview,
+          stamp: stampSource(stampConfig(stampPreview.stamp)),
+          rubric: rubricSource(stampConfig(stampPreview.stamp)),
+        };
+  const document = yield* renderView((h) => {
+    const body = h.fragment.nodes(nodes);
+    const panel =
+      signatories.length === 0 ? undefined : SignaturePanel(h, { signatories, preview });
+    if (letterhead !== undefined)
+      return Letterhead(h, { ...letterhead, signatories, preview }).children(body, panel);
+    return h.page
+      .margins(52)
+      .children(
+        signatories.length === 0
+          ? undefined
+          : h.footer.children(RubricStrip(h, signatories, {}, preview)),
+        body,
+        panel,
+      );
+  });
+  const settings =
+    letterhead === undefined ? options : { theme: brandTheme(letterhead.brand), ...options };
+  return yield* compose(document, yield* withFonts(document, settings));
+});
+
+const stampResolverLayer = Layer.effect(
+  StampResolver,
+  Effect.gen(function* () {
+    const load = yield* PdfCoreLoader;
+    const signatures = yield* PdfSignatures;
+    const runtime = yield* ComposeRuntime;
+    const fonts = yield* FontLibrary;
+    return StampResolver.of(
+      Effect.fn(function* (revision: RevisionRef, options: WorkerPrepareOptions) {
+        const { appearance, field, session } = options;
+        if (appearance.kind !== "stampConfig") return { ...options, appearance };
+        const config = stampConfig(appearance.config);
+        const identity = yield* signatures.stampFacts(session);
+        const facts = { ...identity, signedAt: appearance.signedAt ?? identity.signedAt };
+        const core = yield* load.pipe(
+          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+        );
+        const resolved = yield* Effect.gen(function* () {
+          if (field.kind === "existing" && field.name.startsWith("signature-")) {
+            return yield* signatoryAppearance({
+              report: yield* signatures.fields(revision),
+              id: field.name.slice("signature-".length),
+              facts,
+              fields: appearance.fields,
+              timeZone: config.timeZone,
+              stamp: stampSource(config),
+              rubric: rubricSource(config),
+              fit: "shrink",
+            });
+          }
+          const pdf = yield* composeStamp(
+            stampSource(config),
+            {
+              data: { ...facts, ...appearance.fields, timeZone: config.timeZone },
+              size: stampSize(config),
+            },
+            "shrink",
+          );
+          return {
+            appearance: { kind: "stamp", pdf, signedAt: facts.signedAt, timeZone: config.timeZone },
+          } satisfies Pick<PdfPrepareOptions, "appearance">;
+        }).pipe(
+          Effect.provideService(PdfCore, core),
+          Effect.provideService(ComposeRuntime, runtime),
+          Effect.provideService(FontLibrary, fonts),
+          Effect.catchTag("ComposeError", ({ code, reason }) =>
+            Effect.fail(
+              new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason }),
+            ),
+          ),
+        );
+        return { ...options, ...resolved };
+      }),
+    );
+  }),
+).pipe(Layer.provide(fontLibraryBrowserLayer));
 
 const MAX_CACHED_IMAGE_DOCUMENTS = 8;
 
@@ -71,6 +196,21 @@ const viewerHandlers = Effect.gen(function* () {
   const verification = yield* PdfVerification;
   const validation = yield* DocumentValidation;
   const imageCaches = yield* DocumentImageCaches;
+  const load = yield* PdfCoreLoader;
+  const scope = yield* Effect.scope;
+  const parsers = yield* Effect.cached(
+    Layer.buildWithScope(parsersBrowserLayer, scope).pipe(
+      Effect.map((context) => Context.get(context, Parsers)),
+    ),
+  );
+  const openComposed = (input: PdfComposeDocumentInput) =>
+    composeDocument(input).pipe(
+      Effect.mapError(
+        ({ code, reason }) =>
+          new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason }),
+      ),
+      Effect.flatMap((bytes) => documents.open(bytes, { transfer: true })),
+    );
   const telemetry = Option.isSome(yield* Effect.serviceOption(LocalTelemetry));
   const raster = withQueueTiming(yield* Semaphore.make(1), telemetry, "local.queue.raster");
   return {
@@ -80,13 +220,48 @@ const viewerHandlers = Effect.gen(function* () {
     PdfSanitize: pdf.sanitize,
     PdfDecrypt: pdf.decrypt,
     PdfOptimizeToTarget: pdf.optimizeToTarget,
-    PdfCompose: ({ document, options }) =>
-      compose(document, options).pipe(
-        Effect.mapError(
-          ({ code }) => new LocalError({ code: "pdfComposeFailed", composeCode: code }),
-        ),
-        Effect.flatMap(documents.open),
+    PdfCompose: openComposed,
+    PdfComposeDocument: openComposed,
+    PdfValidationReport: ({ report, options }) =>
+      validationReportPdf(report, options).pipe(
+        Effect.map((bytes) => (isDedicatedBuffer(bytes) ? bytes : new Uint8Array(bytes))),
       ),
+    PdfAddRubricFields: ({ revision, fields }) => addRubricFields(revision, fields),
+    ParserParseCsv: ({ bytes, options }) =>
+      Effect.flatMap(parsers, (service) => service.parseCsv(bytes, options)),
+    ParserWriteCsv: ({ rows, options }) =>
+      Effect.flatMap(parsers, (service) => service.writeCsv(rows, options)),
+    ParserParseXlsx: ({ bytes, options }) =>
+      Effect.flatMap(parsers, (service) => service.parseXlsx(bytes, options)),
+    ParserWriteXlsx: ({ workbook }) =>
+      Effect.flatMap(parsers, (service) => service.writeXlsx(workbook)),
+    ParserParseDocx: ({ bytes, options }) =>
+      Effect.flatMap(parsers, (service) => service.parseDocx(bytes, options)),
+    ParserParseRtf: ({ bytes, options }) =>
+      Effect.flatMap(parsers, (service) => service.parseRtf(bytes, options)),
+    ParserScanXml: ({ bytes, options }) =>
+      Effect.flatMap(parsers, (service) => service.scanXml(bytes, options)),
+    ParserZipList: ({ bytes, options }) =>
+      Effect.flatMap(parsers, (service) => service.zipList(bytes, options)),
+    ParserZipReadEntry: ({ bytes, name, options }) =>
+      Effect.flatMap(parsers, (service) => service.zipReadEntry(bytes, name, options)),
+    ParserZipCreate: ({ entries, options }) =>
+      Effect.flatMap(parsers, (service) => service.zipCreate(entries, options)),
+    ParserZipExtract: ({ bytes, options }) =>
+      Effect.flatMap(parsers, (service) => service.zipExtract(bytes, options)),
+    ParserExtractText: Effect.fn(function* ({ bytes, options }) {
+      const service = yield* parsers;
+      const core = yield* load.pipe(
+        Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+      );
+      return yield* extractTextWithPdf(bytes, options).pipe(
+        Effect.provideService(Parsers, service),
+        Effect.provideService(PdfCore, core),
+        Effect.catchTag("PdfCoreError", ({ code }) =>
+          Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+        ),
+      );
+    }),
     PdfRenderPage: (input) =>
       raster(
         Effect.gen(function* () {
@@ -139,6 +314,7 @@ const viewerHandlers = Effect.gen(function* () {
 const viewerHandlersLayer = (options: LocalWorkerOptions) =>
   ToolsRpcs.toLayer(viewerHandlers).pipe(
     Layer.provide(pdfVerificationLayer),
+    Layer.provide(fontLibraryBrowserLayer),
     Layer.provide(
       documentValidationLayer.pipe(
         Layer.provide(icpBrasilTrustStoreLayer),
@@ -161,7 +337,7 @@ export const localWorker = (options: LocalWorkerOptions = {}) =>
     workerModuleLoaderLayer(
       options.createSigningHelper !== undefined && (options.signingWorkers ?? 0) > 0,
     ),
-    documentImageCachesLayer,
+    Layer.merge(documentImageCachesLayer, stampResolverLayer),
     ToolMethod.literals,
     composeBrowserLayer,
   );

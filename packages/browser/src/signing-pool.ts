@@ -49,13 +49,13 @@ type Helper = {
   readonly client: Context.Service.Shape<typeof HelperClient>;
   readonly adopted: Ref.Ref<string | undefined>;
   readonly adoptLock: Semaphore.Semaphore;
-  readonly terminate: Effect.Effect<void>;
+  readonly scope: Scope.Closeable;
+  readonly failed: Deferred.Deferred<void>;
 };
 
 type Scheduler = {
   readonly helpers: ReadonlyArray<Helper>;
   readonly inFlight: ReadonlyMap<Helper, number>;
-  readonly lost: ReadonlySet<Helper>;
   readonly respawning: number;
   readonly consecutiveBootFailures: number;
 };
@@ -101,19 +101,54 @@ export const signingPoolLayer = (
       const scheduler = yield* Ref.make<Scheduler>({
         helpers: [],
         inFlight: new Map(),
-        lost: new Set(),
         respawning: 0,
         consecutiveBootFailures: 0,
       });
+      const affinity = yield* Ref.make(new Map<string, Helper>());
+      const held = yield* Ref.make(new Map<string, number>());
+      const retained = yield* Ref.make(0);
+      const noteHeld = (key: string, bytes: number) =>
+        Effect.gen(function* () {
+          const previous = (yield* Ref.get(held)).get(key) ?? 0;
+          yield* Ref.update(held, (current) => new Map(current).set(key, bytes));
+          yield* Ref.update(retained, (used) => used + bytes - previous);
+        });
+      const dropHeld = (key: string) =>
+        Effect.gen(function* () {
+          const previous = (yield* Ref.get(held)).get(key) ?? 0;
+          if (previous === 0) return;
+          yield* Ref.update(held, (current) => {
+            const next = new Map(current);
+            next.delete(key);
+            return next;
+          });
+          yield* Ref.update(retained, (used) => used - previous);
+        });
+
+      const closeHelper = (helper: Helper) =>
+        Ref.modify(affinity, (current) => {
+          const next = new Map(current);
+          const keys: string[] = [];
+          for (const [key, value] of current)
+            if (value === helper) {
+              next.delete(key);
+              keys.push(key);
+            }
+          return [keys, next];
+        }).pipe(
+          Effect.flatMap((keys) => Effect.forEach(keys, dropHeld, { discard: true })),
+          Effect.andThen(Scope.close(helper.scope, Exit.void)),
+        );
       const lose = (helper: Helper) =>
         Ref.modify(scheduler, (current) => {
-          if (current.lost.has(helper)) return [false, current];
-          const lost = new Set(current.lost).add(helper);
+          if (!current.helpers.includes(helper)) return [false, current];
           const helpers = current.helpers.filter((item) => item !== helper);
-          const inFlight = new Map(current.inFlight);
-          inFlight.delete(helper);
-          return [true, { ...current, helpers, inFlight, lost }];
-        }).pipe(Effect.flatMap((newlyLost) => (newlyLost ? helper.terminate : Effect.void)));
+          return [!current.inFlight.has(helper), { ...current, helpers }];
+        }).pipe(
+          Effect.tap(() => Deferred.succeed(helper.failed, undefined)),
+          Effect.flatMap((idle) => (idle ? closeHelper(helper) : Effect.void)),
+          Effect.uninterruptible,
+        );
       const startOne = (module: WebAssembly.Module, codecsModule: WebAssembly.Module) =>
         Effect.gen(function* () {
           const helperScope = yield* Scope.fork(scope);
@@ -151,9 +186,17 @@ export const signingPoolLayer = (
               client,
               adopted: yield* Ref.make<string | undefined>(undefined),
               adoptLock: yield* Semaphore.make(1),
-              terminate,
+              scope: helperScope,
+              failed,
             };
-            yield* Deferred.await(failed).pipe(Effect.andThen(lose(helper)), Effect.forkScoped);
+            yield* Ref.update(scheduler, (current) => ({
+              ...current,
+              helpers: [...current.helpers, helper],
+            }));
+            yield* Deferred.await(failed).pipe(
+              Effect.andThen(lose(helper).pipe(Effect.forkIn(scope))),
+              Effect.forkScoped,
+            );
             return helper;
           }).pipe(
             Scope.provide(helperScope),
@@ -186,7 +229,6 @@ export const signingPoolLayer = (
                 Option.isSome(helper)
                   ? Ref.update(scheduler, (current) => ({
                       ...current,
-                      helpers: [...current.helpers, helper.value],
                       consecutiveBootFailures: 0,
                     }))
                   : Ref.update(scheduler, (current) => ({
@@ -197,7 +239,6 @@ export const signingPoolLayer = (
             ),
           { concurrency: "unbounded", discard: true },
         );
-        return (yield* Ref.get(scheduler)).helpers;
       }).pipe(Effect.forkIn(scope));
       const startOnce = yield* Effect.cached(start);
       const started = startOnce.pipe(Effect.flatMap(Fiber.join));
@@ -208,7 +249,7 @@ export const signingPoolLayer = (
           if (current.consecutiveBootFailures >= maxConsecutiveBootFailures) {
             return [0, current];
           }
-          const liveCount = current.helpers.filter((helper) => !current.lost.has(helper)).length;
+          const liveCount = current.helpers.length;
           const missing = Math.max(0, count - liveCount - current.respawning);
           if (missing === 0) return [0, current];
           return [missing, { ...current, respawning: current.respawning + missing }];
@@ -222,9 +263,6 @@ export const signingPoolLayer = (
               Effect.flatMap((helper) =>
                 Ref.update(scheduler, (current) => ({
                   ...current,
-                  helpers: Option.isSome(helper)
-                    ? [...current.helpers, helper.value]
-                    : current.helpers,
                   respawning: Math.max(0, current.respawning - 1),
                   consecutiveBootFailures: Option.isSome(helper)
                     ? 0
@@ -242,39 +280,14 @@ export const signingPoolLayer = (
         );
       });
       const triggerRespawnIfEligible = respawnMissing.pipe(Effect.forkIn(scope), Effect.asVoid);
-      const affinity = yield* Ref.make(new Map<string, Helper>());
-      const held = yield* Ref.make(new Map<string, number>());
-      const retained = yield* Ref.make(0);
-      const noteHeld = (key: string, bytes: number) =>
-        Effect.gen(function* () {
-          const previous = (yield* Ref.get(held)).get(key) ?? 0;
-          yield* Ref.update(held, (current) => new Map(current).set(key, bytes));
-          yield* Ref.update(retained, (used) => used + bytes - previous);
-        });
-      const dropHeld = (key: string) =>
-        Effect.gen(function* () {
-          const previous = (yield* Ref.get(held)).get(key) ?? 0;
-          if (previous === 0) return;
-          yield* Ref.update(held, (current) => {
-            const next = new Map(current);
-            next.delete(key);
-            return next;
-          });
-          yield* Ref.update(retained, (used) => used - previous);
-        });
-
       const acquire = (preferred?: Helper) =>
         Ref.modify(scheduler, (current) => {
-          let selected =
-            preferred !== undefined &&
-            current.helpers.includes(preferred) &&
-            !current.lost.has(preferred)
-              ? preferred
-              : undefined;
+          if (preferred !== undefined && !current.helpers.includes(preferred))
+            return [undefined, current];
+          let selected = preferred;
           let lowest = selected === undefined ? Infinity : (current.inFlight.get(selected) ?? 0);
           if (selected === undefined) {
             for (const helper of current.helpers) {
-              if (current.lost.has(helper)) continue;
               const load = current.inFlight.get(helper) ?? 0;
               if (load < lowest) {
                 lowest = load;
@@ -288,13 +301,13 @@ export const signingPoolLayer = (
           return [selected, { ...current, inFlight }];
         });
       const releaseHelper = (helper: Helper) =>
-        Ref.update(scheduler, (current) => {
+        Ref.modify(scheduler, (current) => {
           const load = (current.inFlight.get(helper) ?? 1) - 1;
           const inFlight = new Map(current.inFlight);
           if (load > 0) inFlight.set(helper, load);
           else inFlight.delete(helper);
-          return { ...current, inFlight };
-        });
+          return [load === 0 && !current.helpers.includes(helper), { ...current, inFlight }];
+        }).pipe(Effect.flatMap((lost) => (lost ? closeHelper(helper) : Effect.void)));
       const withHelper = <A, E>(
         preferred: Helper | undefined,
         use: (helper: Helper | undefined) => Effect.Effect<A, E>,
@@ -308,8 +321,6 @@ export const signingPoolLayer = (
           next.delete(key);
           return next;
         });
-      const isLost = (helper: Helper) =>
-        Ref.get(scheduler).pipe(Effect.map(({ lost }) => lost.has(helper)));
       const answered = <A, E>(
         helper: Helper,
         request: Effect.Effect<A, E | RpcClientError>,
@@ -318,6 +329,7 @@ export const signingPoolLayer = (
         request.pipe(
           Effect.interruptible,
           Effect.timeoutOption(requestTimeout),
+          Effect.raceFirst(Deferred.await(helper.failed).pipe(Effect.as(Option.none<A>()))),
           Effect.catchTag("RpcClientError", () => Effect.succeed(Option.none<A>())),
           Effect.flatMap((answer) =>
             Option.isSome(answer)
@@ -369,21 +381,20 @@ export const signingPoolLayer = (
       return SignaturePool.of({
         size: count,
         available: started.pipe(
-          Effect.andThen(
-            Ref.get(scheduler).pipe(
-              Effect.map(
-                ({ helpers, lost }) => helpers.filter((helper) => !lost.has(helper)).length,
-              ),
-            ),
-          ),
+          Effect.andThen(Ref.get(scheduler).pipe(Effect.map(({ helpers }) => helpers.length))),
         ),
         prewarm: started.pipe(
           Effect.andThen(respawnMissing),
           Effect.andThen(Ref.get(scheduler)),
-          Effect.flatMap(({ helpers, lost }) =>
+          Effect.flatMap(({ helpers }) =>
             Effect.forEach(
-              helpers.filter((helper) => !lost.has(helper)),
-              (helper) => answered(helper, helper.client.HelperPrewarm(undefined), Effect.void),
+              helpers,
+              (helper) =>
+                withHelper(helper, (live) =>
+                  live === undefined
+                    ? Effect.void
+                    : answered(live, live.client.HelperPrewarm(undefined), Effect.void),
+                ),
               { concurrency: "unbounded", discard: true },
             ),
           ),
@@ -471,8 +482,12 @@ export const signingPoolLayer = (
             const helper = (yield* Ref.get(affinity)).get(key);
             yield* forget(key);
             yield* dropHeld(key);
-            if (helper === undefined || (yield* isLost(helper))) return;
-            yield* answered(helper, helper.client.HelperRelease({ key }), Effect.void);
+            if (helper === undefined) return;
+            yield* withHelper(helper, (live) =>
+              live === undefined
+                ? Effect.void
+                : answered(live, live.client.HelperRelease({ key }), Effect.void),
+            );
           }),
       });
     }),

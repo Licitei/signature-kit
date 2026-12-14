@@ -1,4 +1,5 @@
-import { Schema } from "effect";
+import { ArtDesign, PhotoDesign } from "../letterheads.js";
+export { ArtDesign, PhotoDesign };
 import type { Brand } from "../letterheads.js";
 import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
@@ -9,20 +10,6 @@ import { horizon, horizonZone } from "./horizon.js";
 import { riso, risoZone } from "./riso.js";
 import { scanline, scanlineZone } from "./scanline.js";
 import { stipple, stippleZone } from "./stipple.js";
-
-export const ArtDesign = Schema.Literals([
-  "chapada",
-  "horizon",
-  "scanline",
-  "stipple",
-  "bitmap",
-  "riso",
-  "ascii",
-]);
-export type ArtDesign = typeof ArtDesign.Type;
-
-export const PhotoDesign = Schema.Literals(["chapada", "bitmap"]);
-export type PhotoDesign = typeof PhotoDesign.Type;
 
 const frames: {
   readonly [Design in ArtDesign]: <M>(h: H<M>, brand: Brand, artwork: Artwork) => Frame<M>;

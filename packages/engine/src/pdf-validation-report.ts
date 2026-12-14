@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import type { Style } from "./compose.js";
 import { component, composeView } from "./pdf-ui.js";
-import { StampTimeZone } from "./stamp-facts.js";
+
 import type { H } from "./pdf-ui.js";
 import {
   revisionTimeline,
@@ -13,17 +13,13 @@ import type {
   PresentedMessage,
   SignatureSummary,
 } from "./validation-presentation.js";
-import { ValidationError, ValidationLocale, ValidationReport } from "./validation/report.js";
-import { VerificationUrlSchema, verificationLinkUrl } from "./verification-link.js";
+import { ValidationError, ValidationReport } from "./validation/report.js";
+import { verificationLinkUrl } from "./verification-link.js";
 
-export const ValidationReportPdfOptionsSchema = Schema.Struct({
-  locale: ValidationLocale,
-  timeZone: Schema.optional(StampTimeZone),
-  documentName: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
-  verificationUrl: Schema.optional(VerificationUrlSchema),
-  issuer: Schema.optional(Schema.String.check(Schema.isMaxLength(120))),
-});
-export type ValidationReportPdfOptions = (typeof ValidationReportPdfOptionsSchema)["Type"];
+import { ValidationReportPdfOptionsSchema } from "./validation/report-options.js";
+import type { ValidationReportPdfOptions } from "./validation/report-options.js";
+export { ValidationReportPdfOptionsSchema };
+export type { ValidationReportPdfOptions };
 
 const Props = Schema.Struct({
   report: ValidationReport,

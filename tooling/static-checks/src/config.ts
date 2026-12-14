@@ -32,6 +32,7 @@ export const promiseBoundaryModules: readonly string[] = [
   "packages/engine/src/wasm/promise.ts",
   "packages/engine/src/wasm/node.ts",
   "packages/engine/src/promise.ts",
+  "packages/browser/src/promise.ts",
 ];
 
 export const directiveScopes = {
@@ -50,7 +51,15 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/signing-pool.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/telemetry-otlp.ts": ["Resource.layer"],
-  "packages/browser/src/worker-server.ts": ["pdfVerificationLayer", "composeBrowserLayer"],
+  "packages/browser/src/worker-server.ts": [
+    "pdfVerificationLayer",
+    "composeBrowserLayer",
+    "fontLibraryBrowserLayer",
+    "PdfCore,",
+    "ComposeRuntime,",
+    "FontLibrary,",
+    "Parsers,",
+  ],
   "packages/browser/src/signing-helper-server.ts": [
     "RpcServer.layerProtocolWorkerRunner",
     "BrowserWorkerRunner.layer",

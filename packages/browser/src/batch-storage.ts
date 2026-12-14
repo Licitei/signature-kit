@@ -24,22 +24,25 @@ export const indexedDbBatchStorageLayer = Layer.effect(
       lock: (id) =>
         Effect.acquireRelease(
           Effect.callback<() => Promise<void>, LocalError>((resume) => {
-            const hold = Promise.withResolvers<void>();
+            const failed = () =>
+              resume(Effect.fail(new LocalError({ code: "batchStorageFailed" })));
+            if (typeof navigator.locks?.request !== "function") return failed();
             const lease = navigator.locks
               .request(`${batchDatabase}/${id}`, { ifAvailable: true }, (lock) => {
                 if (lock === null) {
                   resume(Effect.fail(new LocalError({ code: "batchLocked" })));
                   return;
                 }
-                resume(
-                  Effect.succeed(() => {
-                    hold.resolve(undefined);
-                    return lease;
-                  }),
-                );
-                return hold.promise;
+                return new Promise<void>((release) => {
+                  resume(
+                    Effect.succeed(() => {
+                      release();
+                      return lease;
+                    }),
+                  );
+                });
               })
-              .catch(() => resume(Effect.fail(new LocalError({ code: "batchStorageFailed" }))));
+              .catch(failed);
           }),
           (unlock) => Effect.promise(unlock),
         ).pipe(Effect.asVoid),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { TestClock } from "effect/testing";
 import { parsePkcs12 } from "../src/crypto/pkcs12.js";
 import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { createHash, verify, X509Certificate } from "node:crypto";
@@ -88,6 +89,30 @@ describe("local documents", () => {
 });
 
 describe("local A1 sessions", () => {
+  it.effect("checks certificate dates on request and ignores a close for an older generation", () =>
+    Effect.gen(function* () {
+      const a1 = yield* A1Sessions;
+      const pfx = Redacted.make(yield* readSanFixture("ecpf"));
+      const first = yield* a1.open({ pfx, password });
+      const upload = a1.open({ pfx, password, validateValidity: true });
+      yield* TestClock.setTime(first.profile.notBefore.getTime() - 1);
+      expect((yield* Effect.flip(upload)).code).toBe("certificateNotYetValid");
+      yield* TestClock.setTime(first.profile.notAfter.getTime() + 1);
+      expect((yield* Effect.flip(upload)).code).toBe("certificateExpired");
+      const second = yield* a1.open({ pfx, password });
+      yield* a1.close(first.generation);
+      yield* a1.validate(second);
+      yield* a1.close(second.generation);
+      expect((yield* Effect.flip(a1.validate(second))).code).toBe("staleGeneration");
+    }).pipe(
+      Effect.provide(
+        localRuntimeLayer().pipe(
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+        ),
+      ),
+    ),
+  );
+
   it.effect("reports MAC authentication failure without returning a key or profile", () =>
     Effect.gen(function* () {
       const a1 = yield* A1Sessions;

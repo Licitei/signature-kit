@@ -59,6 +59,18 @@
     "./vision": {
       "types": "./dist/vision.d.ts",
       "import": "./dist/vision.js"
+    },
+    "./promise": {
+      "types": "./dist/promise.d.ts",
+      "import": "./dist/promise.js"
+    },
+    "./signing-helper": {
+      "types": "./dist/signing-helper.d.ts",
+      "import": "./dist/signing-helper.js"
+    },
+    "./signing-helper-server": {
+      "types": "./dist/signing-helper-server.d.ts",
+      "import": "./dist/signing-helper-server.js"
     }
   },
   "publishConfig": {

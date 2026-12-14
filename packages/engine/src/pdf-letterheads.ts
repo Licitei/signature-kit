@@ -2,6 +2,7 @@ import { Match, Schema } from "effect";
 import { LineGrid, RadialGradient, RectShape, RegistrationMarks } from "./compose.js";
 import type { PrintSafe, Style } from "./compose.js";
 import {
+  LetterheadDesign,
   brandHeading,
   brandPrimary,
   brandSecondary,
@@ -12,7 +13,7 @@ import {
   mixColor,
   textOn,
 } from "./letterheads.js";
-import type { Brand, BrandPhoto } from "./letterheads.js";
+import type { Brand, BrandPhoto, ClassicDesign } from "./letterheads.js";
 import {
   WHITE,
   WIDE,
@@ -58,22 +59,7 @@ import type { PlacementZone, PlacementZoneKind } from "./placement.js";
 import type { Signatory } from "./signatories.js";
 import type { View } from "effect/ui";
 
-const ClassicDesign = Schema.Literals([
-  "classic",
-  "topBand",
-  "sideStripe",
-  "minimal",
-  "formal",
-  "editorial",
-  "ledger",
-  "corner",
-  "institutional",
-  "photo",
-]);
-export { ArtDesign, PhotoDesign };
-export const LetterheadDesign = Schema.Literals([...ClassicDesign.literals, ...ArtDesign.literals]);
-export type LetterheadDesign = typeof LetterheadDesign.Type;
-
+export { ArtDesign, PhotoDesign, LetterheadDesign };
 export type LetterheadProps = {
   readonly design: LetterheadDesign;
   readonly brand: Brand;

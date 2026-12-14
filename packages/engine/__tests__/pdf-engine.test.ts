@@ -46,12 +46,14 @@ it.effect("inspects and renders a cropped, rotated document through one cached W
         });
         const first = yield* pdf.renderPage({ handle, pageIndex: 0, scale: 1 });
         expect(first.viewport).toEqual({
+          rotation: 90,
           width: 120,
           height: 180,
           transform: [0, 1, 1, 0, -10, -20],
         });
         const second = yield* pdf.renderPage({ handle, pageIndex: 1, scale: 2, rotation: 90 });
         expect(second.viewport).toEqual({
+          rotation: 180,
           width: 360,
           height: 240,
           transform: [-2, 0, 0, 2, 400, -20],

@@ -1,4 +1,4 @@
-import { Effect, Layer, Match, Option, Schema } from "effect";
+import { Effect, Layer, Match, Option, Schema, Semaphore } from "effect";
 import { Digest } from "effect/crypto";
 
 import { OcrPageInputSchema, VisionDetector, VisionError } from "@signature-kit/engine/vision";
@@ -2421,11 +2421,15 @@ const runWebGpuInference = (
     );
     device.queue.submit([encoder.finish()]);
 
-    yield* Effect.tryPromise({
+    const [decodedCopy, orientCopy] = yield* Effect.tryPromise({
       try: async () => {
         await device.queue.onSubmittedWorkDone();
         await bundle.decodedStaging.mapAsync(GPU_MAP_MODE_READ);
         await bundle.orientStaging.mapAsync(GPU_MAP_MODE_READ);
+        return [
+          new Float32Array(bundle.decodedStaging.getMappedRange().slice(0)),
+          new Float32Array(bundle.orientStaging.getMappedRange().slice(0)),
+        ] satisfies [Float32Array, Float32Array];
       },
       catch: () =>
         new VisionError({
@@ -2433,12 +2437,11 @@ const runWebGpuInference = (
           operation: VisionOperationValue.detectPage,
           reason: "WebGPU compute readback failed.",
         }),
-    });
-
-    const decodedCopy = new Float32Array(bundle.decodedStaging.getMappedRange().slice(0));
-    const orientCopy = new Float32Array(bundle.orientStaging.getMappedRange().slice(0));
-    bundle.decodedStaging.unmap();
-    bundle.orientStaging.unmap();
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => bundle.decodedStaging.unmap())),
+      Effect.ensuring(Effect.sync(() => bundle.orientStaging.unmap())),
+      Effect.uninterruptible,
+    );
 
     const detections = decodeGpuCandidates(
       decodedCopy,
@@ -2499,8 +2502,10 @@ const detectorLayer =
             ? Effect.asSome(acquire)
             : Effect.option(acquire);
           if (Option.isSome(bundle)) {
+            const staging = yield* Semaphore.make(1);
             return VisionDetector.of({
-              detectPage: (input) => runWebGpuInference(bundle.value, model, input, options),
+              detectPage: (input) =>
+                staging.withPermit(runWebGpuInference(bundle.value, model, input, options)),
             });
           }
         } else if (requested === "webgpu") {

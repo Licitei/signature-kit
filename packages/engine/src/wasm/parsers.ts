@@ -1,3 +1,33 @@
+import type { XlsxCellValue } from "../parser-schemas.js";
+import {
+  CsvOptions,
+  CsvDocument,
+  CsvWriteOptions,
+  XmlLimits,
+  OfficeLimits,
+  ScannedXml,
+  ZipEntryMetadata,
+  XlsxWriteWorkbook,
+  XlsxWorkbook,
+  DocxDocument,
+  RtfLimits,
+  RtfDocument,
+} from "../parser-schemas.js";
+export {
+  CsvOptions,
+  CsvDocument,
+  CsvWriteOptions,
+  XmlLimits,
+  OfficeLimits,
+  ScannedXml,
+  ZipEntryMetadata,
+  XlsxCellValue,
+  XlsxWriteWorkbook,
+  XlsxWorkbook,
+  DocxDocument,
+  RtfLimits,
+  RtfDocument,
+} from "../parser-schemas.js";
 import { Context, Effect, FileSystem, Layer, Path, Schema, Semaphore } from "effect";
 import {
   ParsersError,
@@ -9,7 +39,7 @@ import {
   ZipLimitsSchema,
 } from "./config.js";
 import type { ParsersErrorMessages, ZipCreateOptions, ZipLimits } from "./config.js";
-import { byteOffsetSchema, maxUint32, safeOffsetSchema } from "./integers.js";
+import { maxUint32 } from "./integers.js";
 import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
   decodeZipCreate,
@@ -58,162 +88,6 @@ const PARAGRAPH = 0;
 const HEADING = 1;
 const LIST_ITEM = 2;
 const TABLE = 3;
-
-const limit = Schema.optional(
-  Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxUint32 - 1 })),
-);
-const delimiter = Schema.Literals([",", ";", "\t"]);
-const strings = Schema.Array(Schema.String);
-export const CsvOptions = Schema.Struct({
-  delimiter: Schema.optional(delimiter),
-  hasHeader: Schema.optional(Schema.Boolean),
-  maxBytes: limit,
-  maxRows: limit,
-  maxColumns: limit,
-});
-export const CsvDocument = Schema.Struct({
-  delimiter,
-  hadBom: Schema.Boolean,
-  headers: Schema.NullOr(strings),
-  rows: Schema.Array(strings),
-  diagnostics: Schema.Array(
-    Schema.Struct({
-      code: Schema.Literals(["malformedQuote", "unterminatedQuote"]),
-      row: byteOffsetSchema,
-      column: byteOffsetSchema,
-    }),
-  ),
-});
-export const CsvWriteOptions = Schema.Struct({
-  format: Schema.optional(Schema.Literals(["rfc4180", "excelBr"])),
-});
-export const XmlLimits = Schema.Struct({
-  maxBytes: limit,
-  maxDepth: limit,
-  maxAttributesPerTag: limit,
-  maxTokenBytes: limit,
-});
-export const OfficeLimits = Schema.Struct({
-  zip: Schema.optional(ZipLimitsSchema),
-  xml: Schema.optional(XmlLimits),
-});
-export const ScannedXml = Schema.Struct({
-  events: Schema.Array(
-    Schema.Union([
-      Schema.Struct({
-        kind: Schema.Literals(["start", "empty"]),
-        name: Schema.String,
-        attributes: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })),
-      }),
-      Schema.Struct({ kind: Schema.Literal("end"), name: Schema.String }),
-      Schema.Struct({ kind: Schema.Literals(["text", "cdata"]), text: Schema.String }),
-    ]),
-  ),
-  truncated: Schema.Boolean,
-});
-export const ZipEntryMetadata = Schema.Struct({
-  name: Schema.String,
-  method: ZipCompressionMethodSchema,
-  crc32: byteOffsetSchema,
-  compressedSize: safeOffsetSchema,
-  uncompressedSize: safeOffsetSchema,
-  isDirectory: Schema.Boolean,
-});
-export const XlsxCellValue = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("blank") }),
-  Schema.Struct({ kind: Schema.Literal("bool"), value: Schema.Boolean }),
-  Schema.Struct({
-    kind: Schema.Literals(["date", "error", "number", "text"]),
-    value: Schema.String,
-  }),
-]);
-const writeCell = Schema.Struct({
-  column: byteOffsetSchema,
-  formula: Schema.optional(Schema.String),
-  value: XlsxCellValue,
-});
-const xlsxCell = Schema.Struct({ ...writeCell.fields, reference: Schema.String });
-export const XlsxWriteWorkbook = Schema.Struct({
-  sheets: Schema.Array(
-    Schema.Struct({
-      name: Schema.String,
-      rows: Schema.Array(
-        Schema.Struct({ rowNumber: byteOffsetSchema, cells: Schema.Array(writeCell) }),
-      ),
-      mergedRanges: Schema.optional(Schema.Array(Schema.Struct({ reference: Schema.String }))),
-    }),
-  ),
-});
-const mergedRange = Schema.Struct({
-  reference: Schema.String,
-  startCol: byteOffsetSchema,
-  startRow: byteOffsetSchema,
-  endCol: byteOffsetSchema,
-  endRow: byteOffsetSchema,
-});
-export const XlsxWorkbook = Schema.Struct({
-  truncated: Schema.Boolean,
-  sheets: Schema.Array(
-    Schema.Struct({
-      name: Schema.String,
-      truncated: Schema.Boolean,
-      rows: Schema.Array(
-        Schema.Struct({ rowNumber: byteOffsetSchema, cells: Schema.Array(xlsxCell) }),
-      ),
-      mergedRanges: Schema.Array(mergedRange),
-    }),
-  ),
-  diagnostics: Schema.Array(
-    Schema.Struct({
-      code: Schema.Literals(["missingWorksheetPart", "sharedStringOutOfBounds", "truncatedPart"]),
-      detail: Schema.String,
-      sheet: Schema.optional(Schema.String),
-      cellRef: Schema.optional(Schema.String),
-    }),
-  ),
-});
-const hyperlinks = Schema.Array(Schema.Struct({ text: Schema.String, url: Schema.String }));
-const richText = { text: Schema.String, hyperlinks };
-const tableCell = Schema.Struct({
-  ...richText,
-  colIndex: byteOffsetSchema,
-  colSpan: byteOffsetSchema,
-  rowSpan: byteOffsetSchema,
-});
-export const DocxDocument = Schema.Struct({
-  truncated: Schema.Boolean,
-  hyperlinks,
-  blocks: Schema.Array(
-    Schema.Union([
-      Schema.Struct({
-        kind: Schema.Literal("paragraph"),
-        ...richText,
-        style: Schema.optional(Schema.String),
-      }),
-      Schema.Struct({ kind: Schema.Literal("heading"), ...richText, level: byteOffsetSchema }),
-      Schema.Struct({
-        kind: Schema.Literal("listItem"),
-        ...richText,
-        level: byteOffsetSchema,
-        ordered: Schema.Boolean,
-      }),
-      Schema.Struct({
-        kind: Schema.Literal("table"),
-        rows: Schema.Array(Schema.Struct({ cells: Schema.Array(tableCell) })),
-      }),
-    ]),
-  ),
-  diagnostics: Schema.Array(Schema.Struct({ code: Schema.Literal("truncatedPart") })),
-});
-export const RtfLimits = Schema.Struct({ maxBytes: limit, maxDepth: limit });
-export const RtfDocument = Schema.Struct({
-  codepage: byteOffsetSchema,
-  text: Schema.String,
-  paragraphs: strings,
-  diagnostics: Schema.Array(
-    Schema.Struct({ code: Schema.Literal("unsupportedCodepage"), codepage: byteOffsetSchema }),
-  ),
-});
 
 const optionalText = (reader: PayloadReader) => (reader.u32() === 0 ? undefined : reader.text());
 const readStrings = (reader: PayloadReader) => reader.list(4, () => reader.text());
@@ -537,9 +411,9 @@ const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
       rows: ReadonlyArray<ReadonlyArray<string>>,
       options: typeof CsvWriteOptions.Type = {},
     ) {
-      const input = yield* Schema.decodeUnknownEffect(Schema.Array(strings))(rows).pipe(
-        Effect.mapError(invalidOptions),
-      );
+      const input = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Array(Schema.String)))(
+        rows,
+      ).pipe(Effect.mapError(invalidOptions));
       const { format } = yield* Schema.decodeUnknownEffect(CsvWriteOptions)(options).pipe(
         Effect.mapError(invalidOptions),
       );
