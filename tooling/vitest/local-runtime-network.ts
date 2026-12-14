@@ -21,6 +21,13 @@ const answered = <A>(operation: string, send: () => Promise<A>) =>
     }),
   );
 
+const syncFrames = (page: Page) =>
+  Effect.forEach(
+    page.frames(),
+    (frame) => answered("frame sync", () => frame.evaluate(() => undefined).catch(() => undefined)),
+    { discard: true },
+  );
+
 const block = (page: Page) =>
   Effect.gen(function* () {
     if (blocks.has(page)) return;
@@ -35,9 +42,13 @@ const block = (page: Page) =>
     yield* answered("Network.setCacheDisabled", () =>
       session.send("Network.setCacheDisabled", { cacheDisabled: true }),
     );
+    yield* answered("Network.setBlockedURLs(block)", () =>
+      session.send("Network.setBlockedURLs", { urls: ["http://*", "https://*"] }),
+    );
     yield* answered("Fetch.enable", () =>
       session.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }),
     );
+    yield* syncFrames(page);
   });
 
 const unblock = (page: Page) =>
@@ -45,7 +56,12 @@ const unblock = (page: Page) =>
     const session = blocks.get(page);
     if (session === undefined) return;
     blocks.delete(page);
+    yield* answered("Network.setBlockedURLs(unblock)", () =>
+      session.send("Network.setBlockedURLs", { urls: [] }).catch(() => undefined),
+    );
+    yield* answered("Fetch.disable", () => session.send("Fetch.disable").catch(() => undefined));
     yield* answered("CDP session detach", () => session.detach());
+    yield* syncFrames(page);
   });
 
 export const blockLocalRuntimeNetwork = defineBrowserCommand(({ page }, blocked: boolean) =>

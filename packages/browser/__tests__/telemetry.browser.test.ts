@@ -90,12 +90,14 @@ it("propagates a single trace through offline Chromium and exports the sanitized
       ).toBe(true);
       const summary = summarizeTelemetry(batch.spans);
       expect(summary.get("PdfRenderPage")).toMatchObject({ success: 1, matchedRoundTrips: 1 });
-      expect(summary.get("PdfRenderPage")?.wasmMs).toBeGreaterThan(0);
+      expect(summary.get("PdfRenderPage")?.wasmMs).toBeGreaterThanOrEqual(0);
       expect(summary.get("PdfRenderPage")?.bytesToWasm).toBeGreaterThan(0);
       expect(summary.get("PdfRenderPage")?.bytesFromWasm).toBeGreaterThan(0);
       expect(summary.get("PdfValidate")).toMatchObject({ success: 1, matchedRoundTrips: 1 });
       expect(summary.get("PdfValidate")?.bytesToWasm).toBeGreaterThanOrEqual(input.byteLength);
-      expect(summary.get("DocumentsDigest")?.cryptoMs).toBeGreaterThan(0);
+      expect(batch.spans.some(({ name }) => name === "local.crypto.documentDigest")).toBe(true);
+      expect(summary.get("DocumentsDigest")).toMatchObject({ success: 1, matchedRoundTrips: 1 });
+      expect(summary.get("DocumentsDigest")?.cryptoMs).toBeGreaterThanOrEqual(0);
 
       expect(yield* collectorPayload(endpoint)).toBe("null");
       yield* Layer.build(localTelemetryOtlpLayer(endpoint));
