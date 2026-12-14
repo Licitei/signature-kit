@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect";
+import { Context, Duration, Effect, Exit, Layer } from "effect";
 
 import { PdfCoreLoader, SigningPdfCore } from "./pdf-signing-core.js";
 import type { PdfCoreError } from "./config.js";
@@ -22,8 +22,9 @@ export const workerModuleLoaderLayer = (
     Effect.gen(function* () {
       const tools = yield* backgroundLoader(pdfCoreBrowserModule);
       const signing = signingHelpers
-        ? yield* Effect.cached(
+        ? yield* Effect.cachedWithTTL(
             signingPdfCoreBrowserModule.pipe(Effect.catchTag("PdfCoreError", () => tools)),
+            (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
           )
         : tools;
       const core = yield* makeLazyPdfCore(tools);
