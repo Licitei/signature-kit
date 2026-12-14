@@ -1,3 +1,37 @@
+## @signature-kit/engine@2.0.0-rc.3 (rc)
+
+### External signers, detached CMS and ICP-Brasil PDF profiles
+
+- Sign arbitrary bytes with an A1 or external RSA or ECDSA signer through `@signature-kit/engine/cades`. Verify detached signatures, chains and RFC 3161 timestamps.
+- Use the same signer for PDF preparation and confirmation. Build timestamped, long-term and archival revisions through `@signature-kit/engine/icp-brasil`.
+- Validation reports distinguish observed structure from verified evidence. Inconclusive OCSP responses allow CRL fallback. Incomplete TSA evidence and indeterminate reports no longer receive a legal classification.
+
+### PDF previews, local tools and book layout
+
+Page rendering reports image substitutions, truncation and unsupported features. Page transforms retain attached files. Merging and rewriting signed PDFs require explicit permission to invalidate signatures.
+
+The browser client advertises available tools and supports page reading, merging, redaction, sanitization, decryption and size targets. The viewer adds selectable text, search highlights and links. Vision supports SKVM v2 bilinear addition and identifies JavaScript inference separately.
+
+Load precompiled codec, parser and composition modules on edge runtimes. Book pages support mirrored margins, alternating headers and running chapter titles.
+
+### Markdown, PDF/A-3b and the ASCII letterhead
+
+- `@signature-kit/engine/markdown` supports a subset of CommonMark and GitHub Flavored Markdown with no third-party runtime dependencies beyond `effect`. `parseMarkdown` returns a Schema-backed `MarkdownDocument` with ATX and setext headings, paragraphs, soft and hard breaks, emphasis, strong, strikethrough, code spans, links, reference links, images, autolinks, escapes, decimal and hexadecimal character references, 20 named entities (including `&amp;`, `&nbsp;` and `&copy;`), nested ordered, unordered and task lists, nested blockquotes, fenced and indented code, pipe tables with column alignment, thematic breaks, inline `$TeX$`, display `$$TeX$$` and ` ```mermaid ` diagrams.
+- `markdownNodes(source, { images })` compiles Markdown into text, heading bookmarks, lists, tables, rules, images, `MathFormula` and `Diagram`. Images come from `data:` URIs or from `options.images`. A missing or unsupported image fails with `ComposeError` `unsupportedImage`. Only `https:`, `http:`, `mailto:`, `tel:` and `#anchor` targets become PDF links.
+- `ComposeOptions.conformance: "pdfa-3b"` writes PDF/A-3b output on the full engine with an sRGB ICC v2 output intent, an uncompressed XMP packet whose `pdfaid`, Dublin Core, `pdf` and `xmp` fields match the document information dictionary, a trailer `/ID`, link annotations with the print flag, appearance streams on empty signature fields, and a catalog `/AF` array that lists every embedded file.
+- `ComposeAttachment.relationship` sets `/AFRelationship` (`Source`, `Data`, `Alternative`, `Supplement` or `Unspecified`). The default is `Supplement`. Use `Data` or `Alternative` to embed the NF-e, NFS-e or DANFE XML next to its printed copy. Under PDF/A-3b, attachments without `modifiedAt` use the document creation date or the Unix epoch when both dates are absent.
+- `ascii` letterhead draws the brand name with monospaced characters between registration marks, with character fields that grow denser toward the top and bottom edges. It uses the `Glyphs` and `RegistrationMarks` primitives, so no WASM is added.
+
+### Local document extraction and spreadsheet export
+
+Write CSV and XLSX files, read Excel serial dates, scan XML and list or read individual ZIP entries with the standalone parser module. Extract text from PDF, DOCX, XLSX, CSV, RTF, XML, plain text and Markdown. Scan the resulting text for Brazilian personal data with masked previews and character offsets.
+
+### Vector patterns, letterheads and signature stamps
+
+Compose drawings with `RegistrationMarks`, `LineGrid`, `RadialTicks` and `Rosette`. Continuous `PixelGrid` runs now place the last dot or square at the correct cell center.
+
+The classic, corner, formal and top-band letterheads gain new headers and footers. Signature stamps distinguish names, roles and metadata, and small rubrics retain the artwork of their preset. The new vector patterns use the existing composition engine.
+
 ## @signature-kit/engine@2.0.0-rc.2 (rc)
 
 ### PDF components use built-in Effect UI

@@ -1,24 +1,34 @@
 core:changelogs:
-  - content: "---\npackages:\n  \"@signature-kit/engine\":\n    type: patch\n---\n\n## PDF components use built-in Effect UI\n\n`pdf-ui`, `pdf-stamps`, `pdf-letterheads`, `pdf-models` and `pdf-validation-report` now use `effect/ui` from Effect 4.2.1. The engine needs no separate UI peer dependency.\n"
-    filename: native-effect-ui.md
+  - content: "---\npackages:\n  \"@signature-kit/engine\":\n    type: minor\n  \"@signature-kit/browser\":\n    type: minor\n---\n\n## PDF previews, local tools and book layout\n\nPage rendering reports image substitutions, truncation and unsupported features. Page transforms retain attached files. Merging and rewriting signed PDFs require explicit permission to invalidate signatures.\n\nThe browser client advertises available tools and supports page reading, merging, redaction, sanitization, decryption and size targets. The viewer adds selectable text, search highlights and links. Vision supports SKVM v2 bilinear addition and identifies JavaScript inference separately.\n\nLoad precompiled codec, parser and composition modules on edge runtimes. Book pages support mirrored margins, alternating headers and running chapter titles.\n"
+    filename: fidelity-viewer-edge-book.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@signature-kit/engine\":\n    type: minor\n---\n\n## Standalone document parsers and raw A1 signatures\n\n- Use `@signature-kit/engine/wasm/parsers` with `parsers.wasm` to read CSV, XLSX, DOCX and RTF and to create or extract ZIP archives without loading the PDF engine.\n- Use `@signature-kit/engine/a1-raw` to sign and verify bytes with an A1 certificate or an extracted PKCS#8 bundle. RSA supports legacy SHA-1 for XML-DSig integrations. PAdES retains its SHA-2 policy.\n"
-    filename: parsers-wasm-and-a1-raw.md
+  - content: "---\npackages:\n  \"@signature-kit/engine\":\n    type: minor\n---\n\n## External signers, detached CMS and ICP-Brasil PDF profiles\n\n- Sign arbitrary bytes with an A1 or external RSA or ECDSA signer through `@signature-kit/engine/cades`. Verify detached signatures, chains and RFC 3161 timestamps.\n- Use the same signer for PDF preparation and confirmation. Build timestamped, long-term and archival revisions through `@signature-kit/engine/icp-brasil`.\n- Validation reports distinguish observed structure from verified evidence. Inconclusive OCSP responses allow CRL fallback. Incomplete TSA evidence and indeterminate reports no longer receive a legal classification.\n"
+    filename: external-signer-and-cades.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@signature-kit/engine\":\n    type: minor\n---\n\n## PDF editorial layout, formulas and diagrams\n\n- Compose selectable TeX formulas and Mermaid diagrams with `MathFormula`, `Diagram`, `h.math.source(...)` and `h.diagram.source(...)`. These blocks load the art engine on demand.\n- Set `breakBefore` to `odd` or `even` on flow blocks, control `widows`, `orphans` and `hangingPunctuation`, and insert `h.softBreak` in text. Duplicate page bands now fail with a composition error.\n- Letterheads accept a `displayName` for the heading and retain the full legal name in the footer. Art letterheads keep their coverage limit when only a print edge is specified.\n- Stamps support alphanumeric CNPJ identifiers, improve contrast and adapt handwriting to short fields. The ICP-Brasil badge now uses São Paulo time. QR codes include four white modules on each side.\n- Proposals round unit prices to cents before multiplying quantities and round each line before summing. Signature rows and validation findings can continue on another page.\n"
-    filename: pdf-editorial-polish.md
+  - content: "---\npackages:\n  \"@signature-kit/engine\":\n    type: minor\n---\n\n## Markdown, PDF/A-3b and the ASCII letterhead\n\n- `@signature-kit/engine/markdown` supports a subset of CommonMark and GitHub Flavored Markdown with no third-party runtime dependencies beyond `effect`. `parseMarkdown` returns a Schema-backed `MarkdownDocument` with ATX and setext headings, paragraphs, soft and hard breaks, emphasis, strong, strikethrough, code spans, links, reference links, images, autolinks, escapes, decimal and hexadecimal character references, 20 named entities (including `&amp;`, `&nbsp;` and `&copy;`), nested ordered, unordered and task lists, nested blockquotes, fenced and indented code, pipe tables with column alignment, thematic breaks, inline `$TeX$`, display `$$TeX$$` and ```` ```mermaid ```` diagrams.\n- `markdownNodes(source, { images })` compiles Markdown into text, heading bookmarks, lists, tables, rules, images, `MathFormula` and `Diagram`. Images come from `data:` URIs or from `options.images`. A missing or unsupported image fails with `ComposeError` `unsupportedImage`. Only `https:`, `http:`, `mailto:`, `tel:` and `#anchor` targets become PDF links.\n- `ComposeOptions.conformance: \"pdfa-3b\"` writes PDF/A-3b output on the full engine with an sRGB ICC v2 output intent, an uncompressed XMP packet whose `pdfaid`, Dublin Core, `pdf` and `xmp` fields match the document information dictionary, a trailer `/ID`, link annotations with the print flag, appearance streams on empty signature fields, and a catalog `/AF` array that lists every embedded file.\n- `ComposeAttachment.relationship` sets `/AFRelationship` (`Source`, `Data`, `Alternative`, `Supplement` or `Unspecified`). The default is `Supplement`. Use `Data` or `Alternative` to embed the NF-e, NFS-e or DANFE XML next to its printed copy. Under PDF/A-3b, attachments without `modifiedAt` use the document creation date or the Unix epoch when both dates are absent.\n- `ascii` letterhead draws the brand name with monospaced characters between registration marks, with character fields that grow denser toward the top and bottom edges. It uses the `Glyphs` and `RegistrationMarks` primitives, so no WASM is added.\n"
+    filename: markdown-parser-pdfa3b.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@signature-kit/engine\":\n    type: minor\n---\n\n## Local document extraction and spreadsheet export\n\nWrite CSV and XLSX files, read Excel serial dates, scan XML and list or read individual ZIP entries with the standalone parser module. Extract text from PDF, DOCX, XLSX, CSV, RTF, XML, plain text and Markdown. Scan the resulting text for Brazilian personal data with masked previews and character offsets.\n"
+    filename: parsers-write-dates-formal.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@signature-kit/engine\":\n    type: minor\n---\n\n## Vector patterns, letterheads and signature stamps\n\nCompose drawings with `RegistrationMarks`, `LineGrid`, `RadialTicks` and `Rosette`. Continuous `PixelGrid` runs now place the last dot or square at the correct cell center.\n\nThe classic, corner, formal and top-band letterheads gain new headers and footers. Signature stamps distinguish names, roles and metadata, and small rubrics retain the artwork of their preset. The new vector patterns use the existing composition engine.\n"
+    filename: vc-saas-visual-primitives.md
     v: 0.0.0
 core:packages:
   - id: npm:signature-kit
     updated: false
   - id: npm:@signature-kit/docs
     updated: false
-  - id: npm:@signature-kit/browser
-    updated: false
   - changelogIds:
-      - native-effect-ui.md
-      - parsers-wasm-and-a1-raw.md
-      - pdf-editorial-polish.md
+      - fidelity-viewer-edge-book.md
+    id: npm:@signature-kit/browser
+    updated: true
+  - changelogIds:
+      - external-signer-and-cades.md
+      - fidelity-viewer-edge-book.md
+      - markdown-parser-pdfa3b.md
+      - parsers-write-dates-formal.md
+      - vc-saas-visual-primitives.md
     id: npm:@signature-kit/engine
     updated: true
   - id: npm:@tooling/oxc
