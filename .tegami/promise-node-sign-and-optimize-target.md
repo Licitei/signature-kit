@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Node PDF signing, certificate serial numbers and target-size optimization in Promise APIs
