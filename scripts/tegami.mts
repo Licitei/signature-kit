@@ -56,21 +56,26 @@ export const runReleaseCli = async (
     }
   }
   await createCli(project).parseAsync([...argv]);
-  if (command === "version") await syncEngineVersion(project.cwd);
+  if (command === "version") {
+    await syncEngineVersion(project.cwd);
+    await syncPackageVersion(project.cwd, "browser");
+  }
 };
 
-export const syncEngineVersion = async (cwd: string): Promise<void> => {
-  const manifestPath = resolve(cwd, "packages/engine/package.json");
+export const syncEngineVersion = (cwd: string) => syncPackageVersion(cwd, "engine");
+
+const syncPackageVersion = async (cwd: string, name: "engine" | "browser"): Promise<void> => {
+  const manifestPath = resolve(cwd, `packages/${name}/package.json`);
   if (!existsSync(manifestPath)) return;
   const manifest: unknown = JSON.parse(await readFile(manifestPath, "utf8"));
   const version =
     typeof manifest === "object" && manifest !== null && "version" in manifest
       ? manifest.version
       : undefined;
-  if (typeof version !== "string") throw new Error("packages/engine/package.json has no version.");
+  if (typeof version !== "string") throw new Error(`packages/${name}/package.json has no version.`);
   await writeFile(
-    resolve(cwd, "packages/engine/src/version.ts"),
-    `export const ENGINE_VERSION = ${JSON.stringify(version)};\n`,
+    resolve(cwd, `packages/${name}/src/version.ts`),
+    `export const ${name.toUpperCase()}_VERSION = ${JSON.stringify(version)};\n`,
   );
 };
 

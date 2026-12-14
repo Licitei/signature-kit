@@ -2,6 +2,40 @@
 
 Local document revisions and A1 signing sessions for SignatureKit 2.0. The browser client takes a factory for a dedicated module worker. The same engine runs on Node 24+ and in the worker.
 
+## Promise client
+
+```ts
+import LocalWorker from "@signature-kit/browser/worker?worker";
+import { mountPage, openClient } from "@signature-kit/browser/promise";
+
+async function sign(container: HTMLElement, pfx: File, password: string) {
+  await using client = await openClient({
+    createWorker: () => new LocalWorker(),
+    onEvent: (event) => console.info(event.type),
+  });
+  await using certificate = await client.openA1(pfx, password, { validateValidity: true });
+  const { subjectName } = await certificate.details();
+  await using pdf = await client.composeDocument({
+    markdown: "Licitação",
+    signatories: [{ id: "owner", name: subjectName }],
+  });
+  await using page = await mountPage(container, pdf, { pageIndex: 0 });
+  page.search("licitacao", { activeIndex: 0 });
+  await using signed = await pdf.sign({
+    session: certificate,
+    signatoryId: "owner",
+    stamp: "classic",
+  });
+  return await signed.export();
+}
+```
+
+Keep each resource open for its full period of use. All four handles and the mounted page also expose an idempotent `close()`. Pass an `AbortSignal` to `openClient` or `mountPage` to tie their lifetimes to your UI. The signing-only worker supports the signing RPCs and returns an empty tools list. Use the default worker for configurable stamps, composition, the viewer, validation, and file parsers. It loads `parsers.wasm` on the first parser call. Bundle or cache the needed fonts and optional modules before going offline.
+
+`onEvent` receives schema-validated events for operations through the Promise client. It works with the default worker and leaves RPC tracing disabled. Use `client.onEvent(listener)` for an unsubscribe function. The `telemetry` option accepts sampling rates, a per-minute limit, a deduplication window and an application version. Use a release version with no personal identifiers. Event payloads use size buckets and code catalogs. Keep certificate details, search text and error details out of application logs.
+
+## Effect client
+
 ```ts
 import LocalWorker from "@signature-kit/browser/worker?worker";
 import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
@@ -22,11 +56,11 @@ const result = readBack(new Uint8Array([1, 2, 3])).pipe(Effect.provide(runtime))
 
 The client checks the protocol version when the layer starts. Keep the layer open as long as its handles and A1 sessions are needed. Scope closure drains admitted calls within their request deadlines, then terminates the worker. Calls default to a 30-second deadline, configurable with an Effect `Duration`.
 
-`prewarm()` explicitly warms the PDF core and signing helpers before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Idle prewarm is never enabled by default.
+`prewarm()` explicitly warms the PDF core and signing helpers before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Browsers without the idle callback pair use a one-millisecond timer. Idle prewarm is never enabled by default.
 
 The client preserves caller buffers. The worker transport transfers the client-owned snapshots and independent export buffers. Direct calls through `LocalRpcs` transfer ownership of their byte-array backing buffers.
 
-Pass PFX bytes and passwords to `openA1` as `Redacted` values. A successful open returns public certificate metadata. Each open or close invalidates the preceding generation. Private signing keys stay inside the engine as non-extractable WebCrypto keys. The holder classification reads ICP-Brasil OIDs from X.509 Subject Alternative Name otherNames.
+Pass PFX bytes and passwords to `openA1` as `Redacted` values. A successful open returns public certificate metadata. Use `closeA1(generation)` to close only the matching session. An unconditional close invalidates the current generation. Private signing keys stay inside the engine as non-extractable WebCrypto keys. The holder classification reads ICP-Brasil OIDs from X.509 Subject Alternative Name otherNames.
 
 ## Offline PDF viewer
 
@@ -77,8 +111,7 @@ even if the canvas is unavailable. Both return `diagnostics`. Check `truncated`,
 Use `client.readPage({ handle, pageIndex })` to get positioned runs, links and text
 quality diagnostics. Append `textLayer(page, { zoom })`, `highlightLayer(searchPage(page,
 { zoom }, query))` and `linkLayer(page, { zoom }, goToPage)` to a positioned container
-over the canvas. Zoom is in CSS pixels per point. Search is case insensitive within
-each run and estimates character widths from the run bounds. Internal navigation
+over the canvas. Zoom is in CSS pixels per point. Pass the bitmap's effective `rotation` with `zoom` to align overlays. Search ignores case and accents by default, matches across runs and estimates character widths from the run bounds. Use `findPageMatches` to group rectangles by occurrence and `highlightLayer(matches, activeIndex)` to mark the active one. Internal navigation
 uses zero-based page indexes. Only HTTP and HTTPS links open external tabs.
 A raster may have up to 8,192 pixels on an edge and 16,777,216 pixels total.
 `renderTooLarge` lets callers retry at a smaller scale.

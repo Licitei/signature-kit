@@ -38,49 +38,65 @@ export const localTelemetryExportLayer = (
       const telemetry = yield* LocalTelemetry;
       const { interval = Duration.seconds(5), timeout = Duration.seconds(2) } =
         yield* Schema.decodeUnknownEffect(ExportOptionsSchema)(options).pipe(Effect.orDie);
-      const flush = Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const batch = yield* telemetry.drain;
-          if (batch.spans.length === 0 && batch.droppedAttributes === 0 && batch.droppedSpans === 0)
-            return;
+      const flush = (retry: boolean) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const batch = yield* telemetry.drain;
+            if (
+              batch.spans.length === 0 &&
+              batch.droppedAttributes === 0 &&
+              batch.droppedSpans === 0
+            )
+              return;
 
-          yield* restore(
-            Schema.decodeUnknownEffect(TelemetryBatch, { onExcessProperty: "error" })(batch).pipe(
-              Effect.mapError(() => new LocalTelemetryExportError({ code: "rejected" })),
-              Effect.flatMap(({ spans }) =>
-                spans.length === 0 ? Effect.void : exportBatch(spans),
+            yield* restore(
+              Schema.decodeUnknownEffect(TelemetryBatch, { onExcessProperty: "error" })(batch).pipe(
+                Effect.mapError(() => new LocalTelemetryExportError({ code: "rejected" })),
+                Effect.flatMap(({ spans }) =>
+                  spans.length === 0 ? Effect.void : exportBatch(spans),
+                ),
+                Effect.timeoutOrElse({
+                  duration: timeout,
+                  orElse: () => new LocalTelemetryExportError({ code: "timeout" }),
+                }),
+                Effect.retry({
+                  schedule: Schedule.min([
+                    Schedule.spaced(Duration.millis(250)),
+                    Schedule.recurs(1),
+                  ]),
+                  while: ({ code }) => retry && (code === "timeout" || code === "unavailable"),
+                }),
               ),
-              Effect.timeoutOrElse({
-                duration: timeout,
-                orElse: () => new LocalTelemetryExportError({ code: "timeout" }),
+            ).pipe(
+              Effect.onError((cause) => {
+                const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+                return telemetry.restore(
+                  error?.code === "rejected"
+                    ? {
+                        ...batch,
+                        spans: [],
+                        bytes: 0,
+                        droppedSpans: batch.droppedSpans + batch.spans.length,
+                      }
+                    : batch,
+                );
               }),
-              Effect.retry({
-                schedule: Schedule.min([Schedule.spaced(Duration.millis(250)), Schedule.recurs(1)]),
-                while: ({ code }) => code === "timeout" || code === "unavailable",
-              }),
-            ),
-          ).pipe(
-            Effect.onError((cause) => {
-              const error = Option.getOrUndefined(Cause.findErrorOption(cause));
-              return telemetry.restore(
-                error?.code === "rejected"
-                  ? {
-                      ...batch,
-                      spans: [],
-                      bytes: 0,
-                      droppedSpans: batch.droppedSpans + batch.spans.length,
-                    }
-                  : batch,
-              );
-            }),
-          );
-        }),
-      );
+            );
+          }),
+        );
 
+      yield* Effect.addFinalizer(() =>
+        collect.pipe(
+          Effect.andThen(flush(false)),
+          Effect.interruptible,
+          Effect.timeout(timeout),
+          Effect.ignore,
+        ),
+      );
       yield* collect.pipe(
         Effect.timeout(timeout),
         Effect.ignore,
-        Effect.andThen(flush),
+        Effect.andThen(flush(true)),
         Effect.ignore,
         Effect.repeat(Schedule.spaced(interval)),
         Effect.forkScoped,

@@ -161,3 +161,34 @@ it.effect("keeps engine operations independent of timeouts and classified export
     ),
   ),
 );
+
+it.effect(
+  "exports spans completed just before scope closure without waiting for the interval",
+  () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const exported = yield* Deferred.make<void>();
+      const exporter = localTelemetryExportLayer(
+        (spans) =>
+          Effect.gen(function* () {
+            if (
+              spans.some((span) =>
+                span.attributes.some(([key, value]) => key === "byteLength" && value === 23),
+              )
+            )
+              yield* Deferred.succeed(exported, undefined);
+            yield* Deferred.succeed(started, undefined);
+          }),
+        { interval: Duration.minutes(1) },
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* makeSpan(1);
+          yield* Layer.build(exporter);
+          yield* Deferred.await(started);
+          yield* makeSpan(23);
+        }),
+      );
+      expect(yield* Deferred.isDone(exported)).toBe(true);
+    }).pipe(Effect.provide(localTelemetryLayer())),
+);

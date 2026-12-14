@@ -22,6 +22,7 @@ import type {
 import {
   Array as Arr,
   Cache,
+  Clock,
   Context,
   Duration,
   Effect,
@@ -127,7 +128,7 @@ export class A1Sessions extends Context.Service<
   A1Sessions,
   {
     readonly open: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
-    readonly close: () => Effect.Effect<void, LocalError>;
+    readonly close: (generation?: number) => Effect.Effect<void, LocalError>;
     readonly validate: (session: A1SessionBinding) => Effect.Effect<void, LocalError>;
     readonly certificate: (
       session: A1SessionBinding,
@@ -384,15 +385,18 @@ const a1SessionsLayer = (hash: A1Hash) =>
       const state = yield* Ref.make<SessionState | undefined>({ generation: 0 });
       yield* Effect.addFinalizer(() => Ref.set(state, undefined));
 
-      const advance = Ref.updateAndGet(state, (current) =>
-        current === undefined ? current : { generation: current.generation + 1 },
-      ).pipe(
-        Effect.flatMap((next) =>
-          next === undefined
-            ? Effect.fail(new LocalError({ code: "runtimeClosed" }))
-            : Effect.succeed(next.generation),
-        ),
-      );
+      const advance = (expected?: number) =>
+        Ref.updateAndGet(state, (current) =>
+          current === undefined || (expected !== undefined && current.generation !== expected)
+            ? current
+            : { generation: current.generation + 1 },
+        ).pipe(
+          Effect.flatMap((next) =>
+            next === undefined
+              ? Effect.fail(new LocalError({ code: "runtimeClosed" }))
+              : Effect.succeed(next.generation),
+          ),
+        );
 
       const activeSession = Effect.fn(function* (sessionId: string, generation: number) {
         const current = yield* Ref.get(state);
@@ -436,14 +440,21 @@ const a1SessionsLayer = (hash: A1Hash) =>
         );
 
       return A1Sessions.of({
-        open: Effect.fn("local.a1.open")(function* ({ pfx, password }) {
-          const generation = yield* advance;
+        open: Effect.fn("local.a1.open")(function* ({ pfx, password, validateValidity }) {
+          const generation = yield* advance();
           const owned = new Uint8Array(Redacted.value(pfx));
 
           const { certificate, chain, privateKey } = yield* parseA1Pkcs12(owned, password, codecs);
           const { profile, keyKind, sessionHash, key, signatureBytes } = yield* Effect.gen(
             function* () {
               const { profile, keyKind } = yield* a1SessionCertificate(certificate, digest, codecs);
+              if (validateValidity === true) {
+                const now = yield* Clock.currentTimeMillis;
+                if (now > profile.notAfter.getTime())
+                  return yield* new LocalError({ code: "certificateExpired" });
+                if (now < profile.notBefore.getTime())
+                  return yield* new LocalError({ code: "certificateNotYetValid" });
+              }
               const sessionHash = a1KeyHash(keyKind, hash);
               const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind).pipe(
                 importKey,
@@ -480,7 +491,8 @@ const a1SessionsLayer = (hash: A1Hash) =>
           const { brazilian: _brazilian, organization: _organization, ...publicProfile } = profile;
           return { sessionId, generation, profile: publicProfile };
         }),
-        close: () => advance.pipe(Effect.asVoid, Effect.withSpan("local.a1.close")),
+        close: (generation) =>
+          advance(generation).pipe(Effect.asVoid, Effect.withSpan("local.a1.close")),
         validate: ({ sessionId, generation }) =>
           activeSession(sessionId, generation).pipe(Effect.asVoid),
         share: Effect.fn(function* ({ sessionId, generation }) {
@@ -985,8 +997,13 @@ export const pdfEngineLayer = Layer.effectContext(
               );
             if (rendered === undefined) return yield* Effect.die("The PDF core omitted a page.");
 
-            const list = { ...rendered, rotate: rendered.rotate + rotation };
-            return { list, viewport: displayListViewport(list) };
+            const angle = (((rendered.rotate + rotation) % 360) + 360) % 360;
+            const rotate = angle === 90 || angle === 180 || angle === 270 ? angle : 0;
+            const list = { ...rendered, rotate };
+            return {
+              list,
+              viewport: { ...displayListViewport(list), rotation: rotate } satisfies PdfViewport,
+            };
           },
           (effect) => lock(effect).pipe(Effect.withSpan("local.pdf.renderPage")),
         ),

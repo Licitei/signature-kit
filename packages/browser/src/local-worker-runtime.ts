@@ -1,6 +1,14 @@
 import { BrowserKeyValueStore, IndexedDb } from "@effect/platform-browser";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
-import { Effect, Layer, Option, References, Schema } from "effect";
+import { BatchStorage } from "@signature-kit/engine/batch-storage";
+import { Codecs } from "@signature-kit/engine/wasm/codecs";
+import type {
+  ToolMethod,
+  WorkerPrepareOptions,
+  PdfPrepareOptions,
+  RevisionRef,
+} from "@signature-kit/engine/rpc-signing";
+import { Context, Effect, Layer, Option, References, Schema } from "effect";
 import type { Digest } from "effect/crypto";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { Batches, batchesLayer } from "@signature-kit/engine/batches";
@@ -19,7 +27,6 @@ import {
   BatchConfigSchema,
   LocalError,
   SigningRpcs,
-  type ToolMethod,
   LocalTelemetry,
   PROTOCOL_VERSION,
 } from "@signature-kit/engine/rpc-signing";
@@ -34,12 +41,33 @@ import type { SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core
 import { batchDatabase, indexedDbBatchStorageLayer } from "./batch-storage.js";
 import { SigningPoolSizeSchema, signingPoolLayer } from "./signing-pool.js";
 
-const signingHandlersLayer = (capabilities: ReadonlyArray<ToolMethod>) =>
+export class StampResolver extends Context.Service<
+  StampResolver,
+  (
+    revision: RevisionRef,
+    options: WorkerPrepareOptions,
+  ) => Effect.Effect<PdfPrepareOptions, LocalError>
+>()("@signature-kit/browser/StampResolver") {}
+
+const storageSupported = Effect.try({
+  try: () =>
+    typeof indexedDB !== "undefined" &&
+    typeof IDBKeyRange !== "undefined" &&
+    typeof navigator.locks?.request === "function",
+  catch: () => new LocalError({ code: "batchStorageFailed" }),
+}).pipe(Effect.orElseSucceed(() => false));
+
+const signingHandlersLayer = (
+  capabilities: ReadonlyArray<ToolMethod>,
+  options: LocalWorkerOptions,
+) =>
   SigningRpcs.toLayer(
     Effect.gen(function* () {
       const { instanceId } = yield* LocalRuntime;
       const documents = yield* Documents;
       const a1 = yield* A1Sessions;
+      const codecs = yield* Codecs;
+      const resolveStamp = Option.getOrUndefined(yield* Effect.serviceOption(StampResolver));
       const pdf = yield* PdfEngine;
       const signatures = yield* PdfSignatures;
       const batches = yield* Batches;
@@ -52,6 +80,13 @@ const signingHandlersLayer = (capabilities: ReadonlyArray<ToolMethod>) =>
           return {
             instanceId,
             capabilities,
+            offscreenCanvas:
+              capabilities.includes("PdfRenderPage") &&
+              typeof OffscreenCanvas === "function" &&
+              typeof OffscreenCanvas.prototype.transferToImageBitmap === "function",
+            persistence: options.resumeBatches === true && (yield* storageSupported),
+            onlineValidation:
+              capabilities.includes("PdfValidate") && options.validationNetwork === true,
             version: PROTOCOL_VERSION,
             telemetry: telemetry !== undefined,
           };
@@ -69,7 +104,15 @@ const signingHandlersLayer = (capabilities: ReadonlyArray<ToolMethod>) =>
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
         A1Open: a1.open,
-        A1Close: a1.close,
+        A1Close: ({ generation }) => a1.close(generation),
+        A1Details: Effect.fn(function* ({ session }) {
+          const { profile, certificateDer } = yield* a1.certificate(session);
+          const { serialNumber, cpf, cnpj } = yield* codecs
+            .certificate(certificateDer)
+            .pipe(Effect.mapError(() => new LocalError({ code: "invalidPkcs12" })));
+          const { brazilian: _brazilian, ...details } = profile;
+          return { ...details, serialNumber, cpf, cnpj };
+        }),
         PdfSignatureFields: ({ revision }) => signatures.fields(revision),
         PdfAddSignatureFields: ({ revision, fields }) => signatures.addFields(revision, fields),
         PdfPlacementContext: ({ revision, pageIndexes }) =>
@@ -81,7 +124,14 @@ const signingHandlersLayer = (capabilities: ReadonlyArray<ToolMethod>) =>
         PdfAddDocumentTimestamp: ({ revision, token }) =>
           signatures.addDocumentTimestamp(revision, token),
         PdfStampFacts: ({ session }) => signatures.stampFacts(session),
-        PdfPrepare: ({ revision, options }) => signatures.prepare(revision, options),
+        PdfPrepare: Effect.fn(function* ({ revision, options }) {
+          const { appearance } = options;
+          if (appearance.kind !== "stampConfig")
+            return yield* signatures.prepare(revision, { ...options, appearance });
+          if (resolveStamp === undefined)
+            return yield* new LocalError({ code: "operationUnavailable" });
+          return yield* signatures.prepare(revision, yield* resolveStamp(revision, options));
+        }),
         PdfConfirm: ({ preparationId }) => signatures.confirm(preparationId),
         PdfRelease: ({ preparationId }) => signatures.release(preparationId),
         BatchPrepare: batches.prepare,
@@ -101,12 +151,43 @@ const signingHandlersLayer = (capabilities: ReadonlyArray<ToolMethod>) =>
 
 const indexedDbWorkerLayer = Layer.effect(
   IndexedDb.IndexedDb,
-  Effect.sync(() => IndexedDb.make({ indexedDB, IDBKeyRange })),
+  Effect.try({
+    try: () => IndexedDb.make({ indexedDB, IDBKeyRange }),
+    catch: () => new LocalError({ code: "batchStorageFailed" }),
+  }),
 );
 
-const resumeLayer = indexedDbBatchStorageLayer.pipe(
+const storageLayer = indexedDbBatchStorageLayer.pipe(
   Layer.provide(BrowserKeyValueStore.layerIndexedDb({ database: batchDatabase })),
   Layer.provide(indexedDbWorkerLayer),
+);
+
+const resumeLayer = Layer.effect(
+  BatchStorage,
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const load = yield* Effect.cached(
+      Effect.gen(function* () {
+        if (!(yield* storageSupported))
+          return yield* new LocalError({ code: "batchStorageFailed" });
+        const context = yield* Layer.buildWithScope(storageLayer, scope).pipe(
+          Effect.mapError(() => new LocalError({ code: "batchStorageFailed" })),
+        );
+        return Context.get(context, BatchStorage);
+      }),
+    );
+    return BatchStorage.of({
+      lock: (id) => Effect.flatMap(load, (storage) => storage.lock(id)),
+      readPlan: (id) => Effect.flatMap(load, (storage) => storage.readPlan(id)),
+      writePlan: (id, plan) => Effect.flatMap(load, (storage) => storage.writePlan(id, plan)),
+      readItem: (id, itemId) => Effect.flatMap(load, (storage) => storage.readItem(id, itemId)),
+      writeItem: (id, item) => Effect.flatMap(load, (storage) => storage.writeItem(id, item)),
+      readOutput: (id, itemId) => Effect.flatMap(load, (storage) => storage.readOutput(id, itemId)),
+      writeOutput: (id, itemId, bytes) =>
+        Effect.flatMap(load, (storage) => storage.writeOutput(id, itemId, bytes)),
+      delete: (id) => Effect.flatMap(load, (storage) => storage.delete(id)),
+    });
+  }),
 );
 
 export const LocalWorkerOptionsSchema = Schema.Struct({
@@ -135,7 +216,11 @@ export const localWorkerRuntime = <E, R, Services, Caches>(
   server: Layer.Layer<never, E, R>,
   options: LocalWorkerOptions,
   moduleLoader: Layer.Layer<SigningPdfCore | SigningModuleLoader | Services>,
-  documentCaches: Layer.Layer<Caches, never, Documents | Digest.Digest>,
+  documentCaches: Layer.Layer<
+    Caches,
+    never,
+    Documents | Digest.Digest | Services | PdfSignatures | ComposeRuntime
+  >,
   capabilities: ReadonlyArray<ToolMethod> = [],
   composeLayer: Layer.Layer<
     ComposeRuntime,
@@ -161,7 +246,7 @@ export const localWorkerRuntime = <E, R, Services, Caches>(
         );
   return Layer.launch(
     server.pipe(
-      Layer.provide(signingHandlersLayer(capabilities)),
+      Layer.provide(signingHandlersLayer(capabilities, options)),
       Layer.provide(documentCaches),
       Layer.provide(batchesLayer(batchConfig)),
       Layer.provide(options.resumeBatches === true ? resumeLayer : Layer.empty),

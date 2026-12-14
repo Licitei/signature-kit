@@ -7,17 +7,11 @@ import {
   PdfCoreErrorCodeValue,
   PdfCoreOperationValue,
   PdfCoreSchemaNameValue,
-} from "@signature-kit/engine/wasm/config";
-import {
   PDF_CORE_DEFAULT_PAGE_IMAGE_TYPE,
   PdfCorePaintOptionsSchema,
-} from "@signature-kit/engine/wasm/tool-schemas";
-import type {
-  PdfCoreDisplayList,
-  PdfCorePaintOptions,
-} from "@signature-kit/engine/wasm/tool-schemas";
-import { displayListViewport } from "@signature-kit/engine/wasm/display-list";
-import type { Matrix } from "@signature-kit/engine/wasm/display-list";
+  displayListViewport,
+} from "@signature-kit/engine/rpc";
+import type { PdfCoreDisplayList, PdfCorePaintOptions, Matrix } from "@signature-kit/engine/rpc";
 
 export type PdfCoreCanvasContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type PdfCoreImageSource = ImageBitmap | OffscreenCanvas;

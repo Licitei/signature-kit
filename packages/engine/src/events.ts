@@ -4,7 +4,7 @@ import { CmsErrorCodeSchema } from "./cms/config.js";
 import { ComposeErrorCode } from "./composition/config.js";
 import { Conformance } from "./composition/schemas.js";
 import { CryptoErrorCodeSchema } from "./crypto/config.js";
-import { LetterheadDesign } from "./pdf-letterheads.js";
+import { LetterheadDesign } from "./letterheads.js";
 import { BatchState, LocalErrorCode, PdfPreparationPolicy } from "./rpc-signing.js";
 import { StampPreset } from "./stamp.js";
 import { PdfLtvLevel } from "./validation/config.js";
@@ -244,6 +244,9 @@ export const SignatureKitEventSchema = Schema.Union([
   Schema.Struct({
     ...base,
     type: Schema.Literal("pdf.rendered"),
+    unsupportedFeatures: Schema.optional(
+      Schema.Array(UnsupportedFeatureCode).check(Schema.isMaxLength(32)),
+    ),
     durationMs: Milliseconds,
     pageBucket: PageBucket,
     byteBucket: Schema.optional(ByteBucket),

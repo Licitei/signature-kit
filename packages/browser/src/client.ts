@@ -60,7 +60,16 @@ import type {
   PdfOptimizeToTargetInput,
   PdfOptimizeToTargetResult,
   PdfPreparation,
-  PdfPrepareOptions,
+  WorkerPrepareOptions,
+  A1Details,
+  OperationalCapabilities,
+  PdfComposeDocumentInput,
+  PdfRubricFields,
+  ValidationReportPdfOptions,
+  ParsersService,
+  ParsersError,
+  ExtractTextOptions,
+  ExtractedText,
   PdfReceipt,
   PdfSignatureFields,
   PlacementContext,
@@ -78,126 +87,151 @@ import type {
   ZipLimits,
 } from "@signature-kit/engine/rpc";
 
+type ParserMethods = {
+  readonly [K in keyof ParsersService]: (
+    ...args: Parameters<ParsersService[K]>
+  ) => Effect.Effect<Effect.Success<ReturnType<ParsersService[K]>>, LocalError | ParsersError>;
+};
+
 export class LocalClient extends Context.Service<
   LocalClient,
-  {
-    readonly instanceId: InstanceId;
-    readonly capabilities: ReadonlyArray<ToolMethod>;
-    readonly readPage: (input: PdfReadPageInput) => Effect.Effect<PdfReadPageResult, LocalError>;
-    readonly mergePdfs: (
-      sources: PdfMergeInput["sources"],
-      options?: PdfMergeInput["options"],
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly redactPdf: (
-      revision: RevisionRef,
-      request: PdfRedactInput["request"],
-    ) => Effect.Effect<PdfRedactResult, LocalError>;
-    readonly sanitizePdf: (
-      revision: RevisionRef,
-      options?: PdfSanitizeInput["options"],
-    ) => Effect.Effect<PdfSanitizeResult, LocalError>;
-    readonly decryptPdf: (
-      revision: RevisionRef,
-      password: PdfDecryptInput["password"],
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly optimizePdfToTarget: (
-      revision: RevisionRef,
-      targetMaxBytes: number,
-      options?: PdfOptimizeToTargetInput["options"],
-    ) => Effect.Effect<PdfOptimizeToTargetResult, LocalError>;
-    readonly prewarm: () => Effect.Effect<void, LocalError>;
-    readonly openDocument: (
-      bytes: Uint8Array,
-      options?: DocumentOpenOptions,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly documentDigest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
-    readonly exportDocument: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
-    readonly exportZip: (
-      entries: ReadonlyArray<ZipExportEntry>,
-      options?: DocumentsExportZipOptions,
-    ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
-    readonly extractZip: (
-      bytes: Uint8Array,
-      limits?: ZipLimits,
-    ) => Effect.Effect<ReadonlyArray<ZipExtractedEntry>, LocalError>;
-    readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
-    readonly composePdf: (input: PdfComposeInput) => Effect.Effect<RevisionRef, LocalError>;
-    readonly inspectPdf: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
-    readonly optimizePdf: (
-      revision: RevisionRef,
-      options?: PdfOptimizeInput["options"],
-    ) => Effect.Effect<PdfOptimizeResult, LocalError>;
-    readonly transformPdf: (
-      revision: RevisionRef,
-      steps: PdfTransformInput["steps"],
-      options?: PdfTransformInput["options"],
-    ) => Effect.Effect<PdfTransformResult, LocalError>;
-    readonly splitPdf: (
-      revision: RevisionRef,
-      plan: PdfSplitInput["plan"],
-      options?: PdfSplitInput["options"],
-    ) => Effect.Effect<PdfSplitResult, LocalError>;
-    readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
-    readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
-    readonly collectTelemetry: () => Effect.Effect<void, LocalError>;
-    readonly closeA1: () => Effect.Effect<void, LocalError>;
-    readonly pdfSignatureFields: (
-      revision: RevisionRef,
-    ) => Effect.Effect<PdfSignatureFields, LocalError>;
-    readonly pdfStampFacts: (session: A1SessionBinding) => Effect.Effect<StampFacts, LocalError>;
-    readonly addPdfSignatureFields: (
-      revision: RevisionRef,
-      fields: PdfNewSignatureFields,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly pdfPlacementContext: (
-      revision: RevisionRef,
-      pageIndexes?: ReadonlyArray<number>,
-    ) => Effect.Effect<PlacementContext, LocalError>;
-    readonly addPdfValidationData: (
-      revision: RevisionRef,
-      evidence: PdfValidationData,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly preparePdfDocumentTimestamp: (
-      revision: RevisionRef,
-    ) => Effect.Effect<Uint8Array, LocalError>;
-    readonly addPdfDocumentTimestamp: (
-      revision: RevisionRef,
-      token: Uint8Array,
-    ) => Effect.Effect<RevisionRef, LocalError>;
-    readonly comparePdf: (
-      sent: RevisionRef,
-      returned: RevisionRef,
-      options?: PdfVerifyOptions,
-    ) => Effect.Effect<ComparisonReport, LocalError>;
-    readonly preparePdf: (
-      revision: RevisionRef,
-      options: PdfPrepareOptions,
-    ) => Effect.Effect<PdfPreparation, LocalError>;
-    readonly confirmPdf: (preparationId: PreparationId) => Effect.Effect<PdfReceipt, LocalError>;
-    readonly releasePdf: (preparationId: PreparationId) => Effect.Effect<void, LocalError>;
-    readonly prepareBatch: (input: BatchPrepareInput) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly confirmBatch: (
-      batchId: string,
-      selection: BatchSelection,
-    ) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly cancelBatch: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly retryBatch: (
-      batchId: string,
-      itemIds: BatchItemIds,
-    ) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly batchSnapshot: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly batchEvents: (batchId: string) => Stream.Stream<BatchEvent, LocalError>;
-    readonly releaseBatch: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
-    readonly deleteBatch: (batchId: string) => Effect.Effect<void, LocalError>;
-    readonly verifyPdf: (
-      revision: RevisionRef,
-      options?: PdfVerifyOptions,
-    ) => Effect.Effect<PdfVerificationReport, LocalError>;
-    readonly validatePdf: (
-      revision: RevisionRef,
-      options: ValidationOptions,
-    ) => Effect.Effect<ValidationReport, LocalError | ValidationError>;
-  }
+  OperationalCapabilities &
+    ParserMethods & {
+      readonly extractText: (
+        bytes: Uint8Array,
+        options?: ExtractTextOptions,
+      ) => Effect.Effect<ExtractedText, LocalError | ParsersError>;
+      readonly a1Details: (session: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
+      readonly composeDocument: (
+        input: PdfComposeDocumentInput,
+      ) => Effect.Effect<RevisionRef, LocalError>;
+      readonly validationReportPdf: (
+        report: ValidationReport,
+        options: ValidationReportPdfOptions,
+      ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError | ValidationError>;
+      readonly addPdfRubricFields: (
+        revision: RevisionRef,
+        fields: PdfRubricFields,
+      ) => Effect.Effect<RevisionRef, LocalError>;
+      readonly instanceId: InstanceId;
+      readonly capabilities: ReadonlyArray<ToolMethod>;
+      readonly readPage: (input: PdfReadPageInput) => Effect.Effect<PdfReadPageResult, LocalError>;
+      readonly mergePdfs: (
+        sources: PdfMergeInput["sources"],
+        options?: PdfMergeInput["options"],
+      ) => Effect.Effect<RevisionRef, LocalError>;
+      readonly redactPdf: (
+        revision: RevisionRef,
+        request: PdfRedactInput["request"],
+      ) => Effect.Effect<PdfRedactResult, LocalError>;
+      readonly sanitizePdf: (
+        revision: RevisionRef,
+        options?: PdfSanitizeInput["options"],
+      ) => Effect.Effect<PdfSanitizeResult, LocalError>;
+      readonly decryptPdf: (
+        revision: RevisionRef,
+        password: PdfDecryptInput["password"],
+      ) => Effect.Effect<RevisionRef, LocalError>;
+      readonly optimizePdfToTarget: (
+        revision: RevisionRef,
+        targetMaxBytes: number,
+        options?: PdfOptimizeToTargetInput["options"],
+      ) => Effect.Effect<PdfOptimizeToTargetResult, LocalError>;
+      readonly prewarm: () => Effect.Effect<void, LocalError>;
+      readonly openDocument: (
+        bytes: Uint8Array,
+        options?: DocumentOpenOptions,
+      ) => Effect.Effect<RevisionRef, LocalError>;
+      readonly documentDigest: (revision: RevisionRef) => Effect.Effect<string, LocalError>;
+      readonly exportDocument: (
+        handle: Handle,
+      ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+      readonly exportZip: (
+        entries: ReadonlyArray<ZipExportEntry>,
+        options?: DocumentsExportZipOptions,
+      ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
+      readonly extractZip: (
+        bytes: Uint8Array,
+        limits?: ZipLimits,
+      ) => Effect.Effect<ReadonlyArray<ZipExtractedEntry>, LocalError>;
+      readonly releaseDocument: (handle: Handle) => Effect.Effect<void, LocalError>;
+      readonly composePdf: (input: PdfComposeInput) => Effect.Effect<RevisionRef, LocalError>;
+      readonly inspectPdf: (handle: Handle) => Effect.Effect<PdfInspection, LocalError>;
+      readonly optimizePdf: (
+        revision: RevisionRef,
+        options?: PdfOptimizeInput["options"],
+      ) => Effect.Effect<PdfOptimizeResult, LocalError>;
+      readonly transformPdf: (
+        revision: RevisionRef,
+        steps: PdfTransformInput["steps"],
+        options?: PdfTransformInput["options"],
+      ) => Effect.Effect<PdfTransformResult, LocalError>;
+      readonly splitPdf: (
+        revision: RevisionRef,
+        plan: PdfSplitInput["plan"],
+        options?: PdfSplitInput["options"],
+      ) => Effect.Effect<PdfSplitResult, LocalError>;
+      readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
+      readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
+      readonly collectTelemetry: () => Effect.Effect<void, LocalError>;
+      readonly closeA1: (generation?: number) => Effect.Effect<void, LocalError>;
+      readonly pdfSignatureFields: (
+        revision: RevisionRef,
+      ) => Effect.Effect<PdfSignatureFields, LocalError>;
+      readonly pdfStampFacts: (session: A1SessionBinding) => Effect.Effect<StampFacts, LocalError>;
+      readonly addPdfSignatureFields: (
+        revision: RevisionRef,
+        fields: PdfNewSignatureFields,
+      ) => Effect.Effect<RevisionRef, LocalError>;
+      readonly pdfPlacementContext: (
+        revision: RevisionRef,
+        pageIndexes?: ReadonlyArray<number>,
+      ) => Effect.Effect<PlacementContext, LocalError>;
+      readonly addPdfValidationData: (
+        revision: RevisionRef,
+        evidence: PdfValidationData,
+      ) => Effect.Effect<RevisionRef, LocalError>;
+      readonly preparePdfDocumentTimestamp: (
+        revision: RevisionRef,
+      ) => Effect.Effect<Uint8Array, LocalError>;
+      readonly addPdfDocumentTimestamp: (
+        revision: RevisionRef,
+        token: Uint8Array,
+      ) => Effect.Effect<RevisionRef, LocalError>;
+      readonly comparePdf: (
+        sent: RevisionRef,
+        returned: RevisionRef,
+        options?: PdfVerifyOptions,
+      ) => Effect.Effect<ComparisonReport, LocalError>;
+      readonly preparePdf: (
+        revision: RevisionRef,
+        options: WorkerPrepareOptions,
+      ) => Effect.Effect<PdfPreparation, LocalError>;
+      readonly confirmPdf: (preparationId: PreparationId) => Effect.Effect<PdfReceipt, LocalError>;
+      readonly releasePdf: (preparationId: PreparationId) => Effect.Effect<void, LocalError>;
+      readonly prepareBatch: (input: BatchPrepareInput) => Effect.Effect<BatchSnapshot, LocalError>;
+      readonly confirmBatch: (
+        batchId: string,
+        selection: BatchSelection,
+      ) => Effect.Effect<BatchSnapshot, LocalError>;
+      readonly cancelBatch: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
+      readonly retryBatch: (
+        batchId: string,
+        itemIds: BatchItemIds,
+      ) => Effect.Effect<BatchSnapshot, LocalError>;
+      readonly batchSnapshot: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
+      readonly batchEvents: (batchId: string) => Stream.Stream<BatchEvent, LocalError>;
+      readonly releaseBatch: (batchId: string) => Effect.Effect<BatchSnapshot, LocalError>;
+      readonly deleteBatch: (batchId: string) => Effect.Effect<void, LocalError>;
+      readonly verifyPdf: (
+        revision: RevisionRef,
+        options?: PdfVerifyOptions,
+      ) => Effect.Effect<PdfVerificationReport, LocalError>;
+      readonly validatePdf: (
+        revision: RevisionRef,
+        options: ValidationOptions,
+      ) => Effect.Effect<ValidationReport, LocalError | ValidationError>;
+    }
 >()("@signature-kit/browser/LocalClient") {}
 
 const LocalClientOptionsSchema = Schema.Struct({
@@ -249,6 +283,9 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             capabilities,
             version,
             telemetry: workerTelemetry,
+            offscreenCanvas,
+            persistence,
+            onlineValidation,
           } = yield* trace(
             deadline(
               rpc
@@ -294,13 +331,24 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
               () => trace(deadline(request())),
               () => settle,
             );
+          const parserCall = <A>(
+            request: () => Effect.Effect<A, LocalError | ParsersError | RpcClientError>,
+          ) => run(() => request().pipe(Effect.catchTag("RpcClientError", rpcUnavailable)));
           const call = <A>(request: () => Effect.Effect<A, LocalError | RpcClientError>) =>
             run(() => request().pipe(Effect.catchTag("RpcClientError", rpcUnavailable)));
 
           if (options.prewarmOnIdle === true) {
-            yield* Effect.callback<void>((resume, signal) => {
-              const id = requestIdleCallback(() => resume(Effect.void));
-              signal.addEventListener("abort", () => cancelIdleCallback(id), { once: true });
+            yield* Effect.callback<void>((resume) => {
+              const ready = () => resume(Effect.void);
+              if (
+                typeof requestIdleCallback === "function" &&
+                typeof cancelIdleCallback === "function"
+              ) {
+                const id = requestIdleCallback(ready);
+                return Effect.sync(() => cancelIdleCallback(id));
+              }
+              const id = setTimeout(ready, 1);
+              return Effect.sync(() => clearTimeout(id));
             }).pipe(
               Effect.andThen(call(() => rpc.Prewarm(undefined))),
               Effect.ignore,
@@ -311,6 +359,36 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
           return LocalClient.of({
             instanceId,
             capabilities,
+            offscreenCanvas,
+            persistence,
+            onlineValidation,
+            composeDocument: (input) => call(() => rpc.PdfComposeDocument(input)),
+            addPdfRubricFields: (revision, fields) =>
+              call(() => rpc.PdfAddRubricFields({ revision, fields })),
+            validationReportPdf: (report, options) =>
+              run(() =>
+                rpc
+                  .PdfValidationReport({ report, options })
+                  .pipe(Effect.catchTag("RpcClientError", rpcUnavailable)),
+              ),
+            parseCsv: (bytes, options) => parserCall(() => rpc.ParserParseCsv({ bytes, options })),
+            writeCsv: (rows, options) => parserCall(() => rpc.ParserWriteCsv({ rows, options })),
+            parseXlsx: (bytes, options) =>
+              parserCall(() => rpc.ParserParseXlsx({ bytes, options })),
+            writeXlsx: (workbook) => parserCall(() => rpc.ParserWriteXlsx({ workbook })),
+            parseDocx: (bytes, options) =>
+              parserCall(() => rpc.ParserParseDocx({ bytes, options })),
+            parseRtf: (bytes, options) => parserCall(() => rpc.ParserParseRtf({ bytes, options })),
+            scanXml: (bytes, options) => parserCall(() => rpc.ParserScanXml({ bytes, options })),
+            zipList: (bytes, options) => parserCall(() => rpc.ParserZipList({ bytes, options })),
+            zipReadEntry: (bytes, name, options) =>
+              parserCall(() => rpc.ParserZipReadEntry({ bytes, name, options })),
+            zipCreate: (entries, options) =>
+              parserCall(() => rpc.ParserZipCreate({ entries, options })),
+            zipExtract: (bytes, options) =>
+              parserCall(() => rpc.ParserZipExtract({ bytes, options })),
+            extractText: (bytes, options) =>
+              parserCall(() => rpc.ParserExtractText({ bytes, options })),
             prewarm: () => call(() => rpc.Prewarm(undefined)),
             openDocument: (bytes, options) =>
               call(() =>
@@ -349,14 +427,16 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             optimizePdfToTarget: (revision, targetMaxBytes, options) =>
               call(() => rpc.PdfOptimizeToTarget({ revision, targetMaxBytes, options })),
             renderPage: (input) => call(() => rpc.PdfRenderPage(input)),
-            openA1: ({ pfx, password }) =>
+            openA1: ({ pfx, password, validateValidity }) =>
               call(() =>
                 rpc.A1Open({
                   pfx: Redacted.make(new Uint8Array(Redacted.value(pfx))),
                   password,
+                  validateValidity,
                 }),
               ),
-            closeA1: () => call(() => rpc.A1Close(undefined)),
+            closeA1: (generation) => call(() => rpc.A1Close({ generation })),
+            a1Details: (session) => call(() => rpc.A1Details({ session })),
             collectTelemetry:
               telemetry === undefined
                 ? () => Effect.void
@@ -389,29 +469,34 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             batchSnapshot: (batchId) => call(() => rpc.BatchSnapshot({ batchId })),
             batchEvents: (batchId) =>
               Stream.unwrap(
-                admit.pipe(
-                  Effect.as(
+                Effect.gen(function* () {
+                  const pull = yield* Stream.toPull(
                     rpc.BatchEvents({ batchId }).pipe(
                       Stream.catchTag("RpcClientError", ({ reason }) =>
                         Stream.fail(
-                          new LocalError({ code: "workerUnavailable", workerReason: reason._tag }),
+                          new LocalError({
+                            code: "workerUnavailable",
+                            workerReason: reason._tag,
+                          }),
                         ),
                       ),
-                      Stream.timeoutOrElse({
-                        duration: options.requestTimeout ?? "30 seconds",
-                        orElse: () =>
-                          Stream.fail(
-                            new LocalError({
-                              code: "workerUnavailable",
-                              workerReason: "requestDeadline",
-                            }),
-                          ),
-                      }),
-                      Stream.interruptWhen(Deferred.await(closingSignal)),
-                      Stream.ensuring(settle),
                     ),
-                  ),
-                ),
+                  );
+                  let first = true;
+                  return Stream.fromPull(
+                    Effect.succeed(
+                      Effect.acquireUseRelease(
+                        admit,
+                        () => {
+                          if (!first) return pull;
+                          first = false;
+                          return deadline(pull);
+                        },
+                        () => settle,
+                      ),
+                    ),
+                  ).pipe(Stream.interruptWhen(Deferred.await(closingSignal)));
+                }),
               ),
             releaseBatch: (batchId) => call(() => rpc.BatchRelease({ batchId })),
             deleteBatch: (batchId) => call(() => rpc.BatchDelete({ batchId })),
