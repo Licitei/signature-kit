@@ -13,7 +13,10 @@ import {
   List,
   listLabel,
   Page,
+  Rect,
+  SignatureField,
   Span,
+  Table,
   Stack,
   Text,
 } from "../../dist/compose.js";
@@ -24,6 +27,7 @@ import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
+import { inkAt, plainText } from "../fixtures/signable.js";
 
 const testLayer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
@@ -71,6 +75,64 @@ it("labels ordered and bulleted list markers", () => {
 });
 
 layer(testLayer)((it) => {
+  it.effect("repeats the header of a rounded bordered table on each page", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const rows = Array.from({ length: 100 }, (_, i) => `item${i}`);
+      const table = Table(
+        [Text("Header")],
+        rows.map((value) => Text(value)),
+        {
+          borderWidth: 0.75,
+          borderRadius: 4,
+          padding: 6,
+        },
+      );
+      const pages = yield* core.text(yield* compose(Document(Page([table]))), {
+        dropRunningHeaders: false,
+      });
+      expect(pages.length).toBeGreaterThan(1);
+      expect(pages.every((page) => page.startsWith("Header"))).toBe(true);
+      expect(pages.join(" ").match(/item\d+/g)).toEqual(rows);
+    }),
+  );
+
+  it.effect("reports the node and heights for an oversized atomic block", () =>
+    Effect.gen(function* () {
+      const page = Page([Rect({ height: 920 })], { size: [500, 750], margins: 20 });
+      expect((yield* Effect.flip(compose(Document(page)))).reason).toMatch(
+        /Shape.*920\.0pt.*710\.0pt/i,
+      );
+    }),
+  );
+
+  it.effect("keeps technical signature names out of page text", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const pdf = yield* compose(
+        Document(
+          Page([
+            Text("Proposta"),
+            SignatureField("signature-proposta"),
+            SignatureField("approval", { placeholder: "Assine aqui" }),
+          ]),
+        ),
+      );
+      expect(yield* core.text(pdf)).toEqual(["Proposta"]);
+      const { fields } = yield* core.signatureFields(pdf);
+      expect(fields.map(({ name }) => name)).toEqual(["approval", "signature-proposta"]);
+      const extracted = yield* plainText(pdf);
+      for (const field of fields) {
+        expect(extracted).not.toContain(field.name);
+        const rect = field.widgets[0]?.rect;
+        if (rect === undefined) return yield* Effect.die("Missing signature widget");
+        const ink = yield* inkAt(pdf, 0, rect);
+        if (field.name === "approval") expect(ink).toBeGreaterThan(0);
+        else expect(ink).toBe(0);
+      }
+    }),
+  );
+
   it.effect("flows list items with markers aligned to their first line", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;

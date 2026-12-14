@@ -577,6 +577,7 @@ const Leaf = Schema.Union([
     ...StyleField,
     kind: Schema.Literal("anchor"),
     field: Schema.Boolean,
+    placeholder: Schema.optional(Printable),
     name: Printable.check(Schema.isPattern(/^[^.]{1,160}$/)),
   }),
   Schema.Struct({

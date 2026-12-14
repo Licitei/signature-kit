@@ -5,7 +5,11 @@ import type { PdfRevision } from "./engine.js";
 import { fromVisible, pageSize, toVisible } from "./placement.js";
 import type { NamedPlacement, PlacementPage } from "./placement.js";
 import { LocalError } from "./rpc-signing.js";
-import type { PdfSignaturePlacementSpec } from "./rpc-signing.js";
+import type {
+  PdfSignaturePlacementSpec,
+  PdfSignatureTextPlacement,
+  PdfSignaturePlacementSize,
+} from "./rpc-signing.js";
 import type {
   PdfCoreBox,
   PdfCoreFindTextPage,
@@ -33,102 +37,50 @@ const unionVisible = (quads: ReadonlyArray<PdfCoreBox>, page: PdfCoreFindTextPag
   );
 };
 
-const positioned = (
+const clampVisible = (
+  page: PdfCoreFindTextPage,
+  size: PdfSignaturePlacementSize,
+  x: number,
+  y: number,
+): PdfCoreBox | undefined => {
+  const { width, height } = pageSize(page);
+  if (
+    size.width > width ||
+    size.height > height ||
+    x >= width ||
+    y >= height ||
+    x + size.width <= 0 ||
+    y + size.height <= 0
+  )
+    return undefined;
+  const left = Math.max(0, Math.min(width - size.width, x));
+  const top = Math.max(0, Math.min(height - size.height, y));
+  return fromVisible(page, [left, top, left + size.width, top + size.height]);
+};
+
+export const positionTextStamp = (
+  page: PdfCoreFindTextPage,
   box: VisibleRect,
-  spec: Extract<PdfSignaturePlacementSpec, { kind: "text" }>,
-): VisibleRect => {
+  spec: PdfSignatureTextPlacement,
+): PdfCoreBox | undefined => {
   const [offsetX, offsetY] = spec.offset ?? [0, 0];
-  const { width, height } = spec.size;
+  const { size } = spec;
+  const x = box[0] + offsetX;
+  const y = box[1] + offsetY;
+  const above = box[1] - offsetY - size.height;
+  const below = box[3] + offsetY;
+  const fits = (top: number) => top >= 0 && top + size.height <= pageSize(page).height;
   return Match.value(spec.position).pipe(
     Match.when("below", () =>
-      visibleRect(
-        box[0] + offsetX,
-        box[3] + offsetY,
-        box[0] + offsetX + width,
-        box[3] + offsetY + height,
-      ),
+      clampVisible(page, size, x, !fits(below) && fits(above) ? above : below),
     ),
     Match.when("above", () =>
-      visibleRect(
-        box[0] + offsetX,
-        box[1] - offsetY - height,
-        box[0] + offsetX + width,
-        box[1] - offsetY,
-      ),
+      clampVisible(page, size, x, !fits(above) && fits(below) ? below : above),
     ),
-    Match.when("right", () =>
-      visibleRect(
-        box[2] + offsetX,
-        box[1] + offsetY,
-        box[2] + offsetX + width,
-        box[1] + offsetY + height,
-      ),
-    ),
-    Match.when("left", () =>
-      visibleRect(
-        box[0] - offsetX - width,
-        box[1] + offsetY,
-        box[0] - offsetX,
-        box[1] + offsetY + height,
-      ),
-    ),
-    Match.when("over", () =>
-      visibleRect(
-        box[0] + offsetX,
-        box[1] + offsetY,
-        box[0] + offsetX + width,
-        box[1] + offsetY + height,
-      ),
-    ),
+    Match.when("right", () => clampVisible(page, size, box[2] + offsetX, y)),
+    Match.when("left", () => clampVisible(page, size, box[0] - offsetX - size.width, y)),
+    Match.when("over", () => clampVisible(page, size, x, y)),
     Match.exhaustive,
-  );
-};
-
-const clampVisible = (
-  rect: VisibleRect,
-  page: PdfCoreFindTextPage,
-): Effect.Effect<VisibleRect, LocalError> => {
-  const { width, height } = pageSize(page);
-  const out = visibleRect(
-    Math.max(0, Math.min(width, rect[0])),
-    Math.max(0, Math.min(height, rect[1])),
-    Math.max(0, Math.min(width, rect[2])),
-    Math.max(0, Math.min(height, rect[3])),
-  );
-  return out[2] - out[0] > 0 && out[3] - out[1] > 0
-    ? Effect.succeed(out)
-    : Effect.fail(new LocalError({ code: "placementRectOutsidePage" }));
-};
-
-const fallbackRect = (
-  searchPage: PdfCoreFindTextPage,
-  fallback: Extract<PdfSignaturePlacementSpec, { kind: "text" }>["fallback"],
-): Effect.Effect<PdfCoreBox, LocalError> => {
-  if (fallback === undefined) return Effect.fail(new LocalError({ code: "placementNoMatch" }));
-  const { width, height } = pageSize(searchPage);
-  const { margin, size } = fallback;
-  const rect = Match.value(fallback.corner).pipe(
-    Match.when("bottomRight", () =>
-      visibleRect(
-        width - margin - size.width,
-        height - margin - size.height,
-        width - margin,
-        height - margin,
-      ),
-    ),
-    Match.when("bottomLeft", () =>
-      visibleRect(margin, height - margin - size.height, margin + size.width, height - margin),
-    ),
-    Match.when("topRight", () =>
-      visibleRect(width - margin - size.width, margin, width - margin, margin + size.height),
-    ),
-    Match.when("topLeft", () =>
-      visibleRect(margin, margin, margin + size.width, margin + size.height),
-    ),
-    Match.exhaustive,
-  );
-  return clampVisible(rect, searchPage).pipe(
-    Effect.map((visible) => fromVisible(searchPage, visible)),
   );
 };
 
@@ -153,36 +105,40 @@ export const resolveSignaturePlacement = (
           .pipe(
             Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
           );
-        if (search.matches.length === 0) {
-          const lastPage = search.pages.find((page) => page.pageIndex === search.pageCount - 1);
-          if (lastPage === undefined || spec.fallback === undefined) {
-            return yield* new LocalError({ code: "placementNoMatch" });
-          }
-          const rect = yield* fallbackRect(lastPage, spec.fallback);
-          const created: PdfCorePrepareSignatureRequest["field"] = {
-            kind: "create",
-            name: spec.name,
-            page: lastPage.pageIndex,
-            rect,
-          };
-          return created;
-        }
-        if (search.matches.length !== 1) {
-          return yield* new LocalError({ code: "placementAmbiguous" });
-        }
+        if (search.matches.length > 1) return yield* new LocalError({ code: "placementAmbiguous" });
         const [found] = search.matches;
-        if (found === undefined) return yield* new LocalError({ code: "placementNoMatch" });
-        const page = search.pages.find((candidate) => candidate.pageIndex === found.pageIndex);
-        if (page === undefined) return yield* new LocalError({ code: "pdfInspectFailed" });
-        const box = unionVisible(found.quads, page);
-        const visible = yield* clampVisible(positioned(box, spec), page);
-        const created: PdfCorePrepareSignatureRequest["field"] = {
+        if (found !== undefined) {
+          const page = search.pages.find((candidate) => candidate.pageIndex === found.pageIndex);
+          if (page === undefined) return yield* new LocalError({ code: "pdfInspectFailed" });
+          const rect = positionTextStamp(page, unionVisible(found.quads, page), spec);
+          if (rect !== undefined) {
+            return {
+              kind: "create",
+              name: spec.name,
+              page: page.pageIndex,
+              rect,
+            } satisfies PdfCorePrepareSignatureRequest["field"];
+          }
+        }
+        const last = search.pages.find((page) => page.pageIndex === search.pageCount - 1);
+        if (spec.fallback === undefined || last === undefined)
+          return yield* new LocalError({
+            code: found === undefined ? "placementNoMatch" : "placementRectOutsidePage",
+          });
+        const { margin, size, corner } = spec.fallback;
+        const { width, height } = pageSize(last);
+        const x =
+          corner === "bottomLeft" || corner === "topLeft" ? margin : width - margin - size.width;
+        const y =
+          corner === "topLeft" || corner === "topRight" ? margin : height - margin - size.height;
+        const rect = clampVisible(last, size, x, y);
+        if (rect === undefined) return yield* new LocalError({ code: "placementRectOutsidePage" });
+        return {
           kind: "create",
           name: spec.name,
-          page: found.pageIndex,
-          rect: fromVisible(page, visible),
-        };
-        return created;
+          page: last.pageIndex,
+          rect,
+        } satisfies PdfCorePrepareSignatureRequest["field"];
       }),
     ),
     Match.exhaustive,

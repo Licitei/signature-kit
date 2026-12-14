@@ -6,6 +6,7 @@ import type { Verdict } from "../../../../tooling/formal/z3.js";
 import { prove, witness, z3Context } from "../../../../tooling/formal/z3.js";
 import { PlacementHandle, clampPlacement, fromVisible, toVisible } from "../../src/placement.js";
 import type { PlacementPage as Page } from "../../src/placement.js";
+import { positionTextStamp } from "../../src/signature-placement.js";
 import { placementModel, quarterTurnCatalog } from "./placement-model.js";
 import type { Box, Handle, QuarterTurn } from "./placement-model.js";
 
@@ -63,6 +64,67 @@ const tupleOf = (values: Readonly<Record<string, number>>, name: string) =>
   ] satisfies [number, number, number, number];
 
 describe("placement geometry (Z3 over the reals)", () => {
+  it.effect("shifting a stamp preserves its extent and prefers a fitting opposite side", () =>
+    Effect.gen(function* () {
+      const z3 = yield* z3Context;
+      const A = reals(z3);
+      const limit = z3.Real.const("limit");
+      const extent = z3.Real.const("extent");
+      const preferred = z3.Real.const("preferred");
+      const opposite = z3.Real.const("opposite");
+      const terms = { limit, extent, preferred, opposite };
+      const zero = A.num(0);
+      const fits = (x: Real) => A.and(A.le(zero, x), A.le(A.add(x, extent), limit));
+      const flipped = A.and(A.not(fits(preferred)), fits(opposite));
+      const origin = A.ite(flipped, opposite, preferred);
+      const start = A.max(zero, A.min(A.sub(limit, extent), origin));
+      const end = A.add(start, extent);
+      const valid = [A.lt(zero, extent), A.le(extent, limit)];
+      expectProved(
+        yield* prove(
+          z3,
+          terms,
+          valid,
+          A.and(
+            A.le(zero, start),
+            A.le(end, limit),
+            A.eq(A.sub(end, start), extent),
+            A.or(A.not(fits(preferred)), A.eq(start, preferred)),
+            A.or(A.not(flipped), A.eq(start, opposite)),
+          ),
+        ),
+        "full-size stamp in page bounds",
+      );
+      expectProved(
+        yield* prove(z3, terms, [A.lt(zero, limit), A.lt(limit, extent)], A.not(fits(preferred))),
+        "oversized stamps cannot fit",
+      );
+      const sample = yield* witness(z3, terms, [
+        ...valid,
+        flipped,
+        A.eq(extent, A.num(82)),
+        A.eq(limit, A.num(300)),
+        A.lt(preferred, zero),
+        A.lt(zero, A.add(preferred, extent)),
+        A.lt(A.add(preferred, extent), opposite),
+      ]);
+      const above = sample["preferred"] ?? Number.NaN;
+      const below = sample["opposite"] ?? Number.NaN;
+      for (const turn of quarterTurnCatalog) {
+        const page = pageWith(turn, [10, 30, 310, 330]);
+        const rect = positionTextStamp(page, [120, above + 82, 150, below], {
+          kind: "text",
+          name: "Approval",
+          text: "anchor",
+          position: "above",
+          size: { width: 240, height: 82 },
+        });
+        if (rect === undefined) return yield* Effect.die("missing stamp");
+        expect(closeBox(toVisible(page, rect), [60, below, 300, below + 82])).toBe(true);
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it.effect.each(quarterTurnCatalog)(
     "viewer and PDF coordinates are a bijection with exact round trip on /Rotate %s",
     (turn) =>

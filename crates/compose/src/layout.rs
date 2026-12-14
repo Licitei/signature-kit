@@ -8,6 +8,7 @@ use core::marker::PhantomData;
 use core::slice::from_ref;
 use core::{cell::RefCell, fmt, mem};
 use signature_kit_pdf_core::failure::{Failure, Outcome};
+use signature_kit_pdf_core::num::fixed;
 use std::collections::HashMap;
 
 use crate::dither::Art;
@@ -272,7 +273,7 @@ impl<'doc> BookState<'doc> {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Paint<'doc> {
-    Anchor(&'doc str, Anchor),
+    Anchor(&'doc str, Anchor<'doc>),
     Clip(&'doc [Segment], f64, Vec<Item<'doc>>),
     Dither(&'doc Art),
     Drawing(Rc<Drawing>),
@@ -350,9 +351,45 @@ pub(crate) struct LineKey {
 }
 
 #[derive(Debug)]
+struct Fragment<'doc> {
+    bottom: f64,
+    right: f64,
+    start: usize,
+    style: &'doc Style,
+    x: f64,
+    y: f64,
+}
+
+impl Fragment<'_> {
+    fn finish(&self, body: &mut Block<'_>) {
+        if body.height <= self.y && body.items.len() == self.start {
+            return;
+        }
+        body.height += self.style.padding[2];
+        let mut background = Block {
+            height: body.height - self.y,
+            width: (body.width - self.x - self.right).max(0.0),
+            items: Vec::new(),
+        };
+        paint_box(&mut background, self.style);
+        let count = background.items.len();
+        body.add(background, self.x, self.y);
+        if let Some(items) = body.items.get_mut(self.start..) {
+            items.rotate_right(count);
+            if (self.style.opacity - 1.0).abs() > f64::EPSILON {
+                for item in items {
+                    item.opacity *= self.style.opacity;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 struct Flow<'sink, 'layout, 'doc, 'data, 'out> {
     body: Block<'doc>,
     capacity: f64,
+    fragments: Vec<Fragment<'doc>>,
     full: f64,
     indent: f64,
     limits: Vec<f64>,
@@ -541,11 +578,7 @@ impl<'faces> Layout<'faces, '_> {
         let [mt, mr, mb, ml] = style.margin;
         let [pt, pr, pb, pl] = style.padding;
         let available = (available_width - ml - mr).max(0.0);
-        let outer = match block_width {
-            BlockWidth::Fill => available,
-            BlockWidth::Styled => length(style.width, available, available),
-        };
-        let width = constrained(outer, style.min_width, style.max_width, available);
+        let width = box_width(style, available, block_width);
         let inner = (width - pl - pr).max(0.0);
         let fixed = flex_height.unwrap_or_else(|| length(style.height, height, 0.0));
         let mut content = self.content(node, style, inner, height, (fixed - pt - pb).max(0.0))?;
@@ -933,24 +966,30 @@ impl<'faces> Layout<'faces, '_> {
         })
     }
 
-    fn flow<'doc>(
+    fn flow_body<'doc>(
         &self,
         node: &'doc Node<'doc>,
         flow: &mut Flow<'_, '_, 'doc, '_, '_>,
     ) -> Outcome<()> {
+        let variable = flow.variable_width && flow.emitted_count() == 0;
+        let style = &node.style;
         match &node.kind {
-            Kind::Break(target) => flow.break_page(*target),
-            Kind::View(children) if plain_column(&node.style) => {
-                spaced(&node.style, flow, |inner| {
-                    self.flow_children(children, node.style.gap, inner)
-                })
+            Kind::View(children) if flowing_column(style) && !children.is_empty() => flow
+                .container(style, |inner| {
+                    self.flow_children(children, style.gap, inner)
+                }),
+            Kind::Table(count, rows) if flowing_column(style) => {
+                flow.container(style, |inner| self.table(*count, rows, style, inner))
             }
+            Kind::Break(target) => flow.break_page(*target),
             Kind::List(marker, items) if plain_list(&node.style) => {
                 spaced(&node.style, flow, |inner| {
                     self.flow_list(*marker, items, node.style.gap, inner)
                 })
             }
-            Kind::View(children) if kept_column(&node.style) => {
+            Kind::View(children)
+                if node.style.keep() && node.style.column() && unframed(&node.style) =>
+            {
                 if self.flow_kept(node, flow)? {
                     Ok(())
                 } else {
@@ -959,27 +998,14 @@ impl<'faces> Layout<'faces, '_> {
                     })
                 }
             }
-            Kind::Text(_) if node.style.keep() => {
+            Kind::Text(_) if variable && !style.keep() => self.text_variable(node, flow),
+            Kind::Text(_) if variable => self.place_variable(node, flow),
+            Kind::Text(_) if style.keep() => {
                 if self.flow_kept(node, flow)? {
                     Ok(())
                 } else {
                     self.flow_text(node, flow)
                 }
-            }
-            Kind::Table(count, rows) if plain_column(&node.style) => {
-                let (head, body) = rows
-                    .split_at_checked(*count)
-                    .ok_or_else(|| Failure::request("Invalid table header count"))?;
-                let header = self.column(head, &node.style, flow.width(), flow.capacity, 0.0)?;
-                let blocks = body
-                    .iter()
-                    .map(|row| {
-                        self.block(row, flow.width(), flow.capacity, BlockWidth::Styled, None)
-                    })
-                    .collect::<Outcome<_>>()?;
-                spaced(&node.style, flow, |inner| {
-                    inner.table(header, blocks, node.style.gap)
-                })
             }
             Kind::Text(_) => self.flow_text(node, flow),
             #[cfg(feature = "typography")]
@@ -988,13 +1014,10 @@ impl<'faces> Layout<'faces, '_> {
             }
             #[cfg(feature = "typography")]
             Kind::SceneBreak(scene) => self.flow_scene_break(scene, None, 0.0_f64, flow),
-            Kind::Mark(_) => flow.place(self.block(
-                node,
-                flow.width(),
-                flow.capacity,
-                BlockWidth::Styled,
-                None,
-            )?),
+            Kind::Mark(_) => flow.place(
+                node_kind(node),
+                self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?,
+            ),
             Kind::View(_)
             | Kind::Image(_, _)
             | Kind::Photo(_)
@@ -1009,28 +1032,16 @@ impl<'faces> Layout<'faces, '_> {
             | Kind::Table(_, _)
             | Kind::List(_, _)
             | Kind::Link(_, _) => {
+                if variable {
+                    return self.place_variable(node, flow);
+                }
                 #[cfg(feature = "typography")]
                 flow.clear_indent_suppression();
-                flow.place(self.block(
-                    node,
-                    flow.width(),
-                    flow.capacity,
-                    BlockWidth::Styled,
-                    None,
-                )?)
+                flow.place(
+                    node_kind(node),
+                    self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?,
+                )
             }
-        }
-    }
-
-    fn flow_body<'doc>(
-        &self,
-        node: &'doc Node<'doc>,
-        flow: &mut Flow<'_, '_, 'doc, '_, '_>,
-    ) -> Outcome<()> {
-        if flow.variable_width && flow.emitted_count() == 0 {
-            self.flow_variable(node, flow)
-        } else {
-            self.flow(node, flow)
         }
     }
 
@@ -1133,7 +1144,7 @@ impl<'faces> Layout<'faces, '_> {
             if block.height > flow.available() + 0.001_f64 && flow.body.height > 0.0_f64 {
                 flow.next()?;
             }
-            flow.place(block)?;
+            flow.place(node_kind(node), block)?;
             return Ok(true);
         }
         if flow.body.height > 0.0_f64 {
@@ -1188,7 +1199,7 @@ impl<'faces> Layout<'faces, '_> {
             flow.next()?;
             return Ok(());
         }
-        flow.place(block)
+        flow.place("SceneBreak", block)
     }
 
     fn flow_text<'doc>(
@@ -1217,64 +1228,7 @@ impl<'faces> Layout<'faces, '_> {
         if splits(&block) {
             flow.text(block, line_control(&node.style))
         } else {
-            flow.place(block)
-        }
-    }
-
-    fn flow_variable<'doc>(
-        &self,
-        node: &'doc Node<'doc>,
-        flow: &mut Flow<'_, '_, 'doc, '_, '_>,
-    ) -> Outcome<()> {
-        match &node.kind {
-            Kind::Break(target) => flow.break_page(*target),
-            Kind::View(children) if plain_column(&node.style) => {
-                spaced(&node.style, flow, |inner| {
-                    self.flow_children(children, node.style.gap, inner)
-                })
-            }
-            Kind::List(marker, items) if plain_list(&node.style) => {
-                spaced(&node.style, flow, |inner| {
-                    self.flow_list(*marker, items, node.style.gap, inner)
-                })
-            }
-            Kind::View(children) if kept_column(&node.style) => {
-                if self.flow_kept(node, flow)? {
-                    Ok(())
-                } else {
-                    spaced(&node.style, flow, |inner| {
-                        self.flow_children(children, node.style.gap, inner)
-                    })
-                }
-            }
-            Kind::Table(count, rows) if plain_column(&node.style) => {
-                spaced(&node.style, flow, |inner| {
-                    self.table_variable(*count, rows, &node.style, inner)
-                })
-            }
-            Kind::Text(_) if !node.style.keep() => self.text_variable(node, flow),
-            #[cfg(feature = "typography")]
-            Kind::Columns(columns) => {
-                spaced(&node.style, flow, |inner| self.flow_columns(columns, inner))
-            }
-            #[cfg(feature = "typography")]
-            Kind::SceneBreak(scene) => self.flow_scene_break(scene, None, 0.0_f64, flow),
-            Kind::View(_)
-            | Kind::Text(_)
-            | Kind::Image(_, _)
-            | Kind::Photo(_)
-            | Kind::Shape(_)
-            | Kind::Graphic(_)
-            | Kind::Anchor(_, _)
-            | Kind::Clip(_, _)
-            | Kind::Dither(_)
-            | Kind::Drawing(_)
-            | Kind::Field(_)
-            | Kind::Layer(_)
-            | Kind::Mark(_)
-            | Kind::Table(_, _)
-            | Kind::List(_, _)
-            | Kind::Link(_, _) => self.place_variable(node, flow),
+            flow.place(node_kind(node), block)
         }
     }
 
@@ -1345,20 +1299,27 @@ impl<'faces> Layout<'faces, '_> {
 
     fn lead<'doc>(&self, node: &'doc Node<'doc>, width: f64, capacity: f64) -> Outcome<f64> {
         match &node.kind {
-            Kind::View(children) if plain_column(&node.style) => children
+            Kind::View(children) if flowing_column(&node.style) => children
                 .first()
-                .map_or(Ok(0.0), |first| self.lead(first, width, capacity))
-                .map(|lead| lead + node.style.margin[0]),
-            Kind::Table(count, rows) if plain_column(&node.style) => {
+                .map_or(Ok(0.0), |first| {
+                    self.lead(first, inner_width(&node.style, width), capacity)
+                })
+                .map(|lead| {
+                    lead + node.style.margin[0] + node.style.padding[0] + node.style.padding[2]
+                }),
+            Kind::Table(count, rows) if flowing_column(&node.style) => {
                 let take = count.saturating_add(1).min(rows.len());
                 let head = self.column(
                     rows.get(..take).unwrap_or_default(),
                     &node.style,
-                    width,
+                    inner_width(&node.style, width),
                     capacity,
                     0.0,
                 )?;
-                Ok(head.height + node.style.margin[0])
+                Ok(head.height
+                    + node.style.margin[0]
+                    + node.style.padding[0]
+                    + node.style.padding[2])
             }
             Kind::List(marker, items) => items.first().map_or(Ok(0.0), |(_, body)| {
                 self.lead(body, (width - marker).max(0.0), capacity)
@@ -1473,21 +1434,11 @@ impl<'faces> Layout<'faces, '_> {
     ) -> Outcome<()> {
         loop {
             let block = self.block(node, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
-            if block.height > flow.capacity + 0.001_f64 {
-                return Err(Failure::request(
-                    "A non-splittable block exceeds the page body",
-                ));
-            }
-            if block.height > flow.available() + 0.001_f64 {
-                if flow.body.height <= 0.0_f64 {
-                    return Err(Failure::request(
-                        "A non-splittable block exceeds the page body",
-                    ));
-                }
+            if block.height > flow.available() + 0.001_f64 && flow.body.height > 0.0_f64 {
                 flow.next()?;
                 continue;
             }
-            return flow.place(block);
+            return flow.place(node_kind(node), block);
         }
     }
 
@@ -1922,7 +1873,7 @@ impl<'faces> Layout<'faces, '_> {
         self.section_framed(section, state, target)
     }
 
-    fn table_variable<'doc>(
+    fn table<'doc>(
         &self,
         count: usize,
         rows: &'doc [Node<'doc>],
@@ -1932,46 +1883,44 @@ impl<'faces> Layout<'faces, '_> {
         let (head, body) = rows
             .split_at_checked(count)
             .ok_or_else(|| Failure::request("Invalid table header count"))?;
+        let mut header = self.column(head, style, flow.width(), flow.capacity, 0.0)?;
         if body.is_empty() {
-            return flow.place(self.column(head, style, flow.width(), flow.capacity, 0.0)?);
+            return flow.place("TableHeader", header);
         }
         let mut started = false;
         for row in body {
+            let mut block =
+                self.block(row, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
             loop {
-                let header = self.column(head, style, flow.width(), flow.capacity, 0.0)?;
-                let block =
-                    self.block(row, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
-                let repeated = header.height
-                    + if header.height > 0.0_f64 {
-                        style.gap
-                    } else {
-                        0.0_f64
-                    };
-                if repeated + block.height > flow.capacity + 0.001_f64 {
-                    return Err(Failure::request(
-                        "A table row and its header exceed the page body",
-                    ));
-                }
-                let needed = block.height + if started { style.gap } else { repeated };
-                if needed > flow.available() + 0.001_f64 {
-                    if flow.body.height <= 0.0_f64 {
-                        return Err(Failure::request(
-                            "A table row and its header exceed the page body",
-                        ));
+                let gap = if started || header.height > 0.0_f64 {
+                    style.gap
+                } else {
+                    0.0_f64
+                };
+                let needed = block.height + gap + if started { 0.0_f64 } else { header.height };
+                if needed <= flow.available() + 0.001_f64 {
+                    if !started && header.height > 0.0_f64 {
+                        flow.place("TableHeader", cloned_items(&header))?;
                     }
-                    flow.next()?;
-                    started = false;
-                    continue;
+                    flow.pending_gap += gap;
+                    flow.place("TableRow", block)?;
+                    started = true;
+                    break;
                 }
-                if !started && header.height > 0.0_f64 {
-                    flow.place(header)?;
-                    flow.pending_gap = style.gap;
-                } else if started {
-                    flow.pending_gap = style.gap;
+                if flow.body.height <= 0.0_f64 {
+                    return Err(overflow("TableRow", needed, flow.available()));
                 }
-                flow.place(block)?;
-                started = true;
-                break;
+                let width = flow.width();
+                let capacity = flow.capacity;
+                flow.next()?;
+                started = false;
+                if (width - flow.width()).abs() > 0.001_f64
+                    || (capacity - flow.capacity).abs() > 0.001_f64
+                {
+                    header = self.column(head, style, flow.width(), flow.capacity, 0.0)?;
+                    block =
+                        self.block(row, flow.width(), flow.capacity, BlockWidth::Styled, None)?;
+                }
             }
         }
         Ok(())
@@ -2126,18 +2075,25 @@ impl<'faces> Layout<'faces, '_> {
             return self.place_variable(node, flow);
         }
         if block.height <= flow.available() + 0.001_f64 {
-            return flow.place(block);
+            return flow.place(node_kind(node), block);
         }
         let count = fitting(flow, &block, line_control(&node.style));
         if count == 0 {
             if flow.body.height <= 0.0_f64 {
-                return Err(Failure::request("A text line exceeds the page body"));
+                return Err(overflow(
+                    "Text",
+                    block
+                        .items
+                        .first()
+                        .map_or(block.height, |item| item.area.height),
+                    flow.available(),
+                ));
             }
             flow.next()?;
             return self.flow_text(node, flow);
         }
         if count >= block.items.len() {
-            return flow.place(block);
+            return flow.place(node_kind(node), block);
         }
         let rest = place_text_prefix(flow, block, count)?;
         let letters = letters_of(&rest);
@@ -2149,7 +2105,7 @@ impl<'faces> Layout<'faces, '_> {
         if splits(&rebuilt) {
             flow.text(rebuilt, line_control(&node.style))
         } else {
-            flow.place(rebuilt)
+            flow.place("Text", rebuilt)
         }
     }
 
@@ -2202,7 +2158,11 @@ impl<'faces> Layout<'faces, '_> {
 
 impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
     fn available(&self) -> f64 {
-        self.capacity - self.body.height - self.pending_gap - self.notes_height
+        self.capacity
+            - self.body.height
+            - self.pending_gap
+            - self.notes_height
+            - self.fragments.last().map_or(0.0_f64, |frame| frame.bottom)
     }
 
     fn break_page(
@@ -2236,6 +2196,40 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
         let (ids, extra) = self.notes_needed(items, &[]);
         self.page_notes.extend(ids);
         self.notes_height += extra;
+    }
+
+    fn container(
+        &mut self,
+        style: &'doc Style,
+        body: impl FnOnce(&mut Self) -> Outcome<()>,
+    ) -> Outcome<()> {
+        if unframed(style) {
+            return spaced(style, self, body);
+        }
+        let [mt, mr, mb, ml] = style.margin;
+        let [pt, _, pb, pl] = style.padding;
+        let indent = self.indent;
+        let available = (self.width() - ml - mr).max(0.0);
+        let right = self.body.width - indent - ml - box_width(style, available, BlockWidth::Styled);
+        let bottom = self.fragments.last().map_or(0.0_f64, |frame| frame.bottom) + pb;
+        self.pending_gap += mt;
+        self.fragments.push(Fragment {
+            start: self.body.items.len(),
+            x: indent + ml,
+            y: self.body.height + self.pending_gap,
+            right,
+            bottom,
+            style,
+        });
+        self.indent += ml + pl;
+        self.pending_gap += pt;
+        body(self)?;
+        if let Some(fragment) = self.fragments.pop() {
+            fragment.finish(&mut self.body);
+        }
+        self.indent = indent;
+        self.pending_gap += mb;
+        Ok(())
     }
 
     #[cfg(feature = "typography")]
@@ -2310,6 +2304,9 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
         if emitted >= MAX_PAGES {
             return Err(Failure::limit("Too many composed pages"));
         }
+        for fragment in self.fragments.iter().rev() {
+            fragment.finish(&mut self.body);
+        }
         self.flush_notes();
         let finished_origin = self.origin;
         let switching = self.switch_frame && emitted == 0;
@@ -2338,6 +2335,19 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
         }
         self.page_number = self.page_number.saturating_add(1);
         self.pending_gap = 0.0_f64;
+        let mut right = 0.0_f64;
+        for fragment in &mut self.fragments {
+            if switching {
+                let remaining = width - fragment.x;
+                let available = (remaining - right - fragment.style.margin[1]).max(0.0);
+                fragment.right =
+                    remaining - box_width(fragment.style, available, BlockWidth::Styled);
+                right = fragment.right + fragment.style.padding[1];
+            }
+            fragment.start = 0;
+            fragment.y = self.pending_gap;
+            self.pending_gap += fragment.style.padding[0];
+        }
         if let Some(&limit) = self.limits.get(self.emitted_count()) {
             self.capacity = limit;
         } else if !self.limits.is_empty() {
@@ -2369,7 +2379,7 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
         (ids, extra)
     }
 
-    fn place(&mut self, block: Block<'doc>) -> Outcome<()> {
+    fn place(&mut self, kind: &str, block: Block<'doc>) -> Outcome<()> {
         let mut attempts = 0_u16;
         loop {
             let (_, extra) = self.notes_needed(&block.items, &[]);
@@ -2388,12 +2398,7 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
                 attempts = attempts.saturating_add(1);
                 continue;
             }
-            if block.height > self.capacity + 0.001_f64 {
-                return Err(Failure::request(
-                    "A non-splittable block exceeds the page body",
-                ));
-            }
-            break;
+            return Err(overflow(kind, needed, self.available()));
         }
         self.place_unchecked(block);
         Ok(())
@@ -2412,6 +2417,12 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
         self.pending_gap = 0.0_f64;
     }
 
+    fn right(&self) -> f64 {
+        self.fragments
+            .last()
+            .map_or(0.0, |frame| frame.right + frame.style.padding[1])
+    }
+
     fn stream<'sink, 'layout, 'data, 'out>(
         width: f64,
         capacity: f64,
@@ -2426,6 +2437,7 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
                 ..Block::default()
             },
             capacity,
+            fragments: Vec::new(),
             full: capacity,
             indent: 0.0,
             limits: Vec::new(),
@@ -2448,42 +2460,9 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
         }
     }
 
-    fn table(&mut self, head: Block<'doc>, rows: Vec<Block<'doc>>, gap: f64) -> Outcome<()> {
-        if rows.is_empty() {
-            return self.place(head);
-        }
-        let mut started = false;
-        for row in rows {
-            let repeated = head.height + if head.height > 0.0_f64 { gap } else { 0.0_f64 };
-            if repeated + row.height > self.capacity + 0.001_f64 {
-                return Err(Failure::request(
-                    "A table row and its header exceed the page body",
-                ));
-            }
-            let needed = row.height + if started { gap } else { repeated };
-            if needed > self.available() + 0.001_f64 {
-                self.next()?;
-                started = false;
-            }
-            if !started && head.height > 0.0_f64 {
-                self.place(Block {
-                    width: head.width,
-                    height: head.height,
-                    items: head.items.clone(),
-                })?;
-                self.pending_gap = gap;
-            } else if started {
-                self.pending_gap = gap;
-            }
-            self.place(row)?;
-            started = true;
-        }
-        Ok(())
-    }
-
     fn text(&mut self, block: Block<'doc>, control: LineControl) -> Outcome<()> {
         if block.height <= self.available() {
-            return self.place(block);
+            return self.place("Text", block);
         }
         let mut items = block.items.as_slice();
         let first = items.first().map_or(0.0_f64, |item| item.area.y);
@@ -2519,7 +2498,7 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
             let adjusted = split_count(items.len(), fit, control, occupancy);
             if adjusted == 0 {
                 if self.body.height <= 0.0_f64 {
-                    return Err(Failure::request("A text line exceeds the page body"));
+                    return Err(overflow("Text", head.area.height + top, self.available()));
                 }
                 self.next()?;
                 continue;
@@ -2539,7 +2518,7 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
             for item in &mut fragment.items {
                 item.area.y += top - end;
             }
-            self.place(fragment)?;
+            self.place("Text", fragment)?;
             items = rest;
             top = 0.0_f64;
             if !items.is_empty() {
@@ -2557,6 +2536,7 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
                 ..Block::default()
             },
             capacity,
+            fragments: Vec::new(),
             full: capacity,
             indent: 0.0,
             limits: Vec::new(),
@@ -2580,7 +2560,7 @@ impl<'doc> Flow<'_, '_, 'doc, '_, '_> {
     }
 
     fn width(&self) -> f64 {
-        (self.body.width - self.indent).max(0.0)
+        (self.body.width - self.indent - self.right()).max(0.0)
     }
 }
 
@@ -2687,7 +2667,7 @@ fn field_block<'doc>(field: &'doc Field<'doc>, width: f64, fixed: f64) -> Block<
 fn cloned_items<'doc>(block: &Block<'doc>) -> Block<'doc> {
     Block {
         items: block.items.clone(),
-        ..Block::default()
+        ..*block
     }
 }
 
@@ -2874,11 +2854,14 @@ fn place_text_prefix<'doc>(
     for item in &mut items {
         item.area.y += first - end;
     }
-    flow.place(Block {
-        height,
-        items,
-        width: block.width,
-    })?;
+    flow.place(
+        "Text",
+        Block {
+            height,
+            items,
+            width: block.width,
+        },
+    )?;
     Ok(rest)
 }
 
@@ -2977,35 +2960,84 @@ fn flex_weight(style: &Style, basis: f64, delta: f64) -> f64 {
     }
 }
 
-fn plain_column(style: &Style) -> bool {
-    !style.keep() && kept_column(style)
+fn overflow(kind: &str, measured: f64, available: f64) -> Failure {
+    Failure::request(format!(
+        "Non-splittable {kind} block exceeds page body (measured {}pt > available {}pt)",
+        fixed(measured, 1),
+        fixed(available, 1),
+    ))
+}
+
+const fn node_kind(node: &Node<'_>) -> &'static str {
+    match node.kind {
+        Kind::Anchor(_, Anchor::SignatureField(_)) => "SignatureField",
+        Kind::Anchor(..) => "Anchor",
+        Kind::Break(_) => "PageBreak",
+        Kind::Clip(..) => "Clip",
+        #[cfg(feature = "typography")]
+        Kind::Columns(_) => "Columns",
+        Kind::Dither(_) => "Dither",
+        Kind::Drawing(_) => "Drawing",
+        Kind::Field(_) => "Field",
+        Kind::Graphic(_) => "Graphic",
+        Kind::Image(..) => "Image",
+        Kind::Layer(_) => "Layer",
+        Kind::Link(..) => "Link",
+        Kind::List(..) => "List",
+        Kind::Mark(_) => "Mark",
+        Kind::Photo(_) => "Photo",
+        #[cfg(feature = "typography")]
+        Kind::SceneBreak(_) => "SceneBreak",
+        Kind::Shape(_) => "Shape",
+        Kind::Table(..) => "Table",
+        Kind::Text(_) => "Text",
+        Kind::View(_) => "View",
+    }
+}
+
+fn box_width(style: &Style, available: f64, mode: BlockWidth) -> f64 {
+    let outer = match mode {
+        BlockWidth::Fill => available,
+        BlockWidth::Styled => length(style.width, available, available),
+    };
+    constrained(outer, style.min_width, style.max_width, available)
+}
+
+fn inner_width(style: &Style, width: f64) -> f64 {
+    let available = (width - style.margin[1] - style.margin[3]).max(0.0);
+    (box_width(style, available, BlockWidth::Styled) - style.padding[1] - style.padding[3]).max(0.0)
+}
+
+fn flowing_column(style: &Style) -> bool {
+    !style.keep() && style.column() && natural_height(style)
 }
 
 fn plain_list(style: &Style) -> bool {
     !style.keep() && unframed(style)
 }
 
-fn kept_column(style: &Style) -> bool {
-    style.column() && unframed(style)
+fn natural_height(style: &Style) -> bool {
+    style.rotate.abs() < f64::EPSILON
+        && style.justify == 0
+        && style.align == 0
+        && [style.height, style.min_height, style.max_height]
+            .into_iter()
+            .all(|value| value.abs() < f64::EPSILON)
 }
 
 fn unframed(style: &Style) -> bool {
-    style.rotate.abs() < f64::EPSILON
+    natural_height(style)
         && !style.sided()
-        && style.justify == 0
-        && style.align == 0
         && style.background == NO_COLOR
         && style.border == NO_COLOR
         && [
             style.width,
-            style.height,
             style.min_width,
             style.max_width,
-            style.min_height,
-            style.max_height,
+            style.margin[1],
+            style.margin[3],
         ]
         .into_iter()
-        .chain([style.margin[1], style.margin[3]])
         .chain(style.padding)
         .all(|value| value.abs() < f64::EPSILON)
         && (style.opacity - 1.0).abs() < f64::EPSILON
@@ -3183,14 +3215,20 @@ mod tests {
         assert!((offset - 0.0).abs() < f64::EPSILON);
         assert!((gap - 15.0).abs() < f64::EPSILON);
         let mut flow = Flow::unframed(0.0, 44.0);
-        let first = flow.place(Block {
-            height: 30.0,
-            ..Block::default()
-        });
-        let second = flow.place(Block {
-            height: 20.0,
-            ..Block::default()
-        });
+        let first = flow.place(
+            "Text",
+            Block {
+                height: 30.0,
+                ..Block::default()
+            },
+        );
+        let second = flow.place(
+            "Text",
+            Block {
+                height: 20.0,
+                ..Block::default()
+            },
+        );
         assert!(first.is_ok() && second.is_ok());
         assert_eq!(flow.emitted_count(), 1);
         assert!((flow.body.height - 20.0).abs() < f64::EPSILON);
@@ -3505,6 +3543,86 @@ mod tests {
         assert!(lines.len() > 1);
         assert!((lines[0].0 - 34.0).abs() < 0.01, "{lines:?}");
         assert!((lines[1].0 - 10.0).abs() < 0.01, "{lines:?}");
+    }
+
+    #[test]
+    fn decorated_columns_repeat_paint_and_padding_around_every_fragment() {
+        let face = plex();
+        let metrics = [FontMetrics::new(&face)];
+        let layout = Layout {
+            fonts: &metrics,
+            hyphenator: Hyphenator::new(),
+            images: &[],
+            lines: RefCell::default(),
+            #[cfg(feature = "typography")]
+            marks: Cell::new([""; 7]),
+            notes: &[],
+            photos: &[],
+        };
+        let documents = [100, 80].map(|count| {
+            let mut frame = Style {
+                padding: [8.0, 10.0, 8.0, 10.0],
+                ..style()
+            };
+            if count == 100 {
+                frame.background = 1;
+                frame.radius = 3.0;
+            } else {
+                frame.border = 2;
+                frame.sides[3] = 2.0;
+            }
+            let document = section(Node {
+                kind: Kind::View(repeat_with(|| words("line", style())).take(count).collect()),
+                style: frame,
+            });
+            (count, document)
+        });
+        for (total, document) in &documents {
+            let count = *total;
+            let pages = layout.section(document).expect("split column");
+            assert!(pages.len() > 1);
+            assert_eq!(
+                pages.iter().map(|page| lines_of(page).len()).sum::<usize>(),
+                count
+            );
+            for page in &pages {
+                let painted = shapes(page);
+                let lines = lines_of(page);
+                assert_eq!(painted.len(), 1);
+                assert_eq!(painted[0].2, if count == 100 { 180.0 } else { 2.0 });
+                assert_eq!(lines[0], (20.0, 18.0));
+                assert!(painted[0].3 <= 280.001);
+                assert!(matches!(page.items[0].paint, Paint::Shape(..)));
+                let last = page.items.last().expect("content").area;
+                assert!((last.y + last.height + 8.0 - painted[0].1 - painted[0].3).abs() < 0.001);
+            }
+        }
+        let table = section(Node {
+            kind: Kind::Table(1, vec![band(25.0, 2), band(200.0, 3), band(200.0, 4)]),
+            style: Style {
+                border: 1,
+                border_width: 0.75,
+                radius: 4.0,
+                width: -80.0,
+                ..style()
+            },
+        });
+        let pages = layout.section(&table).expect("split table");
+        assert_eq!(pages.len(), 2);
+        for page in pages {
+            let Paint::Shape(edge, _) = page.items[0].paint else {
+                panic!("missing table border")
+            };
+            assert_eq!((edge.stroke, edge.radius, edge.thickness), (1, 4.0, 0.75));
+            assert_eq!(page.items[0].area.height, 225.0);
+            assert_eq!(page.items[0].area.width, 144.0);
+            assert_eq!(shapes(&page)[1].4, 2);
+        }
+        let oversized = section(band(920.0, 1));
+        let failure = layout.section(&oversized).expect_err("oversized block");
+        assert!(failure.reason.contains("View"));
+        assert!(failure.reason.contains("920.0pt"));
+        assert!(failure.reason.contains("280.0pt"));
     }
 
     #[test]

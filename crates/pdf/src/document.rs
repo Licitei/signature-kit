@@ -2290,7 +2290,7 @@ pub(crate) fn find_startxref(bytes: &[u8]) -> Option<usize> {
     usize::try_from(value).ok()
 }
 
-fn header_shift(bytes: &[u8]) -> usize {
+pub(crate) fn header_shift(bytes: &[u8]) -> usize {
     let probe = bytes
         .get(..HEADER_PROBE.min(bytes.len()))
         .unwrap_or_default();

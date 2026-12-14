@@ -37,10 +37,11 @@ const preparation = yield* client.preparePdf(revision, {
 - Só as páginas de `pageIndexes` são pesquisadas. Sem a opção, todas as páginas entram na busca.
 - `occurrence` é `first` (padrão), `last`, `{ kind: "index", index }` com índice a partir de 1, ou `all`. Como cada preparação cria um único campo, `all` só funciona quando o texto aparece uma vez.
 - `position` é relativa ao que o leitor vê: `below`, `above`, `right`, `left` ou `over`. Rotação de página e CropBox com origem diferente de zero são convertidas de volta para o espaço do PDF.
-- Um retângulo que cruza a borda da página visível é ajustado para dentro dela. Um retângulo totalmente fora da página falha.
+- Se faltar espaço acima ou abaixo do texto, o motor tenta o lado oposto. Quando o carimbo cruza a borda, o motor o desloca para dentro da página e preserva a largura e a altura pedidas.
+- O posicionamento falha se o carimbo for maior que a página ou ficar completamente fora dela.
 
-## Quando o texto não aparece [#fallback]
+## Quando o texto não aparece ou o carimbo não cabe [#fallback]
 
 As falhas de posicionamento são códigos tipados de `LocalError`: `placementNoMatch`, `placementAmbiguous` e `placementRectOutsidePage`. Sem `fallback`, esses códigos aparecem como motivo do item em um [lote](/docs/signing/batch), para você revisar.
 
-`fallback: { kind: "lastPageCorner" }` é opcional e só entra em ação quando a busca não encontra o texto: o campo vai para o canto escolhido da última página, com a margem e o tamanho indicados.
+A opção `fallback: { kind: "lastPageCorner" }` posiciona o campo no canto escolhido da última página, com a margem e o tamanho indicados, quando a busca não encontra o texto ou o carimbo não cabe. Uma busca ambígua continua retornando `placementAmbiguous`.

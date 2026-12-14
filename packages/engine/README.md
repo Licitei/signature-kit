@@ -227,6 +227,10 @@ Color fields accept a palette token or a `#rrggbb` hex string. Tokens are `ink`,
 
 `textDecoration` on a text style or span is `"underline"` or `"lineThrough"`. Each run is a filled rectangle taken from the font's `post` underline metrics or `OS/2` strikeout metrics, in that span's color, including across line wraps.
 
+Flowing stacks and tables repeat padding, backgrounds, borders and rounded corners on each page fragment. Tables repeat their header with the first row of each fragment. An oversized atomic block reports its kind, measured height and available height in points.
+
+`SignatureField("approval", { placeholder: "Sign here" })` puts the prompt in the unsigned widget appearance. The default appearance is empty. The field name stays in the AcroForm metadata. Use `Anchor` for a searchable text marker.
+
 A page `background` node is laid out on the full paper box, ignoring page margins, and painted before the header, body, and footer. `pageNumber` and `totalPages` work there the same way they do in a header.
 
 `rotate` on a view, text, image, or shape is clockwise degrees around that box's center. It changes painting only, so flow layout stays put; that is what places a diagonal watermark.
@@ -530,9 +534,9 @@ const preparation =
   });
 ```
 
-Text matching is whitespace-normalised, can cross text runs and line boundaries on one page, and searches only the selected pages. `occurrence` is `first` (default), `last`, `{ kind: "index", index }` using a one-based index, or `all`; since one preparation creates one widget, `all` succeeds only when the match is unique. `position` is viewer-relative (`below`, `above`, `right`, `left`, or `over`), so rotation and non-zero crop-box origins are translated back into PDF user space. Rectangles that intersect the visible page are clamped; a rectangle completely outside it fails.
+Text matching is whitespace-normalised, can cross text runs and line boundaries on one page, and searches only the selected pages. `occurrence` is `first` (default), `last`, `{ kind: "index", index }` using a one-based index, or `all`; since one preparation creates one widget, `all` succeeds only when the match is unique. `position` is viewer-relative (`below`, `above`, `right`, `left`, or `over`), so rotation and non-zero crop-box origins are translated back into PDF user space. For `above` and `below`, the engine tries the opposite side when the requested side lacks room. If the rectangle crosses an edge, the engine shifts it inside the page while preserving the requested size. Oversized or fully off-page rectangles fail placement.
 
-Resolution failures are typed `LocalError` codes: `placementNoMatch`, `placementAmbiguous`, and `placementRectOutsidePage`. Without a fallback these codes surface unchanged as batch `needsAttention` reasons. `lastPageCorner` is opt-in and applies only after the text search misses.
+Resolution failures are typed `LocalError` codes: `placementNoMatch`, `placementAmbiguous`, and `placementRectOutsidePage`. Without a fallback these codes surface unchanged as batch `needsAttention` reasons. `lastPageCorner` is opt-in and applies when the text is missing or the stamp cannot fit. Ambiguous matches still fail.
 
 ### Choosing where to sign
 

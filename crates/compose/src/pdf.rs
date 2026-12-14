@@ -354,66 +354,47 @@ impl Writer<'_> {
         page: PageContext,
         area: Area,
         name: &str,
-        kind: Anchor,
+        kind: Anchor<'_>,
     ) -> Outcome<Option<u32>> {
-        if kind == Anchor::Rubric {
-            return self.rubric(page, area, name);
-        }
-        let y = page.height - area.y - area.height + 4.0_f64;
-        let _written: FmtResult = writeln!(
-            out,
-            "BT /F0 8 Tf 3 Tr 1 0 0 1 {} {} Tm [",
-            fixed(area.x, 4),
-            fixed(y, 4),
-        );
-        let mut hex = false;
-        for character in name.chars() {
-            let face = self
-                .faces
-                .first()
-                .ok_or_else(|| Failure::request("Missing anchor font"))?;
-            push_glyph(
-                out,
-                &mut hex,
-                self.cid(
-                    0,
-                    character.encode_utf8(&mut [0_u8; 4]),
-                    glyph(face, character)?,
-                )?,
-            );
-        }
-        close_glyphs(out, &mut hex);
-        out.push_str("] TJ ET\n");
-        if kind == Anchor::Text {
-            return Ok(None);
-        }
+        let placeholder = match kind {
+            Anchor::Rubric => return self.rubric(page, area, name),
+            Anchor::Text => {
+                let y = page.height - area.y - area.height + 4.0_f64;
+                let encoded = self.field_text(name)?;
+                let _written: FmtResult = writeln!(
+                    out,
+                    "BT /F0 8 Tf 3 Tr 1 0 0 1 {} {} Tm <{encoded}> Tj ET",
+                    fixed(area.x, 4),
+                    fixed(y, 4),
+                );
+                return Ok(None);
+            }
+            Anchor::SignatureField(placeholder) => placeholder,
+        };
         let encoded = unicode_string(name);
         let rect = pdf_rect(page.height, area);
-        #[cfg(not(feature = "typography"))]
+        let mut form = format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 {} {}]",
+            fixed(area.width, 4),
+            fixed(area.height, 4)
+        );
+        let mut content = String::new();
+        if !placeholder.is_empty() {
+            let font = *self.form_font.get_or_insert_with(|| self.pdf.reserve());
+            let text = self.field_text(placeholder)?;
+            let _resources: FmtResult =
+                write!(form, " /Resources << /Font << /F0 {font} 0 R >> >>");
+            let baseline = fixed((area.height - 8.0_f64).max(0.0_f64) / 2.0_f64, 4);
+            let _written: FmtResult = write!(
+                content,
+                "BT /F0 10 Tf 0.45 g 4 {baseline} Td <{text}> Tj ET"
+            );
+        }
+        let appearance = self.pdf.stream(&form, content.as_bytes());
         let annotation = self.pdf.add(format!(
-            "<< /Type /Annot /Subtype /Widget /FT /Sig /F 4 /T {encoded} /P {} 0 R /Rect {rect} >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /F 4 /T {encoded} /P {} 0 R /Rect {rect} /AP << /N {appearance} 0 R >> >>",
             page.reference
         ));
-        #[cfg(feature = "typography")]
-        let annotation = {
-            let appearance = if self.archival {
-                let form = self.pdf.stream(
-                    &format!(
-                        "/Type /XObject /Subtype /Form /BBox [0 0 {} {}]",
-                        fixed(area.width, 4),
-                        fixed(area.height, 4)
-                    ),
-                    &[],
-                );
-                format!(" /AP << /N {form} 0 R >>")
-            } else {
-                String::new()
-            };
-            self.pdf.add(format!(
-                "<< /Type /Annot /Subtype /Widget /FT /Sig /F 4 /T {encoded} /P {} 0 R /Rect {rect}{appearance} >>",
-                page.reference
-            ))
-        };
         if self.fields.insert(String::from(name), annotation).is_some() {
             return Err(Failure::request("Signature field names must be unique"));
         }
@@ -664,23 +645,11 @@ impl Writer<'_> {
             FieldKind::Text => {
                 let font = *self.form_font.get_or_insert_with(|| self.pdf.reserve());
                 self.prefill(0)?;
-                let face = self
-                    .faces
-                    .first()
-                    .ok_or_else(|| Failure::request("Missing field font"))?;
-                let mut lines = Vec::new();
-                for text in field.value.split('\n') {
-                    let mut encoded = String::new();
-                    for character in text.chars().filter(|character| !character.is_control()) {
-                        let cid = self.cid(
-                            0,
-                            character.encode_utf8(&mut [0_u8; 4]),
-                            glyph(face, character)?,
-                        )?;
-                        let _written: FmtResult = write!(encoded, "{cid:04X}");
-                    }
-                    lines.push(encoded);
-                }
+                let lines = field
+                    .value
+                    .split('\n')
+                    .map(|text| self.field_text(text))
+                    .collect::<Outcome<Vec<_>>>()?;
                 catalog::text_field(
                     &mut self.pdf,
                     (page.reference, page.height),
@@ -699,6 +668,23 @@ impl Writer<'_> {
             return Err(Failure::request("Field names must be unique"));
         }
         Ok(annotation)
+    }
+
+    fn field_text(&mut self, text: &str) -> Outcome<String> {
+        let face = self
+            .faces
+            .first()
+            .ok_or_else(|| Failure::request("Missing field font"))?;
+        let mut encoded = String::new();
+        for character in text.chars().filter(|character| !character.is_control()) {
+            let cid = self.cid(
+                0,
+                character.encode_utf8(&mut [0_u8; 4]),
+                glyph(face, character)?,
+            )?;
+            let _written: FmtResult = write!(encoded, "{cid:04X}");
+        }
+        Ok(encoded)
     }
 
     fn font(&mut self, index: usize, face: &Face<'_>, glyphs: &GlyphSet) -> Outcome<u32> {
@@ -1938,7 +1924,7 @@ fn write_page(
 
 fn signs(item: &Item<'_>) -> bool {
     match &item.paint {
-        Paint::Anchor(_, kind) => *kind == Anchor::SignatureField,
+        Paint::Anchor(_, kind) => matches!(kind, Anchor::SignatureField(_)),
         Paint::Group(_, children) | Paint::Clip(_, _, children) => children.iter().any(signs),
         Paint::Dither(_)
         | Paint::Drawing(_)
@@ -2223,12 +2209,12 @@ mod tests {
     use crate::draw::{IDENTITY, Resources};
     use crate::hyphen::Hyphenator;
     use crate::layout::{Area, Layout, NO_COLOR, Page};
+    use crate::spec::{Anchor, Hyphens, Kind, Node, Run, Section, Style, TextStyle, Wrap};
     #[cfg(feature = "typography")]
     use crate::spec::{
-        Anchor, Attachment, Available, Conformance, Document, DropCap, Extension,
-        FEATURE_LIGATURES, Field, FieldKind, Lines, Mark, PageBreak, Relationship,
+        Attachment, Available, Conformance, Document, DropCap, Extension, FEATURE_LIGATURES, Field,
+        FieldKind, Lines, Mark, PageBreak, Relationship,
     };
-    use crate::spec::{Hyphens, Kind, Node, Run, Section, Style, TextStyle, Wrap};
     use crate::text::FontMetrics;
 
     fn face() -> Face<'static> {
@@ -2321,6 +2307,47 @@ mod tests {
     fn contents(face: &Face<'_>, page: &Page<'_>) -> String {
         let faces = slice::from_ref(face);
         paint_page(&mut writer(faces), page)
+    }
+
+    #[test]
+    fn signature_fields_only_paint_the_placeholder_in_the_widget() {
+        let faces = [face()];
+        let mut writer = writer(&faces);
+        let context = PageContext {
+            height: 800.0,
+            number: 1,
+            reference: 1,
+            total: 1,
+        };
+        let area = Area {
+            width: 200.0,
+            height: 48.0,
+            ..Area::default()
+        };
+        let mut contents = String::new();
+        for (name, placeholder) in [("signature-proposta", ""), ("approval", "Assine aqui")] {
+            assert!(
+                writer
+                    .anchor(
+                        &mut contents,
+                        context,
+                        area,
+                        name,
+                        Anchor::SignatureField(placeholder)
+                    )
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(contents, "");
+            assert_eq!(writer.glyphs[0].is_empty(), placeholder.is_empty());
+        }
+        assert!(
+            writer
+                .anchor(&mut contents, context, area, "findable", Anchor::Text)
+                .unwrap()
+                .is_none()
+        );
+        assert!(contents.contains("3 Tr"));
     }
 
     #[test]
@@ -2845,7 +2872,7 @@ mod tests {
             sections: vec![page_section(node(Kind::View(vec![
                 node(Kind::Text(vec![run("nota", 0, 0)])),
                 Node {
-                    kind: Kind::Anchor("assinatura", Anchor::SignatureField),
+                    kind: Kind::Anchor("assinatura", Anchor::SignatureField("")),
                     style: Style {
                         height: 40.0,
                         ..style()

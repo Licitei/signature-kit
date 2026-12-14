@@ -193,9 +193,9 @@ pub(crate) enum Lines {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Anchor {
+pub(crate) enum Anchor<'data> {
     Rubric,
-    SignatureField,
+    SignatureField(&'data str),
     Text,
 }
 
@@ -289,7 +289,7 @@ pub(crate) struct Node<'data> {
 
 #[derive(Debug)]
 pub(crate) enum Kind<'data> {
-    Anchor(&'data str, Anchor),
+    Anchor(&'data str, Anchor<'data>),
     Break(PageBreak),
     Clip(Vec<Segment>, Vec<Node<'data>>),
     #[cfg(feature = "typography")]
@@ -826,8 +826,9 @@ impl<'data> Reader<'data> {
                 self.string()?,
                 match self.byte()? {
                     0 => Anchor::Text,
-                    1 => Anchor::SignatureField,
+                    1 => Anchor::SignatureField(""),
                     2 => Anchor::Rubric,
+                    3 => Anchor::SignatureField(self.string()?),
                     _ => return None,
                 },
             ),

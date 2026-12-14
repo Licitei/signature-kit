@@ -238,10 +238,14 @@ export const Anchor = (name: string, style: Style = {}): ComposeNode => ({
   style,
 });
 
-export const SignatureField = (name: string, style: Style = {}): ComposeNode => ({
+export const SignatureField = (
+  name: string,
+  { placeholder = "", ...style }: Style & { readonly placeholder?: string } = {},
+): ComposeNode => ({
   kind: "anchor",
   name,
   field: true,
+  placeholder,
   style: { height: 48, ...style },
 });
 

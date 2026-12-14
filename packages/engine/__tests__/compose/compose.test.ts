@@ -112,8 +112,8 @@ layer(testLayer)((it) => {
           widgets: [{ page: 1, rect: [52, 303.4398, 288.6378, 355.4398] }],
         },
       ]);
-      expect(inspection.text[1]?.text).toContain("assinatura-contratada");
-      expect(inspection.text[1]?.text).toContain("assinatura-contratante");
+      expect(inspection.text[1]?.text).not.toContain("assinatura-contratada");
+      expect(inspection.text[1]?.text).not.toContain("assinatura-contratante");
       expect(yield* core.text(yield* compose(evidenceReportTemplate(sampleEvidence)))).toHaveLength(
         1,
       );

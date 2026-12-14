@@ -576,7 +576,10 @@ class Encoder {
         wire.byte(4);
         this.style(node.style);
         wire.text(node.name);
-        wire.byte(node.field ? 1 : 0);
+        if (node.field && node.placeholder !== undefined && node.placeholder.length > 0) {
+          wire.byte(3);
+          wire.text(node.placeholder);
+        } else wire.byte(node.field ? 1 : 0);
         return;
       case "rubric":
         this.full = true;

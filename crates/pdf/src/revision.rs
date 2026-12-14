@@ -7,9 +7,9 @@ use core::mem;
 use std::collections::{HashMap, HashSet};
 
 use crate::deflate::adler32;
-use crate::document::Document;
+use crate::document::{Document, header_shift};
 use crate::edit::final_eof_end;
-use crate::failure::{Failure, Outcome};
+use crate::failure::{Failure, FailureCode, Outcome};
 use crate::filters::{self, paeth_filter};
 use crate::inflate::inflate;
 use crate::inspection::Limits;
@@ -1902,7 +1902,7 @@ impl<'data> DocumentRevisions<'data> {
             |result| result.as_ref().map_err(|reason| *reason),
         );
         let structure = match full.map_err(index_reason).and_then(|structure| {
-            validate_structure(structure)?;
+            validate_structure(structure, self.pdf)?;
             Ok(structure)
         }) {
             Ok(structure) => structure,
@@ -1916,7 +1916,7 @@ impl<'data> DocumentRevisions<'data> {
                         let (scan, revisions) = dictionary_scan(prefix).map_err(index_reason)?;
                         let structure = scan_structure(prefix, &scan, revisions.as_ref())
                             .map_err(index_reason)?;
-                        validate_structure(&structure)?;
+                        validate_structure(&structure, prefix)?;
                         Ok(structure)
                     })
                     .as_ref()
@@ -2122,13 +2122,29 @@ fn index_reason(reason: Reason) -> Failure {
     Failure::invalid(label)
 }
 
-fn validate_structure(structure: &Structure) -> Outcome<()> {
+fn validate_structure(structure: &Structure, pdf: &[u8]) -> Outcome<()> {
     if structure.terminals.is_empty()
         || !structure
             .terminals
             .iter()
             .all(|terminal| structure.chain_complete(*terminal))
     {
+        let shift = header_shift(pdf);
+        if shift > 0
+            && structure.terminals.iter().any(|terminal| {
+                usize::try_from(terminal.xref_offset).is_ok_and(|offset| {
+                    structure.source(offset).is_none()
+                        && structure
+                            .usable(offset.saturating_add(shift), *terminal)
+                            .is_some()
+                })
+            })
+        {
+            return Err(Failure::new(
+                FailureCode::DamagedXref,
+                "PDF cross-references are displaced by bytes before the header",
+            ));
+        }
         return Err(Failure::invalid("incomplete PDF revision chain"));
     }
     Ok(())
