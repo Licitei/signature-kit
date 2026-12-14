@@ -83,6 +83,8 @@
       "@signature-kit/engine/wasm/file": ["../../packages/engine/src/wasm/file.ts"],
       "@signature-kit/engine/wasm/promise": ["../../packages/engine/src/wasm/promise.ts"],
       "@signature-kit/engine/wasm/node": ["../../packages/engine/src/wasm/node.ts"],
+      "@signature-kit/engine/promise": ["../../packages/engine/src/promise.ts"],
+      "@signature-kit/engine/errors": ["../../packages/engine/src/errors.ts"],
       "@signature-kit/engine/cades": ["../../packages/engine/src/cades.ts"],
       "@signature-kit/engine/icp-brasil": ["../../packages/engine/src/icp-brasil.ts"],
       "@signature-kit/engine/a1-raw": ["../../packages/engine/src/a1-raw.ts"],

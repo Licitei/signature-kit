@@ -385,6 +385,122 @@ export const ParsersErrorCode = Schema.Literals([
   ...ZipErrorCodeSchema.literals,
 ]);
 
+export type ParsersErrorCode = (typeof ParsersErrorCode)["Type"];
+export const ParsersErrorMessageLocale = Schema.Literals(["en-US", "pt-BR"]);
+export type ParsersErrorMessageLocale = (typeof ParsersErrorMessageLocale)["Type"];
+export const ParsersErrorMessagesSchema = Schema.Record(
+  ParsersErrorMessageLocale,
+  Schema.Record(ParsersErrorCode, Schema.String),
+);
+export type ParsersErrorMessages = (typeof ParsersErrorMessagesSchema)["Type"];
+
+const parsersErrorMessagesEnUs = {
+  invalidUtf8: "The text is not valid UTF-8.",
+  unsupportedFormat: "The file format is not supported.",
+  pdfCoreRequired: "Reading PDF text needs the PDF core.",
+  wasmLoadFailed: "The parsers WebAssembly module could not be loaded.",
+  invalidOptions: "Invalid parser options.",
+  invalidResult: "The parser returned an invalid result.",
+  limitExceeded: "The file exceeds a parser limit.",
+  "csv.DOCUMENT_TOO_LARGE": "The CSV file is too large.",
+  "csv.INVALID_UTF8": "The CSV file is not valid UTF-8.",
+  "csv.TOO_MANY_COLUMNS": "The CSV file has too many columns.",
+  "csv.TOO_MANY_ROWS": "The CSV file has too many rows.",
+  "docx.EMPTY_DOCUMENT": "The Word document is empty.",
+  "docx.INVALID_PACKAGE": "The Word document package is invalid.",
+  "docx.INVALID_XML": "The Word document contains invalid XML.",
+  "docx.MISSING_DOCUMENT_PART": "The Word document has no main document part.",
+  "rtf.DOCUMENT_TOO_LARGE": "The RTF document is too large.",
+  "rtf.EMPTY_DOCUMENT": "The RTF document is empty.",
+  "rtf.INVALID_HEADER": "The RTF document header is invalid.",
+  "rtf.MAX_DEPTH_EXCEEDED": "The RTF document nests groups too deeply.",
+  "xml.DOCUMENT_TOO_LARGE": "The XML document is too large.",
+  "xml.DTD_FORBIDDEN": "XML documents with a DTD are not accepted.",
+  "xml.INVALID_ATTRIBUTE": "The XML document has an invalid attribute.",
+  "xml.INVALID_UTF8": "The XML document is not valid UTF-8.",
+  "xml.MALFORMED_TAG": "The XML document has a malformed tag.",
+  "xml.MAX_ATTRIBUTES_EXCEEDED": "An XML element has too many attributes.",
+  "xml.MAX_DEPTH_EXCEEDED": "The XML document nests elements too deeply.",
+  "xlsx.EMPTY_WORKBOOK": "The spreadsheet has no worksheets.",
+  "xlsx.INVALID_PACKAGE": "The spreadsheet package is invalid.",
+  "xlsx.INVALID_XML": "The spreadsheet contains invalid XML.",
+  "xlsx.MISSING_WORKBOOK_PART": "The spreadsheet has no workbook part.",
+  "zip.ARCHIVE_TOO_LARGE": "The ZIP archive is too large.",
+  "zip.COMPRESSION_RATIO_EXCEEDED": "A ZIP entry exceeds the allowed compression ratio.",
+  "zip.CORRUPT_DEFLATE": "A ZIP entry has corrupt compressed data.",
+  "zip.CRC_MISMATCH": "A ZIP entry failed its checksum.",
+  "zip.DUPLICATE_ENTRY": "The ZIP archive repeats an entry name.",
+  "zip.ENCRYPTED_ENTRY": "The ZIP archive has an encrypted entry.",
+  "zip.ENTRY_NOT_FOUND": "The ZIP entry was not found.",
+  "zip.INVALID_CENTRAL_DIRECTORY": "The ZIP central directory is invalid.",
+  "zip.INVALID_EOCD": "The ZIP end-of-central-directory record is invalid.",
+  "zip.INVALID_LOCAL_HEADER": "A ZIP local header is invalid.",
+  "zip.INVALID_PATH": "A ZIP entry path is invalid.",
+  "zip.INVALID_ZIP64": "The ZIP64 data is invalid.",
+  "zip.LIMIT_EXCEEDED": "The ZIP archive exceeds a processing limit.",
+  "zip.OVERLAPPING_ENTRIES": "ZIP entries overlap.",
+  "zip.SIZE_MISMATCH": "A ZIP entry size does not match its header.",
+  "zip.TRUNCATED_ARCHIVE": "The ZIP archive is truncated.",
+  "zip.UNSAFE_PATH": "A ZIP entry path is unsafe.",
+  "zip.UNSUPPORTED_COMPRESSION": "A ZIP entry uses an unsupported compression method.",
+  "zip.UNSUPPORTED_FEATURE": "The ZIP archive uses an unsupported feature.",
+} satisfies Record<ParsersErrorCode, string>;
+
+export const parsersErrorMessages = {
+  "en-US": parsersErrorMessagesEnUs,
+  "pt-BR": {
+    invalidUtf8: "O texto não está em UTF-8 válido.",
+    unsupportedFormat: "O formato do arquivo não é suportado.",
+    pdfCoreRequired: "Ler o texto de um PDF exige o núcleo PDF.",
+    wasmLoadFailed: "Não foi possível carregar o módulo WebAssembly dos leitores.",
+    invalidOptions: "Opções de leitura inválidas.",
+    invalidResult: "O leitor devolveu um resultado inválido.",
+    limitExceeded: "O arquivo excede um limite de leitura.",
+    "csv.DOCUMENT_TOO_LARGE": "O arquivo CSV é grande demais.",
+    "csv.INVALID_UTF8": "O arquivo CSV não está em UTF-8 válido.",
+    "csv.TOO_MANY_COLUMNS": "O arquivo CSV tem colunas demais.",
+    "csv.TOO_MANY_ROWS": "O arquivo CSV tem linhas demais.",
+    "docx.EMPTY_DOCUMENT": "O documento Word está vazio.",
+    "docx.INVALID_PACKAGE": "O pacote do documento Word é inválido.",
+    "docx.INVALID_XML": "O documento Word contém XML inválido.",
+    "docx.MISSING_DOCUMENT_PART": "O documento Word não tem a parte principal.",
+    "rtf.DOCUMENT_TOO_LARGE": "O documento RTF é grande demais.",
+    "rtf.EMPTY_DOCUMENT": "O documento RTF está vazio.",
+    "rtf.INVALID_HEADER": "O cabeçalho do documento RTF é inválido.",
+    "rtf.MAX_DEPTH_EXCEEDED": "O documento RTF aninha grupos demais.",
+    "xml.DOCUMENT_TOO_LARGE": "O documento XML é grande demais.",
+    "xml.DTD_FORBIDDEN": "Documentos XML com DTD não são aceitos.",
+    "xml.INVALID_ATTRIBUTE": "O documento XML tem um atributo inválido.",
+    "xml.INVALID_UTF8": "O documento XML não está em UTF-8 válido.",
+    "xml.MALFORMED_TAG": "O documento XML tem uma tag malformada.",
+    "xml.MAX_ATTRIBUTES_EXCEEDED": "Um elemento XML tem atributos demais.",
+    "xml.MAX_DEPTH_EXCEEDED": "O documento XML aninha elementos demais.",
+    "xlsx.EMPTY_WORKBOOK": "A planilha não tem abas.",
+    "xlsx.INVALID_PACKAGE": "O pacote da planilha é inválido.",
+    "xlsx.INVALID_XML": "A planilha contém XML inválido.",
+    "xlsx.MISSING_WORKBOOK_PART": "A planilha não tem a parte do livro.",
+    "zip.ARCHIVE_TOO_LARGE": "O arquivo ZIP é grande demais.",
+    "zip.COMPRESSION_RATIO_EXCEEDED": "Uma entrada do ZIP excede a taxa de compressão permitida.",
+    "zip.CORRUPT_DEFLATE": "Uma entrada do ZIP tem dados compactados corrompidos.",
+    "zip.CRC_MISMATCH": "Uma entrada do ZIP falhou na verificação de integridade.",
+    "zip.DUPLICATE_ENTRY": "O arquivo ZIP repete o nome de uma entrada.",
+    "zip.ENCRYPTED_ENTRY": "O arquivo ZIP tem uma entrada criptografada.",
+    "zip.ENTRY_NOT_FOUND": "A entrada do ZIP não foi encontrada.",
+    "zip.INVALID_CENTRAL_DIRECTORY": "O diretório central do ZIP é inválido.",
+    "zip.INVALID_EOCD": "O registro de fim do diretório central do ZIP é inválido.",
+    "zip.INVALID_LOCAL_HEADER": "Um cabeçalho local do ZIP é inválido.",
+    "zip.INVALID_PATH": "O caminho de uma entrada do ZIP é inválido.",
+    "zip.INVALID_ZIP64": "Os dados ZIP64 são inválidos.",
+    "zip.LIMIT_EXCEEDED": "O arquivo ZIP excede um limite de processamento.",
+    "zip.OVERLAPPING_ENTRIES": "Entradas do ZIP se sobrepõem.",
+    "zip.SIZE_MISMATCH": "O tamanho de uma entrada do ZIP não confere com o cabeçalho.",
+    "zip.TRUNCATED_ARCHIVE": "O arquivo ZIP está truncado.",
+    "zip.UNSAFE_PATH": "O caminho de uma entrada do ZIP é inseguro.",
+    "zip.UNSUPPORTED_COMPRESSION": "Uma entrada do ZIP usa um método de compressão não suportado.",
+    "zip.UNSUPPORTED_FEATURE": "O arquivo ZIP usa um recurso não suportado.",
+  },
+} satisfies Record<ParsersErrorMessageLocale, Record<ParsersErrorCode, string>>;
+
 export class ParsersError extends Schema.TaggedError<
   ParsersError,
   { readonly brand: unique symbol }
@@ -393,7 +509,7 @@ export class ParsersError extends Schema.TaggedError<
   reason: Schema.optional(Schema.String),
 }) {
   get message(): string {
-    return this.reason ?? this.code;
+    return this.reason ?? parsersErrorMessagesEnUs[this.code];
   }
 }
 

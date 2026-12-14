@@ -949,3 +949,22 @@ export const composeView = Effect.fn("composeView")(function* <
   const document = yield* renderDocument(view, props);
   return yield* composeDecoded(document, yield* withFonts(document, options));
 });
+
+const StaticModel = Schema.Struct({});
+
+export type StaticPdfRender<R = never> = (h: H<never>) => View.Content<never, R>;
+
+export const staticPdf = <R = never>(render: StaticPdfRender<R>) =>
+  component({
+    name: "StaticPdf",
+    props: StaticModel,
+    model: StaticModel,
+    message: Schema.Never,
+  }).make({
+    init: () => ({}),
+    update: ($) => $.model,
+    view: (h) => render(h),
+  });
+
+export const renderView = <R = never>(render: StaticPdfRender<R>) =>
+  renderDocument(staticPdf(render), {});

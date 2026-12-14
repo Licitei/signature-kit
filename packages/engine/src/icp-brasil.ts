@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Exit, Option, Schema } from "effect";
+import { Clock, Duration, Effect, Exit, Schema } from "effect";
 import { Digest, Signature } from "effect/crypto";
 import { bytesEqual } from "./bytes.js";
 import { requestTimestampForImprint, SignatureTimestampSchema } from "./cms/timestamp.js";
@@ -71,9 +71,7 @@ export const collectValidationData = Effect.fn("icpBrasil.collectValidationData"
   const evidence = report.evidence[index];
   if (evidence === undefined || evidence.outcome !== "valid" || evidence.tsaPaths.length === 0)
     return yield* failed();
-  const fetcher = yield* Effect.serviceOption(EvidenceFetcher);
-  if (Option.isNone(fetcher)) return yield* failed();
-  const caches = yield* makeRevocationCaches(fetcher.value);
+  const caches = yield* makeRevocationCaches(yield* EvidenceFetcher);
   const certificates: Uint8Array[] = [];
   const ocsp: Uint8Array[] = [];
   const crls: Uint8Array[] = [];
@@ -117,55 +115,95 @@ export const collectValidationData = Effect.fn("icpBrasil.collectValidationData"
   return { ...entries, vriKey: key.toUpperCase() };
 });
 
-export const signIcpBrasilPdf = Effect.fn("icpBrasil.signPdf")(function* (
+type ShortTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RB" | "AD-RT" }>;
+type LongTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RV" | "AD-RA" }>;
+
+const signWith = <E, R>(
   revision: RevisionRef,
   options: IcpBrasilPdfOptions,
-) {
-  if (!Schema.is(IcpBrasilPdfOptionsSchema)(options)) return yield* failed();
-  const pdf = yield* PdfSignatures;
-  const documents = yield* Documents;
-  return yield* Effect.acquireUseRelease(
-    pdf
-      .prepare(revision, options)
-      .pipe(Effect.map((prepared) => ({ prepared, owned: [prepared.previewRevision] }))),
-    ({ prepared, owned }) =>
-      Effect.gen(function* () {
-        const { signedRevision, fieldName } = yield* pdf.confirm(prepared.preparationId);
-        owned.push(signedRevision);
-        if (options.policy === "AD-RB" || options.policy === "AD-RT") return signedRevision;
-        const evidence = yield* collectValidationData(
-          signedRevision,
-          fieldName,
-          options.validation,
-          options.timestamp.trustedRoots,
-        );
-        const longTerm = yield* pdf.addValidationData(signedRevision, evidence);
-        owned.push(longTerm);
-        if (options.policy === "AD-RV") return longTerm;
-        const imprint = yield* pdf.prepareDocumentTimestamp(longTerm);
-        const token = yield* requestTimestampForImprint({
-          ...options.timestamp,
-          imprint,
-          hashAlgorithm: "sha256",
-        });
-        const archived = yield* pdf.addDocumentTimestamp(longTerm, token);
-        owned.push(archived);
-        return archived;
-      }),
-    ({ prepared, owned }, exit) =>
+  extend: (
+    signed: RevisionRef,
+    fieldName: string,
+    owned: RevisionRef[],
+  ) => Effect.Effect<RevisionRef, E, R>,
+) =>
+  Effect.gen(function* () {
+    if (!Schema.is(IcpBrasilPdfOptionsSchema)(options)) return yield* failed();
+    const pdf = yield* PdfSignatures;
+    const documents = yield* Documents;
+    return yield* Effect.acquireUseRelease(
       pdf
-        .release(prepared.preparationId)
-        .pipe(
-          Effect.andThen(
-            Effect.forEach(
-              owned,
-              ({ handle }) =>
-                Exit.isSuccess(exit) && exit.value.handle === handle
-                  ? Effect.void
-                  : documents.release(handle).pipe(Effect.ignore),
-              { discard: true },
+        .prepare(revision, options)
+        .pipe(Effect.map((prepared) => ({ prepared, owned: [prepared.previewRevision] }))),
+      ({ prepared, owned }) =>
+        pdf.confirm(prepared.preparationId).pipe(
+          Effect.flatMap(({ signedRevision, fieldName }) => {
+            owned.push(signedRevision);
+            return extend(signedRevision, fieldName, owned);
+          }),
+        ),
+      ({ prepared, owned }, exit) =>
+        pdf
+          .release(prepared.preparationId)
+          .pipe(
+            Effect.andThen(
+              Effect.forEach(
+                owned,
+                ({ handle }) =>
+                  Exit.isSuccess(exit) && exit.value.handle === handle
+                    ? Effect.void
+                    : documents.release(handle).pipe(Effect.ignore),
+                { discard: true },
+              ),
             ),
           ),
-        ),
+    );
+  }).pipe(Effect.withSpan("icpBrasil.signPdf"));
+
+const signShortTerm = (revision: RevisionRef, options: ShortTermOptions) =>
+  signWith(revision, options, (signed) => Effect.succeed(signed));
+
+const signLongTerm = (revision: RevisionRef, options: LongTermOptions) =>
+  signWith(
+    revision,
+    options,
+    Effect.fnUntraced(function* (signed, fieldName, owned) {
+      const pdf = yield* PdfSignatures;
+      const evidence = yield* collectValidationData(
+        signed,
+        fieldName,
+        options.validation,
+        options.timestamp.trustedRoots,
+      );
+      const longTerm = yield* pdf.addValidationData(signed, evidence);
+      owned.push(longTerm);
+      if (options.policy === "AD-RV") return longTerm;
+      const imprint = yield* pdf.prepareDocumentTimestamp(longTerm);
+      const token = yield* requestTimestampForImprint({
+        ...options.timestamp,
+        imprint,
+        hashAlgorithm: "sha256",
+      });
+      const archived = yield* pdf.addDocumentTimestamp(longTerm, token);
+      owned.push(archived);
+      return archived;
+    }),
   );
-});
+
+type ShortTermEffect = ReturnType<typeof signShortTerm>;
+type LongTermEffect = ReturnType<typeof signLongTerm>;
+
+export function signIcpBrasilPdf(revision: RevisionRef, options: ShortTermOptions): ShortTermEffect;
+export function signIcpBrasilPdf(
+  revision: RevisionRef,
+  options: IcpBrasilPdfOptions,
+): Effect.Effect<
+  RevisionRef,
+  Effect.Error<ShortTermEffect | LongTermEffect>,
+  Effect.Services<ShortTermEffect | LongTermEffect>
+>;
+export function signIcpBrasilPdf(revision: RevisionRef, options: IcpBrasilPdfOptions) {
+  return options.policy === "AD-RB" || options.policy === "AD-RT"
+    ? signShortTerm(revision, options)
+    : signLongTerm(revision, options);
+}

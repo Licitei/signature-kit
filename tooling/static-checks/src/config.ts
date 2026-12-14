@@ -31,18 +31,21 @@ export const toolingPathPrefix = "tooling/";
 export const promiseBoundaryModules: readonly string[] = [
   "packages/engine/src/wasm/promise.ts",
   "packages/engine/src/wasm/node.ts",
+  "packages/engine/src/promise.ts",
 ];
 
 export const directiveScopes = {
   run: [docsPathPrefix, ...promiseBoundaryModules],
   provide: [docsPathPrefix],
-  "string-secret": [docsPathPrefix],
+  "string-secret": [docsPathPrefix, ...promiseBoundaryModules],
 } satisfies Record<string, readonly string[]>;
 export type DirectiveKind = keyof typeof directiveScopes;
 
 export const nodeBoundaryModules: readonly string[] = ["packages/engine/src/wasm/node.ts"];
 
 export const allowedEffectProvideSites: Record<string, readonly string[]> = {
+  "packages/engine/src/wasm/node.ts": ["nodeFileSystemLayer"],
+  "packages/engine/src/promise.ts": ["SecureRandom.layerWebCrypto", "FetchHttpClient.layer"],
   "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],
   "packages/browser/src/client.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],
   "packages/browser/src/signing-pool.ts": ["RpcClient.layerProtocolWorker", "BrowserWorker.layer"],

@@ -1,9 +1,13 @@
 import { expect, it } from "@effect/vitest";
 import { A1Sessions, Documents } from "@signature-kit/engine/engine";
+import type { EvidenceFetcher } from "@signature-kit/engine/evidence-fetcher";
 import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
+import type { IcpBrasilPdfOptions } from "@signature-kit/engine/icp-brasil";
+import type { RevisionRef } from "@signature-kit/engine/rpc-signing";
 import { PdfVerification } from "@signature-kit/engine/pdf-verification";
 import { Effect, Layer, Redacted } from "effect";
 import { createHash } from "node:crypto";
+import { expectTypeOf } from "vitest";
 import {
   DocumentValidation,
   documentValidationLayer,
@@ -22,6 +26,29 @@ const options = {
   field: { kind: "existing", name: "Contratante" },
   appearance: { kind: "visible" },
 } as const;
+
+it("requires EvidenceFetcher at compile time only for AD-RV and AD-RA", () => {
+  const programs = (
+    revision: RevisionRef,
+    rb: Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RB" }>,
+    rt: Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RT" }>,
+    long: Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RV" | "AD-RA" }>,
+    any: IcpBrasilPdfOptions,
+  ) => ({
+    rb: signIcpBrasilPdf(revision, rb),
+    rt: signIcpBrasilPdf(revision, rt),
+    long: signIcpBrasilPdf(revision, long),
+    any: signIcpBrasilPdf(revision, any),
+  });
+  type Requirements<Key extends keyof ReturnType<typeof programs>> = Extract<
+    Effect.Services<ReturnType<typeof programs>[Key]>,
+    EvidenceFetcher
+  >;
+  expectTypeOf<Requirements<"rb">>().toBeNever();
+  expectTypeOf<Requirements<"rt">>().toBeNever();
+  expectTypeOf<Requirements<"long">>().toEqualTypeOf<EvidenceFetcher>();
+  expectTypeOf<Requirements<"any">>().toEqualTypeOf<EvidenceFetcher>();
+});
 
 it.live(
   "builds each ICP-Brasil profile, then validates the signed policy and offline evidence",

@@ -1,5 +1,6 @@
-import { formattedCnpj, validCnpjDigits } from "./cnpj.js";
-import { Schema } from "effect";
+import { cnpjIssue, formatCnpj, formattedCnpj, tryCnpj } from "./cnpj.js";
+import { Schema, SchemaTransformation } from "effect";
+export { formatCnpj, tryCnpj } from "./cnpj.js";
 import { BLACK, WHITE, legible, mixColor } from "./composition/colors.js";
 export { contrastRatio, mixColor, relativeLuminance, textOn } from "./composition/colors.js";
 import type { Theme } from "./compose.js";
@@ -7,13 +8,18 @@ import { PhotoAdjustments, PhotoFocus, PhotoSource } from "./composition/schemas
 import { FontFamily } from "./fonts.js";
 
 const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
-export const Cnpj = Schema.String.check(
+const FormattedCnpj = Schema.String.check(
   Schema.isPattern(formattedCnpj),
-  Schema.makeFilter((value: string) => {
-    const characters = value.replace(/[./-]/g, "");
-    if (/^([0-9A-Z])\1{13}$/.test(characters)) return "A CNPJ cannot repeat a single character";
-    return validCnpjDigits(characters) ? true : "The CNPJ check digits do not match";
-  }),
+  Schema.makeFilter((value: string) => cnpjIssue(value) ?? true),
+);
+export const Cnpj = Schema.String.pipe(
+  Schema.decodeTo(
+    FormattedCnpj,
+    SchemaTransformation.transform({
+      decode: (value: string) => tryCnpj(value) ?? value,
+      encode: (value: string) => value,
+    }),
+  ),
 );
 const Pixels = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20000 }));
 export const BrandLogo = Schema.Struct({
@@ -105,7 +111,7 @@ export const contactLinks = (brand: Brand): ReadonlyArray<ContactLink> => {
 };
 
 export const legalLine = (brand: Brand) =>
-  brand.cnpj === undefined ? brand.name : `${brand.name}  ·  CNPJ ${brand.cnpj}`;
+  brand.cnpj === undefined ? brand.name : `${brand.name}  ·  CNPJ ${formatCnpj(brand.cnpj)}`;
 
 const graphemes = new Intl.Segmenter("pt-BR", { granularity: "grapheme" });
 const leading = (text: string) =>

@@ -102,8 +102,19 @@ export const MarkdownBlock: Schema.Codec<MarkdownBlock> = Schema.Union([
 export const MarkdownDocumentSchema = Schema.Struct({ children: Blocks });
 export type MarkdownDocument = typeof MarkdownDocumentSchema.Type;
 
+export const MarkdownMissingImage = Schema.Literals(["error", "alt", "skip"]);
+export type MarkdownMissingImage = typeof MarkdownMissingImage.Type;
+export const MarkdownInvalidDiagram = Schema.Literals(["error", "codeBlock"]);
+export type MarkdownInvalidDiagram = typeof MarkdownInvalidDiagram.Type;
+export type MarkdownImageResolver = (src: string) => Uint8Array | undefined;
+
 export const MarkdownComposeOptionsSchema = Schema.Struct({
   images: Schema.optional(Schema.Record(Schema.String, Schema.Uint8Array)),
+  resolveImage: Schema.optional(
+    Schema.declare((value): value is MarkdownImageResolver => typeof value === "function"),
+  ),
+  onMissingImage: Schema.optional(MarkdownMissingImage),
+  onInvalidDiagram: Schema.optional(MarkdownInvalidDiagram),
 });
 export type MarkdownComposeOptions = typeof MarkdownComposeOptionsSchema.Type;
 
@@ -648,8 +659,9 @@ const plain = (nodes: readonly MarkdownInline[]): string =>
       switch (node.kind) {
         case "text":
         case "code":
-        case "math":
           return node.value;
+        case "math":
+          return inlineMathText(node.value);
         case "softBreak":
         case "hardBreak":
           return " ";
@@ -729,8 +741,11 @@ const parseInlines = (text: string, references: References): MarkdownInline[] =>
       const display = text.charAt(position + 1) === "$";
       const open = display ? 2 : 1;
       const first = text.charAt(position + open);
+      const currency =
+        !display &&
+        (/[A-Za-z]/.test(text.charAt(position - 1)) || /^[-+]?\d/.test(text.slice(position + 1)));
       let close = -1;
-      if (!whitespace(first) && first !== "$" && (display || !/\d/.test(first))) {
+      if (!currency && !whitespace(first) && first !== "$") {
         let search = position + open;
         while (search < text.length) {
           const found = text.indexOf(display ? "$$" : "$", search);
@@ -947,6 +962,7 @@ export const parseMarkdown = (source: string): MarkdownDocument => {
 
 const isLink = Schema.is(LinkUri);
 const MONO = "Plex Mono";
+const BODY_SIZE = 11;
 const HEADING_SIZES = [22, 17, 14, 12.5, 11.5, 11];
 const DATA_IMAGE = /^data:image\/(?:png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/;
 
@@ -959,14 +975,209 @@ const slug = (title: string) =>
     .replaceAll(" ", "-")
     .slice(0, 128) || "section";
 
+const MATH_SYMBOLS: Readonly<Record<string, string>> = {
+  alpha: "α",
+  beta: "β",
+  gamma: "γ",
+  delta: "δ",
+  epsilon: "ε",
+  varepsilon: "ε",
+  zeta: "ζ",
+  eta: "η",
+  theta: "θ",
+  vartheta: "ϑ",
+  iota: "ι",
+  kappa: "κ",
+  lambda: "λ",
+  mu: "μ",
+  nu: "ν",
+  xi: "ξ",
+  omicron: "ο",
+  pi: "π",
+  rho: "ρ",
+  sigma: "σ",
+  tau: "τ",
+  upsilon: "υ",
+  phi: "φ",
+  varphi: "ϕ",
+  chi: "χ",
+  psi: "ψ",
+  omega: "ω",
+  Gamma: "Γ",
+  Delta: "Δ",
+  Theta: "Θ",
+  Lambda: "Λ",
+  Xi: "Ξ",
+  Pi: "Π",
+  Sigma: "Σ",
+  Upsilon: "Υ",
+  Phi: "Φ",
+  Psi: "Ψ",
+  Omega: "Ω",
+  sum: "∑",
+  int: "∫",
+  prod: "∏",
+  partial: "∂",
+  infty: "∞",
+  ldots: "…",
+  cdots: "…",
+  dots: "…",
+  prime: "′",
+  quad: " ",
+  qquad: " ",
+};
+const MATH_OPERATORS: Readonly<Record<string, string>> = {
+  times: "×",
+  cdot: "·",
+  div: "÷",
+  pm: "±",
+  le: "≤",
+  leq: "≤",
+  ge: "≥",
+  geq: "≥",
+  ne: "≠",
+  neq: "≠",
+  approx: "≈",
+  to: "→",
+  rightarrow: "→",
+  leftarrow: "←",
+  leftrightarrow: "↔",
+};
+const MATH_TEXT = new Set(["text", "textrm", "textit", "textbf", "mbox", "operatorname"]);
+const MATH_STYLE = new Set(["mathrm", "mathit", "mathbf", "mathsf", "mathtt", "mathcal"]);
+const MATH_SIZING = /^(?:left|right|[bB]igg?[lr]?|displaystyle|textstyle|limits|nolimits)$/;
+const SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+const SUBSCRIPT = "₀₁₂₃₄₅₆₇₈₉";
+
+type MathScript = "base" | "sup" | "sub";
+type MathPiece = { readonly text: string; readonly script: MathScript };
+type MathAtom = { readonly text: string; readonly end: number };
+
+const mathGroup = (source: string, start: number): MathAtom => {
+  let depth = 1;
+  let index = start + 1;
+  while (index < source.length && depth > 0) {
+    const character = source.charAt(index);
+    if (character === "\\") index++;
+    else if (character === "{") depth++;
+    else if (character === "}") depth--;
+    index++;
+  }
+  return { text: source.slice(start + 1, depth === 0 ? index - 1 : index), end: index };
+};
+
+const fractionPart = (text: string) =>
+  /^[\p{L}\p{N}.,′]+$/u.test(text) || /^\(.*\)$/.test(text) ? text : `(${text})`;
+
+const mathAtom = (source: string, start: number): MathAtom => {
+  const character = source.charAt(start);
+  if (character === "{") {
+    const group = mathGroup(source, start);
+    return { text: inlineMathText(group.text), end: group.end };
+  }
+  if (character !== "\\") {
+    const point = source.codePointAt(start) ?? 0;
+    return { text: String.fromCodePoint(point), end: start + (point > 0xffff ? 2 : 1) };
+  }
+  const name = /^[A-Za-z]+/.exec(source.slice(start + 1))?.[0];
+  if (name === undefined) {
+    const escaped = source.charAt(start + 1);
+    return { text: /[,;:! ]/.test(escaped) ? " " : escaped, end: start + 2 };
+  }
+  let end = start + 1 + name.length;
+  while (source.charAt(end) === " ") end++;
+  const argument = () => {
+    while (source.charAt(end) === " ") end++;
+    if (end >= source.length) return "";
+    const next = mathAtom(source, end);
+    end = next.end;
+    return next.text;
+  };
+  if (MATH_TEXT.has(name) && source.charAt(end) === "{") {
+    const group = mathGroup(source, end);
+    return { text: group.text, end: group.end };
+  }
+  if (MATH_STYLE.has(name)) return { text: argument(), end };
+  if (name === "frac" || name === "dfrac" || name === "tfrac") {
+    const numerator = argument();
+    const denominator = argument();
+    return { text: `${fractionPart(numerator)}/${fractionPart(denominator)}`, end };
+  }
+  if (name === "sqrt") {
+    if (source.charAt(end) === "[") end = Math.max(end, source.indexOf("]", end) + 1);
+    const radicand = argument();
+    return { text: `√${radicand.length > 1 ? `(${radicand})` : radicand}`, end };
+  }
+  if (MATH_SIZING.test(name)) return { text: "", end };
+  const operator = MATH_OPERATORS[name];
+  if (operator !== undefined) return { text: ` ${operator} `, end };
+  return { text: MATH_SYMBOLS[name] ?? name, end };
+};
+
+const scriptDigits = (text: string, script: Exclude<MathScript, "base">) =>
+  /^\d+$/.test(text)
+    ? text.replace(
+        /\d/g,
+        (digit) => (script === "sup" ? SUPERSCRIPT : SUBSCRIPT)[Number(digit)] ?? digit,
+      )
+    : undefined;
+
+const mathPieces = (source: string): MathPiece[] => {
+  const pieces: MathPiece[] = [];
+  const emit = (text: string, script: MathScript) => {
+    if (text === "") return;
+    const last = pieces.at(-1);
+    if (last?.script === script) pieces[pieces.length - 1] = { text: last.text + text, script };
+    else pieces.push({ text, script });
+  };
+  let index = 0;
+  while (index < source.length) {
+    const character = source.charAt(index);
+    if ((character === "^" || character === "_") && index + 1 < source.length) {
+      const script = character === "^" ? "sup" : "sub";
+      const atom = mathAtom(source, index + 1);
+      const text = atom.text.replace(/\s+/g, "");
+      const digits = scriptDigits(text, script);
+      if (digits === undefined) emit(text, script);
+      else emit(digits, "base");
+      index = atom.end;
+      continue;
+    }
+    const atom = mathAtom(source, index);
+    emit(atom.text, "base");
+    index = atom.end;
+  }
+  const tidy = pieces.map((piece) => ({ ...piece, text: piece.text.replace(/ {2,}/g, " ") }));
+  const first = tidy[0];
+  if (first?.script === "base") tidy[0] = { ...first, text: first.text.trimStart() };
+  const last = tidy.at(-1);
+  if (last?.script === "base") tidy[tidy.length - 1] = { ...last, text: last.text.trimEnd() };
+  return tidy.filter((piece) => piece.text !== "");
+};
+
+export const inlineMathText = (latex: string): string =>
+  mathPieces(latex)
+    .map((piece) =>
+      piece.script === "base"
+        ? piece.text
+        : `${piece.script === "sup" ? "^" : "_"}${piece.text.length > 1 ? `(${piece.text})` : piece.text}`,
+    )
+    .join("");
+
 type Part =
   | Inline
-  | { readonly kind: "image"; readonly src: string; readonly href: string | undefined };
+  | {
+      readonly kind: "image";
+      readonly src: string;
+      readonly alt: string;
+      readonly href: string | undefined;
+    };
 
 const runs = (
   nodes: readonly MarkdownInline[],
   style: TextStyle,
   href: string | undefined,
+  size: number,
 ): Part[] =>
   nodes.flatMap((node): Part[] => {
     const span = (text: string, look: TextStyle) =>
@@ -976,20 +1187,33 @@ const runs = (
         return [span(node.value, style)];
       case "code":
         return [span(node.value, { ...style, family: MONO })];
-      case "math":
-        return [span(node.value, { ...style, family: "Plex Serif", fontStyle: "italic" })];
+      case "math": {
+        const look: TextStyle = { ...style, family: "Plex Serif", fontStyle: "italic" };
+        return mathPieces(node.value).map((piece) =>
+          span(
+            piece.text,
+            piece.script === "base"
+              ? look
+              : {
+                  ...look,
+                  fontSize: Math.round(size * 70) / 100,
+                  baselineShift: Math.round(size * (piece.script === "sup" ? 36 : -14)) / 100,
+                },
+          ),
+        );
+      }
       case "softBreak":
         return [span(" ", style)];
       case "hardBreak":
         return [HardBreak()];
       case "image":
-        return [{ kind: "image", src: node.src, href }];
+        return [{ kind: "image", src: node.src, alt: node.alt, href }];
       case "emphasis":
-        return runs(node.children, { ...style, fontStyle: "italic" }, href);
+        return runs(node.children, { ...style, fontStyle: "italic" }, href, size);
       case "strong":
-        return runs(node.children, { ...style, fontWeight: 700 }, href);
+        return runs(node.children, { ...style, fontWeight: 700 }, href, size);
       case "strikethrough":
-        return runs(node.children, { ...style, textDecoration: "lineThrough" }, href);
+        return runs(node.children, { ...style, textDecoration: "lineThrough" }, href, size);
       case "link":
         return runs(
           node.children,
@@ -999,6 +1223,7 @@ const runs = (
             : isLink(node.href)
               ? node.href
               : href,
+          size,
         );
     }
   });
@@ -1008,19 +1233,37 @@ const imageBytes = (source: string, options: MarkdownComposeOptions) => {
   const decoded = encoded === undefined ? undefined : Base64.decode(encoded.replace(/\s+/g, ""));
   const bytes =
     decoded === undefined
-      ? options.images?.[source]
+      ? (options.images?.[source] ?? options.resolveImage?.(source))
       : Result.isSuccess(decoded)
         ? decoded.success
         : undefined;
   const format = bytes === undefined ? undefined : detectPhotoFormat(bytes);
-  return bytes !== undefined && (format === "png" || format === "jpeg")
-    ? Effect.succeed(bytes)
+  if (bytes !== undefined && (format === "png" || format === "jpeg")) return Effect.succeed(bytes);
+  return options.onMissingImage === "alt" || options.onMissingImage === "skip"
+    ? Effect.succeed(undefined)
     : Effect.fail(
         new ComposeError({
           code: "unsupportedImage",
-          reason: `Markdown image "${source}" needs PNG or JPEG bytes in options.images or a base64 data URI`,
+          reason: `Markdown image "${source}" needs PNG or JPEG bytes in options.images, options.resolveImage or a base64 data URI`,
         }),
       );
+};
+
+const MERMAID_DIRECTIONS = new Set(["TD", "TB", "LR"]);
+
+const supportedDiagram = (source: string) => {
+  const header =
+    source
+      .split("\n")
+      .map((line) => line.replace(/%%.*$/, "").trim())
+      .find((line) => line !== "") ?? "";
+  const [kind = "", direction = "TD"] = header.split(/\s+/);
+  return (
+    kind === "sequenceDiagram" ||
+    kind === "gantt" ||
+    ((kind === "flowchart" || kind === "graph") &&
+      MERMAID_DIRECTIONS.has(direction.replace(/;+$/, "")))
+  );
 };
 
 type Compilation = {
@@ -1037,6 +1280,7 @@ const richText = Effect.fnUntraced(function* (
   text: (content: Inline[]) => ComposeNode,
   style: Style,
   look: TextStyle = {},
+  size = BODY_SIZE,
 ) {
   const pieces: ComposeNode[] = [];
   let pending: Inline[] = [];
@@ -1045,17 +1289,23 @@ const richText = Effect.fnUntraced(function* (
       pieces.push(text(pending));
     pending = [];
   };
-  for (const part of runs(nodes, look, undefined)) {
+  for (const part of runs(nodes, look, undefined, size)) {
     if (typeof part === "string" || part.kind !== "image") {
       pending.push(part);
       continue;
     }
-    flush();
-    let bytes = context.images.get(part.src);
+    const bytes = context.images.get(part.src) ?? (yield* imageBytes(part.src, context.options));
     if (bytes === undefined) {
-      bytes = yield* imageBytes(part.src, context.options);
-      context.images.set(part.src, bytes);
+      if (context.options.onMissingImage === "alt" && part.alt !== "") {
+        const alt = { ...look, fontStyle: "italic", color: "muted" } satisfies TextStyle;
+        pending.push(
+          part.href === undefined ? Span(part.alt, alt) : InlineLink(part.alt, part.href, alt),
+        );
+      }
+      continue;
     }
+    flush();
+    context.images.set(part.src, bytes);
     const image = Image(bytes, { maxWidth: "100%", align: "start" });
     pieces.push(part.href === undefined ? image : Link(part.href, [image]));
   }
@@ -1088,6 +1338,22 @@ const checkbox = (checked: boolean) =>
   );
 
 const percent = (count: number): `${number}%` => `${Number((100 / count).toFixed(3))}%`;
+
+const codeBlock = (value: string, margin: Style["margin"]) =>
+  Stack(
+    [
+      Text(
+        value
+          .split("\n")
+          .flatMap((line, index): Inline[] => [
+            ...(index === 0 ? [] : [HardBreak()]),
+            line === "" ? " " : line.replace(/^ +/, (lead) => " ".repeat(lead.length)),
+          ]),
+        { family: MONO, fontSize: 9, lineHeight: 1.4 },
+      ),
+    ],
+    { background: "paper", borderRadius: 3, padding: [8, 10, 8, 10], margin },
+  );
 
 const cellStyle = (align: MarkdownAlignment | undefined, width: `${number}%`): Style => ({
   width,
@@ -1129,6 +1395,8 @@ const compileBlocks = (
               ...(block.level === 6 ? { color: "muted" } : {}),
             }),
           { keepWithNext: true, margin: [block.level <= 2 ? 6 : 2, 0, gap, 0] },
+          {},
+          HEADING_SIZES[block.level - 1] ?? 11,
         ),
       );
     }
@@ -1145,31 +1413,20 @@ const compileBlock = Effect.fnUntraced(function* (
     case "paragraph":
       return yield* richText(block.children, context, Paragraph, { margin });
     case "code":
-      return Stack(
-        [
-          Text(
-            block.value
-              .split("\n")
-              .flatMap((line, index): Inline[] => [
-                ...(index === 0 ? [] : [HardBreak()]),
-                line === "" ? " " : line.replace(/^ +/, (lead) => " ".repeat(lead.length)),
-              ]),
-            { family: MONO, fontSize: 9, lineHeight: 1.4 },
-          ),
-        ],
-        { background: "paper", borderRadius: 3, padding: [8, 10, 8, 10], margin },
-      );
+      return codeBlock(block.value, margin);
     case "math":
       return MathFormula(block.value, { margin });
     case "diagram":
-      return Diagram(block.value, { margin });
+      return context.options.onInvalidDiagram === "codeBlock" && !supportedDiagram(block.value)
+        ? codeBlock(block.value, margin)
+        : Diagram(block.value, { margin });
     case "thematicBreak":
       return Rule({ margin: [4, 0, gap + 4, 0] });
     case "table": {
       const width = percent(Math.max(1, block.header.length));
       const row = (cells: readonly (readonly MarkdownInline[])[], style: TextStyle) =>
         Effect.forEach(cells, (cell, column) =>
-          richText(cell, context, Text, cellStyle(block.align[column], width), style),
+          richText(cell, context, Text, cellStyle(block.align[column], width), style, 10),
         );
       return Table(
         [

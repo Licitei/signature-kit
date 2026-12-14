@@ -1,7 +1,8 @@
-import { Match, Schema } from "effect";
+import { Effect, Match, Schema } from "effect";
 import type { PathCommand } from "./compose.js";
 import { FontFamily, ScriptFamily } from "./fonts.js";
 import { contrastRatio } from "./composition/colors.js";
+import { ComposeError } from "./composition/config.js";
 import { StampFactsSchema, StampTimeZone, stampText, stampTime, stampType } from "./stamp-facts.js";
 
 const HexColor = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
@@ -13,6 +14,7 @@ export type StampLayout = typeof StampLayout.Type;
 export const StampField = Schema.Literals([
   "name",
   "document",
+  "organization",
   "role",
   "time",
   "reason",
@@ -73,6 +75,17 @@ export const stampColors = (colors: StampColors = {}): StampPalette => ({
   line: colors.line ?? defaultColors.line,
 });
 
+const WCAG_AA = 4.5;
+
+const stampContrastIssue = (colors: StampColors | undefined): string | undefined => {
+  const { ink, accent, muted, paper } = stampColors(colors);
+  if (contrastRatio(ink, paper) < WCAG_AA) return "Stamp ink needs a 4.5:1 contrast against paper";
+  if (contrastRatio(accent, paper) < WCAG_AA)
+    return "Stamp accent needs a 4.5:1 contrast against paper";
+  if (contrastRatio(muted, paper) < WCAG_AA) return "Stamp muted text needs a 4.5:1 contrast";
+  return undefined;
+};
+
 export const StampArtStyle = Schema.Literals([
   "chapada",
   "horizon",
@@ -104,7 +117,7 @@ export type StampArt = typeof StampArt.Type;
 
 export const StampConfigSchema = Schema.Struct({
   layout: StampLayout,
-  fields: Schema.Array(StampField).check(Schema.isMaxLength(9)),
+  fields: Schema.Array(StampField).check(Schema.isMaxLength(10)),
   handwriting: Schema.optional(StampHandwriting),
   colors: Schema.optional(StampColors),
   fontFamily: Schema.optional(FontFamily),
@@ -118,16 +131,21 @@ export const StampConfigSchema = Schema.Struct({
   qr: Schema.optional(Schema.Boolean),
   art: Schema.optional(StampArt),
 }).check(
-  Schema.makeFilter(({ colors }: { readonly colors?: StampColors | undefined }) => {
-    const { ink, accent, muted, paper } = stampColors(colors);
-    if (contrastRatio(ink, paper) < 4.5) return "Stamp ink needs a 4.5:1 contrast against paper";
-    if (contrastRatio(accent, paper) < 4.5)
-      return "Stamp accent needs a 4.5:1 contrast against paper";
-    if (contrastRatio(muted, paper) < 4.5) return "Stamp muted text needs a 4.5:1 contrast";
-    return true;
-  }),
+  Schema.makeFilter(
+    ({ colors }: { readonly colors?: StampColors | undefined }) =>
+      stampContrastIssue(colors) ?? true,
+  ),
 );
 export type StampConfig = typeof StampConfigSchema.Type;
+
+export const assertStampContrast = (config: {
+  readonly colors?: StampColors | undefined;
+}): Effect.Effect<StampPalette, ComposeError> => {
+  const issue = stampContrastIssue(config.colors);
+  return issue === undefined
+    ? Effect.succeed(stampColors(config.colors))
+    : Effect.fail(new ComposeError({ code: "invalidDocument", reason: issue }));
+};
 
 export const StampFieldsSchema = Schema.Struct({
   role: Schema.optional(Label),
@@ -288,6 +306,7 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
   const fine = compact ? 4.8 : 5.3;
   const url = config.verificationUrl ?? "https://validar.iti.gov.br";
   const role = config.role ?? data.role;
+  const separate = config.fields.includes("organization");
   const build = (field: StampField): ReadonlyArray<Omit<StampLine, "field">> =>
     Match.value(field).pipe(
       Match.when("name", () => [
@@ -299,9 +318,13 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
         },
       ]),
       Match.when("document", () => {
-        const text = [data.document, stampText(data.organization ?? "")]
+        const text = [data.document, separate ? "" : stampText(data.organization ?? "")]
           .filter(Boolean)
           .join(" · ");
+        return text === "" ? [] : [{ text, size: detail, color: colors.ink }];
+      }),
+      Match.when("organization", () => {
+        const text = stampText(data.organization ?? "");
         return text === "" ? [] : [{ text, size: detail, color: colors.ink }];
       }),
       Match.when("role", () =>

@@ -21,12 +21,14 @@ import type { StampSource, StampView } from "../dist/pdf-stamps.js";
 import { composeView } from "../dist/pdf-ui.js";
 import { SIGNATURE_FIELD_SIZE, signatureFieldName } from "../dist/signatories.js";
 import {
+  assertStampContrast,
   handwritingPath,
   RUBRIC_SIZE,
   StampArtStyle,
   stampColors,
   StampConfigSchema,
   stampPresets,
+  stampLines,
   stampSize,
 } from "../dist/stamp.js";
 import {
@@ -122,6 +124,32 @@ describe("stamp configuration", () => {
       expect(decode({ ...base, colors })._tag).toBe("Failure");
     expect(decode({ ...base, width: 12 })._tag).toBe("Failure");
     expect(decode({ ...base, verificationUrl: "http://insecure.example" })._tag).toBe("Failure");
+  });
+
+  it.effect("asserts WCAG AA stamp contrast with a typed error", () =>
+    Effect.gen(function* () {
+      expect(yield* assertStampContrast({})).toEqual(stampColors());
+      const failure = yield* Effect.flip(assertStampContrast({ colors: { ink: "#dddddd" } }));
+      expect(failure).toMatchObject({
+        _tag: "ComposeError",
+        code: "invalidDocument",
+        reason: "Stamp ink needs a 4.5:1 contrast against paper",
+      });
+    }),
+  );
+
+  it("separates the organization line only when the organization field is requested", () => {
+    const text = (fields: StampConfig["fields"]) =>
+      stampLines({ layout: "horizontal", fields }, data).map((line) => [line.field, line.text]);
+    expect(text(["name", "document"])).toEqual([
+      ["name", data.name],
+      ["document", "***.456.789-** · Axen Engenharia"],
+    ]);
+    expect(text(["name", "document", "organization"])).toEqual([
+      ["name", data.name],
+      ["document", "***.456.789-**"],
+      ["organization", "Axen Engenharia"],
+    ]);
   });
 
   it.effect("round-trips through JSON, image bytes included", () =>

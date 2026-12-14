@@ -118,6 +118,37 @@ await Effect.runPromise(Effect.gen(function* () {
 }).pipe(Effect.provide(runtime)));
 `;
 
+const promiseProbe = `
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { Document, Page, Text } from "@signature-kit/engine/compose";
+import { formatSignatureKitError } from "@signature-kit/engine/errors";
+import { markdownNodesPromise, renderViewPromise } from "@signature-kit/engine/promise";
+import {
+  composePdfNode,
+  extractTextNode,
+  markdownToPdfNode,
+  parseA1Node,
+  signDetachedCmsNode,
+  verifyDetachedCmsNode,
+} from "@signature-kit/engine/wasm/node";
+const pdfHeader = (bytes) => new TextDecoder().decode(bytes.subarray(0, 5));
+const markdown = await markdownToPdfNode(${JSON.stringify("# Edital\n\nDesconto de R$-100,00 até R$-200,00.")});
+assert.equal(pdfHeader(markdown), "%PDF-");
+assert.match((await extractTextNode(markdown)).text, /R\\$-200,00/);
+assert.equal(pdfHeader(await composePdfNode(Document(Page([Text("Proposta")])))), "%PDF-");
+assert.equal((await renderViewPromise((h) => h.document(h.page(h.text("Ata"))))).pages.length, 1);
+assert.equal((await markdownNodesPromise("Texto")).length, 1);
+const pfx = await readFile(${JSON.stringify(join(root, "tooling/testing/fixtures/local/ecpf.p12"))});
+assert.ok((await parseA1Node({ pfx, password: "changeit" })).profile.subjectName);
+const content = new TextEncoder().encode("contrato");
+const cms = await signDetachedCmsNode({ pfx, password: "changeit", content });
+assert.equal((await verifyDetachedCmsNode(content, cms)).valid, true);
+await assert.rejects(parseA1Node({ pfx, password: "errada" }), (error) =>
+  formatSignatureKitError(error) === "Senha do certificado incorreta.");
+console.log("ran Promise entry points without importing effect");
+`;
+
 const program = Effect.gen(function* () {
   const directory = yield* workspace;
   const tarballs = join(directory, "tarballs");
@@ -185,6 +216,10 @@ ${name === "engine" ? signingProbe : ""}`,
       ),
     );
     yield* run("node", ["core.mjs"], consumer);
+    if (name === "engine") {
+      yield* Effect.promise(() => writeFile(join(consumer, "promise.mjs"), promiseProbe));
+      yield* run("node", ["promise.mjs"], consumer);
+    }
   }
 
   const wasm = join(consumer, "node_modules/@signature-kit/engine/dist/wasm");

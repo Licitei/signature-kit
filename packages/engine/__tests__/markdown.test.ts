@@ -10,7 +10,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compose, Document, Page } from "../dist/compose.js";
 import type { ComposeNode } from "../dist/compose.js";
-import { markdownNodes, MarkdownDocumentSchema, parseMarkdown } from "../dist/markdown.js";
+import {
+  inlineMathText,
+  markdownNodes,
+  MarkdownDocumentSchema,
+  parseMarkdown,
+} from "../dist/markdown.js";
 import type { MarkdownBlock, MarkdownDocument, MarkdownInline } from "../dist/markdown.js";
 import { composeFileLayer } from "../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../dist/wasm/file.js";
@@ -280,6 +285,27 @@ describe("parseMarkdown", () => {
     ]);
   });
 
+  it("keeps Brazilian and signed currency amounts out of inline math", () => {
+    expect(blocks("Desconto de R$-100,00 até R$-200,00.")).toEqual([
+      { kind: "paragraph", children: [text("Desconto de R$-100,00 até R$-200,00.")] },
+    ]);
+    expect(inlines("De US$5 a CA$7, ou $-100 e $+50, mas $x$ é fórmula.")).toEqual([
+      text("De US$5 a CA$7, ou $-100 e $+50, mas "),
+      { kind: "math", value: "x" },
+      text(" é fórmula."),
+    ]);
+  });
+
+  it("renders common inline TeX as Unicode math", () => {
+    expect(inlineMathText("\\sum_{i=1}^n x_i^2 \\le \\alpha")).toBe("∑_(i=1)^n x_i² ≤ α");
+    expect(inlineMathText("\\frac{a+b}{2} \\neq \\pi r^{2}")).toBe("(a+b)/2 ≠ πr²");
+    expect(inlineMathText("\\int_0^1 f(x)\\,dx \\approx \\Delta")).toBe("∫₀¹ f(x) dx ≈ Δ");
+    expect(inlineMathText("a \\times b \\cdot c \\pm \\infty \\to 0")).toBe("a × b · c ± ∞ → 0");
+    expect(inlineMathText("\\prod \\Sigma \\Pi \\omega \\ge \\rightarrow \\sqrt{x^2+1}")).toBe(
+      "∏ΣΠω ≥ → √(x²+1)",
+    );
+  });
+
   it("normalizes line endings, tabs and NUL characters", () => {
     expect(blocks("\tcode\r\n\r\n-\ta\r\n\r\n\tnext\r\rx\u0000y")).toEqual([
       { kind: "code", value: "code" },
@@ -397,6 +423,58 @@ describe("markdownNodes", () => {
       expect(gif.code).toBe("unsupportedImage");
       const supplied = yield* markdownNodes("![x](logo.png)", { images: { "logo.png": png } });
       expect(kinds(supplied)).toEqual(["image"]);
+    }),
+  );
+
+  it.effect("resolves, replaces or skips missing images and degrades unsupported diagrams", () =>
+    Effect.gen(function* () {
+      const requested: string[] = [];
+      const resolved = yield* markdownNodes("![logo](logo.png)", {
+        resolveImage: (src) => {
+          requested.push(src);
+          return src === "logo.png" ? png : undefined;
+        },
+      });
+      expect(kinds(resolved)).toEqual(["image"]);
+      expect(requested).toEqual(["logo.png"]);
+      const [alt] = yield* markdownNodes("Veja ![mapa do local](lost.png) agora", {
+        onMissingImage: "alt",
+      });
+      expect(alt?.kind === "text" ? alt.runs : []).toContainEqual({
+        kind: "span",
+        text: "mapa do local",
+        style: { fontStyle: "italic", color: "muted" },
+      });
+      const [skipped] = yield* markdownNodes("Veja ![x](lost.png) agora", {
+        onMissingImage: "skip",
+      });
+      expect(skipped?.kind === "text" ? skipped.runs : []).toEqual([
+        { kind: "span", text: "Veja ", style: {} },
+        { kind: "span", text: " agora", style: {} },
+      ]);
+      const pie = '```mermaid\npie title Pets\n  "Dogs" : 386\n```';
+      expect(kinds(yield* markdownNodes(pie))).toEqual(["diagram"]);
+      const degraded = yield* markdownNodes(`${pie}\n\n\`\`\`mermaid\ngraph LR\nA --> B\n\`\`\``, {
+        onInvalidDiagram: "codeBlock",
+      });
+      expect(kinds(degraded)).toEqual(["view", "diagram"]);
+    }),
+  );
+
+  it.effect("sets inline math scripts on a shifted baseline", () =>
+    Effect.gen(function* () {
+      const [paragraph] = yield* markdownNodes("Soma $\\sum_{i=1}^n x_i$.");
+      const runs = paragraph?.kind === "text" ? paragraph.runs : [];
+      expect(runs).toContainEqual({
+        kind: "span",
+        text: "i=1",
+        style: { family: "Plex Serif", fontStyle: "italic", fontSize: 7.7, baselineShift: -1.54 },
+      });
+      expect(runs).toContainEqual({
+        kind: "span",
+        text: "n",
+        style: { family: "Plex Serif", fontStyle: "italic", fontSize: 7.7, baselineShift: 3.96 },
+      });
     }),
   );
 });
