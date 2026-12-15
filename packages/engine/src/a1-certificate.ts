@@ -1,9 +1,10 @@
 import { parsePkcs12 } from "./crypto/pkcs12.js";
 import type { Redacted } from "effect";
-import { Effect, Match, Schema } from "effect";
+import { Clock, Effect, Match, Schema } from "effect";
 import { Digest, Signature, WebCrypto } from "effect/crypto";
 import { BrazilianFieldsSchema } from "./certificates/config.js";
 import { CryptoErrorCodeValue, digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
+import type { A1Details } from "./rpc-signing.js";
 import { A1Profile, LocalError } from "./rpc-signing.js";
 import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
 
@@ -14,6 +15,21 @@ export const A1SigningProfile = Schema.Struct({
   brazilian: BrazilianFieldsSchema,
 });
 export type A1SigningProfile = typeof A1SigningProfile.Type;
+
+export const a1Details = ({ brazilian, ...profile }: A1SigningProfile): A1Details => ({
+  ...profile,
+  ...brazilian,
+  notBefore: new Date(profile.notBefore),
+  notAfter: new Date(profile.notAfter),
+});
+
+export const validateA1Validity = Effect.fnUntraced(function* (profile: A1Profile) {
+  const now = yield* Clock.currentTimeMillis;
+  if (now > profile.notAfter.getTime())
+    return yield* new LocalError({ code: "certificateExpired" });
+  if (now < profile.notBefore.getTime())
+    return yield* new LocalError({ code: "certificateNotYetValid" });
+});
 
 export const A1Hash = HashAlgorithmSchema.pick(["sha256", "sha384", "sha512"]);
 export type A1Hash = (typeof A1Hash)["Type"];

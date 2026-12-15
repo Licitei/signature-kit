@@ -9,6 +9,7 @@ import {
   Random,
   Redacted,
   Schema,
+  Semaphore,
 } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
@@ -45,10 +46,12 @@ import type { StaticPdfRender } from "./pdf-ui.js";
 import {
   LocalError,
   PdfReceipt,
-  StampSelection,
-  WorkerPrepareOptionsSchema,
+  A1SignDocumentSchema,
+  signingOptions,
+  isDedicatedBuffer,
 } from "./rpc-signing.js";
-import type { PdfPrepareOptions, WorkerPrepareOptions } from "./rpc-signing.js";
+export type { A1Signer, A1Details, A1SignDocument } from "./rpc-signing.js";
+import type { A1Signer, A1SignDocument, A1SessionBinding } from "./rpc-signing.js";
 import type { Codecs } from "./wasm/codecs.js";
 import { CmsErrorCodeSchema } from "./cms/config.js";
 import { PdfCoreErrorCodeSchema } from "./wasm/config.js";
@@ -326,7 +329,10 @@ const A1CertificateFields = {
   // [allow-string-secret: Promise callers pass plain strings; wrapped in Redacted before use]
   password: Schema.String,
 };
-export const A1CertificateInputSchema = Schema.Struct(A1CertificateFields);
+export const A1CertificateInputSchema = Schema.Struct({
+  ...A1CertificateFields,
+  validateValidity: Schema.optional(Schema.Boolean),
+});
 export type A1CertificateInput = typeof A1CertificateInputSchema.Type;
 
 export const A1DetachedCmsInputSchema = Schema.Union([
@@ -346,7 +352,11 @@ export const A1DetachedCmsInputSchema = Schema.Union([
 export type A1DetachedCmsInput = typeof A1DetachedCmsInputSchema.Type;
 
 const readA1 = (input: A1CertificateInput) =>
-  readA1Certificate({ pfx: input.pfx, password: Redacted.make(input.password) });
+  readA1Certificate({
+    pfx: input.pfx,
+    password: Redacted.make(input.password),
+    validateValidity: input.validateValidity,
+  });
 
 const signA1Detached = Effect.fnUntraced(function* (input: A1DetachedCmsInput) {
   const signer = yield* openA1RawSigner({
@@ -466,120 +476,52 @@ export const parseA1CertificatePromise = <E>(
   );
 
 export const A1PdfSignInputSchema = Schema.Struct({
-  ...A1CertificateFields,
-  pdf: Schema.Uint8Array,
-  validateValidity: Schema.optional(Schema.Boolean),
-  field: Schema.optional(WorkerPrepareOptionsSchema.fields.field),
-  signatoryId: Schema.optional(Schema.String),
-  appearance: Schema.optional(WorkerPrepareOptionsSchema.fields.appearance),
-  stamp: Schema.optional(StampSelection),
-  policy: Schema.optional(WorkerPrepareOptionsSchema.fields.policy),
-  rubric: WorkerPrepareOptionsSchema.fields.rubric,
-  rubricConfig: Schema.optional(StampSelection),
-  signatory: WorkerPrepareOptionsSchema.fields.signatory,
-  reason: WorkerPrepareOptionsSchema.fields.reason,
-  location: WorkerPrepareOptionsSchema.fields.location,
-  docMdp: WorkerPrepareOptionsSchema.fields.docMdp,
+  ...A1CertificateInputSchema.fields,
+  ...A1SignDocumentSchema.fields,
 });
 export type A1PdfSignInput = typeof A1PdfSignInputSchema.Type;
 
 export const SignedPdfResultSchema = Schema.Struct({
-  pdf: Schema.Uint8Array,
+  pdf: Schema.instanceOf(Uint8Array<ArrayBuffer>),
   receipt: PdfReceipt,
 });
 export type SignedPdfResult = typeof SignedPdfResultSchema.Type;
 
 export type PdfSignerClient = Disposable & {
   readonly signPdf: (input: A1PdfSignInput) => Promise<SignedPdfResult>;
+  readonly withA1: <A>(
+    input: A1CertificateInput,
+    use: (signer: A1Signer) => Promise<A>,
+  ) => Promise<A>;
 };
 
-const signA1Pdf = Effect.fnUntraced(function* (input: A1PdfSignInput) {
+const signA1Pdf = Effect.fnUntraced(function* (input: A1SignDocument, session: A1SessionBinding) {
   const documents = yield* Documents;
-  const sessions = yield* A1Sessions;
   const signatures = yield* PdfSignatures;
-  const {
-    pdf,
-    pfx,
-    password,
-    validateValidity,
-    signatoryId,
-    rubricConfig,
-    stamp,
-    policy = "cades",
-    ...rest
-  } = input;
-  const field =
-    input.field ??
-    (signatoryId === undefined
-      ? undefined
-      : ({
-          kind: "existing",
-          name: `signature-${signatoryId}`,
-        } satisfies PdfPrepareOptions["field"]));
-  if (field === undefined) return yield* new LocalError({ code: "fieldNotFound" });
-  const rawAppearance =
-    input.appearance ??
-    (stamp === undefined
-      ? ({ kind: "none" } satisfies PdfPrepareOptions["appearance"])
-      : ({ kind: "stampConfig", config: stamp } satisfies WorkerPrepareOptions["appearance"]));
-  const revision = yield* documents.open(pdf);
-  const session = yield* sessions
-    .open({
-      pfx: Redacted.make(new Uint8Array(pfx)),
-      password: Redacted.make(password),
-      ...(validateValidity === undefined ? {} : { validateValidity }),
-    })
-    .pipe(Effect.onError(() => documents.release(revision.handle).pipe(Effect.ignore)));
-  const binding = { generation: session.generation, sessionId: session.sessionId };
-  return yield* Effect.gen(function* () {
-    const prepareOptions = yield* resolveStampOptions(signatures, revision, {
-      ...rest,
-      field,
-      policy,
-      session: binding,
-      appearance: rawAppearance,
-      rubric:
-        input.rubric ??
-        (rubricConfig === undefined
-          ? undefined
-          : {
-              kind: "rubricConfig",
-              config: rubricConfig,
-              name: signatoryId === undefined ? undefined : "rubric-" + signatoryId,
-            }),
-    });
-    const prepared = yield* signatures.prepare(revision, prepareOptions);
-    return yield* Effect.gen(function* () {
-      const receipt = yield* signatures.confirm(prepared.preparationId);
-      const signedBytes = yield* documents
-        .export(receipt.signedRevision.handle)
-        .pipe(
-          Effect.ensuring(documents.release(receipt.signedRevision.handle).pipe(Effect.ignore)),
-        );
-      return { pdf: signedBytes, receipt } satisfies SignedPdfResult;
-    }).pipe(
-      Effect.ensuring(
-        Effect.all(
-          [
-            signatures.release(prepared.preparationId).pipe(Effect.ignore),
-            documents.release(prepared.previewRevision.handle).pipe(Effect.ignore),
-          ],
-          { discard: true },
-        ),
-      ),
-    );
-  }).pipe(
-    Effect.ensuring(
+  const options = signingOptions(input, session);
+  if (options === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+  const revision = yield* Effect.acquireRelease(documents.open(input.pdf), ({ handle }) =>
+    documents.release(handle).pipe(Effect.ignore),
+  );
+  const prepareOptions = yield* resolveStampOptions(signatures, revision, options);
+  const prepared = yield* Effect.acquireRelease(
+    signatures.prepare(revision, prepareOptions),
+    ({ preparationId, previewRevision }) =>
       Effect.all(
         [
-          sessions.close(session.generation).pipe(Effect.ignore),
-          documents.release(revision.handle).pipe(Effect.ignore),
+          signatures.release(preparationId).pipe(Effect.ignore),
+          documents.release(previewRevision.handle).pipe(Effect.ignore),
         ],
         { discard: true },
       ),
-    ),
   );
-});
+  const receipt = yield* Effect.acquireRelease(
+    signatures.confirm(prepared.preparationId),
+    ({ signedRevision }) => documents.release(signedRevision.handle).pipe(Effect.ignore),
+  );
+  const pdf = yield* documents.export(receipt.signedRevision.handle);
+  return { pdf, receipt };
+}, Effect.scoped);
 
 export const createPdfSignerClient = async <E>(
   layer: Layer.Layer<
@@ -590,44 +532,83 @@ export const createPdfSignerClient = async <E>(
 ): Promise<PdfSignerClient> => {
   const { runtime, disposable } = await managed(layer);
   const emitter = eventEmitter(options);
+  const sessions = await runtime.runPromise(Effect.service(A1Sessions));
+  const generation = await runtime.runPromise(Semaphore.make(1));
+  const observeSign = (input: A1SignDocument, effect: ReturnType<typeof signA1Pdf>) =>
+    observe(
+      emitter,
+      effect,
+      ({ pdf }) => {
+        const appearanceKind =
+          input.appearance !== undefined
+            ? input.appearance.kind === "stampConfig"
+              ? "stamp"
+              : input.appearance.kind
+            : input.stamp !== undefined
+              ? "stamp"
+              : "none";
+        const stampPreset =
+          input.appearance?.kind === "stampConfig" && typeof input.appearance.config === "string"
+            ? input.appearance.config
+            : typeof input.stamp === "string"
+              ? input.stamp
+              : undefined;
+        return {
+          type: "pdf.signed",
+          format: "pades",
+          policy: input.policy ?? "cades",
+          byteBucket: toByteBucket(pdf.byteLength),
+          appearanceKind,
+          ...(stampPreset === undefined ? {} : { stampPreset }),
+        };
+      },
+      (cause) => ({
+        type: "pdf.signFailed",
+        format: "pades",
+        code: toEventErrorCode(cause),
+        ...causeCodes(cause),
+      }),
+    );
+  const open = ({ pfx, password, validateValidity }: A1CertificateInput) =>
+    sessions.open({
+      pfx: Redacted.make(isDedicatedBuffer(pfx) ? pfx : new Uint8Array(pfx)),
+      password: Redacted.make(password),
+      validateValidity,
+    });
+  const close = (session: A1SessionBinding) =>
+    sessions.close(session.generation).pipe(Effect.orDie);
   return {
     ...disposable,
     signPdf: (input) =>
       runtime.runPromise(
-        observe(
-          emitter,
-          signA1Pdf(input),
-          ({ pdf }) => {
-            const appearanceKind =
-              input.appearance !== undefined
-                ? input.appearance.kind === "stampConfig"
-                  ? "stamp"
-                  : input.appearance.kind
-                : input.stamp !== undefined
-                  ? "stamp"
-                  : "none";
-            const stampPreset =
-              input.appearance?.kind === "stampConfig" &&
-              typeof input.appearance.config === "string"
-                ? input.appearance.config
-                : typeof input.stamp === "string"
-                  ? input.stamp
-                  : undefined;
-            return {
-              type: "pdf.signed",
-              format: "pades",
-              policy: input.policy ?? "cades",
-              byteBucket: toByteBucket(pdf.byteLength),
-              appearanceKind,
-              ...(stampPreset === undefined ? {} : { stampPreset }),
-            };
-          },
-          (cause) => ({
-            type: "pdf.signFailed",
-            format: "pades",
-            code: toEventErrorCode(cause),
-            ...causeCodes(cause),
-          }),
+        generation.withPermit(
+          observeSign(
+            input,
+            Effect.acquireUseRelease(open(input), (session) => signA1Pdf(input, session), close),
+          ),
+        ),
+      ),
+    withA1: (input, use) =>
+      runtime.runPromise(
+        generation.withPermit(
+          Effect.acquireUseRelease(
+            open(input),
+            (session) =>
+              Effect.gen(function* () {
+                const documents = yield* Semaphore.make(1);
+                return yield* Effect.promise(() =>
+                  use({
+                    profile: session.profile,
+                    details: () => runtime.runPromise(sessions.details(session)),
+                    signPdf: (request) =>
+                      runtime.runPromise(
+                        documents.withPermit(observeSign(request, signA1Pdf(request, session))),
+                      ),
+                  }),
+                ).pipe(Effect.ensuring(documents.withPermit(Effect.void)));
+              }),
+            close,
+          ),
         ),
       ),
   };

@@ -34,7 +34,7 @@ export type {
   ZipLimits,
 } from "./wasm/config.js";
 import { Asn1ErrorCodeSchema } from "./asn1.js";
-import { PlacementContext } from "./placement.js";
+import { PlacementContext, PlacementCorner } from "./placement.js";
 import {
   DeclaredSignatorySchema,
   DocumentId,
@@ -94,6 +94,7 @@ export const RpcMethod = Schema.Literals([
   "DocumentsRelease",
   "PdfInspect",
   "A1Open",
+  "A1Read",
   "A1Close",
   "A1Details",
   "PdfSignatureFields",
@@ -233,7 +234,7 @@ export class LocalTelemetry extends Context.Service<
   }
 >()("@signature-kit/engine/LocalTelemetry") {}
 
-export const PROTOCOL_VERSION = 16;
+export const PROTOCOL_VERSION = 17;
 export const InstanceId = Schema.String.check(Schema.isUUID());
 export type InstanceId = (typeof InstanceId)["Type"];
 
@@ -415,7 +416,7 @@ export type PdfSignaturePlacementSize = (typeof PdfSignaturePlacementSizeSchema)
 
 export const PdfSignaturePlacementFallbackSchema = Schema.Struct({
   kind: Schema.Literal("lastPageCorner"),
-  corner: Schema.Literals(["bottomRight", "bottomLeft", "topRight", "topLeft"]),
+  corner: PlacementCorner,
   margin: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   size: PdfSignaturePlacementSizeSchema,
 });
@@ -439,6 +440,27 @@ export type PdfSignatureTextPlacement = (typeof PdfSignatureTextPlacementSchema)
 export const PdfSignaturePlacementSpecSchema = Schema.Union([
   ...PdfCorePrepareSignatureRequestSchema.fields.field.members,
   PdfSignatureTextPlacementSchema,
+  Schema.Struct({
+    kind: Schema.Literal("auto"),
+    prefer: Schema.optional(Schema.Literals(["existingVisible", "existing"])),
+    namePrefix: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(4080))),
+    fallback: Schema.Struct({
+      kind: Schema.Literal("lastPage"),
+      position: Schema.optional(PlacementCorner),
+      avoidContent: Schema.optional(Schema.Boolean),
+      margin: Schema.optional(PdfSignaturePlacementFallbackSchema.fields.margin),
+      size: PdfSignaturePlacementSizeSchema,
+    }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("visibleRect"),
+    pageIndex: PdfPlacementPageIndex,
+    x: PdfPlacementOffset,
+    y: PdfPlacementOffset,
+    ...PdfSignaturePlacementSizeSchema.fields,
+    clamp: Schema.optional(Schema.Boolean),
+    name: Schema.optional(PdfCorePrepareSignatureRequestSchema.fields.field.members[0].fields.name),
+  }),
 ]);
 export type PdfSignaturePlacementSpec = (typeof PdfSignaturePlacementSpecSchema)["Type"];
 
@@ -465,6 +487,8 @@ export const WorkerPrepareOptionsSchema = Schema.Struct({
   ...PdfPrepareOptionsSchema.fields,
   rubric: Schema.optional(
     Schema.Union([
+      Schema.Literal(false),
+      Schema.Literal("auto"),
       PdfRubricSchema,
       Schema.Struct({
         kind: Schema.Literal("rubricConfig"),
@@ -482,6 +506,79 @@ export const WorkerPrepareOptionsSchema = Schema.Struct({
   ]),
 });
 export type WorkerPrepareOptions = typeof WorkerPrepareOptionsSchema.Type;
+
+export const A1SignDocumentSchema = Schema.Struct({
+  pdf: Schema.Uint8Array,
+  field: Schema.optional(WorkerPrepareOptionsSchema.fields.field),
+  signatoryId: Schema.optional(Schema.String),
+  appearance: Schema.optional(WorkerPrepareOptionsSchema.fields.appearance),
+  stamp: Schema.optional(StampSelection),
+  policy: Schema.optional(WorkerPrepareOptionsSchema.fields.policy),
+  rubric: WorkerPrepareOptionsSchema.fields.rubric,
+  rubricConfig: Schema.optional(StampSelection),
+  signatory: WorkerPrepareOptionsSchema.fields.signatory,
+  reason: WorkerPrepareOptionsSchema.fields.reason,
+  location: WorkerPrepareOptionsSchema.fields.location,
+  docMdp: WorkerPrepareOptionsSchema.fields.docMdp,
+});
+export type A1SignDocument = typeof A1SignDocumentSchema.Type;
+
+export type A1Signer = {
+  readonly profile: A1Profile;
+  readonly details: () => Promise<A1Details>;
+  readonly signPdf: (input: A1SignDocument) => Promise<{
+    readonly pdf: Uint8Array<ArrayBuffer>;
+    readonly receipt: PdfReceipt;
+  }>;
+};
+
+export const signingOptions = (
+  {
+    field,
+    appearance,
+    stamp,
+    policy = "cades",
+    signatoryId,
+    rubric,
+    rubricConfig,
+    reason,
+    location,
+    docMdp,
+    signatory,
+  }: Omit<A1SignDocument, "pdf">,
+  { generation, sessionId }: A1SessionBinding,
+): WorkerPrepareOptions | undefined => {
+  const target =
+    field ??
+    (signatoryId === undefined
+      ? undefined
+      : ({
+          kind: "existing",
+          name: "signature-" + signatoryId,
+        } satisfies WorkerPrepareOptions["field"]));
+  if (target === undefined) return undefined;
+  return {
+    session: { generation, sessionId },
+    field: target,
+    policy,
+    reason,
+    location,
+    docMdp,
+    signatory,
+    appearance:
+      appearance ??
+      (stamp === undefined ? { kind: "none" } : { kind: "stampConfig", config: stamp }),
+    rubric:
+      rubric ??
+      (rubricConfig === undefined
+        ? undefined
+        : {
+            kind: "rubricConfig",
+            config: rubricConfig,
+            name: signatoryId === undefined ? undefined : "rubric-" + signatoryId,
+          }),
+  };
+};
 
 export const PdfWidget = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("invisible") }),
@@ -922,6 +1019,11 @@ export const SigningRpcs = RpcGroup.make(
   Rpc.make("A1Open", {
     payload: A1OpenInputSchema,
     success: A1SessionInfo,
+    error: LocalError,
+  }),
+  Rpc.make("A1Read", {
+    payload: A1OpenInputSchema,
+    success: A1Details,
     error: LocalError,
   }),
   Rpc.make("A1Close", {

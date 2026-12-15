@@ -866,6 +866,7 @@ export const suggestPlacement = (
   options: PlacementOptions & {
     readonly size: PlacementSize;
     readonly avoid?: ReadonlyArray<SignaturePlacement>;
+    readonly corner?: PlacementCorner;
     readonly anchors?: ReadonlyArray<PlacementAnchor>;
   },
 ): Option.Option<PlacementSuggestion> => {
@@ -873,6 +874,24 @@ export const suggestPlacement = (
   const margin = options.safeMargin ?? defaultSafeMargin;
   const avoid = options.avoid ?? [];
   const indexed = indexContext(context);
+  if (options.corner !== undefined) {
+    const page = context.pages.at(-1);
+    if (page === undefined || !indexed.known(page.pageIndex)) return Option.none();
+    const bounds = pageSize(page);
+    if (width + 2 * margin > bounds.width || height + 2 * margin > bounds.height)
+      return Option.none();
+    const area = visible(margin, margin, bounds.width - margin, bounds.height - margin);
+    const text = textObstacles(indexed, page);
+    const placed = placedObstacles(indexed.fields(page.pageIndex), page, avoid);
+    for (const corner of new Set([options.corner, ...PlacementCorner.literals])) {
+      const candidate = cornerRect(area, corner, width, height, 0);
+      if (isFree(candidate, text, placed, 0))
+        return Option.some({
+          _tag: "freeSpace",
+          placement: { page: page.pageIndex, rect: fromVisible(page, candidate) },
+        });
+    }
+  }
   const taken = (zone: PlacementZone) => {
     const page = pageOf(context, zone.page);
     return (

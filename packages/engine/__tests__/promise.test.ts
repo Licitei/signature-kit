@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
+import type { A1SignDocument, PdfSignaturePlacementSpec } from "../dist/rpc.js";
+import { toVisible } from "../dist/placement.js";
 import { Document, Page, Rubric, SignatureField, Text } from "../dist/compose.js";
 import { formatSignatureKitError, isSignatureKitError } from "../dist/errors.js";
 import type { SignatureKitEvent } from "../dist/events.js";
@@ -22,6 +24,8 @@ import {
   nodeEngineLayer,
   nodeParsersLayer,
   parseA1Node,
+  readA1Node,
+  withA1Node,
   renderPdfViewNode,
   signDetachedCmsNode,
   signPdfNode,
@@ -144,6 +148,152 @@ describe("Promise entry points without Effect", () => {
         rubric: { kind: "rubricConfig", name: "rubric-missing", config: "classic" },
       }),
     ).rejects.toMatchObject({ code: "fieldNotFound" });
+  });
+
+  it("reads flat A1 details and releases the signer after successful and failed callbacks", async () => {
+    const input = {
+      pfx: await fixture("tooling/testing/fixtures/cosign/ecpf.p12"),
+      password: "changeit",
+      validateValidity: true,
+    };
+    const {
+      profile: { brazilian, ...profile },
+    } = await parseA1Node(input);
+    const details = await readA1Node(input);
+    expect(details).toEqual({ ...profile, ...brazilian });
+    expect(details.cpf).toBeTruthy();
+    const pdf = await composePdfNode(Document(Page([Text("Contract")])));
+    const field = {
+      kind: "visibleRect",
+      pageIndex: 0,
+      x: 22,
+      y: 96,
+      width: 208,
+      height: 74,
+    } satisfies PdfSignaturePlacementSpec;
+    const [first, second] = await Promise.all(
+      [input, { ...input, pfx: await fixture("tooling/testing/fixtures/cosign/ecnpj.p12") }].map(
+        (credentials) =>
+          withA1Node(credentials, async (signer) => {
+            const identity = await signer.details();
+            expect(identity).toMatchObject(signer.profile);
+            const results = await Promise.all(
+              ["one", "two"].map((name) =>
+                signer.signPdf({ pdf, field: { ...field, name }, stamp: "classic" }),
+              ),
+            );
+            expect(results.map(({ receipt }) => receipt.fieldName)).toEqual(["one", "two"]);
+            for (const result of results) {
+              expect(header(result.pdf)).toBe("%PDF-");
+              expect(result.receipt.certificateFingerprint).toBe(identity.fingerprintSha256);
+            }
+            return { identity, signer };
+          }),
+      ),
+    );
+    expect(first?.identity).toEqual(details);
+    expect(second?.identity.cnpj).toBeTruthy();
+    await expect(second?.signer.details()).rejects.toMatchObject({ code: "staleGeneration" });
+    const escaped = Promise.withResolvers<() => Promise<unknown>>();
+    await expect(
+      withA1Node(input, async (signer) => {
+        escaped.resolve(signer.details);
+        return signer.signPdf({ pdf, field: { kind: "existing", name: "missing" } });
+      }),
+    ).rejects.toMatchObject({ code: "fieldNotFound" });
+    await expect((await escaped.promise)()).rejects.toMatchObject({ code: "staleGeneration" });
+    await expect(
+      withA1Node(input, async () => Promise.reject(new Error("callback failed"))),
+    ).rejects.toThrow("callback failed");
+    await expect(withA1Node(input, (signer) => signer.details())).resolves.toEqual(details);
+  });
+
+  it("distinguishes disabled, automatic and explicitly associated rubrics in unified declarations", async () => {
+    const pdf = await composePdfNode(
+      Document(
+        Page([Rubric("rubric-declaracao"), Rubric("rubric-declaracao_1")]),
+        Page([SignatureField("signature-declaracao_1", { width: 208, height: 74 })]),
+      ),
+    );
+    const core = await loadPdfCoreNode();
+    await withA1Node(
+      { pfx: await fixture("tooling/testing/fixtures/cosign/ecpf.p12"), password: "changeit" },
+      async (signer) => {
+        const input = {
+          pdf,
+          signatoryId: "declaracao_1",
+          appearance: { kind: "stampConfig", config: "classic" },
+        } satisfies A1SignDocument;
+        const stamped = async (rubric: A1SignDocument["rubric"]) => {
+          const signed = await signer.signPdf({ ...input, rubric });
+          const fields = await core.signatureFields(signed.pdf);
+          return fields.rubrics.filter((zone) => zone.stamped).map((zone) => zone.name);
+        };
+        expect(await stamped(false)).toEqual([]);
+        expect(await stamped("auto")).toEqual(["rubric-declaracao_1"]);
+        expect(await stamped(undefined)).toEqual(["rubric-declaracao_1"]);
+        expect(
+          await stamped({ kind: "rubricConfig", config: "compact", name: "rubric-declaracao" }),
+        ).toEqual(["rubric-declaracao"]);
+      },
+    );
+  });
+
+  it("selects visible fields, avoids signed rectangles and names, and clamps rotated coordinates", async () => {
+    const core = await loadPdfCoreNode();
+    const pdf = await composePdfNode(
+      Document(
+        Page([Text("Cover")]),
+        Page([SignatureField("approval-1", { width: 208, height: 74 })]),
+      ),
+    );
+    const rotated = await fixture("crates/pdf/tests/fixtures/pdf/rotated-cropped.pdf");
+    await withA1Node(
+      { pfx: await fixture("tooling/testing/fixtures/cosign/ecpf.p12"), password: "changeit" },
+      async (signer) => {
+        const field = {
+          kind: "auto",
+          namePrefix: "approval-",
+          fallback: {
+            kind: "lastPage",
+            position: "topLeft",
+            margin: 18,
+            size: { width: 208, height: 74 },
+          },
+        } satisfies PdfSignaturePlacementSpec;
+        const first = await signer.signPdf({ pdf, field, stamp: "classic" });
+        expect(first.receipt.fieldName).toBe("approval-1");
+        const second = await signer.signPdf({ pdf: first.pdf, field, stamp: "classic" });
+        expect(second.receipt.fieldName).toBe("approval-2");
+        const { fields } = await core.signatureFields(second.pdf);
+        const widget = fields.find(({ name }) => name === "approval-2")?.widgets[0];
+        expect(widget?.page).toBe(1);
+        const page = (await core.inspect(second.pdf, { text: false, links: false })).pages[1];
+        if (page === undefined || widget?.rect === undefined)
+          return expect.fail("Missing fallback widget");
+        expect(toVisible({ ...page, pageIndex: 1 }, widget.rect)[0]).toBeGreaterThan(226);
+        const rect = {
+          kind: "visibleRect",
+          pageIndex: 1,
+          x: -15,
+          y: 30,
+          width: 120,
+          height: 44,
+        } satisfies PdfSignaturePlacementSpec;
+        await expect(signer.signPdf({ pdf: rotated, field: rect })).rejects.toMatchObject({
+          code: "placementRectOutsidePage",
+        });
+        const signed = await signer.signPdf({
+          pdf: rotated,
+          field: { ...rect, clamp: true },
+          appearance: { kind: "visible" },
+        });
+        const target = (await core.inspect(rotated, { text: false, links: false })).pages[1];
+        const box = (await core.signatureFields(signed.pdf)).fields[0]?.widgets[0]?.rect;
+        if (target === undefined || box === undefined) return expect.fail("Missing rotated widget");
+        expect(toVisible({ ...target, pageIndex: 1 }, box)).toEqual([0, 30, 120, 74]);
+      },
+    );
   });
 
   it("formats every SignatureKit error family in both locales", () => {

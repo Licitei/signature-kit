@@ -22,7 +22,6 @@ import type {
 import {
   Array as Arr,
   Cache,
-  Clock,
   Context,
   Duration,
   Effect,
@@ -44,6 +43,8 @@ import {
   A1Hash,
   A1KeyKind,
   A1SigningProfile,
+  a1Details,
+  validateA1Validity,
   a1KeyHash,
   a1SessionCertificate,
   parseA1Pkcs12,
@@ -60,6 +61,7 @@ import {
   isDedicatedBuffer,
 } from "./rpc-signing.js";
 import type {
+  A1Details,
   A1OpenInput,
   A1SessionBinding,
   DocumentOpenOptions,
@@ -130,6 +132,7 @@ export class A1Sessions extends Context.Service<
     readonly open: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
     readonly close: (generation?: number) => Effect.Effect<void, LocalError>;
     readonly validate: (session: A1SessionBinding) => Effect.Effect<void, LocalError>;
+    readonly details: (session: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
     readonly certificate: (
       session: A1SessionBinding,
     ) => Effect.Effect<SessionCertificate, LocalError>;
@@ -448,13 +451,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
           const { profile, keyKind, sessionHash, key, signatureBytes } = yield* Effect.gen(
             function* () {
               const { profile, keyKind } = yield* a1SessionCertificate(certificate, digest, codecs);
-              if (validateValidity === true) {
-                const now = yield* Clock.currentTimeMillis;
-                if (now > profile.notAfter.getTime())
-                  return yield* new LocalError({ code: "certificateExpired" });
-                if (now < profile.notBefore.getTime())
-                  return yield* new LocalError({ code: "certificateNotYetValid" });
-              }
+              if (validateValidity === true) yield* validateA1Validity(profile);
               const sessionHash = a1KeyHash(keyKind, hash);
               const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind).pipe(
                 importKey,
@@ -518,6 +515,8 @@ const a1SessionsLayer = (hash: A1Hash) =>
           );
           if (!installed) return yield* new LocalError({ code: "runtimeClosed" });
         }),
+        details: ({ sessionId, generation }) =>
+          Effect.map(activeSession(sessionId, generation), ({ profile }) => a1Details(profile)),
         certificate: Effect.fn(function* ({ sessionId, generation }) {
           const { certificateDer, chainDer, profile, signatureBytes, hash, cms } =
             yield* activeSession(sessionId, generation);
@@ -585,6 +584,7 @@ export type PdfRevision = {
     after: Uint8Array,
   ) => Effect.Effect<Uint8Array, LocalError>;
   readonly fields: Effect.Effect<PdfCoreSignatureFields, LocalError>;
+  readonly inspection: Effect.Effect<PdfInspection, LocalError>;
   readonly layout: (pageIndexes?: ReadonlyArray<number>) => Effect.Effect<PdfLayout, LocalError>;
   readonly signing: Effect.Effect<PdfCoreSigningSession, LocalError>;
   readonly append: (appendix: Uint8Array) => Effect.Effect<RevisionRef, LocalError>;
@@ -786,6 +786,7 @@ export const pdfEngineLayer = Layer.effectContext(
           byteLength,
           read: Effect.sync(() => joinBytes(parts)),
           view,
+          inspection,
           signing,
           fields,
           layout,
