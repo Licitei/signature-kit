@@ -5,12 +5,18 @@ import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { WasmTraceMetricNameValue } from "@signature-kit/engine/wasm/config";
 import { makeWasmTrace } from "@signature-kit/engine/wasm/trace";
-import { Clock, Effect, Layer, Metric, Option, Tracer } from "effect";
+import { Clock, Effect, Fiber, Layer, Metric, Option, References, Tracer } from "effect";
 import { Digest } from "effect/crypto";
 import { readFile } from "node:fs/promises";
 import { Document, Page, Text, compose } from "../../dist/compose.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
-import { expectWasmSpanTree, recordSpans, spanNamed, wasmSpans } from "./trace-recording.js";
+import {
+  enclosingNamed,
+  expectWasmSpanTree,
+  recordSpans,
+  spanNamed,
+  wasmSpans,
+} from "./trace-recording.js";
 
 const toolsWasm = new URL("../../dist/wasm/signature-kit.wasm", import.meta.url);
 
@@ -19,6 +25,30 @@ const testLayer = Layer.mergeAll(pdfCoreFileLayer, composeFileLayer, parsersFile
 );
 
 const composed = compose(Document(Page([Text("Observabilidade do núcleo WebAssembly.")])));
+
+const composedLonger = compose(
+  Document(Page([Text("Observabilidade do núcleo WebAssembly. ".repeat(40))]), Page([Text("2")])),
+);
+
+const interleaved = <A, E, R>(scenario: Effect.Effect<A, E, R>) =>
+  Effect.forEach(
+    Array.from({ length: 48 }, (_, index) => index + 1),
+    (budget) => Effect.provideService(scenario, References.MaxOpsBeforeYield, budget),
+    { discard: true },
+  );
+
+const expectOwnOpenBytes = (
+  spans: ReadonlyArray<Tracer.Span>,
+  sizes: ReadonlyMap<string, number>,
+) => {
+  const opens = spanNamed(expectWasmSpanTree(spans), "pdf.open");
+  expect(opens.length).toBeGreaterThan(0);
+  for (const open of opens) {
+    const document = enclosingNamed(open, "doc.");
+    expect(document).toBeDefined();
+    expect(open.attributes.get("signature_kit.wasm.bytes")).toBe(sizes.get(document?.name ?? ""));
+  }
+};
 
 interface DeflateExports {
   readonly memory: WebAssembly.Memory;
@@ -73,32 +103,46 @@ const rawCore = Effect.gen(function* () {
 it.effect("records nothing and allocates no trace buffer without a tracing backend", () =>
   Effect.gen(function* () {
     const { core, counter, deflate, trace } = yield* rawCore;
-    expect(yield* trace.run(Effect.sync(deflate))).not.toBe(0);
+    expect(yield* trace.run(deflate)).not.toBe(0);
     expect(counter.calls).toBe(0);
     expect(core.sk_trace_drain()).toBe(0);
   }),
 );
 
-it.effect("emits WASM phases under the calling span and stops recording after a real trap", () =>
+it.effect("emits WASM phases under the calling span and discards a trapped call's records", () =>
   Effect.gen(function* () {
     const { core, counter, deflate, trace } = yield* rawCore;
-    const { spans } = yield* recordSpans(trace.run(Effect.sync(deflate)));
+    const { spans } = yield* recordSpans(trace.run(deflate));
     const [deflated] = spanNamed(expectWasmSpanTree(spans), "flate.deflate");
     expect(deflated?.attributes.get("signature_kit.wasm.bytes")).toBe(14 * 512);
     expect(counter.calls).toBeGreaterThan(0);
     const trapped = yield* recordSpans(
       trace.run(
-        Effect.try({
-          try: () => core.pdf_core_deflate(0xffff_fff0, 64),
-          catch: () => "trapped" as const,
-        }),
+        () => core.pdf_core_deflate(0xffff_fff0, 64),
+        () => "trapped" as const,
       ),
     ).pipe(Effect.flip);
     expect(trapped).toBe("trapped");
+    const after = yield* recordSpans(trace.run(deflate));
+    const wasm = expectWasmSpanTree(after.spans);
+    expect(wasm.map((span) => span.name)).toEqual(["wasm.flate.deflate"]);
+    expect(wasm[0]?.attributes.get("signature_kit.wasm.bytes")).toBe(14 * 512);
+    expect(core.sk_trace_drain()).not.toBe(0);
     const before = counter.calls;
-    const after = yield* recordSpans(trace.run(Effect.sync(deflate)));
-    expect(wasmSpans(after.spans)).toHaveLength(0);
+    expect(yield* trace.run(deflate)).not.toBe(0);
     expect(counter.calls).toBe(before);
+    expect(core.sk_trace_drain()).toBe(0);
+  }),
+);
+
+it.effect("records nothing while the tracer is disabled for the calling fiber", () =>
+  Effect.gen(function* () {
+    const { core, counter, deflate, trace } = yield* rawCore;
+    const { spans } = yield* recordSpans(
+      trace.run(deflate).pipe(Effect.provideService(References.TracerEnabled, false)),
+    );
+    expect(wasmSpans(spans)).toHaveLength(0);
+    expect(counter.calls).toBe(0);
     expect(core.sk_trace_drain()).toBe(0);
   }),
 );
@@ -126,6 +170,90 @@ layer(testLayer)("WASM interior telemetry", (test) => {
             metric.attributes?.["wasm.span"] === "pdf.open",
         ),
       ).toBe(true);
+    }),
+  );
+
+  test.effect("keeps each concurrent document's WASM spans under its own operation", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const first = yield* composed;
+      const second = yield* composedLonger;
+      expect(first.byteLength).not.toBe(second.byteLength);
+      const sizes = new Map([
+        ["doc.first", first.byteLength],
+        ["doc.second", second.byteLength],
+      ]);
+      yield* interleaved(
+        Effect.gen(function* () {
+          const { spans } = yield* recordSpans(
+            Effect.all(
+              [
+                core
+                  .inspect(first, { text: true, links: false })
+                  .pipe(Effect.withSpan("doc.first")),
+                core
+                  .inspect(second, { text: true, links: false })
+                  .pipe(Effect.withSpan("doc.second")),
+              ],
+              { concurrency: 2 },
+            ),
+          );
+          expectOwnOpenBytes(spans, sizes);
+          expect(spanNamed(wasmSpans(spans), "pdf.open")).toHaveLength(2);
+        }),
+      );
+    }),
+  );
+
+  test.effect("never carries an interrupted call's records into the next operation", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const first = yield* composed;
+      const second = yield* composedLonger;
+      const sizes = new Map([["doc.next", second.byteLength]]);
+      yield* Effect.forEach(
+        [1, 2, 4, 8, 16],
+        (interruptAfter) =>
+          interleaved(
+            Effect.gen(function* () {
+              const { spans } = yield* recordSpans(
+                Effect.gen(function* () {
+                  const fiber = yield* Effect.forkChild(
+                    core
+                      .inspect(first, { text: true, links: false })
+                      .pipe(Effect.withSpan("doc.interrupted")),
+                  );
+                  for (let yields = 0; yields < interruptAfter; yields++) yield* Effect.yieldNow;
+                  yield* Fiber.interrupt(fiber);
+                  yield* core
+                    .inspect(second, { text: true, links: false })
+                    .pipe(Effect.withSpan("doc.next"));
+                }),
+              );
+              const next = wasmSpans(spans).filter(
+                (span) => enclosingNamed(span, "doc.")?.name === "doc.next",
+              );
+              expect(spanNamed(next, "pdf.open")).toHaveLength(1);
+              expectOwnOpenBytes(next, sizes);
+            }),
+          ),
+        { discard: true },
+      );
+    }),
+  );
+
+  test.effect("keeps a native-tracer revision check out of the next traced operation", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const first = yield* composed;
+      const second = yield* composedLonger;
+      yield* recordSpans(core.inspect(first, { text: true, links: false }));
+      expect(yield* core.revisionComplete(second, second.byteLength)).toBe(true);
+      const { spans } = yield* recordSpans(
+        core.inspect(first, { text: true, links: false }).pipe(Effect.withSpan("doc.first")),
+      );
+      expectOwnOpenBytes(spans, new Map([["doc.first", first.byteLength]]));
+      expect(spanNamed(wasmSpans(spans), "pdf.open")).toHaveLength(1);
     }),
   );
 

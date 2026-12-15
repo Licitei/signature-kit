@@ -25,16 +25,30 @@ const spanName = ([domain = "", ...rest]: readonly string[]) => `${domain}.${res
 const words = (variant: string): readonly string[] =>
   (variant.match(/[A-Z][a-z0-9]*/g) ?? []).map((word) => word.toLowerCase());
 
+type RustVariant = { readonly variant: string; readonly id: number };
+
 const rustVariants = (
   source: string,
   name: string,
-): ReadonlyArray<{ readonly variant: string; readonly id: number }> | undefined => {
+):
+  | { readonly variants: readonly RustVariant[]; readonly unrecognized: readonly string[] }
+  | undefined => {
   const body = new RegExp(`pub enum ${name} \\{([^}]*)\\}`).exec(source)?.[1];
   if (body === undefined) return undefined;
-  return [...body.matchAll(/^\s*(\w+)\s*=\s*(\d+),?\s*$/gm)].map((match) => ({
-    variant: match[1] ?? "",
-    id: Number(match[2]),
-  }));
+  const variants: RustVariant[] = [];
+  const unrecognized: string[] = [];
+  const entries = body
+    .replace(/\/\/[^\n]*/g, "")
+    .replace(/#\[[^\]]*\]/g, "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  for (const entry of entries) {
+    const match = /^(\w+)\s*=\s*([1-9]\d*)$/.exec(entry);
+    if (match === null) unrecognized.push(entry.replace(/\s+/g, " "));
+    else variants.push({ variant: match[1] ?? "", id: Number(match[2]) });
+  }
+  return { variants, unrecognized };
 };
 
 const schemaLiterals = (sourceFile: ts.SourceFile, name: string): readonly string[] | undefined => {
@@ -72,14 +86,21 @@ export const collectWasmTraceCatalogDiagnostics = (
   );
   const diagnostics: WasmTraceCatalogDiagnostic[] = [];
   for (const catalog of catalogs) {
-    const variants = rustVariants(rust, catalog.rust);
+    const parsed = rustVariants(rust, catalog.rust);
     const literals = schemaLiterals(sourceFile, catalog.schema);
-    if (variants === undefined || literals === undefined) {
+    if (parsed === undefined || literals === undefined) {
       diagnostics.push({
-        path: variants === undefined ? rustPath : typescriptPath,
+        path: parsed === undefined ? rustPath : typescriptPath,
         message: `${catalog.rust} / ${catalog.schema} must be a Rust enum with explicit ids and a Schema.Literals array.`,
       });
       continue;
+    }
+    const { variants, unrecognized } = parsed;
+    for (const entry of unrecognized) {
+      diagnostics.push({
+        path: rustPath,
+        message: `${catalog.rust} declares "${entry}"; every variant needs an explicit decimal id.`,
+      });
     }
     variants.forEach(({ variant, id }, index) => {
       if (id !== index + 1) {

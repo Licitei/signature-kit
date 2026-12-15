@@ -25,7 +25,7 @@ const ended = (span: Tracer.Span) => {
   return span.status._tag === "Ended" ? span.status : { startTime: 0n, endTime: 0n };
 };
 
-const parentOf = (span: Tracer.Span): Tracer.Span | undefined =>
+export const parentOf = (span: Tracer.Span): Tracer.Span | undefined =>
   Option.isSome(span.parent) && span.parent.value._tag === "Span" ? span.parent.value : undefined;
 
 export const wasmSpans = (spans: ReadonlyArray<Tracer.Span>) =>
@@ -60,3 +60,11 @@ export const expectWasmSpanTree = (spans: ReadonlyArray<Tracer.Span>) => {
 
 export const spanNamed = (spans: ReadonlyArray<Tracer.Span>, name: string) =>
   spans.filter((span) => span.name === `wasm.${name}`);
+
+export const enclosingNamed = (span: Tracer.Span, prefix: string) => {
+  let ancestor = parentOf(span);
+  while (ancestor !== undefined && !ancestor.name.startsWith(prefix)) {
+    ancestor = parentOf(ancestor);
+  }
+  return ancestor;
+};

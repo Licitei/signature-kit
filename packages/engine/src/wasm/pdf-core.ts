@@ -703,7 +703,6 @@ export const makePdfCore = (
       copyPages,
       writeInput,
       resultBlock,
-      trace,
       payloadBytes,
       copyOut,
       failStatus,
@@ -2404,11 +2403,8 @@ export const makePdfCore = (
                       reason: "The byte range changed before it could be loaded.",
                     });
                   }
-                  const fed = yield* trace.run(
-                    wasmCall(PdfCoreOperationValue.readRange, () =>
-                      lazyFeed(handle, offset, input.pointer, input.length),
-                    ),
-                    (next) => wasmCall(PdfCoreOperationValue.readRange, next),
+                  const fed = yield* wasmCall(PdfCoreOperationValue.readRange, () =>
+                    lazyFeed(handle, offset, input.pointer, input.length),
                   );
                   if (fed !== 1) {
                     return yield* Effect.die("The PDF core rejected its own planned byte range.");

@@ -402,7 +402,7 @@ export const makeSigningBindings = <
       operation: PdfCoreOperation,
       call: () => A,
     ): Effect.Effect<A, PdfCoreError> =>
-      Effect.suspend(() => {
+      Effect.withFiber((fiber) => {
         if (MutableRef.get(trapped)) {
           return Effect.fail(
             new PdfCoreError({
@@ -412,10 +412,11 @@ export const makeSigningBindings = <
             }),
           );
         }
+        const level = trace.level(fiber);
         MutableRef.set(trapped, true);
-        const value = call();
+        const traced = trace.section(level, call);
         MutableRef.set(trapped, false);
-        return Effect.succeed(value);
+        return trace.emit(traced);
       });
     const wasmRelease = (release: () => void): Effect.Effect<void> =>
       Effect.sync(() => {
@@ -552,10 +553,7 @@ export const makeSigningBindings = <
         Effect.suspend(() => {
           const blocked = guard?.();
           return blocked === undefined
-            ? trace.run(
-                wasmCall(operation, () => call() >>> 0),
-                (next) => wasmCall(operation, next),
-              )
+            ? wasmCall(operation, () => call() >>> 0)
             : Effect.fail(blocked);
         }).pipe(
           Effect.flatMap((pointer) => {
@@ -1788,7 +1786,6 @@ export const makeSigningBindings = <
       copyPages,
       writeInput,
       resultBlock,
-      trace,
       payloadBytes,
       copyOut,
       failStatus,

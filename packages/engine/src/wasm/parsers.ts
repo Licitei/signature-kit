@@ -498,10 +498,8 @@ const execute = <A>(
           });
           if (!complete) return yield* invalidOptions();
           const result = yield* core.trace.run(
-            Effect.try({
-              try: () => core.parsers_run(operation, pointer, length) >>> 0,
-              catch: invalidResult,
-            }),
+            () => core.parsers_run(operation, pointer, length) >>> 0,
+            invalidResult,
           );
           return yield* Effect.try({
             try: () => {

@@ -272,8 +272,8 @@ const run = Effect.fnUntraced(function* (
     const id = yield* Effect.acquireUseRelease(
       allocate(size, "Compose asset allocation failed"),
       (pointer) =>
-        Effect.try({
-          try: () => {
+        engine.trace.run(
+          () => {
             if (inputLength(bytes) !== size) return 0;
             new Uint8Array(memory.buffer, pointer, size).set(inputView(bytes));
             const registered = pdf_compose_register_asset(pointer, size) >>> 0;
@@ -283,12 +283,12 @@ const run = Effect.fnUntraced(function* (
             }
             return registered;
           },
-          catch: () =>
+          () =>
             new ComposeError({
               code: "wasmFailed",
               reason: "Compose asset registration trapped",
             }),
-        }),
+        ),
       (pointer) => Effect.sync(() => sk_free(pointer, size)),
     );
     if (id === 0) {
@@ -312,10 +312,8 @@ const run = Effect.fnUntraced(function* (
   const view = new DataView(memory.buffer, input, requestLength);
   for (const [index, id] of ids.entries()) view.setUint32(assetIdOffset + index * 4, id, true);
   const result = yield* engine.trace.run(
-    Effect.try({
-      try: () => pdf_compose_run(input, requestLength) >>> 0,
-      catch: () => new ComposeError({ code: "wasmFailed", reason: "Compose execution trapped" }),
-    }),
+    () => pdf_compose_run(input, requestLength) >>> 0,
+    () => new ComposeError({ code: "wasmFailed", reason: "Compose execution trapped" }),
   );
   if (result === 0)
     return yield* new ComposeError({

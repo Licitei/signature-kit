@@ -1,5 +1,15 @@
-import type { Clock } from "effect";
-import { Context, Effect, Exit, LogLevel, Metric, Option, Schema, Tracer } from "effect";
+import type { Clock, Fiber } from "effect";
+import {
+  Context,
+  Effect,
+  Exit,
+  LogLevel,
+  Metric,
+  Option,
+  References,
+  Schema,
+  Tracer,
+} from "effect";
 import { WasmTraceMetricNameValue } from "./config.js";
 
 export const WasmSpanSchema = Schema.Literals([
@@ -42,13 +52,20 @@ export type WasmTraceExports = {
   readonly sk_trace_drain?: (() => number) | undefined;
 };
 
-export type WasmCallGuard<G> = <B>(call: () => B) => Effect.Effect<B, G>;
+export type WasmTraced<A> = {
+  readonly value: A;
+  readonly records: ReadonlyArray<WasmRecord | undefined>;
+  readonly dropped: number;
+};
 
 export type WasmTrace = {
-  readonly run: <A, E, R, G = never>(
-    call: Effect.Effect<A, E, R>,
-    guard?: WasmCallGuard<G>,
-  ) => Effect.Effect<A, E | G, R>;
+  readonly level: (fiber: Fiber.Fiber<unknown, unknown>) => number;
+  readonly section: <A>(level: number, call: () => A) => WasmTraced<A>;
+  readonly emit: <A>(traced: WasmTraced<A>) => Effect.Effect<A>;
+  readonly run: <A, E = never>(
+    call: () => A,
+    trapped?: (cause: unknown) => E,
+  ) => Effect.Effect<A, E>;
 };
 
 const NO_PARENT = 0xffff;
@@ -69,20 +86,30 @@ export const wasmSpanWork = Metric.counter(WasmTraceMetricNameValue.spanWork, {
   incremental: true,
 });
 
-export const wasmTraceImports = (clock: Clock.Clock): WebAssembly.Imports => ({
-  env: { sk_trace_now: () => clock.currentTimeNanosUnsafe() },
-});
+export const wasmTraceImports = (clock: Clock.Clock): WebAssembly.Imports => {
+  let last = 0n;
+  return {
+    env: {
+      sk_trace_now: () => {
+        const now = clock.currentTimeNanosUnsafe();
+        if (now > last) last = now;
+        return last;
+      },
+    },
+  };
+};
 
-const traceLevel = Effect.gen(function* () {
-  if ((yield* Effect.tracer) === Tracer.nativeTracer) return LEVEL_OFF;
-  const parent = yield* Effect.option(Effect.currentParentSpan);
+const traceLevel = (fiber: Fiber.Fiber<unknown, unknown>) => {
+  if (!fiber.getRef(References.TracerEnabled)) return LEVEL_OFF;
+  if (fiber.getRef(Tracer.Tracer) === Tracer.nativeTracer) return LEVEL_OFF;
+  const parent = Context.getOption(fiber.context, Tracer.ParentSpan);
   if (Option.isSome(parent) && !parent.value.sampled) return LEVEL_OFF;
-  const minimum = yield* Tracer.MinimumTraceLevel;
+  const minimum = fiber.getRef(Tracer.MinimumTraceLevel);
   if (!LogLevel.isGreaterThan(minimum, "Debug")) return LEVEL_DETAIL;
   return LogLevel.isGreaterThan(minimum, "Info") ? LEVEL_OFF : LEVEL_PHASE;
-});
+};
 
-type WasmRecord = {
+export type WasmRecord = {
   readonly span: WasmSpan;
   readonly parent: number;
   readonly startTime: bigint;
@@ -154,7 +181,7 @@ const emit = Effect.fnUntraced(function* (
   }
   if (dropped > 0) {
     yield* Effect.annotateCurrentSpan("signature_kit.wasm.trace_dropped", dropped);
-    yield* Effect.logWarning("WebAssembly trace buffer overflowed; inner spans were dropped").pipe(
+    yield* Effect.logDebug("WebAssembly trace buffer overflowed; inner spans were dropped").pipe(
       Effect.annotateLogs("signature_kit.wasm.trace_dropped", dropped),
     );
   }
@@ -185,50 +212,46 @@ const emit = Effect.fnUntraced(function* (
   );
 });
 
+const untraced = <A>(value: A): WasmTraced<A> => ({ value, records: [], dropped: 0 });
+
+const emitTraced = <A>(traced: WasmTraced<A>): Effect.Effect<A> =>
+  traced.records.length === 0 && traced.dropped === 0
+    ? Effect.succeed(traced.value)
+    : Effect.as(emit(traced.records, traced.dropped), traced.value);
+
 export const makeWasmTrace = (exports: WasmTraceExports): WasmTrace => {
   const enable = exports.sk_trace_enable;
   const drain = exports.sk_trace_drain;
-  if (enable === undefined || drain === undefined) {
-    return { run: (call) => call };
-  }
-  let level = LEVEL_OFF;
-  let poisoned = false;
+  let active = LEVEL_OFF;
+  const section = <A>(level: number, call: () => A): WasmTraced<A> => {
+    if (enable === undefined || drain === undefined) return untraced(call());
+    if (level !== active) {
+      enable(level);
+      active = level;
+    }
+    if (active === LEVEL_OFF) return untraced(call());
+    drain();
+    const value = call();
+    const { records, dropped } = readRecords(exports.memory, drain() >>> 0);
+    return { value, records, dropped };
+  };
   return {
-    run: <A, E, R, G = never>(
-      call: Effect.Effect<A, E, R>,
-      guard: WasmCallGuard<G> = Effect.sync,
-    ): Effect.Effect<A, E | G, R> =>
-      Effect.flatMap(traceLevel, (wanted) => {
-        if (poisoned) return call;
-        const switched =
-          wanted === level
-            ? Effect.void
-            : Effect.andThen(
-                guard(() => enable(wanted)),
-                Effect.sync(() => {
-                  level = wanted;
-                }),
-              );
-        return Effect.andThen(switched, () =>
-          level === LEVEL_OFF
-            ? call
-            : call.pipe(
-                Effect.onExit((exit) =>
-                  Exit.isSuccess(exit)
-                    ? Effect.void
-                    : Effect.sync(() => {
-                        poisoned = true;
-                        level = LEVEL_OFF;
-                      }).pipe(Effect.andThen(Effect.exit(guard(() => enable(LEVEL_OFF))))),
-                ),
-                Effect.tap(() =>
-                  Effect.flatMap(guard(drain), (pointer) => {
-                    const { records, dropped } = readRecords(exports.memory, pointer >>> 0);
-                    return emit(records, dropped);
-                  }),
-                ),
-              ),
-        );
+    level: traceLevel,
+    section,
+    emit: emitTraced,
+    run: (call, trapped) =>
+      Effect.withFiber((fiber) => {
+        const level = traceLevel(fiber);
+        if (level === LEVEL_OFF && active === LEVEL_OFF) {
+          return trapped === undefined
+            ? Effect.sync(call)
+            : Effect.try({ try: call, catch: trapped });
+        }
+        const traced =
+          trapped === undefined
+            ? Effect.sync(() => section(level, call))
+            : Effect.try({ try: () => section(level, call), catch: trapped });
+        return Effect.flatMap(traced, emitTraced);
       }),
   };
 };

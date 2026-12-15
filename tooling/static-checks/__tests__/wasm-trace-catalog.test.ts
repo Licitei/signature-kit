@@ -70,6 +70,18 @@ it("rejects renamed, reordered, missing and renumbered entries", async () => {
   ]);
 });
 
+it("rejects variants with implicit or non-decimal ids", async () => {
+  const root = await seed(
+    rust("    /// Opens.\n    PdfOpen = 1,\n    PdfXref,\n    PdfRepair = 0x3,"),
+    typescript(["pdf.open", "pdf.xref", "pdf.repair"]),
+  );
+  expect(collectWasmTraceCatalogDiagnostics(root).map((entry) => entry.message)).toEqual([
+    'Span declares "PdfXref"; every variant needs an explicit decimal id.',
+    'Span declares "PdfRepair = 0x3"; every variant needs an explicit decimal id.',
+    "WasmSpanSchema has 3 entries but Span has 1.",
+  ]);
+});
+
 it("accepts the repository catalog", () => {
   expect(collectWasmTraceCatalogDiagnostics()).toEqual([]);
 });

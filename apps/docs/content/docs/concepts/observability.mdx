@@ -55,7 +55,7 @@ pdfCore.inspect
 - As mesmas fases alimentam o histograma `signature_kit.wasm.span.duration`, em milissegundos, e o contador `signature_kit.wasm.span.work`. Os dois têm o atributo `wasm.span`.
 - O catálogo de nomes está em `WasmSpanSchema` e `WasmCounterSchema`, exportados por `@signature-kit/engine/wasm/trace`.
 
-A gravação liga quando o tracer ativo não é o tracer nativo do Effect e desliga quando volta a ser. Desligada, ela não aloca buffer nem lê o relógio. O buffer guarda até 4.096 spans por chamada. Os spans que excedem esse limite são descartados e contados no atributo `signature_kit.wasm.trace_dropped` do span da chamada, com um log de aviso.
+A gravação liga quando o tracer ativo não é o tracer nativo do Effect e desliga quando volta a ser, ou quando `References.TracerEnabled` é `false` na fibra que chama. Desligada, ela não aloca buffer nem lê o relógio. Cada chamada ao WebAssembly liga ou desliga o gravador, executa e copia os registros num único passo síncrono, então operações concorrentes na mesma instância nunca misturam spans. O buffer guarda até 4.096 spans por chamada. Os spans que excedem esse limite são descartados e contados no atributo `signature_kit.wasm.trace_dropped` do span da chamada, com um log de nível Debug.
 
 <Callout type="info" title="Motor de certificados">
   O `codecs.wasm` (CMS, X.509 e PKCS#12) é compilado sem o gravador e sem dependência dele, para caber no orçamento de tamanho. As operações dele continuam com os spans do lado TypeScript.

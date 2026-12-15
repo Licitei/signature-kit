@@ -101,7 +101,8 @@ impl State {
         let Some(record) = self.record(slot) else {
             return;
         };
-        put(record, END_AT, &now.max(1).to_le_bytes());
+        let end = now.max(read_u64(record, START_AT)).max(1);
+        put(record, END_AT, &end.to_le_bytes());
         self.current = read_u16(record, PARENT_AT);
     }
 
@@ -140,6 +141,13 @@ fn read_u16(record: &Record, at: usize) -> u16 {
         .get(at..)
         .and_then(<[u8]>::first_chunk)
         .map_or(NONE, |bytes| u16::from_le_bytes(*bytes))
+}
+
+fn read_u64(record: &Record, at: usize) -> u64 {
+    record
+        .get(at..)
+        .and_then(<[u8]>::first_chunk)
+        .map_or(0, |bytes| u64::from_le_bytes(*bytes))
 }
 
 #[inline]
@@ -241,6 +249,15 @@ mod tests {
         assert_eq!(state.records.len(), RECORD_CAPACITY + 1);
         assert_eq!(state.dropped, 1);
         assert_eq!(state.records.capacity(), RECORD_CAPACITY + 1);
+    }
+
+    #[test]
+    fn a_regressing_clock_never_ends_a_span_before_it_started() {
+        let mut state = reserved();
+        let span = state.begin(Span::PdfOpen, 50);
+        state.end(span, 20);
+        assert_eq!(span, 0);
+        assert_eq!(u64::from_le_bytes(field(&state.records[1], END_AT)), 50);
     }
 
     #[test]
