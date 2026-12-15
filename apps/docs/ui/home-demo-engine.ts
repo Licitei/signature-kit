@@ -92,22 +92,27 @@ const generateLayer = GenerateDemoExamples.toLayer(
     const urls = yield* ObjectUrls;
     return ({ marked }) =>
       Effect.forEach(demoVariants, (variant, index) =>
-        Effect.acquireUseRelease(
-          client.composeDocument({
-            document: demonstrativeDocument(variant, demoNames[index] ?? "Example", marked),
-          }),
-          (revision) =>
-            Effect.gen(function* () {
-              const bytes = yield* client.exportDocument(revision.handle);
-              const pixels = yield* client.renderPage({
-                handle: revision.handle,
-                pageIndex: 0,
-                scale: 1.5,
-              });
-              const image = yield* bitmapBlob(pixels, "image/png");
-              return { bytes, image };
+        Effect.uninterruptibleMask((restore) =>
+          restore(
+            client.composeDocument({
+              document: demonstrativeDocument(variant, demoNames[index] ?? "Example", marked),
             }),
-          (revision) => client.releaseDocument(revision.handle).pipe(Effect.ignore),
+          ).pipe(
+            Effect.flatMap((revision) =>
+              restore(
+                Effect.gen(function* () {
+                  const bytes = yield* client.exportDocument(revision.handle);
+                  const pixels = yield* client.renderPage({
+                    handle: revision.handle,
+                    pageIndex: 0,
+                    scale: 1.5,
+                  });
+                  const image = yield* bitmapBlob(pixels, "image/png");
+                  return { bytes, image };
+                }),
+              ).pipe(Effect.ensuring(client.releaseDocument(revision.handle).pipe(Effect.ignore))),
+            ),
+          ),
         ),
       ).pipe(
         Effect.flatMap((examples) =>
@@ -132,7 +137,10 @@ const releaseLayer = ReleaseDemoExamples.toLayer(
   }),
 );
 
-export const homeDemoEngineLayer = Layer.mergeAll(generateLayer, releaseLayer).pipe(
-  // [allow-provide: docs demo component assembly]
-  Layer.provide([ObjectUrls.layer, docsClientLayer]),
-);
+export const homeDemoEngine = <E>(client: Layer.Layer<LocalClient, E>) =>
+  Layer.mergeAll(generateLayer, releaseLayer).pipe(
+    // [allow-provide: docs demo component assembly]
+    Layer.provide([ObjectUrls.layer, client]),
+  );
+
+export const homeDemoEngineLayer = homeDemoEngine(docsClientLayer);

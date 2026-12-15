@@ -193,6 +193,8 @@ export const SignerModel = Schema.Struct({
   dragTarget: Schema.NullOr(DropTarget),
   press: Schema.NullOr(PointerPress),
   status: Schema.NullOr(Status),
+  engine: Schema.Literals(["ready", "unavailable"]),
+  engineAttempt: Schema.Int,
 });
 export type SignerModel = typeof SignerModel.Type;
 
@@ -257,6 +259,7 @@ export const SignerMessage = UiSchema.TaggedEnum({
   PreparedBatch: { batchId: Schema.String, items: Schema.Array(BatchItemUpdate) },
   FailedBatch: { reason: Schema.String },
   FailedStartSigner: {},
+  RetriedStartSigner: {},
   FinishedBatch: { outcomes: Schema.Array(BatchOutcome), failed: Schema.Boolean },
   RequestedRetry: {},
   RequestedDownloadAll: {},

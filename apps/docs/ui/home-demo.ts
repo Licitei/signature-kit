@@ -33,6 +33,7 @@ export const HomeDemoMessage = UiSchema.TaggedEnum({
   },
   FailedGenerateDemoExamples: {},
   FailedStartDemoWorker: {},
+  RetryRequested: {},
 });
 export type HomeDemoMessage = typeof HomeDemoMessage.Type;
 
@@ -65,7 +66,8 @@ const RecordDemoEvent = Command.make(
 const HomeDemoModel = Schema.Struct({
   active: Schema.Int,
   marked: Schema.Boolean,
-  status: Schema.Literals(["generating", "ready", "failed"]),
+  status: Schema.Literals(["generating", "ready", "failed", "unavailable"]),
+  attempt: Schema.Int,
   pdfs: Schema.Array(Schema.String),
   images: Schema.Array(Schema.String),
 });
@@ -83,15 +85,22 @@ const statusText = (model: HomeDemoModel) =>
     ? "Preparando exemplos…"
     : model.status === "failed"
       ? "Não foi possível gerar os exemplos."
-      : model.marked
-        ? "Marcas ilustrativas aplicadas. Não são assinaturas digitais."
-        : "Exemplos prontos, sem assinatura digital.";
+      : model.status === "unavailable"
+        ? "Não foi possível iniciar o gerador de exemplos."
+        : model.marked
+          ? "Marcas ilustrativas aplicadas. Não são assinaturas digitais."
+          : "Exemplos prontos, sem assinatura digital.";
 
-const HomeDemoView = HomeDemoDef.make({
+export const HomeDemoNoDeps = HomeDemoDef.make({
   init: ($) =>
-    $.set({ active: 0, marked: false, status: "generating", pdfs: [], images: [] }).run(
-      GenerateDemoExamples.make({ marked: false }),
-    ),
+    $.set({
+      active: 0,
+      marked: false,
+      status: "generating",
+      attempt: 0,
+      pdfs: [],
+      images: [],
+    }).run(GenerateDemoExamples.make({ marked: false })),
   update: {
     PreviousRequested: ($) => $.evolve({ active: (active) => (active + 3) % 4 }),
     NextRequested: ($) => $.evolve({ active: (active) => (active + 1) % 4 }),
@@ -124,12 +133,18 @@ const HomeDemoView = HomeDemoDef.make({
         ReleaseDemoExamples.make({ urls: [...$.model.pdfs, ...$.model.images] }),
       ),
     FailedGenerateDemoExamples: ($) => $.evolve({ status: "failed" }),
-    FailedStartDemoWorker: ($) => $.evolve({ status: "failed" }),
+    FailedStartDemoWorker: ($) => $.evolve({ status: "unavailable" }),
+    RetryRequested: ($) =>
+      $.model.status === "unavailable"
+        ? $.evolve({ status: "generating", attempt: (attempt) => attempt + 1 }).run(
+            GenerateDemoExamples.make({ marked: $.model.marked }),
+          )
+        : $,
   },
   view: (h, model) => {
     const pdf = model.pdfs[model.active];
     const image = model.images[model.active];
-    const busy = model.status === "generating";
+    const busy = model.status === "generating" || model.status === "unavailable";
     return h.div.attr("class", cx("home-demo", landing.demo)).children(
       h.p
         .attr("class", cx(landing.demoNote))
@@ -218,6 +233,14 @@ const HomeDemoView = HomeDemoDef.make({
         .attr("role", "status")
         .attr("class", cx(landing.status))
         .children(statusText(model)),
+      model.status === "unavailable"
+        ? h.button
+            .attr("class", cx(shell.ghost))
+            .attr("type", "button")
+            .attr("data-demo-retry", "")
+            .on("click", HomeDemoMessage.RetryRequested())
+            .children("Tentar novamente")
+        : null,
     );
   },
 });
@@ -228,7 +251,13 @@ const homeDemoLayer = Layer.unwrap(
   ),
 );
 
-export const HomeDemo = Component.provide(HomeDemoView, homeDemoLayer, {
-  onFailure: () => HomeDemoMessage.FailedStartDemoWorker(),
-  server: false,
-});
+export const withHomeDemoEngine = <E>(
+  engine: Layer.Layer<GenerateDemoExamples | ReleaseDemoExamples, E>,
+) =>
+  Component.provide(
+    HomeDemoNoDeps,
+    { key: (_, model) => model.attempt, layer: () => engine },
+    { onFailure: () => HomeDemoMessage.FailedStartDemoWorker(), server: false },
+  );
+
+export const HomeDemo = withHomeDemoEngine(homeDemoLayer);

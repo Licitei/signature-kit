@@ -70,21 +70,23 @@ class MergeFiles extends Context.Service<
     readonly clear: Effect.Effect<void>;
   }
 >()("docs/merge/MergeFiles") {
-  static readonly layer = Layer.effect(
-    MergeFiles,
-    Effect.gen(function* () {
-      const store = yield* Ref.make(HashMap.empty<number, File>());
-      const ids = yield* Ref.make(0);
-      return {
-        put: (file) =>
-          Ref.updateAndGet(ids, (current) => current + 1).pipe(
-            Effect.tap((id) => Ref.update(store, HashMap.set(id, file))),
-          ),
-        get: (id) => Ref.get(store).pipe(Effect.map(HashMap.get(id))),
-        remove: (id) => Ref.update(store, HashMap.remove(id)),
-        clear: Ref.set(store, HashMap.empty()),
-      };
-    }),
+  static readonly layer = Layer.fresh(
+    Layer.effect(
+      MergeFiles,
+      Effect.gen(function* () {
+        const store = yield* Ref.make(HashMap.empty<number, File>());
+        const ids = yield* Ref.make(0);
+        return {
+          put: (file) =>
+            Ref.updateAndGet(ids, (current) => current + 1).pipe(
+              Effect.tap((id) => Ref.update(store, HashMap.set(id, file))),
+            ),
+          get: (id) => Ref.get(store).pipe(Effect.map(HashMap.get(id))),
+          remove: (id) => Ref.update(store, HashMap.remove(id)),
+          clear: Ref.set(store, HashMap.empty()),
+        };
+      }),
+    ),
   );
 }
 

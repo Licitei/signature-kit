@@ -5,15 +5,12 @@ import type { PageView } from "./state.js";
 import type { Handle } from "@signature-kit/engine/rpc";
 import { Context, Effect, Layer, Option, Ref } from "effect";
 
-export const signerClientLayer = localClientLayer(
-  {
-    createSignerWorker: () =>
-      new Worker(new URL("../signing-worker.ts", import.meta.url), { type: "module" }),
-    createToolsWorker: () =>
-      new Worker(new URL("../compose-worker.ts", import.meta.url), { type: "module" }),
-  },
-  { idleTimeoutMs: 30_000 },
-);
+export const signerClientLayer = localClientLayer({
+  createSignerWorker: () =>
+    new Worker(new URL("../signing-worker.ts", import.meta.url), { type: "module" }),
+  createToolsWorker: () =>
+    new Worker(new URL("../compose-worker.ts", import.meta.url), { type: "module" }),
+});
 
 const renderScale = 1.5;
 
