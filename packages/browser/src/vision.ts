@@ -422,7 +422,7 @@ const readAlignedI8 = (
   if (offset % ALIGN_BYTES !== 0 || offset < tableEnd || offset + count > body.byteLength) {
     return undefined;
   }
-  return new Int8Array(body.slice(offset, offset + count).buffer);
+  return new Int8Array(body.subarray(offset, offset + count));
 };
 
 const readAlignedF32 = (
@@ -1118,7 +1118,6 @@ const runPwConvCpu = (input: CpuTensor, layer: ParsedSkvmLayer): CpuTensor => {
   const outPlane = outH * outW;
   const srcData = sh > 1 || sw > 1 ? subsampleChannels(input, outH, outW, sh, sw) : inData;
   const inChannels = indexRange(inC);
-  const planeIndices = indexRange(outPlane);
 
   const outData = new Float32Array(outC * outPlane);
   for (const oc of indexRange(outC)) {
@@ -1131,12 +1130,12 @@ const runPwConvCpu = (input: CpuTensor, layer: ParsedSkvmLayer): CpuTensor => {
       const wf = (layer.weights[wOff + ic] ?? 0) * scaleOc;
       if (wf === 0) continue;
       const srcOff = ic * outPlane;
-      for (const idx of planeIndices) {
+      for (const idx of outPlaneData.keys()) {
         outPlaneData[idx] = (outPlaneData[idx] ?? 0) + (srcData[srcOff + idx] ?? 0) * wf;
       }
     }
 
-    for (const idx of planeIndices) {
+    for (const idx of outPlaneData.keys()) {
       outPlaneData[idx] = (outPlaneData[idx] ?? 0) + biasOc;
     }
   }
@@ -1557,6 +1556,28 @@ const applyNms = (
   return kept;
 };
 
+const neighborExceeds = (
+  detMap: Float32Array,
+  rowOff: number,
+  nx: number,
+  xEnd: number,
+  skipX: number,
+  centerLogit: number,
+): boolean =>
+  nx <= xEnd && nx !== skipX && (detMap[rowOff + nx] ?? Number.NEGATIVE_INFINITY) > centerLogit;
+
+const rowExceeds = (
+  detMap: Float32Array,
+  rowOff: number,
+  xStart: number,
+  xEnd: number,
+  skipX: number,
+  centerLogit: number,
+): boolean =>
+  neighborExceeds(detMap, rowOff, xStart, xEnd, skipX, centerLogit) ||
+  neighborExceeds(detMap, rowOff, xStart + 1, xEnd, skipX, centerLogit) ||
+  neighborExceeds(detMap, rowOff, xStart + 2, xEnd, skipX, centerLogit);
+
 const isLocalPeak = (
   detMap: Float32Array,
   planeOff: number,
@@ -1566,18 +1587,13 @@ const isLocalPeak = (
   gx: number,
   centerLogit: number,
 ): boolean => {
-  const yStart = Math.max(0, gy - 1);
-  const yEnd = Math.min(gridH - 1, gy + 1);
   const xStart = Math.max(0, gx - 1);
   const xEnd = Math.min(gridW - 1, gx + 1);
-
-  const cols = indexRange(xEnd - xStart + 1, xStart);
-  return indexRange(yEnd - yStart + 1, yStart).every((ny) =>
-    cols.every(
-      (nx) =>
-        (ny === gy && nx === gx) ||
-        !((detMap[planeOff + ny * gridW + nx] ?? Number.NEGATIVE_INFINITY) > centerLogit),
-    ),
+  return !(
+    (gy > 0 && rowExceeds(detMap, planeOff + (gy - 1) * gridW, xStart, xEnd, -1, centerLogit)) ||
+    rowExceeds(detMap, planeOff + gy * gridW, xStart, xEnd, gx, centerLogit) ||
+    (gy < gridH - 1 &&
+      rowExceeds(detMap, planeOff + (gy + 1) * gridW, xStart, xEnd, -1, centerLogit))
   );
 };
 
@@ -1624,6 +1640,18 @@ export const decodeSkvmDetections = (
       for (const gx of gridCols) {
         const cell = rowLocal + gx;
         const logit = detMap[planeOff + cell] ?? Number.NEGATIVE_INFINITY;
+        if (
+          rowExceeds(
+            detMap,
+            planeOff + rowLocal,
+            Math.max(0, gx - 1),
+            Math.min(gridW - 1, gx + 1),
+            gx,
+            logit,
+          )
+        ) {
+          continue;
+        }
         const score = sigmoid(logit);
         if (!Number.isFinite(score) || score < scoreThreshold) continue;
         if (!isLocalPeak(detMap, planeOff, gridH, gridW, gy, gx, logit)) continue;

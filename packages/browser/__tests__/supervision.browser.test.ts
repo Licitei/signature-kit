@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished } from "vitest";
-import { Cause, Duration, Effect, Exit, ManagedRuntime, Redacted, Schema } from "effect";
+import { Cause, Deferred, Duration, Effect, Exit, ManagedRuntime, Redacted, Schema } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { isSignatureKitError } from "@signature-kit/engine/errors";
 import {
@@ -167,19 +167,20 @@ it("releases documents and bitmaps whose response arrives as the caller is inter
     effect: Effect.Effect<A, E, LocalClient>,
   ) => {
     const controller = new AbortController();
-    const found: Array<B> = [];
+    const found = Deferred.makeUnsafe<B>();
     const onResponse = (data: unknown) => {
       const value = findIn(data, match);
       if (value === undefined) return;
       responseListeners.delete(onResponse);
-      found.push(value);
+      Deferred.doneUnsafe(found, Effect.succeed(value));
       controller.abort();
     };
     responseListeners.add(onResponse);
     const exit = await runtime.runPromiseExit(effect, { signal: controller.signal });
     responseListeners.delete(onResponse);
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
-    return found[0] ?? expect.fail("No matching worker response");
+    if (!Deferred.isDoneUnsafe(found)) return expect.fail("No matching worker response");
+    return Effect.runPromise(Deferred.await(found));
   };
   const unknownHandle = async (handle: string) => {
     await expect

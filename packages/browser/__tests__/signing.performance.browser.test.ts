@@ -149,12 +149,7 @@ const fixtures = Effect.gen(function* () {
   ] satisfies ReadonlyArray<Fixture>;
 });
 
-const signOnce = (
-  fixture: Fixture,
-  session: A1SessionBinding,
-  render = false,
-  checksum?: (hash: string, exportedAt: number) => void,
-) =>
+const signTimed = (fixture: Fixture, session: A1SessionBinding, render = false) =>
   Effect.gen(function* () {
     const client = yield* LocalClient;
     const copied =
@@ -175,7 +170,7 @@ const signOnce = (
     const { value: signed, ms: exportMs } = yield* timed(
       client.exportDocument(receipt.signedRevision.handle),
     );
-    const exportedAt = checksum === undefined ? 0 : performance.now();
+    const exportedAt = performance.now();
     expect(signed.byteLength).toBe(receipt.signedRevision.byteLength);
     const renderMs = render
       ? yield* timed(
@@ -195,14 +190,7 @@ const signOnce = (
     yield* client.releaseDocument(preparation.previewRevision.handle);
     yield* client.releaseDocument(receipt.signedRevision.handle);
     yield* client.releaseDocument(source.handle);
-    if (checksum !== undefined) {
-      const digest = yield* Effect.promise(() => crypto.subtle.digest("SHA-256", signed.slice()));
-      checksum(
-        Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""),
-        exportedAt,
-      );
-    }
-    return {
+    const timings = {
       openMs,
       ...(copied === undefined ? {} : { openCopyMs: copied.ms }),
       prepareMs,
@@ -212,7 +200,11 @@ const signOnce = (
       renderMs,
       signedBytes: signed.byteLength,
     };
+    return { timings, signed, exportedAt };
   });
+
+const signOnce = (fixture: Fixture, session: A1SessionBinding, render = false) =>
+  signTimed(fixture, session, render).pipe(Effect.map(({ timings }) => timings));
 
 const buildClient = <E>(layer: Layer.Layer<LocalClient, E>) =>
   Layer.build(layer).pipe(
@@ -370,11 +362,18 @@ const bootProbe = (url: string, kind: "visible" | "badge", pfx: Uint8Array, prew
           password: Redacted.make("changeit"),
         }),
       );
-      const checksums: Array<{ readonly sha256: string; readonly clickToSignedMs: number }> = [];
-      const signed = yield* signOnce(fixture, session, false, (hash, exportedAt) => {
-        checksums.push({ sha256: hash, clickToSignedMs: exportedAt - clickedAt });
-      }).pipe(Effect.provideService(LocalClient, client));
-      const { sha256, clickToSignedMs } = checksums.at(-1) ?? { sha256: "", clickToSignedMs: 0 };
+      const {
+        timings: signed,
+        signed: signedBytes,
+        exportedAt,
+      } = yield* signTimed(fixture, session).pipe(Effect.provideService(LocalClient, client));
+      const sha256 = Array.from(
+        new Uint8Array(
+          yield* Effect.promise(() => crypto.subtle.digest("SHA-256", signedBytes.slice())),
+        ),
+        (byte) => byte.toString(16).padStart(2, "0"),
+      ).join("");
+      const clickToSignedMs = exportedAt - clickedAt;
       const end = yield* snapshot(worker);
       const entry = boot.timeOrigin + boot.entryMs;
       return {

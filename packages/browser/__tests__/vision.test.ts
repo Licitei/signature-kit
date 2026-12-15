@@ -535,6 +535,34 @@ describe("@signature-kit/browser/vision", () => {
       }).pipe(Effect.scoped, Effect.provide(digestLayer)),
   );
 
+  it.effect("parses .skvm bytes viewed at a non-zero offset of a larger backing buffer", () =>
+    Effect.gen(function* () {
+      const skvmBytes = yield* buildDeterministicSignSpotterSkvm();
+      const backing = new Uint8Array(skvmBytes.byteLength + 64).fill(0x5a);
+      backing.set(skvmBytes, 24);
+      const offsetViews = [
+        Buffer.from(backing.buffer, 24, skvmBytes.byteLength),
+        backing.subarray(24, 24 + skvmBytes.byteLength),
+      ];
+      const reference = yield* parseSkvmModel(skvmBytes);
+      const inputChw = buildDeterministicInput64x64();
+      const expected = yield* inferSkvmChwCpu(reference, 64, 64, inputChw);
+      for (const view of offsetViews) {
+        expect(view.byteOffset).toBe(24);
+        const model = yield* parseSkvmModel(view);
+        expect(model.layers.map((layer) => layer.weights.length)).toEqual(
+          reference.layers.map((layer) => layer.weights.length),
+        );
+        expect(model.layers.map((layer) => Array.from(layer.weights))).toEqual(
+          reference.layers.map((layer) => Array.from(layer.weights)),
+        );
+        const forward = yield* inferSkvmChwCpu(model, 64, 64, inputChw);
+        expect(forward.detMap).toEqual(expected.detMap);
+        expect(forward.orientLogits).toEqual(expected.orientLogits);
+      }
+    }).pipe(Effect.provide(digestLayer)),
+  );
+
   it.effect("rejects 1-byte tampered, truncated, and unsupported version .skvm binaries", () =>
     Effect.gen(function* () {
       const valid = yield* buildPlacementAwareMiniatureModel();

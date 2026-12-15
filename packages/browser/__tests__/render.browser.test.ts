@@ -135,27 +135,25 @@ const pixelDistance = (
 const compare = (ours: ImageData, reference: ImageData) => {
   const width = Math.min(ours.width, reference.width);
   const height = Math.min(ours.height, reference.height);
-  const samples: Array<{ readonly referenceHasInk: boolean; readonly distance: number }> = [];
+  const counts = { ink: 0, referenceInk: 0, total: 0, divergent: 0 };
   const columns = range(0, width);
   for (const y of range(0, height)) {
     for (const x of columns) {
       const left = (y * ours.width + x) * 4;
       const right = (y * reference.width + x) * 4;
       const referenceHasInk = isInk(reference.data, right);
+      if (referenceHasInk) counts.referenceInk += 1;
       if (!referenceHasInk && !isInk(ours.data, left)) continue;
-      samples.push({
-        referenceHasInk,
-        distance: Math.max(
-          pixelDistance(ours, left, reference, x, y, width, height),
-          pixelDistance(reference, right, ours, x, y, width, height),
-        ),
-      });
+      const distance = Math.max(
+        pixelDistance(ours, left, reference, x, y, width, height),
+        pixelDistance(reference, right, ours, x, y, width, height),
+      );
+      counts.ink += 1;
+      counts.total += distance;
+      if (distance > DIVERGENCE_THRESHOLD) counts.divergent += 1;
     }
   }
-  const ink = samples.length;
-  const referenceInk = samples.filter((sample) => sample.referenceHasInk).length;
-  const total = samples.reduce((sum, sample) => sum + sample.distance, 0);
-  const divergent = samples.filter((sample) => sample.distance > DIVERGENCE_THRESHOLD).length;
+  const { ink, referenceInk, total, divergent } = counts;
   return {
     ink,
     referenceInk,

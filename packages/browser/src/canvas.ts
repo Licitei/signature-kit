@@ -184,6 +184,8 @@ class OpReader {
   readonly view: DataView;
   offset = 0;
   failed = false;
+  private verbCursor = 0;
+  private coordCursor = 0;
 
   constructor(readonly ops: Uint8Array) {
     this.view = new DataView(ops.buffer, ops.byteOffset, ops.byteLength);
@@ -223,36 +225,53 @@ class OpReader {
     return [this.f32(), this.f32(), this.f32(), this.f32(), this.f32(), this.f32()];
   }
 
+  private coord(): number {
+    const at = this.coordCursor;
+    this.coordCursor = at + 4;
+    return this.view.getFloat32(at, true);
+  }
+
   path(target: CanvasPath | undefined): void {
     const verbCount = this.u32();
     const verbsAt = this.claim(verbCount);
     const coordCount = this.u32();
     const coordsAt = this.claim(coordCount * 4);
     if (verbsAt === undefined || coordsAt === undefined) return;
-    const coords = new OpReader(this.ops.subarray(coordsAt, coordsAt + coordCount * 4));
-    const next = (): number => coords.f32();
-    for (const verb of this.ops.subarray(verbsAt, verbsAt + verbCount)) {
+    const verbEnd = verbsAt + verbCount;
+    const coordEnd = coordsAt + coordCount * 4;
+    this.verbCursor = verbsAt;
+    this.coordCursor = coordsAt;
+    while (this.verbCursor < verbEnd) {
+      const verb = this.view.getUint8(this.verbCursor);
+      this.verbCursor += 1;
       const needed = VERB_COORDS[verb];
-      if (needed === undefined || coords.offset + needed * 4 > coords.ops.byteLength) {
+      if (needed === undefined || this.coordCursor + needed * 4 > coordEnd) {
         this.failed = true;
         return;
       }
       if (target === undefined) {
-        coords.claim(needed * 4);
+        this.coordCursor += needed * 4;
         continue;
       }
       switch (verb) {
         case VERB_MOVE:
-          target.moveTo(next(), next());
+          target.moveTo(this.coord(), this.coord());
           break;
         case VERB_LINE:
-          target.lineTo(next(), next());
+          target.lineTo(this.coord(), this.coord());
           break;
         case VERB_CUBIC:
-          target.bezierCurveTo(next(), next(), next(), next(), next(), next());
+          target.bezierCurveTo(
+            this.coord(),
+            this.coord(),
+            this.coord(),
+            this.coord(),
+            this.coord(),
+            this.coord(),
+          );
           break;
         case VERB_QUAD:
-          target.quadraticCurveTo(next(), next(), next(), next());
+          target.quadraticCurveTo(this.coord(), this.coord(), this.coord(), this.coord());
           break;
         case VERB_CLOSE:
           target.closePath();
@@ -1014,14 +1033,20 @@ const maskedImage = (
     const maskColumns = Array.from({ length: canvas.width }, (_, x) =>
       Math.floor((x * image.maskWidth) / canvas.width),
     );
-    for (const [y, row] of maskRows.entries()) {
-      for (const [x, column] of maskColumns.entries()) {
-        const alpha = mask[row + column] ?? 255;
+    const rows = Array.from({ length: canvas.height }, (_, y) => y);
+    const columns = Array.from({ length: canvas.width }, (_, x) => x);
+    const unmatte = (at: number, base: number, alpha: number): void => {
+      data[at] = base + (((data[at] ?? 0) - base) * 255) / alpha;
+    };
+    for (const y of rows) {
+      const row = maskRows[y] ?? 0;
+      for (const x of columns) {
+        const alpha = mask[row + (maskColumns[x] ?? 0)] ?? 255;
         const at = (y * canvas.width + x) * 4;
         if (matte !== undefined && alpha > 0 && alpha < 255) {
-          for (const [channel, base] of matte.entries()) {
-            data[at + channel] = base + (((data[at + channel] ?? 0) - base) * 255) / alpha;
-          }
+          unmatte(at, matte[0], alpha);
+          unmatte(at + 1, matte[1], alpha);
+          unmatte(at + 2, matte[2], alpha);
         }
         data[at + 3] = ((data[at + 3] ?? 255) * alpha) / 255;
       }

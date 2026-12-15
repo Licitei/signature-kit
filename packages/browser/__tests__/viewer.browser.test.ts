@@ -50,21 +50,33 @@ const renderOracle = async (
 const parity = (actual: ImageData, expected: ImageData) => {
   expect(actual.width).toBe(expected.width);
   expect(actual.height).toBe(expected.height);
-  const inkPixels = Array.from({ length: actual.data.length / 4 }, (_, pixel) => {
-    const at = pixel * 4;
-    const left = [actual.data[at] ?? 255, actual.data[at + 1] ?? 255, actual.data[at + 2] ?? 255];
-    const right = [
-      expected.data[at] ?? 255,
-      expected.data[at + 1] ?? 255,
-      expected.data[at + 2] ?? 255,
-    ];
-    return { left, right };
-  }).filter(({ left, right }) => Math.min(...left, ...right) < 245);
-  const divergent = inkPixels.filter(({ left, right }) =>
-    left.some((channel, index) => Math.abs(channel - (right[index] ?? 255)) > 64),
-  ).length;
-  expect(inkPixels.length).toBeGreaterThan(0);
-  return divergent / inkPixels.length;
+  const channel = (data: Uint8ClampedArray, at: number) => data[at] ?? 255;
+  const score = actual.data.reduce(
+    (counts, _, at) => {
+      if (at % 4 !== 0) return counts;
+      const ink =
+        Math.min(
+          channel(actual.data, at),
+          channel(actual.data, at + 1),
+          channel(actual.data, at + 2),
+          channel(expected.data, at),
+          channel(expected.data, at + 1),
+          channel(expected.data, at + 2),
+        ) < 245;
+      if (!ink) return counts;
+      counts.ink += 1;
+      if (
+        Math.abs(channel(actual.data, at) - channel(expected.data, at)) > 64 ||
+        Math.abs(channel(actual.data, at + 1) - channel(expected.data, at + 1)) > 64 ||
+        Math.abs(channel(actual.data, at + 2) - channel(expected.data, at + 2)) > 64
+      )
+        counts.divergent += 1;
+      return counts;
+    },
+    { ink: 0, divergent: 0 },
+  );
+  expect(score.ink).toBeGreaterThan(0);
+  return score.divergent / score.ink;
 };
 
 const pixelAt = (image: ImageData, x: number, y: number) => {
