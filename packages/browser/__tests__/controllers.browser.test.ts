@@ -196,6 +196,117 @@ it("round trips branded boxes through rotation and drags and resizes in CSS pixe
   expect(host.childElementCount).toBe(0);
 });
 
+const placementViewport = {
+  width: 200,
+  height: 100,
+  transform: [1, 0, 0, -1, 0, 100],
+} satisfies Parameters<typeof createPageTransform>[0];
+
+const placementHost = (onTestFinished: (cleanup: () => void) => void) => {
+  const host = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => host.remove());
+  host.style.cssText = "width:400px;height:200px";
+  return host;
+};
+
+const expectRect = (actual: readonly number[], expected: readonly number[]) => {
+  expect(actual).toHaveLength(expected.length);
+  for (const [index, value] of expected.entries()) expect(actual[index]).toBeCloseTo(value, 6);
+};
+
+it("nudges a focused placement with arrow keys in PDF points and clamps at the page edge", async ({
+  onTestFinished,
+}) => {
+  const host = placementHost(onTestFinished);
+  await using controller = createPlacementController({
+    viewport: placementViewport,
+    initial: { name: "Owner", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
+    label: "Owner stamp",
+  });
+  controller.attach(host);
+  const overlay = host.querySelector<HTMLElement>("[aria-label='Owner stamp']");
+  if (overlay === null) return expect.fail("Missing labelled placement");
+  expect(overlay.getAttribute("role")).toBe("button");
+  expect(overlay.tabIndex).toBe(0);
+  const updates: (readonly number[])[] = [];
+  const stop = controller.subscribe((value) => updates.push(value.rect));
+  onTestFinished(stop);
+  const changes = Effect.runPromise(Stream.runCollect(Stream.take(controller.changes, 3)));
+  await userEvent.tab();
+  expect(document.activeElement).toBe(overlay);
+  await userEvent.keyboard("{ArrowRight}");
+  expectRect(controller.getState().rect, [11, 10, 51, 30]);
+  await userEvent.keyboard("{Shift>}{ArrowUp}{/Shift}");
+  expectRect(controller.getState().rect, [11, 20, 51, 40]);
+  expect(Array.from(await changes)).toHaveLength(3);
+  await userEvent.keyboard("{Shift>}{ArrowLeft}{ArrowLeft}{/Shift}");
+  expectRect(controller.getState().rect, [0, 20, 40, 40]);
+  const count = updates.length;
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(updates).toHaveLength(count);
+  for (const _ of Array.from({ length: 7 })) await userEvent.keyboard("{Shift>}{ArrowUp}{/Shift}");
+  expectRect(controller.getState().rect, [0, 80, 40, 100]);
+  expect(overlay.style.left).toBe("0%");
+  expect(overlay.style.top).toBe("0%");
+});
+
+it("renders a fixed-size placement without a resize handle when resizable is false", async ({
+  onTestFinished,
+}) => {
+  const host = placementHost(onTestFinished);
+  const rect = PdfRect([20, 20, 60, 40]);
+  await using controller = createPlacementController({
+    viewport: placementViewport,
+    initial: { name: "ICP", pageIndex: 0, rect },
+    resizable: false,
+  });
+  controller.attach(host);
+  const overlay = host.firstElementChild ?? expect.fail("Missing placement");
+  expect(overlay.getAttribute("aria-label")).toBe("Signature placement");
+  expect(overlay.childElementCount).toBe(0);
+  const [x0, y0, x1, y1] = rect;
+  await userEvent.dragAndDrop(overlay, host);
+  const [left, bottom, right, top] = controller.getState().rect;
+  expect(controller.getState().rect).not.toEqual(rect);
+  expect(right - left).toBeCloseTo(x1 - x0, 6);
+  expect(top - bottom).toBeCloseTo(y1 - y0, 6);
+});
+
+it("moves the placement to a clicked point only when clickToPlace is enabled", async ({
+  onTestFinished,
+}) => {
+  const host = placementHost(onTestFinished);
+  const rect = PdfRect([10, 10, 50, 30]);
+  await using fixed = createPlacementController({
+    viewport: placementViewport,
+    initial: { name: "Fixed", pageIndex: 0, rect },
+  });
+  const detach = fixed.attach(host);
+  await userEvent.click(host, { position: { x: 300, y: 40 } });
+  expect(fixed.getState().rect).toEqual(rect);
+  detach();
+  await using controller = createPlacementController({
+    viewport: placementViewport,
+    initial: { name: "Client", pageIndex: 0, rect },
+    clickToPlace: true,
+  });
+  controller.attach(host);
+  const overlay = host.firstElementChild ?? expect.fail("Missing placement");
+  const updates: (readonly number[])[] = [];
+  onTestFinished(controller.subscribe((value) => updates.push(value.rect)));
+  await userEvent.click(host, { position: { x: 300, y: 40 } });
+  expectRect(controller.getState().rect, [130, 70, 170, 90]);
+  expect(document.activeElement).toBe(overlay);
+  await userEvent.click(host, { position: { x: 398, y: 198 } });
+  expectRect(controller.getState().rect, [160, 0, 200, 20]);
+  await userEvent.click(host, { position: { x: 2, y: 2 } });
+  expectRect(controller.getState().rect, [0, 80, 40, 100]);
+  expect(updates).toHaveLength(3);
+  const count = updates.length;
+  await userEvent.click(overlay);
+  expect(updates).toHaveLength(count);
+});
+
 it("transfers a custom font once and reuses the worker face for repeated compositions", async () => {
   await using kit = createSignatureKit({ workers: worker });
   const bytes = new Uint8Array(await (await fetch(fontUrl)).arrayBuffer());

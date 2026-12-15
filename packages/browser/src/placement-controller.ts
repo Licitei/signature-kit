@@ -79,31 +79,64 @@ export const toVisibleRect = (
   return { kind: "visibleRect", name, pageIndex, x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 };
 
+const arrowSteps = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+} as const satisfies Record<string, readonly [number, number]>;
+const isArrowKey = (key: string): key is keyof typeof arrowSteps => Object.hasOwn(arrowSteps, key);
+
 export const createPlacementController = ({
   viewport,
   initial,
+  resizable = true,
+  clickToPlace = false,
+  label = "Signature placement",
 }: {
   readonly viewport: PdfViewport;
   readonly initial: Placement;
+  readonly resizable?: boolean;
+  readonly clickToPlace?: boolean;
+  readonly label?: string;
 }) => {
   const store = createControllerStore(initial);
   const transform = createPageTransform(viewport);
+  const [a, b, c, d] = viewport.transform;
+  const pointScale = Math.sqrt(Math.abs(a * d - b * c));
+  const { width, height } = viewport;
+  const moveTo = ([x, y, right, bottom]: CanvasRect, left: number, top: number) => {
+    const clampedLeft = Math.max(0, Math.min(width - right + x, left));
+    const clampedTop = Math.max(0, Math.min(height - bottom + y, top));
+    const next = transform.canvasToPdf(
+      CanvasRect([clampedLeft, clampedTop, clampedLeft + right - x, clampedTop + bottom - y]),
+    );
+    const current = store.getState();
+    if (next.every((value, index) => value === current.rect[index])) return;
+    store.set({ ...current, rect: next });
+  };
   let detach = () => {};
   let closed = false;
   const attach = (container: HTMLElement) => {
     if (closed) return () => {};
     detach();
     const overlay = container.ownerDocument.createElement("div");
-    const resize = container.ownerDocument.createElement("div");
+    const resize = resizable ? container.ownerDocument.createElement("div") : undefined;
     const originalPosition = container.style.position;
     if (getComputedStyle(container).position === "static") container.style.position = "relative";
     overlay.style.cssText =
       "position:absolute;box-sizing:border-box;border:2px solid currentColor;cursor:move;touch-action:none;user-select:none";
-    resize.style.cssText =
-      "position:absolute;right:-2px;bottom:-2px;width:14px;height:14px;background:currentColor;cursor:nwse-resize";
-    overlay.append(resize);
+    overlay.tabIndex = 0;
+    overlay.setAttribute("role", "button");
+    overlay.setAttribute("aria-roledescription", "draggable");
+    overlay.setAttribute("aria-label", label);
+    overlay.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
+    if (resize !== undefined) {
+      resize.style.cssText =
+        "position:absolute;right:-2px;bottom:-2px;width:14px;height:14px;background:currentColor;cursor:nwse-resize";
+      overlay.append(resize);
+    }
     container.append(overlay);
-    const { width, height } = viewport;
     const draw = ({ rect }: Placement) => {
       const [x, y, right, bottom] = transform.pdfToCanvas(rect);
       Object.assign(overlay.style, {
@@ -126,9 +159,10 @@ export const createPlacementController = ({
         x: event.clientX,
         y: event.clientY,
         rect: transform.pdfToCanvas(store.getState().rect),
-        resize: event.target === resize,
+        resize: resize !== undefined && event.target === resize,
       };
       event.preventDefault();
+      overlay.focus({ preventScroll: true });
     };
     overlay.onpointermove = (event) => {
       if (drag?.pointer !== event.pointerId) return;
@@ -137,25 +171,46 @@ export const createPlacementController = ({
       const dx = ((event.clientX - drag.x) * width) / bounds.width;
       const dy = ((event.clientY - drag.y) * height) / bounds.height;
       const [x, y, right, bottom] = drag.rect;
-      const left = Math.max(0, Math.min(width - right + x, x + dx));
-      const top = Math.max(0, Math.min(height - bottom + y, y + dy));
-      const next = drag.resize
-        ? CanvasRect([
-            x,
-            y,
-            Math.min(width, Math.max(x + 1, right + dx)),
-            Math.min(height, Math.max(y + 1, bottom + dy)),
-          ])
-        : CanvasRect([left, top, left + right - x, top + bottom - y]);
+      if (!drag.resize) return moveTo(drag.rect, x + dx, y + dy);
+      const next = CanvasRect([
+        x,
+        y,
+        Math.min(width, Math.max(x + 1, right + dx)),
+        Math.min(height, Math.max(y + 1, bottom + dy)),
+      ]);
       store.set({ ...store.getState(), rect: transform.canvasToPdf(next) });
     };
     overlay.onlostpointercapture = () => {
       drag = undefined;
     };
+    overlay.onkeydown = (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || !isArrowKey(event.key)) return;
+      event.preventDefault();
+      const [stepX, stepY] = arrowSteps[event.key];
+      const step = (event.shiftKey ? 10 : 1) * pointScale;
+      const rect = transform.pdfToCanvas(store.getState().rect);
+      moveTo(rect, rect[0] + stepX * step, rect[1] + stepY * step);
+    };
+    const place = (event: PointerEvent) => {
+      if (drag !== undefined || event.button !== 0) return;
+      if (event.composedPath().includes(overlay)) return;
+      const bounds = container.getBoundingClientRect();
+      if (bounds.width === 0 || bounds.height === 0) return;
+      const rect = transform.pdfToCanvas(store.getState().rect);
+      const [x, y, right, bottom] = rect;
+      const pointerX = ((event.clientX - bounds.left) * width) / bounds.width;
+      const pointerY = ((event.clientY - bounds.top) * height) / bounds.height;
+      moveTo(rect, pointerX - (right - x) / 2, pointerY - (bottom - y) / 2);
+      event.preventDefault();
+      overlay.focus({ preventScroll: true });
+    };
+    if (clickToPlace) container.addEventListener("pointerdown", place);
     const remove = () => {
       if (detach !== remove) return;
       unsubscribe();
       overlay.onpointerdown = overlay.onpointermove = overlay.onlostpointercapture = null;
+      overlay.onkeydown = null;
+      container.removeEventListener("pointerdown", place);
       overlay.remove();
       container.style.position = originalPosition;
       detach = () => {};

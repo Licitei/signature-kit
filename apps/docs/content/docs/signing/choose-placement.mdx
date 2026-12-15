@@ -59,6 +59,30 @@ const snapped = snapPlacement(context, moved);
 - `snapPlacement` encaixa o carimbo em campos vazios e zonas de assinatura, em linhas `____` próximas de "Assinatura", "Assinado por" ou "Signatário", e nos próprios rótulos. Fora do alcance (18 pt por padrão), a posição não muda.
 - `stampSize()` é a única fonte da proporção do carimbo.
 
+## Controlador de posição no navegador [#browser-controller]
+
+`createPlacementController` desenha o carimbo sobre a página renderizada e cuida do arrastar, do redimensionar e do teclado, sem React nem outro framework:
+
+```ts
+import { createPlacementController, PdfRect } from "@signature-kit/browser";
+
+const placement = createPlacementController({
+  viewport,
+  initial: { name: "Contratante", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) },
+  resizable: false,
+  clickToPlace: true,
+  label: "Posição da assinatura",
+});
+const detach = placement.attach(pageElement);
+const stop = placement.subscribe(({ rect }) => showRect(rect));
+const field = placement.toVisibleRect();
+```
+
+- `resizable: false` não mostra a alça de redimensionar: o carimbo mantém o tamanho, como no selo ICP-Brasil. O padrão é `true`.
+- `clickToPlace: true` centraliza o carimbo no ponto em que a pessoa clica ou toca na página, sem sair dela.
+- O carimbo recebe foco pelo teclado (`role="button"`). As setas movem 1 pt do PDF; com `Shift`, 10 pt. O movimento fica dentro da página e avisa `subscribe` e `changes`, como o arrastar.
+- `label` vira o `aria-label` do carimbo. O padrão é `"Signature placement"`.
+
 ## Avisos [#warnings]
 
 `placementWarnings` lista o que a posição cobre. Nada é bloqueado em silêncio: o app decide se mostra o aviso, pede confirmação ou deixa assinar.
