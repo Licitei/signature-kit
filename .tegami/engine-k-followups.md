@@ -1,9 +1,11 @@
 ---
 packages:
   "@signature-kit/engine":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/engine)
   "@signature-kit/browser":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Released documents stop serving reads, Node signing takes custom fonts, one parser event per extraction

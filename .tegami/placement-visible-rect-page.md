@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/browser":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## `toVisibleRect` exports against the page geometry

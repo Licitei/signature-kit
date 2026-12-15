@@ -1,7 +1,8 @@
 ---
 packages:
   "@signature-kit/browser":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@signature-kit/browser)
 ---
 
 ## Placement controller click-to-place, keyboard nudge, fixed size and label
