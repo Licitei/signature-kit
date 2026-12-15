@@ -394,12 +394,13 @@ it("serializes concurrent worker exporter installations and builds the winner on
   const runtime = ManagedRuntime.make(workerObservabilityLayer);
   const exits = await runtime.runPromise(
     WorkerObservability.use(({ install }) =>
-      Effect.all(
+      Effect.forEach(
         [
-          install(unreadableConfig()),
-          install({ traces: baseUrl + "/first/v1/traces", exportIntervalMs: 50 }),
-          install({ traces: baseUrl + "/second/v1/traces", exportIntervalMs: 50 }),
-        ].map(Effect.exit),
+          unreadableConfig(),
+          { traces: baseUrl + "/first/v1/traces", exportIntervalMs: 50 },
+          { traces: baseUrl + "/second/v1/traces", exportIntervalMs: 50 },
+        ],
+        (config) => Effect.exit(install(config)),
         { concurrency: "unbounded" },
       ),
     ),
