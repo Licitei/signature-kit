@@ -81,7 +81,7 @@ const measure = (canvas: HTMLCanvasElement, source: Source, roundIndex: number) 
     const inspection = yield* client.inspectPdf(handle);
     expect(inspection.pageCount).toBeGreaterThan(0);
     const scrollStarted = performance.now();
-    for (let step = 0; step < scrollPages; step += 1) {
+    for (const step of Array.from({ length: scrollPages }, (_, index) => index)) {
       const pageIndex = (1 + step * 7 + roundIndex) % inspection.pageCount;
       yield* paintPage(canvas, { handle, pageIndex, scale, rotation: 0 });
     }
@@ -125,8 +125,8 @@ it("measures viewer time to first page and scrolling throughput", async () => {
       Effect.gen(function* () {
         const client = yield* LocalClient;
         yield* client.prewarm();
-        for (let roundIndex = 0; roundIndex < trials; roundIndex += 1) {
-          for (let offset = 0; offset < sources.length; offset += 1) {
+        for (const roundIndex of Array.from({ length: trials }, (_, index) => index)) {
+          for (const offset of sources.keys()) {
             const source =
               sources[(roundIndex + offset) % sources.length] ?? expect.fail("Missing source");
             const trial = yield* measure(canvas, source, roundIndex);

@@ -580,10 +580,10 @@ it("navigates, searches across pages, validates and disposes a DOM viewer", asyn
 }, 30000);
 
 it("shares startup and supports retry and disposal at the runtime boundary", async () => {
-  let starts = 0;
+  const starts: Array<number> = [];
   const layer = localClientLayer(() => {
-    starts++;
-    return starts === 1 ? new Worker("http://[") : createWorker();
+    starts.push(starts.length + 1);
+    return starts.length === 1 ? new Worker("http://[") : createWorker();
   });
   await using failed = ManagedRuntime.make(layer);
   await expect(failed.runPromise(LocalClient.use((api) => api.instanceId))).rejects.toMatchObject({
@@ -595,13 +595,13 @@ it("shares startup and supports retry and disposal at the runtime boundary", asy
     shared.runPromise(Effect.service(LocalClient)),
   ]);
   expect(client).toBe(same);
-  expect(starts).toBe(1);
+  expect(starts).toHaveLength(1);
   const [id, sameId] = await Promise.all([
     shared.runPromise(client.instanceId),
     shared.runPromise(same.instanceId),
   ]);
   expect(sameId).toBe(id);
-  expect(starts).toBe(2);
+  expect(starts).toHaveLength(2);
   await shared.dispose();
   await using replacement = ManagedRuntime.make(layer);
   const next = await replacement.runPromise(Effect.service(LocalClient));
@@ -972,14 +972,17 @@ it("streams Blob search results and renders a thumbnail through the tools worker
 });
 
 it("keeps the signer session through a tools timeout and signs a configured batch", async () => {
-  let failed: Worker | undefined;
-  let starts = 0;
+  const toolsWorkers: Array<Worker> = [];
   await using runtime = ManagedRuntime.make(
     localClientLayer(
       {
         createSignerWorker: () =>
           new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" }),
-        createToolsWorker: () => (starts++ === 0 ? (failed = createWorker()) : createWorker()),
+        createToolsWorker: () => {
+          const worker = createWorker();
+          toolsWorkers.push(worker);
+          return worker;
+        },
       },
       { timeouts: { interactive: Duration.seconds(1) } },
     ),
@@ -989,7 +992,7 @@ it("keeps the signer session through a tools timeout and signs a configured batc
     client.openA1(credentials(await fixtureBytes(personUrl))),
   );
   const old = await runtime.runPromise(client.openDocument(await fixtureBytes(contractUrl)));
-  failed?.terminate();
+  toolsWorkers[0]?.terminate();
   await expect(runtime.runPromise(client.inspectPdf(old.handle))).rejects.toMatchObject({
     code: "workerTimeout",
     detail: "interactive",
@@ -1003,7 +1006,7 @@ it("keeps the signer session through a tools timeout and signs a configured batc
       ),
     ),
   );
-  expect(starts).toBe(2);
+  expect(toolsWorkers).toHaveLength(2);
   const batch = await runtime.runPromise(
     client.prepareBatch({
       session,
@@ -1077,17 +1080,20 @@ it("invalidates tools-side copies of batch previews when the batch is released",
 }, 30000);
 
 it("replaces a crashed idle worker before the next request", async () => {
-  let first: Worker | undefined;
+  const workers: Array<Worker> = [];
   const crashing = () => {
-    first = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
-    first.addEventListener("error", (error) => error.preventDefault());
-    return first;
+    const worker = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
+    worker.addEventListener("error", (error) => error.preventDefault());
+    return worker;
   };
-  let starts = 0;
   const lifecycle: string[] = [];
   await using runtime = ManagedRuntime.make(
     observed(
-      localClientLayer(() => (starts++ === 0 ? crashing() : createWorker())),
+      localClientLayer(() => {
+        const worker = workers.length === 0 ? crashing() : createWorker();
+        workers.push(worker);
+        return worker;
+      }),
       {
         lifecycle: (event) => lifecycle.push(event.type),
       },
@@ -1095,9 +1101,9 @@ it("replaces a crashed idle worker before the next request", async () => {
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const id = await runtime.runPromise(client.instanceId);
-  first?.postMessage("crash");
+  workers[0]?.postMessage("crash");
   await expect.poll(() => runtime.runPromise(client.instanceId), { timeout: 8000 }).not.toBe(id);
-  expect(starts).toBe(2);
+  expect(workers).toHaveLength(2);
   await expect.poll(() => lifecycle).toContain("worker.respawned");
   expect(lifecycle).toContain("worker.crashed");
   const pdf = await runtime.runPromise(client.openDocument(await fixtureBytes(contractUrl)));
@@ -1108,14 +1114,17 @@ it("replaces a crashed idle worker before the next request", async () => {
 it("replaces a non-responsive tools worker after interruption within the grace period", async ({
   onTestFinished,
 }) => {
-  let first: Worker | undefined;
-  let starts = 0;
+  const workers: Array<Worker> = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(() => (starts++ === 0 ? (first = createWorker()) : createWorker())),
+    localClientLayer(() => {
+      const worker = createWorker();
+      workers.push(worker);
+      return worker;
+    }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
   const id = await runtime.runPromise(client.instanceId);
-  first?.terminate();
+  workers[0]?.terminate();
   const controller = new AbortController();
   const bytes = Uint8Array.of(1);
   const pending = runtime.runPromiseExit(client.openDocument(bytes), { signal: controller.signal });
@@ -1124,5 +1133,5 @@ it("replaces a non-responsive tools worker after interruption within the grace p
   controller.abort();
   expect(Exit.hasInterrupts(await pending)).toBe(true);
   await expect.poll(() => runtime.runPromise(client.instanceId), { timeout: 12000 }).not.toBe(id);
-  expect(starts).toBe(2);
+  expect(workers).toHaveLength(2);
 }, 20000);

@@ -175,16 +175,51 @@ orient_path.write_bytes(np.ascontiguousarray(slots[SLOT_ORIENT_OUT], dtype="<f4"
 const pythonHasNumpy = (): boolean =>
   spawnSync("python3", ["-B", "-c", "import numpy"], { stdio: "ignore" }).status === 0;
 
-const bitsToFloat32 = (bits: ReadonlyArray<number>): Float32Array => {
-  const buf = new ArrayBuffer(bits.length * 4);
-  const view = new DataView(buf);
-  for (let idx = 0; idx < bits.length; idx += 1) {
-    view.setUint32(idx * 4, bits[idx] ?? 0, true);
-  }
-  return new Float32Array(buf);
-};
+const bitsToFloat32 = (bits: ReadonlyArray<number>): Float32Array =>
+  new Float32Array(Uint32Array.from(bits).buffer);
 
 const nextLcg = (state: number): number => (Math.imul(state, 1664525) + 1013904223) >>> 0;
+
+const lcgStates = (seed: number, count: number): ReadonlyArray<number> =>
+  Array.from({ length: count }).reduce<Array<number>>((states) => {
+    states.push(nextLcg(states.at(-1) ?? seed));
+    return states;
+  }, []);
+
+const maxAbsDiff = (actual: Float32Array, expected: Float32Array): number =>
+  expected.reduce((max, value, idx) => {
+    const diff = Math.abs((actual[idx] ?? 0) - value);
+    return diff > max ? diff : max;
+  }, 0);
+
+const appendPayloadSection = (
+  payload: Array<number>,
+  payloadStart: number,
+  values: ReadonlyArray<number>,
+  push: (bytes: Array<number>, value: number) => void,
+): readonly [number, number] => {
+  padTo16(payload);
+  const offset = payloadStart + payload.length;
+  for (const value of values) push(payload, value);
+  return [offset, values.length];
+};
+
+const appendLayerPayload = (
+  payload: Array<number>,
+  payloadStart: number,
+  layer: {
+    readonly weights: ReadonlyArray<number>;
+    readonly scales: ReadonlyArray<number>;
+    readonly bias: ReadonlyArray<number>;
+  },
+): readonly [number, number, number, number, number, number] => {
+  if (layer.weights.length === 0) return [0, 0, 0, 0, 0, 0];
+  const pushByte = (bytes: Array<number>, value: number) => bytes.push(value & 0xff);
+  const weights = appendPayloadSection(payload, payloadStart, layer.weights, pushByte);
+  const scales = appendPayloadSection(payload, payloadStart, layer.scales, pushF32);
+  const bias = appendPayloadSection(payload, payloadStart, layer.bias, pushF32);
+  return [...weights, ...scales, ...bias];
+};
 
 const readFloat32File = (filePath: string): Float32Array => {
   const buf = readFileSync(filePath);
@@ -194,10 +229,7 @@ const readFloat32File = (filePath: string): Float32Array => {
 };
 
 const padTo16 = (bytes: Array<number>): void => {
-  const rem = bytes.length % 16;
-  if (rem !== 0) {
-    for (let idx = 0; idx < 16 - rem; idx += 1) bytes.push(0);
-  }
+  bytes.push(...Array.from({ length: (16 - (bytes.length % 16)) % 16 }, () => 0));
 };
 
 const pushU16 = (bytes: Array<number>, value: number): void => {
@@ -247,29 +279,7 @@ const buildSyntheticSkvm = (
     const descriptors: Array<number> = [];
 
     for (const layer of layers) {
-      let wOff = 0;
-      let wLen = 0;
-      let sOff = 0;
-      let sLen = 0;
-      let bOff = 0;
-      let bLen = 0;
-
-      if (layer.weights.length > 0) {
-        padTo16(payload);
-        wOff = payloadStart + payload.length;
-        wLen = layer.weights.length;
-        for (const weight of layer.weights) payload.push(weight & 0xff);
-
-        padTo16(payload);
-        sOff = payloadStart + payload.length;
-        sLen = layer.scales.length;
-        for (const scale of layer.scales) pushF32(payload, scale);
-
-        padTo16(payload);
-        bOff = payloadStart + payload.length;
-        bLen = layer.bias.length;
-        for (const biasVal of layer.bias) pushF32(payload, biasVal);
-      }
+      const [wOff, wLen, sOff, sLen, bOff, bLen] = appendLayerPayload(payload, payloadStart, layer);
 
       descriptors.push(layer.op, layer.activation, layer.stride, layer.flags);
       pushU16(descriptors, layer.inChannels);
@@ -319,67 +329,48 @@ const buildSyntheticSkvm = (
   });
 
 const buildDeterministicSignSpotterSkvm = (): Effect.Effect<Uint8Array, never, Digest.Digest> => {
-  let state = 0x1337c0de;
   const layers: Array<SyntheticLayer> = [];
 
-  for (const [
-    op,
-    inChannels,
-    outChannels,
-    kernel,
-    stride,
-    activation,
-    flags,
-    inputSlot,
-    outputSlot,
-  ] of signSpotterSpecs) {
-    const wCount = op === 1 ? outChannels * 9 : op === 2 || op === 3 ? outChannels * inChannels : 0;
-    const weights: Array<number> = [];
-    for (let idx = 0; idx < wCount; idx += 1) {
-      state = nextLcg(state);
-      weights.push(((state >>> 24) % 255) - 127);
-    }
-    const scales: Array<number> = [];
-    const bias: Array<number> = [];
-    if (wCount > 0) {
-      for (let idx = 0; idx < outChannels; idx += 1) {
-        state = nextLcg(state);
-        scales.push((((state >>> 24) % 16) + 1) / 4096);
-      }
-      for (let idx = 0; idx < outChannels; idx += 1) {
-        state = nextLcg(state);
-        bias.push((((state >>> 24) % 33) - 16) / 128);
-      }
-    }
-    layers.push({
-      op,
-      activation,
-      stride,
-      flags,
-      inChannels,
-      outChannels,
-      kernelH: kernel,
-      kernelW: kernel,
-      inputSlot,
-      outputSlot,
-      weights,
-      scales,
-      bias,
-    });
-  }
+  signSpotterSpecs.reduce(
+    (
+      seed,
+      [op, inChannels, outChannels, kernel, stride, activation, flags, inputSlot, outputSlot],
+    ) => {
+      const wCount =
+        op === 1 ? outChannels * 9 : op === 2 || op === 3 ? outChannels * inChannels : 0;
+      const states = lcgStates(seed, wCount > 0 ? wCount + outChannels * 2 : 0);
+      const weights = states.slice(0, wCount).map((state) => ((state >>> 24) % 255) - 127);
+      const scales = states
+        .slice(wCount, wCount + outChannels)
+        .map((state) => (((state >>> 24) % 16) + 1) / 4096);
+      const bias = states
+        .slice(wCount + outChannels)
+        .map((state) => (((state >>> 24) % 33) - 16) / 128);
+      layers.push({
+        op,
+        activation,
+        stride,
+        flags,
+        inChannels,
+        outChannels,
+        kernelH: kernel,
+        kernelW: kernel,
+        inputSlot,
+        outputSlot,
+        weights,
+        scales,
+        bias,
+      });
+      return states.at(-1) ?? seed;
+    },
+    0x1337c0de,
+  );
 
   return buildSyntheticSkvm(512, 512, 16, layers);
 };
 
-const buildDeterministicInput64x64 = (): Float32Array => {
-  let state = 0xcafebabe;
-  const out = new Float32Array(3 * 64 * 64);
-  for (let idx = 0; idx < out.length; idx += 1) {
-    state = nextLcg(state);
-    out[idx] = ((state >>> 24) & 0xff) / 256;
-  }
-  return out;
-};
+const buildDeterministicInput64x64 = (): Float32Array =>
+  Float32Array.from(lcgStates(0xcafebabe, 3 * 64 * 64), (state) => ((state >>> 24) & 0xff) / 256);
 
 const buildPlacementAwareMiniatureModel = (): Effect.Effect<Uint8Array, never, Digest.Digest> =>
   buildSyntheticSkvm(8, 8, 2, [
@@ -494,16 +485,9 @@ describe("@signature-kit/browser/vision", () => {
         expect(forward.detMap.length).toBe(detRef.length);
         expect(forward.orientLogits.length).toBe(orientRef.length);
 
-        let maxAbsDiff = 0;
-        for (let idx = 0; idx < detRef.length; idx += 1) {
-          const diff = Math.abs((forward.detMap[idx] ?? 0) - (detRef[idx] ?? 0));
-          if (diff > maxAbsDiff) maxAbsDiff = diff;
-        }
-        for (let idx = 0; idx < orientRef.length; idx += 1) {
-          const diff = Math.abs((forward.orientLogits[idx] ?? 0) - (orientRef[idx] ?? 0));
-          if (diff > maxAbsDiff) maxAbsDiff = diff;
-        }
-        expect(maxAbsDiff).toBeLessThan(1e-4);
+        expect(
+          Math.max(maxAbsDiff(forward.detMap, detRef), maxAbsDiff(forward.orientLogits, orientRef)),
+        ).toBeLessThan(1e-4);
 
         const tampered = new Uint8Array(skvmBytes);
         tampered[128] = (tampered[128] ?? 0) ^ 0x01;
@@ -545,17 +529,38 @@ describe("@signature-kit/browser/vision", () => {
         const model = yield* parseSkvmModel(skvmBytes);
         const forward = yield* inferSkvmChwCpu(model, 64, 64, inputChw);
 
-        let maxAbsDiff = 0;
-        for (let idx = 0; idx < detRef.length; idx += 1) {
-          const diff = Math.abs((forward.detMap[idx] ?? 0) - (detRef[idx] ?? 0));
-          if (diff > maxAbsDiff) maxAbsDiff = diff;
-        }
-        for (let idx = 0; idx < orientRef.length; idx += 1) {
-          const diff = Math.abs((forward.orientLogits[idx] ?? 0) - (orientRef[idx] ?? 0));
-          if (diff > maxAbsDiff) maxAbsDiff = diff;
-        }
-        expect(maxAbsDiff).toBeLessThan(1e-4);
+        expect(
+          Math.max(maxAbsDiff(forward.detMap, detRef), maxAbsDiff(forward.orientLogits, orientRef)),
+        ).toBeLessThan(1e-4);
       }).pipe(Effect.scoped, Effect.provide(digestLayer)),
+  );
+
+  it.effect("parses .skvm bytes viewed at a non-zero offset of a larger backing buffer", () =>
+    Effect.gen(function* () {
+      const skvmBytes = yield* buildDeterministicSignSpotterSkvm();
+      const backing = new Uint8Array(skvmBytes.byteLength + 64).fill(0x5a);
+      backing.set(skvmBytes, 24);
+      const offsetViews = [
+        Buffer.from(backing.buffer, 24, skvmBytes.byteLength),
+        backing.subarray(24, 24 + skvmBytes.byteLength),
+      ];
+      const reference = yield* parseSkvmModel(skvmBytes);
+      const inputChw = buildDeterministicInput64x64();
+      const expected = yield* inferSkvmChwCpu(reference, 64, 64, inputChw);
+      for (const view of offsetViews) {
+        expect(view.byteOffset).toBe(24);
+        const model = yield* parseSkvmModel(view);
+        expect(model.layers.map((layer) => layer.weights.length)).toEqual(
+          reference.layers.map((layer) => layer.weights.length),
+        );
+        expect(model.layers.map((layer) => Array.from(layer.weights))).toEqual(
+          reference.layers.map((layer) => Array.from(layer.weights)),
+        );
+        const forward = yield* inferSkvmChwCpu(model, 64, 64, inputChw);
+        expect(forward.detMap).toEqual(expected.detMap);
+        expect(forward.orientLogits).toEqual(expected.orientLogits);
+      }
+    }).pipe(Effect.provide(digestLayer)),
   );
 
   it.effect("rejects 1-byte tampered, truncated, and unsupported version .skvm binaries", () =>
@@ -617,26 +622,14 @@ describe("@signature-kit/browser/vision", () => {
       Effect.gen(function* () {
         const modelBytes = yield* buildPlacementAwareMiniatureModel();
 
-        const rgba = new Uint8Array(8 * 8 * 4);
-        for (let y = 0; y < 8; y += 1) {
-          for (let x = 0; x < 8; x += 1) {
-            const idx = (y * 8 + x) * 4;
-            if (y === 4 && x === 2) {
-              rgba[idx] = 0;
-              rgba[idx + 1] = 255;
-              rgba[idx + 2] = 0;
-            } else if (y === 4 && x === 6) {
-              rgba[idx] = 255;
-              rgba[idx + 1] = 0;
-              rgba[idx + 2] = 0;
-            } else {
-              rgba[idx] = 0;
-              rgba[idx + 1] = 0;
-              rgba[idx + 2] = 0;
-            }
-            rgba[idx + 3] = 255;
-          }
-        }
+        const rgba = Uint8Array.from({ length: 8 * 8 * 4 }, (_, byte) => {
+          const pixel = Math.floor(byte / 4);
+          const channel = byte % 4;
+          if (channel === 3) return 255;
+          if (pixel === 4 * 8 + 2) return channel === 1 ? 255 : 0;
+          if (pixel === 4 * 8 + 6) return channel === 0 ? 255 : 0;
+          return 0;
+        });
 
         const pageResult = yield* Effect.gen(function* () {
           const detector = yield* VisionDetector;
@@ -727,12 +720,9 @@ describe("@signature-kit/browser/vision", () => {
       detMap[gridW + 1] = 3.0;
       detMap[gridW + 2] = 2.0;
       detMap[3 * gridW + 3] = 2.5;
-      for (let idx = 0; idx < plane; idx += 1) {
-        detMap[4 * plane + idx] = 0;
-        detMap[5 * plane + idx] = 0;
-        detMap[6 * plane + idx] = -1.5;
-        detMap[7 * plane + idx] = -2.0;
-      }
+      detMap.fill(0, 4 * plane, 6 * plane);
+      detMap.fill(-1.5, 6 * plane, 7 * plane);
+      detMap.fill(-2.0, 7 * plane, 8 * plane);
 
       const detections = yield* decodeSkvmDetections(detMap, 4, gridH, gridW, 0);
       expect(detections).toHaveLength(2);
@@ -772,10 +762,10 @@ describe("@signature-kit/browser/vision", () => {
 
         const runWithFeature = (withDot4I8: boolean) =>
           Effect.gen(function* () {
-            let buffersCreated = 0;
-            let buffersDestroyed = 0;
-            let bindGroupsCreated = 0;
-            let deviceDestroyed = 0;
+            const createdBuffers: Array<WebGpuBuffer> = [];
+            const destroyedBuffers: Array<WebGpuBuffer> = [];
+            const bindGroups: Array<object> = [];
+            const destroyedDevices: Array<object> = [];
             const shaderSources: Array<string> = [];
 
             const provider: WebGpuProvider = {
@@ -804,22 +794,23 @@ describe("@signature-kit/browser/vision", () => {
                         getBindGroupLayout: () => ({}),
                       }),
                       createBuffer: (desc) => {
-                        buffersCreated += 1;
                         const backing = new ArrayBuffer(desc.size);
                         const buf: WebGpuBuffer = {
                           size: desc.size,
                           destroy: () => {
-                            buffersDestroyed += 1;
+                            destroyedBuffers.push(buf);
                           },
                           mapAsync: () => Promise.resolve(),
                           getMappedRange: () => backing,
                           unmap: () => undefined,
                         };
+                        createdBuffers.push(buf);
                         return buf;
                       },
                       createBindGroup: () => {
-                        bindGroupsCreated += 1;
-                        return {};
+                        const bindGroup = {};
+                        bindGroups.push(bindGroup);
+                        return bindGroup;
                       },
                       createCommandEncoder: () => ({
                         beginComputePass: () => ({
@@ -832,26 +823,26 @@ describe("@signature-kit/browser/vision", () => {
                         finish: () => ({}),
                       }),
                       destroy: () => {
-                        deviceDestroyed += 1;
+                        destroyedDevices.push({});
                       },
                     }),
                 }),
             };
 
             const rgba = new Uint8Array(8 * 8 * 4);
-            let createdAfterLoad = 0;
-            let bindGroupsAfterLoad = 0;
-
-            yield* Effect.gen(function* () {
+            const { createdAfterLoad, bindGroupsAfterLoad } = yield* Effect.gen(function* () {
               const detector = yield* VisionDetector;
-              createdAfterLoad = buffersCreated;
-              bindGroupsAfterLoad = bindGroupsCreated;
+              const afterLoad = {
+                createdAfterLoad: createdBuffers.length,
+                bindGroupsAfterLoad: bindGroups.length,
+              };
               const r1 = yield* detector.detectPage({ pageIndex: 0, width: 8, height: 8, rgba });
               const r2 = yield* detector.detectPage({ pageIndex: 1, width: 8, height: 8, rgba });
               expect(r1.backend).toBe("webgpu");
               expect(r2.backend).toBe("webgpu");
-              expect(buffersCreated).toBe(createdAfterLoad);
-              expect(bindGroupsCreated).toBe(bindGroupsAfterLoad);
+              expect(createdBuffers.length).toBe(afterLoad.createdAfterLoad);
+              expect(bindGroups.length).toBe(afterLoad.bindGroupsAfterLoad);
+              return afterLoad;
             }).pipe(
               Effect.provide(
                 visionDetectorWebGpuLayer(modelBytes, {}, { gpu: provider }).pipe(
@@ -862,8 +853,8 @@ describe("@signature-kit/browser/vision", () => {
 
             expect(createdAfterLoad).toBeGreaterThan(0);
             expect(bindGroupsAfterLoad).toBe(5);
-            expect(buffersDestroyed).toBe(createdAfterLoad);
-            expect(deviceDestroyed).toBe(1);
+            expect(destroyedBuffers.length).toBe(createdAfterLoad);
+            expect(destroyedDevices.length).toBe(1);
             expect(shaderSources.some((src) => src.includes("dot4I8Packed"))).toBe(withDot4I8);
             expect(shaderSources.some((src) => src.includes("var<workgroup> tile_a:"))).toBe(
               !withDot4I8,
@@ -884,23 +875,16 @@ describe("@signature-kit/browser/vision", () => {
           const kPad = Math.ceil(kDim / 4) * 4;
           const kBlocks = kPad / 4;
           const nBlocks = nPad / 8;
-          const out = Array.from({ length: nBlocks * kBlocks * 32 }, () => 0);
-          for (let nb = 0; nb < nBlocks; nb += 1) {
-            for (let kb = 0; kb < kBlocks; kb += 1) {
-              const panel = (nb * kBlocks + kb) * 32;
-              for (let nr = 0; nr < 8; nr += 1) {
-                const oc = nb * 8 + nr;
-                if (oc >= outC) continue;
-                for (let kr = 0; kr < 4; kr += 1) {
-                  const kIdx = kb * 4 + kr;
-                  if (kIdx < kDim) {
-                    out[panel + nr * 4 + kr] = rowMajor[oc * kDim + kIdx] ?? 0;
-                  }
-                }
-              }
-            }
-          }
-          return out;
+          return Array.from({ length: nBlocks * kBlocks * 32 }, (_, packedIdx) => {
+            const panel = Math.floor(packedIdx / 32);
+            const nb = Math.floor(panel / kBlocks);
+            const kb = panel % kBlocks;
+            const nr = Math.floor((packedIdx % 32) / 4);
+            const kr = packedIdx % 4;
+            const oc = nb * 8 + nr;
+            const kIdx = kb * 4 + kr;
+            return oc < outC && kIdx < kDim ? (rowMajor[oc * kDim + kIdx] ?? 0) : 0;
+          });
         };
 
         type V2Layer = {
@@ -1068,26 +1052,11 @@ describe("@signature-kit/browser/vision", () => {
         const descriptors: Array<number> = [];
 
         for (const layer of v2Layers) {
-          let wOff = 0;
-          let wLen = 0;
-          let sOff = 0;
-          let sLen = 0;
-          let bOff = 0;
-          let bLen = 0;
-          if (layer.weights.length > 0) {
-            padTo16(payload);
-            wOff = payloadStart + payload.length;
-            wLen = layer.weights.length;
-            for (const weight of layer.weights) payload.push(weight & 0xff);
-            padTo16(payload);
-            sOff = payloadStart + payload.length;
-            sLen = layer.scales.length;
-            for (const scale of layer.scales) pushF32(payload, scale);
-            padTo16(payload);
-            bOff = payloadStart + payload.length;
-            bLen = layer.bias.length;
-            for (const biasVal of layer.bias) pushF32(payload, biasVal);
-          }
+          const [wOff, wLen, sOff, sLen, bOff, bLen] = appendLayerPayload(
+            payload,
+            payloadStart,
+            layer,
+          );
           descriptors.push(layer.op, layer.act, layer.sh, layer.flags);
           pushU16(descriptors, layer.inC);
           pushU16(descriptors, layer.outC);

@@ -21,8 +21,7 @@ const createWorker = () =>
   new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 
 it("uses the real worker with requests blocked after bootstrap and bounds silent termination", async () => {
-  let worker: Worker | undefined;
-  let starts = 0;
+  const workers: Array<Worker> = [];
   await Effect.runPromise(
     Effect.gen(function* () {
       const client = yield* LocalClient;
@@ -83,7 +82,7 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
           });
         }),
       );
-      worker?.terminate();
+      workers[0]?.terminate();
       expect(yield* Effect.flip(client.openDocument(Uint8Array.of(1)))).toMatchObject({
         _tag: "LocalError",
         code: "workerTimeout",
@@ -92,12 +91,19 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
       });
       const recovery = yield* client.openDocument(createPages(1));
       expect((yield* client.inspectPdf(recovery.handle)).pageCount).toBe(1);
-      expect(starts).toBe(2);
+      expect(workers).toHaveLength(2);
     }).pipe(
       Effect.provide(
-        localClientLayer(() => (starts++ === 0 ? (worker = createWorker()) : createWorker()), {
-          timeouts: { heavy: Duration.seconds(1) },
-        }),
+        localClientLayer(
+          () => {
+            const worker = createWorker();
+            workers.push(worker);
+            return worker;
+          },
+          {
+            timeouts: { heavy: Duration.seconds(1) },
+          },
+        ),
       ),
     ),
   );
@@ -324,11 +330,11 @@ it("selects and searches worker text, filters links and reports degraded preview
       expect(partial[0]?.width).toBeCloseTo(selectedWidth(1, 2, 5), 1);
       expect(partial[1]?.width).toBeCloseTo(selectedWidth(2, 0, 2), 1);
       expect(searchPage(page, viewport, "Valor devido")).toEqual([]);
-      let destination = -1;
+      const destinations: Array<number> = [];
       container.append(
         highlightLayer(matches),
         linkLayer(page, viewport, (index) => {
-          destination = index;
+          destinations.push(index);
         }),
       );
       expect(container.querySelectorAll("mark")).toHaveLength(2);
@@ -337,7 +343,7 @@ it("selects and searches worker text, filters links and reports degraded preview
       expect(links[0]?.href).toBe("https://example.org/");
       expect(links[0]?.style.top).toBe("160px");
       links[1]?.click();
-      expect(destination).toBe(1);
+      expect(destinations).toEqual([1]);
     }).pipe(Effect.scoped, Effect.provide(localClientLayer(createWorker))),
   );
 });

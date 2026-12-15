@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect";
+import { Effect, MutableRef, Option, Schema } from "effect";
 import type { Scope } from "effect";
 import { Digest } from "effect/crypto";
 import { fitScale } from "./bitmap-limits.js";
@@ -184,6 +184,8 @@ class OpReader {
   readonly view: DataView;
   offset = 0;
   failed = false;
+  private verbCursor = 0;
+  private coordCursor = 0;
 
   constructor(readonly ops: Uint8Array) {
     this.view = new DataView(ops.buffer, ops.byteOffset, ops.byteLength);
@@ -223,42 +225,53 @@ class OpReader {
     return [this.f32(), this.f32(), this.f32(), this.f32(), this.f32(), this.f32()];
   }
 
+  private coord(): number {
+    const at = this.coordCursor;
+    this.coordCursor = at + 4;
+    return this.view.getFloat32(at, true);
+  }
+
   path(target: CanvasPath | undefined): void {
     const verbCount = this.u32();
     const verbsAt = this.claim(verbCount);
     const coordCount = this.u32();
     const coordsAt = this.claim(coordCount * 4);
     if (verbsAt === undefined || coordsAt === undefined) return;
-    let cursor = coordsAt;
-    const end = coordsAt + coordCount * 4;
-    const next = (): number => {
-      const value = this.view.getFloat32(cursor, true);
-      cursor += 4;
-      return value;
-    };
-    for (let index = 0; index < verbCount; index += 1) {
-      const verb = this.view.getUint8(verbsAt + index);
+    const verbEnd = verbsAt + verbCount;
+    const coordEnd = coordsAt + coordCount * 4;
+    this.verbCursor = verbsAt;
+    this.coordCursor = coordsAt;
+    while (this.verbCursor < verbEnd) {
+      const verb = this.view.getUint8(this.verbCursor);
+      this.verbCursor += 1;
       const needed = VERB_COORDS[verb];
-      if (needed === undefined || cursor + needed * 4 > end) {
+      if (needed === undefined || this.coordCursor + needed * 4 > coordEnd) {
         this.failed = true;
         return;
       }
       if (target === undefined) {
-        cursor += needed * 4;
+        this.coordCursor += needed * 4;
         continue;
       }
       switch (verb) {
         case VERB_MOVE:
-          target.moveTo(next(), next());
+          target.moveTo(this.coord(), this.coord());
           break;
         case VERB_LINE:
-          target.lineTo(next(), next());
+          target.lineTo(this.coord(), this.coord());
           break;
         case VERB_CUBIC:
-          target.bezierCurveTo(next(), next(), next(), next(), next(), next());
+          target.bezierCurveTo(
+            this.coord(),
+            this.coord(),
+            this.coord(),
+            this.coord(),
+            this.coord(),
+            this.coord(),
+          );
           break;
         case VERB_QUAD:
-          target.quadraticCurveTo(next(), next(), next(), next());
+          target.quadraticCurveTo(this.coord(), this.coord(), this.coord(), this.coord());
           break;
         case VERB_CLOSE:
           target.closePath();
@@ -283,18 +296,17 @@ class OpReader {
     ];
     const matrix: Matrix = withMatrix ? this.matrix() : [1, 0, 0, 1, 0, 0];
     const count = this.u32();
-    const stops: Array<readonly [number, string]> = [];
-    for (let index = 0; index < count; index += 1) {
+    const stops = Array.from({ length: count }, (): readonly [number, string] => {
       const offset = this.f32();
       const red = this.u8();
       const green = this.u8();
       const blue = this.u8();
       const alpha = this.u8();
-      stops.push([
+      return [
         Number.isFinite(offset) ? Math.min(1, Math.max(0, offset)) : 0,
         rgba(red, green, blue, alpha),
-      ]);
-    }
+      ];
+    });
     return {
       gradient: {
         radial: (flags & 1) !== 0,
@@ -450,37 +462,52 @@ export const paintDisplayList = (
     ),
   );
 
-const paintOps = (
-  context: PdfCoreCanvasContext,
-  list: PdfCoreDisplayList,
-  images: PdfCoreDisplayListImages,
-  scale: number,
-): PdfCoreDisplayList["diagnostics"] | undefined => {
-  let substitutedImages = list.diagnostics.substitutedImages;
-  const base = displayListViewport(list, scale).transform;
-  const reader = new OpReader(list.ops);
-  const glyphs = new Map<number, Path2D>();
-  const stack: Array<PaintState> = [];
-  let state: PaintState = {
+class PaintSession {
+  state: PaintState = {
     ctm: [1, 0, 0, 1, 0, 0],
     lineWidth: 1,
     fillPattern: undefined,
     strokePattern: undefined,
     fillColor: "rgba(0,0,0,1)",
   };
-  let device: Matrix = base;
-  let transformDirty = false;
-  let textClip: Path2D | undefined;
-  const applyTransform = (): void => {
-    if (transformDirty) {
-      context.setTransform(device[0], device[1], device[2], device[3], device[4], device[5]);
-      transformDirty = false;
-    }
-  };
-  const setDevice = (matrix: Matrix): void => {
-    context.setTransform(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]);
-    transformDirty = true;
-  };
+  device: Matrix;
+  transformDirty = false;
+  textClip: Path2D | undefined = undefined;
+  substitutedImages: number;
+
+  constructor(
+    readonly context: PdfCoreCanvasContext,
+    base: Matrix,
+    substitutedImages: number,
+  ) {
+    this.device = base;
+    this.substitutedImages = substitutedImages;
+  }
+
+  applyTransform(): void {
+    if (!this.transformDirty) return;
+    const device = this.device;
+    this.context.setTransform(device[0], device[1], device[2], device[3], device[4], device[5]);
+    this.transformDirty = false;
+  }
+
+  setDevice(matrix: Matrix): void {
+    this.context.setTransform(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]);
+    this.transformDirty = true;
+  }
+}
+
+const paintOps = (
+  context: PdfCoreCanvasContext,
+  list: PdfCoreDisplayList,
+  images: PdfCoreDisplayListImages,
+  scale: number,
+): PdfCoreDisplayList["diagnostics"] | undefined => {
+  const base = displayListViewport(list, scale).transform;
+  const session = new PaintSession(context, base, list.diagnostics.substitutedImages);
+  const reader = new OpReader(list.ops);
+  const glyphs = new Map<number, Path2D>();
+  const stack: Array<PaintState> = [];
   const strokeWidth = (matrix: Matrix, width: number): number => {
     const factor = deviceScale(matrix);
     if (factor === 0) return width;
@@ -497,7 +524,7 @@ const paintOps = (
   };
   context.setTransform(base[0], base[1], base[2], base[3], base[4], base[5]);
   context.lineWidth = 1;
-  context.fillStyle = state.fillColor;
+  context.fillStyle = session.state.fillColor;
   context.strokeStyle = "rgba(0,0,0,1)";
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "medium";
@@ -505,32 +532,32 @@ const paintOps = (
     const code = reader.u8();
     switch (code) {
       case OP_SAVE:
-        applyTransform();
+        session.applyTransform();
         context.save();
-        stack.push({ ...state });
+        stack.push({ ...session.state });
         break;
       case OP_RESTORE: {
         context.restore();
         const previous = stack.pop();
-        if (previous !== undefined) state = previous;
-        device = multiply(state.ctm, base);
-        transformDirty = false;
+        if (previous !== undefined) session.state = previous;
+        session.device = multiply(session.state.ctm, base);
+        session.transformDirty = false;
         break;
       }
       case OP_TRANSFORM:
-        state.ctm = reader.matrix();
-        device = multiply(state.ctm, base);
-        transformDirty = true;
+        session.state.ctm = reader.matrix();
+        session.device = multiply(session.state.ctm, base);
+        session.transformDirty = true;
         break;
       case OP_PATH:
-        applyTransform();
+        session.applyTransform();
         context.beginPath();
         reader.path(context);
         break;
       case OP_FILL: {
         const rule: CanvasFillRule = reader.u8() === 1 ? "evenodd" : "nonzero";
-        applyTransform();
-        const pattern = state.fillPattern;
+        session.applyTransform();
+        const pattern = session.state.fillPattern;
         if (pattern === undefined) {
           context.fill(rule);
         } else {
@@ -542,13 +569,13 @@ const paintOps = (
         break;
       }
       case OP_STROKE: {
-        applyTransform();
-        context.lineWidth = strokeWidth(device, state.lineWidth);
-        const pattern = state.strokePattern;
+        session.applyTransform();
+        context.lineWidth = strokeWidth(session.device, session.state.lineWidth);
+        const pattern = session.state.strokePattern;
         if (pattern === undefined) {
           context.stroke();
         } else {
-          const width = state.lineWidth * deviceScale(device);
+          const width = session.state.lineWidth * deviceScale(session.device);
           withPattern(pattern, (gradient) => {
             context.strokeStyle = gradient;
             const patternScale = deviceScale(multiply(pattern.matrix, base));
@@ -560,23 +587,23 @@ const paintOps = (
       }
       case OP_CLIP: {
         const rule: CanvasFillRule = reader.u8() === 1 ? "evenodd" : "nonzero";
-        applyTransform();
+        session.applyTransform();
         context.clip(rule);
         break;
       }
       case OP_FILL_COLOR: {
         const color = rgba(reader.u8(), reader.u8(), reader.u8(), reader.u8());
         context.fillStyle = color;
-        state.fillColor = color;
-        state.fillPattern = undefined;
+        session.state.fillColor = color;
+        session.state.fillPattern = undefined;
         break;
       }
       case OP_STROKE_COLOR:
         context.strokeStyle = rgba(reader.u8(), reader.u8(), reader.u8(), reader.u8());
-        state.strokePattern = undefined;
+        session.state.strokePattern = undefined;
         break;
       case OP_LINE_WIDTH:
-        state.lineWidth = reader.f32();
+        session.state.lineWidth = reader.f32();
         break;
       case OP_LINE_CAP:
         context.lineCap = CAPS[reader.u8()] ?? "butt";
@@ -589,8 +616,7 @@ const paintOps = (
         break;
       case OP_DASH: {
         const count = reader.u32();
-        const lengths: Array<number> = [];
-        for (let index = 0; index < count; index += 1) lengths.push(Math.max(0, reader.f32()));
+        const lengths = Array.from({ length: count }, () => Math.max(0, reader.f32()));
         const phase = reader.f32();
         const visible = lengths.some((length) => length > 0) && lengths.every(Number.isFinite);
         context.setLineDash(visible ? lengths : []);
@@ -612,25 +638,27 @@ const paintOps = (
         const path = glyphs.get(reader.u32());
         const local = reader.matrix();
         if (path === undefined) break;
-        const matrix = multiply(local, device);
+        const matrix = multiply(local, session.device);
 
-        setDevice(matrix);
+        session.setDevice(matrix);
         if ((modes & GLYPH_FILL) !== 0) {
-          if (state.fillPattern !== undefined) {
-            context.fillStyle = middleColor(state.fillPattern.gradient);
+          if (session.state.fillPattern !== undefined) {
+            context.fillStyle = middleColor(session.state.fillPattern.gradient);
           }
           context.fill(path);
-          if (state.fillPattern !== undefined) context.fillStyle = state.fillColor;
+          if (session.state.fillPattern !== undefined) context.fillStyle = session.state.fillColor;
         }
         if ((modes & GLYPH_STROKE) !== 0) {
           const glyphScale = deviceScale(local);
           context.lineWidth =
-            glyphScale === 0 ? 1 : strokeWidth(device, state.lineWidth) / glyphScale;
+            glyphScale === 0
+              ? 1
+              : strokeWidth(session.device, session.state.lineWidth) / glyphScale;
           context.stroke(path);
         }
         if ((modes & GLYPH_CLIP) !== 0) {
-          textClip ??= new Path2D();
-          textClip.addPath(path, {
+          session.textClip ??= new Path2D();
+          session.textClip.addPath(path, {
             a: matrix[0],
             b: matrix[1],
             c: matrix[2],
@@ -642,11 +670,11 @@ const paintOps = (
         break;
       }
       case OP_TEXT_CLIP:
-        if (textClip !== undefined) {
+        if (session.textClip !== undefined) {
           context.setTransform(1, 0, 0, 1, 0, 0);
-          context.clip(textClip);
-          transformDirty = true;
-          textClip = undefined;
+          context.clip(session.textClip);
+          session.transformDirty = true;
+          session.textClip = undefined;
         }
         break;
       case OP_TEXT: {
@@ -669,20 +697,22 @@ const paintOps = (
           measured > 0 && target > 0 ? Math.min(4, Math.max(0.25, target / measured)) : 1;
         const matrix = multiply(
           [stretch / TEXT_SIZE, 0, 0, -1 / TEXT_SIZE, 0, 0],
-          multiply(local, device),
+          multiply(local, session.device),
         );
-        setDevice(matrix);
+        session.setDevice(matrix);
         if ((flags & TEXT_FILL) !== 0) {
-          if (state.fillPattern !== undefined) {
-            context.fillStyle = middleColor(state.fillPattern.gradient);
+          if (session.state.fillPattern !== undefined) {
+            context.fillStyle = middleColor(session.state.fillPattern.gradient);
           }
           context.fillText(text, 0, 0);
-          if (state.fillPattern !== undefined) context.fillStyle = state.fillColor;
+          if (session.state.fillPattern !== undefined) context.fillStyle = session.state.fillColor;
         }
         if ((flags & TEXT_STROKE) !== 0) {
           const textScale = deviceScale(matrix);
           context.lineWidth =
-            textScale === 0 ? 1 : Math.max(1, state.lineWidth * deviceScale(device)) / textScale;
+            textScale === 0
+              ? 1
+              : Math.max(1, session.state.lineWidth * deviceScale(session.device)) / textScale;
           context.strokeText(text, 0, 0);
         }
         break;
@@ -691,16 +721,16 @@ const paintOps = (
         const image = reader.image();
         const source = images.get(image.blob);
         if (source === undefined) {
-          substitutedImages += 1;
+          session.substitutedImages += 1;
           break;
         }
-        applyTransform();
+        session.applyTransform();
         context.save();
         context.globalAlpha *= image.alpha / 255;
         context.imageSmoothingEnabled =
           image.interpolate ||
-          (Math.hypot(device[0], device[1]) <= image.width &&
-            Math.hypot(device[2], device[3]) <= image.height);
+          (Math.hypot(session.device[0], session.device[1]) <= image.width &&
+            Math.hypot(session.device[2], session.device[3]) <= image.height);
         context.transform(1, 0, 0, -1, 0, 1);
         context.drawImage(source, 0, 0, 1, 1);
         context.restore();
@@ -709,9 +739,9 @@ const paintOps = (
       case OP_SHADE: {
         const pattern = reader.gradient(false);
         const gradient = canvasGradient(context, pattern.gradient);
-        const inverse = invert(device);
+        const inverse = invert(session.device);
         if (gradient === undefined || inverse === undefined) break;
-        applyTransform();
+        session.applyTransform();
         const canvas = context.canvas;
         const corners: ReadonlyArray<readonly [number, number]> = [
           [0, 0],
@@ -734,16 +764,18 @@ const paintOps = (
         break;
       }
       case OP_FILL_GRADIENT:
-        state.fillPattern = reader.gradient(true);
+        session.state.fillPattern = reader.gradient(true);
         break;
       case OP_STROKE_GRADIENT:
-        state.strokePattern = reader.gradient(true);
+        session.state.strokePattern = reader.gradient(true);
         break;
       default:
         return undefined;
     }
   }
-  return reader.failed ? undefined : { ...list.diagnostics, substitutedImages };
+  return reader.failed
+    ? undefined
+    : { ...list.diagnostics, substitutedImages: session.substitutedImages };
 };
 
 const objectTag = (value: unknown) => Object.prototype.toString.call(value);
@@ -796,11 +828,11 @@ export const makeDisplayListImageCache = (
     const maxEntries = options.maxEntries ?? DEFAULT_IMAGE_CACHE_MAX_ENTRIES;
     const maxBytes = options.maxBytes ?? DEFAULT_IMAGE_CACHE_MAX_BYTES;
     const entries = new Map<string, CachedImageEntry>();
-    let totalBytes = 0;
-    let hits = 0;
-    let misses = 0;
-    let evictions = 0;
-    let closed = false;
+    const totalBytes = MutableRef.make(0);
+    const hits = MutableRef.make(0);
+    const misses = MutableRef.make(0);
+    const evictions = MutableRef.make(0);
+    const closed = MutableRef.make(false);
 
     const releaseEntry = (entry: CachedImageEntry): void => {
       entry.evicted = true;
@@ -809,22 +841,22 @@ export const makeDisplayListImageCache = (
 
     const evictOverflow = (protectedKey: string): void => {
       for (const [candidateKey, candidate] of entries) {
-        if (entries.size <= maxEntries && totalBytes <= maxBytes) break;
+        if (entries.size <= maxEntries && MutableRef.get(totalBytes) <= maxBytes) break;
         if (candidateKey === protectedKey) continue;
         entries.delete(candidateKey);
-        totalBytes -= candidate.bytes;
-        evictions += 1;
+        MutableRef.update(totalBytes, (bytes) => bytes - candidate.bytes);
+        MutableRef.increment(evictions);
         releaseEntry(candidate);
       }
     };
 
     const clearAll = (markClosed: boolean): void => {
-      if (markClosed) closed = true;
+      if (markClosed) MutableRef.set(closed, true);
       for (const entry of entries.values()) {
         releaseEntry(entry);
       }
       entries.clear();
-      totalBytes = 0;
+      MutableRef.set(totalBytes, 0);
     };
 
     yield* Effect.addFinalizer(() => Effect.sync(() => clearAll(true)));
@@ -859,19 +891,19 @@ export const makeDisplayListImageCache = (
           Effect.gen(function* () {
             const key = yield* cacheKey(image, bytes, maskBytes);
             const existing = entries.get(key);
-            if (existing !== undefined && !closed) {
+            if (existing !== undefined && !MutableRef.get(closed)) {
               entries.delete(key);
               entries.set(key, existing);
               existing.refs += 1;
-              hits += 1;
+              MutableRef.increment(hits);
               return Option.some(existing);
             }
-            misses += 1;
+            MutableRef.increment(misses);
             const decoded = yield* decode;
             if (Option.isNone(decoded)) return Option.none<CachedImageEntry>();
             const source = decoded.value;
             const pixelBytes = source.width * source.height * 4;
-            if (closed || pixelBytes > maxBytes) {
+            if (MutableRef.get(closed) || pixelBytes > maxBytes) {
               return Option.some<CachedImageEntry>({
                 source,
                 bytes: pixelBytes,
@@ -894,7 +926,7 @@ export const makeDisplayListImageCache = (
               evicted: false,
             };
             entries.set(key, entry);
-            totalBytes += pixelBytes;
+            MutableRef.update(totalBytes, (bytes) => bytes + pixelBytes);
             evictOverflow(key);
             return Option.some(entry);
           }),
@@ -909,10 +941,10 @@ export const makeDisplayListImageCache = (
       clear: Effect.sync(() => clearAll(false)),
       stats: Effect.sync(() => ({
         entries: entries.size,
-        bytes: totalBytes,
-        hits,
-        misses,
-        evictions,
+        bytes: MutableRef.get(totalBytes),
+        hits: MutableRef.get(hits),
+        misses: MutableRef.get(misses),
+        evictions: MutableRef.get(evictions),
       })),
     };
   });
@@ -974,11 +1006,10 @@ const maskAlpha = (
                 const { context } = yield* offscreen(bitmap.value.width, bitmap.value.height);
                 context.drawImage(bitmap.value, 0, 0);
                 const pixels = context.getImageData(0, 0, image.maskWidth, image.maskHeight).data;
-                const alpha = new Uint8Array(image.maskWidth * image.maskHeight);
-                for (let index = 0; index < alpha.length; index += 1) {
-                  alpha[index] = pixels[index * 4] ?? 255;
-                }
-                return alpha;
+                return Uint8Array.from(
+                  { length: image.maskWidth * image.maskHeight },
+                  (_, index) => pixels[index * 4] ?? 255,
+                );
               }),
         releaseBitmap,
       )
@@ -995,16 +1026,27 @@ const maskedImage = (
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
     const data = pixels.data;
     const matte = image.matte;
-    for (let y = 0; y < canvas.height; y += 1) {
-      const row = Math.floor((y * image.maskHeight) / canvas.height) * image.maskWidth;
-      for (let x = 0; x < canvas.width; x += 1) {
-        const alpha = mask[row + Math.floor((x * image.maskWidth) / canvas.width)] ?? 255;
+    const maskRows = Array.from(
+      { length: canvas.height },
+      (_, y) => Math.floor((y * image.maskHeight) / canvas.height) * image.maskWidth,
+    );
+    const maskColumns = Array.from({ length: canvas.width }, (_, x) =>
+      Math.floor((x * image.maskWidth) / canvas.width),
+    );
+    const rows = Array.from({ length: canvas.height }, (_, y) => y);
+    const columns = Array.from({ length: canvas.width }, (_, x) => x);
+    const unmatte = (at: number, base: number, alpha: number): void => {
+      data[at] = base + (((data[at] ?? 0) - base) * 255) / alpha;
+    };
+    for (const y of rows) {
+      const row = maskRows[y] ?? 0;
+      for (const x of columns) {
+        const alpha = mask[row + (maskColumns[x] ?? 0)] ?? 255;
         const at = (y * canvas.width + x) * 4;
         if (matte !== undefined && alpha > 0 && alpha < 255) {
-          for (let channel = 0; channel < 3; channel += 1) {
-            const base = matte[channel] ?? 0;
-            data[at + channel] = base + (((data[at + channel] ?? 0) - base) * 255) / alpha;
-          }
+          unmatte(at, matte[0], alpha);
+          unmatte(at + 1, matte[1], alpha);
+          unmatte(at + 2, matte[2], alpha);
         }
         data[at + 3] = ((data[at + 3] ?? 255) * alpha) / 255;
       }

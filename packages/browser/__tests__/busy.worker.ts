@@ -1,5 +1,5 @@
 self.postMessage("busy");
-const until = performance.now() + 60_000;
-let spins = 0;
-while (performance.now() < until) spins += 1;
-self.postMessage(spins);
+const started = performance.now();
+const until = started + 60_000;
+while (performance.now() < until);
+self.postMessage(performance.now() - started);

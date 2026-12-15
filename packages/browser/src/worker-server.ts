@@ -69,12 +69,18 @@ const composeInput = Effect.fn(function* (
   registered: ReadonlyMap<string, RegisteredFont>,
 ) {
   const inline = "pages" in input ? undefined : input.options;
-  let options = inline;
-  if (registered.size > 0) {
-    const faces = new Map(registered);
-    for (const font of inline?.fonts ?? []) faces.set(fontKey(font), font);
-    options = { ...inline, fonts: Array.from(faces.values()) };
-  }
+  const options =
+    registered.size === 0
+      ? inline
+      : {
+          ...inline,
+          fonts: Array.from(
+            new Map([
+              ...registered,
+              ...(inline?.fonts ?? []).map((font) => [fontKey(font), font] as const),
+            ]).values(),
+          ),
+        };
   if ("pages" in input) return yield* composeDocument(input, options);
   if ("document" in input) return yield* composeDocument(input.document, options);
   const { markdown, letterhead, signatories = [], stampPreview } = input;

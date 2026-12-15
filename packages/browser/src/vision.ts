@@ -256,6 +256,18 @@ type CompiledGpuDispatch = {
   readonly gz: number;
 };
 
+type GpuHeadDecodePlan = {
+  readonly decodedGpuBuf: WebGpuBuffer;
+  readonly headDecodeUniformBuf: WebGpuBuffer;
+  readonly decodedGridH: number;
+  readonly decodedGridW: number;
+};
+
+type GpuPlannerState = {
+  readonly pongBuffer: WebGpuBuffer;
+  readonly head: GpuHeadDecodePlan | undefined;
+};
+
 type WebGpuPipelineBundle = {
   readonly device: WebGpuDevice;
   readonly usesDot4I8: boolean;
@@ -367,33 +379,33 @@ const decodeActivation = (raw: number): SkvmActivation | undefined => {
 
 const sigmoid = (x: number): number => 1 / (1 + Math.exp(-x));
 
-const applyActivationScalar = (val: number, activation: SkvmActivation): number =>
+const activationScalar = (activation: SkvmActivation): ((val: number) => number) =>
   Match.value(activation).pipe(
-    Match.when("none", () => val),
-    Match.when("relu6", () => (val < 0 ? 0 : val > 6 ? 6 : val)),
-    Match.when("sigmoid", () => sigmoid(val)),
-    Match.when("hardswish", () => {
+    Match.when("none", () => (val: number) => val),
+    Match.when("relu6", () => (val: number) => (val < 0 ? 0 : val > 6 ? 6 : val)),
+    Match.when("sigmoid", () => sigmoid),
+    Match.when("hardswish", () => (val: number) => {
       const shifted = val + 3;
       const clamped = shifted < 0 ? 0 : shifted > 6 ? 6 : shifted;
       return val * (clamped / 6);
     }),
-    Match.when("hardsigmoid", () => {
+    Match.when("hardsigmoid", () => (val: number) => {
       const shifted = val + 3;
       const clamped = shifted < 0 ? 0 : shifted > 6 ? 6 : shifted;
       return clamped / 6;
     }),
-    Match.when("silu", () => val * sigmoid(val)),
+    Match.when("silu", () => (val: number) => val * sigmoid(val)),
     Match.exhaustive,
   );
 
-const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean => {
-  if (left.byteLength !== right.byteLength) return false;
-  let diff = 0;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    diff |= (left[index] ?? 0) ^ (right[index] ?? 0);
-  }
-  return diff === 0;
-};
+const RGB_CHANNELS: ReadonlyArray<number> = [0, 1, 2];
+
+const indexRange = (count: number, start = 0): ReadonlyArray<number> =>
+  Array.from({ length: Math.max(0, count) }, (_, offset) => start + offset);
+
+const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean =>
+  left.byteLength === right.byteLength &&
+  left.reduce((diff, byte, index) => diff | (byte ^ (right[index] ?? 0)), 0) === 0;
 
 const copyToArrayBuffer = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
   const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
@@ -410,12 +422,7 @@ const readAlignedI8 = (
   if (offset % ALIGN_BYTES !== 0 || offset < tableEnd || offset + count > body.byteLength) {
     return undefined;
   }
-  const out = new Int8Array(count);
-  for (let index = 0; index < count; index += 1) {
-    const raw = body[offset + index] ?? 0;
-    out[index] = raw >= 128 ? raw - 256 : raw;
-  }
-  return out;
+  return new Int8Array(body.subarray(offset, offset + count));
 };
 
 const readAlignedF32 = (
@@ -429,13 +436,10 @@ const readAlignedF32 = (
   if (offset % ALIGN_BYTES !== 0 || offset < tableEnd || offset + byteLen > bodyLen) {
     return undefined;
   }
-  const out = new Float32Array(count);
-  for (let index = 0; index < count; index += 1) {
-    const val = view.getFloat32(offset + index * 4, true);
-    if (!Number.isFinite(val)) return undefined;
-    out[index] = val;
-  }
-  return out;
+  const out = Float32Array.from({ length: count }, (_, index) =>
+    view.getFloat32(offset + index * 4, true),
+  );
+  return out.every(Number.isFinite) ? out : undefined;
 };
 
 const padUp = (value: number, align: number): number => {
@@ -445,19 +449,12 @@ const padUp = (value: number, align: number): number => {
 
 const unpackNr8K4ToRowMajor = (packed: Int8Array, outChannels: number, kDim: number): Int8Array => {
   const kBlocks = Math.ceil(kDim / 4);
-  const out = new Int8Array(outChannels * kDim);
-  for (let oc = 0; oc < outChannels; oc += 1) {
-    const nb = Math.floor(oc / 8);
-    const nr = oc % 8;
-    const dstRow = oc * kDim;
-    for (let k = 0; k < kDim; k += 1) {
-      const kb = Math.floor(k / 4);
-      const kr = k % 4;
-      const srcIdx = (nb * kBlocks + kb) * 32 + nr * 4 + kr;
-      out[dstRow + k] = packed[srcIdx] ?? 0;
-    }
-  }
-  return out;
+  return Int8Array.from({ length: outChannels * kDim }, (_, dstIdx) => {
+    const oc = Math.floor(dstIdx / kDim);
+    const k = dstIdx % kDim;
+    const srcIdx = (Math.floor(oc / 8) * kBlocks + Math.floor(k / 4)) * 32 + (oc % 8) * 4 + (k % 4);
+    return packed[srcIdx] ?? 0;
+  });
 };
 
 const isParameterlessOp = (op: SkvmLayerOp): boolean =>
@@ -658,194 +655,167 @@ export const parseSkvmModel = (
       });
     }
 
-    const layers: Array<ParsedSkvmLayer> = [];
-    for (let index = 0; index < numLayers; index += 1) {
-      const off = HEADER_SIZE + index * descSize;
-      const opRaw = view.getUint8(off);
-      const actRaw = view.getUint8(off + 1);
-      const stride = view.getUint8(off + 2);
-      const layerFlags = view.getUint8(off + 3);
-      const inChannels = view.getUint16(off + 4, true);
-      const outChannels = view.getUint16(off + 6, true);
-      const kernelH = view.getUint16(off + 8, true);
-      const kernelW = view.getUint16(off + 10, true);
-      const wOff = view.getUint32(off + 12, true);
-      const wLen = view.getUint32(off + 16, true);
-      const sOff = view.getUint32(off + 20, true);
-      const sLen = view.getUint32(off + 24, true);
-      const bOff = view.getUint32(off + 28, true);
-      const bLen = view.getUint32(off + 32, true);
-      const inputSlot = view.getUint32(off + 36, true);
-      const outputSlot = view.getUint32(off + 40, true);
-      const field44 = view.getUint32(off + 44, true);
+    const layers = yield* Effect.forEach(indexRange(numLayers), (index) =>
+      Effect.gen(function* () {
+        const off = HEADER_SIZE + index * descSize;
+        const opRaw = view.getUint8(off);
+        const actRaw = view.getUint8(off + 1);
+        const stride = view.getUint8(off + 2);
+        const layerFlags = view.getUint8(off + 3);
+        const inChannels = view.getUint16(off + 4, true);
+        const outChannels = view.getUint16(off + 6, true);
+        const kernelH = view.getUint16(off + 8, true);
+        const kernelW = view.getUint16(off + 10, true);
+        const wOff = view.getUint32(off + 12, true);
+        const wLen = view.getUint32(off + 16, true);
+        const sOff = view.getUint32(off + 20, true);
+        const sLen = view.getUint32(off + 24, true);
+        const bOff = view.getUint32(off + 28, true);
+        const bLen = view.getUint32(off + 32, true);
+        const inputSlot = view.getUint32(off + 36, true);
+        const outputSlot = view.getUint32(off + 40, true);
+        const field44 = view.getUint32(off + 44, true);
 
-      let auxSlot = 0;
-      let strideW = stride;
-      let padH = Math.floor(kernelH / 2);
-      let padW = Math.floor(kernelW / 2);
-      let groups = 1;
-      let actScale = 1;
-      let actShift = 0;
+        const { auxSlot, strideW, padH, padW, groups, actScale, actShift } =
+          yield* decodeLayerExtension(view, off, {
+            version,
+            field44,
+            layerFlags,
+            stride,
+            kernelH,
+            kernelW,
+            index,
+          });
 
-      if (version === SKVM_VERSION_V2) {
-        auxSlot = field44;
-        const swRaw = view.getUint8(off + 48);
-        const phRaw = view.getUint8(off + 49);
-        const pwRaw = view.getUint8(off + 50);
-        const grpRaw = view.getUint8(off + 51);
-        const scaleRaw = view.getFloat32(off + 52, true);
-        const shiftRaw = view.getFloat32(off + 56, true);
-        const reservedV2 = view.getUint32(off + 60, true);
-        if (reservedV2 !== 0 || !Number.isFinite(scaleRaw) || !Number.isFinite(shiftRaw)) {
+        const op = decodeOp(opRaw);
+        const activation = decodeActivation(actRaw);
+        if (op === undefined || activation === undefined) {
+          return yield* new VisionError({
+            code: VisionCodeValue.unsupportedFormat,
+            operation: VisionOperationValue.loadModel,
+            reason: `Unsupported op or activation at layer ${index}.`,
+          });
+        }
+        if (inputSlot >= numSlots || outputSlot >= numSlots || auxSlot >= numSlots) {
           return yield* new VisionError({
             code: VisionCodeValue.modelCorrupt,
             operation: VisionOperationValue.loadModel,
-            reason: `Invalid SKVM v2 extension descriptor at layer ${index}.`,
+            reason: `Buffer slot out of bounds at layer ${index}.`,
           });
         }
-        if (swRaw > 0) strideW = swRaw;
-        if ((layerFlags & LAYER_FLAG_EXPLICIT_PAD) !== 0) {
-          padH = phRaw;
-          padW = pwRaw;
+
+        const prepackedNr8K4 =
+          version === SKVM_VERSION_V2 && (layerFlags & LAYER_FLAG_PREPACKED_NR8_K4) !== 0;
+        const expectedW = expectedWeightsCount(
+          op,
+          version,
+          inChannels,
+          outChannels,
+          kernelH,
+          kernelW,
+          stride,
+          strideW,
+          groups,
+          prepackedNr8K4,
+        );
+        if (
+          expectedW === undefined ||
+          (op === "upsampleBilinear2xAdd" &&
+            (version !== SKVM_VERSION_V2 ||
+              inChannels === 0 ||
+              inChannels !== outChannels ||
+              inputSlot === auxSlot ||
+              activation !== "none" ||
+              layerFlags !== 0 ||
+              kernelH !== 0 ||
+              kernelW !== 0 ||
+              stride !== 0 ||
+              strideW !== 0 ||
+              groups !== 1 ||
+              actScale !== 1 ||
+              actShift !== 0))
+        ) {
+          return yield* new VisionError({
+            code: VisionCodeValue.modelCorrupt,
+            operation: VisionOperationValue.loadModel,
+            reason: `Invalid layer geometry at layer ${index}.`,
+          });
         }
-        if (grpRaw > 0) groups = grpRaw;
-        actScale = scaleRaw === 0 ? 1 : scaleRaw;
-        actShift = shiftRaw;
-      } else if (field44 !== 0) {
-        return yield* new VisionError({
-          code: VisionCodeValue.modelCorrupt,
-          operation: VisionOperationValue.loadModel,
-          reason: `Invalid descriptor metadata at layer ${index}.`,
-        });
-      }
 
-      const op = decodeOp(opRaw);
-      const activation = decodeActivation(actRaw);
-      if (op === undefined || activation === undefined) {
-        return yield* new VisionError({
-          code: VisionCodeValue.unsupportedFormat,
-          operation: VisionOperationValue.loadModel,
-          reason: `Unsupported op or activation at layer ${index}.`,
-        });
-      }
-      if (inputSlot >= numSlots || outputSlot >= numSlots || auxSlot >= numSlots) {
-        return yield* new VisionError({
-          code: VisionCodeValue.modelCorrupt,
-          operation: VisionOperationValue.loadModel,
-          reason: `Buffer slot out of bounds at layer ${index}.`,
-        });
-      }
-
-      const prepackedNr8K4 =
-        version === SKVM_VERSION_V2 && (layerFlags & LAYER_FLAG_PREPACKED_NR8_K4) !== 0;
-      const expectedW = expectedWeightsCount(
-        op,
-        version,
-        inChannels,
-        outChannels,
-        kernelH,
-        kernelW,
-        stride,
-        strideW,
-        groups,
-        prepackedNr8K4,
-      );
-      if (
-        expectedW === undefined ||
-        (op === "upsampleBilinear2xAdd" &&
-          (version !== SKVM_VERSION_V2 ||
-            inChannels === 0 ||
-            inChannels !== outChannels ||
-            inputSlot === auxSlot ||
-            activation !== "none" ||
-            layerFlags !== 0 ||
-            kernelH !== 0 ||
-            kernelW !== 0 ||
-            stride !== 0 ||
-            strideW !== 0 ||
-            groups !== 1 ||
-            actScale !== 1 ||
-            actShift !== 0))
-      ) {
-        return yield* new VisionError({
-          code: VisionCodeValue.modelCorrupt,
-          operation: VisionOperationValue.loadModel,
-          reason: `Invalid layer geometry at layer ${index}.`,
-        });
-      }
-
-      let weights: Int8Array;
-      let scales: Float32Array;
-      let bias: Float32Array;
-
-      if (isParameterlessOp(op)) {
-        if (wLen !== 0 || sLen !== 0 || bLen !== 0) {
+        if (isParameterlessOp(op) && (wLen !== 0 || sLen !== 0 || bLen !== 0)) {
           return yield* new VisionError({
             code: VisionCodeValue.modelCorrupt,
             operation: VisionOperationValue.loadModel,
             reason: `Unexpected weights on parameterless layer ${index}.`,
           });
         }
-        weights = new Int8Array(0);
-        scales = new Float32Array(0);
-        bias = new Float32Array(0);
-      } else {
-        if (wLen !== expectedW || sLen !== outChannels || bLen !== outChannels) {
+        if (
+          !isParameterlessOp(op) &&
+          (wLen !== expectedW || sLen !== outChannels || bLen !== outChannels)
+        ) {
           return yield* new VisionError({
             code: VisionCodeValue.modelCorrupt,
             operation: VisionOperationValue.loadModel,
             reason: `Tensor payload length mismatch at layer ${index}.`,
           });
         }
-        const parsedWeights = readAlignedI8(body, wOff, wLen, tableEnd);
-        const parsedScales = readAlignedF32(view, bodyLen, sOff, sLen, tableEnd);
-        const parsedBias = readAlignedF32(view, bodyLen, bOff, bLen, tableEnd);
-        if (parsedWeights === undefined || parsedScales === undefined || parsedBias === undefined) {
+        const parsedWeights = isParameterlessOp(op)
+          ? new Int8Array(0)
+          : readAlignedI8(body, wOff, wLen, tableEnd);
+        const scales = isParameterlessOp(op)
+          ? new Float32Array(0)
+          : readAlignedF32(view, bodyLen, sOff, sLen, tableEnd);
+        const bias = isParameterlessOp(op)
+          ? new Float32Array(0)
+          : readAlignedF32(view, bodyLen, bOff, bLen, tableEnd);
+        if (parsedWeights === undefined || scales === undefined || bias === undefined) {
           return yield* new VisionError({
             code: VisionCodeValue.modelCorrupt,
             operation: VisionOperationValue.loadModel,
             reason: `Unaligned, out-of-bounds, or non-finite tensor payload at layer ${index}.`,
           });
         }
-        if (prepackedNr8K4 && (op === "pwconv1x1" || op === "gapLinear" || op === "conv3x3")) {
-          const kDim =
-            op === "conv3x3" ? (inChannels / Math.max(1, groups)) * kernelH * kernelW : inChannels;
-          weights = unpackNr8K4ToRowMajor(parsedWeights, outChannels, kDim);
-        } else {
-          weights = parsedWeights;
-        }
-        scales = parsedScales;
-        bias = parsedBias;
-      }
+        const weights =
+          prepackedNr8K4 && (op === "pwconv1x1" || op === "gapLinear" || op === "conv3x3")
+            ? unpackNr8K4ToRowMajor(
+                parsedWeights,
+                outChannels,
+                op === "conv3x3"
+                  ? (inChannels / Math.max(1, groups)) * kernelH * kernelW
+                  : inChannels,
+              )
+            : parsedWeights;
 
-      layers.push({
-        op,
-        activation,
-        activationCode: actRaw,
-        stride,
-        strideW,
-        padH,
-        padW,
-        groups,
-        residual: (layerFlags & LAYER_FLAG_RESIDUAL_ADD) !== 0,
-        residualFromAux:
-          version === SKVM_VERSION_V2 && (layerFlags & LAYER_FLAG_RESIDUAL_FROM_AUX) !== 0,
-        prepackedNr8K4,
-        useInt8Act: version === SKVM_VERSION_V2 && (layerFlags & LAYER_FLAG_INT8_ACT) !== 0,
-        actScale,
-        actShift,
-        inChannels,
-        outChannels,
-        kernelH,
-        kernelW,
-        inputSlot,
-        outputSlot,
-        auxSlot,
-        weights,
-        scales,
-        bias,
-      });
-    }
+        const layer: ParsedSkvmLayer = {
+          op,
+          activation,
+          activationCode: actRaw,
+          stride,
+          strideW,
+          padH,
+          padW,
+          groups,
+          residual: (layerFlags & LAYER_FLAG_RESIDUAL_ADD) !== 0,
+          residualFromAux:
+            version === SKVM_VERSION_V2 && (layerFlags & LAYER_FLAG_RESIDUAL_FROM_AUX) !== 0,
+          prepackedNr8K4,
+          useInt8Act: version === SKVM_VERSION_V2 && (layerFlags & LAYER_FLAG_INT8_ACT) !== 0,
+          actScale,
+          actShift,
+          inChannels,
+          outChannels,
+          kernelH,
+          kernelW,
+          inputSlot,
+          outputSlot,
+          auxSlot,
+          weights,
+          scales,
+          bias,
+        };
+        return layer;
+      }),
+    );
 
     return {
       header: {
@@ -865,29 +835,94 @@ export const parseSkvmModel = (
     };
   });
 
+type LayerExtension = {
+  readonly auxSlot: number;
+  readonly strideW: number;
+  readonly padH: number;
+  readonly padW: number;
+  readonly groups: number;
+  readonly actScale: number;
+  readonly actShift: number;
+};
+
+const decodeLayerExtension = (
+  view: DataView,
+  off: number,
+  descriptor: {
+    readonly version: number;
+    readonly field44: number;
+    readonly layerFlags: number;
+    readonly stride: number;
+    readonly kernelH: number;
+    readonly kernelW: number;
+    readonly index: number;
+  },
+): Effect.Effect<LayerExtension, VisionError> => {
+  const { version, field44, layerFlags, stride, kernelH, kernelW, index } = descriptor;
+  const padH = Math.floor(kernelH / 2);
+  const padW = Math.floor(kernelW / 2);
+  if (version !== SKVM_VERSION_V2) {
+    return field44 === 0
+      ? Effect.succeed({
+          auxSlot: 0,
+          strideW: stride,
+          padH,
+          padW,
+          groups: 1,
+          actScale: 1,
+          actShift: 0,
+        })
+      : Effect.fail(
+          new VisionError({
+            code: VisionCodeValue.modelCorrupt,
+            operation: VisionOperationValue.loadModel,
+            reason: `Invalid descriptor metadata at layer ${index}.`,
+          }),
+        );
+  }
+  const swRaw = view.getUint8(off + 48);
+  const phRaw = view.getUint8(off + 49);
+  const pwRaw = view.getUint8(off + 50);
+  const grpRaw = view.getUint8(off + 51);
+  const scaleRaw = view.getFloat32(off + 52, true);
+  const shiftRaw = view.getFloat32(off + 56, true);
+  const reservedV2 = view.getUint32(off + 60, true);
+  if (reservedV2 !== 0 || !Number.isFinite(scaleRaw) || !Number.isFinite(shiftRaw)) {
+    return Effect.fail(
+      new VisionError({
+        code: VisionCodeValue.modelCorrupt,
+        operation: VisionOperationValue.loadModel,
+        reason: `Invalid SKVM v2 extension descriptor at layer ${index}.`,
+      }),
+    );
+  }
+  const explicitPad = (layerFlags & LAYER_FLAG_EXPLICIT_PAD) !== 0;
+  return Effect.succeed({
+    auxSlot: field44,
+    strideW: swRaw > 0 ? swRaw : stride,
+    padH: explicitPad ? phRaw : padH,
+    padW: explicitPad ? pwRaw : padW,
+    groups: grpRaw > 0 ? grpRaw : 1,
+    actScale: scaleRaw === 0 ? 1 : scaleRaw,
+    actShift: shiftRaw,
+  });
+};
+
 const buildAxisTaps = (srcLen: number, dstLen: number): ReadonlyArray<SampleTap> | undefined => {
   if (srcLen <= 0 || dstLen <= 0 || srcLen > MAX_IMAGE_DIM || dstLen > MAX_IMAGE_DIM) {
     return undefined;
   }
   const denom = dstLen * 2;
   const maxIdx = srcLen - 1;
-  const taps: Array<SampleTap> = [];
-  for (let dstIdx = 0; dstIdx < dstLen; dstIdx += 1) {
+  return Array.from({ length: dstLen }, (_, dstIdx): SampleTap => {
     const num = (dstIdx * 2 + 1) * srcLen;
-    if (num <= dstLen) {
-      taps.push({ first: 0, second: 0, weight: 0 });
-      continue;
-    }
+    if (num <= dstLen) return { first: 0, second: 0, weight: 0 };
     const shifted = num - dstLen;
     const baseIdx = Math.floor(shifted / denom);
-    if (baseIdx >= maxIdx) {
-      taps.push({ first: maxIdx, second: maxIdx, weight: 0 });
-      continue;
-    }
+    if (baseIdx >= maxIdx) return { first: maxIdx, second: maxIdx, weight: 0 };
     const rem = shifted % denom;
-    taps.push({ first: baseIdx, second: baseIdx + 1, weight: Math.fround(rem / denom) });
-  }
-  return taps;
+    return { first: baseIdx, second: baseIdx + 1, weight: Math.fround(rem / denom) };
+  });
 };
 
 const resizeRgbaToChw = (
@@ -922,18 +957,14 @@ const resizeRgbaToChw = (
   const out = new Float32Array(new ArrayBuffer(planeLen * 3 * 4));
   const rowStride = srcW * 4;
 
-  for (let dy = 0; dy < dstH; dy += 1) {
-    const yTap = yTaps[dy];
-    if (yTap === undefined) continue;
+  for (const [dy, yTap] of yTaps.entries()) {
     const row0 = yTap.first * rowStride;
     const row1 = yTap.second * rowStride;
     const wy1 = yTap.weight;
     const wy0 = 1 - wy1;
     const dstRow = dy * dstW;
 
-    for (let dx = 0; dx < dstW; dx += 1) {
-      const xTap = xTaps[dx];
-      if (xTap === undefined) continue;
+    for (const [dx, xTap] of xTaps.entries()) {
       const col0 = xTap.first * 4;
       const col1 = xTap.second * 4;
       const wx1 = xTap.weight;
@@ -949,14 +980,13 @@ const resizeRgbaToChw = (
       const p11 = row1 + col1;
       const dstIdx = dstRow + dx;
 
-      for (let ch = 0; ch < 3; ch += 1) {
-        const val =
+      for (const ch of RGB_CHANNELS) {
+        out[ch * planeLen + dstIdx] =
           ((rgba[p00 + ch] ?? 0) * w00 +
             (rgba[p01 + ch] ?? 0) * w01 +
             (rgba[p10 + ch] ?? 0) * w10 +
             (rgba[p11 + ch] ?? 0) * w11) *
           INV_255;
-        out[ch * planeLen + dstIdx] = val;
       }
     }
   }
@@ -966,6 +996,39 @@ const resizeRgbaToChw = (
 
 const convOutDim = (inDim: number, kernel: number, stride: number, pad: number): number =>
   Math.floor((inDim + pad * 2 - kernel) / stride) + 1;
+
+type ConvGeometry = {
+  readonly inH: number;
+  readonly inW: number;
+  readonly outW: number;
+  readonly sh: number;
+  readonly sw: number;
+  readonly rows: ReadonlyArray<number>;
+  readonly cols: ReadonlyArray<number>;
+};
+
+const accumulateConvTap = (
+  acc: Float64Array,
+  inData: Float32Array,
+  inOff: number,
+  geometry: ConvGeometry,
+  dy: number,
+  dx: number,
+  weight: number,
+): void => {
+  const { inH, inW, outW, sh, sw, rows, cols } = geometry;
+  for (const oy of rows) {
+    const iy = oy * sh + dy;
+    if (iy < 0 || iy >= inH) continue;
+    const inRow = inOff + iy * inW;
+    const accRow = oy * outW;
+    for (const ox of cols) {
+      const ix = ox * sw + dx;
+      if (ix < 0 || ix >= inW) continue;
+      acc[accRow + ox] = (acc[accRow + ox] ?? 0) + (inData[inRow + ix] ?? 0) * weight;
+    }
+  }
+};
 
 const runDwConvCpu = (input: CpuTensor, layer: ParsedSkvmLayer): CpuTensor => {
   const { channels, height: inH, width: inW, data: inData } = input;
@@ -981,41 +1044,68 @@ const runDwConvCpu = (input: CpuTensor, layer: ParsedSkvmLayer): CpuTensor => {
   const outPlane = outH * outW;
   const outData = new Float32Array(channels * outPlane);
   const kArea = kh * kw;
-  const kernel = new Float32Array(kArea);
+  const acc = new Float64Array(outPlane);
+  const geometry: ConvGeometry = {
+    inH,
+    inW,
+    outW,
+    sh,
+    sw,
+    rows: indexRange(outH),
+    cols: indexRange(outW),
+  };
+  const kernelRows = indexRange(kh);
+  const kernelCols = indexRange(kw);
 
-  for (let c = 0; c < channels; c += 1) {
+  for (const c of indexRange(channels)) {
     const scaleC = layer.scales[c] ?? 0;
-    const biasC = layer.bias[c] ?? 0;
     const wBase = c * kArea;
-    for (let k = 0; k < kArea; k += 1) {
-      kernel[k] = (layer.weights[wBase + k] ?? 0) * scaleC;
-    }
-    const inOff = c * inPlane;
-    const outOff = c * outPlane;
-
-    for (let oy = 0; oy < outH; oy += 1) {
-      const baseY = oy * sh;
-      const outRow = outOff + oy * outW;
-      for (let ox = 0; ox < outW; ox += 1) {
-        const baseX = ox * sw;
-        let acc = biasC;
-        for (let ky = 0; ky < kh; ky += 1) {
-          const iy = baseY + ky - ph;
-          if (iy < 0 || iy >= inH) continue;
-          const inRow = inOff + iy * inW;
-          const kRow = ky * kw;
-          for (let kx = 0; kx < kw; kx += 1) {
-            const ix = baseX + kx - pw;
-            if (ix < 0 || ix >= inW) continue;
-            acc += (inData[inRow + ix] ?? 0) * (kernel[kRow + kx] ?? 0);
-          }
-        }
-        outData[outRow + ox] = acc;
+    const kernel = Float32Array.from(
+      { length: kArea },
+      (_, k) => (layer.weights[wBase + k] ?? 0) * scaleC,
+    );
+    acc.fill(layer.bias[c] ?? 0);
+    for (const ky of kernelRows) {
+      for (const kx of kernelCols) {
+        accumulateConvTap(
+          acc,
+          inData,
+          c * inPlane,
+          geometry,
+          ky - ph,
+          kx - pw,
+          kernel[ky * kw + kx] ?? 0,
+        );
       }
     }
+    outData.set(acc, c * outPlane);
   }
 
   return { channels, height: outH, width: outW, data: outData };
+};
+
+const subsampleChannels = (
+  input: CpuTensor,
+  outH: number,
+  outW: number,
+  sh: number,
+  sw: number,
+): Float32Array => {
+  const { channels, height: inH, width: inW, data: inData } = input;
+  const inPlane = inH * inW;
+  const outPlane = outH * outW;
+  const sub = new Float32Array(channels * outPlane);
+  const cols = indexRange(outW);
+  for (const ic of indexRange(channels)) {
+    for (const oy of indexRange(outH)) {
+      const inRow = ic * inPlane + oy * sh * inW;
+      const subRow = ic * outPlane + oy * outW;
+      for (const ox of cols) {
+        sub[subRow + ox] = inData[inRow + ox * sw] ?? 0;
+      }
+    }
+  }
+  return sub;
 };
 
 const runPwConvCpu = (input: CpuTensor, layer: ParsedSkvmLayer): CpuTensor => {
@@ -1025,44 +1115,28 @@ const runPwConvCpu = (input: CpuTensor, layer: ParsedSkvmLayer): CpuTensor => {
   const sw = layer.strideW;
   const outH = Math.ceil(inH / sh);
   const outW = Math.ceil(inW / sw);
-  const inPlane = inH * inW;
   const outPlane = outH * outW;
-
-  let srcData = inData;
-  if (sh > 1 || sw > 1) {
-    const sub = new Float32Array(inC * outPlane);
-    for (let ic = 0; ic < inC; ic += 1) {
-      const inOff = ic * inPlane;
-      const subOff = ic * outPlane;
-      for (let oy = 0; oy < outH; oy += 1) {
-        const inRow = inOff + oy * sh * inW;
-        const subRow = subOff + oy * outW;
-        for (let ox = 0; ox < outW; ox += 1) {
-          sub[subRow + ox] = inData[inRow + ox * sw] ?? 0;
-        }
-      }
-    }
-    srcData = sub;
-  }
+  const srcData = sh > 1 || sw > 1 ? subsampleChannels(input, outH, outW, sh, sw) : inData;
+  const inChannels = indexRange(inC);
 
   const outData = new Float32Array(outC * outPlane);
-  for (let oc = 0; oc < outC; oc += 1) {
+  for (const oc of indexRange(outC)) {
     const scaleOc = layer.scales[oc] ?? 0;
     const biasOc = layer.bias[oc] ?? 0;
-    const outOff = oc * outPlane;
+    const outPlaneData = outData.subarray(oc * outPlane, (oc + 1) * outPlane);
     const wOff = oc * inC;
 
-    for (let ic = 0; ic < inC; ic += 1) {
+    for (const ic of inChannels) {
       const wf = (layer.weights[wOff + ic] ?? 0) * scaleOc;
       if (wf === 0) continue;
       const srcOff = ic * outPlane;
-      for (let idx = 0; idx < outPlane; idx += 1) {
-        outData[outOff + idx] = (outData[outOff + idx] ?? 0) + (srcData[srcOff + idx] ?? 0) * wf;
+      for (const idx of outPlaneData.keys()) {
+        outPlaneData[idx] = (outPlaneData[idx] ?? 0) + (srcData[srcOff + idx] ?? 0) * wf;
       }
     }
 
-    for (let idx = 0; idx < outPlane; idx += 1) {
-      outData[outOff + idx] = (outData[outOff + idx] ?? 0) + biasOc;
+    for (const idx of outPlaneData.keys()) {
+      outPlaneData[idx] = (outPlaneData[idx] ?? 0) + biasOc;
     }
   }
 
@@ -1087,38 +1161,44 @@ const runConvCpu = (input: CpuTensor, layer: ParsedSkvmLayer): CpuTensor => {
   const outPlane = outH * outW;
   const kArea = kh * kw;
   const outData = new Float32Array(outC * outPlane);
+  const acc = new Float64Array(outPlane);
+  const geometry: ConvGeometry = {
+    inH,
+    inW,
+    outW,
+    sh,
+    sw,
+    rows: indexRange(outH),
+    cols: indexRange(outW),
+  };
+  const groupInputs = indexRange(inPerG);
+  const kernelRows = indexRange(kh);
+  const kernelCols = indexRange(kw);
 
-  for (let g = 0; g < groups; g += 1) {
-    for (let loc = 0; loc < outPerG; loc += 1) {
-      const oc = g * outPerG + loc;
-      const scaleOc = layer.scales[oc] ?? 0;
-      const biasOc = layer.bias[oc] ?? 0;
-      const outOff = oc * outPlane;
-      const wOcBase = oc * inPerG * kArea;
-      for (let oy = 0; oy < outH; oy += 1) {
-        const outRow = outOff + oy * outW;
-        for (let ox = 0; ox < outW; ox += 1) {
-          let acc = biasOc;
-          for (let lic = 0; lic < inPerG; lic += 1) {
-            const ic = g * inPerG + lic;
-            const inOff = ic * inPlane;
-            const wIcBase = wOcBase + lic * kArea;
-            for (let ky = 0; ky < kh; ky += 1) {
-              const iy = oy * sh + ky - ph;
-              if (iy < 0 || iy >= inH) continue;
-              const inRow = inOff + iy * inW;
-              const wRow = wIcBase + ky * kw;
-              for (let kx = 0; kx < kw; kx += 1) {
-                const ix = ox * sw + kx - pw;
-                if (ix < 0 || ix >= inW) continue;
-                acc += (inData[inRow + ix] ?? 0) * ((layer.weights[wRow + kx] ?? 0) * scaleOc);
-              }
-            }
-          }
-          outData[outRow + ox] = acc;
+  for (const oc of indexRange(outC)) {
+    const g = Math.floor(oc / outPerG);
+    const scaleOc = layer.scales[oc] ?? 0;
+    const wOcBase = oc * inPerG * kArea;
+    acc.fill(layer.bias[oc] ?? 0);
+    for (const lic of groupInputs) {
+      const inOff = (g * inPerG + lic) * inPlane;
+      const wIcBase = wOcBase + lic * kArea;
+      for (const ky of kernelRows) {
+        const wRow = wIcBase + ky * kw;
+        for (const kx of kernelCols) {
+          accumulateConvTap(
+            acc,
+            inData,
+            inOff,
+            geometry,
+            ky - ph,
+            kx - pw,
+            (layer.weights[wRow + kx] ?? 0) * scaleOc,
+          );
         }
       }
     }
+    outData.set(acc, oc * outPlane);
   }
 
   return { channels: outC, height: outH, width: outW, data: outData };
@@ -1128,15 +1208,11 @@ const runGapCpu = (input: CpuTensor): CpuTensor => {
   const { channels: inC, height: inH, width: inW, data: inData } = input;
   const area = inH * inW;
   const invArea = 1 / area;
-  const outData = new Float32Array(inC);
-  for (let ic = 0; ic < inC; ic += 1) {
-    const start = ic * area;
-    let sum = 0;
-    for (let idx = 0; idx < area; idx += 1) {
-      sum += inData[start + idx] ?? 0;
-    }
-    outData[ic] = sum * invArea;
-  }
+  const outData = Float32Array.from(
+    { length: inC },
+    (_, ic) =>
+      inData.subarray(ic * area, (ic + 1) * area).reduce((sum, value) => sum + value, 0) * invArea,
+  );
   return { channels: inC, height: 1, width: 1, data: outData };
 };
 
@@ -1144,17 +1220,15 @@ const runGapLinearCpu = (input: CpuTensor, layer: ParsedSkvmLayer): CpuTensor =>
   const pooled = runGapCpu(input);
   const inC = input.channels;
   const outC = layer.outChannels;
-  const outData = new Float32Array(outC);
-  for (let oc = 0; oc < outC; oc += 1) {
+  const outData = Float32Array.from({ length: outC }, (_, oc) => {
     const scaleOc = layer.scales[oc] ?? 0;
-    const biasOc = layer.bias[oc] ?? 0;
     const wOff = oc * inC;
-    let acc = 0;
-    for (let ic = 0; ic < inC; ic += 1) {
-      acc += (pooled.data[ic] ?? 0) * ((layer.weights[wOff + ic] ?? 0) * scaleOc);
-    }
-    outData[oc] = acc + biasOc;
-  }
+    const acc = pooled.data.reduce(
+      (sum, value, ic) => sum + value * ((layer.weights[wOff + ic] ?? 0) * scaleOc),
+      0,
+    );
+    return acc + (layer.bias[oc] ?? 0);
+  });
   return { channels: outC, height: 1, width: 1, data: outData };
 };
 
@@ -1165,14 +1239,15 @@ const runUpsampleNearest2xCpu = (input: CpuTensor): CpuTensor => {
   const inPlane = inH * inW;
   const outPlane = outH * outW;
   const outData = new Float32Array(channels * outPlane);
-  for (let c = 0; c < channels; c += 1) {
+  const cols = indexRange(inW);
+  for (const c of indexRange(channels)) {
     const inOff = c * inPlane;
     const outOff = c * outPlane;
-    for (let iy = 0; iy < inH; iy += 1) {
+    for (const iy of indexRange(inH)) {
       const inRow = inOff + iy * inW;
       const outRow0 = outOff + iy * 2 * outW;
       const outRow1 = outRow0 + outW;
-      for (let ix = 0; ix < inW; ix += 1) {
+      for (const ix of cols) {
         const val = inData[inRow + ix] ?? 0;
         const ox = ix * 2;
         outData[outRow0 + ox] = val;
@@ -1190,11 +1265,12 @@ const upsampleBilinear2xAdd = (input: CpuTensor, lateral: CpuTensor): CpuTensor 
   const data = new Float32Array(lateral.data.length);
   const neighbor = (pos: number, length: number) =>
     Math.min(length - 1, Math.max(0, (pos >> 1) + (pos % 2 === 0 ? -1 : 1)));
-  for (let c = 0; c < channels; c += 1) {
-    for (let y = 0; y < height; y += 1) {
+  const cols = indexRange(width);
+  for (const c of indexRange(channels)) {
+    for (const y of indexRange(height)) {
       const row = (c * input.height + (y >> 1)) * input.width;
       const other = (c * input.height + neighbor(y, input.height)) * input.width;
-      for (let x = 0; x < width; x += 1) {
+      for (const x of cols) {
         const left = x >> 1;
         const right = neighbor(x, input.width);
         const index = (c * height + y) * width + x;
@@ -1223,43 +1299,31 @@ const runConcatCpu = (left: CpuTensor, right: CpuTensor): CpuTensor => {
 const runChannelMulCpu = (input: CpuTensor, scaleTensor: CpuTensor): CpuTensor => {
   const { channels, height, width, data: inData } = input;
   const plane = height * width;
-  const outData = new Float32Array(inData.length);
   const broadcast = scaleTensor.height === 1 && scaleTensor.width === 1;
-  if (broadcast) {
-    for (let c = 0; c < channels; c += 1) {
-      const s = scaleTensor.data[c] ?? 0;
-      const base = c * plane;
-      for (let idx = 0; idx < plane; idx += 1) {
-        outData[base + idx] = (inData[base + idx] ?? 0) * s;
-      }
-    }
-  } else {
-    for (let idx = 0; idx < inData.length; idx += 1) {
-      outData[idx] = (inData[idx] ?? 0) * (scaleTensor.data[idx] ?? 0);
-    }
-  }
+  const outData = broadcast
+    ? inData.map((value, idx) => value * (scaleTensor.data[Math.floor(idx / plane)] ?? 0))
+    : inData.map((value, idx) => value * (scaleTensor.data[idx] ?? 0));
   return { channels, height, width, data: outData };
 };
 
 const runCtcGreedyCpu = (input: CpuTensor): CpuTensor => {
   const numClasses = input.channels;
   const timesteps = input.width;
+  const classes = indexRange(numClasses);
   const outData = new Float32Array(2 * timesteps);
-  for (let step = 0; step < timesteps; step += 1) {
-    let bestCls = 0;
-    let bestVal = Number.NEGATIVE_INFINITY;
-    for (let cls = 0; cls < numClasses; cls += 1) {
-      const v = input.data[cls * timesteps + step] ?? Number.NEGATIVE_INFINITY;
-      if (v > bestVal) {
-        bestVal = v;
-        bestCls = cls;
-      }
-    }
-    let expSum = 0;
-    for (let cls = 0; cls < numClasses; cls += 1) {
-      expSum += Math.exp((input.data[cls * timesteps + step] ?? 0) - bestVal);
-    }
-    outData[step] = bestCls;
+  for (const step of indexRange(timesteps)) {
+    const best = classes.reduce(
+      (current, cls) => {
+        const v = input.data[cls * timesteps + step] ?? Number.NEGATIVE_INFINITY;
+        return v > current.value ? { cls, value: v } : current;
+      },
+      { cls: 0, value: Number.NEGATIVE_INFINITY },
+    );
+    const expSum = classes.reduce(
+      (sum, cls) => sum + Math.exp((input.data[cls * timesteps + step] ?? 0) - best.value),
+      0,
+    );
+    outData[step] = best.cls;
     outData[timesteps + step] = expSum > 0 && Number.isFinite(expSum) ? 1 / expSum : 0;
   }
   return { channels: 2, height: 1, width: timesteps, data: outData };
@@ -1270,30 +1334,89 @@ const applyResidualAndActivationCpu = (
   resInput: CpuTensor | undefined,
   layer: ParsedSkvmLayer,
 ): boolean => {
-  if (layer.residual) {
-    if (resInput === undefined || output.data.length !== resInput.data.length) return false;
-    for (let idx = 0; idx < output.data.length; idx += 1) {
-      output.data[idx] = (output.data[idx] ?? 0) + (resInput.data[idx] ?? 0);
-    }
+  const residual = layer.residual ? resInput?.data : undefined;
+  if (layer.residual && (residual === undefined || output.data.length !== residual.length)) {
+    return false;
   }
-
   const hasAffine = Math.abs(layer.actScale - 1) > 1e-7 || Math.abs(layer.actShift) > 1e-7;
-  if (hasAffine) {
-    for (let idx = 0; idx < output.data.length; idx += 1) {
-      output.data[idx] = (output.data[idx] ?? 0) * layer.actScale + layer.actShift;
-    }
+  const hasActivation = layer.activation !== "none";
+  const activate = activationScalar(layer.activation);
+  const data = output.data;
+
+  for (const idx of data.keys()) {
+    const value = data[idx] ?? 0;
+    const withResidual = residual === undefined ? value : Math.fround(value + (residual[idx] ?? 0));
+    const withAffine = hasAffine
+      ? Math.fround(withResidual * layer.actScale + layer.actShift)
+      : withResidual;
+    data[idx] = hasActivation ? activate(withAffine) : withAffine;
   }
 
-  if (layer.activation !== "none") {
-    for (let idx = 0; idx < output.data.length; idx += 1) {
-      output.data[idx] = applyActivationScalar(output.data[idx] ?? 0, layer.activation);
-    }
-  }
+  return data.every(Number.isFinite);
+};
 
-  for (let idx = 0; idx < output.data.length; idx += 1) {
-    if (!Number.isFinite(output.data[idx] ?? Number.NaN)) return false;
+const runSlotLayerCpu = (
+  op: Exclude<SkvmLayerOp, "headDecode">,
+  layer: ParsedSkvmLayer,
+  input: CpuTensor,
+  slots: ReadonlyArray<CpuTensor | undefined>,
+): Effect.Effect<CpuTensor, VisionError> => {
+  if (op === "concat") {
+    const right = slots[layer.auxSlot];
+    if (right === undefined || right.height !== input.height || right.width !== input.width) {
+      return Effect.fail(
+        new VisionError({
+          code: VisionCodeValue.inferenceFailed,
+          operation: VisionOperationValue.detectPage,
+          reason: "Concat auxiliary slot missing or spatial mismatch.",
+        }),
+      );
+    }
+    return Effect.succeed(runConcatCpu(input, right));
   }
-  return true;
+  if (op === "upsampleBilinear2xAdd") {
+    const lateral = slots[layer.auxSlot];
+    if (
+      lateral === undefined ||
+      lateral.height !== input.height * 2 ||
+      lateral.width !== input.width * 2 ||
+      lateral.channels !== input.channels
+    ) {
+      return Effect.fail(
+        new VisionError({
+          code: VisionCodeValue.inferenceFailed,
+          operation: VisionOperationValue.detectPage,
+          reason: "Bilinear add requires a lateral tensor with double the spatial dimensions.",
+        }),
+      );
+    }
+    return Effect.succeed(upsampleBilinear2xAdd(input, lateral));
+  }
+  if (op === "channelMul") {
+    const scaleT = slots[layer.auxSlot];
+    if (scaleT === undefined || scaleT.channels !== input.channels) {
+      return Effect.fail(
+        new VisionError({
+          code: VisionCodeValue.inferenceFailed,
+          operation: VisionOperationValue.detectPage,
+          reason: "ChannelMul auxiliary slot missing or channel mismatch.",
+        }),
+      );
+    }
+    return Effect.succeed(runChannelMulCpu(input, scaleT));
+  }
+  return Effect.succeed(
+    Match.value(op).pipe(
+      Match.when("dwconv3x3", () => runDwConvCpu(input, layer)),
+      Match.when("pwconv1x1", () => runPwConvCpu(input, layer)),
+      Match.when("conv3x3", () => runConvCpu(input, layer)),
+      Match.when("gapLinear", () => runGapLinearCpu(input, layer)),
+      Match.when("gap", () => runGapCpu(input)),
+      Match.when("upsampleNearest2x", () => runUpsampleNearest2xCpu(input)),
+      Match.when("ctcGreedy", () => runCtcGreedyCpu(input)),
+      Match.exhaustive,
+    ),
+  );
 };
 
 const executeSkvmCpuSlots = (
@@ -1301,105 +1424,47 @@ const executeSkvmCpuSlots = (
   height: number,
   width: number,
   inputChw: Float32Array,
-): Effect.Effect<ReadonlyArray<CpuTensor | undefined>, VisionError> => {
-  const inChannels = model.header.inputChannels;
-  if (height <= 0 || width <= 0 || inputChw.length !== inChannels * height * width) {
-    return Effect.fail(
-      new VisionError({
+): Effect.Effect<ReadonlyArray<CpuTensor | undefined>, VisionError> =>
+  Effect.gen(function* () {
+    const inChannels = model.header.inputChannels;
+    if (height <= 0 || width <= 0 || inputChw.length !== inChannels * height * width) {
+      return yield* new VisionError({
         code: VisionCodeValue.invalidInput,
         operation: VisionOperationValue.detectPage,
         reason: "CHW input tensor shape does not match model input channels.",
-      }),
-    );
-  }
+      });
+    }
 
-  const numSlots = model.header.version === SKVM_VERSION_V2 ? NUM_SLOTS_V2 : NUM_SLOTS_V1;
-  const slots: Array<CpuTensor | undefined> = Array.from({ length: numSlots }, () => undefined);
-  slots[SLOT_MAIN] = { channels: inChannels, height, width, data: new Float32Array(inputChw) };
+    const numSlots = model.header.version === SKVM_VERSION_V2 ? NUM_SLOTS_V2 : NUM_SLOTS_V1;
+    const slots: Array<CpuTensor | undefined> = Array.from({ length: numSlots }, () => undefined);
+    slots[SLOT_MAIN] = { channels: inChannels, height, width, data: new Float32Array(inputChw) };
 
-  for (const layer of model.layers) {
-    if (layer.op === "headDecode") continue;
-    const input = slots[layer.inputSlot];
-    if (input === undefined || (layer.op !== "concat" && input.channels !== layer.inChannels)) {
-      return Effect.fail(
-        new VisionError({
+    for (const layer of model.layers) {
+      if (layer.op === "headDecode") continue;
+      const input = slots[layer.inputSlot];
+      if (input === undefined || (layer.op !== "concat" && input.channels !== layer.inChannels)) {
+        return yield* new VisionError({
           code: VisionCodeValue.inferenceFailed,
           operation: VisionOperationValue.detectPage,
           reason: "Layer input slot is uninitialized or has mismatched channel count.",
-        }),
-      );
-    }
+        });
+      }
 
-    let out: CpuTensor;
-    if (layer.op === "concat") {
-      const right = slots[layer.auxSlot];
-      if (right === undefined || right.height !== input.height || right.width !== input.width) {
-        return Effect.fail(
-          new VisionError({
-            code: VisionCodeValue.inferenceFailed,
-            operation: VisionOperationValue.detectPage,
-            reason: "Concat auxiliary slot missing or spatial mismatch.",
-          }),
-        );
-      }
-      out = runConcatCpu(input, right);
-    } else if (layer.op === "upsampleBilinear2xAdd") {
-      const lateral = slots[layer.auxSlot];
-      if (
-        lateral === undefined ||
-        lateral.height !== input.height * 2 ||
-        lateral.width !== input.width * 2 ||
-        lateral.channels !== input.channels
-      ) {
-        return Effect.fail(
-          new VisionError({
-            code: VisionCodeValue.inferenceFailed,
-            operation: VisionOperationValue.detectPage,
-            reason: "Bilinear add requires a lateral tensor with double the spatial dimensions.",
-          }),
-        );
-      }
-      out = upsampleBilinear2xAdd(input, lateral);
-    } else if (layer.op === "channelMul") {
-      const scaleT = slots[layer.auxSlot];
-      if (scaleT === undefined || scaleT.channels !== input.channels) {
-        return Effect.fail(
-          new VisionError({
-            code: VisionCodeValue.inferenceFailed,
-            operation: VisionOperationValue.detectPage,
-            reason: "ChannelMul auxiliary slot missing or channel mismatch.",
-          }),
-        );
-      }
-      out = runChannelMulCpu(input, scaleT);
-    } else {
-      out = Match.value(layer.op).pipe(
-        Match.when("dwconv3x3", () => runDwConvCpu(input, layer)),
-        Match.when("pwconv1x1", () => runPwConvCpu(input, layer)),
-        Match.when("conv3x3", () => runConvCpu(input, layer)),
-        Match.when("gapLinear", () => runGapLinearCpu(input, layer)),
-        Match.when("gap", () => runGapCpu(input)),
-        Match.when("upsampleNearest2x", () => runUpsampleNearest2xCpu(input)),
-        Match.when("ctcGreedy", () => runCtcGreedyCpu(input)),
-        Match.exhaustive,
-      );
-    }
+      const out = yield* runSlotLayerCpu(layer.op, layer, input, slots);
 
-    const resSource = layer.residualFromAux ? slots[layer.auxSlot] : input;
-    if (!applyResidualAndActivationCpu(out, resSource, layer)) {
-      return Effect.fail(
-        new VisionError({
+      const resSource = layer.residualFromAux ? slots[layer.auxSlot] : input;
+      if (!applyResidualAndActivationCpu(out, resSource, layer)) {
+        return yield* new VisionError({
           code: VisionCodeValue.inferenceFailed,
           operation: VisionOperationValue.detectPage,
           reason: "Non-finite activation or residual shape mismatch during CPU inference.",
-        }),
-      );
+        });
+      }
+      slots[layer.outputSlot] = out;
     }
-    slots[layer.outputSlot] = out;
-  }
 
-  return Effect.succeed(slots);
-};
+    return slots;
+  });
 
 export const inferSkvmSlotChwCpu = (
   model: ParsedSkvmModel,
@@ -1491,6 +1556,28 @@ const applyNms = (
   return kept;
 };
 
+const neighborExceeds = (
+  detMap: Float32Array,
+  rowOff: number,
+  nx: number,
+  xEnd: number,
+  skipX: number,
+  centerLogit: number,
+): boolean =>
+  nx <= xEnd && nx !== skipX && (detMap[rowOff + nx] ?? Number.NEGATIVE_INFINITY) > centerLogit;
+
+const rowExceeds = (
+  detMap: Float32Array,
+  rowOff: number,
+  xStart: number,
+  xEnd: number,
+  skipX: number,
+  centerLogit: number,
+): boolean =>
+  neighborExceeds(detMap, rowOff, xStart, xEnd, skipX, centerLogit) ||
+  neighborExceeds(detMap, rowOff, xStart + 1, xEnd, skipX, centerLogit) ||
+  neighborExceeds(detMap, rowOff, xStart + 2, xEnd, skipX, centerLogit);
+
 const isLocalPeak = (
   detMap: Float32Array,
   planeOff: number,
@@ -1500,19 +1587,14 @@ const isLocalPeak = (
   gx: number,
   centerLogit: number,
 ): boolean => {
-  const yStart = Math.max(0, gy - 1);
-  const yEnd = Math.min(gridH - 1, gy + 1);
   const xStart = Math.max(0, gx - 1);
   const xEnd = Math.min(gridW - 1, gx + 1);
-
-  for (let ny = yStart; ny <= yEnd; ny += 1) {
-    const rowOff = planeOff + ny * gridW;
-    for (let nx = xStart; nx <= xEnd; nx += 1) {
-      if (ny === gy && nx === gx) continue;
-      if ((detMap[rowOff + nx] ?? Number.NEGATIVE_INFINITY) > centerLogit) return false;
-    }
-  }
-  return true;
+  return !(
+    (gy > 0 && rowExceeds(detMap, planeOff + (gy - 1) * gridW, xStart, xEnd, -1, centerLogit)) ||
+    rowExceeds(detMap, planeOff + gy * gridW, xStart, xEnd, gx, centerLogit) ||
+    (gy < gridH - 1 &&
+      rowExceeds(detMap, planeOff + (gy + 1) * gridW, xStart, xEnd, -1, centerLogit))
+  );
 };
 
 const clampUnit = (val: number): number => (val < 0 ? 0 : val > 1 ? 1 : val);
@@ -1547,15 +1629,29 @@ export const decodeSkvmDetections = (
   const rhPlane = (numClasses + 3) * planeLen;
 
   const candidates: Array<DetectionCandidate> = [];
-  for (let classId = 0; classId < numClasses; classId += 1) {
+  const gridRows = indexRange(gridH);
+  const gridCols = indexRange(gridW);
+  for (const classId of indexRange(numClasses)) {
     const kind = classIdToKind(classId);
     if (kind === undefined) continue;
     const planeOff = classId * planeLen;
-    for (let gy = 0; gy < gridH; gy += 1) {
+    for (const gy of gridRows) {
       const rowLocal = gy * gridW;
-      for (let gx = 0; gx < gridW; gx += 1) {
+      for (const gx of gridCols) {
         const cell = rowLocal + gx;
         const logit = detMap[planeOff + cell] ?? Number.NEGATIVE_INFINITY;
+        if (
+          rowExceeds(
+            detMap,
+            planeOff + rowLocal,
+            Math.max(0, gx - 1),
+            Math.min(gridW - 1, gx + 1),
+            gx,
+            logit,
+          )
+        ) {
+          continue;
+        }
         const score = sigmoid(logit);
         if (!Number.isFinite(score) || score < scoreThreshold) continue;
         if (!isLocalPeak(detMap, planeOff, gridH, gridW, gy, gx, logit)) continue;
@@ -1604,11 +1700,13 @@ const decodeGpuCandidates = (
   const planeLen = gridH * gridW;
   const candidates: Array<DetectionCandidate> = [];
 
-  for (let classId = 0; classId < numClasses; classId += 1) {
+  const gridRows = indexRange(gridH);
+  const gridCols = indexRange(gridW);
+  for (const classId of indexRange(numClasses)) {
     const kind = classIdToKind(classId);
     if (kind === undefined) continue;
-    for (let gy = 0; gy < gridH; gy += 1) {
-      for (let gx = 0; gx < gridW; gx += 1) {
+    for (const gy of gridRows) {
+      for (const gx of gridCols) {
         const base = (classId * planeLen + gy * gridW + gx) * 5;
         const score = decodedBuf[base] ?? 0;
         if (score <= 0 || !Number.isFinite(score)) continue;
@@ -1650,31 +1748,23 @@ export const decodeSkvmOrientation = (
       }),
     );
   }
-  let bestIdx = 0;
-  let bestVal = Number.NEGATIVE_INFINITY;
-  for (let idx = 0; idx < 4; idx += 1) {
-    const logit = orientLogits[idx] ?? Number.NaN;
-    if (!Number.isFinite(logit)) {
-      return Effect.fail(
-        new VisionError({
-          code: VisionCodeValue.inferenceFailed,
-          operation: VisionOperationValue.detectPage,
-          reason: "Orientation logit is not finite.",
-        }),
-      );
-    }
-    if (logit > bestVal) {
-      bestVal = logit;
-      bestIdx = idx;
-    }
+  if (!orientLogits.every(Number.isFinite)) {
+    return Effect.fail(
+      new VisionError({
+        code: VisionCodeValue.inferenceFailed,
+        operation: VisionOperationValue.detectPage,
+        reason: "Orientation logit is not finite.",
+      }),
+    );
   }
-  let expSum = 0;
-  let bestExp = 0;
-  for (let idx = 0; idx < 4; idx += 1) {
-    const val = Math.exp((orientLogits[idx] ?? 0) - bestVal);
-    expSum += val;
-    if (idx === bestIdx) bestExp = val;
-  }
+  const bestIdx = orientLogits.reduce(
+    (best, logit, idx) => (logit > (orientLogits[best] ?? Number.NEGATIVE_INFINITY) ? idx : best),
+    0,
+  );
+  const bestVal = orientLogits[bestIdx] ?? 0;
+  const exps = Array.from(orientLogits, (logit) => Math.exp(logit - bestVal));
+  const expSum = exps.reduce((sum, val) => sum + val, 0);
+  const bestExp = exps[bestIdx] ?? 0;
   const orientation = orientationFromIndex(bestIdx);
   if (orientation === undefined) {
     return Effect.fail(
@@ -1870,24 +1960,20 @@ const acquireWasmCpuDetector = (
             }
             const orientationConfidence = clampUnit(view.getFloat32(4, true));
             const detCount = view.getUint32(8, true);
-            const detections: Array<VisionDetection> = [];
-            for (let idx = 0; idx < detCount; idx += 1) {
-              const base = 12 + idx * 24;
-              if (base + 24 > resLen) break;
-              const kind = classIdToKind(view.getUint32(base, true));
-              if (kind === undefined) continue;
-              const confidence = clampUnit(view.getFloat32(base + 4, true));
-              const x0 = clampUnit(view.getFloat32(base + 8, true));
-              const y0 = clampUnit(view.getFloat32(base + 12, true));
-              const x1 = clampUnit(view.getFloat32(base + 16, true));
-              const y1 = clampUnit(view.getFloat32(base + 20, true));
-              detections.push({
-                kind,
-                pageIndex: input.pageIndex,
-                box: [x0, y0, x1, y1],
-                confidence,
-              });
-            }
+            const readableCount = Math.min(detCount, Math.floor((resLen - 12) / 24));
+            const detections = indexRange(readableCount).flatMap(
+              (idx): ReadonlyArray<VisionDetection> => {
+                const base = 12 + idx * 24;
+                const kind = classIdToKind(view.getUint32(base, true));
+                if (kind === undefined) return [];
+                const confidence = clampUnit(view.getFloat32(base + 4, true));
+                const x0 = clampUnit(view.getFloat32(base + 8, true));
+                const y0 = clampUnit(view.getFloat32(base + 12, true));
+                const x1 = clampUnit(view.getFloat32(base + 16, true));
+                const y1 = clampUnit(view.getFloat32(base + 20, true));
+                return [{ kind, pageIndex: input.pageIndex, box: [x0, y0, x1, y1], confidence }];
+              },
+            );
             return {
               pageIndex: input.pageIndex,
               detections,
@@ -1927,13 +2013,8 @@ const uploadStorageBuffer = (device: WebGpuDevice, data: BufferSource): WebGpuBu
   return buffer;
 };
 
-const unpackInt8ToFloat32 = (weights: Int8Array): Float32Array<ArrayBuffer> => {
-  const out = new Float32Array(new ArrayBuffer(weights.length * 4));
-  for (let idx = 0; idx < weights.length; idx += 1) {
-    out[idx] = weights[idx] ?? 0;
-  }
-  return out;
-};
+const unpackInt8ToFloat32 = (weights: Int8Array): Float32Array<ArrayBuffer> =>
+  new Float32Array(weights);
 
 const copyFloat32ArrayBuffer = (src: Float32Array): Float32Array<ArrayBuffer> => {
   const out = new Float32Array(new ArrayBuffer(src.length * 4));
@@ -2068,12 +2149,10 @@ const acquireWebGpuBundle = (
           slotMaxFloats[SLOT_MAIN] =
             model.header.inputChannels * model.header.inputHeight * model.header.inputWidth;
 
-          let pongMaxFloats = slotMaxFloats[SLOT_MAIN] ?? 0;
-
-          for (const layer of model.layers) {
-            if (layer.op === "headDecode") continue;
+          const pongMaxFloats = model.layers.reduce((pongMax, layer) => {
+            if (layer.op === "headDecode") return pongMax;
             const inShape = simShapes[layer.inputSlot];
-            if (inShape === undefined) continue;
+            if (inShape === undefined) return pongMax;
             const outH =
               layer.op === "gapLinear" || layer.op === "gap"
                 ? 1
@@ -2091,19 +2170,15 @@ const acquireWebGpuBundle = (
               slotMaxFloats[layer.outputSlot] ?? 0,
               outFloats,
             );
-            if (layer.outputSlot === layer.inputSlot) {
-              pongMaxFloats = Math.max(
-                pongMaxFloats,
-                outFloats,
-                inShape.channels * inShape.height * inShape.width,
-              );
-            }
             simShapes[layer.outputSlot] = {
               channels: layer.outChannels,
               height: outH,
               width: outW,
             };
-          }
+            return layer.outputSlot === layer.inputSlot
+              ? Math.max(pongMax, outFloats, inShape.channels * inShape.height * inShape.width)
+              : pongMax;
+          }, slotMaxFloats[SLOT_MAIN] ?? 0);
 
           const slotBuffers: Array<WebGpuBuffer | undefined> = slotMaxFloats.map((floats) =>
             floats > 0 ? makeStorage(floats) : undefined,
@@ -2112,7 +2187,7 @@ const acquireWebGpuBundle = (
           if (inputBuffer === undefined) {
             return undefined;
           }
-          let pongBuffer = makeStorage(Math.max(1, pongMaxFloats));
+          const initialPongBuffer = makeStorage(Math.max(1, pongMaxFloats));
 
           const activeSlots: Array<PlannedGpuSlot | undefined> = Array.from(
             { length: numSlots },
@@ -2126,23 +2201,22 @@ const acquireWebGpuBundle = (
           };
 
           const dispatches: Array<CompiledGpuDispatch> = [];
-          let decodedGpuBuf: WebGpuBuffer | undefined;
-          let headDecodeUniformBuf: WebGpuBuffer | undefined;
-          let decodedGridH = 0;
-          let decodedGridW = 0;
 
-          for (const layer of model.layers) {
+          const planLayer = (
+            state: GpuPlannerState,
+            layer: ParsedSkvmLayer,
+          ): GpuPlannerState | undefined => {
             const slotIn = activeSlots[layer.inputSlot];
             if (slotIn === undefined || slotIn.channels !== layer.inChannels) {
               return undefined;
             }
 
             if (layer.op === "headDecode") {
-              decodedGridH = slotIn.height;
-              decodedGridW = slotIn.width;
+              const decodedGridH = slotIn.height;
+              const decodedGridW = slotIn.width;
               const decodedFloats = model.header.numClasses * decodedGridH * decodedGridW * 5;
-              decodedGpuBuf = makeStorage(decodedFloats);
-              headDecodeUniformBuf = makeUniform(
+              const decodedGpuBuf = makeStorage(decodedFloats);
+              const headDecodeUniformBuf = makeUniform(
                 packHeadDecodeUniforms(
                   decodedGridH,
                   decodedGridW,
@@ -2165,7 +2239,10 @@ const acquireWebGpuBundle = (
                 gy: ceilDivWorkgroup(decodedGridH, 8),
                 gz: model.header.numClasses,
               });
-              continue;
+              return {
+                ...state,
+                head: { decodedGpuBuf, headDecodeUniformBuf, decodedGridH, decodedGridW },
+              };
             }
 
             if (layer.op !== "dwconv3x3" && layer.op !== "pwconv1x1" && layer.op !== "gapLinear") {
@@ -2203,7 +2280,7 @@ const acquireWebGpuBundle = (
               return undefined;
             }
             const aliases = slotIn.buffer === targetSlotBuf;
-            const outBuf = aliases ? pongBuffer : targetSlotBuf;
+            const outBuf = aliases ? state.pongBuffer : targetSlotBuf;
 
             const { pipeline, uniformValues, gx, gy, gz } = Match.value(layer.op).pipe(
               Match.when("dwconv3x3", () => ({
@@ -2275,7 +2352,6 @@ const acquireWebGpuBundle = (
             dispatches.push({ pipeline, bindGroup, gx, gy, gz });
 
             if (aliases) {
-              pongBuffer = slotIn.buffer;
               slotBuffers[layer.outputSlot] = outBuf;
             }
             activeSlots[layer.outputSlot] = {
@@ -2284,16 +2360,19 @@ const acquireWebGpuBundle = (
               width: outW,
               buffer: outBuf,
             };
-          }
+            return aliases ? { ...state, pongBuffer: slotIn.buffer } : state;
+          };
 
+          const planned = model.layers.reduce<GpuPlannerState | undefined>(
+            (state, layer) => (state === undefined ? undefined : planLayer(state, layer)),
+            { pongBuffer: initialPongBuffer, head: undefined },
+          );
+          const head = planned?.head;
           const orientSlot = activeSlots[SLOT_ORIENT_OUT];
-          if (
-            decodedGpuBuf === undefined ||
-            headDecodeUniformBuf === undefined ||
-            orientSlot === undefined
-          ) {
+          if (head === undefined || orientSlot === undefined) {
             return undefined;
           }
+          const { decodedGpuBuf, headDecodeUniformBuf, decodedGridH, decodedGridW } = head;
 
           const decodedStaging = track(
             device.createBuffer({

@@ -3,6 +3,7 @@ import {
   Effect,
   Exit,
   FiberSet,
+  MutableRef,
   Option,
   Ref,
   Schema,
@@ -191,23 +192,31 @@ export const createPlacementController = Effect.fnUntraced(function* ({
             ? undefined
             : { box, x: width / (box.width * pointScale), y: height / (box.height * pointScale) };
         };
-        let drag:
-          | { pointer: number; x: number; y: number; rect: Rectangle; resize: boolean }
-          | undefined;
+        const dragRef = MutableRef.make<
+          | {
+              readonly pointer: number;
+              readonly x: number;
+              readonly y: number;
+              readonly rect: Rectangle;
+              readonly resize: boolean;
+            }
+          | undefined
+        >(undefined);
         overlay.onpointerdown = (event) => {
-          if (drag !== undefined || event.button !== 0) return;
+          if (MutableRef.get(dragRef) !== undefined || event.button !== 0) return;
           overlay.setPointerCapture(event.pointerId);
-          drag = {
+          MutableRef.set(dragRef, {
             pointer: event.pointerId,
             x: event.clientX,
             y: event.clientY,
             rect: visibleRect(),
             resize: resize !== undefined && event.target === resize,
-          };
+          });
           event.preventDefault();
           overlay.focus({ preventScroll: true });
         };
         overlay.onpointermove = (event) => {
+          const drag = MutableRef.get(dragRef);
           if (drag?.pointer !== event.pointerId) return;
           const scale = pointsPerPixel();
           if (scale === undefined) return;
@@ -224,7 +233,7 @@ export const createPlacementController = Effect.fnUntraced(function* ({
           ]);
         };
         overlay.onlostpointercapture = () => {
-          drag = undefined;
+          MutableRef.set(dragRef, undefined);
         };
         overlay.onkeydown = (event) => {
           if (event.altKey || event.ctrlKey || event.metaKey || !isArrowKey(event.key)) return;
@@ -234,24 +243,30 @@ export const createPlacementController = Effect.fnUntraced(function* ({
           const rect = visibleRect();
           moveTo(rect, rect[0] + stepX * step, rect[1] + stepY * step);
         };
-        let tap: { pointer: number; x: number; y: number } | undefined;
+        const tapRef = MutableRef.make<
+          { readonly pointer: number; readonly x: number; readonly y: number } | undefined
+        >(undefined);
         const tapStart = (event: PointerEvent) => {
-          tap =
+          MutableRef.set(
+            tapRef,
             event.isPrimary && event.button === 0 && !event.composedPath().includes(overlay)
               ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
-              : undefined;
+              : undefined,
+          );
         };
         const tapCancel = (event: PointerEvent) => {
-          if (tap?.pointer === event.pointerId) tap = undefined;
+          if (MutableRef.get(tapRef)?.pointer === event.pointerId)
+            MutableRef.set(tapRef, undefined);
         };
         const tapMove = (event: PointerEvent) => {
+          const tap = MutableRef.get(tapRef);
           if (tap?.pointer !== event.pointerId) return;
-          if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > tapSlop) tap = undefined;
+          if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > tapSlop)
+            MutableRef.set(tapRef, undefined);
         };
         const tapEnd = (event: PointerEvent) => {
-          const start = tap;
-          tap = undefined;
-          if (start?.pointer !== event.pointerId || drag !== undefined) return;
+          const start = MutableRef.getAndSet(tapRef, undefined);
+          if (start?.pointer !== event.pointerId || MutableRef.get(dragRef) !== undefined) return;
           if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > tapSlop) return;
           const scale = pointsPerPixel();
           if (scale === undefined) return;
