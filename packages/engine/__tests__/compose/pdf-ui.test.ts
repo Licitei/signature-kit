@@ -261,6 +261,26 @@ layer(testLayer)((it) => {
     }),
   );
 
+  it.effect(
+    "prints item codes and multiplies at unit precision before rounding currency totals",
+    () =>
+      Effect.gen(function* () {
+        const quote = {
+          items: [{ code: "K42", description: "Peça", quantity: 100, unitPrice: 1.23456 }],
+          unitPriceDigits: 4,
+        };
+        expect(proposalTotals(quote).total).toBe(123.46);
+        expect(proposalTotals({ ...quote, unitPriceDigits: 3 }).total).toBe(123.5);
+        expect(proposalTotals({ ...quote, unitPriceDigits: 2 }).total).toBe(123);
+        const Quote = view((h) => h.page.children(ProposalItems(h, quote)));
+        const pdf = yield* composeView(Quote, {});
+        const [page] = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
+        expect(page).toContain("K42");
+        expect(page).toContain("1,2346");
+        expect(page).toContain("123,46");
+      }),
+  );
+
   it("splits long item descriptions on word boundaries", () => {
     const words = Array.from({ length: 400 }, (_, index) => `termo${index}`).join(" ");
     const parts = descriptionFragments(words);

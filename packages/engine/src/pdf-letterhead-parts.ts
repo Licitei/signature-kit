@@ -51,10 +51,17 @@ export const ContactLines = <M>(h: H<M>, brand: Brand, style: Style = {}) =>
 export const Logo = <M>(
   h: H<M>,
   logo: BrandLogo,
-  maxWidth: number,
-  maxHeight: number,
+  width: number,
+  height: number,
   style: Style = {},
-) => h.image.src(logo.bytes).style({ ...fitLogo(logo, maxWidth, maxHeight), shrink: 0, ...style });
+) => {
+  const bounds = {
+    ...logo,
+    maxWidth: Math.min(logo.maxWidth ?? Infinity, width * 1.5),
+    maxHeight: Math.min(logo.maxHeight ?? Infinity, height * 1.5),
+  };
+  return h.image.src(logo.bytes).style({ ...fitLogo(bounds, width, height), shrink: 0, ...style });
+};
 
 export const Monogram = <M>(
   h: H<M>,

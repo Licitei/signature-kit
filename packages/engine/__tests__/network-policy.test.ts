@@ -5,9 +5,10 @@ import {
   NetworkPolicy,
   networkPolicyLayer,
 } from "@signature-kit/engine/evidence-fetcher";
-import { nodeNetworkPolicyLayer } from "@signature-kit/engine/node";
+import { nodeNetworkPolicyLayer, nodePinnedHttpClientLayer } from "@signature-kit/engine/node";
 import { Effect, Layer } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { ResourceLoader, httpResourceLoaderLayer } from "@signature-kit/engine/fonts";
 import { describe } from "vitest";
 import { checkUrl, isPrivateAddress, isPrivateHost } from "../dist/network-policy.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
@@ -59,6 +60,174 @@ describe("NetworkPolicy", () => {
     expect(blocked.filter((address) => !isPrivateHost(hostOf(address)))).toEqual([]);
     expect(allowed.filter((address) => isPrivateHost(hostOf(address)))).toEqual([]);
   });
+
+  it("rejects special-use networks and zone IDs in DNS and URL notation", () => {
+    const blocked = [
+      "100.64.0.0",
+      "100.127.255.255",
+      "192.0.0.0",
+      "192.0.0.255",
+      "198.18.0.0",
+      "198.19.255.255",
+      "224.0.0.0",
+      "239.255.255.255",
+      "240.0.0.0",
+      "255.255.255.255",
+      "64:ff9b::192.168.1.1",
+      "64:ff9b::ffff:ffff",
+      "64:ff9b:1:abcd::1",
+      "2002:808:808::",
+      "2001:0:1234::1",
+      "ff02::1",
+      "::ffff:127.0.0.1",
+      "::ffff:7f00:1",
+      "::ffff:10.0.0.1",
+      "::ffff:100.64.0.1",
+      "::ffff:c000:fe",
+      "::FFFF:C612:1",
+      "::ffff:240.0.0.1",
+    ];
+    for (const address of blocked) {
+      expect(isPrivateAddress(address), address).toBe(true);
+      const host = address.includes(":") ? `[${address}]` : address;
+      expect(isPrivateHost(new URL(`https://${host}/`).hostname), host).toBe(true);
+    }
+    for (const host of ["fe80::1%eth0", "[fe80::1%25eth0]", "2001:db8::1%eth0"])
+      expect(isPrivateHost(host), host).toBe(true);
+    for (const address of [
+      "100.63.255.255",
+      "100.128.0.0",
+      "192.0.1.1",
+      "198.17.255.255",
+      "198.20.0.0",
+      "223.255.255.255",
+      "::ffff:8.8.8.8",
+      "64:ff9b:2::1",
+      "64:ff9b:0:1::1",
+      "2001:1::1",
+      "2003::1",
+    ])
+      expect(isPrivateAddress(address), address).toBe(false);
+  });
+
+  it.live("fails closed for empty DNS answers and resolver errors", () =>
+    Effect.gen(function* () {
+      const policy = yield* NetworkPolicy;
+      expect(yield* Effect.flip(policy.resolveHost("x".repeat(256)))).toMatchObject({
+        code: "resolveFailed",
+      });
+      expect(
+        yield* Effect.flip(
+          checkUrl(
+            {
+              allowPrivateHosts: false,
+              resolveHost: () => Effect.succeed([]),
+            },
+            new URL("https://example.org/"),
+          ),
+        ),
+      ).toMatchObject({ code: "resolveFailed" });
+    }).pipe(Effect.provide(nodeNetworkPolicyLayer())),
+  );
+
+  it.live("blocks literal and socket-resolved loopback addresses before TCP connect", () =>
+    Effect.gen(function* () {
+      const server = yield* localHttpServer(async () => ({ status: 200, body: "forbidden" }));
+      let connections = 0;
+      server.server.on("connection", () => {
+        connections += 1;
+      });
+      const client = yield* HttpClient.HttpClient;
+      for (const host of ["127.0.0.1", "localhost", "[::ffff:7f00:1]"]) {
+        const url = `http://${host}:${new URL(server.baseUrl).port}/crl`;
+        expect(yield* Effect.flip(client.get(url))).toMatchObject({
+          reason: {
+            _tag: "TransportError",
+            cause: { _tag: "NetworkPolicyError", code: "blockedHost" },
+          },
+        });
+      }
+      expect(connections).toBe(0);
+      expect(server.requests).toEqual([]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(nodePinnedHttpClientLayer.pipe(Layer.provide(nodeNetworkPolicyLayer()))),
+    ),
+  );
+
+  it.live("preserves socket policy failures through evidence and asset loaders", () =>
+    Effect.gen(function* () {
+      const url = new URL("http://localhost:1/");
+      const evidence = yield* EvidenceFetcher;
+      const loader = yield* ResourceLoader;
+      expect(yield* Effect.flip(evidence.crl(url.href))).toMatchObject({
+        code: "blockedHost",
+        operation: "crl",
+      });
+      expect(yield* Effect.flip(loader.load(url))).toMatchObject({
+        code: "assetLoadFailed",
+        reason: expect.stringContaining("private"),
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.merge(evidenceFetcherHttpLayer, httpResourceLoaderLayer({ maxBytes: 10 })).pipe(
+          Layer.provide([
+            nodePinnedHttpClientLayer.pipe(Layer.provide(nodeNetworkPolicyLayer())),
+            networkPolicyLayer({ allowPrivateHosts: true }),
+          ]),
+        ),
+      ),
+    ),
+  );
+
+  it.live(
+    "preserves the host and bytes, refuses redirects and aborts stalled response bodies",
+    () =>
+      Effect.gen(function* () {
+        const closed = Promise.withResolvers<void>();
+        const server = yield* localHttpServer(async ({ pathname }) =>
+          pathname === "/redirect"
+            ? { status: 302, headers: { location: "/other" } }
+            : pathname === "/stall"
+              ? { status: 200, body: "first", keepOpen: true, onClose: closed.resolve }
+              : { status: 200, body: new Uint8Array([0x30, 0]) },
+        );
+        const host = `localhost:${new URL(server.baseUrl).port}`;
+        const url = `http://${host}`;
+        const evidence = yield* EvidenceFetcher;
+        const loader = yield* ResourceLoader;
+        const bytes = new Uint8Array([0x30, 0]);
+        expect(yield* evidence.ocsp(url + "/ocsp", bytes)).toEqual(bytes);
+        expect(server.requests[0]?.headers.host).toBe(host);
+        expect(Array.from(server.requests[0]?.bodyBytes ?? [])).toEqual([...bytes]);
+        expect(yield* loader.load(new URL(url + "/image"))).toEqual(bytes);
+        expect(yield* Effect.flip(evidence.crl(url + "/redirect"))).toMatchObject({
+          code: "status",
+          status: 302,
+        });
+        expect(yield* Effect.flip(evidence.crl(url + "/stall", 200))).toMatchObject({
+          code: "timeout",
+        });
+        yield* Effect.promise(() => closed.promise).pipe(Effect.timeout("2 seconds"));
+        expect(server.requests.map(({ pathname }) => pathname)).toEqual([
+          "/ocsp",
+          "/image",
+          "/redirect",
+          "/stall",
+        ]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.merge(evidenceFetcherHttpLayer, httpResourceLoaderLayer({ maxBytes: 10 })).pipe(
+            Layer.provide(
+              nodePinnedHttpClientLayer.pipe(
+                Layer.provideMerge(nodeNetworkPolicyLayer({ allowPrivateHosts: true })),
+              ),
+            ),
+          ),
+        ),
+      ),
+  );
 
   it.live("blocks private evidence hosts unless the caller opts in", () =>
     Effect.scoped(

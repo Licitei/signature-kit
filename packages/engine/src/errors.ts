@@ -3,7 +3,7 @@ import { CertificateError, CertificateErrorCodeSchema } from "./certificates/con
 import { ComposeError, ComposeErrorCode, composeErrorMessages } from "./composition/config.js";
 import { LocalErrorCode, localErrorMessages } from "./contracts/signing.js";
 import { EvidenceFetchCode, evidenceFetchErrorMessages } from "./validation/config.js";
-import { VisionErrorCodeSchema, visionErrorMessages } from "./vision.js";
+import { VisionErrorCodeSchema, visionErrorMessages } from "./vision-errors.js";
 import {
   ValidationErrorCode,
   ValidationLocale,
@@ -133,7 +133,16 @@ const certificateMessages = (locale: SignatureKitErrorLocale) => ({
   ...pickLocal(locale, CertificateLocalCode.literals),
 });
 
-const familyMessages = (locale: SignatureKitErrorLocale) => ({
+type FamilyMessages = {
+  readonly CertificateError: Record<CertificateErrorFamilyCode, string>;
+  readonly PdfError: Record<PdfErrorCode, string>;
+  readonly SigningError: Record<SigningErrorCode, string>;
+  readonly ComposeError: Record<ComposeErrorCode, string>;
+  readonly ParserError: Record<ParserErrorCode, string>;
+  readonly RuntimeError: Record<RuntimeErrorCode, string>;
+};
+
+const familyMessages = (locale: SignatureKitErrorLocale): FamilyMessages => ({
   CertificateError: certificateMessages(locale),
   PdfError: { ...pdfCoreErrorMessages[locale], ...pickLocal(locale, PdfLocalCode.literals) },
   SigningError: {
@@ -149,20 +158,10 @@ const familyMessages = (locale: SignatureKitErrorLocale) => ({
   },
 });
 
-export const signatureKitErrorMessages = {
+export const signatureKitErrorMessages: Record<SignatureKitErrorLocale, FamilyMessages> = {
   "pt-BR": familyMessages("pt-BR"),
   "en-US": familyMessages("en-US"),
-} satisfies Record<
-  SignatureKitErrorLocale,
-  {
-    readonly CertificateError: Record<CertificateErrorFamilyCode, string>;
-    readonly PdfError: Record<PdfErrorCode, string>;
-    readonly SigningError: Record<SigningErrorCode, string>;
-    readonly ComposeError: Record<ComposeErrorCode, string>;
-    readonly ParserError: Record<ParserErrorCode, string>;
-    readonly RuntimeError: Record<RuntimeErrorCode, string>;
-  }
->;
+};
 
 export class PdfError extends Schema.TaggedError<PdfError, { readonly brand: unique symbol }>()(
   "PdfError",

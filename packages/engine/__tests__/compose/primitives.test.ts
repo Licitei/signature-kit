@@ -188,6 +188,30 @@ describe("document blocks", () => {
     });
   });
 
+  it("keeps the custom signature field, rule and extra lines aligned in both APIs", async () => {
+    const props = {
+      anchor: "recipient",
+      name: "Ana",
+      field: true,
+      size: { width: 168, height: 62 },
+      lines: ["Registro 12", "Filial Sul"],
+    };
+    const block = SignatureBlock(props);
+    expect(block).toMatchObject({
+      children: [
+        { kind: "anchor", field: true, style: props.size },
+        { kind: "shape", style: { width: 168 } },
+        { runs: ["Ana"], style: { width: 168 } },
+        { runs: ["Registro 12"], style: { width: 168 } },
+        { runs: ["Filial Sul"], style: { width: 168 } },
+      ],
+    });
+    const viewed = await runtime.runPromise(
+      renderView((h) => h.document(h.page.children(SignatureBlockView(h, props)))),
+    );
+    expect(viewed.pages[0]?.body).toMatchObject({ children: [block] });
+  });
+
   it("lays out Facts in stacked and inline modes with hints and style overrides", async () => {
     const facts = [
       { label: "Órgão", value: "Secretaria" },

@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Option, Result, Schema, SchemaIssue, Stream } f
 import type { Scope } from "effect";
 import { Base64 } from "effect/encoding";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { checkUrl, currentNetworkPolicy } from "../network-policy.js";
+import { checkUrl, currentNetworkPolicy, NetworkPolicyError } from "../network-policy.js";
 import { ComposeError } from "./config.js";
 
 export type ByteSource = Uint8Array | Blob | string | URL | (() => Promise<Uint8Array>);
@@ -17,6 +17,13 @@ const failed = (reason: string, status?: number) =>
     reason,
     ...(status === undefined ? {} : { status }),
   });
+
+const networkFailure = ({ code }: NetworkPolicyError) =>
+  failed(
+    code === "blockedHost"
+      ? "Asset URLs must not target private or loopback hosts"
+      : "Asset host could not be resolved",
+  );
 
 export type ResourceLoaderService = {
   readonly load: (url: URL) => Effect.Effect<Uint8Array, ComposeError>;
@@ -45,15 +52,7 @@ export const httpResourceLoaderLayer = (options: HttpResourceLoaderOptions) =>
           return yield* failed(`Asset URLs must use http or https, not ${url.protocol}`);
         if (url.username !== "" || url.password !== "")
           return yield* failed("Asset URLs must not carry credentials");
-        yield* checkUrl(policy, url).pipe(
-          Effect.mapError(({ code }) =>
-            failed(
-              code === "blockedHost"
-                ? "Asset URLs must not target private or loopback hosts"
-                : "Asset host could not be resolved",
-            ),
-          ),
-        );
+        yield* checkUrl(policy, url).pipe(Effect.mapError(networkFailure));
         const response = yield* client.get(url).pipe(
           Effect.updateContext((context: Context.Context<Scope.Scope>) =>
             Context.add(context, FetchHttpClient.RequestInit, {
@@ -62,7 +61,9 @@ export const httpResourceLoaderLayer = (options: HttpResourceLoaderOptions) =>
             }),
           ),
           Effect.mapError(({ reason }) =>
-            failed(`Asset request to ${url.protocol} failed with ${reason._tag}`),
+            reason._tag === "TransportError" && Schema.is(NetworkPolicyError)(reason.cause)
+              ? networkFailure(reason.cause)
+              : failed(`Asset request to ${url.protocol} failed with ${reason._tag}`),
           ),
         );
         if (response.status < 200 || response.status >= 300)

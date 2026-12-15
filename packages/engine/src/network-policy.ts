@@ -40,33 +40,42 @@ const ipv4Octets = (host: string): ReadonlyArray<number> | undefined => {
   return octets.every((octet) => octet <= 255) ? octets : undefined;
 };
 
-const privateIpv4 = ([first = 0, second = 0]: ReadonlyArray<number>): boolean =>
+const privateIpv4 = ([first = 0, second = 0, third = 0]: ReadonlyArray<number>): boolean =>
   first === 0 ||
   first === 10 ||
+  (first === 100 && second >= 64 && second <= 127) ||
   first === 127 ||
   (first === 169 && second === 254) ||
   (first === 172 && second >= 16 && second <= 31) ||
-  (first === 192 && second === 168);
+  (first === 192 && second === 0 && third === 0) ||
+  (first === 192 && second === 168) ||
+  (first === 198 && (second === 18 || second === 19)) ||
+  first >= 224;
 
 const ipv6Hextets = (host: string): ReadonlyArray<number> | undefined => {
-  const halves = host.split("::");
-  if (halves.length > 2) return undefined;
-  const group = (part: string) => (part === "" ? [] : part.split(":"));
-  const head = group(halves[0] ?? "");
-  const tail = group(halves[1] ?? "");
-  const words = [...head, ...tail];
-  if (words.some((word) => !/^[0-9a-f]{1,4}$/.test(word))) return undefined;
-  const missing = 8 - words.length;
-  if (halves.length === 1 ? missing !== 0 : missing < 1) return undefined;
-  return [
-    ...head.map((word) => Number.parseInt(word, 16)),
-    ...Array.from({ length: halves.length === 1 ? 0 : missing }, () => 0),
-    ...tail.map((word) => Number.parseInt(word, 16)),
-  ];
+  const literal = host.startsWith("[") ? host : `[${host}]`;
+  const url = `http://${literal}/`;
+  if (!URL.canParse(url)) return undefined;
+  const normalized = new URL(url).hostname.slice(1, -1);
+  const [head = "", tail = ""] = normalized.split("::");
+  const words = (part: string) =>
+    part === "" ? [] : part.split(":").map((word) => Number.parseInt(word, 16));
+  const left = words(head);
+  const right = words(tail);
+  return [...left, ...Array.from({ length: 8 - left.length - right.length }, () => 0), ...right];
 };
 
 const privateIpv6 = (hextets: ReadonlyArray<number>): boolean => {
-  const [first = 0] = hextets;
+  const [first = 0, second, third] = hextets;
+  if (
+    (first === 0x64 &&
+      second === 0xff9b &&
+      (third === 1 || hextets.slice(2, 6).every((word) => word === 0))) ||
+    first === 0x2002 ||
+    (first === 0x2001 && second === 0) ||
+    (first & 0xff00) === 0xff00
+  )
+    return true;
   const prefixZero = hextets.slice(0, 5).every((word) => word === 0);
   const low = hextets.slice(6);
   if (prefixZero && hextets[5] === 0xffff) {
@@ -81,8 +90,9 @@ const privateIpv6 = (hextets: ReadonlyArray<number>): boolean => {
 export const isPrivateHost = (hostname: string): boolean => {
   const host = hostname.toLowerCase().replace(/\.$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (host.startsWith("[") && host.endsWith("]")) {
-    const hextets = ipv6Hextets(host.slice(1, -1));
+  if (host.includes("%")) return true;
+  if (host.includes(":") || host.startsWith("[")) {
+    const hextets = ipv6Hextets(host);
     return hextets === undefined || privateIpv6(hextets);
   }
   const octets = ipv4Octets(host);
@@ -92,10 +102,9 @@ export const isPrivateHost = (hostname: string): boolean => {
 export const permitsHost = (policy: NetworkPolicy["Service"], url: URL) =>
   policy.allowPrivateHosts || !isPrivateHost(url.hostname);
 
-export const isPrivateAddress = (address: string): boolean =>
-  isPrivateHost(address.includes(":") ? `[${address.toLowerCase()}]` : address);
+export const isPrivateAddress = isPrivateHost;
 
-const isAddressLiteral = (hostname: string) =>
+export const isAddressLiteral = (hostname: string) =>
   hostname.startsWith("[") || ipv4Octets(hostname) !== undefined;
 
 export const checkUrl = (
@@ -105,10 +114,12 @@ export const checkUrl = (
   if (policy.allowPrivateHosts) return Effect.void;
   if (isPrivateHost(url.hostname))
     return Effect.fail(new NetworkPolicyError({ code: "blockedHost" }));
-  if (isAddressLiteral(url.hostname)) return Effect.void;
+  if (isAddressLiteral(url.hostname) || policy.resolveHost === unresolved) return Effect.void;
   return Effect.flatMap(policy.resolveHost(url.hostname), (addresses) =>
-    addresses.some(isPrivateAddress)
-      ? Effect.fail(new NetworkPolicyError({ code: "blockedHost" }))
-      : Effect.void,
+    addresses.length === 0
+      ? Effect.fail(new NetworkPolicyError({ code: "resolveFailed" }))
+      : addresses.some(isPrivateAddress)
+        ? Effect.fail(new NetworkPolicyError({ code: "blockedHost" }))
+        : Effect.void,
   );
 };
