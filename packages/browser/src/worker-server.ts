@@ -4,6 +4,7 @@ import {
   Effect,
   Layer,
   Order,
+  Ref,
   ScopedCache,
   Stream,
   TxPriorityQueue,
@@ -54,7 +55,7 @@ import type { DisplayListImageCache } from "./canvas.js";
 import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { StampResolver } from "@signature-kit/engine/batches";
-import { FontLibrary } from "@signature-kit/engine/fonts";
+import { extendFontLibrary, FontLibrary } from "@signature-kit/engine/fonts";
 import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
 import { localWorkerRuntime } from "./local-worker-runtime.js";
 import type { LocalWorkerOptions } from "./local-worker-runtime.js";
@@ -105,6 +106,16 @@ const composeInput = Effect.fn(function* (
   return yield* composeDocument(document, settings);
 });
 
+class RegisteredFonts extends Context.Service<
+  RegisteredFonts,
+  Ref.Ref<ReadonlyMap<string, RegisteredFont>>
+>()("@signature-kit/browser/RegisteredFonts") {}
+
+const registeredFontsLayer = Layer.effect(
+  RegisteredFonts,
+  Ref.make<ReadonlyMap<string, RegisteredFont>>(new Map()),
+);
+
 const stampResolverLayer = Layer.effect(
   StampResolver,
   Effect.gen(function* () {
@@ -112,15 +123,17 @@ const stampResolverLayer = Layer.effect(
     const signatures = yield* PdfSignatures;
     const runtime = yield* ComposeRuntime;
     const fonts = yield* FontLibrary;
+    const registered = yield* RegisteredFonts;
     return StampResolver.of(
       Effect.fn(function* (revision, options, facts) {
         const core = yield* load.pipe(
           Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
         );
+        const custom = Array.from((yield* Ref.get(registered)).values());
         return yield* resolveStampOptions(signatures, revision, options, facts).pipe(
           Effect.provideService(PdfCore, core),
           Effect.provideService(ComposeRuntime, runtime),
-          Effect.provideService(FontLibrary, fonts),
+          Effect.provideService(FontLibrary, extendFontLibrary(fonts, custom)),
         );
       }),
     );
@@ -180,9 +193,10 @@ const viewerHandlers = Effect.gen(function* () {
       Effect.map((context) => Context.get(context, Parsers)),
     ),
   );
-  let registered = new Map<string, RegisteredFont>();
+  const registered = yield* RegisteredFonts;
   const openComposed = (input: PdfComposeDocumentInput) =>
-    composeInput(input, registered).pipe(
+    Ref.get(registered).pipe(
+      Effect.flatMap((faces) => composeInput(input, faces)),
       Effect.mapError(
         ({ code, reason }) =>
           new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason }),
@@ -234,11 +248,11 @@ const viewerHandlers = Effect.gen(function* () {
     PdfDecrypt: pdf.decrypt,
     PdfOptimizeToTarget: pdf.optimizeToTarget,
     RegisterFonts: Effect.fn(function* ({ fonts }) {
-      const next = new Map(registered);
+      const next = new Map(yield* Ref.get(registered));
       for (const font of fonts) next.set(fontKey(font), font);
       if (next.size > 60)
         return yield* new LocalError({ code: "pdfComposeFailed", composeCode: "invalidFont" });
-      registered = next;
+      yield* Ref.set(registered, next);
     }),
     PdfComposeDocument: openComposed,
     PdfValidationReport: ({ report, options }) =>
@@ -376,7 +390,10 @@ export const localWorker = (options: LocalWorkerOptions = {}) =>
     ),
     options,
     workerModuleLoaderLayer,
-    Layer.merge(documentImageCachesLayer, stampResolverLayer),
+    Layer.merge(
+      documentImageCachesLayer,
+      Layer.provideMerge(stampResolverLayer, registeredFontsLayer),
+    ),
     ToolMethod.literals,
     composeBrowserLayer,
   );

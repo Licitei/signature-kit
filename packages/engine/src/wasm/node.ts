@@ -114,6 +114,7 @@ export const nodeParsersLayer = parsersFileLayer.pipe(Layer.provide(nodeFileSyst
 export const nodeComposeLayer = composeFileLayer.pipe(
   Layer.provide([nodeFileSystemLayer, Digest.layerWebCrypto]),
 );
+export { extendFontLibrary, withRegisteredFonts } from "../fonts.js";
 export const nodeFontLibraryLayer = fontLibraryFileLayer.pipe(Layer.provide(nodeFileSystemLayer));
 export const nodeCodecsLayer = codecsFileLayer.pipe(Layer.provide(nodeFileSystemLayer));
 export const nodePdfCoreLayer = pdfCoreFileLayer.pipe(Layer.provide(nodeFileSystemLayer));

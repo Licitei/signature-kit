@@ -327,6 +327,7 @@ const supervise = Effect.fn(function* (
   createWorker: () => Worker,
   options: LocalClientOptions,
   tools: boolean,
+  onAcquire?: (rpc: Rpc) => Effect.Effect<void, LocalError>,
 ) {
   const scope = yield* Effect.scope;
   const duration = (kind: OperationClass) =>
@@ -395,6 +396,16 @@ const supervise = Effect.fn(function* (
     );
     if (hello.version !== PROTOCOL_VERSION)
       return yield* new LocalError({ code: "protocolMismatch" });
+    if (onAcquire !== undefined) {
+      yield* onAcquire(rpc).pipe(
+        Effect.raceFirst(Deferred.await(dead)),
+        Effect.timeoutOrElse({
+          duration: duration("control"),
+          orElse: () => Effect.fail(timeout("control")),
+        }),
+        Effect.tapError(() => Effect.sync(() => notify("worker.crashed"))),
+      );
+    }
     yield* Ref.set(current, hello.instanceId);
     if (yield* Ref.getAndSet(recovering, false)) notify("worker.respawned");
     notify("worker.ready");
@@ -517,10 +528,32 @@ export const localClientLayer = (
   Layer.effect(
     LocalClient,
     Effect.gen(function* () {
+      const fontKey = ({ family, weight, style }: RegisteredFont) =>
+        JSON.stringify([family, weight, style]);
+      const registeredFonts = yield* Ref.make<ReadonlyMap<string, RegisteredFont>>(new Map());
+      const sendFonts = (rpc: Rpc, fonts: readonly RegisteredFont[], clone: boolean) =>
+        rpc
+          .RegisterFonts({
+            fonts: fonts.map((font) => ({
+              ...font,
+              bytes:
+                clone ||
+                fonts.some((other) => other !== font && other.bytes.buffer === font.bytes.buffer)
+                  ? new Uint8Array(font.bytes)
+                  : transferBytes(font.bytes),
+            })),
+          })
+          .pipe(Effect.mapError(rpcUnavailable));
       const tools = yield* supervise(
         typeof createWorker === "function" ? createWorker : createWorker.createToolsWorker,
         options,
         true,
+        (rpc) =>
+          Ref.get(registeredFonts).pipe(
+            Effect.flatMap((saved) =>
+              saved.size === 0 ? Effect.void : sendFonts(rpc, Array.from(saved.values()), true),
+            ),
+          ),
       );
       const signer =
         typeof createWorker === "function"
@@ -711,18 +744,18 @@ export const localClientLayer = (
         offscreenCanvas,
         onlineValidation,
         registerFonts: (fonts) =>
-          tool("PdfComposeDocument", (rpc) =>
-            rpc.RegisterFonts({
-              fonts: fonts.map((font) => ({
-                ...font,
-                bytes: fonts.some(
-                  (other) => other !== font && other.bytes.buffer === font.bytes.buffer,
-                )
-                  ? new Uint8Array(font.bytes)
-                  : transferBytes(font.bytes),
-              })),
-            }),
-          ),
+          Effect.suspend(() => {
+            const backup = fonts.map((font) => ({ ...font, bytes: new Uint8Array(font.bytes) }));
+            return tool("PdfComposeDocument", (rpc) => sendFonts(rpc, fonts, false)).pipe(
+              Effect.tap(() =>
+                Ref.update(registeredFonts, (saved) => {
+                  const next = new Map(saved);
+                  for (const font of backup) next.set(fontKey(font), font);
+                  return next;
+                }),
+              ),
+            );
+          }),
         composeDocument: (input) =>
           observe(
             tool("PdfComposeDocument", (rpc) => rpc.PdfComposeDocument(input)),

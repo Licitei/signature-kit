@@ -1,12 +1,19 @@
 import { readFile } from "node:fs/promises";
-import { Effect, Exit, Layer, ManagedRuntime, Schema } from "effect";
+import { Effect, Exit, Layer, ManagedRuntime, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { afterAll, describe, expect, it } from "vitest";
 import { validateDocument } from "../dist/document-validation.js";
 import { Documents, PdfEngine } from "../dist/engine.js";
+import { withA1 } from "../dist/pdf-signatures.js";
+import { stampConfig } from "../dist/stamp.js";
 import { PdfFitOptionsSchema } from "../dist/rpc.js";
 import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../dist/evidence-fetcher.js";
-import { nodePdfEngineLayer, nodeValidationLayer } from "../dist/wasm/node.js";
+import {
+  nodePdfEngineLayer,
+  nodePdfSigningLayer,
+  nodeValidationLayer,
+  withRegisteredFonts,
+} from "../dist/wasm/node.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 
 const fixture = (path: string) =>
@@ -108,5 +115,32 @@ describe("nodeValidationLayer", () => {
         }),
       ),
     );
+  });
+
+  it("signs PDFs with a custom stamp fontFamily via withRegisteredFonts in Node", async () => {
+    const [pdf, pfx, fontBytes] = await Promise.all([
+      fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
+      fixture("tooling/testing/fixtures/cosign/ecpf.p12"),
+      fixture("packages/engine/assets/fonts/IBMPlexSans-Regular.ttf"),
+    ]);
+    const customLayer = Layer.provideMerge(
+      withRegisteredFonts([
+        { family: "BrandCustom", weight: 400, style: "normal", bytes: fontBytes },
+        { family: "BrandCustom", weight: 700, style: "normal", bytes: fontBytes },
+      ]),
+      nodePdfSigningLayer,
+    );
+    await using runtime = ManagedRuntime.make(customLayer);
+    const signed = await runtime.runPromise(
+      withA1({ pfx: Redacted.make(pfx), password: Redacted.make("changeit") }, (signer) =>
+        signer.signPdf({
+          pdf,
+          field: { kind: "lastPage", size: { width: 220, height: 70 } },
+          stamp: { ...stampConfig("classic"), fontFamily: "BrandCustom" },
+        }),
+      ),
+    );
+    expect(signed.pdf.byteLength).toBeGreaterThan(pdf.byteLength);
+    expect(signed.receipt.fieldName).toBeDefined();
   });
 });

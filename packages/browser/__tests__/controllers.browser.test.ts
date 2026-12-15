@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
-import { Effect, ManagedRuntime, Stream } from "effect";
+import { Effect, ManagedRuntime, Redacted, Stream } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
+import { stampConfig } from "@signature-kit/engine/stamp";
 import {
   createAnonymousPostHogSink,
   createSignatureKit,
@@ -17,6 +18,7 @@ import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
 import { renderThumbnail } from "../src/thumbnails.js";
 import lockedUrl from "./locked.pdf?url";
 import fontUrl from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url";
+import pfxUrl from "../../../tooling/testing/fixtures/cosign/ecpf.p12?url&inline";
 
 const worker = () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 
@@ -287,4 +289,40 @@ it("registers font aliases that share one backing buffer without detaching it", 
   expect(bounds(one ?? expect.fail("missing pdf"))).toEqual(
     bounds(two ?? expect.fail("missing pdf")),
   );
+});
+
+it("signs PDFs with a custom registered stamp fontFamily across the two-worker kit", async () => {
+  const twoWorkers = {
+    createToolsWorker: () =>
+      new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" }),
+    createSignerWorker: () =>
+      new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" }),
+  };
+  await using kit = createSignatureKit({ workers: twoWorkers });
+  const [fontBytes, pfx] = await Promise.all([
+    fetch(fontUrl).then((response) =>
+      response.arrayBuffer().then((buffer) => new Uint8Array(buffer)),
+    ),
+    fetch(pfxUrl).then((response) =>
+      response.arrayBuffer().then((buffer) => new Uint8Array(buffer)),
+    ),
+  ]);
+  await kit.documents.registerFonts([
+    { family: "BrandCustom", weight: 400, style: "normal", bytes: fontBytes },
+    { family: "BrandCustom", weight: 700, style: "normal", bytes: fontBytes },
+  ]);
+  const pdf = await kit.documents.compose({
+    document: Document(Page([Text("Contrato")])),
+    options: { theme: { fontFamily: "BrandCustom" } },
+  });
+  const signed = await kit.signer.signPdf(
+    { pfx: Redacted.make(pfx), password: Redacted.make("changeit") },
+    {
+      pdf,
+      field: { kind: "lastPage", size: { width: 220, height: 70 } },
+      stamp: { ...stampConfig("classic"), fontFamily: "BrandCustom" },
+    },
+  );
+  expect(signed.pdf.byteLength).toBeGreaterThan(pdf.byteLength);
+  expect(signed.receipt.fieldName).toBeDefined();
 });
