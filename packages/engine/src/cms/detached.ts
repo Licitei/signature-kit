@@ -1,8 +1,9 @@
-import { Effect, Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { KeyFormat, Signature } from "effect/crypto";
 import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { CodecsService } from "../wasm/codecs.js";
+import type { PdfCoreError } from "../wasm/config.js";
 import {
   CmsError,
   CmsErrorCodeValue,
@@ -161,7 +162,9 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
             return Effect.succeed(cms);
           }),
         ),
-      verify: Effect.fnUntraced(function* (cms: Uint8Array): Effect.fn.Return<boolean, CmsError> {
+      verify: Effect.fnUntraced(function* (
+        cms: Uint8Array,
+      ): Effect.fn.Return<boolean, CmsError | PdfCoreError> {
         if (!isEcdsa) {
           if (
             cms.length < template.length ||
@@ -183,18 +186,19 @@ export const makeDetachedSigner = Effect.fn(CmsOperationValue.parse)(function* (
             ),
           );
         }
-        const unpadded = yield* codecs.unpad(cms, CmsOperationValue.verify).pipe(Effect.option);
-        if (Option.isNone(unpadded)) return false;
+        const unpadded = yield* codecs
+          .unpad(cms, CmsOperationValue.verify)
+          .pipe(Effect.catchTag("CmsError", () => Effect.succeed(undefined)));
+        if (unpadded === undefined) return false;
         const report = yield* codecs
-          .signedData({ cms: unpadded.value, at: new Date(0) }, CmsOperationValue.verify)
-          .pipe(Effect.option);
-        if (Option.isNone(report)) return false;
-        const signerReport = report.value.signer;
+          .signedData({ cms: unpadded, at: new Date(0) }, CmsOperationValue.verify)
+          .pipe(Effect.catchTag("CmsError", () => Effect.succeed(undefined)));
+        const signerReport = report?.signer;
         if (signerReport === undefined || signerReport.check === undefined) return false;
         const expected = yield* codecs
           .cmsFinish(template, signerReport.signature, CmsOperationValue.verify)
-          .pipe(Effect.option);
-        if (Option.isNone(expected) || !bytesEqual(expected.value, unpadded.value)) return false;
+          .pipe(Effect.catchTag("CmsError", () => Effect.succeed(undefined)));
+        if (expected === undefined || !bytesEqual(expected, unpadded)) return false;
         return yield* signatureService
           .verify(key, signerReport.check.signature, signedAttributes)
           .pipe(

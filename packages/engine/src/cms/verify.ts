@@ -1,12 +1,13 @@
 import { Clock, Effect, Match, Schema } from "effect";
 import { Digest, Signature } from "effect/crypto";
+import type { CryptoError } from "effect/crypto";
 import { A1Hash } from "../a1-certificate.js";
 import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import { evaluateRevocation } from "../validation/revocation.js";
 import { Codecs, verifySignatureCheck } from "../wasm/codecs.js";
-import type { CodecsService, SignerReport } from "../wasm/codecs.js";
+import type { CodecsService, SignatureCheck, SignerReport } from "../wasm/codecs.js";
 import {
   VerifyDetachedSignedDataEvidenceInputSchema,
   CmsError,
@@ -55,6 +56,22 @@ const contentDigest = (
       );
 };
 
+const unverifiable = (error: CryptoError.CryptoError) =>
+  new CmsError({
+    code:
+      error.reason._tag === "Unsupported"
+        ? CmsErrorCodeValue.unsupportedAlgorithm
+        : CmsErrorCodeValue.verifyError,
+    reason: `The CMS signature could not be verified: ${error.message}`,
+    operation: CmsOperationValue.verify,
+  });
+
+const verifyCheck = (
+  signature: Signature.Signature["Service"],
+  check: SignatureCheck,
+  data?: Uint8Array,
+) => verifySignatureCheck(signature, check, data).pipe(Effect.mapError(unverifiable));
+
 export type SignatureOutcome = "valid" | "digestMismatch" | "signatureMismatch";
 const rejected: SignatureOutcome = "signatureMismatch";
 
@@ -68,16 +85,23 @@ const signatureOutcome = Effect.fnUntraced(function* (
   if (check === undefined) return "signatureMismatch";
   if (signer.ess === "unbound") return "signatureMismatch";
   if (signer.signedAttributes === undefined) {
-    return (yield* verifySignatureCheck(signature, check, detached?.bytes() ?? content))
+    return (yield* verifyCheck(signature, check, detached?.bytes() ?? content))
       ? "valid"
       : "signatureMismatch";
   }
   const expected = signer.messageDigest;
   const hash = signer.digest;
-  if (expected === undefined || hash === undefined) return "digestMismatch";
+  if (expected === undefined) return "digestMismatch";
+  if (hash === undefined) {
+    return yield* new CmsError({
+      code: CmsErrorCodeValue.unsupportedAlgorithm,
+      reason: "The CMS message digest algorithm is not supported.",
+      operation: CmsOperationValue.verify,
+    });
+  }
   const actual = yield* contentDigest(digest, hash, content, detached);
   if (!bytesEqual(actual, expected)) return "digestMismatch";
-  return (yield* verifySignatureCheck(signature, check)) ? "valid" : "signatureMismatch";
+  return (yield* verifyCheck(signature, check)) ? "valid" : "signatureMismatch";
 });
 
 const LinkStatus = Schema.Literals(["good", "revoked", "failed", "none"]);
@@ -186,9 +210,7 @@ export const verifySignedData = Effect.fn(CmsOperationValue.verify)(function* (
     signer.ess !== "unbound" &&
     path.kind === "valid" &&
     signer.certificate !== undefined &&
-    (yield* Effect.forEach(path.checks, (check) => verifySignatureCheck(signature, check))).every(
-      Boolean,
-    );
+    (yield* Effect.forEach(path.checks, (check) => verifyCheck(signature, check))).every(Boolean);
   const revocation = { ocsp: [...report.revocation.ocsp], crls: [...report.revocation.crls] };
   const linkStatuses =
     checkRevocation && chainValid && path.kind === "valid"

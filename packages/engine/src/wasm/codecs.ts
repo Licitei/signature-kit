@@ -1,5 +1,5 @@
 import { Context, Duration, Effect, Exit, Layer, Match, Option, Redacted, Schema } from "effect";
-import { KeyFormat, Signature } from "effect/crypto";
+import { CryptoError as EffectCryptoError, KeyFormat, Signature } from "effect/crypto";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import {
   CertificateError,
@@ -927,13 +927,23 @@ export const codecsLayer = (
   load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
 ): Layer.Layer<Codecs> => Layer.effect(Codecs, makeCodecs(load));
 
+const unsupportedKey = (description: string) =>
+  Effect.fail(
+    new EffectCryptoError.CryptoError({
+      module: "Signature",
+      method: "verify",
+      reason: new EffectCryptoError.Unsupported({ description }),
+    }),
+  );
+
 const verifyWith = (
   signature: Signature.Signature["Service"],
   check: SignatureCheck,
   data: Uint8Array,
-) => {
+): Effect.Effect<boolean, EffectCryptoError.CryptoError> => {
+  if (check.scheme === "unsupported") return Effect.succeed(false);
   const hash = check.hash;
-  if (hash === undefined) return Effect.succeed(false);
+  if (hash === undefined) return unsupportedKey("The signature hash algorithm is not supported.");
   const algorithm = digestAlgorithm(hash);
   return Match.value(check.scheme).pipe(
     Match.when("rsaPkcs1", () =>
@@ -959,12 +969,11 @@ const verifyWith = (
         check.parameter - 1
       ];
       return curve === undefined
-        ? Effect.succeed(false)
+        ? unsupportedKey("The ECDSA curve is not supported.")
         : KeyFormat.decodePublic(KeyFormat.spki, { ...curve, hash: algorithm }, check.spki).pipe(
             Effect.flatMap((key) => signature.verify(key, check.signature, data)),
           );
     }),
-    Match.when("unsupported", () => Effect.succeed(false)),
     Match.exhaustive,
   );
 };
@@ -973,7 +982,5 @@ export const verifySignatureCheck = (
   signature: Signature.Signature["Service"],
   check: SignatureCheck,
   data: Uint8Array | undefined = check.data,
-): Effect.Effect<boolean> =>
-  data === undefined
-    ? Effect.succeed(false)
-    : verifyWith(signature, check, data).pipe(Effect.orElseSucceed(() => false));
+): Effect.Effect<boolean, EffectCryptoError.CryptoError> =>
+  data === undefined ? Effect.succeed(false) : verifyWith(signature, check, data);

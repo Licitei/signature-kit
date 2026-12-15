@@ -5,7 +5,7 @@ import { Digest, KeyFormat, Signature, WebCrypto } from "effect/crypto";
 import {
   a1Profile,
   a1SessionCertificate,
-  parseA1Pkcs12,
+  openA1Pkcs12,
   validateA1Validity,
 } from "./a1-certificate.js";
 import { digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
@@ -142,20 +142,16 @@ export const openA1RawSigner = ({
   readonly password: Redacted.Redacted<string>;
   readonly hashes?: readonly RawA1Hash[];
 }) =>
-  Effect.uninterruptibleMask((restore) =>
-    Effect.gen(function* () {
-      yield* workerOnly;
-      const codecs = yield* Codecs;
-      const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
-        new Uint8Array(pfx),
-        password,
-        codecs,
-      );
-      return yield* restore(openSigner(certificate, chain, privateKey, hashes)).pipe(
-        Effect.ensuring(Effect.sync(() => privateKey.fill(0))),
-      );
-    }),
-  );
+  Effect.gen(function* () {
+    yield* workerOnly;
+    const codecs = yield* Codecs;
+    return yield* openA1Pkcs12(
+      new Uint8Array(pfx),
+      password,
+      codecs,
+      ({ certificate, chain, privateKey }) => openSigner(certificate, chain, privateKey, hashes),
+    );
+  });
 
 export { a1Details } from "./a1-certificate.js";
 
@@ -172,12 +168,12 @@ export const readA1Certificate = Effect.fn("a1.readCertificate")(
     yield* workerOnly;
     const codecs = yield* Codecs;
     const digest = yield* Digest.Digest;
-    const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
+    const { certificate, chain } = yield* openA1Pkcs12(
       new Uint8Array(pfx),
       password,
       codecs,
+      Effect.succeed,
     );
-    privateKey.fill(0);
     const profile = yield* a1Profile(certificate, digest, codecs);
     if (validateValidity === true) yield* validateA1Validity(profile);
     return {

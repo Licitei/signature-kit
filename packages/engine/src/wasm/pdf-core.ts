@@ -1591,23 +1591,24 @@ export const makePdfCore = (
         core.pdf_core_decrypt,
         "The PDF core does not include PDF decryption.",
       );
-      const passwordBytes = utf8Encoder.encode(Redacted.value(password));
-      return yield* Effect.scoped(
-        Effect.gen(function* () {
-          const input = yield* copyIn(operation, pdf);
-          const passInput = yield* copyIn(operation, passwordBytes);
-          const block = yield* resultBlock(operation, () =>
-            entry(input.pointer, input.length, passInput.pointer, passInput.length),
-          ).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                passwordBytes.fill(0);
-                new Uint8Array(core.memory.buffer, passInput.pointer, passInput.length).fill(0);
-              }),
-            ),
-          );
-          return yield* payloadBytes(operation, block);
-        }),
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => utf8Encoder.encode(Redacted.value(password))),
+        (passwordBytes) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const input = yield* copyIn(operation, pdf);
+              const passInput = yield* Effect.acquireRelease(
+                copyIn(operation, passwordBytes),
+                ({ pointer, length }) =>
+                  Effect.sync(() => new Uint8Array(core.memory.buffer, pointer, length).fill(0)),
+              );
+              const block = yield* resultBlock(operation, () =>
+                entry(input.pointer, input.length, passInput.pointer, passInput.length),
+              );
+              return yield* payloadBytes(operation, block);
+            }),
+          ),
+        (passwordBytes) => Effect.sync(() => passwordBytes.fill(0)),
       );
     });
 

@@ -5,7 +5,7 @@ import { deflateSync } from "node:zlib";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
-import { Effect, Layer } from "effect";
+import { Effect, Fiber, Layer, Redacted } from "effect";
 
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import type { PdfCoreLazyStats } from "../../dist/wasm/tool-schemas.js";
@@ -339,6 +339,25 @@ layer(testLayer)("PdfCore encrypted PDFs", (it) => {
       const merged = yield* core.merge([{ pdf: input }]);
       expect(yield* core.text(merged)).toEqual(expected);
       expect(Buffer.from(merged).includes("/Crypt")).toBe(false);
+    }),
+  );
+
+  it.effect("keeps decrypting after rejected and interrupted password attempts", () =>
+    Effect.gen(function* () {
+      const core = yield* PdfCore;
+      const locked = fixture(vectors.locked);
+      const open = fixture(vectors.r6);
+      const expected = yield* core.decryptPdf(open, Redacted.make(""));
+      for (let attempt = 0; attempt < 32; attempt += 1) {
+        const failed = yield* Effect.flip(
+          core.decryptPdf(locked, Redacted.make(`wrong-${attempt}`)),
+        );
+        expect(failed.code).toBe(PdfCoreErrorCodeValue.encryptedPdf);
+        const pending = yield* Effect.forkChild(core.decryptPdf(open, Redacted.make("")));
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(pending);
+      }
+      expect(yield* core.decryptPdf(open, Redacted.make(""))).toEqual(expected);
     }),
   );
 
