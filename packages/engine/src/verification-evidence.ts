@@ -410,6 +410,10 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
             tsaTrust,
             at,
             services,
+          ).pipe(
+            Effect.catchTag("PdfCoreError", ({ code }) =>
+              Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+            ),
           ),
         };
       }),
@@ -570,6 +574,10 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
                 tsaTrust,
                 at,
                 services,
+              ).pipe(
+                Effect.catchTag("PdfCoreError", ({ code }) =>
+                  Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+                ),
               )
             : ({ kind: "absent" } as const);
         const effectiveTime: PdfSignatureVerification["evaluationTime"] =

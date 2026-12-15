@@ -75,6 +75,7 @@ import { Codecs } from "./wasm/codecs.js";
 import type { CodecCertificate, CodecsService } from "./wasm/codecs.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
 import type {
+  PdfCoreError,
   PdfCoreErrorCode,
   PdfCoreRevisionChanges,
   PdfCoreSignatureFields,
@@ -236,6 +237,18 @@ const evaluateLink = Effect.fn(function* (
       : { ...best, at: undefined, origin: undefined };
 });
 
+const codecsUnavailable = ({ code }: PdfCoreError) =>
+  new LocalError({ code: "operationUnavailable", pdfCode: code });
+
+const certificateInfo = (codecs: CodecsService, der: Uint8Array) =>
+  codecs.certificate(der).pipe(
+    Effect.asSome,
+    Effect.catchTags({
+      CertificateError: () => Effect.succeedNone,
+      PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
+    }),
+  );
+
 const describeCertificates = Effect.fn(function* (
   codecs: CodecsService,
   digest: Digest.Digest["Service"],
@@ -247,7 +260,7 @@ const describeCertificates = Effect.fn(function* (
     const sha256 = Hex.encode(yield* digest.digest(Digest.sha256, der).pipe(Effect.orDie));
     digests.push(sha256);
     if (byDigest.has(sha256)) continue;
-    const info = yield* codecs.certificate(der).pipe(Effect.option);
+    const info = yield* certificateInfo(codecs, der);
     byDigest.set(
       sha256,
       Option.isSome(info)
@@ -350,7 +363,7 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
     if (path.length === 0 && entry.pathFailure === "issuerNotFound") {
       let current: Uint8Array = signerDer;
       for (let hop = 0; hop < 4; hop += 1) {
-        const info = yield* services.codecs.certificate(current).pipe(Effect.option);
+        const info = yield* certificateInfo(services.codecs, current);
         const urls = Option.getOrUndefined(info)?.profile?.caIssuerUrls ?? [];
         const url = urls.find(allowed);
         if (url === undefined || !take()) break;
@@ -362,13 +375,19 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
           fetched.failures.add(index);
           break;
         }
-        const direct = yield* services.codecs.certificate(body.value).pipe(Effect.option);
+        const direct = yield* certificateInfo(services.codecs, body.value);
         const certificates = Option.isSome(direct)
           ? [body.value]
           : (Option.getOrUndefined(
               yield* services.codecs
                 .signedData({ cms: body.value, at, inspect: true }, "cms.parse")
-                .pipe(Effect.option),
+                .pipe(
+                  Effect.asSome,
+                  Effect.catchTags({
+                    CmsError: () => Effect.succeedNone,
+                    PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
+                  }),
+                ),
             )?.certificates ?? []);
         if (certificates.length === 0) break;
         fetched.certificates.push(...certificates);
@@ -393,7 +412,7 @@ const fetchOnline = Effect.fn("validation.fetch")(function* (
         services,
       ).pipe(Effect.orElseSucceed((): RevocationReport => ({ kind: "notChecked" })));
       if (conclusiveRevocation(known)) continue;
-      const info = yield* services.codecs.certificate(certificate).pipe(Effect.option);
+      const info = yield* certificateInfo(services.codecs, certificate);
       const profile = Option.getOrUndefined(info)?.profile;
       const ocspUrl = profile?.ocspUrls.find(allowed);
       const crlUrl = profile?.crlUrls.find(allowed);
@@ -1229,8 +1248,7 @@ const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined)
             Effect.catchTags({
               CertificateError: () =>
                 Effect.die(`Trust anchor ${id} is not a decodable X.509 certificate.`),
-              PdfCoreError: ({ code }) =>
-                Effect.fail(new LocalError({ code: "operationUnavailable", pdfCode: code })),
+              PdfCoreError: (error) => Effect.fail(codecsUnavailable(error)),
             }),
           ),
         );

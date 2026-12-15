@@ -142,7 +142,10 @@ export const readTimestamp = Effect.fn(function* (
   if (tokens.length === 0) return { kind: "absent" } as const;
   if (roots.length === 0) return { kind: "unverified", reason: "tsaTrustMissing" } as const;
   const times = yield* Effect.forEach(tokens, (token) =>
-    verifyTimestampTokenImprint(token, hash, roots, at, services).pipe(Effect.option),
+    verifyTimestampTokenImprint(token, hash, roots, at, services).pipe(
+      Effect.asSome,
+      Effect.catchTag("CmsError", () => Effect.succeedNone),
+    ),
   );
   const first = times
     .flatMap(Option.toArray)
