@@ -1,7 +1,19 @@
 import { byteParts, inputLength, inputView } from "../byte-input.js";
 import type { zipCreateRequest, ZipCreateInputEntry } from "./zip.js";
-import { Effect, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
-import type { Scope } from "effect";
+import {
+  Effect,
+  Exit,
+  Match,
+  MutableRef,
+  Option,
+  RcRef,
+  Ref,
+  Schema,
+  Scope,
+  Semaphore,
+  Tracer,
+} from "effect";
+import { WebCrypto } from "effect/crypto";
 import type { A1Hash } from "../a1-certificate.js";
 import { digestAlgorithm } from "../crypto/config.js";
 import {
@@ -278,14 +290,52 @@ export type BlockReader = <A>(
   runLazy?: (handle: number) => number,
 ) => Effect.Effect<A, PdfCoreError>;
 
+export type PooledPdfCoreInstance<S> = {
+  readonly core: S;
+  readonly trapped: MutableRef.MutableRef<boolean>;
+  readonly retired: MutableRef.MutableRef<boolean>;
+};
+
+export const pooledPdfCoreInstance = <S>(
+  make: (trapped: MutableRef.MutableRef<boolean>) => Effect.Effect<S, PdfCoreError>,
+): Effect.Effect<PooledPdfCoreInstance<S>, PdfCoreError> =>
+  Effect.suspend(() => {
+    const trapped = MutableRef.make(false);
+    return Effect.map(make(trapped), (core) => ({
+      core,
+      trapped,
+      retired: MutableRef.make(false),
+    }));
+  });
+
+export const livePdfCoreInstance = <S>(
+  ref: RcRef.RcRef<PooledPdfCoreInstance<S>, PdfCoreError>,
+): Effect.Effect<S, PdfCoreError, Scope.Scope> =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.fork(yield* Effect.scope);
+    const { core, trapped, retired } = yield* RcRef.get(ref).pipe(Scope.provide(scope));
+    if (!MutableRef.get(trapped)) return core;
+    yield* Effect.uninterruptible(
+      Effect.suspend(() => {
+        if (MutableRef.get(retired)) return Effect.yieldNow;
+        MutableRef.set(retired, true);
+        return RcRef.invalidate(ref);
+      }),
+    );
+    yield* Scope.close(scope, Exit.void);
+    return yield* livePdfCoreInstance(ref);
+  });
+
 export const makeSigningBindings = <
   Exports extends PdfSigningExports & Partial<Pick<PdfCoreExports, "pdf_core_add_rubric_fields">>,
 >(
   module: WebAssembly.Module,
   exportsSchema: Schema.Decoder<Exports>,
+  trapped: MutableRef.MutableRef<boolean> = MutableRef.make(false),
 ) =>
   Effect.gen(function* () {
     const collectCopySizes = (yield* Effect.tracer) !== Tracer.nativeTracer;
+    const webCrypto = yield* WebCrypto.WebCrypto;
 
     const instance = yield* Effect.tryPromise({
       try: () => WebAssembly.instantiate(module, {}),
@@ -331,24 +381,63 @@ export const makeSigningBindings = <
 
     const exclusive = yield* Semaphore.make(1);
 
+    const ensureLive = (operation: PdfCoreOperation): Effect.Effect<void, PdfCoreError> =>
+      Effect.suspend(() =>
+        MutableRef.get(trapped)
+          ? Effect.fail(
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.documentClosed,
+                operation,
+                reason: "The PDF core instance trapped and was discarded.",
+              }),
+            )
+          : Effect.void,
+      );
+    const wasmCall = <A>(
+      operation: PdfCoreOperation,
+      call: () => A,
+    ): Effect.Effect<A, PdfCoreError> =>
+      Effect.suspend(() => {
+        if (MutableRef.get(trapped)) {
+          return Effect.fail(
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.documentClosed,
+              operation,
+              reason: "The PDF core instance trapped and was discarded.",
+            }),
+          );
+        }
+        MutableRef.set(trapped, true);
+        const value = call();
+        MutableRef.set(trapped, false);
+        return Effect.succeed(value);
+      });
+    const wasmRelease = (release: () => void): Effect.Effect<void> =>
+      Effect.sync(() => {
+        if (MutableRef.get(trapped)) return;
+        MutableRef.set(trapped, true);
+        release();
+        MutableRef.set(trapped, false);
+      });
+
     const allocate = (
       operation: PdfCoreOperation,
       length: number,
     ): Effect.Effect<Allocation, PdfCoreError, Scope.Scope> =>
       Effect.acquireRelease(
-        Effect.suspend(() => {
-          const pointer = length > maxUint32 ? 0 : core.sk_alloc(length) >>> 0;
-          return pointer === 0
-            ? Effect.fail(
-                new PdfCoreError({
-                  code: PdfCoreErrorCodeValue.limitExceeded,
-                  operation,
-                  reason: "The PDF core could not allocate memory for the document.",
-                }),
-              )
-            : Effect.succeed({ pointer, length });
-        }),
-        (allocation) => Effect.sync(() => core.sk_free(allocation.pointer, allocation.length)),
+        wasmCall(operation, () => (length > maxUint32 ? 0 : core.sk_alloc(length) >>> 0)).pipe(
+          Effect.filterOrFail(
+            (pointer) => pointer !== 0,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.limitExceeded,
+                operation,
+                reason: "The PDF core could not allocate memory for the document.",
+              }),
+          ),
+          Effect.map((pointer) => ({ pointer, length })),
+        ),
+        (allocation) => wasmRelease(() => core.sk_free(allocation.pointer, allocation.length)),
       );
 
     const inputChanged = (operation: PdfCoreOperation) =>
@@ -457,41 +546,42 @@ export const makeSigningBindings = <
       Effect.acquireRelease(
         Effect.suspend(() => {
           const blocked = guard?.();
-          if (blocked !== undefined) {
-            return Effect.fail(blocked);
-          }
-          const pointer = call() >>> 0;
-          if (pointer === 0) {
-            return Effect.fail(
-              new PdfCoreError({
-                code: PdfCoreErrorCodeValue.limitExceeded,
-                operation,
-                reason: "The PDF core could not allocate memory for the result.",
-              }),
-            );
-          }
-          const memory = core.memory.buffer;
-          const length =
-            pointer + RESULT_HEADER_BYTES <= memory.byteLength
-              ? new DataView(memory).getUint32(pointer, true)
-              : 0;
-          return length < RESULT_HEADER_BYTES || pointer + length > memory.byteLength
-            ? Effect.fail(
-                new PdfCoreError({
-                  code: PdfCoreErrorCodeValue.wasmLoadFailed,
-                  operation,
-                  reason: "The PDF core returned a malformed result block.",
-                }),
-              )
-            : Effect.succeed({ pointer, length });
+          return blocked === undefined
+            ? wasmCall(operation, () => call() >>> 0)
+            : Effect.fail(blocked);
         }).pipe(
+          Effect.flatMap((pointer) => {
+            if (pointer === 0) {
+              return Effect.fail(
+                new PdfCoreError({
+                  code: PdfCoreErrorCodeValue.limitExceeded,
+                  operation,
+                  reason: "The PDF core could not allocate memory for the result.",
+                }),
+              );
+            }
+            const memory = core.memory.buffer;
+            const length =
+              pointer + RESULT_HEADER_BYTES <= memory.byteLength
+                ? new DataView(memory).getUint32(pointer, true)
+                : 0;
+            return length < RESULT_HEADER_BYTES || pointer + length > memory.byteLength
+              ? Effect.fail(
+                  new PdfCoreError({
+                    code: PdfCoreErrorCodeValue.wasmLoadFailed,
+                    operation,
+                    reason: "The PDF core returned a malformed result block.",
+                  }),
+                )
+              : Effect.succeed({ pointer, length });
+          }),
           Effect.withSpan(
             "pdfCore.wasm.run",
             { attributes: { "signature_kit.pdf_core.operation": operation } },
             { captureStackTrace: false },
           ),
         ),
-        (block) => Effect.sync(() => core.sk_free(block.pointer, block.length)),
+        (block) => wasmRelease(() => core.sk_free(block.pointer, block.length)),
       ).pipe(
         Effect.map((block) => ({
           memory: core.memory.buffer,
@@ -547,11 +637,8 @@ export const makeSigningBindings = <
             const { pointer, length } = yield* allocate(operation, plan.allocationBytes);
             const buffer = new Uint8Array(core.memory.buffer, pointer, length);
             yield* writeInput(operation, () => plan.write(buffer));
-            const success = core.pdf_core_sha2(
-              plan.wide,
-              pointer,
-              pointer + plan.stateBytes,
-              plan.compressed,
+            const success = yield* wasmCall(operation, () =>
+              core.pdf_core_sha2(plan.wide, pointer, pointer + plan.stateBytes, plan.compressed),
             );
             if (success !== 1) {
               return yield* new PdfCoreError({
@@ -1435,16 +1522,21 @@ export const makeSigningBindings = <
       const spare = Number.isSafeInteger(spareBytes) && spareBytes > 0 ? spareBytes : 0;
       const allocation = yield* exclusive.withPermit(
         Effect.acquireRelease(
-          Effect.sync(() =>
+          wasmCall(operation, () =>
             length + spare > maxUint32 ? 0 : core.pdf_core_signing_open(length, spare) >>> 0,
           ),
-          (handle) => Effect.sync(() => core.pdf_core_signing_close(handle)),
+          (handle) => wasmRelease(() => core.pdf_core_signing_close(handle)),
         ).pipe(
           Effect.filterOrFail(
             (handle) => handle !== 0,
             () => new PdfCoreError({ code: PdfCoreErrorCodeValue.limitExceeded, operation }),
           ),
-          Effect.map((handle) => ({ handle, pointer: core.pdf_core_signing_buffer(handle) >>> 0 })),
+          Effect.flatMap((handle) =>
+            wasmCall(operation, () => ({
+              handle,
+              pointer: core.pdf_core_signing_buffer(handle) >>> 0,
+            })),
+          ),
           Effect.tap((allocated) =>
             writeInput(operation, () =>
               write(new Uint8Array(core.memory.buffer, allocated.pointer, length)),
@@ -1467,7 +1559,7 @@ export const makeSigningBindings = <
       const lock = yield* Semaphore.make(1);
       const closed = yield* Ref.make(false);
       yield* Effect.addFinalizer(() => lock.withPermit(Ref.set(closed, true)));
-      const live = <A, E>(effect: Effect.Effect<A, E>) =>
+      const live = <A, E>(attempted: PdfCoreOperation, effect: Effect.Effect<A, E>) =>
         exclusive.withPermit(
           lock.withPermit(
             Effect.suspend<A, PdfCoreError | E, never>(() =>
@@ -1475,7 +1567,7 @@ export const makeSigningBindings = <
                 ? Effect.fail(
                     new PdfCoreError({ code: PdfCoreErrorCodeValue.documentClosed, operation }),
                   )
-                : effect,
+                : Effect.andThen(ensureLive(attempted), effect),
             ),
           ),
         );
@@ -1494,6 +1586,7 @@ export const makeSigningBindings = <
         Effect.succeed({ pointer: 0, length: allocation.handle });
       const digestUpdate = (hash: A1Hash, before: Uint8Array, after: Uint8Array) =>
         live(
+          PdfCoreOperationValue.sha2,
           Effect.gen(function* () {
             const { totalLength, write } = byteParts([before, after]);
             if (totalLength > spare) return Option.none<Uint8Array>();
@@ -1506,7 +1599,7 @@ export const makeSigningBindings = <
               input.length + totalLength,
             );
             return yield* Effect.tryPromise({
-              try: () => crypto.subtle.digest(digestAlgorithm(hash).name, bytes),
+              try: () => webCrypto.subtle.digest(digestAlgorithm(hash).name, bytes),
               catch: () =>
                 new PdfCoreError({
                   code: PdfCoreErrorCodeValue.invalidOptions,
@@ -1521,7 +1614,6 @@ export const makeSigningBindings = <
         use: (session: PdfCoreSigningVerificationSession) => Effect.Effect<A, E>,
       ): Effect.Effect<Option.Option<A>, PdfCoreError | E> => {
         const { totalLength, write } = byteParts([appendix]);
-        if (totalLength > spare) return Effect.succeedNone;
         return exclusive.withPermit(
           lock.withPermit(
             Effect.suspend((): Effect.Effect<Option.Option<A>, PdfCoreError | E> => {
@@ -1531,13 +1623,16 @@ export const makeSigningBindings = <
                 );
               }
               return Effect.gen(function* () {
+                yield* ensureLive(PdfCoreOperationValue.signatures);
+                if (totalLength > spare) return Option.none<A>();
                 yield* writeInput(operation, () =>
                   write(
                     new Uint8Array(core.memory.buffer, input.pointer + input.length, totalLength),
                   ),
                 );
                 return yield* Effect.acquireUseRelease(
-                  Effect.sync(
+                  wasmCall(
+                    PdfCoreOperationValue.signatures,
                     () => core.pdf_core_signing_extend(allocation.handle, totalLength) >>> 0,
                   ),
                   (handle) => {
@@ -1549,7 +1644,7 @@ export const makeSigningBindings = <
                       changes: (from) => revisionChanges(extended, from),
                     }).pipe(Effect.asSome);
                   },
-                  (handle) => Effect.sync(() => core.pdf_core_signing_close(handle)),
+                  (handle) => wasmRelease(() => core.pdf_core_signing_close(handle)),
                 );
               });
             }),
@@ -1557,22 +1652,43 @@ export const makeSigningBindings = <
         );
       };
       return {
-        fields: live(signatureFields(resident)),
+        fields: live(PdfCoreOperationValue.signatureFields, signatureFields(resident)),
         addFields: (fields) =>
-          live(addFields(resident, fields, PdfCoreOperationValue.addSignatureFields)),
+          live(
+            PdfCoreOperationValue.addSignatureFields,
+            addFields(resident, fields, PdfCoreOperationValue.addSignatureFields),
+          ),
         addRubricFields: (fields) =>
-          live(addFields(resident, fields, PdfCoreOperationValue.addRubricFields)),
-        findText: (options) => live(runFindText(residentRead, options)),
-        prepare: (request, reserve) => live(prepareSignatureUpdate(resident, request, reserve)),
+          live(
+            PdfCoreOperationValue.addRubricFields,
+            addFields(resident, fields, PdfCoreOperationValue.addRubricFields),
+          ),
+        findText: (options) =>
+          live(PdfCoreOperationValue.findText, runFindText(residentRead, options)),
+        prepare: (request, reserve) =>
+          live(
+            PdfCoreOperationValue.prepareSignature,
+            prepareSignatureUpdate(resident, request, reserve),
+          ),
         digestUpdate,
-        signatures: (analysis) => live(signatures(resident, analysis)),
-        changes: (from) => live(revisionChanges(resident, from)),
+        signatures: (analysis) =>
+          live(PdfCoreOperationValue.signatures, signatures(resident, analysis)),
+        changes: (from) =>
+          live(PdfCoreOperationValue.revisionChanges, revisionChanges(resident, from)),
         withAppendix,
-        validationData: live(readValidationData(resident)),
-        addValidationData: (input) => live(addValidationData(resident, input)),
-        prepareDocumentTimestamp: live(prepareDocumentTimestamp(resident)),
+        validationData: live(
+          PdfCoreOperationValue.readValidationData,
+          readValidationData(resident),
+        ),
+        addValidationData: (input) =>
+          live(PdfCoreOperationValue.addValidationData, addValidationData(resident, input)),
+        prepareDocumentTimestamp: live(
+          PdfCoreOperationValue.prepareDocumentTimestamp,
+          prepareDocumentTimestamp(resident),
+        ),
         addDocumentTimestamp: (token) =>
           live(
+            PdfCoreOperationValue.addDocumentTimestamp,
             writeValidationUpdate(
               resident,
               PdfCoreOperationValue.addDocumentTimestamp,
@@ -1592,8 +1708,11 @@ export const makeSigningBindings = <
       }
       return yield* Effect.scoped(
         copyIn(PdfCoreOperationValue.revision, pdf).pipe(
-          Effect.map(
-            (input) => core.pdf_core_revision_complete(input.pointer, input.length, end) === 1,
+          Effect.flatMap((input) =>
+            wasmCall(
+              PdfCoreOperationValue.revision,
+              () => core.pdf_core_revision_complete(input.pointer, input.length, end) === 1,
+            ),
           ),
         ),
       );
@@ -1646,6 +1765,9 @@ export const makeSigningBindings = <
     };
     return {
       service,
+      ensureLive,
+      wasmCall,
+      wasmRelease,
       runInspect,
       runFindText,
       collectCopySizes,

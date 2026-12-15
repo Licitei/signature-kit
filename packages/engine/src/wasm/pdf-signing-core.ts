@@ -1,4 +1,5 @@
 import { Context, Effect, Layer } from "effect";
+import type { MutableRef } from "effect";
 import { PdfSigningExportsSchema } from "./abi.js";
 import type { PdfCoreError } from "./config.js";
 import { makeSigningBindings } from "./pdf-bindings.js";
@@ -43,7 +44,8 @@ export const pdfCoreBackendLayer: Layer.Layer<SigningPdfCore | PdfTools, never, 
 export const makeSigningPdfCore = (
   module: WebAssembly.Module,
   zipCreate: SigningPdfCoreService["zipCreate"],
+  trapped?: MutableRef.MutableRef<boolean>,
 ): Effect.Effect<SigningPdfCoreService, PdfCoreError> =>
-  makeSigningBindings(module, PdfSigningExportsSchema).pipe(
+  makeSigningBindings(module, PdfSigningExportsSchema, trapped).pipe(
     Effect.map(({ service }) => ({ ...service, zipCreate })),
   );

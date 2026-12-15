@@ -124,7 +124,7 @@ export const wasmInstanceRef = <A, E, R>(
 
 export const isWasmTrap = Schema.is(Schema.instanceOf(WebAssembly.RuntimeError));
 
-export const invalidateOnTrap =
+const invalidateOnTrap =
   <I, IE>(ref: RcRef.RcRef<I, IE>) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(

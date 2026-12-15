@@ -7,7 +7,7 @@ import {
   Exit,
   Layer,
   Match,
-  RcRef,
+  MutableRef,
   Redacted,
   Ref,
   Schema,
@@ -126,7 +126,9 @@ import type {
 import type { PayloadWriter } from "./signing-payload.js";
 import { payloadWriter } from "./signing-payload.js";
 import {
+  livePdfCoreInstance,
   makeSigningBindings,
+  pooledPdfCoreInstance,
   FLAG_PAGE_INDEXES,
   RESULT_HEADER_BYTES,
   STATUS_LIMIT_EXCEEDED,
@@ -142,7 +144,7 @@ import type {
   BlockReader,
   ResultBlock,
 } from "./pdf-bindings.js";
-import { invalidateOnTrap, wasmInstanceRef, withWasmInstance } from "./instance.js";
+import { wasmInstanceRef } from "./instance.js";
 import { maxUint32, readU64 } from "./integers.js";
 import { PdfCore } from "./pdf-signing-core.js";
 import type { PdfCoreRangeSource } from "./pdf-range.js";
@@ -680,10 +682,14 @@ const splitParts = (bytes: Uint8Array): PdfCoreSplitDocuments | undefined => {
 
 export const makePdfCore = (
   module: WebAssembly.Module,
+  trapped: MutableRef.MutableRef<boolean> = MutableRef.make(false),
 ): Effect.Effect<PdfCoreService, PdfCoreError> =>
   Effect.gen(function* () {
     const {
       service: signing,
+      ensureLive,
+      wasmCall,
+      wasmRelease,
       runInspect,
       runFindText,
       collectCopySizes,
@@ -703,7 +709,7 @@ export const makePdfCore = (
       invalidOptions,
       malformedResult,
       unsupportedFormat,
-    } = yield* makeSigningBindings(module, PdfCoreExportsSchema);
+    } = yield* makeSigningBindings(module, PdfCoreExportsSchema, trapped);
     const decodeTextBlock = (block: ResultBlock): Effect.Effect<PdfCoreText, PdfCoreError> =>
       Effect.gen(function* () {
         const view = new DataView(block.memory, block.pointer, block.length);
@@ -2307,27 +2313,29 @@ export const makePdfCore = (
         strategy: "lazy",
       });
       const handle = yield* Effect.acquireRelease(
-        Effect.suspend(() => {
-          const opened =
+        wasmCall(
+          operation,
+          () =>
             lazyOpen(
               size,
               tuning.probeBytes ?? 64 * 1024,
               tuning.gapBytes ?? 32 * 1024,
               maxRoundBytes,
-            ) >>> 0;
-          return opened === 0
-            ? Effect.fail(
-                new PdfCoreError({
-                  code: PdfCoreErrorCodeValue.limitExceeded,
-                  operation,
-                  reason: "This WebAssembly instance exhausted its lazy document handles.",
-                }),
-              )
-            : Effect.succeed(opened);
-        }),
+            ) >>> 0,
+        ).pipe(
+          Effect.filterOrFail(
+            (opened) => opened !== 0,
+            () =>
+              new PdfCoreError({
+                code: PdfCoreErrorCodeValue.limitExceeded,
+                operation,
+                reason: "This WebAssembly instance exhausted its lazy document handles.",
+              }),
+          ),
+        ),
         (opened) =>
           Ref.update(state, (current) => ({ ...current, closed: true, cachedBytes: 0 })).pipe(
-            Effect.andThen(Effect.sync(() => lazyClose(opened))),
+            Effect.andThen(wasmRelease(() => lazyClose(opened))),
           ),
       );
 
@@ -2394,7 +2402,10 @@ export const makePdfCore = (
                       reason: "The byte range changed before it could be loaded.",
                     });
                   }
-                  if (lazyFeed(handle, offset, input.pointer, input.length) !== 1) {
+                  const fed = yield* wasmCall(PdfCoreOperationValue.readRange, () =>
+                    lazyFeed(handle, offset, input.pointer, input.length),
+                  );
+                  if (fed !== 1) {
                     return yield* Effect.die("The PDF core rejected its own planned byte range.");
                   }
                 }),
@@ -2472,122 +2483,134 @@ export const makePdfCore = (
         );
       });
 
-      const trim = Effect.suspend(() => {
-        if (Ref.getUnsafe(state).closed) {
-          return Effect.void;
-        }
-        const cachedBytes = lazyTrim(handle, maxCachedBytes) >>> 0;
-        return Ref.update(state, (current) =>
-          current.closed ? current : { ...current, cachedBytes },
-        );
-      });
+      const trim = Effect.suspend(() =>
+        Ref.getUnsafe(state).closed
+          ? Effect.void
+          : wasmCall(operation, () => lazyTrim(handle, maxCachedBytes) >>> 0).pipe(
+              Effect.flatMap((cachedBytes) =>
+                Ref.update(state, (current) =>
+                  current.closed ? current : { ...current, cachedBytes },
+                ),
+              ),
+            ),
+      ).pipe(Effect.ignore);
 
       const read: BlockReader = (operation, entry, flags, indexes, decode, scale, runLazy) =>
         lock.withPermits(1)(
-          Effect.scoped(
-            Effect.gen(function* () {
-              const profile =
-                operation === PdfCoreOperationValue.text ||
-                operation === PdfCoreOperationValue.tables ||
-                operation === PdfCoreOperationValue.pageDiagnostics ||
-                operation === PdfCoreOperationValue.render ||
-                operation === PdfCoreOperationValue.inspect ||
-                operation === PdfCoreOperationValue.findText ||
-                operation === PdfCoreOperationValue.book
-                  ? lazyProfiles[operation]
-                  : undefined;
-              if (profile === undefined) {
-                return yield* Effect.die("Invalid lazy PDF operation.");
-              }
-              yield* ensureOpen;
-              const limit = (flags & FLAG_PAGE_INDEXES) === 0 ? tuning.pageLimit : undefined;
-              const selection = limit === undefined ? indexes : [limit];
-              const readFlags =
-                limit === undefined ? flags : flags | FLAG_PAGE_INDEXES | FLAG_PAGE_LIMIT;
-              const pages = yield* copyPages(operation, selection);
-              yield* Effect.annotateCurrentSpan({
-                "signature_kit.pdf.bytes": size,
-                "signature_kit.pdf.lazy": true,
-                "signature_kit.pdf.requested_pages": indexes.length,
-                ...(collectCopySizes ? { "signature_kit.wasm.input_bytes": pages.length } : {}),
-              });
-              let recovery = 0;
-              let rounds = 0;
-              while (true) {
-                rounds += 1;
-                if (rounds > 2 * maxLazyRounds) {
-                  return yield* new PdfCoreError({
-                    code: PdfCoreErrorCodeValue.limitExceeded,
-                    operation,
-                    reason: `The lazy PDF plan did not settle within ${2 * maxLazyRounds} rounds.`,
-                  });
+          Effect.andThen(
+            ensureLive(operation),
+            Effect.scoped(
+              Effect.gen(function* () {
+                const profile =
+                  operation === PdfCoreOperationValue.text ||
+                  operation === PdfCoreOperationValue.tables ||
+                  operation === PdfCoreOperationValue.pageDiagnostics ||
+                  operation === PdfCoreOperationValue.render ||
+                  operation === PdfCoreOperationValue.inspect ||
+                  operation === PdfCoreOperationValue.findText ||
+                  operation === PdfCoreOperationValue.book
+                    ? lazyProfiles[operation]
+                    : undefined;
+                if (profile === undefined) {
+                  return yield* Effect.die("Invalid lazy PDF operation.");
                 }
-                if (rounds > maxLazyRounds) {
-                  recovery = FLAG_LAZY_RECOVER;
-                }
-                const next = yield* plan(operation, profile, readFlags | recovery, pages);
-                const fallback = next.status === 2 || next.status === 3;
-                if (fallback && tuning.allowFullRead === false) {
-                  return yield* new PdfCoreError({
-                    code: PdfCoreErrorCodeValue.unsupportedFeature,
-                    operation,
-                    reason:
-                      "This PDF requires full-file recovery, which is disabled for this source.",
-                  });
-                }
-                if (fallback && Ref.getUnsafe(state).strategy !== "fallback") {
-                  yield* Ref.update(state, (current): LazyState => ({
-                    ...current,
-                    strategy: "fallback",
-                  }));
-                }
-                if (next.status === 1 || next.status === 3) {
-                  yield* Effect.yieldNow;
-                  yield* supply(next.ranges);
-                  continue;
-                }
-                const decoded = yield* Effect.scoped(
-                  Effect.gen(function* () {
-                    yield* ensureOpen;
-                    const pointer = fallback ? lazyFullBytes(handle) >>> 0 : 0;
-                    if (fallback && pointer === 0) {
-                      return yield* Effect.die("The PDF core did not retain its recovered input.");
-                    }
-                    const result = yield* resultBlock(
+                yield* ensureOpen;
+                const limit = (flags & FLAG_PAGE_INDEXES) === 0 ? tuning.pageLimit : undefined;
+                const selection = limit === undefined ? indexes : [limit];
+                const readFlags =
+                  limit === undefined ? flags : flags | FLAG_PAGE_INDEXES | FLAG_PAGE_LIMIT;
+                const pages = yield* copyPages(operation, selection);
+                yield* Effect.annotateCurrentSpan({
+                  "signature_kit.pdf.bytes": size,
+                  "signature_kit.pdf.lazy": true,
+                  "signature_kit.pdf.requested_pages": indexes.length,
+                  ...(collectCopySizes ? { "signature_kit.wasm.input_bytes": pages.length } : {}),
+                });
+                let recovery = 0;
+                let rounds = 0;
+                while (true) {
+                  rounds += 1;
+                  if (rounds > 2 * maxLazyRounds) {
+                    return yield* new PdfCoreError({
+                      code: PdfCoreErrorCodeValue.limitExceeded,
                       operation,
-                      () =>
-                        fallback
-                          ? entry(pointer, size, readFlags, pages.pointer, pages.count)
-                          : (runLazy?.(handle) ?? lazyRun(handle, profile, readFlags, scale ?? 1)),
-                      closed,
-                    );
-                    const view = new DataView(result.memory, result.pointer, result.length);
-                    if (!fallback && view.getUint32(4, true) === STATUS_OK) {
-                      if (result.length === RESULT_HEADER_BYTES) {
-                        return { recovery: FLAG_LAZY_RECOVER };
+                      reason: `The lazy PDF plan did not settle within ${2 * maxLazyRounds} rounds.`,
+                    });
+                  }
+                  if (rounds > maxLazyRounds) {
+                    recovery = FLAG_LAZY_RECOVER;
+                  }
+                  const next = yield* plan(operation, profile, readFlags | recovery, pages);
+                  const fallback = next.status === 2 || next.status === 3;
+                  if (fallback && tuning.allowFullRead === false) {
+                    return yield* new PdfCoreError({
+                      code: PdfCoreErrorCodeValue.unsupportedFeature,
+                      operation,
+                      reason:
+                        "This PDF requires full-file recovery, which is disabled for this source.",
+                    });
+                  }
+                  if (fallback && Ref.getUnsafe(state).strategy !== "fallback") {
+                    yield* Ref.update(state, (current): LazyState => ({
+                      ...current,
+                      strategy: "fallback",
+                    }));
+                  }
+                  if (next.status === 1 || next.status === 3) {
+                    yield* Effect.yieldNow;
+                    yield* supply(next.ranges);
+                    continue;
+                  }
+                  const decoded = yield* Effect.scoped(
+                    Effect.gen(function* () {
+                      yield* ensureOpen;
+                      const pointer = fallback
+                        ? yield* wasmCall(operation, () => lazyFullBytes(handle) >>> 0)
+                        : 0;
+                      if (fallback && pointer === 0) {
+                        return yield* Effect.die(
+                          "The PDF core did not retain its recovered input.",
+                        );
                       }
-                      if (result.length === RESULT_HEADER_BYTES + 4) {
-                        if (view.getUint32(RESULT_HEADER_BYTES, true) !== 1) {
-                          return yield* Effect.die("The PDF core returned an invalid lazy retry.");
+                      const result = yield* resultBlock(
+                        operation,
+                        () =>
+                          fallback
+                            ? entry(pointer, size, readFlags, pages.pointer, pages.count)
+                            : (runLazy?.(handle) ??
+                              lazyRun(handle, profile, readFlags, scale ?? 1)),
+                        closed,
+                      );
+                      const view = new DataView(result.memory, result.pointer, result.length);
+                      if (!fallback && view.getUint32(4, true) === STATUS_OK) {
+                        if (result.length === RESULT_HEADER_BYTES) {
+                          return { recovery: FLAG_LAZY_RECOVER };
                         }
-                        return { recovery: 0 };
+                        if (result.length === RESULT_HEADER_BYTES + 4) {
+                          if (view.getUint32(RESULT_HEADER_BYTES, true) !== 1) {
+                            return yield* Effect.die(
+                              "The PDF core returned an invalid lazy retry.",
+                            );
+                          }
+                          return { recovery: 0 };
+                        }
                       }
-                    }
-                    return { value: yield* decodeResult(result, decode) };
-                  }),
-                );
-                if ("value" in decoded) {
-                  const stats = Ref.getUnsafe(state);
-                  yield* Effect.annotateCurrentSpan({
-                    "signature_kit.pdf.lazy_strategy": stats.strategy,
-                    "signature_kit.pdf.lazy_rounds": stats.rounds,
-                    "signature_kit.pdf.lazy_bytes_read": stats.bytesRead,
-                  });
-                  return decoded.value;
+                      return { value: yield* decodeResult(result, decode) };
+                    }),
+                  );
+                  if ("value" in decoded) {
+                    const stats = Ref.getUnsafe(state);
+                    yield* Effect.annotateCurrentSpan({
+                      "signature_kit.pdf.lazy_strategy": stats.strategy,
+                      "signature_kit.pdf.lazy_rounds": stats.rounds,
+                      "signature_kit.pdf.lazy_bytes_read": stats.bytesRead,
+                    });
+                    return decoded.value;
+                  }
+                  recovery = decoded.recovery;
                 }
-                recovery = decoded.recovery;
-              }
-            }),
+              }),
+            ),
           ).pipe(Effect.ensuring(trim)),
         );
 
@@ -2712,13 +2735,18 @@ export const makePdfCore = (
 export const pooledPdfCore = Effect.fnUntraced(function* (
   load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
 ) {
-  const ref = yield* wasmInstanceRef(Effect.flatMap(load, makePdfCore));
+  const ref = yield* wasmInstanceRef(
+    Effect.flatMap(load, (module) =>
+      pooledPdfCoreInstance((trapped) => makePdfCore(module, trapped)),
+    ),
+  );
+  const instance = livePdfCoreInstance(ref);
   const use =
     <Args extends ReadonlyArray<unknown>, A>(
       pick: (core: PdfCoreService) => (...args: Args) => Effect.Effect<A, PdfCoreError>,
     ) =>
     (...args: Args) =>
-      withWasmInstance(ref, (core) => pick(core)(...args));
+      Effect.scoped(Effect.flatMap(instance, (core) => pick(core)(...args)));
   const scoped =
     <Args extends ReadonlyArray<unknown>, A>(
       pick: (
@@ -2726,7 +2754,7 @@ export const pooledPdfCore = Effect.fnUntraced(function* (
       ) => (...args: Args) => Effect.Effect<A, PdfCoreError, Scope.Scope>,
     ) =>
     (...args: Args) =>
-      Effect.flatMap(RcRef.get(ref), (core) => pick(core)(...args)).pipe(invalidateOnTrap(ref));
+      Effect.flatMap(instance, (core) => pick(core)(...args));
   const service: PdfCoreService = {
     sha2: use((core) => core.sha2),
     wasmMemoryBytes: use((core) => core.wasmMemoryBytes),
