@@ -4,10 +4,19 @@ import * as NodePath from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Effect, FileSystem, Layer, Path, PlatformError, Schema } from "effect";
 import { Digest } from "effect/crypto";
+import { FetchHttpClient } from "effect/http";
 
 import { ComposeError } from "../composition/config.js";
 import { ResourceLoader } from "../composition/sources.js";
+import {
+  documentValidationLayer,
+  icpBrasilTrustStoreLayer,
+  trustStoreLayer,
+} from "../document-validation.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
+import { evidenceFetcherHttpLayer } from "../evidence-fetcher.js";
+import { NetworkPolicyOptionsSchema, networkPolicyLayer } from "../network-policy.js";
+import { TrustStoreSource } from "../validation/trust-store.js";
 import { pdfSignaturesLayer } from "../pdf-signatures.js";
 import { composeFileLayer } from "./compose.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
@@ -111,8 +120,39 @@ export const nodeEngineLayer = Layer.mergeAll(
 );
 
 const nodePdfBaseLayer = Layer.provideMerge(localRuntimeLayer(), nodeEngineLayer);
-const nodePdfEngineLayer = Layer.provideMerge(pdfEngineLayer, nodePdfBaseLayer);
-export const nodePdfSigningLayer = Layer.provideMerge(pdfSignaturesLayer, nodePdfEngineLayer);
+export const nodePdfSigningLayer = Layer.provideMerge(
+  pdfSignaturesLayer,
+  Layer.provideMerge(pdfEngineLayer, nodePdfBaseLayer),
+);
+
+export const nodePdfEngineLayer = Layer.provideMerge(
+  pdfEngineLayer,
+  Layer.provideMerge(
+    localRuntimeLayer(),
+    Layer.mergeAll(nodeCodecsLayer, nodePdfCoreLayer, webCryptoLayer),
+  ),
+);
+
+export const NodeValidationOptionsSchema = Schema.Struct({
+  trustStore: Schema.optional(Schema.toEncoded(TrustStoreSource)),
+  network: Schema.optional(Schema.Union([NetworkPolicyOptionsSchema, Schema.Literal(false)])),
+});
+export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Type;
+
+export const nodeValidationLayer = ({ trustStore, network = {} }: NodeValidationOptions = {}) =>
+  documentValidationLayer.pipe(
+    Layer.provide(
+      network === false
+        ? Layer.empty
+        : evidenceFetcherHttpLayer.pipe(
+            Layer.provide([FetchHttpClient.layer, networkPolicyLayer(network)]),
+          ),
+    ),
+    Layer.provideMerge(
+      trustStore === undefined ? icpBrasilTrustStoreLayer : trustStoreLayer(trustStore),
+    ),
+    Layer.provideMerge(nodePdfEngineLayer),
+  );
 
 export const pdfCoreNodeSource = (file: FileHandle, size: number): PdfCoreRangeSource => ({
   size,

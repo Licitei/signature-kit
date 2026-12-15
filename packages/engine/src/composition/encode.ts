@@ -1,5 +1,12 @@
 import { Effect, Match } from "effect";
-import { BlendMode, ComposeError, detectPhotoFormat, DitherMethod } from "./config.js";
+import {
+  BlendMode,
+  ComposeError,
+  detectPhotoFormat,
+  DitherMethod,
+  resolveSpaceScale,
+  resolveTypeScale,
+} from "./config.js";
 import type {
   ComposeAttachment,
   ComposeDocument,
@@ -19,11 +26,14 @@ import type {
 } from "./schemas.js";
 import { AttachmentRelationship } from "./schemas.js";
 import { textOn } from "./colors.js";
+import { readImageDimensions } from "./images.js";
 import { drawing, segments } from "./vector.js";
 import { color, noColor, Wire } from "./wire.js";
 
-const spacing = { xs: 4, sm: 8, md: 12, lg: 18, xl: 26, xxl: 40 };
-const sizes = { caption: 8, small: 9, body: 11, subtitle: 15, title: 24, display: 37 };
+type Scales = {
+  readonly space: ReturnType<typeof resolveSpaceScale>;
+  readonly type: ReturnType<typeof resolveTypeScale>;
+};
 const palette = new Map(
   Object.entries({
     ink: 0x142127,
@@ -125,21 +135,23 @@ export const listLabel = (marker: ListMarker, ordinal: number): string =>
 const utf8 = new TextEncoder();
 
 type Space = NonNullable<Style["gap"]>;
-const space = (value: Space): number => (typeof value === "number" ? value : spacing[value]);
+const space = (value: Space, scales: Scales): number =>
+  typeof value === "number" ? value : scales.space[value];
 const dimension = (value: Style["width"]): number =>
   typeof value === "string" ? -Number.parseFloat(value) : (value ?? 0);
-const fontSize = (value: NonNullable<TextStyle["fontSize"]>): number =>
-  typeof value === "number" ? value : sizes[value];
+const fontSize = (value: NonNullable<TextStyle["fontSize"]>, scales: Scales): number =>
+  typeof value === "number" ? value : scales.type[value];
 
-function edges(wire: Wire, value: NonNullable<Style["padding"]>): void {
+function edges(wire: Wire, value: NonNullable<Style["padding"]>, scales: Scales): void {
   const values = typeof value === "object" ? value : [value, value, value, value];
-  for (const edge of values) wire.number(space(edge));
+  for (const edge of values) wire.number(space(edge, scales));
 }
 
 function writeStyle(
   wire: Wire,
   value: Style,
   colors: ReadonlyMap<string, number>,
+  scales: Scales,
   inheritedLineHeight?: number,
 ): boolean {
   const rotate = value.rotate ?? 0;
@@ -187,9 +199,9 @@ function writeStyle(
   ]) {
     wire.number(dimension(measure));
   }
-  edges(wire, value.margin ?? 0);
-  edges(wire, value.padding ?? 0);
-  wire.number(space(value.gap ?? 0));
+  edges(wire, value.margin ?? 0, scales);
+  edges(wire, value.padding ?? 0, scales);
+  wire.number(space(value.gap ?? 0, scales));
   wire.number(value.borderRadius ?? 0);
   wire.number(sided ? 0 : (value.borderWidth ?? (value.borderColor === undefined ? 0 : 1)));
   wire.number(value.opacity ?? 1);
@@ -271,21 +283,25 @@ class Encoder {
   private readonly colors: ReadonlyMap<string, number>;
   private readonly family: string;
   private readonly language: Language | undefined;
+  readonly scales: Scales;
 
   constructor(
     fonts: readonly ComposeFont[],
     colors: ReadonlyMap<string, number>,
     family: string,
     language: Language | undefined,
+    scales: Scales,
   ) {
     this.catalog = new Map(fonts.map((font) => [faceKey(font), font]));
     this.colors = colors;
     this.family = family;
     this.language = language;
+    this.scales = scales;
   }
 
   private style(value: Style, inheritedLineHeight?: number): void {
-    if (writeStyle(this.wire, value, this.colors, inheritedLineHeight)) this.full = true;
+    if (writeStyle(this.wire, value, this.colors, this.scales, inheritedLineHeight))
+      this.full = true;
   }
 
   face(font: Pick<ComposeFont, "family" | "style" | "weight">): number | undefined {
@@ -385,7 +401,7 @@ class Encoder {
     parent: TextStyle,
   ): Effect.fn.Return<void, ComposeError> {
     const number = this.notes.length + 1;
-    const size = fontSize(parent.fontSize ?? "body");
+    const size = fontSize(parent.fontSize ?? "body", this.scales);
     const marker: TextStyle = {
       ...parent,
       ...value.style,
@@ -470,7 +486,7 @@ class Encoder {
       wire.word(note);
     }
     wire.word(face);
-    wire.number(fontSize(appearance.fontSize ?? "body"));
+    wire.number(fontSize(appearance.fontSize ?? "body", this.scales));
     wire.number(appearance.letterSpacing ?? 0);
     wire.word(color(this.colors, appearance.color ?? "ink"));
     wire.text(text);
@@ -524,15 +540,38 @@ class Encoder {
         return;
       case "text":
         wire.byte(1);
-        this.style(node.style, parent.lineHeight);
+        this.style(
+          node.style.hyphens === undefined && parent.hyphens !== undefined
+            ? { ...node.style, hyphens: parent.hyphens }
+            : node.style,
+          parent.lineHeight,
+        );
         wire.word(node.runs.length);
         for (const run of node.runs) yield* this.run(run, appearance);
         return;
       case "image":
+        if (detectPhotoFormat(node.bytes) === "webp") {
+          if (readImageDimensions(node.bytes) === undefined) {
+            return yield* new ComposeError({
+              code: "unsupportedImage",
+              reason: "The WebP image header could not be read",
+            });
+          }
+          return yield* this.node(
+            {
+              kind: "photo",
+              source: { bytes: node.bytes, format: "webp" },
+              fit: node.fit ?? "contain",
+              style: node.style,
+            },
+            parent,
+            depth,
+          );
+        }
         if (!rasterImage(node.bytes)) {
           return yield* new ComposeError({
             code: "unsupportedImage",
-            reason: "Images must be PNG or JPEG bytes; use a photo node for WebP and adjustments",
+            reason: "Images must be PNG, JPEG or WebP bytes",
           });
         }
         wire.byte(2);
@@ -697,7 +736,7 @@ class Encoder {
         wire.byte(48);
         this.style(node.style);
         wire.byte(node.count);
-        wire.number(space(node.columnGap ?? "lg"));
+        wire.number(space(node.columnGap ?? "lg", this.scales));
         wire.byte(node.balance === false ? 0 : 1);
         yield* this.children(node.children, appearance, depth + 1);
         return;
@@ -722,7 +761,7 @@ class Encoder {
       case "list": {
         wire.byte(8);
         this.style(node.style);
-        const size = fontSize(appearance.fontSize ?? "body");
+        const size = fontSize(appearance.fontSize ?? "body", this.scales);
         const start = node.start ?? 1;
         const width =
           node.markerWidth ??
@@ -854,7 +893,7 @@ class Encoder {
       });
     }
     payload.word(face);
-    payload.number(fontSize(appearance.fontSize ?? "caption"));
+    payload.number(fontSize(appearance.fontSize ?? "caption", this.scales));
     payload.number(appearance.letterSpacing ?? 0);
     payload.word(color(this.colors, appearance.color ?? "ink"));
     payload.text(text);
@@ -994,6 +1033,10 @@ export const encodeComposition = Effect.fn(function* (
     themed(options.theme),
     family,
     options.metadata?.language,
+    {
+      space: resolveSpaceScale(options.theme?.space),
+      type: resolveTypeScale(options.theme?.type),
+    },
   );
   if (encoder.face({ family, weight: 400, style: "normal" }) === undefined) {
     return yield* new ComposeError({
@@ -1012,7 +1055,7 @@ export const encodeComposition = Effect.fn(function* (
     const dimensions =
       page.size === "A4" ? [595.2756, 841.8898] : page.size === "Letter" ? [612, 792] : page.size;
     for (const measure of dimensions) wire.number(measure);
-    edges(wire, page.margins);
+    edges(wire, page.margins, encoder.scales);
     const parent = page.style ?? {};
     yield* encoder.node(page.header, parent, 0);
     yield* encoder.node(page.footer, parent, 0);
@@ -1039,7 +1082,7 @@ export const encodeComposition = Effect.fn(function* (
           (first.footer === undefined ? 0 : 4) |
           (first.background === undefined ? 0 : 8),
       );
-      if (first.margins !== undefined) edges(wire, first.margins);
+      if (first.margins !== undefined) edges(wire, first.margins, encoder.scales);
       if (first.header !== undefined) yield* encoder.node(first.header, parent, 0);
       if (first.footer !== undefined) yield* encoder.node(first.footer, parent, 0);
       if (first.background !== undefined) yield* encoder.node(first.background, parent, 0);

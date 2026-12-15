@@ -39,6 +39,69 @@ export const detectPhotoFormat = (bytes: Uint8Array): PhotoFormat | undefined =>
         ? "webp"
         : undefined;
 
+const ScaleStep = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 14400 }));
+const TypeStep = ScaleStep.check(Schema.isGreaterThan(0));
+
+export const ThemeTypeScaleSchema = Schema.Struct({
+  caption: Schema.optional(TypeStep),
+  small: Schema.optional(TypeStep),
+  body: Schema.optional(TypeStep),
+  subtitle: Schema.optional(TypeStep),
+  title: Schema.optional(TypeStep),
+  display: Schema.optional(TypeStep),
+});
+export type ThemeTypeScale = typeof ThemeTypeScaleSchema.Type;
+
+export const ThemeSpaceScaleSchema = Schema.Struct({
+  xs: Schema.optional(ScaleStep),
+  sm: Schema.optional(ScaleStep),
+  md: Schema.optional(ScaleStep),
+  lg: Schema.optional(ScaleStep),
+  xl: Schema.optional(ScaleStep),
+  xxl: Schema.optional(ScaleStep),
+});
+export type ThemeSpaceScale = typeof ThemeSpaceScaleSchema.Type;
+
+export const defaultTypeScale = {
+  caption: 8,
+  small: 9,
+  body: 11,
+  subtitle: 15,
+  title: 24,
+  display: 37,
+} satisfies Record<keyof ThemeTypeScale, number>;
+
+export const defaultSpaceScale = {
+  xs: 4,
+  sm: 8,
+  md: 12,
+  lg: 18,
+  xl: 26,
+  xxl: 40,
+} satisfies Record<keyof ThemeSpaceScale, number>;
+
+export const resolveTypeScale = (
+  scale: ThemeTypeScale = {},
+): Record<keyof ThemeTypeScale, number> => ({
+  caption: scale.caption ?? defaultTypeScale.caption,
+  small: scale.small ?? defaultTypeScale.small,
+  body: scale.body ?? defaultTypeScale.body,
+  subtitle: scale.subtitle ?? defaultTypeScale.subtitle,
+  title: scale.title ?? defaultTypeScale.title,
+  display: scale.display ?? defaultTypeScale.display,
+});
+
+export const resolveSpaceScale = (
+  scale: ThemeSpaceScale = {},
+): Record<keyof ThemeSpaceScale, number> => ({
+  xs: scale.xs ?? defaultSpaceScale.xs,
+  sm: scale.sm ?? defaultSpaceScale.sm,
+  md: scale.md ?? defaultSpaceScale.md,
+  lg: scale.lg ?? defaultSpaceScale.lg,
+  xl: scale.xl ?? defaultSpaceScale.xl,
+  xxl: scale.xxl ?? defaultSpaceScale.xxl,
+});
+
 export const ThemeSchema = Schema.Struct({
   accent: Schema.optional(Hex),
   fontFamily: Schema.optional(Schema.NonEmptyString),
@@ -48,6 +111,8 @@ export const ThemeSchema = Schema.Struct({
   paper: Schema.optional(Hex),
   tint: Schema.optional(Hex),
   white: Schema.optional(Hex),
+  type: Schema.optional(ThemeTypeScaleSchema),
+  space: Schema.optional(ThemeSpaceScaleSchema),
 });
 export type Theme = typeof ThemeSchema.Type;
 

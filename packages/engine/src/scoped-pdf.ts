@@ -26,9 +26,15 @@ type Documents = {
 
 export const PdfFitOptionsSchema = Schema.Struct({
   maxBytes: Schema.Int.check(Schema.isGreaterThan(0)),
+  reserveSignature: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   split: Schema.optional(Schema.Boolean),
   options: Schema.optional(PdfCoreOptimizeOptionsSchema),
-});
+}).check(
+  Schema.makeFilter(
+    ({ maxBytes, reserveSignature = 0 }) =>
+      reserveSignature < maxBytes || "reserveSignature must leave room below maxBytes",
+  ),
+);
 export type PdfFitOptions = typeof PdfFitOptionsSchema.Type;
 
 export const makeFitPdf = (
@@ -44,7 +50,10 @@ export const makeFitPdf = (
   ) => Effect.Effect<PdfSplitResult, LocalError>,
 ) =>
   Effect.fn(function* (original: RevisionRef, settings: PdfFitOptions) {
-    const { maxBytes, options } = settings;
+    const { options } = settings;
+    const maxBytes = settings.maxBytes - (settings.reserveSignature ?? 0);
+    if (original.byteLength <= maxBytes)
+      return { parts: [{ revision: original, overBudget: false }], achieved: true };
     const release = ({ handle }: RevisionRef) => documents.release(handle).pipe(Effect.orDie);
 
     const { revision } = yield* Effect.acquireRelease(

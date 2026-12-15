@@ -24,6 +24,7 @@
       "name": "source-modules-are-not-barrels",
       "description": "Package exports point at real implementation modules.",
       "paths": "packages/*/src/**/*.{ts,tsx,js,jsx,mjs,cjs}",
+      "excludeFiles": ["packages/engine/src/index.ts"],
       "mustNot": {
         "areBarrelFiles": true
       }
@@ -53,6 +54,35 @@
       "mustNot": {
         "importValuesFrom": ["effect/ui", "effect/ui/*"],
         "importTypesFrom": ["effect/ui", "effect/ui/*"]
+      }
+    },
+    {
+      "name": "engine-contracts-are-pure",
+      "description": "Contract schemas never import compose, font, resource or WASM implementations.",
+      "paths": "packages/engine/src/contracts/*.ts",
+      "mustNot": {
+        "importValuesFrom": [
+          "../compose.js",
+          "../fonts.js",
+          "../engine.js",
+          "../stamp.js",
+          "../letterheads.js",
+          "../placement.js",
+          "../network-policy.js",
+          "../composition/encode.js",
+          "../composition/sources.js",
+          "../composition/runtime.js",
+          "../composition/vector.js",
+          "../composition/wire.js",
+          "../wasm/compose.js",
+          "../wasm/file.js",
+          "../wasm/fonts.js",
+          "../wasm/instance.js",
+          "../wasm/parsers.js",
+          "../wasm/pdf-core.js",
+          "../wasm/pdf-signing-core.js",
+          "../wasm/zip.js"
+        ]
       }
     },
     {

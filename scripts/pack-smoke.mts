@@ -127,8 +127,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { composeDocument, Document, Page, Text } from "@signature-kit/engine/compose";
 import { formatSignatureKitError, isSignatureKitError } from "@signature-kit/engine/errors";
+import * as root from "@signature-kit/engine";
+import { validateDocument } from "@signature-kit/engine/document-validation";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
-import { nodeEngineLayer } from "@signature-kit/engine/node";
+import { nodeEngineLayer, nodeValidationLayer } from "@signature-kit/engine/node";
 import { readA1Certificate, openA1RawSigner } from "@signature-kit/engine/a1-raw";
 import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
 import { markdownNodes, markdownToPdf } from "@signature-kit/engine/markdown";
@@ -163,7 +165,28 @@ assert.ok(typeof (await import("@signature-kit/engine/parsers")).parsersFileLaye
 const core = await runtime.runPromise(Effect.service(PdfCore));
 assert.equal(pdfHeader(await runtime.runPromise(core.decryptPdf(markdown, Redacted.make("")))), "%PDF-");
 await assert.rejects(runtime.runPromise(core.decryptPdf(new Uint8Array([1, 2, 3]), Redacted.make(""))), isSignatureKitError);
+assert.equal(root.formatSignatureKitError, formatSignatureKitError);
+assert.equal(root.formatSignatureKitError(new root.RuntimeError({ code: "workerTimeout" }), "en-US"), "The local worker exceeded the operation deadline.");
+assert.equal(pdfHeader(await runtime.runPromise(root.composeDocument(root.Document(root.Page([root.Text("Raiz")]))))), "%PDF-");
+assert.ok(root.LocalRpcs.requests.has("PdfComposeDocument") && root.ToolsRpcs.requests.has("ParserParseCsv"));
+assert.ok(root.LETTERHEAD_CATALOG.length > 0 && root.STAMP_CATALOG.length > 0);
+const cosigned = await readFile(${JSON.stringify(join(root, "tooling/testing/fixtures/cosign/cosigned.pdf"))});
+await using validation = ManagedRuntime.make(nodeValidationLayer({ network: false }));
+const report = await validation.runPromise(validateDocument(cosigned, { mode: "offline" }));
+assert.deepEqual(report.signatures.map(({ integrity }) => integrity.status), ["intact", "intact"]);
 console.log("ran managed Effect services");
+`;
+
+const parsersOnlyProbe = `
+import assert from "node:assert/strict";
+import { Effect } from "effect";
+import { nodeParsersLayer } from "@signature-kit/engine/node";
+import { Parsers } from "@signature-kit/engine/parsers";
+const rows = await Effect.runPromise(
+  Parsers.use((api) => api.parseCsv(new TextEncoder().encode("a;b\\n1;2"))).pipe(Effect.provide(nodeParsersLayer)),
+);
+assert.deepEqual(rows.rows, [["1", "2"]]);
+console.log("parsed CSV with nodeParsersLayer and only parsers.wasm installed");
 `;
 
 const program = Effect.gen(function* () {
@@ -235,6 +258,22 @@ ${name === "engine" ? signingProbe : ""}`,
     if (name === "engine") {
       yield* Effect.promise(() => writeFile(join(consumer, "runtime.mjs"), runtimeProbe));
       yield* run("node", ["runtime.mjs"], consumer);
+      const isolated = join(directory, "parsers-only");
+      yield* Effect.promise(() => mkdir(isolated, { recursive: true }));
+      yield* Effect.promise(() =>
+        writeFile(
+          join(isolated, "package.json"),
+          `${JSON.stringify({ name: "signature-kit-parsers-only", private: true, type: "module" })}\n`,
+        ),
+      );
+      yield* run("npm", [...install, join(tarballs, tarball), effect], isolated);
+      const engineWasm = join(isolated, "node_modules/@signature-kit/engine/dist/wasm");
+      for (const file of yield* Effect.promise(() => readdir(engineWasm))) {
+        if (file.endsWith(".wasm") && file !== "parsers.wasm")
+          yield* Effect.promise(() => rm(join(engineWasm, file)));
+      }
+      yield* Effect.promise(() => writeFile(join(isolated, "parsers.mjs"), parsersOnlyProbe));
+      yield* run("node", ["parsers.mjs"], isolated);
     }
   }
 

@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { PdfLtvLevel } from "./config.js";
-import { PageIndex } from "../rpc-signing.js";
+import { PageIndex } from "../contracts/signing.js";
 
 export const VALIDATION_REPORT_VERSION = 1;
 

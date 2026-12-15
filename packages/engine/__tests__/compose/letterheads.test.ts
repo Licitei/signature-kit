@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { Box, compose, Document, Page, PrintSafeSchema, Text } from "../../dist/compose.js";
 import {
   Brand,
+  brandHeading,
   brandPrimary,
   brandTheme,
   contactLinks,
@@ -157,8 +158,10 @@ describe("Brand defaults", () => {
       ).toEqual([{ label: "x.dev", href: "https://x.dev/" }]);
       const typed = yield* decodeBrand(brands.dark);
       expect(brandTheme(typed).fontFamily).toBe("Geist");
+      const custom = yield* decodeBrand({ name: "X", typography: { heading: "Comic" } });
+      expect(brandHeading(custom)).toBe("Comic");
       const rejected = yield* Effect.result(
-        decodeBrand({ name: "X", typography: { heading: "Comic" } }),
+        decodeBrand({ name: "X", typography: { heading: "" } }),
       );
       expect(Result.isFailure(rejected)).toBe(true);
     }),

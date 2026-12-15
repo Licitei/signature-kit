@@ -1,4 +1,4 @@
-import { Cache, Context, Duration, Effect, Exit, Schema } from "effect";
+import { Cache, Context, Duration, Effect, Exit } from "effect";
 import type {
   ComposeDocument,
   ComposeFont,
@@ -13,19 +13,8 @@ import type { ByteSource } from "./composition/sources.js";
 export { httpResourceLoaderLayer, ResourceLoader } from "./composition/sources.js";
 export type { HttpResourceLoaderOptions, ResourceLoaderService } from "./composition/sources.js";
 export { NetworkPolicy, networkPolicyLayer } from "./network-policy.js";
-
-export const FontFamily = Schema.Literals(["Plex Sans", "Plex Serif", "Plex Mono", "Geist"]);
-export type FontFamily = typeof FontFamily.Type;
-
-export const ScriptFamily = Schema.Literals(["Sacramento", "Mr Dafoe"]);
-export type ScriptFamily = typeof ScriptFamily.Type;
-
-export const FontFace = Schema.Struct({
-  family: Schema.Union([FontFamily, ScriptFamily]),
-  weight: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 900 })),
-  style: Schema.Literals(["normal", "italic"]),
-});
-export type FontFace = typeof FontFace.Type;
+import type { FontFace } from "./contracts/fonts.js";
+export { FontFace, FontFamily, FontFamilyName, ScriptFamily } from "./contracts/fonts.js";
 
 export class FontLibrary extends Context.Service<
   FontLibrary,

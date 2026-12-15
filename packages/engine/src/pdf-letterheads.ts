@@ -1,6 +1,6 @@
 import { Array as Arr, Match, Schema } from "effect";
 import { LineGrid, RadialGradient, RectShape, RegistrationMarks } from "./compose.js";
-import type { ComposeNode, PrintSafe, Style } from "./compose.js";
+import type { ComposeNode, ComposePage, PrintSafe, Style, Theme } from "./compose.js";
 import {
   LetterheadDesign,
   brandHeading,
@@ -80,7 +80,14 @@ export type LetterheadLayout = (
 ) & {
   readonly preview?: SignaturePreview | undefined;
   readonly printSafe?: PrintSafe | undefined;
+  readonly theme?: Theme | undefined;
+  readonly style?: NonNullable<ComposePage["style"]> | undefined;
 };
+
+export const letterheadTheme = (layout: LetterheadLayout): Theme => ({
+  ...(layout.brand === undefined ? {} : brandTheme(layout.brand)),
+  ...layout.theme,
+});
 
 export type LetterheadProps = LetterheadLayout & {
   readonly signatories?: ReadonlyArray<Signatory> | undefined;
@@ -802,7 +809,8 @@ export const Letterhead = <M>(h: H<M>, props: LetterheadProps) => {
     isArt(design) && (strip !== undefined || lead !== undefined)
       ? [...frame.bands, h.footer.children(lead, strip)]
       : frame.bands;
-  const sized = h.page.margins(margins);
+  const margined = h.page.margins(margins);
+  const sized = props.style === undefined ? margined : margined.style(props.style);
   const guard = isArt(design) ? { ...ART_PRINT_SAFE, ...printSafe } : printSafe;
   const page = guard === undefined ? sized : sized.printSafe(guard);
   return h.view.forward((body) =>

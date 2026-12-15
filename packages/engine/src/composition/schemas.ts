@@ -725,7 +725,11 @@ export type BookMaster = typeof BookMasterSchema.Type;
 
 export const PageSchema = Schema.Struct({
   style: Schema.optional(
-    Schema.Struct({ ...TextStyleSchema.fields, lineHeight: StyleSchema.fields.lineHeight }),
+    Schema.Struct({
+      ...TextStyleSchema.fields,
+      lineHeight: StyleSchema.fields.lineHeight,
+      hyphens: StyleSchema.fields.hyphens,
+    }),
   ),
   book: Schema.optional(BookMasterSchema),
   background: Schema.optional(NodeSchema),
