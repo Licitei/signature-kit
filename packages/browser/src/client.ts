@@ -33,6 +33,7 @@ import {
   toPageBucket,
   DocumentOpenOptionsSchema,
   batchSigningOptions,
+  checkAppearanceClaims,
   needsStampRenderer,
   isDedicatedBuffer,
   LocalError,
@@ -745,6 +746,7 @@ export const localClientLayer = (
         );
       });
       const prepare = Effect.fn(function* (revision: RevisionRef, options: WorkerPrepareOptions) {
+        yield* checkAppearanceClaims(options.appearance);
         const resolved =
           signer !== tools && needsStampRenderer(options)
             ? yield* renderStamp(revision, options)
@@ -1182,6 +1184,8 @@ export const localClientLayer = (
         prepareBatch: (input) =>
           progress(
             Effect.gen(function* () {
+              if (input.template.appearance !== undefined)
+                yield* checkAppearanceClaims(input.template.appearance);
               const documents =
                 signer === tools
                   ? input.documents

@@ -1,9 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
+import { TestClock } from "effect/testing";
 import { Signature } from "effect/crypto";
 import { readFile } from "node:fs/promises";
 import { A1Sessions, localRuntimeLayer, webCryptoLayer } from "../src/engine.js";
-import { chainTrusted } from "../src/stamp-trust.js";
+import { chainTrusted, makeChainTrust } from "../src/stamp-trust.js";
 import { icpBrasilTrustStoreSource } from "../src/validation/icp-brasil-roots.js";
 import { loadTrustStore } from "../src/validation/trust-store.js";
 import { Codecs } from "../src/wasm/codecs.js";
@@ -49,6 +50,26 @@ describe("stamp chain trust", () => {
         expect(
           yield* chainTrusted(services, signer, [root], new Date("2041-01-01T00:00:00Z")),
         ).toBe(false);
+      }),
+    );
+
+    it.effect("rechecks the chain validity window on every cached lookup", () =>
+      Effect.gen(function* () {
+        const a1 = yield* A1Sessions;
+        const services = { codecs: yield* Codecs, signature: yield* Signature.Signature };
+        const session = yield* a1.open({
+          pfx: Redacted.make(yield* fixture("cosign/ecpf.p12")),
+          password,
+        });
+        const signer = yield* a1.certificate(session);
+        const trusted = yield* makeChainTrust(services, [yield* fixture("cosign/root.der")]);
+        const expiry = Date.parse("2035-12-08T16:20:35Z");
+        expect(yield* trusted(signer, new Date(expiry - 1000))).toBe(true);
+        yield* TestClock.adjust("30 seconds");
+        expect(yield* trusted(signer, new Date(expiry + 1))).toBe(false);
+        expect(yield* trusted(signer, new Date(expiry - 500))).toBe(true);
+        expect(yield* trusted(signer, new Date("2026-11-25T16:20:34Z"))).toBe(false);
+        expect(yield* trusted(signer, new Date("2026-11-25T16:20:35Z"))).toBe(true);
       }),
     );
 

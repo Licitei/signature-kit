@@ -518,7 +518,7 @@ const preparation =
     appearance: {
       kind: "badge",
       variant: "auto",
-      content: { verificationLabel: "Verifique em validar.iti.gov.br" },
+      content: { verificationUrl: "https://validar.iti.gov.br" },
       theme: { accent: "#164A66" },
     },
   });
@@ -529,9 +529,12 @@ minimum widget size is 18 × 10 pt. The default date is the preparation time in
 pt-BR in `America/Sao_Paulo`, with the UTC offset and minute precision. The badge exposes only the middle six
 CPF digits (`***.123.456-**`) and formats CNPJ in full. The signer name, ID,
 organization and issuer come from the signing certificate and the time from the
-preparation clock; they cannot be overridden. `content` accepts only the
-verification label and URL, and any other `content` key fails `prepare` with
-`stampIdentityMismatch`. The qualified ICP-Brasil legal copy appears only when
+preparation clock; they cannot be overridden. `content` accepts only
+`verificationUrl` (`https://`); the badge writes "Verifique em" followed by the
+address. Any other `content` key, or an address showing a CPF, CNPJ, time,
+issuer or an ICP-Brasil/"qualificada" claim without the `icpBrasil` level,
+fails `prepare` with `stampIdentityMismatch`. A `visible` appearance always
+shows the certificate holder, holder kind and preparation time. The qualified ICP-Brasil legal copy appears only when
 the certificate chain reaches a bundled ICP-Brasil root offline
 (`icpBrasilTrustStoreSource`); otherwise the badge reads "Assinatura
 eletrônica". An optional `logo` accepts up to 256 KiB of PNG or

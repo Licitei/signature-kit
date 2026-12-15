@@ -1,17 +1,16 @@
-import { Cache, Effect, Equal, Exit, Hash, Schema } from "effect";
+import { Cache, Effect, Equal, Exit, Hash } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { composeSignatureBadge } from "./composition/runtime.js";
 import type { ComposeRuntimeService } from "./composition/runtime.js";
 import type { ComposeDocument, ComposeNode, Style, TextStyle } from "./composition/schemas.js";
-import { LocalError, PdfSignatureBadgeContentSchema } from "./rpc-signing.js";
-import { maskDocument, stampText, stampTime, stampType } from "./stamp-facts.js";
+import { LocalError } from "./rpc-signing.js";
+import { freeTextClaims, maskDocument, stampText, stampTime, stampType } from "./stamp-facts.js";
 import type { StampLevel } from "./stamp-facts.js";
 import type { A1SigningProfile } from "./a1-certificate.js";
 import type { A1SessionBinding, PdfSignatureBadge } from "./rpc-signing.js";
 
 const legalBasis = "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)";
-const verificationLabel = "Verifique em validar.iti.gov.br";
 const verificationUrl = "https://validar.iti.gov.br";
 export { stampDateTime as formatBadgeSigningTime } from "./stamp-facts.js";
 
@@ -108,21 +107,17 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
     if (width < 18 || height < 10) return yield* new LocalError({ code: "pdfPrepareFailed" });
     const full = badgeVariant(badge.variant, width, height) === "full";
     const scale = Math.min(1, width / (full ? 220 : 155), height / (full ? 70 : 48));
-    const content = yield* Schema.decodeUnknownEffect(PdfSignatureBadgeContentSchema, {
-      onExcessProperty: "error",
-    })(badge.content ?? {}).pipe(
-      Effect.mapError(
-        (issue) => new LocalError({ code: "stampIdentityMismatch", detail: String(issue) }),
-      ),
-    );
     const name = copy(profile.subjectName);
     const id = formatBadgeDocumentId(profile.brazilian.cnpj ?? profile.brazilian.cpf ?? "");
     const organization = copy(profile.organization ?? "");
     const issuer = copy(profile.issuerName);
     const time = stampTime(preparedAt);
     const basis = level === "icpBrasil" ? legalBasis : "Assinatura eletrônica";
-    const label = copy(content.verificationLabel ?? verificationLabel);
-    const url = content.verificationUrl ?? verificationUrl;
+    const url = badge.content?.verificationUrl ?? verificationUrl;
+    const label = copy(`Verifique em ${url.replace(/^https:\/\//, "").replace(/\/$/, "")}`);
+    if (freeTextClaims(label, level)) {
+      return yield* new LocalError({ code: "stampIdentityMismatch", detail: "verificationUrl" });
+    }
     const showLink = width >= 100 && height >= 30;
     const logo = badge.logo;
     const key = JSON.stringify([

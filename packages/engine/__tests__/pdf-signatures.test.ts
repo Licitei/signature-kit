@@ -79,6 +79,8 @@ const fingerprint = (bytes: Uint8Array) =>
     ).join(""),
   );
 
+const longVerificationUrl = `https://${"w".repeat(60)}.example.com.br/verificar`;
+
 const saveBadge = (variant: "full" | "compact", pdf: Uint8Array) =>
   Effect.promise(async () => {
     const dir = inject("badgeArtifactsDirectory");
@@ -254,6 +256,26 @@ layer(baseLayer)("local PDF signatures", (it) => {
             }),
           );
           expect(forged.code).toBe("stampIdentityMismatch");
+          const claims = yield* Effect.flip(
+            pdf.prepare(withField, {
+              ...options(session),
+              field: { kind: "existing", name: "BadgeAgain" },
+              appearance: {
+                kind: "badge",
+                content: { verificationUrl: "https://assinatura-qualificada-icp-brasil.example" },
+              },
+            }),
+          );
+          expect(claims.code).toBe("stampIdentityMismatch");
+          const lines = { kind: "visible" as const, lines: ["Márcia Gonçalves", "e-CPF"] };
+          const freeLines = yield* Effect.flip(
+            pdf.prepare(withField, {
+              ...options(session),
+              field: { kind: "existing", name: "BadgeAgain" },
+              appearance: lines,
+            }),
+          );
+          expect(freeLines.code).toBe("stampIdentityMismatch");
           const second = yield* pdf.prepare(withField, {
             ...options(session),
             field: { kind: "existing", name: "BadgeAgain" },
@@ -298,10 +320,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
             },
             appearance: {
               kind: "badge",
-              content: {
-                verificationLabel:
-                  "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
-              },
+              content: { verificationUrl: longVerificationUrl },
             },
           });
           const receipt = yield* pdf.confirm(preparation.preparationId);
@@ -311,7 +330,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
           const inspection = yield* core.inspect(signed, { text: true, links: true });
           expect(inspection.text[0]?.text).toContain("…");
           expect(inspection.text[0]?.text).toContain("Assinatura eletrônica");
-          expect(inspection.links.map((link) => link.uri)).toContain("https://validar.iti.gov.br");
+          expect(inspection.links.map((link) => link.uri)).toContain(longVerificationUrl);
           const [display] = yield* core.renderPages(signed, { pageIndexes: [0], scale: 1 });
           expect(display?.ops.byteLength).toBeGreaterThan(0);
         }),
@@ -624,7 +643,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
         ).toMatchObject({ code: "fieldNotFound" });
         const prepared = yield* pdf.prepare(source, {
           ...existing,
-          appearance: { kind: "visible", lines: ["Approved"] },
+          appearance: { kind: "visible" },
         });
         expect(prepared.widget).toEqual({ kind: "visible", page: 0, rect: [32, 28, 192, 76] });
         const receipt = yield* pdf.confirm(prepared.preparationId);

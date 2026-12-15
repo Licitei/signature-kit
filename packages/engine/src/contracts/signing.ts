@@ -42,8 +42,7 @@ import { PlacementContext, PlacementCorner } from "./placement.js";
 import { DeclaredSignatorySchema, StampFactsSchema, StampTimeZone } from "../stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "../stamp-facts.js";
-import type { Effect } from "effect";
-import { Predicate, Schema } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
@@ -195,10 +194,7 @@ export type A1SessionBinding = (typeof A1SessionBinding)["Type"];
 export const PreparationId = Sha256.pipe(Schema.brand("LocalPdfPreparationId"));
 export type PreparationId = (typeof PreparationId)["Type"];
 
-const BadgeText = Schema.NonEmptyString.check(Schema.isMaxLength(256));
-
 export const PdfSignatureBadgeContentSchema = Schema.Struct({
-  verificationLabel: Schema.optional(BadgeText),
   verificationUrl: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\/[^\s]+$/))),
 });
 export type PdfSignatureBadgeContent = (typeof PdfSignatureBadgeContentSchema)["Type"];
@@ -218,7 +214,29 @@ export const PdfSignatureBadgeSchema = Schema.Struct({
 });
 export type PdfSignatureBadge = (typeof PdfSignatureBadgeSchema)["Type"];
 
+const PdfVisibleAppearanceSchema = Schema.Struct({ kind: Schema.Literal("visible") });
+
+const strictAppearance = {
+  badge: Schema.toType(PdfSignatureBadgeSchema),
+  visible: PdfVisibleAppearanceSchema,
+};
+
+export const checkAppearanceClaims = (appearance: {
+  readonly kind: string;
+}): Effect.Effect<void, LocalError> =>
+  appearance.kind === "badge" || appearance.kind === "visible"
+    ? Schema.decodeUnknownEffect(strictAppearance[appearance.kind], {
+        onExcessProperty: "error",
+      })(appearance).pipe(
+        Effect.mapError(
+          (issue) => new LocalError({ code: "stampIdentityMismatch", detail: String(issue) }),
+        ),
+        Effect.asVoid,
+      )
+    : Effect.void;
+
 const VectorAppearance = DedicatedBytes.check(
+
   Schema.isMinLength(64),
   Schema.isMaxLength(2 * 1024 * 1024),
 );
@@ -240,10 +258,7 @@ export const PdfRubricSchema = Schema.Struct({
 
 const PdfAppearance = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("none") }),
-  Schema.Struct({
-    kind: Schema.Literal("visible"),
-    lines: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(12))),
-  }),
+  PdfVisibleAppearanceSchema,
   PdfSignatureBadgeSchema,
   PdfSignatureStampSchema,
 ]);

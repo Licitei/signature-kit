@@ -147,7 +147,42 @@ export type StampTextIssue = typeof StampTextIssue.Type;
 const DOCUMENTS =
   /\*{3}\.\d{3}\.\d{3}-\*{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|[\dA-Z]{2}\.[\dA-Z]{3}\.[\dA-Z]{3}\/[\dA-Z]{4}-\d{2}|(?<!\d)(?:\d{11}|\d{14})(?!\d)/g;
 const TIMES = /\d{2}\/\d{2}\/\d{4},?\d{2}:\d{2}/g;
-const ISSUERS = /emitidopor([^…]*)/giu;
+const QUALIFIED = /ICPBRASIL|MP220022001|QUALIFICADA/;
+
+const ISSUER_LABEL = /emitido\s+por\s+/giu;
+
+const issuerShown = (rest: string, issuer: ReadonlyArray<string>) => {
+  const shown = rest.split(/\s+/u);
+  for (const [index, expected] of issuer.entries()) {
+    const token = shown[index] ?? "";
+    if (fold(token) === expected) continue;
+    return token.endsWith("…") && expected.startsWith(fold(token));
+  }
+  return true;
+};
+
+export const freeTextClaims = (text: string, level: StampLevel): boolean => {
+  const compact = text.normalize("NFC").replaceAll(/\s+/g, "");
+  return (
+    compact.match(DOCUMENTS) !== null ||
+    compact.match(TIMES) !== null ||
+    /EMITIDOPOR/.test(fold(compact)) ||
+    (level !== "icpBrasil" && QUALIFIED.test(fold(compact)))
+  );
+};
+
+export const stampTextItems = ({
+  text,
+  offsets,
+}: {
+  readonly text: string;
+  readonly offsets: Uint32Array;
+}): string =>
+  offsets.length === 0
+    ? text
+    : Array.from(offsets, (start, index) =>
+        text.slice(start, offsets[index + 1] ?? text.length),
+      ).join("\n");
 
 export const stampTextIssue = (
   text: string,
@@ -162,14 +197,16 @@ export const stampTextIssue = (
   if ((compact.match(TIMES) ?? []).some((found) => !time.startsWith(found.replace(",", "")))) {
     return "time";
   }
-  const folded = fold(compact);
-  const issuer = fold(facts.issuer);
-  const forged = [...compact.matchAll(ISSUERS)].some(([, shown = ""]) => {
-    const found = fold(shown);
-    return !found.startsWith(issuer) && !issuer.startsWith(found);
-  });
+  const normalized = text.normalize("NFC");
+  const issuer = stampText(facts.issuer)
+    .split(" ")
+    .map(fold)
+    .filter((token) => token !== "");
+  const forged = [...normalized.matchAll(ISSUER_LABEL)].some(
+    (found) => !issuerShown(normalized.slice(found.index + found[0].length), issuer),
+  );
   if (forged) return "issuer";
-  if (facts.level !== "icpBrasil" && /ICPBRASIL|MP220022001|QUALIFICADA/.test(folded)) {
+  if (facts.level !== "icpBrasil" && QUALIFIED.test(fold(compact))) {
     return "level";
   }
   return undefined;

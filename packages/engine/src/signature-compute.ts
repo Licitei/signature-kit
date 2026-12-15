@@ -16,6 +16,7 @@ import {
 } from "./pdf-contents.js";
 import {
   A1SessionBinding,
+  checkAppearanceClaims,
   LocalError,
   PdfPreparationPolicy,
   PdfPrepareOptionsSchema,
@@ -367,8 +368,8 @@ export const makeLocalCompute = (
     const report = yield* revision.fields;
     const widget = yield* resolveWidget(report, options);
     const size = displayedSize(report, widget);
-    const lines = options.appearance.kind === "visible" ? options.appearance.lines : undefined;
-    let appearance = appearanceFor(size, lines ?? defaultLines);
+    yield* checkAppearanceClaims(options.appearance);
+    let appearance = appearanceFor(size, defaultLines);
     if (options.appearance.kind === "badge" && size !== undefined) {
       if (input.badgePdf !== undefined) {
         appearance = { kind: "vector", pdf: input.badgePdf };

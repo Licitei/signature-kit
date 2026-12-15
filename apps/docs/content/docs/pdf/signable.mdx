@@ -86,7 +86,7 @@ A aparência é vetorial: o texto do selo continua pesquisável e extraível.
 O selo mostra o que o certificado comprova. Você escolhe o estilo; a identidade vem do certificado.
 
 - `PdfSignatures.stampFacts(session)` (`LocalClient.pdfStampFacts`) devolve os fatos do selo: nome do titular, CPF mascarado ou CNPJ, organização, emissor, nível (`icpBrasil` ou `electronic`) e o horário da assinatura.
-- O componente recebe esses fatos em `data`. Só `role`, `reason` e `location` são campos livres.
+- O componente recebe esses fatos em `data`. Só `role`, `reason` e `location` são campos livres: `signatoryAppearance`, `stampConfig` e as rubricas ignoram qualquer outro campo em `fields`.
 - `prepare` lê o texto do selo composto e falha com `stampIdentityMismatch` se ele não mostrar o nome do certificado, se mostrar outro CPF ou CNPJ, outro horário, outro emissor depois de "emitido por", ou "ICP-Brasil" ou "qualificada" quando o nível não é `icpBrasil`.
 - `signatory` em `prepare` declara quem deveria assinar. Se o documento (ou, sem documento, o nome) não bater com o certificado, `prepare` falha com `signatoryMismatch`.
 - O horário dos fatos é o mesmo do selo, do `/M` do dicionário de assinatura e do `signingTime` do CMS. Os fatos valem por 10 minutos (`stampTimeOutOfRange`) e a preparação por 15 (`preparationExpired`).

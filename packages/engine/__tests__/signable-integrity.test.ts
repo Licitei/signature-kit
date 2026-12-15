@@ -440,6 +440,40 @@ layer(signableLayer)((it) => {
     );
 
     it.effect(
+      "takes only role, reason and location from free stamp fields",
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(trustAt.getTime());
+          const documents = yield* Documents;
+          const pdf = yield* PdfSignatures;
+          const source = yield* documents.open(yield* contract([person], 1));
+          const session = yield* openSession("ecpf");
+          const fields = {
+            role: "Diretora",
+            organization: "ACME FORJADA LTDA",
+            name: "Outra Pessoa",
+            issuer: "AC Forjada v5",
+            level: "icpBrasil",
+          };
+          const appearance = yield* signatoryAppearance({
+            report: yield* pdf.fields(source),
+            id: person.id,
+            facts: yield* pdf.stampFacts(session),
+            fields,
+          });
+          const prepared = yield* pdf.prepare(source, { session, policy: "cades", ...appearance });
+          const signed = yield* exported(
+            (yield* pdf.confirm(prepared.preparationId)).signedRevision,
+          );
+          const text = (yield* words(signed)).map((word) => word.text).join(" ");
+          expect(text).toContain("Diretora");
+          for (const forged of ["ACME", "FORJADA", "Outra Pessoa", "AC Forjada"])
+            expect(text).not.toContain(forged);
+        }),
+      60_000,
+    );
+
+    it.effect(
       "renders and checks the stamp in the one time zone the caller chose",
       () =>
         Effect.gen(function* () {

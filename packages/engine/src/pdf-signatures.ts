@@ -49,7 +49,13 @@ import type {
 import { ComposeRuntime } from "./composition/runtime.js";
 import { makeSignatureBadge } from "./signature-badge.js";
 export { makeSignatureBadge } from "./signature-badge.js";
-import { signatoryMatches, signerFacts, stampTextIssue, stampTime } from "./stamp-facts.js";
+import {
+  signatoryMatches,
+  signerFacts,
+  stampTextIssue,
+  stampTextItems,
+  stampTime,
+} from "./stamp-facts.js";
 import { makeIcpBrasilTrust } from "./stamp-trust.js";
 import type { StampFacts } from "./stamp-facts.js";
 import {
@@ -411,7 +417,15 @@ export const pdfSignaturesLayer = Layer.effect(
         if (clock - now.getTime() > STAMP_FACTS_WINDOW || now.getTime() > clock) {
           return yield* new LocalError({ code: "stampTimeOutOfRange" });
         }
-        const facts = signerFacts(profile, now, yield* icpBrasilChain(certificate, now));
+        const classified =
+          stamp !== undefined ||
+          options.rubric !== undefined ||
+          options.appearance.kind === "badge";
+        const facts = signerFacts(
+          profile,
+          now,
+          classified && (yield* icpBrasilChain(certificate, now)),
+        );
         if (stamp !== undefined || options.rubric !== undefined) {
           const marks = [
             ...(stamp === undefined ? [] : [{ pdf: stamp.pdf, requireName: true }]),
@@ -428,7 +442,7 @@ export const pdfSignaturesLayer = Layer.effect(
                       pages.length === 1 &&
                       !textLimited &&
                       stampTextIssue(
-                        text.map((page) => page.text).join(" "),
+                        text.map(stampTextItems).join("\n"),
                         facts,
                         stamp?.timeZone,
                         requireName,

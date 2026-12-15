@@ -40,6 +40,7 @@ import {
   previewFacts,
   signatoryMatches,
   signerFacts,
+  freeTextClaims,
   stampTextIssue,
   stampTime,
   StampTimeZone,
@@ -233,11 +234,32 @@ describe("stamp configuration", () => {
       stampTextIssue(`${shown} Certificado emitido por AC Exemplo v5`, facts, undefined, true),
     ).toBeUndefined();
     expect(
-      stampTextIssue(`${shown} Certificado emitido por AC Exem…`, facts, undefined, true),
+      stampTextIssue(`${shown}\nCertificado emitido por AC Exem…`, facts, undefined, true),
     ).toBeUndefined();
     expect(
-      stampTextIssue(`${shown} Certificado emitido por AC Forjada`, facts, undefined, true),
+      stampTextIssue(`${shown}\nCertificado emitido por AC\nExemplo v5`, facts, undefined, true),
+    ).toBeUndefined();
+    expect(
+      stampTextIssue(`${shown}\nCertificado emitido por AC Forjada`, facts, undefined, true),
     ).toBe("issuer");
+    expect(
+      stampTextIssue(`${shown}\nCertificado emitido por AC Exemplo v50`, facts, undefined, true),
+    ).toBe("issuer");
+    expect(
+      stampTextIssue(`${shown}\nCertificado emitido por AC Exemplo`, facts, undefined, true),
+    ).toBe("issuer");
+    expect(
+      stampTextIssue(
+        `${shown}\nCertificado emitido por AC Exemplo v5\nEmitido por AC Outra`,
+        facts,
+        undefined,
+        true,
+      ),
+    ).toBe("issuer");
+    expect(freeTextClaims("Verifique em validar.iti.gov.br", "electronic")).toBe(false);
+    expect(freeTextClaims("Verifique em icp-brasil.example", "electronic")).toBe(true);
+    expect(freeTextClaims("Verifique em icp-brasil.example", "icpBrasil")).toBe(false);
+    expect(freeTextClaims("Verifique em x.example/12345678909", "icpBrasil")).toBe(true);
     expect(Schema.decodeUnknownResult(StampTimeZone)("America/Sao_Paulo")._tag).toBe("Success");
     expect(Schema.decodeUnknownResult(StampTimeZone)("Mars/Olympus")._tag).toBe("Failure");
     expect(

@@ -73,7 +73,7 @@ export const signingCorpus = (core: PdfCoreService) => [
 export const signingOptions = (session: A1SessionBinding): PdfPrepareOptions => ({
   session,
   field: { kind: "create", name: "Approval", page: 0, rect: [32, 28, 248, 72] },
-  appearance: { kind: "visible", lines: ["Signed locally"] },
+  appearance: { kind: "visible" },
   policy: "cades",
 });
 

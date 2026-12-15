@@ -245,20 +245,20 @@ describe("boundary Schemas accept exactly their specification", () => {
             }),
             `logo ${length}`,
           ).toBe(length >= 1 && length <= 256 * 1024);
-        for (const verificationLabel of [
+        for (const verificationUrl of [
+          "https://validar.iti.gov.br",
+          "https://example.com/verificar?id=1",
+          "http://validar.iti.gov.br",
+          "javascript:alert(1)",
+          "https://validar iti",
           "",
-          " ",
-          "a",
-          "a".repeat(256),
-          "a".repeat(257),
-          "😀".repeat(128),
-          "😀".repeat(129),
         ])
           expect(
-            yield* accepts(PdfSignatureBadgeContentSchema, { verificationLabel }),
-            `verificationLabel length ${verificationLabel.length}`,
-          ).toBe(verificationLabel.length >= 1 && verificationLabel.length <= 256);
+            yield* accepts(PdfSignatureBadgeContentSchema, { verificationUrl }),
+            verificationUrl,
+          ).toBe(/^https:\/\/\S+$/.test(verificationUrl));
         for (const field of [
+          "verificationLabel",
           "signerName",
           "documentId",
           "organization",

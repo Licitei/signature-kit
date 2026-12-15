@@ -127,7 +127,7 @@ it.effect.skipIf(!available)("signs the composed edital in its empty signature f
     const prepared = yield* signatures.prepare(source, {
       session,
       field: { kind: "existing", name: "assinatura-contratada" },
-      appearance: { kind: "visible", lines: ["Carlos Eduardo Nogueira"] },
+      appearance: { kind: "visible" },
       policy: "icpBrasilAdRbV11",
     });
     const receipt = yield* signatures.confirm(prepared.preparationId);

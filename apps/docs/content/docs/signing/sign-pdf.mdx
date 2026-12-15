@@ -59,7 +59,7 @@ Passe os bytes do `.pfx` ou `.p12` e a senha para `openA1` como valores `Redacte
 - `{ kind: "create", name, page, rect }`: um campo novo na página indicada (índice a partir de zero), com o retângulo `[esquerda, base, direita, topo]` em pontos do PDF.
 - `{ kind: "text", ... }`: um campo posicionado por um texto do documento. Veja [posicionamento por texto](/docs/signing/text-placement).
 
-A aparência pode ser `none` (assinatura invisível), `visible` (nome do titular, tipo e data, ou as linhas que você passar em `lines`) ou `badge`, o [selo de assinatura vetorial](/docs/signing/signature-badge). A política é `cades` (CAdES detached) ou `icpBrasilAdRbV11` (ICP-Brasil AD-RB, gravada com SubFilter `ETSI.CAdES.detached`).
+A aparência pode ser `none` (assinatura invisível), `visible` (nome do titular, tipo e data, sempre tirados do certificado e da preparação) ou `badge`, o [selo de assinatura vetorial](/docs/signing/signature-badge). A política é `cades` (CAdES detached) ou `icpBrasilAdRbV11` (ICP-Brasil AD-RB, gravada com SubFilter `ETSI.CAdES.detached`).
 
 Use `previewRevision.handle` da preparação com `paintPage` para mostrar a prévia, e `pdfToCanvasRect` com o retângulo do `widget` para destacar onde a assinatura vai ficar.
 

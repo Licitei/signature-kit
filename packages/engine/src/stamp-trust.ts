@@ -1,6 +1,6 @@
 import { Cache, Effect, Equal, Exit, Hash } from "effect";
-import { Digest } from "effect/crypto";
 import type { Signature } from "effect/crypto";
+import { Base64 } from "effect/encoding";
 import type { A1Hash } from "./a1-certificate.js";
 import { bytesEqual } from "./bytes.js";
 import { CmsOperationValue } from "./cms/config.js";
@@ -22,13 +22,15 @@ export type ChainServices = {
   readonly signature: Signature.Signature["Service"];
 };
 
-export const chainTrusted = Effect.fnUntraced(function* (
+export type TrustWindow = { readonly notBefore: number; readonly notAfter: number };
+
+export const trustedWindow = Effect.fnUntraced(function* (
   { codecs, signature }: ChainServices,
   signer: SignerChain,
   roots: ReadonlyArray<Uint8Array>,
   at: Date,
 ) {
-  if (roots.length === 0) return false;
+  if (roots.length === 0) return undefined;
   const template = yield* codecs.detached(
     {
       certificate: signer.certificateDer,
@@ -45,19 +47,31 @@ export const chainTrusted = Effect.fnUntraced(function* (
     CmsOperationValue.verify,
   );
   const path = report.signer?.path;
-  if (path?.kind !== "valid") return false;
+  if (path?.kind !== "valid") return undefined;
   const anchor = path.chain.at(-1);
-  if (anchor === undefined || !roots.some((root) => bytesEqual(root, anchor))) return false;
+  if (anchor === undefined || !roots.some((root) => bytesEqual(root, anchor))) return undefined;
   const checks = yield* Effect.forEach(path.checks, (check) =>
     verifySignatureCheck(signature, check),
   );
-  return checks.length > 0 && checks.every(Boolean);
+  if (checks.length === 0 || !checks.every(Boolean)) return undefined;
+  const validity = yield* Effect.forEach(path.chain, (der) => codecs.certificate(der));
+  return {
+    notBefore: Math.max(...validity.map(({ notBefore }) => notBefore.getTime())),
+    notAfter: Math.min(...validity.map(({ notAfter }) => notAfter.getTime())),
+  } satisfies TrustWindow;
 });
+
+export const chainTrusted = (
+  services: ChainServices,
+  signer: SignerChain,
+  roots: ReadonlyArray<Uint8Array>,
+  at: Date,
+) => Effect.map(trustedWindow(services, signer, roots, at), (window) => window !== undefined);
 
 class TrustLookup implements Equal.Equal {
   constructor(
     readonly key: string,
-    readonly trusted: Effect.Effect<boolean, LocalError>,
+    readonly window: Effect.Effect<TrustWindow | undefined, LocalError>,
   ) {}
 
   [Equal.symbol](other: Equal.Equal): boolean {
@@ -69,30 +83,42 @@ class TrustLookup implements Equal.Equal {
   }
 }
 
-export const makeIcpBrasilTrust = Effect.fnUntraced(function* (services: ChainServices) {
-  const digest = yield* Digest.Digest;
-  const store = yield* loadTrustStore(icpBrasilTrustStoreSource);
-  const roots = store.anchors
-    .filter(({ kind }) => kind === "icpBrasil")
-    .map(({ certificate }) => certificate);
-  const cache = yield* Cache.makeWith((lookup: TrustLookup) => lookup.trusted, {
+export const makeChainTrust = Effect.fnUntraced(function* (
+  services: ChainServices,
+  roots: ReadonlyArray<Uint8Array>,
+) {
+  const cache = yield* Cache.makeWith((lookup: TrustLookup) => lookup.window, {
     capacity: 16,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? "1 minute" : 0),
   });
   return Effect.fnUntraced(function* (signer: SignerChain, at: Date) {
-    const fingerprints = yield* Effect.forEach([signer.certificateDer, ...signer.chainDer], (der) =>
-      digest.digestHex(Digest.sha256, der),
-    );
-    const key = JSON.stringify([signer.hash, Math.floor(at.getTime() / 60_000), fingerprints]);
-    const trusted = chainTrusted(services, signer, roots, at).pipe(
+    const key = [
+      signer.hash,
+      ...[signer.certificateDer, ...signer.chainDer].map(Base64.encode),
+    ].join(":");
+    const window = trustedWindow(services, signer, roots, at).pipe(
       Effect.mapError(
         (error) =>
           new LocalError({
             code: "signFailed",
-            ...(error._tag === "CmsError" ? { cmsCode: error.code } : { pdfCode: error.code }),
+            ...(error._tag === "CmsError"
+              ? { cmsCode: error.code }
+              : error._tag === "PdfCoreError"
+                ? { pdfCode: error.code }
+                : { detail: error._tag === "CertificateError" ? error.code : error._tag }),
           }),
       ),
     );
-    return yield* Cache.get(cache, new TrustLookup(key, trusted));
+    const trusted = yield* Cache.get(cache, new TrustLookup(key, window));
+    const instant = at.getTime();
+    return trusted !== undefined && trusted.notBefore <= instant && instant <= trusted.notAfter;
   });
+});
+
+export const makeIcpBrasilTrust = Effect.fnUntraced(function* (services: ChainServices) {
+  const store = yield* loadTrustStore(icpBrasilTrustStoreSource);
+  return yield* makeChainTrust(
+    services,
+    store.anchors.filter(({ kind }) => kind === "icpBrasil").map(({ certificate }) => certificate),
+  );
 });

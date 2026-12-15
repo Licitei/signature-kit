@@ -29,6 +29,7 @@ import {
 } from "./stamp-facts.js";
 import type { DeclaredSignatory, StampFacts, StampLevel, StampTimeZone } from "./stamp-facts.js";
 import { PdfCore, PdfTools } from "./wasm/pdf-signing-core.js";
+import { freeStampFields } from "./contracts/stamp.js";
 import {
   handwritingPath,
   RUBRIC_SIZE,
@@ -873,7 +874,7 @@ export const signatoryAppearance = Effect.fn("signatoryAppearance")(function* (
 ) {
   const { report, id, facts, fit, signatory } = input;
   const timeZone = input.timeZone ?? DEFAULT_STAMP_TIME_ZONE;
-  const data = { ...facts, ...input.fields, timeZone };
+  const data = { ...facts, ...freeStampFields(input.fields), timeZone };
   const name = signatureFieldName(id);
   const size = signatorySize(report, name);
   if (size === undefined) {
@@ -946,7 +947,7 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
       const config = stampConfig(appearance.config);
       const signedAt = appearance.signedAt ?? identity.signedAt;
       const timeZone = config.timeZone ?? DEFAULT_STAMP_TIME_ZONE;
-      const data = { ...identity, ...appearance.fields, signedAt, timeZone };
+      const data = { ...identity, ...freeStampFields(appearance.fields), signedAt, timeZone };
       const size =
         existing !== undefined && report !== undefined
           ? signatorySize(report, existing)
@@ -987,7 +988,7 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
       const config = stampConfig(explicit.config);
       const data = {
         ...identity,
-        ...explicit.fields,
+        ...freeStampFields(explicit.fields),
         signedAt:
           explicit.signedAt ?? (resolved.kind === "stamp" ? resolved.signedAt : identity.signedAt),
         timeZone: config.timeZone ?? DEFAULT_STAMP_TIME_ZONE,
