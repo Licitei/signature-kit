@@ -236,7 +236,6 @@ export const checkAppearanceClaims = (appearance: {
     : Effect.void;
 
 const VectorAppearance = DedicatedBytes.check(
-
   Schema.isMinLength(64),
   Schema.isMaxLength(2 * 1024 * 1024),
 );

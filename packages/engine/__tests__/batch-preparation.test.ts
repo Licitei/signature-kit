@@ -261,6 +261,22 @@ it.effect(
       const batches = yield* Batches;
       const revision = yield* documents.open(yield* contract);
       const field = { kind: "existing", name: "signature-" + person.id } as const;
+      const verificationUrl = "https://verify.example";
+      const overrides = [
+        { kind: "visible", lines: ["Assinatura qualificada ICP-Brasil"] },
+        { kind: "badge", content: { verificationUrl, signerName: "Outra Pessoa" } },
+        { kind: "badge", content: { verificationUrl, verificationLabel: "Validado ICP-Brasil" } },
+      ] as const;
+      for (const appearance of overrides) {
+        const rejected = yield* batches
+          .prepare({
+            session: yield* openSession("ecpf"),
+            documents: [{ itemId: "contract", revision }],
+            template: { field, policy: "cades", appearance },
+          })
+          .pipe(Effect.flip);
+        expect(rejected).toMatchObject({ code: "stampIdentityMismatch" });
+      }
       const forged = yield* batches.prepare({
         session: yield* openSession("ecpf"),
         documents: [{ itemId: "contract", revision }],

@@ -152,13 +152,18 @@ const QUALIFIED = /ICPBRASIL|MP220022001|QUALIFICADA/;
 const ISSUER_LABEL = /emitido\s+por\s+/giu;
 
 const issuerShown = (rest: string, issuer: ReadonlyArray<string>) => {
-  const shown = rest.split(/\s+/u);
+  const shown = rest.split(/\r?\n/u).flatMap((line) =>
+    line
+      .split(/\s+/u)
+      .filter((token) => token !== "")
+      .map((token, index, tokens) => ({ token, lineEnd: index === tokens.length - 1 })),
+  );
   for (const [index, expected] of issuer.entries()) {
-    const token = shown[index] ?? "";
+    const token = shown[index]?.token ?? "";
     if (fold(token) === expected) continue;
     return token.endsWith("…") && expected.startsWith(fold(token));
   }
-  return true;
+  return issuer.length === 0 || shown[issuer.length - 1]?.lineEnd === true;
 };
 
 export const freeTextClaims = (text: string, level: StampLevel): boolean => {

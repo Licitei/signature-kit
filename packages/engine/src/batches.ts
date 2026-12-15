@@ -21,6 +21,7 @@ import { SecureRandom } from "effect/crypto";
 import { A1Sessions, Documents } from "./engine.js";
 import { PdfSignatures, StampResolver } from "./pdf-signatures.js";
 import { finalizeRelease } from "./scoped-pdf.js";
+import { checkAppearanceClaims } from "./contracts/signing.js";
 import {
   batchSigningOptions,
   BatchConfigSchema,
@@ -653,6 +654,8 @@ export const batchRuntimeLayer = (
         );
       return Batches.of({
         prepare: Effect.fn(function* (input) {
+          if (input.template.appearance !== undefined)
+            yield* checkAppearanceClaims(input.template.appearance);
           const parsed = yield* Schema.decodeUnknownEffect(WorkerBatchPrepareInputSchema)(
             input,
           ).pipe(Effect.mapError(() => new LocalError({ code: "batchSelection" })));

@@ -256,6 +256,31 @@ describe("stamp configuration", () => {
         true,
       ),
     ).toBe("issuer");
+    const intermediate = { ...facts, issuer: "SignatureKit Test Intermediate" };
+    expect(
+      stampTextIssue(
+        `${shown}\nCertificado emitido por SignatureKit Test Intermediate v5`,
+        intermediate,
+        undefined,
+        true,
+      ),
+    ).toBe("issuer");
+    expect(
+      stampTextIssue(
+        `${shown}\nCertificado emitido por SignatureKit Test Intermediate\nAssinatura eletrônica`,
+        intermediate,
+        undefined,
+        true,
+      ),
+    ).toBeUndefined();
+    expect(
+      stampTextIssue(
+        `${shown}\nCertificado emitido por SignatureKit\nTest Intermediate`,
+        intermediate,
+        undefined,
+        true,
+      ),
+    ).toBeUndefined();
     expect(freeTextClaims("Verifique em validar.iti.gov.br", "electronic")).toBe(false);
     expect(freeTextClaims("Verifique em icp-brasil.example", "electronic")).toBe(true);
     expect(freeTextClaims("Verifique em icp-brasil.example", "icpBrasil")).toBe(false);

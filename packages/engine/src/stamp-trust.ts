@@ -89,7 +89,7 @@ export const makeChainTrust = Effect.fnUntraced(function* (
 ) {
   const cache = yield* Cache.makeWith((lookup: TrustLookup) => lookup.window, {
     capacity: 16,
-    timeToLive: (exit) => (Exit.isSuccess(exit) ? "1 minute" : 0),
+    timeToLive: (exit) => (Exit.isSuccess(exit) && exit.value !== undefined ? "1 minute" : 0),
   });
   return Effect.fnUntraced(function* (signer: SignerChain, at: Date) {
     const key = [

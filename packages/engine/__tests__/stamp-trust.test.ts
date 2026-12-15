@@ -8,10 +8,12 @@ import { chainTrusted, makeChainTrust } from "../src/stamp-trust.js";
 import { icpBrasilTrustStoreSource } from "../src/validation/icp-brasil-roots.js";
 import { loadTrustStore } from "../src/validation/trust-store.js";
 import { Codecs } from "../src/wasm/codecs.js";
+import { A1Keys } from "../src/engine-internals.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
+import { pdfBackendTestLayer } from "./fixtures/pdf-backend.js";
 
 const layer = localRuntimeLayer().pipe(
-  Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+  Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer)),
 );
 const fixture = (path: string) =>
   Effect.promise(
@@ -33,7 +35,7 @@ describe("stamp chain trust", () => {
           pfx: Redacted.make(yield* fixture("cosign/ecpf.p12")),
           password,
         });
-        const signer = yield* a1.certificate(session);
+        const signer = yield* (yield* A1Keys).certificate(session);
         const root = yield* fixture("cosign/root.der");
         const icpBrasil = (yield* loadTrustStore(icpBrasilTrustStoreSource)).anchors.map(
           ({ certificate }) => certificate,
@@ -61,7 +63,7 @@ describe("stamp chain trust", () => {
           pfx: Redacted.make(yield* fixture("cosign/ecpf.p12")),
           password,
         });
-        const signer = yield* a1.certificate(session);
+        const signer = yield* (yield* A1Keys).certificate(session);
         const trusted = yield* makeChainTrust(services, [yield* fixture("cosign/root.der")]);
         const expiry = Date.parse("2035-12-08T16:20:35Z");
         expect(yield* trusted(signer, new Date(expiry - 1000))).toBe(true);
@@ -69,6 +71,22 @@ describe("stamp chain trust", () => {
         expect(yield* trusted(signer, new Date(expiry + 1))).toBe(false);
         expect(yield* trusted(signer, new Date(expiry - 500))).toBe(true);
         expect(yield* trusted(signer, new Date("2026-11-25T16:20:34Z"))).toBe(false);
+        expect(yield* trusted(signer, new Date("2026-11-25T16:20:35Z"))).toBe(true);
+      }),
+    );
+
+    it.effect("does not cache a lookup made before the chain becomes valid", () =>
+      Effect.gen(function* () {
+        const a1 = yield* A1Sessions;
+        const services = { codecs: yield* Codecs, signature: yield* Signature.Signature };
+        const session = yield* a1.open({
+          pfx: Redacted.make(yield* fixture("cosign/ecpf.p12")),
+          password,
+        });
+        const signer = yield* (yield* A1Keys).certificate(session);
+        const trusted = yield* makeChainTrust(services, [yield* fixture("cosign/root.der")]);
+        expect(yield* trusted(signer, new Date("2026-11-25T16:20:34Z"))).toBe(false);
+        yield* TestClock.adjust("1 second");
         expect(yield* trusted(signer, new Date("2026-11-25T16:20:35Z"))).toBe(true);
       }),
     );
@@ -81,7 +99,7 @@ describe("stamp chain trust", () => {
           pfx: Redacted.make(yield* fixture("local/ecpf.p12")),
           password,
         });
-        const signer = yield* a1.certificate(session);
+        const signer = yield* (yield* A1Keys).certificate(session);
         expect(signer.profile.holderKind).toBe("e-cpf");
         const icpBrasil = (yield* loadTrustStore(icpBrasilTrustStoreSource)).anchors.map(
           ({ certificate }) => certificate,
