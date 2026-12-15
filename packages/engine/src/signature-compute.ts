@@ -6,7 +6,8 @@ import { bytesEqual } from "./bytes.js";
 import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
 import type { CmsError } from "./cms/config.js";
-import type { A1Sessions, Documents, PdfEngine, PdfRevision } from "./engine.js";
+import type { Documents } from "./engine.js";
+import type { A1Keys, PdfRevision, PdfRevisions } from "./engine-internals.js";
 import {
   decodeSignatureContents,
   embedPreparedSignature,
@@ -355,7 +356,7 @@ export const signPrepared = Effect.fnUntraced(function* (
 });
 
 export const makeLocalCompute = (
-  a1: Context.Service.Shape<typeof A1Sessions>,
+  a1: Context.Service.Shape<typeof A1Keys>,
   renderBadge?: BadgeRenderer,
 ): SignatureComputeService => ({
   prepare: Effect.fnUntraced(function* ({ revision }, input) {
@@ -474,7 +475,7 @@ const prewarmPdf = (): Uint8Array => {
 
 export const prewarmSigning = (
   documents: Context.Service.Shape<typeof Documents>,
-  engine: Context.Service.Shape<typeof PdfEngine>,
+  engine: Context.Service.Shape<typeof PdfRevisions>,
   compute: SignatureComputeService,
 ): Effect.Effect<void, LocalError> =>
   Effect.acquireUseRelease(

@@ -332,7 +332,7 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
         ).toBe("unsupportedFormat");
       }),
     );
-    test.effect("requires PdfCore only for PDF and preserves page boundaries", () =>
+    test.effect("extracts PDF text only through the explicit PdfCore entry point", () =>
       Effect.gen(function* () {
         const pdf = yield* Effect.promise(() =>
           readFile(
@@ -343,7 +343,14 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
           ),
         );
         expect((yield* Effect.flip(extractText(pdf))).code).toBe("pdfCoreRequired");
-        const doc = yield* extractText(pdf).pipe(
+        expect(
+          (yield* Effect.flip(
+            extractText(pdf).pipe(
+              Effect.provide(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+            ),
+          )).code,
+        ).toBe("pdfCoreRequired");
+        const doc = yield* extractTextWithPdf(pdf).pipe(
           Effect.provide(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
         );
         expect(doc.format).toBe("pdf");

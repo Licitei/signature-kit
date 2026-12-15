@@ -51,10 +51,9 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
     "composeBrowserLayer",
     "fontLibraryBrowserLayer",
     "PdfCore,",
-    "ComposeRuntime,",
-    "FontLibrary,",
     "Parsers,",
   ],
+  "packages/engine/src/pdf-stamps.ts": ["PdfCore,", "ComposeRuntime,", "FontLibrary,"],
   "packages/browser/src/local-worker-runtime.ts": [
     "Layer.succeed",
     "RpcServer.layerProtocolWorkerRunner",

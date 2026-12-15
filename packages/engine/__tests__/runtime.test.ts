@@ -20,7 +20,7 @@ import { readA1Certificate, openA1RawSigner, a1Details } from "../dist/a1-raw.js
 import { signDetachedCms, verifyDetachedCms } from "../dist/cades.js";
 import { markdownToPdf, markdownNodes } from "../dist/markdown.js";
 import { renderView, composeView, staticPdf } from "../dist/pdf-ui.js";
-import { extractText } from "../dist/extract-text.js";
+import { extractText, extractTextWithPdf } from "../dist/extract-text.js";
 import { PdfEngine, Documents } from "../dist/engine.js";
 
 const credentials = (pfx: Uint8Array<ArrayBuffer>) => ({
@@ -64,7 +64,7 @@ describe("Managed Node runtime", () => {
       ),
     );
     expect(header(markdown)).toBe("%PDF-");
-    const text = await runtime.runPromise(extractText(markdown));
+    const text = await runtime.runPromise(extractTextWithPdf(markdown));
     expect(text.format).toBe("pdf");
     expect(text.text).toContain("R$-100,00");
     expect(text.text).toContain("∑");
@@ -562,7 +562,7 @@ describe("Managed Node runtime", () => {
       composeDocument(Document(Page([Text("Proposta de Maria")])), {}),
     );
     await runtime.runPromise(markdownToPdf("# Ata", { compose: { conformance: "pdfa-3b" } }));
-    const extracted = await runtime.runPromise(extractText(pdf, {}));
+    const extracted = await runtime.runPromise(extractTextWithPdf(pdf, {}));
     expect(extracted.text).toContain("Maria");
     const parsers = await runtime.runPromise(Effect.service(Parsers));
     await runtime.runPromise(

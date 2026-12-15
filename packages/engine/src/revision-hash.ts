@@ -25,9 +25,6 @@ type CheckpointLookup = (
   limit: number,
 ) => Effect.Effect<Checkpoint | undefined, LocalError>;
 
-export const loadRevision = Symbol();
-export const prefersCheckpoint = Symbol();
-
 export type RevisionBytes = {
   readonly parts: ReadonlyArray<Uint8Array<ArrayBuffer>>;
   readonly byteLength: number;

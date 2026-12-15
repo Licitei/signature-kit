@@ -89,7 +89,7 @@ class BadgeRender implements Equal.Equal {
   }
 }
 
-export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeService | undefined) {
+export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeService) {
   const digest = yield* Digest.Digest;
   const cache = yield* Cache.makeWith((entry: BadgeRender) => entry.pdf, {
     capacity: 32,
@@ -103,7 +103,6 @@ export const makeSignatureBadge = Effect.fn(function* (runtime: ComposeRuntimeSe
     profile: A1SigningProfile,
     preparedAt: Date,
   ) {
-    if (runtime === undefined) return yield* new LocalError({ code: "operationUnavailable" });
     if (width < 18 || height < 10) return yield* new LocalError({ code: "pdfPrepareFailed" });
     const full = badgeVariant(badge.variant, width, height) === "full";
     const scale = Math.min(1, width / (full ? 220 : 155), height / (full ? 70 : 48));

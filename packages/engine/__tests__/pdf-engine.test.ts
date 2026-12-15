@@ -1,8 +1,7 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { pdfBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { it } from "@effect/vitest";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { PdfCore, pdfCoreBytesSource } from "@signature-kit/engine/wasm/pdf-core";
-import { Cause, Context, Effect, Exit, Layer } from "effect";
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer } from "effect";
 import { readFile } from "node:fs/promises";
 import { expect } from "vitest";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
@@ -14,16 +13,17 @@ import {
   pdfEngineLayer,
 } from "../src/engine.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
-import { loadRevision } from "../src/revision-hash.js";
+import { DocumentStore, PdfRevisions } from "../src/engine-internals.js";
 import { PdfCoreRevisionChangeKindSchema } from "../src/wasm/config.js";
+import type { PdfCoreSigningSession } from "../src/wasm/pdf-bindings.js";
 import { decodeRevisionChanges, payloadWriter } from "../src/wasm/signing-payload.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const layer = pdfEngineLayer.pipe(
-  Layer.provide(
+  Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
-  Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  Layer.provideMerge(pdfBackendTestLayer),
 );
 
 it.effect("inspects and renders a cropped, rotated document through one cached WASM handle", () =>
@@ -94,11 +94,11 @@ it.effect("inspects and renders a cropped, rotated document through one cached W
 it.effect("caches layout per handle and normalized pageIndexes until release", () =>
   Effect.gen(function* () {
     const documents = yield* Documents;
-    const pdf = yield* PdfEngine;
+    const revisions = yield* PdfRevisions;
     const revision = yield* documents.open(createPages(3));
 
     const first = yield* recordSpans(
-      pdf.withRevision(revision, ({ layout }) =>
+      revisions.withRevision(revision, ({ layout }) =>
         Effect.gen(function* () {
           const a = yield* layout([2, 0]);
           const b = yield* layout([0, 2, 0]);
@@ -118,7 +118,9 @@ it.effect("caches layout per handle and normalized pageIndexes until release", (
 
     yield* documents.release(revision.handle);
     const reopened = yield* documents.open(createPages(3));
-    const second = yield* recordSpans(pdf.withRevision(reopened, ({ layout }) => layout([0, 2])));
+    const second = yield* recordSpans(
+      revisions.withRevision(reopened, ({ layout }) => layout([0, 2])),
+    );
     yield* second.exit;
     expect(second.spans.filter(({ name }) => name === "pdfCore.inspect")).toHaveLength(1);
     yield* documents.release(reopened.handle);
@@ -170,7 +172,7 @@ it.effect("optimizes a document revision into a new immutable revision", () =>
     const original = yield* documents.open(input);
     const { exit, spans } = yield* recordSpans(pdf.optimize(original));
     const optimized = yield* exit;
-    const stored = yield* documents[loadRevision](optimized.revision.handle);
+    const stored = yield* (yield* DocumentStore).loadRevision(optimized.revision.handle);
     expect(stored.parts).toHaveLength(1);
     expect(stored.parts[0]?.byteLength).toBe(optimized.revision.byteLength);
     expect(
@@ -262,4 +264,58 @@ it.effect("measures reopening versus keeping the parsed document between renders
       console.info({ name, measuredPages: pages.length, cachedMs, reopenedLazyMs, eagerMs });
     }
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "holds a revision session for the callback lifetime across release and interruption",
+  () =>
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const revisions = yield* PdfRevisions;
+      const closed = (session: PdfCoreSigningSession) =>
+        Effect.flip(session.fields).pipe(Effect.map(({ code }) => code));
+
+      const completed = yield* documents.open(createPages(1));
+      const entered = yield* Deferred.make<PdfCoreSigningSession>();
+      const proceed = yield* Deferred.make<void>();
+      const finishing = yield* revisions
+        .withRevision(completed, (source) =>
+          Effect.gen(function* () {
+            const session = yield* source.signing;
+            yield* Deferred.succeed(entered, session);
+            yield* Deferred.await(proceed);
+            return { session, fields: yield* session.fields };
+          }),
+        )
+        .pipe(Effect.forkChild);
+      const held = yield* Deferred.await(entered);
+      yield* documents.release(completed.handle);
+      expect((yield* held.fields).fields).toEqual([]);
+      yield* Deferred.succeed(proceed, undefined);
+      const { session, fields } = yield* Fiber.join(finishing);
+      expect(fields.fields).toEqual([]);
+      expect(yield* closed(session)).toBe("pdfCore.DOCUMENT_CLOSED");
+
+      const interrupted = yield* documents.open(createPages(1));
+      const parked = yield* Deferred.make<PdfCoreSigningSession>();
+      const waiting = yield* revisions
+        .withRevision(interrupted, (source) =>
+          source.signing.pipe(
+            Effect.tap((session) => Deferred.succeed(parked, session)),
+            Effect.andThen(Effect.never),
+          ),
+        )
+        .pipe(Effect.forkChild);
+      const parkedSession = yield* Deferred.await(parked);
+      yield* documents.release(interrupted.handle);
+      expect((yield* parkedSession.fields).fields).toEqual([]);
+      yield* Fiber.interrupt(waiting);
+      expect(yield* closed(parkedSession)).toBe("pdfCore.DOCUMENT_CLOSED");
+
+      const idle = yield* documents.open(createPages(1));
+      const idleSession = yield* revisions.withRevision(idle, (source) => source.signing);
+      expect((yield* idleSession.fields).fields).toEqual([]);
+      yield* documents.release(idle.handle);
+      expect(yield* closed(idleSession)).toBe("pdfCore.DOCUMENT_CLOSED");
+    }).pipe(Effect.provide(layer)),
 );

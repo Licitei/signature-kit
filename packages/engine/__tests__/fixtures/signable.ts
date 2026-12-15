@@ -1,6 +1,6 @@
+import { stampingBackendTestLayer } from "./pdf-backend.js";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Effect, Layer, Redacted } from "effect";
-import { Digest } from "effect/crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,26 +12,18 @@ import {
   localRuntimeLayer,
   pdfEngineLayer,
   webCryptoLayer,
-} from "../../dist/engine.js";
-import { PdfSignatures, pdfSignaturesLayer } from "../../dist/pdf-signatures.js";
-import { signatoryAppearance } from "../../dist/pdf-stamps.js";
-import type { StampFit, StampSource } from "../../dist/pdf-stamps.js";
-import { PdfVerification, pdfVerificationLayer } from "../../dist/pdf-verification.js";
-import type { PdfPrepareOptions, RevisionRef } from "../../dist/rpc-signing.js";
-import type { Signatory } from "../../dist/signatories.js";
-import { composeFileLayer } from "../../dist/wasm/compose.js";
-import { codecsFileLayer, pdfCoreFileLayer } from "../../dist/wasm/file.js";
-import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
+} from "@signature-kit/engine/engine";
+import { PdfSignatures, pdfSignaturesLayer } from "@signature-kit/engine/pdf-signatures";
+import { signatoryAppearance } from "@signature-kit/engine/pdf-stamps";
+import type { StampFit, StampSource } from "@signature-kit/engine/pdf-stamps";
+import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf-verification";
+import type { PdfPrepareOptions, RevisionRef } from "@signature-kit/engine/rpc-signing";
+import type { Signatory } from "@signature-kit/engine/signatories";
+import { codecsFileLayer } from "@signature-kit/engine/wasm/file";
 
 const run = promisify(execFile);
 
-export const signableLayer = Layer.mergeAll(
-  pdfSignaturesLayer,
-  pdfVerificationLayer,
-  Layer.mergeAll(composeFileLayer, fontLibraryFileLayer).pipe(
-    Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
-  ),
-).pipe(
+export const signableLayer = Layer.mergeAll(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
   Layer.provideMerge(
     localRuntimeLayer().pipe(
@@ -40,7 +32,7 @@ export const signableLayer = Layer.mergeAll(
       ),
     ),
   ),
-  Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  Layer.provideMerge(stampingBackendTestLayer),
 );
 
 const fixture = (name: string) =>

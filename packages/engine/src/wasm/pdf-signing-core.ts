@@ -1,4 +1,4 @@
-import { Context, Effect } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { PdfSigningExportsSchema } from "./abi.js";
 import type { PdfCoreError } from "./config.js";
 import { makeSigningBindings } from "./pdf-bindings.js";
@@ -19,10 +19,26 @@ export class SigningPdfCore extends Context.Service<
   Effect.Effect<SigningPdfCoreService, PdfCoreError>
 >()("@signature-kit/engine/SigningPdfCore") {}
 
-export class PdfCoreLoader extends Context.Service<
-  PdfCoreLoader,
-  Effect.Effect<PdfCoreService, PdfCoreError>
->()("@signature-kit/engine/PdfCoreLoader") {}
+export type PdfToolsService =
+  | { readonly _tag: "Available"; readonly load: Effect.Effect<PdfCoreService, PdfCoreError> }
+  | { readonly _tag: "Unavailable" };
+
+export class PdfTools extends Context.Service<PdfTools, PdfToolsService>()(
+  "@signature-kit/engine/PdfTools",
+) {}
+
+export const pdfToolsUnavailableLayer: Layer.Layer<PdfTools> = Layer.succeed(PdfTools, {
+  _tag: "Unavailable",
+});
+
+export const pdfCoreBackendLayer: Layer.Layer<SigningPdfCore | PdfTools, never, PdfCore> =
+  Layer.effectContext(
+    PdfCore.useSync((core) =>
+      Context.make(SigningPdfCore, Effect.succeed(core)).pipe(
+        Context.add(PdfTools, { _tag: "Available", load: Effect.succeed(core) }),
+      ),
+    ),
+  );
 
 export const makeSigningPdfCore = (
   module: WebAssembly.Module,

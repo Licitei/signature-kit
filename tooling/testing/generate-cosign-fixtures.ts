@@ -15,7 +15,10 @@ import { exportComparisonReport } from "../../packages/engine/dist/rpc.js";
 import type { RevisionRef } from "../../packages/engine/dist/rpc.js";
 import { codecsFileLayer, pdfCoreFileLayer } from "../../packages/engine/dist/wasm/file.js";
 import { PdfCore } from "../../packages/engine/dist/wasm/pdf-core.js";
+import { composeFileLayer } from "../../packages/engine/dist/wasm/compose.js";
+import { pdfCoreBackendLayer } from "../../packages/engine/dist/wasm/pdf-signing-core.js";
 import { Effect, Layer, Redacted } from "effect";
+import { Digest } from "effect/crypto";
 import { TestClock } from "effect/testing";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -131,8 +134,11 @@ await Effect.runPromise(
       Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
         Layer.provideMerge(pdfEngineLayer),
         Layer.provideMerge(localRuntimeLayer().pipe(Layer.provideMerge(webCryptoLayer))),
+        Layer.provideMerge(pdfCoreBackendLayer),
         Layer.provideMerge(
-          Layer.merge(pdfCoreFileLayer, codecsFileLayer).pipe(Layer.provide(NodeServices.layer)),
+          Layer.mergeAll(pdfCoreFileLayer, codecsFileLayer, composeFileLayer).pipe(
+            Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
+          ),
         ),
         Layer.provideMerge(TestClock.layer()),
       ),

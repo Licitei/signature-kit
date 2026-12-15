@@ -1,9 +1,9 @@
+import { pdfBackendTestLayer } from "./fixtures/pdf-backend.js";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Digest } from "effect/crypto";
 import { describe, expect, it, layer } from "@effect/vitest";
 import { inject } from "vitest";
 import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Cause, Clock, Effect, Exit, Layer, Redacted, Result, Schema } from "effect";
 import { TestClock } from "effect/testing";
@@ -18,6 +18,7 @@ import {
   pdfEngineLayer,
 } from "../src/engine.js";
 import { openA1RawSigner } from "../src/a1-raw.js";
+import { A1Keys } from "../src/engine-internals.js";
 import { embedPreparedSignature } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
@@ -33,7 +34,7 @@ import type { PdfCoreNewSignatureFields } from "../src/wasm/config.js";
 import type { PdfCoreEditOperation } from "../src/wasm/tool-schemas.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
-const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const wasm = pdfBackendTestLayer;
 const baseLayer = Layer.mergeAll(
   webCryptoLayer,
   codecsTestLayer,
@@ -172,7 +173,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
       }).pipe(Effect.provide(runtimeLayer({ a1Hash }))),
   );
 
-  it.layer(runtimeLayer())((it) => {
+  it.layer(runtimeLayer(), { buildPerTest: true })((it) => {
     it.effect(
       "embeds a vector ICP-Brasil badge with masked identity, text, and verification link",
       () =>
@@ -182,6 +183,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
           const pdf = yield* PdfSignatures;
           const verification = yield* PdfVerification;
           const a1 = yield* A1Sessions;
+          const a1Keys = yield* A1Keys;
           const core = yield* PdfCore;
           const session = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
           const source = yield* documents.open(yield* readPdfFixture());
@@ -218,7 +220,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
           expect(text?.rects[row * 5 + 1]).toBeGreaterThanOrEqual(28);
           expect(text?.rects[row * 5 + 2]).toBeLessThanOrEqual(252);
           expect(text?.rects[row * 5 + 3]).toBeLessThanOrEqual(98);
-          const { profile } = yield* a1.certificate(session);
+          const { profile } = yield* a1Keys.certificate(session);
           const cpf = profile.brazilian.cpf;
           expect(cpf).not.toBeNull();
           expect(inspection.text[0]?.text).toContain(formatBadgeDocumentId(cpf ?? ""));
@@ -316,9 +318,10 @@ layer(baseLayer)("local PDF signatures", (it) => {
           const pdf = yield* PdfSignatures;
           const verification = yield* PdfVerification;
           const a1 = yield* A1Sessions;
+          const a1Keys = yield* A1Keys;
           const pfx = yield* fixture("ecpf");
           const session = yield* a1.open({ pfx, password });
-          const { certificateDer } = yield* a1.certificate(session);
+          const { certificateDer } = yield* a1Keys.certificate(session);
           const sourceBytes = yield* readPdfFixture();
           const source = yield* documents.open(sourceBytes);
           const sourceDigest = yield* documents.digest(source);
@@ -465,8 +468,9 @@ layer(baseLayer)("local PDF signatures", (it) => {
         });
         const person = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
         const source = yield* documents.open(yield* readPdfFixture());
-        const forged = A1Sessions.of({
-          ...a1,
+        const keys = yield* A1Keys;
+        const forged = A1Keys.of({
+          ...keys,
           sign: (_sessionId, _generation, data) =>
             foreign.sign(data, "sha256").pipe(Effect.map((signed) => new Uint8Array(signed))),
         });
@@ -479,7 +483,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
           });
         }).pipe(
           Effect.provide(
-            Layer.fresh(pdfSignaturesLayer).pipe(Layer.provide(Layer.succeed(A1Sessions, forged))),
+            Layer.fresh(pdfSignaturesLayer).pipe(Layer.provide(Layer.succeed(A1Keys, forged))),
           ),
         );
         const pdf = yield* PdfSignatures;
@@ -498,26 +502,19 @@ layer(baseLayer)("local PDF signatures", (it) => {
       Effect.gen(function* () {
         yield* TestClock.setTime(now.getTime());
         const a1 = yield* A1Sessions;
+        const keys = yield* A1Keys;
         const pdf = yield* PdfSignatures;
         const documents = yield* Documents;
         const source = yield* documents.open(yield* readPdfFixture());
         const person = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
         const prepared = yield* pdf.prepare(source, options(person));
         yield* a1.close(person.generation);
-        expect(Object.keys(a1).sort()).toEqual([
-          "certificate",
-          "close",
-          "details",
-          "open",
-          "sessionLock",
-          "sign",
-          "validate",
-        ]);
+        expect(Object.keys(a1).sort()).toEqual(["close", "details", "open", "validate"]);
         for (const attempt of [
           a1.validate(person),
           a1.details(person),
-          a1.certificate(person),
-          a1.sign(person.sessionId, person.generation, new Uint8Array([1, 2, 3])),
+          keys.certificate(person),
+          keys.sign(person.sessionId, person.generation, new Uint8Array([1, 2, 3])),
           pdf.confirm(prepared.preparationId),
           pdf.prepare(source, options(person, "Closed")),
         ]) {
@@ -897,6 +894,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
         const core = yield* PdfCore;
         const pdf = yield* PdfSignatures;
         const a1 = yield* A1Sessions;
+        const a1Keys = yield* A1Keys;
         const documents = yield* Documents;
         const pfx = yield* fixture("ecpf");
         const session = yield* a1.open({ pfx, password });
@@ -909,11 +907,11 @@ layer(baseLayer)("local PDF signatures", (it) => {
           contentsCapacity: 4096,
         } satisfies Parameters<typeof core.prepareSignature>[1];
         const prepared = yield* core.prepareSignature(source, request);
-        const { cms: signer } = yield* a1.certificate(session);
+        const { cms: signer } = yield* a1Keys.certificate(session);
         const bindCms = yield* signer;
         const detached = yield* bindCms({ messageDigest: prepared.sha256 });
         const cms = yield* detached.sign((attributes) =>
-          a1.sign(session.sessionId, session.generation, attributes),
+          a1Keys.sign(session.sessionId, session.generation, attributes),
         );
         expect(yield* detached.verify(cms)).toBe(true);
         const changedDigest = new Uint8Array(prepared.sha256).map((byte) => byte ^ 1);

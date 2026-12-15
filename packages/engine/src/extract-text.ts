@@ -210,15 +210,16 @@ const extractWith = Effect.fnUntraced(function* (
 
 export const extractText = Effect.fn("extractText")(
   function* (bytes: Uint8Array, options: ExtractTextOptions = {}) {
-    return yield* extractWith(bytes, options, yield* Effect.serviceOption(PdfCore));
+    return yield* extractWith(bytes, options, Option.none());
   },
   (effect, bytes, options?) =>
     observeParser(effect, options?.format, bytes, undefined, (value) => value),
 );
 
-export const extractTextWithPdf = Effect.fn("extractTextWithPdf")(function* (
-  bytes: Uint8Array,
-  options: ExtractTextOptions = {},
-) {
-  return yield* extractWith(bytes, options, Option.some(yield* PdfCore));
-});
+export const extractTextWithPdf = Effect.fn("extractTextWithPdf")(
+  function* (bytes: Uint8Array, options: ExtractTextOptions = {}) {
+    return yield* extractWith(bytes, options, Option.some(yield* PdfCore));
+  },
+  (effect, bytes, options?) =>
+    observeParser(effect, options?.format, bytes, undefined, (value) => value),
+);

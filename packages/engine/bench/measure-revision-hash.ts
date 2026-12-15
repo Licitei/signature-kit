@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 import { readFile } from "node:fs/promises";
 import { codecsLayer } from "../src/wasm/codecs.js";
+import { nodeComposeLayer } from "../src/wasm/node.js";
 import { pdfCoreLayer } from "../src/wasm/pdf-core.js";
 import { measureRevisionHash } from "./revision-hash.js";
 
@@ -18,7 +19,9 @@ const codecs = await WebAssembly.compile(
 );
 const measurements = await Effect.runPromise(
   measureRevisionHash(pfx, root).pipe(
-    Effect.provide(Layer.merge(pdfCoreLayer(wasm), codecsLayer(Effect.succeed(codecs)))),
+    Effect.provide(
+      Layer.mergeAll(pdfCoreLayer(wasm), codecsLayer(Effect.succeed(codecs)), nodeComposeLayer),
+    ),
   ),
 );
 console.info(JSON.stringify(measurements, null, 2));

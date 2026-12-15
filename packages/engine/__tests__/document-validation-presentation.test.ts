@@ -1,6 +1,6 @@
+import { pdfBackendTestLayer } from "./fixtures/pdf-backend.js";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer, Redacted } from "effect";
 import { Digest } from "effect/crypto";
 import { execFile } from "node:child_process";
@@ -79,7 +79,7 @@ const layer = offlineDocumentValidationLayer.pipe(
           Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
         ),
       ),
-      Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+      Layer.provideMerge(pdfBackendTestLayer),
     ),
   ),
   Layer.provideMerge(

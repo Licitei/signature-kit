@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
-import { Cause, Effect, Exit, Fiber, FileSystem, Layer, Path, Redacted } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Path, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { describe } from "vitest";
 import { Codecs, makeCodecs } from "../../dist/wasm/codecs.js";
@@ -279,5 +279,47 @@ describe("WebAssembly instance lifecycle", () => {
         );
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("cancels a stalled unsuccessful WebAssembly response and keeps its status", () =>
+    Effect.gen(function* () {
+      const closed = yield* Deferred.make<void>();
+      const server = yield* localHttpServer(async () => ({
+        status: 503,
+        headers: { "content-type": "text/plain" },
+        body: "unavailable",
+        keepOpen: true,
+        onClose: () => Deferred.doneUnsafe(closed, Exit.void),
+      }));
+      const error = yield* Effect.flip(
+        compileBrowserModule(new URL("/stalled.wasm", server.baseUrl)),
+      );
+      expect(error).toMatchObject({ code: PdfCoreErrorCodeValue.wasmLoadFailed, status: 503 });
+      yield* Deferred.await(closed).pipe(Effect.timeout("5 seconds"));
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("closes the WebAssembly response when interrupted mid-body", () =>
+    Effect.gen(function* () {
+      const requested = yield* Deferred.make<void>();
+      const closed = yield* Deferred.make<void>();
+      const server = yield* localHttpServer(async () => {
+        Deferred.doneUnsafe(requested, Exit.void);
+        return {
+          status: 200,
+          headers: { "content-type": "application/wasm" },
+          body: "\0asm",
+          keepOpen: true,
+          onClose: () => Deferred.doneUnsafe(closed, Exit.void),
+        };
+      });
+      const fiber = yield* Effect.forkChild(
+        compileBrowserModule(new URL("/partial.wasm", server.baseUrl)),
+      );
+      yield* Deferred.await(requested);
+      const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)));
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+      yield* Deferred.await(closed).pipe(Effect.timeout("5 seconds"));
+    }).pipe(Effect.scoped),
   );
 });

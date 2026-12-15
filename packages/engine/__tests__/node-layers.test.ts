@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { Effect, Exit, Layer, ManagedRuntime, Redacted, Schema } from "effect";
+import { Effect, Exit, Layer, ManagedRuntime, Redacted, Ref, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { afterAll, describe, expect, it } from "vitest";
 import { validateDocument } from "../dist/document-validation.js";
-import { Documents, PdfEngine } from "../dist/engine.js";
-import { withA1 } from "../dist/pdf-signatures.js";
+import { A1Sessions, Documents, PdfEngine } from "../dist/engine.js";
+import { PdfSignatures, withA1 } from "../dist/pdf-signatures.js";
+import { PdfVerification, pdfVerificationLayer } from "../dist/pdf-verification.js";
+import { stampResolverLayer } from "../dist/pdf-stamps.js";
 import { stampConfig } from "../dist/stamp.js";
 import { PdfFitOptionsSchema } from "../dist/rpc.js";
 import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../dist/evidence-fetcher.js";
@@ -158,12 +160,14 @@ describe("nodeValidationLayer", () => {
       fixture("tooling/testing/fixtures/cosign/ecpf.p12"),
       fixture("packages/engine/assets/fonts/IBMPlexSans-Regular.ttf"),
     ]);
-    const customLayer = Layer.provideMerge(
-      withRegisteredFonts([
-        { family: "BrandCustom", weight: 400, style: "normal", bytes: fontBytes },
-        { family: "BrandCustom", weight: 700, style: "normal", bytes: fontBytes },
-      ]),
-      nodePdfSigningLayer,
+    const customLayer = stampResolverLayer.pipe(
+      Layer.provideMerge(
+        withRegisteredFonts([
+          { family: "BrandCustom", weight: 400, style: "normal", bytes: fontBytes },
+          { family: "BrandCustom", weight: 700, style: "normal", bytes: fontBytes },
+        ]),
+      ),
+      Layer.provideMerge(nodePdfSigningLayer),
     );
     await using runtime = ManagedRuntime.make(customLayer);
     const signed = await runtime.runPromise(
@@ -177,5 +181,54 @@ describe("nodeValidationLayer", () => {
     );
     expect(signed.pdf.byteLength).toBeGreaterThan(pdf.byteLength);
     expect(signed.receipt.fieldName).toBeDefined();
+  });
+});
+
+describe("nodePdfSigningLayer contracts", () => {
+  it("signs, verifies and notifies release subscribers for every revision the signing path frees", async () => {
+    const [pdf, pfx] = await Promise.all([
+      fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
+      fixture("tooling/testing/fixtures/cosign/ecpf.p12"),
+    ]);
+    await using runtime = ManagedRuntime.make(
+      Layer.provideMerge(pdfVerificationLayer, nodePdfSigningLayer),
+    );
+    const { released, signed, verified, keys } = await runtime.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const documents = yield* Documents;
+          const released = yield* Ref.make<ReadonlyArray<string>>([]);
+          yield* documents.onRelease((handle) =>
+            Ref.update(released, (handles) => [...handles, handle]),
+          );
+          yield* (yield* PdfSignatures).prewarm;
+          const prewarmed = (yield* Ref.get(released)).length;
+          const signed = yield* withA1(
+            { pfx: Redacted.make(pfx), password: Redacted.make("changeit") },
+            (signer) =>
+              signer.signPdf({
+                pdf,
+                field: { kind: "lastPage", size: { width: 220, height: 70 } },
+                stamp: stampConfig("classic"),
+              }),
+          );
+          const reopened = yield* documents.open(signed.pdf);
+          const verified = yield* (yield* PdfVerification).verify(reopened);
+          yield* documents.release(reopened.handle);
+          return {
+            released: { prewarmed, total: yield* Ref.get(released) },
+            signed,
+            verified,
+            keys: Object.keys(yield* A1Sessions).sort(),
+          };
+        }),
+      ),
+    );
+    expect(keys).toEqual(["close", "details", "open", "validate"]);
+    expect(released.prewarmed).toBeGreaterThanOrEqual(1);
+    expect(released.total.length).toBeGreaterThanOrEqual(released.prewarmed + 4);
+    expect(new Set(released.total).size).toBe(released.total.length);
+    expect(signed.pdf.byteLength).toBeGreaterThan(pdf.byteLength);
+    expect(verified.signatures[0]).toMatchObject({ integrity: "valid" });
   });
 });

@@ -1,3 +1,5 @@
+import { pdfBackendTestLayer } from "./fixtures/pdf-backend.js";
+import { A1Keys } from "../src/engine-internals.js";
 import { describe, expect, it } from "@effect/vitest";
 import { TestClock } from "effect/testing";
 import { parsePkcs12 } from "../src/crypto/pkcs12.js";
@@ -51,7 +53,7 @@ describe("local documents", () => {
     }).pipe(
       Effect.provide(
         localRuntimeLayer().pipe(
-          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer)),
         ),
       ),
     ),
@@ -68,14 +70,16 @@ describe("local documents", () => {
       }).pipe(
         Effect.provide(
           localRuntimeLayer().pipe(
-            Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+            Layer.provideMerge(
+              Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer),
+            ),
           ),
         ),
       );
     }).pipe(
       Effect.provide(
         localRuntimeLayer().pipe(
-          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer)),
         ),
       ),
     ),
@@ -108,7 +112,7 @@ describe("local A1 sessions", () => {
     }).pipe(
       Effect.provide(
         localRuntimeLayer().pipe(
-          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer)),
         ),
       ),
     ),
@@ -127,7 +131,7 @@ describe("local A1 sessions", () => {
     }).pipe(
       Effect.provide(
         localRuntimeLayer().pipe(
-          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+          Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer)),
         ),
       ),
     ),
@@ -142,20 +146,21 @@ describe("local A1 sessions", () => {
       const { exit, spans } = yield* recordSpans(
         Effect.gen(function* () {
           const a1 = yield* A1Sessions;
+          const a1Keys = yield* A1Keys;
           const documents = yield* Documents;
           const revision = yield* documents.open(bytes);
           yield* documents.export(revision.handle);
           yield* documents.release(revision.handle);
           const first = yield* a1.open({ pfx: Redacted.make(cpf), password });
-          const signature = yield* a1.sign(first.sessionId, first.generation, bytes);
+          const signature = yield* a1Keys.sign(first.sessionId, first.generation, bytes);
           const second = yield* a1.open({ pfx: Redacted.make(cnpj), password });
           expect(second.generation).toBe(first.generation + 1);
           expect(
-            yield* Effect.flip(a1.sign(first.sessionId, first.generation, bytes)),
+            yield* Effect.flip(a1Keys.sign(first.sessionId, first.generation, bytes)),
           ).toMatchObject({ code: "staleGeneration" });
           yield* a1.close();
           expect(
-            yield* Effect.flip(a1.sign(second.sessionId, second.generation, bytes)),
+            yield* Effect.flip(a1Keys.sign(second.sessionId, second.generation, bytes)),
           ).toMatchObject({ code: "staleGeneration" });
           const third = yield* a1.open({ pfx: Redacted.make(new Uint8Array(other)), password });
           expect(third.generation).toBe(second.generation + 2);
@@ -163,7 +168,9 @@ describe("local A1 sessions", () => {
         }).pipe(
           Effect.provide(
             localRuntimeLayer().pipe(
-              Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+              Layer.provideMerge(
+                Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer),
+              ),
             ),
           ),
         ),
@@ -242,19 +249,22 @@ describe("local A1 sessions", () => {
   it.effect("drops the active key when its layer scope closes", () =>
     Effect.gen(function* () {
       const pfx = Redacted.make(new Uint8Array(yield* readSigningFixture));
-      const { a1, session } = yield* Effect.gen(function* () {
+      const { a1Keys, session } = yield* Effect.gen(function* () {
         const a1 = yield* A1Sessions;
+        const a1Keys = yield* A1Keys;
         const session = yield* a1.open({ pfx, password });
-        return { a1, session };
+        return { a1Keys, session };
       }).pipe(
         Effect.provide(
           localRuntimeLayer().pipe(
-            Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+            Layer.provideMerge(
+              Layer.mergeAll(webCryptoLayer, codecsTestLayer, pdfBackendTestLayer),
+            ),
           ),
         ),
       );
       expect(
-        yield* Effect.flip(a1.sign(session.sessionId, session.generation, Uint8Array.of(1))),
+        yield* Effect.flip(a1Keys.sign(session.sessionId, session.generation, Uint8Array.of(1))),
       ).toMatchObject({ code: "runtimeClosed" });
     }),
   );

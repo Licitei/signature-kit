@@ -1,6 +1,5 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import { signingBackendTestLayer } from "./fixtures/pdf-backend.js";
 import { expect, it } from "@effect/vitest";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile } from "node:fs/promises";
@@ -19,14 +18,14 @@ import { signedBytes } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
 import { PdfCore } from "../src/wasm/pdf-core.js";
-import { loadRevision } from "../src/revision-hash.js";
+import { DocumentStore } from "../src/engine-internals.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
 
 const counts = Effect.gen(function* () {
   return yield* (yield* ByteCopies).read;
 });
 
-const wasm = pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer));
+const wasm = signingBackendTestLayer;
 const signing = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
   Layer.provideMerge(pdfEngineLayer),
   Layer.provideMerge(
@@ -162,14 +161,14 @@ it.effect("prepares a checkpointed revision without joining or re-reading its by
     );
     const session = yield* a1.open({ pfx, password: Redacted.make("changeit") });
     const cold = yield* documents.open(source);
-    const coldSource = yield* documents[loadRevision](cold.handle);
+    const coldSource = yield* (yield* DocumentStore).loadRevision(cold.handle);
     expect(yield* coldSource.hash.ready("sha256")).toBeUndefined();
     const beforeCold = yield* counts;
     const coldPreparation = yield* signatures.prepare(cold, signingOptions(session));
     expect((yield* counts).get("documentJoin")).toBe(beforeCold.get("documentJoin"));
     yield* signatures.release(coldPreparation.preparationId);
     const revision = yield* documents.open(source);
-    const stored = yield* documents[loadRevision](revision.handle);
+    const stored = yield* (yield* DocumentStore).loadRevision(revision.handle);
     expect(yield* stored.hash.state("sha256")).toBeDefined();
     const before = yield* counts;
     const preparation = yield* signatures.prepare(revision, signingOptions(session));

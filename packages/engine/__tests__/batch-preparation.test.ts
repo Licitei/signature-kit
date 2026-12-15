@@ -2,20 +2,20 @@ import { expect, it } from "@effect/vitest";
 import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { trustAt } from "../../../tooling/testing/cosign.js";
-import { Batches, batchesLayer } from "../dist/batches.js";
-import { Documents } from "../dist/engine.js";
-import { PdfSignatures } from "../dist/pdf-signatures.js";
-import { signatoryAppearance } from "../dist/pdf-stamps.js";
-import { composeView } from "../dist/pdf-ui.js";
-import { LocalError } from "../dist/rpc-signing.js";
+import { Batches, batchRuntimeLayer } from "@signature-kit/engine/batches";
+import { Documents } from "@signature-kit/engine/engine";
+import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
+import { signatoryAppearance, stampResolverLayer } from "@signature-kit/engine/pdf-stamps";
+import { composeView } from "@signature-kit/engine/pdf-ui";
+import { LocalError } from "@signature-kit/engine/rpc-signing";
 import type {
   A1SessionBinding,
   BatchPrepareInput,
   PdfPreparation,
   PdfPrepareOptions,
   RevisionRef,
-} from "../dist/rpc-signing.js";
-import type { Signatory } from "../dist/signatories.js";
+} from "@signature-kit/engine/rpc-signing";
+import type { Signatory } from "@signature-kit/engine/signatories";
 import { brands } from "./compose/letterhead-fixtures.js";
 import { Signable } from "./compose/signable-fixtures.js";
 import { openSession, signableLayer } from "./fixtures/signable.js";
@@ -68,7 +68,14 @@ it.effect("renders batch stamp and rubric configurations with the local signing 
     yield* batches.cancel(snapshot.batchId);
     yield* batches.release(snapshot.batchId);
     yield* documents.release(revision.handle);
-  }).pipe(Effect.provide(batchesLayer(config).pipe(Layer.provideMerge(signableLayer)))),
+  }).pipe(
+    Effect.provide(
+      batchRuntimeLayer(config).pipe(
+        Layer.provideMerge(stampResolverLayer),
+        Layer.provideMerge(signableLayer),
+      ),
+    ),
+  ),
 );
 
 it.effect(
@@ -118,7 +125,14 @@ it.effect(
       const released = yield* batches.release(refreshed.batchId);
       expect(released.items[0]?.state).toBe("signed");
       expect(released.progress.retainedBytes).toBe(0);
-    }).pipe(Effect.provide(batchesLayer(config).pipe(Layer.provideMerge(signableLayer)))),
+    }).pipe(
+      Effect.provide(
+        batchRuntimeLayer(config).pipe(
+          Layer.provideMerge(stampResolverLayer),
+          Layer.provideMerge(signableLayer),
+        ),
+      ),
+    ),
   120_000,
 );
 
@@ -179,7 +193,8 @@ it.effect(
         expect((yield* batches.release(again.batchId)).progress.retainedBytes).toBe(0);
       }).pipe(
         Effect.provide(
-          batchesLayer(config).pipe(
+          batchRuntimeLayer(config).pipe(
+            Layer.provideMerge(stampResolverLayer),
             Layer.provide(gatedSignatures),
             Layer.provideMerge(signableLayer),
           ),

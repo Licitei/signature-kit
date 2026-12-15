@@ -20,8 +20,13 @@ import {
 } from "./instance.js";
 import { Parsers, parsersBrowserLayer } from "./parsers.js";
 import { zipFailure } from "./pdf-bindings.js";
-import type { SigningPdfCoreService } from "./pdf-bindings.js";
-import { makeSigningPdfCore, SigningModuleLoader, SigningPdfCore } from "./pdf-signing-core.js";
+import type { PdfCoreSigningSession, SigningPdfCoreService } from "./pdf-bindings.js";
+import {
+  makeSigningPdfCore,
+  PdfTools,
+  SigningModuleLoader,
+  SigningPdfCore,
+} from "./pdf-signing-core.js";
 
 export { ComposeRuntime } from "../composition/runtime.js";
 
@@ -34,35 +39,47 @@ export const regularComposeFont: BundledFontSpec = {
   url: new URL("./IBMPlexSans-Regular.ttf", import.meta.url),
 };
 
+type BrowserModuleResponse =
+  | { readonly _tag: "Compiled"; readonly module: WebAssembly.Module }
+  | { readonly _tag: "Status"; readonly status: number };
+
+const fetchAndCompile = (url: URL, signal: AbortSignal): Promise<BrowserModuleResponse> =>
+  fetch(url, { signal }).then((response) =>
+    response.ok
+      ? compileWasmResponse(response, signal).then((module) => ({
+          _tag: "Compiled" as const,
+          module,
+        }))
+      : (response.body?.cancel() ?? Promise.resolve()).then(
+          () => ({ _tag: "Status" as const, status: response.status }),
+          () => ({ _tag: "Status" as const, status: response.status }),
+        ),
+  );
+
 export const compileBrowserModule = (url: URL): Effect.Effect<WebAssembly.Module, PdfCoreError> =>
-  Effect.gen(function* () {
-    const response = yield* Effect.tryPromise({
-      try: (signal) => fetch(url, { signal }),
-      catch: () =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.wasmLoadFailed,
-          operation: PdfCoreOperationValue.load,
-          reason: "The PDF core WebAssembly module could not be fetched.",
-        }),
-    });
-    if (!response.ok) {
-      return yield* new PdfCoreError({
+  Effect.tryPromise({
+    try: (signal) => fetchAndCompile(url, signal),
+    catch: () =>
+      new PdfCoreError({
         code: PdfCoreErrorCodeValue.wasmLoadFailed,
         operation: PdfCoreOperationValue.load,
-        status: response.status,
-        reason: "The PDF core WebAssembly module request failed.",
-      });
-    }
-    return yield* Effect.tryPromise({
-      try: () => compileWasmResponse(response),
-      catch: () =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.wasmLoadFailed,
-          operation: PdfCoreOperationValue.load,
-          reason: "The PDF core WebAssembly module could not be compiled.",
-        }),
-    });
-  }).pipe(Effect.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }));
+        reason: "The PDF core WebAssembly module could not be fetched or compiled.",
+      }),
+  }).pipe(
+    Effect.flatMap((result) =>
+      result._tag === "Compiled"
+        ? Effect.succeed(result.module)
+        : Effect.fail(
+            new PdfCoreError({
+              code: PdfCoreErrorCodeValue.wasmLoadFailed,
+              operation: PdfCoreOperationValue.load,
+              status: result.status,
+              reason: "The PDF core WebAssembly module request failed.",
+            }),
+          ),
+    ),
+    Effect.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }),
+  );
 
 export const backgroundLoader = <A>(load: Effect.Effect<A, PdfCoreError>) =>
   Effect.cachedWithTTL(load, (exit) =>
@@ -108,6 +125,28 @@ const signingUnavailable = Effect.fail(
   }),
 );
 
+const trappedSession = <I, IE>(
+  ref: RcRef.RcRef<I, IE>,
+  session: PdfCoreSigningSession,
+): PdfCoreSigningSession => {
+  const trapped = invalidateOnTrap(ref);
+  return {
+    validationData: trapped(session.validationData),
+    addValidationData: (input) => trapped(session.addValidationData(input)),
+    prepareDocumentTimestamp: trapped(session.prepareDocumentTimestamp),
+    addDocumentTimestamp: (token) => trapped(session.addDocumentTimestamp(token)),
+    fields: trapped(session.fields),
+    addRubricFields: (fields) => trapped(session.addRubricFields(fields)),
+    addFields: (fields) => trapped(session.addFields(fields)),
+    findText: (options) => trapped(session.findText(options)),
+    prepare: (request, reserve) => trapped(session.prepare(request, reserve)),
+    digestUpdate: (hash, before, after) => trapped(session.digestUpdate(hash, before, after)),
+    signatures: (analysis) => trapped(session.signatures(analysis)),
+    changes: (from) => trapped(session.changes(from)),
+    withAppendix: (appendix, use) => trapped(session.withAppendix(appendix, use)),
+  };
+};
+
 const pooledSigningPdfCore = Effect.fnUntraced(function* (
   load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
   zipCreate: SigningPdfCoreService["zipCreate"],
@@ -130,6 +169,7 @@ const pooledSigningPdfCore = Effect.fnUntraced(function* (
     prepareSignature: use((core) => core.prepareSignature),
     openSigningDocument: (parts, spareBytes) =>
       Effect.flatMap(RcRef.get(ref), (core) => core.openSigningDocument(parts, spareBytes)).pipe(
+        Effect.map((session) => trappedSession(ref, session)),
         invalidateOnTrap(ref),
       ),
     revisionChanges: use((core) => core.revisionChanges),
@@ -139,33 +179,51 @@ const pooledSigningPdfCore = Effect.fnUntraced(function* (
   return { service, warm: withWasmInstance(ref, () => Effect.void) };
 });
 
-export const signingWorkerModuleLoaderLayer: Layer.Layer<SigningModuleLoader | SigningPdfCore> =
-  Layer.effectContext(
-    Effect.gen(function* () {
-      if (isBrowserMainThread())
-        return Context.make(SigningModuleLoader, signingUnavailable).pipe(
-          Context.add(SigningPdfCore, signingUnavailable),
-        );
-      const scope = yield* Effect.scope;
-      const parsers = yield* Effect.cachedWithTTL(
-        Layer.buildWithScope(parsersBrowserLayer, scope).pipe(
-          Effect.map(Context.get(Parsers)),
-          Effect.mapError(zipModuleFailed),
-        ),
-        (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+export class ParsersLoader extends Context.Service<
+  ParsersLoader,
+  Effect.Effect<Parsers["Service"], ParsersError>
+>()("@signature-kit/engine/ParsersLoader") {}
+
+export const parsersLoaderBrowserLayer: Layer.Layer<ParsersLoader> = Layer.effect(
+  ParsersLoader,
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    return yield* Effect.cachedWithTTL(
+      Layer.buildWithScope(parsersBrowserLayer, scope).pipe(Effect.map(Context.get(Parsers))),
+      (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    );
+  }),
+);
+
+export const signingWorkerModuleLoaderLayer: Layer.Layer<
+  SigningModuleLoader | SigningPdfCore | PdfTools,
+  never,
+  ParsersLoader
+> = Layer.effectContext(
+  Effect.gen(function* () {
+    if (isBrowserMainThread())
+      return Context.make(SigningModuleLoader, signingUnavailable).pipe(
+        Context.add(SigningPdfCore, signingUnavailable),
+        Context.add(PdfTools, { _tag: "Unavailable" }),
       );
-      const zipCreate: SigningPdfCoreService["zipCreate"] = (entries, options) =>
-        Effect.flatMap(parsers, (service) =>
+    const scope = yield* Effect.scope;
+    const parsers = yield* ParsersLoader;
+    const zipCreate: SigningPdfCoreService["zipCreate"] = (entries, options) =>
+      parsers.pipe(
+        Effect.mapError(zipModuleFailed),
+        Effect.flatMap((service) =>
           service.zipCreate(entries, options).pipe(Effect.mapError(zipCreateFailure)),
-        );
-      const load = yield* backgroundLoader(signingPdfCoreBrowserModule);
-      const { service, warm } = yield* pooledSigningPdfCore(load, zipCreate);
-      yield* warm.pipe(Effect.ignore, Effect.forkIn(scope));
-      return Context.make(SigningModuleLoader, load).pipe(
-        Context.add(SigningPdfCore, Effect.as(load, service)),
+        ),
       );
-    }),
-  );
+    const load = yield* backgroundLoader(signingPdfCoreBrowserModule);
+    const { service, warm } = yield* pooledSigningPdfCore(load, zipCreate);
+    yield* warm.pipe(Effect.ignore, Effect.forkIn(scope));
+    return Context.make(SigningModuleLoader, load).pipe(
+      Context.add(SigningPdfCore, Effect.as(load, service)),
+      Context.add(PdfTools, { _tag: "Unavailable" }),
+    );
+  }),
+);
 
 export const codecsBrowserModule = compileBrowserModule(codecsWasm);
 

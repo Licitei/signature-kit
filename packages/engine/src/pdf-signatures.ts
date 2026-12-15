@@ -1,6 +1,4 @@
 import { makeWithA1 } from "./scoped-pdf.js";
-import { resolveStampOptions } from "./pdf-stamps.js";
-import type { FontLibrary } from "./fonts.js";
 import { bindExternalSigner, ExternalSignerSchema } from "./cms/signer.js";
 import type { ExternalSigner } from "./cms/signer.js";
 import {
@@ -10,19 +8,28 @@ import {
 } from "./cms/timestamp.js";
 import type { SignatureTimestamp } from "./cms/timestamp.js";
 import { validUpdateRange } from "./pdf-contents.js";
-import { prefersCheckpoint } from "./revision-hash.js";
 import { checkTimestampSha256Imprint } from "./cms/timestamp-imprint.js";
 import { Codecs } from "./wasm/codecs.js";
-import { PdfCore, PdfCoreLoader } from "./wasm/pdf-signing-core.js";
+import { PdfTools } from "./wasm/pdf-signing-core.js";
+import type { PdfCoreService } from "./wasm/pdf-core.js";
 import type { PdfCoreEditOperation } from "./wasm/tool-schemas.js";
-import { MAX_PDF_CORE_SIGNATURE_CONTENTS, PdfCoreValidationDataSchema } from "./wasm/config.js";
-import type { PdfCoreNewSignatureFields, PdfCoreSignatureFields } from "./wasm/config.js";
-import { Clock, Context, Effect, HashMap, Layer, Option, Ref, Schema, Semaphore } from "effect";
+import {
+  MAX_PDF_CORE_SIGNATURE_CONTENTS,
+  PdfCoreErrorCodeValue,
+  PdfCoreValidationDataSchema,
+} from "./wasm/config.js";
+import type {
+  PdfCoreError,
+  PdfCoreNewSignatureFields,
+  PdfCoreSignatureFields,
+} from "./wasm/config.js";
+import { Clock, Context, Effect, HashMap, Layer, Ref, Schema, Semaphore } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import { Hex } from "effect/encoding";
 import { digestAlgorithm } from "./crypto/config.js";
-import { A1Sessions, Documents, PdfEngine } from "./engine.js";
-import type { PdfRevision } from "./engine.js";
+import { A1Sessions, Documents } from "./engine.js";
+import { A1Keys, PdfRevisions } from "./engine-internals.js";
+import type { PdfRevision } from "./engine-internals.js";
 import {
   A1SessionBinding,
   LocalError,
@@ -35,6 +42,7 @@ import type {
   PdfPreparation,
   PdfPrepareOptions,
   PdfValidationData,
+  WorkerPrepareOptions,
   PdfReceipt,
   RevisionRef,
 } from "./rpc-signing.js";
@@ -87,6 +95,34 @@ const PdfSigningOptionsSchema = Schema.Union([
 ]);
 export type PdfSigningOptions = PdfSigningInput & typeof PdfSigningOptionsSchema.Type;
 
+export class StampResolver extends Context.Service<
+  StampResolver,
+  (
+    revision: RevisionRef,
+    options: WorkerPrepareOptions,
+    facts?: StampFacts,
+  ) => Effect.Effect<PdfPrepareOptions, LocalError>
+>()("@signature-kit/engine/StampResolver") {}
+
+export const stampResolverUnavailableLayer: Layer.Layer<StampResolver> = Layer.succeed(
+  StampResolver,
+  (_revision, options) => {
+    const { appearance, rubric } = options;
+    if (
+      appearance.kind !== "stampConfig" &&
+      (rubric === undefined ||
+        rubric === false ||
+        (typeof rubric === "object" && !("kind" in rubric)))
+    )
+      return Effect.succeed({
+        ...options,
+        appearance,
+        rubric: rubric === false ? undefined : rubric,
+      });
+    return Effect.fail(new LocalError({ code: "operationUnavailable" }));
+  },
+);
+
 export class PdfSignatures extends Context.Service<
   PdfSignatures,
   {
@@ -96,6 +132,10 @@ export class PdfSignatures extends Context.Service<
       pageIndexes?: ReadonlyArray<number>,
     ) => Effect.Effect<PlacementContext, LocalError>;
     readonly addFields: (
+      revision: RevisionRef,
+      fields: PdfCoreNewSignatureFields,
+    ) => Effect.Effect<RevisionRef, LocalError>;
+    readonly addRubricFields: (
       revision: RevisionRef,
       fields: PdfCoreNewSignatureFields,
     ) => Effect.Effect<RevisionRef, LocalError>;
@@ -146,7 +186,7 @@ type Entry = {
 };
 
 const writeVri = Effect.fn("local.pdf.writeVri")(function* (
-  core: PdfCore["Service"],
+  core: PdfCoreService,
   source: PdfRevision,
   evidence: PdfValidationData,
   vriKey: string,
@@ -200,24 +240,31 @@ const writeVri = Effect.fn("local.pdf.writeVri")(function* (
   return yield* source.append(edited.subarray(bytes.length));
 });
 
+const rubricFieldsErrorCode: Partial<Record<PdfCoreError["code"], LocalError["code"]>> = {
+  [PdfCoreErrorCodeValue.documentLocked]: "documentLocked",
+  [PdfCoreErrorCodeValue.fieldAmbiguous]: "fieldAmbiguous",
+  [PdfCoreErrorCodeValue.pageOutOfRange]: "invalidPageIndex",
+  [PdfCoreErrorCodeValue.invalidOptions]: "placementRectOutsidePage",
+};
+
 export const pdfSignaturesLayer = Layer.effect(
   PdfSignatures,
   Effect.gen(function* () {
     const documents = yield* Documents;
-    const a1 = yield* A1Sessions;
-    const engine = yield* PdfEngine;
+    const sessions = yield* A1Sessions;
+    const a1 = yield* A1Keys;
+    const engine = yield* PdfRevisions;
+    const tools = yield* PdfTools;
     const digester = yield* Digest.Digest;
     const codecs = yield* Codecs;
     const random = yield* SecureRandom.SecureRandom;
     const signature = yield* Signature.Signature;
     const requestTimestamp = yield* makeTimestampRequester;
-    const loader = Option.getOrUndefined(yield* Effect.serviceOption(PdfCoreLoader));
-    const direct = Option.getOrUndefined(yield* Effect.serviceOption(PdfCore));
     const bind = (signer: ExternalSigner) =>
       bindExternalSigner(signer, digester, signature, codecs).pipe(Effect.mapError(signingFailure));
     const idDigest = (value: string) =>
       digester.digestHex(Digest.sha256, new TextEncoder().encode(value));
-    const composeRuntime = Option.getOrUndefined(yield* Effect.serviceOption(ComposeRuntime));
+    const composeRuntime = yield* ComposeRuntime;
     const renderBadge = yield* makeSignatureBadge(composeRuntime);
     const compute = makeLocalCompute(a1, renderBadge);
     const entries = yield* Ref.make<HashMap.HashMap<PreparationId, Entry> | undefined>(
@@ -272,6 +319,23 @@ export const pdfSignaturesLayer = Layer.effect(
             Effect.flatMap((appendix) => source.append(appendix)),
           ),
         ),
+      addRubricFields: (revision, fields) =>
+        engine.withRevision(revision, (source) =>
+          source.signing.pipe(
+            Effect.flatMap((signing) =>
+              signing.addRubricFields(fields).pipe(
+                Effect.mapError(
+                  ({ code }) =>
+                    new LocalError({
+                      code: rubricFieldsErrorCode[code] ?? "pdfPrepareFailed",
+                      pdfCode: code,
+                    }),
+                ),
+              ),
+            ),
+            Effect.flatMap((appendix) => source.append(appendix)),
+          ),
+        ),
       addValidationData: (revision, evidence) =>
         engine.withRevision(revision, (source) =>
           Effect.gen(function* () {
@@ -282,10 +346,9 @@ export const pdfSignaturesLayer = Layer.effect(
                 !Schema.is(PdfCoreValidationDataSchema)(evidence)
               )
                 return yield* failed();
-              const core =
-                loader === undefined ? direct : yield* loader.pipe(Effect.mapError(failed));
-              if (core === undefined)
+              if (tools._tag === "Unavailable")
                 return yield* new LocalError({ code: "operationUnavailable" });
+              const core = yield* tools.load.pipe(Effect.mapError(failed));
               return yield* writeVri(core, source, evidence, evidence.vriKey);
             }
             const signing = yield* source.signing;
@@ -434,7 +497,7 @@ export const pdfSignaturesLayer = Layer.effect(
                     ...(options.appearance.kind === "badge" ? { profile, signedAt: now } : {}),
                     ...(options.rubric === undefined ? {} : { rubricCaption: facts.name }),
                     contentsCapacity,
-                    hash: (yield* source[prefersCheckpoint](certificate.hash))
+                    hash: (yield* source.prefersCheckpoint(certificate.hash))
                       ? undefined
                       : certificate.hash,
                   },
@@ -498,7 +561,7 @@ export const pdfSignaturesLayer = Layer.effect(
                   ),
                 );
                 if (external === undefined)
-                  yield* a1
+                  yield* sessions
                     .validate(session)
                     .pipe(
                       Effect.onError(() =>
@@ -627,7 +690,7 @@ export const pdfSignaturesLayer = Layer.effect(
             const signedRevision = yield* preparation.source.append(signed);
             const receiptId = yield* idDigest(preparationId + signedRevision.handle);
             if (external === undefined)
-              yield* a1
+              yield* sessions
                 .validate(session)
                 .pipe(
                   Effect.onError(() =>
@@ -672,11 +735,9 @@ export const pdfSignaturesLayer = Layer.effect(
         );
       }),
       prewarm: Effect.gen(function* () {
-        if (composeRuntime !== undefined) {
-          yield* (composeRuntime.prewarmBadge ?? composeRuntime.fonts).pipe(
-            Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
-          );
-        }
+        yield* (composeRuntime.prewarmBadge ?? composeRuntime.fonts).pipe(
+          Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
+        );
         yield* prewarmSigning(documents, engine, compute);
       }).pipe(Effect.withSpan("local.pdf.prewarm")),
     });
@@ -685,16 +746,18 @@ export const pdfSignaturesLayer = Layer.effect(
 
 export const withA1 = <A, E, R>(
   input: A1OpenInput,
-  use: (signer: A1Signer<ComposeRuntime | FontLibrary | PdfCore>) => Effect.Effect<A, E, R>,
+  use: (signer: A1Signer) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* () {
     const sessions = yield* A1Sessions;
+    const keys = yield* A1Keys;
     const signatures = yield* PdfSignatures;
-    return yield* makeWithA1(sessions.sessionLock, yield* Documents, sessions, {
+    const resolveStamp = yield* StampResolver;
+    return yield* makeWithA1({ withPermit: keys.exclusive }, yield* Documents, sessions, {
       confirm: signatures.confirm,
       release: signatures.release,
       prepare: (revision, options) =>
-        resolveStampOptions(signatures, revision, options).pipe(
+        resolveStamp(revision, options).pipe(
           Effect.flatMap((settings) => signatures.prepare(revision, settings)),
         ),
     })(input, use);

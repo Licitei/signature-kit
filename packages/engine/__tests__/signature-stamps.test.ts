@@ -2,11 +2,11 @@ import { describe, expect, it, layer } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { trustAt } from "../../../tooling/testing/cosign.js";
-import { Documents } from "../dist/engine.js";
-import { letterheadStamp } from "../dist/pdf-letterheads.js";
-import type { LetterheadDesign } from "../dist/pdf-letterheads.js";
-import { PdfSignatures } from "../dist/pdf-signatures.js";
-import { PdfCore } from "../dist/wasm/pdf-core.js";
+import { Documents } from "@signature-kit/engine/engine";
+import { letterheadStamp } from "@signature-kit/engine/pdf-letterheads";
+import type { LetterheadDesign } from "@signature-kit/engine/pdf-letterheads";
+import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
+import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import {
   ArtRubric,
   ArtStamp,
@@ -18,11 +18,11 @@ import {
   rubricSource,
   Stamp,
   stampViews,
-} from "../dist/pdf-stamps.js";
-import { contrastRatio } from "../dist/letterheads.js";
-import type { StampSource, StampView } from "../dist/pdf-stamps.js";
-import { composeView, renderView } from "../dist/pdf-ui.js";
-import { SIGNATURE_FIELD_SIZE, signatureFieldName } from "../dist/signatories.js";
+} from "@signature-kit/engine/pdf-stamps";
+import { contrastRatio } from "@signature-kit/engine/letterheads";
+import type { StampSource, StampView } from "@signature-kit/engine/pdf-stamps";
+import { composeView, renderView } from "@signature-kit/engine/pdf-ui";
+import { SIGNATURE_FIELD_SIZE, signatureFieldName } from "@signature-kit/engine/signatories";
 import {
   assertStampContrast,
   handwritingPath,
@@ -34,7 +34,7 @@ import {
   stampPresets,
   stampLines,
   stampSize,
-} from "../dist/stamp.js";
+} from "@signature-kit/engine/stamp";
 import {
   maskDocument,
   previewFacts,
@@ -43,9 +43,9 @@ import {
   stampTextIssue,
   stampTime,
   StampTimeZone,
-} from "../dist/stamp-facts.js";
-import type { StampConfig, StampData, StampFade, StampPreset } from "../dist/stamp.js";
-import type { StampFacts } from "../dist/stamp-facts.js";
+} from "../src/stamp-facts.js";
+import type { StampConfig, StampData, StampFade, StampPreset } from "@signature-kit/engine/stamp";
+import type { StampFacts } from "../src/stamp-facts.js";
 import { brands } from "./compose/letterhead-fixtures.js";
 import { Signable, signers } from "./compose/signable-fixtures.js";
 import {

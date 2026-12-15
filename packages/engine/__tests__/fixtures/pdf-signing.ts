@@ -1,5 +1,4 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
+import { signingBackendTestLayer } from "./pdf-backend.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "@signature-kit/engine/engine";
 import {
   evidenceFetcherHttpLayer,
@@ -19,7 +18,7 @@ export const signingLayer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer
   Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.merge(webCryptoLayer, codecsTestLayer))),
   ),
-  Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
+  Layer.provideMerge(signingBackendTestLayer),
 );
 export const sourcePdf = Effect.promise(
   async () =>

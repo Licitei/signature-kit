@@ -1,4 +1,4 @@
-import { Effect, Schema, Semaphore } from "effect";
+import { Cause, Effect, Schema, Semaphore } from "effect";
 import { observe, signFailed, toByteBucket } from "./events.js";
 import { LocalError, signingOptions } from "./rpc-signing.js";
 import type {
@@ -23,6 +23,28 @@ type Documents = {
   readonly release: (handle: Handle) => Effect.Effect<void, LocalError>;
   readonly export: (handle: Handle) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
 };
+
+const settledCodes: ReadonlySet<LocalError["code"]> = new Set([
+  "staleHandle",
+  "unknownHandle",
+  "runtimeClosed",
+  "sessionClosed",
+  "staleGeneration",
+  "preparationUnknown",
+]);
+
+export const finalizeRelease = <E extends LocalError>(release: Effect.Effect<void, E>) =>
+  release.pipe(
+    Effect.catchCause((cause) => {
+      const [reason, ...rest] = cause.reasons;
+      return rest.length === 0 &&
+        reason !== undefined &&
+        Cause.isFailReason(reason) &&
+        settledCodes.has(reason.error.code)
+        ? Effect.void
+        : Effect.logError("SignatureKit could not release a scoped resource", cause);
+    }),
+  );
 
 export const PdfFitOptionsSchema = Schema.Struct({
   maxBytes: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -54,7 +76,7 @@ export const makeFitPdf = (
     const maxBytes = settings.maxBytes - (settings.reserveSignature ?? 0);
     if (original.byteLength <= maxBytes)
       return { parts: [{ revision: original, overBudget: false }], achieved: true };
-    const release = ({ handle }: RevisionRef) => documents.release(handle).pipe(Effect.orDie);
+    const release = ({ handle }: RevisionRef) => finalizeRelease(documents.release(handle));
 
     const { revision } = yield* Effect.acquireRelease(
       optimize(original, maxBytes, options),
@@ -77,7 +99,9 @@ export const makeFitPdf = (
 
 export const makeWithA1 =
   <Services>(
-    generation: Semaphore.Semaphore,
+    generation: {
+      readonly withPermit: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    },
     documents: Documents,
     sessions: {
       readonly open: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
@@ -99,10 +123,10 @@ export const makeWithA1 =
       Effect.scoped(
         Effect.gen(function* () {
           const session = yield* Effect.acquireRelease(sessions.open(input), ({ generation }) =>
-            sessions.close(generation).pipe(Effect.orDie),
+            finalizeRelease(sessions.close(generation)),
           );
           const lock = yield* Semaphore.make(1);
-          const release = ({ handle }: RevisionRef) => documents.release(handle).pipe(Effect.orDie);
+          const release = ({ handle }: RevisionRef) => finalizeRelease(documents.release(handle));
           const signPdf = Effect.fn(
             function* (request: A1SignDocument) {
               const options = signingOptions(request, session);
@@ -111,9 +135,9 @@ export const makeWithA1 =
               const prepared = yield* Effect.acquireRelease(
                 signatures.prepare(revision, options),
                 ({ preparationId, previewRevision }) =>
-                  signatures
-                    .release(preparationId)
-                    .pipe(Effect.orDie, Effect.ensuring(release(previewRevision))),
+                  finalizeRelease(signatures.release(preparationId)).pipe(
+                    Effect.ensuring(release(previewRevision)),
+                  ),
               );
               const receipt = yield* Effect.acquireRelease(
                 signatures.confirm(prepared.preparationId),

@@ -27,7 +27,8 @@ import {
   signatureLtv,
 } from "./validation/decisions.js";
 import { verifyIcpBrasilPolicyHash } from "./cms/icp-brasil.js";
-import { Documents, PdfEngine } from "./engine.js";
+import { Documents } from "./engine.js";
+import { DocumentStore, PdfRevisions } from "./engine-internals.js";
 import {
   contentEvidence,
   hasNonWhitespaceFrom,
@@ -42,7 +43,6 @@ import type {
 } from "./verification-evidence.js";
 import { sliceParts } from "./pdf-contents.js";
 import type { RevisionBytes } from "./revision-hash.js";
-import { loadRevision } from "./revision-hash.js";
 import { LocalError } from "./rpc.js";
 import type { LocalErrorCode, PdfSignatureVerification, RevisionRef } from "./rpc.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
@@ -1231,7 +1231,8 @@ const embeddedAnchorDigests: ReadonlySet<string> = new Set(
 const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined) =>
   Effect.gen(function* () {
     const documents = yield* Documents;
-    const engine = yield* PdfEngine;
+    const engine = yield* PdfRevisions;
+    const documentStore = yield* DocumentStore;
     const store = yield* TrustStore;
     const services = {
       codecs: yield* Codecs,
@@ -1286,7 +1287,7 @@ const makeDocumentValidation = (fetcher: EvidenceFetcher["Service"] | undefined)
       revision: RevisionRef,
       options: ValidationOptions,
     ) {
-      const bytes = yield* documents[loadRevision](revision.handle);
+      const bytes = yield* documentStore.loadRevision(revision.handle);
       const inspect = (source: Parameters<typeof validatePdf>[1]) =>
         validatePdf(bytes, source, options, services, trustIndex, store, network);
       return yield* engine
