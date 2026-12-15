@@ -13,7 +13,7 @@ import signatureKit from "@signature-kit/browser/vite";
 export default defineConfig({ plugins: [signatureKit()] });
 ```
 
-The factory is synchronous. The first operation starts a tools worker and a signing worker. Each kit owns its workers, subscriptions and controllers.
+The factory is synchronous. The first operation starts a tools worker. The signing worker starts on the first signing, A1 or prewarm request. Each kit owns its workers, subscriptions and controllers.
 
 ```ts
 import { createSignatureKit } from "@signature-kit/browser";
@@ -31,12 +31,12 @@ async function show(file: File, element: HTMLElement) {
 
 Read `viewer.getState()` synchronously and call `viewer.subscribe(listener)` to receive changes. The returned function unsubscribes. When status is `passwordRequired`, call `await viewer.unlock(password)`. A wrong password leaves the viewer available for another attempt. Validation has its own status and exposes `validation.report` when ready. Call `await viewer.detach()` to remove the page and keep the document open for another attachment. Call `await viewer.close()` when finished and `await kit.dispose()` on application shutdown.
 
-Use `kit.layer` to provide `LocalClient` to Effect programs sharing this kit. To give Effect ownership of a new kit, provide `SignatureKit.layer(options)` and access it with `yield* SignatureKit`.
+Run Effect programs on the kit's runtime with `kit.runPromise(effect, { signal })`; `kit.runtime` is the same `ManagedRuntime`, and `kit.layer` provides its services to other runtimes. To give Effect ownership of a new kit, provide `SignatureKit.layer(options)` and access it with `yield* SignatureKit`. The service exposes `client`, plus `signer`, `documents`, `lifecycle` and `telemetry` methods that return Effects.
 
-- `kit.thumbnails.create({ source: file, maxBytes })` opens one document per cache. Each `await cache.acquire(pageIndex, scale)` returns an image URL, dimensions and a `release()` method. Release every lease after removing its image. Active leases can temporarily exceed the encoded byte budget. Closing the cache releases the document and evicts unleased URLs.
-- `kit.placement.create({ viewport, initial })` accepts the rendered viewport and a placement such as `{ name: "Owner", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) }`. Attach it to an element covering the visible page. Pass the resulting snapshot to `toSignatureField` to get the engine field.
+- `kit.thumbnails.create({ source: file, maxBytes })` opens the document once. Each `await cache.acquire(pageIndex, scale)` returns an image URL, dimensions and a `release()` method. Release every lease after removing its image. Active leases can temporarily exceed the encoded byte budget. For several documents, call `cache.acquireFor(key, source, pageIndex, { scale, signal })` and `await cache.releaseSource(key)` when a document leaves the page. Closing the cache releases its documents and evicts unleased URLs.
+- `kit.placement.create({ viewport, initial })` accepts the rendered viewport and a placement such as `{ name: "Owner", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) }`. Attach it to an element covering the visible page. Pass the resulting snapshot to `toSignatureField` to get the engine field, or call `placement.toVisibleRect()` (or `toVisibleRect(snapshot, viewport)`) to get a `visibleRect` field for `kit.signer.signPdf`.
 - `await kit.documents.registerFonts([{ family: "Brand", weight: 400, style: "normal", bytes }])` transfers the font buffer once. Use `kit.documents.compose({ document, options: { theme: { fontFamily: "Brand" } } })` for subsequent PDFs. Inline faces override matching registrations for that request. Register faces again after a tools worker restart.
-- `kit.lifecycle.subscribe(listener)` receives local worker events regardless of sampling. `kit.telemetry.subscribe(listener)` receives sampled product events. Network delivery requires explicit configuration such as `createSignatureKit({ telemetry: { onEvent: createAnonymousPostHogSink({ apiKey, host }) } })`. The sink uses a new random ID per event and omits cookies, referrers, operation IDs and arbitrary properties.
+- `kit.lifecycle.subscribe(listener)` receives local worker events regardless of sampling. `kit.telemetry.subscribe(listener)` receives sampled product events. Network delivery requires explicit configuration such as `createSignatureKit({ telemetry: { onEvent: createAnonymousPostHogSink({ apiKey, host }) } })`. The host must use HTTPS; `allowInsecureLocalhost: true` permits `http:` loopback hosts for local development. The sink uses a new random ID per event and omits cookies, referrers, operation IDs and arbitrary properties.
 
 ## Managed runtime
 
@@ -104,7 +104,7 @@ const runtime = localClientLayer({
 });
 ```
 
-Each factory must create a fresh worker. After a crash, reopen the affected worker's documents or A1 session. The client never replays signing requests. Setting `idleTimeoutMs` enables reclamation of idle tools workers and their resident handles. In single-worker mode that also closes the A1 session.
+Each factory must create a fresh worker. After a crash, reopen the affected worker's documents or A1 session. The client never replays signing requests. Setting `idleTimeoutMs` reclaims an idle tools worker once every document opened, composed, decrypted or merged through the client has been released. Releasing a handle from a replaced or reclaimed worker is a no-op. In single-worker mode that also closes the A1 session.
 
 `prewarm()` explicitly warms the PDF core and the signing path before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Browsers without the idle callback pair use a one-millisecond timer. Idle prewarm is never enabled by default.
 

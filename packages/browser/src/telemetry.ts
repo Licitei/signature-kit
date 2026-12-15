@@ -29,16 +29,31 @@ const properties = new Set([
   "completedBucket",
 ]);
 
+const loopback = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
 export const createAnonymousPostHogSink = ({
   apiKey,
   host,
   appVersion,
+  allowInsecureLocalhost = false,
 }: {
   readonly apiKey: Redacted.Redacted<string> | string;
   readonly host: string;
   readonly appVersion?: string;
+  readonly allowInsecureLocalhost?: boolean;
 }) => {
   const endpoint = new URL("/capture/", host);
+  Schema.asserts(
+    Schema.instanceOf(URL).check(
+      Schema.makeFilter(
+        ({ protocol, hostname }) =>
+          protocol === "https:" ||
+          (allowInsecureLocalhost && protocol === "http:" && loopback.has(hostname)) ||
+          "Anonymous telemetry requires an HTTPS host",
+      ),
+    ),
+    endpoint,
+  );
   const key = typeof apiKey === "string" ? Redacted.make(apiKey) : apiKey;
   if (appVersion !== undefined)
     Schema.asserts(
