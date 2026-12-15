@@ -3,6 +3,7 @@ import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { ComposeError } from "./config.js";
 import type { ComposeErrorCode } from "./config.js";
+import { wasmInstanceRef, withWasmInstance } from "../wasm/instance.js";
 import { encodeComposition } from "./encode.js";
 import type { ComposeDocument, ComposeFont, ComposeOptions } from "./schemas.js";
 
@@ -14,7 +15,7 @@ export class ComposeRuntime extends Context.Service<
     readonly prewarmBadge?: Effect.Effect<void, ComposeError>;
     readonly render: (
       input: Effect.Success<ReturnType<typeof encodeComposition>>,
-    ) => Effect.Effect<Uint8Array, ComposeError>;
+    ) => Effect.Effect<Uint8Array<ArrayBuffer>, ComposeError>;
   }
 >()("@signature-kit/engine/ComposeRuntime") {}
 
@@ -70,18 +71,22 @@ export const fetchComposeFont = (url: URL) =>
       new ComposeError({ code: "assetLoadFailed", reason: "Could not load a bundled font" }),
   });
 
-export const instantiateCompose = (load: () => Promise<WebAssembly.Instance>) =>
+export const compileCompose = (bytes: ArrayBuffer | Uint8Array<ArrayBuffer>) =>
   Effect.tryPromise({
-    try: load,
+    try: () => WebAssembly.compile(bytes),
+    catch: () =>
+      new ComposeError({ code: "assetLoadFailed", reason: "Could not compile the compose engine" }),
+  });
+
+const instantiate = (module: WebAssembly.Module) =>
+  Effect.tryPromise({
+    try: () => WebAssembly.instantiate(module),
     catch: () =>
       new ComposeError({
         code: "assetLoadFailed",
         reason: "Could not instantiate the compose engine",
       }),
   });
-
-export const instantiateComposeBytes = (bytes: ArrayBuffer | Uint8Array<ArrayBuffer>) =>
-  instantiateCompose(() => WebAssembly.instantiate(bytes).then(({ instance }) => instance));
 
 const decodeExports = (instance: WebAssembly.Instance) =>
   Schema.decodeUnknownEffect(WasmExports)(instance.exports).pipe(
@@ -100,22 +105,25 @@ const printSafeCodes = new Map<number, ComposeErrorCode>([
 ]);
 
 type Engine = {
-  readonly exports: Effect.Effect<typeof WasmExports.Type, ComposeError>;
+  readonly exports: typeof WasmExports.Type;
   readonly registry: Map<Uint8Array | string, { id: number; size: number }>;
   resident: number;
 };
 
-const engineOf = (load: Effect.Effect<WebAssembly.Instance, ComposeError>) =>
-  Effect.map(
-    Effect.cachedWithTTL(load.pipe(Effect.flatMap(decodeExports)), (exit) =>
-      Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
-    ),
-    (exports): Engine => ({
-      exports,
-      registry: new Map(),
-      resident: 0,
-    }),
+const engineOf = Effect.fnUntraced(function* (
+  load: Effect.Effect<WebAssembly.Module, ComposeError>,
+) {
+  const module = yield* Effect.cachedWithTTL(load, (exit) =>
+    Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
   );
+  return yield* wasmInstanceRef(
+    module.pipe(
+      Effect.flatMap(instantiate),
+      Effect.flatMap(decodeExports),
+      Effect.map((exports): Engine => ({ exports, registry: new Map(), resident: 0 })),
+    ),
+  );
+});
 
 type AssetHashEntry = {
   readonly key: string;
@@ -197,7 +205,7 @@ const run = Effect.fnUntraced(function* (
     pdf_compose_run,
     pdf_compose_register_asset,
     pdf_compose_unregister_asset,
-  } = yield* engine.exports;
+  } = engine.exports;
   let addedBytes = 0;
   let addedCount = 0;
   for (const [key, size] of required) {
@@ -300,9 +308,9 @@ const run = Effect.fnUntraced(function* (
 }, Effect.scoped);
 
 export const makeComposeRuntime = (
-  load: Effect.Effect<WebAssembly.Instance, ComposeError>,
-  loadFull: Effect.Effect<WebAssembly.Instance, ComposeError>,
-  loadArt: Effect.Effect<WebAssembly.Instance, ComposeError>,
+  load: Effect.Effect<WebAssembly.Module, ComposeError>,
+  loadFull: Effect.Effect<WebAssembly.Module, ComposeError>,
+  loadArt: Effect.Effect<WebAssembly.Module, ComposeError>,
   ...source:
     | [
         readFont: (url: URL) => Effect.Effect<Uint8Array, ComposeError>,
@@ -352,16 +360,16 @@ export const makeComposeRuntime = (
       return ComposeRuntime.of({
         fonts,
         badgeFonts,
-        prewarmBadge: Effect.all([badgeFonts, base.exports], { concurrency: 2, discard: true }),
+        prewarmBadge: Effect.all([badgeFonts, withWasmInstance(base, () => Effect.void)], {
+          concurrency: 2,
+          discard: true,
+        }),
         render: ({ request, assets, full: needsFull, art: needsArt }) =>
           permit.withPermit(
-            run(
+            withWasmInstance(
               needsArt ? art : needsFull ? full : base,
-              request,
-              assets,
-              defaultBytes,
-              assetHashes,
-              digest,
+              (engine) => run(engine, request, assets, defaultBytes, assetHashes, digest),
+              ({ code }) => code === "wasmFailed",
             ),
           ),
       });

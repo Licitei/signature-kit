@@ -1,10 +1,24 @@
 import { expect, it } from "@effect/vitest";
-import { ManagedRuntime, Effect } from "effect";
+import { ManagedRuntime, Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { readFile } from "node:fs/promises";
 import { describe } from "vitest";
-import { loadImage, readImage, readImageDimensions } from "../../dist/pdf-images.js";
+import { loadBytes } from "../../dist/composition/sources.js";
+import {
+  httpResourceLoaderLayer,
+  loadImage,
+  networkPolicyLayer,
+  readImage,
+  readImageDimensions,
+} from "../../dist/pdf-images.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http.js";
+
+const httpLoader = (maxBytes: number, allowPrivateHosts: boolean) =>
+  httpResourceLoaderLayer({ maxBytes }).pipe(
+    Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts })]),
+  );
+
+const localLoader = httpLoader(1024 * 1024, true);
 
 const fixture = (path: string) =>
   Effect.promise(() =>
@@ -72,7 +86,7 @@ const abortSlowLoad = async (
   requests: ReadonlyArray<{ readonly pathname: string }>,
 ) => {
   const controller = new AbortController();
-  await using runtime = ManagedRuntime.make(FetchHttpClient.layer);
+  await using runtime = ManagedRuntime.make(localLoader);
   const pending = runtime.runPromise(loadImage(`${baseUrl}/slow.png`), {
     signal: controller.signal,
   });
@@ -152,7 +166,7 @@ describe("loadImage", () => {
         expect(rejected).toMatchObject({ code: "assetLoadFailed" });
         const text = yield* Effect.flip(loadImage(new Blob(["plain text"])));
         expect(text).toMatchObject({ code: "unsupportedImage" });
-      }).pipe(Effect.provide(FetchHttpClient.layer)),
+      }).pipe(Effect.provide(localLoader)),
     ),
   );
 
@@ -166,12 +180,56 @@ describe("loadImage", () => {
           return { status: 200, headers: { "content-type": "image/png" }, body: png };
         });
         const loaded = yield* loadImage(`${server.baseUrl}/fast.png`).pipe(
-          Effect.provide(FetchHttpClient.layer),
+          Effect.provide(localLoader),
         );
         expect(loaded).toMatchObject({ format: "png", bytes: png });
         const outcome = yield* Effect.promise(() => abortSlowLoad(server.baseUrl, server.requests));
         gate.release();
         expect(outcome).toBe("rejected");
+      }),
+    ),
+  );
+
+  it.live("never fetches network URLs without an explicit loader and policy", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const png = yield* fixture("pdf/tests/fixtures/photo/palette.png");
+        const server = yield* localHttpServer(async (request) =>
+          request.pathname === "/moved"
+            ? { status: 302, headers: { location: "/logo.png" }, body: "" }
+            : { status: 200, headers: { "content-type": "image/png" }, body: png },
+        );
+        const logo = `${server.baseUrl}/logo.png`;
+        const implicit = yield* Effect.flip(loadImage(logo));
+        expect(implicit).toMatchObject({ code: "assetLoadFailed" });
+        const loopback = yield* Effect.flip(
+          loadImage(logo).pipe(Effect.provide(httpLoader(1024 * 1024, false))),
+        );
+        expect(loopback.reason).toContain("private or loopback");
+        for (const host of [
+          "http://localhost/a.png",
+          "http://10.0.0.8/a.png",
+          "http://[::1]/a.png",
+        ])
+          expect(
+            yield* Effect.flip(loadImage(host).pipe(Effect.provide(httpLoader(1024, false)))),
+          ).toMatchObject({ code: "assetLoadFailed" });
+        expect(server.requests).toEqual([]);
+        const oversized = yield* Effect.flip(
+          loadImage(logo).pipe(Effect.provide(httpLoader(16, true))),
+        );
+        expect(oversized.reason).toContain("exceeds 16 bytes");
+        const redirected = yield* Effect.flip(
+          loadImage(`${server.baseUrl}/moved`).pipe(Effect.provide(localLoader)),
+        );
+        expect(redirected).toMatchObject({ code: "assetLoadFailed", status: 302 });
+        expect(server.requests.map(({ pathname }) => pathname)).toEqual(["/logo.png", "/moved"]);
+        expect(yield* loadBytes("data:text/plain,%89PNG%20ok")).toEqual(
+          new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x20, 0x6f, 0x6b]),
+        );
+        expect(yield* loadBytes("data:application/octet-stream;base64,AAEC%2F%2F8%3D")).toEqual(
+          new Uint8Array([0, 1, 2, 0xff, 0xff]),
+        );
       }),
     ),
   );

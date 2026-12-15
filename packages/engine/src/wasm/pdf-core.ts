@@ -1,5 +1,16 @@
 import { decodeZipExtract, zipExtractRequest } from "./zip.js";
-import { Duration, Effect, Exit, Layer, Match, Redacted, Ref, Schema, Semaphore } from "effect";
+import {
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Match,
+  RcRef,
+  Redacted,
+  Ref,
+  Schema,
+  Semaphore,
+} from "effect";
 import type { Scope } from "effect";
 import {
   PdfCoreError,
@@ -113,7 +124,7 @@ import {
   utf8Encoder,
 } from "./pdf-bindings.js";
 import type { SigningPdfCoreService, Allocation, Entry, ResultBlock } from "./pdf-bindings.js";
-
+import { invalidateOnTrap, wasmInstanceRef, withWasmInstance } from "./instance.js";
 import { maxUint32, readU64 } from "./integers.js";
 import { PdfCore } from "./pdf-signing-core.js";
 import type { PdfCoreRangeSource } from "./pdf-range.js";
@@ -2651,10 +2662,73 @@ export const makePdfCore = (
     return service;
   });
 
+export const pooledPdfCore = Effect.fnUntraced(function* (
+  load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
+) {
+  const ref = yield* wasmInstanceRef(Effect.flatMap(load, makePdfCore));
+  const use =
+    <Args extends ReadonlyArray<unknown>, A>(
+      pick: (core: PdfCoreService) => (...args: Args) => Effect.Effect<A, PdfCoreError>,
+    ) =>
+    (...args: Args) =>
+      withWasmInstance(ref, (core) => pick(core)(...args));
+  const scoped =
+    <Args extends ReadonlyArray<unknown>, A>(
+      pick: (
+        core: PdfCoreService,
+      ) => (...args: Args) => Effect.Effect<A, PdfCoreError, Scope.Scope>,
+    ) =>
+    (...args: Args) =>
+      Effect.flatMap(RcRef.get(ref), (core) => pick(core)(...args)).pipe(invalidateOnTrap(ref));
+  const service: PdfCoreService = {
+    sha2: use((core) => core.sha2),
+    wasmMemoryBytes: use((core) => core.wasmMemoryBytes),
+    inspect: use((core) => core.inspect),
+    signatures: use((core) => core.signatures),
+    signatureFields: use((core) => core.signatureFields),
+    prepareSignature: use((core) => core.prepareSignature),
+    openSigningDocument: scoped((core) => core.openSigningDocument),
+    revisionChanges: use((core) => core.revisionChanges),
+    revisionComplete: use((core) => core.revisionComplete),
+    zipCreate: use((core) => core.zipCreate),
+    openLazy: scoped((core) => core.openLazy),
+    text: use((core) => core.text),
+    book: use((core) => core.book),
+    bookPlan: use((core) => core.bookPlan),
+    bookPlanned: use((core) => core.bookPlanned),
+    tables: use((core) => core.tables),
+    pageDiagnostics: use((core) => core.pageDiagnostics),
+    renderPages: use((core) => core.renderPages),
+    document: use((core) => core.document),
+    edit: use((core) => core.edit),
+    optimize: use((core) => core.optimize),
+    optimizeToTargetSize: use((core) => core.optimizeToTargetSize),
+    overlay: use((core) => core.overlay),
+    redact: use((core) => core.redact),
+    embedOcrTextLayer: use((core) => core.embedOcrTextLayer),
+    decryptPdf: use((core) => core.decryptPdf),
+    diffPdfs: use((core) => core.diffPdfs),
+    sanitizePdf: use((core) => core.sanitizePdf),
+    merge: use((core) => core.merge),
+    transform: use((core) => core.transform),
+    split: use((core) => core.split),
+    deflate: use((core) => core.deflate),
+    create: use((core) => core.create),
+    fontMetrics: use((core) => core.fontMetrics),
+    pngSize: use((core) => core.pngSize),
+    zipExtract: use((core) => core.zipExtract),
+  };
+  return service;
+});
+
 export const pdfCoreLayer = (module: WebAssembly.Module): Layer.Layer<PdfCore, PdfCoreError> =>
-  Layer.effect(PdfCore, makePdfCore(module));
+  Layer.effect(PdfCore, pooledPdfCore(Effect.succeed(module)));
 
 export const makeLazyPdfCore = (loadModule: Effect.Effect<WebAssembly.Module, PdfCoreError>) =>
-  Effect.cachedWithTTL(Effect.flatMap(loadModule, makePdfCore), (exit) =>
+  Effect.cachedWithTTL(loadModule, (exit) =>
     Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+  ).pipe(
+    Effect.flatMap((module) =>
+      Effect.map(pooledPdfCore(module), (service) => Effect.as(module, service)),
+    ),
   );

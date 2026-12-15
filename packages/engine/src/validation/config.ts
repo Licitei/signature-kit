@@ -48,6 +48,7 @@ const EvidenceOperation = Schema.Literals(["ocsp", "crl", "timestamp", "certific
 export type EvidenceOperation = (typeof EvidenceOperation)["Type"];
 const EvidenceFetchCode = Schema.Literals([
   "invalidUrl",
+  "blockedHost",
   "invalidRequest",
   "transport",
   "status",

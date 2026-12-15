@@ -21,7 +21,11 @@ import {
   pdfEngineLayer,
   webCryptoLayer,
 } from "../src/engine.js";
-import { evidenceFetcherHttpLayer, requestTimestampForImprint } from "../src/evidence-fetcher.js";
+import {
+  evidenceFetcherHttpLayer,
+  networkPolicyLayer,
+  requestTimestampForImprint,
+} from "../src/evidence-fetcher.js";
 import {
   decodeSignatureContents,
   embedPreparedSignature,
@@ -44,7 +48,11 @@ const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
-  Layer.provideMerge(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
+  Layer.provideMerge(
+    evidenceFetcherHttpLayer.pipe(
+      Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+    ),
+  ),
 );
 
 const cosignFixture = (name: string) =>

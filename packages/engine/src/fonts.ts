@@ -10,6 +10,9 @@ import type { ComposeError } from "./composition/config.js";
 import { nearestFace } from "./composition/encode.js";
 import { loadBytes } from "./composition/sources.js";
 import type { ByteSource } from "./composition/sources.js";
+export { httpResourceLoaderLayer, ResourceLoader } from "./composition/sources.js";
+export type { HttpResourceLoaderOptions, ResourceLoaderService } from "./composition/sources.js";
+export { NetworkPolicy, networkPolicyLayer } from "./network-policy.js";
 
 export const FontFamily = Schema.Literals(["Plex Sans", "Plex Serif", "Plex Mono", "Geist"]);
 export type FontFamily = typeof FontFamily.Type;

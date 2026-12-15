@@ -3,7 +3,7 @@ import { configDefaults, defineConfig } from "vitest/config";
 import { blockLocalRuntimeNetwork, trackLocalRuntimeRequests } from "./local-runtime-network.ts";
 import { sampleBatchPageHeap, verifyPdfIndependently } from "./batch-command.ts";
 import { runCosignMilestone } from "./cosign-command.ts";
-import { runLtvMilestone } from "./ltv-command.ts";
+import { evidenceHost, runLtvMilestone } from "./ltv-command.ts";
 
 export default defineConfig({
   assetsInclude: ["**/*.p12"],
@@ -47,7 +47,9 @@ export default defineConfig({
         verifyPdfIndependently,
       },
       headless: true,
-      provider: playwright(),
+      provider: playwright({
+        launchOptions: { args: [`--host-resolver-rules=MAP ${evidenceHost} 127.0.0.1`] },
+      }),
       instances: [{ browser: "chromium" }],
     },
   },

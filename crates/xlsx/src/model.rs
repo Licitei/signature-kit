@@ -1,3 +1,4 @@
+use alloc::rc::Rc;
 use signature_kit_csv::push_escaped_field;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -16,7 +17,7 @@ pub enum XlsxCellValue {
     Date(String),
     Error(String),
     Number(String),
-    Text(String),
+    Text(Rc<str>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -76,7 +77,7 @@ pub struct XlsxWorkbook {
 impl XlsxCell {
     #[inline]
     #[must_use]
-    pub const fn display_value(&self) -> &str {
+    pub fn display_value(&self) -> &str {
         self.value.as_display_str()
     }
 }
@@ -84,25 +85,23 @@ impl XlsxCell {
 impl XlsxCellValue {
     #[inline]
     #[must_use]
-    pub const fn as_display_str(&self) -> &str {
+    pub fn as_display_str(&self) -> &str {
         match self {
             Self::Blank => "",
             Self::Bool(true) => "TRUE",
             Self::Bool(false) => "FALSE",
-            Self::Date(val) | Self::Error(val) | Self::Number(val) | Self::Text(val) => {
-                val.as_str()
-            }
+            Self::Date(val) | Self::Error(val) | Self::Number(val) => val.as_str(),
+            Self::Text(val) => val,
         }
     }
 
     #[inline]
     #[must_use]
-    pub const fn is_blank(&self) -> bool {
+    pub fn is_blank(&self) -> bool {
         match self {
             Self::Blank => true,
-            Self::Text(val) | Self::Number(val) | Self::Date(val) | Self::Error(val) => {
-                val.is_empty()
-            }
+            Self::Text(val) => val.is_empty(),
+            Self::Number(val) | Self::Date(val) | Self::Error(val) => val.is_empty(),
             Self::Bool(_) => false,
         }
     }

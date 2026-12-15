@@ -1,15 +1,18 @@
 import { expect, it } from "@effect/vitest";
-import { ManagedRuntime, Effect } from "effect";
+import { ManagedRuntime, Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { readFile } from "node:fs/promises";
 import { afterAll, describe } from "vitest";
 import { composeDocument, Document, Page, Text } from "../../dist/compose.js";
-import { createFontFamily } from "../../dist/fonts.js";
-import { nodeEngineLayer } from "../../dist/wasm/node.js";
+import { createFontFamily, httpResourceLoaderLayer, networkPolicyLayer } from "../../dist/fonts.js";
+import { nodeEngineLayer, nodeResourceLoaderLayer } from "../../dist/wasm/node.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { localHttpServer } from "../../../../tooling/testing/local-http.js";
 
 const runtime = ManagedRuntime.make(nodeEngineLayer);
+const localLoader = httpResourceLoaderLayer({ maxBytes: 4 * 1024 * 1024 }).pipe(
+  Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+);
 afterAll(() => runtime.dispose());
 
 const font = (name: string) =>
@@ -53,7 +56,7 @@ describe("createFontFamily", () => {
           ["Marca Sans", 400, "italic"],
         ]);
         expect(first[1]?.bytes).toEqual(bold);
-      }).pipe(Effect.provide(FetchHttpClient.layer)),
+      }).pipe(Effect.provide(localLoader)),
     ),
   );
 
@@ -79,7 +82,7 @@ describe("createFontFamily", () => {
       expect(fonts).toHaveLength(1);
       yield* family.load;
       expect(calls).toBe(2);
-    }).pipe(Effect.provide(FetchHttpClient.layer)),
+    }).pipe(Effect.provide(localLoader)),
   );
 
   it("loads with a managed runtime and embeds the faces in a composed PDF", async () => {
@@ -98,7 +101,7 @@ describe("createFontFamily", () => {
             },
           },
         ],
-      }).pipe(Effect.provide(FetchHttpClient.layer)),
+      }).pipe(Effect.provide(localLoader)),
     );
     expect(family.family).toBe("Marca Promise");
     await expect(runtime.runPromise(family.load)).rejects.toMatchObject({
@@ -118,4 +121,19 @@ describe("createFontFamily", () => {
     const core = await runtime.runPromise(Effect.service(PdfCore));
     expect((await runtime.runPromise(core.text(pdf)))[0]).toContain("Fonte da marca");
   });
+
+  it.effect("loads local font files only through the Node resource loader", () =>
+    Effect.gen(function* () {
+      const regular = yield* Effect.promise(() => font("Geist-Regular.ttf"));
+      const src = new URL("../../dist/wasm/Geist-Regular.ttf", import.meta.url);
+      const definition = { family: "Arquivo Local", faces: [{ weight: 400, src }] };
+      const denied = yield* createFontFamily(definition);
+      expect(yield* Effect.flip(denied.load)).toMatchObject({ code: "assetLoadFailed" });
+      const family = yield* createFontFamily(definition).pipe(
+        Effect.provide(nodeResourceLoaderLayer),
+      );
+      const [face] = yield* family.load.pipe(Effect.provide(nodeResourceLoaderLayer));
+      expect(face?.bytes).toEqual(regular);
+    }),
+  );
 });

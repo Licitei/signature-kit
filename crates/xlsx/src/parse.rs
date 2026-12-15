@@ -4,6 +4,7 @@ use crate::model::{
     XlsxCell, XlsxCellValue, XlsxDiagnostic, XlsxDiagnosticCode, XlsxMergedRange, XlsxRow,
     XlsxSheet, XlsxWorkbook,
 };
+use alloc::rc::Rc;
 use alloc::{format, vec};
 use core::mem;
 use signature_kit_xml::{
@@ -66,7 +67,7 @@ struct SheetParserState<'ctx> {
     row_cells: Vec<XlsxCell>,
     row_cursor: u32,
     rows: Vec<XlsxRow>,
-    shared_strings: &'ctx [String],
+    shared_strings: &'ctx [Rc<str>],
     sheet_name: &'ctx str,
     text_target: CellTextTarget,
 }
@@ -223,7 +224,7 @@ impl<'ctx> SheetParserState<'ctx> {
                     if text.is_empty() {
                         XlsxCellValue::Blank
                     } else {
-                        XlsxCellValue::Text(text.clone())
+                        XlsxCellValue::Text(Rc::clone(text))
                     }
                 } else {
                     self.diagnostics.push(XlsxDiagnostic {
@@ -241,14 +242,14 @@ impl<'ctx> SheetParserState<'ctx> {
             }
             CellTypeTag::InlineStr => {
                 if builder.has_inline_str {
-                    XlsxCellValue::Text(builder.inline_str)
+                    XlsxCellValue::Text(Rc::from(builder.inline_str))
                 } else {
                     XlsxCellValue::Blank
                 }
             }
             CellTypeTag::Str => {
                 if builder.has_value {
-                    XlsxCellValue::Text(builder.value_raw)
+                    XlsxCellValue::Text(Rc::from(builder.value_raw))
                 } else {
                     XlsxCellValue::Blank
                 }
@@ -314,7 +315,7 @@ impl<'ctx> SheetParserState<'ctx> {
 
     const fn new(
         sheet_name: &'ctx str,
-        shared_strings: &'ctx [String],
+        shared_strings: &'ctx [Rc<str>],
         dates: &'ctx DateStyles,
         diagnostics: &'ctx mut Vec<XlsxDiagnostic>,
     ) -> Self {
@@ -497,7 +498,7 @@ fn load_shared_strings(
     wb_rels: &[OpcRelationship],
     xml_limits: XmlLimits,
     diagnostics: &mut Vec<XlsxDiagnostic>,
-) -> XlsxResult<(Vec<String>, bool)> {
+) -> XlsxResult<(Vec<Rc<str>>, bool)> {
     let sst_path = wb_rels
         .iter()
         .find_map(|rel| {
@@ -549,7 +550,7 @@ fn load_shared_strings(
             }
             XmlEvent::EmptyElement { name, .. } => {
                 if phonetic_depth == 0 && name.local == "si" {
-                    table.push(String::new());
+                    table.push(Rc::from(""));
                 }
             }
             XmlEvent::EndElement { name } => {
@@ -562,7 +563,7 @@ fn load_shared_strings(
                         in_t = false;
                     }
                     "si" if in_si => {
-                        table.push(mem::take(&mut current));
+                        table.push(Rc::from(mem::take(&mut current)));
                         in_si = false;
                         in_t = false;
                     }
@@ -584,7 +585,7 @@ fn load_shared_strings(
     }
 
     if in_si {
-        table.push(current);
+        table.push(Rc::from(current));
     }
     let truncated = scanner.is_truncated();
     if truncated {
@@ -679,7 +680,7 @@ fn parse_cell_coord(reference: &str) -> Option<(u32, u32)> {
 fn parse_sheet_xml(
     sheet_name: &str,
     raw: &[u8],
-    shared_strings: &[String],
+    shared_strings: &[Rc<str>],
     dates: &DateStyles,
     xml_limits: XmlLimits,
     diagnostics: &mut Vec<XlsxDiagnostic>,

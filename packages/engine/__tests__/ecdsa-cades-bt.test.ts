@@ -30,6 +30,7 @@ import {
 } from "../src/engine.js";
 import {
   evidenceFetcherHttpLayer,
+  networkPolicyLayer,
   requestOcsp,
   requestTimestampForImprint,
 } from "../src/evidence-fetcher.js";
@@ -71,7 +72,11 @@ const baseLayer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
-  Layer.provideMerge(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
+  Layer.provideMerge(
+    evidenceFetcherHttpLayer.pipe(
+      Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+    ),
+  ),
 );
 
 const workspace = Effect.acquireRelease(

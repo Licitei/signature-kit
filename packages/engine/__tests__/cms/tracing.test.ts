@@ -3,7 +3,7 @@ import * as asn1js from "asn1js";
 import { Effect, Exit, Layer } from "effect";
 import * as pkijs from "pkijs";
 import { FetchHttpClient } from "effect/http";
-import { evidenceFetcherHttpLayer } from "../../src/evidence-fetcher.js";
+import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../../src/evidence-fetcher.js";
 
 import { CmsOperationValue } from "../../src/cms/config";
 import { requestTimestampForImprint } from "../../src/cms/timestamp";
@@ -89,7 +89,14 @@ describe("CMS tracing", () => {
             tsaUrl: `${local.baseUrl}/tsa?token=secret-token`,
             trustedRoots: [signer.certificateDer],
           }).pipe(
-            Effect.provide(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
+            Effect.provide(
+              evidenceFetcherHttpLayer.pipe(
+                Layer.provide([
+                  FetchHttpClient.layer,
+                  networkPolicyLayer({ allowPrivateHosts: true }),
+                ]),
+              ),
+            ),
             Effect.provide([webCryptoLayer, codecsTestLayer]),
           ),
         );

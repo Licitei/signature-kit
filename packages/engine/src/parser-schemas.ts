@@ -32,6 +32,7 @@ export const CsvWriteOptions = Schema.Struct({
 export const XlsxRowsOptions = Schema.Struct({
   values: Schema.optional(Schema.Literals(["text", "raw"])),
   empty: Schema.optional(Schema.String),
+  maxCells: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 export const XmlLimits = Schema.Struct({
   maxBytes: limit,

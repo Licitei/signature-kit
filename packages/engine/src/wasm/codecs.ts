@@ -18,6 +18,7 @@ import {
 import type { HashAlgorithm, Pkcs12Result } from "../crypto/config.js";
 import { RevocationError, RevocationReason } from "../validation/config.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
+import { wasmInstanceRef, withWasmInstance } from "./instance.js";
 
 const HEADER_LEN = 8;
 const STATUS_OK = 0;
@@ -666,24 +667,41 @@ const readCertificate = Effect.fnUntraced(function* (read: Reader) {
   } satisfies CodecCertificate;
 });
 
-const makeCall =
-  (exports: Effect.Effect<CodecExports, PdfCoreError>) =>
-  <A, E>(
-    entry: CodecEntry,
-    fields: ReadonlyArray<Field>,
-    decode: (read: Reader) => Effect.Effect<A>,
-    fail: (failure: CodecFailure) => Effect.Effect<never, E>,
-    secret = false,
-  ): Effect.Effect<A, E | PdfCoreError> =>
-    Effect.gen(function* () {
-      const loaded = yield* exports;
-      const { status, payload } = yield* run(loaded, entry, encodeRequest(fields), secret);
-      if (status === STATUS_FAILED) return yield* fail(yield* decodeFailure(payload));
-      if (status !== STATUS_OK) return yield* Effect.die("Unknown codecs result status.");
-      return yield* decode(reader(payload)).pipe(
-        Effect.ensuring(Effect.sync(() => (secret ? payload.fill(0) : undefined))),
-      );
-    });
+const call = <A, E>(
+  exports: CodecExports,
+  entry: CodecEntry,
+  fields: ReadonlyArray<Field>,
+  decode: (read: Reader) => Effect.Effect<A>,
+  fail: (failure: CodecFailure) => Effect.Effect<never, E>,
+  secret = false,
+): Effect.Effect<A, E> =>
+  Effect.gen(function* () {
+    const { status, payload } = yield* run(exports, entry, encodeRequest(fields), secret);
+    if (status === STATUS_FAILED) return yield* fail(yield* decodeFailure(payload));
+    if (status !== STATUS_OK) return yield* Effect.die("Unknown codecs result status.");
+    return yield* decode(reader(payload)).pipe(
+      Effect.ensuring(Effect.sync(() => (secret ? payload.fill(0) : undefined))),
+    );
+  });
+
+const pkcs12Open = (exports: CodecExports, pfx: Uint8Array, phrase: Uint8Array) =>
+  call(
+    exports,
+    "codecs_pkcs12_open",
+    [bytes(pfx), bytes(phrase)],
+    (read) =>
+      Effect.gen(function* () {
+        const certificate = yield* read.bytes();
+        const chain = yield* read.list(read.bytes);
+        const privateKey = yield* read.bytes();
+        return { certificate, chain, privateKey } satisfies Pkcs12Result;
+      }),
+    cryptoFailure,
+    true,
+  );
+
+const wipeMemory = (exports: CodecExports) =>
+  Effect.sync(() => new Uint8Array(exports.memory.buffer).fill(0));
 
 export const makeCodecs = Effect.fnUntraced(function* (
   load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
@@ -691,37 +709,32 @@ export const makeCodecs = Effect.fnUntraced(function* (
   const module = yield* Effect.cachedWithTTL(load, (exit) =>
     Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
   );
-  const exports = yield* Effect.cachedWithTTL(Effect.flatMap(module, instantiate), (exit) =>
-    Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
-  );
-  const call = makeCall(exports);
-  const pkcs12Open = (pfx: Uint8Array, phrase: Uint8Array) =>
-    call(
-      "codecs_pkcs12_open",
-      [bytes(pfx), bytes(phrase)],
-      (read) =>
-        Effect.gen(function* () {
-          const certificate = yield* read.bytes();
-          const chain = yield* read.list(read.bytes);
-          const privateKey = yield* read.bytes();
-          return { certificate, chain, privateKey } satisfies Pkcs12Result;
-        }),
-      cryptoFailure,
-      true,
-    );
+  const instance = yield* wasmInstanceRef(Effect.flatMap(module, instantiate));
+  const shared = <A, E>(
+    entry: CodecEntry,
+    fields: ReadonlyArray<Field>,
+    decode: (read: Reader) => Effect.Effect<A>,
+    fail: (failure: CodecFailure) => Effect.Effect<never, E>,
+  ): Effect.Effect<A, E | PdfCoreError> =>
+    withWasmInstance(instance, (exports) => call(exports, entry, fields, decode, fail));
   return {
     module,
-    load: Effect.asVoid(exports),
+    load: withWasmInstance(instance, () => Effect.void),
     pkcs12: (pfx: Uint8Array, password: Redacted.Redacted<string>) =>
       Effect.acquireUseRelease(
-        Effect.sync(() => encoder.encode(Redacted.value(password))),
-        (phrase) => pkcs12Open(pfx, phrase),
-        (phrase) => Effect.sync(() => phrase.fill(0)),
+        Effect.flatMap(module, instantiate),
+        (exports) =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => encoder.encode(Redacted.value(password))),
+            (phrase) => pkcs12Open(exports, pfx, phrase),
+            (phrase) => Effect.sync(() => phrase.fill(0)),
+          ),
+        wipeMemory,
       ),
     certificate: (der: Uint8Array) =>
-      call("codecs_x509", [bytes(der)], readCertificate, certificateFailure),
+      shared("codecs_x509", [bytes(der)], readCertificate, certificateFailure),
     detached: (request: DetachedTemplateRequest, operation: CmsOperation) =>
-      call(
+      shared(
         "codecs_cms_detached",
         [
           bytes(request.certificate),
@@ -752,21 +765,21 @@ export const makeCodecs = Effect.fnUntraced(function* (
         cmsFailure(operation),
       ),
     cmsFinish: (template: Uint8Array, signature: Uint8Array, operation: CmsOperation) =>
-      call(
+      shared(
         "codecs_cms_finish",
         [bytes(template), bytes(signature)],
         (read) => read.bytes(),
         cmsFailure(operation),
       ),
     attachSignatureTimestamp: (cms: Uint8Array, token: Uint8Array) =>
-      call(
+      shared(
         "codecs_cms_attach_timestamp",
         [bytes(cms), bytes(token)],
         (read) => read.bytes(),
         cmsFailure("cms.timestamp"),
       ),
     signedData: (request: SignedDataRequest, operation: CmsOperation) =>
-      call(
+      shared(
         "codecs_signed_data",
         [
           bytes(request.cms),
@@ -779,14 +792,14 @@ export const makeCodecs = Effect.fnUntraced(function* (
         cmsFailure(operation),
       ),
     unpad: (padded: Uint8Array, operation: CmsOperation) =>
-      call(
+      shared(
         "codecs_unpad",
         [bytes(padded)],
         (read) => Effect.succeed(padded.subarray(0, read.u32())),
         cmsFailure(operation),
       ),
     timestampRequest: (hash: HashAlgorithm, imprint: Uint8Array, random: Uint8Array) =>
-      call(
+      shared(
         "codecs_timestamp_request",
         [u32(hashCode(hash)), bytes(imprint), bytes(random)],
         (read) =>
@@ -798,7 +811,7 @@ export const makeCodecs = Effect.fnUntraced(function* (
         cmsFailure("cms.timestamp"),
       ),
     timestampResponse: (response: Uint8Array) =>
-      call(
+      shared(
         "codecs_timestamp_response",
         [bytes(response)],
         (read) =>
@@ -810,7 +823,7 @@ export const makeCodecs = Effect.fnUntraced(function* (
         cmsFailure("cms.timestamp"),
       ),
     ocsp: (request: RevocationEvidenceRequest) =>
-      call(
+      shared(
         "codecs_ocsp",
         [
           bytes(request.evidence),
@@ -833,7 +846,7 @@ export const makeCodecs = Effect.fnUntraced(function* (
         revocationFailure,
       ),
     crl: (request: RevocationEvidenceRequest) =>
-      call(
+      shared(
         "codecs_crl",
         [
           bytes(request.evidence),
@@ -850,7 +863,7 @@ export const makeCodecs = Effect.fnUntraced(function* (
         revocationFailure,
       ),
     ocspRequest: (certificate: Uint8Array, issuer: Uint8Array) =>
-      call(
+      shared(
         "codecs_ocsp_request",
         [bytes(certificate), bytes(issuer)],
         (read) => read.bytes(),

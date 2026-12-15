@@ -4,12 +4,13 @@
 )]
 
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use core::{cell::RefCell, ptr, slice};
 
 #[derive(Debug)]
 struct Assets {
     bytes: usize,
-    entries: BTreeMap<u32, Box<[u8]>>,
+    entries: BTreeMap<u32, Rc<[u8]>>,
     next: u32,
 }
 
@@ -50,7 +51,7 @@ pub(crate) unsafe extern "C" fn pdf_compose_register_asset(data: *const u8, len:
         }
         // SAFETY: the host allocated and initialized the input, which this call copies.
         let bytes = unsafe { slice::from_raw_parts(data, len) };
-        let _previous = assets.entries.insert(id, Box::from(bytes));
+        let _previous = assets.entries.insert(id, Rc::from(bytes));
         assets.bytes = total;
         assets.next = next;
         id
@@ -64,9 +65,21 @@ pub(crate) unsafe extern "C" fn pdf_compose_run(data: *const u8, len: usize) -> 
     }
     // SAFETY: the caller initialized all bytes of the allocation and keeps it alive for this call.
     let input = unsafe { slice::from_raw_parts(data, len) };
-    let (status, payload) = match ASSETS.with_borrow(|assets| {
-        signature_kit_compose::compose(input, |id| assets.entries.get(&id).map(Box::as_ref))
-    }) {
+    let entries: Vec<(u32, Rc<[u8]>)> = ASSETS.with_borrow(|assets| {
+        assets
+            .entries
+            .iter()
+            .map(|(id, bytes)| (*id, Rc::clone(bytes)))
+            .collect()
+    });
+    let asset = |id: u32| {
+        entries
+            .binary_search_by_key(&id, |&(key, _)| key)
+            .ok()
+            .and_then(|index| entries.get(index))
+            .map(|(_, bytes)| bytes.as_ref())
+    };
+    let (status, payload) = match signature_kit_compose::compose(input, asset) {
         Ok(pdf) => (0_u32, pdf),
         Err(failure) => (u32::from(failure.code), failure.reason.into_bytes()),
     };

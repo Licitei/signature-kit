@@ -7,6 +7,7 @@ import { decodeSignatureContents, sliceParts } from "./pdf-contents.js";
 import { PdfSignatures } from "./pdf-signatures.js";
 import type { PdfSigningInput } from "./pdf-signatures.js";
 import { loadRevision } from "./revision-hash.js";
+import { currentNetworkPolicy, permitsHost } from "./network-policy.js";
 import { LocalError } from "./rpc-signing.js";
 import type { RevisionRef } from "./rpc-signing.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
@@ -76,8 +77,12 @@ export const collectValidationData = Effect.fn("icpBrasil.collectValidationData"
   const ocsp: Uint8Array[] = [];
   const crls: Uint8Array[] = [];
   const entries = { certificates, ocsp, crls };
-  const allowed = (url: string) =>
-    URL.canParse(url) && validation.hosts?.includes(new URL(url).hostname);
+  const policy = yield* currentNetworkPolicy;
+  const allowed = (address: string) => {
+    if (!URL.canParse(address)) return false;
+    const url = new URL(address);
+    return validation.hosts?.includes(url.hostname) === true && permitsHost(policy, url);
+  };
   const paths = [evidence.certificatePath, ...evidence.tsaPaths.map(({ path }) => path)];
   for (const path of paths) {
     if (path.length < 2) return yield* failed();

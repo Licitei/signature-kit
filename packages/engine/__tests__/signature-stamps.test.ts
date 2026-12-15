@@ -338,6 +338,7 @@ layer(signableLayer)((it) => {
           qr: true,
           verificationUrl: "https://example.org/check",
         });
+        expect(config.preset).toBe("seal");
         expect(config.colors).toEqual({ ...stampPresets.seal.colors, accent: "#113355" });
         expect(stampPresets.seal.colors.accent).not.toBe(config.colors?.accent);
         const size = { width: 240, height: 84 };

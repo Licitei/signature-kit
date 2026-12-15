@@ -132,7 +132,10 @@ const exportedImportPath = (value: unknown): string | undefined => {
   if (!isJsonObject(value)) {
     return undefined;
   }
-  return typeof value.import === "string" ? value.import : undefined;
+  if (typeof value.import === "string") {
+    return value.import;
+  }
+  return typeof value.node === "string" ? value.node : undefined;
 };
 
 const sourceExtensionsForPath: readonly string[] = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];

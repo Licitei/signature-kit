@@ -2,7 +2,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
 import { extractText, extractTextWithPdf } from "@signature-kit/engine/extract-text";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Parsers, parsersFileLayer, xlsxRows } from "@signature-kit/engine/wasm/parsers";
+import {
+  Parsers,
+  parsersFileLayer,
+  xlsxRows,
+  xlsxSparseRows,
+} from "@signature-kit/engine/wasm/parsers";
 import type { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Effect, Layer } from "effect";
 import { expectTypeOf } from "vitest";
@@ -421,23 +426,23 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
         if (matrix === undefined || rich === undefined) return yield* Effect.die("missing sheets");
         expect(matrix.mergedRanges.map(({ reference }) => reference)).toEqual(["A1:B1", "D4:E4"]);
         expect(matrix.rows[0]?.cells.at(-1)).toMatchObject({ column: 4, value: { kind: "blank" } });
-        expect(xlsxRows(matrix)).toEqual([
+        expect(yield* xlsxRows(matrix)).toEqual([
           ["Item", "Qtd", "Ativo", "Entrega", ""],
           ["Cadeira", "0.30000000000000004", "TRUE", "2026-02-01", ""],
           ["", "", "", "", ""],
           ["Mesa", "12345678901234", "FALSE", "", "fim"],
         ]);
-        expect(xlsxRows(matrix, { values: "raw", empty: "-" })).toEqual([
+        expect(yield* xlsxRows(matrix, { values: "raw", empty: "-" })).toEqual([
           ["Item", "Qtd", "Ativo", "Entrega", "-"],
           ["Cadeira", 0.30000000000000004, true, "2026-02-01", "-"],
           ["-", "-", "-", "-", "-"],
           ["Mesa", 12345678901234, false, "-", "fim"],
         ]);
-        expect(xlsxRows(rich)).toEqual([
+        expect(yield* xlsxRows(rich)).toEqual([
           ["", ""],
           ["", "B2"],
         ]);
-        expect(xlsxRows({ ...rich, rows: [] })).toEqual([]);
+        expect(yield* xlsxRows({ ...rich, rows: [] })).toEqual([]);
         const invalid = yield* Effect.flip(
           api.writeXlsx({ sheets: [{ name: "Inválida", rows: [[Number.NaN]] }] }),
         );
@@ -460,6 +465,53 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
         );
         expect(yield* api.zipReadEntry(archive, "dados.bin")).toEqual(new Uint8Array([1, 2, 3]));
         expect(new TextDecoder().decode(yield* api.zipReadEntry(archive, "partes.txt"))).toBe("ab");
+      }),
+    );
+    test.effect("keeps sparse sheets sparse and caps dense row views", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        const stray = yield* api.parseXlsx(
+          yield* api.writeXlsx({
+            sheets: [
+              {
+                name: "Esparsa",
+                rows: [
+                  { rowNumber: 1, cells: [{ column: 0, value: { kind: "text", value: "A1" } }] },
+                  {
+                    rowNumber: 1048576,
+                    cells: [{ column: 16383, value: { kind: "text", value: "XFD1048576" } }],
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+        const [sheet] = stray.sheets;
+        if (sheet === undefined) return yield* Effect.die("missing sheet");
+        expect(yield* Effect.flip(xlsxRows(sheet))).toMatchObject({ code: "limitExceeded" });
+        expect(Array.from(xlsxSparseRows(sheet))).toEqual([
+          { rowNumber: 1, cells: [{ column: 0, value: "A1" }] },
+          { rowNumber: 1048576, cells: [{ column: 16383, value: "XFD1048576" }] },
+        ]);
+        const wide: Parameters<typeof xlsxSparseRows>[0] = {
+          name: "Larga",
+          truncated: false,
+          mergedRanges: [],
+          rows: Array.from({ length: 1000 }, (_, row) => ({
+            rowNumber: row + 1,
+            cells: Array.from({ length: 80 }, (_, column) => ({
+              column,
+              reference: `R${row + 1}C${column + 1}`,
+              value: { kind: "number", value: String(row * 80 + column) },
+            })),
+          })),
+        };
+        const dense = yield* xlsxRows(wide, { values: "raw" });
+        expect(dense).toHaveLength(1000);
+        expect(dense[999]?.[79]).toBe(79_999);
+        expect(yield* Effect.flip(xlsxRows(wide, { maxCells: 79_999 }))).toMatchObject({
+          code: "limitExceeded",
+        });
       }),
     );
   },

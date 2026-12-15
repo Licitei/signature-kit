@@ -51,6 +51,12 @@ import {
   ZipLimitsSchema,
 } from "./config.js";
 import type { ParsersErrorMessages, ZipCreateOptions, ZipLimits } from "./config.js";
+import {
+  compileWasmResponse,
+  fileWasmModule,
+  wasmInstanceRef,
+  withWasmInstance,
+} from "./instance.js";
 import { maxUint32 } from "./integers.js";
 import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
@@ -124,24 +130,51 @@ const cellText = (value: CellValue, empty: string): string =>
 const cellRaw = (value: CellValue, empty: string): XlsxRawValue =>
   value.kind === "blank" ? empty : value.kind === "number" ? Number(value.value) : value.value;
 
+export type XlsxSparseRow<A> = {
+  readonly rowNumber: number;
+  readonly cells: ReadonlyArray<{ readonly column: number; readonly value: A }>;
+};
+
+export function xlsxSparseRows(
+  sheet: XlsxSheetValues,
+  options?: Omit<XlsxRowsOptions, "maxCells"> & { readonly values?: "text" },
+): Iterable<XlsxSparseRow<string>>;
+export function xlsxSparseRows(
+  sheet: XlsxSheetValues,
+  options: Omit<XlsxRowsOptions, "maxCells"> & { readonly values: "raw" },
+): Iterable<XlsxSparseRow<XlsxRawValue>>;
+export function* xlsxSparseRows(
+  sheet: XlsxSheetValues,
+  { values = "text", empty = "" }: Omit<XlsxRowsOptions, "maxCells"> = {},
+): Iterable<XlsxSparseRow<XlsxRawValue>> {
+  const read = values === "raw" ? cellRaw : cellText;
+  for (const row of sheet.rows)
+    yield {
+      rowNumber: row.rowNumber,
+      cells: row.cells.map((cell) => ({ column: cell.column, value: read(cell.value, empty) })),
+    };
+}
+
 export function xlsxRows(
   sheet: XlsxSheetValues,
   options?: XlsxRowsOptions & { readonly values?: "text" },
-): ReadonlyArray<ReadonlyArray<string>>;
+): Effect.Effect<ReadonlyArray<ReadonlyArray<string>>, ParsersError>;
 export function xlsxRows(
   sheet: XlsxSheetValues,
   options: XlsxRowsOptions & { readonly values: "raw" },
-): ReadonlyArray<ReadonlyArray<XlsxRawValue>>;
+): Effect.Effect<ReadonlyArray<ReadonlyArray<XlsxRawValue>>, ParsersError>;
 export function xlsxRows(
   sheet: XlsxSheetValues,
-  { values = "text", empty = "" }: XlsxRowsOptions = {},
-): ReadonlyArray<ReadonlyArray<XlsxRawValue>> {
+  { values = "text", empty = "", maxCells = 1_000_000 }: XlsxRowsOptions = {},
+): Effect.Effect<ReadonlyArray<ReadonlyArray<XlsxRawValue>>, ParsersError> {
   const read = values === "raw" ? cellRaw : cellText;
-  const height = Math.max(0, ...sheet.rows.map((row) => row.rowNumber));
-  const width = Math.max(
-    0,
-    ...sheet.rows.flatMap((row) => row.cells.map((cell) => cell.column + 1)),
-  );
+  let height = 0;
+  let width = 0;
+  for (const row of sheet.rows) {
+    height = Math.max(height, row.rowNumber);
+    for (const cell of row.cells) width = Math.max(width, cell.column + 1);
+  }
+  if (height * width > maxCells) return Effect.fail(new ParsersError({ code: "limitExceeded" }));
   const grid = Array.from({ length: height }, (): XlsxRawValue[] =>
     Array.from({ length: width }, () => empty),
   );
@@ -150,7 +183,7 @@ export function xlsxRows(
     if (line !== undefined)
       for (const cell of row.cells) line[cell.column] = read(cell.value, empty);
   }
-  return grid;
+  return Effect.succeed(grid);
 }
 export type { ParsersErrorMessages };
 
@@ -364,7 +397,7 @@ const binaryRequest = (payload: Uint8Array) => ({
   totalLength: payload.byteLength,
   write: (target: Uint8Array) => target.set(payload),
 });
-const copyOutput = (payload: Uint8Array) => Effect.succeed(payload.slice());
+const copyOutput = (payload: Uint8Array<ArrayBuffer>) => Effect.succeed(payload.slice());
 
 const ParserExports = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
@@ -415,72 +448,85 @@ const xmlOptions = (xml?: typeof XmlLimits.Type) => [
 const officeRequest = (bytes: Uint8Array, { xml, zip }: typeof OfficeLimits.Type) =>
   documentRequest(bytes, xmlOptions(xml), zip ?? {});
 
-const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
-  const instance = yield* Effect.tryPromise({
+const instantiate = (module: WebAssembly.Module) =>
+  Effect.tryPromise({
     try: () => WebAssembly.instantiate(module),
     catch: loadFailed,
-  });
-  const core = yield* Schema.decodeUnknownEffect(ParserExports)(instance.exports).pipe(
-    Effect.mapError(loadFailed),
+  }).pipe(
+    Effect.flatMap((instance) =>
+      Schema.decodeUnknownEffect(ParserExports)(instance.exports).pipe(Effect.mapError(loadFailed)),
+    ),
   );
+
+const execute = <A>(
+  core: typeof ParserExports.Type,
+  operation: number,
+  request: ReturnType<typeof documentRequest>,
+  decode: (bytes: Uint8Array<ArrayBuffer>) => Effect.Effect<A, ParsersError>,
+) => {
+  const length = request.totalLength;
+  return Effect.acquireUseRelease(
+    Effect.acquireUseRelease(
+      Effect.try({ try: () => core.parsers_alloc(length) >>> 0, catch: invalidResult }),
+      (pointer) =>
+        Effect.try({
+          try: () => {
+            if (pointer === 0) return undefined;
+            request.write(new Uint8Array(core.memory.buffer, pointer, length));
+            const result = core.parsers_run(operation, pointer, length) >>> 0;
+            if (result === 0) return undefined;
+            const header = new DataView(core.memory.buffer, result, HEADER_LEN);
+            const total = header.getUint32(0, true);
+            return {
+              result,
+              total,
+              status: header.getUint32(4, true),
+              bytes: new Uint8Array(core.memory.buffer, result + HEADER_LEN, total - HEADER_LEN),
+            };
+          },
+          catch: invalidResult,
+        }),
+      (pointer) =>
+        Effect.sync(() => {
+          if (pointer !== 0) core.parsers_free(pointer, length);
+        }),
+    ),
+    (block) => {
+      if (block === undefined) return Effect.fail(new ParsersError({ code: "limitExceeded" }));
+      if (block.status === STATUS_OK) return decode(block.bytes);
+      if (block.status !== STATUS_FAILED) return Effect.fail(invalidResult());
+      const reader = new PayloadReader(block.bytes);
+      const code = reader.text();
+      return Effect.fail(
+        reader.done() && Schema.is(ParsersErrorCode)(code)
+          ? new ParsersError({ code })
+          : invalidResult(),
+      );
+    },
+    (block) =>
+      Effect.sync(() => {
+        if (block !== undefined) core.parsers_free(block.result, block.total);
+      }),
+  );
+};
+
+const makeParsers = Effect.fnUntraced(function* (module: WebAssembly.Module) {
+  const instance = yield* wasmInstanceRef(instantiate(module));
   const semaphore = yield* Semaphore.make(1);
   const run = <A>(
     operation: number,
     request: ReturnType<typeof documentRequest>,
-    decode: (bytes: Uint8Array) => Effect.Effect<A, ParsersError>,
-  ) => {
-    const length = request.totalLength;
-    if (length > maxUint32) return Effect.fail(new ParsersError({ code: "limitExceeded" }));
-    return semaphore.withPermit(
-      Effect.acquireUseRelease(
-        Effect.acquireUseRelease(
-          Effect.try({ try: () => core.parsers_alloc(length) >>> 0, catch: invalidResult }),
-          (pointer) =>
-            Effect.try({
-              try: () => {
-                if (pointer === 0) return undefined;
-                request.write(new Uint8Array(core.memory.buffer, pointer, length));
-                const result = core.parsers_run(operation, pointer, length) >>> 0;
-                if (result === 0) return undefined;
-                const header = new DataView(core.memory.buffer, result, HEADER_LEN);
-                const total = header.getUint32(0, true);
-                return {
-                  result,
-                  total,
-                  status: header.getUint32(4, true),
-                  bytes: new Uint8Array(
-                    core.memory.buffer,
-                    result + HEADER_LEN,
-                    total - HEADER_LEN,
-                  ),
-                };
-              },
-              catch: invalidResult,
-            }),
-          (pointer) =>
-            Effect.sync(() => {
-              if (pointer !== 0) core.parsers_free(pointer, length);
-            }),
-        ),
-        (block) => {
-          if (block === undefined) return Effect.fail(new ParsersError({ code: "limitExceeded" }));
-          if (block.status === STATUS_OK) return decode(block.bytes);
-          if (block.status !== STATUS_FAILED) return Effect.fail(invalidResult());
-          const reader = new PayloadReader(block.bytes);
-          const code = reader.text();
-          return Effect.fail(
-            reader.done() && Schema.is(ParsersErrorCode)(code)
-              ? new ParsersError({ code })
-              : invalidResult(),
-          );
-        },
-        (block) =>
-          Effect.sync(() => {
-            if (block !== undefined) core.parsers_free(block.result, block.total);
-          }),
-      ),
-    );
-  };
+    decode: (bytes: Uint8Array<ArrayBuffer>) => Effect.Effect<A, ParsersError>,
+  ) =>
+    request.totalLength > maxUint32
+      ? Effect.fail(new ParsersError({ code: "limitExceeded" }))
+      : semaphore.withPermit(
+          withWasmInstance(
+            instance,
+            (core) => execute(core, operation, request, decode),
+            ({ code }) => code === "invalidResult",
+          ),
+        );
   const parse = <O, A>(
     format: ParserFormat,
     operation: number,
@@ -649,10 +695,9 @@ export const parsersBytesLayer = (bytes: Uint8Array) => parsersLayer(compile(byt
 const wasm = new URL("./parsers.wasm", import.meta.url);
 export const parsersFileLayer = parsersLayer(
   Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const fs = yield* FileSystem.FileSystem;
-    const location = yield* path.fromFileUrl(wasm).pipe(Effect.mapError(loadFailed));
-    return yield* compile(yield* fs.readFile(location).pipe(Effect.mapError(loadFailed)));
+    return yield* fileWasmModule(fileSystem, path, wasm, loadFailed);
   }),
 );
 export const parsersBrowserLayer = parsersLayer(
@@ -663,9 +708,7 @@ export const parsersBrowserLayer = parsersLayer(
         await response.body?.cancel();
         return undefined;
       }
-      return response.headers.get("content-type") === "application/wasm"
-        ? WebAssembly.compileStreaming(response)
-        : WebAssembly.compile(await response.arrayBuffer());
+      return compileWasmResponse(response);
     },
     catch: loadFailed,
   }).pipe(Effect.filterOrFail((module) => module !== undefined, loadFailed)),

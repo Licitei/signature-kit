@@ -377,7 +377,7 @@ fn read_cell(input: &mut Cursor<'_>) -> Outcome<XlsxCell> {
         CELL_BOOL => XlsxCellValue::Bool(input.u32()? != 0),
         CELL_DATE => XlsxCellValue::Date(input.text()?.to_owned()),
         CELL_NUMBER => XlsxCellValue::Number(input.text()?.to_owned()),
-        CELL_TEXT => XlsxCellValue::Text(input.text()?.to_owned()),
+        CELL_TEXT => XlsxCellValue::Text(input.text()?.into()),
         CELL_ERROR => XlsxCellValue::Error(input.text()?.to_owned()),
         _ => return Err(invalid()),
     };

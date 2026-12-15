@@ -115,7 +115,17 @@ export const StampArt = Schema.Struct({
 });
 export type StampArt = typeof StampArt.Type;
 
+export const StampPreset = Schema.Literals([
+  "classic",
+  "manuscript",
+  "seal",
+  "compact",
+  ...StampArtStyle.literals,
+]);
+export type StampPreset = typeof StampPreset.Type;
+
 export const StampConfigSchema = Schema.Struct({
+  preset: Schema.optional(StampPreset),
   layout: StampLayout,
   fields: Schema.Array(StampField).check(Schema.isMaxLength(10)),
   handwriting: Schema.optional(StampHandwriting),
@@ -160,15 +170,6 @@ export const StampDataSchema = Schema.Struct({
   timeZone: Schema.optional(StampTimeZone),
 });
 export type StampData = typeof StampDataSchema.Type;
-
-export const StampPreset = Schema.Literals([
-  "classic",
-  "manuscript",
-  "seal",
-  "compact",
-  ...StampArtStyle.literals,
-]);
-export type StampPreset = typeof StampPreset.Type;
 
 const artBase = {
   layout: "horizontal",
@@ -263,7 +264,8 @@ export const stampConfig = (
   stamp: StampConfig | StampPreset,
   overrides?: Partial<StampConfig>,
 ): StampConfig => {
-  const base: StampConfig = typeof stamp === "string" ? stampPresets[stamp] : stamp;
+  const base: StampConfig =
+    typeof stamp === "string" ? { ...stampPresets[stamp], preset: stamp } : stamp;
   if (overrides === undefined) return base;
   return {
     ...base,

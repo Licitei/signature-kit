@@ -221,7 +221,7 @@ describe("local A1 sessions", () => {
     Effect.gen(function* () {
       const pfx = yield* readSigningFixture;
       const { privateKey } = yield* openPkcs12(pfx, password);
-      const key = yield* importA1SigningKey(privateKey, "sha256").pipe(
+      const key = yield* importA1SigningKey(privateKey, "sha256", { kind: "rsa", bits: 2048 }).pipe(
         Effect.ensuring(Effect.sync(() => privateKey.fill(0))),
       );
       expect(key.extractable).toBe(false);

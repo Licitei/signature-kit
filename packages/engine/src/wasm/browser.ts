@@ -2,7 +2,7 @@ import { Context, Effect, Layer } from "effect";
 
 import { PdfCoreLoader, SigningPdfCore } from "./pdf-signing-core.js";
 import type { PdfCoreError } from "./config.js";
-import { PdfCore, SigningModuleLoader, makeLazyPdfCore, makePdfCore } from "./pdf-core.js";
+import { PdfCore, SigningModuleLoader, makeLazyPdfCore, pooledPdfCore } from "./pdf-core.js";
 import { backgroundLoader, compileBrowserModule } from "./signing-browser.js";
 
 const toolsWasm = new URL("./signature-kit.wasm", import.meta.url);
@@ -27,5 +27,5 @@ export const workerModuleLoaderLayer: Layer.Layer<
 
 export const pdfCoreBrowserLayer: Layer.Layer<PdfCore, PdfCoreError> = Layer.effect(
   PdfCore,
-  Effect.flatMap(pdfCoreBrowserModule, makePdfCore),
+  Effect.flatMap(pdfCoreBrowserModule, (module) => pooledPdfCore(Effect.succeed(module))),
 );

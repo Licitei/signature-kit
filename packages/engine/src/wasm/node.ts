@@ -5,6 +5,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Effect, FileSystem, Layer, Path, PlatformError, Schema } from "effect";
 import { Digest } from "effect/crypto";
 
+import { ComposeError } from "../composition/config.js";
+import { ResourceLoader } from "../composition/sources.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
 import { pdfSignaturesLayer } from "../pdf-signatures.js";
 import { composeFileLayer } from "./compose.js";
@@ -72,6 +74,25 @@ export const nodeFileSystemLayer: Layer.Layer<FileSystem.FileSystem | Path.Path>
   Layer.succeed(FileSystem.FileSystem, nodeFileSystem),
   Layer.succeed(Path.Path, nodePath),
 );
+
+export const nodeResourceLoaderLayer = Layer.effect(
+  ResourceLoader,
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const failed = (reason: string) => new ComposeError({ code: "assetLoadFailed", reason });
+    return {
+      load: (url: URL) =>
+        url.protocol === "file:"
+          ? path.fromFileUrl(url).pipe(
+              Effect.flatMap(fileSystem.readFile),
+              Effect.map((bytes) => new Uint8Array(bytes)),
+              Effect.mapError(() => failed("Local asset file could not be read")),
+            )
+          : Effect.fail(failed(`Asset URLs using ${url.protocol} need a ResourceLoader layer`)),
+    };
+  }),
+).pipe(Layer.provide(nodeFileSystemLayer));
 
 export const nodeParsersLayer = parsersFileLayer.pipe(Layer.provide(nodeFileSystemLayer));
 export const nodeComposeLayer = composeFileLayer.pipe(
