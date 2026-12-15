@@ -57,128 +57,138 @@ export function mountBanner(
       ? parseFloat(parentStyle.rowGap) || 0
       : 0;
   const entering = root.dataset.bannerPhase === 'EnterStart';
-  let row = entering ? 0 : 1,
-    shown = entering ? 0 : 1,
-    scale = entering && !fixed && !reduce.matches ? config.fromScale : 1;
-  let disposed = false,
-    generation = -1,
-    phase = '',
-    motions: AnimationPlaybackControls[] = [];
+  const state: {
+    row: number;
+    shown: number;
+    scale: number;
+    disposed: boolean;
+    generation: number;
+    phase: string;
+    motions: AnimationPlaybackControls[];
+  } = {
+    row: entering ? 0 : 1,
+    shown: entering ? 0 : 1,
+    scale: entering && !fixed && !reduce.matches ? config.fromScale : 1,
+    disposed: false,
+    generation: -1,
+    phase: '',
+    motions: [],
+  };
   const paint = () => {
-    root.style.gridTemplateRows = `${row}fr`;
-    root.style.marginBottom = `${(row - 1) * gap}px`;
-    root.style.overflow = fixed || phase.startsWith('Leave') ? 'hidden' : 'visible';
-    body.style.opacity = String(shown);
-    body.style.transform = `translateY(${fixed && !reduce.matches ? (row - 1) * 100 : 0}%) scale(${scale})`;
-    body.style.pointerEvents = shown > 0.5 ? 'auto' : 'none';
+    root.style.gridTemplateRows = `${state.row}fr`;
+    root.style.marginBottom = `${(state.row - 1) * gap}px`;
+    root.style.overflow = fixed || state.phase.startsWith('Leave') ? 'hidden' : 'visible';
+    body.style.opacity = String(state.shown);
+    body.style.transform = `translateY(${fixed && !reduce.matches ? (state.row - 1) * 100 : 0}%) scale(${state.scale})`;
+    body.style.pointerEvents = state.shown > 0.5 ? 'auto' : 'none';
   };
   const stop = () => {
-    motions.forEach((motion) => motion.stop());
-    motions = [];
+    state.motions.forEach((motion) => motion.stop());
+    state.motions = [];
   };
   const settle = (version: number) => {
-    if (!disposed && version === generation) settled(version);
+    if (!state.disposed && version === state.generation) settled(version);
   };
   const sync = () => {
     const nextPhase = root.dataset.bannerPhase ?? 'Idle',
       version = Number(root.dataset.bannerGeneration);
-    if (nextPhase === phase && version === generation) return;
-    phase = nextPhase;
-    generation = version;
-    if (phase === 'LeaveStart') {
+    if (nextPhase === state.phase && version === state.generation) return;
+    state.phase = nextPhase;
+    state.generation = version;
+    if (state.phase === 'LeaveStart') {
       stop();
       focusNeighbour(root);
       root.inert = true;
       return;
     }
-    if (phase.startsWith('Enter')) root.inert = false;
-    if (phase === 'EnterStart') {
+    if (state.phase.startsWith('Enter')) root.inert = false;
+    if (state.phase === 'EnterStart') {
       stop();
-      row = 0;
-      shown = 0;
-      scale = fixed || reduce.matches ? 1 : config.fromScale;
+      state.row = 0;
+      state.shown = 0;
+      state.scale = fixed || reduce.matches ? 1 : config.fromScale;
       paint();
       return;
     }
-    if (!['EnterAnimating', 'LeaveAnimating'].includes(phase)) return;
+    if (!['EnterAnimating', 'LeaveAnimating'].includes(state.phase)) return;
     stop();
-    if (phase === 'EnterAnimating') {
+    if (state.phase === 'EnterAnimating') {
       if (reduce.matches) {
-        row = 1;
-        scale = 1;
+        state.row = 1;
+        state.scale = 1;
       }
-      const opening = animate(row, 1, {
+      const opening = animate(state.row, 1, {
         type: 'spring',
         duration: reduce.matches ? 0 : config.rowDuration,
         bounce: 0,
         onUpdate: (value) => {
-          row = value;
-          if (fixed && !reduce.matches) shown = value;
+          state.row = value;
+          if (fixed && !reduce.matches) state.shown = value;
           paint();
         },
       });
-      motions.push(opening);
+      state.motions.push(opening);
       if (fixed && !reduce.matches) opening.finished.then(() => settle(version));
       else {
-        const appearing = animate(shown, 1, {
+        const appearing = animate(state.shown, 1, {
           type: 'spring',
           duration: reduce.matches ? 0.08 : config.bannerDuration,
           bounce: reduce.matches ? 0 : config.bounce,
           delay: reduce.matches ? 0 : config.bannerDelay,
           onUpdate: (value) => {
-            shown = value;
+            state.shown = value;
             paint();
           },
         });
-        motions.push(appearing);
+        state.motions.push(appearing);
         if (!reduce.matches)
-          motions.push(
-            animate(scale, 1, {
+          state.motions.push(
+            animate(state.scale, 1, {
               type: 'spring',
               duration: config.bannerDuration,
               bounce: config.bounce,
               delay: config.bannerDelay,
               onUpdate: (value) => {
-                scale = value;
+                state.scale = value;
                 paint();
               },
             }),
           );
-        Promise.all(motions.map((motion) => motion.finished)).then(() => settle(version));
+        Promise.all(state.motions.map((motion) => motion.finished)).then(() => settle(version));
       }
     } else {
       focusNeighbour(root);
       if (reduce.matches) {
-        motions.push(
-          animate(shown, 0, {
+        state.motions.push(
+          animate(state.shown, 0, {
             duration: 0.06,
             onUpdate: (value) => {
-              shown = value;
+              state.shown = value;
               paint();
             },
           }),
         );
       } else {
-        const fromRow = row,
-          fromShown = shown,
-          fromScale = scale,
+        const fromRow = state.row,
+          fromShown = state.shown,
+          fromScale = state.scale,
           end = fixed ? 0 : Math.min(config.shrinkTo, 0.99);
-        motions.push(
-          animate(row, 0, {
+        state.motions.push(
+          animate(state.row, 0, {
             duration: config.dismissDuration,
             ease: 'easeInOut',
             onUpdate: (value) => {
-              row = value;
+              state.row = value;
               const left =
                 fromRow > end ? (value - end) / (fromRow - end) : fromRow > 0 ? value / fromRow : 0;
-              shown = fromShown * Math.min(1, Math.max(0, left));
-              if (!fixed) scale = Math.min(fromScale, Math.max(value, end));
+              state.shown = fromShown * Math.min(1, Math.max(0, left));
+              if (!fixed) state.scale = Math.min(fromScale, Math.max(value, end));
               paint();
             },
           }),
         );
       }
-      Promise.all(motions.map((motion) => motion.finished)).then(() => settle(version));
+      Promise.all(state.motions.map((motion) => motion.finished)).then(() => settle(version));
     }
     paint();
   };
@@ -190,7 +200,7 @@ export function mountBanner(
   paint();
   sync();
   return () => {
-    disposed = true;
+    state.disposed = true;
     observer.disconnect();
     stop();
   };

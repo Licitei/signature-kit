@@ -4,6 +4,9 @@ const columns = 96;
 const rows = 66;
 const colors = ["#284453", "#52616a", "#996348", "#d78253", "#ffc394"];
 const motionDuration = 4.8;
+const sheets = [2, 1, 0];
+const rowIndices = Array.from({ length: rows }, (_, row) => row);
+const columnIndices = Array.from({ length: columns }, (_, column) => column);
 
 const paint = (
   context: CanvasRenderingContext2D,
@@ -19,13 +22,13 @@ const paint = (
   const phase = time * 0.95;
   const firstRow = 0.5 / rows;
 
-  for (let sheet = 2; sheet >= 0; sheet--) {
+  for (const sheet of sheets) {
     context.globalAlpha = sheet === 0 ? 0.94 : 0.32 - sheet * 0.07;
-    for (let row = 0; row < rows; row++) {
+    for (const row of rowIndices) {
       const v = (row + 0.5) / rows;
       const perspective = 0.57 + v * 0.56;
       const scan = Math.exp(-38 * (v - time / motionDuration) ** 2);
-      for (let column = 0; column < columns; column++) {
+      for (const column of columnIndices) {
         const edge = row === 0 || row === rows - 1 || column === 0 || column === columns - 1;
         if (sheet > 0 && !edge && (row % 3 !== 0 || column % 3 !== 0)) continue;
         const u = (column + 0.5) / columns;
@@ -44,7 +47,7 @@ const paint = (
     context.beginPath();
     context.strokeStyle = rim;
     context.lineWidth = sheet === 0 ? 1.25 : 0.8;
-    for (let column = 0; column < columns; column++) {
+    for (const column of columnIndices) {
       const u = (column + 0.5) / columns;
       const x = u - 0.5;
       const px = centerX + (x * (0.57 + firstRow * 0.56) + (firstRow - 0.5) * 0.59) * scale;
@@ -62,50 +65,63 @@ const mount = (canvas: HTMLCanvasElement) => {
   const context = canvas.getContext("2d");
   if (context === null) return () => {};
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let width = 0;
-  let height = 0;
-  let rim: CanvasGradient | undefined;
-  let visible = false;
-  let frame = 0;
-  let previous = 0;
-  let time = 0;
+  const state: {
+    width: number;
+    height: number;
+    rim: CanvasGradient | undefined;
+    visible: boolean;
+    frame: number;
+    previous: number;
+    time: number;
+  } = { width: 0, height: 0, rim: undefined, visible: false, frame: 0, previous: 0, time: 0 };
 
   const draw = () => {
-    if (rim === undefined) return;
-    paint(context, width, height, motion.matches ? motionDuration : time, rim);
+    if (state.rim === undefined) return;
+    paint(
+      context,
+      state.width,
+      state.height,
+      motion.matches ? motionDuration : state.time,
+      state.rim,
+    );
     if (canvas.dataset.painted !== "true") canvas.dataset.painted = "true";
   };
   const animate = (now: number) => {
-    frame = 0;
-    if (previous > 0) time = Math.min(motionDuration, time + (now - previous) / 1000);
-    previous = now;
+    state.frame = 0;
+    if (state.previous > 0) {
+      state.time = Math.min(motionDuration, state.time + (now - state.previous) / 1000);
+    }
+    state.previous = now;
     draw();
     schedule();
   };
   const schedule = () => {
-    if (visible && !document.hidden && !motion.matches && time < motionDuration) {
-      if (frame === 0) frame = window.requestAnimationFrame(animate);
+    if (state.visible && !document.hidden && !motion.matches && state.time < motionDuration) {
+      if (state.frame === 0) state.frame = window.requestAnimationFrame(animate);
     } else {
-      window.cancelAnimationFrame(frame);
-      frame = 0;
-      previous = 0;
+      window.cancelAnimationFrame(state.frame);
+      state.frame = 0;
+      state.previous = 0;
     }
   };
   const resize = new ResizeObserver(([entry]) => {
     if (entry === undefined) return;
-    ({ width, height } = entry.contentRect);
+    const { width, height } = entry.contentRect;
+    state.width = width;
+    state.height = height;
     const ratio = Math.min(1.5, window.devicePixelRatio);
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    rim = context.createLinearGradient(width * 0.44, 0, width, 0);
+    const rim = context.createLinearGradient(width * 0.44, 0, width, 0);
     rim.addColorStop(0, "#d7825300");
     rim.addColorStop(0.56, "#f49465");
     rim.addColorStop(1, "#ffc394");
+    state.rim = rim;
     draw();
   });
   const intersection = new IntersectionObserver(([entry]) => {
-    visible = entry?.isIntersecting === true;
+    state.visible = entry?.isIntersecting === true;
     schedule();
   });
   const motionChanged = () => {
@@ -118,7 +134,7 @@ const mount = (canvas: HTMLCanvasElement) => {
   document.addEventListener("visibilitychange", schedule);
   motion.addEventListener("change", motionChanged);
   return () => {
-    window.cancelAnimationFrame(frame);
+    window.cancelAnimationFrame(state.frame);
     resize.disconnect();
     intersection.disconnect();
     document.removeEventListener("visibilitychange", schedule);

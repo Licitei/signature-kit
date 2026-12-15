@@ -18,13 +18,16 @@ export function mountPopupKeys(
     Home: 'ArrowDown',
     End: 'ArrowUp',
   };
-  let stepping = 0;
-  let frame = 0;
-  let pressedAt = -Infinity;
   const trigger = () => field.querySelector<HTMLElement>(options.trigger);
+  const state = {
+    stepping: 0,
+    frame: 0,
+    pressedAt: -Infinity,
+    wasExpanded: trigger()?.getAttribute('aria-expanded') === 'true',
+  };
   const pressed = (event: PointerEvent) => {
     if (event.target instanceof Node && trigger()?.contains(event.target))
-      pressedAt = event.timeStamp;
+      state.pressedAt = event.timeStamp;
   };
   /** The popup's search field, else the highlighted row, else the list. */
   const reclaim = () => {
@@ -40,20 +43,19 @@ export function mountPopupKeys(
   const focused = (event: FocusEvent) => {
     const button = trigger();
     if (event.target !== button || button?.getAttribute('aria-expanded') !== 'true') return;
-    if (event.timeStamp - pressedAt > 500) return;
+    if (event.timeStamp - state.pressedAt > 500) return;
     reclaim();
   };
   // The trigger can take focus before the list reports itself open: catch
   // the opening too.
-  let wasExpanded = trigger()?.getAttribute('aria-expanded') === 'true';
   const opened = new MutationObserver(() => {
     const button = trigger();
     // The kit doesn't always hand focus back after a pointer pick: once the
     // list has closed, focus left in it (or dropped to <body>) returns to
     // the trigger, as Radix and Foldkit do.
     const expanded = button?.getAttribute('aria-expanded') === 'true';
-    const closed = wasExpanded && !expanded;
-    wasExpanded = expanded;
+    const closed = state.wasExpanded && !expanded;
+    state.wasExpanded = expanded;
     if (closed && button) {
       const restore = () => {
         const focus = owner.activeElement;
@@ -66,7 +68,7 @@ export function mountPopupKeys(
     if (
       button?.getAttribute('aria-expanded') === 'true' &&
       owner.activeElement === button &&
-      performance.now() - pressedAt < 500
+      performance.now() - state.pressedAt < 500
     )
       requestAnimationFrame(() => {
         if (owner.activeElement === button) reclaim();
@@ -77,15 +79,15 @@ export function mountPopupKeys(
     const list = popup();
     const next = onward[event.key];
     if (!next || !list || !(event.target instanceof Node) || !list.contains(event.target)) return;
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => {
+    cancelAnimationFrame(state.frame);
+    state.frame = requestAnimationFrame(() => {
       const highlighted = list.querySelector<HTMLElement>('[data-highlighted]');
       if (!highlighted?.hasAttribute('data-disabled')) {
-        stepping = 0;
+        state.stepping = 0;
         return;
       }
       // Bounded by the row count, so an all-disabled list can't loop.
-      if (++stepping > list.querySelectorAll(options.rows).length) return;
+      if (++state.stepping > list.querySelectorAll(options.rows).length) return;
       (owner.activeElement ?? list).dispatchEvent(
         new KeyboardEvent('keydown', { key: next, bubbles: true, cancelable: true }),
       );
@@ -96,7 +98,7 @@ export function mountPopupKeys(
   field.addEventListener('focusin', focused);
   return () => {
     opened.disconnect();
-    cancelAnimationFrame(frame);
+    cancelAnimationFrame(state.frame);
     owner.removeEventListener('keydown', key);
     owner.removeEventListener('pointerdown', pressed, true);
     field.removeEventListener('focusin', focused);

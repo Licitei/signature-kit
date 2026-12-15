@@ -94,12 +94,17 @@ export function mountAccordion(element: HTMLElement): () => void {
     ];
     const current = triggers.indexOf(event.target as HTMLButtonElement);
     if (current < 0) return;
-    let next: number;
-    if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = triggers.length - 1;
-    else if (event.key === 'ArrowDown') next = (current + 1) % triggers.length;
-    else if (event.key === 'ArrowUp') next = (current - 1 + triggers.length) % triggers.length;
-    else return;
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? triggers.length - 1
+          : event.key === 'ArrowDown'
+            ? (current + 1) % triggers.length
+            : event.key === 'ArrowUp'
+              ? (current - 1 + triggers.length) % triggers.length
+              : undefined;
+    if (next === undefined) return;
     event.preventDefault();
     triggers[next]?.focus();
   };

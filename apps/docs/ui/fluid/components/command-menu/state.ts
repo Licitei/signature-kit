@@ -47,14 +47,16 @@ export function sections<I extends Item>(
   const out: { id: string; heading: string | null; items: I[]; start: number }[] = [];
   const byHeading = new Map<string | null, (typeof out)[number]>();
   const suggested = new Set(query === '' ? (suggestions ?? []) : []);
+  const sectionFor = (heading: string | null, id: string) => {
+    const existing = byHeading.get(heading);
+    if (existing) return existing;
+    const section: (typeof out)[number] = { id, heading, items: [], start: 0 };
+    byHeading.set(heading, section);
+    out.push(section);
+    return section;
+  };
   const push = (heading: string | null, id: string, item: I) => {
-    let section = byHeading.get(heading);
-    if (!section) {
-      section = { id, heading, items: [], start: 0 };
-      byHeading.set(heading, section);
-      out.push(section);
-    }
-    section.items.push(item);
+    sectionFor(heading, id).items.push(item);
   };
   if (suggested.size > 0) {
     const pool = new Map(visible.map((item) => [item.value, item]));
@@ -66,11 +68,10 @@ export function sections<I extends Item>(
   for (const item of visible)
     if (!suggested.has(item.value))
       push(item.group ?? null, item.group ? `group:${item.group}` : 'ungrouped', item);
-  let start = 0;
-  for (const section of out) {
+  out.reduce((start, section) => {
     section.start = start;
-    start += section.items.length;
-  }
+    return start + section.items.length;
+  }, 0);
   return out;
 }
 export interface ListOptions<I extends Item = Item> {

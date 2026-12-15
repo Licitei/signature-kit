@@ -1,5 +1,5 @@
 import { PostHog } from "posthog-node";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Schema, Semaphore } from "effect";
 
 import { docsAnalyticsProperties, docsEventName } from "./events";
 
@@ -45,47 +45,47 @@ const createPostHog = (options: typeof PostHogConfig.Type) =>
     disableGeoip: true,
   });
 
-const makeAnalytics = (posthog: PostHog) => {
-  let pending: Promise<void> = Promise.resolve();
+const deliveryFailure = (cause: unknown) =>
+  Schema.decodeUnknownEffect(
+    Schema.Union([
+      Schema.Struct({ name: Schema.Literal("PostHogFetchNetworkError") }),
+      Schema.Struct({
+        name: Schema.Literal("PostHogFetchHttpError"),
+        status: Schema.Finite,
+      }),
+    ]),
+  )(cause).pipe(
+    Effect.catch(() => Effect.die(cause)),
+    Effect.flatMap((error) =>
+      Effect.fail(
+        new AnalyticsDeliveryError({
+          code: "deliveryFailed",
+          reason: "PostHog delivery failed",
+          ...(error.name === "PostHogFetchHttpError" ? { status: error.status } : {}),
+        }),
+      ),
+    ),
+  );
+
+const makeAnalytics = Effect.fnUntraced(function* (posthog: PostHog) {
+  const deliveries = yield* Semaphore.make(1);
   return ServerAnalytics.of({
     capture: (event, distinctId, properties) =>
-      Effect.promise(() => {
-        const delivery = pending.then(async () => {
+      Effect.promise(() =>
+        (async () => {
           posthog.capture({
             distinctId,
             event: docsEventName(event),
             properties: { ...docsAnalyticsProperties("server"), ...properties },
           });
           await posthog.flush();
-        });
-        pending = delivery.catch(() => undefined);
-        return delivery.then(
+        })().then(
           () => Effect.void,
-          (cause: unknown) =>
-            Schema.decodeUnknownEffect(
-              Schema.Union([
-                Schema.Struct({ name: Schema.Literal("PostHogFetchNetworkError") }),
-                Schema.Struct({
-                  name: Schema.Literal("PostHogFetchHttpError"),
-                  status: Schema.Finite,
-                }),
-              ]),
-            )(cause).pipe(
-              Effect.catch(() => Effect.die(cause)),
-              Effect.flatMap((error) =>
-                Effect.fail(
-                  new AnalyticsDeliveryError({
-                    code: "deliveryFailed",
-                    reason: "PostHog delivery failed",
-                    ...(error.name === "PostHogFetchHttpError" ? { status: error.status } : {}),
-                  }),
-                ),
-              ),
-            ),
-        );
-      }).pipe(Effect.flatten),
+          (cause: unknown) => deliveryFailure(cause),
+        ),
+      ).pipe(Effect.flatten, deliveries.withPermits(1), Effect.uninterruptible),
   });
-};
+});
 
 export const serverAnalyticsLayer = (config: typeof PostHogConfig.Type) =>
   Layer.effect(
@@ -96,7 +96,7 @@ export const serverAnalyticsLayer = (config: typeof PostHogConfig.Type) =>
         Effect.sync(() => createPostHog(options)),
         (client) => Effect.promise(() => client.shutdown()),
       );
-      return makeAnalytics(client);
+      return yield* makeAnalytics(client);
     }),
   );
 

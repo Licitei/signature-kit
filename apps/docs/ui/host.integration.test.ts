@@ -360,43 +360,13 @@ test("the Vercel function boots from its entry and dist-ui alone", async () => {
 }, 40000);
 
 test("times out a silent child and releases its process and fixture", async () => {
-  let pid = 0;
-  let fixture = "";
-  const result = await Effect.runPromise(
-    Effect.result(
-      Effect.scoped(
-        Effect.gen(function* () {
-          fixture = yield* Effect.acquireRelease(
-            Effect.promise(() => mkdtemp(join(tmpdir(), "ui-host-test-"))),
-            (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
-          );
-          const server = yield* child(
-            process.execPath,
-            ["-e", "setInterval(() => {}, 1000)"],
-            fixture,
-          );
-          pid = server.pid ?? 0;
-          yield* readiness(server, 200);
-        }),
-      ),
-    ),
-  );
-  expect(result._tag).toBe("Failure");
-  expect(pid).toBeGreaterThan(0);
-  expect(() => process.kill(pid, 0)).toThrow();
-  await expect(access(fixture)).rejects.toBeDefined();
-});
-
-test("interrupting a waiting child releases its process and fixture", async () => {
-  let pid = 0;
-  let fixture = "";
-  await Effect.runPromise(
+  const { result, pid, fixture } = await Effect.runPromise(
     Effect.gen(function* () {
-      const acquired = yield* Deferred.make<void>();
-      const fiber = yield* Effect.forkChild(
+      const acquired = yield* Deferred.make<{ readonly pid: number; readonly fixture: string }>();
+      const result = yield* Effect.result(
         Effect.scoped(
           Effect.gen(function* () {
-            fixture = yield* Effect.acquireRelease(
+            const fixture = yield* Effect.acquireRelease(
               Effect.promise(() => mkdtemp(join(tmpdir(), "ui-host-test-"))),
               (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
             );
@@ -405,19 +375,50 @@ test("interrupting a waiting child releases its process and fixture", async () =
               ["-e", "setInterval(() => {}, 1000)"],
               fixture,
             );
-            pid = server.pid ?? 0;
-            yield* Deferred.succeed(acquired, undefined);
+            yield* Deferred.succeed(acquired, { pid: server.pid ?? 0, fixture });
+            yield* readiness(server, 200);
+          }),
+        ),
+      );
+      const spawned = yield* Deferred.await(acquired).pipe(Effect.timeout("1 second"));
+      return { result, ...spawned };
+    }),
+  );
+  expect(result._tag).toBe("Failure");
+  expect(pid).toBeGreaterThan(0);
+  expect(() => process.kill(pid, 0)).toThrow();
+  await expect(access(fixture)).rejects.toBeDefined();
+});
+
+test("interrupting a waiting child releases its process and fixture", async () => {
+  const { pid, fixture } = await Effect.runPromise(
+    Effect.gen(function* () {
+      const acquired = yield* Deferred.make<{ readonly pid: number; readonly fixture: string }>();
+      const fiber = yield* Effect.forkChild(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fixture = yield* Effect.acquireRelease(
+              Effect.promise(() => mkdtemp(join(tmpdir(), "ui-host-test-"))),
+              (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+            );
+            const server = yield* child(
+              process.execPath,
+              ["-e", "setInterval(() => {}, 1000)"],
+              fixture,
+            );
+            yield* Deferred.succeed(acquired, { pid: server.pid ?? 0, fixture });
             yield* readiness(server);
           }),
         ),
       );
-      yield* Effect.raceFirst(
+      const spawned = yield* Effect.raceFirst(
         Deferred.await(acquired),
         Fiber.await(fiber).pipe(
           Effect.flatMap(() => Effect.fail("Child ended before acquisition")),
         ),
       ).pipe(Effect.timeout("5 seconds"));
       yield* Fiber.interrupt(fiber);
+      return spawned;
     }).pipe(Effect.timeout("10 seconds")),
   );
   expect(() => process.kill(pid, 0)).toThrow();
@@ -425,20 +426,25 @@ test("interrupting a waiting child releases its process and fixture", async () =
 });
 
 test("releases the fixture when the child exits before readiness", async () => {
-  let fixture = "";
-  const result = await Effect.runPromise(
-    Effect.result(
-      Effect.scoped(
-        Effect.gen(function* () {
-          fixture = yield* Effect.acquireRelease(
-            Effect.promise(() => mkdtemp(join(tmpdir(), "ui-host-test-"))),
-            (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
-          );
-          const server = yield* child(process.execPath, ["-e", "process.exit(7)"], fixture);
-          yield* readiness(server, 2000);
-        }),
-      ),
-    ),
+  const { result, fixture } = await Effect.runPromise(
+    Effect.gen(function* () {
+      const acquired = yield* Deferred.make<string>();
+      const result = yield* Effect.result(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fixture = yield* Effect.acquireRelease(
+              Effect.promise(() => mkdtemp(join(tmpdir(), "ui-host-test-"))),
+              (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+            );
+            yield* Deferred.succeed(acquired, fixture);
+            const server = yield* child(process.execPath, ["-e", "process.exit(7)"], fixture);
+            yield* readiness(server, 2000);
+          }),
+        ),
+      );
+      const fixture = yield* Deferred.await(acquired).pipe(Effect.timeout("1 second"));
+      return { result, fixture };
+    }),
   );
   expect(result._tag).toBe("Failure");
   await expect(access(fixture)).rejects.toBeDefined();

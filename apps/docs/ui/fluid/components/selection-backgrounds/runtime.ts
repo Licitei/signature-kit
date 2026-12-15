@@ -19,6 +19,15 @@ interface SelectionOptions {
   readonly snapAttribute?: string;
   readonly mirrorAttribute?: string;
 }
+interface SelectionState {
+  lastSnap: string | null;
+  snapping: boolean;
+  ids: Runs;
+  signature: string;
+  boundaries: Boundary[];
+  mirrorHosts: readonly HTMLElement[];
+  observingHosts: boolean;
+}
 interface SelectionEntry {
   node: HTMLDivElement;
   mirrors: Map<HTMLElement, HTMLDivElement>;
@@ -26,6 +35,20 @@ interface SelectionEntry {
   exitInstant?: boolean;
   exiting?: boolean;
   exitToken?: object;
+}
+/** Layout coordinates match absolute children and stay independent of transforms.
+ * Visual bounds divided by offsetHeight also misread fractional layout as scaling. */
+function layoutRect(row: HTMLElement, root: HTMLElement): ItemRect {
+  const offset = (ancestor: Element | null, top: number, left: number): { top: number; left: number } =>
+    ancestor instanceof HTMLElement && ancestor !== root && root.contains(ancestor)
+      ? offset(
+          ancestor.offsetParent,
+          top + ancestor.offsetTop + ancestor.clientTop,
+          left + ancestor.offsetLeft + ancestor.clientLeft,
+        )
+      : { top, left };
+  const { top, left } = offset(row.offsetParent, row.offsetTop, row.offsetLeft);
+  return { top, left, width: row.offsetWidth, height: row.offsetHeight };
 }
 /** A scoped visual projection. Checked state remains owned by Foldkit. */
 export function mountSelections(
@@ -40,17 +63,38 @@ export function mountSelections(
       row.getAttribute('aria-selected') === 'true' ||
       row.dataset.selected === 'true');
   const snapKey = () => (options.snapAttribute ? root.getAttribute(options.snapAttribute) : null);
-  let lastSnap = snapKey(),
-    snapping = false;
-  let ids: Runs = { runs: [], byRow: new Map(), lastId: 0 },
-    signature = '';
-  let boundaries: Boundary[] = [];
+  const selection: SelectionState = {
+    lastSnap: snapKey(),
+    snapping: false,
+    ids: { runs: [], byRow: new Map(), lastId: 0 },
+    signature: '',
+    boundaries: [],
+    mirrorHosts: [],
+    observingHosts: false,
+  };
   const timers = new Map<Boundary, ReturnType<typeof setTimeout>>();
   const frames = new Set<number>();
   const nodes = new Map<number, SelectionEntry>();
-  let mirrorHosts: readonly HTMLElement[] = [];
-  let hostObserver: MutationObserver | undefined,
-    observingHosts = false;
+  const hostObserver = options.mirrorAttribute
+    ? new MutationObserver((records) => {
+        if (
+          records.some(
+            (record) =>
+              record.type === 'attributes' ||
+              [...record.addedNodes, ...record.removedNodes].some(
+                (node) => node instanceof Element,
+              ),
+          )
+        ) {
+          const targets = resolveMirrors(root, options.mirrorAttribute!).hosts;
+          if (
+            targets.length !== selection.mirrorHosts.length ||
+            targets.some((host, i) => host !== selection.mirrorHosts[i])
+          )
+            sync();
+        }
+      })
+    : undefined;
   const stop = (entry: SelectionEntry, node?: HTMLElement) => {
     for (const [target, animations] of entry.animations) {
       if (node && target !== node) continue;
@@ -92,9 +136,9 @@ export function mountSelections(
       remove(entry);
     });
     nodes.clear();
-    boundaries = [];
-    ids = { runs: [], byRow: new Map(), lastId: 0 };
-    signature = '';
+    selection.boundaries = [];
+    selection.ids = { runs: [], byRow: new Map(), lastId: 0 };
+    selection.signature = '';
   };
   const frame = (f: () => void) => {
     const id = requestAnimationFrame(() => {
@@ -103,15 +147,38 @@ export function mountSelections(
     });
     frames.add(id);
   };
+  const createEntry = (id: number, restoring: boolean): SelectionEntry => {
+    const node = document.createElement('div');
+    node.className = fillClass;
+    node.dataset.slot = 'selection-fill';
+    node.setAttribute('data-selection-run', String(id));
+    node.setAttribute('aria-hidden', 'true');
+    if (restoring && !selection.snapping && !reduced.matches) {
+      node.setAttribute('data-selection-restored', '');
+      node.addEventListener(
+        'transitionend',
+        () => {
+          node.removeAttribute('data-selection-restored');
+          for (const mirror of nodes.get(id)?.mirrors.values() ?? [])
+            mirror.removeAttribute('data-selection-restored');
+        },
+        { once: true },
+      );
+    }
+    root.prepend(node);
+    const entry: SelectionEntry = { node, mirrors: new Map(), animations: new Map() };
+    nodes.set(id, entry);
+    return entry;
+  };
   const paint = (restoring = false) => {
     const mirrors = options.mirrorAttribute
       ? resolveMirrors(root, options.mirrorAttribute)
       : { hosts: [], enabled: false };
     const hosts = mirrors.hosts;
-    mirrorHosts = hosts;
-    if (hostObserver && mirrors.enabled !== observingHosts) {
-      observingHosts = mirrors.enabled;
-      if (observingHosts)
+    selection.mirrorHosts = hosts;
+    if (hostObserver && mirrors.enabled !== selection.observingHosts) {
+      selection.observingHosts = mirrors.enabled;
+      if (selection.observingHosts)
         hostObserver.observe(root.getRootNode(), {
           childList: true,
           subtree: true,
@@ -120,56 +187,22 @@ export function mountSelections(
         });
       else hostObserver.disconnect();
     }
-    if (ids.runs.length === 0 && nodes.size === 0) return;
-    const rects: ItemRect[] = getRows().map((row) => {
-      // Layout coordinates match absolute children and stay independent of transforms.
-      // Visual bounds divided by offsetHeight also misread fractional layout as scaling.
-      let top = row.offsetTop,
-        left = row.offsetLeft,
-        ancestor = row.offsetParent;
-      while (ancestor instanceof HTMLElement && ancestor !== root && root.contains(ancestor)) {
-        top += ancestor.offsetTop + ancestor.clientTop;
-        left += ancestor.offsetLeft + ancestor.clientLeft;
-        ancestor = ancestor.offsetParent;
-      }
-      return { top, left, width: row.offsetWidth, height: row.offsetHeight };
-    });
+    if (selection.ids.runs.length === 0 && nodes.size === 0) return;
+    const rects: ItemRect[] = getRows().map((row) => layoutRect(row, root));
     const blocks = projectBlocks(
-      ids.runs,
+      selection.ids.runs,
       rects,
       shapeRadius(root.dataset.radius, 8, 16),
-      boundaries,
+      selection.boundaries,
     );
     const active = new Set(blocks.map((b) => b.id));
     for (const b of blocks) {
-      let entry = nodes.get(b.id);
-      const fresh = !entry;
-      if (!entry) {
-        const node = document.createElement('div');
-        node.className = fillClass;
-        node.dataset.slot = 'selection-fill';
-        node.setAttribute('data-selection-run', String(b.id));
-        node.setAttribute('aria-hidden', 'true');
-        if (restoring && !snapping && !reduced.matches) {
-          node.setAttribute('data-selection-restored', '');
-          node.addEventListener(
-            'transitionend',
-            () => {
-              node.removeAttribute('data-selection-restored');
-              for (const mirror of nodes.get(b.id)?.mirrors.values() ?? [])
-                mirror.removeAttribute('data-selection-restored');
-            },
-            { once: true },
-          );
-        }
-        root.prepend(node);
-        entry = { node, mirrors: new Map(), animations: new Map() };
-        nodes.set(b.id, entry);
-      }
+      const fresh = !nodes.has(b.id);
+      const entry = nodes.get(b.id) ?? createEntry(b.id, restoring);
       stop(entry);
       entry.exiting = false;
       entry.exitToken = undefined;
-      entry.exitInstant = snapping || b.exitInstant;
+      entry.exitInstant = selection.snapping || b.exitInstant;
       reconcileMirrors(entry, hosts, true);
       const corners = (r: readonly [number, number, number, number]) => ({
         borderTopLeftRadius: r[0],
@@ -185,7 +218,7 @@ export function mountSelections(
         opacity: b.opacity ?? 1,
       };
       const set = (values: Record<string, number>) => {
-        for (const node of [entry!.node, ...entry!.mirrors.values()])
+        for (const node of [entry.node, ...entry.mirrors.values()])
           for (const [key, value] of Object.entries(values))
             (node.style as unknown as Record<string, string>)[key] =
               key === 'opacity' ? String(value) : `${value}px`;
@@ -196,7 +229,7 @@ export function mountSelections(
           ...corners(b.enterFrom?.radii ?? b.radii),
           ...(b.enterFrom ? { top: b.enterFrom.top, height: b.enterFrom.height } : {}),
         });
-      if (snapping || b.instant || reduced.matches || (fresh && !b.enterFrom))
+      if (selection.snapping || b.instant || reduced.matches || (fresh && !b.enterFrom))
         set({ ...geometry, ...corners(b.radii) });
       else {
         for (const node of [entry.node, ...entry.mirrors.values()]) {
@@ -247,31 +280,31 @@ export function mountSelections(
   };
   const sync = (restoring = false) => {
     const nextSnap = snapKey();
-    if (nextSnap !== lastSnap) {
-      lastSnap = nextSnap;
+    if (nextSnap !== selection.lastSnap) {
+      selection.lastSnap = nextSnap;
       clear();
-      snapping = true;
+      selection.snapping = true;
       frame(() => {
-        snapping = false;
+        selection.snapping = false;
         paint();
       });
     }
     const selected = getRows().flatMap((row, i) => (isSelected(row) ? [i] : [])),
       next = selected.join(',');
-    if (next !== signature) {
-      const old = ids;
-      ids = assignRuns(selected, ids);
-      signature = next;
-      boundaries = boundaries.filter((b) => {
-        const valid = validBoundary(b, ids.runs);
+    if (next !== selection.signature) {
+      const old = selection.ids;
+      selection.ids = assignRuns(selected, selection.ids);
+      selection.signature = next;
+      selection.boundaries = selection.boundaries.filter((b) => {
+        const valid = validBoundary(b, selection.ids.runs);
         if (!valid) {
           clearTimeout(timers.get(b));
           timers.delete(b);
         }
         return valid;
       });
-      const found = findBoundaries(old.runs, ids.runs);
-      boundaries.push(...found);
+      const found = findBoundaries(old.runs, selection.ids.runs);
+      selection.boundaries.push(...found);
       for (const b of found) {
         timers.set(
           b,
@@ -282,11 +315,11 @@ export function mountSelections(
                 b.phase = 'commit';
                 paint();
                 frame(() => {
-                  boundaries = boundaries.filter((x) => x !== b);
+                  selection.boundaries = selection.boundaries.filter((x) => x !== b);
                   paint();
                 });
               } else {
-                boundaries = boundaries.filter((x) => x !== b);
+                selection.boundaries = selection.boundaries.filter((x) => x !== b);
                 paint();
               }
             },
@@ -337,26 +370,6 @@ export function mountSelections(
   const resize = new ResizeObserver(() => sync());
   resize.observe(root);
   getRows().forEach((row) => resize.observe(row));
-  hostObserver = options.mirrorAttribute
-    ? new MutationObserver((records) => {
-        if (
-          records.some(
-            (record) =>
-              record.type === 'attributes' ||
-              [...record.addedNodes, ...record.removedNodes].some(
-                (node) => node instanceof Element,
-              ),
-          )
-        ) {
-          const targets = resolveMirrors(root, options.mirrorAttribute!).hosts;
-          if (
-            targets.length !== mirrorHosts.length ||
-            targets.some((host, i) => host !== mirrorHosts[i])
-          )
-            sync();
-        }
-      })
-    : undefined;
   sync();
   return Object.assign(
     () => {

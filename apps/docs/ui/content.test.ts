@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Effect, Schema } from "effect";
+import { Deferred, Effect, Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html, HtmlServer } from "effect/ui/html";
 import { contentPaths, docsNavigation, resolveContent } from "./content";
@@ -30,8 +30,8 @@ const render = (source: string) =>
     (rendered) => rendered.html,
   );
 
-const captureBuilder = async () => {
-  let captured: Html.H<typeof Message.Type> | undefined;
+const captureBuilder = () => {
+  const captured = Deferred.makeUnsafe<Html.H<typeof Message.Type>>();
   const Capture = Html.component({
     name: "CaptureBuilder",
     props: Schema.Struct({}),
@@ -41,13 +41,15 @@ const captureBuilder = async () => {
     init: () => null,
     update: ($) => $.model,
     view: (h) => {
-      captured = h;
+      Deferred.doneUnsafe(captured, Effect.succeed(h));
       return h.div();
     },
   });
-  await Effect.runPromise(HtmlServer.renderToHtml(Capture, {}, { static: true }));
-  if (captured === undefined) return expect.fail("Missing captured builder");
-  return captured;
+  return Effect.runPromise(
+    HtmlServer.renderToHtml(Capture, {}, { static: true }).pipe(
+      Effect.andThen(Deferred.await(captured).pipe(Effect.timeout("1 second"))),
+    ),
+  );
 };
 
 const expectInvalid = async (source: string, message?: string) => {

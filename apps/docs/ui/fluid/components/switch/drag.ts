@@ -22,96 +22,106 @@ export function mountSwitch(root: HTMLElement, onToggle: (checked: boolean) => v
   const track = root.querySelector<HTMLElement>('[data-slot=switch-track]');
   if (!track || !thumb) return () => {};
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  let animation: AnimationPlaybackControls | undefined;
-  let hovered = false,
-    pressed = false,
-    dragged = false,
-    suppressClick = false;
-  let start: { id: number; x: number; origin: number } | undefined;
-  let clearFrame = 0;
+  const state: {
+    animation: AnimationPlaybackControls | undefined;
+    hovered: boolean;
+    pressed: boolean;
+    dragged: boolean;
+    suppressClick: boolean;
+    start: { readonly id: number; readonly x: number; readonly origin: number } | undefined;
+    clearFrame: number;
+  } = {
+    animation: undefined,
+    hovered: false,
+    pressed: false,
+    dragged: false,
+    suppressClick: false,
+    start: undefined,
+    clearFrame: 0,
+  };
   const checked = () => root.getAttribute('aria-checked') === 'true';
   const compact = () => root.dataset.size === 'compact';
   const interactive = () => !root.matches(':disabled,[data-disabled],[data-readonly]');
   const position = () => new DOMMatrixReadOnly(getComputedStyle(thumb).transform).m41;
   const sync = (initial = false) => {
-    track.style.backgroundColor = trackColor(checked(), hovered);
-    if (dragged) return;
+    track.style.backgroundColor = trackColor(checked(), state.hovered);
+    if (state.dragged) return;
     const m = metrics(compact());
-    const width = m.thumb + (pressed ? m.extend : hovered ? 2 : 0);
+    const width = m.thumb + (state.pressed ? m.extend : state.hovered ? 2 : 0);
     const x = checked() ? m.track - 2 - width : 2;
-    const height = m.thumb - (pressed ? m.shrink : 0);
-    const y = 2 + (pressed ? m.shrink / 2 : 0);
-    animation?.stop();
+    const height = m.thumb - (state.pressed ? m.shrink : 0);
+    const y = 2 + (state.pressed ? m.shrink / 2 : 0);
+    state.animation?.stop();
     if (initial || reduced.matches) {
       Object.assign(thumb.style, {
         transform: `translateX(${x}px) translateY(${y}px)`,
         width: `${width}px`,
         height: `${height}px`,
       });
-    } else animation = animate(thumb, { x, y, width, height }, thumbTransition(thumb));
+    } else state.animation = animate(thumb, { x, y, width, height }, thumbTransition(thumb));
   };
   const enter = (e: PointerEvent) => {
     if (e.pointerType === 'mouse' && interactive()) {
-      hovered = true;
+      state.hovered = true;
       root.dataset.hovered = '';
       sync();
     }
   };
   const leave = () => {
-    hovered = false;
+    state.hovered = false;
     delete root.dataset.hovered;
     sync();
   };
   const down = (e: PointerEvent) => {
     if (!interactive() || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    start = { id: e.pointerId, x: e.clientX, origin: position() };
-    pressed = true;
-    dragged = false;
-    suppressClick = false;
+    state.start = { id: e.pointerId, x: e.clientX, origin: position() };
+    state.pressed = true;
+    state.dragged = false;
+    state.suppressClick = false;
     root.setPointerCapture(e.pointerId);
     sync();
   };
   const move = (e: PointerEvent) => {
-    if (!start || e.pointerId !== start.id) return;
-    const delta = e.clientX - start.x;
-    if (!dragged && Math.abs(delta) < 2) return;
-    dragged = true;
-    animation?.stop();
+    if (!state.start || e.pointerId !== state.start.id) return;
+    const delta = e.clientX - state.start.x;
+    if (!state.dragged && Math.abs(delta) < 2) return;
+    state.dragged = true;
+    state.animation?.stop();
     const m = metrics(compact());
     Object.assign(thumb.style, {
-      transform: `translateX(${dragPosition(start.origin, delta, compact())}px) translateY(${2 + m.shrink / 2}px)`,
+      transform: `translateX(${dragPosition(state.start.origin, delta, compact())}px) translateY(${2 + m.shrink / 2}px)`,
       width: `${m.thumb + m.extend}px`,
       height: `${m.thumb - m.shrink}px`,
     });
   };
   const finish = (e: PointerEvent) => {
-    if (!start || e.pointerId !== start.id) return;
-    const wasDragged = dragged;
+    if (!state.start || e.pointerId !== state.start.id) return;
+    const wasDragged = state.dragged;
     const next = dragChecked(position(), compact());
-    start = undefined;
-    pressed = false;
-    dragged = false;
+    state.start = undefined;
+    state.pressed = false;
+    state.dragged = false;
     if (wasDragged) {
-      suppressClick = true;
-      cancelAnimationFrame(clearFrame);
-      clearFrame = requestAnimationFrame(() => {
-        suppressClick = false;
+      state.suppressClick = true;
+      cancelAnimationFrame(state.clearFrame);
+      state.clearFrame = requestAnimationFrame(() => {
+        state.suppressClick = false;
       });
       if (e.type === 'pointerup' && next !== checked() && interactive()) onToggle(next);
     }
     sync();
   };
   const click = (e: MouseEvent) => {
-    if (suppressClick) {
+    if (state.suppressClick) {
       e.preventDefault();
       e.stopImmediatePropagation();
     }
   };
   const observer = new MutationObserver(() => {
     if (!interactive()) {
-      start = undefined;
-      pressed = false;
-      dragged = false;
+      state.start = undefined;
+      state.pressed = false;
+      state.dragged = false;
       leave();
     }
     sync();
@@ -132,9 +142,9 @@ export function mountSwitch(root: HTMLElement, onToggle: (checked: boolean) => v
   root.ownerDocument.addEventListener('click', click, true);
   sync(true);
   return () => {
-    animation?.stop();
+    state.animation?.stop();
     observer.disconnect();
-    cancelAnimationFrame(clearFrame);
+    cancelAnimationFrame(state.clearFrame);
     root.removeEventListener('pointerenter', enter);
     root.removeEventListener('pointerleave', leave);
     root.removeEventListener('pointerdown', down);

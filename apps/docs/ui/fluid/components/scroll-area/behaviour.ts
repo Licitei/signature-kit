@@ -11,14 +11,16 @@ export function mountScrollArea(
   const bars = [...root.querySelectorAll<HTMLElement>('[data-slot=scroll-area-scrollbar]')].filter(
     (el) => el.closest('[data-slot=scroll-area]') === root,
   );
-  let timer: ReturnType<typeof setTimeout> | undefined,
-    frame = 0,
-    dragging = false;
+  const state: {
+    timer: ReturnType<typeof setTimeout> | undefined;
+    frame: number;
+    dragging: boolean;
+  } = { timer: undefined, frame: 0, dragging: false };
   const touch = matchMedia('(pointer: coarse)');
   const nativeWasHidden = viewport.classList.contains('base-ui-disable-scrollbar');
   const cleanups: (() => void)[] = [];
   const sync = () => {
-    frame = 0;
+    state.frame = 0;
     const both =
       root.dataset.scrollOrientation === 'both' &&
       viewport.scrollWidth > viewport.clientWidth + 1 &&
@@ -66,7 +68,7 @@ export function mountScrollArea(
     }
   };
   const schedule = () => {
-    if (!frame) frame = requestAnimationFrame(sync);
+    if (!state.frame) state.frame = requestAnimationFrame(sync);
   };
   const attr = (name: string, on: boolean) => {
     for (const bar of bars) {
@@ -90,9 +92,9 @@ export function mountScrollArea(
   const scroll = () => {
     schedule();
     attr('data-scrolling', true);
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (!dragging) attr('data-scrolling', false);
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      if (!state.dragging) attr('data-scrolling', false);
     }, 100);
   };
   root.addEventListener('pointerenter', move);
@@ -103,14 +105,16 @@ export function mountScrollArea(
     const horizontal = bar.dataset.orientation === 'horizontal',
       thumb = bar.querySelector<HTMLElement>('[data-slot=scroll-area-thumb]');
     if (!thumb) continue;
-    let origin = 0,
-      initial = 0,
-      pointerId: number | undefined;
+    const grip: { origin: number; initial: number; pointerId: number | undefined } = {
+      origin: 0,
+      initial: 0,
+      pointerId: undefined,
+    };
     const down = (e: PointerEvent) => {
       if (e.button !== 0) return;
       e.preventDefault();
-      dragging = true;
-      pointerId = e.pointerId;
+      state.dragging = true;
+      grip.pointerId = e.pointerId;
       attr('data-scrolling', true);
       const box = bar.getBoundingClientRect(),
         thumbBox = thumb.getBoundingClientRect();
@@ -127,13 +131,13 @@ export function mountScrollArea(
         if (horizontal) viewport.scrollLeft = value;
         else viewport.scrollTop = value;
       }
-      origin = point;
-      initial = horizontal ? viewport.scrollLeft : viewport.scrollTop;
+      grip.origin = point;
+      grip.initial = horizontal ? viewport.scrollLeft : viewport.scrollTop;
       bar.setPointerCapture(e.pointerId);
       sync();
     };
     const drag = (e: PointerEvent) => {
-      if (!dragging || pointerId !== e.pointerId) return;
+      if (!state.dragging || grip.pointerId !== e.pointerId) return;
       const range = horizontal
           ? viewport.scrollWidth - viewport.clientWidth
           : viewport.scrollHeight - viewport.clientHeight,
@@ -142,14 +146,15 @@ export function mountScrollArea(
             ? bar.clientWidth - thumb.offsetWidth
             : bar.clientHeight - thumb.offsetHeight) - 8;
       const value =
-        initial + (((horizontal ? e.clientX : e.clientY) - origin) * range) / Math.max(1, space);
+        grip.initial +
+        (((horizontal ? e.clientX : e.clientY) - grip.origin) * range) / Math.max(1, space);
       if (horizontal) viewport.scrollLeft = value;
       else viewport.scrollTop = value;
     };
     const up = (e: PointerEvent) => {
-      if (pointerId !== e.pointerId) return;
-      dragging = false;
-      pointerId = undefined;
+      if (grip.pointerId !== e.pointerId) return;
+      state.dragging = false;
+      grip.pointerId = undefined;
       if (bar.hasPointerCapture(e.pointerId)) bar.releasePointerCapture(e.pointerId);
       scroll();
     };
@@ -176,8 +181,8 @@ export function mountScrollArea(
     resize.disconnect();
     mutation.disconnect();
     touch.removeEventListener('change', schedule);
-    cancelAnimationFrame(frame);
-    if (timer) clearTimeout(timer);
+    cancelAnimationFrame(state.frame);
+    if (state.timer) clearTimeout(state.timer);
     root.removeEventListener('pointerenter', move);
     root.removeEventListener('pointermove', move);
     root.removeEventListener('pointerout', leave);

@@ -93,30 +93,35 @@ const languageFamily: Record<string, string> = {
   jsonc: "data",
 };
 
+const tokenKind = (
+  keywords: ReadonlySet<string>,
+  [, comment, string, number, word]: RegExpExecArray,
+): CodeToken["kind"] => {
+  if (comment !== undefined) return "comment";
+  if (string !== undefined) return "string";
+  if (number !== undefined) return "number";
+  return word !== undefined && keywords.has(word) ? "keyword" : "plain";
+};
+
 export const tokenizeCode = (source: string, language: string): ReadonlyArray<CodeToken> => {
   const family = families[languageFamily[language] ?? ""];
   if (family === undefined) return [{ kind: "plain", text: source }];
-  const output: Array<CodeToken> = [];
-  let plain = "";
-  let cursor = 0;
-  const push = (kind: TokenKind, text: string) => {
-    if (plain.length > 0) output.push({ kind: "plain", text: plain });
-    plain = "";
-    output.push({ kind, text });
-  };
-  for (const match of source.matchAll(family.pattern)) {
-    plain += source.slice(cursor, match.index);
-    cursor = match.index + match[0].length;
-    const [text, comment, string, number, word] = match;
-    if (comment !== undefined) push("comment", text);
-    else if (string !== undefined) push("string", text);
-    else if (number !== undefined) push("number", text);
-    else if (word !== undefined && family.keywords.has(word)) push("keyword", text);
-    else plain += text;
-  }
-  plain += source.slice(cursor);
-  if (plain.length > 0) output.push({ kind: "plain", text: plain });
-  return output;
+  const matches = Array.from(source.matchAll(family.pattern));
+  const matchEnd = (match: RegExpExecArray | undefined) =>
+    match === undefined ? 0 : match.index + match[0].length;
+  const tokens = matches.flatMap((match, position): ReadonlyArray<CodeToken> => [
+    { kind: "plain", text: source.slice(matchEnd(matches[position - 1]), match.index) },
+    { kind: tokenKind(family.keywords, match), text: match[0] },
+  ]);
+  const tail: CodeToken = { kind: "plain", text: source.slice(matchEnd(matches.at(-1))) };
+  return [...tokens, tail].reduce<Array<CodeToken>>((output, token) => {
+    const previous = output.at(-1);
+    if (token.kind !== "plain") output.push(token);
+    else if (previous?.kind === "plain") {
+      output[output.length - 1] = { kind: "plain", text: previous.text + token.text };
+    } else if (token.text.length > 0) output.push(token);
+    return output;
+  }, []);
 };
 
 export const highlightCode = <Msg>(
@@ -131,9 +136,10 @@ export const highlightCode = <Msg>(
   );
 
 export const codeKey = (source: string) => {
-  let hash = 5381;
-  for (let index = 0; index < source.length; index++)
-    hash = (Math.imul(hash, 33) ^ source.charCodeAt(index)) >>> 0;
+  const hash = Array.from({ length: source.length }, (_, index) => source.charCodeAt(index)).reduce(
+    (current, code) => (Math.imul(current, 33) ^ code) >>> 0,
+    5381,
+  );
   return `code-${hash.toString(36)}`;
 };
 
