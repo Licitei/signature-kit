@@ -11,6 +11,7 @@ import {
   ArtRubric,
   ArtStamp,
   composeStamp,
+  renderStamp,
   RubricMark,
   rubricSource,
   Stamp,
@@ -26,6 +27,7 @@ import {
   RUBRIC_SIZE,
   StampArtStyle,
   stampColors,
+  stampConfig,
   StampConfigSchema,
   stampPresets,
   stampLines,
@@ -280,6 +282,27 @@ describe("stamp configuration", () => {
 
 layer(signableLayer)((it) => {
   describe("stamp components", () => {
+    it.effect("previews customized stamp and rubric presets using the signing renderer", () =>
+      Effect.gen(function* () {
+        const config = stampConfig("seal", {
+          colors: { accent: "#113355" },
+          fields: ["name", "time", "verification"],
+          timeZone: "UTC",
+          qr: true,
+          verificationUrl: "https://example.org/check",
+        });
+        expect(config.colors).toEqual({ ...stampPresets.seal.colors, accent: "#113355" });
+        expect(stampPresets.seal.colors.accent).not.toBe(config.colors?.accent);
+        const size = { width: 240, height: 84 };
+        const bytes = yield* renderStamp({ config, data, size });
+        const text = (yield* fitsPage(bytes, size)).map((word) => word.text).join(" ");
+        expect(text).toContain("13:15 (UTC+00:00)");
+        expect(text).not.toContain(data.document);
+        const rubric = yield* renderStamp({ kind: "rubric", config, data });
+        expect((yield* fitsPage(rubric, RUBRIC_SIZE)).length).toBeGreaterThan(0);
+      }),
+    );
+
     it.effect.each(presets)("%s keeps every glyph inside its declared size", (preset) =>
       Effect.gen(function* () {
         const size = stampSize(stampPresets[preset]);

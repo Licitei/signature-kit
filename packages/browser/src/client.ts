@@ -172,6 +172,7 @@ export class LocalClient extends Context.Service<
         options?: PdfSplitInput["options"],
       ) => Effect.Effect<PdfSplitResult, LocalError>;
       readonly renderPage: (input: PdfRenderInput) => Effect.Effect<PdfPageBitmap, LocalError>;
+      readonly readA1: (input: A1OpenInput) => Effect.Effect<A1Details, LocalError>;
       readonly openA1: (input: A1OpenInput) => Effect.Effect<A1SessionInfo, LocalError>;
       readonly collectTelemetry: () => Effect.Effect<void, LocalError>;
       readonly closeA1: (generation?: number) => Effect.Effect<void, LocalError>;
@@ -255,6 +256,12 @@ const withTimeout =
           ),
       }),
     );
+
+const copyA1Input = ({ pfx, password, validateValidity }: A1OpenInput): A1OpenInput => ({
+  pfx: Redacted.make(new Uint8Array(Redacted.value(pfx))),
+  password,
+  validateValidity,
+});
 
 export const localClientLayer = (createWorker: () => Worker, options: LocalClientOptions = {}) =>
   Layer.unwrap(
@@ -427,14 +434,8 @@ export const localClientLayer = (createWorker: () => Worker, options: LocalClien
             optimizePdfToTarget: (revision, targetMaxBytes, options) =>
               call(() => rpc.PdfOptimizeToTarget({ revision, targetMaxBytes, options })),
             renderPage: (input) => call(() => rpc.PdfRenderPage(input)),
-            openA1: ({ pfx, password, validateValidity }) =>
-              call(() =>
-                rpc.A1Open({
-                  pfx: Redacted.make(new Uint8Array(Redacted.value(pfx))),
-                  password,
-                  validateValidity,
-                }),
-              ),
+            openA1: (input) => call(() => rpc.A1Open(copyA1Input(input))),
+            readA1: (input) => call(() => rpc.A1Read(copyA1Input(input))),
             closeA1: (generation) => call(() => rpc.A1Close({ generation })),
             a1Details: (session) => call(() => rpc.A1Details({ session })),
             collectTelemetry:

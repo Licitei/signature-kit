@@ -1,4 +1,4 @@
-import type { BrowserClient, PdfDocument } from "./promise.js";
+import type { BinarySource, BrowserClient, PdfDocument } from "./promise.js";
 import { Effect, Option, Schema } from "effect";
 import { LocalError, pdfToViewer } from "@signature-kit/engine/rpc";
 import type {
@@ -601,4 +601,56 @@ export const createViewerController = ({
       };
     },
   };
+};
+
+type ViewerSource = {
+  readonly client: BrowserClient;
+  readonly source: BinarySource;
+  readonly signal?: AbortSignal;
+};
+
+export const paintThumbnail = async (
+  canvas: HTMLCanvasElement | OffscreenCanvas,
+  { client, source, ...options }: ViewerSource & PageRenderOptions,
+) => {
+  options.signal?.throwIfAborted();
+  await using document = await client.openDocument(source);
+  return await paintPageToCanvas(canvas, document, options);
+};
+
+export const openViewer = async ({
+  client,
+  source,
+  signal,
+  onStateChange,
+  ...options
+}: ViewerSource &
+  Omit<Parameters<typeof createViewerController>[0], "document" | "client"> & {
+    readonly onStateChange?: (state: ViewerState) => void;
+  }) => {
+  signal?.throwIfAborted();
+  const document = await client.openDocument(source);
+  const viewer = createViewerController({ ...options, client, document });
+  let closing: Promise<void> | undefined;
+  const release = async () => {
+    signal?.removeEventListener("abort", abort);
+    await using _owned = document;
+    await viewer.close();
+  };
+  const close = () => (closing ??= release());
+  const abort = () => {
+    void close();
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  const mount = async () => {
+    signal?.throwIfAborted();
+    if (onStateChange !== undefined) viewer.subscribe(onStateChange);
+    await viewer.mount();
+    signal?.throwIfAborted();
+    return { ...viewer, close, [Symbol.asyncDispose]: close };
+  };
+  return mount().catch(async (error: unknown) => {
+    await close();
+    return Promise.reject(error);
+  });
 };

@@ -6,6 +6,7 @@ import { createHash, verify, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { readSigningFixture } from "../../../tooling/testing/fixtures.ts";
 import { recordSpans } from "../../../tooling/testing/tracing.ts";
+import { readA1Certificate } from "../src/a1-raw.js";
 import { importA1SigningKey } from "../src/a1-certificate.js";
 import { A1Sessions, Documents, localRuntimeLayer, webCryptoLayer } from "../src/engine.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
@@ -95,10 +96,17 @@ describe("local A1 sessions", () => {
       const pfx = Redacted.make(yield* readSanFixture("ecpf"));
       const first = yield* a1.open({ pfx, password });
       const upload = a1.open({ pfx, password, validateValidity: true });
+      const read = readA1Certificate({
+        pfx: Redacted.value(pfx),
+        password,
+        validateValidity: true,
+      });
       yield* TestClock.setTime(first.profile.notBefore.getTime() - 1);
       expect((yield* Effect.flip(upload)).code).toBe("certificateNotYetValid");
+      expect((yield* Effect.flip(read)).code).toBe("certificateNotYetValid");
       yield* TestClock.setTime(first.profile.notAfter.getTime() + 1);
       expect((yield* Effect.flip(upload)).code).toBe("certificateExpired");
+      expect((yield* Effect.flip(read)).code).toBe("certificateExpired");
       const second = yield* a1.open({ pfx, password });
       yield* a1.close(first.generation);
       yield* a1.validate(second);

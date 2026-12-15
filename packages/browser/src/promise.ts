@@ -8,6 +8,7 @@ import {
   Random,
   Redacted,
   Schema,
+  Semaphore,
   Stream,
 } from "effect";
 import {
@@ -26,12 +27,12 @@ import type {
   EventListener,
   ParserFormat,
 } from "@signature-kit/engine/events";
-import { LocalError, isDedicatedBuffer } from "@signature-kit/engine/rpc";
+import { LocalError, isDedicatedBuffer, signingOptions } from "@signature-kit/engine/rpc";
 import type * as Rpc from "@signature-kit/engine/rpc";
 import { LocalClient, localClientLayer } from "./client.js";
 import { BROWSER_VERSION } from "./version.js";
 import type { PageRenderOptions } from "./viewer.js";
-export { mountPage, paintPageToCanvas } from "./viewer.js";
+export { mountPage, paintPageToCanvas, openViewer, paintThumbnail } from "./viewer.js";
 export type {
   MountedPage,
   PageMatch,
@@ -45,7 +46,13 @@ export type {
   TelemetryConfig,
   UnsupportedFeatureCode,
 } from "@signature-kit/engine/events";
-export type { BatchEvent, A1Details, ValidationReport } from "@signature-kit/engine/rpc";
+export type {
+  BatchEvent,
+  A1Signer,
+  A1SignDocument,
+  A1Details,
+  ValidationReport,
+} from "@signature-kit/engine/rpc";
 
 export type BinarySource = Blob | Uint8Array;
 
@@ -96,17 +103,8 @@ export type PdfPreparation = Resource<
   }
 >;
 
-type SignRequest = Omit<Rpc.WorkerPrepareOptions, "session" | "policy" | "appearance" | "field"> & {
+type SignRequest = Omit<Rpc.A1SignDocument, "pdf"> & {
   readonly session: Rpc.A1SessionBinding;
-  readonly policy?: Rpc.WorkerPrepareOptions["policy"];
-  readonly appearance?: Rpc.WorkerPrepareOptions["appearance"];
-  readonly field?: Rpc.WorkerPrepareOptions["field"];
-  readonly signatoryId?: string;
-  readonly rubricConfig?: SignRequest["stamp"];
-  readonly stamp?: Extract<
-    Rpc.WorkerPrepareOptions["appearance"],
-    { kind: "stampConfig" }
-  >["config"];
 };
 type ValidationSettings =
   | { readonly mode: "offline"; readonly at?: Date }
@@ -150,7 +148,7 @@ export type PdfDocument = Resource<{
   readonly split: (
     plan: Rpc.PdfSplitInput["plan"],
     options?: Rpc.PdfSplitInput["options"],
-  ) => Promise<ReadonlyArray<PdfDocument>>;
+  ) => Promise<ReadonlyArray<PdfDocument & { readonly overBudget: boolean }>>;
   // [allow-string-secret: wrapped at the Promise boundary]
   readonly decrypt: (password: string) => Promise<PdfDocument>;
 }>;
@@ -206,6 +204,29 @@ export type BrowserClient = Resource<
   BrowserParsers &
     Rpc.OperationalCapabilities & {
       readonly instanceId: string;
+      readonly closed: boolean;
+      readonly readA1: (input: CertificateUpload) => Promise<Rpc.A1Details>;
+      readonly withA1: <A>(
+        input: CertificateUpload,
+        use: (signer: Rpc.A1Signer) => Promise<A>,
+      ) => Promise<A>;
+      readonly composePdfBytes: (
+        input: Rpc.PdfComposeDocumentInput,
+      ) => Promise<Uint8Array<ArrayBuffer>>;
+      readonly fitPdf: (
+        source: BinarySource,
+        settings: {
+          readonly maxBytes: number;
+          readonly split?: boolean;
+          readonly options?: Rpc.PdfOptimizeToTargetInput["options"];
+        },
+      ) => Promise<{
+        readonly parts: ReadonlyArray<{
+          readonly bytes: Uint8Array<ArrayBuffer>;
+          readonly overBudget: boolean;
+        }>;
+        readonly achieved: boolean;
+      }>;
       readonly capabilities: ReadonlyArray<Rpc.ToolMethod>;
       readonly onEvent: (listener: EventListener) => () => void;
       readonly parsers: BrowserParsers;
@@ -350,7 +371,8 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
   }
   const release = (effect: Effect.Effect<void, LocalError>) =>
     lifetime.signal.aborted ? Promise.resolve() : run(effect);
-  const openA1 = async (
+  const generation = await run(Semaphore.make(1));
+  const acquireA1 = async (
     input: CertificateUpload | BinarySource,
     // [allow-string-secret: wrapped at the Promise boundary]
     password?: string,
@@ -384,44 +406,10 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
   const document = (revision: Rpc.RevisionRef): PdfDocument => {
     const { handle } = revision;
     const prepare = async (request: SignRequest): Promise<PdfPreparation> => {
-      const { session, stamp, rubricConfig, signatoryId, policy = "cades", ...rest } = request;
-      const field =
-        request.field ??
-        (signatoryId === undefined
-          ? undefined
-          : ({
-              kind: "existing",
-              name: "signature-" + signatoryId,
-            } satisfies Rpc.WorkerPrepareOptions["field"]));
-      if (field === undefined) return Promise.reject(new LocalError({ code: "fieldNotFound" }));
-      const appearance =
-        request.appearance ??
-        (stamp === undefined
-          ? { kind: "none" }
-          : ({
-              kind: "stampConfig",
-              config: stamp,
-            } satisfies Rpc.WorkerPrepareOptions["appearance"]));
-      const prepared = await run(
-        client.preparePdf(revision, {
-          ...rest,
-          field,
-          rubric:
-            request.rubric ??
-            (rubricConfig === undefined
-              ? undefined
-              : {
-                  kind: "rubricConfig",
-                  config: rubricConfig,
-                  name: signatoryId === undefined ? undefined : "rubric-" + signatoryId,
-                }),
-          appearance,
-          policy,
-          session: { generation: session.generation, sessionId: session.sessionId },
-        }),
-        undefined,
-        signFailed,
-      );
+      const options = signingOptions(request, request.session);
+      if (options === undefined) return Promise.reject(new LocalError({ code: "fieldNotFound" }));
+      const { appearance, policy } = options;
+      const prepared = await run(client.preparePdf(revision, options), undefined, signFailed);
       const preview = document(prepared.previewRevision);
       const confirm = () =>
         run(
@@ -507,7 +495,10 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
         ),
       split: (plan, options) =>
         run(client.splitPdf(revision, plan, options)).then((result) =>
-          result.revisions.map(document),
+          result.revisions.map((part, index) => ({
+            ...document(part),
+            overBudget: result.overBudget.includes(index),
+          })),
         ),
       decrypt: (password) =>
         run(client.decryptPdf(revision, Redacted.make(password))).then(document),
@@ -517,6 +508,27 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
   const openDocument = async (source: BinarySource) =>
     document(
       await run(client.openDocument(await read(source), { transfer: "arrayBuffer" in source })),
+    );
+  const withA1: BrowserClient["withA1"] = (input, use) =>
+    run(
+      generation.withPermit(
+        Effect.promise(async () => {
+          await using session = await acquireA1(input);
+          const documents = await run(Semaphore.make(1));
+          const signPdf: Rpc.A1Signer["signPdf"] = ({ pdf, ...request }) =>
+            run(
+              documents.withPermit(
+                Effect.promise(async () => {
+                  await using source = await openDocument(pdf);
+                  await using signed = await source.sign({ ...request, session });
+                  return { pdf: await signed.export(), receipt: signed.receipt };
+                }),
+              ),
+            );
+          await using _drain = disposable(() => run(documents.withPermit(Effect.void)));
+          return await use({ profile: session.profile, details: session.details, signPdf });
+        }),
+      ),
     );
   const composeDocument = (input: Rpc.PdfComposeDocumentInput) => {
     const format = "markdown" in input ? "markdown" : "document";
@@ -624,6 +636,9 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
         listeners.delete(listener);
       };
     },
+    get closed() {
+      return lifetime.signal.aborted;
+    },
     instanceId: client.instanceId,
     capabilities: client.capabilities,
     offscreenCanvas: client.offscreenCanvas,
@@ -632,7 +647,45 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
     prewarm: () => run(client.prewarm()),
     openDocument,
     openPdf: openDocument,
-    openA1,
+    openA1: (...args: Parameters<typeof acquireA1>) =>
+      run(generation.withPermit(Effect.promise(() => acquireA1(...args)))),
+    withA1,
+    readA1: async ({ pfx, password, validateValidity }) => {
+      const bytes = await read(pfx);
+      return run(
+        client.readA1({
+          pfx: Redacted.make(isDedicatedBuffer(bytes) ? bytes : new Uint8Array(bytes)),
+          password: Redacted.make(password),
+          validateValidity,
+        }),
+        ({ holderKind }) => ({ type: "a1.opened", holderKind }),
+        (error) => ({ type: "a1.failed", code: toEventErrorCode(error) }),
+      );
+    },
+    composePdfBytes: async (input) => {
+      await using composed = await composeDocument(input);
+      return await composed.export();
+    },
+    fitPdf: async (source, { maxBytes, split, options }) => {
+      await using original = await openDocument(source);
+      await using optimized = await original.optimizeToTarget(maxBytes, options);
+      const overBudget = optimized.revision.byteLength > maxBytes;
+      if (split !== true || !overBudget)
+        return { parts: [{ bytes: await optimized.export(), overBudget }], achieved: !overBudget };
+      const documents = await optimized.split({ kind: "maxBytes", maxBytes });
+      await using _partsScope = disposable(async () => {
+        await Promise.all(documents.map((part) => part.close()));
+      });
+      const parts = await run(
+        Effect.forEach(documents, (part) =>
+          Effect.map(client.exportDocument(part.revision.handle), (bytes) => ({
+            bytes,
+            overBudget: part.overBudget,
+          })),
+        ),
+      );
+      return { parts, achieved: parts.every((part) => !part.overBudget) };
+    },
     composeDocument,
     composePdf: composeDocument,
     validationReportPdf: (report, options = { locale: "pt-BR" }) =>
@@ -650,3 +703,46 @@ export const openClient = async (options: BrowserClientOptions): Promise<Browser
 };
 export const createLocalClient = openClient;
 export const openSigningClient = openClient;
+
+export const createSharedClient = (options: BrowserClientOptions) => {
+  let current:
+    | {
+        readonly opening: Promise<BrowserClient>;
+        readonly controller: AbortController;
+        client?: BrowserClient;
+      }
+    | undefined;
+  let closing: Promise<void> | undefined;
+  const get = (): Promise<BrowserClient> => {
+    if (current !== undefined && current.client?.closed !== true) return current.opening;
+    const controller = new AbortController();
+    const signal =
+      options.signal === undefined
+        ? controller.signal
+        : AbortSignal.any([controller.signal, options.signal]);
+    const opening = openClient({ ...options, signal }).then(
+      (client) => {
+        if (current?.controller === controller) current.client = client;
+        return client;
+      },
+      (error: unknown) => {
+        if (current?.controller === controller) current = undefined;
+        return Promise.reject(error);
+      },
+    );
+    current = { opening, controller };
+    return opening;
+  };
+  const dispose = () => {
+    const active = current;
+    if (active === undefined) return closing ?? Promise.resolve();
+    current = undefined;
+    active.controller.abort();
+    closing = active.opening.then(
+      (client) => client.close(),
+      () => undefined,
+    );
+    return closing;
+  };
+  return { get, dispose };
+};

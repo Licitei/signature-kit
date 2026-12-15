@@ -1,14 +1,14 @@
 import { BrowserKeyValueStore, IndexedDb } from "@effect/platform-browser";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
+import { a1Details, readA1Certificate } from "@signature-kit/engine/a1-raw";
 import { BatchStorage } from "@signature-kit/engine/batch-storage";
-import { Codecs } from "@signature-kit/engine/wasm/codecs";
 import type {
   ToolMethod,
   WorkerPrepareOptions,
   PdfPrepareOptions,
   RevisionRef,
 } from "@signature-kit/engine/rpc-signing";
-import { Context, Effect, Layer, Option, References, Schema } from "effect";
+import { Context, Effect, Layer, Option, Redacted, References, Schema } from "effect";
 import type { Digest } from "effect/crypto";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { Batches, batchesLayer } from "@signature-kit/engine/batches";
@@ -66,7 +66,6 @@ const signingHandlersLayer = (
       const { instanceId } = yield* LocalRuntime;
       const documents = yield* Documents;
       const a1 = yield* A1Sessions;
-      const codecs = yield* Codecs;
       const resolveStamp = Option.getOrUndefined(yield* Effect.serviceOption(StampResolver));
       const pdf = yield* PdfEngine;
       const signatures = yield* PdfSignatures;
@@ -104,15 +103,13 @@ const signingHandlersLayer = (
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
         A1Open: a1.open,
+        A1Read: ({ pfx, password, validateValidity }) =>
+          Effect.map(
+            readA1Certificate({ pfx: Redacted.value(pfx), password, validateValidity }),
+            ({ profile }) => a1Details(profile),
+          ),
         A1Close: ({ generation }) => a1.close(generation),
-        A1Details: Effect.fn(function* ({ session }) {
-          const { profile, certificateDer } = yield* a1.certificate(session);
-          const { serialNumber, cpf, cnpj } = yield* codecs
-            .certificate(certificateDer)
-            .pipe(Effect.mapError(() => new LocalError({ code: "invalidPkcs12" })));
-          const { brazilian: _brazilian, ...details } = profile;
-          return { ...details, serialNumber, cpf, cnpj };
-        }),
+        A1Details: ({ session }) => a1.details(session),
         PdfSignatureFields: ({ revision }) => signatures.fields(revision),
         PdfAddSignatureFields: ({ revision, fields }) => signatures.addFields(revision, fields),
         PdfPlacementContext: ({ revision, pageIndexes }) =>
@@ -125,7 +122,8 @@ const signingHandlersLayer = (
           signatures.addDocumentTimestamp(revision, token),
         PdfStampFacts: ({ session }) => signatures.stampFacts(session),
         PdfPrepare: Effect.fn(function* ({ revision, options }) {
-          const { appearance, rubric } = options;
+          const { appearance } = options;
+          const rubric = typeof options.rubric === "object" ? options.rubric : undefined;
           if (appearance.kind !== "stampConfig" && (rubric === undefined || !("kind" in rubric)))
             return yield* signatures.prepare(revision, { ...options, appearance, rubric });
           if (resolveStamp === undefined)

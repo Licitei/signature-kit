@@ -259,8 +259,18 @@ export const stampPresets = {
   },
 } satisfies Record<StampPreset, StampConfig>;
 
-export const stampConfig = (stamp: StampConfig | StampPreset): StampConfig =>
-  typeof stamp === "string" ? stampPresets[stamp] : stamp;
+export const stampConfig = (
+  stamp: StampConfig | StampPreset,
+  overrides?: Partial<StampConfig>,
+): StampConfig => {
+  const base: StampConfig = typeof stamp === "string" ? stampPresets[stamp] : stamp;
+  if (overrides === undefined) return base;
+  return {
+    ...base,
+    ...overrides,
+    ...(overrides.colors === undefined ? {} : { colors: { ...base.colors, ...overrides.colors } }),
+  };
+};
 
 export const RUBRIC_SIZE = { width: 46, height: 22 } satisfies StampSize;
 

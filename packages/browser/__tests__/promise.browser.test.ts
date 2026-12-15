@@ -1,8 +1,11 @@
 import { createViewerController } from "@signature-kit/browser/viewer";
-import { Document, Page, Text } from "@signature-kit/engine/compose";
+import { Document, Page, Rubric, SignatureField, Text } from "@signature-kit/engine/compose";
 import { expect, it } from "vitest";
 import { commands } from "vitest/browser";
 import {
+  createSharedClient,
+  openViewer,
+  paintThumbnail,
   openClient,
   openSigningClient,
   mountPage,
@@ -387,3 +390,140 @@ it("navigates, searches across pages, validates and disposes a DOM viewer", asyn
   await expect(viewer.mount()).rejects.toMatchObject({ code: "runtimeClosed" });
   expect((await pdf.inspect()).pageCount).toBe(3);
 }, 30000);
+
+it("shares a single startup, retries failed workers and invalidates disposed clients", async ({
+  onTestFinished,
+}) => {
+  let starts = 0;
+  const shared = createSharedClient({
+    createWorker: () => {
+      starts++;
+      return starts === 1 ? new Worker("http://[") : createWorker();
+    },
+  });
+  onTestFinished(shared.dispose);
+  await expect(shared.get()).rejects.toMatchObject({ code: "workerUnavailable" });
+  const [client, same] = await Promise.all([shared.get(), shared.get()]);
+  expect(client).toBe(same);
+  expect(starts).toBe(2);
+  await client.close();
+  const next = await shared.get();
+  expect(next.instanceId).not.toBe(client.instanceId);
+  await Promise.all([shared.dispose(), shared.dispose()]);
+  await expect(next.prewarm()).rejects.toMatchObject({ code: "runtimeClosed" });
+  const startup = shared.get();
+  const aborted = expect(startup).rejects.toBeDefined();
+  await Promise.all([shared.dispose(), shared.dispose(), aborted]);
+  expect((await shared.get()).closed).toBe(false);
+}, 30000);
+
+it("uses a single worker A1 session for multiple signatures and honors disabled rubrics", async () => {
+  const events: SignatureKitEvent[] = [];
+  await using client = await openClient({ createWorker, onEvent: (event) => events.push(event) });
+  const input = { pfx: await blob(personUrl), password: "changeit", validateValidity: true };
+  const details = await client.readA1(input);
+  expect(details.cpf).toBeTruthy();
+  expect(details).not.toHaveProperty("brazilian");
+  const pdf = await client.composePdfBytes(
+    Document(
+      Page([Rubric("rubric-one", { width: 46 })]),
+      Page([SignatureField("signature-one", { width: 208, height: 74 })]),
+    ),
+  );
+  const results = await client.withA1(input, async (signer) => {
+    expect(signer.profile.subjectName).toBe(details.subjectName);
+    const company = await client.readA1({ ...input, pfx: await blob(companyUrl) });
+    expect(company.cnpj).toBeTruthy();
+    expect(await signer.details()).toEqual(details);
+    const rubrics: ReadonlyArray<false | "auto"> = [false, "auto"];
+    return Promise.all(
+      rubrics.map((rubric) =>
+        signer.signPdf({
+          pdf,
+          stamp: "classic",
+          rubric,
+          field: { kind: "auto", fallback: { kind: "lastPage", size: { width: 208, height: 74 } } },
+        }),
+      ),
+    );
+  });
+  expect(events.filter((event) => event.type === "a1.opened")).toHaveLength(3);
+  for (const [index, result] of results.entries()) {
+    expect(result.receipt.fieldName).toBe("signature-one");
+    await expect(
+      client.mergePdfs([{ revision: result.receipt.signedRevision }]),
+    ).rejects.toMatchObject({ code: "unknownHandle" });
+    await using signed = await client.openPdf(result.pdf);
+    expect((await signed.signatureFields()).rubrics[0]?.stamped).toBe(index === 1);
+    expect((await signed.verify()).signatures[0]?.integrity).toBe("valid");
+  }
+  await expect(
+    client.withA1(input, (signer) => signer.signPdf({ pdf, signatoryId: "absent" })),
+  ).rejects.toMatchObject({ code: "fieldNotFound" });
+  const escaped = await client.withA1(input, async (signer) => signer);
+  await expect(escaped.details()).rejects.toMatchObject({ code: "staleGeneration" });
+}, 30000);
+
+it("mounts owned viewers and closes them on abort, mount failure or disposal", async () => {
+  await using client = await openClient({ createWorker });
+  const source = await client.composePdfBytes(Document(Page([Text("One")]), Page([Text("Two")])));
+  const container = document.createElement("div");
+  const controller = new AbortController();
+  const closed: boolean[] = [];
+  await using viewer = await openViewer({
+    client,
+    source,
+    container,
+    initialPage: 1,
+    signal: controller.signal,
+    onStateChange: (state) => closed.push(state.closed),
+  });
+  expect(container.textContent).toContain("Two");
+  controller.abort();
+  await viewer.close();
+  expect(closed.filter((value) => value)).toHaveLength(1);
+  expect(container.childNodes).toHaveLength(0);
+  await expect(viewer.mount()).rejects.toMatchObject({ code: "runtimeClosed" });
+  await expect(openViewer({ client, source, container, initialPage: 2 })).rejects.toMatchObject({
+    code: "invalidPageIndex",
+  });
+  await using mounted = await openViewer({ client, source, container });
+  await mounted[Symbol.asyncDispose]();
+  expect(container.childNodes).toHaveLength(0);
+  const canvas = document.createElement("canvas");
+  const viewport = await paintThumbnail(canvas, {
+    client,
+    source,
+    pageIndex: 1,
+    scale: 0.25,
+    rotation: 90,
+  });
+  expect(canvas.width).toBe(viewport.width);
+  expect(canvas.width).toBeGreaterThan(canvas.height);
+  await expect(paintThumbnail(canvas, { client, source, pageIndex: 5 })).rejects.toBeDefined();
+  const abort = new AbortController();
+  const pending = paintThumbnail(canvas, { client, source, signal: abort.signal });
+  abort.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+}, 20000);
+
+it("exports composition and byte-budget parts including oversized single pages", async () => {
+  await using client = await openClient({ createWorker });
+  const source = await client.composePdfBytes(
+    Document(Page([Text("First")]), Page([Text("Last")])),
+  );
+  const fit = await client.fitPdf(source, { maxBytes: source.length * 2, split: true });
+  expect(fit.achieved).toBe(true);
+  expect(fit.parts).toMatchObject([{ overBudget: false }]);
+  const unsplit = await client.fitPdf(source, { maxBytes: 100 });
+  expect(unsplit.parts).toMatchObject([{ overBudget: true }]);
+  const split = await client.fitPdf(source, { maxBytes: 100, split: true });
+  expect(split.achieved).toBe(false);
+  expect(split.parts).toHaveLength(2);
+  for (const part of split.parts) {
+    expect(part.overBudget).toBe(true);
+    expect(part.bytes.byteLength).toBeGreaterThan(100);
+    await using pdf = await client.openDocument(part.bytes);
+    expect((await pdf.inspect()).pageCount).toBe(1);
+  }
+}, 15000);

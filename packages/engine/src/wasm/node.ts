@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Effect, FileSystem, Layer, Path, PlatformError, Schema } from "effect";
 import { Digest } from "effect/crypto";
 
+import { a1Details } from "../a1-certificate.js";
 import type { DetachedCmsVerificationOptions } from "../cades.js";
 import type { ComposeDocument, ComposeOptions } from "../compose.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
@@ -17,6 +18,7 @@ import {
   createPdfSignerClient,
 } from "../promise.js";
 import type {
+  A1Signer,
   A1CertificateInput,
   A1DetachedCmsInput,
   A1PdfSignInput,
@@ -174,6 +176,17 @@ export const extractTextNode = (
 
 export const parseA1Node = (input: A1CertificateInput, telemetry?: PromiseTelemetryOptions) =>
   cmsNode(telemetry).then((client) => client.readA1(input));
+
+export type { A1Details, A1Signer, A1SignDocument } from "../rpc-signing.js";
+
+export const readA1Node = (input: A1CertificateInput, telemetry?: PromiseTelemetryOptions) =>
+  parseA1Node(input, telemetry).then(({ profile }) => a1Details(profile));
+
+export const withA1Node = <A>(
+  input: A1CertificateInput,
+  use: (signer: A1Signer) => Promise<A>,
+  telemetry?: PromiseTelemetryOptions,
+) => pdfSignerNode(telemetry).then((client) => client.withA1(input, use));
 
 export const signDetachedCmsNode = (
   input: A1DetachedCmsInput,

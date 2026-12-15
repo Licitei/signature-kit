@@ -1,12 +1,20 @@
-import { Effect, Match } from "effect";
+import { Effect, Match, Option } from "effect";
 import type { Array as Arr } from "effect";
 
 import type { PdfRevision } from "./engine.js";
-import { fromVisible, pageSize, toVisible } from "./placement.js";
+import {
+  clampPlacement,
+  fromVisible,
+  pageSize,
+  placementContextFrom,
+  suggestPlacement,
+  toVisible,
+} from "./placement.js";
 import type { NamedPlacement, PlacementPage } from "./placement.js";
 import { LocalError } from "./rpc-signing.js";
 import type {
   PdfSignaturePlacementSpec,
+  PdfSignatureFields,
   PdfSignatureTextPlacement,
   PdfSignaturePlacementSize,
 } from "./rpc-signing.js";
@@ -84,6 +92,35 @@ export const positionTextStamp = (
   );
 };
 
+export const preferredSignatureField = (
+  report: PdfSignatureFields,
+  prefer: "existingVisible" | "existing" = "existingVisible",
+) =>
+  report.fields.find(({ signed, widgets }) => {
+    if (signed) return false;
+    if (prefer === "existing") return true;
+    const [widget] = widgets;
+    const rect = widget?.rect;
+    return (
+      widgets.length === 1 &&
+      widget?.page !== undefined &&
+      rect !== undefined &&
+      rect[2] > rect[0] &&
+      rect[3] > rect[1]
+    );
+  });
+
+const nextFieldName = (report: PdfSignatureFields, prefix = "signature-") => {
+  const names = new Set([
+    ...report.fields.map(({ name }) => name),
+    ...report.rubrics.map(({ name }) => name),
+    ...(report.otherNames ?? []),
+  ]);
+  let index = 1;
+  while (names.has(prefix + index)) index++;
+  return prefix + index;
+};
+
 export const resolveSignaturePlacement = (
   source: PdfRevision,
   field: PdfSignaturePlacementSpec,
@@ -91,6 +128,75 @@ export const resolveSignaturePlacement = (
   Match.value(field).pipe(
     Match.when({ kind: "existing" }, (value) => Effect.succeed(value)),
     Match.when({ kind: "create" }, (value) => Effect.succeed(value)),
+    Match.when({ kind: "visibleRect" }, (spec) =>
+      Effect.gen(function* () {
+        const { pageIndex, x, y, width, height } = spec;
+        const info = (yield* source.inspection).pages[pageIndex];
+        if (info === undefined) return yield* new LocalError({ code: "invalidPageIndex" });
+        const page = { ...info, pageIndex };
+        const placement = {
+          page: pageIndex,
+          rect: fromVisible(page, [x, y, x + width, y + height]),
+        };
+        const name = spec.name ?? nextFieldName(yield* source.fields);
+        const [resolved] = yield* signatureFieldsFor(
+          [page],
+          [
+            {
+              name,
+              placement:
+                spec.clamp === true
+                  ? clampPlacement(page, placement, { safeMargin: 0 })
+                  : placement,
+            },
+          ],
+        );
+        return { kind: "create", ...resolved } satisfies PdfCorePrepareSignatureRequest["field"];
+      }),
+    ),
+    Match.when({ kind: "auto" }, (spec) =>
+      Effect.gen(function* () {
+        const report = yield* source.fields;
+        const selected = preferredSignatureField(report, spec.prefer);
+        if (selected !== undefined)
+          return {
+            kind: "existing",
+            name: selected.name,
+          } satisfies PdfCorePrepareSignatureRequest["field"];
+        const { size, margin, position, avoidContent = true } = spec.fallback;
+        const { pages } = yield* source.inspection;
+        const page = pages.length - 1;
+        const layout = avoidContent
+          ? yield* source.layout([page])
+          : { pages, text: [], graphics: [], textLimited: false };
+        const context = placementContextFrom(layout, report, {
+          textPages: layout.textLimited ? [] : [page],
+          textLimited: layout.textLimited,
+        });
+        const avoid = report.rubrics.flatMap(({ widgets }) =>
+          widgets.flatMap((widget) =>
+            widget.page === page && widget.rect !== undefined ? [{ page, rect: widget.rect }] : [],
+          ),
+        );
+        const suggestion = suggestPlacement(
+          { ...context, zones: [] },
+          {
+            size,
+            corner: position ?? "bottomRight",
+            anchors: [],
+            avoid,
+            ...(margin === undefined ? {} : { safeMargin: margin }),
+          },
+        );
+        if (Option.isNone(suggestion))
+          return yield* new LocalError({ code: "placementRectOutsidePage" });
+        return {
+          kind: "create",
+          name: nextFieldName(report, spec.namePrefix),
+          ...suggestion.value.placement,
+        } satisfies PdfCorePrepareSignatureRequest["field"];
+      }),
+    ),
     Match.when({ kind: "text" }, (spec) =>
       Effect.gen(function* () {
         const signing = yield* source.signing;

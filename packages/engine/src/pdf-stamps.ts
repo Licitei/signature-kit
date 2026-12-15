@@ -17,6 +17,7 @@ import type {
   RevisionRef,
   WorkerPrepareOptions,
 } from "./rpc-signing.js";
+import { preferredSignatureField } from "./signature-placement.js";
 import { rubricFieldName, SIGNATURE_FIELD_SIZE, signatureFieldName } from "./signatories.js";
 import type { Signatory, SignatoryId } from "./signatories.js";
 import {
@@ -746,6 +747,29 @@ export const composeStamp = Effect.fn("composeStamp")(function* (
   });
 });
 
+export const renderStamp = ({
+  kind = "stamp",
+  config: selection,
+  data,
+  size,
+}: {
+  readonly kind?: "stamp" | "rubric";
+  readonly config: StampConfig | StampPreset;
+  readonly data: StampData;
+  readonly size?: StampSize;
+}) => {
+  const config = stampConfig(selection);
+  const rubric = kind === "rubric";
+  return composeStamp(
+    rubric ? rubricSource(config) : stampSource(config),
+    {
+      data: { ...data, timeZone: config.timeZone ?? data.timeZone ?? DEFAULT_STAMP_TIME_ZONE },
+      size: size ?? (rubric ? RUBRIC_SIZE : stampSize(config)),
+    },
+    "shrink",
+  );
+};
+
 export type SignatoryStampProps = {
   readonly report: PdfSignatureFields;
   readonly id: SignatoryId;
@@ -842,48 +866,59 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
   > {
     const { appearance, rubric, ...rest } = options;
     const { field, session } = rest;
-    const configured = rubric !== undefined && "kind" in rubric;
-    if (appearance.kind !== "stampConfig" && !configured) return { ...rest, appearance, rubric };
+    const explicit = typeof rubric === "object" ? rubric : undefined;
+    const configured = explicit !== undefined && "kind" in explicit;
+    let mark: PdfPrepareOptions["rubric"] = configured ? undefined : explicit;
+    if (appearance.kind !== "stampConfig" && !configured)
+      return { ...rest, appearance, rubric: mark };
     const identity = yield* signatures.stampFacts(session);
-    const signatory =
-      field.kind === "existing" && field.name.startsWith("signature-")
-        ? field.name.slice("signature-".length)
-        : undefined;
     const report =
-      configured || signatory !== undefined ? yield* signatures.fields(revision) : undefined;
+      configured || field.kind === "existing" || field.kind === "auto"
+        ? yield* signatures.fields(revision)
+        : undefined;
+    const existing =
+      field.kind === "existing"
+        ? field.name
+        : field.kind === "auto" && report !== undefined
+          ? preferredSignatureField(report, field.prefer)?.name
+          : undefined;
+    const automaticName =
+      existing?.startsWith("signature-") === true
+        ? rubricFieldName(existing.slice("signature-".length))
+        : undefined;
     let resolved: PdfPrepareOptions["appearance"];
-    let mark: PdfPrepareOptions["rubric"] = configured ? undefined : rubric;
     if (appearance.kind === "stampConfig") {
       const config = stampConfig(appearance.config);
       const signedAt = appearance.signedAt ?? identity.signedAt;
       const timeZone = config.timeZone ?? DEFAULT_STAMP_TIME_ZONE;
       const data = { ...identity, ...appearance.fields, signedAt, timeZone };
       const size =
-        signatory === undefined || report === undefined
-          ? stampSize(config)
-          : signatorySize(report, signatureFieldName(signatory));
+        existing !== undefined && report !== undefined
+          ? signatorySize(report, existing)
+          : field.kind === "visibleRect"
+            ? field
+            : field.kind === "auto"
+              ? field.fallback.size
+              : stampSize(config);
       if (size === undefined) return yield* new LocalError({ code: "fieldNotFound" });
-      const pdf = yield* composeStamp(stampSource(config), { data, size }, "shrink");
+      const pdf = yield* renderStamp({ config, data, size });
       resolved = { kind: "stamp", pdf, signedAt, timeZone };
-      if (rubric === undefined && signatory !== undefined && report !== undefined)
-        mark = yield* composeRubric(
-          report,
-          rubricFieldName(signatory),
-          rubricSource(config),
-          data,
-          "shrink",
-        );
+      if (
+        (rubric === undefined || rubric === "auto") &&
+        automaticName !== undefined &&
+        report !== undefined
+      )
+        mark = yield* composeRubric(report, automaticName, rubricSource(config), data, "shrink");
     } else resolved = appearance;
     if (configured && report !== undefined) {
-      const name =
-        rubric.name ?? (signatory === undefined ? undefined : rubricFieldName(signatory));
+      const name = explicit.name ?? automaticName;
       if (name === undefined) return yield* new LocalError({ code: "fieldNotFound" });
-      const config = stampConfig(rubric.config);
+      const config = stampConfig(explicit.config);
       const data = {
         ...identity,
-        ...rubric.fields,
+        ...explicit.fields,
         signedAt:
-          rubric.signedAt ?? (resolved.kind === "stamp" ? resolved.signedAt : identity.signedAt),
+          explicit.signedAt ?? (resolved.kind === "stamp" ? resolved.signedAt : identity.signedAt),
         timeZone: config.timeZone ?? DEFAULT_STAMP_TIME_ZONE,
       };
       mark = yield* composeRubric(report, name, rubricSource(config), data, "shrink");
