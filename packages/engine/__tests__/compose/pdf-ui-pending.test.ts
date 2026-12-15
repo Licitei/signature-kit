@@ -33,6 +33,8 @@ const lookups = Lookup.toLayer(({ id }) =>
   id === "1" ? Effect.succeed({ name: "Maria Souza" }) : Effect.fail("no data"),
 );
 
+const cpf = "123.456.789-09";
+
 const Empty = Schema.Struct({});
 const Line = component({ name: "Line", props: Empty, model: Empty, message: Schema.Never }).make({
   init: () => ({}),
@@ -111,7 +113,7 @@ const SingleLookup = component({
   props: Empty,
   model: Empty,
   message: Schema.Never,
-  queries: { signer: { query: Lookup, args: () => ({ id: "missing" }) } },
+  queries: { signer: { query: Lookup, args: () => ({ id: cpf }) } },
 }).make({
   init: () => ({}),
   update: ($) => $.model,
@@ -146,6 +148,18 @@ const LookupList = component({
               .join(", ")}`,
           ),
       ),
+});
+
+const Signatories = component({
+  name: "Signatories",
+  props: Empty,
+  model: Empty,
+  message: Schema.Never,
+  children: () => ({ signers: Component.childMany(Secret, { keys: [cpf] }) }),
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) => h.page().children(h.children.signers(cpf)),
 });
 
 const afterBudget = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -230,7 +244,7 @@ it.effect("rejects a query that failed with a typed error", () =>
       yield* Effect.flip(renderDocument(SingleLookup, {}).pipe(Effect.provide(lookups))),
     ).toMatchObject({
       code: "invalidDocument",
-      reason: expect.stringContaining("query failed at test/Lookup"),
+      reason: expect.stringContaining("query failed at test/Lookup entry"),
     });
   }),
 );
@@ -241,7 +255,20 @@ it.effect("rejects a query list with a failed entry", () =>
       yield* Effect.flip(renderDocument(LookupList, {}).pipe(Effect.provide(lookups))),
     ).toMatchObject({
       code: "invalidDocument",
-      reason: expect.stringContaining("query failed at test/Lookup"),
+      reason: expect.stringContaining("query failed at test/Lookup entry"),
     });
+  }),
+);
+
+it.effect("keeps query args and child keys out of failure reasons", () =>
+  Effect.gen(function* () {
+    const query = yield* Effect.flip(
+      renderDocument(SingleLookup, {}).pipe(Effect.provide(lookups)),
+    );
+    expect(query.reason).toBe("The document view query failed at test/Lookup entry 0");
+    const keyed = yield* Effect.flip(renderDocument(Signatories, {}));
+    expect(keyed.reason).toContain("/Signatories");
+    expect(keyed.reason).toContain("Secret[]");
+    expect(keyed.reason).not.toContain(cpf);
   }),
 );
