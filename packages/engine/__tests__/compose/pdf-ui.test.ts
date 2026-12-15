@@ -8,7 +8,6 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  CatalogGrid,
   descriptionFragments,
   DocumentHeader,
   ProposalItems,
@@ -17,6 +16,7 @@ import {
 } from "../../dist/pdf-blocks.js";
 import type { ProposalItem } from "../../dist/pdf-blocks.js";
 import {
+  Facts,
   Diagram,
   MathFormula,
   EllipseShape,
@@ -32,14 +32,13 @@ import {
 } from "../../dist/pdf-ui.js";
 import type { H, PdfElement } from "../../dist/pdf-ui.js";
 
-import { Outcomes } from "../../dist/pdf-models.js";
 import { SignaturePanel } from "../../dist/pdf-stamps.js";
 import { richText } from "../../dist/rich-text.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { fontLibraryFileLayer } from "../../dist/wasm/fonts.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
-import { squareLogo, wideLogo } from "./letterhead-fixtures.js";
+import { wideLogo } from "./letterhead-fixtures.js";
 
 const testLayer = Layer.mergeAll(composeFileLayer, pdfCoreFileLayer, fontLibraryFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
@@ -361,7 +360,7 @@ layer(testLayer)((it) => {
       }),
   );
 
-  it.effect("paginates whole signature rows and omits empty outcome columns", () =>
+  it.effect("paginates whole signature rows after a facts block", () =>
     Effect.gen(function* () {
       const signatories = Array.from({ length: 6 }, (_, index) => ({
         id: String(index),
@@ -374,11 +373,14 @@ layer(testLayer)((it) => {
         h.page
           .size([540, 264])
           .margins(16)
-          .children(Outcomes(h, [{ label: "Deliberação" }]), SignaturePanel(h, { signatories })),
+          .children(
+            h.fragment.nodes([Facts([{ label: "Deliberação", value: "Aprovada" }])]),
+            SignaturePanel(h, { signatories }),
+          ),
       );
       const pdf = yield* composeView(Panel, {});
       const pages = yield* (yield* PdfCore).text(pdf, { dropRunningHeaders: false });
-      expect(pages.join("")).not.toMatch(/VALOR|RESULTADO/);
+      expect(pages[0]).toContain("Aprovada");
       expect(pages).toHaveLength(3);
       for (const [index, page] of pages.entries()) {
         for (const n of [2 * index, 2 * index + 1]) {
@@ -454,30 +456,6 @@ layer(testLayer)((it) => {
       }
       samples.sort((left, right) => left - right);
       expect(samples[4]).toBeLessThan(250);
-    }),
-  );
-
-  it.effect.skipIf(!available)("renders a product catalog grid with images", () =>
-    Effect.gen(function* () {
-      const Catalog = view((h) =>
-        h.page.margins(40).children(
-          DocumentHeader(h, { title: "Catálogo de produtos" }),
-          CatalogGrid(h, {
-            columns: 3,
-            entries: Array.from({ length: 11 }, (_, index) => ({
-              title: `Produto ${index + 1}`,
-              description: "Aço carbono, pintura epóxi",
-              caption: `Lote ${(index % 3) + 1}`,
-              image: (index % 2 === 0 ? squareLogo : wideLogo).bytes,
-            })),
-          }),
-        ),
-      );
-      const pdf = yield* composeView(Catalog, {});
-      const core = yield* PdfCore;
-      const pages = yield* core.text(pdf, { dropRunningHeaders: false });
-      const text = yield* validate(pdf, pages.length);
-      for (let index = 1; index <= 11; index++) expect(text).toContain(`Produto ${index}`);
     }),
   );
 

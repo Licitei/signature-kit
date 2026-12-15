@@ -13,7 +13,7 @@ import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { PdfCore, PdfCoreLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
-import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/wasm/parsers";
+import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/parsers";
 import { extractTextWithPdf } from "@signature-kit/engine/extract-text";
 import { validationReportPdf } from "@signature-kit/engine/pdf-validation-report";
 import {

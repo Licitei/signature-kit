@@ -3,8 +3,8 @@ import type { BookProjection } from "./book-projection.ts";
 
 type Exports = {
   readonly memory: WebAssembly.Memory;
-  readonly pdf_core_alloc: (length: number) => number;
-  readonly pdf_core_free: (pointer: number, length: number) => void;
+  readonly sk_alloc: (length: number) => number;
+  readonly sk_free: (pointer: number, length: number) => void;
   readonly pdf_core_text: (
     pointer: number,
     length: number,
@@ -31,8 +31,8 @@ type Exports = {
 function isBookExports(value: WebAssembly.Exports): value is WebAssembly.Exports & Exports {
   const {
     memory,
-    pdf_core_alloc,
-    pdf_core_free,
+    sk_alloc,
+    sk_free,
     pdf_core_text,
     pdf_core_book,
     pdf_core_book_plan,
@@ -40,8 +40,8 @@ function isBookExports(value: WebAssembly.Exports): value is WebAssembly.Exports
   } = value;
   return (
     memory instanceof WebAssembly.Memory &&
-    typeof pdf_core_alloc === "function" &&
-    typeof pdf_core_free === "function" &&
+    typeof sk_alloc === "function" &&
+    typeof sk_free === "function" &&
     typeof pdf_core_text === "function" &&
     (pdf_core_book === undefined || typeof pdf_core_book === "function") &&
     (pdf_core_book_plan === undefined || typeof pdf_core_book_plan === "function") &&
@@ -63,7 +63,7 @@ export function openWasm(
   const uploadStart = performance.now();
   const parts = pdf instanceof Uint8Array ? [pdf] : pdf;
   const length = parts.reduce((sum, part) => sum + part.byteLength, 0);
-  const input = core.pdf_core_alloc(length) >>> 0;
+  const input = core.sk_alloc(length) >>> 0;
   if (input === 0) throw new Error("Could not allocate PDF input");
   const target = new Uint8Array(core.memory.buffer, input, length);
   let offset = 0;
@@ -71,10 +71,10 @@ export function openWasm(
     target.set(part, offset);
     offset += part.byteLength;
   }
-  const plan = index === undefined ? 0 : core.pdf_core_alloc(index.length) >>> 0;
+  const plan = index === undefined ? 0 : core.sk_alloc(index.length) >>> 0;
   if (index !== undefined) {
     if (plan === 0) {
-      core.pdf_core_free(input, length);
+      core.sk_free(input, length);
       throw new Error("Could not allocate book index");
     }
     new Uint8Array(core.memory.buffer, plan, index.length).set(index);
@@ -132,7 +132,7 @@ export function openWasm(
         emptyPages: texts.filter((page) => page.trim() === "").length,
       };
     } finally {
-      core.pdf_core_free(output, resultLength);
+      core.sk_free(output, resultLength);
     }
   };
   return {
@@ -147,13 +147,13 @@ export function openWasm(
         if (result.getUint32(4, true) !== 0) throw new Error(new TextDecoder().decode(payload));
         return payload.slice();
       } finally {
-        core.pdf_core_free(output, resultLength);
+        core.sk_free(output, resultLength);
       }
     },
     uploadMs,
     close: () => {
-      core.pdf_core_free(plan, index?.length ?? 0);
-      core.pdf_core_free(input, length);
+      core.sk_free(plan, index?.length ?? 0);
+      core.sk_free(input, length);
     },
   };
 }

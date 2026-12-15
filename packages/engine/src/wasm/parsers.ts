@@ -402,10 +402,10 @@ const copyOutput = (payload: Uint8Array<ArrayBuffer>) => Effect.succeed(payload.
 
 const ParsersExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
-  parsers_alloc: Schema.declare(
+  sk_alloc: Schema.declare(
     (fn): fn is (length: number) => number => typeof fn === "function" && fn.length === 1,
   ),
-  parsers_free: Schema.declare(
+  sk_free: Schema.declare(
     (fn): fn is (pointer: number, length: number) => void =>
       typeof fn === "function" && fn.length === 2,
   ),
@@ -470,7 +470,7 @@ const execute = <A>(
   const length = request.totalLength;
   return Effect.acquireUseRelease(
     Effect.acquireUseRelease(
-      Effect.try({ try: () => core.parsers_alloc(length) >>> 0, catch: invalidResult }),
+      Effect.try({ try: () => core.sk_alloc(length) >>> 0, catch: invalidResult }),
       (pointer) =>
         Effect.try({
           try: () => {
@@ -491,7 +491,7 @@ const execute = <A>(
         }),
       (pointer) =>
         Effect.sync(() => {
-          if (pointer !== 0) core.parsers_free(pointer, length);
+          if (pointer !== 0) core.sk_free(pointer, length);
         }),
     ),
     (block) => {
@@ -508,7 +508,7 @@ const execute = <A>(
     },
     (block) =>
       Effect.sync(() => {
-        if (block !== undefined) core.parsers_free(block.result, block.total);
+        if (block !== undefined) core.sk_free(block.result, block.total);
       }),
   );
 };

@@ -5,7 +5,7 @@ import {
   parsersBytesLayer,
   parsersFileLayer,
   parsersModuleLayer,
-} from "@signature-kit/engine/wasm/parsers";
+} from "@signature-kit/engine/parsers";
 import { Effect, Layer } from "effect";
 import { readFile } from "node:fs/promises";
 
@@ -27,7 +27,7 @@ it.effect("loads an independent parser module within the size budget", () =>
         .filter((item) => item.kind === "function")
         .map((item) => item.name)
         .sort(),
-    ).toEqual(["parsers_alloc", "parsers_free", "parsers_run"]);
+    ).toEqual(["parsers_run", "sk_alloc", "sk_free"]);
     const csv = yield* Parsers.use((service) => service.parseCsv(bytes("one,two"))).pipe(
       Effect.provide(parsersBytesLayer(wasm)),
     );

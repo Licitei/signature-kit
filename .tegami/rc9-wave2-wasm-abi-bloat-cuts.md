@@ -1,0 +1,13 @@
+---
+packages:
+  "@signature-kit/engine":
+    type: patch
+  "@signature-kit/browser":
+    type: patch
+---
+
+## Shared WASM allocation and simpler engine imports
+
+All six engines now use `sk_alloc` and `sk_free` for 8-byte aligned buffers. Raw WASM callers must initialize input bytes before use. The browser worker imports parsers from `@signature-kit/engine/parsers`. Use that path and `@signature-kit/engine/node` in place of the former `/wasm/parsers` and `/wasm/node` aliases.
+
+The engine removes the `pdf-models` examples and `CatalogGrid`. Compose signable documents with `Letterhead`, `DocumentHeader`, `ProposalItems`, `Facts` and `SignaturePanel`. The six error families still classify and localize engine failures. The unused `PdfError`, `SigningError`, `ParserError` and `RuntimeError` constructors have been removed.

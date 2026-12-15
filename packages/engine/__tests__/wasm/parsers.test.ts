@@ -2,12 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
 import { extractText, extractTextWithPdf } from "@signature-kit/engine/extract-text";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import {
-  Parsers,
-  parsersFileLayer,
-  xlsxRows,
-  xlsxSparseRows,
-} from "@signature-kit/engine/wasm/parsers";
+import { Parsers, parsersFileLayer, xlsxRows, xlsxSparseRows } from "@signature-kit/engine/parsers";
 import type { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Effect, Layer } from "effect";
 import { expectTypeOf } from "vitest";

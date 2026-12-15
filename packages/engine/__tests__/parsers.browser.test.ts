@@ -1,4 +1,4 @@
-import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/wasm/parsers";
+import { Parsers, parsersBrowserLayer } from "@signature-kit/engine/parsers";
 import { Effect } from "effect";
 import { expect, it } from "vitest";
 

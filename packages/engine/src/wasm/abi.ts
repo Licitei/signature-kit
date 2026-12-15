@@ -30,8 +30,8 @@ const optionalWasmFn = <F>(arity: number, identifier: string) =>
 
 export const PdfSigningExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
-  pdf_core_alloc: wasmFn<Fn1>(1, "pdf_core_alloc"),
-  pdf_core_free: wasmFn<Fn2Void>(2, "pdf_core_free"),
+  sk_alloc: wasmFn<Fn1>(1, "sk_alloc"),
+  sk_free: wasmFn<Fn2Void>(2, "sk_free"),
   pdf_core_sha2: wasmFn<Fn4>(4, "pdf_core_sha2"),
   pdf_core_inspect: wasmFn<Fn5>(5, "pdf_core_inspect"),
   pdf_core_find_text: optionalWasmFn<Fn8>(8, "pdf_core_find_text"),

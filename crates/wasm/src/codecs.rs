@@ -3,11 +3,12 @@
     reason = "the codec C ABI reads and returns WebAssembly buffers owned across the host boundary"
 )]
 
-use core::{ptr, slice, str};
+use crate::alloc_abi::{RESULT_HEADER_LEN, Writer, sk_free};
+use core::hint::black_box;
+use core::{slice, str};
 
 use signature_kit_cms::{self as cms, HashAlgorithm, Policy};
 use signature_kit_crypto::hash::Hash;
-use signature_kit_crypto::secret::wipe;
 use signature_kit_der as der;
 use signature_kit_pkcs12::{self as pkcs12, Password};
 use signature_kit_x509::{
@@ -18,7 +19,11 @@ use crate::codec_report::signed_data;
 use crate::codec_revocation::{crl, ocsp, ocsp_request};
 
 const HEADER_LEN: usize = 8;
-const MAX_INPUT: usize = 64 * 1024 * 1024;
+const _: () = assert!(
+    HEADER_LEN == RESULT_HEADER_LEN,
+    "WASM result header length mismatch"
+);
+pub(crate) const MAX_INPUT: usize = 64 * 1024 * 1024;
 const STATUS_FAILED: u32 = 1;
 const STATUS_OK: u32 = 0;
 
@@ -39,8 +44,7 @@ pub(crate) struct Input<'data> {
 
 #[derive(Debug)]
 pub(crate) struct Output {
-    data: Vec<u8>,
-    failed: bool,
+    data: Writer,
 }
 
 impl Fail {
@@ -117,7 +121,7 @@ impl<'data> Input<'data> {
 impl Output {
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
         self.length(bytes.len());
-        self.data.extend_from_slice(bytes);
+        self.data.bytes(bytes);
     }
 
     pub(crate) fn bytes_list(&mut self, items: &[&[u8]]) {
@@ -135,14 +139,14 @@ impl Output {
     }
 
     pub(crate) fn i64(&mut self, value: i64) {
-        self.data.extend_from_slice(&value.to_le_bytes());
+        self.data.bytes(&value.to_le_bytes());
     }
 
     fn length(&mut self, length: usize) {
         if let Ok(value) = u32::try_from(length) {
             self.u32(value);
         } else {
-            self.failed = true;
+            self.data.fail();
         }
     }
 
@@ -181,15 +185,12 @@ impl Output {
     }
 
     pub(crate) fn u32(&mut self, value: u32) {
-        self.data.extend_from_slice(&value.to_le_bytes());
+        self.data.bytes(&value.to_le_bytes());
     }
 
     fn with_capacity(payload: usize) -> Self {
-        let mut data = Vec::with_capacity(payload.saturating_add(HEADER_LEN));
-        data.resize(HEADER_LEN, 0);
         Self {
-            data,
-            failed: false,
+            data: Writer::with_capacity(payload),
         }
     }
 }
@@ -218,7 +219,7 @@ pub(crate) const fn cms_hash(code: u32) -> Option<HashAlgorithm> {
     }
 }
 
-fn encode_fail(fail: Fail) -> Vec<u8> {
+fn encode_fail(fail: Fail) -> Writer {
     let mut out = Output::new();
     out.text(fail.code);
     out.text(fail.asn1.map_or("", der::ErrorCode::as_str));
@@ -228,8 +229,8 @@ fn encode_fail(fail: Fail) -> Vec<u8> {
 }
 
 fn publish(outcome: Result<Output, Fail>) -> *mut u8 {
-    let (status, mut data) = match outcome {
-        Ok(out) if !out.failed => (STATUS_OK, out.data),
+    let (status, data) = match outcome {
+        Ok(out) if !out.data.failed() => (STATUS_OK, out.data),
         Ok(_) => (
             STATUS_FAILED,
             encode_fail(Fail::new(
@@ -239,15 +240,7 @@ fn publish(outcome: Result<Output, Fail>) -> *mut u8 {
         ),
         Err(fail) => (STATUS_FAILED, encode_fail(fail)),
     };
-    let Ok(total) = u32::try_from(data.len()) else {
-        return ptr::null_mut();
-    };
-    if let Some(header) = data.get_mut(..HEADER_LEN) {
-        let (length, code) = header.split_at_mut(4);
-        length.copy_from_slice(&total.to_le_bytes());
-        code.copy_from_slice(&status.to_le_bytes());
-    }
-    Box::into_raw(data.into_boxed_slice()).cast::<u8>()
+    data.publish(status)
 }
 
 /// # Safety
@@ -262,34 +255,14 @@ const unsafe fn request<'data>(data: *const u8, len: usize) -> &'data [u8] {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn codecs_alloc(len: usize) -> *mut u8 {
-    if len > MAX_INPUT {
-        return ptr::null_mut();
-    }
-    Box::into_raw(vec![0_u8; len.max(1)].into_boxed_slice()).cast::<u8>()
-}
-
-/// # Safety
-///
-/// `data` must be null or a block returned by this module with exactly `len` as its length.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn codecs_free(data: *mut u8, len: usize) {
-    if !data.is_null() {
-        // SAFETY: the caller returns a block allocated by this ABI with its original length.
-        drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(data, len.max(1))) });
-    }
-}
-
-/// # Safety
-///
-/// `data` must be null or a block returned by this module with exactly `len` as its length.
-#[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn codecs_wipe(data: *mut u8, len: usize) {
     if !data.is_null() {
         // SAFETY: the caller returns a block allocated by this ABI with its original length.
-        let mut block = unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(data, len.max(1))) };
-        wipe(&mut block);
-        drop(block);
+        unsafe { data.write_bytes(0, len) };
+        // SAFETY: the whole block was initialized above.
+        let _: &[u8] = black_box(unsafe { slice::from_raw_parts(data, len) });
+        // SAFETY: the caller returns a block allocated by this ABI with its original length.
+        unsafe { sk_free(data, len) };
     }
 }
 

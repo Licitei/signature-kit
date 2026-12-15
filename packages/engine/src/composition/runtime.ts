@@ -48,8 +48,8 @@ const Free = Schema.declare(
 );
 const ComposeExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
-  pdf_compose_alloc: Allocate,
-  pdf_compose_free: Free,
+  sk_alloc: Allocate,
+  sk_free: Free,
   pdf_compose_run: Run,
   pdf_compose_register_asset: Run,
   pdf_compose_unregister_asset: Schema.declare(
@@ -201,12 +201,22 @@ const run = Effect.fnUntraced(function* (
   const required = new Map(entries.map(({ key, bytes }) => [key, bytes.length]));
   const {
     memory,
-    pdf_compose_alloc,
-    pdf_compose_free,
+    sk_alloc,
+    sk_free,
     pdf_compose_run,
     pdf_compose_register_asset,
     pdf_compose_unregister_asset,
   } = engine.exports;
+  const allocate = (length: number, reason: string) =>
+    Effect.try({
+      try: () => sk_alloc(length) >>> 0,
+      catch: () => new ComposeError({ code: "wasmFailed", reason }),
+    }).pipe(
+      Effect.filterOrFail(
+        (pointer) => pointer !== 0,
+        () => new ComposeError({ code: "wasmFailed", reason }),
+      ),
+    );
   let addedBytes = 0;
   let addedCount = 0;
   for (const [key, size] of required) {
@@ -236,14 +246,7 @@ const run = Effect.fnUntraced(function* (
       continue;
     }
     const id = yield* Effect.acquireUseRelease(
-      Effect.try({
-        try: () => pdf_compose_alloc(bytes.length),
-        catch: () =>
-          new ComposeError({
-            code: "wasmFailed",
-            reason: "Compose asset allocation failed",
-          }),
-      }),
+      allocate(bytes.length, "Compose asset allocation failed"),
       (pointer) =>
         Effect.try({
           try: () => {
@@ -261,7 +264,7 @@ const run = Effect.fnUntraced(function* (
               reason: "Compose asset registration trapped",
             }),
         }),
-      (pointer) => Effect.sync(() => pdf_compose_free(pointer, bytes.length)),
+      (pointer) => Effect.sync(() => sk_free(pointer, bytes.length)),
     );
     if (id === 0) {
       return yield* new ComposeError({
@@ -272,17 +275,14 @@ const run = Effect.fnUntraced(function* (
     ids.push(id);
   }
   const input = yield* Effect.acquireRelease(
-    Effect.try({
-      try: () => Number(pdf_compose_alloc(request.length)),
-      catch: () => new ComposeError({ code: "wasmFailed", reason: "Compose allocation failed" }),
-    }),
-    (pointer) => Effect.sync(() => pdf_compose_free(pointer, request.length)),
+    allocate(request.length, "Compose allocation failed"),
+    (pointer) => Effect.sync(() => sk_free(pointer, request.length)),
   );
   new Uint8Array(memory.buffer, input, request.length).set(request);
   const view = new DataView(memory.buffer, input, request.length);
   for (const [index, id] of ids.entries()) view.setUint32(assetIdOffset + index * 4, id, true);
   const result = yield* Effect.try({
-    try: () => Number(pdf_compose_run(input, request.length)),
+    try: () => pdf_compose_run(input, request.length) >>> 0,
     catch: () => new ComposeError({ code: "wasmFailed", reason: "Compose execution trapped" }),
   });
   if (result === 0)
@@ -296,7 +296,7 @@ const run = Effect.fnUntraced(function* (
   const body = yield* Effect.acquireUseRelease(
     Effect.succeed(result),
     (pointer) => Effect.sync(() => new Uint8Array(memory.buffer, pointer + 8, length).slice()),
-    (pointer) => Effect.sync(() => pdf_compose_free(pointer, length + 8)),
+    (pointer) => Effect.sync(() => sk_free(pointer, length + 8)),
   );
   if (status !== 0) {
     return yield* new ComposeError({

@@ -336,7 +336,7 @@ export const makeSigningBindings = <
     ): Effect.Effect<Allocation, PdfCoreError, Scope.Scope> =>
       Effect.acquireRelease(
         Effect.suspend(() => {
-          const pointer = length > maxUint32 ? 0 : core.pdf_core_alloc(length) >>> 0;
+          const pointer = length > maxUint32 ? 0 : core.sk_alloc(length) >>> 0;
           return pointer === 0
             ? Effect.fail(
                 new PdfCoreError({
@@ -347,8 +347,7 @@ export const makeSigningBindings = <
               )
             : Effect.succeed({ pointer, length });
         }),
-        (allocation) =>
-          Effect.sync(() => core.pdf_core_free(allocation.pointer, allocation.length)),
+        (allocation) => Effect.sync(() => core.sk_free(allocation.pointer, allocation.length)),
       );
 
     const readBlock = <A>(
@@ -460,7 +459,7 @@ export const makeSigningBindings = <
             { captureStackTrace: false },
           ),
         ),
-        (block) => Effect.sync(() => core.pdf_core_free(block.pointer, block.length)),
+        (block) => Effect.sync(() => core.sk_free(block.pointer, block.length)),
       ).pipe(
         Effect.map((block) => ({
           memory: core.memory.buffer,

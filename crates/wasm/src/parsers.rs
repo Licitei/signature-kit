@@ -3,6 +3,7 @@
     reason = "the parser C ABI exchanges owned buffers with the host"
 )]
 
+use crate::alloc_abi;
 use crate::zip::{
     self, Cursor, ZIP_CREATE_MAGIC, ZIP_CREATE_VERSION, ZIP_EXTRACT_MAGIC, ZIP_EXTRACT_VERSION,
     ZipCreateOutput, ZipExtractOutput,
@@ -23,6 +24,10 @@ use signature_kit_xlsx::{
 use signature_kit_xml::{XmlEvent, XmlScanner, decode_entities};
 
 const HEADER_LEN: usize = 8;
+const _: () = assert!(
+    HEADER_LEN == alloc_abi::RESULT_HEADER_LEN,
+    "WASM result header length mismatch"
+);
 const STATUS_OK: u32 = 0;
 const STATUS_FAILED: u32 = 1;
 const CSV: u32 = 1;
@@ -58,7 +63,7 @@ pub(crate) type Outcome<T> = Result<T, Failure>;
 pub(crate) struct Failure(String);
 
 #[derive(Debug)]
-struct Writer(Vec<u8>);
+struct Writer(alloc_abi::Writer);
 
 #[cfg(feature = "pdf-abi")]
 impl From<PdfFailure> for Failure {
@@ -74,11 +79,6 @@ impl Failure {
 }
 
 impl Writer {
-    fn done(self) -> Outcome<Self> {
-        let _: u32 = len32(self.0.len())?;
-        Ok(self)
-    }
-
     fn links(&mut self, links: &[DocxHyperlink]) -> Outcome<()> {
         self.u32(len32(links.len())?);
         for link in links {
@@ -96,19 +96,6 @@ impl Writer {
         Ok(())
     }
 
-    fn publish(mut self, status: u32) -> *mut u8 {
-        let Ok(total) = len32(self.0.len()) else {
-            return ptr::null_mut();
-        };
-        let Some(header) = self.0.get_mut(..HEADER_LEN) else {
-            return ptr::null_mut();
-        };
-        let (size, code) = header.split_at_mut(4);
-        size.copy_from_slice(&total.to_le_bytes());
-        code.copy_from_slice(&status.to_le_bytes());
-        Box::into_raw(self.0.into_boxed_slice()).cast::<u8>()
-    }
-
     fn strings(&mut self, items: &[String]) -> Outcome<()> {
         self.u32(len32(items.len())?);
         for item in items {
@@ -122,21 +109,24 @@ impl Writer {
     }
 
     fn u32(&mut self, value: u32) {
-        self.0.extend_from_slice(&value.to_le_bytes());
+        self.0.bytes(&value.to_le_bytes());
     }
 
     fn u64(&mut self, value: u64) {
-        self.0.extend_from_slice(&value.to_le_bytes());
+        self.0.bytes(&value.to_le_bytes());
     }
 
     fn with_capacity(size: usize) -> Self {
-        let mut data = Vec::with_capacity(size.saturating_add(HEADER_LEN));
-        data.resize(HEADER_LEN, 0);
-        Self(data)
+        Self(alloc_abi::Writer::with_capacity(size))
     }
 }
 
 include!("zip_payload.rs");
+
+fn done(out: Writer) -> Outcome<Writer> {
+    let _: u32 = len32(out.0.len())?;
+    Ok(out)
+}
 
 fn len32(len: usize) -> Outcome<u32> {
     u32::try_from(len).map_err(|_overflow| Failure::request("Result too large"))
@@ -144,7 +134,7 @@ fn len32(len: usize) -> Outcome<u32> {
 
 fn sized_bytes(out: &mut Writer, bytes: &[u8]) -> Outcome<()> {
     out.u32(len32(bytes.len())?);
-    out.0.extend_from_slice(bytes);
+    out.0.bytes(bytes);
     Ok(())
 }
 
@@ -361,7 +351,7 @@ fn csv_output(mut input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
         rows.push(fields);
     }
     input.finish()?;
-    out.0.extend_from_slice(&write_csv_bytes(&rows, format));
+    out.0.bytes(&write_csv_bytes(&rows, format));
     Ok(())
 }
 
@@ -423,7 +413,7 @@ fn xlsx_output(mut input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
         truncated: false,
     })
     .map_err(|err| Failure::request(err.code().as_str()))?;
-    out.0.extend_from_slice(&bytes);
+    out.0.bytes(&bytes);
     Ok(())
 }
 
@@ -431,7 +421,7 @@ fn scan_xml(mut input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
     let limits = xml_limits(&mut input)?;
     let mut scanner = XmlScanner::from_bytes(data(input)?, limits)
         .map_err(|err| Failure::request(err.code().as_str()))?;
-    let offset = out.0.len();
+    let offset = out.0.payload_len();
     let mut count = 0_u32;
     out.u32(0);
     while let Some(event) = scanner
@@ -466,6 +456,7 @@ fn scan_xml(mut input: Cursor<'_>, out: &mut Writer) -> Outcome<()> {
         }
     }
     out.0
+        .payload_mut()
         .get_mut(offset..offset.saturating_add(4))
         .ok_or_else(invalid)?
         .copy_from_slice(&count.to_le_bytes());
@@ -521,24 +512,11 @@ fn parse(operation: u32, request: &[u8]) -> Outcome<Writer> {
             let bytes = open_archive(cursor)?
                 .read_by_name(name)
                 .map_err(|err| Failure::request(err.code().as_str()))?;
-            out.0.extend_from_slice(&bytes);
+            out.0.bytes(&bytes);
         }
         _ => return Err(invalid()),
     }
-    out.done()
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn parsers_alloc(len: usize) -> *mut u8 {
-    Box::into_raw(vec![0_u8; len.max(1)].into_boxed_slice()).cast::<u8>()
-}
-
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn parsers_free(data: *mut u8, len: usize) {
-    if !data.is_null() {
-        // SAFETY: the host returns an owned allocation with its exact published size.
-        drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(data, len.max(1))) });
-    }
+    done(out)
 }
 
 #[unsafe(no_mangle)]
@@ -553,14 +531,14 @@ pub(crate) unsafe extern "C" fn parsers_run(
     // SAFETY: the host keeps this allocation initialized and immutable through the call.
     let request = unsafe { slice::from_raw_parts(data, len) };
     match parse(operation, request) {
-        Ok(out) => out.publish(STATUS_OK),
+        Ok(out) => out.0.publish(STATUS_OK),
         Err(err) => {
             let code = err.0.as_str();
-            let mut out = Writer::with_capacity(code.len().saturating_add(HEADER_LEN));
+            let mut out = Writer::with_capacity(code.len().saturating_add(4));
             if out.text(code).is_err() {
                 return ptr::null_mut();
             }
-            out.publish(STATUS_FAILED)
+            out.0.publish(STATUS_FAILED)
         }
     }
 }

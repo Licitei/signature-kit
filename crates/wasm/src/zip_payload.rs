@@ -8,7 +8,7 @@ fn encode_zip_error(magic: u32, version: u32, code: &str, message: &str) -> Outc
     out.u32(1);
     sized_bytes(&mut out, code.as_bytes())?;
     sized_bytes(&mut out, message.as_bytes())?;
-    out.done()
+    done(out)
 }
 
 fn encode_zip_create(output: &ZipCreateOutput) -> Outcome<Writer> {
@@ -19,7 +19,7 @@ fn encode_zip_create(output: &ZipCreateOutput) -> Outcome<Writer> {
             out.u32(ZIP_CREATE_VERSION);
             out.u32(0);
             sized_bytes(&mut out, bytes)?;
-            out.done()
+            done(out)
         }
         ZipCreateOutput::ZipError(error) => {
             encode_zip_error(
@@ -53,7 +53,7 @@ fn encode_zip_extract(output: &ZipExtractOutput) -> Outcome<Writer> {
                 out.u64(entry.uncompressed_size);
                 sized_bytes(&mut out, &entry.bytes)?;
             }
-            out.done()
+            done(out)
         }
         ZipExtractOutput::ZipError(error) => encode_zip_error(
             ZIP_EXTRACT_MAGIC,

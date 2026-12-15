@@ -626,8 +626,14 @@ describe("Managed Node runtime", () => {
     )(new TextDecoder().decode(await fixture("packages/engine/package.json")));
     expect(manifest.exports["./promise"]).toBeUndefined();
     expect(manifest.exports["./wasm/promise"]).toBeUndefined();
-    expect(manifest.exports["./node"]).toEqual(manifest.exports["./wasm/node"]);
-    expect(manifest.exports["./parsers"]).toEqual(manifest.exports["./wasm/parsers"]);
+    for (const name of ["node", "parsers"]) {
+      expect(manifest.exports["./" + name]).toEqual({
+        types: "./dist/wasm/" + name + ".d.ts",
+        import: "./dist/wasm/" + name + ".js",
+      });
+      expect(manifest.exports["./wasm/" + name]).toBeUndefined();
+    }
+    expect(manifest.exports["./pdf-models"]).toBeUndefined();
     expect(manifest.exports["./events"]).toEqual({
       types: "./dist/events.d.ts",
       import: "./dist/events.js",

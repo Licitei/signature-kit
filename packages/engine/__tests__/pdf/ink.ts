@@ -4,7 +4,7 @@ type Matrix = readonly [number, number, number, number, number, number];
 
 const VERB_COORDS = [2, 2, 6, 0, 4];
 
-const transformBox = ([a, b, c, d, e, f]: Matrix, [x0, y0, x1, y1]: Box<number>): Box<number> => {
+const transformBox = ([a, b, c, d, e, f]: Matrix, [x0, y0, x1, y1]: Box): Box => {
   const corners = [
     [x0, y0],
     [x1, y0],
@@ -16,9 +16,9 @@ const transformBox = ([a, b, c, d, e, f]: Matrix, [x0, y0, x1, y1]: Box<number>)
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 };
 
-const intersect = (left: Box<number>, right: Box<number> | undefined): Box<number> | undefined => {
+const intersect = (left: Box, right: Box | undefined): Box | undefined => {
   if (right === undefined) return left;
-  const box: Box<number> = [
+  const box: Box = [
     Math.max(left[0], right[0]),
     Math.max(left[1], right[1]),
     Math.min(left[2], right[2]),
@@ -27,16 +27,16 @@ const intersect = (left: Box<number>, right: Box<number> | undefined): Box<numbe
   return box[0] < box[2] && box[1] < box[3] ? box : undefined;
 };
 
-const grow = (box: Box<number>, amount: number): Box<number> => [
+const grow = (box: Box, amount: number): Box => [
   box[0] - amount,
   box[1] - amount,
   box[2] + amount,
   box[3] + amount,
 ];
 
-export type InkWalk = { readonly ink: ReadonlyArray<Box<number>>; readonly failed: boolean };
+export type InkWalk = { readonly ink: ReadonlyArray<Box>; readonly failed: boolean };
 
-export const paintedInk = (ops: Uint8Array, page: Box<number>): InkWalk => {
+export const paintedInk = (ops: Uint8Array, page: Box): InkWalk => {
   const view = new DataView(ops.buffer, ops.byteOffset, ops.byteLength);
   let offset = 0;
   let failed = false;
@@ -63,7 +63,7 @@ export const paintedInk = (ops: Uint8Array, page: Box<number>): InkWalk => {
     return at === undefined ? 0 : view.getFloat32(at, true);
   };
   const matrix = (): Matrix => [f32(), f32(), f32(), f32(), f32(), f32()];
-  const pathBounds = (): Box<number> | undefined => {
+  const pathBounds = (): Box | undefined => {
     const verbCount = u32();
     const verbsAt = claim(verbCount);
     const coordCount = u32();
@@ -90,15 +90,15 @@ export const paintedInk = (ops: Uint8Array, page: Box<number>): InkWalk => {
   };
   type State = {
     ctm: Matrix;
-    clip: Box<number> | undefined;
+    clip: Box | undefined;
     visibleFill: boolean;
     lineWidth: number;
   };
   const stack: Array<State> = [];
   let state: State = { ctm: [1, 0, 0, 1, 0, 0], clip: page, visibleFill: true, lineWidth: 1 };
-  let path: Box<number> | undefined;
-  const ink: Array<Box<number>> = [];
-  const paint = (box: Box<number> | undefined) => {
+  let path: Box | undefined;
+  const ink: Array<Box> = [];
+  const paint = (box: Box | undefined) => {
     const clipped = box === undefined ? undefined : intersect(box, state.clip);
     if (clipped !== undefined) ink.push(clipped);
   };

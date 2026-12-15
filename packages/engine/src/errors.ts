@@ -163,42 +163,6 @@ export const signatureKitErrorMessages: Record<SignatureKitErrorLocale, FamilyMe
   "en-US": familyMessages("en-US"),
 };
 
-export class PdfError extends Schema.TaggedError<PdfError, { readonly brand: unique symbol }>()(
-  "PdfError",
-  { code: PdfErrorCode, reason: Schema.optional(Schema.String) },
-) {
-  get message(): string {
-    return this.reason ?? signatureKitErrorMessages["en-US"].PdfError[this.code];
-  }
-}
-
-export class SigningError extends Schema.TaggedError<
-  SigningError,
-  { readonly brand: unique symbol }
->()("SigningError", { code: SigningErrorCode, reason: Schema.optional(Schema.String) }) {
-  get message(): string {
-    return this.reason ?? signatureKitErrorMessages["en-US"].SigningError[this.code];
-  }
-}
-
-export class ParserError extends Schema.TaggedError<
-  ParserError,
-  { readonly brand: unique symbol }
->()("ParserError", { code: ParserErrorCode, reason: Schema.optional(Schema.String) }) {
-  get message(): string {
-    return this.reason ?? signatureKitErrorMessages["en-US"].ParserError[this.code];
-  }
-}
-
-export class RuntimeError extends Schema.TaggedError<
-  RuntimeError,
-  { readonly brand: unique symbol }
->()("RuntimeError", { code: RuntimeErrorCode, reason: Schema.optional(Schema.String) }) {
-  get message(): string {
-    return this.reason ?? signatureKitErrorMessages["en-US"].RuntimeError[this.code];
-  }
-}
-
 const localMember = <Code extends Schema.Literals<ReadonlyArray<LocalErrorCode>>>(code: Code) =>
   Schema.Struct({
     _tag: Schema.Literal("LocalError"),

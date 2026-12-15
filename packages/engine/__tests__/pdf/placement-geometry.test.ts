@@ -1,6 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Arbitrary, Effect, Schema } from "effect";
-import { numbers } from "../../../../tooling/formal/arith.js";
 import {
   PlacementBox,
   PlacementHandle,
@@ -15,9 +14,7 @@ import {
   viewerToPdf,
 } from "../../src/placement.js";
 import { displayListViewport } from "../../src/wasm/display-list.js";
-import { placementModel, quarterTurnOf } from "./placement-model.js";
-
-const exact = placementModel(numbers);
+import { exact, quarterTurnOf } from "./placement-model.js";
 
 const sameBox = (actual: ReadonlyArray<number>, expected: ReadonlyArray<number>) =>
   actual.length === expected.length &&

@@ -35,6 +35,8 @@ const cargo = [
 ].join("\n");
 
 const lib = [
+  "mod alloc_abi;",
+  "",
   '#[cfg(feature = "pdf-abi")]',
   "mod abi;",
   "",
@@ -54,12 +56,20 @@ const lib = [
   "",
 ].join("\n");
 
-const abiRs = [
+const allocRs = [
   "#[unsafe(no_mangle)]",
-  'pub(crate) extern "C" fn pdf_core_alloc(len: usize) -> *mut u8 {',
+  'pub(crate) extern "C" fn sk_alloc(len: usize) -> *mut u8 {',
   "    todo()",
   "}",
   "",
+  "#[unsafe(no_mangle)]",
+  'pub(crate) unsafe extern "C" fn sk_free(data: *mut u8, len: usize) {',
+  "    todo()",
+  "}",
+  "",
+].join("\n");
+
+const abiRs = [
   '#[cfg(feature = "tools")]',
   "/// # Safety",
   "#[unsafe(no_mangle)]",
@@ -96,7 +106,7 @@ const parsersRs = [
 
 const codecsRs = [
   "#[unsafe(no_mangle)]",
-  'pub(crate) extern "C" fn codecs_alloc(len: usize) -> *mut u8 {',
+  'pub(crate) extern "C" fn codecs_encode(len: usize) -> *mut u8 {',
   "    todo()",
   "}",
   "",
@@ -119,7 +129,8 @@ const abiTs = [
   "const optionalWasmFn = <F>(arity: number, identifier: string) => Schema.optional(wasmFn<F>(arity, identifier));",
   "export const PdfSigningExportsSchema = Schema.Struct({",
   "  memory: Schema.instanceOf(WebAssembly.Memory),",
-  '  pdf_core_alloc: wasmFn<Fn1>(1, "pdf_core_alloc"),',
+  '  sk_alloc: wasmFn<Fn1>(1, "sk_alloc"),',
+  '  sk_free: wasmFn<Fn2>(2, "sk_free"),',
   "});",
   "export const PdfCoreExportsSchema = Schema.Struct({",
   "  ...PdfSigningExportsSchema.fields,",
@@ -135,6 +146,8 @@ const runtimeTs = [
   ");",
   "const ComposeExportsSchema = Schema.Struct({",
   "  memory: Schema.instanceOf(WebAssembly.Memory),",
+  '  sk_alloc: wasmFn<Fn1>(1, "sk_alloc"),',
+  '  sk_free: wasmFn<Fn2>(2, "sk_free"),',
   "  pdf_compose_run: Run,",
   "});",
   "",
@@ -143,6 +156,8 @@ const runtimeTs = [
 const parsersTs = [
   "const ParsersExportsSchema = Schema.Struct({",
   "  memory: Schema.instanceOf(WebAssembly.Memory),",
+  '  sk_alloc: wasmFn<Fn1>(1, "sk_alloc"),',
+  '  sk_free: wasmFn<Fn2>(2, "sk_free"),',
   "  parsers_run: Schema.declare(",
   "    (fn): fn is (operation: number, pointer: number, length: number) => number =>",
   '      typeof fn === "function",',
@@ -157,7 +172,9 @@ const codecsTs = [
   ");",
   "const CodecsExportsSchema = Schema.Struct({",
   "  memory: Schema.instanceOf(WebAssembly.Memory),",
-  "  codecs_alloc: Allocate,",
+  '  sk_alloc: wasmFn<Fn1>(1, "sk_alloc"),',
+  '  sk_free: wasmFn<Fn2>(2, "sk_free"),',
+  "  codecs_encode: Allocate,",
   "});",
   "",
 ].join("\n");
@@ -167,6 +184,7 @@ type Files = Record<string, string>;
 const baseFiles: Files = {
   "crates/wasm/Cargo.toml": cargo,
   "crates/wasm/src/lib.rs": lib,
+  "crates/wasm/src/alloc_abi.rs": allocRs,
   "crates/wasm/src/abi.rs": abiRs,
   "crates/wasm/src/compose.rs": composeRs,
   "crates/wasm/src/parsers.rs": parsersRs,
@@ -213,11 +231,11 @@ describe("WASM export lockstep", () => {
 
   it("rejects a stale schema entry the Rust module no longer exports", async () => {
     const root = await writeWorkspace({
-      "crates/wasm/src/codecs.rs": codecsRs.replace("codecs_alloc", "codecs_allocate"),
+      "crates/wasm/src/codecs.rs": codecsRs.replace("codecs_encode", "codecs_decode"),
     });
     expect(messages(root)).toEqual([
-      "codecs_allocate is exported by the codecs (CodecsExportsSchema) module but missing from its TypeScript schema.",
-      "codecs_alloc is declared for the codecs (CodecsExportsSchema) module but Rust does not export it there.",
+      "codecs_decode is exported by the codecs (CodecsExportsSchema) module but missing from its TypeScript schema.",
+      "codecs_encode is declared for the codecs (CodecsExportsSchema) module but Rust does not export it there.",
     ]);
   });
 
@@ -226,8 +244,8 @@ describe("WASM export lockstep", () => {
       "packages/engine/src/wasm/abi.ts": abiTs
         .replace('  pdf_core_zip_create: optionalWasmFn<Fn2>(2, "pdf_core_zip_create"),\n', "")
         .replace(
-          '  pdf_core_alloc: wasmFn<Fn1>(1, "pdf_core_alloc"),\n',
-          '  pdf_core_alloc: wasmFn<Fn1>(1, "pdf_core_alloc"),\n  pdf_core_zip_create: optionalWasmFn<Fn2>(2, "pdf_core_zip_create"),\n',
+          '  sk_alloc: wasmFn<Fn1>(1, "sk_alloc"),\n',
+          '  sk_alloc: wasmFn<Fn1>(1, "sk_alloc"),\n  pdf_core_zip_create: optionalWasmFn<Fn2>(2, "pdf_core_zip_create"),\n',
         ),
     });
     expect(messages(root)).toEqual([

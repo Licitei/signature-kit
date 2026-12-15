@@ -22,9 +22,8 @@ import {
 import { codecsTestLayer } from "../fixtures/codecs.js";
 import { brands, proposal } from "../compose/letterhead-fixtures.js";
 import { paintedInk } from "./ink.js";
-import { placementModel, quarterTurnOf } from "./placement-model.js";
+import { exact, quarterTurnOf } from "./placement-model.js";
 import type { Box } from "./placement-model.js";
-import { numbers } from "../../../../tooling/formal/arith.js";
 
 const wasm = Layer.mergeAll(pdfCoreFileLayer, composeFileLayer, fontLibraryFileLayer).pipe(
   Layer.provide([NodeServices.layer, Digest.layerWebCrypto]),
@@ -53,9 +52,7 @@ const Sample = component({
     ),
 });
 
-const exact = placementModel(numbers);
-
-const area = (left: Box<number>, right: Box<number>) =>
+const area = (left: Box, right: Box) =>
   Math.max(0, Math.min(left[2], right[2]) - Math.max(left[0], right[0])) *
   Math.max(0, Math.min(left[3], right[3]) - Math.max(left[1], right[1]));
 

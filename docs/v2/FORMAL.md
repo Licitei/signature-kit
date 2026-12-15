@@ -1,7 +1,6 @@
 # Formal verification
 
-Run both development-only suites with `bun run test:formal`. The proofs and
-solvers stay outside the published packages and WASM engines.
+Run the Rust proofs with `bun run test:formal`. The proof harnesses stay outside the published packages and WASM engines.
 
 ## Rust
 
@@ -50,24 +49,17 @@ and page body size. The page-join proof allows either caption decision and
 makes no claim about caption recognition or exclusion. The Rust property test
 `page_joins_conserve_blocks_and_skip_floats` exercises the actual caption rule.
 
-## TypeScript and Effect
+## TypeScript conformance
 
-`bun run test:formal:ts` runs `appearance-frame.formal.test.ts`. It checks
-that the appearance box maps to the signature rectangle and stays upright
-at each quarter turn. Each of the eight claims requires satisfiable hypotheses
-and an unsatisfiable negated claim. Four Z3 models supply boxes for the
-Rust signing engine at eight rotations. The test reads the resulting widget
-and appearance stream for both existing and new fields. Unknown results and
-missing witnesses fail the suite.
-
-Z3 reasons about mathematical models over exact reals and integers. Witness
-checks exercise concrete implementations and do not prove IEEE-754 behavior.
-The suites do not cover unbounded PDF graphs, cryptographic primitives or
-browser and worker lifecycles.
+`bun run test:formal:ts` runs the same `appearance-frame.test.ts` as the unit suite.
+It checks the affine basis and the exact mapping from the appearance bounding box
+to the widget rectangle over eight rotations and four rectangle orientations.
+It reads the actual widgets and form streams from Rust for existing fields and
+new vector appearances. These checks cover a finite set of inputs.
 
 ## Other checks
 
-`bun run test:unit` covers the solver's failure behavior, schema contracts,
+`bun run test:unit` covers schema contracts,
 binary decoding, 4,000 generated placement samples including user-unit scaling,
 the planner for up to six signers, and letterhead layouts. All 51 design and brand
 combinations are checked for zero collisions between text and artwork.

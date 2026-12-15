@@ -37,8 +37,8 @@ const Release = Schema.declare(
 );
 const CodecsExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
-  codecs_alloc: Allocate,
-  codecs_free: Release,
+  sk_alloc: Allocate,
+  sk_free: Release,
   codecs_wipe: Release,
   codecs_pkcs12_open: Entry,
   codecs_x509: Entry,
@@ -54,10 +54,7 @@ const CodecsExportsSchema = Schema.Struct({
   codecs_ocsp_request: Entry,
 });
 type CodecsExports = typeof CodecsExportsSchema.Type;
-type CodecEntry = Exclude<
-  keyof CodecsExports,
-  "memory" | "codecs_alloc" | "codecs_free" | "codecs_wipe"
->;
+type CodecEntry = Exclude<keyof CodecsExports, "memory" | "sk_alloc" | "sk_free" | "codecs_wipe">;
 
 type Field =
   | { readonly kind: "bytes"; readonly value: Uint8Array }
@@ -196,8 +193,8 @@ const instantiate = (module: WebAssembly.Module) =>
 
 const run = (exports: CodecsExports, entry: CodecEntry, request: Uint8Array, secret: boolean) =>
   Effect.suspend(() => {
-    const release = secret ? exports.codecs_wipe : exports.codecs_free;
-    const input = exports.codecs_alloc(request.byteLength) >>> 0;
+    const release = secret ? exports.codecs_wipe : exports.sk_free;
+    const input = exports.sk_alloc(request.byteLength) >>> 0;
     if (input === 0) return Effect.die("The codecs module could not allocate the request.");
     new Uint8Array(exports.memory.buffer, input, request.byteLength).set(request);
     if (secret) request.fill(0);

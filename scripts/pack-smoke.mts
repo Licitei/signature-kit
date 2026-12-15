@@ -73,7 +73,7 @@ import { codecsLayer } from "@signature-kit/engine/wasm/codecs";
 import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
 import { signIcpBrasilPdf } from "@signature-kit/engine/icp-brasil";
 import { openA1RawSigner } from "@signature-kit/engine/a1-raw";
-import { Parsers, parsersBytesLayer } from "@signature-kit/engine/wasm/parsers";
+import { Parsers, parsersBytesLayer } from "@signature-kit/engine/parsers";
 import { pdfCoreLayer } from "@signature-kit/engine/wasm/pdf-core";
 
 const wasm = new URL(import.meta.resolve("@signature-kit/engine/signature-kit.wasm"));
@@ -179,7 +179,7 @@ const core = await runtime.runPromise(Effect.service(PdfCore));
 assert.equal(pdfHeader(await runtime.runPromise(core.decryptPdf(markdown, Redacted.make("")))), "%PDF-");
 await assert.rejects(runtime.runPromise(core.decryptPdf(new Uint8Array([1, 2, 3]), Redacted.make(""))), isSignatureKitError);
 assert.equal(root.formatSignatureKitError, formatSignatureKitError);
-assert.equal(root.formatSignatureKitError(new root.RuntimeError({ code: "workerTimeout" }), "en-US"), "The local worker exceeded the operation deadline.");
+assert.equal(root.formatSignatureKitError(new root.LocalError({ code: "workerTimeout" }), "en-US"), "The local worker exceeded the operation deadline.");
 assert.equal(pdfHeader(await runtime.runPromise(root.composeDocument(root.Document(root.Page([root.Text("Raiz")]))))), "%PDF-");
 assert.ok(root.LocalRpcs.requests.has("PdfComposeDocument") && root.ToolsRpcs.requests.has("ParserParseCsv"));
 assert.ok(root.LETTERHEAD_CATALOG.length > 0 && root.STAMP_CATALOG.length > 0);

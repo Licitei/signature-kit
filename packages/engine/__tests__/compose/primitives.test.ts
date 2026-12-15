@@ -15,7 +15,6 @@ import {
 } from "../../dist/compose.js";
 import type { ComposeNode, SignatureBlockProps } from "../../dist/compose.js";
 import { SignatureBlock as SignatureBlockView } from "../../dist/pdf-blocks.js";
-import { Facts as FactsView } from "../../dist/pdf-models.js";
 import { nodeEngineLayer } from "../../dist/wasm/node.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
 import { Effect, ManagedRuntime } from "effect";
@@ -247,7 +246,9 @@ describe("document blocks", () => {
       "Órgão  Secretaria|Validade  60 dias|a partir da entrega|Entrega  30 dias",
     ]);
     const viewed = await runtime.runPromise(
-      renderView((h) => h.document(h.page.children(FactsView(h, facts, 3)))),
+      renderView((h) =>
+        h.document(h.page.children(h.fragment.nodes([Facts(facts, { columns: 3 })]))),
+      ),
     );
     expect(viewed.pages[0]?.body).toMatchObject({ children: [Facts(facts, { columns: 3 })] });
     const [page = ""] = await pageText([stacked, inline]);
