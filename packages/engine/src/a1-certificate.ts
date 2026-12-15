@@ -47,28 +47,35 @@ export type A1SigningKey = Signature.PrivateKey<
   Signature.RsaPkcs1v15 | Signature.Ecdsa<"P-256"> | Signature.Ecdsa<"P-384">
 >;
 
-export const parseA1Pkcs12 = (
+export const openA1Pkcs12 = <A, E, R>(
   bytes: Uint8Array<ArrayBuffer>,
   password: Redacted.Redacted<string>,
   codecs: CodecsService,
-) =>
-  parsePkcs12(bytes, password, codecs).pipe(
-    Effect.withTracerEnabled(false),
-    Effect.ensuring(Effect.sync(() => bytes.fill(0))),
-    Effect.mapError((error) =>
-      error._tag === "PdfCoreError"
-        ? new LocalError({ code: "operationUnavailable", pdfCode: error.code })
-        : new LocalError({
-            code:
-              error.code === CryptoErrorCodeValue.wrongPassword
-                ? "wrongPassword"
-                : error.code === CryptoErrorCodeValue.unavailableContext
-                  ? "operationUnavailable"
-                  : "invalidPkcs12",
-          }),
+  use: (opened: Effect.Success<ReturnType<typeof parsePkcs12>>) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | LocalError, R> =>
+  Effect.uninterruptibleMask((restore) =>
+    restore(codecs.module).pipe(
+      Effect.andThen(parsePkcs12(bytes, password, codecs)),
+      Effect.withTracerEnabled(false),
+      Effect.ensuring(Effect.sync(() => bytes.fill(0))),
+      Effect.mapError((error) =>
+        error._tag === "PdfCoreError"
+          ? new LocalError({ code: "operationUnavailable", pdfCode: error.code })
+          : new LocalError({
+              code:
+                error.code === CryptoErrorCodeValue.wrongPassword
+                  ? "wrongPassword"
+                  : error.code === CryptoErrorCodeValue.unavailableContext
+                    ? "operationUnavailable"
+                    : "invalidPkcs12",
+            }),
+      ),
+      Effect.tap(({ chain }) => Effect.annotateCurrentSpan("certificateCount", chain.length + 1)),
+      Effect.withSpan("local.a1.parsePkcs12"),
+      Effect.flatMap((opened) =>
+        restore(use(opened)).pipe(Effect.ensuring(Effect.sync(() => opened.privateKey.fill(0)))),
+      ),
     ),
-    Effect.tap(({ chain }) => Effect.annotateCurrentSpan("certificateCount", chain.length + 1)),
-    Effect.withSpan("local.a1.parsePkcs12"),
   );
 
 const a1KeyKind = (certificate: CodecCertificate): Effect.Effect<A1KeyKind, LocalError> => {

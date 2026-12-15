@@ -632,3 +632,37 @@ it.effect(
       expect(verifiedHole.signatures[0]?.integrity).toBe("invalid");
     }).pipe(Effect.provide(layer)),
 );
+
+it.effect("reports a signature with an unsupported digest algorithm as unsupported", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(trustAt.getTime());
+    const documents = yield* Documents;
+    const pdf = yield* PdfSignatures;
+    const verification = yield* PdfVerification;
+    const a1 = yield* A1Sessions;
+    const draft = yield* documents.open(yield* cosignFixture("contract.pdf"));
+    const sent = yield* pdf.addFields(draft, signatories);
+    const session = yield* a1.open({
+      pfx: Redacted.make(yield* cosignFixture("ecpf.p12")),
+      password: Redacted.make("changeit"),
+    });
+    const prepared = yield* pdf.prepare(sent, existingField(session, "Contratante"));
+    const signed = (yield* pdf.confirm(prepared.preparationId)).signedRevision;
+    const bytes = yield* documents.export(signed.handle);
+    const text = new TextDecoder("latin1").decode(bytes);
+    const holeStart = text.lastIndexOf("/Contents <") + "/Contents <".length;
+    const holeEnd = text.indexOf(">", holeStart);
+    const sha256 = /0609608648016503040201/gi;
+    const hole = text.slice(holeStart, holeEnd);
+    expect(hole.match(sha256)?.length).toBeGreaterThan(0);
+    const patched = bytes.slice();
+    patched.set(
+      new TextEncoder().encode(hole.replace(sha256, "0609608648016503040204")),
+      holeStart,
+    );
+    const original = yield* verification.verify(signed);
+    expect(original.signatures[0]?.integrity).toBe("valid");
+    const report = yield* verification.verify(yield* documents.open(patched));
+    expect(report.signatures[0]?.integrity).toBe("unsupported");
+  }).pipe(Effect.provide(layer)),
+);

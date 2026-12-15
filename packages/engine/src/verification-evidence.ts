@@ -68,12 +68,28 @@ export const pdfDocumentFaultCodes: ReadonlySet<PdfCoreErrorCode> = new Set([
   PdfCoreErrorCodeValue.incompleteRevision,
 ]);
 
+const technicalFailure = (error: CmsError | PdfCoreError) =>
+  new LocalError({
+    code: "pdfReadFailed",
+    ...(error._tag === "CmsError" ? { cmsCode: error.code } : { pdfCode: error.code }),
+  });
+
+const unverifiedSignature = <A extends PdfSignatureVerification>(
+  covered: A,
+  error: CmsError | PdfCoreError,
+) =>
+  error._tag === "CmsError" && error.code === CmsErrorCodeValue.unsupportedAlgorithm
+    ? Effect.succeed({ ...covered, integrity: "unsupported" as const })
+    : error._tag === "PdfCoreError" || error.code === CmsErrorCodeValue.verifyError
+      ? Effect.fail(technicalFailure(error))
+      : Effect.succeed(covered);
+
 export const contentEvidence = <A, E>(effect: Effect.Effect<A, E>) =>
   effect.pipe(
     Effect.asSome,
     Effect.catch((error) =>
       Schema.is(PdfCoreError)(error) && !pdfDocumentFaultCodes.has(error.code)
-        ? Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: error.code }))
+        ? Effect.fail(technicalFailure(error))
         : Effect.succeedNone,
     ),
   );
@@ -364,15 +380,11 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
   const tsaTrust = options.tsaTrust ?? [];
   const roots = (options.trust?.length ?? 0) > 0 ? options.trust : undefined;
   yield* Effect.annotateCurrentSpan("byteLength", byteLength);
-  const report = yield* signing
-    .signatures("verification")
-    .pipe(Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })));
+  const report = yield* signing.signatures("verification").pipe(Effect.mapError(technicalFailure));
   if (report.failure !== undefined && report.failure !== "invalidByteRange") {
     return yield* new LocalError({ code: "pdfReadFailed" });
   }
-  const fields = yield* signing.fields.pipe(
-    Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-  );
+  const fields = yield* signing.fields.pipe(Effect.mapError(technicalFailure));
   const dss = yield* contentEvidence(signing.validationData);
   const embeddedData = Option.getOrUndefined(dss);
   const validationData =
@@ -431,11 +443,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
             tsaTrust,
             at,
             services,
-          ).pipe(
-            Effect.catchTag("PdfCoreError", ({ code }) =>
-              Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-            ),
-          ),
+          ).pipe(Effect.mapError(technicalFailure)),
         };
       }),
   );
@@ -564,24 +572,16 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
         let reusedTrusted = roots !== undefined;
         let verifiedValue: Effect.Success<ReturnType<typeof verifyDetachedSignedDataEvidence>>;
         if (Result.isFailure(primaryAttempt)) {
-          if (primaryAttempt.failure._tag === "PdfCoreError") {
-            return yield* new LocalError({
-              code: "pdfReadFailed",
-              pdfCode: primaryAttempt.failure.code,
-            });
-          }
-          if (roots === undefined) return covered;
+          if (roots === undefined || primaryAttempt.failure._tag === "PdfCoreError")
+            return yield* unverifiedSignature(covered, primaryAttempt.failure);
           firstTrustError = primaryAttempt.failure.code;
           reusedTrusted = false;
           const fallback = yield* verifyDetachedSignedDataEvidence(cms, content, services).pipe(
-            Effect.asSome,
-            Effect.catchTag("PdfCoreError", ({ code }) =>
-              Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-            ),
-            Effect.catchTag("CmsError", () => Effect.succeedNone),
+            Effect.result,
           );
-          if (Option.isNone(fallback)) return covered;
-          verifiedValue = fallback.value;
+          if (Result.isFailure(fallback))
+            return yield* unverifiedSignature(covered, fallback.failure);
+          verifiedValue = fallback.success;
         } else {
           verifiedValue = primaryAttempt.success;
         }
@@ -596,11 +596,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
                 tsaTrust,
                 at,
                 services,
-              ).pipe(
-                Effect.catchTag("PdfCoreError", ({ code }) =>
-                  Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-                ),
-              )
+              ).pipe(Effect.mapError(technicalFailure))
             : ({ kind: "absent" } as const);
         const effectiveTime: PdfSignatureVerification["evaluationTime"] =
           timestampEvidence.kind === "verified"
@@ -616,9 +612,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
                   holderKind: certificate.holderKind,
                   brazilian: { cpf: certificate.cpf, cnpj: certificate.cnpj },
                 })),
-                Effect.catchTag("PdfCoreError", ({ code }) =>
-                  Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-                ),
+                Effect.catchTag("PdfCoreError", (error) => Effect.fail(technicalFailure(error))),
                 Effect.result,
               );
         const signer =
@@ -656,10 +650,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           Result.isFailure(trustedResult) &&
           trustedResult.failure._tag === "PdfCoreError"
         ) {
-          return yield* new LocalError({
-            code: "pdfReadFailed",
-            pdfCode: trustedResult.failure.code,
-          });
+          return yield* technicalFailure(trustedResult.failure);
         }
         const trusted =
           roots === undefined || !result.valid
@@ -691,9 +682,7 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
           trustedPath,
           effectiveTime.at,
           services,
-        ).pipe(
-          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-        );
+        ).pipe(Effect.mapError(technicalFailure));
         const validationDataEnd = Math.max(
           revisionEnd,
           ...changes.value.changes
@@ -794,7 +783,7 @@ export const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* 
         Effect.catch((error) =>
           error.code === PdfCoreErrorCodeValue.incompleteRevision
             ? Effect.succeedNone
-            : Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: error.code })),
+            : Effect.fail(technicalFailure(error)),
         ),
       )
     : Option.none();

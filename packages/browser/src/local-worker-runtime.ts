@@ -29,6 +29,9 @@ import {
 import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
 import type { SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
 
+const wipePfx = (pfx: Redacted.Redacted<Uint8Array>) =>
+  Effect.sync(() => Redacted.value(pfx).fill(0));
+
 const signingHandlersLayer = (
   capabilities: ReadonlyArray<ToolMethod>,
   options: LocalWorkerOptions,
@@ -71,12 +74,12 @@ const signingHandlersLayer = (
         DocumentsDigest: ({ revision }) => documents.digest(revision),
         DocumentsRelease: ({ handle }) => documents.release(handle),
         PdfInspect: ({ handle }) => pdf.inspect(handle),
-        A1Open: a1.open,
+        A1Open: (request) => a1.open(request).pipe(Effect.ensuring(wipePfx(request.pfx))),
         A1Read: ({ pfx, password, validateValidity }) =>
           Effect.map(
             readA1Certificate({ pfx: Redacted.value(pfx), password, validateValidity }),
             ({ profile }) => a1Details(profile),
-          ),
+          ).pipe(Effect.ensuring(wipePfx(pfx))),
         A1Close: ({ generation }) => a1.close(generation),
         A1Details: ({ session }) => a1.details(session),
         PdfSignatureFields: ({ revision }) => signatures.fields(revision),

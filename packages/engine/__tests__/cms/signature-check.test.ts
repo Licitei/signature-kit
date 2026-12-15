@@ -183,6 +183,18 @@ layer(Layer.mergeAll(webCryptoLayer, codecsTestLayer), { excludeTestServices: tr
         });
         expect(forged.chainValid).toBe(false);
 
+        const sha224 = Buffer.from(
+          Buffer.from(cms)
+            .toString("hex")
+            .replaceAll("0609608648016503040201", "0609608648016503040204"),
+          "hex",
+        );
+        expect(sha224.equals(Buffer.from(cms))).toBe(false);
+        const unsupported = yield* Effect.flip(
+          verifyDetachedSignedData({ cms: new Uint8Array(sha224), content }),
+        );
+        expect(unsupported).toMatchObject({ _tag: "CmsError", code: "cms.UNSUPPORTED_ALGORITHM" });
+
         const unusable = yield* Effect.result(
           verifyDetachedSignedData({ cms, content, trustedRoots: [offCurve(root)] }),
         );

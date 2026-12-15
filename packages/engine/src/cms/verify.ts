@@ -91,7 +91,14 @@ const signatureOutcome = Effect.fnUntraced(function* (
   }
   const expected = signer.messageDigest;
   const hash = signer.digest;
-  if (expected === undefined || hash === undefined) return "digestMismatch";
+  if (expected === undefined) return "digestMismatch";
+  if (hash === undefined) {
+    return yield* new CmsError({
+      code: CmsErrorCodeValue.unsupportedAlgorithm,
+      reason: "The CMS message digest algorithm is not supported.",
+      operation: CmsOperationValue.verify,
+    });
+  }
   const actual = yield* contentDigest(digest, hash, content, detached);
   if (!bytesEqual(actual, expected)) return "digestMismatch";
   return (yield* verifyCheck(signature, check)) ? "valid" : "signatureMismatch";

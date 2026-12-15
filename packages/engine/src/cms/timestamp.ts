@@ -1,4 +1,4 @@
-import { Clock, Effect, Option, Schema } from "effect";
+import { Clock, Effect, Option, Result, Schema } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
 import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
@@ -74,8 +74,16 @@ const validateTimestampToken = Effect.fnUntraced(function* (
   }
   const verify = (check: SignatureCheck) =>
     verifySignatureCheck(signature, check).pipe(
-      Effect.mapError((error) =>
-        timestampError(`TSA timestamp token signature could not be verified: ${error.message}`),
+      Effect.mapError(
+        (error) =>
+          new CmsError({
+            code:
+              error.reason._tag === "Unsupported"
+                ? CmsErrorCodeValue.unsupportedAlgorithm
+                : CmsErrorCodeValue.verifyError,
+            reason: `TSA timestamp token signature could not be verified: ${error.message}`,
+            operation: CmsOperationValue.timestamp,
+          }),
       ),
     );
   const check = signer.check;
@@ -141,18 +149,23 @@ export const readTimestamp = Effect.fn(function* (
 ) {
   if (tokens.length === 0) return { kind: "absent" } as const;
   if (roots.length === 0) return { kind: "unverified", reason: "tsaTrustMissing" } as const;
-  const times = yield* Effect.forEach(tokens, (token) =>
-    verifyTimestampTokenImprint(token, hash, roots, at, services).pipe(
-      Effect.asSome,
-      Effect.catchTag("CmsError", () => Effect.succeedNone),
-    ),
+  const attempts = yield* Effect.forEach(tokens, (token) =>
+    verifyTimestampTokenImprint(token, hash, roots, at, services).pipe(Effect.result),
   );
-  const first = times
-    .flatMap(Option.toArray)
+  const first = attempts
+    .flatMap((attempt) => (Result.isSuccess(attempt) ? [attempt.success] : []))
     .sort((a, b) => a.genTime.getTime() - b.genTime.getTime())[0];
-  return first === undefined
-    ? ({ kind: "unverified", reason: "invalidToken" } as const)
-    : ({ kind: "verified", ...first } as const);
+  if (first !== undefined) return { kind: "verified", ...first } as const;
+  const technical = attempts.flatMap((attempt) =>
+    Result.isFailure(attempt) &&
+    (attempt.failure._tag === "PdfCoreError" ||
+      attempt.failure.code === CmsErrorCodeValue.verifyError ||
+      attempt.failure.code === CmsErrorCodeValue.unsupportedAlgorithm)
+      ? [attempt.failure]
+      : [],
+  )[0];
+  if (technical !== undefined) return yield* technical;
+  return { kind: "unverified", reason: "invalidToken" } as const;
 });
 
 export const makeTimestampRequester = Effect.gen(function* () {
