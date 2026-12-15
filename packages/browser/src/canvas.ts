@@ -825,7 +825,7 @@ class ImageCacheKey implements Equal.Equal {
   ) {}
 
   [Equal.symbol](other: Equal.Equal): boolean {
-    return other instanceof ImageCacheKey && other.id === this.id;
+    return "id" in other && other.id === this.id;
   }
 
   [Hash.symbol](): number {
@@ -843,13 +843,18 @@ type ImageCacheState = {
   readonly evictions: number;
 };
 
-const imageCacheLookups = Metric.counter("signatureKit.canvas.imageCache.lookups", {
+const CanvasMetricNameValue = {
+  imageCacheLookups: "signature_kit.canvas.image_cache.lookups",
+  imageCacheEvictions: "signature_kit.canvas.image_cache.evictions",
+} as const;
+
+const imageCacheLookups = Metric.counter(CanvasMetricNameValue.imageCacheLookups, {
   description: "Display-list image cache lookups by result",
   incremental: true,
 });
 const imageCacheHits = Metric.withAttributes(imageCacheLookups, { result: "hit" });
 const imageCacheMisses = Metric.withAttributes(imageCacheLookups, { result: "miss" });
-const imageCacheEvictions = Metric.counter("signatureKit.canvas.imageCache.evictions", {
+const imageCacheEvictions = Metric.counter(CanvasMetricNameValue.imageCacheEvictions, {
   description: "Display-list image cache entries evicted by the entry or byte budget",
   incremental: true,
 });
