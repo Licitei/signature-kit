@@ -55,6 +55,7 @@ import {
   compileWasmResponse,
   fileWasmModule,
   wasmInstanceRef,
+  wasmModulesLayer,
   withWasmInstance,
 } from "./instance.js";
 import { inputDataView, inputLength, inputView } from "./input.js";
@@ -713,7 +714,7 @@ export const parsersFileLayer = parsersLayer(
     const path = yield* Path.Path;
     return yield* fileWasmModule(fileSystem, path, wasm, loadFailed);
   }),
-);
+).pipe(Layer.provide(wasmModulesLayer));
 export const parsersBrowserLayer = parsersLayer(
   Effect.tryPromise({
     try: async (signal) => {

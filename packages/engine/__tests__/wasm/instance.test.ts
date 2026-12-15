@@ -140,9 +140,10 @@ describe("WebAssembly instance lifecycle", () => {
       expect(yield* load).toBe(first);
       const shared = Effect.gen(function* () {
         const { module } = yield* Codecs;
-        return yield* module;
+        return [yield* module, yield* module] as const;
       }).pipe(Effect.provide(codecsFileLayer.pipe(Layer.provide(nodeFileSystemLayer))));
-      expect(yield* shared).toBe(yield* shared);
+      const [warm, again] = yield* shared;
+      expect(again).toBe(warm);
     }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, wasmModulesLayer])),
   );
 
@@ -180,8 +181,8 @@ describe("WebAssembly instance lifecycle", () => {
         return yield* fileWasmModule(nodeFileSystem, nodePath, url, (stage) => stage);
       }).pipe(Effect.provide(nodeFileSystemLayer));
       expect(viaNode).not.toBe(viaServices);
-      expect(exportNames(viaServices)).toContain("codecs_alloc");
-      expect(exportNames(viaNode)).not.toContain("codecs_alloc");
+      expect(exportNames(viaServices)).toContain("codecs_pkcs12_open");
+      expect(exportNames(viaNode)).not.toContain("codecs_pkcs12_open");
       expect(yield* fileWasmModule(fileSystem, path, url, (stage) => stage)).toBe(viaServices);
     }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, wasmModulesLayer])),
   );
@@ -194,9 +195,11 @@ describe("WebAssembly instance lifecycle", () => {
       const server = yield* localHttpServer(async (request) =>
         request.pathname === "/broken.wasm"
           ? { status: 200, headers: { "content-type": "application/wasm" }, body: "not wasm" }
-          : available
-            ? { status: 200, headers: { "content-type": "application/wasm" }, body: wasm }
-            : { status: 503, body: "unavailable" },
+          : request.pathname === "/mixed.wasm"
+            ? { status: 200, headers: { "content-type": "Application/Wasm" }, body: wasm }
+            : available
+              ? { status: 200, headers: { "content-type": "application/wasm" }, body: wasm }
+              : { status: 503, body: "unavailable" },
       );
       const url = new URL("/codecs.wasm", server.baseUrl);
       const load = fetchWasmModule(url, (stage) => stage);
@@ -212,6 +215,8 @@ describe("WebAssembly instance lifecycle", () => {
       expect(
         yield* Effect.flip(fetchWasmModule(new URL("/broken.wasm", server.baseUrl), (s) => s)),
       ).toBe("compile");
+      const mixed = yield* fetchWasmModule(new URL("/mixed.wasm", server.baseUrl), (s) => s);
+      expect(exportNames(mixed)).toContain("codecs_pkcs12_open");
     }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, wasmModulesLayer])),
   );
 
@@ -240,7 +245,7 @@ describe("WebAssembly instance lifecycle", () => {
       yield* Fiber.interrupt(pending);
       yield* Effect.promise(() => closed.promise).pipe(Effect.timeout("5 seconds"));
       stalls = false;
-      expect(exportNames(yield* load)).toContain("codecs_alloc");
+      expect(exportNames(yield* load)).toContain("codecs_pkcs12_open");
       expect(server.requests).toHaveLength(2);
     }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, wasmModulesLayer])),
   );

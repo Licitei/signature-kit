@@ -32,7 +32,7 @@ const releaseBody = (response: Response) => {
 
 const streamsWasm = (response: Response) =>
   typeof WebAssembly.compileStreaming === "function" &&
-  response.headers.get("content-type")?.trim().toLowerCase() === "application/wasm";
+  response.headers.get("content-type") === "application/wasm";
 
 export const compileWasmResponse = (
   response: Response,
@@ -129,48 +129,25 @@ const makeWasmModules = Effect.gen(function* () {
   } satisfies WasmModulesService;
 });
 
-const processCache = Deferred.makeUnsafe<WasmModulesService>();
-
-const processReady = Effect.suspend(() =>
-  Deferred.isDoneUnsafe(processCache)
-    ? Deferred.await(processCache)
-    : makeWasmModules.pipe(
-        Effect.flatMap((modules) => Deferred.succeed(processCache, modules)),
-        Effect.andThen(Deferred.await(processCache)),
-      ),
-);
-
-const processWasmModules: WasmModulesService = {
-  file: (fileSystem, path, url) =>
-    Effect.flatMap(processReady, (modules) => modules.file(fileSystem, path, url)),
-  fetch: (url) => Effect.flatMap(processReady, (modules) => modules.fetch(url)),
-};
-
 export class WasmModules extends Context.Service<WasmModules, WasmModulesService>()(
   "@signature-kit/engine/WasmModules",
 ) {}
 
 export const wasmModulesLayer = Layer.effect(WasmModules, makeWasmModules);
 
-const wasmModules = Effect.map(Effect.serviceOption(WasmModules), (modules) =>
-  Option.getOrElse(modules, () => processWasmModules),
-);
-
 export const fileWasmModule = <E>(
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   url: URL,
   failure: (stage: WasmFileStage) => E,
-): Effect.Effect<WebAssembly.Module, E> =>
-  Effect.flatMap(wasmModules, (modules) => modules.file(fileSystem, path, url)).pipe(
-    Effect.mapError(failure),
-  );
+): Effect.Effect<WebAssembly.Module, E, WasmModules> =>
+  WasmModules.use((modules) => modules.file(fileSystem, path, url)).pipe(Effect.mapError(failure));
 
 export const fetchWasmModule = <E>(
   url: URL,
   failure: (stage: WasmFetchStage) => E,
-): Effect.Effect<WebAssembly.Module, E> =>
-  Effect.flatMap(wasmModules, (modules) => modules.fetch(url)).pipe(Effect.mapError(failure));
+): Effect.Effect<WebAssembly.Module, E, WasmModules> =>
+  WasmModules.use((modules) => modules.fetch(url)).pipe(Effect.mapError(failure));
 
 export const wasmInstanceRef = <A, E, R>(
   acquire: Effect.Effect<A, E, R>,
