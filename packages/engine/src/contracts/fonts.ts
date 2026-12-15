@@ -10,7 +10,7 @@ export const FontFamilyName = Schema.NonEmptyString.check(Schema.isMaxLength(128
 export type FontFamilyName = typeof FontFamilyName.Type;
 
 export const FontFace = Schema.Struct({
-  family: Schema.Union([FontFamily, ScriptFamily]),
+  family: FontFamilyName,
   weight: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 900 })),
   style: Schema.Literals(["normal", "italic"]),
 });

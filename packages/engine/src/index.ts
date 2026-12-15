@@ -2,6 +2,7 @@ export * from "./errors.js";
 export * from "./contracts/signing.js";
 export * from "./contracts/rpc.js";
 export * from "./compose.js";
+export { FontLibrary, extendFontLibrary, withRegisteredFonts } from "./fonts.js";
 export * from "./pdf-ui.js";
 export * from "./letterheads.js";
 export * from "./pdf-letterheads.js";

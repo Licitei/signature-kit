@@ -1,4 +1,4 @@
-import { Cache, Context, Duration, Effect, Exit } from "effect";
+import { Cache, Context, Duration, Effect, Exit, Layer } from "effect";
 import type {
   ComposeDocument,
   ComposeFont,
@@ -23,6 +23,42 @@ export class FontLibrary extends Context.Service<
     readonly load: (face: FontFace) => Effect.Effect<ComposeFont, ComposeError>;
   }
 >()("@signature-kit/engine/FontLibrary") {}
+
+const faceKey = ({ family, weight, style }: FontFace) => `${family}/${style}/${weight}`;
+
+export const extendFontLibrary = (
+  base: FontLibrary["Service"],
+  extra: ReadonlyArray<ComposeFont>,
+): FontLibrary["Service"] => {
+  if (extra.length === 0) return base;
+  const overrides = new Map<string, ComposeFont>();
+  for (const font of extra) {
+    overrides.set(faceKey({ family: font.family, weight: font.weight, style: font.style }), font);
+  }
+  const merged = new Map<string, FontFace>();
+  for (const face of base.faces) merged.set(faceKey(face), face);
+  for (const [key, font] of overrides) {
+    merged.set(key, { family: font.family, weight: font.weight, style: font.style });
+  }
+  return FontLibrary.of({
+    faces: Array.from(merged.values()),
+    load: (face) => {
+      const custom = overrides.get(faceKey(face));
+      return custom !== undefined ? Effect.succeed(custom) : base.load(face);
+    },
+  });
+};
+
+export const withRegisteredFonts = (
+  fonts: ReadonlyArray<ComposeFont>,
+): Layer.Layer<FontLibrary, never, FontLibrary> =>
+  Layer.effect(
+    FontLibrary,
+    Effect.gen(function* () {
+      const base = yield* FontLibrary;
+      return extendFontLibrary(base, fonts);
+    }),
+  );
 
 type Wanted = {
   readonly family: string;
