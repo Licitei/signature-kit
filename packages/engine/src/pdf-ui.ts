@@ -929,11 +929,27 @@ const QueryEntry = Schema.Union([
 const QueryState = Schema.Record(Schema.String, Schema.Array(QueryEntry));
 const decodeQueryState = Schema.decodeUnknownOption(QueryState);
 
+const structuralPath = (path: string): string => {
+  let out = "";
+  let at = 0;
+  while (at < path.length) {
+    const open = path.indexOf("[", at);
+    if (open === -1) return out + path.slice(at);
+    out += path.slice(at, open + 1);
+    const close = path.indexOf("]/", open + 1);
+    if (close === -1) return `${out}]`;
+    out += "]";
+    at = close + 1;
+  }
+  return out;
+};
+
 const unsettledPath = (state: Renderer.State): string | undefined => {
   const deferred = state["~deferred"];
-  if (isDeferredPaths(deferred) && deferred[0] !== undefined) return deferred[0];
+  if (isDeferredPaths(deferred) && deferred[0] !== undefined) return structuralPath(deferred[0]);
   const statuses = state["~status"];
-  return isLayerStatuses(statuses) ? Object.keys(statuses)[0] : undefined;
+  const path = isLayerStatuses(statuses) ? Object.keys(statuses)[0] : undefined;
+  return path === undefined ? undefined : structuralPath(path);
 };
 
 const failedQuery = (state: Renderer.State): string | undefined => {
@@ -942,8 +958,8 @@ const failedQuery = (state: Renderer.State): string | undefined => {
   const decoded = decodeQueryState(queries);
   if (Option.isNone(decoded)) return "~query";
   for (const [query, entries] of Object.entries(decoded.value)) {
-    const failed = entries.find((entry) => entry[1] === 1);
-    if (failed !== undefined) return `${query}(${failed[0]})`;
+    const failed = entries.findIndex((entry) => entry[1] === 1);
+    if (failed !== -1) return `${query} entry ${failed}`;
   }
   return undefined;
 };
@@ -978,7 +994,7 @@ export const renderDocument = Effect.fn("renderDocument")(function* <
   if (failure !== undefined) {
     return yield* new ComposeError({
       code: "invalidDocument",
-      reason: `The document view failed at ${failure.path} in ${failure.in}`,
+      reason: `The document view failed at ${structuralPath(failure.path)} in ${failure.in}`,
     });
   }
   const query = failedQuery(rendered.state);
