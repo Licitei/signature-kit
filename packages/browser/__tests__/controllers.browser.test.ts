@@ -3,7 +3,12 @@ import { userEvent } from "vitest/browser";
 import { Effect, ManagedRuntime, Redacted, Stream } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { stampConfig } from "@signature-kit/engine/stamp";
-import { pageSize, toVisible, type PlacementPage } from "@signature-kit/engine/placement";
+import {
+  fromVisible,
+  pageSize,
+  toVisible,
+  type PlacementPage,
+} from "@signature-kit/engine/placement";
 import { displayListViewport } from "@signature-kit/engine/rpc";
 import { signatureFieldsFor } from "@signature-kit/engine/signature-placement";
 import {
@@ -476,8 +481,12 @@ it.for([
     const [left, top, right, bottom] = drawn();
     expect((left + right) / 2).toBeCloseTo(50, 0);
     expect((top + bottom) / 2).toBeCloseTo(60, 0);
-    const field = controller.toVisibleRect();
-    expect(field).toEqual(toVisibleRect(controller.getState(), page));
+    const field = toVisibleRect(controller.getState(), page);
+    expect(controller.toVisibleRect()).toEqual(field);
+    const exported = createPageTransform(viewport).pdfToCanvas(
+      PdfRect(fromVisible(page, [field.x, field.y, field.x + field.width, field.y + field.height])),
+    );
+    for (const [index, value] of drawn().entries()) expect(exported[index]).toBeCloseTo(value, 0);
     const [x0, y0, x1, y1] = toVisible(page, controller.getState().rect);
     expect(field).toMatchObject({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
     await expect(
