@@ -174,7 +174,8 @@ export function xlsxRows(
     height = Math.max(height, row.rowNumber);
     for (const cell of row.cells) width = Math.max(width, cell.column + 1);
   }
-  if (height * width > maxCells) return Effect.fail(new ParsersError({ code: "limitExceeded" }));
+  if (height * Math.max(width, 1) > maxCells)
+    return Effect.fail(new ParsersError({ code: "limitExceeded" }));
   const grid = Array.from({ length: height }, (): XlsxRawValue[] =>
     Array.from({ length: width }, () => empty),
   );

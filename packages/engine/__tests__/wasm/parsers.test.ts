@@ -512,6 +512,11 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
         expect(yield* Effect.flip(xlsxRows(wide, { maxCells: 79_999 }))).toMatchObject({
           code: "limitExceeded",
         });
+        const blank = { ...wide, rows: [{ rowNumber: 4, cells: [] }] };
+        expect(yield* Effect.flip(xlsxRows(blank, { maxCells: 1 }))).toMatchObject({
+          code: "limitExceeded",
+        });
+        expect(yield* xlsxRows(blank, { maxCells: 4 })).toEqual([[], [], [], []]);
       }),
     );
   },

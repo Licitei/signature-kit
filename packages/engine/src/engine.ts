@@ -1,6 +1,7 @@
 import { makeFitPdf } from "./scoped-pdf.js";
 import { observe, a1Failed } from "./events.js";
 import { makeDetachedSigner } from "./cms/detached.js";
+import { isBrowserMainThread } from "./main-thread.js";
 import { Codecs } from "./wasm/codecs.js";
 import { displayListViewport } from "./wasm/display-list.js";
 import { PdfCoreErrorCodeValue } from "./wasm/config.js";
@@ -40,11 +41,8 @@ import {
   Semaphore,
 } from "effect";
 import { Digest, SecureRandom, Signature } from "effect/crypto";
-import * as Transferable from "effect/workers/Transferable";
 import {
   A1Hash,
-  A1KeyKind,
-  A1SigningProfile,
   a1Details,
   validateA1Validity,
   a1KeyHash,
@@ -54,8 +52,9 @@ import {
   importA1SigningKey,
   signingKey,
 } from "./a1-certificate.js";
-import type { A1SigningKey } from "./a1-certificate.js";
-import { A1SessionInfo, Handle, LocalError, isDedicatedBuffer } from "./rpc-signing.js";
+import type { A1KeyKind, A1SigningKey, A1SigningProfile } from "./a1-certificate.js";
+import { Handle, LocalError, isDedicatedBuffer } from "./rpc-signing.js";
+import type { A1SessionInfo } from "./rpc-signing.js";
 import type {
   A1Details,
   A1OpenInput,
@@ -148,23 +147,8 @@ export class A1Sessions extends Context.Service<
       generation: number,
       data: Uint8Array,
     ) => Effect.Effect<Uint8Array<ArrayBuffer>, LocalError>;
-    readonly share: (session: A1SessionBinding) => Effect.Effect<SharedA1Session, LocalError>;
-    readonly adopt: (shared: SharedA1Session) => Effect.Effect<void, LocalError>;
   }
 >()("@signature-kit/engine/A1Sessions") {}
-
-const ClonedBytes = Transferable.schema(Schema.Uint8Array, () => []);
-export const SharedA1SessionSchema = Schema.Struct({
-  ...A1SessionInfo.fields,
-  profile: A1SigningProfile,
-  key: Transferable.schema(Schema.instanceOf(CryptoKey), () => []),
-  keyKind: A1KeyKind,
-  certificateDer: ClonedBytes,
-  chainDer: Schema.Array(ClonedBytes),
-  hash: A1Hash,
-  signatureBytes: Schema.Int.check(Schema.isGreaterThan(0)),
-});
-type SharedA1Session = (typeof SharedA1SessionSchema)["Type"];
 
 const RuntimeOptionsSchema = Schema.Struct({
   a1Hash: Schema.optional(A1Hash),
@@ -421,12 +405,12 @@ const a1SessionsLayer = (hash: A1Hash) =>
             return generation;
           }),
         );
-      const install = (generation: number, active: ActiveSession, adopt: boolean) =>
+      const install = (generation: number, active: ActiveSession) =>
         update.withPermit(
           Effect.gen(function* () {
             const current = yield* ScopedRef.get(state);
             if (current === undefined) return yield* new LocalError({ code: "runtimeClosed" });
-            if (!adopt && current.generation !== generation)
+            if (current.generation !== generation)
               return yield* new LocalError({ code: "staleGeneration" });
             yield* ScopedRef.set(state, Effect.succeed({ generation, active }));
           }),
@@ -441,34 +425,39 @@ const a1SessionsLayer = (hash: A1Hash) =>
         return current.active;
       });
 
-      const activate = (shared: SharedA1Session) =>
+      const activate = (session: {
+        readonly sessionId: string;
+        readonly key: CryptoKey;
+        readonly keyKind: A1KeyKind;
+        readonly hash: A1Hash;
+        readonly profile: A1SigningProfile;
+        readonly certificateDer: Uint8Array;
+        readonly chainDer: readonly Uint8Array[];
+        readonly signatureBytes: number;
+      }) =>
         Effect.all({
           signer: makeDetachedSigner(
             {
-              certificateDer: shared.certificateDer,
-              chainDer: shared.chainDer,
-              hashAlgorithm: shared.hash,
+              certificateDer: session.certificateDer,
+              chainDer: session.chainDer,
+              hashAlgorithm: session.hash,
             },
             signature,
             codecs,
           ).pipe(Effect.mapError(() => new LocalError({ code: "signFailed" }))),
-          signingKey: signingKey(shared.key, shared.hash, shared.keyKind),
+          signingKey: signingKey(session.key, session.hash, session.keyKind),
         }).pipe(
           Effect.map(({ signer, signingKey }): ActiveSession => ({
-            id: shared.sessionId,
+            id: session.sessionId,
             cms: Effect.succeed(signer),
-            key: shared.key,
-            keyKind: shared.keyKind,
+            key: session.key,
+            keyKind: session.keyKind,
             signingKey,
-            hash: shared.hash,
-            profile: {
-              ...shared.profile,
-              notBefore: new Date(shared.profile.notBefore),
-              notAfter: new Date(shared.profile.notAfter),
-            },
-            certificateDer: shared.certificateDer,
-            chainDer: shared.chainDer,
-            signatureBytes: shared.signatureBytes,
+            hash: session.hash,
+            profile: session.profile,
+            certificateDer: session.certificateDer,
+            chainDer: session.chainDer,
+            signatureBytes: session.signatureBytes,
           })),
         );
 
@@ -476,6 +465,8 @@ const a1SessionsLayer = (hash: A1Hash) =>
         sessionLock: yield* Semaphore.make(1),
         open: Effect.fn("local.a1.open")(
           function* ({ pfx, password, validateValidity }) {
+            if (isBrowserMainThread())
+              return yield* new LocalError({ code: "operationUnavailable" });
             const generation = yield* advance();
             const owned = new Uint8Array(Redacted.value(pfx));
 
@@ -507,7 +498,6 @@ const a1SessionsLayer = (hash: A1Hash) =>
             const sessionId = yield* random.uuidV4();
             const active = yield* activate({
               sessionId,
-              generation,
               key,
               keyKind,
               hash: sessionHash,
@@ -517,7 +507,7 @@ const a1SessionsLayer = (hash: A1Hash) =>
               signatureBytes,
             });
 
-            yield* install(generation, active, false);
+            yield* install(generation, active);
             yield* Effect.annotateCurrentSpan("holderKind", profile.holderKind);
             const {
               brazilian: _brazilian,
@@ -537,24 +527,6 @@ const a1SessionsLayer = (hash: A1Hash) =>
           advance(generation).pipe(Effect.asVoid, Effect.withSpan("local.a1.close")),
         validate: ({ sessionId, generation }) =>
           activeSession(sessionId, generation).pipe(Effect.asVoid),
-        share: Effect.fn(function* ({ sessionId, generation }) {
-          const active = yield* activeSession(sessionId, generation);
-          return {
-            sessionId,
-            generation,
-            profile: active.profile,
-            key: active.key,
-            keyKind: active.keyKind,
-            certificateDer: active.certificateDer,
-            chainDer: active.chainDer,
-            hash: active.hash,
-            signatureBytes: active.signatureBytes,
-          };
-        }),
-        adopt: Effect.fn(function* (shared) {
-          const active = yield* activate(shared);
-          yield* install(shared.generation, active, true);
-        }),
         details: ({ sessionId, generation }) =>
           Effect.map(activeSession(sessionId, generation), ({ profile }) => a1Details(profile)),
         certificate: Effect.fn(function* ({ sessionId, generation }) {

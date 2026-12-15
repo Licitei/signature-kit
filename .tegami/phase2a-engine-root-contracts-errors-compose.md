@@ -1,13 +1,14 @@
 ---
 packages:
-  "@signature-kit/engine": minor
+  "@signature-kit/engine":
+    type: minor
 ---
 
 ## Root entrypoint, pure contracts, unified error families and compose scales
 
-`@signature-kit/engine` now has a root entrypoint. It exports the error families, the RPC contracts, `compose` and the `effect/ui` PDF host, letterheads, stamps, document validation and product events. Every existing subpath keeps working.
+`@signature-kit/engine` now has a root entrypoint. It exports the error families, the RPC contracts, `compose` and the `effect/ui` PDF host, letterheads, stamps, document validation and product events.
 
-The RPC schemas live in `contracts/` and import no compose, font, resource or WebAssembly implementation. `ToolsRpcs` is now `ViewerRpcs`, `ComposeRpcs`, `ParsersRpcs` and `PdfToolsRpcs` merged together, and `LocalRpcs` is `SigningRpcs` plus `ToolsRpcs`. The tags and payloads are unchanged.
+The RPC schemas live in `contracts/` and import no compose, font, resource or WebAssembly implementation. `ToolsRpcs` is now `ViewerRpcs`, `ComposeRpcs`, `ParsersRpcs` and `PdfToolsRpcs` merged together, and `LocalRpcs` is `SigningRpcs` plus `ToolsRpcs`. The RPC tags are unchanged.
 
 `SignatureKitErrorSchema` is a union of six families: `CertificateError`, `PdfError`, `SigningError`, `ComposeError`, `ParserError` and `RuntimeError`. `PdfError`, `SigningError`, `ParserError` and `RuntimeError` are new tagged errors. Each family also accepts the existing `LocalError`, `PdfCoreError`, `ParsersError` and `ValidationError` codes that belong to it. `isSignatureKitError` and `formatSignatureKitError(error, locale)` use this union, and `signatureKitErrorMessages` has the pt-BR and en-US text for every family code.
 

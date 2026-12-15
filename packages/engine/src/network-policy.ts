@@ -1,8 +1,21 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
 
+export const NetworkPolicyErrorCode = Schema.Literals(["blockedHost", "resolveFailed"]);
+export type NetworkPolicyErrorCode = typeof NetworkPolicyErrorCode.Type;
+
+export class NetworkPolicyError extends Schema.TaggedError<
+  NetworkPolicyError,
+  { readonly brand: unique symbol }
+>()("NetworkPolicyError", { code: NetworkPolicyErrorCode }) {}
+
 export class NetworkPolicy extends Context.Service<
   NetworkPolicy,
-  { readonly allowPrivateHosts: boolean }
+  {
+    readonly allowPrivateHosts: boolean;
+    readonly resolveHost: (
+      hostname: string,
+    ) => Effect.Effect<ReadonlyArray<string>, NetworkPolicyError>;
+  }
 >()("@signature-kit/engine/NetworkPolicy") {}
 
 export const NetworkPolicyOptionsSchema = Schema.Struct({
@@ -10,12 +23,14 @@ export const NetworkPolicyOptionsSchema = Schema.Struct({
 });
 export type NetworkPolicyOptions = typeof NetworkPolicyOptionsSchema.Type;
 
+const unresolved = () => Effect.succeed([]);
+
 export const networkPolicyLayer = ({ allowPrivateHosts = false }: NetworkPolicyOptions) =>
-  Layer.succeed(NetworkPolicy, { allowPrivateHosts });
+  Layer.succeed(NetworkPolicy, { allowPrivateHosts, resolveHost: unresolved });
 
 export const currentNetworkPolicy = Effect.map(
   Effect.serviceOption(NetworkPolicy),
-  Option.getOrElse(() => ({ allowPrivateHosts: false })),
+  Option.getOrElse(() => ({ allowPrivateHosts: false, resolveHost: unresolved })),
 );
 
 const ipv4Octets = (host: string): ReadonlyArray<number> | undefined => {
@@ -76,3 +91,24 @@ export const isPrivateHost = (hostname: string): boolean => {
 
 export const permitsHost = (policy: NetworkPolicy["Service"], url: URL) =>
   policy.allowPrivateHosts || !isPrivateHost(url.hostname);
+
+export const isPrivateAddress = (address: string): boolean =>
+  isPrivateHost(address.includes(":") ? `[${address.toLowerCase()}]` : address);
+
+const isAddressLiteral = (hostname: string) =>
+  hostname.startsWith("[") || ipv4Octets(hostname) !== undefined;
+
+export const checkUrl = (
+  policy: NetworkPolicy["Service"],
+  url: URL,
+): Effect.Effect<void, NetworkPolicyError> => {
+  if (policy.allowPrivateHosts) return Effect.void;
+  if (isPrivateHost(url.hostname))
+    return Effect.fail(new NetworkPolicyError({ code: "blockedHost" }));
+  if (isAddressLiteral(url.hostname)) return Effect.void;
+  return Effect.flatMap(policy.resolveHost(url.hostname), (addresses) =>
+    addresses.some(isPrivateAddress)
+      ? Effect.fail(new NetworkPolicyError({ code: "blockedHost" }))
+      : Effect.void,
+  );
+};

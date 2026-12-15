@@ -1188,8 +1188,7 @@ export class DocumentValidation extends Context.Service<
   }
 >()("@signature-kit/engine/DocumentValidation") {}
 
-export const documentValidationLayer = Layer.effect(
-  DocumentValidation,
+const makeDocumentValidation = (fetcher: Option.Option<EvidenceFetcher["Service"]>) =>
   Effect.gen(function* () {
     const documents = yield* Documents;
     const engine = yield* PdfEngine;
@@ -1212,7 +1211,6 @@ export const documentValidationLayer = Layer.effect(
         return { store, roots, anchorDigests, anchorSubjects } satisfies TrustIndex;
       }),
     );
-    const fetcher = yield* Effect.serviceOption(EvidenceFetcher);
     const network = Option.isNone(fetcher)
       ? undefined
       : {
@@ -1266,7 +1264,16 @@ export const documentValidationLayer = Layer.effect(
               : Effect.void,
         ),
     });
-  }),
+  });
+
+export const documentValidationLayer = Layer.effect(
+  DocumentValidation,
+  Effect.flatMap(Effect.serviceOption(EvidenceFetcher), makeDocumentValidation),
+);
+
+export const offlineDocumentValidationLayer = Layer.effect(
+  DocumentValidation,
+  makeDocumentValidation(Option.none()),
 );
 
 export const validateDocument = Effect.fn("validation.validateDocument")(function* (

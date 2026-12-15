@@ -23,6 +23,7 @@ export const CryptoErrorCodeSchema = Schema.Literals([
   "crypto.NO_PRIVATE_KEY",
   "crypto.CORRUPTED_FILE",
   "crypto.CIPHER_ERROR",
+  "crypto.UNAVAILABLE_CONTEXT",
   "crypto.UNKNOWN",
 ]);
 export type CryptoErrorCode = (typeof CryptoErrorCodeSchema)["Type"];
@@ -35,6 +36,7 @@ export const CryptoErrorCodeValue = {
   noPrivateKey: "crypto.NO_PRIVATE_KEY",
   corruptedFile: "crypto.CORRUPTED_FILE",
   cipherError: "crypto.CIPHER_ERROR",
+  unavailableContext: "crypto.UNAVAILABLE_CONTEXT",
   unknown: "crypto.UNKNOWN",
 } satisfies Record<string, CryptoErrorCode>;
 
@@ -56,6 +58,8 @@ const cryptoErrorMessagesEnUs = {
   "crypto.NO_PRIVATE_KEY": "No private key found in PKCS#12 file.",
   "crypto.CORRUPTED_FILE": "Corrupted PKCS#12 file.",
   "crypto.CIPHER_ERROR": "Cipher operation failed.",
+  "crypto.UNAVAILABLE_CONTEXT":
+    "PKCS#12 private keys open only in a dedicated worker or a server runtime.",
   "crypto.UNKNOWN": "Unknown crypto failure.",
 } satisfies Record<CryptoErrorCode, string>;
 
@@ -68,6 +72,7 @@ const cryptoErrorReasonOverridableByCode = {
   "crypto.NO_PRIVATE_KEY": false,
   "crypto.CORRUPTED_FILE": true,
   "crypto.CIPHER_ERROR": true,
+  "crypto.UNAVAILABLE_CONTEXT": false,
   "crypto.UNKNOWN": true,
 } satisfies Record<CryptoErrorCode, boolean>;
 

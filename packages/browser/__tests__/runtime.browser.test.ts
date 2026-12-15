@@ -1006,6 +1006,48 @@ it("keeps the signer session through a tools timeout and signs a configured batc
   await runtime.runPromise(client.releaseDocument(source.handle));
 }, 30000);
 
+it("invalidates tools-side copies of batch previews when the batch is released", async () => {
+  await using runtime = ManagedRuntime.make(
+    localClientLayer({
+      createSignerWorker: () =>
+        new Worker(new URL("../src/signing-worker.ts", import.meta.url), { type: "module" }),
+      createToolsWorker: createWorker,
+    }),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  const session = await runtime.runPromise(
+    client.openA1(credentials(await fixtureBytes(personUrl))),
+  );
+  const source = await runtime.runPromise(client.openDocument(await fixtureBytes(contractUrl)));
+  const batch = await runtime.runPromise(
+    client.prepareBatch({
+      session,
+      documents: [{ itemId: "one", revision: source }],
+      template: {
+        field: { kind: "create", name: "Batch", page: 0, rect: [32, 28, 192, 76] },
+        appearance: { kind: "badge" },
+        policy: "cades",
+      },
+    }),
+  );
+  const prepared = batch.items[0]?.preparation ?? expect.fail(JSON.stringify(batch.items));
+  const preview = prepared.previewRevision;
+  expect((await runtime.runPromise(client.inspectPdf(preview.handle))).pageCount).toBeGreaterThan(
+    0,
+  );
+  await runtime.runPromise(
+    client.confirmBatch(batch.batchId, [{ itemId: "one", preparationId: prepared.preparationId }]),
+  );
+  await runtime.runPromise(Stream.runDrain(client.batchEvents(batch.batchId)));
+  const completed = await runtime.runPromise(client.batchSnapshot(batch.batchId));
+  expect(completed.items[0]?.receipt).toBeDefined();
+  await runtime.runPromise(client.releaseBatch(batch.batchId));
+  await expect(runtime.runPromise(client.inspectPdf(preview.handle))).rejects.toMatchObject({
+    _tag: "LocalError",
+  });
+  await runtime.runPromise(client.releaseDocument(source.handle));
+}, 30000);
+
 it("replaces a crashed idle worker before the next request", async () => {
   const first = new Worker(new URL("./crash-worker.ts", import.meta.url), { type: "module" });
   first.addEventListener("error", (error) => error.preventDefault());

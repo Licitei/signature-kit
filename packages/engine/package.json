@@ -27,6 +27,14 @@
       "types": "./dist/rpc-signing.d.ts",
       "import": "./dist/rpc-signing.js"
     },
+    "./contracts/rpc": {
+      "types": "./dist/contracts/rpc.d.ts",
+      "import": "./dist/contracts/rpc.js"
+    },
+    "./contracts/signing": {
+      "types": "./dist/contracts/signing.d.ts",
+      "import": "./dist/contracts/signing.js"
+    },
     "./engine": {
       "types": "./dist/engine.d.ts",
       "import": "./dist/engine.js"

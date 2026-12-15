@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
-import { Effect, ManagedRuntime } from "effect";
+import { Effect, ManagedRuntime, Stream } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import {
   createAnonymousPostHogSink,
@@ -245,4 +245,46 @@ it("posts via fetch without same-origin credentials or a referrer", async ({ onT
   onTestFinished(() => observer.disconnect());
   await sink(event);
   await expect.poll(() => types).toEqual(["fetch"]);
+});
+
+it("closes the viewer store and change stream even when a subscriber throws", async () => {
+  await using kit = createSignatureKit({ workers: worker });
+  const viewer = kit.viewer.create({ source: createPages(1) });
+  const statuses: string[] = [];
+  viewer.subscribe(() => {
+    throw new Error("subscriber failed");
+  });
+  viewer.subscribe((state) => statuses.push(state.status));
+  const changes = Effect.runPromise(Stream.runCollect(viewer.changes));
+  await viewer.open();
+  await viewer.close();
+  expect(statuses).toEqual(["loading", "ready", "idle"]);
+  expect(viewer.getState()).toMatchObject({ closed: true, status: "idle" });
+  await expect(changes).resolves.toBeDefined();
+  await expect(viewer.open()).rejects.toMatchObject({ code: "runtimeClosed" });
+});
+
+it("registers font aliases that share one backing buffer without detaching it", async () => {
+  await using kit = createSignatureKit({ workers: worker });
+  const bytes = new Uint8Array(await (await fetch(fontUrl)).arrayBuffer());
+  const fonts = [
+    { family: "Alias One", weight: 400, style: "normal", bytes },
+    { family: "Alias Two", weight: 400, style: "normal", bytes },
+  ] satisfies ReadonlyArray<RegisteredFont>;
+  await kit.documents.registerFonts(fonts);
+  expect(bytes.byteLength).toBeGreaterThan(0);
+  const bounds = (pdf: Uint8Array) =>
+    new TextDecoder().decode(pdf).match(/\/FontBBox \[[^\]]+\]/)?.[0];
+  const [one, two] = await Promise.all(
+    ["Alias One", "Alias Two"].map((fontFamily) =>
+      kit.documents.compose({
+        document: Document(Page([Text("Hello")])),
+        options: { theme: { fontFamily } },
+      }),
+    ),
+  );
+  expect(bounds(one ?? expect.fail("missing pdf"))).toBeDefined();
+  expect(bounds(one ?? expect.fail("missing pdf"))).toEqual(
+    bounds(two ?? expect.fail("missing pdf")),
+  );
 });

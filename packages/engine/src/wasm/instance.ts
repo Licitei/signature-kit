@@ -1,4 +1,4 @@
-import { Effect, RcRef, Schema } from "effect";
+import { Deferred, Effect, Exit, RcRef, Schema } from "effect";
 import type { FileSystem, Path, Scope } from "effect";
 
 export const compileWasmResponse = (response: Response): Promise<WebAssembly.Module> =>
@@ -7,9 +7,24 @@ export const compileWasmResponse = (response: Response): Promise<WebAssembly.Mod
     () => response.arrayBuffer().then((bytes) => WebAssembly.compile(bytes)),
   );
 
-const compiledFileModules = new Map<string, WebAssembly.Module>();
+const compiledFileModules = new Map<string, Deferred.Deferred<WebAssembly.Module, void>>();
 
 export type WasmFileStage = "location" | "read" | "compile";
+
+const compileFile = <E>(
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  url: URL,
+  failure: (stage: WasmFileStage) => E,
+): Effect.Effect<WebAssembly.Module, E> =>
+  Effect.gen(function* () {
+    const location = yield* path.fromFileUrl(url).pipe(Effect.mapError(() => failure("location")));
+    const bytes = yield* fileSystem.readFile(location).pipe(Effect.mapError(() => failure("read")));
+    return yield* Effect.tryPromise({
+      try: () => WebAssembly.compile(new Uint8Array(bytes)),
+      catch: () => failure("compile"),
+    });
+  });
 
 export const fileWasmModule = <E>(
   fileSystem: FileSystem.FileSystem,
@@ -17,17 +32,21 @@ export const fileWasmModule = <E>(
   url: URL,
   failure: (stage: WasmFileStage) => E,
 ): Effect.Effect<WebAssembly.Module, E> =>
-  Effect.gen(function* () {
-    const cached = compiledFileModules.get(url.href);
-    if (cached !== undefined) return cached;
-    const location = yield* path.fromFileUrl(url).pipe(Effect.mapError(() => failure("location")));
-    const bytes = yield* fileSystem.readFile(location).pipe(Effect.mapError(() => failure("read")));
-    const module = yield* Effect.tryPromise({
-      try: () => WebAssembly.compile(new Uint8Array(bytes)),
-      catch: () => failure("compile"),
-    });
-    compiledFileModules.set(url.href, module);
-    return module;
+  Effect.suspend(() => {
+    const pending = compiledFileModules.get(url.href);
+    if (pending !== undefined)
+      return Deferred.await(pending).pipe(
+        Effect.catch(() => fileWasmModule(fileSystem, path, url, failure)),
+      );
+    const compiled = Deferred.makeUnsafe<WebAssembly.Module, void>();
+    compiledFileModules.set(url.href, compiled);
+    return compileFile(fileSystem, path, url, failure).pipe(
+      Effect.onExit((exit) => {
+        if (Exit.isSuccess(exit)) return Deferred.succeed(compiled, exit.value);
+        compiledFileModules.delete(url.href);
+        return Deferred.fail(compiled, undefined);
+      }),
+    );
   });
 
 export const wasmInstanceRef = <A, E, R>(

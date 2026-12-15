@@ -115,6 +115,34 @@ describe("WebAssembly instance lifecycle", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("compiles a Node module once for concurrent cold loads", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const target = path.join(directory, "concurrent.wasm");
+      yield* fileSystem.copyFile(
+        yield* path.fromFileUrl(new URL("../../dist/wasm/codecs.wasm", import.meta.url)),
+        target,
+      );
+      const url = yield* path.toFileUrl(target);
+      let reads = 0;
+      const counting = FileSystem.makeNoop({
+        readFile: (location) => {
+          reads += 1;
+          return fileSystem.readFile(location);
+        },
+      });
+      const load = fileWasmModule(counting, path, url, (stage) => stage);
+      const [first, second, third] = yield* Effect.all([load, load, load], {
+        concurrency: "unbounded",
+      });
+      expect(reads).toBe(1);
+      expect(second).toBe(first);
+      expect(third).toBe(first);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("compiles WebAssembly responses with parameterized or generic content types", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

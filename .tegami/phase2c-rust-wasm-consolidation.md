@@ -1,6 +1,7 @@
 ---
 packages:
-  "@signature-kit/engine": minor
+  "@signature-kit/engine":
+    type: minor
 ---
 
 ## Smaller WebAssembly engines

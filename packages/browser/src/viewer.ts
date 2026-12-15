@@ -775,8 +775,7 @@ export const createViewerController = (
       LocalClient.use((client) => client.validationReportPdf(report, options)),
     );
   };
-  const release = async (closed: boolean) => {
-    if (getState().closed) return;
+  const releaseView = async (closed: boolean) => {
     painting = undefined;
     const clearing = tasks.runPromise(
       Effect.forEach([paints, searches, validations], FiberHandle.clear, {
@@ -803,7 +802,16 @@ export const createViewerController = (
       validation: validation.status === "loading" ? { status: "idle" } : validation,
     });
     await Promise.all([removing, clearing]);
-    if (closed) await store.close();
+  };
+  const release = (closed: boolean) => {
+    if (getState().closed) return Promise.resolve();
+    const released = releaseView(closed);
+    return closed
+      ? released.then(
+          () => store.close(),
+          (error: unknown) => store.close().then(() => Promise.reject(error)),
+        )
+      : released;
   };
   let closing: Promise<void> | undefined;
   const close = () => {

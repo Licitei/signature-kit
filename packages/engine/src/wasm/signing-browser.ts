@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Exit, Layer } from "effect";
+import { Context, Duration, Effect, Exit, Layer, RcRef } from "effect";
 
 import { ComposeError } from "../composition/config.js";
 import { fetchComposeFont, makeComposeRuntime } from "../composition/runtime.js";
@@ -11,7 +11,13 @@ import {
   PdfCoreSchemaNameValue,
 } from "./config.js";
 import type { ParsersError } from "./config.js";
-import { compileWasmResponse } from "./instance.js";
+import { isBrowserMainThread } from "../main-thread.js";
+import {
+  compileWasmResponse,
+  invalidateOnTrap,
+  wasmInstanceRef,
+  withWasmInstance,
+} from "./instance.js";
 import { Parsers, parsersBrowserLayer } from "./parsers.js";
 import { zipFailure } from "./pdf-bindings.js";
 import type { SigningPdfCoreService } from "./pdf-bindings.js";
@@ -94,9 +100,52 @@ const zipCreateFailure = (error: ParsersError): PdfCoreError =>
         })
       : zipFailure(PdfCoreOperationValue.zipCreate)(error);
 
+const signingUnavailable = Effect.fail(
+  new PdfCoreError({
+    code: PdfCoreErrorCodeValue.unsupportedFeature,
+    operation: PdfCoreOperationValue.load,
+    reason: "The signing core runs only in a dedicated worker or a server runtime.",
+  }),
+);
+
+const pooledSigningPdfCore = Effect.fnUntraced(function* (
+  load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
+  zipCreate: SigningPdfCoreService["zipCreate"],
+) {
+  const ref = yield* wasmInstanceRef(
+    Effect.flatMap(load, (module) => makeSigningPdfCore(module, zipCreate)),
+  );
+  const use =
+    <Args extends ReadonlyArray<unknown>, A>(
+      pick: (core: SigningPdfCoreService) => (...args: Args) => Effect.Effect<A, PdfCoreError>,
+    ) =>
+    (...args: Args) =>
+      withWasmInstance(ref, (core) => pick(core)(...args));
+  const service: SigningPdfCoreService = {
+    sha2: use((core) => core.sha2),
+    wasmMemoryBytes: use((core) => core.wasmMemoryBytes),
+    inspect: use((core) => core.inspect),
+    signatures: use((core) => core.signatures),
+    signatureFields: use((core) => core.signatureFields),
+    prepareSignature: use((core) => core.prepareSignature),
+    openSigningDocument: (parts, spareBytes) =>
+      Effect.flatMap(RcRef.get(ref), (core) => core.openSigningDocument(parts, spareBytes)).pipe(
+        invalidateOnTrap(ref),
+      ),
+    revisionChanges: use((core) => core.revisionChanges),
+    revisionComplete: use((core) => core.revisionComplete),
+    zipCreate,
+  };
+  return { service, warm: withWasmInstance(ref, () => Effect.void) };
+});
+
 export const signingWorkerModuleLoaderLayer: Layer.Layer<SigningModuleLoader | SigningPdfCore> =
   Layer.effectContext(
     Effect.gen(function* () {
+      if (isBrowserMainThread())
+        return Context.make(SigningModuleLoader, signingUnavailable).pipe(
+          Context.add(SigningPdfCore, signingUnavailable),
+        );
       const scope = yield* Effect.scope;
       const parsers = yield* Effect.cachedWithTTL(
         Layer.buildWithScope(parsersBrowserLayer, scope).pipe(
@@ -110,10 +159,11 @@ export const signingWorkerModuleLoaderLayer: Layer.Layer<SigningModuleLoader | S
           service.zipCreate(entries, options).pipe(Effect.mapError(zipCreateFailure)),
         );
       const load = yield* backgroundLoader(signingPdfCoreBrowserModule);
-      const core = yield* backgroundLoader(
-        Effect.flatMap(load, (module) => makeSigningPdfCore(module, zipCreate)),
+      const { service, warm } = yield* pooledSigningPdfCore(load, zipCreate);
+      yield* warm.pipe(Effect.ignore, Effect.forkIn(scope));
+      return Context.make(SigningModuleLoader, load).pipe(
+        Context.add(SigningPdfCore, Effect.as(load, service)),
       );
-      return Context.make(SigningModuleLoader, load).pipe(Context.add(SigningPdfCore, core));
     }),
   );
 

@@ -2,6 +2,8 @@ import { Schema, Struct } from "effect";
 import { CertificateError, CertificateErrorCodeSchema } from "./certificates/config.js";
 import { ComposeError, ComposeErrorCode, composeErrorMessages } from "./composition/config.js";
 import { LocalErrorCode, localErrorMessages } from "./contracts/signing.js";
+import { EvidenceFetchCode, evidenceFetchErrorMessages } from "./validation/config.js";
+import { VisionErrorCodeSchema, visionErrorMessages } from "./vision.js";
 import {
   ValidationErrorCode,
   ValidationLocale,
@@ -111,7 +113,11 @@ export type SigningErrorCode = typeof SigningErrorCode.Type;
 export const ParserErrorCode = ParsersErrorCode;
 export type ParserErrorCode = typeof ParserErrorCode.Type;
 
-export const RuntimeErrorCode = RuntimeLocalCode;
+export const RuntimeErrorCode = Schema.Literals([
+  ...RuntimeLocalCode.literals,
+  ...VisionErrorCodeSchema.literals,
+  ...EvidenceFetchCode.literals,
+]);
 export type RuntimeErrorCode = typeof RuntimeErrorCode.Type;
 
 const pickLocal = <const Codes extends ReadonlyArray<LocalErrorCode>>(
@@ -136,7 +142,11 @@ const familyMessages = (locale: SignatureKitErrorLocale) => ({
   },
   ComposeError: composeErrorMessages[locale],
   ParserError: parsersErrorMessages[locale],
-  RuntimeError: pickLocal(locale, RuntimeLocalCode.literals),
+  RuntimeError: {
+    ...pickLocal(locale, RuntimeLocalCode.literals),
+    ...visionErrorMessages[locale],
+    ...evidenceFetchErrorMessages[locale],
+  },
 });
 
 export const signatureKitErrorMessages = {
@@ -220,6 +230,8 @@ export const ParserErrorFamily = Schema.Union([
 ]);
 export const RuntimeErrorFamily = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("RuntimeError"), code: RuntimeErrorCode }),
+  Schema.Struct({ _tag: Schema.Literal("VisionError"), code: VisionErrorCodeSchema }),
+  Schema.Struct({ _tag: Schema.Literal("EvidenceFetchError"), code: EvidenceFetchCode }),
   localMember(RuntimeLocalCode),
 ]);
 

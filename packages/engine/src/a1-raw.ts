@@ -9,6 +9,7 @@ import {
   validateA1Validity,
 } from "./a1-certificate.js";
 import { digestAlgorithm, HashAlgorithmSchema } from "./crypto/config.js";
+import { isBrowserMainThread } from "./main-thread.js";
 import { LocalError } from "./rpc-signing.js";
 import { Codecs } from "./wasm/codecs.js";
 
@@ -24,6 +25,11 @@ export type RawA1Bundle = {
 
 const importFailed = () => new LocalError({ code: "keyImportFailed" });
 const signFailed = () => new LocalError({ code: "signFailed" });
+const workerOnly = Effect.suspend(() =>
+  isBrowserMainThread()
+    ? Effect.fail(new LocalError({ code: "operationUnavailable" }))
+    : Effect.void,
+);
 
 const openSigner = Effect.fnUntraced(function* (
   certificateDer: Uint8Array,
@@ -115,14 +121,17 @@ const openSigner = Effect.fnUntraced(function* (
 export type RawA1Signer = Effect.Success<ReturnType<typeof openSigner>>;
 
 export const openA1RawSignerFromBundle = (bundle: RawA1Bundle) =>
-  Effect.uninterruptibleMask((restore) => {
-    const certificate = new Uint8Array(bundle.certificateDer);
-    const chain = bundle.chainDer?.map((der) => new Uint8Array(der)) ?? [];
-    const owned = new Uint8Array(bundle.privateKeyPkcs8Der);
-    return restore(openSigner(certificate, chain, owned, bundle.hashes)).pipe(
-      Effect.ensuring(Effect.sync(() => owned.fill(0))),
-    );
-  });
+  Effect.andThen(
+    workerOnly,
+    Effect.uninterruptibleMask((restore) => {
+      const certificate = new Uint8Array(bundle.certificateDer);
+      const chain = bundle.chainDer?.map((der) => new Uint8Array(der)) ?? [];
+      const owned = new Uint8Array(bundle.privateKeyPkcs8Der);
+      return restore(openSigner(certificate, chain, owned, bundle.hashes)).pipe(
+        Effect.ensuring(Effect.sync(() => owned.fill(0))),
+      );
+    }),
+  );
 
 export const openA1RawSigner = ({
   pfx,
@@ -135,6 +144,7 @@ export const openA1RawSigner = ({
 }) =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
+      yield* workerOnly;
       const codecs = yield* Codecs;
       const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
         new Uint8Array(pfx),
@@ -159,6 +169,7 @@ export const readA1Certificate = Effect.fn("a1.readCertificate")(
     readonly validateValidity?: boolean | undefined;
     readonly password: Redacted.Redacted<string>;
   }) {
+    yield* workerOnly;
     const codecs = yield* Codecs;
     const digest = yield* Digest.Digest;
     const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
