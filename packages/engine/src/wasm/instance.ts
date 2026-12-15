@@ -1,17 +1,4 @@
-import {
-  Cache,
-  Context,
-  Deferred,
-  Duration,
-  Effect,
-  Equal,
-  Exit,
-  Hash,
-  Layer,
-  Option,
-  RcRef,
-  Schema,
-} from "effect";
+import { Cache, Duration, Effect, Equal, Exit, Hash, RcRef, Schema } from "effect";
 import type { FileSystem, Path, Scope } from "effect";
 
 const untilAborted = <A>(signal: AbortSignal | undefined, run: () => Promise<A>): Promise<A> => {
