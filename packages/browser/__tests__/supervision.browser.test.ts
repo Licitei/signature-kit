@@ -535,6 +535,46 @@ it("reports a worker factory that throws after idle eviction as workerUnavailabl
   expect(attempts).toHaveLength(3);
 }, 15000);
 
+it("replaces a worker that fails to spawn or answers a skewed Hello and terminates the rejected one", async () => {
+  const name = crypto.randomUUID();
+  const lifecycle: string[] = [];
+  const attempts: Array<string> = [];
+  await using runtime = ManagedRuntime.make(
+    observed(
+      localClientLayer(() => {
+        attempts.push(attempts.length === 0 ? "throw" : attempts.length === 1 ? "skewed" : "tools");
+        if (attempts.length === 1) throw new Error("factory failed");
+        return attempts.length === 2
+          ? new Worker(new URL("./skewed-hello.worker.ts", import.meta.url), {
+              type: "module",
+              name,
+            })
+          : tools();
+      }),
+      { lifecycle: ({ type }) => lifecycle.push(type) },
+    ),
+  );
+  const client = await runtime.runPromise(Effect.service(LocalClient));
+  await expect(runtime.runPromise(client.instanceId)).rejects.toMatchObject({
+    code: "workerUnavailable",
+    workerReason: "WorkerSpawnError",
+  });
+  await expect(runtime.runPromise(client.instanceId)).rejects.toMatchObject({
+    code: "protocolMismatch",
+  });
+  const channel = new BroadcastChannel(name);
+  onTestFinished(() => channel.close());
+  const replies: unknown[] = [];
+  channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => replies.push(data));
+  channel.postMessage("ping");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(replies).toEqual([]);
+  expect(await runtime.runPromise(client.instanceId)).toEqual(expect.any(String));
+  expect(attempts).toEqual(["throw", "skewed", "tools"]);
+  expect(lifecycle.filter((type) => type === "worker.starting")).toHaveLength(3);
+  expect(lifecycle.filter((type) => type === "worker.ready")).toHaveLength(1);
+}, 15000);
+
 it("retries thumbnails after a failed open and serves keyed sources with interruption", async () => {
   const workers: Array<Worker> = [];
   await using runtime = ManagedRuntime.make(

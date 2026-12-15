@@ -31,7 +31,6 @@ import {
 } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as EffectWorker from "effect/workers/Worker";
-import { WorkerError, WorkerSpawnError } from "effect/workers/WorkerError";
 import { RpcClientError } from "effect/rpc/RpcClientError";
 import {
   makeObserver,
@@ -340,6 +339,49 @@ type Binding<A> = {
 const owned = (session: Session, handle: Handle) =>
   handle.startsWith(session.hello.instanceId + "/");
 
+const oneShotPlatform = (ended: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>) =>
+  Layer.effect(
+    EffectWorker.WorkerPlatform,
+    Effect.gen(function* () {
+      const base = yield* EffectWorker.WorkerPlatform;
+      const started = MutableRef.make(false);
+      return EffectWorker.WorkerPlatform.of({
+        spawn: <O, I>(id: number) =>
+          Effect.map(base.spawn<O, I>(id), (backing) => ({
+            ...backing,
+            run: <A, E, R>(
+              handler: (message: O) => Effect.Effect<A, E, R>,
+              options?: { readonly onSpawn?: Effect.Effect<void> | undefined },
+            ) =>
+              Effect.suspend(() =>
+                MutableRef.compareAndSet(started, false, true)
+                  ? backing.run(handler, options).pipe(Effect.onExit((exit) => ended(exit)))
+                  : Effect.never,
+              ),
+          })),
+      });
+    }),
+  );
+
+const connectWorker = Effect.fnUntraced(function* (
+  worker: Worker,
+  ended: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>,
+) {
+  const context = yield* Layer.buildWithScope(
+    RpcClient.layerProtocolWorker({
+      minSize: 0,
+      maxSize: 1,
+      concurrency: 16,
+      timeToLive: Duration.infinity,
+    }).pipe(
+      Layer.provide(oneShotPlatform(ended)),
+      Layer.provide(BrowserWorker.layer(() => worker)),
+    ),
+    yield* Effect.scope,
+  );
+  return yield* rpcClient.pipe(Effect.provideContext(context));
+});
+
 const supervise = Effect.fn(function* (
   lane: Lane,
   createWorker: () => Worker,
@@ -364,21 +406,10 @@ const supervise = Effect.fn(function* (
   const idler = yield* FiberHandle.make<void, never>();
   const expire = (generation: number) =>
     ScopedCache.invalidateWhen(sessions, lane, (session) => session.generation === generation);
-  const transport = (generation: number) => {
-    const worker = MutableRef.make<Worker | undefined>(undefined);
-    const started = MutableRef.make(false);
-    const open = () => {
-      notify("worker.starting");
-      const created = createWorker();
-      created.addEventListener("messageerror", () =>
-        created.dispatchEvent(new ErrorEvent("error", { message: "messageerror" })),
-      );
-      MutableRef.set(worker, created);
-      return created;
-    };
-    const ended = (exit: Exit.Exit<unknown, unknown>): Effect.Effect<void> =>
+  const ended =
+    (generation: number) =>
+    (exit: Exit.Exit<unknown, unknown>): Effect.Effect<void> =>
       Effect.gen(function* () {
-        MutableRef.getAndSet(worker, undefined)?.terminate();
         yield* Ref.update(
           current,
           Option.filter((session) => session.generation !== generation),
@@ -394,63 +425,31 @@ const supervise = Effect.fn(function* (
         }
         notify("worker.disposed");
       });
-    const platform: Layer.Layer<EffectWorker.WorkerPlatform> = Layer.effect(
-      EffectWorker.WorkerPlatform,
-      Effect.map(EffectWorker.WorkerPlatform, (base) =>
-        EffectWorker.WorkerPlatform.of({
-          spawn: <O, I>(id: number) =>
-            Effect.try({
-              try: open,
-              catch: (cause) =>
-                new WorkerError({
-                  reason: new WorkerSpawnError({ message: "Worker creation failed", cause }),
-                }),
-            }).pipe(
-              Effect.andThen(base.spawn<O, I>(id)),
-              Effect.map((backing) => ({
-                ...backing,
-                run: <A, E, R>(
-                  handler: (message: O) => Effect.Effect<A, E, R>,
-                  runOptions?: { readonly onSpawn?: Effect.Effect<void> | undefined },
-                ) =>
-                  Effect.suspend(() => {
-                    if (!MutableRef.compareAndSet(started, false, true)) return Effect.never;
-                    return backing
-                      .run(handler, runOptions)
-                      .pipe(Effect.onExit((exit) => ended(exit)));
-                  }),
-              })),
-            ),
-        }),
-      ),
-    ).pipe(Layer.provide(BrowserWorker.layerPlatform));
-    return Layer.mergeAll(
-      platform,
-      EffectWorker.layerSpawner(() => MutableRef.get(worker) ?? open()),
-    );
-  };
-  const sessions: ScopedCache.ScopedCache<Lane, Session, LocalError> = yield* ScopedCache.makeWith<
-    Lane,
-    Session,
-    LocalError
-  >({
+  const spawn = Effect.acquireRelease(
+    Effect.try({
+      try: () => {
+        notify("worker.starting");
+        const worker = createWorker();
+        worker.addEventListener("messageerror", () =>
+          worker.dispatchEvent(new ErrorEvent("error", { message: "messageerror" })),
+        );
+        return worker;
+      },
+      catch: () => unavailable("WorkerSpawnError"),
+    }),
+    (worker) => Effect.sync(() => worker.terminate()),
+  );
+  const sessions: ScopedCache.ScopedCache<Lane, Session, LocalError> = yield* ScopedCache.makeWith({
     capacity: 1,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-    lookup: () =>
+    lookup: (_lane: Lane) =>
       Effect.gen(function* () {
         const generation = yield* Ref.updateAndGet(generations, (count) => count + 1);
         const owner = yield* Scope.fork(yield* Effect.scope);
         const session = yield* Effect.gen(function* () {
-          const context = yield* Layer.buildWithScope(
-            RpcClient.layerProtocolWorker({
-              minSize: 0,
-              maxSize: 1,
-              concurrency: 16,
-              timeToLive: Duration.infinity,
-            }).pipe(Layer.provide(transport(generation))),
-            owner,
-          ).pipe(Effect.mapError(({ reason }) => unavailable(reason._tag)));
-          const rpc = yield* rpcClient.pipe(Effect.provideContext(context), Scope.provide(owner));
+          const rpc = yield* connectWorker(yield* spawn, ended(generation)).pipe(
+            Effect.mapError(({ reason }) => unavailable(reason._tag)),
+          );
           const hello = yield* rpc.Hello({ version: PROTOCOL_VERSION, init: yield* init }).pipe(
             Effect.mapError(rpcUnavailable),
             Effect.timeoutOrElse({
@@ -462,6 +461,7 @@ const supervise = Effect.fn(function* (
             return yield* new LocalError({ code: "protocolMismatch" });
           return { generation, rpc, hello };
         }).pipe(
+          Scope.provide(owner),
           Effect.onError((cause) => Scope.close(owner, Exit.failCause(cause))),
           Traced.withSpan("signatureKit.worker.start", {
             attributes: { "signatureKit.worker": lane },
@@ -532,19 +532,19 @@ const supervise = Effect.fn(function* (
       ),
       Effect.flatMap(settle),
     );
-  const live: Effect.Effect<Session, LocalError> = ScopedCache.get(sessions, lane).pipe(
-    Effect.flatMap((session) =>
-      Effect.flatMap(Ref.get(current), (state) =>
-        Option.exists(state, ({ generation }) => generation === session.generation)
-          ? Effect.succeed(session)
-          : Effect.andThen(expire(session.generation), live),
-      ),
-    ),
-  );
+  const live = Effect.fnUntraced(function* (): Effect.fn.Return<Session, LocalError> {
+    for (;;) {
+      const session = yield* ScopedCache.get(sessions, lane);
+      const state = yield* Ref.get(current);
+      if (Option.exists(state, ({ generation }) => generation === session.generation))
+        return session;
+      yield* expire(session.generation);
+    }
+  });
   const use = <A, E>(request: (session: Session) => Effect.Effect<A, E>) =>
     Effect.acquireUseRelease(
       enter,
-      () => Effect.flatMap(live, request),
+      () => Effect.flatMap(live(), request),
       (_, exit) => leave(exit),
     ).pipe(Traced.withSanitizedSpans);
   const retain = (kept: ReadonlyArray<Handle>) =>
@@ -592,7 +592,7 @@ const supervise = Effect.fn(function* (
     Stream.unwrap(
       Effect.gen(function* () {
         yield* Effect.acquireRelease(enter, (_, exit) => leave(exit));
-        const session = yield* live;
+        const session = yield* live();
         if (stale(session, handles)) return yield* new LocalError({ code: "staleHandle" });
         const tracer = Traced.sanitizingTracer(yield* Effect.tracer);
         return request(session.rpc).pipe(
@@ -798,18 +798,14 @@ export const localClientLayer = (
           }),
         );
       if (options.prewarmOnIdle === true) {
-        yield* Effect.callback<void>((resume) => {
-          const ready = () => resume(Effect.void);
-          if (
-            typeof requestIdleCallback === "function" &&
-            typeof cancelIdleCallback === "function"
-          ) {
-            const id = requestIdleCallback(ready);
-            return Effect.sync(() => cancelIdleCallback(id));
-          }
-          const id = setTimeout(ready, 1);
-          return Effect.sync(() => clearTimeout(id));
-        }).pipe(
+        const idleTime =
+          typeof requestIdleCallback === "function"
+            ? Effect.callback<void>((resume) => {
+                const id = requestIdleCallback(() => resume(Effect.void));
+                return Effect.sync(() => cancelIdleCallback(id));
+              })
+            : Effect.sleep(Duration.millis(1));
+        yield* idleTime.pipe(
           Effect.andThen(call(signer, "sign", (rpc) => rpc.Prewarm(undefined))),
           Effect.ignore,
           Effect.forkScoped,
