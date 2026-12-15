@@ -100,9 +100,7 @@ export const workerObservabilityLayer = Layer.effectContext(
         if (config.console !== undefined || config.logs !== undefined)
           yield* Ref.set(threshold, "Debug");
       });
-    const delegatingTracer = Tracer.make({
-      span: (options) => Ref.getUnsafe(tracer).span(options),
-    });
+    const delegatingTracer = Traced.delegatingTracer(() => Ref.getUnsafe(tracer));
     const delegatingLogger = Logger.make((options) => {
       if (LogLevel.isLessThan(options.logLevel, Ref.getUnsafe(threshold))) return;
       for (const logger of Ref.getUnsafe(loggers)) logger.log(options);

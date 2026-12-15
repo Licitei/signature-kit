@@ -5,6 +5,7 @@ import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { WasmTraceMetricNameValue } from "@signature-kit/engine/wasm/config";
 import { makeWasmTrace } from "@signature-kit/engine/wasm/trace";
+import { Traced } from "@signature-kit/engine/rpc";
 import { Clock, Effect, Fiber, Layer, Metric, Option, References, Tracer } from "effect";
 import { Digest } from "effect/crypto";
 import { readFile } from "node:fs/promises";
@@ -147,6 +148,38 @@ it.effect("records nothing while the tracer is disabled for the calling fiber", 
   }),
 );
 
+it.effect("resolves sanitizing and delegating tracers to the tracer that exports", () =>
+  Effect.gen(function* () {
+    const { core, counter, deflate, trace } = yield* rawCore;
+    for (const wrapped of [
+      Traced.sanitizingTracer(Tracer.nativeTracer),
+      Traced.delegatingTracer(() => Traced.sanitizingTracer(Tracer.nativeTracer)),
+    ]) {
+      yield* trace
+        .run(deflate)
+        .pipe(Effect.withSpan("test.operation"), Effect.provideService(Tracer.Tracer, wrapped));
+    }
+    expect(counter.calls).toBe(0);
+    expect(core.sk_trace_drain()).toBe(0);
+    const spans: Tracer.Span[] = [];
+    const recording = Tracer.make({
+      span: (options) => {
+        const span = Tracer.nativeTracer.span(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    yield* trace.run(deflate).pipe(
+      Effect.withSpan("test.operation"),
+      Effect.provideService(
+        Tracer.Tracer,
+        Traced.delegatingTracer(() => Traced.sanitizingTracer(recording)),
+      ),
+    );
+    expect(spanNamed(expectWasmSpanTree(spans), "flate.deflate")).toHaveLength(1);
+  }),
+);
+
 layer(testLayer)("WASM interior telemetry", (test) => {
   test.effect("nests PDF core phases under the operation span with counters and metrics", () =>
     Effect.gen(function* () {
@@ -157,9 +190,11 @@ layer(testLayer)("WASM interior telemetry", (test) => {
       const [open] = spanNamed(wasm, "pdf.open");
       expect(open?.attributes.get("signature_kit.wasm.bytes")).toBe(pdf.byteLength);
       const [xref] = spanNamed(wasm, "pdf.xref");
-      expect(xref !== undefined && Option.isSome(xref.parent) && xref.parent.value === open).toBe(
-        true,
-      );
+      expect(
+        xref !== undefined &&
+          Option.isSome(xref.parent) &&
+          xref.parent.value.spanId === open?.spanId,
+      ).toBe(true);
       expect(spanNamed(wasm, "pdf.inspect")[0]?.attributes.get("signature_kit.wasm.pages")).toBe(1);
       expect(spanNamed(wasm, "flate.inflate").length).toBeGreaterThan(0);
       const snapshot = yield* Metric.snapshot;

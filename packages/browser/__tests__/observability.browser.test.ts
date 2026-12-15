@@ -178,6 +178,68 @@ it("links page spans to worker spans, isolates app metrics and logs zero-PII lin
     expect(exported).not.toContain(leak);
 }, 30_000);
 
+it("exports WASM engine spans from the worker under the worker RPC span and the page span", async ({
+  onTestFinished,
+}) => {
+  const { baseUrl } = await commands.otlpReceiver("start");
+  onTestFinished(async () => {
+    await commands.otlpReceiver("stop");
+  });
+  const runtime = ManagedRuntime.make(
+    SignatureKit.layer({
+      workers,
+      observability: { traces: baseUrl + "/v1/traces", exportIntervalMs: 50 },
+    }).pipe(Layer.provideMerge(pageTracer(baseUrl))),
+  );
+  await runtime.runPromise(
+    SignatureKit.use(({ documents }) =>
+      Effect.gen(function* () {
+        const pdf = yield* documents.compose(Document(Page([Text("Rastreamento do núcleo")])));
+        const revision = yield* documents.open(pdf, { transfer: false });
+        yield* documents.inspect(revision.handle);
+        yield* documents.release(revision.handle);
+      }),
+    ),
+  );
+  const wanted = [
+    "wasm.compose.layout",
+    "wasm.compose.paint",
+    "wasm.font.subset",
+    "wasm.pdf.lazy_feed",
+    "wasm.pdf.lazy_run",
+    "wasm.pdf.inspect",
+  ];
+  await expect
+    .poll(async () => (await exportedSpans()).map(({ name }) => name), { timeout: 10_000 })
+    .toEqual(expect.arrayContaining(wanted));
+  await runtime.dispose();
+  const spans = await exportedSpans();
+  const byId = new Map(spans.map((span) => [span.spanId, span]));
+  const chain = (
+    span: (typeof spans)[number] | undefined,
+  ): ReadonlyArray<(typeof spans)[number]> => {
+    const parent = span?.parentSpanId === undefined ? undefined : byId.get(span.parentSpanId);
+    return parent === undefined ? [] : [parent, ...chain(parent)];
+  };
+  for (const name of wanted) {
+    const span = spans.find((candidate) => candidate.name === name);
+    expect(span?.runtime).toBe("worker");
+    const ancestors = chain(span);
+    const server = ancestors.findIndex(({ name: parent }) =>
+      parent.startsWith("signatureKit.worker."),
+    );
+    const client = ancestors.findIndex(({ name: parent }) =>
+      parent.startsWith("signatureKit.rpc."),
+    );
+    const page = ancestors.findIndex(({ runtime }) => runtime === "page");
+    expect(server).toBeGreaterThanOrEqual(0);
+    expect(client).toBeGreaterThan(server);
+    expect(page).toBeGreaterThan(server);
+    expect(ancestors[server]?.runtime).toBe("worker");
+    expect(new Set([span?.traceId, ...ancestors.map(({ traceId }) => traceId)]).size).toBe(1);
+  }
+}, 30_000);
+
 it("ends failed spans with sanitized causes on the page, over RPC and in the worker", async ({
   onTestFinished,
 }) => {

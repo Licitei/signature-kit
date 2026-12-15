@@ -10,6 +10,7 @@ import {
   Schema,
   Tracer,
 } from "effect";
+import { exportingTracer, sanitizingTracer } from "../tracing.js";
 import { WasmTraceMetricNameValue } from "./config.js";
 
 export const WasmSpanSchema = Schema.Literals([
@@ -101,7 +102,7 @@ export const wasmTraceImports = (clock: Clock.Clock): WebAssembly.Imports => {
 
 const traceLevel = (fiber: Fiber.Fiber<unknown, unknown>) => {
   if (!fiber.getRef(References.TracerEnabled)) return LEVEL_OFF;
-  if (fiber.getRef(Tracer.Tracer) === Tracer.nativeTracer) return LEVEL_OFF;
+  if (exportingTracer(fiber.getRef(Tracer.Tracer)) === Tracer.nativeTracer) return LEVEL_OFF;
   const parent = Context.getOption(fiber.context, Tracer.ParentSpan);
   if (Option.isSome(parent) && !parent.value.sampled) return LEVEL_OFF;
   const minimum = fiber.getRef(Tracer.MinimumTraceLevel);
@@ -154,7 +155,7 @@ const emit = Effect.fnUntraced(function* (
   records: ReadonlyArray<WasmRecord | undefined>,
   dropped: number,
 ) {
-  const tracer = yield* Effect.tracer;
+  const tracer = sanitizingTracer(yield* Effect.tracer);
   const parent = yield* Effect.option(Effect.currentParentSpan);
   const opened: Array<Tracer.Span | undefined> = [];
   for (const record of records) {

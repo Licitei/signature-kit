@@ -62,6 +62,20 @@ const sanitizedSpan = (span: Tracer.Span): Tracer.Span => ({
 });
 
 const SanitizedTracer = Symbol.for("@signature-kit/engine/SanitizedTracer");
+const TracerTarget = Symbol.for("@signature-kit/engine/TracerTarget");
+
+type DelegatingTracer = Tracer.Tracer & { readonly [TracerTarget]: () => Tracer.Tracer };
+
+const isDelegating = (tracer: Tracer.Tracer): tracer is DelegatingTracer =>
+  TracerTarget in tracer && typeof tracer[TracerTarget] === "function";
+
+export const delegatingTracer = (target: () => Tracer.Tracer): Tracer.Tracer =>
+  Object.assign(Tracer.make({ span: (options) => target().span(options) }), {
+    [TracerTarget]: target,
+  });
+
+export const exportingTracer = (tracer: Tracer.Tracer): Tracer.Tracer =>
+  isDelegating(tracer) ? exportingTracer(tracer[TracerTarget]()) : tracer;
 
 export const sanitizingTracer = (tracer: Tracer.Tracer): Tracer.Tracer =>
   SanitizedTracer in tracer
@@ -71,7 +85,7 @@ export const sanitizingTracer = (tracer: Tracer.Tracer): Tracer.Tracer =>
           span: (options) => sanitizedSpan(tracer.span(options)),
           context: tracer.context,
         }),
-        { [SanitizedTracer]: true },
+        { [SanitizedTracer]: true, [TracerTarget]: () => tracer },
       );
 
 export const withSanitizedSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
