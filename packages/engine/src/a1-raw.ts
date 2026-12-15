@@ -172,12 +172,11 @@ export const readA1Certificate = Effect.fn("a1.readCertificate")(
     yield* workerOnly;
     const codecs = yield* Codecs;
     const digest = yield* Digest.Digest;
-    const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
-      new Uint8Array(pfx),
-      password,
-      codecs,
+    const { certificate, chain } = yield* Effect.acquireUseRelease(
+      parseA1Pkcs12(new Uint8Array(pfx), password, codecs),
+      Effect.succeed,
+      ({ privateKey }) => Effect.sync(() => privateKey.fill(0)),
     );
-    privateKey.fill(0);
     const profile = yield* a1Profile(certificate, digest, codecs);
     if (validateValidity === true) yield* validateA1Validity(profile);
     return {

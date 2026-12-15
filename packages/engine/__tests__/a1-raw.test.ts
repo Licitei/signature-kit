@@ -5,10 +5,11 @@ import {
   openA1RawSigner,
   openA1RawSignerFromBundle,
   RawA1Hash,
+  readA1Certificate,
 } from "@signature-kit/engine/a1-raw";
 import { webCryptoLayer } from "@signature-kit/engine/engine";
 import { Codecs } from "@signature-kit/engine/wasm/codecs";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
 import { createHash, verify, X509Certificate } from "node:crypto";
 import { readSigningFixture } from "../../../tooling/testing/fixtures.js";
 import { A1Hash } from "../src/a1-certificate.js";
@@ -91,6 +92,29 @@ layer(Layer.merge(webCryptoLayer, codecsTestLayer))("raw A1 signatures", (it) =>
       );
       expect(failure).toMatchObject({ _tag: "LocalError", code: "wrongPassword" });
       expect(JSON.stringify(failure)).not.toContain("wrong-passphrase");
+    }),
+  );
+  it.effect("reads A1 certificates after rejected and interrupted openings", () =>
+    Effect.gen(function* () {
+      const pfx = yield* readSigningFixture;
+      const original = pfx.slice();
+      const expected = yield* readA1Certificate({ pfx, password });
+      expect(expected).not.toHaveProperty("privateKey");
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const failure = yield* Effect.flip(
+          readA1Certificate({ pfx, password: Redacted.make(`wrong-${attempt}`) }),
+        );
+        expect(failure).toMatchObject({ _tag: "LocalError", code: "wrongPassword" });
+        const pending = yield* Effect.forkChild(readA1Certificate({ pfx, password }));
+        yield* Effect.yieldNow;
+        const exit = yield* Fiber.interrupt(pending).pipe(Effect.andThen(Fiber.await(pending)));
+        expect(
+          Exit.isSuccess(exit) ||
+            (Exit.hasInterrupts(exit) && !Exit.hasFails(exit) && !Exit.hasDies(exit)),
+        ).toBe(true);
+      }
+      expect(pfx).toEqual(original);
+      expect(yield* readA1Certificate({ pfx, password })).toEqual(expected);
     }),
   );
   for (const { curve, namedCurve, hash, width } of [

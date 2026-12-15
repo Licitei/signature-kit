@@ -4,7 +4,7 @@ import { bytesEqual } from "../bytes.js";
 import { digestAlgorithm, HashAlgorithmSchema } from "../crypto/config.js";
 import type { HashAlgorithm } from "../crypto/config.js";
 import { Codecs, verifySignatureCheck } from "../wasm/codecs.js";
-import type { CodecsService, SignedDataReport } from "../wasm/codecs.js";
+import type { CodecsService, SignatureCheck, SignedDataReport } from "../wasm/codecs.js";
 import { CmsError, CmsErrorCodeValue, CmsOperationValue, TimeoutMillisSchema } from "./config.js";
 import { EvidenceFetcher } from "../validation/evidence-fetcher.js";
 
@@ -72,17 +72,17 @@ const validateTimestampToken = Effect.fnUntraced(function* (
   if (signer.ess === "missing") {
     return yield* timestampError("TSA timestamp token is missing required signed attributes.");
   }
+  const verify = (check: SignatureCheck) =>
+    verifySignatureCheck(signature, check).pipe(
+      Effect.mapError((error) =>
+        timestampError(`TSA timestamp token signature could not be verified: ${error.message}`),
+      ),
+    );
   const check = signer.check;
-  const signed =
-    check !== undefined &&
-    signer.contentDigest === "match" &&
-    (yield* verifySignatureCheck(signature, check));
+  const signed = check !== undefined && signer.contentDigest === "match" && (yield* verify(check));
   const path = signer.path;
   const chained =
-    path.kind === "valid" &&
-    (yield* Effect.forEach(path.checks, (link) => verifySignatureCheck(signature, link))).every(
-      Boolean,
-    );
+    path.kind === "valid" && (yield* Effect.forEach(path.checks, verify)).every(Boolean);
   if (!signed || !chained) {
     return yield* timestampError("TSA timestamp token signature or certificate chain is invalid.");
   }

@@ -185,7 +185,7 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
   prepared: SignComputeInput["prepared"],
   sourceLength: number,
   sourceRevisionEnd: number,
-  verifyCms: (cms: Uint8Array) => Effect.Effect<boolean, CmsError>,
+  verifyCms: (cms: Uint8Array) => Effect.Effect<boolean, CmsError | PdfCoreError>,
   signed: Uint8Array,
   check: (
     use: (session: PdfCoreSigningVerificationSession) => Effect.Effect<void, LocalError>,
@@ -215,11 +215,11 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
       verifyCms(cms).pipe(
         Effect.withSpan("local.pdf.checkCms"),
         Effect.mapError(
-          ({ code }) =>
+          (error) =>
             new LocalError({
               code: "selfVerificationFailed",
               check: "cmsSignature",
-              cmsCode: code,
+              ...(error._tag === "CmsError" ? { cmsCode: error.code } : { pdfCode: error.code }),
             }),
         ),
       ),

@@ -2,7 +2,7 @@ import { Effect, Result } from "effect";
 import type { Signature } from "effect/crypto";
 import type { PdfCoreError } from "../wasm/config.js";
 import { verifySignatureCheck } from "../wasm/codecs.js";
-import type { CodecsService, RevocationVerdictReport } from "../wasm/codecs.js";
+import type { CodecsService, RevocationVerdictReport, SignatureCheck } from "../wasm/codecs.js";
 import { RevocationError } from "./config.js";
 import type { RevocationReason, RevocationReport, RevocationVerdict } from "./config.js";
 
@@ -35,6 +35,11 @@ const settle = (verdict: RevocationVerdictReport) =>
           : { status: verdict.status },
       );
 
+const checkSignature = (signature: Signature.Signature["Service"], check: SignatureCheck) =>
+  verifySignatureCheck(signature, check).pipe(
+    Effect.catchTag("CryptoError", () => Effect.succeed("unverifiable" as const)),
+  );
+
 const verifyOcsp = Effect.fn(function* (
   { codecs, signature }: RevocationServices,
   evidence: Uint8Array,
@@ -42,19 +47,27 @@ const verifyOcsp = Effect.fn(function* (
 ) {
   const report = yield* codecs.ocsp({ evidence, ...subject });
   let authorized = false;
+  let unverifiable = false;
   for (const responder of report.responders) {
-    if (
-      responder.delegation !== undefined &&
-      !(yield* verifySignatureCheck(signature, responder.delegation))
-    )
+    const delegated =
+      responder.delegation === undefined
+        ? true
+        : yield* checkSignature(signature, responder.delegation);
+    if (delegated !== true) {
+      unverifiable ||= delegated === "unverifiable";
       continue;
-    authorized = true;
-    if (yield* verifySignatureCheck(signature, responder.response)) {
-      return yield* settle(report.verdict);
     }
+    authorized = true;
+    const signed = yield* checkSignature(signature, responder.response);
+    if (signed === true) return yield* settle(report.verdict);
+    unverifiable ||= signed === "unverifiable";
   }
   return yield* new RevocationError({
-    code: authorized ? "invalidSignature" : "unauthorizedResponder",
+    code: unverifiable
+      ? "unverifiableSignature"
+      : authorized
+        ? "invalidSignature"
+        : "unauthorizedResponder",
   });
 });
 
@@ -64,8 +77,11 @@ const verifyCrl = Effect.fn(function* (
   subject: Subject,
 ) {
   const report = yield* codecs.crl({ evidence, ...subject });
-  if (!(yield* verifySignatureCheck(signature, report.check))) {
-    return yield* new RevocationError({ code: "invalidSignature" });
+  const signed = yield* checkSignature(signature, report.check);
+  if (signed !== true) {
+    return yield* new RevocationError({
+      code: signed === false ? "invalidSignature" : "unverifiableSignature",
+    });
   }
   return yield* settle(report.verdict);
 });

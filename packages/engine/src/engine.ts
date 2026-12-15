@@ -470,31 +470,38 @@ const a1SessionsLayer = (hash: A1Hash) =>
             const generation = yield* advance();
             const owned = new Uint8Array(Redacted.value(pfx));
 
-            const { certificate, chain, privateKey } = yield* parseA1Pkcs12(
-              owned,
-              password,
-              codecs,
-            );
-            const { profile, keyKind, sessionHash, key, signatureBytes } = yield* Effect.gen(
-              function* () {
-                const { profile, keyKind } = yield* a1SessionCertificate(
-                  certificate,
-                  digest,
-                  codecs,
-                );
-                if (validateValidity === true) yield* validateA1Validity(profile);
-                const sessionHash = a1KeyHash(keyKind, hash);
-                const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind);
-                const imported = yield* signingKey(key, sessionHash, keyKind);
-                const signatureBytes =
-                  imported.algorithm._tag === "RsaPkcs1v15"
-                    ? Math.ceil(imported.algorithm.modulusLength / 8)
-                    : imported.algorithm.namedCurve === "P-256"
-                      ? 72
-                      : 104;
-                return { profile, keyKind, sessionHash, key, signatureBytes };
-              },
-            ).pipe(Effect.ensuring(Effect.sync(() => privateKey.fill(0))));
+            const { certificate, chain, profile, keyKind, sessionHash, key, signatureBytes } =
+              yield* Effect.acquireUseRelease(
+                parseA1Pkcs12(owned, password, codecs),
+                ({ certificate, chain, privateKey }) =>
+                  Effect.gen(function* () {
+                    const { profile, keyKind } = yield* a1SessionCertificate(
+                      certificate,
+                      digest,
+                      codecs,
+                    );
+                    if (validateValidity === true) yield* validateA1Validity(profile);
+                    const sessionHash = a1KeyHash(keyKind, hash);
+                    const key = yield* importA1SigningKey(privateKey, sessionHash, keyKind);
+                    const imported = yield* signingKey(key, sessionHash, keyKind);
+                    const signatureBytes =
+                      imported.algorithm._tag === "RsaPkcs1v15"
+                        ? Math.ceil(imported.algorithm.modulusLength / 8)
+                        : imported.algorithm.namedCurve === "P-256"
+                          ? 72
+                          : 104;
+                    return {
+                      certificate,
+                      chain,
+                      profile,
+                      keyKind,
+                      sessionHash,
+                      key,
+                      signatureBytes,
+                    };
+                  }),
+                ({ privateKey }) => Effect.sync(() => privateKey.fill(0)),
+              );
             const sessionId = yield* random.uuidV4();
             const active = yield* activate({
               sessionId,

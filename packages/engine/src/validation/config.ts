@@ -7,6 +7,7 @@ export const RevocationReason = Schema.Literals([
   "untrustedIssuer",
   "malformedEvidence",
   "invalidSignature",
+  "unverifiableSignature",
   "unauthorizedResponder",
   "outsideValidity",
   "certificateMismatch",
