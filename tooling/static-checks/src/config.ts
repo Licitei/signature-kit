@@ -41,7 +41,6 @@ export const allowedEffectProvideSites: Record<string, readonly string[]> = {
   "packages/engine/src/wasm/node.ts": [
     "nodeFileSystemLayer",
     "nodeEngineLayer",
-    "nodePdfBaseLayer",
     "nodePdfEngineLayer",
   ],
   "packages/engine/src/engine.ts": ["SecureRandom.layerWebCrypto"],

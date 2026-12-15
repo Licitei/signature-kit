@@ -7,16 +7,10 @@ import { validateDocument } from "../dist/document-validation.js";
 import { A1Sessions, Documents, PdfEngine } from "../dist/engine.js";
 import { PdfSignatures, withA1 } from "../dist/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../dist/pdf-verification.js";
-import { stampResolverLayer } from "../dist/pdf-stamps.js";
 import { stampConfig } from "../dist/stamp.js";
 import { PdfFitOptionsSchema } from "../dist/rpc.js";
 import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../dist/evidence-fetcher.js";
-import {
-  nodePdfEngineLayer,
-  nodePdfSigningLayer,
-  nodeValidationLayer,
-  withRegisteredFonts,
-} from "../dist/wasm/node.js";
+import { nodePdfEngineLayer, nodePdfSigningLayer, nodeValidationLayer } from "../dist/wasm/node.js";
 import { localHttpServer } from "../../../tooling/testing/local-http.js";
 
 const fixture = (path: string) =>
@@ -154,21 +148,18 @@ describe("nodeValidationLayer", () => {
     );
   });
 
-  it("signs PDFs with a custom stamp fontFamily via withRegisteredFonts in Node", async () => {
+  it("signs PDFs with a custom stamp fontFamily registered through nodePdfSigningLayer({ fonts })", async () => {
     const [pdf, pfx, fontBytes] = await Promise.all([
       fixture("crates/pdf/tests/fixtures/pdf/helvetica-winansi.pdf"),
       fixture("tooling/testing/fixtures/cosign/ecpf.p12"),
       fixture("packages/engine/assets/fonts/IBMPlexSans-Regular.ttf"),
     ]);
-    const customLayer = stampResolverLayer.pipe(
-      Layer.provideMerge(
-        withRegisteredFonts([
-          { family: "BrandCustom", weight: 400, style: "normal", bytes: fontBytes },
-          { family: "BrandCustom", weight: 700, style: "normal", bytes: fontBytes },
-        ]),
-      ),
-      Layer.provideMerge(nodePdfSigningLayer),
-    );
+    const customLayer = nodePdfSigningLayer({
+      fonts: [
+        { family: "BrandCustom", weight: 400, style: "normal", bytes: fontBytes },
+        { family: "BrandCustom", weight: 700, style: "normal", bytes: fontBytes },
+      ],
+    });
     await using runtime = ManagedRuntime.make(customLayer);
     const signed = await runtime.runPromise(
       withA1({ pfx: Redacted.make(pfx), password: Redacted.make("changeit") }, (signer) =>
@@ -191,7 +182,7 @@ describe("nodePdfSigningLayer contracts", () => {
       fixture("tooling/testing/fixtures/cosign/ecpf.p12"),
     ]);
     await using runtime = ManagedRuntime.make(
-      Layer.provideMerge(pdfVerificationLayer, nodePdfSigningLayer),
+      Layer.provideMerge(pdfVerificationLayer, nodePdfSigningLayer()),
     );
     const { released, signed, verified, keys } = await runtime.runPromise(
       Effect.scoped(

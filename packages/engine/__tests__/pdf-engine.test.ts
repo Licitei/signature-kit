@@ -319,3 +319,47 @@ it.effect(
       expect(yield* closed(idleSession)).toBe("pdfCore.DOCUMENT_CLOSED");
     }).pipe(Effect.provide(layer)),
 );
+
+it.effect("rejects fresh reads of a released document while its revision lease is active", () =>
+  Effect.gen(function* () {
+    const documents = yield* Documents;
+    const pdf = yield* PdfEngine;
+    const revisions = yield* PdfRevisions;
+    const revision = yield* documents.open(createPages(2));
+    const { handle } = revision;
+    yield* pdf.inspect(handle);
+    yield* pdf.readPage({ handle, pageIndex: 0 });
+    yield* pdf.renderPage({ handle, pageIndex: 0, scale: 1 });
+
+    const entered = yield* Deferred.make<PdfCoreSigningSession>();
+    const proceed = yield* Deferred.make<void>();
+    const leased = yield* revisions
+      .withRevision(revision, (source) =>
+        Effect.gen(function* () {
+          const session = yield* source.signing;
+          yield* Deferred.succeed(entered, session);
+          yield* Deferred.await(proceed);
+          return yield* session.fields;
+        }),
+      )
+      .pipe(Effect.forkChild);
+    const held = yield* Deferred.await(entered);
+    yield* documents.release(handle);
+
+    expect(yield* Effect.flip(documents.validate(revision))).toMatchObject({
+      code: "unknownHandle",
+    });
+    expect(yield* Effect.flip(pdf.readPage({ handle, pageIndex: 0 }))).toMatchObject({
+      code: "unknownHandle",
+    });
+    expect(yield* Effect.flip(pdf.renderPage({ handle, pageIndex: 1, scale: 1 }))).toMatchObject({
+      code: "unknownHandle",
+    });
+    expect(yield* Effect.flip(pdf.inspect(handle))).toMatchObject({ code: "unknownHandle" });
+    expect((yield* held.fields).fields).toEqual([]);
+
+    yield* Deferred.succeed(proceed, undefined);
+    expect((yield* Fiber.join(leased)).fields).toEqual([]);
+    expect((yield* Effect.flip(held.fields)).code).toBe("pdfCore.DOCUMENT_CLOSED");
+  }).pipe(Effect.provide(layer)),
+);

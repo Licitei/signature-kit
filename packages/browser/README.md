@@ -274,16 +274,17 @@ contain signer CPF and CNPJ values.
 
 On Node 24+, `nodePdfSigningLayer` provides `PdfSignatures`, `Documents`, `A1Sessions` and the
 `StampResolver` used by `withA1`. It loads `signature-kit.wasm`, `codecs.wasm` and the compose
-module from the engine package.
+module from the engine package. Pass `nodePdfSigningLayer({ fonts })` to register custom font
+faces before the stamp resolver is built, so `StampConfig.fontFamily` can use them.
 The browser worker supplies its own layers.
 
 ```ts
 import { withA1 } from "@signature-kit/engine/pdf-signatures";
-import { nodePdfSigningLayer } from "@signature-kit/engine/wasm/node";
+import { nodePdfSigningLayer } from "@signature-kit/engine/node";
 import { Effect } from "effect";
 
 const signed = withA1(credentials, (signer) => signer.signPdf({ pdf, field })).pipe(
-  Effect.provide(nodePdfSigningLayer),
+  Effect.provide(nodePdfSigningLayer()),
 );
 ```
 

@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -295,31 +297,41 @@ describe("WebAssembly instance lifecycle", () => {
         compileBrowserModule(new URL("/stalled.wasm", server.baseUrl)),
       );
       expect(error).toMatchObject({ code: PdfCoreErrorCodeValue.wasmLoadFailed, status: 503 });
-      yield* Deferred.await(closed).pipe(Effect.timeout("5 seconds"));
+      yield* Deferred.await(closed).pipe(Effect.timeout("2 seconds"));
     }).pipe(Effect.scoped),
   );
 
-  it.live("closes the WebAssembly response when interrupted mid-body", () =>
+  it.live("closes the WebAssembly response when interrupted while its body is consumed", () =>
     Effect.gen(function* () {
-      const requested = yield* Deferred.make<void>();
+      const consuming = yield* Deferred.make<void>();
       const closed = yield* Deferred.make<void>();
-      const server = yield* localHttpServer(async () => {
-        Deferred.doneUnsafe(requested, Exit.void);
-        return {
-          status: 200,
-          headers: { "content-type": "application/wasm" },
-          body: "\0asm",
-          keepOpen: true,
-          onClose: () => Deferred.doneUnsafe(closed, Exit.void),
-        };
-      });
-      const fiber = yield* Effect.forkChild(
-        compileBrowserModule(new URL("/partial.wasm", server.baseUrl)),
+      const server = yield* Effect.acquireRelease(
+        Effect.callback<Server>((resume) => {
+          const listening = createServer((_request, response) => {
+            response.on("close", () => Deferred.doneUnsafe(closed, Exit.void));
+            response.writeHead(200, { "content-type": "application/octet-stream" });
+            response.once("drain", () => Deferred.doneUnsafe(consuming, Exit.void));
+            if (response.write(new Uint8Array(16 * 1024 * 1024)))
+              Deferred.doneUnsafe(consuming, Exit.void);
+          });
+          listening.listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
+        }),
+        (listening) =>
+          Effect.sync(() => {
+            listening.closeAllConnections();
+            listening.close();
+          }),
       );
-      yield* Deferred.await(requested);
+      const address = server.address();
+      if (address === null || typeof address === "string")
+        return yield* Effect.die("The local server has no TCP port.");
+      const fiber = yield* Effect.forkChild(
+        compileBrowserModule(new URL(`http://127.0.0.1:${address.port}/partial.wasm`)),
+      );
+      yield* Deferred.await(consuming).pipe(Effect.timeout("10 seconds"));
       const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)));
       expect(Exit.hasInterrupts(exit)).toBe(true);
-      yield* Deferred.await(closed).pipe(Effect.timeout("5 seconds"));
+      yield* Deferred.await(closed).pipe(Effect.timeout("2 seconds"));
     }).pipe(Effect.scoped),
   );
 });
