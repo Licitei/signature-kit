@@ -27,10 +27,6 @@ pub struct OpcPackage<'data> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain OPC relationship record with explicit public fields"
-)]
 pub struct OpcRelationship {
     pub id: String,
     pub is_external: bool,
@@ -108,11 +104,6 @@ impl<'data> OpcPackage<'data> {
         self.find_entry_index(part_path).is_some()
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn main_document_part(&self) -> XmlResult<String> {
         for rel in &self.root_rels {
             if is_office_document_relationship(&rel.rel_type)
@@ -129,20 +120,10 @@ impl<'data> OpcPackage<'data> {
         ))
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn open(bytes: &'data [u8]) -> XmlResult<Self> {
         Self::open_with_limits(bytes, ZipLimits::default(), XmlLimits::default())
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn open_with_limits(
         bytes: &'data [u8],
         zip_limits: ZipLimits,
@@ -168,11 +149,6 @@ impl<'data> OpcPackage<'data> {
         })
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn part_relationships(&self, part_path: &str) -> XmlResult<Vec<OpcRelationship>> {
         let rels_part = rels_path_for(part_path);
         let Some(raw) = self.try_read_part(&rels_part)? else {
@@ -181,11 +157,6 @@ impl<'data> OpcPackage<'data> {
         parse_relationships(&raw, part_path, self.xml_limits)
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn read_part(&self, part_path: &str) -> XmlResult<Vec<u8>> {
         let Some(bytes) = self.try_read_part(part_path)? else {
             return Err(XmlError::new(
@@ -196,11 +167,6 @@ impl<'data> OpcPackage<'data> {
         Ok(bytes)
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn read_part_utf8(&self, part_path: &str) -> XmlResult<String> {
         let raw = self.read_part(part_path)?;
         bytes_to_utf8_string(&raw)
@@ -212,20 +178,10 @@ impl<'data> OpcPackage<'data> {
         &self.root_rels
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn try_read_part(&self, part_path: &str) -> XmlResult<Option<Vec<u8>>> {
         try_read_archive_part(&self.archive, part_path)
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is XmlResult"
-    )]
     pub fn try_read_part_utf8(&self, part_path: &str) -> XmlResult<Option<String>> {
         let Some(raw) = self.try_read_part(part_path)? else {
             return Ok(None);
@@ -277,10 +233,6 @@ pub fn is_office_document_relationship(rel_type: &str) -> bool {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "normalizes OPC part paths with segment collapsing"
-)]
 pub fn normalize_part_path(raw: &str) -> String {
     let mut segments: Vec<&str> = Vec::new();
     for segment in raw.split(['/', '\\']) {
@@ -383,10 +335,6 @@ pub fn relationship_local_type(rel_type: &str) -> &str {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "constructs the OPC .rels companion path"
-)]
 pub fn rels_path_for(part_path: &str) -> String {
     let normalized = normalize_part_path(part_path);
     if normalized.is_empty() {
@@ -406,10 +354,6 @@ pub fn rels_path_for(part_path: &str) -> String {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "resolves relative and root-relative OPC relationship targets"
-)]
 pub fn resolve_relative_target(base_part: &str, target: &str) -> String {
     if target.starts_with('/') || target.starts_with('\\') {
         return normalize_part_path(target);

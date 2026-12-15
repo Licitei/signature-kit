@@ -14,8 +14,6 @@ export type Algebra<N, B> = {
   readonly le: (left: N, right: N) => B;
   readonly eq: (left: N, right: N) => B;
   readonly and: (...conditions: ReadonlyArray<B>) => B;
-  readonly or: (...conditions: ReadonlyArray<B>) => B;
-  readonly not: (condition: B) => B;
 };
 
 export const numbers: Algebra<number, boolean> = {
@@ -32,15 +30,13 @@ export const numbers: Algebra<number, boolean> = {
   le: (left, right) => left <= right,
   eq: (left, right) => left === right,
   and: (...conditions) => conditions.every(Boolean),
-  or: (...conditions) => conditions.some(Boolean),
-  not: (condition) => !condition,
 };
 
 export type Z3 = Context<"formal">;
 export type Real = Arith<"formal">;
 export type Truth = Bool<"formal">;
 
-export const exactRational = (value: number) => {
+const exactRational = (value: number) => {
   let numerator = value;
   let denominator = 1n;
   while (Number.isFinite(numerator) && !Number.isInteger(numerator)) {
@@ -70,7 +66,5 @@ export const reals = (z3: Z3): Algebra<Real, Truth> => {
     le: (left, right) => left.le(right),
     eq: (left, right) => left.eq(right),
     and: (...conditions) => z3.And(...conditions),
-    or: (...conditions) => z3.Or(...conditions),
-    not: (condition) => z3.Not(condition),
   };
 };

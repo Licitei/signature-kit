@@ -44,10 +44,6 @@ pub fn push_escaped_field(out: &mut String, field: &str, delimiter: u8) {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "serializes rows into RFC 4180 or Excel BR CSV string"
-)]
 pub fn write_csv<R, S>(rows: &[R], format: CsvWriteFormat) -> String
 where
     R: AsRef<[S]>,
@@ -80,10 +76,6 @@ where
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "serializes rows into UTF-8 CSV bytes"
-)]
 pub fn write_csv_bytes<R, S>(rows: &[R], format: CsvWriteFormat) -> Vec<u8>
 where
     R: AsRef<[S]>,

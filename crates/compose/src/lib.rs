@@ -86,10 +86,6 @@ use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript ABI documents compose errors"
-)]
 #[inline]
 pub fn compose<'data, F>(request: &[u8], asset: F) -> Outcome<Vec<u8>>
 where
@@ -181,10 +177,6 @@ fn render(
 }
 
 #[cfg(feature = "photo")]
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the fuzz target only asserts that hostile photos never panic"
-)]
 #[inline]
 pub fn decode_photo_for_fuzzing(bytes: &[u8]) -> Outcome<[u32; 2]> {
     photo::decode_for_fuzzing(bytes)

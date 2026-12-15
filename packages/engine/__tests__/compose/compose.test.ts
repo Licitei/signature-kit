@@ -23,11 +23,10 @@ import {
   TotalPages,
 } from "../../dist/compose.js";
 import {
-  contractTemplate,
-  evidenceReportTemplate,
-  receiptTemplate,
-  sampleEvidence,
-} from "../../dist/templates.js";
+  contractDocument,
+  evidenceDocument,
+  receiptDocument,
+} from "../../../../tooling/testing/compose-documents.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
@@ -92,7 +91,7 @@ layer(testLayer)((it) => {
   it.effect("produces all three templates with expected page geometry, anchors and links", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;
-      const contract = yield* compose(contractTemplate());
+      const contract = yield* compose(contractDocument());
       const inspection = yield* core.inspect(contract, { text: true, runs: true, links: false });
       expect(inspection.pages).toHaveLength(2);
       const fields = yield* core.signatureFields(contract);
@@ -116,10 +115,8 @@ layer(testLayer)((it) => {
       ]);
       expect(inspection.text[1]?.text).not.toContain("assinatura-contratada");
       expect(inspection.text[1]?.text).not.toContain("assinatura-contratante");
-      expect(yield* core.text(yield* compose(evidenceReportTemplate(sampleEvidence)))).toHaveLength(
-        1,
-      );
-      const receipt = yield* core.inspect(yield* compose(receiptTemplate()), {
+      expect(yield* core.text(yield* compose(evidenceDocument()))).toHaveLength(1);
+      const receipt = yield* core.inspect(yield* compose(receiptDocument()), {
         links: true,
         text: false,
       });
@@ -132,9 +129,9 @@ layer(testLayer)((it) => {
     Effect.gen(function* () {
       const tmp = yield* directory;
       const templates = {
-        contract: contractTemplate(),
-        report: evidenceReportTemplate(sampleEvidence),
-        receipt: receiptTemplate(),
+        contract: contractDocument(),
+        report: evidenceDocument(),
+        receipt: receiptDocument(),
       };
       for (const [name, document] of Object.entries(templates)) {
         const file = join(tmp, `${name}.pdf`);
@@ -158,7 +155,7 @@ layer(testLayer)((it) => {
     Effect.gen(function* () {
       const tmp = yield* directory;
       const file = join(tmp, "contract.pdf");
-      const bytes = yield* compose(contractTemplate());
+      const bytes = yield* compose(contractDocument());
       yield* Effect.promise(() => writeFile(file, bytes));
       const content = yield* pageContents(file, 1);
       const core = yield* PdfCore;
@@ -204,53 +201,6 @@ layer(testLayer)((it) => {
       );
       expect(baselinePositions).toHaveLength(2);
       expect(new Set(baselinePositions).size).toBe(1);
-    }),
-  );
-
-  it.effect("keeps verified revocation separate from unassessed evidence", () =>
-    Effect.gen(function* () {
-      const core = yield* PdfCore;
-      const signers = [
-        {
-          field: "first",
-          coverage: { kind: "partial" },
-          integrity: "invalid",
-          trust: "untrusted",
-          revocation: { kind: "verified", status: "revoked" },
-        },
-        {
-          field: "second",
-          coverage: { kind: "wholeFile" },
-          integrity: "valid",
-          trust: "trusted",
-          revocation: { kind: "verified", status: "good" },
-        },
-        {
-          field: "third",
-          coverage: { kind: "partial" },
-          integrity: "valid",
-          trust: "trusted",
-          revocation: { kind: "verified", status: "unknown" },
-          timestamp: "unverified",
-          mdp: "violated",
-          ltvLevel: "B-LT",
-        },
-      ] satisfies typeof sampleEvidence.signers;
-      const bytes = yield* compose(evidenceReportTemplate({ ...sampleEvidence, signers }));
-      const pages = yield* core.text(bytes);
-      const extracted = pages.join("\n");
-      for (const label of [
-        "violada",
-        "não confiável",
-        "revogada",
-        "válida",
-        "não avaliadas",
-        "desconhecida",
-        "não verificado",
-        "PAdES B-LT",
-      ]) {
-        expect(extracted).toContain(label);
-      }
     }),
   );
 

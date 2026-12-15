@@ -123,10 +123,6 @@ pub struct ZipEntryMeta {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain limits configuration struct with explicit fields and Default"
-)]
 pub struct ZipLimits {
     pub compression_ratio_threshold_bytes: u64,
     pub max_compression_ratio: Option<u64>,
@@ -321,11 +317,6 @@ impl<'data> ZipArchive<'data> {
         self.entries.len()
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is ZipResult"
-    )]
     pub fn open(data: &'data [u8], limits: ZipLimits) -> ZipResult<Self> {
         let eocd = locate_and_parse_eocd(data)?;
         let entry_count = usize::try_from(eocd.entries_total).map_err(|_overflow| {
@@ -434,11 +425,6 @@ impl<'data> ZipArchive<'data> {
         })
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is ZipResult"
-    )]
     pub fn open_recovering(data: &'data [u8], limits: ZipLimits) -> ZipResult<Self> {
         match Self::open(data, limits) {
             Ok(archive) => Ok(archive),
@@ -457,11 +443,6 @@ impl<'data> ZipArchive<'data> {
         }
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is ZipResult"
-    )]
     pub fn read_all(&self) -> ZipResult<Vec<(String, Vec<u8>)>> {
         let mut results = Vec::with_capacity(self.entries.len());
         let mut remaining_budget = self.limits.max_total_uncompressed_bytes;
@@ -478,11 +459,6 @@ impl<'data> ZipArchive<'data> {
         Ok(results)
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is ZipResult"
-    )]
     pub fn read_by_name(&self, name: &str) -> ZipResult<Vec<u8>> {
         let (index, _) = self
             .entry_by_name(name)
@@ -490,11 +466,6 @@ impl<'data> ZipArchive<'data> {
         self.read_entry(index)
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        clippy::missing_inline_in_public_items,
-        reason = "internal crate error contract is ZipResult"
-    )]
     pub fn read_entry(&self, index: usize) -> ZipResult<Vec<u8>> {
         let entry = self.entries.get(index).ok_or_else(|| {
             ZipError::new(ZipErrorCode::EntryNotFound, "entry index out of bounds")
@@ -866,11 +837,6 @@ fn read_u64_le(data: &[u8], offset: usize) -> ZipResult<u64> {
     Ok(u64::from_le_bytes(read_array::<8>(data, offset)?))
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is ZipResult"
-)]
 pub fn inflate_raw(data: &[u8], max_output: usize) -> ZipResult<Vec<u8>> {
     signature_kit_flate::inflate_raw(data, max_output).map_err(|error| match error.kind() {
         FlateErrorKind::LimitExceeded => {
@@ -949,29 +915,14 @@ fn decode_entry_name(
     Ok(decode_cp850(raw_name))
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is ZipResult"
-)]
 pub fn read_zip(data: &[u8]) -> ZipResult<ZipArchive<'_>> {
     ZipArchive::open(data, ZipLimits::default())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is ZipResult"
-)]
 pub fn read_zip_recovering(data: &[u8]) -> ZipResult<ZipArchive<'_>> {
     ZipArchive::open_recovering(data, ZipLimits::default())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is ZipResult"
-)]
 pub fn read_zip_recovering_with_limits(
     data: &[u8],
     limits: ZipLimits,
@@ -979,11 +930,6 @@ pub fn read_zip_recovering_with_limits(
     ZipArchive::open_recovering(data, limits)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is ZipResult"
-)]
 pub fn read_zip_with_limits(data: &[u8], limits: ZipLimits) -> ZipResult<ZipArchive<'_>> {
     ZipArchive::open(data, limits)
 }

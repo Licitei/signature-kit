@@ -62,12 +62,15 @@ restriction = { level = "deny", priority = -1 }
 big_endian_bytes = "allow" # PDF, sfnt and CFF are big-endian formats; from_be_bytes is the correct decoder
 blanket_clippy_restriction_lints = "allow" # the restriction group is enabled on purpose and individual contradictions are allowed below
 else_if_without_else = "allow" # forces empty else blocks that needless_else rejects
+exhaustive_structs = "allow"
 field_scoped_visibility_modifiers = "allow" # pub(crate) fields are the crate-internal contract style
 float_arithmetic = "allow" # PDF geometry is defined in floating point
 implicit_return = "allow" # contradicts needless_return
 imprecise_flops = "allow" # hypot lowers to a libm software call on wasm32 and the x86-64 baseline; (x * x + y * y).sqrt() is exact enough for PDF geometry
 little_endian_bytes = "allow" # the wasm ABI payload is little-endian by contract
 missing_docs_in_private_items = "allow" # repository rule forbids explanatory comments in code
+missing_errors_doc = "allow"
+missing_inline_in_public_items = "allow"
 missing_trait_methods = "allow" # default trait methods are the intended behaviour
 pattern_type_mismatch = "allow" # contradicts needless_borrowed_reference and match ergonomics used throughout
 pub_with_shorthand = "allow" # contradicts pub_without_shorthand; rustfmt emits pub(crate)

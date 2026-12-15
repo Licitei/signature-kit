@@ -865,14 +865,6 @@ pub(crate) struct OutlinePiece {
     pub title: Object,
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn create(sizes: &[[f64; 2]]) -> Outcome<Vec<u8>> {
     if sizes.is_empty() || sizes.len() > MAX_CREATED_PAGES {
         return Err(Failure::request("page count is out of range"));
@@ -1050,14 +1042,6 @@ pub(crate) fn rewrite(
     graph.emit(document, final_trailer, layout)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn merge(
     sources: &[&[u8]],
     selections: &[Option<Vec<u32>>],

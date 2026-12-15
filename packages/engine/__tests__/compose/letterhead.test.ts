@@ -21,11 +21,10 @@ import {
   TotalPages,
 } from "../../dist/compose.js";
 import {
-  contractTemplate,
-  evidenceReportTemplate,
-  receiptTemplate,
-  sampleEvidence,
-} from "../../dist/templates.js";
+  contractDocument,
+  evidenceDocument,
+  receiptDocument,
+} from "../../../../tooling/testing/compose-documents.js";
 import { composeFileLayer } from "../../dist/wasm/compose.js";
 import { pdfCoreFileLayer } from "../../dist/wasm/file.js";
 import { PdfCore } from "../../dist/wasm/pdf-core.js";
@@ -100,9 +99,9 @@ const letterhead = Document(
 layer(testLayer)((it) => {
   it.effect("keeps existing templates byte-identical when letterhead fields are unused", () =>
     Effect.gen(function* () {
-      const contract = yield* compose(contractTemplate());
-      const report = yield* compose(evidenceReportTemplate(sampleEvidence));
-      const receipt = yield* compose(receiptTemplate());
+      const contract = yield* compose(contractDocument());
+      const report = yield* compose(evidenceDocument());
+      const receipt = yield* compose(receiptDocument());
       const samples = [
         { name: "contract", pdf: contract, known: stable.contract },
         { name: "report", pdf: report, known: stable.report },

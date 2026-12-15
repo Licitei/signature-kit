@@ -18,7 +18,7 @@ import type {
   PdfPrepareOptions,
   TelemetrySpan,
 } from "@signature-kit/engine/rpc";
-import { contractTemplate } from "@signature-kit/engine/templates";
+import { contractDocument } from "../../../tooling/testing/compose-documents.js";
 import { pdfCoreBrowserLayer } from "@signature-kit/engine/wasm/browser";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import ecpf from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
@@ -193,7 +193,7 @@ const fixtures = Effect.gen(function* () {
     ],
     ({ name, pages }) =>
       Effect.gen(function* () {
-        const revision = yield* client.composePdf({ document: contractTemplate(pages) });
+        const revision = yield* client.composePdf({ document: contractDocument(pages) });
         const bytes = yield* client.exportDocument(revision.handle);
         yield* client.releaseDocument(revision.handle);
         return { name, bytes, options: contractOptions, warmups: 3, samples: 21 } satisfies Fixture;
@@ -373,7 +373,7 @@ const batchRun = (
         Array.from({ length: count }, (_, index) => index),
         (index) =>
           Effect.acquireRelease(
-            client.composePdf({ document: contractTemplate(2 + (index % 2)) }),
+            client.composePdf({ document: contractDocument(2 + (index % 2)) }),
             (revision) => client.releaseDocument(revision.handle).pipe(Effect.ignore),
           ).pipe(Effect.map((revision) => ({ itemId: String(index + 1), revision }))),
       );
@@ -902,7 +902,7 @@ it("compares vector badge and text-only signing in paired Chromium trials", asyn
   const results = await Effect.runPromise(
     Effect.gen(function* () {
       const client = yield* LocalClient;
-      const revision = yield* client.composePdf({ document: contractTemplate(1) });
+      const revision = yield* client.composePdf({ document: contractDocument(1) });
       const bytes = yield* client.exportDocument(revision.handle);
       yield* client.releaseDocument(revision.handle);
       const session = yield* openSession;

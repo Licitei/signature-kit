@@ -98,10 +98,6 @@ pub struct Page {
 
 impl Page {
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub const fn info(&self) -> &PageInfo {
         &self.info
     }
@@ -379,10 +375,6 @@ pub struct Document<'data> {
 }
 
 impl fmt::Debug for Document<'_> {
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Document").finish_non_exhaustive()
     }
@@ -893,14 +885,6 @@ impl<'data> Document<'data> {
         }
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "the TypeScript bindings document the public error contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn open(bytes: &'data [u8], limits: &Limits) -> Outcome<Self> {
         Self::open_inner::<false>(bytes, b"", limits)
     }
@@ -928,14 +912,6 @@ impl<'data> Document<'data> {
         Ok(document)
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "the TypeScript bindings document the public error contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn open_with_password(
         bytes: &'data [u8],
         password: &[u8],
@@ -1131,14 +1107,6 @@ impl<'data> Document<'data> {
         Ok(())
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "the TypeScript bindings document the public error contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn pages(&self) -> Outcome<Vec<Page>> {
         let mut pages = Vec::new();
         let mut collect = |_, obj_ref, dict: &Dict, inherited: &Inherited| {
@@ -2374,27 +2342,11 @@ pub(crate) fn select_pages(count: usize, page_indexes: Option<&[u32]>) -> Outcom
     Ok(chosen)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn decrypt_pdf(bytes: &[u8], password: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
     let document = Document::open_with_password(bytes, password, limits)?;
     rewrite(&document, &Changes::default(), Packing::Classic)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn inspect(bytes: &[u8], options: &InspectOptions, limits: &Limits) -> Outcome<Inspection> {
     let document = Document::open(bytes, limits)?;
     let pages = document.pages()?;

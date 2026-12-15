@@ -1,10 +1,6 @@
 use alloc::borrow::Cow;
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "entity decoding scans and allocates only when entities are present"
-)]
 pub fn decode_entities(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
     let Some(first_amp) = find_byte(bytes, 0, b'&') else {

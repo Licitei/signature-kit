@@ -176,10 +176,6 @@ impl Default for ZlibCompressor {
 
 impl ZlibCompressor {
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn compress(&mut self, data: &[u8]) -> &[u8] {
         self.out.clear();
         self.out.extend_from_slice(&[0x78, 0x9c]);
@@ -206,10 +202,6 @@ impl ZlibCompressor {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn new() -> Self {
         Self {
             fixed: fixed_codes(),
@@ -575,10 +567,6 @@ impl Header {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn adler32(data: &[u8]) -> u32 {
     let mut a = 1_u32;
     let mut b = 0_u32;
@@ -733,19 +721,11 @@ fn deflate_into(writer: &mut BitWriter<'_>, data: &[u8], max_chain: usize, match
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn deflate_raw(data: &[u8]) -> Vec<u8> {
     deflate_raw_with(data, FAST_MAX_CHAIN, Matching::Greedy)
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn deflate_raw_best(data: &[u8]) -> Vec<u8> {
     deflate_raw_with(data, BEST_MAX_CHAIN, Matching::Lazy)
 }
@@ -1015,19 +995,11 @@ fn write_stored(writer: &mut BitWriter<'_>, raw: &[u8], finality: BlockFinality)
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
     zlib_compress_with(data, FAST_MAX_CHAIN, Matching::Greedy)
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn zlib_compress_best(data: &[u8]) -> Vec<u8> {
     zlib_compress_with(data, BEST_MAX_CHAIN, Matching::Lazy)
 }

@@ -49,20 +49,12 @@ impl From<FailureCode> for u32 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct Failure {
     pub code: FailureCode,
     pub reason: String,
 }
 
 impl Failure {
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn invalid<R>(reason: R) -> Self
     where
         R: Into<String>,
@@ -70,10 +62,6 @@ impl Failure {
         Self::new(FailureCode::InvalidPdf, reason)
     }
 
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn limit<R>(reason: R) -> Self
     where
         R: Into<String>,
@@ -95,10 +83,6 @@ impl Failure {
         Self::new(FailureCode::PageOutOfRange, "page index out of range")
     }
 
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     pub fn request<R>(reason: R) -> Self
     where
         R: Into<String>,

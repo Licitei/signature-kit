@@ -2,7 +2,7 @@ import { Deferred, Effect, Fiber, Layer, Option, Schema, Stream } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import { commands } from "vitest/browser";
 import { expect, it } from "vitest";
-import { contractTemplate } from "@signature-kit/engine/templates";
+import { contractDocument } from "../../../tooling/testing/compose-documents.js";
 import { LocalClient, localClientLayer } from "../src/client.js";
 import {
   batchTelemetry,
@@ -26,7 +26,7 @@ const percentile = (numbers: ReadonlyArray<number>, p: number) => {
 it("signs batches of 10 and 50 composed contracts while Chromium blocks network access", async () => {
   const measure = Effect.gen(function* () {
     const client = yield* LocalClient;
-    const warm = yield* client.composePdf({ document: contractTemplate() });
+    const warm = yield* client.composePdf({ document: contractDocument() });
     yield* client.releaseDocument(warm.handle);
     const session = yield* beginSession;
     yield* collectSpans;
@@ -196,7 +196,7 @@ it("resumes a cancelled batch of 120 under its resume id without signing twice",
 it("signs batches across a signing worker pool and drains every worker on cancel", async () => {
   const program = Effect.gen(function* () {
     const client = yield* LocalClient;
-    const warm = yield* client.composePdf({ document: contractTemplate() });
+    const warm = yield* client.composePdf({ document: contractDocument() });
     yield* client.releaseDocument(warm.handle);
     const session = yield* beginSession;
     yield* client.prewarm();
@@ -269,7 +269,7 @@ it("signs batches across a signing worker pool and drains every worker on cancel
 const signOffline = (helpers: "started" | "missing") =>
   Effect.gen(function* () {
     const client = yield* LocalClient;
-    const warm = yield* client.composePdf({ document: contractTemplate() });
+    const warm = yield* client.composePdf({ document: contractDocument() });
     yield* client.releaseDocument(warm.handle);
     const session = yield* beginSession;
     if (helpers === "started") yield* client.prewarm();

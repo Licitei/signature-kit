@@ -32,10 +32,6 @@ pub enum CsvDiagnosticCode {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain CSV diagnostic record with code and 0-based coordinates"
-)]
 pub struct CsvDiagnostic {
     pub code: CsvDiagnosticCode,
     pub column: usize,
@@ -43,10 +39,6 @@ pub struct CsvDiagnostic {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain parsed CSV document holding headers, rows, delimiter, and diagnostics"
-)]
 pub struct CsvDocument {
     pub delimiter: u8,
     pub diagnostics: Vec<CsvDiagnostic>,
@@ -56,10 +48,6 @@ pub struct CsvDocument {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain CSV parser options struct with explicit fields and Default"
-)]
 pub struct CsvOptions {
     pub delimiter: CsvDelimiter,
     pub has_header: bool,
@@ -70,10 +58,6 @@ pub struct CsvOptions {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain CSV row holding ordered field strings"
-)]
 pub struct CsvRow {
     pub fields: Vec<String>,
 }
@@ -110,10 +94,6 @@ impl Default for CsvOptions {
 
 impl CsvDocument {
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "resolves four-state column lookup distinguishing missing header, missing cell, blank, and value"
-    )]
     pub fn cell_by_header(&self, row_index: usize, header_name: &str) -> CsvCellLookup<'_> {
         let Some(col_idx) = self.header_index(header_name) else {
             return CsvCellLookup::MissingHeader;
@@ -139,10 +119,6 @@ impl CsvDocument {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "serializes parsed document back into RFC 4180 or Excel BR CSV"
-    )]
     pub fn to_csv(&self, format: CsvWriteFormat) -> String {
         let mut all_rows: Vec<&[String]> = Vec::with_capacity(
             self.rows
@@ -431,29 +407,14 @@ fn maybe_unwrap_whole_line(
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is CsvResult"
-)]
 pub fn parse_csv(input: &str) -> CsvResult<CsvDocument> {
     parse_csv_with_options(input, CsvOptions::default())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is CsvResult"
-)]
 pub fn parse_csv_bytes(bytes: &[u8]) -> CsvResult<CsvDocument> {
     parse_csv_bytes_with_options(bytes, CsvOptions::default())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is CsvResult"
-)]
 pub fn parse_csv_bytes_with_options(bytes: &[u8], options: CsvOptions) -> CsvResult<CsvDocument> {
     if bytes.len() > options.max_bytes {
         return Err(CsvError::new(
@@ -546,11 +507,6 @@ fn parse_csv_str_inner(input: &str, options: CsvOptions) -> CsvResult<CsvDocumen
     })
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is CsvResult"
-)]
 pub fn parse_csv_with_options(input: &str, options: CsvOptions) -> CsvResult<CsvDocument> {
     parse_csv_str_inner(input, options)
 }
@@ -588,10 +544,6 @@ fn score_delimiter(samples: &[String], delimiter: u8) -> u64 {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "sniffs delimiter across sampled lines between comma and semicolon"
-)]
 pub fn sniff_delimiter(input: &str) -> u8 {
     detect(input, str::to_owned)
 }

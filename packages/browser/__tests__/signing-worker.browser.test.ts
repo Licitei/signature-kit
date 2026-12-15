@@ -3,7 +3,7 @@ import { commands } from "vitest/browser";
 import { expect, it } from "vitest";
 import ecpfUrl from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 import { createPages, pdfObjects } from "../../../tooling/testing/fixtures/local/pdf.js";
-import { contractTemplate } from "@signature-kit/engine/templates";
+import { contractDocument } from "../../../tooling/testing/compose-documents.js";
 import { LocalTelemetry } from "@signature-kit/engine/rpc";
 import type { BatchTemplate } from "@signature-kit/engine/rpc";
 import { LocalClient, localClientLayer } from "../src/client.js";
@@ -54,7 +54,7 @@ it("signs documents and batches with vector badges offline on the signing-only w
     expect(yield* Effect.flip(client.comparePdf(source, source))).toMatchObject({
       code: "operationUnavailable",
     });
-    expect(yield* Effect.flip(client.composePdf({ document: contractTemplate() }))).toMatchObject({
+    expect(yield* Effect.flip(client.composePdf({ document: contractDocument() }))).toMatchObject({
       code: "operationUnavailable",
     });
     expect(yield* Effect.flip(client.extractZip(new Uint8Array(0)))).toMatchObject({

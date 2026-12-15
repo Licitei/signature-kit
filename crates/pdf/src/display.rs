@@ -181,10 +181,6 @@ pub(crate) struct ImageRef {
     clippy::module_name_repetitions,
     reason = "the internal ABI retains the existing PDF operation names"
 )]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct DisplayList {
     pub blob_bytes: usize,
     pub blobs: Vec<Vec<u8>>,

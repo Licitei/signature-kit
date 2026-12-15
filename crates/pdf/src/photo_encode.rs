@@ -10,14 +10,6 @@ use crate::jpeg_encode::Encoder;
 use crate::num::widen;
 use crate::resample::AreaRows;
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn encode_jpeg(
     samples: &[u8],
     channels: usize,
@@ -83,14 +75,6 @@ pub fn encode_jpeg(
         .ok_or_else(failed)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn resize(
     samples: &[u8],
     channels: usize,

@@ -134,10 +134,6 @@ const FONT_5X7: [[u8; 7]; 95] = [
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "the public diff API exposes its options struct directly"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "the public diff API names its options struct explicitly"
 )]
@@ -148,10 +144,6 @@ pub struct DiffOptions {
 }
 
 impl Default for DiffOptions {
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     fn default() -> Self {
         Self {
             check_visual: true,
@@ -177,10 +169,6 @@ pub enum DiffChangeKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the public diff API exposes text diff changes directly"
-)]
 pub struct TextDiffChange {
     pub has_numeric_change: bool,
     pub kind: DiffChangeKind,
@@ -204,10 +192,6 @@ pub enum PageDiffStatus {
 
 #[derive(Clone, Debug, PartialEq)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "the public diff API exposes per-page diff results directly"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "the public diff API names its page diff struct explicitly"
 )]
@@ -220,10 +204,6 @@ pub struct PageDiff {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the public diff API exposes the diff report directly"
-)]
 pub struct PdfDiffReport {
     pub identical: bool,
     pub left_pages: u32,
@@ -795,14 +775,6 @@ impl<'blobs> Rasterizer<'blobs> {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "diff_pdfs is the explicit top-level public API"

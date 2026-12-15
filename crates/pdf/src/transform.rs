@@ -21,10 +21,6 @@ const REAL_DIGITS: u64 = 10_000_000_000;
 const REAL_SCALE: f64 = 10_000_000_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "page ranges are a closed contract shared with the engine schema"
-)]
 pub struct PageRange {
     pub end: u32,
     pub start: u32,
@@ -61,10 +57,6 @@ pub enum Step {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "transform options are a closed contract shared with the engine schema"
-)]
 pub struct Options {
     pub invalidate_signatures: bool,
 }
@@ -112,20 +104,12 @@ struct Cost {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "split results are a closed contract shared with the engine schema"
-)]
 pub struct SplitDocument {
     pub bytes: Vec<u8>,
     pub over_budget: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "size-split chunks are a closed contract shared with the engine schema"
-)]
 pub struct SizeSplitChunk {
     pub bytes: Vec<u8>,
     pub end_page: u32,
@@ -134,10 +118,6 @@ pub struct SizeSplitChunk {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "size-split outcomes are a closed contract shared with the engine schema"
-)]
 pub struct SizeSplitResult {
     pub chunks: Vec<SizeSplitChunk>,
     pub oversized_pages: Vec<u32>,
@@ -252,14 +232,6 @@ impl Cursor<'_> {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the transformed PDF is the result of the operation"]
 pub fn transform(
     bytes: &[u8],
@@ -280,14 +252,6 @@ pub fn transform(
     emit(&document, &leaves)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the split documents are the result of the operation"]
 pub fn split(
     bytes: &[u8],
@@ -313,14 +277,6 @@ pub fn split(
     Ok(outputs)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the size-split chunks are the result of the operation"]
 pub fn split_by_max_bytes(
     bytes: &[u8],
@@ -361,28 +317,12 @@ pub fn split_by_max_bytes(
     })
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the transformed PDF is the result of the operation"]
 pub fn from_payload(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
     let (options, steps) = decode_transform(payload)?;
     transform(pdf, &steps, &options, limits)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the split documents are the result of the operation"]
 pub fn split_payload(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<SplitDocument>> {
     let (plan, options) = decode_split(payload)?;

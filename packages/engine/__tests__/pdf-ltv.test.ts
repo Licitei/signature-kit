@@ -28,7 +28,6 @@ import {
 } from "../src/evidence-fetcher.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
-import { reportSignature } from "../src/templates.js";
 import { existingField } from "../../../tooling/testing/cosign.js";
 import {
   localEvidenceServers,
@@ -161,13 +160,8 @@ it.live("raises a signature from B-B through B-T and B-LT to B-LTA with fetched 
         revocation: { kind: "verified", result: { status: "good" } },
         ltvLevel: "B-LTA",
       });
-      if (lta === undefined) return yield* Effect.die("Missing signature report.");
-      expect(reportSignature(lta)).toMatchObject({
-        revocation: { kind: "verified", status: "good" },
-        timestamp: "absent",
-        mdp: "none",
-        ltvLevel: "B-LTA",
-      });
+      expect(lta?.timestampEvidence.kind).toBe("absent");
+      expect(lta?.mdp).toBeUndefined();
       const comparison = yield* verification.compare(signed, archived, at());
       expect(comparison.reasons).not.toContain("unexpectedChange");
       expect(comparison.reasons).not.toContain("revokedSignature");
@@ -389,8 +383,6 @@ it.live("keeps DSS and document timestamps permitted under a P=1 certification",
       expect(signature?.mdp?.permittedChanges.map(({ kind }) => kind)).toEqual(
         expect.arrayContaining(["dss", "docTimeStamp"]),
       );
-      if (signature === undefined) return yield* Effect.die("Missing signature report.");
-      expect(reportSignature(signature).mdp).toBe("respected");
       const comparison = yield* verification.compare(certified, archived, {
         trust: [ca],
         tsaTrust: [ca],

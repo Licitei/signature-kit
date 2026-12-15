@@ -19,10 +19,6 @@ pub(crate) struct Rule {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct Cell {
     pub bbox: [f64; 4],
     pub col: u32,
@@ -34,10 +30,6 @@ pub struct Cell {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct Table {
     pub bbox: [f64; 4],
     pub cells: Vec<Cell>,
@@ -56,10 +48,6 @@ pub struct Table {
 #[expect(
     clippy::module_name_repetitions,
     reason = "the internal ABI retains the existing PDF operation names"
-)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
 )]
 pub struct TableEdges {
     pub near_bottom: bool,

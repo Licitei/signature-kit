@@ -69,10 +69,6 @@ pub enum PageClass {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "page triage verdict fields are the public crate contract"
-)]
 pub struct PageVerdict {
     pub class: PageClass,
     pub image_coverage: f64,
@@ -724,10 +720,6 @@ fn count_non_space(text: &str) -> u32 {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn evaluate_text_quality(
     text: &str,
     unmapped_glyphs: u32,
@@ -819,14 +811,6 @@ pub fn evaluate_text_quality(
     reasons
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn page(doc: &Document<'_>, target: &Page, limits: &Limits) -> Outcome<PageVerdict> {
     let content = doc.content(target)?;
     let mut walker = Walker::new(doc, target, limits);
@@ -842,14 +826,6 @@ pub fn page(doc: &Document<'_>, target: &Page, limits: &Limits) -> Outcome<PageV
     Ok(walker.finish())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn opened(
     doc: &Document<'_>,
     selected: &[(usize, &Page)],
@@ -862,14 +838,6 @@ pub fn opened(
     Ok(verdicts)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn document(
     bytes: &[u8],
     selection: PageRequest<&[u32]>,

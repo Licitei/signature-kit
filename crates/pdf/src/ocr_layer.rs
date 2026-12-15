@@ -21,10 +21,6 @@ const MIN_HORIZ_SCALE: f64 = 1.0;
 
 #[derive(Clone, Debug, PartialEq)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "OCR word boxes are a closed contract for embedding searchable text layers"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "OcrLayerWord distinguishes OCR layer inputs from other word types"
 )]
@@ -35,10 +31,6 @@ pub struct OcrLayerWord {
 
 #[derive(Clone, Debug, PartialEq)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "OCR page word lists are a closed contract for embedding searchable text layers"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "OcrLayerPage distinguishes OCR layer inputs from document pages"
 )]
@@ -48,10 +40,6 @@ pub struct OcrLayerPage {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "OCR layer write options are a closed contract"
-)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "OcrLayerOptions distinguishes OCR layer write options"
@@ -141,14 +129,6 @@ impl SharedAssets {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the searchable PDF is the result of the operation"]
 pub fn embed_ocr_text_layer(
     bytes: &[u8],

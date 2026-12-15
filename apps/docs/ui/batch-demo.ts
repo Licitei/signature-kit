@@ -11,9 +11,8 @@ import {
   PreparationId,
 } from "@signature-kit/engine/rpc";
 import type { BatchSnapshot } from "@signature-kit/engine/rpc";
-import { contractTemplate } from "@signature-kit/engine/templates";
 import { Effect, Layer, Redacted, Schema, Stream } from "effect";
-import { previewClientLayer } from "./compose-preview";
+import { exampleContract, previewClientLayer } from "./compose-preview";
 import { Button } from "./fluid/components/button";
 import { Checkbox } from "./fluid/components/checkbox";
 import { Field, FieldLabel } from "./fluid/components/field";
@@ -91,7 +90,7 @@ class PrepareContractBatch extends Command.Service<PrepareContractBatch>()(
     Effect.gen(function* () {
       const client = yield* LocalClient;
       const openContract = (itemId: string) =>
-        Effect.acquireRelease(client.composePdf({ document: contractTemplate() }), (revision) =>
+        Effect.acquireRelease(client.composePdf({ document: exampleContract() }), (revision) =>
           client.releaseDocument(revision.handle).pipe(Effect.ignore),
         ).pipe(Effect.map((revision) => ({ itemId, revision })));
       return ({ certificate, password }) =>

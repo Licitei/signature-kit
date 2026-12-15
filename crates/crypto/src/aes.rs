@@ -49,10 +49,6 @@ pub enum Direction {
     Encrypt,
 }
 
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "an inline hint on the PDF encryption and signing paths grows the fat-LTO signing wasm"
-)]
 pub fn aes_cbc(data: &mut [u8], key: &[u8], iv: [u8; BLOCK], direction: Direction) -> Option<()> {
     if !data.len().is_multiple_of(BLOCK) {
         return None;

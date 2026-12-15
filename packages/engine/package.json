@@ -43,14 +43,6 @@
       "types": "./dist/extract-text.d.ts",
       "import": "./dist/extract-text.js"
     },
-    "./lgpd-pii": {
-      "types": "./dist/lgpd-pii.d.ts",
-      "import": "./dist/lgpd-pii.js"
-    },
-    "./certidoes": {
-      "types": "./dist/certidoes.d.ts",
-      "import": "./dist/certidoes.js"
-    },
     "./pdf-signatures": {
       "types": "./dist/pdf-signatures.d.ts",
       "import": "./dist/pdf-signatures.js"
@@ -189,10 +181,6 @@
     "./wasm/fonts": {
       "types": "./dist/wasm/fonts.d.ts",
       "import": "./dist/wasm/fonts.js"
-    },
-    "./templates": {
-      "types": "./dist/templates.d.ts",
-      "import": "./dist/templates.js"
     },
     "./graphics": {
       "types": "./dist/graphics.d.ts",

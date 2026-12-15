@@ -11,10 +11,6 @@ const MAX_REVOLUTIONS: u32 = 64;
 const MAX_SAMPLES_PER_REV: usize = 2_048;
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "hypotrochoid guilloche parameters form a stable composable contract"
-)]
 pub struct RingSpec {
     pub center: [f64; 2],
     pub color_rgb: [f64; 3],
@@ -28,14 +24,6 @@ pub struct RingSpec {
 }
 
 impl RingSpec {
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "errors are returned through the crate Outcome contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn generate_paths(&self) -> Outcome<Vec<Vec<[f64; 2]>>> {
         self.validate()?;
         let [cx, cy] = self.center;
@@ -82,14 +70,6 @@ impl RingSpec {
         }
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "errors are returned through the crate Outcome contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn to_pdf_ops(&self) -> Outcome<String> {
         let paths = self.generate_paths()?;
         let [red, green, blue] = self.color_rgb;
@@ -113,14 +93,6 @@ impl RingSpec {
         Ok(out)
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "errors are returned through the crate Outcome contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn validate(&self) -> Outcome<()> {
         let finite = self.center.iter().all(|value| value.is_finite())
             && self
@@ -157,10 +129,6 @@ impl RingSpec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "circular microtext ring parameters form a stable composable contract"
-)]
 pub struct MicrotextRing {
     pub center: [f64; 2],
     pub color_rgb: [f64; 3],
@@ -171,14 +139,6 @@ pub struct MicrotextRing {
 }
 
 impl MicrotextRing {
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "errors are returned through the crate Outcome contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn to_pdf_ops(&self) -> Outcome<String> {
         self.validate()?;
         let chars: Vec<char> = self.text.chars().collect();
@@ -216,14 +176,6 @@ impl MicrotextRing {
         Ok(out)
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "errors are returned through the crate Outcome contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn validate(&self) -> Outcome<()> {
         let valid_color = self
             .color_rgb
@@ -247,24 +199,12 @@ impl MicrotextRing {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "security seal combines guilloche rings and optional circular microtext"
-)]
 pub struct SecuritySeal {
     pub microtext: Option<MicrotextRing>,
     pub rings: Vec<RingSpec>,
 }
 
 impl SecuritySeal {
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "errors are returned through the crate Outcome contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn to_pdf_ops(&self) -> Outcome<String> {
         let mut out = String::new();
         for ring in &self.rings {

@@ -4,29 +4,28 @@ import { Effect } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import type { ComposeDocument } from "@signature-kit/engine/compose";
 import {
-  contractTemplate,
-  evidenceReportTemplate,
-  receiptTemplate,
-  sampleEvidence,
-} from "@signature-kit/engine/templates";
+  contractDocument,
+  evidenceDocument,
+  receiptDocument,
+} from "../../../tooling/testing/compose-documents.js";
 import { LocalClient, localClientLayer } from "../src/client.js";
 import { paintPage } from "../src/viewer.js";
 
 const worker = () => new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 const references = [
   [
-    contractTemplate(),
+    contractDocument(),
     [
       new URL("../../engine/__tests__/compose/__snapshots__/contract-1.png", import.meta.url),
       new URL("../../engine/__tests__/compose/__snapshots__/contract-2.png", import.meta.url),
     ],
   ],
   [
-    evidenceReportTemplate(sampleEvidence),
+    evidenceDocument(),
     [new URL("../../engine/__tests__/compose/__snapshots__/report-1.png", import.meta.url)],
   ],
   [
-    receiptTemplate(),
+    receiptDocument(),
     [new URL("../../engine/__tests__/compose/__snapshots__/receipt-1.png", import.meta.url)],
   ],
 ] satisfies ReadonlyArray<readonly [ComposeDocument, readonly URL[]]>;

@@ -1,8 +1,4 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct Limits {
     pub max_decoded_stream_bytes: usize,
     pub max_items: usize,
@@ -16,10 +12,6 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across the internal Rust boundary"
-    )]
     fn default() -> Self {
         Self {
             max_pdf_bytes: 512 * 1024 * 1024,
@@ -47,10 +39,6 @@ pub enum Graphics {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct InspectOptions {
     pub graphics: Graphics,
     pub links: bool,
@@ -60,10 +48,6 @@ pub struct InspectOptions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct PageInfo {
     pub crop_box: [f64; 4],
     pub media_box: [f64; 4],
@@ -95,10 +79,6 @@ impl PageInfo {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct LinkInfo {
     pub page_index: u32,
     pub rect: [f64; 4],
@@ -106,10 +86,6 @@ pub struct LinkInfo {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct TextItem {
     pub font_size: f64,
     pub rect: [f64; 4],
@@ -118,20 +94,12 @@ pub struct TextItem {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct PageText {
     pub items: Vec<TextItem>,
     pub page_index: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct PageGraphics {
     pub images: Vec<[f64; 4]>,
     pub page_index: u32,
@@ -139,10 +107,6 @@ pub struct PageGraphics {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct Inspection {
     pub graphics: Vec<PageGraphics>,
     pub links: Vec<LinkInfo>,

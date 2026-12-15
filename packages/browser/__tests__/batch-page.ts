@@ -3,7 +3,7 @@ import { Effect, Layer, ManagedRuntime, Option, Redacted, Result, Stream } from 
 import { localTelemetryLayer } from "@signature-kit/engine/telemetry";
 import { LocalTelemetry } from "@signature-kit/engine/rpc";
 import type { A1SessionBinding, BatchItem, BatchSelection } from "@signature-kit/engine/rpc";
-import { contractTemplate } from "@signature-kit/engine/templates";
+import { contractDocument } from "../../../tooling/testing/compose-documents.js";
 import ecpf from "../../../tooling/testing/fixtures/local/ecpf.p12?inline";
 
 const createWorker = () =>
@@ -29,7 +29,7 @@ export const prepareContracts = Effect.fn(function* (
         Array.from({ length: count }, (_, index) => index),
         (index) =>
           Effect.acquireRelease(
-            client.composePdf({ document: contractTemplate(2 + (index % 2)) }),
+            client.composePdf({ document: contractDocument(2 + (index % 2)) }),
             (revision) => client.releaseDocument(revision.handle).pipe(Effect.ignore),
           ).pipe(Effect.map((revision) => ({ itemId: String(index + 1), revision }))),
       );
@@ -72,7 +72,7 @@ export const openBatchPage = (resumeId: string, count: number) => {
       runtime.runPromise(
         Effect.gen(function* () {
           const client = yield* LocalClient;
-          const warm = yield* client.composePdf({ document: contractTemplate() });
+          const warm = yield* client.composePdf({ document: contractDocument() });
           yield* client.releaseDocument(warm.handle);
           const session = yield* beginSession;
           return { sessionId: session.sessionId, generation: session.generation };

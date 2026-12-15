@@ -1,7 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it, layer } from "@effect/vitest";
+import { expect, layer } from "@effect/vitest";
 import { extractText, extractTextWithPdf } from "@signature-kit/engine/extract-text";
-import { scanTextForPii } from "@signature-kit/engine/lgpd-pii";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
 import { Parsers, parsersFileLayer, xlsxRows } from "@signature-kit/engine/wasm/parsers";
 import type { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
@@ -54,7 +53,6 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
             const doc = yield* extractText(csv);
             expect(doc.format).toBe("csv");
             expect(doc.text).toBe(rows.map((row) => row.join("\t")).join("\n"));
-            expect(scanTextForPii(doc.text).map((item) => item.kind)).toEqual(["email"]);
           }
           const mixed = yield* api.parseCsv(bytes('A;B\r1;2\n3;4\r\n5;"sem fim'));
           expect(mixed.rows).toEqual([
@@ -123,7 +121,7 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
         expect(doc.sections[0]?.text).toBe(
           ' <A & "B"> \tFALSE\t3.00\t\t#DIV/0!' + "\t".repeat(22) + "2024-02-29T15:30:00",
         );
-        expect(scanTextForPii(doc.text).map((item) => item.kind)).toEqual(["cpf"]);
+        expect(doc.text).toContain("CPF 529.982.247-25");
         expect((yield* Effect.flip(api.writeXlsx({ sheets: [] }))).code).toBe(
           "xlsx.EMPTY_WORKBOOK",
         );
@@ -320,7 +318,7 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
           { kind: "listItem", text: "São Paulo" },
           { kind: "table", text: "CEP 01001-000" },
         ]);
-        expect(scanTextForPii(doc.text).map((item) => item.kind)).toEqual(["cep"]);
+        expect(doc.text).toContain("CEP 01001-000");
         const rtf = yield* extractText(
           bytes(String.raw`{\rtf1\ansi{\*\custom oculto}A\'e7\u227?o\par nova}`),
         );
@@ -466,26 +464,3 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
     );
   },
 );
-
-it("uses UTF-16 offsets, overlap priorities, masks and allowlists for all Brazilian PII kinds", () => {
-  const text =
-    "📄 Ação CPF 529.982.247-25\r\nCNPJ 12.ABC.345/01DE-35\nRG: 12.345.678-9\rana@example.com\n(11) 98765-4321\nCEP 01001-000";
-  const findings = scanTextForPii(text);
-  expect(findings.map((item) => item.kind)).toEqual(["cpf", "cnpj", "rg", "email", "phone", "cep"]);
-  expect(findings.map((item) => text.slice(item.start, item.end))).toEqual([
-    "529.982.247-25",
-    "12.ABC.345/01DE-35",
-    "12.345.678-9",
-    "ana@example.com",
-    "(11) 98765-4321",
-    "01001-000",
-  ]);
-  for (const item of findings)
-    expect(item.maskedPreview).not.toContain(text.slice(item.start, item.end));
-  expect(
-    scanTextForPii(text, { kinds: ["cnpj", "cpf"], allowDigits: ["12ABC34501DE35"] }).map(
-      (item) => item.kind,
-    ),
-  ).toEqual(["cpf"]);
-  expect(scanTextForPii("52998224725", { includeBareCpf: true })).toHaveLength(1);
-});

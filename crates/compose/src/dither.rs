@@ -649,10 +649,6 @@ fn sample(pixels: &Luma, grid: Grid, fit: Fit, column: usize, row: usize) -> f64
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn ostromoukhov_weights(intensity: f64) -> [f64; 3] {
     let clamped = intensity.clamp(0.0_f64, 1.0_f64);
     let folded = clamped.min(1.0_f64 - clamped) * 255.0_f64;
@@ -689,10 +685,6 @@ pub fn ostromoukhov_weights(intensity: f64) -> [f64; 3] {
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn diffuse_ostromoukhov(tones: &mut [f64], columns: usize, rows: usize, levels: u8) -> Vec<u8> {
     let top_u8 = levels.saturating_sub(1).clamp(1, 15);
     let top = f64::from(top_u8);
@@ -748,10 +740,6 @@ pub fn diffuse_ostromoukhov(tones: &mut [f64], columns: usize, rows: usize, leve
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn screen_threshold(
     shape: ScreenShape,
     column: usize,
@@ -782,10 +770,6 @@ pub fn screen_threshold(
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn ordered_screen(
     tones: &[f64],
     columns: usize,
@@ -821,10 +805,6 @@ pub fn ordered_screen(
 }
 
 #[must_use]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn unsharp_3x3(tones: &[f64], columns: usize, rows: usize, amount: f64) -> Vec<f64> {
     let total = columns.saturating_mul(rows).min(tones.len());
     if columns == 0 || rows == 0 || total == 0 {

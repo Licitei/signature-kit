@@ -19,10 +19,6 @@ pub enum DocxBlock {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain parsed DOCX document representation with public fields"
-)]
 pub struct DocxDocument {
     pub blocks: Vec<DocxBlock>,
     pub hyperlinks: Vec<DocxHyperlink>,
@@ -30,20 +26,12 @@ pub struct DocxDocument {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain hyperlink record with display text and URL"
-)]
 pub struct DocxHyperlink {
     pub text: String,
     pub url: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain DOCX paragraph record with text, hyperlinks, and optional style"
-)]
 pub struct DocxParagraph {
     pub hyperlinks: Vec<DocxHyperlink>,
     pub style: Option<String>,
@@ -51,19 +39,11 @@ pub struct DocxParagraph {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain DOCX table representation with rows"
-)]
 pub struct DocxTable {
     pub rows: Vec<DocxTableRow>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain DOCX table cell with grid index and spans"
-)]
 pub struct DocxTableCell {
     pub col_index: usize,
     pub col_span: usize,
@@ -73,20 +53,12 @@ pub struct DocxTableCell {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain DOCX table row holding cells"
-)]
 pub struct DocxTableRow {
     pub cells: Vec<DocxTableCell>,
 }
 
 impl DocxDocument {
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "formats full document blocks into Markdown"
-    )]
     pub fn to_markdown(&self) -> String {
         let mut out = String::new();
         let mut ordered_counter = 0_usize;
@@ -150,10 +122,6 @@ impl DocxDocument {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "formats full document blocks into plain text"
-    )]
     pub fn to_plain_text(&self) -> String {
         let mut out = String::new();
         for (index, block) in self.blocks.iter().enumerate() {

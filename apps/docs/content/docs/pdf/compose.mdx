@@ -43,18 +43,17 @@ No navegador, o worker faz a mesma operação com `LocalClient.composePdf({ docu
 
 ```ts
 import { LocalClient } from "@signature-kit/browser/client";
-import { contractTemplate } from "@signature-kit/engine/templates";
+import { Document, Heading, Page, SignatureField } from "@signature-kit/engine/compose";
 import { Effect } from "effect";
 
 const contract = Effect.gen(function* () {
   const client = yield* LocalClient;
-  const revision = yield* client.composePdf({ document: contractTemplate() });
+  const document = Document(Page([Heading("Contrato"), SignatureField("contratante", { height: 52 })]));
+  const revision = yield* client.composePdf({ document });
   const { pageCount } = yield* client.inspectPdf(revision.handle);
   return { revision, pageCount };
 });
 ```
-
-`@signature-kit/engine/templates` traz os três modelos desta página: `contractTemplate`, `evidenceReportTemplate` e `receiptTemplate`.
 
 ## Estilo [#style]
 

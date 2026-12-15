@@ -160,10 +160,6 @@ impl<'data> Policy<'data> {
 /// Returns a timestamp error when `tst_token_der` is not a valid RFC 3161 timestamp token, a
 /// decode error when `cms_der` is not a single-signer DER CMS `SignedData`, or an encode error
 /// when the unsigned attributes cannot be re-encoded.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 pub fn attach_signature_timestamp(cms_der: &[u8], tst_token_der: &[u8]) -> Result<Vec<u8>, Error> {
     let _token = parse_timestamp_token(tst_token_der)?;
     let mut attr = Writer::new();
@@ -180,10 +176,6 @@ pub fn attach_signature_timestamp(cms_der: &[u8], tst_token_der: &[u8]) -> Resul
 /// Returns an unsupported-algorithm error for SHA-1 or mismatched ECDSA hash, a sign error for a
 /// message digest of the wrong length or an out-of-range signature length, a decode error for
 /// malformed certificate inputs and an encode error when the signed attributes cannot be encoded.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 pub fn build_detached(request: &DetachedRequest<'_>) -> Result<DetachedTemplate, Error> {
     if request.hash == HashAlgorithm::Sha1
         || (request.signature_algorithm == SignatureAlgorithm::EcdsaSha256
@@ -284,10 +276,6 @@ pub fn build_detached(request: &DetachedRequest<'_>) -> Result<DetachedTemplate,
 ///
 /// Returns a decode error when `template` is not a detached template and a sign error when the
 /// signature length differs from the reserved RSA signature or the ECDSA signature is invalid DER.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 pub fn finish(template: &[u8], signature: &[u8]) -> Result<Vec<u8>, Error> {
     let parts = template_parts(template)?;
     let reserved_len = parts.sig.content().len();
@@ -324,10 +312,6 @@ pub fn finish(template: &[u8], signature: &[u8]) -> Result<Vec<u8>, Error> {
 /// # Errors
 ///
 /// Returns a decode error when `template` is not a detached template.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 pub fn matches_template(template: &[u8], cms: &[u8]) -> Result<bool, Error> {
     let parts = template_parts(template)?;
     let offset = template

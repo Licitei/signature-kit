@@ -602,29 +602,14 @@ fn skip_zlib_header(data: &[u8]) -> usize {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn inflate_raw(data: &[u8], max_output: usize) -> FlateResult<Vec<u8>> {
     inflate_with(data, max_output, InflateMode::StrictRaw)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn inflate_zlib(data: &[u8], max_output: usize) -> FlateResult<Vec<u8>> {
     inflate_with(data, max_output, InflateMode::ZlibPartial)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn inflate_zlib_prefix(data: &[u8], len: usize) -> FlateResult<Vec<u8>> {
     inflate_with(data, len, InflateMode::ZlibPrefix)
 }

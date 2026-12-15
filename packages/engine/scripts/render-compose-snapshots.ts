@@ -3,11 +3,10 @@ import { Digest } from "effect/crypto";
 import { Effect, Layer } from "effect";
 import { compose } from "../dist/compose.js";
 import {
-  contractTemplate,
-  evidenceReportTemplate,
-  receiptTemplate,
-  sampleEvidence,
-} from "../dist/templates.js";
+  contractDocument,
+  evidenceDocument,
+  receiptDocument,
+} from "../../../tooling/testing/compose-documents.js";
 import { composeFileLayer } from "../dist/wasm/compose.js";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -26,9 +25,9 @@ await Effect.runPromise(
         (path) => Effect.promise(() => rm(path, { recursive: true })),
       );
       for (const [name, document] of [
-        ["contract", contractTemplate()],
-        ["report", evidenceReportTemplate(sampleEvidence)],
-        ["receipt", receiptTemplate()],
+        ["contract", contractDocument()],
+        ["report", evidenceDocument()],
+        ["receipt", receiptDocument()],
       ] satisfies ReadonlyArray<readonly [string, Parameters<typeof compose>[0]]>) {
         const file = join(directory, `${name}.pdf`);
         const bytes = yield* compose(document);

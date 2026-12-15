@@ -118,10 +118,6 @@ pub enum Stroke {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "placed math glyph record has a fixed coordinate contract"
-)]
 pub struct Glyph {
     pub color: [f64; 3],
     pub font_size: f64,
@@ -131,10 +127,6 @@ pub struct Glyph {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "laid-out math box has fixed metrics and vector/glyph lists"
-)]
 pub struct Layout {
     pub ascent: f64,
     pub descent: f64,
@@ -230,14 +222,6 @@ impl Layout {
         }
     }
 
-    #[expect(
-        clippy::missing_errors_doc,
-        reason = "errors are returned through the crate Outcome contract"
-    )]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn to_pdf_document(&self, face: Option<&Face<'_>>, padding: f64) -> Outcome<Vec<u8>> {
         if !padding.is_finite() || padding < 0.0_f64 {
             return Err(Failure::request("Math PDF padding must be non-negative"));
@@ -263,10 +247,6 @@ impl Layout {
     }
 
     #[must_use]
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "release LTO chooses inlining across crate boundaries"
-    )]
     pub fn to_pdf_ops(&self, origin_x: f64, baseline_y: f64, font_name: &str) -> String {
         let mut out = String::new();
         out.push_str("q\n");
@@ -634,14 +614,6 @@ impl Parser {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "errors are returned through the crate Outcome contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn parse(source: &str) -> Outcome<Node> {
     let trimmed = strip_delimiters(source);
     if trimmed.is_empty() {
@@ -660,14 +632,6 @@ pub fn parse(source: &str) -> Outcome<Node> {
     Ok(node)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "errors are returned through the crate Outcome contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn layout(
     node: &Node,
     style: Style,
@@ -685,14 +649,6 @@ pub fn layout(
     Ok(layout_node(node, metrics, face))
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "errors are returned through the crate Outcome contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across crate boundaries"
-)]
 pub fn render_pdf(
     source: &str,
     style: Style,

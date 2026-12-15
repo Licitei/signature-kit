@@ -3,20 +3,12 @@ use crate::error::{RtfError, RtfErrorCode, RtfResult};
 use core::str;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain limits configuration struct with explicit fields and Default"
-)]
 pub struct RtfLimits {
     pub max_bytes: usize,
     pub max_depth: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "plain parsed RTF document output with text, paragraphs, and codepage"
-)]
 pub struct RtfDocument {
     pub codepage: u16,
     pub paragraphs: Vec<String>,
@@ -436,20 +428,10 @@ fn is_ignored_destination(word: &str) -> bool {
     )
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is RtfResult"
-)]
 pub fn parse_rtf(bytes: &[u8]) -> RtfResult<RtfDocument> {
     parse_rtf_with_limits(bytes, RtfLimits::default())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is RtfResult"
-)]
 pub fn parse_rtf_with_limits(bytes: &[u8], limits: RtfLimits) -> RtfResult<RtfDocument> {
     if bytes.len() > limits.max_bytes {
         return Err(RtfError::new(

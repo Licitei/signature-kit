@@ -4,11 +4,15 @@ import { LocalClient, localClientLayer } from "@signature-kit/browser/client";
 import { paintPage } from "@signature-kit/browser/viewer";
 import { Handle, LocalErrorCode } from "@signature-kit/engine/rpc";
 import {
-  contractTemplate,
-  evidenceReportTemplate,
-  receiptTemplate,
-  sampleEvidence,
-} from "@signature-kit/engine/templates";
+  Document,
+  Heading,
+  Page,
+  Paragraph,
+  Rule,
+  SignatureField,
+  Stack,
+  Text,
+} from "@signature-kit/engine/compose";
 import { Effect, Layer, Schema } from "effect";
 import { Button } from "./fluid/components/button";
 
@@ -21,10 +25,73 @@ const previewChoices = [
   { value: "receipt", label: "Recibo" },
 ] satisfies ReadonlyArray<{ value: ComposeTemplate; label: string }>;
 
-const templates = {
-  contract: () => contractTemplate(),
-  report: () => evidenceReportTemplate(sampleEvidence),
-  receipt: () => receiptTemplate(),
+export const exampleContract = () =>
+  Document(
+    Page([
+      Stack(
+        [
+          Heading("Contrato de prestação de serviços"),
+          Rule(),
+          Paragraph(
+            "A Aurora Editorial contrata o Estúdio Campo Digital para criar um portal de atendimento.",
+          ),
+          Heading("Prazo e pagamento", { fontSize: "subtitle" }),
+          Paragraph(
+            "O prazo é de 60 dias. A contratante pagará R$ 24.800,00 em duas parcelas iguais.",
+          ),
+        ],
+        { gap: "lg" },
+      ),
+    ]),
+    Page([
+      Stack(
+        [
+          Heading("Assinaturas"),
+          Paragraph("As partes concordam com as condições da página anterior."),
+          Text("Aurora Editorial"),
+          SignatureField("assinatura-contratante", { height: 52, background: "paper" }),
+          Text("Estúdio Campo Digital"),
+          SignatureField("assinatura-contratada", { height: 52, background: "paper" }),
+        ],
+        { gap: "lg" },
+      ),
+    ]),
+  );
+
+const examples = {
+  contract: exampleContract,
+  report: () =>
+    Document(
+      Page([
+        Stack(
+          [
+            Heading("Relatório de evidências"),
+            Rule(),
+            Text("Contrato de prestação de serviços"),
+            Paragraph("10h30 · Criação do documento"),
+            Paragraph("10h42 · Assinatura da Aurora Editorial"),
+            Paragraph("11h08 · Assinatura do Estúdio Campo Digital"),
+          ],
+          { gap: "lg" },
+        ),
+      ]),
+    ),
+  receipt: () =>
+    Document(
+      Page([
+        Stack(
+          [
+            Heading("Recibo de serviços"),
+            Rule(),
+            Paragraph(
+              "O Estúdio Campo Digital recebeu da Aurora Editorial a primeira parcela do contrato de criação do portal de atendimento.",
+            ),
+            Text("R$ 12.400,00", { fontSize: "display", color: "accent" }),
+          ],
+          { gap: "lg" },
+        ),
+      ]),
+    ),
 };
 
 export const previewClientLayer = () =>
@@ -69,7 +136,7 @@ class ComposeTemplatePdf extends Command.Service<ComposeTemplatePdf>()("docs/Com
       const client = yield* LocalClient;
       return ({ template }) =>
         Effect.gen(function* () {
-          const { handle } = yield* client.composePdf({ document: templates[template]() });
+          const { handle } = yield* client.composePdf({ document: examples[template]() });
           const { pageCount } = yield* client
             .inspectPdf(handle)
             .pipe(Effect.onError(() => client.releaseDocument(handle).pipe(Effect.ignore)));

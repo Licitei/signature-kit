@@ -64,10 +64,6 @@ impl From<ChangeKind> for u32 {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct Change {
     pub added: bool,
     pub field_names: Vec<String>,
@@ -78,10 +74,6 @@ pub struct Change {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "the internal ABI retains the existing PDF operation names"
@@ -755,14 +747,6 @@ fn page_dependencies_changed(old: &[Page], new: &[Page]) -> bool {
 }
 
 #[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "the internal ABI retains the existing PDF operation names"
 )]
@@ -771,7 +755,6 @@ pub fn revision_changes(pdf: &[u8], from: usize, limits: &Limits) -> Outcome<Rev
 }
 
 #[inline]
-#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
 pub fn revision_changes_in(
     revision: &DocumentRevisions<'_>,
     from: usize,

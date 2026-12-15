@@ -34,10 +34,6 @@ const HOLE_START: &[u8] = b"]/Contents <";
 const RANGE_PLACEHOLDER: i64 = 9_999_999_999;
 
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct SignatureFields {
     pub doc_mdp: Option<u32>,
     pub fields: Vec<SignatureField>,
@@ -48,10 +44,6 @@ pub struct SignatureFields {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct RubricField {
     pub name: String,
     pub revision_end: Option<usize>,
@@ -60,10 +52,6 @@ pub struct RubricField {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct SignatureField {
     pub lock: Option<FieldLock>,
     pub name: String,
@@ -74,10 +62,6 @@ pub struct SignatureField {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct SignatureValue {
     pub byte_range: Option<[u64; 4]>,
     pub revision_end: Option<usize>,
@@ -85,20 +69,12 @@ pub struct SignatureValue {
 }
 
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct FieldLock {
     pub action: Option<String>,
     pub fields: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct Widget {
     pub page: Option<u32>,
     pub rect: Option<[f64; 4]>,
@@ -106,10 +82,6 @@ pub struct Widget {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct PreparedSignature {
     pub byte_range: [usize; 4],
     pub contents_end: usize,
@@ -120,10 +92,6 @@ pub struct PreparedSignature {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the internal ABI shares this struct with the WASM crate"
-)]
 pub struct PreparedUpdate {
     pub appendix: Vec<u8>,
     pub byte_range: [usize; 4],
@@ -132,10 +100,6 @@ pub struct PreparedUpdate {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the WASM ABI serializes the policy"
-)]
 pub struct SignaturePolicy {
     pub byte_range: [u64; 4],
     pub doc_mdp: Option<u32>,
@@ -1040,20 +1004,11 @@ fn signature_value(
     }))
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn signature_fields(pdf: &[u8], limits: &Limits) -> Outcome<SignatureFields> {
     signature_fields_in(&DocumentRevisions::new(pdf), limits)
 }
 
 #[inline]
-#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
 pub fn signature_fields_in(
     revision: &DocumentRevisions<'_>,
     limits: &Limits,
@@ -1784,14 +1739,6 @@ pub(crate) fn revision_fields(document: &Document<'_>) -> Outcome<Vec<RevisionFi
         .collect())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn prepare_signature(
     pdf: &[u8],
     payload: &[u8],
@@ -1813,7 +1760,6 @@ pub fn prepare_signature(
 }
 
 #[inline]
-#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
 pub fn prepare_signature_parts(
     revision: &DocumentRevisions<'_>,
     payload: &[u8],
@@ -1837,14 +1783,6 @@ pub fn prepare_signature_parts(
     Ok((update, sha256, sha512))
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn prepare_signature_update(
     pdf: &[u8],
     payload: &[u8],
@@ -1854,7 +1792,6 @@ pub fn prepare_signature_update(
 }
 
 #[inline]
-#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
 pub fn prepare_signature_update_in(
     revision: &DocumentRevisions<'_>,
     payload: &[u8],
@@ -1863,20 +1800,11 @@ pub fn prepare_signature_update_in(
     prepare_update(revision, &Request::decode(payload)?, limits)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 pub fn add_signature_fields(pdf: &[u8], payload: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
     add_signature_fields_in(&DocumentRevisions::new(pdf), payload, limits)
 }
 
 #[inline]
-#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
 pub fn add_signature_fields_in(
     revision: &DocumentRevisions<'_>,
     payload: &[u8],
@@ -2086,17 +2014,11 @@ fn prepare_update(
     patch(bytes, pdf.len(), start, request.capacity)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "the WASM bindings document the timestamp preparation contract"
-)]
 pub fn prepare_document_timestamp(pdf: &[u8], limits: &Limits) -> Outcome<PreparedUpdate> {
     prepare_document_timestamp_in(&DocumentRevisions::new(pdf), limits)
 }
 
 #[inline]
-#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
 pub fn prepare_document_timestamp_in(
     revision: &DocumentRevisions<'_>,
     limits: &Limits,
@@ -2171,17 +2093,11 @@ pub fn prepare_document_timestamp_in(
     patch(bytes, pdf.len(), start, capacity)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "the WASM bindings document the timestamp write contract"
-)]
 pub fn add_document_timestamp(pdf: &[u8], token: &[u8], limits: &Limits) -> Outcome<Vec<u8>> {
     add_document_timestamp_in(&DocumentRevisions::new(pdf), token, limits)
 }
 
 #[inline]
-#[expect(clippy::missing_errors_doc, reason = "used by the WASM ABI")]
 pub fn add_document_timestamp_in(
     revision: &DocumentRevisions<'_>,
     token: &[u8],

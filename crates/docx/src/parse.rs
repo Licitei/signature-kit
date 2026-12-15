@@ -657,20 +657,10 @@ fn load_numbering(
     parse_numbering_xml(&raw, xml_limits)
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is DocxResult"
-)]
 pub fn parse_docx(bytes: &[u8]) -> DocxResult<DocxDocument> {
     parse_docx_with_limits(bytes, ZipLimits::default(), XmlLimits::default())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal crate error contract is DocxResult"
-)]
 pub fn parse_docx_with_limits(
     bytes: &[u8],
     zip_limits: ZipLimits,

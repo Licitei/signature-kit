@@ -117,11 +117,6 @@ fn worksheet(sheet: &XlsxSheet) -> XlsxResult<Vec<u8>> {
     Ok(xml.into_bytes())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    clippy::missing_inline_in_public_items,
-    reason = "internal XLSX package serialization"
-)]
 pub fn write_xlsx(workbook: &XlsxWorkbook) -> XlsxResult<Vec<u8>> {
     if workbook.sheets.is_empty() {
         return Err(XlsxError::new(

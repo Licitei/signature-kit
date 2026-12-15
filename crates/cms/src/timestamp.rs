@@ -90,10 +90,6 @@ impl<'data> TimestampResponse<'data> {
 /// # Errors
 ///
 /// Returns a timestamp error for malformed BER, trailing bytes or a missing status.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 pub fn parse_timestamp_response(bytes: &[u8]) -> Result<TimestampResponse<'_>, Error> {
     const TRAILING: &str = "TSA response contains trailing bytes or malformed DER.";
     let tlv = parse_prefix(bytes, Mode::Ber)
@@ -107,10 +103,6 @@ pub fn parse_timestamp_response(bytes: &[u8]) -> Result<TimestampResponse<'_>, E
 /// # Errors
 ///
 /// Returns a timestamp error unless `bytes` is one `signedData` `ContentInfo` encapsulating a valid `TSTInfo`.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 pub fn parse_timestamp_token(bytes: &[u8]) -> Result<SignedData<'_>, Error> {
     let signed = parse_content_info(bytes, Mode::Ber).map_err(|error| Error {
         code: ErrorCode::Timestamp,
@@ -134,10 +126,6 @@ pub fn parse_timestamp_token(bytes: &[u8]) -> Result<SignedData<'_>, Error> {
 ///
 /// Returns a timestamp error for malformed BER, trailing bytes, a version other than 1 or a
 /// critical extension.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 pub fn parse_tst_info(bytes: &[u8]) -> Result<TstInfo<'_>, Error> {
     let tlv = parse_prefix(bytes, Mode::Ber)
         .map_err(|source| Error::asn1(ErrorCode::Timestamp, TST_INFO_REASON, source))?;
@@ -164,10 +152,6 @@ pub fn parse_tst_info(bytes: &[u8]) -> Result<TstInfo<'_>, Error> {
 /// # Errors
 ///
 /// Returns a timestamp error when `imprint` does not have the output length of `hash`.
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-)]
 pub fn timestamp_request(
     hash: HashAlgorithm,
     imprint: &[u8],

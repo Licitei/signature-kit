@@ -58,10 +58,6 @@ pub struct SignerInfo<'data> {
 }
 
 impl<'data> SignedData<'data> {
-    #[expect(
-        clippy::missing_inline_in_public_items,
-        reason = "avoid cross-crate duplication in the size-budgeted codecs WASM build"
-    )]
     #[must_use]
     pub fn embedded_revocation(&self) -> Revocation<'data> {
         let mut ocsps = Vec::new();

@@ -49,10 +49,6 @@ pub enum OverlayLayer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "RGB colors are a closed contract shared with the engine schema"
-)]
 pub struct RgbColor {
     pub blue: f64,
     pub green: f64,
@@ -71,10 +67,6 @@ impl Default for RgbColor {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "page number options are a closed contract shared with the engine schema"
-)]
 pub struct PageNumbersOptions {
     pub bold: bool,
     pub color: RgbColor,
@@ -107,10 +99,6 @@ impl Default for PageNumbersOptions {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "watermark options are a closed contract shared with the engine schema"
-)]
 pub struct WatermarkOptions {
     pub angle_degrees: f64,
     pub bold: bool,
@@ -146,10 +134,6 @@ impl Default for WatermarkOptions {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "overlay write options are a closed contract shared with the engine schema"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "the public operation is overlay, so the write option type keeps that prefix"
 )]
@@ -158,10 +142,6 @@ pub struct OverlayWriteOptions {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "overlay options are a closed contract shared with the engine schema"
-)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "the public operation is overlay, so the option type keeps that prefix"
@@ -302,14 +282,6 @@ impl SharedAssets {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the stamped PDF is the result of the operation"]
 pub fn add_page_numbers(
     pdf: &[u8],
@@ -328,14 +300,6 @@ pub fn add_page_numbers(
     )
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[must_use = "the watermarked PDF is the result of the operation"]
 pub fn add_watermark(
     pdf: &[u8],
@@ -354,14 +318,6 @@ pub fn add_watermark(
     )
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "the TypeScript bindings document the public error contract"
-)]
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "release LTO chooses inlining across the internal Rust boundary"
-)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "apply_overlay names the combined overlay entry point"

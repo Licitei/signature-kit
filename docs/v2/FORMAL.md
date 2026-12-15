@@ -10,9 +10,12 @@ Python 3 to compare the workspace's `#[kani::proof]` functions with the
 per-crate lists in `tooling/formal/kani/` before invoking Kani. Missing,
 duplicate and stale entries or an empty selection fail the run. Each harness
 must pass verification and satisfy all its `kani::cover!` goals. A cover goal
-demonstrates that a path is reachable. Two workers run by default. To check
-one crate, pass its directory name to `sh tooling/formal/kani.sh`. Inventory
-reconciliation still covers every crate.
+demonstrates that a path is reachable. Two workers run by default. To select crates, run
+`sh tooling/formal/kani.sh pdf vision`. Inventory reconciliation always covers
+every crate. Pull requests select changed crates with harness lists and run
+`--inventory-only` when none of the changed crates have proofs. Changes to the
+workspace manifest, lockfile, Rust toolchain, proof runner or checks workflow
+run the full suite, as do pushes to main.
 
 | Crate | Module | Harnesses | Scope |
 | --- | --- | ---: | --- |
@@ -49,29 +52,13 @@ makes no claim about caption recognition or exclusion. The Rust property test
 
 ## TypeScript and Effect
 
-`bun run test:formal:ts` discovers four `*.formal.test.ts` files. Their 46 Vitest
-cases include proof and executable conformance checks. A case can check multiple
-claims or models. Each proof requires satisfiable hypotheses before checking
-that adding the negated claim makes the constraints unsatisfiable. Unknown
-results and missing witnesses fail the suite.
-
-- `placement-geometry.formal.test.ts` checks 57 claims on coordinate round
-  trips, visible page bounds, the display transform, clamping, resizing and
-  rotation normalization for signed 32-bit integers. Sixteen Z3 models exercise
-  the production placement functions across all four quarter turns.
-- `appearance-frame.formal.test.ts` checks eight claims about mapping the
-  appearance box to the signature rectangle and keeping it upright. Four
-  Z3 models supply boxes for signing with the Rust engine at eight rotations.
-- `pdf-contents.formal.test.ts` proves the slice cursor invariant for an
-  arbitrary chunk, exact index preservation, and both directions of the
-  signed-index mapping around the excluded gap. All 512 partitions of a
-  ten-byte example exercise every slice and nonempty gap with empty chunks.
-  The Contents check extracts a hex value surrounded by whitespace.
-- `document-validation.formal.test.ts` derives finite tables from the production
-  decisions. It checks all combinations of absent, fetched and embedded
-  evidence for a leaf and zero to eight intermediates with other LTV
-  conditions satisfied at B-LT and B-LTA, all three DocMDP permissions and page edit operations
-  with either visual-change flag, and every ordered pair of validation codes.
+`bun run test:formal:ts` runs `appearance-frame.formal.test.ts`. It checks
+that the appearance box maps to the signature rectangle and stays upright
+at each quarter turn. Each of the eight claims requires satisfiable hypotheses
+and an unsatisfiable negated claim. Four Z3 models supply boxes for the
+Rust signing engine at eight rotations. The test reads the resulting widget
+and appearance stream for both existing and new fields. Unknown results and
+missing witnesses fail the suite.
 
 Z3 reasons about mathematical models over exact reals and integers. Witness
 checks exercise concrete implementations and do not prove IEEE-754 behavior.

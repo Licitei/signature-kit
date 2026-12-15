@@ -1,9 +1,5 @@
 use core::array;
 
-#[expect(
-    clippy::missing_inline_in_public_items,
-    reason = "an inline hint on the PDF encryption and signing paths grows the fat-LTO signing wasm"
-)]
 pub fn rc4(data: &mut [u8], key: &[u8]) {
     let mut state: [u8; 256] = array::from_fn(|index| u8::try_from(index).unwrap_or(0));
     let mut right = 0_u8;
