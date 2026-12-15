@@ -1,4 +1,5 @@
 import { BigDecimal, Schema } from "effect";
+import { SignatureBlock as SignatureBlockNode } from "./compose.js";
 import type { Style } from "./compose.js";
 import { BrandLogo, fitLogo } from "./letterheads.js";
 import type { H } from "./pdf-ui.js";
@@ -194,31 +195,8 @@ export const DocumentHeader = <M>(h: H<M>, props: DocumentHeaderProps) => {
   );
 };
 
-export const SignatureBlock = <M>(h: H<M>, props: SignatureBlockProps) => {
-  const align = props.align ?? "center";
-  const textAlign = align === "start" ? "left" : align === "end" ? "right" : "center";
-  const line = { fontSize: 9, color: "muted", textAlign } satisfies Style;
-  return h.view
-    .style({ gap: 4, align, keepTogether: true, margin: [24, 0, 0, 0] })
-    .children(
-      props.place === undefined
-        ? undefined
-        : h.text.style({ ...line, margin: [0, 0, 8, 0] }).children(props.place),
-      (props.field === true ? h.signature : h.anchor)
-        .name(props.anchor)
-        .style({ width: 240, height: 46 }),
-      h.shape.style({ background: "muted", height: 0.6, width: 240 }),
-      h.text
-        .style({ fontSize: 9.5, fontWeight: 600, color: "ink", textAlign, width: 240 })
-        .children(props.name),
-      props.role === undefined
-        ? undefined
-        : h.text.style({ ...line, width: 240 }).children(props.role),
-      props.document === undefined
-        ? undefined
-        : h.text.style({ ...line, width: 240 }).children(props.document),
-    );
-};
+export const SignatureBlock = <M>(h: H<M>, props: SignatureBlockProps) =>
+  h.fragment.nodes([SignatureBlockNode(props)]);
 
 export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
   const money = new Intl.NumberFormat(props.locale ?? "pt-BR", {

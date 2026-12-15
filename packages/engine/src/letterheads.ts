@@ -12,6 +12,7 @@ export {
   textOn,
 } from "./composition/colors.js";
 import type { Theme } from "./compose.js";
+import { readImageDimensions } from "./composition/images.js";
 import { PhotoAdjustments, PhotoFocus, PhotoSource } from "./composition/schemas.js";
 import { FontFamily } from "./fonts.js";
 
@@ -30,11 +31,21 @@ export const Cnpj = Schema.String.pipe(
   ),
 );
 const Pixels = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20000 }));
+const LogoBox = Schema.Finite.check(Schema.isGreaterThan(0));
 export const BrandLogo = Schema.Struct({
   bytes: Schema.Uint8Array,
-  width: Pixels,
-  height: Pixels,
-});
+  width: Schema.optional(Pixels),
+  height: Schema.optional(Pixels),
+  maxWidth: Schema.optional(LogoBox),
+  maxHeight: Schema.optional(LogoBox),
+}).check(
+  Schema.makeFilter(
+    (logo) =>
+      (logo.width !== undefined && logo.height !== undefined) ||
+      readImageDimensions(logo.bytes) !== undefined ||
+      "Logos need width and height or PNG, JPEG or WebP bytes with a readable header",
+  ),
+);
 export type BrandLogo = typeof BrandLogo.Type;
 export const BrandContact = Schema.Struct({
   phone: Schema.optional(Schema.NonEmptyString),
@@ -138,9 +149,18 @@ export const initials = (name: string) => {
   return letters.join("") || leading(name.trim()).toLocaleUpperCase("pt-BR");
 };
 
+const logoSize = (logo: BrandLogo) =>
+  logo.width !== undefined && logo.height !== undefined
+    ? { width: logo.width, height: logo.height }
+    : readImageDimensions(logo.bytes);
+
 export const fitLogo = (logo: BrandLogo, maxWidth: number, maxHeight: number) => {
-  const width = Math.min(maxWidth, (maxHeight * logo.width) / logo.height);
-  return { width, height: (width * logo.height) / logo.width };
+  const boxWidth = Math.min(maxWidth, logo.maxWidth ?? maxWidth);
+  const boxHeight = Math.min(maxHeight, logo.maxHeight ?? maxHeight);
+  const size = logoSize(logo);
+  if (size === undefined) return { width: boxWidth, height: boxHeight };
+  const width = Math.min(boxWidth, (boxHeight * size.width) / size.height);
+  return { width, height: (width * size.height) / size.width };
 };
 
 export const ArtDesign = Schema.Literals([

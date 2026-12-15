@@ -1,6 +1,6 @@
 import { Match, Schema } from "effect";
 import { LineGrid, RadialGradient, RectShape, RegistrationMarks } from "./compose.js";
-import type { PrintSafe, Style } from "./compose.js";
+import type { ComposeNode, PrintSafe, Style } from "./compose.js";
 import {
   LetterheadDesign,
   brandHeading,
@@ -49,6 +49,7 @@ import {
   PhotoDesign,
 } from "./letterheads/catalog.js";
 import type { Frame } from "./pdf-letterhead-parts.js";
+import { renderView } from "./pdf-ui.js";
 import type { H } from "./pdf-ui.js";
 
 import { RUBRIC_SIZE, stampColors, stampPresets } from "./stamp.js";
@@ -81,6 +82,12 @@ export type LetterheadLayout = (
 
 export type LetterheadProps = LetterheadLayout & {
   readonly signatories?: ReadonlyArray<Signatory> | undefined;
+  readonly footer?: ReadonlyArray<ComposeNode> | undefined;
+};
+
+export type LetterheadContentProps = LetterheadProps & {
+  readonly body: ReadonlyArray<ComposeNode>;
+  readonly beforeFooter?: ReadonlyArray<ComposeNode> | undefined;
 };
 
 type Edges4 = readonly [number, number, number, number];
@@ -103,13 +110,13 @@ const classicMargins: {
   photo: { margins: [0, 56, 54, 56] },
 };
 
-const footer = <M>(h: H<M>, strip: View.Input<M, never>) => ({
+const footer = <M>(h: H<M>, strip: View.Input<M, never>, lead: View.Input<M, never>) => ({
   style: (style: Style) => ({
     children: (...content: ReadonlyArray<View.Input<M, never>>) =>
-      h.footer.children(h.view.style(style).children(...content), strip),
+      h.footer.children(lead, h.view.style(style).children(...content), strip),
   }),
   children: (...content: ReadonlyArray<View.Input<M, never>>) =>
-    h.footer.children(...content, strip),
+    h.footer.children(lead, ...content, strip),
 });
 type Foot<M> = ReturnType<typeof footer<M>>;
 
@@ -751,7 +758,8 @@ const CLASSIC_RUBRIC_GAP = 6;
 const ART_PRINT_SAFE = { coverage: 0.08 } satisfies PrintSafe;
 
 export const Letterhead = <M>(h: H<M>, props: LetterheadProps) => {
-  const { design, printSafe, preview, signatories = [] } = props;
+  const { design, printSafe, preview, signatories = [], footer: extra = [] } = props;
+  const lead = extra.length === 0 ? undefined : h.fragment.nodes(extra);
   const strip =
     signatories.length === 0
       ? undefined
@@ -763,17 +771,19 @@ export const Letterhead = <M>(h: H<M>, props: LetterheadProps) => {
         );
   const frame =
     design === "customImage"
-      ? customImageFrame(h, props, strip)
+      ? customImageFrame(h, props, strip, lead)
       : isArt(design)
         ? artFrame(h, design, props.brand, {
             photo: props.artwork,
             highlights: props.highlights,
             inset: printSafe?.edge === undefined ? 0 : printSafe.edge + 0.5,
           })
-        : classicFrame(h, design, props.brand, footer(h, strip));
+        : classicFrame(h, design, props.brand, footer(h, strip, lead));
   const { margins, firstMargins } = frame;
   const bands =
-    isArt(design) && strip !== undefined ? [...frame.bands, h.footer.children(strip)] : frame.bands;
+    isArt(design) && (strip !== undefined || lead !== undefined)
+      ? [...frame.bands, h.footer.children(lead, strip)]
+      : frame.bands;
   const sized = h.page.margins(margins);
   const guard = isArt(design) ? { ...ART_PRINT_SAFE, ...printSafe } : printSafe;
   const page = guard === undefined ? sized : sized.printSafe(guard);
@@ -781,6 +791,13 @@ export const Letterhead = <M>(h: H<M>, props: LetterheadProps) => {
     (firstMargins === undefined ? page : page.firstMargins(firstMargins)).children(...bands, body),
   );
 };
+
+export const renderLetterhead = ({ body, beforeFooter = [], ...props }: LetterheadContentProps) =>
+  renderView((h) =>
+    h.document(
+      Letterhead(h, props).children(h.fragment.nodes(body), h.fragment.nodes(beforeFooter)),
+    ),
+  );
 
 const classicBands: {
   readonly [Design in typeof ClassicDesign.Type]: {

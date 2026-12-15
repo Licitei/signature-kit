@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { Facts as FactsNode } from "./compose.js";
 import type { Style } from "./compose.js";
 import { DocumentHeader, DocumentMeta, ProposalItems, ProposalItemsProps } from "./pdf-blocks.js";
 import { Letterhead } from "./pdf-letterheads.js";
@@ -231,35 +232,8 @@ export const Clauses = <M>(h: H<M>, clauses: ReadonlyArray<Clause>) =>
     ),
   );
 
-export const Facts = <M>(h: H<M>, facts: ReadonlyArray<DocumentMeta>, columns = 2) => {
-  const rows = Array.from({ length: Math.ceil(facts.length / columns) }, (_, index) =>
-    facts.slice(index * columns, index * columns + columns),
-  );
-  return h.view
-    .style({ borderTopWidth: 0.6, borderColor: "line", margin: [4, 0, 14, 0], keepTogether: true })
-    .children(
-      ...rows.map((row) =>
-        h.row.style({ borderBottomWidth: 0.6, borderColor: "line" }).children(
-          ...Array.from({ length: columns }, (_, index) => {
-            const fact = row[index];
-            return h.view
-              .style({
-                basis: 1,
-                grow: 1,
-                padding: [6, 8, 6, index === 0 ? 0 : 8],
-                ...(index === 0 ? {} : { borderLeftWidth: 0.6, borderColor: "line" }),
-              })
-              .children(
-                fact === undefined ? undefined : h.text.style(label).children(upper(fact.label)),
-                fact === undefined
-                  ? undefined
-                  : h.text.style({ fontSize: 9.5, color: "ink" }).children(fact.value),
-              );
-          }),
-        ),
-      ),
-    );
-};
+export const Facts = <M>(h: H<M>, facts: ReadonlyArray<DocumentMeta>, columns = 2) =>
+  h.fragment.nodes([FactsNode(facts, { columns })]);
 
 const cell = (width: number | undefined, right = false): Style => ({
   ...(width === undefined ? { basis: 1, grow: 1 } : { width, shrink: 0 }),

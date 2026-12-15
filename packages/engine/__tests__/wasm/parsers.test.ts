@@ -3,7 +3,7 @@ import { expect, it, layer } from "@effect/vitest";
 import { extractText, extractTextWithPdf } from "@signature-kit/engine/extract-text";
 import { scanTextForPii } from "@signature-kit/engine/lgpd-pii";
 import { pdfCoreFileLayer } from "@signature-kit/engine/wasm/file";
-import { Parsers, parsersFileLayer } from "@signature-kit/engine/wasm/parsers";
+import { Parsers, parsersFileLayer, xlsxRows } from "@signature-kit/engine/wasm/parsers";
 import type { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
 import { Effect, Layer } from "effect";
 import { expectTypeOf } from "vitest";
@@ -392,6 +392,76 @@ layer(parsersFileLayer.pipe(Layer.provide(NodeServices.layer)))(
           ],
         });
         expect((yield* extractText(file)).text).toBe(`x\tx\n\tx\nx${"\t".repeat(64)}x`);
+      }),
+    );
+    test.effect("writes matrix sheets and reads them back as sparse 2D rows", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        const xlsx = yield* api.writeXlsx({
+          sheets: [
+            {
+              name: "Matriz",
+              rows: [
+                ["Item", "Qtd", "Ativo", "Entrega", null],
+                ["Cadeira", 0.1 + 0.2, true, { kind: "date", value: "2026-02-01" }],
+                [],
+                ["Mesa", 12345678901234, false, undefined, "fim"],
+              ],
+              mergedRanges: ["A1:B1", { reference: "D4:E4" }],
+            },
+            {
+              name: "Rica",
+              rows: [
+                { rowNumber: 2, cells: [{ column: 1, value: { kind: "text", value: "B2" } }] },
+              ],
+              mergedRanges: [{ reference: "B2:C2" }],
+            },
+          ],
+        });
+        const workbook = yield* api.parseXlsx(xlsx);
+        const [matrix, rich] = workbook.sheets;
+        if (matrix === undefined || rich === undefined) return yield* Effect.die("missing sheets");
+        expect(matrix.mergedRanges.map(({ reference }) => reference)).toEqual(["A1:B1", "D4:E4"]);
+        expect(matrix.rows[0]?.cells.at(-1)).toMatchObject({ column: 4, value: { kind: "blank" } });
+        expect(xlsxRows(matrix)).toEqual([
+          ["Item", "Qtd", "Ativo", "Entrega", ""],
+          ["Cadeira", "0.30000000000000004", "TRUE", "2026-02-01", ""],
+          ["", "", "", "", ""],
+          ["Mesa", "12345678901234", "FALSE", "", "fim"],
+        ]);
+        expect(xlsxRows(matrix, { values: "raw", empty: "-" })).toEqual([
+          ["Item", "Qtd", "Ativo", "Entrega", "-"],
+          ["Cadeira", 0.30000000000000004, true, "2026-02-01", "-"],
+          ["-", "-", "-", "-", "-"],
+          ["Mesa", 12345678901234, false, "-", "fim"],
+        ]);
+        expect(xlsxRows(rich)).toEqual([
+          ["", ""],
+          ["", "B2"],
+        ]);
+        expect(xlsxRows({ ...rich, rows: [] })).toEqual([]);
+        const invalid = yield* Effect.flip(
+          api.writeXlsx({ sheets: [{ name: "Inválida", rows: [[Number.NaN]] }] }),
+        );
+        expect(invalid.code).toBe("invalidOptions");
+      }),
+    );
+    test.effect("creates ZIP entries from UTF-8 text, bytes and parts", () =>
+      Effect.gen(function* () {
+        const api = yield* Parsers;
+        const archive = yield* api.zipCreate([
+          { name: "leia-me.txt", data: "Olá, ZIP ✓" },
+          { name: "dados.bin", data: new Uint8Array([1, 2, 3]), compression: "store" },
+          { name: "partes.txt", parts: [bytes("a"), bytes("b")] },
+        ]);
+        const listed = yield* api.zipList(archive);
+        expect(listed.map(({ name }) => name)).toEqual(["leia-me.txt", "dados.bin", "partes.txt"]);
+        expect(listed[1]?.method).toBe("store");
+        expect(new TextDecoder().decode(yield* api.zipReadEntry(archive, "leia-me.txt"))).toBe(
+          "Olá, ZIP ✓",
+        );
+        expect(yield* api.zipReadEntry(archive, "dados.bin")).toEqual(new Uint8Array([1, 2, 3]));
+        expect(new TextDecoder().decode(yield* api.zipReadEntry(archive, "partes.txt"))).toBe("ab");
       }),
     );
   },

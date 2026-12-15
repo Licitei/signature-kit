@@ -1,0 +1,128 @@
+import { expect, it } from "@effect/vitest";
+import { Effect, Schema } from "effect";
+import { describe } from "vitest";
+import { PageFooter, SignatureBlock, Text } from "../../dist/compose.js";
+import type { ComposeNode } from "../../dist/compose.js";
+import { Brand, BrandLogo, fitLogo } from "../../dist/letterheads.js";
+import type { LetterheadDesign } from "../../dist/letterheads.js";
+import { renderLetterhead } from "../../dist/pdf-letterheads.js";
+import type { LetterheadContentProps } from "../../dist/pdf-letterheads.js";
+import { renderLetterheadPromise } from "../../dist/promise.js";
+import { composePdfNode, loadPdfCoreNode } from "../../dist/wasm/node.js";
+import { brands, squareLogo, wideLogo } from "./letterhead-fixtures.js";
+
+const body = Array.from({ length: 45 }, (_, index) =>
+  Text(`Cláusula ${index + 1}: o fornecedor entrega o objeto no prazo.`, { fontSize: 12 }),
+);
+const footer = [Text("Rodapé do cliente 2026", { fontSize: 7 })];
+const closing = [SignatureBlock({ anchor: "contratante", name: "Ana Souza", role: "Diretora" })];
+
+const firstChild = (node: ComposeNode | undefined) =>
+  node?.kind === "view" ? node.children[0] : undefined;
+
+const pagesOf = async (input: LetterheadContentProps) => {
+  const document = await renderLetterheadPromise(input);
+  const pdf = await composePdfNode(document);
+  const core = await loadPdfCoreNode();
+  return { document, pages: await core.text(pdf) };
+};
+
+describe("renderLetterhead", () => {
+  it("keeps the caller footer on every page of a custom image letterhead", async () => {
+    const { document, pages } = await pagesOf({
+      design: "customImage",
+      image: squareLogo.bytes,
+      safeMargins: [80, 45, 66, 47],
+      body,
+      beforeFooter: closing,
+      footer,
+      signatories: [{ id: "one", name: "Ana Souza" }],
+    });
+    expect(document.pages[0]).toMatchObject({
+      margins: [80, 45, 66, 47],
+      background: { children: [{ kind: "image", fit: "cover" }] },
+    });
+    expect(firstChild(document.pages[0]?.footer)).toEqual(footer[0]);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const page of pages) expect(page).toContain("Rodapé do cliente 2026");
+    expect(pages.at(-1)).toContain("Ana Souza");
+    expect(pages.at(-1)).toContain("Diretora");
+  });
+
+  it("stacks the caller footer above classic and art design footers", async () => {
+    const designs: ReadonlyArray<LetterheadDesign> = ["classic", "chapada"];
+    for (const design of designs) {
+      const { document, pages } = await pagesOf({
+        design,
+        brand: brands.logo,
+        body,
+        footer: [PageFooter(footer, { pageCount: false })],
+      });
+      expect(firstChild(document.pages[0]?.footer)).toEqual(
+        PageFooter(footer, { pageCount: false }),
+      );
+      for (const page of pages) expect(page).toContain("Rodapé do cliente 2026");
+      expect(pages.join("\n")).toContain("Axen");
+    }
+  });
+
+  it.effect("returns the same document through the Effect API", () =>
+    Effect.gen(function* () {
+      const input: LetterheadContentProps = {
+        design: "minimal",
+        brand: brands.nameOnly,
+        body: [Text("Corpo")],
+        footer,
+      };
+      const document = yield* renderLetterhead(input);
+      expect(document).toEqual(yield* Effect.promise(() => renderLetterheadPromise(input)));
+      const unchanged = yield* renderLetterhead({ ...input, footer: undefined });
+      expect(JSON.stringify(unchanged.pages[0]?.footer)).not.toContain("Rodapé");
+    }),
+  );
+});
+
+describe("BrandLogo", () => {
+  it.effect("reads intrinsic logo dimensions and honors maxWidth and maxHeight", () =>
+    Effect.gen(function* () {
+      const logo = yield* Schema.decodeUnknownEffect(BrandLogo)({ bytes: wideLogo.bytes });
+      expect(logo.width).toBeUndefined();
+      const fitted = fitLogo(logo, 132, 40);
+      expect(fitted.width).toBeCloseTo(132);
+      expect(fitted.width / fitted.height).toBeCloseTo(720 / 200);
+      const capped = fitLogo({ bytes: wideLogo.bytes, maxWidth: 72 }, 132, 40);
+      expect(capped.width).toBeCloseTo(72);
+      expect(capped.height).toBeCloseTo(20);
+      const short = fitLogo({ bytes: squareLogo.bytes, maxHeight: 24 }, 132, 40);
+      expect(short).toEqual({ width: 24, height: 24 });
+      const declared = fitLogo({ bytes: squareLogo.bytes, width: 400, height: 100 }, 132, 40);
+      expect(declared.width / declared.height).toBeCloseTo(4);
+      const brand = yield* Schema.decodeUnknownEffect(Brand)({
+        name: "Logo automático",
+        logo: { bytes: squareLogo.bytes },
+      });
+      expect(brand.logo?.bytes).toEqual(squareLogo.bytes);
+      const unreadable = yield* Effect.flip(
+        Schema.decodeUnknownEffect(BrandLogo)({ bytes: new Uint8Array([1, 2, 3]) }),
+      );
+      expect(unreadable.message).toContain("Logos need width and height");
+      expect(
+        yield* Schema.decodeUnknownEffect(BrandLogo)({
+          bytes: new Uint8Array([1, 2, 3]),
+          width: 10,
+          height: 5,
+        }),
+      ).toMatchObject({ width: 10, height: 5 });
+    }),
+  );
+
+  it("renders a letterhead whose logo omits its pixel size", async () => {
+    const { document, pages } = await pagesOf({
+      design: "classic",
+      brand: { ...brands.logo, logo: { bytes: wideLogo.bytes, maxWidth: 100 } },
+      body: [Text("Corpo")],
+    });
+    expect(JSON.stringify(document.pages[0]?.firstPage)).toContain('"width":100');
+    expect(pages[0]).toContain("Corpo");
+  });
+});

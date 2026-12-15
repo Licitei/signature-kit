@@ -5,6 +5,7 @@ import type { Brand, CustomImageLetterhead } from "../letterheads.js";
 import { WIDE, TALL, Footer } from "../pdf-letterhead-parts.js";
 import type { Artwork, ArtZone, Frame } from "../pdf-letterhead-parts.js";
 import type { H } from "../pdf-ui.js";
+import type { View } from "effect/ui";
 import { ascii, asciiZone } from "./ascii.js";
 import { bitmap, bitmapZone } from "./bitmap.js";
 import { chapada, chapadaZone } from "./chapada.js";
@@ -44,10 +45,11 @@ export const customImageFrame = <M>(
   h: H<M>,
   { image, safeMargins, brand }: CustomImageLetterhead,
   strip: ReturnType<typeof RubricStrip<M>> | undefined,
+  lead?: View.Input<M, never>,
 ): Frame<M> => ({
   margins: safeMargins ?? [52, 52, 52, 52],
   bands: [
     h.background.children(h.image.src(image).fit("cover").style({ width: WIDE, height: TALL })),
-    h.footer.children(brand === undefined ? undefined : Footer(h, brand), strip),
+    h.footer.children(lead, brand === undefined ? undefined : Footer(h, brand), strip),
   ],
 });

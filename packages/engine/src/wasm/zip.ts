@@ -43,6 +43,22 @@ export const ZipCreateInputEntry = Schema.Struct({
 });
 export type ZipCreateInputEntry = typeof ZipCreateInputEntry.Type;
 
+export const ZipCreateDataEntry = Schema.Struct({
+  name: Schema.String,
+  data: Schema.Union([Schema.Uint8Array, Schema.String]),
+  compression: ZipCreateInputEntry.fields.compression,
+});
+export type ZipCreateDataEntry = typeof ZipCreateDataEntry.Type;
+export const ZipCreateEntry = Schema.Union([ZipCreateInputEntry, ZipCreateDataEntry]);
+export type ZipCreateEntry = typeof ZipCreateEntry.Type;
+
+const isDataEntry = Schema.is(ZipCreateDataEntry);
+export const zipParts = (entry: ZipCreateEntry): ZipCreateInputEntry => {
+  if (!isDataEntry(entry)) return entry;
+  const { data, ...rest } = entry;
+  return { ...rest, parts: [typeof data === "string" ? utf8Encoder.encode(data) : data] };
+};
+
 export const zipCreateRequest = (
   entries: readonly ZipCreateInputEntry[],
   options: ZipCreateOptions,

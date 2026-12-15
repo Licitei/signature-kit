@@ -29,6 +29,10 @@ export const CsvDocument = Schema.Struct({
 export const CsvWriteOptions = Schema.Struct({
   format: Schema.optional(Schema.Literals(["rfc4180", "excelBr"])),
 });
+export const XlsxRowsOptions = Schema.Struct({
+  values: Schema.optional(Schema.Literals(["text", "raw"])),
+  empty: Schema.optional(Schema.String),
+});
 export const XmlLimits = Schema.Struct({
   maxBytes: limit,
   maxDepth: limit,
@@ -75,16 +79,31 @@ const writeCell = Schema.Struct({
   value: XlsxCellValue,
 });
 const xlsxCell = Schema.Struct({ ...writeCell.fields, reference: Schema.String });
-export const XlsxWriteWorkbook = Schema.Struct({
-  sheets: Schema.Array(
-    Schema.Struct({
-      name: Schema.String,
-      rows: Schema.Array(
-        Schema.Struct({ rowNumber: byteOffsetSchema, cells: Schema.Array(writeCell) }),
-      ),
-      mergedRanges: Schema.optional(Schema.Array(Schema.Struct({ reference: Schema.String }))),
-    }),
+const writeMergedRanges = Schema.optional(
+  Schema.Array(Schema.Union([Schema.String, Schema.Struct({ reference: Schema.String })])),
+);
+export const XlsxWriteSheet = Schema.Struct({
+  name: Schema.String,
+  rows: Schema.Array(
+    Schema.Struct({ rowNumber: byteOffsetSchema, cells: Schema.Array(writeCell) }),
   ),
+  mergedRanges: writeMergedRanges,
+});
+export const XlsxMatrixValue = Schema.Union([
+  Schema.String,
+  Schema.Finite,
+  Schema.Boolean,
+  Schema.Null,
+  Schema.Undefined,
+  XlsxCellValue,
+]);
+export const XlsxMatrixSheet = Schema.Struct({
+  name: Schema.String,
+  rows: Schema.Array(Schema.Array(XlsxMatrixValue)),
+  mergedRanges: writeMergedRanges,
+});
+export const XlsxWriteWorkbook = Schema.Struct({
+  sheets: Schema.Array(Schema.Union([XlsxWriteSheet, XlsxMatrixSheet])),
 });
 const mergedRange = Schema.Struct({
   reference: Schema.String,
@@ -207,6 +226,10 @@ export type CsvWriteOptions = Schema.Schema.Type<typeof CsvWriteOptions>;
 export type OfficeLimits = Schema.Schema.Type<typeof OfficeLimits>;
 export type XlsxWorkbook = Schema.Schema.Type<typeof XlsxWorkbook>;
 export type XlsxWriteWorkbook = Schema.Schema.Type<typeof XlsxWriteWorkbook>;
+export type XlsxWriteSheet = Schema.Schema.Type<typeof XlsxWriteSheet>;
+export type XlsxMatrixSheet = Schema.Schema.Type<typeof XlsxMatrixSheet>;
+export type XlsxMatrixValue = Schema.Schema.Type<typeof XlsxMatrixValue>;
+export type XlsxRowsOptions = Schema.Schema.Type<typeof XlsxRowsOptions>;
 export type DocxDocument = Schema.Schema.Type<typeof DocxDocument>;
 export type RtfDocument = Schema.Schema.Type<typeof RtfDocument>;
 export type RtfLimits = Schema.Schema.Type<typeof RtfLimits>;

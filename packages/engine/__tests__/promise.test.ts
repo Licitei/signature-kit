@@ -69,6 +69,31 @@ describe("Promise entry points without Effect", () => {
     await using parsers = await createParsersClient(nodeParsersLayer);
     const csv = await parsers.writeCsv([["a", "b"]], { format: "rfc4180" });
     expect((await parsers.parseCsv(csv, { hasHeader: false })).rows).toEqual([["a", "b"]]);
+    const text = await parsers.writeCsv(
+      [
+        ["Nome", "Preço"],
+        ["Ana", "1,50"],
+      ],
+      {
+        format: "excelBr",
+        output: "text",
+      },
+    );
+    expect(text).toBe('\uFEFFNome;Preço\r\nAna;"1,50"');
+    const parsed = await parsers.parseCsv(text, { hasHeader: true });
+    expect(parsed).toMatchObject({ headers: ["Nome", "Preço"], rows: [["Ana", "1,50"]] });
+    expect((await parsers.parseCsv("x,y\n1,2")).rows).toEqual([["1", "2"]]);
+    const archive = await parsers.zipCreate([
+      { name: "texto.txt", data: "conteúdo" },
+      { name: "blob.json", data: new Blob(['{"ok":true}'], { type: "application/json" }) },
+      { name: "bytes.bin", data: new Uint8Array([7]) },
+    ]);
+    expect(new TextDecoder().decode(await parsers.zipReadEntry(archive, "blob.json"))).toBe(
+      '{"ok":true}',
+    );
+    expect(new TextDecoder().decode(await parsers.zipReadEntry(archive, "texto.txt"))).toBe(
+      "conteúdo",
+    );
     await using node = await createParsersNode();
     const prose = "Prezado senhor, conforme edital, anexo 1.\nInformamos, portanto, o seguinte.\n";
     expect((await node.extractText(new TextEncoder().encode(prose))).format).toBe("txt");

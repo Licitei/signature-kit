@@ -1,5 +1,5 @@
 import type { View } from "effect/ui";
-import { EllipseShape, RadialTicks, Rosette } from "./compose.js";
+import { EllipseShape, PageCount, RadialTicks, Rosette } from "./compose.js";
 import type { DitherArt, Style, TextStyle, VectorShape } from "./compose.js";
 import {
   brandHeading,
@@ -29,7 +29,7 @@ export const Hairline = <M>(h: H<M>, style: Style = {}) =>
 export const Bar = <M>(h: H<M>, style: Style) => h.shape.style(style);
 
 export const PageOf = <M>(h: H<M>, style: Style = {}) =>
-  Note(h, { letterSpacing: 0.2, ...style }).children("Página ", h.pageNumber, " de ", h.totalPages);
+  h.fragment.nodes([PageCount({ style: { ...noteStyle, letterSpacing: 0.2, ...style } })]);
 
 export const Contacts = <M>(h: H<M>, brand: Brand, style: Style = {}, separator = "   ·   ") => {
   const links = contactLinks(brand);
