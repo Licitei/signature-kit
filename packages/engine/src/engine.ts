@@ -756,9 +756,16 @@ export const pdfEngineLayer = Layer.effectContext(
       }),
     });
 
+    const leases = yield* Ref.make(HashMap.empty<Handle, Lease>());
     const getDocument = (handle: Handle) =>
-      ScopedCache.get(cache, handle).pipe(
-        Effect.onError(() => ScopedCache.invalidate(cache, handle)),
+      Ref.get(leases).pipe(
+        Effect.flatMap((current) =>
+          Option.exists(HashMap.get(current, handle), ({ released }) => released)
+            ? Effect.fail(new LocalError({ code: "unknownHandle" }))
+            : ScopedCache.get(cache, handle).pipe(
+                Effect.onError(() => ScopedCache.invalidate(cache, handle)),
+              ),
+        ),
       );
 
     const views = yield* ScopedCache.makeWith({
@@ -858,11 +865,7 @@ export const pdfEngineLayer = Layer.effectContext(
           return { revision: yield* documents.open(bytes, { transfer: true }), ...report };
         }),
       );
-    const leases = yield* Ref.make(HashMap.empty<Handle, Lease>());
-    const invalidate = (handle: Handle) =>
-      ScopedCache.invalidate(cache, handle).pipe(
-        Effect.andThen(ScopedCache.invalidate(views, handle)),
-      );
+    const invalidate = (handle: Handle) => ScopedCache.invalidate(cache, handle);
     const lease = (handle: Handle) =>
       Effect.acquireRelease(
         Ref.update(leases, (current) => {
@@ -890,7 +893,10 @@ export const pdfEngineLayer = Layer.effectContext(
           return held === undefined
             ? [true, current]
             : [false, HashMap.set(current, handle, { ...held, released: true })];
-        }).pipe(Effect.flatMap((idle) => (idle ? invalidate(handle) : Effect.void))),
+        }).pipe(
+          Effect.flatMap((idle) => (idle ? invalidate(handle) : Effect.void)),
+          Effect.andThen(ScopedCache.invalidate(views, handle)),
+        ),
       ),
     );
     const withRevision: PdfRevisions["Service"]["withRevision"] = (revision, use) =>

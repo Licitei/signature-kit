@@ -30,7 +30,7 @@ const credentials = (pfx: Uint8Array<ArrayBuffer>) => ({
 });
 const observed = (events: SignatureKitEvent[]) =>
   Layer.merge(
-    nodePdfSigningLayer,
+    nodePdfSigningLayer(),
     eventsLayer({ onEvent: (event) => events.push(event), sampleRate: 1 }),
   );
 const fixture = (path: string) =>
@@ -51,7 +51,7 @@ const view = (h: H<never>) =>
 
 describe("Managed Node runtime", () => {
   it("composes documents, static views and Markdown in Node", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const pdf = await runtime.runPromise(
       composeDocument(Document(Page([Text("Proposta comercial")]))),
     );
@@ -74,7 +74,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("keeps the source revision and scopes all fitted parts", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     await runtime.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -105,7 +105,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("closes an interrupted session and lets a waiting signer acquire the next generation", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const input = credentials(await fixture("tooling/testing/fixtures/cosign/ecpf.p12"));
     await runtime.runPromise(
       Effect.gen(function* () {
@@ -123,7 +123,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("owns compose and parser clients with explicit layers", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
 
     expect(header(await runtime.runPromise(markdownToPdf("Olá")))).toBe("%PDF-");
     await using parserRuntime = ManagedRuntime.make(nodeParsersLayer);
@@ -185,7 +185,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("parses, signs and verifies A1 detached CMS and formats rejections", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const pfx = await fixture("tooling/testing/fixtures/validation/signer.p12");
     const root = await fixture("tooling/testing/fixtures/validation/ca.der");
     const certificate = await runtime.runPromise(
@@ -252,7 +252,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("refuses a main stamp without the holder name before signing", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const pfx = await fixture("tooling/testing/fixtures/validation/signer.p12");
     const pdf = await runtime.runPromise(
       composeDocument(
@@ -294,7 +294,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("signs with configured rubrics independently of the signature appearance", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const pfx = await fixture("tooling/testing/fixtures/validation/signer.p12");
     const pdf = await runtime.runPromise(
       composeDocument(
@@ -328,7 +328,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("reads flat A1 details and releases the signer after successful and failed callbacks", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const input = credentials(await fixture("tooling/testing/fixtures/cosign/ecpf.p12"));
     const {
       profile: { brazilian, ...profile },
@@ -408,7 +408,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("distinguishes disabled, automatic and explicitly associated rubrics in unified declarations", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const pdf = await runtime.runPromise(
       composeDocument(
         Document(
@@ -444,7 +444,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("selects visible fields, avoids signed rectangles and names, and clamps rotated coordinates", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const core = await runtime.runPromise(Effect.service(PdfCore));
     const pdf = await runtime.runPromise(
       composeDocument(
@@ -555,6 +555,29 @@ describe("Managed Node runtime", () => {
     }
   });
 
+  it("emits one parser event per text extraction, including nested parsers", async () => {
+    const events: SignatureKitEvent[] = [];
+    await using runtime = ManagedRuntime.make(observed(events));
+    const csv = new TextEncoder().encode("nome,valor\nalfa,1\nbeta,2\ngama,3\n");
+    await runtime.runPromise(extractText(csv, { format: "csv" }));
+    await runtime.runPromise(extractText(csv));
+    await runtime.runPromise(extractTextWithPdf(csv, { format: "csv" }));
+    await runtime.runPromise(extractTextWithPdf(csv));
+    await Promise.resolve();
+    expect(
+      events.flatMap((event) =>
+        event.type === "parser.parsed" || event.type === "parser.failed"
+          ? [[event.type, event.format]]
+          : [],
+      ),
+    ).toEqual([
+      ["parser.parsed", "csv"],
+      ["parser.parsed", "csv"],
+      ["parser.parsed", "csv"],
+      ["parser.parsed", "csv"],
+    ]);
+  });
+
   it("emits closed, PII-free events through an events layer", async () => {
     const events: SignatureKitEvent[] = [];
     await using runtime = ManagedRuntime.make(observed(events));
@@ -609,7 +632,7 @@ describe("Managed Node runtime", () => {
   });
 
   it("exposes primary subpaths, redacted decryption and an error guard", async () => {
-    await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+    await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
     const core = await runtime.runPromise(Effect.service(PdfCore));
     const pdf = await runtime.runPromise(composeDocument(Document(Page([Text("Aberto")]))));
     expect(header(await runtime.runPromise(core.decryptPdf(pdf, Redacted.make(""))))).toBe("%PDF-");

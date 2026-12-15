@@ -1,5 +1,5 @@
-import { observeParser } from "./events.js";
-import { Effect, Option, Schema } from "effect";
+import { observeParser, SignatureKitEvents } from "./events.js";
+import { Context, Effect, Option, Schema } from "effect";
 import { Parsers, ParsersError } from "./wasm/parsers.js";
 import type { ParsersService, XlsxCellValue } from "./wasm/parsers.js";
 import { PdfCore } from "./wasm/pdf-signing-core.js";
@@ -208,9 +208,14 @@ const extractWith = Effect.fnUntraced(function* (
   return document;
 });
 
+const ownParserEvents = <A, E>(effect: Effect.Effect<A, E, Parsers>) =>
+  Effect.updateContext(effect, (context: Context.Context<Parsers>) =>
+    Context.omit(SignatureKitEvents)(context),
+  );
+
 export const extractText = Effect.fn("extractText")(
   function* (bytes: Uint8Array, options: ExtractTextOptions = {}) {
-    return yield* extractWith(bytes, options, Option.none());
+    return yield* ownParserEvents(extractWith(bytes, options, Option.none()));
   },
   (effect, bytes, options?) =>
     observeParser(effect, options?.format, bytes, undefined, (value) => value),
@@ -218,7 +223,7 @@ export const extractText = Effect.fn("extractText")(
 
 export const extractTextWithPdf = Effect.fn("extractTextWithPdf")(
   function* (bytes: Uint8Array, options: ExtractTextOptions = {}) {
-    return yield* extractWith(bytes, options, Option.some(yield* PdfCore));
+    return yield* ownParserEvents(extractWith(bytes, options, Option.some(yield* PdfCore)));
   },
   (effect, bytes, options?) =>
     observeParser(effect, options?.format, bytes, undefined, (value) => value),

@@ -490,7 +490,7 @@ import { ManagedRuntime, Redacted } from "effect";
 import { nodePdfSigningLayer } from "@signature-kit/engine/node";
 import { withA1 } from "@signature-kit/engine/pdf-signatures";
 
-await using runtime = ManagedRuntime.make(nodePdfSigningLayer);
+await using runtime = ManagedRuntime.make(nodePdfSigningLayer());
 const signed = await runtime.runPromise(
   withA1({ pfx: Redacted.make(pfx), password: Redacted.make(password) }, (signer) =>
     signer.signPdf({ pdf, signatoryId: "owner", stamp: "classic" }),
