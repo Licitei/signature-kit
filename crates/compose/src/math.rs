@@ -7,6 +7,8 @@ use signature_kit_pdf_core::{
     write::Composition,
 };
 
+use crate::pdf::type0_font;
+
 const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 1_024;
 const MAX_MATRIX_CELLS: usize = 256;
@@ -1692,43 +1694,8 @@ pub(crate) fn build_single_page_pdf(
 
 fn embed_cid_font(pdf: &mut Composition, face: &Face<'_>, glyphs: &GlyphSet) -> Outcome<u32> {
     let tag = String::from_utf8_lossy(&glyphs.subset_tag(face)).into_owned();
-    let base = format!("{tag}+SignatureKitMath");
-    let subset = glyphs
-        .subset(face, &base)
-        .ok_or_else(|| Failure::request("Font cannot be subset"))?;
-    let filters = if subset.cff {
-        String::from("/Filter /FlateDecode /Subtype /CIDFontType0C")
-    } else {
-        format!("/Filter /FlateDecode /Length1 {}", subset.program.len())
-    };
-    let program = pdf.stream(&filters, &zlib_compress(&subset.program));
-    let cmap = pdf.stream("/Filter /FlateDecode", &zlib_compress(&subset.cmap));
-    let (subtype, file, gid_map) = if subset.cff {
-        ("CIDFontType0", "FontFile3", String::new())
-    } else {
-        let map = pdf.stream("/Filter /FlateDecode", &zlib_compress(&subset.glyph_map));
-        (
-            "CIDFontType2",
-            "FontFile2",
-            format!("/CIDToGIDMap {map} 0 R"),
-        )
-    };
-    let [left, bottom, right, top] = face
-        .bounds()
-        .ok_or_else(|| Failure::request("Missing font bounds"))?;
-    let descriptor = pdf.add(format!(
-        "<< /Type /FontDescriptor /FontName /{base} /Flags 32 /FontBBox [{left:.3} {bottom:.3} {right:.3} {top:.3}] /ItalicAngle 0 /Ascent {top:.3} /Descent {bottom:.3} /CapHeight 700 /StemV 80 /{file} {program} 0 R >>"
-    ));
-    let mut widths = String::new();
-    for width in subset.widths {
-        let _written: FmtResult = write!(widths, "{width:.5} ");
-    }
-    let descendant = pdf.add(format!(
-        "<< /Type /Font /Subtype /{subtype} /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {descriptor} 0 R /W [1 [{widths}]] {gid_map} >>"
-    ));
-    Ok(pdf.add(format!(
-        "<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{descendant} 0 R] /ToUnicode {cmap} 0 R >>"
-    )))
+    let font = type0_font(pdf, face, glyphs, &format!("{tag}+SignatureKitMath"))?;
+    Ok(pdf.add(font))
 }
 
 pub(crate) fn push_pdf_literal_char(out: &mut String, ch: char) {

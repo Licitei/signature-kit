@@ -1,5 +1,5 @@
 use crate::failure::{Failure, Outcome};
-use crate::filters::paeth_filter;
+use crate::filters::unfilter_row;
 use crate::inflate::inflate;
 use crate::num::{read_u32, widen};
 
@@ -396,43 +396,19 @@ pub(crate) fn unfilter(data: &mut [u8], width: u32, header: &Header) -> Outcome<
     let bits = header.bits_per_pixel();
     let row_len = usize::try_from(row_bytes(width, bits)).unwrap_or(usize::MAX);
     let pixel = usize::try_from(bits.div_ceil(8)).unwrap_or(1).max(1);
-    let line = row_len.saturating_add(1);
     if row_len == 0 {
         return Ok(());
     }
-    let mut previous: Option<usize> = None;
-    let mut start = 0_usize;
-    while start < data.len() {
-        let filter = data.get(start).copied().unwrap_or(0);
+    let mut prior: Option<&[u8]> = None;
+    for line in data.chunks_mut(row_len.saturating_add(1)) {
+        let Some((&mut filter, row)) = line.split_first_mut() else {
+            continue;
+        };
         if filter > 4 {
             return Err(Failure::request("PNG row filter is invalid"));
         }
-        let first = start.saturating_add(1);
-        for column in 0..row_len {
-            let at = first.saturating_add(column);
-            let left = if column >= pixel {
-                data.get(at.saturating_sub(pixel)).copied().unwrap_or(0)
-            } else {
-                0
-            };
-            let (up, up_left) = previous.map_or((0, 0), |above| {
-                let above_at = above.saturating_add(1).saturating_add(column);
-                let up_value = data.get(above_at).copied().unwrap_or(0);
-                let corner = if column >= pixel {
-                    data.get(above_at.saturating_sub(pixel))
-                        .copied()
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                (up_value, corner)
-            });
-            if let Some(value) = data.get_mut(at) {
-                *value = paeth_filter(filter, *value, left, up, up_left);
-            }
-        }
-        previous = Some(start);
-        start = start.saturating_add(line);
+        unfilter_row(filter, row, prior, pixel);
+        prior = Some(row);
     }
     Ok(())
 }

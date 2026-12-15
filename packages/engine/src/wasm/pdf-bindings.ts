@@ -1,5 +1,4 @@
-import { decodeZipCreate, zipCreateRequest } from "./zip.js";
-import type { ZipCreateInputEntry } from "./zip.js";
+import type { zipCreateRequest, ZipCreateInputEntry } from "./zip.js";
 import { Effect, Match, Option, Ref, Schema, Semaphore, Tracer } from "effect";
 import type { Scope } from "effect";
 import type { A1Hash } from "../a1-certificate.js";
@@ -24,11 +23,10 @@ import {
   PdfCoreSignatureAnalysisSchema,
   PdfCoreSignatureFailureSchema,
   PdfCoreSignatureReportSchema,
-  ZipCreateOptionsSchema,
   ZipErrorCodeSchema,
 } from "./config.js";
 import { maxUint32 } from "./integers.js";
-import type { PdfSigningExports } from "./abi.js";
+import type { PdfCoreExports, PdfSigningExports } from "./abi.js";
 import type {
   ParsersError,
   PdfCoreValidationData,
@@ -199,6 +197,22 @@ const SIGNATURES_VERSION = 2;
 
 const isZipErrorCode = Schema.is(ZipErrorCodeSchema);
 
+export const zipFailure =
+  (operation: PdfCoreOperation) =>
+  ({ code, reason }: ParsersError): PdfCoreError =>
+    isZipErrorCode(code)
+      ? new PdfCoreError({
+          code: zipErrorPdfCode(code),
+          operation,
+          zipCode: code,
+          ...(reason === undefined ? {} : { reason }),
+        })
+      : new PdfCoreError({
+          code: PdfCoreErrorCodeValue.wasmLoadFailed,
+          operation,
+          reason: "The PDF core result format is not supported by this package version.",
+        });
+
 const zipErrorPdfCode = (zipCode: ZipErrorCode) =>
   Match.value(zipCode).pipe(
     Match.when(
@@ -263,7 +277,9 @@ export type BlockReader = <A>(
   runLazy?: (handle: number) => number,
 ) => Effect.Effect<A, PdfCoreError>;
 
-export const makeSigningBindings = <Exports extends PdfSigningExports>(
+export const makeSigningBindings = <
+  Exports extends PdfSigningExports & Partial<Pick<PdfCoreExports, "pdf_core_add_rubric_fields">>,
+>(
   module: WebAssembly.Module,
   exportsSchema: Schema.Decoder<Exports>,
 ) =>
@@ -1565,18 +1581,6 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       );
     });
 
-    const zipFailure =
-      (operation: PdfCoreOperation) =>
-      ({ code, reason }: ParsersError) =>
-        isZipErrorCode(code)
-          ? new PdfCoreError({
-              code: zipErrorPdfCode(code),
-              operation,
-              zipCode: code,
-              ...(reason === undefined ? {} : { reason }),
-            })
-          : unsupportedFormat(operation);
-
     const runZip = <A>(
       operation: PdfCoreOperation,
       entry: (pointer: number, length: number) => number,
@@ -1604,31 +1608,7 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
         ),
       );
 
-    const zipCreate = Effect.fn(PdfCoreOperationValue.zipCreate)(function* (
-      entries: ReadonlyArray<ZipCreateInputEntry>,
-      rawOptions: ZipCreateOptions = {},
-    ) {
-      const operation = PdfCoreOperationValue.zipCreate;
-      const options = yield* Schema.decodeUnknownEffect(ZipCreateOptionsSchema)(rawOptions).pipe(
-        Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.zipCreateOptions)),
-      );
-      const entryFn = yield* requireExport(
-        operation,
-        core.pdf_core_zip_create,
-        "The PDF core module does not export ZIP archive creation.",
-      );
-      const request = zipCreateRequest(entries, options);
-      if (request.totalLength > maxUint32) {
-        return yield* new PdfCoreError({
-          code: PdfCoreErrorCodeValue.limitExceeded,
-          operation,
-          reason: "The ZIP creation request exceeds the 32-bit size limit.",
-        });
-      }
-      return yield* runZip(operation, entryFn, request, decodeZipCreate);
-    });
-
-    const service: SigningPdfCoreService = {
+    const service: Omit<SigningPdfCoreService, "zipCreate"> = {
       wasmMemoryBytes: () => Effect.sync(() => core.memory.buffer.byteLength),
       inspect: (pdf, options) =>
         runInspect(
@@ -1643,7 +1623,6 @@ export const makeSigningBindings = <Exports extends PdfSigningExports>(
       sha2,
       revisionChanges: (pdf, from) => revisionChanges(signingInput(pdf), from),
       revisionComplete,
-      zipCreate,
     };
     return {
       service,

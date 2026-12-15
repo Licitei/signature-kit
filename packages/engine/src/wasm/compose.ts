@@ -9,7 +9,6 @@ export { ComposeRuntime } from "../composition/runtime.js";
 export { composeFromModuleLayer } from "./signing-browser.js";
 
 const wasm = new URL("./compose.wasm", import.meta.url);
-const fullWasm = new URL("./compose-full.wasm", import.meta.url);
 const artWasm = new URL("./compose-art.wasm", import.meta.url);
 
 const otherFonts: ReadonlyArray<BundledFontSpec> = [
@@ -29,12 +28,11 @@ const fetchEngine = (url: URL, name: string) =>
 
 export const composeModuleLayer = (module: WebAssembly.Module) => {
   const load = Effect.succeed(module);
-  return makeComposeRuntime(load, load, load);
+  return makeComposeRuntime(load, load);
 };
 
 export const composeBrowserLayer = makeComposeRuntime(
   fetchEngine(wasm, "compose.wasm"),
-  fetchEngine(fullWasm, "compose-full.wasm"),
   fetchEngine(artWasm, "compose-art.wasm"),
   fetchComposeFont,
   regularComposeFont,
@@ -55,7 +53,6 @@ export const composeFileLayer = Layer.unwrap(
       );
     return makeComposeRuntime(
       readEngine(wasm, "compose.wasm"),
-      readEngine(fullWasm, "compose-full.wasm"),
       readEngine(artWasm, "compose-art.wasm"),
       (font) =>
         path.fromFileUrl(font).pipe(

@@ -24,5 +24,10 @@ export class PdfCoreLoader extends Context.Service<
   Effect.Effect<PdfCoreService, PdfCoreError>
 >()("@signature-kit/engine/PdfCoreLoader") {}
 
-export const makeSigningPdfCore = (module: WebAssembly.Module) =>
-  makeSigningBindings(module, PdfSigningExportsSchema).pipe(Effect.map(({ service }) => service));
+export const makeSigningPdfCore = (
+  module: WebAssembly.Module,
+  zipCreate: SigningPdfCoreService["zipCreate"],
+): Effect.Effect<SigningPdfCoreService, PdfCoreError> =>
+  makeSigningBindings(module, PdfSigningExportsSchema).pipe(
+    Effect.map(({ service }) => ({ ...service, zipCreate })),
+  );

@@ -387,8 +387,11 @@ jobs:
           workspaces: .
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v2' }}
 
-      - name: Run Rust static checks
-        run: bun run check:rust
+      - name: Run Rust format, workspace clippy and docs
+        run: bun run check:rust:workspace
+
+      - name: Check every production WASM feature set
+        run: bun run check:rust:features
 
       - name: Run Rust tests
         run: bun run test:rust

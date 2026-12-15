@@ -12,8 +12,9 @@
 use signature_kit_pdf_core::book::write_markdown;
 use signature_kit_pdf_core::document::{self, Document, PageRequest};
 use signature_kit_pdf_core::edit::signing::signature_fields;
+use signature_kit_pdf_core::inspection::text_limits;
 use signature_kit_pdf_core::inspection::{Graphics, InspectOptions, Limits};
-use signature_kit_pdf_core::layout::{TextOptions, document_text, text_limits};
+use signature_kit_pdf_core::layout::{TextOptions, document_text};
 use signature_kit_pdf_core::render::render_pages;
 use signature_kit_pdf_core::revision::changes::revision_changes;
 use signature_kit_pdf_core::revision::{Analysis, analyze};

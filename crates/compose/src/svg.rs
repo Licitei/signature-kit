@@ -1115,11 +1115,11 @@ impl<'src> Scanner<'src> {
         (value.is_finite() && value.abs() <= MAX_NUMBER).then_some(value)
     }
 
-    fn peek(&self) -> Option<u8> {
+    fn peek(self) -> Option<u8> {
         self.text.as_bytes().get(self.position).copied()
     }
 
-    fn rest(&self) -> &'src [u8] {
+    fn rest(self) -> &'src [u8] {
         self.text
             .as_bytes()
             .get(self.position..)
@@ -1135,7 +1135,7 @@ impl<'src> Scanner<'src> {
         self.advance(count);
     }
 
-    fn tail(&self) -> &'src str {
+    fn tail(self) -> &'src str {
         self.text.get(self.position..).unwrap_or_default()
     }
 
@@ -1160,8 +1160,8 @@ enum Selector<'src> {
 }
 
 impl Selector<'_> {
-    fn matches(&self, element: &Element<'_>) -> bool {
-        match *self {
+    fn matches(self, element: &Element<'_>) -> bool {
+        match self {
             Self::Class(name) => element
                 .attribute("class")
                 .is_some_and(|classes| classes.split_ascii_whitespace().any(|class| class == name)),
@@ -1171,8 +1171,8 @@ impl Selector<'_> {
         }
     }
 
-    const fn specificity(&self) -> u8 {
-        match *self {
+    const fn specificity(self) -> u8 {
+        match self {
             Self::Class(_) => 2,
             Self::Id(_) => 3,
             Self::Tag(_) => 1,

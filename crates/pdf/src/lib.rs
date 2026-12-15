@@ -2,12 +2,15 @@
 
 extern crate alloc;
 
+#[cfg(feature = "tools")]
 pub mod book;
+#[cfg(feature = "tools")]
 pub mod book_index;
 mod ccitt;
 mod cff;
 mod cmap;
 mod color;
+#[cfg(feature = "tools")]
 mod columns;
 pub mod deflate;
 pub mod diagnostics;
@@ -35,8 +38,10 @@ pub mod jpeg_gray;
 mod jpeg_huffman;
 mod jpeg_tables;
 mod jpeg_transcode;
+#[cfg(feature = "tools")]
 pub mod layout;
 pub mod lazy;
+#[cfg(feature = "tools")]
 mod markdown;
 pub mod num;
 pub mod object;
@@ -56,10 +61,12 @@ mod resample;
 pub mod revision;
 mod shading;
 mod syntax;
+#[cfg(feature = "tools")]
 pub mod table;
 mod text;
 pub mod text_find;
 pub mod transform;
+#[cfg(feature = "tools")]
 pub mod triage;
 pub mod write;
 

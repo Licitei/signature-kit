@@ -8,7 +8,6 @@ VARIANTS=(
   signature-kit-signing.wasm
   signature-kit.wasm
   compose.wasm
-  compose-full.wasm
   compose-art.wasm
   codecs.wasm
   parsers.wasm
@@ -22,7 +21,6 @@ variant_flag() {
     signature-kit-signing.wasm) echo "--signing" ;;
     signature-kit.wasm) echo "--tools" ;;
     compose.wasm) echo "--compose" ;;
-    compose-full.wasm) echo "--compose-full" ;;
     compose-art.wasm) echo "--compose-art" ;;
     parsers.wasm) echo "--parsers" ;;
     codecs.wasm) echo "--codecs" ;;
@@ -49,10 +47,10 @@ variant_inputs() {
       find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/zip/src -type f
       ;;
     signature-kit-signing.wasm)
-      printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/compose/Cargo.toml crates/zip/Cargo.toml
-      find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/compose/src crates/compose/data crates/zip/src -type f
+      printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/compose/Cargo.toml
+      find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/compose/src crates/compose/data -type f
       ;;
-    compose.wasm|compose-full.wasm|compose-art.wasm)
+    compose.wasm|compose-art.wasm)
       printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/compose/Cargo.toml
       find crates/flate/src crates/pdf/src crates/pdf/data crates/font/src crates/crypto/src crates/compose/src crates/compose/data -type f
       ;;

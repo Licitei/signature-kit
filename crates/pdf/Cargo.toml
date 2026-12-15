@@ -19,6 +19,14 @@ path = "src/lib.rs"
 default = ["tools"]
 tools = []
 
+[[example]]
+name = "book"
+required-features = ["tools"]
+
+[[example]]
+name = "torture"
+required-features = ["tools"]
+
 [dependencies]
 signature-kit-crypto = { path = "../crypto" }
 signature-kit-flate = { path = "../flate" }

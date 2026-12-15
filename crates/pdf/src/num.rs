@@ -152,6 +152,7 @@ pub(crate) fn fold_char(ch: char) -> char {
     }
 }
 
+#[cfg(feature = "tools")]
 pub(crate) fn fold_string(text: &str) -> String {
     text.chars().map(fold_char).collect()
 }

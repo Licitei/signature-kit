@@ -700,50 +700,7 @@ impl Writer<'_> {
         } else {
             format!("SKAA{major}{minor}+SignatureKit{index}")
         };
-        let subset = glyphs
-            .subset(face, &base)
-            .ok_or_else(|| Failure::request("Font cannot be subset"))?;
-        let filters = if subset.cff {
-            String::from("/Filter /FlateDecode /Subtype /CIDFontType0C")
-        } else {
-            format!("/Filter /FlateDecode /Length1 {}", subset.program.len())
-        };
-        let program = self.pdf.stream(&filters, &zlib_compress(&subset.program));
-        let cmap = self
-            .pdf
-            .stream("/Filter /FlateDecode", &zlib_compress(&subset.cmap));
-        let (subtype, file, gid_map) = if subset.cff {
-            ("CIDFontType0", "FontFile3", String::new())
-        } else {
-            let map = self
-                .pdf
-                .stream("/Filter /FlateDecode", &zlib_compress(&subset.glyph_map));
-            (
-                "CIDFontType2",
-                "FontFile2",
-                format!("/CIDToGIDMap {map} 0 R"),
-            )
-        };
-        let [left, bottom, right, top] = face
-            .bounds()
-            .ok_or_else(|| Failure::request("Missing font bounds"))?;
-        let descriptor = self.pdf.add(format!(
-            "<< /Type /FontDescriptor /FontName /{base} /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight 700 /StemV 80 /{file} {program} 0 R >>",
-            fixed(left, 3),
-            fixed(bottom, 3),
-            fixed(right, 3),
-            fixed(top, 3),
-            fixed(top, 3),
-            fixed(bottom, 3),
-        ));
-        let mut widths = String::new();
-        for width in subset.widths {
-            let _written: FmtResult = write!(widths, "{} ", fixed(width, 5));
-        }
-        let descendant = self.pdf.add(format!("<< /Type /Font /Subtype /{subtype} /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {descriptor} 0 R /W [1 [{widths}]] {gid_map} >>"));
-        let body = format!(
-            "<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{descendant} 0 R] /ToUnicode {cmap} 0 R >>"
-        );
+        let body = type0_font(&mut self.pdf, face, glyphs, &base)?;
         if index == 0
             && let Some(number) = self.form_font
         {
@@ -1977,6 +1934,54 @@ fn write_resources(
         format!("<< /Font << {fonts} >> /XObject << {xobjects}{artwork} >> /ExtGState << {opacities}{states} >>{patterns} >>"),
     );
     Ok(())
+}
+
+pub(crate) fn type0_font(
+    pdf: &mut Composition,
+    face: &Face<'_>,
+    glyphs: &GlyphSet,
+    base: &str,
+) -> Outcome<String> {
+    let subset = glyphs
+        .subset(face, base)
+        .ok_or_else(|| Failure::request("Font cannot be subset"))?;
+    let filters = if subset.cff {
+        String::from("/Filter /FlateDecode /Subtype /CIDFontType0C")
+    } else {
+        format!("/Filter /FlateDecode /Length1 {}", subset.program.len())
+    };
+    let program = pdf.stream(&filters, &zlib_compress(&subset.program));
+    let cmap = pdf.stream("/Filter /FlateDecode", &zlib_compress(&subset.cmap));
+    let (subtype, file, gid_map) = if subset.cff {
+        ("CIDFontType0", "FontFile3", String::new())
+    } else {
+        let map = pdf.stream("/Filter /FlateDecode", &zlib_compress(&subset.glyph_map));
+        (
+            "CIDFontType2",
+            "FontFile2",
+            format!("/CIDToGIDMap {map} 0 R"),
+        )
+    };
+    let [left, bottom, right, top] = face
+        .bounds()
+        .ok_or_else(|| Failure::request("Missing font bounds"))?;
+    let descriptor = pdf.add(format!(
+        "<< /Type /FontDescriptor /FontName /{base} /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight 700 /StemV 80 /{file} {program} 0 R >>",
+        fixed(left, 3),
+        fixed(bottom, 3),
+        fixed(right, 3),
+        fixed(top, 3),
+        fixed(top, 3),
+        fixed(bottom, 3),
+    ));
+    let mut widths = String::new();
+    for width in subset.widths {
+        let _written: FmtResult = write!(widths, "{} ", fixed(width, 5));
+    }
+    let descendant = pdf.add(format!("<< /Type /Font /Subtype /{subtype} /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {descriptor} 0 R /W [1 [{widths}]] {gid_map} >>"));
+    Ok(format!(
+        "<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{descendant} 0 R] /ToUnicode {cmap} 0 R >>"
+    ))
 }
 
 #[cfg(test)]

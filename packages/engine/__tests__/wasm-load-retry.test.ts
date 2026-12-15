@@ -67,7 +67,6 @@ it.effect("recovers the compose engine after a transient failure", () =>
     const runtime = makeComposeRuntime(
       engine,
       engine,
-      engine,
       (url) =>
         path.fromFileUrl(url).pipe(
           Effect.flatMap(fs.readFile),

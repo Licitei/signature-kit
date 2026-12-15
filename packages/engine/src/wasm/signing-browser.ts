@@ -4,8 +4,17 @@ import { ComposeError } from "../composition/config.js";
 import { fetchComposeFont, makeComposeRuntime } from "../composition/runtime.js";
 import type { BundledFontSpec } from "../composition/runtime.js";
 import { Codecs, makeCodecs } from "./codecs.js";
-import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
+import {
+  PdfCoreError,
+  PdfCoreErrorCodeValue,
+  PdfCoreOperationValue,
+  PdfCoreSchemaNameValue,
+} from "./config.js";
+import type { ParsersError } from "./config.js";
 import { compileWasmResponse } from "./instance.js";
+import { Parsers, parsersBrowserLayer } from "./parsers.js";
+import { zipFailure } from "./pdf-bindings.js";
+import type { SigningPdfCoreService } from "./pdf-bindings.js";
 import { makeSigningPdfCore, SigningModuleLoader, SigningPdfCore } from "./pdf-signing-core.js";
 
 export { ComposeRuntime } from "../composition/runtime.js";
@@ -63,11 +72,47 @@ export const backgroundLoader = <A>(load: Effect.Effect<A, PdfCoreError>) =>
 
 export const signingPdfCoreBrowserModule = compileBrowserModule(signingWasm);
 
+const zipModuleFailed = () =>
+  new PdfCoreError({
+    code: PdfCoreErrorCodeValue.wasmLoadFailed,
+    operation: PdfCoreOperationValue.zipCreate,
+    reason: "The ZIP WebAssembly module could not be loaded.",
+  });
+
+const zipCreateFailure = (error: ParsersError): PdfCoreError =>
+  error.code === "invalidOptions"
+    ? new PdfCoreError({
+        code: PdfCoreErrorCodeValue.invalidOptions,
+        operation: PdfCoreOperationValue.zipCreate,
+        schemaName: PdfCoreSchemaNameValue.zipCreateOptions,
+      })
+    : error.code === "limitExceeded"
+      ? new PdfCoreError({
+          code: PdfCoreErrorCodeValue.limitExceeded,
+          operation: PdfCoreOperationValue.zipCreate,
+          reason: "The ZIP creation request exceeds the 32-bit size limit.",
+        })
+      : zipFailure(PdfCoreOperationValue.zipCreate)(error);
+
 export const signingWorkerModuleLoaderLayer: Layer.Layer<SigningModuleLoader | SigningPdfCore> =
   Layer.effectContext(
     Effect.gen(function* () {
+      const scope = yield* Effect.scope;
+      const parsers = yield* Effect.cachedWithTTL(
+        Layer.buildWithScope(parsersBrowserLayer, scope).pipe(
+          Effect.map(Context.get(Parsers)),
+          Effect.mapError(zipModuleFailed),
+        ),
+        (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+      );
+      const zipCreate: SigningPdfCoreService["zipCreate"] = (entries, options) =>
+        Effect.flatMap(parsers, (service) =>
+          service.zipCreate(entries, options).pipe(Effect.mapError(zipCreateFailure)),
+        );
       const load = yield* backgroundLoader(signingPdfCoreBrowserModule);
-      const core = yield* backgroundLoader(Effect.flatMap(load, makeSigningPdfCore));
+      const core = yield* backgroundLoader(
+        Effect.flatMap(load, (module) => makeSigningPdfCore(module, zipCreate)),
+      );
       return Context.make(SigningModuleLoader, load).pipe(Context.add(SigningPdfCore, core));
     }),
   );
@@ -101,14 +146,7 @@ export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, P
         new ComposeError({
           code: "composeFailed",
           reason:
-            "Charts, SVG, codes and typography features are not available in the signing engine",
-        }),
-    ),
-    Effect.failSync(
-      () =>
-        new ComposeError({
-          code: "composeFailed",
-          reason: "Photos are not available in the signing engine",
+            "Charts, SVG, codes, typography features, photos and art are not available in the signing engine",
         }),
     ),
     fetchComposeFont,

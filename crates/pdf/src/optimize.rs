@@ -2243,6 +2243,7 @@ fn reachable(entries: &Entries, root: u32, info: Option<u32>) -> HashSet<u32> {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tools")]
 mod tests {
     use super::*;
     use crate::test_pdf::{Shuffle, build, stream_object};

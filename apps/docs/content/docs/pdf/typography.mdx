@@ -5,7 +5,7 @@ description: "Hifenização, texto justificado com quebra ótima, recursos OpenT
 
 O motor de composição faz a tipografia em Rust, sem dependências externas. Os recursos abaixo funcionam tanto nas funções de `@signature-kit/engine/compose` quanto nos componentes de `@signature-kit/engine/pdf-ui`.
 
-Todos esses recursos precisam ser pedidos de forma explícita. Um documento que não usa nenhum deles é composto pelo `compose.wasm` base. Se o documento usa algum deles, ou gráficos, SVG e códigos, o runtime carrega o `compose-full.wasm` só para ele. A escolha vem do próprio documento: o encoder marca o motor completo quando encontra algum destes itens:
+Todos esses recursos precisam ser pedidos de forma explícita. Um documento que não usa nenhum deles é composto pelo `compose.wasm` base. Se o documento usa algum deles, ou gráficos, SVG e códigos, o runtime carrega o `compose-art.wasm` só para ele. A escolha vem do próprio documento: o encoder marca o motor completo quando encontra algum destes itens:
 
 - hifenização ou quebra ótima;
 - variantes OpenType ou `baselineShift`;

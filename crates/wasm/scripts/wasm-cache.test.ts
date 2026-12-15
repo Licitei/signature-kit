@@ -127,8 +127,8 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
   await Promise.all(initialFiles.map((file) => seedFile(root, file, `v1:${file}`)));
 
   const base = await variantKeys(root);
-  expect(base.size).toBe(7);
-  expect(new Set(base.values()).size).toBe(7);
+  expect(base.size).toBe(6);
+  expect(new Set(base.values()).size).toBe(6);
 
   await seedFile(root, "crates/compose/tests/integration.rs", "v2:test-only");
   expect(await variantKeys(root)).toEqual(base);
@@ -138,7 +138,6 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
   expect(afterCompose.get("signature-kit.wasm")).toBe(base.get("signature-kit.wasm"));
   expect(afterCompose.get("codecs.wasm")).toBe(base.get("codecs.wasm"));
   expect(afterCompose.get("compose.wasm")).not.toBe(base.get("compose.wasm"));
-  expect(afterCompose.get("compose-full.wasm")).not.toBe(base.get("compose-full.wasm"));
   expect(afterCompose.get("compose-art.wasm")).not.toBe(base.get("compose-art.wasm"));
   expect(afterCompose.get("signature-kit-signing.wasm")).not.toBe(
     base.get("signature-kit-signing.wasm"),
@@ -152,7 +151,6 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
     afterCompose.get("signature-kit-signing.wasm"),
   );
   expect(afterCms.get("compose.wasm")).toBe(afterCompose.get("compose.wasm"));
-  expect(afterCms.get("compose-full.wasm")).toBe(afterCompose.get("compose-full.wasm"));
   expect(afterCms.get("compose-art.wasm")).toBe(afterCompose.get("compose-art.wasm"));
 
   await seedFile(root, "crates/pdf/src/lib.rs", "v2:pdf");
@@ -164,11 +162,10 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
   await seedFile(root, "crates/zip/src/lib.rs", "v2:zip");
   const afterZip = await variantKeys(root);
   expect(afterZip.get("signature-kit.wasm")).not.toBe(afterPdf.get("signature-kit.wasm"));
-  expect(afterZip.get("signature-kit-signing.wasm")).not.toBe(
+  expect(afterZip.get("signature-kit-signing.wasm")).toBe(
     afterPdf.get("signature-kit-signing.wasm"),
   );
   expect(afterZip.get("compose.wasm")).toBe(afterPdf.get("compose.wasm"));
-  expect(afterZip.get("compose-full.wasm")).toBe(afterPdf.get("compose-full.wasm"));
   expect(afterZip.get("compose-art.wasm")).toBe(afterPdf.get("compose-art.wasm"));
   expect(afterZip.get("parsers.wasm")).not.toBe(afterPdf.get("parsers.wasm"));
   expect(afterZip.get("codecs.wasm")).toBe(afterPdf.get("codecs.wasm"));

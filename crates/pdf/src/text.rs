@@ -457,6 +457,13 @@ pub(crate) struct Ruling {
 pub(crate) enum Reposition {
     #[default]
     Join,
+    #[cfg_attr(
+        all(not(feature = "tools"), not(test)),
+        expect(
+            dead_code,
+            reason = "only tools book extraction splits repositioned runs"
+        )
+    )]
     Split,
     SplitGapped,
 }

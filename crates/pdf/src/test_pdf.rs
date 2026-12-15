@@ -1,5 +1,7 @@
+#[cfg(feature = "tools")]
 pub(crate) struct Shuffle(pub u64);
 
+#[cfg(feature = "tools")]
 impl Shuffle {
     pub(crate) fn next(&mut self, bound: u64) -> u64 {
         self.0 ^= self.0 << 13_u32;
@@ -108,10 +110,12 @@ pub(crate) fn bold(x: f64, y: f64, size: f64, value: &str) -> String {
     format!("BT /F2 {size} Tf 1 0 0 1 {x} {y} Tm ({value}) Tj ET\n")
 }
 
+#[cfg(feature = "tools")]
 pub(crate) fn rule(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
     format!("0.5 w {x0} {y0} m {x1} {y1} l S\n")
 }
 
+#[cfg(feature = "tools")]
 pub(crate) fn grid(rows: &[f64], cols: &[f64]) -> String {
     let (left, right) = (cols[0], cols[cols.len().saturating_sub(1)]);
     let (top, bottom) = (rows[0], rows[rows.len().saturating_sub(1)]);

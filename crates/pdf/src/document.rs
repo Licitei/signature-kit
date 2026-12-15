@@ -5,7 +5,9 @@ use crate::text::{Capture, Reposition, extract_content};
 use crate::transform::link_page;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
-use core::cell::{Cell, Ref, RefCell};
+#[cfg(feature = "tools")]
+use core::cell::Ref;
+use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::mem;
 use std::collections::{HashMap, HashSet};
@@ -208,6 +210,7 @@ impl ObjectTable {
         self.dense.len()
     }
 
+    #[cfg(feature = "tools")]
     fn from_dense(dense: Vec<Entry>) -> Self {
         let populated = dense
             .iter()
@@ -296,6 +299,7 @@ impl ObjectTable {
         self.dense.is_empty() && self.sparse.is_empty()
     }
 
+    #[cfg(feature = "tools")]
     fn is_sparse(&self) -> bool {
         !self.sparse.is_empty()
     }
@@ -406,6 +410,7 @@ impl<'data> Document<'data> {
         Err(Failure::invalid("no document catalog found"))
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn book_entries(&self) -> Outcome<Ref<'_, Vec<Entry>>> {
         if self.is_encrypted() || self.was_repaired() {
             return Err(Failure::new(
@@ -423,6 +428,7 @@ impl<'data> Document<'data> {
         Ok(Ref::map(table, |inner| &inner.dense))
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn book_page(
         &self,
         reference: ObjRef,
@@ -439,6 +445,7 @@ impl<'data> Document<'data> {
         Ok(page)
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn book_page_index<Visit>(&self, mut visit: Visit) -> Outcome<usize>
     where
         Visit: FnMut(ObjRef, &Dict, &PageInfo) -> Outcome<()>,
@@ -584,6 +591,7 @@ impl<'data> Document<'data> {
         Ok(compressed)
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn indexed(bytes: &'data [u8], limits: &Limits, table: Vec<Entry>) -> Self {
         let mut document = Self::new(bytes, limits);
         document.indexed = true;
@@ -1048,6 +1056,7 @@ impl<'data> Document<'data> {
         })
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn page_links(
         &self,
         page: &Page,
@@ -1779,6 +1788,7 @@ impl<'data> Document<'data> {
         self.trailer.borrow().clone()
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn transient_content(&self, page: &Page) -> Outcome<Vec<u8>> {
         self.page_content(page, Self::follow_transient)
     }
@@ -1831,6 +1841,7 @@ impl<'data> Document<'data> {
         Ok(())
     }
 
+    #[cfg(feature = "tools")]
     pub(crate) fn visit_page_range<Visit>(
         &self,
         start: usize,

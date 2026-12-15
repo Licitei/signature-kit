@@ -277,7 +277,6 @@
           "{projectRoot}/dist/wasm/signature-kit.wasm",
           "{projectRoot}/dist/wasm/signature-kit-signing.wasm",
           "{projectRoot}/dist/wasm/compose.wasm",
-          "{projectRoot}/dist/wasm/compose-full.wasm",
           "{projectRoot}/dist/wasm/compose-art.wasm",
           "{projectRoot}/dist/wasm/codecs.wasm",
           "{projectRoot}/dist/wasm/parsers.wasm",

@@ -239,22 +239,21 @@ layer(testLayer)("compose engine selection", (it) => {
         {},
       );
       expect(book.pages[0]?.book).toMatchObject({ binding: "right", inside: 52, pageBreak: "odd" });
-      expect((yield* encode(book)).full).toBe(true);
+      expect((yield* encode(book)).art).toBe(true);
     }),
   );
 
   it.effect("keeps documents without typography features on the base engine", () =>
     Effect.gen(function* () {
-      const { full } = yield* encode(plain);
-      expect(full).toBe(false);
+      const { art } = yield* encode(plain);
+      expect(art).toBe(false);
     }),
   );
 
-  it.effect.each(typographic)("selects the full engine for %s", ([, document, options]) =>
+  it.effect.each(typographic)("selects the art engine for %s", ([, document, options]) =>
     Effect.gen(function* () {
-      const { art, full } = yield* encode(document, options);
-      expect(full).toBe(true);
-      expect(art).toBe(false);
+      const { art } = yield* encode(document, options);
+      expect(art).toBe(true);
     }),
   );
 
@@ -265,20 +264,16 @@ layer(testLayer)("compose engine selection", (it) => {
     }),
   );
 
-  it.effect.each(artistic)(
-    "rejects %s on the base and full engines with a typed failure",
-    ([, document]) =>
-      Effect.gen(function* () {
-        const runtime = yield* ComposeRuntime;
-        const input = yield* encode(document);
-        for (const full of [false, true]) {
-          const error = yield* Effect.flip(runtime.render({ ...input, art: false, full }));
-          expect(error._tag).toBe("ComposeError");
-          expect(error.code).toBe("composeFailed");
-        }
-        const pdf = yield* runtime.render(input);
-        expect(new TextDecoder("latin1").decode(pdf.subarray(0, 5))).toBe("%PDF-");
-      }),
+  it.effect.each(artistic)("rejects %s on the base engine with a typed failure", ([, document]) =>
+    Effect.gen(function* () {
+      const runtime = yield* ComposeRuntime;
+      const input = yield* encode(document);
+      const error = yield* Effect.flip(runtime.render({ ...input, art: false }));
+      expect(error._tag).toBe("ComposeError");
+      expect(error.code).toBe("composeFailed");
+      const pdf = yield* runtime.render(input);
+      expect(new TextDecoder("latin1").decode(pdf.subarray(0, 5))).toBe("%PDF-");
+    }),
   );
 
   it.effect("selects the art engine for an art letterhead", () =>
@@ -298,17 +293,15 @@ layer(testLayer)("compose engine selection", (it) => {
         const document = yield* letterhead(design);
         const input = yield* encode(document, yield* withFonts(document));
         expect(input.art).toBe(false);
-        expect(input.full).toBe(false);
         const pdf = yield* (yield* ComposeRuntime).render(input);
         expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe("%PDF-");
       }),
   );
 
-  it.effect("keeps a document with a table of contents on the full engine", () =>
+  it.effect("keeps a document with a table of contents on the art engine", () =>
     Effect.gen(function* () {
-      const { art, full } = yield* encode(yield* proposal("toc"), proposalOptions);
-      expect(full).toBe(true);
-      expect(art).toBe(false);
+      const { art } = yield* encode(yield* proposal("toc"), proposalOptions);
+      expect(art).toBe(true);
     }),
   );
 
@@ -317,9 +310,9 @@ layer(testLayer)("compose engine selection", (it) => {
       const runtime = yield* ComposeRuntime;
       const input = yield* encode(plain, { metadata: { createdAt: "D:20261207000000Z" } });
       const base = yield* runtime.render(input);
-      const full = yield* runtime.render({ ...input, full: true });
+      const art = yield* runtime.render({ ...input, art: true });
       expect(new TextDecoder("latin1").decode(base.subarray(0, 5))).toBe("%PDF-");
-      expect(full).toEqual(base);
+      expect(art).toEqual(base);
     }),
   );
 
@@ -327,11 +320,10 @@ layer(testLayer)("compose engine selection", (it) => {
     Effect.gen(function* () {
       const runtime = yield* ComposeRuntime;
       const input = yield* encode(yield* proposal("plain"), proposalOptions);
-      expect(input.full).toBe(false);
       expect(input.art).toBe(false);
       const base = yield* runtime.render(input);
-      const full = yield* runtime.render({ ...input, full: true });
-      expect(full).toEqual(base);
+      const art = yield* runtime.render({ ...input, art: true });
+      expect(art).toEqual(base);
       const pdf = new TextDecoder("latin1").decode(base);
       expect(pdf).toContain("/Lang (pt-BR)");
       expect(pdf).not.toContain("/Outlines");
@@ -348,19 +340,19 @@ layer(testLayer)("compose engine selection", (it) => {
         ]),
         proposalOptions,
       );
-      expect(input.full).toBe(false);
+      expect(input.art).toBe(false);
       const base = yield* runtime.render(input);
-      expect(yield* runtime.render({ ...input, full: true })).toEqual(base);
+      expect(yield* runtime.render({ ...input, art: true })).toEqual(base);
       expect(new TextDecoder("latin1").decode(base)).toContain("/Lang (pt-BR)");
     }),
   );
 
   it.effect.each(["outlined", "anchored", "toc"] satisfies Headings[])(
-    "selects the full engine for %s headings",
+    "selects the art engine for %s headings",
     (headings) =>
       Effect.gen(function* () {
-        const { full } = yield* encode(yield* proposal(headings), proposalOptions);
-        expect(full).toBe(true);
+        const { art } = yield* encode(yield* proposal(headings), proposalOptions);
+        expect(art).toBe(true);
       }),
   );
 
@@ -384,13 +376,13 @@ layer(testLayer)("compose engine selection", (it) => {
       Effect.gen(function* () {
         const runtime = yield* ComposeRuntime;
         const input = yield* encode(document, options);
-        const error = yield* Effect.flip(runtime.render({ ...input, full: false }));
+        const error = yield* Effect.flip(runtime.render({ ...input, art: false }));
         expect(error._tag).toBe("ComposeError");
         expect(error.code).toBe("composeFailed");
       }),
   );
 
-  it.effect.each(typographic)("composes %s on the full engine", ([, document, options]) =>
+  it.effect.each(typographic)("composes %s on the art engine", ([, document, options]) =>
     Effect.gen(function* () {
       const runtime = yield* ComposeRuntime;
       const pdf = yield* runtime.render(yield* encode(document, options));

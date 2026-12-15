@@ -1,4 +1,5 @@
-import { decodeZipExtract, zipExtractRequest } from "./zip.js";
+import { decodeZipCreate, decodeZipExtract, zipCreateRequest, zipExtractRequest } from "./zip.js";
+import type { ZipCreateInputEntry } from "./zip.js";
 import {
   Duration,
   Effect,
@@ -17,6 +18,7 @@ import {
   PdfCoreErrorCodeValue,
   PdfCoreOperationValue,
   PdfCoreSchemaNameValue,
+  ZipCreateOptionsSchema,
   ZipLimitsSchema,
 } from "./config.js";
 import {
@@ -70,6 +72,7 @@ import type {
   PdfCoreInspection,
   PdfCoreObjectRef,
   PdfCoreOperation,
+  ZipCreateOptions,
   ZipExtractedEntry,
   ZipLimits,
 } from "./config.js";
@@ -2626,6 +2629,30 @@ export const makePdfCore = (
       };
     });
 
+    const zipCreate = Effect.fn(PdfCoreOperationValue.zipCreate)(function* (
+      entries: ReadonlyArray<ZipCreateInputEntry>,
+      rawOptions: ZipCreateOptions = {},
+    ) {
+      const operation = PdfCoreOperationValue.zipCreate;
+      const options = yield* Schema.decodeUnknownEffect(ZipCreateOptionsSchema)(rawOptions).pipe(
+        Effect.mapError(invalidOptions(operation, PdfCoreSchemaNameValue.zipCreateOptions)),
+      );
+      const entryFn = yield* requireExport(
+        operation,
+        core.pdf_core_zip_create,
+        "The PDF core module does not export ZIP archive creation.",
+      );
+      const request = zipCreateRequest(entries, options);
+      if (request.totalLength > maxUint32) {
+        return yield* new PdfCoreError({
+          code: PdfCoreErrorCodeValue.limitExceeded,
+          operation,
+          reason: "The ZIP creation request exceeds the 32-bit size limit.",
+        });
+      }
+      return yield* runZip(operation, entryFn, request, decodeZipCreate);
+    });
+
     const zipExtract = Effect.fn(PdfCoreOperationValue.zipExtract)(function* (
       zip: Uint8Array,
       rawLimits: ZipLimits = {},
@@ -2677,6 +2704,7 @@ export const makePdfCore = (
       create,
       fontMetrics,
       pngSize,
+      zipCreate,
       zipExtract,
     };
     return service;

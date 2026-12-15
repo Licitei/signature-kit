@@ -3102,15 +3102,6 @@ fn page_layout(
     }
     layout
 }
-#[must_use]
-pub fn text_limits() -> Limits {
-    Limits {
-        max_items_per_page: 250_000,
-        max_items: usize::MAX,
-        max_text_bytes: 1 << 30,
-        ..Limits::default()
-    }
-}
 fn single_page(
     document: &Document<'_>,
     page: &Page,
@@ -3584,7 +3575,7 @@ pub fn opened_tables(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inspection::TextItem;
+    use crate::inspection::{TextItem, text_limits};
     use crate::text::Run;
     use core::hint::black_box;
     use core::iter;
@@ -4037,6 +4028,7 @@ mod tests {
 #[cfg(test)]
 mod structure_tests {
     use super::*;
+    use crate::inspection::text_limits;
     use crate::test_pdf::build;
     use crate::test_pdf::stream_object;
     use crate::test_pdf::{PageSpec, Shuffle, bold, document, grid, page, rule, text};

@@ -20,7 +20,8 @@ mod tests {
     use signature_kit_compose::math::{self, Node as MathNode, Style as MathStyle};
     use signature_kit_font::sfnt::Face;
     use signature_kit_pdf_core::document::PageRequest;
-    use signature_kit_pdf_core::layout::{TextOptions, document_text, text_limits};
+    use signature_kit_pdf_core::inspection::text_limits;
+    use signature_kit_pdf_core::layout::{TextOptions, document_text};
 
     const SANS: &[u8] =
         include_bytes!("../../../packages/engine/assets/fonts/IBMPlexSans-Regular.ttf");

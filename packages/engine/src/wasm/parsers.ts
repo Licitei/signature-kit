@@ -399,7 +399,7 @@ const binaryRequest = (payload: Uint8Array) => ({
 });
 const copyOutput = (payload: Uint8Array<ArrayBuffer>) => Effect.succeed(payload.slice());
 
-const ParserExports = Schema.Struct({
+const ParsersExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
   parsers_alloc: Schema.declare(
     (fn): fn is (length: number) => number => typeof fn === "function" && fn.length === 1,
@@ -454,12 +454,14 @@ const instantiate = (module: WebAssembly.Module) =>
     catch: loadFailed,
   }).pipe(
     Effect.flatMap((instance) =>
-      Schema.decodeUnknownEffect(ParserExports)(instance.exports).pipe(Effect.mapError(loadFailed)),
+      Schema.decodeUnknownEffect(ParsersExportsSchema)(instance.exports).pipe(
+        Effect.mapError(loadFailed),
+      ),
     ),
   );
 
 const execute = <A>(
-  core: typeof ParserExports.Type,
+  core: typeof ParsersExportsSchema.Type,
   operation: number,
   request: ReturnType<typeof documentRequest>,
   decode: (bytes: Uint8Array<ArrayBuffer>) => Effect.Effect<A, ParsersError>,

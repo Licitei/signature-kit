@@ -22,16 +22,16 @@ fn encode_zip_create(output: &ZipCreateOutput) -> Outcome<Writer> {
             out.done()
         }
         ZipCreateOutput::ZipError(error) => {
-            #[cfg(any(feature = "tools", feature = "parsers"))]
-            let code = error.code().as_str();
-            #[cfg(not(any(feature = "tools", feature = "parsers")))]
-            let code = "zip.ARCHIVE_TOO_LARGE";
-            encode_zip_error(ZIP_CREATE_MAGIC, ZIP_CREATE_VERSION, code, error.message())
+            encode_zip_error(
+                ZIP_CREATE_MAGIC,
+                ZIP_CREATE_VERSION,
+                error.code().as_str(),
+                error.message(),
+            )
         }
     }
 }
 
-#[cfg(any(feature = "tools", feature = "parsers"))]
 fn encode_zip_extract(output: &ZipExtractOutput) -> Outcome<Writer> {
     match output {
         ZipExtractOutput::Ok(entries) => {

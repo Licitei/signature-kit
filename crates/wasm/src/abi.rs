@@ -36,8 +36,9 @@ use signature_kit_pdf_core::edit::{DocumentInfo, FieldTarget, Slot, document_inf
 use signature_kit_pdf_core::failure::{Failure, Outcome};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::font_tables::{Standard14Font, win_ansi_unicode};
-use signature_kit_pdf_core::inspection::{Graphics, InspectOptions, Inspection, Limits};
-use signature_kit_pdf_core::layout::text_limits;
+use signature_kit_pdf_core::inspection::{
+    Graphics, InspectOptions, Inspection, Limits, text_limits,
+};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::layout::{self, TextOptions};
 #[cfg(feature = "tools")]
@@ -84,15 +85,11 @@ use signature_kit_pdf_core::write::{Packing, Widgets, create, merge};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::{book, book_index};
 
-use crate::zip::ZIP_CREATE_MAGIC;
-use crate::zip::ZIP_CREATE_VERSION;
-#[cfg(feature = "tools")]
-use crate::zip::ZIP_EXTRACT_MAGIC;
-#[cfg(feature = "tools")]
-use crate::zip::ZIP_EXTRACT_VERSION;
-#[cfg(feature = "tools")]
-use crate::zip::ZipExtractOutput;
-use crate::zip::{self, ZipCreateOutput};
+#[cfg(feature = "zip-abi")]
+use crate::zip::{
+    self, ZIP_CREATE_MAGIC, ZIP_CREATE_VERSION, ZIP_EXTRACT_MAGIC, ZIP_EXTRACT_VERSION,
+    ZipCreateOutput, ZipExtractOutput,
+};
 
 const MAGIC: u32 = 0x4346_4450;
 const VERSION: u32 = 4;
@@ -259,6 +256,13 @@ impl Resident {
         }
     }
 
+    #[cfg_attr(
+        not(feature = "tools"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "the tools engine adds lazy residents that are not signing documents"
+        )
+    )]
     const fn signing(&mut self) -> Option<&mut ResidentDocument> {
         match self {
             Self::Signing(document) => Some(document),
@@ -2967,8 +2971,10 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
     }))
 }
 
+#[cfg(feature = "zip-abi")]
 include!("zip_payload.rs");
 
+#[cfg(feature = "zip-abi")]
 /// # Safety
 ///
 /// `req_ptr` must satisfy [`view`] for `req_len` until the call returns.
@@ -2982,7 +2988,7 @@ pub(crate) unsafe extern "C" fn pdf_core_zip_create(req_ptr: *const u8, req_len:
     }))
 }
 
-#[cfg(feature = "tools")]
+#[cfg(feature = "zip-abi")]
 /// # Safety
 ///
 /// `req_ptr` must satisfy [`view`] for `req_len` until the call returns.
@@ -3083,7 +3089,7 @@ mod tests {
         rows: u32,
     }
 
-    #[cfg(feature = "tools")]
+    #[cfg(feature = "zip-abi")]
     #[derive(Default)]
     struct ZipExtractArgs {
         flags: u32,
@@ -3972,6 +3978,7 @@ mod tests {
         release(&failed);
     }
 
+    #[cfg(feature = "zip-abi")]
     fn call_buffer_fn(
         entry: unsafe extern "C" fn(*const u8, usize) -> *mut u8,
         bytes: &[u8],
@@ -3987,6 +3994,7 @@ mod tests {
         adopt(result)
     }
 
+    #[cfg(feature = "zip-abi")]
     fn encode_zip_create_request(
         entries: &[(&str, &[u8], u32)],
         timestamp: Option<i64>,
@@ -4010,7 +4018,7 @@ mod tests {
         req
     }
 
-    #[cfg(feature = "tools")]
+    #[cfg(feature = "zip-abi")]
     fn encode_zip_extract_request(zip_bytes: &[u8], args: &ZipExtractArgs) -> Vec<u8> {
         let mut req = Vec::new();
         req.extend_from_slice(&ZIP_EXTRACT_MAGIC.to_le_bytes());
@@ -4027,7 +4035,7 @@ mod tests {
         req
     }
 
-    #[cfg(feature = "tools")]
+    #[cfg(feature = "zip-abi")]
     fn build_raw_unsafe_zip(raw_name: &str, data: &[u8]) -> Vec<u8> {
         let crc = signature_kit_zip::crc32(data);
         let len_32 = u32::try_from(data.len()).unwrap();
@@ -4077,7 +4085,7 @@ mod tests {
         out
     }
 
-    #[cfg(feature = "tools")]
+    #[cfg(feature = "zip-abi")]
     fn extract_zip_error_code(zip_bytes: &[u8], args: &ZipExtractArgs) -> String {
         let req = encode_zip_extract_request(zip_bytes, args);
         let block = call_buffer_fn(pdf_core_zip_extract, &req);
@@ -4095,6 +4103,7 @@ mod tests {
         code
     }
 
+    #[cfg(feature = "zip-abi")]
     #[test]
     fn zip_create_handles_utf8_dedup_and_rejects_bad_request() {
         let pdf_bytes = b"%PDF-1.7\nhello";
@@ -4151,7 +4160,7 @@ mod tests {
         release(&bad);
     }
 
-    #[cfg(feature = "tools")]
+    #[cfg(feature = "zip-abi")]
     #[test]
     fn zip_extract_roundtrip() {
         let repetitive = vec![b'A'; 128 * 1024];
@@ -4225,7 +4234,7 @@ mod tests {
         release(&extracted);
     }
 
-    #[cfg(feature = "tools")]
+    #[cfg(feature = "zip-abi")]
     #[test]
     fn zip_extract_security_rejections() {
         let repetitive = vec![b'A'; 128 * 1024];
