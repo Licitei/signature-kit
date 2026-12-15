@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Exit, Layer, RcRef } from "effect";
+import { Context, Duration, Effect, Exit, Layer } from "effect";
 
 import { ComposeError } from "../composition/config.js";
 import { fetchComposeFont, makeComposeRuntime } from "../composition/runtime.js";
@@ -12,15 +12,10 @@ import {
 } from "./config.js";
 import type { ParsersError } from "./config.js";
 import { isBrowserMainThread } from "../main-thread.js";
-import {
-  compileWasmResponse,
-  invalidateOnTrap,
-  wasmInstanceRef,
-  withWasmInstance,
-} from "./instance.js";
+import { compileWasmResponse, wasmInstanceRef } from "./instance.js";
 import { Parsers, parsersBrowserLayer } from "./parsers.js";
-import { zipFailure } from "./pdf-bindings.js";
-import type { PdfCoreSigningSession, SigningPdfCoreService } from "./pdf-bindings.js";
+import { livePdfCoreInstance, pooledPdfCoreInstance, zipFailure } from "./pdf-bindings.js";
+import type { SigningPdfCoreService } from "./pdf-bindings.js";
 import {
   makeSigningPdfCore,
   PdfTools,
@@ -125,41 +120,22 @@ const signingUnavailable = Effect.fail(
   }),
 );
 
-const trappedSession = <I, IE>(
-  ref: RcRef.RcRef<I, IE>,
-  session: PdfCoreSigningSession,
-): PdfCoreSigningSession => {
-  const trapped = invalidateOnTrap(ref);
-  return {
-    validationData: trapped(session.validationData),
-    addValidationData: (input) => trapped(session.addValidationData(input)),
-    prepareDocumentTimestamp: trapped(session.prepareDocumentTimestamp),
-    addDocumentTimestamp: (token) => trapped(session.addDocumentTimestamp(token)),
-    fields: trapped(session.fields),
-    addRubricFields: (fields) => trapped(session.addRubricFields(fields)),
-    addFields: (fields) => trapped(session.addFields(fields)),
-    findText: (options) => trapped(session.findText(options)),
-    prepare: (request, reserve) => trapped(session.prepare(request, reserve)),
-    digestUpdate: (hash, before, after) => trapped(session.digestUpdate(hash, before, after)),
-    signatures: (analysis) => trapped(session.signatures(analysis)),
-    changes: (from) => trapped(session.changes(from)),
-    withAppendix: (appendix, use) => trapped(session.withAppendix(appendix, use)),
-  };
-};
-
-const pooledSigningPdfCore = Effect.fnUntraced(function* (
+export const pooledSigningPdfCore = Effect.fnUntraced(function* (
   load: Effect.Effect<WebAssembly.Module, PdfCoreError>,
   zipCreate: SigningPdfCoreService["zipCreate"],
 ) {
   const ref = yield* wasmInstanceRef(
-    Effect.flatMap(load, (module) => makeSigningPdfCore(module, zipCreate)),
+    Effect.flatMap(load, (module) =>
+      pooledPdfCoreInstance((trapped) => makeSigningPdfCore(module, zipCreate, trapped)),
+    ),
   );
+  const instance = livePdfCoreInstance(ref);
   const use =
     <Args extends ReadonlyArray<unknown>, A>(
       pick: (core: SigningPdfCoreService) => (...args: Args) => Effect.Effect<A, PdfCoreError>,
     ) =>
     (...args: Args) =>
-      withWasmInstance(ref, (core) => pick(core)(...args));
+      Effect.scoped(Effect.flatMap(instance, (core) => pick(core)(...args)));
   const service: SigningPdfCoreService = {
     sha2: use((core) => core.sha2),
     wasmMemoryBytes: use((core) => core.wasmMemoryBytes),
@@ -168,15 +144,12 @@ const pooledSigningPdfCore = Effect.fnUntraced(function* (
     signatureFields: use((core) => core.signatureFields),
     prepareSignature: use((core) => core.prepareSignature),
     openSigningDocument: (parts, spareBytes) =>
-      Effect.flatMap(RcRef.get(ref), (core) => core.openSigningDocument(parts, spareBytes)).pipe(
-        Effect.map((session) => trappedSession(ref, session)),
-        invalidateOnTrap(ref),
-      ),
+      Effect.flatMap(instance, (core) => core.openSigningDocument(parts, spareBytes)),
     revisionChanges: use((core) => core.revisionChanges),
     revisionComplete: use((core) => core.revisionComplete),
     zipCreate,
   };
-  return { service, warm: withWasmInstance(ref, () => Effect.void) };
+  return { service, warm: Effect.scoped(Effect.asVoid(instance)) };
 });
 
 export class ParsersLoader extends Context.Service<
