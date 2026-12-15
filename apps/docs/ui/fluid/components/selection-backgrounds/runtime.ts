@@ -38,17 +38,18 @@ interface SelectionEntry {
 }
 /** Layout coordinates match absolute children and stay independent of transforms.
  * Visual bounds divided by offsetHeight also misread fractional layout as scaling. */
+function addAncestorOffsets(rect: ItemRect, ancestor: Element | null, root: HTMLElement): ItemRect {
+  if (!(ancestor instanceof HTMLElement) || ancestor === root || !root.contains(ancestor)) return rect;
+  rect.top += ancestor.offsetTop + ancestor.clientTop;
+  rect.left += ancestor.offsetLeft + ancestor.clientLeft;
+  return addAncestorOffsets(rect, ancestor.offsetParent, root);
+}
 function layoutRect(row: HTMLElement, root: HTMLElement): ItemRect {
-  const offset = (ancestor: Element | null, top: number, left: number): { top: number; left: number } =>
-    ancestor instanceof HTMLElement && ancestor !== root && root.contains(ancestor)
-      ? offset(
-          ancestor.offsetParent,
-          top + ancestor.offsetTop + ancestor.clientTop,
-          left + ancestor.offsetLeft + ancestor.clientLeft,
-        )
-      : { top, left };
-  const { top, left } = offset(row.offsetParent, row.offsetTop, row.offsetLeft);
-  return { top, left, width: row.offsetWidth, height: row.offsetHeight };
+  return addAncestorOffsets(
+    { top: row.offsetTop, left: row.offsetLeft, width: row.offsetWidth, height: row.offsetHeight },
+    row.offsetParent,
+    root,
+  );
 }
 /** A scoped visual projection. Checked state remains owned by Foldkit. */
 export function mountSelections(

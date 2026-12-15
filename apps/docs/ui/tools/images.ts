@@ -73,21 +73,26 @@ const formats: ReadonlyArray<{ readonly value: ImageFormat; readonly label: stri
   { value: "image/png", label: "PNG" },
 ];
 
-const parsePageRange = (part: string, pageCount: number): ReadonlyArray<number> | null => {
+const pageRange = (part: string, pageCount: number) => {
   const match = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(part);
   if (match === null) return null;
   const start = Number(match[1]);
   const end = match[2] === undefined ? start : Number(match[2]);
-  if (start < 1 || end < start || end > pageCount) return null;
-  return Array.from({ length: end - start + 1 }, (_, offset) => start + offset - 1);
+  return start < 1 || end < start || end > pageCount ? null : { start, end };
+};
+
+const addPageRange = (pages: Set<number>, part: string, pageCount: number) => {
+  const range = pageRange(part, pageCount);
+  if (range === null) return false;
+  for (const offset of Array.from({ length: range.end - range.start + 1 }, (_, index) => index))
+    pages.add(range.start + offset - 1);
+  return true;
 };
 
 export const parsePages = (text: string, pageCount: number): ReadonlyArray<number> | null => {
   if (text.trim() === "") return Array.from({ length: pageCount }, (_, index) => index);
-  const ranges = text.split(",").map((part) => parsePageRange(part, pageCount));
-  return ranges.every((range): range is ReadonlyArray<number> => range !== null)
-    ? [...new Set(ranges.flat())]
-    : null;
+  const pages = new Set<number>();
+  return text.split(",").every((part) => addPageRange(pages, part, pageCount)) ? [...pages] : null;
 };
 
 class Warm extends Command.Service<Warm>()("docs/images/Warm", { success: Message }) {

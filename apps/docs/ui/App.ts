@@ -10,6 +10,7 @@ import { CommandDialog } from "./fluid/components/command-menu/dialog";
 import { Dialog } from "./fluid/components/dialog";
 import { Dropdown } from "./fluid/components/dropdown";
 import { Textarea } from "./fluid/components/textarea";
+import { MermaidIds } from "./mermaid";
 import { Tooltip } from "./fluid/components/tooltip";
 import { FluidHover } from "./hover";
 import { articles, blogTags, articleCrop, resolveArticle, tagSlug } from "./articles";
@@ -127,6 +128,7 @@ const Model = Schema.Struct({
   tocActive: Schema.String,
 });
 type Model = typeof Model.Type;
+type AppInput = View.Input<AppMessage, Scope.Scope | MermaidIds>;
 
 const CopyPageMarkdown = Command.make(
   "CopyPageMarkdown",
@@ -435,11 +437,7 @@ const footerColumns = [
   },
 ];
 
-const footerView = (
-  h: Html.H<AppMessage>,
-  currentRoute: string,
-  homeCopied: boolean,
-): View.Input<AppMessage, Scope.Scope> =>
+const footerView = (h: Html.H<AppMessage>, currentRoute: string, homeCopied: boolean): AppInput =>
   h.footer
     .attr("class", cx("footer", shell.footer))
     .attr("id", "site-footer")
@@ -695,7 +693,7 @@ const feedbackSection = (h: Html.H<AppMessage>, model: Model): View.Input<AppMes
       ),
     );
 
-export const App = AppDef.make({
+const AppView = AppDef.make({
   init: ($) => ({
     route: $.props.route,
     theme: "light",
@@ -1026,7 +1024,7 @@ export const App = AppDef.make({
       actions?: boolean;
       crop?: number;
       tags?: ReadonlyArray<string>;
-    }): View.Input<AppMessage, Scope.Scope> =>
+    }): AppInput =>
       h.section
         .attr(
           "class",
@@ -1161,7 +1159,7 @@ export const App = AppDef.make({
                 ),
               );
 
-    const mainContent: ReadonlyArray<View.Input<AppMessage, Scope.Scope>> = derived.search
+    const mainContent: ReadonlyArray<AppInput> = derived.search
       ? [
           banner({
             title: "Buscar na documentação",
@@ -1656,3 +1654,5 @@ export const App = AppDef.make({
       );
   },
 });
+
+export const App = Component.provide(AppView, MermaidIds.layer);

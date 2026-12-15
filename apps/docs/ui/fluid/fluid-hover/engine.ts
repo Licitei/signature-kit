@@ -1,5 +1,5 @@
 import { animate, frame, cancelFrame, type AnimationPlaybackControls } from 'motion';
-import { pickNearest, type ItemRect } from './geometry';
+import { createNearestPicker, type ItemRect } from './geometry';
 
 export interface HoverOptions {
   /** Fields draw their own hover state while sharing the same geometry picker. */
@@ -86,6 +86,7 @@ function rovingIndex(key: string, current: number, length: number, menu: boolean
 /** A mounted DOM projection: geometry is cached on resize, pointer moves are
  * coalesced to one pick per frame, and same-size travel writes only transform. */
 export function mountHover(container: HTMLElement, options: HoverOptions): HoverEngine {
+  const pickNearest = createNearestPicker();
   const hover: HoverState = {
     items: [],
     rects: [],

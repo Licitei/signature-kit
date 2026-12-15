@@ -7,6 +7,7 @@ import { brandMark } from "./home";
 import { prose } from "./styles/prose";
 import { cx } from "./styles";
 import { tokens } from "./styles/tokens.stylex";
+import type { MermaidIds } from "./mermaid";
 
 type ChangelogEntry = {
   readonly slug: string;
@@ -605,9 +606,9 @@ export const releaseView = <Msg>(
     release: ReturnType<typeof groupReleases<ChangelogEntry>>[number];
     formatDate: (value: string) => string;
     linkTitles: boolean;
-    body: (slug: string) => View.Input<Msg>;
+    body: (slug: string) => View.Input<Msg, MermaidIds>;
   },
-): View.Input<Msg, Scope.Scope> =>
+): View.Input<Msg, Scope.Scope | MermaidIds> =>
   h.article
     .key(input.release.id)
     .attr("class", cx(prose.release))

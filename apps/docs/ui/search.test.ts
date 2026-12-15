@@ -6,6 +6,7 @@ import { searchDocs } from "./search";
 import { parseContent } from "./content-compile";
 import { renderContent } from "./render-content";
 import { renderPage } from "./entry.server";
+import { MermaidIds } from "./mermaid";
 
 const assets = { scripts: [], styles: [], modulePreloads: [] };
 
@@ -23,9 +24,9 @@ const renderNodes = (source: string) => {
     update: ($) => $.model,
     view: (h) => h.main.children(...renderContent(page.nodes, h)),
   });
-  return Effect.runPromise(HtmlServer.renderToHtml(component, {}, { static: true })).then(
-    (rendered) => rendered.html,
-  );
+  return Effect.runPromise(
+    HtmlServer.renderToHtml(component, {}, { static: true }).pipe(Effect.provide(MermaidIds.layer)),
+  ).then((rendered) => rendered.html);
 };
 
 describe("documentation search", () => {
