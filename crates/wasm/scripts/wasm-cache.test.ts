@@ -123,6 +123,8 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
     "crates/x509/src/lib.rs",
     "crates/zip/Cargo.toml",
     "crates/zip/src/lib.rs",
+    "crates/trace/Cargo.toml",
+    "crates/trace/src/lib.rs",
   ];
   await Promise.all(initialFiles.map((file) => seedFile(root, file, `v1:${file}`)));
 
@@ -189,5 +191,11 @@ it("isolates per-variant cache keys to the crates each variant depends on", asyn
       expect(afterXlsx.get(variant)).not.toBe(key);
       expect(afterParsers.get(variant)).not.toBe(afterXlsx.get(variant));
     } else expect(afterParsers.get(variant)).toBe(key);
+  }
+
+  await seedFile(root, "crates/trace/src/lib.rs", "v2:trace");
+  const afterTrace = await variantKeys(root);
+  for (const [variant, key] of afterParsers) {
+    expect(afterTrace.get(variant)).not.toBe(key);
   }
 });

@@ -85,6 +85,7 @@ use core::cell::Cell;
 use core::cell::RefCell;
 use signature_kit_font::sfnt::Face;
 use signature_kit_pdf_core::failure::{Failure, Outcome};
+use signature_kit_trace::{self as trace, Counter, Span};
 
 #[inline]
 pub fn compose<'data, F>(request: &[u8], asset: F) -> Outcome<Vec<u8>>
@@ -170,10 +171,16 @@ fn render(
     let mut emitter = pdf::Emitter::new(&faces, &images, painter, document);
     let mut state = layout::BookState::new(document.metadata[0]);
     let mut target = layout::PageTarget::Stream(&mut emitter);
+    let trace = trace::span(Span::ComposeLayout);
+    trace.count(Counter::Entries, document.sections.len());
     for section in &document.sections {
         layout.section_stream(section, &mut state, &mut target)?;
     }
-    emitter.finish(document)
+    drop(trace);
+    let paint = trace::span(Span::ComposePaint);
+    let pdf = emitter.finish(document)?;
+    paint.count(Counter::BytesOut, pdf.len());
+    Ok(pdf)
 }
 
 #[cfg(feature = "photo")]

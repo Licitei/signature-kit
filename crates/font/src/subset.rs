@@ -1,6 +1,7 @@
 use crate::cff_subset;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::fmt::Write as _;
+use signature_kit_trace::{self as trace, Counter, Span};
 
 use crate::{read_u16, read_u32, sfnt::Face};
 
@@ -73,6 +74,8 @@ impl GlyphSet {
     #[inline]
     #[must_use]
     pub fn subset(&self, face: &Face<'_>, name: &str) -> Option<Subset> {
+        let trace = trace::span(Span::FontSubset);
+        trace.count(Counter::Glyphs, self.entries.len());
         let mut glyph_map = vec![0_u8; 2];
         let mut widths = Vec::with_capacity(self.entries.len());
         for &(_, glyph) in &self.entries {
@@ -85,6 +88,7 @@ impl GlyphSet {
         } else {
             subset_glyf(face, &self.entries, name)?
         };
+        trace.count(Counter::BytesOut, program.len());
         Some(Subset {
             cff,
             cmap: to_unicode(&self.entries)?.into_bytes(),

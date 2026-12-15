@@ -53,6 +53,8 @@ for crate in selected:
     args = ["cargo-kani", "-Z", "stubbing", "-j", os.getenv("KANI_JOBS", "2"), "--output-format=terse", "--exact"]
     if crate == "vision":
         args.extend(["--features", "wasm"])
+    if crate == "trace":
+        args.extend(["--features", "record"])
     for name in lists[crate]:
         args.extend(["--harness", name])
     with subprocess.Popen(args, cwd=Path("crates", crate), stdout=subprocess.PIPE, text=True) as run:

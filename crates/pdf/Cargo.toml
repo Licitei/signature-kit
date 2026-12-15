@@ -28,9 +28,10 @@ name = "torture"
 required-features = ["tools"]
 
 [dependencies]
-signature-kit-crypto = { path = "../crypto" }
+signature-kit-crypto = { path = "../crypto", features = ["trace"] }
 signature-kit-flate = { path = "../flate" }
 signature-kit-font = { path = "../font" }
+signature-kit-trace = { path = "../trace" }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

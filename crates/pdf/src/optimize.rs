@@ -2,6 +2,7 @@ use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 #[cfg(test)]
 use core::sync::atomic::{AtomicBool, Ordering};
+use signature_kit_trace::{self as trace, Counter, Span};
 use std::collections::{HashMap, HashSet};
 
 use crate::deflate::{zlib_compress, zlib_compress_best};
@@ -313,6 +314,8 @@ impl ObjectHasher {
 }
 
 pub fn optimize(pdf: &[u8], options: OptimizeOptions, limits: &Limits) -> Outcome<OptimizedPdf> {
+    let trace = trace::span(Span::PdfOptimize);
+    trace.count(Counter::Bytes, pdf.len());
     if options
         .jpeg_quality
         .is_some_and(|quality| !(1..=100).contains(&quality))

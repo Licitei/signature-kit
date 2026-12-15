@@ -1,3 +1,6 @@
+#[cfg(feature = "trace")]
+use signature_kit_trace as _;
+
 #[cfg(test)]
 mod tests {
     use core::fmt::Write as _;

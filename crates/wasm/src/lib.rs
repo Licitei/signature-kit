@@ -2,6 +2,9 @@ extern crate alloc;
 
 mod alloc_abi;
 
+#[cfg(feature = "trace")]
+mod trace;
+
 #[cfg(feature = "pdf-abi")]
 mod abi;
 

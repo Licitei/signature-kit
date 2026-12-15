@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import binaryen from "binaryen";
-import { Cause, Deferred, Effect, Exit, Fiber, References } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, References, Tracer } from "effect";
 import { describe } from "vitest";
 import { PdfCoreErrorCodeValue } from "../../dist/wasm/config.js";
 import type { PdfCoreError } from "../../dist/wasm/config.js";
@@ -9,7 +9,7 @@ import { pdfCoreBytesSource, pooledPdfCore } from "../../dist/wasm/pdf-core.js";
 import type { PdfCoreRangeSource, PdfCoreService } from "../../dist/wasm/pdf-core.js";
 import { pooledSigningPdfCore } from "../../dist/wasm/signing-browser.js";
 
-const trappingPdfCore = () => {
+const trappingPdfCore = (extraExports = "") => {
   const module = binaryen.parseText(`
     (module
       (memory (export "memory") 1)
@@ -44,7 +44,8 @@ const trappingPdfCore = () => {
         (call $live) (i32.const 64))
       (func (export "pdf_core_lazy_run") (param i32 i32 i32 i32) (result i32)
         (call $trap) (i32.const 0))
-      (func (export "pdf_core_lazy_trim") (param i32 i32) (result i32) (call $live) (i32.const 0)))
+      (func (export "pdf_core_lazy_trim") (param i32 i32) (result i32) (call $live) (i32.const 0))
+      ${extraExports})
   `);
   const binary = module.emitBinary();
   module.dispose();
@@ -85,7 +86,40 @@ const sha2Trap = (core: Pick<PdfCoreService, "sha2">) =>
     Effect.map((exit) => expect(traps(exit)).toBe(1)),
   );
 
+const traceExports = `
+  (func (export "sk_trace_enable") (param i32) (call $live))
+  (func (export "sk_trace_drain") (result i32) (call $live) (i32.const 0))`;
+
+const forwardingTracer = Tracer.make({ span: (options) => Tracer.nativeTracer.span(options) });
+
 describe("PDF core traps", () => {
+  it.effect("routes trace enable and drain through the trap guard of a traced instance", () =>
+    Effect.gen(function* () {
+      const module = trappingPdfCore(traceExports);
+      let loads = 0;
+      const core = yield* pooledPdfCore(
+        Effect.sync(() => {
+          loads += 1;
+          return module;
+        }),
+      );
+      const fresh = core.revisionComplete(pdf, pdf.byteLength);
+      expect(yield* fresh).toBe(true);
+      yield* sha2Trap(core);
+      yield* Effect.gen(function* () {
+        const session = yield* core.openSigningDocument([pdf], 16);
+        expect(traps(yield* Effect.exit(session.signatures("dictionaries")))).toBe(1);
+        expect(closed(yield* Effect.flip(session.signatures("dictionaries")))).toBe(true);
+      }).pipe(Effect.scoped);
+      expect(yield* fresh).toBe(true);
+      expect(loads).toBe(3);
+    }).pipe(
+      Effect.scoped,
+      Effect.withSpan("test.operation"),
+      Effect.provideService(Tracer.Tracer, forwardingTracer),
+    ),
+  );
+
   it.effect("poisons signing sessions and evicts only the trapped pooled instance", () =>
     Effect.gen(function* () {
       const { load, loads } = countedLoad();

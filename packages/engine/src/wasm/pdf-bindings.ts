@@ -1,6 +1,7 @@
 import { byteParts, inputLength, inputView } from "../byte-input.js";
 import type { zipCreateRequest, ZipCreateInputEntry } from "./zip.js";
 import {
+  Clock,
   Effect,
   Exit,
   Match,
@@ -39,6 +40,7 @@ import {
   ZipErrorCodeSchema,
 } from "./config.js";
 import { maxUint32 } from "./integers.js";
+import { makeWasmTrace, wasmTraceImports } from "./trace.js";
 import type { PdfCoreExports, PdfSigningExports } from "./abi.js";
 import type {
   ParsersError,
@@ -337,9 +339,10 @@ export const makeSigningBindings = <
   Effect.gen(function* () {
     const collectCopySizes = (yield* Effect.tracer) !== Tracer.nativeTracer;
     const webCrypto = yield* WebCrypto.WebCrypto;
+    const imports = wasmTraceImports(yield* Clock.Clock);
 
     const instance = yield* Effect.tryPromise({
-      try: () => WebAssembly.instantiate(module, {}),
+      try: () => WebAssembly.instantiate(module, imports),
       catch: () =>
         new PdfCoreError({
           code: PdfCoreErrorCodeValue.wasmLoadFailed,
@@ -364,6 +367,7 @@ export const makeSigningBindings = <
       "signature_kit.wasm.memory_bytes",
       core.memory.buffer.byteLength,
     );
+    const trace = makeWasmTrace(core);
 
     const requireExport = <A>(
       operation: PdfCoreOperation,
@@ -398,7 +402,7 @@ export const makeSigningBindings = <
       operation: PdfCoreOperation,
       call: () => A,
     ): Effect.Effect<A, PdfCoreError> =>
-      Effect.suspend(() => {
+      Effect.withFiber((fiber) => {
         if (MutableRef.get(trapped)) {
           return Effect.fail(
             new PdfCoreError({
@@ -408,10 +412,11 @@ export const makeSigningBindings = <
             }),
           );
         }
+        const level = trace.level(fiber);
         MutableRef.set(trapped, true);
-        const value = call();
+        const traced = trace.section(level, call);
         MutableRef.set(trapped, false);
-        return Effect.succeed(value);
+        return trace.emit(traced);
       });
     const wasmRelease = (release: () => void): Effect.Effect<void> =>
       Effect.sync(() => {

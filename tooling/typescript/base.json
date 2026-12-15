@@ -79,6 +79,7 @@
         "../../packages/engine/src/wasm/signing-browser.ts"
       ],
       "@signature-kit/engine/wasm/file": ["../../packages/engine/src/wasm/file.ts"],
+      "@signature-kit/engine/wasm/trace": ["../../packages/engine/src/wasm/trace.ts"],
       "@signature-kit/engine/errors": ["../../packages/engine/src/errors.ts"],
       "@signature-kit/engine/cades": ["../../packages/engine/src/cades.ts"],
       "@signature-kit/engine/icp-brasil": ["../../packages/engine/src/icp-brasil.ts"],

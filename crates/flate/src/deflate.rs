@@ -1,4 +1,5 @@
 use crate::widen;
+use signature_kit_trace::{self as trace, Counter, Span};
 
 const WINDOW: usize = 1 << 15;
 const WINDOW_MASK: usize = WINDOW - 1;
@@ -177,6 +178,8 @@ impl Default for ZlibCompressor {
 impl ZlibCompressor {
     #[must_use]
     pub fn compress(&mut self, data: &[u8]) -> &[u8] {
+        let trace = trace::span(Span::FlateDeflate);
+        trace.count(Counter::Bytes, data.len());
         self.out.clear();
         self.out.extend_from_slice(&[0x78, 0x9c]);
         if !data.is_empty() {
@@ -731,6 +734,8 @@ pub fn deflate_raw_best(data: &[u8]) -> Vec<u8> {
 }
 
 fn deflate_raw_with(data: &[u8], max_chain: usize, matching: Matching) -> Vec<u8> {
+    let trace = trace::span(Span::FlateDeflate);
+    trace.count(Counter::Bytes, data.len());
     let mut out = Vec::with_capacity(data.len().saturating_div(2).saturating_add(64));
     let mut writer = BitWriter {
         buffer: 0,
@@ -1005,6 +1010,8 @@ pub fn zlib_compress_best(data: &[u8]) -> Vec<u8> {
 }
 
 fn zlib_compress_with(data: &[u8], max_chain: usize, matching: Matching) -> Vec<u8> {
+    let trace = trace::span(Span::FlateDeflate);
+    trace.count(Counter::Bytes, data.len());
     let mut out = Vec::with_capacity(data.len().saturating_div(2).saturating_add(64));
     out.extend_from_slice(&[0x78, 0x9c]);
     let mut writer = BitWriter {

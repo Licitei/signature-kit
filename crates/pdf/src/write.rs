@@ -1,5 +1,6 @@
 use alloc::rc::Rc;
 use core::mem;
+use signature_kit_trace::{self as trace, Counter, Span};
 use std::collections::{HashMap, HashSet};
 
 use crate::deflate::zlib_compress;
@@ -1050,6 +1051,8 @@ pub fn merge(
     options: &Options,
     limits: &Limits,
 ) -> Outcome<Vec<u8>> {
+    let trace = trace::span(Span::PdfMerge);
+    trace.count(Counter::Entries, sources.len());
     let mut output = MergeOutput {
         bodies: Vec::new(),
         datas: Vec::new(),

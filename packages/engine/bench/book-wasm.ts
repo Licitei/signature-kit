@@ -60,7 +60,11 @@ export function openWasm(
   pdf: Uint8Array | ReadonlyArray<Uint8Array>,
   index?: Uint8Array,
 ) {
-  const core = coreExports(new WebAssembly.Instance(module));
+  const core = coreExports(
+    new WebAssembly.Instance(module, {
+      env: { sk_trace_now: () => BigInt(Math.round(performance.now() * 1e6)) },
+    }),
+  );
   const uploadStart = performance.now();
   const { totalLength: length, write } = byteParts(pdf instanceof Uint8Array ? [pdf] : pdf);
   const bookIndex = index === undefined ? undefined : byteParts([index]);

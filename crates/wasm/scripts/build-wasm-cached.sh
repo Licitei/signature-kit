@@ -39,8 +39,10 @@ variant_inputs() {
     crates/wasm/Cargo.toml \
     crates/wasm/scripts/build-wasm.sh \
     crates/wasm/scripts/build-wasm-cached.sh \
-    crates/wasm/scripts/wasm-cache.sh
+    crates/wasm/scripts/wasm-cache.sh \
+    crates/trace/Cargo.toml
   find crates/wasm/src -type f ! -name parsers.rs
+  find crates/trace/src -type f
   case "$1" in
     signature-kit.wasm)
       printf '%s\n' crates/flate/Cargo.toml crates/pdf/Cargo.toml crates/pdf/build.rs crates/font/Cargo.toml crates/crypto/Cargo.toml crates/zip/Cargo.toml

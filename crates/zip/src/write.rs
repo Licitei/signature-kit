@@ -4,6 +4,7 @@ use crate::path::{DEFAULT_MAX_SANITIZED_NAME_BYTES, EntryNameDeduplicator, rfind
 use crate::time::DosDateTime;
 use alloc::borrow::Cow;
 use signature_kit_flate::deflate_raw;
+use signature_kit_trace::{self as trace, Counter, Span};
 
 pub(crate) const LFH_SIGNATURE: u32 = 0x0403_4B50;
 pub(crate) const CDFH_SIGNATURE: u32 = 0x0201_4B50;
@@ -583,6 +584,8 @@ where
         ),
     >,
 {
+    let trace = trace::span(Span::ZipWrite);
+    trace.count(Counter::Entries, entry_hint);
     let policy = if options.force_zip64 {
         Zip64Policy::Force
     } else {

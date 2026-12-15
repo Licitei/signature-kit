@@ -165,6 +165,23 @@ Delivery order is fixed:
   the registered fonts and a serializable `ObservabilityConfig`, from which the
   worker builds OTLP exporters and console loggers in its own runtime. The
   packages contain no vendor sinks.
+- WASM interior telemetry: `crates/trace` is a zero-dependency span recorder
+  that the PDF, flate, font, compose and ZIP crates call at phase boundaries
+  (`crates/crypto` behind its optional `trace` feature, enabled by `crates/pdf`).
+  Its `record` feature, enabled through the `trace` feature of `crates/wasm`, is
+  compiled into the tools, signing, compose, art and parsers engines; without it
+  every span compiles to nothing. `codecs.wasm` links no recorder and no
+  dependency on it, so its bytes match a build without tracing. Recording
+  starts only when `@signature-kit/engine/wasm/trace` sees a tracer other than
+  Effect's native tracer with `References.TracerEnabled` set. Every call into
+  an instrumented engine selects the level, runs, drains and copies the records
+  in one synchronous section (inside the PDF core trap guard), so concurrent
+  operations never share records. Records hold static span ids, parent slots,
+  two numeric counters and monotonic host-clock nanoseconds from the
+  `env.sk_trace_now` import, and become child spans of the calling Effect span plus
+  `signature_kit.wasm.*` metrics. The Rust enums own the ids; the static checks
+  keep the TypeScript catalog in step. Applications choose OTLP or console
+  exporters at their edge.
 
 ## Evidence discipline
 

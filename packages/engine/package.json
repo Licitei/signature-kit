@@ -123,6 +123,10 @@
       "types": "./dist/wasm/file.d.ts",
       "import": "./dist/wasm/file.js"
     },
+    "./wasm/trace": {
+      "types": "./dist/wasm/trace.d.ts",
+      "import": "./dist/wasm/trace.js"
+    },
     "./errors": {
       "types": "./dist/errors.d.ts",
       "import": "./dist/errors.js"
@@ -272,6 +276,7 @@
           "{workspaceRoot}/crates/xlsx/**/*",
           "{workspaceRoot}/crates/xml/**/*",
           "{workspaceRoot}/crates/zip/**/*",
+          "{workspaceRoot}/crates/trace/**/*",
           "{projectRoot}/assets/fonts/**/*",
           "{projectRoot}/scripts/build-compose-fonts.ts"
         ],

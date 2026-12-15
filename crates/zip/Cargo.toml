@@ -13,6 +13,7 @@ publish = false
 
 [dependencies]
 signature-kit-flate = { path = "../flate" }
+signature-kit-trace = { path = "../trace" }
 
 [lints]
 workspace = true

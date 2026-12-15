@@ -1,0 +1,20 @@
+[package]
+name = "signature-kit-trace"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency span recorder for SignatureKit WebAssembly engines"
+repository = "https://github.com/Licitei/signature-kit"
+readme = "../../packages/engine/README.md"
+keywords = ["tracing", "telemetry", "wasm"]
+categories = ["development-tools::profiling", "wasm"]
+rust-version = "1.92"
+publish = false
+
+[features]
+record = []
+
+[dependencies]
+
+[lints]
+workspace = true

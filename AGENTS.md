@@ -119,7 +119,8 @@ contracts. See [the architecture](docs/v2/ARCHITECTURE.md).
   `crates/der` owns DER/BER encoding, `crates/crypto` hashes, MACs, KDFs and
   ciphers, `crates/x509` certificates, CRLs, OCSP and path building,
   `crates/cms` detached SignedData and RFC 3161, `crates/pkcs12` PFX opening,
-  and `crates/zip` ZIP archiving. `crates/wasm` owns the C ABI and assembles the
+  `crates/zip` ZIP archiving, and `crates/trace` the zero-cost WASM span
+  recorder (never in `crates/vision`). `crates/wasm` owns the C ABI and assembles the
   enabled engines (`tools`, `signing`, `compose`, `art`, `parsers`, `codecs`)
   into `signature-kit.wasm`, `signature-kit-signing.wasm`, `compose.wasm`,
   `compose-art.wasm`, `parsers.wasm`, and `codecs.wasm`. Only `tools` and

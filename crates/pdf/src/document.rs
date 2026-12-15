@@ -10,6 +10,7 @@ use core::cell::Ref;
 use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::mem;
+use signature_kit_trace::{self as trace, Counter, Span};
 use std::collections::{HashMap, HashSet};
 
 use crate::encryption::Encryption;
@@ -902,6 +903,8 @@ impl<'data> Document<'data> {
         password: &[u8],
         limits: &Limits,
     ) -> Outcome<Self> {
+        let trace = trace::span(Span::PdfOpen);
+        trace.count(Counter::Bytes, bytes.len());
         if bytes.len() > limits.max_pdf_bytes {
             return Err(Failure::limit("pdf exceeds size limit"));
         }
@@ -1358,6 +1361,7 @@ impl<'data> Document<'data> {
     }
 
     fn read_xref_chain(&self) -> Outcome<()> {
+        let trace = trace::span(Span::PdfXref);
         let start =
             find_startxref(self.bytes).ok_or_else(|| Failure::invalid("missing startxref"))?;
         let bound = self.object_bound();
@@ -1393,6 +1397,8 @@ impl<'data> Document<'data> {
         if table.is_empty() {
             return Err(Failure::invalid("empty cross-reference table"));
         }
+        trace.count(Counter::Entries, visited.len());
+        trace.count(Counter::Objects, table.len());
         self.install(table, trailer_next);
         Ok(())
     }
@@ -1402,6 +1408,7 @@ impl<'data> Document<'data> {
     }
 
     fn rebuild_with_password<const WITH_PASSWORD: bool>(&self, password: &[u8]) -> Outcome<()> {
+        let _trace = trace::span(Span::PdfRepair);
         if self.sparse.is_some() {
             if !self.waiting() {
                 self.repaired.set(true);
@@ -2368,7 +2375,9 @@ pub fn inspect_opened(
     options: &InspectOptions,
     limits: &Limits,
 ) -> Outcome<Inspection> {
+    let trace = trace::span(Span::PdfInspect);
     let pages = document.pages()?;
+    trace.count(Counter::Pages, pages.len());
     let mut inspection = Inspection {
         pages: pages.iter().map(|page| page.info).collect(),
         ..Inspection::default()

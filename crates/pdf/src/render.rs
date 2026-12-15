@@ -21,6 +21,7 @@ use core::cell::RefCell;
 use core::fmt;
 use core::mem;
 use core::ops::Deref;
+use signature_kit_trace::{self as trace, Counter, Span};
 use std::collections::{HashMap, HashSet};
 
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -2365,10 +2366,13 @@ fn render_selected(
     limits: &Limits,
     session: &mut RenderSession,
 ) -> Outcome<Vec<RenderedPage>> {
+    let trace = trace::span(Span::PdfRender);
+    trace.count(Counter::Pages, selected.len());
     let scale = selection.scale;
     let content = OptionalContent::load(document);
     let mut rendered = Vec::with_capacity(selected.len());
     for &(position, page) in selected {
+        let _page = trace::span(Span::PdfPage);
         let target = PageTarget {
             content: &content,
             document,
