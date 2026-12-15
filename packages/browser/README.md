@@ -132,7 +132,7 @@ const runtime = localClientLayer({
 });
 ```
 
-Each factory must create a fresh worker. After a crash, reopen the affected worker's documents or A1 session. The client never replays signing requests. Setting `idleTimeoutMs` reclaims an idle tools worker once every document opened, composed, decrypted or merged through the client has been released. Releasing a handle from a replaced or reclaimed worker is a no-op. In single-worker mode that also closes the A1 session.
+Workers start on first use, not when the layer is built: the tools worker on the first document or tool call, the signer worker only for A1, signing or `prewarm()`. After a crash, the next call starts a new worker. Calls that were running or queued on the crashed worker fail with `workerUnavailable` instead of moving to the new worker. Every new worker receives the registered fonts as its initial message. Each factory must create a fresh worker. After a crash, reopen the affected worker's documents or A1 session. The client never replays signing requests. Setting `idleTimeoutMs` reclaims an idle tools worker once no call is running and every document opened, composed, decrypted or merged through the client has been released. Releasing a handle from a replaced or reclaimed worker is a no-op. In single-worker mode that also closes the A1 session.
 
 `prewarm()` explicitly warms the PDF core and the signing path before the first document or batch. Applications that want this work to happen in browser idle time can opt in with `localClientLayer(createWorker, { prewarmOnIdle: true })`; the client then schedules one `requestIdleCallback` and cancels it if the runtime closes first. Browsers without the idle callback pair use a one-millisecond timer. Idle prewarm is never enabled by default.
 
@@ -298,8 +298,9 @@ sign. It compiles `signature-kit-signing.wasm` in the background. The module
 composes vector signature badges and subsets their fonts. The `SigningRpcs`
 protocol covers documents, inspection, A1 sessions, signature fields, preparation,
 confirmation and batches.
-The `Hello` handshake exposes optional RPC names in `client.capabilities`, for
-example `client.capabilities.includes("PdfReadPage")`. The signing-only worker
+The `Hello` handshake exposes optional RPC names through the `client.capabilities`
+effect, for example `(yield* client.capabilities).includes("PdfReadPage")`;
+`instanceId`, `offscreenCanvas` and `onlineValidation` are effects as well. The signing-only worker
 advertises an empty list. The client rejects unsupported tools with `operationUnavailable` before sending a request. The full
 worker also exposes `mergePdfs`, `redactPdf`, `sanitizePdf`, `decryptPdf` and
 `optimizePdfToTarget`. Each writes a new revision. Pass a Redacted password to

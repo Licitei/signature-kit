@@ -38,7 +38,7 @@ export const firstSignatory = (contract: string, certificate: string) =>
       const ink = region?.data.some((channel, index) => index % 4 !== 3 && channel < 100);
       const receipt = yield* client.confirmPdf(prepared.preparationId);
       return {
-        instanceId: client.instanceId,
+        instanceId: yield* client.instanceId,
         isolated,
         fields,
         widget: prepared.widget,
@@ -67,7 +67,7 @@ export const secondSignatory = (signed: string, certificate: string, root: strin
       );
       const receipt = yield* client.confirmPdf(prepared.preparationId);
       return {
-        instanceId: client.instanceId,
+        instanceId: yield* client.instanceId,
         isolated,
         previous,
         signed: Base64.encode(yield* client.exportDocument(receipt.signedRevision.handle)),
@@ -87,7 +87,7 @@ export const compareFiles = (sent: string, returned: string, root: string) =>
         at: trustAt,
       });
       return {
-        instanceId: client.instanceId,
+        instanceId: yield* client.instanceId,
         isolated,
         report: yield* exportComparisonReport(report),
       };

@@ -54,9 +54,10 @@ it("keeps local lifecycle events at zero sample rate and closes controllers with
   const run = runIn(runtime);
   expect(lifecycle).toEqual([]);
   const viewer = await run(createViewerController({ source: createPages(2) }));
-  expect([...lifecycle]).toEqual(["tools worker.starting", "tools worker.ready"]);
+  expect(lifecycle).toEqual([]);
   const statuses = observe(runtime, viewer.changes);
   await run(viewer.open);
+  expect([...lifecycle]).toEqual(["tools worker.starting", "tools worker.ready"]);
   expect(await run(viewer.state)).toMatchObject({ status: "ready", mounted: false, pageCount: 2 });
   await expect
     .poll(() => statuses.map(({ status }) => status))
