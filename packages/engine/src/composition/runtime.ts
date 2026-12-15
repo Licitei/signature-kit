@@ -1,10 +1,12 @@
-import { Context, Duration, Effect, Exit, Layer, Schema, Semaphore } from "effect";
+import { Clock, Context, Duration, Effect, Exit, Layer, Schema, Semaphore } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
 import { ComposeError, composeLimits } from "./config.js";
 import type { ComposeErrorCode } from "./config.js";
 import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { wasmInstanceRef, withWasmInstance } from "../wasm/instance.js";
+import { makeWasmTrace, wasmTraceImports } from "../wasm/trace.js";
+import type { WasmTrace } from "../wasm/trace.js";
 import { encodeComposition } from "./encode.js";
 import type { ComposeDocument, ComposeFont, ComposeOptions } from "./schemas.js";
 
@@ -56,6 +58,12 @@ const ComposeExportsSchema = Schema.Struct({
   pdf_compose_unregister_asset: Schema.declare(
     (value): value is (id: number) => void => typeof value === "function",
   ),
+  sk_trace_enable: Schema.optional(
+    Schema.declare((value): value is (level: number) => void => typeof value === "function"),
+  ),
+  sk_trace_drain: Schema.optional(
+    Schema.declare((value): value is () => number => typeof value === "function"),
+  ),
 });
 
 export type BundledFontSpec = Omit<ComposeFont, "family" | "bytes"> & { readonly url: URL };
@@ -80,14 +88,16 @@ export const compileCompose = (bytes: ArrayBuffer | Uint8Array<ArrayBuffer>) =>
   });
 
 const instantiate = (module: WebAssembly.Module) =>
-  Effect.tryPromise({
-    try: () => WebAssembly.instantiate(module),
-    catch: () =>
-      new ComposeError({
-        code: "assetLoadFailed",
-        reason: "Could not instantiate the compose engine",
-      }),
-  });
+  Effect.flatMap(Clock.Clock, (clock) =>
+    Effect.tryPromise({
+      try: () => WebAssembly.instantiate(module, wasmTraceImports(clock)),
+      catch: () =>
+        new ComposeError({
+          code: "assetLoadFailed",
+          reason: "Could not instantiate the compose engine",
+        }),
+    }),
+  );
 
 const decodeExports = (instance: WebAssembly.Instance) =>
   Schema.decodeUnknownEffect(ComposeExportsSchema)(instance.exports).pipe(
@@ -105,6 +115,7 @@ const printSafeCodes = new Map<number, ComposeErrorCode>([
 
 type Engine = {
   readonly exports: typeof ComposeExportsSchema.Type;
+  readonly trace: WasmTrace;
   readonly registry: Map<Uint8Array | string, { id: number; size: number }>;
   resident: number;
 };
@@ -119,7 +130,12 @@ const engineOf = Effect.fnUntraced(function* (
     module.pipe(
       Effect.flatMap(instantiate),
       Effect.flatMap(decodeExports),
-      Effect.map((exports): Engine => ({ exports, registry: new Map(), resident: 0 })),
+      Effect.map((exports): Engine => ({
+        exports,
+        trace: makeWasmTrace(exports),
+        registry: new Map(),
+        resident: 0,
+      })),
     ),
     { idleTimeToLive: "5 minutes" },
   );
@@ -295,10 +311,12 @@ const run = Effect.fnUntraced(function* (
   new Uint8Array(memory.buffer, input, requestLength).set(inputView(request));
   const view = new DataView(memory.buffer, input, requestLength);
   for (const [index, id] of ids.entries()) view.setUint32(assetIdOffset + index * 4, id, true);
-  const result = yield* Effect.try({
-    try: () => pdf_compose_run(input, requestLength) >>> 0,
-    catch: () => new ComposeError({ code: "wasmFailed", reason: "Compose execution trapped" }),
-  });
+  const result = yield* engine.trace.run(
+    Effect.try({
+      try: () => pdf_compose_run(input, requestLength) >>> 0,
+      catch: () => new ComposeError({ code: "wasmFailed", reason: "Compose execution trapped" }),
+    }),
+  );
   if (result === 0)
     return yield* new ComposeError({
       code: "wasmFailed",

@@ -21,13 +21,15 @@ it.effect("loads an independent parser module within the size budget", () =>
     );
     expect(wasm.byteLength).toBeLessThan(200_000);
     const module = yield* Effect.promise(() => WebAssembly.compile(wasm));
-    expect(WebAssembly.Module.imports(module)).toEqual([]);
+    expect(WebAssembly.Module.imports(module)).toEqual([
+      { module: "env", name: "sk_trace_now", kind: "function" },
+    ]);
     expect(
       WebAssembly.Module.exports(module)
         .filter((item) => item.kind === "function")
         .map((item) => item.name)
         .sort(),
-    ).toEqual(["parsers_run", "sk_alloc", "sk_free"]);
+    ).toEqual(["parsers_run", "sk_alloc", "sk_free", "sk_trace_drain", "sk_trace_enable"]);
     const csv = yield* Parsers.use((service) => service.parseCsv(bytes("one,two"))).pipe(
       Effect.provide(parsersBytesLayer(wasm)),
     );

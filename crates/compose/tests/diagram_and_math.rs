@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+use signature_kit_trace as _;
 
 #[cfg(test)]
 mod tests {

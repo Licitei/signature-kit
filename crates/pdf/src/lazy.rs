@@ -4,6 +4,7 @@ use core::iter;
 use core::mem;
 use core::ops::Range;
 use core::slice;
+use signature_kit_trace::{self as trace, Counter, Span};
 use std::collections::HashSet;
 
 use crate::document::{
@@ -637,6 +638,7 @@ impl Lazy {
     where
         Run: FnOnce(&Document<'_>, &[(usize, &Page)]) -> Outcome<A>,
     {
+        let _trace = trace::span(Span::PdfLazyRun);
         let pending = match self.phase {
             Phase::Probe => PendingReads::Abort,
             Phase::Prefetch => PendingReads::Continue,
@@ -661,6 +663,8 @@ impl Lazy {
     }
 
     pub fn feed(&mut self, offset: usize, bytes: &[u8]) -> bool {
+        let trace = trace::span(Span::PdfLazyFeed);
+        trace.count(Counter::Bytes, bytes.len());
         self.sparse.feed(offset, bytes)
     }
 

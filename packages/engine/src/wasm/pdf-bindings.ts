@@ -1,6 +1,7 @@
 import { byteParts, inputLength, inputView } from "../byte-input.js";
 import type { zipCreateRequest, ZipCreateInputEntry } from "./zip.js";
 import {
+  Clock,
   Effect,
   Exit,
   Match,
@@ -39,6 +40,7 @@ import {
   ZipErrorCodeSchema,
 } from "./config.js";
 import { maxUint32 } from "./integers.js";
+import { makeWasmTrace, wasmTraceImports } from "./trace.js";
 import type { PdfCoreExports, PdfSigningExports } from "./abi.js";
 import type {
   ParsersError,
@@ -337,9 +339,10 @@ export const makeSigningBindings = <
   Effect.gen(function* () {
     const collectCopySizes = (yield* Effect.tracer) !== Tracer.nativeTracer;
     const webCrypto = yield* WebCrypto.WebCrypto;
+    const imports = wasmTraceImports(yield* Clock.Clock);
 
     const instance = yield* Effect.tryPromise({
-      try: () => WebAssembly.instantiate(module, {}),
+      try: () => WebAssembly.instantiate(module, imports),
       catch: () =>
         new PdfCoreError({
           code: PdfCoreErrorCodeValue.wasmLoadFailed,
@@ -364,6 +367,7 @@ export const makeSigningBindings = <
       "signature_kit.wasm.memory_bytes",
       core.memory.buffer.byteLength,
     );
+    const trace = makeWasmTrace(core);
 
     const requireExport = <A>(
       operation: PdfCoreOperation,
@@ -548,7 +552,10 @@ export const makeSigningBindings = <
         Effect.suspend(() => {
           const blocked = guard?.();
           return blocked === undefined
-            ? wasmCall(operation, () => call() >>> 0)
+            ? trace.run(
+                wasmCall(operation, () => call() >>> 0),
+                (next) => wasmCall(operation, next),
+              )
             : Effect.fail(blocked);
         }).pipe(
           Effect.flatMap((pointer) => {
@@ -1781,6 +1788,7 @@ export const makeSigningBindings = <
       copyPages,
       writeInput,
       resultBlock,
+      trace,
       payloadBytes,
       copyOut,
       failStatus,

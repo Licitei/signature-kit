@@ -1,5 +1,6 @@
 use crate::{FlateError, FlateErrorKind, FlateResult, widen};
 use core::iter;
+use signature_kit_trace::{self as trace, Counter, Span};
 
 const SLACK_FROM_BYTES: usize = 1 << 20;
 const MAX_BITS: usize = 15;
@@ -638,7 +639,10 @@ fn presize(out: &mut Vec<u8>, consumed: usize, total: usize, max: usize) {
 }
 
 fn inflate_with(data: &[u8], max_output: usize, mode: InflateMode) -> FlateResult<Vec<u8>> {
+    let trace = trace::span(Span::FlateInflate);
+    trace.count(Counter::Bytes, data.len());
     let mut out = inflate_unsized(data, max_output, mode)?;
+    trace.count(Counter::BytesOut, out.len());
     if out.len() >= SLACK_FROM_BYTES {
         out.shrink_to(out.len().saturating_add(TAIL_SLACK));
     } else {

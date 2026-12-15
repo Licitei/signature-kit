@@ -11,7 +11,11 @@ categories = ["cryptography", "wasm"]
 rust-version = "1.92"
 publish = false
 
+[features]
+trace = ["dep:signature-kit-trace"]
+
 [dependencies]
+signature-kit-trace = { path = "../trace", optional = true }
 
 [lints]
 workspace = true

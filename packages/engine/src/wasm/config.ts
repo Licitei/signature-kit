@@ -143,6 +143,10 @@ export const PdfCoreOperationSchema = Schema.Literals([
   "pdfCore.zipExtract",
 ]);
 export type PdfCoreOperation = (typeof PdfCoreOperationSchema)["Type"];
+export const WasmTraceMetricNameValue = {
+  spanDuration: "signature_kit.wasm.span.duration",
+  spanWork: "signature_kit.wasm.span.work",
+} as const;
 export const PdfCoreOperationValue = {
   load: "pdfCore.load",
   openLazy: "pdfCore.openLazy",

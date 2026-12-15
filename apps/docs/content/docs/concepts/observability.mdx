@@ -1,0 +1,62 @@
+---
+title: Observabilidade
+description: "O SignatureKit instrumenta spans, métricas e logs com o OpenTelemetry nativo do Effect, inclusive o que roda dentro do WebAssembly. Você escolhe o exportador na borda da aplicação."
+---
+
+O SignatureKit só instrumenta. Cada operação abre spans com `Effect.fn`, atualiza métricas `effect/Metric` e escreve logs do Effect. Nada é exportado até você fornecer um tracer, um exportador de métricas ou um logger na borda da aplicação. Sem eles, o custo é o do tracer nativo do Effect, que descarta os spans.
+
+## Exportar por OTLP [#otlp]
+
+Forneça `Otlp.layerJson` com um `HttpClient`. A mesma layer instala o tracer, as métricas e o logger OTLP:
+
+```ts
+import { Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { Otlp } from "effect/observability";
+
+const telemetry = Otlp.layerJson({
+  baseUrl: "http://localhost:4318",
+  resource: { serviceName: "assinador" },
+}).pipe(Layer.provide(FetchHttpClient.layer));
+
+const program = signDocument.pipe(Effect.provide(telemetry));
+```
+
+## Ver no console [#console]
+
+Para desenvolvimento, `Logger.consolePretty` mostra os logs e `Metric.snapshot` lê as métricas acumuladas:
+
+```ts
+import { Effect, Logger, Metric } from "effect";
+
+const program = Effect.gen(function* () {
+  yield* signDocument;
+  const metrics = yield* Metric.snapshot;
+  yield* Effect.logInfo("métricas", metrics);
+}).pipe(Effect.provide(Logger.layer([Logger.consolePretty()])));
+```
+
+## Dentro do WebAssembly [#wasm]
+
+Os motores em Rust gravam as fases internas num buffer de tamanho fixo dentro do próprio WebAssembly. Depois de cada chamada, o SignatureKit lê esse buffer e cria spans filhos do span da operação, com os horários reais de início e fim. No navegador e no Node a árvore de spans é a mesma.
+
+```text
+pdfCore.inspect
+└─ pdfCore.wasm.run
+   ├─ wasm.pdf.open          signature_kit.wasm.bytes
+   │  └─ wasm.pdf.xref       signature_kit.wasm.entries, signature_kit.wasm.objects
+   ├─ wasm.pdf.inspect       signature_kit.wasm.pages
+   └─ wasm.flate.inflate     signature_kit.wasm.bytes, signature_kit.wasm.bytes_out
+```
+
+- **Fases** (`pdf.open`, `pdf.xref`, `pdf.render`, `pdf.text`, `pdf.lazy_feed`, `pdf.signature_prepare`, `compose.layout`, `compose.paint`, `zip.read`, `zip.write` e outras) aparecem no nível `Info`.
+- **Detalhes** (`pdf.page`, `flate.inflate`, `flate.deflate`, `crypto.digest`, `font.subset`) aparecem no nível `Debug`. Com `Tracer.MinimumTraceLevel` em `"Info"`, eles ficam de fora.
+- Cada span do WebAssembly carrega só contadores numéricos: bytes, páginas, objetos, entradas e glifos. Nenhum texto do documento, nome de arquivo ou dado de certificado sai do motor.
+- As mesmas fases alimentam o histograma `signature_kit.wasm.span.duration`, em milissegundos, e o contador `signature_kit.wasm.span.work`. Os dois têm o atributo `wasm.span`.
+- O catálogo de nomes está em `WasmSpanSchema` e `WasmCounterSchema`, exportados por `@signature-kit/engine/wasm/trace`.
+
+A gravação liga quando o tracer ativo não é o tracer nativo do Effect e desliga quando volta a ser. Desligada, ela não aloca buffer nem lê o relógio. O buffer guarda até 4.096 spans por chamada. Os spans que excedem esse limite são descartados e contados no atributo `signature_kit.wasm.trace_dropped` do span da chamada, com um log de aviso.
+
+<Callout type="info" title="Motor de certificados">
+  O `codecs.wasm` (CMS, X.509 e PKCS#12) é compilado sem o gravador e sem dependência dele, para caber no orçamento de tamanho. As operações dele continuam com os spans do lado TypeScript.
+</Callout>

@@ -21,6 +21,7 @@ typography = []
 [dependencies]
 signature-kit-font = { path = "../font" }
 signature-kit-pdf-core = { path = "../pdf", default-features = false }
+signature-kit-trace = { path = "../trace" }
 
 [lints]
 workspace = true

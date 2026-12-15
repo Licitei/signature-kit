@@ -8,6 +8,7 @@
     clippy::print_stderr,
     reason = "CLI torture and benchmark runner reports results to stdout and stderr"
 )]
+use signature_kit_trace as _;
 
 use signature_kit_pdf_core::book::write_markdown;
 use signature_kit_pdf_core::document::{self, Document, PageRequest};

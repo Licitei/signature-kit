@@ -1,5 +1,7 @@
 use crate::block::{Blocks, padded};
 use crate::secret::wipe;
+#[cfg(feature = "trace")]
+use signature_kit_trace::{self as trace, Counter, Span};
 
 macro_rules! round {
     ([$a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident],
@@ -480,6 +482,15 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 #[inline(never)]
 #[must_use]
 pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
+    #[cfg(feature = "trace")]
+    let trace = trace::span(Span::CryptoDigest);
+    #[cfg(feature = "trace")]
+    trace.count(
+        Counter::Bytes,
+        parts
+            .iter()
+            .fold(0_usize, |total, part| total.saturating_add(part.len())),
+    );
     let words = sha256_words(parts, SHA256_INITIAL);
     let mut digest = [0_u8; 32];
     for (slot, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(words) {
@@ -496,6 +507,15 @@ pub fn sha512(data: &[u8], variant: Sha512Variant) -> Vec<u8> {
 #[inline(never)]
 #[must_use]
 pub fn sha512_parts(parts: &[&[u8]], variant: Sha512Variant) -> Vec<u8> {
+    #[cfg(feature = "trace")]
+    let trace = trace::span(Span::CryptoDigest);
+    #[cfg(feature = "trace")]
+    trace.count(
+        Counter::Bytes,
+        parts
+            .iter()
+            .fold(0_usize, |total, part| total.saturating_add(part.len())),
+    );
     let (initial, words) = match variant {
         Sha512Variant::Sha384 => (SHA384_INITIAL, 6),
         Sha512Variant::Sha512 => (SHA512_INITIAL, 8),

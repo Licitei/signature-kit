@@ -1,6 +1,7 @@
 use crate::num::{f64_to_i64, fold_char, fold_string, sort_total, usize_to_f64, widen};
 use core::cmp::Ordering;
 use core::mem;
+use signature_kit_trace::{self as trace, Counter, Span};
 
 use crate::columns::regions;
 use crate::document::{Document, Page, PageRequest, borrow_pages};
@@ -3161,6 +3162,8 @@ pub fn opened_text(
     limits: &Limits,
     options: TextOptions,
 ) -> Outcome<Vec<String>> {
+    let trace = trace::span(Span::PdfText);
+    trace.count(Counter::Pages, selected.len());
     let mode = Mode {
         markdown: options.markdown,
         aligned: options.markdown,

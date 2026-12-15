@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 
+type Fn0 = () => number;
 type Fn1 = (a: number) => number;
 type Fn1Void = (a: number) => void;
 type Fn2 = (a: number, b: number) => number;
@@ -32,6 +33,8 @@ export const PdfSigningExportsSchema = Schema.Struct({
   memory: Schema.instanceOf(WebAssembly.Memory),
   sk_alloc: wasmFn<Fn1>(1, "sk_alloc"),
   sk_free: wasmFn<Fn2Void>(2, "sk_free"),
+  sk_trace_enable: optionalWasmFn<Fn1Void>(1, "sk_trace_enable"),
+  sk_trace_drain: optionalWasmFn<Fn0>(0, "sk_trace_drain"),
   pdf_core_sha2: wasmFn<Fn4>(4, "pdf_core_sha2"),
   pdf_core_inspect: wasmFn<Fn5>(5, "pdf_core_inspect"),
   pdf_core_find_text: optionalWasmFn<Fn8>(8, "pdf_core_find_text"),

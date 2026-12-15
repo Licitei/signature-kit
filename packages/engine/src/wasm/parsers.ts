@@ -40,7 +40,7 @@ export {
   RtfLimits,
   RtfDocument,
 } from "../parser-schemas.js";
-import { Context, Effect, FileSystem, Layer, Path, Schema, Semaphore } from "effect";
+import { Clock, Context, Effect, FileSystem, Layer, Path, Schema, Semaphore } from "effect";
 import {
   ParsersError,
   ParsersErrorCode,
@@ -59,6 +59,8 @@ import {
 } from "./instance.js";
 import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { maxUint32 } from "./integers.js";
+import { makeWasmTrace, wasmTraceImports } from "./trace.js";
+import type { WasmTrace } from "./trace.js";
 import { PayloadReader, payloadWriter } from "./signing-payload.js";
 import {
   decodeZipCreate,
@@ -418,7 +420,16 @@ const ParsersExportsSchema = Schema.Struct({
     (fn): fn is (operation: number, pointer: number, length: number) => number =>
       typeof fn === "function" && fn.length === 3,
   ),
+  sk_trace_enable: Schema.optional(
+    Schema.declare(
+      (fn): fn is (level: number) => void => typeof fn === "function" && fn.length === 1,
+    ),
+  ),
+  sk_trace_drain: Schema.optional(
+    Schema.declare((fn): fn is () => number => typeof fn === "function" && fn.length === 0),
+  ),
 });
+type ParsersCore = typeof ParsersExportsSchema.Type & { readonly trace: WasmTrace };
 const loadFailed = () => new ParsersError({ code: "wasmLoadFailed" });
 const invalidResult = () => new ParsersError({ code: "invalidResult" });
 const invalidOptions = () => new ParsersError({ code: "invalidOptions" });
@@ -454,19 +465,22 @@ const officeRequest = (bytes: Uint8Array, { xml, zip }: typeof OfficeLimits.Type
   documentRequest(bytes, xmlOptions(xml), zip ?? {});
 
 const instantiate = (module: WebAssembly.Module) =>
-  Effect.tryPromise({
-    try: () => WebAssembly.instantiate(module),
-    catch: loadFailed,
-  }).pipe(
+  Effect.flatMap(Clock.Clock, (clock) =>
+    Effect.tryPromise({
+      try: () => WebAssembly.instantiate(module, wasmTraceImports(clock)),
+      catch: loadFailed,
+    }),
+  ).pipe(
     Effect.flatMap((instance) =>
       Schema.decodeUnknownEffect(ParsersExportsSchema)(instance.exports).pipe(
         Effect.mapError(loadFailed),
       ),
     ),
+    Effect.map((core): ParsersCore => ({ ...core, trace: makeWasmTrace(core) })),
   );
 
 const execute = <A>(
-  core: typeof ParsersExportsSchema.Type,
+  core: ParsersCore,
   operation: number,
   request: ReturnType<typeof documentRequest>,
   decode: (bytes: Uint8Array<ArrayBuffer>) => Effect.Effect<A, ParsersError>,
@@ -483,9 +497,14 @@ const execute = <A>(
             catch: invalidOptions,
           });
           if (!complete) return yield* invalidOptions();
+          const result = yield* core.trace.run(
+            Effect.try({
+              try: () => core.parsers_run(operation, pointer, length) >>> 0,
+              catch: invalidResult,
+            }),
+          );
           return yield* Effect.try({
             try: () => {
-              const result = core.parsers_run(operation, pointer, length) >>> 0;
               if (result === 0) return undefined;
               const header = new DataView(core.memory.buffer, result, HEADER_LEN);
               const total = header.getUint32(0, true);

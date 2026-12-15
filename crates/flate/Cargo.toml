@@ -12,6 +12,7 @@ rust-version = "1.92"
 publish = false
 
 [dependencies]
+signature-kit-trace = { path = "../trace" }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

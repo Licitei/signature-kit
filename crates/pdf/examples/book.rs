@@ -2,6 +2,7 @@
     unused_crate_dependencies,
     reason = "the native benchmark exercises only the public PDF extraction API"
 )]
+use signature_kit_trace as _;
 
 use core::time::Duration;
 use signature_kit_pdf_core::book::{Phase, write_markdown};

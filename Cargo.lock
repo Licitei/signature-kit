@@ -140,11 +140,15 @@ version = "0.0.0"
 dependencies = [
  "signature-kit-font",
  "signature-kit-pdf-core",
+ "signature-kit-trace",
 ]
 
 [[package]]
 name = "signature-kit-crypto"
 version = "0.0.0"
+dependencies = [
+ "signature-kit-trace",
+]
 
 [[package]]
 name = "signature-kit-csv"
@@ -170,11 +174,15 @@ name = "signature-kit-flate"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "signature-kit-trace",
 ]
 
 [[package]]
 name = "signature-kit-font"
 version = "0.0.0"
+dependencies = [
+ "signature-kit-trace",
+]
 
 [[package]]
 name = "signature-kit-pdf-core"
@@ -184,6 +192,7 @@ dependencies = [
  "signature-kit-crypto",
  "signature-kit-flate",
  "signature-kit-font",
+ "signature-kit-trace",
 ]
 
 [[package]]
@@ -196,6 +205,10 @@ dependencies = [
 
 [[package]]
 name = "signature-kit-rtf"
+version = "0.0.0"
+
+[[package]]
+name = "signature-kit-trace"
 version = "0.0.0"
 
 [[package]]
@@ -218,6 +231,7 @@ dependencies = [
  "signature-kit-pdf-core",
  "signature-kit-pkcs12",
  "signature-kit-rtf",
+ "signature-kit-trace",
  "signature-kit-x509",
  "signature-kit-xlsx",
  "signature-kit-xml",
@@ -253,6 +267,7 @@ name = "signature-kit-zip"
 version = "0.0.0"
 dependencies = [
  "signature-kit-flate",
+ "signature-kit-trace",
 ]
 
 [[package]]

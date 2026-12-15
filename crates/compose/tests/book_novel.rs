@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use signature_kit_font as _;
+use signature_kit_trace as _;
 #[cfg(not(feature = "typography"))]
 use {signature_kit_compose as _, signature_kit_pdf_core as _};
 

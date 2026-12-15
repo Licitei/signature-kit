@@ -9,6 +9,7 @@ use crate::write::{
 };
 use core::str;
 use signature_kit_flate::FlateErrorKind;
+use signature_kit_trace::{self as trace, Counter, Span};
 
 const MAX_EOCD_COMMENT_LEN: usize = 0xFFFF;
 const FLAG_ENCRYPTED: u16 = 0x0001;
@@ -318,10 +319,13 @@ impl<'data> ZipArchive<'data> {
     }
 
     pub fn open(data: &'data [u8], limits: ZipLimits) -> ZipResult<Self> {
+        let trace = trace::span(Span::ZipRead);
+        trace.count(Counter::Bytes, data.len());
         let eocd = locate_and_parse_eocd(data)?;
         let entry_count = usize::try_from(eocd.entries_total).map_err(|_overflow| {
             ZipError::new(ZipErrorCode::LimitExceeded, "archive limit exceeded")
         })?;
+        trace.count(Counter::Entries, entry_count);
         if entry_count > limits.max_entries {
             return Err(ZipError::new(
                 ZipErrorCode::LimitExceeded,

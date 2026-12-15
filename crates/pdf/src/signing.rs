@@ -1,6 +1,7 @@
 use alloc::rc::Rc;
 use core::fmt::Write as _;
 use core::mem::take;
+use signature_kit_trace::{self as trace, Counter, Span};
 use std::collections::{HashMap, HashSet};
 
 use super::form_import::{badge_form, import_form};
@@ -2013,6 +2014,8 @@ fn prepare_update(
     request: &Request<'_>,
     limits: &Limits,
 ) -> Outcome<PreparedUpdate> {
+    let trace = trace::span(Span::PdfSignaturePrepare);
+    trace.count(Counter::Bytes, revision.bytes().len());
     let pdf = revision.bytes();
     let document = appendable_revision(revision, limits)?;
     let (certification, permission) = doc_mdp(&document)?;
