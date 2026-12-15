@@ -150,9 +150,12 @@ const copy = {
     untrustedChain: "não confiável",
     weak: "fraco",
     ok: "adequados",
+    algorithmsUnknown: "Não foi possível identificar os algoritmos",
+    unsupportedAlgorithm: "algoritmo não suportado",
     noTimestamp: "ausente",
     timestamp: { valid: "válido", invalid: "inválido", untrusted: "não confiável" },
     noSignatures: "Nenhuma assinatura encontrada.",
+    encrypted: "Desbloqueie o PDF com a senha para conferir as assinaturas.",
     signatures: (count: number) =>
       count === 1 ? "1 assinatura analisada." : `${count} assinaturas analisadas.`,
     event: {
@@ -233,9 +236,12 @@ const copy = {
     untrustedChain: "untrusted",
     weak: "weak",
     ok: "adequate",
+    algorithmsUnknown: "The algorithms could not be identified",
+    unsupportedAlgorithm: "unsupported algorithm",
     noTimestamp: "absent",
     timestamp: { valid: "valid", invalid: "invalid", untrusted: "untrusted" },
     noSignatures: "No signature found.",
+    encrypted: "Unlock the PDF with its password to check the signatures.",
     signatures: (count: number) =>
       count === 1 ? "1 signature checked." : `${count} signatures checked.`,
     event: {
@@ -301,6 +307,41 @@ const revocationText = (revocation: ValidationRevocation, locale: ValidationLoca
   return `${base}${source}`;
 };
 
+const digestName = (digest: string) => {
+  const bits = /^sha-?(\d+)$/iu.exec(digest)?.[1];
+  return bits === undefined ? digest.toUpperCase() : `SHA-${bits}`;
+};
+
+const signatureName = (algorithms: SignatureValidation["algorithms"], locale: ValidationLocale) =>
+  Match.value(algorithms.signature).pipe(
+    Match.when("rsaPkcs1", () => "RSA PKCS#1 v1.5"),
+    Match.when("rsaPss", () => "RSA-PSS"),
+    Match.when("ecdsa", () =>
+      algorithms.curve === undefined ? "ECDSA" : `ECDSA ${algorithms.curve}`,
+    ),
+    Match.when("unsupported", () => copy[locale].unsupportedAlgorithm),
+    Match.orElse((other) => other),
+  );
+
+const algorithmText = (signature: SignatureValidation, locale: ValidationLocale) => {
+  const text = copy[locale];
+  const { algorithms } = signature;
+  const identified =
+    (algorithms.digest !== undefined || algorithms.signature !== undefined) &&
+    !signature.issues.some(({ code }) => code === "signatureDataMalformed");
+  if (!identified) return text.algorithmsUnknown;
+  return [
+    algorithms.digest === undefined ? undefined : digestName(algorithms.digest),
+    signatureName(algorithms, locale),
+    algorithms.keyBits === undefined ? undefined : `${algorithms.keyBits} bits`,
+    algorithms.weak ? text.weak : text.ok,
+  ]
+    .filter((part) => part !== undefined)
+    .join(" · ");
+};
+
+const generatedFieldName = /^signature-/u;
+
 const legalText = (level: LegalLevel, locale: ValidationLocale) =>
   `${copy[locale].legal[level]}${copy[locale].lawSuffix}`;
 
@@ -358,20 +399,8 @@ export const summarizeSignature = (
       label: text.labels.ltv,
       value: `${signature.ltv.level ?? "—"} · ${signature.ltv.selfContained ? text.ltvYes : text.ltvNo}`,
     },
-    {
-      label: text.labels.algorithms,
-      value: [
-        signature.algorithms.digest?.toUpperCase(),
-        signature.algorithms.signature,
-        signature.algorithms.keyBits === undefined
-          ? undefined
-          : `${signature.algorithms.keyBits} bits`,
-        signature.algorithms.weak ? text.weak : text.ok,
-      ]
-        .filter((part) => part !== undefined)
-        .join(" · "),
-    },
-    ...(signature.fieldName === undefined
+    { label: text.labels.algorithms, value: algorithmText(signature, options.locale) },
+    ...(signature.fieldName === undefined || generatedFieldName.test(signature.fieldName)
       ? []
       : [{ label: text.labels.field, value: signature.fieldName }]),
   ];
@@ -416,7 +445,11 @@ export const summarizeReport = (
     tone: statusTone(report.verdict.status),
     statusLabel: text.documentStatus[report.verdict.status],
     headline: validationMessages[options.locale][report.verdict.reason],
-    detail: signed === 0 ? text.noSignatures : text.signatures(signed),
+    detail: report.issues.some(({ code }) => code === "encryptedDocument")
+      ? text.encrypted
+      : signed === 0
+        ? text.noSignatures
+        : text.signatures(signed),
     signatureCount: signed,
     validatedAt: formatTime(report.validatedAt, options),
     sha256: report.document.sha256,

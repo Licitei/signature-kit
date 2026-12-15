@@ -198,6 +198,26 @@ export const DocumentHeader = <M>(h: H<M>, props: DocumentHeaderProps) => {
 export const SignatureBlock = <M>(h: H<M>, props: SignatureBlockProps) =>
   h.fragment.nodes([SignatureBlockNode(props)]);
 
+const FRAGMENT_LENGTH = 480;
+
+export const descriptionFragments = (text: string): ReadonlyArray<string> =>
+  text
+    .split(/(\s+)/u)
+    .flatMap((token) =>
+      Array.from({ length: Math.max(1, Math.ceil(token.length / FRAGMENT_LENGTH)) }, (_, index) =>
+        token.slice(index * FRAGMENT_LENGTH, (index + 1) * FRAGMENT_LENGTH),
+      ),
+    )
+    .reduce<Array<string>>((parts, token) => {
+      const current = parts.at(-1);
+      if (current === undefined || current.length + token.length > FRAGMENT_LENGTH)
+        parts.push(token.trimStart());
+      else parts[parts.length - 1] = current + token;
+      return parts;
+    }, [])
+    .map((part) => part.trimEnd())
+    .filter((part, index, parts) => part !== "" || parts.length === 1);
+
 export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
   const money = new Intl.NumberFormat(props.locale ?? "pt-BR", {
     style: "currency",
@@ -285,44 +305,49 @@ export const ProposalItems = <M>(h: H<M>, props: ProposalItemsProps) => {
             ),
           ),
       ),
-      ...props.items.map((item, row) => {
+      ...props.items.flatMap((item, row) => {
         const { unit, total } = lineAmounts(item, digits);
-        const entry = h.row
-          .style({
-            gap: 8,
-            padding: [5, 0, 5, 0],
-            borderBottomWidth: 0.5,
-            borderColor: "line",
-            keepTogether: true,
-          })
-          .children(
-            h.text
-              .style({ fontSize: 9, ...cell(34, false) })
-              .children(item.code ?? String(row + 1)),
-            h.view
-              .style(cell(undefined, false))
-              .children(
-                h.text.style({ fontSize: 9, color: "ink" }).children(item.description),
-                item.detail === undefined || item.detail.length === 0
-                  ? undefined
-                  : h.text
-                      .style({ fontSize: 8, color: "muted", lineHeight: 1.35 })
-                      .children(item.detail),
-              ),
-            h.text.style({ fontSize: 9, ...cell(34, false) }).children(item.unit ?? ""),
-            h.text
-              .style({ fontSize: 9, ...cell(44, true) })
-              .children(amount.format(proposalQuantity(item.quantity))),
-            h.text
-              .style({ fontSize: 9, ...cell(74, true) })
-              .children(money.format(Number(unit) / scale)),
-            h.text
-              .style({ fontSize: 9, fontWeight: 600, ...cell(80, true) })
-              .children(money.format(Number(total) / scale)),
-          );
-        return row === props.items.length - 1
-          ? h.view.style({ keepTogether: true }).children(entry, summary)
-          : entry;
+        const parts = descriptionFragments(item.description);
+        return parts.map((part, index) => {
+          const last = index === parts.length - 1;
+          const entry = h.row
+            .style({
+              gap: 8,
+              padding: [index === 0 ? 5 : 0, 0, last ? 5 : 0, 0],
+              ...(last ? { borderBottomWidth: 0.5, borderColor: "line" } : {}),
+              keepTogether: true,
+            })
+            .children(
+              h.text
+                .style({ fontSize: 9, ...cell(34, false) })
+                .children(index === 0 ? (item.code ?? String(row + 1)) : ""),
+              h.view
+                .style(cell(undefined, false))
+                .children(
+                  h.text.style({ fontSize: 9, color: "ink" }).children(part),
+                  !last || item.detail === undefined || item.detail.length === 0
+                    ? undefined
+                    : h.text
+                        .style({ fontSize: 8, color: "muted", lineHeight: 1.35 })
+                        .children(item.detail),
+                ),
+              h.text
+                .style({ fontSize: 9, ...cell(34, false) })
+                .children(last ? (item.unit ?? "") : ""),
+              h.text
+                .style({ fontSize: 9, ...cell(44, true) })
+                .children(last ? amount.format(proposalQuantity(item.quantity)) : ""),
+              h.text
+                .style({ fontSize: 9, ...cell(74, true) })
+                .children(last ? money.format(Number(unit) / scale) : ""),
+              h.text
+                .style({ fontSize: 9, fontWeight: 600, ...cell(80, true) })
+                .children(last ? money.format(Number(total) / scale) : ""),
+            );
+          return last && row === props.items.length - 1
+            ? h.view.style({ keepTogether: true }).children(entry, summary)
+            : entry;
+        });
       }),
     ),
     props.items.length === 0 ? summary : undefined,

@@ -84,11 +84,15 @@ const textField = (session: A1SessionInfo, text: string, fallback = false): PdfP
 });
 
 describe("signature text placement", () => {
-  it("shifts partially off-page stamps, accepts exact fits and rejects excessive heights", () => {
+  it("flips to the opposite side instead of covering the anchor text", () => {
     const box: readonly [number, number, number, number] = [0, 0, 300, 200];
     const page = { pageIndex: 0, rotate: 0, cropBox: box, mediaBox: box };
-    const anchor: readonly [number, number, number, number] = [20, 40, 100, 55];
-    const place = (position: "left" | "right" | "over", width: number, height: number) =>
+    const place = (
+      anchor: readonly [number, number, number, number],
+      position: "left" | "right" | "above" | "below" | "over",
+      width: number,
+      height: number,
+    ) =>
       positionTextStamp(page, anchor, {
         kind: "text",
         name: "Approval",
@@ -96,10 +100,18 @@ describe("signature text placement", () => {
         position,
         size: { width, height },
       });
-    expect(place("left", 240, 82)).toEqual([0, 78, 240, 160]);
-    expect(place("right", 240, 82)).toEqual([60, 78, 300, 160]);
-    expect(place("over", 300, 200)).toEqual(box);
-    expect(place("over", 240, 201)).toBeUndefined();
+    const left: readonly [number, number, number, number] = [20, 40, 100, 55];
+    const right: readonly [number, number, number, number] = [200, 40, 280, 55];
+    expect(place(left, "right", 180, 82)).toEqual([100, 78, 280, 160]);
+    expect(place(left, "left", 180, 82)).toEqual([100, 78, 280, 160]);
+    expect(place(right, "right", 150, 40)).toEqual([50, 120, 200, 160]);
+    expect(place(left, "left", 240, 82)).toBeUndefined();
+    expect(place(left, "right", 240, 82)).toBeUndefined();
+    expect(place([20, 5, 100, 20], "above", 120, 30)).toEqual([20, 150, 140, 180]);
+    expect(place([20, 180, 100, 195], "below", 120, 30)).toEqual([20, 20, 140, 50]);
+    expect(place([20, 80, 100, 120], "below", 120, 150)).toBeUndefined();
+    expect(place(left, "over", 300, 200)).toEqual(box);
+    expect(place(left, "over", 240, 201)).toBeUndefined();
   });
 
   it.effect(
@@ -132,6 +144,72 @@ describe("signature text placement", () => {
           else expect(bottom).toBeGreaterThan(300 - top);
           yield* pdf.release(preparation.preparationId);
         }
+      }).pipe(Effect.provide(layer)),
+    15_000,
+  );
+
+  it.effect(
+    "rejects created fields outside the page crop box and keeps invisible fields",
+    () =>
+      Effect.gen(function* () {
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const session = yield* openSession;
+        const source = yield* documents.open(
+          yield* compose(Document(Page([Text("Anchor")], { size: [300, 300] }))),
+        );
+        const create = (rect: readonly [number, number, number, number]) =>
+          pdf.prepare(source, {
+            session,
+            field: { kind: "create", name: "Outside", page: 0, rect },
+            appearance: { kind: "visible" },
+            policy: "cades",
+          });
+        for (const rect of [
+          [400, 400, 520, 440],
+          [-200, 20, -80, 60],
+          [250, 20, 370, 60],
+        ] satisfies ReadonlyArray<readonly [number, number, number, number]>) {
+          expect((yield* Effect.flip(create(rect))).code).toBe("placementRectOutsidePage");
+        }
+        const inside = yield* create([20, 20, 140, 60]);
+        expect(inside.widget).toMatchObject({ kind: "visible", rect: [20, 20, 140, 60] });
+        yield* pdf.release(inside.preparationId);
+        const invisible = yield* pdf.prepare(source, {
+          session,
+          field: { kind: "create", name: "Hidden", page: 0, rect: [0, 0, 0, 0] },
+          appearance: { kind: "none" },
+          policy: "cades",
+        });
+        expect(invisible.widget.kind).toBe("invisible");
+        yield* pdf.release(invisible.preparationId);
+      }).pipe(Effect.provide(layer)),
+    15_000,
+  );
+
+  it.effect(
+    "prints the visible signing date in Brasília time",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2027-01-01T00:41:00Z"));
+        const documents = yield* Documents;
+        const pdf = yield* PdfSignatures;
+        const session = yield* openSession;
+        const source = yield* documents.open(
+          yield* compose(Document(Page([Text("Anchor")], { size: [400, 300] }))),
+        );
+        const preparation = yield* pdf.prepare(source, {
+          session,
+          field: { kind: "create", name: "Visible", page: 0, rect: [20, 20, 380, 90] },
+          appearance: { kind: "visible" },
+          policy: "cades",
+        });
+        const preview = yield* documents.export(preparation.previewRevision.handle);
+        const text = new TextDecoder("latin1").decode(preview.subarray(source.byteLength));
+        expect(text).toContain("31/12/2026, 21:41");
+        expect(text).toContain("UTC-03:00");
+        expect(text).not.toContain("2027-01-01");
+        yield* pdf.release(preparation.preparationId);
       }).pipe(Effect.provide(layer)),
     15_000,
   );

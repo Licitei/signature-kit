@@ -36,7 +36,7 @@ import type {
 import { ComposeRuntime } from "./composition/runtime.js";
 import { makeSignatureBadge } from "./signature-badge.js";
 export { makeSignatureBadge } from "./signature-badge.js";
-import { signatoryMatches, signerFacts, stampTextIssue } from "./stamp-facts.js";
+import { signatoryMatches, signerFacts, stampTextIssue, stampTime } from "./stamp-facts.js";
 import type { StampFacts } from "./stamp-facts.js";
 import {
   padesPolicy,
@@ -425,7 +425,7 @@ export const pdfSignaturesLayer = Layer.effect(
                     defaultLines: [
                       profile.subjectName,
                       holderLabel[profile.holderKind],
-                      now.toISOString().slice(0, 10),
+                      stampTime(now),
                     ],
                     date: "D:" + now.toISOString().slice(0, 19).replace(/[-:T]/g, "") + "Z",
                     ...(options.appearance.kind === "badge" ? { profile, signedAt: now } : {}),

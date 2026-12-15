@@ -45,12 +45,12 @@ const unionVisible = (quads: ReadonlyArray<PdfCoreBox>, page: PdfCoreFindTextPag
   );
 };
 
-const clampVisible = (
+const clampVisibleRect = (
   page: PdfCoreFindTextPage,
   size: PdfSignaturePlacementSize,
   x: number,
   y: number,
-): PdfCoreBox | undefined => {
+): VisibleRect | undefined => {
   const { width, height } = pageSize(page);
   if (
     size.width > width ||
@@ -63,7 +63,59 @@ const clampVisible = (
     return undefined;
   const left = Math.max(0, Math.min(width - size.width, x));
   const top = Math.max(0, Math.min(height - size.height, y));
-  return fromVisible(page, [left, top, left + size.width, top + size.height]);
+  return visibleRect(left, top, left + size.width, top + size.height);
+};
+
+const clampVisible = (
+  page: PdfCoreFindTextPage,
+  size: PdfSignaturePlacementSize,
+  x: number,
+  y: number,
+): PdfCoreBox | undefined => {
+  const rect = clampVisibleRect(page, size, x, y);
+  return rect === undefined ? undefined : fromVisible(page, rect);
+};
+
+type Point = readonly [number, number];
+
+type TextSide = Exclude<PdfSignatureTextPlacement["position"], "over">;
+
+const oppositeSide = (side: TextSide): TextSide =>
+  Match.value(side).pipe(
+    Match.when("right", (): TextSide => "left"),
+    Match.when("left", (): TextSide => "right"),
+    Match.when("above", (): TextSide => "below"),
+    Match.when("below", (): TextSide => "above"),
+    Match.exhaustive,
+  );
+
+const sideStamp = (
+  page: PdfCoreFindTextPage,
+  box: VisibleRect,
+  spec: PdfSignatureTextPlacement,
+  side: TextSide,
+): PdfCoreBox | undefined => {
+  const [offsetX, offsetY] = spec.offset ?? [0, 0];
+  const { size } = spec;
+  const { width, height } = pageSize(page);
+  const [x, y] = Match.value(side).pipe(
+    Match.when("right", (): Point => [box[2] + offsetX, box[1] + offsetY]),
+    Match.when("left", (): Point => [box[0] - offsetX - size.width, box[1] + offsetY]),
+    Match.when("below", (): Point => [box[0] + offsetX, box[3] + offsetY]),
+    Match.when("above", (): Point => [box[0] + offsetX, box[1] - offsetY - size.height]),
+    Match.exhaustive,
+  );
+  const horizontal = side === "right" || side === "left";
+  const fitsMainAxis = horizontal
+    ? x >= 0 && x + size.width <= width
+    : y >= 0 && y + size.height <= height;
+  if (!fitsMainAxis) return undefined;
+  const rect = clampVisibleRect(page, size, x, y);
+  if (rect === undefined) return undefined;
+  const covers =
+    Math.min(rect[2], box[2]) - Math.max(rect[0], box[0]) > 0 &&
+    Math.min(rect[3], box[3]) - Math.max(rect[1], box[1]) > 0;
+  return covers ? undefined : fromVisible(page, rect);
 };
 
 export const positionTextStamp = (
@@ -72,24 +124,9 @@ export const positionTextStamp = (
   spec: PdfSignatureTextPlacement,
 ): PdfCoreBox | undefined => {
   const [offsetX, offsetY] = spec.offset ?? [0, 0];
-  const { size } = spec;
-  const x = box[0] + offsetX;
-  const y = box[1] + offsetY;
-  const above = box[1] - offsetY - size.height;
-  const below = box[3] + offsetY;
-  const fits = (top: number) => top >= 0 && top + size.height <= pageSize(page).height;
-  return Match.value(spec.position).pipe(
-    Match.when("below", () =>
-      clampVisible(page, size, x, !fits(below) && fits(above) ? above : below),
-    ),
-    Match.when("above", () =>
-      clampVisible(page, size, x, !fits(above) && fits(below) ? below : above),
-    ),
-    Match.when("right", () => clampVisible(page, size, box[2] + offsetX, y)),
-    Match.when("left", () => clampVisible(page, size, box[0] - offsetX - size.width, y)),
-    Match.when("over", () => clampVisible(page, size, x, y)),
-    Match.exhaustive,
-  );
+  const { position } = spec;
+  if (position === "over") return clampVisible(page, spec.size, box[0] + offsetX, box[1] + offsetY);
+  return sideStamp(page, box, spec, position) ?? sideStamp(page, box, spec, oppositeSide(position));
 };
 
 export const preferredSignatureField = (
@@ -127,7 +164,19 @@ export const resolveSignaturePlacement = (
 ): Effect.Effect<PdfCorePrepareSignatureRequest["field"], LocalError> =>
   Match.value(field).pipe(
     Match.when({ kind: "existing" }, (value) => Effect.succeed(value)),
-    Match.when({ kind: "create" }, (value) => Effect.succeed(value)),
+    Match.when({ kind: "create" }, (value) =>
+      Effect.gen(function* () {
+        const [x0, y0, x1, y1] = value.rect;
+        if (x0 === x1 || y0 === y1) return value;
+        const info = (yield* source.inspection).pages[value.page];
+        if (info === undefined) return yield* new LocalError({ code: "invalidPageIndex" });
+        yield* signatureFieldsFor(
+          [{ ...info, pageIndex: value.page }],
+          [{ name: value.name, placement: { page: value.page, rect: value.rect } }],
+        );
+        return value;
+      }),
+    ),
     Match.when({ kind: "visibleRect" }, (spec) =>
       Effect.gen(function* () {
         const { pageIndex, x, y, width, height } = spec;

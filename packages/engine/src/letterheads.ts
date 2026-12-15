@@ -38,6 +38,7 @@ export const BrandLogo = Schema.Struct({
   height: Schema.optional(Pixels),
   maxWidth: Schema.optional(LogoBox),
   maxHeight: Schema.optional(LogoBox),
+  scale: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0.1, maximum: 1 }))),
 }).check(
   Schema.makeFilter(
     (logo) =>
@@ -155,8 +156,9 @@ const logoSize = (logo: BrandLogo) =>
     : readImageDimensions(logo.bytes);
 
 export const fitLogo = (logo: BrandLogo, maxWidth: number, maxHeight: number) => {
-  const boxWidth = Math.min(maxWidth, logo.maxWidth ?? maxWidth);
-  const boxHeight = Math.min(maxHeight, logo.maxHeight ?? maxHeight);
+  const scale = logo.scale ?? 1;
+  const boxWidth = Math.min(maxWidth * scale, logo.maxWidth ?? maxWidth);
+  const boxHeight = Math.min(maxHeight * scale, logo.maxHeight ?? maxHeight);
   const size = logoSize(logo);
   if (size === undefined) return { width: boxWidth, height: boxHeight };
   const width = Math.min(boxWidth, (boxHeight * size.width) / size.height);

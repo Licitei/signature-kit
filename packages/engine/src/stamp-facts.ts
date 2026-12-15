@@ -106,6 +106,7 @@ export const signerFacts = (identity: SignerIdentity, signedAt: Date): StampFact
 export const previewFacts = (
   declared: DeclaredSignatory & { readonly organization?: string | undefined },
   signedAt: Date,
+  level: StampLevel = "electronic",
 ): StampFacts => {
   const document = maskDocument(declared.document ?? "");
   return {
@@ -113,7 +114,7 @@ export const previewFacts = (
     ...(document === undefined ? {} : { document }),
     ...(declared.organization === undefined ? {} : { organization: declared.organization }),
     issuer: "",
-    level: "icpBrasil",
+    level,
     signedAt,
   };
 };

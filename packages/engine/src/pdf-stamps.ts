@@ -27,7 +27,7 @@ import {
   stampText,
   stampType,
 } from "./stamp-facts.js";
-import type { DeclaredSignatory, StampFacts, StampTimeZone } from "./stamp-facts.js";
+import type { DeclaredSignatory, StampFacts, StampLevel, StampTimeZone } from "./stamp-facts.js";
 import { PdfCore } from "./wasm/pdf-signing-core.js";
 import {
   handwritingPath,
@@ -87,9 +87,36 @@ const DROP: ReadonlyArray<StampLine["field"]> = [
   "document",
 ];
 const LEGIBLE = 1.07;
+export const MIN_STAMP_FONT_SIZE = 4;
 
 const textHeight = (lines: ReadonlyArray<StampLine>, gap: number) =>
   lines.reduce((sum, line) => sum + line.size * LEADING, 0) + gap * Math.max(0, lines.length - 1);
+
+const lineAdvance = (line: StampLine) =>
+  line.field !== "name" && line.field !== "role"
+    ? 0.56
+    : line.text === line.text.toUpperCase()
+      ? 0.76
+      : 0.6;
+
+const lineInset = (pill: boolean, line: StampLine) => (pill && line.field === "time" ? 4 : 0);
+
+const lineFont = (line: StampLine, scale: number, width: number, inset: number) =>
+  Math.max(
+    MIN_STAMP_FONT_SIZE,
+    Math.min(
+      line.size * scale,
+      (width - 2 * inset) / (Math.max(line.text.length, 1) * lineAdvance(line)),
+    ),
+  );
+
+const lineRows = (line: StampLine, fontSize: number, width: number, inset: number) =>
+  Math.max(
+    1,
+    Math.ceil(
+      (line.text.length * lineAdvance(line) * fontSize) / Math.max(width - 2 * inset, 1) - 1e-6,
+    ),
+  );
 
 const Lines = <M>(
   h: H<M>,
@@ -116,32 +143,39 @@ const Lines = <M>(
     first.text.length * first.size * 0.5 > width * 1.25 &&
     first.text.includes(" ");
   const available = height - (pill ? 2 : 0);
+  const measure = (lines: ReadonlyArray<StampLine>, scale: number) =>
+    lines.reduce((sum, line) => {
+      const inset = lineInset(pill, line);
+      const fontSize = lineFont(line, scale, width, inset);
+      return sum + lineRows(line, fontSize, width, inset) * fontSize * LEADING;
+    }, 0) +
+    gap * scale * Math.max(0, lines.length - 1);
   const shown = DROP.reduce<ReadonlyArray<StampLine>>(
     (kept, field) =>
-      textHeight(kept, gap) * LEGIBLE <= height ||
+      (textHeight(kept, gap) * LEGIBLE <= height && measure(kept, 1) <= available) ||
       (field === "document" && config.layout === "vertical")
         ? kept
         : kept.filter((line) => line.field !== field),
     wraps ? [...splitName(first.text).map((text) => ({ ...first, text })), ...rest] : entries,
   );
-  const scale = Math.max(0.2, Math.min(1.3, available / Math.max(textHeight(shown, gap), 1)));
+  const fitted = Math.max(0.2, Math.min(1.3, available / Math.max(textHeight(shown, gap), 1)));
+  const scale = Array.from({ length: 24 }, (_, step) => fitted * 0.92 ** step).find(
+    (candidate) => measure(shown, candidate) <= available,
+  );
+  const used = scale ?? fitted * 0.92 ** 23;
   return h.view
     .style({
-      gap: gap * scale,
+      gap: gap * used,
       width,
-      height,
+      height: scale === undefined ? Math.max(height, measure(shown, used)) : height,
       justify: "center",
       ...(config.art === undefined ? {} : { background: colors.paper }),
     })
     .children(
       ...shown.map((line) => {
         const mono = line.field !== "name" && line.field !== "role";
-        const inset = pill && line.field === "time" ? 4 : 0;
-        const advance = mono ? 0.56 : line.text === line.text.toUpperCase() ? 0.76 : 0.6;
-        const fontSize = Math.min(
-          line.size * scale,
-          (width - 2 * inset) / (Math.max(line.text.length, 1) * advance),
-        );
+        const inset = lineInset(pill, line);
+        const fontSize = lineFont(line, used, width, inset);
         const text = h.text
           .style({
             family: mono ? "Plex Mono" : line.field === "role" ? "Plex Sans" : family,
@@ -683,6 +717,12 @@ export const StampFit = Schema.Literals(["strict", "shrink"]);
 export type StampFit = typeof StampFit.Type;
 
 const SHRINK = [1, 1.25, 1.6, 2, 2.6, 3.4];
+const contained = (rects: Float64Array, size: StampSize) =>
+  Array.from({ length: rects.length / 5 }, (_, item) => item * 5).every((at) => {
+    const x = ((rects[at] ?? 0) + (rects[at + 2] ?? 0)) / 2;
+    const y = ((rects[at + 1] ?? 0) + (rects[at + 3] ?? 0)) / 2;
+    return x >= 0 && y >= 0 && x <= size.width && y <= size.height;
+  });
 
 const sheet = (source: StampSource, props: StampProps) =>
   component({
@@ -730,7 +770,7 @@ export const composeStamp = Effect.fn("composeStamp")(function* (
   for (const scale of fit === "shrink" ? SHRINK : [1]) {
     const size = { width: width * scale, height: height * scale };
     const bytes = yield* composeView(sheet(view, { ...props, size }), {});
-    const { pages } = yield* core.inspect(bytes, { text: false, links: false }).pipe(
+    const { pages, text } = yield* core.inspect(bytes, { text: true, links: false }).pipe(
       Effect.mapError(
         ({ code }) =>
           new ComposeError({
@@ -739,7 +779,7 @@ export const composeStamp = Effect.fn("composeStamp")(function* (
           }),
       ),
     );
-    if (pages.length === 1) return bytes;
+    if (pages.length === 1 && text.every(({ rects }) => contained(rects, size))) return bytes;
   }
   return yield* new ComposeError({
     code: "invalidDocument",
@@ -872,8 +912,13 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
     if (appearance.kind !== "stampConfig" && !configured)
       return { ...rest, appearance, rubric: mark };
     const identity = yield* signatures.stampFacts(session);
+    if (appearance.kind === "stampConfig") {
+      const main = stampConfig(appearance.config);
+      if (main.layout === "rubric" || !main.fields.includes("name"))
+        return yield* new LocalError({ code: "stampNameMissing" });
+    }
     const report =
-      configured || field.kind === "existing" || field.kind === "auto"
+      configured || field.kind === "existing" || field.kind === "auto" || field.kind === "create"
         ? yield* signatures.fields(revision)
         : undefined;
     const existing =
@@ -897,9 +942,13 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
           ? signatorySize(report, existing)
           : field.kind === "visibleRect"
             ? field
-            : field.kind === "auto"
-              ? field.fallback.size
-              : stampSize(config);
+            : field.kind === "text"
+              ? field.size
+              : field.kind === "auto"
+                ? field.fallback.size
+                : field.kind === "create" && report !== undefined
+                  ? extent(report, field)
+                  : stampSize(config);
       if (size === undefined) return yield* new LocalError({ code: "fieldNotFound" });
       const pdf = yield* renderStamp({ config, data, size });
       resolved = { kind: "stamp", pdf, signedAt, timeZone };
@@ -936,10 +985,12 @@ export type SignaturePreview = {
   readonly rubric?: StampSource | undefined;
   readonly signedAt: Date;
   readonly issuer?: string | undefined;
+  readonly level?: StampLevel | undefined;
+  readonly pages?: number | undefined;
 };
 
 const previewData = (signatory: Signatory, preview: SignaturePreview): StampData => ({
-  ...previewFacts(signatory, preview.signedAt),
+  ...previewFacts(signatory, preview.signedAt, preview.level),
   ...(preview.issuer === undefined ? {} : { issuer: preview.issuer }),
   ...(signatory.role === undefined ? {} : { role: signatory.role }),
 });
@@ -1031,6 +1082,8 @@ export const SignaturePanel = <M>(h: H<M>, props: SignaturePanelProps) => {
         .style({
           justify: row.length === 1 ? "center" : "space-around",
           align: "start",
+          wrap: true,
+          gap: PANEL_GAP,
           keepTogether: true,
         })
         .children(...row.map((signatory) => SignatureCell(h, signatory, size, props.preview))),
@@ -1048,11 +1101,13 @@ export const RubricStrip = <M>(
     ...signatories.map((signatory) =>
       preview === undefined
         ? h.rubric.name(rubricFieldName(signatory.id)).style({ ...RUBRIC_SIZE, shrink: 0 })
-        : h.view.style({ ...RUBRIC_SIZE, shrink: 0 }).children(
-            stampView(preview.rubric ?? RubricMark())(h, {
-              data: previewData(signatory, preview),
-              size: RUBRIC_SIZE,
-            }),
-          ),
+        : preview.pages !== undefined && preview.pages <= 1
+          ? h.view.style({ ...RUBRIC_SIZE, shrink: 0 })
+          : h.view.style({ ...RUBRIC_SIZE, shrink: 0 }).children(
+              stampView(preview.rubric ?? RubricMark())(h, {
+                data: previewData(signatory, preview),
+                size: RUBRIC_SIZE,
+              }),
+            ),
     ),
   );

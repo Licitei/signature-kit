@@ -321,33 +321,37 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
   const url = config.verificationUrl ?? "https://validar.iti.gov.br";
   const role = config.role ?? data.role;
   const separate = config.fields.includes("organization");
-  const build = (field: StampField): ReadonlyArray<Omit<StampLine, "field">> =>
+  const organization = stampText(data.organization ?? "");
+  const organizationLines: ReadonlyArray<StampLine> =
+    organization === ""
+      ? []
+      : [{ field: "organization", text: organization, size: detail, color: colors.ink }];
+  const build = (field: StampField): ReadonlyArray<StampLine> =>
     Match.value(field).pipe(
       Match.when("name", () => [
         {
+          field,
           text: stampText(data.name),
           size: compact ? 7.6 : stampType.name,
           color: colors.ink,
           weight: 600,
         },
       ]),
-      Match.when("document", () => {
-        const text = [data.document, separate ? "" : stampText(data.organization ?? "")]
-          .filter(Boolean)
-          .join(" · ");
-        return text === "" ? [] : [{ text, size: detail, color: colors.ink }];
-      }),
-      Match.when("organization", () => {
-        const text = stampText(data.organization ?? "");
-        return text === "" ? [] : [{ text, size: detail, color: colors.ink }];
-      }),
+      Match.when("document", (): ReadonlyArray<StampLine> => [
+        ...(data.document === undefined || data.document === ""
+          ? []
+          : [{ field, text: data.document, size: detail, color: colors.ink }]),
+        ...(separate ? [] : organizationLines),
+      ]),
+      Match.when("organization", () => organizationLines),
       Match.when("role", () =>
         role === undefined || stampText(role) === ""
           ? []
-          : [{ text: stampText(role), size: detail, color: colors.accent, weight: 500 }],
+          : [{ field, text: stampText(role), size: detail, color: colors.accent, weight: 500 }],
       ),
       Match.when("time", () => [
         {
+          field,
           text: `Assinado em ${stampTime(data.signedAt, data.timeZone ?? config.timeZone)}`,
           size: detail,
           color: colors.ink,
@@ -356,18 +360,33 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
       Match.when("reason", () =>
         data.reason === undefined || stampText(data.reason) === ""
           ? []
-          : [{ text: `Motivo: ${stampText(data.reason)}`, size: detail, color: colors.muted }],
+          : [
+              {
+                field,
+                text: `Motivo: ${stampText(data.reason)}`,
+                size: detail,
+                color: colors.muted,
+              },
+            ],
       ),
       Match.when("location", () =>
         data.location === undefined || stampText(data.location) === ""
           ? []
-          : [{ text: `Local: ${stampText(data.location)}`, size: detail, color: colors.muted }],
+          : [
+              {
+                field,
+                text: `Local: ${stampText(data.location)}`,
+                size: detail,
+                color: colors.muted,
+              },
+            ],
       ),
       Match.when("issuer", () =>
         stampText(data.issuer) === ""
           ? []
           : [
               {
+                field,
                 text: `Certificado emitido por ${stampText(data.issuer)}`,
                 size: detail,
                 color: colors.muted,
@@ -376,6 +395,7 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
       ),
       Match.when("icpBrasil", () => [
         {
+          field,
           text:
             data.level === "icpBrasil"
               ? "ICP-Brasil · MP 2.200-2/2001 · Lei 14.063/2020"
@@ -386,6 +406,7 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
       ]),
       Match.when("verification", () => [
         {
+          field,
           text: `Verifique em ${url.replace(/^https:\/\//, "").replace(/\/$/, "")}`,
           size: detail,
           color: colors.accent,
@@ -394,7 +415,7 @@ export const stampLines = (config: StampConfig, data: StampData): readonly Stamp
       ]),
       Match.exhaustive,
     );
-  return config.fields.flatMap((field) => build(field).map((line) => ({ ...line, field })));
+  return config.fields.flatMap(build);
 };
 
 const simplify = (points: StampStroke, limit: number): StampStroke => {

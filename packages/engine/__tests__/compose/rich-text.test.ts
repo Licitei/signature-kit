@@ -149,6 +149,62 @@ describe("plain-text bullets", () => {
   );
 });
 
+describe("rich text tables", () => {
+  it.effect("keeps cells under their columns when earlier rows span several rows", () =>
+    Effect.gen(function* () {
+      const cell = (value: string, attrs: Record<string, unknown> = {}): RichTextNode => ({
+        type: "tableCell",
+        attrs,
+        content: [paragraph(text(value))],
+      });
+      const [table] = yield* richText({
+        type: "doc",
+        content: [
+          {
+            type: "table",
+            content: [
+              { type: "tableRow", content: [cell("A", { rowspan: 3 }), cell("B"), cell("C")] },
+              { type: "tableRow", content: [cell("D", { colspan: 2 })] },
+              { type: "tableRow", content: [cell("E"), cell("F", { rowspan: 2 })] },
+              { type: "tableRow", content: [cell("G"), cell("H")] },
+            ],
+          },
+        ],
+      });
+      if (table?.kind !== "table") return yield* Effect.die("Missing table.");
+      const columns = table.rows.map((row) =>
+        "children" in row
+          ? row.children.map((slot) => [
+              textOf(slot),
+              "style" in slot ? (slot.style?.grow ?? 1) : 1,
+            ])
+          : [],
+      );
+      expect(columns).toEqual([
+        [
+          ["A", 1],
+          ["B", 1],
+          ["C", 1],
+        ],
+        [
+          ["", 1],
+          ["D", 2],
+        ],
+        [
+          ["", 1],
+          ["E", 1],
+          ["F", 1],
+        ],
+        [
+          ["G", 1],
+          ["H", 1],
+          ["", 1],
+        ],
+      ]);
+    }),
+  );
+});
+
 describe("markdown image batches", () => {
   it("collects images from lists, tables, links and quotes in one resolver call", async () => {
     const source = [
