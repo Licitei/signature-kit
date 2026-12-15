@@ -1813,13 +1813,82 @@ impl Reachability<'_, '_> {
     }
 }
 
-#[derive(Debug)]
-pub struct DocumentRevisions<'data> {
+#[derive(Debug, Default)]
+struct RevisionCache {
     complete: OnceCell<Option<bool>>,
-    pdf: &'data [u8],
     structure: OnceCell<Result<Structure, Reason>>,
     trimmed: OnceCell<Outcome<Structure>>,
     verification: OnceCell<Report>,
+}
+
+#[derive(Debug)]
+struct ResidentBuffer {
+    base_length: usize,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub struct ResidentDocument {
+    buffer: Rc<ResidentBuffer>,
+    cache: Rc<RevisionCache>,
+    length: usize,
+}
+
+impl ResidentDocument {
+    #[must_use]
+    pub fn allocate(length: usize, spare: usize) -> Option<Self> {
+        let capacity = length.checked_add(spare)?;
+        if length == 0 || capacity > Limits::default().max_pdf_bytes {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(capacity).ok()?;
+        bytes.resize(capacity, 0);
+        Some(Self {
+            buffer: Rc::new(ResidentBuffer {
+                base_length: length,
+                bytes,
+            }),
+            length,
+            cache: Rc::default(),
+        })
+    }
+
+    pub fn buffer(&mut self) -> Option<&mut [u8]> {
+        if self.length != self.buffer.base_length {
+            return None;
+        }
+        let buffer = Rc::get_mut(&mut self.buffer)?;
+        self.cache = Rc::default();
+        Some(buffer.bytes.as_mut_slice())
+    }
+
+    #[must_use]
+    pub fn extended(&self, additional: usize) -> Option<Self> {
+        let length = self.length.checked_add(additional)?;
+        if self.length != self.buffer.base_length || length > self.buffer.bytes.len() {
+            return None;
+        }
+        Some(Self {
+            buffer: Rc::clone(&self.buffer),
+            cache: Rc::default(),
+            length,
+        })
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> DocumentRevisions<'_> {
+        DocumentRevisions {
+            pdf: self.buffer.bytes.get(..self.length).unwrap_or_default(),
+            cache: Rc::clone(&self.cache),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct DocumentRevisions<'data> {
+    cache: Rc<RevisionCache>,
+    pdf: &'data [u8],
 }
 
 impl<'data> DocumentRevisions<'data> {
@@ -1868,13 +1937,14 @@ impl<'data> DocumentRevisions<'data> {
     }
 
     pub(crate) fn complete(&self) -> bool {
-        self.complete
+        self.cache
+            .complete
             .get_or_init(|| complete_revision(self.pdf))
             .is_some()
     }
 
     pub(crate) fn index(&self) -> Outcome<RevisionIndex<'_>> {
-        let full = self.structure.get().map_or_else(
+        let full = self.cache.structure.get().map_or_else(
             || {
                 let (scan, revisions) = dictionary_scan(self.pdf)?;
                 self.structure(&scan, revisions.as_ref())
@@ -1890,7 +1960,8 @@ impl<'data> DocumentRevisions<'data> {
                 let Some(end) = final_eof_end(self.pdf).filter(|end| *end < self.pdf.len()) else {
                     return Err(original);
                 };
-                self.trimmed
+                self.cache
+                    .trimmed
                     .get_or_init(|| {
                         let prefix = self.pdf.get(..end).unwrap_or_default();
                         let (scan, revisions) = dictionary_scan(prefix).map_err(index_reason)?;
@@ -1911,18 +1982,19 @@ impl<'data> DocumentRevisions<'data> {
 
     #[must_use]
     #[inline]
-    pub const fn new(pdf: &'data [u8]) -> Self {
+    pub fn new(pdf: &'data [u8]) -> Self {
         Self {
             pdf,
-            complete: OnceCell::new(),
-            structure: OnceCell::new(),
-            trimmed: OnceCell::new(),
-            verification: OnceCell::new(),
+            cache: Rc::default(),
         }
     }
 
     pub(crate) fn single_revision(&self) -> bool {
-        *self.complete.get_or_init(|| complete_revision(self.pdf)) == Some(true)
+        *self
+            .cache
+            .complete
+            .get_or_init(|| complete_revision(self.pdf))
+            == Some(true)
     }
 
     fn structure(
@@ -1930,25 +2002,28 @@ impl<'data> DocumentRevisions<'data> {
         scan: &SignatureScan,
         revisions: Option<&RevisionNumbers>,
     ) -> Result<&Structure, Reason> {
-        self.structure
+        self.cache
+            .structure
             .get_or_init(|| scan_structure(self.pdf, scan, revisions))
             .as_ref()
             .map_err(|reason| *reason)
     }
 
     pub(crate) fn verification(&self) -> &Report {
-        self.verification.get_or_init(|| match verification(self) {
-            Ok((dictionaries, failure)) => Report {
-                dictionaries,
-                failure,
-                flags: ScanFlags::default(),
-            },
-            Err(reason) => Report {
-                dictionaries: Vec::new(),
-                failure: Some(reason),
-                flags: ScanFlags::default(),
-            },
-        })
+        self.cache
+            .verification
+            .get_or_init(|| match verification(self) {
+                Ok((dictionaries, failure)) => Report {
+                    dictionaries,
+                    failure,
+                    flags: ScanFlags::default(),
+                },
+                Err(reason) => Report {
+                    dictionaries: Vec::new(),
+                    failure: Some(reason),
+                    flags: ScanFlags::default(),
+                },
+            })
     }
 }
 

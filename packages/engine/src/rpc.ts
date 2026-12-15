@@ -1,3 +1,4 @@
+import { StampFactsSchema } from "./stamp-facts.js";
 import * as P from "./parser-schemas.js";
 import { ZipCreateEntry } from "./wasm/zip.js";
 import { Brand, CustomImageLetterhead, LetterheadDesign } from "./letterheads.js";
@@ -44,8 +45,11 @@ import {
   A1Profile,
   Count,
   Handle,
+  isDedicatedBuffer,
   LocalError,
   PageIndex,
+  PdfPrepareOptionsSchema,
+  WorkerPrepareOptionsSchema,
   RevisionRef,
   StampSelection,
   SigningRpcs,
@@ -98,6 +102,20 @@ export type { PlacementViewport, ViewerRect } from "./placement.js";
 
 const PdfRotation = Schema.Literals([0, 90, 180, 270]);
 const PixelSize = Schema.Int.check(Schema.isGreaterThan(0));
+
+export const PdfFindTextInputSchema = Schema.Struct({
+  handle: Handle,
+  query: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
+  caseInsensitive: Schema.optional(Schema.Boolean),
+  accentInsensitive: Schema.optional(Schema.Boolean),
+});
+export type PdfFindTextInput = typeof PdfFindTextInputSchema.Type;
+export const PdfSearchPage = Schema.Struct({
+  pageIndex: PageIndex,
+  pageCount: Count,
+  matches: Schema.Array(Schema.String),
+});
+export type PdfSearchPage = typeof PdfSearchPage.Type;
 
 export const PdfReadPageInputSchema = Schema.Struct({ handle: Handle, pageIndex: PageIndex });
 export type PdfReadPageInput = typeof PdfReadPageInputSchema.Type;
@@ -208,6 +226,7 @@ export const PdfRenderInputSchema = Schema.Struct({
   handle: Handle,
   pageIndex: PageIndex,
   scale: Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(64)),
+  priority: Schema.optional(Schema.Literals(["visible", "thumbnail"])),
   rotation: Schema.optional(PdfRotation),
 });
 export type PdfRenderInput = (typeof PdfRenderInputSchema)["Type"];
@@ -427,7 +446,7 @@ export const ToolsRpcs = RpcGroup.make(
     error: Schema.Union([LocalError, ValidationError]),
   }),
   Rpc.make("ParserParseCsv", {
-    payload: { bytes: Schema.Uint8Array, options: Schema.optional(P.CsvOptions) },
+    payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.CsvOptions) },
     success: P.CsvDocument,
     error: parserErrors,
   }),
@@ -440,7 +459,7 @@ export const ToolsRpcs = RpcGroup.make(
     error: parserErrors,
   }),
   Rpc.make("ParserParseXlsx", {
-    payload: { bytes: Schema.Uint8Array, options: Schema.optional(P.OfficeLimits) },
+    payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.OfficeLimits) },
     success: P.XlsxWorkbook,
     error: parserErrors,
   }),
@@ -450,28 +469,28 @@ export const ToolsRpcs = RpcGroup.make(
     error: parserErrors,
   }),
   Rpc.make("ParserParseDocx", {
-    payload: { bytes: Schema.Uint8Array, options: Schema.optional(P.OfficeLimits) },
+    payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.OfficeLimits) },
     success: P.DocxDocument,
     error: parserErrors,
   }),
   Rpc.make("ParserParseRtf", {
-    payload: { bytes: Schema.Uint8Array, options: Schema.optional(P.RtfLimits) },
+    payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.RtfLimits) },
     success: P.RtfDocument,
     error: parserErrors,
   }),
   Rpc.make("ParserScanXml", {
-    payload: { bytes: Schema.Uint8Array, options: Schema.optional(P.XmlLimits) },
+    payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.XmlLimits) },
     success: P.ScannedXml,
     error: parserErrors,
   }),
   Rpc.make("ParserZipList", {
-    payload: { bytes: Schema.Uint8Array, options: Schema.optional(ZipLimitsSchema) },
+    payload: { bytes: Transferable.Uint8Array, options: Schema.optional(ZipLimitsSchema) },
     success: Schema.Array(P.ZipEntryMetadata),
     error: parserErrors,
   }),
   Rpc.make("ParserZipReadEntry", {
     payload: {
-      bytes: Schema.Uint8Array,
+      bytes: Transferable.Uint8Array,
       name: Schema.String,
       options: Schema.optional(ZipLimitsSchema),
     },
@@ -479,17 +498,43 @@ export const ToolsRpcs = RpcGroup.make(
     error: parserErrors,
   }),
   Rpc.make("ParserZipCreate", {
-    payload: {
-      entries: Schema.Array(ZipCreateEntry),
+    payload: Schema.Struct({
+      entries: Transferable.schema(Schema.Array(ZipCreateEntry), (entries) => {
+        const buffers = new Set<ArrayBuffer>();
+        for (const entry of entries) {
+          const parts =
+            "parts" in entry ? entry.parts : typeof entry.data === "string" ? [] : [entry.data];
+          for (const part of parts) if (isDedicatedBuffer(part)) buffers.add(part.buffer);
+        }
+        return buffers;
+      }),
       options: Schema.optional(ZipCreateOptionsSchema),
-    },
+    }),
     success: Transferable.Uint8Array,
     error: parserErrors,
   }),
   Rpc.make("ParserExtractText", {
-    payload: { bytes: Schema.Uint8Array, options: Schema.optional(P.ExtractTextOptionsSchema) },
+    payload: {
+      bytes: Transferable.Uint8Array,
+      options: Schema.optional(P.ExtractTextOptionsSchema),
+    },
     success: P.ExtractedTextSchema,
     error: parserErrors,
+  }),
+  Rpc.make("PdfResolveStamp", {
+    payload: {
+      revision: RevisionRef,
+      options: WorkerPrepareOptionsSchema,
+      facts: StampFactsSchema,
+    },
+    success: PdfPrepareOptionsSchema,
+    error: LocalError,
+  }),
+  Rpc.make("PdfFindText", {
+    payload: PdfFindTextInputSchema,
+    stream: true,
+    success: PdfSearchPage,
+    error: LocalError,
   }),
   Rpc.make("PdfReadPage", {
     payload: PdfReadPageInputSchema,

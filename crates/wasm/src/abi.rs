@@ -3,16 +3,14 @@
     reason = "the C ABI boundary hands raw pointers across the WebAssembly import surface"
 )]
 
+use crate::slab::{DocumentHandle, Slab};
 use alloc::alloc::{alloc, dealloc, realloc};
 use core::alloc::Layout;
-#[cfg(feature = "tools")]
-use core::cell::Cell;
 use core::cell::RefCell;
 use core::mem;
 use core::ptr;
 use core::slice;
 use core::str::from_utf8;
-use std::collections::HashMap;
 
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::deflate::zlib_compress;
@@ -25,6 +23,8 @@ use signature_kit_pdf_core::diff::{
 use signature_kit_pdf_core::document;
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::document::{PageRequest, decrypt_pdf};
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::edit::signing::add_rubric_fields;
 use signature_kit_pdf_core::edit::signing::{
     FieldLock, PreparedUpdate, SignatureField, SignatureFields, Widget, add_document_timestamp_in,
     add_signature_fields_in, prepare_document_timestamp_in, prepare_signature_parts,
@@ -67,9 +67,13 @@ use signature_kit_pdf_core::redact::{PageRedaction, RedactionReport, RedactionRe
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::render::{self, RenderedPage};
 use signature_kit_pdf_core::revision::changes::{RevisionChanges, revision_changes_in};
-use signature_kit_pdf_core::revision::{Analysis, DocumentRevisions, Report, revision_complete};
+use signature_kit_pdf_core::revision::{
+    Analysis, DocumentRevisions, Report, ResidentDocument, revision_complete,
+};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::table::Table;
+#[cfg(feature = "tools")]
+use signature_kit_pdf_core::text_find::find_text_opened;
 use signature_kit_pdf_core::text_find::{FindOccurrence, FindTextOptions, TextSearch, find_text};
 #[cfg(feature = "tools")]
 use signature_kit_pdf_core::transform::{
@@ -225,7 +229,7 @@ const OPTIMIZE_FLAGS: u32 = OPTIMIZE_INVALIDATE_SIGNATURES
     | OPTIMIZE_REMOVE_JAVASCRIPT
     | OPTIMIZE_REMOVE_EMBEDDED_FILES;
 const FIND_TEXT_MAGIC: u32 = 0x5446_4450;
-const FIND_TEXT_VERSION: u32 = 2;
+const FIND_TEXT_VERSION: u32 = 3;
 const FIND_TEXT_HEADER_LEN: usize = 32;
 const FIND_TEXT_PAGE_RECORD_LEN: usize = 88;
 const FIND_TEXT_MATCH_HEADER_LEN: usize = 16;
@@ -240,7 +244,29 @@ const SPLIT_VERSION: u32 = 2;
 #[cfg(feature = "tools")]
 type MergeRequest<'data> = (Vec<&'data [u8]>, Vec<Option<Vec<u32>>>);
 
-type SigningRevisions = HashMap<(usize, usize), DocumentRevisions<'static>>;
+enum Resident {
+    #[cfg(feature = "tools")]
+    Lazy(Box<Lazy>),
+    Signing(ResidentDocument),
+}
+
+impl Resident {
+    #[cfg(feature = "tools")]
+    fn lazy(&mut self) -> Option<&mut Lazy> {
+        match self {
+            Self::Lazy(document) => Some(document),
+            Self::Signing(_) => None,
+        }
+    }
+
+    const fn signing(&mut self) -> Option<&mut ResidentDocument> {
+        match self {
+            Self::Signing(document) => Some(document),
+            #[cfg(feature = "tools")]
+            Self::Lazy(_) => None,
+        }
+    }
+}
 
 struct Writer {
     capacity: usize,
@@ -659,6 +685,7 @@ fn encode_find_text(search: &TextSearch) -> Outcome<Writer> {
     for found in &search.matches {
         matches_len = matches_len
             .checked_add(FIND_TEXT_MATCH_HEADER_LEN)
+            .and_then(|sum| sum.checked_add(found.text.len()))
             .and_then(|sum| sum.checked_add(found.quads.len().saturating_mul(32)))
             .and_then(|sum| sum.checked_add(ALIGNMENT))
             .ok_or_else(|| Failure::limit("text search result size overflow"))?;
@@ -690,11 +717,12 @@ fn encode_find_text(search: &TextSearch) -> Outcome<Writer> {
     for found in &search.matches {
         out.u32(found.page_index);
         out.u32(len32(found.quads.len())?);
-        out.u32(0);
+        out.u32(len32(found.text.len())?);
         out.u32(0);
         for quad in &found.quads {
             out.boxed(quad);
         }
+        out.bytes(found.text.as_bytes());
         out.align();
     }
     out.done()
@@ -902,40 +930,68 @@ unsafe fn view<'data, T>(data: *const T, len: usize) -> Outcome<&'data [T]> {
 }
 
 std::thread_local! {
-    static SIGNING_REVISIONS: RefCell<SigningRevisions> = RefCell::new(HashMap::new());
+    static DOCUMENTS: RefCell<Slab<Resident>> = const { RefCell::new(Slab::new()) };
 }
 
-fn with_revision<T>(pdf: &[u8], use_revision: impl FnOnce(&DocumentRevisions<'_>) -> T) -> T {
-    SIGNING_REVISIONS.with_borrow(|revisions| {
-        if let Some(revision) = revisions.get(&(pdf.as_ptr().addr(), pdf.len())) {
-            return use_revision(revision);
-        }
-        use_revision(&DocumentRevisions::new(pdf))
+fn with_revision<T>(
+    pdf: &[u8],
+    length: usize,
+    use_revision: impl FnOnce(&DocumentRevisions<'_>) -> Outcome<T>,
+) -> Outcome<T> {
+    if !pdf.is_empty() || length == 0 {
+        return use_revision(&DocumentRevisions::new(pdf));
+    }
+    DOCUMENTS.with_borrow_mut(|documents| {
+        let resident = documents
+            .get(len32(length)?)
+            .and_then(Resident::signing)
+            .ok_or_else(|| Failure::invalid("invalid signing handle"))?;
+        use_revision(&resident.revision())
     })
 }
 
-/// # Safety
-///
-/// `pdf_ptr` must be a base allocation from `pdf_core_alloc`. Its first `pdf_len` bytes
-/// must remain initialized and immutable until `pdf_core_uncache_signing_revision` removes this range.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn pdf_core_cache_signing_revision(
-    pdf_ptr: *const u8,
-    pdf_len: usize,
-) {
-    if !pdf_ptr.is_null() && pdf_len != 0 {
-        // SAFETY: the caller keeps this exact prefix immutable until it is removed from the cache.
-        let pdf = unsafe { slice::from_raw_parts(pdf_ptr, pdf_len) };
-        SIGNING_REVISIONS.with_borrow_mut(|revisions| {
-            drop(revisions.insert((pdf_ptr.addr(), pdf_len), DocumentRevisions::new(pdf)));
-        });
-    }
+pub(crate) extern "C" fn pdf_core_signing_open(length: usize, spare: usize) -> u32 {
+    ResidentDocument::allocate(length, spare)
+        .and_then(|document| {
+            DOCUMENTS.with_borrow_mut(|documents| documents.insert(Resident::Signing(document)))
+        })
+        .map_or(0, DocumentHandle::raw)
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn pdf_core_uncache_signing_revision(pdf_ptr: *const u8, pdf_len: usize) {
-    SIGNING_REVISIONS.with_borrow_mut(|revisions| {
-        drop(revisions.remove(&(pdf_ptr.addr(), pdf_len)));
+pub(crate) extern "C" fn pdf_core_signing_buffer(handle: u32) -> *mut u8 {
+    DOCUMENTS.with_borrow_mut(|documents| {
+        documents
+            .get(handle)
+            .and_then(Resident::signing)
+            .and_then(ResidentDocument::buffer)
+            .map_or(ptr::null_mut(), <[u8]>::as_mut_ptr)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn pdf_core_signing_extend(handle: u32, additional: usize) -> u32 {
+    DOCUMENTS.with_borrow_mut(|documents| {
+        let Some(extended) = documents
+            .get(handle)
+            .and_then(Resident::signing)
+            .and_then(|document| document.extended(additional))
+        else {
+            return 0;
+        };
+        documents
+            .insert(Resident::Signing(extended))
+            .map_or(0, DocumentHandle::raw)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn pdf_core_signing_close(handle: u32) {
+    DOCUMENTS.with_borrow_mut(|documents| {
+        if matches!(documents.get(handle), Some(Resident::Signing(_))) {
+            drop(documents.remove(handle));
+        }
     });
 }
 
@@ -955,13 +1011,6 @@ pub(crate) unsafe extern "C" fn pdf_core_free(data: *mut u8, len: usize) {
     if data.is_null() {
         return;
     }
-    SIGNING_REVISIONS.with_borrow_mut(|revisions| {
-        if !revisions.is_empty() {
-            let start = data.addr();
-            let end = start.saturating_add(len);
-            revisions.retain(|&(ptr, _), _| ptr < start || ptr >= end);
-        }
-    });
     if let Some(layout) = block_layout(len) {
         // SAFETY: `data` came from `alloc` with the same layout by the caller contract.
         unsafe { dealloc(data, layout) };
@@ -998,6 +1047,26 @@ pub(crate) unsafe extern "C" fn pdf_core_inspect(
     }))
 }
 
+fn search_options(
+    flags: u32,
+    query: &str,
+    occurrence: u32,
+    page_indexes: Option<Vec<u32>>,
+) -> FindTextOptions {
+    FindTextOptions {
+        accent_insensitive: flags & FIND_ACCENT_INSENSITIVE != 0,
+        case_insensitive: flags & FIND_CASE_INSENSITIVE != 0,
+        occurrence: match (flags >> FIND_OCCURRENCE_SHIFT) & 3 {
+            0 => FindOccurrence::First,
+            1 => FindOccurrence::Last,
+            2 => FindOccurrence::All,
+            _ => FindOccurrence::Index(occurrence),
+        },
+        page_indexes,
+        query: query.to_owned(),
+    }
+}
+
 /// # Safety
 ///
 /// `pdf_ptr`, `pages_ptr`, and `query_ptr` must satisfy [`view`] for their lengths until the call returns.
@@ -1020,23 +1089,13 @@ pub(crate) unsafe extern "C" fn pdf_core_find_text(
         let query_bytes = raw_query?;
         let query = from_utf8(query_bytes)
             .map_err(|_error| Failure::request("text search query must be UTF-8"))?;
-        let occurrence_mode = match (inner_request.flags >> FIND_OCCURRENCE_SHIFT) & 3 {
-            0 => FindOccurrence::First,
-            1 => FindOccurrence::Last,
-            2 => FindOccurrence::All,
-            _ => FindOccurrence::Index(occurrence),
-        };
-        let search = find_text(
-            inner_request.pdf,
-            &FindTextOptions {
-                accent_insensitive: inner_request.has(FIND_ACCENT_INSENSITIVE),
-                case_insensitive: inner_request.has(FIND_CASE_INSENSITIVE),
-                occurrence: occurrence_mode,
-                page_indexes: inner_request.pages.map(<[u32]>::to_vec),
-                query: query.to_owned(),
-            },
-            &text_limits(),
-        )?;
+        let options = search_options(
+            inner_request.flags,
+            query,
+            occurrence,
+            inner_request.pages.map(<[u32]>::to_vec),
+        );
+        let search = find_text(inner_request.pdf, &options, &text_limits())?;
         encode_find_text(&search)
     }))
 }
@@ -2271,9 +2330,8 @@ pub(crate) unsafe extern "C" fn pdf_core_prepare_signature(
     // SAFETY: forwarded from this function's contract.
     let request = unsafe { view(request_ptr, request_len) };
     finish(pdf.and_then(|bytes| {
-        let (update, sha256, sha512) = with_revision(bytes, |revision| {
-            prepare_signature_parts(revision, request?, &Limits::default())
-        })?;
+        let (update, sha256, sha512) =
+            prepare_signature_parts(&DocumentRevisions::new(bytes), request?, &Limits::default())?;
         encode_preparation(bytes, &update, &sha256, sha512.as_deref())
     }))
 }
@@ -2293,7 +2351,7 @@ pub(crate) unsafe extern "C" fn pdf_core_prepare_signature_update(
     // SAFETY: forwarded from this function's contract.
     let request = unsafe { view(request_ptr, request_len) };
     finish(pdf.and_then(|bytes| {
-        with_revision(bytes, |revision| {
+        with_revision(bytes, pdf_len, |revision| {
             encode_preparation_update(&prepare_signature_update_in(
                 revision,
                 request?,
@@ -2318,12 +2376,34 @@ pub(crate) unsafe extern "C" fn pdf_core_add_signature_fields(
     // SAFETY: forwarded from this function's contract.
     let request = unsafe { view(request_ptr, request_len) };
     finish(pdf.and_then(|bytes| {
-        with_revision(bytes, |revision| {
+        with_revision(bytes, pdf_len, |revision| {
             bytes_result(&add_signature_fields_in(
                 revision,
                 request?,
                 &Limits::default(),
             )?)
+        })
+    }))
+}
+
+#[cfg(feature = "tools")]
+/// # Safety
+///
+/// Both pointer and length pairs must satisfy the contract of `view`.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn pdf_core_add_rubric_fields(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    request_ptr: *const u8,
+    request_len: usize,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let pdf = unsafe { view(pdf_ptr, pdf_len) };
+    // SAFETY: forwarded from this function's contract.
+    let request = unsafe { view(request_ptr, request_len) };
+    finish(pdf.and_then(|bytes| {
+        with_revision(bytes, pdf_len, |revision| {
+            bytes_result(&add_rubric_fields(revision, request?, &Limits::default())?)
         })
     }))
 }
@@ -2339,7 +2419,7 @@ pub(crate) unsafe extern "C" fn pdf_core_signature_fields(
     // SAFETY: forwarded from this function's contract.
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     finish(pdf.and_then(|bytes| {
-        with_revision(bytes, |revision| {
+        with_revision(bytes, pdf_len, |revision| {
             encode_signature_fields(&signature_fields_in(revision, &Limits::default())?)
         })
     }))
@@ -2357,7 +2437,7 @@ pub(crate) unsafe extern "C" fn pdf_core_revision_changes(
     // SAFETY: forwarded from this function's contract.
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     finish(pdf.and_then(|bytes| {
-        with_revision(bytes, |revision| {
+        with_revision(bytes, pdf_len, |revision| {
             encode_revision_changes(&revision_changes_in(
                 revision,
                 from_revision_end,
@@ -2377,7 +2457,7 @@ pub(crate) unsafe extern "C" fn pdf_core_read_validation_data(
     // SAFETY: forwarded from the function's contract.
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     finish(pdf.and_then(|bytes| {
-        let evidence = with_revision(bytes, |revision| {
+        let evidence = with_revision(bytes, pdf_len, |revision| {
             read_validation_data_in(revision, &Limits::default())
         })?;
         let mut out = Writer::with_capacity(32);
@@ -2406,7 +2486,7 @@ pub(crate) unsafe extern "C" fn pdf_core_add_validation_data(
     let payload = unsafe { view(payload_ptr, payload_len) };
     finish(pdf.and_then(|bytes| {
         let data = payload?;
-        let appendix = with_revision(bytes, |revision| {
+        let appendix = with_revision(bytes, pdf_len, |revision| {
             add_validation_data_in(revision, data, &Limits::default())
         })?;
         bytes_result(&appendix)
@@ -2423,7 +2503,7 @@ pub(crate) unsafe extern "C" fn pdf_core_prepare_document_timestamp(
     // SAFETY: forwarded from the function's contract.
     let pdf = unsafe { view(pdf_ptr, pdf_len) };
     finish(pdf.and_then(|bytes| {
-        let update = with_revision(bytes, |revision| {
+        let update = with_revision(bytes, pdf_len, |revision| {
             prepare_document_timestamp_in(revision, &Limits::default())
         })?;
         encode_preparation_update(&update)
@@ -2445,7 +2525,7 @@ pub(crate) unsafe extern "C" fn pdf_core_add_document_timestamp(
     let payload = unsafe { view(payload_ptr, payload_len) };
     finish(pdf.and_then(|bytes| {
         let token = payload?;
-        let appendix = with_revision(bytes, |revision| {
+        let appendix = with_revision(bytes, pdf_len, |revision| {
             add_document_timestamp_in(revision, token, &Limits::default())
         })?;
         bytes_result(&appendix)
@@ -2558,7 +2638,7 @@ pub(crate) unsafe extern "C" fn pdf_core_signatures(
             2 => Analysis::Verification,
             _ => return Err(Failure::request("unknown signature analysis mode")),
         };
-        with_revision(bytes, |revision| {
+        with_revision(bytes, pdf_len, |revision| {
             encode_signatures(&revision.analyze(analysis))
         })
     }))
@@ -2591,12 +2671,6 @@ pub(crate) unsafe extern "C" fn pdf_core_render(
 }
 
 #[cfg(feature = "tools")]
-std::thread_local! {
-    static LAZY_DOCUMENTS: RefCell<Vec<(u32, Lazy)>> = const { RefCell::new(Vec::new()) };
-    static NEXT_LAZY_HANDLE: Cell<u32> = const { Cell::new(1) };
-}
-
-#[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn pdf_core_lazy_open(
     size: usize,
@@ -2607,35 +2681,26 @@ pub(crate) extern "C" fn pdf_core_lazy_open(
     if size > Limits::default().max_pdf_bytes {
         return 0;
     }
-    NEXT_LAZY_HANDLE.with(|next| {
-        let handle = next.get();
-        if handle != 0 {
-            next.set(handle.checked_add(1).unwrap_or(0));
-            LAZY_DOCUMENTS.with(|documents| {
-                documents.borrow_mut().push((
-                    handle,
-                    Lazy::new(
-                        size,
-                        Tuning {
-                            gap,
-                            probe,
-                            round_bytes,
-                        },
-                    ),
-                ));
-            });
-        }
-        handle
+    DOCUMENTS.with_borrow_mut(|documents| {
+        documents
+            .insert(Resident::Lazy(Box::new(Lazy::new(
+                size,
+                Tuning {
+                    gap,
+                    probe,
+                    round_bytes,
+                },
+            ))))
+            .map_or(0, DocumentHandle::raw)
     })
 }
 
 #[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn pdf_core_lazy_close(handle: u32) {
-    LAZY_DOCUMENTS.with(|documents| {
-        let mut all = documents.borrow_mut();
-        if let Some(position) = all.iter().position(|(id, _)| *id == handle) {
-            drop(all.swap_remove(position));
+    DOCUMENTS.with_borrow_mut(|documents| {
+        if matches!(documents.get(handle), Some(Resident::Lazy(_))) {
+            drop(documents.remove(handle));
         }
     });
 }
@@ -2653,28 +2718,21 @@ pub(crate) unsafe extern "C" fn pdf_core_lazy_feed(
 ) -> u32 {
     // SAFETY: forwarded from this function's contract.
     let supplied = unsafe { view(data, length) };
-    LAZY_DOCUMENTS.with(|documents| {
-        let mut all = documents.borrow_mut();
-        match (
-            all.iter_mut()
-                .find(|(id, _)| *id == handle)
-                .map(|(_, document)| document),
-            supplied,
-        ) {
+    DOCUMENTS.with_borrow_mut(
+        |all| match (all.get(handle).and_then(Resident::lazy), supplied) {
             (Some(document), Ok(bytes)) => u32::from(document.feed(offset, bytes)),
             (None, _) | (Some(_), Err(_)) => 0,
-        }
-    })
+        },
+    )
 }
 
 #[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn pdf_core_lazy_full_bytes(handle: u32) -> *const u8 {
-    LAZY_DOCUMENTS.with(|documents| {
-        let all = documents.borrow();
-        all.iter()
-            .find(|(id, _)| *id == handle)
-            .and_then(|(_, document)| document.full_bytes())
+    DOCUMENTS.with_borrow_mut(|all| {
+        all.get(handle)
+            .and_then(Resident::lazy)
+            .and_then(|document| document.full_bytes())
             .map_or(ptr::null(), <[u8]>::as_ptr)
     })
 }
@@ -2682,11 +2740,10 @@ pub(crate) extern "C" fn pdf_core_lazy_full_bytes(handle: u32) -> *const u8 {
 #[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn pdf_core_lazy_trim(handle: u32, limit: usize) -> usize {
-    LAZY_DOCUMENTS.with(|documents| {
-        let mut all = documents.borrow_mut();
-        all.iter_mut()
-            .find(|(id, _)| *id == handle)
-            .map_or(0, |(_, document)| document.trim(limit))
+    DOCUMENTS.with_borrow_mut(|all| {
+        all.get(handle)
+            .and_then(Resident::lazy)
+            .map_or(0, |document| document.trim(limit))
     })
 }
 
@@ -2731,15 +2788,15 @@ pub(crate) unsafe extern "C" fn pdf_core_lazy_plan(
     // SAFETY: forwarded from this function's contract.
     let pages = unsafe { view(pages_ptr, pages_len) };
     finish(pages.and_then(|indexes| {
-        LAZY_DOCUMENTS.with(|documents| {
-            let mut all = documents.borrow_mut();
+        DOCUMENTS.with_borrow_mut(|all| {
             let document = all
-                .iter_mut()
-                .find(|(id, _)| *id == handle)
-                .map(|(_, document)| document)
+                .get(handle)
+                .and_then(Resident::lazy)
                 .ok_or_else(|| Failure::invalid("invalid lazy handle"))?;
             let limits = lazy_limits(profile);
-            let selection = if profile == 4 {
+            let selection = if profile == 5 && flags & (FLAG_TEXT | FLAG_GRAPHICS) == 0 {
+                PageRequest::Indexes(Some([].as_slice()))
+            } else if profile == 4 {
                 if let [start, end] = indexes {
                     book::select(&(widen(*start)..widen(*end)), &limits)?
                 } else {
@@ -2766,13 +2823,42 @@ pub(crate) unsafe extern "C" fn pdf_core_lazy_plan(
 
 #[cfg(feature = "tools")]
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn pdf_core_lazy_book(handle: u32, start: u32, end: u32) -> *mut u8 {
-    finish(LAZY_DOCUMENTS.with(|documents| {
-        let all = documents.borrow();
+pub(crate) unsafe extern "C" fn pdf_core_lazy_find_text(
+    handle: u32,
+    flags: u32,
+    query_ptr: *const u8,
+    query_len: usize,
+    occurrence: u32,
+) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract.
+    let raw = unsafe { view(query_ptr, query_len) };
+    finish(DOCUMENTS.with_borrow_mut(|all| {
         let lazy = all
-            .iter()
-            .find(|(id, _)| *id == handle)
-            .map(|(_, document)| document)
+            .get(handle)
+            .and_then(Resident::lazy)
+            .ok_or_else(|| Failure::invalid("invalid lazy handle"))?;
+        let limits = text_limits();
+        let query = from_utf8(raw?)
+            .map_err(|_error| Failure::request("text search query must be UTF-8"))?;
+        let payload = lazy.execute(&limits, |document, pages| {
+            let indexes = pages
+                .iter()
+                .map(|(index, _)| len32(*index))
+                .collect::<Outcome<Vec<_>>>()?;
+            let options = search_options(flags, query, occurrence, Some(indexes));
+            encode_find_text(&find_text_opened(document, &options, &limits)?)
+        })?;
+        lazy_payload(lazy, payload)
+    }))
+}
+
+#[cfg(feature = "tools")]
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn pdf_core_lazy_book(handle: u32, start: u32, end: u32) -> *mut u8 {
+    finish(DOCUMENTS.with_borrow_mut(|all| {
+        let lazy = all
+            .get(handle)
+            .and_then(Resident::lazy)
             .ok_or_else(|| Failure::invalid("invalid lazy handle"))?;
         let limits = text_limits();
         let payload = lazy.execute(&limits, |document, pages| {
@@ -2815,12 +2901,10 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
     flags: u32,
     scale: f64,
 ) -> *mut u8 {
-    finish(LAZY_DOCUMENTS.with(|documents| {
-        let mut all = documents.borrow_mut();
+    finish(DOCUMENTS.with_borrow_mut(|all| {
         let lazy = all
-            .iter_mut()
-            .find(|(id, _)| *id == handle)
-            .map(|(_, document)| document)
+            .get(handle)
+            .and_then(Resident::lazy)
             .ok_or_else(|| Failure::invalid("invalid lazy handle"))?;
         let limits = lazy_limits(profile);
         let payload = if profile == 2 {
@@ -2856,6 +2940,25 @@ pub(crate) extern "C" fn pdf_core_lazy_run(
                 )?),
                 3 => {
                     encode_diagnostics(&diagnostics::opened_diagnostics(document, pages, &limits)?)
+                }
+                5 => {
+                    let options = InspectOptions {
+                        graphics: if flags & FLAG_GRAPHICS != 0 {
+                            Graphics::Collect
+                        } else {
+                            Graphics::Skip
+                        },
+                        text: flags & FLAG_TEXT != 0,
+                        links: flags & FLAG_LINKS != 0,
+                        runs: flags & FLAG_RUNS != 0,
+                        page_indexes: Some(
+                            pages
+                                .iter()
+                                .map(|(index, _)| len32(*index))
+                                .collect::<Outcome<Vec<_>>>()?,
+                        ),
+                    };
+                    encode(&document::inspect_opened(document, &options, &limits)?)
                 }
                 _ => Err(Failure::invalid("invalid lazy profile")),
             })?
@@ -4174,40 +4277,54 @@ mod tests {
     }
 
     #[test]
-    fn pdf_core_free_evicts_dangling_signing_revision_cache_entries() {
-        let bytes = create(&[[612.0_f64, 792.0_f64]]).unwrap();
-        let alloc_len = bytes.len().saturating_add(64);
-        let ptr = pdf_core_alloc(alloc_len);
-        assert!(!ptr.is_null());
-        // SAFETY: `ptr` holds `alloc_len >= bytes.len()` writable bytes disjoint from `bytes`.
-        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
-        // SAFETY: `ptr` points to initialized immutable PDF bytes until `pdf_core_free`.
-        unsafe { pdf_core_cache_signing_revision(ptr, bytes.len()) };
-        assert!(
-            SIGNING_REVISIONS
-                .with_borrow(|revisions| { revisions.contains_key(&(ptr.addr(), bytes.len())) })
-        );
-        // SAFETY: `ptr` was allocated with `alloc_len` via `pdf_core_alloc`.
-        unsafe { pdf_core_free(ptr, alloc_len) };
-        assert!(
-            !SIGNING_REVISIONS
-                .with_borrow(|revisions| { revisions.contains_key(&(ptr.addr(), bytes.len())) })
-        );
+    fn extended_revision_owns_the_buffer_until_its_handle_is_closed() {
+        let base = pdf_core_signing_open(64, 32);
+        assert_eq!(pdf_core_signing_extend(base, 33), 0);
+        let first = pdf_core_signing_extend(base, 32);
+        assert_ne!(first, 0);
+        assert!(pdf_core_signing_buffer(base).is_null());
+        pdf_core_signing_close(first);
+        let second = pdf_core_signing_extend(base, 32);
+        assert_ne!(first, second);
+        assert!(with_revision(&[], usize::try_from(first).unwrap(), |_| Ok(())).is_err());
+        pdf_core_signing_close(base);
+        with_revision(&[], usize::try_from(second).unwrap(), |_| Ok(())).unwrap();
+        assert_eq!(pdf_core_signing_extend(second, 0), 0);
+        assert!(pdf_core_signing_buffer(second).is_null());
+        pdf_core_signing_close(second);
+        assert!(pdf_core_signing_buffer(second).is_null());
+    }
+
+    #[test]
+    fn stale_signing_and_lazy_handles_cannot_alias() {
+        let signing = pdf_core_signing_open(64, 0);
+        assert!(!pdf_core_signing_buffer(signing).is_null());
+        pdf_core_lazy_close(signing);
+        assert!(!pdf_core_signing_buffer(signing).is_null());
+        pdf_core_signing_close(signing);
+        let lazy = pdf_core_lazy_open(64, 16, 8, 64);
+        assert_ne!(signing, lazy);
+        assert!(pdf_core_signing_buffer(signing).is_null());
+        assert!(pdf_core_signing_buffer(lazy).is_null());
+        pdf_core_signing_close(lazy);
+        assert!(DOCUMENTS.with_borrow_mut(|documents| documents.get(lazy).is_some()));
+        pdf_core_lazy_close(lazy);
+        assert!(DOCUMENTS.with_borrow_mut(|documents| documents.get(lazy).is_none()));
     }
 
     #[test]
     fn with_revision_interleaving_timestamp_validation_data_and_corrupt_updates() {
         let base = create(&[[612.0_f64, 792.0_f64]]).unwrap();
         let alloc_len = base.len().saturating_add(4096);
-        let ptr = pdf_core_alloc(alloc_len);
+        let handle = pdf_core_signing_open(base.len(), 4096);
+        let ptr = pdf_core_signing_buffer(handle);
         assert!(!ptr.is_null());
         // SAFETY: `ptr` holds `alloc_len >= base.len()` writable bytes disjoint from `base`.
         unsafe { ptr::copy_nonoverlapping(base.as_ptr(), ptr, base.len()) };
-        // SAFETY: `ptr..ptr+base.len()` remains immutable until `pdf_core_free`.
-        unsafe { pdf_core_cache_signing_revision(ptr, base.len()) };
 
         // SAFETY: `ptr` is valid for `base.len()` bytes.
-        let cached_prep = adopt(unsafe { pdf_core_prepare_document_timestamp(ptr, base.len()) });
+        let cached_prep =
+            adopt(unsafe { pdf_core_prepare_document_timestamp(ptr::null(), widen(handle)) });
         assert_eq!(cached_prep.status, STATUS_OK);
         // SAFETY: `base` slice is valid for `base.len()` bytes.
         let uncached_prep =
@@ -4226,7 +4343,12 @@ mod tests {
 
         // SAFETY: `ptr` and `dss_payload` satisfy `view` for their lengths.
         let cached_dss = adopt(unsafe {
-            pdf_core_add_validation_data(ptr, base.len(), dss_payload.as_ptr(), dss_payload.len())
+            pdf_core_add_validation_data(
+                ptr::null(),
+                widen(handle),
+                dss_payload.as_ptr(),
+                dss_payload.len(),
+            )
         });
         assert_eq!(cached_dss.status, STATUS_OK);
         assert_ne!(cached_dss.payload.len(), 0);
@@ -4236,7 +4358,7 @@ mod tests {
         let token = [0x30_u8, 0x03, 0x02, 0x01, 0x01];
         // SAFETY: `ptr` and `token` satisfy `view` for their lengths.
         let cached_ts = adopt(unsafe {
-            pdf_core_add_document_timestamp(ptr, base.len(), token.as_ptr(), token.len())
+            pdf_core_add_document_timestamp(ptr::null(), widen(handle), token.as_ptr(), token.len())
         });
         assert_eq!(cached_ts.status, STATUS_OK);
         assert_ne!(cached_ts.payload.len(), 0);
@@ -4247,8 +4369,6 @@ mod tests {
         let tail_ptr = ptr.wrapping_add(base.len());
         // SAFETY: `tail_ptr` has `alloc_len - base.len() >= dss_appendix.len()` writable bytes.
         unsafe { ptr::copy_nonoverlapping(dss_appendix.as_ptr(), tail_ptr, dss_appendix.len()) };
-        // SAFETY: `ptr..ptr+with_dss_len` is initialized and remains immutable until uncached below.
-        unsafe { pdf_core_cache_signing_revision(ptr, with_dss_len) };
         // SAFETY: `ptr` is valid for `with_dss_len` bytes.
         let read_dss = adopt(unsafe { pdf_core_read_validation_data(ptr, with_dss_len) });
         assert_eq!(read_dss.status, STATUS_OK);
@@ -4263,11 +4383,9 @@ mod tests {
 
         let corrupt_tail = b"\n999 0 obj\n<< /Broken [1 2 >>\nendobj\nstartxref\n9999999\n%%EOF\n";
         let corrupt_len = base.len().saturating_add(corrupt_tail.len());
-        pdf_core_uncache_signing_revision(ptr, with_dss_len);
+
         // SAFETY: `tail_ptr` has `alloc_len - base.len() >= corrupt_tail.len()` writable bytes.
         unsafe { ptr::copy_nonoverlapping(corrupt_tail.as_ptr(), tail_ptr, corrupt_tail.len()) };
-        // SAFETY: `ptr..ptr+corrupt_len` is initialized and remains immutable until `pdf_core_free`.
-        unsafe { pdf_core_cache_signing_revision(ptr, corrupt_len) };
         // SAFETY: `ptr` is valid for `corrupt_len` bytes.
         let corrupt_ts = adopt(unsafe { pdf_core_prepare_document_timestamp(ptr, corrupt_len) });
         assert_ne!(corrupt_ts.status, STATUS_OK);
@@ -4280,11 +4398,7 @@ mod tests {
         assert_ne!(corrupt_dss.status, STATUS_OK);
         release(&corrupt_dss);
 
-        // SAFETY: `ptr` was allocated with `alloc_len` via `pdf_core_alloc`.
-        unsafe { pdf_core_free(ptr, alloc_len) };
-        assert!(SIGNING_REVISIONS.with_borrow(|revisions| {
-            !revisions.contains_key(&(ptr.addr(), base.len()))
-                && !revisions.contains_key(&(ptr.addr(), corrupt_len))
-        }));
+        pdf_core_signing_close(handle);
+        assert!(pdf_core_signing_buffer(handle).is_null());
     }
 }

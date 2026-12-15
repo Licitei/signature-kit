@@ -1,15 +1,10 @@
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { a1Details, readA1Certificate } from "@signature-kit/engine/a1-raw";
-import type {
-  ToolMethod,
-  WorkerPrepareOptions,
-  PdfPrepareOptions,
-  RevisionRef,
-} from "@signature-kit/engine/rpc-signing";
-import { Context, Effect, Layer, Option, Redacted, References, Schema } from "effect";
+import type { ToolMethod } from "@signature-kit/engine/rpc-signing";
+import { Effect, Layer, Redacted, References, Schema } from "effect";
 import type { Digest } from "effect/crypto";
 import * as RpcServer from "effect/rpc/RpcServer";
-import { Batches, batchesLayer } from "@signature-kit/engine/batches";
+import { Batches, batchRuntimeLayer, makePrepareOptions } from "@signature-kit/engine/batches";
 import type { ComposeRuntime } from "@signature-kit/engine/compose";
 import {
   A1Sessions,
@@ -34,14 +29,6 @@ import {
 import { SigningModuleLoader } from "@signature-kit/engine/wasm/pdf-signing-core";
 import type { SigningPdfCore } from "@signature-kit/engine/wasm/pdf-signing-core";
 
-export class StampResolver extends Context.Service<
-  StampResolver,
-  (
-    revision: RevisionRef,
-    options: WorkerPrepareOptions,
-  ) => Effect.Effect<PdfPrepareOptions, LocalError>
->()("@signature-kit/browser/StampResolver") {}
-
 const signingHandlersLayer = (
   capabilities: ReadonlyArray<ToolMethod>,
   options: LocalWorkerOptions,
@@ -51,7 +38,7 @@ const signingHandlersLayer = (
       const { instanceId } = yield* LocalRuntime;
       const documents = yield* Documents;
       const a1 = yield* A1Sessions;
-      const resolveStamp = Option.getOrUndefined(yield* Effect.serviceOption(StampResolver));
+      const resolve = yield* makePrepareOptions;
       const pdf = yield* PdfEngine;
       const signatures = yield* PdfSignatures;
       const batches = yield* Batches;
@@ -72,6 +59,7 @@ const signingHandlersLayer = (
           };
         }),
         Prewarm: () => signatures.prewarm,
+        DocumentsOpenBlob: ({ blob }) => documents.openBlob(blob),
         DocumentsOpen: ({ bytes }) => documents.open(bytes, { transfer: true }),
         DocumentsExport: ({ handle }) => documents.export(handle),
         DocumentsExportZip: ({ entries, timestamp, defaultCompression, forceZip64 }) =>
@@ -98,18 +86,14 @@ const signingHandlersLayer = (
         PdfAddValidationData: ({ revision, evidence }) =>
           signatures.addValidationData(revision, evidence),
         PdfPrepareDocumentTimestamp: ({ revision }) =>
-          signatures.prepareDocumentTimestamp(revision),
+          signatures
+            .prepareDocumentTimestamp(revision)
+            .pipe(Effect.map((bytes) => new Uint8Array(bytes))),
         PdfAddDocumentTimestamp: ({ revision, token }) =>
           signatures.addDocumentTimestamp(revision, token),
         PdfStampFacts: ({ session }) => signatures.stampFacts(session),
         PdfPrepare: Effect.fn(function* ({ revision, options }) {
-          const { appearance } = options;
-          const rubric = typeof options.rubric === "object" ? options.rubric : undefined;
-          if (appearance.kind !== "stampConfig" && (rubric === undefined || !("kind" in rubric)))
-            return yield* signatures.prepare(revision, { ...options, appearance, rubric });
-          if (resolveStamp === undefined)
-            return yield* new LocalError({ code: "operationUnavailable" });
-          return yield* signatures.prepare(revision, yield* resolveStamp(revision, options));
+          return yield* signatures.prepare(revision, yield* resolve(revision, options));
         }),
         PdfConfirm: ({ preparationId }) => signatures.confirm(preparationId),
         PdfRelease: ({ preparationId }) => signatures.release(preparationId),
@@ -130,14 +114,12 @@ export const LocalWorkerOptionsSchema = Schema.Struct({
 });
 export type LocalWorkerOptions = (typeof LocalWorkerOptionsSchema)["Type"];
 
-const defaultBatchConfig = {
-  concurrency: 2,
-  queueCapacity: 4,
-  byteBudget: 64 * 1024 * 1024,
-  eventCapacity: 128,
-};
-
 const signingComposeLayer = Layer.unwrap(Effect.map(SigningModuleLoader, composeFromModuleLayer));
+
+const isDedicatedWorker = (scope: object) =>
+  "DedicatedWorkerGlobalScope" in scope &&
+  typeof scope.DedicatedWorkerGlobalScope === "function" &&
+  Object.prototype.isPrototypeOf.call(scope.DedicatedWorkerGlobalScope.prototype, scope);
 
 export const localWorkerRuntime = <E, R, Services, Caches>(
   server: Layer.Layer<never, E, R>,
@@ -155,21 +137,25 @@ export const localWorkerRuntime = <E, R, Services, Caches>(
     SigningModuleLoader | Digest.Digest
   > = signingComposeLayer,
 ) =>
-  Layer.launch(
-    server.pipe(
-      Layer.provide(signingHandlersLayer(capabilities, options)),
-      Layer.provide(documentCaches),
-      Layer.provide(batchesLayer(options.batchConfig ?? defaultBatchConfig)),
-      Layer.provide(pdfSignaturesLayer),
-      Layer.provide(composeLayer),
-      Layer.provide(pdfEngineLayer),
-      Layer.provide(localRuntimeLayer()),
-      Layer.provide(moduleLoader),
-      Layer.provide(codecsPrefetchBrowserLayer),
-      Layer.provide(webCryptoLayer),
-      Layer.provide(
-        RpcServer.layerProtocolWorkerRunner.pipe(Layer.provide(BrowserWorkerRunner.layer)),
+  Effect.suspend(() => {
+    if (!isDedicatedWorker(globalThis))
+      return Effect.die("SignatureKit requires a dedicated worker");
+    return Layer.launch(
+      server.pipe(
+        Layer.provide(signingHandlersLayer(capabilities, options)),
+        Layer.provide(batchRuntimeLayer(makePrepareOptions, options.batchConfig)),
+        Layer.provide(documentCaches),
+        Layer.provide(pdfSignaturesLayer),
+        Layer.provide(composeLayer),
+        Layer.provide(pdfEngineLayer),
+        Layer.provide(localRuntimeLayer()),
+        Layer.provide(moduleLoader),
+        Layer.provide(codecsPrefetchBrowserLayer),
+        Layer.provide(webCryptoLayer),
+        Layer.provide(
+          RpcServer.layerProtocolWorkerRunner.pipe(Layer.provide(BrowserWorkerRunner.layer)),
+        ),
+        Layer.provide(Layer.succeed(References.TracerEnabled, false)),
       ),
-      Layer.provide(Layer.succeed(References.TracerEnabled, false)),
-    ),
-  );
+    );
+  });

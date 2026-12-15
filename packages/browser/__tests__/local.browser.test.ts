@@ -22,6 +22,7 @@ const createWorker = () =>
 
 it("uses the real worker with requests blocked after bootstrap and bounds silent termination", async () => {
   const worker = createWorker();
+  let starts = 0;
   await Effect.runPromise(
     Effect.gen(function* () {
       const client = yield* LocalClient;
@@ -49,11 +50,11 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
           const revision = yield* client.openDocument(bytes.subarray(1));
           expect(bytes).toEqual(Uint8Array.of(1, 2, 3));
           const kept = Uint8Array.of(4, 5, 6);
-          const keptRevision = yield* client.openDocument(kept);
+          const keptRevision = yield* client.openDocument(kept, { transfer: false });
           expect(kept.byteLength).toBe(3);
           yield* client.releaseDocument(keptRevision.handle);
           const moved = Uint8Array.of(7, 8, 9);
-          const movedRevision = yield* client.openDocument(moved, { transfer: true });
+          const movedRevision = yield* client.openDocument(moved);
           expect(moved.byteLength).toBe(0);
           expect(yield* client.exportDocument(movedRevision.handle)).toEqual(
             Uint8Array.of(7, 8, 9),
@@ -72,7 +73,7 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
           expect(session.profile.notBefore.getTime()).toBeLessThan(
             session.profile.notAfter.getTime(),
           );
-          expect(pfx.byteLength).toBeGreaterThan(0);
+          expect(pfx.byteLength).toBe(0);
           yield* client.closeA1();
           yield* client.releaseDocument(revision.handle);
           yield* client.releaseDocument(revision.handle);
@@ -80,17 +81,24 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
             _tag: "LocalError",
             code: "unknownHandle",
           });
-
-          worker.terminate();
-          expect(yield* Effect.flip(client.openDocument(Uint8Array.of(1)))).toMatchObject({
-            _tag: "LocalError",
-            code: "workerUnavailable",
-            workerReason: "requestDeadline",
-          });
         }),
       );
+      worker.terminate();
+      expect(yield* Effect.flip(client.openDocument(Uint8Array.of(1)))).toMatchObject({
+        _tag: "LocalError",
+        code: "workerTimeout",
+        detail: "heavy",
+        workerReason: "requestDeadline",
+      });
+      const recovery = yield* client.openDocument(createPages(1));
+      expect((yield* client.inspectPdf(recovery.handle)).pageCount).toBe(1);
+      expect(starts).toBe(2);
     }).pipe(
-      Effect.provide(localClientLayer(() => worker, { requestTimeout: Duration.seconds(3) })),
+      Effect.provide(
+        localClientLayer(() => (starts++ === 0 ? worker : createWorker()), {
+          timeouts: { heavy: Duration.seconds(1) },
+        }),
+      ),
     ),
   );
 }, 15_000);
@@ -198,7 +206,7 @@ it("prepares, confirms, exports, and verifies in the real worker with network bl
         Effect.promise(() => commands.blockLocalRuntimeNetwork(true)),
         () => Effect.promise(() => commands.blockLocalRuntimeNetwork(false)),
       );
-      const source = yield* client.openDocument(pdf);
+      const source = yield* client.openDocument(pdf, { transfer: false });
       const session = yield* client.openA1({
         pfx: Redacted.make(pfx),
         password: Redacted.make("changeit"),

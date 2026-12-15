@@ -148,7 +148,7 @@ class Validate extends Command.Service<Validate>()("docs/verify/Validate", {
           yield* objectUrls.revoke(urls);
           if (previous !== null) yield* client.releaseDocument(previous).pipe(Effect.ignore);
           const bytes = yield* fileBytes(file);
-          const revision = yield* client.openDocument(bytes);
+          const revision = yield* client.openDocument(bytes, { transfer: false });
           return yield* Effect.gen(function* () {
             const report = yield* client.validatePdf(revision, { mode: "offline" });
             const copies = yield* Effect.forEach(

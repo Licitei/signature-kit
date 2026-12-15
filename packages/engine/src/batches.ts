@@ -7,6 +7,7 @@ import {
   Exit,
   Layer,
   Match,
+  Option,
   PubSub,
   Queue,
   Ref,
@@ -19,29 +20,70 @@ import {
 import { SecureRandom } from "effect/crypto";
 import { A1Sessions, Documents } from "./engine.js";
 import { PdfSignatures } from "./pdf-signatures.js";
+import { resolveStampOptions } from "./pdf-stamps.js";
+import { ComposeRuntime } from "./compose.js";
+import { FontLibrary } from "./fonts.js";
+import { PdfCore } from "./wasm/pdf-signing-core.js";
 import {
+  batchSigningOptions,
   BatchConfigSchema,
   BatchEventSchema,
-  BatchPrepareInputSchema,
+  WorkerBatchPrepareInputSchema,
   LocalError,
 } from "./rpc-signing.js";
 import type {
   BatchConfig,
   BatchEvent,
-  BatchPrepareInput,
+  WorkerBatchPrepareInput,
   BatchItem,
   BatchItemIds,
   BatchSelection,
   BatchSnapshot,
   BatchState,
   PdfPreparation,
+  WorkerPrepareOptions,
+  StampFacts,
+  PdfPrepareOptions,
   RevisionRef,
 } from "./rpc-signing.js";
+
+export class StampResolver extends Context.Service<
+  StampResolver,
+  (
+    revision: RevisionRef,
+    options: WorkerPrepareOptions,
+    facts?: StampFacts,
+  ) => Effect.Effect<PdfPrepareOptions, LocalError>
+>()("@signature-kit/engine/StampResolver") {}
+
+export const makePrepareOptions = Effect.gen(function* () {
+  const resolveStamp = Option.getOrUndefined(yield* Effect.serviceOption(StampResolver));
+  return (
+    revision: RevisionRef,
+    options: WorkerPrepareOptions,
+  ): Effect.Effect<PdfPrepareOptions, LocalError> => {
+    const { appearance, rubric } = options;
+    if (
+      appearance.kind !== "stampConfig" &&
+      (rubric === undefined ||
+        rubric === false ||
+        (typeof rubric === "object" && !("kind" in rubric)))
+    )
+      return Effect.succeed({
+        ...options,
+        appearance,
+        rubric: rubric === false ? undefined : rubric,
+      });
+    if (resolveStamp === undefined)
+      return Effect.fail(new LocalError({ code: "operationUnavailable" }));
+    return resolveStamp(revision, options);
+  };
+});
 
 export class Batches extends Context.Service<
   Batches,
   {
-    readonly prepare: (input: BatchPrepareInput) => Effect.Effect<BatchSnapshot, LocalError>;
+    readonly prepare: (input: WorkerBatchPrepareInput) => Effect.Effect<BatchSnapshot, LocalError>;
     readonly confirm: (
       id: string,
       selection: BatchSelection,
@@ -106,7 +148,28 @@ type Lifecycle = {
   readonly released: boolean;
 };
 
-export const batchesLayer = (
+export const batchesLayer = (options?: BatchConfig) =>
+  batchRuntimeLayer(
+    Effect.gen(function* () {
+      const compose = yield* Effect.serviceOption(ComposeRuntime);
+      const fonts = yield* Effect.serviceOption(FontLibrary);
+      const core = yield* Effect.serviceOption(PdfCore);
+      if (Option.isNone(compose) || Option.isNone(fonts) || Option.isNone(core))
+        return yield* makePrepareOptions;
+      const signatures = yield* PdfSignatures;
+      const services = Context.make(ComposeRuntime, compose.value).pipe(
+        Context.add(FontLibrary, fonts.value),
+        Context.add(PdfCore, core.value),
+      );
+      return StampResolver.of((revision, settings) =>
+        resolveStampOptions(signatures, revision, settings).pipe(Effect.provideContext(services)),
+      );
+    }),
+    options,
+  );
+
+export const batchRuntimeLayer = (
+  resolver: Effect.Effect<StampResolver["Service"], never, PdfSignatures>,
   options: BatchConfig = {
     concurrency: 2,
     queueCapacity: 4,
@@ -124,12 +187,13 @@ export const batchesLayer = (
       const documents = yield* Documents;
       const a1 = yield* A1Sessions;
       const signatures = yield* PdfSignatures;
+      const resolve = yield* resolver;
       const runtimeScope = yield* Effect.scope;
       const registryLock = yield* Semaphore.make(1);
 
       const makeBatch = Effect.fn(function* (
         id: string,
-        input: BatchPrepareInput,
+        input: WorkerBatchPrepareInput,
         scope: Scope.Closeable,
       ) {
         const lock = yield* Semaphore.make(1);
@@ -275,12 +339,10 @@ export const batchesLayer = (
             }),
           );
 
-        const prepareOne = Effect.fn(function* ({
-          itemId,
-          revision,
-          anchors,
-        }: BatchPrepareInput["documents"][number]) {
-          const { field, ...template } = input.template;
+        const prepareOne = Effect.fn(function* (
+          item: WorkerBatchPrepareInput["documents"][number],
+        ) {
+          const { itemId, revision, rendered } = item;
           const started = yield* Clock.currentTimeMillis;
           let owned = 0;
           let working = 0;
@@ -290,51 +352,36 @@ export const batchesLayer = (
               "queueWaitMs",
               Math.max(0, (yield* Clock.currentTimeMillis) - started),
             );
-            const placement =
-              field.kind === "anchor" &&
-              anchors !== undefined &&
-              Object.hasOwn(anchors, field.anchor)
-                ? anchors[field.anchor]
-                : undefined;
-            if (field.kind === "anchor" && placement === undefined) {
-              return yield* new LocalError({ code: "fieldNotFound" });
-            }
+            const options = batchSigningOptions(input, item);
+            if (options === undefined) return yield* new LocalError({ code: "fieldNotFound" });
+            if (Schema.is(LocalError)(rendered)) return yield* rendered;
             const sourceBytes = revision.byteLength;
             yield* reserveReview(sourceBytes, 0, sourceBytes);
             owned = sourceBytes;
             source = yield* documents.retain(revision);
-            const preparation = yield* signatures.prepare(
-              source,
-              {
-                ...template,
-                session: input.session,
-                field:
-                  field.kind === "anchor" && placement !== undefined
-                    ? { kind: "create", name: field.name, ...placement }
-                    : field.kind === "anchor"
-                      ? { kind: "existing", name: field.name }
-                      : field,
+            const resolved =
+              rendered === undefined
+                ? yield* resolve(source, options)
+                : { ...options, appearance: rendered.appearance, rubric: rendered.rubric };
+            const preparation = yield* signatures.prepare(source, resolved, {
+              identity: owner,
+              nonce: yield* random.uuidV4(),
+              reserve: ({
+                appendixBytes,
+                digestBytes,
+                previewBytes,
+                contentsCapacity,
+                preparedPayloadBytes,
+              }) => {
+                const additional = preparedPayloadBytes + digestBytes + previewBytes;
+                return Effect.gen(function* () {
+                  working = appendixBytes + contentsCapacity * 2 + previewBytes * 2;
+                  yield* reserveReview(owned + additional, working, additional);
+                  owned += additional;
+                  yield* raisePeak(preparedPayloadBytes - previewBytes - digestBytes);
+                });
               },
-              {
-                identity: owner,
-                nonce: yield* random.uuidV4(),
-                reserve: ({
-                  appendixBytes,
-                  digestBytes,
-                  previewBytes,
-                  contentsCapacity,
-                  preparedPayloadBytes,
-                }) => {
-                  const additional = preparedPayloadBytes + digestBytes + previewBytes;
-                  return Effect.gen(function* () {
-                    working = appendixBytes + contentsCapacity * 2 + previewBytes * 2;
-                    yield* reserveReview(owned + additional, working, additional);
-                    owned += additional;
-                    yield* raisePeak(preparedPayloadBytes - previewBytes - digestBytes);
-                  });
-                },
-              },
-            );
+            });
             sources.set(itemId, { revision: source, preparation, retained: owned, working });
             return preparation;
           }).pipe(Effect.withSpan("local.batch.item.prepare"), Effect.uninterruptible);
@@ -637,9 +684,9 @@ export const batchesLayer = (
         );
       return Batches.of({
         prepare: Effect.fn(function* (input) {
-          const parsed = yield* Schema.decodeUnknownEffect(BatchPrepareInputSchema)(input).pipe(
-            Effect.mapError(() => new LocalError({ code: "batchSelection" })),
-          );
+          const parsed = yield* Schema.decodeUnknownEffect(WorkerBatchPrepareInputSchema)(
+            input,
+          ).pipe(Effect.mapError(() => new LocalError({ code: "batchSelection" })));
           if (
             new Set(parsed.documents.map(({ itemId }) => itemId)).size !== parsed.documents.length
           ) {

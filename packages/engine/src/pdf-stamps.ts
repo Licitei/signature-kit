@@ -899,6 +899,7 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
     signatures: Pick<Context.Service.Shape<typeof PdfSignatures>, "stampFacts" | "fields">,
     revision: RevisionRef,
     options: WorkerPrepareOptions,
+    facts?: StampFacts,
   ): Effect.fn.Return<
     PdfPrepareOptions,
     LocalError | ComposeError,
@@ -909,16 +910,21 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
     const explicit = typeof rubric === "object" ? rubric : undefined;
     const configured = explicit !== undefined && "kind" in explicit;
     let mark: PdfPrepareOptions["rubric"] = configured ? undefined : explicit;
-    if (appearance.kind !== "stampConfig" && !configured)
+    const automatic = rubric === "auto" || rubric === "required";
+    if (appearance.kind !== "stampConfig" && !configured && !automatic)
       return { ...rest, appearance, rubric: mark };
-    const identity = yield* signatures.stampFacts(session);
+    const identity = facts ?? (yield* signatures.stampFacts(session));
     if (appearance.kind === "stampConfig") {
       const main = stampConfig(appearance.config);
       if (main.layout === "rubric" || !main.fields.includes("name"))
         return yield* new LocalError({ code: "stampNameMissing" });
     }
     const report =
-      configured || field.kind === "existing" || field.kind === "auto" || field.kind === "create"
+      automatic ||
+      configured ||
+      field.kind === "existing" ||
+      field.kind === "auto" ||
+      field.kind === "create"
         ? yield* signatures.fields(revision)
         : undefined;
     const existing =
@@ -942,7 +948,7 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
           ? signatorySize(report, existing)
           : field.kind === "visibleRect"
             ? field
-            : field.kind === "text"
+            : field.kind === "text" || field.kind === "lastPage"
               ? field.size
               : field.kind === "auto"
                 ? field.fallback.size
@@ -953,12 +959,24 @@ export const resolveStampOptions = Effect.fn("resolveStampOptions")(
       const pdf = yield* renderStamp({ config, data, size });
       resolved = { kind: "stamp", pdf, signedAt, timeZone };
       if (
-        (rubric === undefined || rubric === "auto") &&
+        (rubric === undefined || automatic) &&
         automaticName !== undefined &&
         report !== undefined
       )
         mark = yield* composeRubric(report, automaticName, rubricSource(config), data, "shrink");
-    } else resolved = appearance;
+    } else {
+      resolved = appearance;
+      if (automatic && report !== undefined && automaticName !== undefined)
+        mark = yield* composeRubric(
+          report,
+          automaticName,
+          RubricMark(),
+          { ...identity, timeZone: DEFAULT_STAMP_TIME_ZONE },
+          "shrink",
+        );
+    }
+    if (rubric === "required" && mark === undefined)
+      return yield* new LocalError({ code: "fieldNotFound" });
     if (configured && report !== undefined) {
       const name = explicit.name ?? automaticName;
       if (name === undefined) return yield* new LocalError({ code: "fieldNotFound" });

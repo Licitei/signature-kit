@@ -63,7 +63,16 @@ import {
   PdfCoreWinAnsiFontSchema,
 } from "./tool-schemas.js";
 import { PdfCoreExportsSchema } from "./abi.js";
-import type { PdfCoreObjectRef, PdfCoreOperation, ZipExtractedEntry, ZipLimits } from "./config.js";
+import type {
+  PdfCoreFindText,
+  PdfCoreFindTextOptions,
+  PdfCoreInspectOptions,
+  PdfCoreInspection,
+  PdfCoreObjectRef,
+  PdfCoreOperation,
+  ZipExtractedEntry,
+  ZipLimits,
+} from "./config.js";
 import type {
   PdfCoreBook,
   PdfCoreBookPlan,
@@ -123,7 +132,12 @@ import {
   utf8,
   utf8Encoder,
 } from "./pdf-bindings.js";
-import type { SigningPdfCoreService, Allocation, Entry, ResultBlock } from "./pdf-bindings.js";
+import type {
+  SigningPdfCoreService,
+  Allocation,
+  BlockReader,
+  ResultBlock,
+} from "./pdf-bindings.js";
 import { invalidateOnTrap, wasmInstanceRef, withWasmInstance } from "./instance.js";
 import { maxUint32, readU64 } from "./integers.js";
 import { PdfCore } from "./pdf-signing-core.js";
@@ -136,6 +150,12 @@ export type { PdfCoreRangeSource } from "./pdf-range.js";
 export { pdfCoreBytesSource, pdfCoreBlobSource } from "./pdf-range.js";
 
 export type PdfCoreLazyDocument = {
+  readonly inspect: (
+    options: PdfCoreInspectOptions,
+  ) => Effect.Effect<PdfCoreInspection, PdfCoreError>;
+  readonly findText: (
+    options: PdfCoreFindTextOptions,
+  ) => Effect.Effect<PdfCoreFindText, PdfCoreError>;
   readonly text: (options?: PdfCoreTextOptions) => Effect.Effect<PdfCoreText, PdfCoreError>;
   readonly book: (range: PdfCoreBookRange) => Effect.Effect<PdfCoreBook, PdfCoreError>;
   readonly tables: (options?: PdfCoreTablesOptions) => Effect.Effect<PdfCoreTables, PdfCoreError>;
@@ -523,22 +543,14 @@ const writeOperation = (writer: PayloadWriter, operation: PdfCoreEditOperation):
   );
 };
 
-type BlockReader = <A>(
-  operation: PdfCoreOperation,
-  entry: Entry,
-  flags: number,
-  pageIndexes: ReadonlyArray<number>,
-  decode: (block: ResultBlock) => Effect.Effect<A, PdfCoreError>,
-  scale?: number,
-  runLazy?: (handle: number) => number,
-) => Effect.Effect<A, PdfCoreError>;
-
 const lazyProfiles = {
   [PdfCoreOperationValue.text]: 0,
   [PdfCoreOperationValue.tables]: 1,
   [PdfCoreOperationValue.render]: 2,
   [PdfCoreOperationValue.pageDiagnostics]: 3,
   [PdfCoreOperationValue.book]: 4,
+  [PdfCoreOperationValue.inspect]: 5,
+  [PdfCoreOperationValue.findText]: 6,
 };
 
 const SPLIT_MAGIC = 0x5453_4450;
@@ -668,6 +680,8 @@ export const makePdfCore = (
   Effect.gen(function* () {
     const {
       service: signing,
+      runInspect,
+      runFindText,
       collectCopySizes,
       core,
       requireExport,
@@ -2471,6 +2485,8 @@ export const makePdfCore = (
                 operation === PdfCoreOperationValue.tables ||
                 operation === PdfCoreOperationValue.pageDiagnostics ||
                 operation === PdfCoreOperationValue.render ||
+                operation === PdfCoreOperationValue.inspect ||
+                operation === PdfCoreOperationValue.findText ||
                 operation === PdfCoreOperationValue.book
                   ? lazyProfiles[operation]
                   : undefined;
@@ -2524,6 +2540,7 @@ export const makePdfCore = (
                   }));
                 }
                 if (next.status === 1 || next.status === 3) {
+                  yield* Effect.yieldNow;
                   yield* supply(next.ranges);
                   continue;
                 }
@@ -2598,6 +2615,9 @@ export const makePdfCore = (
       return {
         text: (options?: PdfCoreTextOptions) => runText(read, options),
         book: lazyBook,
+        inspect: (options: PdfCoreInspectOptions) => runInspect(read, options),
+        findText: (options: PdfCoreFindTextOptions) =>
+          runFindText(read, options, core.pdf_core_lazy_find_text),
         tables: (options?: PdfCoreTablesOptions) => runTables(read, options),
         pageDiagnostics: (options?: PdfCorePageDiagnosticsOptions) =>
           runPageDiagnostics(read, options),

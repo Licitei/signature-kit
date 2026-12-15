@@ -111,6 +111,33 @@ layer(testLayer)("PdfCore byte-range documents", (it) => {
     );
   }
 
+  it.effect("inspects and searches a Blob by range without full-file recovery", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const core = yield* PdfCore;
+        const bytes = readFileSync(new URL("habilitacao-150.pdf", fixtures));
+        const source = pdfCoreBlobSource(new Blob([bytes]));
+        const lazy = yield* core.openLazy(source, { allowFullRead: false });
+        const metadata = { links: false, text: false };
+        expect(yield* lazy.inspect(metadata)).toStrictEqual(yield* core.inspect(bytes, metadata));
+        const options = {
+          query: "a",
+          pageIndexes: [0],
+          occurrence: { kind: "all" },
+        } satisfies Parameters<typeof lazy.findText>[0];
+        const matches = yield* lazy.findText(options);
+        const signing = yield* core.openSigningDocument([bytes]);
+        expect(matches).toStrictEqual(yield* signing.findText(options));
+        expect(matches.matches.length).toBeGreaterThan(0);
+        const stats = yield* lazy.stats;
+        expect(stats.strategy).toBe("lazy");
+        expect(stats.bytesRead).toBeLessThan(source.size);
+        expect(yield* lazy.findText(options)).toStrictEqual(matches);
+        expect(yield* lazy.stats).toStrictEqual(stats);
+      }),
+    ),
+  );
+
   it.effect("caches ranges across operations and closes with the scope", () =>
     Effect.gen(function* () {
       const core = yield* PdfCore;

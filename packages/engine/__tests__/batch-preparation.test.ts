@@ -46,6 +46,29 @@ const stampTemplate = (revision: RevisionRef, session: A1SessionBinding) =>
     return { ...appearance, policy: "cades" } satisfies BatchPrepareInput["template"];
   });
 
+it.effect("renders batch stamp and rubric configurations with the local signing services", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(trustAt.getTime());
+    const documents = yield* Documents;
+    const batches = yield* Batches;
+    const revision = yield* documents.open(yield* contract);
+    const snapshot = yield* batches.prepare({
+      session: yield* openSession("ecpf"),
+      documents: [{ itemId: "contract", revision }],
+      template: {
+        field: { kind: "existing", name: "signature-" + person.id },
+        policy: "cades",
+        stampConfig: "classic",
+        rubricConfig: "compact",
+      },
+    });
+    expect(snapshot.items[0]?.state).toBe("ready");
+    yield* batches.cancel(snapshot.batchId);
+    yield* batches.release(snapshot.batchId);
+    yield* documents.release(revision.handle);
+  }).pipe(Effect.provide(batchesLayer(config).pipe(Layer.provideMerge(signableLayer)))),
+);
+
 it.effect(
   "flags a stale stamp for attention and signs a batch prepared with a refreshed stamp",
   () =>

@@ -773,6 +773,8 @@ layer(baseLayer)("local PDF signatures", (it) => {
         if (first === undefined || other === undefined)
           return yield* Effect.die("Expected appends.");
         expect(first.appendix.byteLength).toBe(other.appendix.byteLength);
+        const expired = yield* signing.withAppendix(first.appendix, (view) => Effect.succeed(view));
+        if (expired._tag === "None") return yield* Effect.die("Expected a resident appendix.");
         for (const [name, { appendix }] of [
           ["First", first],
           ["Other", other],
@@ -785,6 +787,9 @@ layer(baseLayer)("local PDF signatures", (it) => {
             value: { policies: [{ fieldName: name }] },
           });
         }
+        expect(
+          yield* Effect.flip(expired.value.changes(bytes.byteLength + first.appendix.byteLength)),
+        ).toMatchObject({ code: "pdfCore.INVALID_PDF" });
         expect((yield* signing.fields).fields).toEqual([]);
       }).pipe(Effect.scoped),
     );

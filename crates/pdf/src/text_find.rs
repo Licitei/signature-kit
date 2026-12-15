@@ -31,6 +31,7 @@ pub struct FindTextOptions {
 pub struct TextMatch {
     pub page_index: u32,
     pub quads: Vec<[f64; 4]>,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,6 +63,7 @@ enum Case {
 struct Entry {
     ch: char,
     char_index: usize,
+    original: Option<char>,
     piece: usize,
     whitespace: bool,
 }
@@ -74,7 +76,7 @@ struct Piece<'item> {
 
 struct PageMatches {
     count: usize,
-    matches: Vec<Vec<[f64; 4]>>,
+    matches: Vec<(Vec<[f64; 4]>, String)>,
     stop: bool,
 }
 
@@ -209,6 +211,7 @@ fn entries(items: &[TextItem], case: Case, accents: Accents) -> (Vec<Entry>, Vec
                 Entry {
                     ch: ' ',
                     char_index: usize::MAX,
+                    original: Some(' '),
                     piece: piece_index,
                     whitespace: true,
                 },
@@ -217,6 +220,7 @@ fn entries(items: &[TextItem], case: Case, accents: Accents) -> (Vec<Entry>, Vec
         let char_count = item.text.chars().count();
         pieces.push(Piece { char_count, item });
         for (char_index, ch) in item.text.chars().enumerate() {
+            let mut original = Some(ch);
             for_each_folded(ch, case, accents, &mut |folded_ch| {
                 push_collapsed(
                     &mut entries,
@@ -228,6 +232,7 @@ fn entries(items: &[TextItem], case: Case, accents: Accents) -> (Vec<Entry>, Vec
                             folded_ch
                         },
                         char_index,
+                        original: original.take(),
                         piece: piece_index,
                         whitespace: folded_ch.is_whitespace(),
                     },
@@ -378,7 +383,13 @@ fn scan_page(
             FindOccurrence::Last | FindOccurrence::All => true,
         };
         if wanted {
-            let found = quads(&entries, &pieces, start, at);
+            let text = entries
+                .get(start..=at)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|unit| unit.original)
+                .collect();
+            let found = (quads(&entries, &pieces, start, at), text);
             match occurrence {
                 FindOccurrence::First | FindOccurrence::Index(_) => {
                     matches.push(found);
@@ -435,6 +446,15 @@ fn geometry(pages: &[Page], page_count: u32, matches: &[TextMatch]) -> Vec<TextS
 }
 
 pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Outcome<TextSearch> {
+    let document = Document::open(bytes, limits)?;
+    find_text_opened(&document, options, limits)
+}
+
+pub fn find_text_opened(
+    document: &Document<'_>,
+    options: &FindTextOptions,
+    limits: &Limits,
+) -> Outcome<TextSearch> {
     let case = if options.case_insensitive {
         Case::Insensitive
     } else {
@@ -449,7 +469,6 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
     if pattern.is_empty() {
         return Err(Failure::request("text search query is empty"));
     }
-    let document = Document::open(bytes, limits)?;
     let pages = document.pages()?;
     let mut selected = select_pages(pages.len(), options.page_indexes.as_deref())?;
     let page_count = u32::try_from(pages.len())
@@ -473,7 +492,7 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
         let Some(page) = pages.get(position) else {
             continue;
         };
-        let content = extract_content(&document, page, limits, capture, &mut session)?;
+        let content = extract_content(document, page, limits, capture, &mut session)?;
         let items = content.items();
         if items.len() > limits.max_items_per_page {
             return Err(Failure::limit("page text items exceed limit"));
@@ -484,8 +503,12 @@ pub fn find_text(bytes: &[u8], options: &FindTextOptions, limits: &Limits) -> Ou
             let page_index = u32::try_from(position)
                 .ok()
                 .ok_or_else(Failure::page_out_of_range)?;
-            for quads in scanned.matches {
-                matches.push(TextMatch { page_index, quads });
+            for (quads, text) in scanned.matches {
+                matches.push(TextMatch {
+                    page_index,
+                    quads,
+                    text,
+                });
                 if matches.len() > limits.max_items {
                     return Err(Failure::limit("text matches exceed limit"));
                 }

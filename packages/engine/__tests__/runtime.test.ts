@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import type { A1Signer, A1SignDocument, PdfSignaturePlacementSpec } from "../dist/rpc.js";
+import { signingOptions } from "../dist/rpc.js";
 import { toVisible } from "../dist/placement.js";
 import { composeDocument, Document, Page, Rubric, SignatureField, Text } from "../dist/compose.js";
 import { formatSignatureKitError, isSignatureKitError } from "../dist/errors.js";
@@ -430,6 +431,7 @@ describe("Managed Node runtime", () => {
             const fields = yield* core.signatureFields(signed.pdf);
             return fields.rubrics.filter((zone) => zone.stamped).map((zone) => zone.name);
           });
+          expect(yield* stamped("required")).toEqual(["rubric-declaracao_1"]);
           expect(yield* stamped(false)).toEqual([]);
           expect(yield* stamped("auto")).toEqual(["rubric-declaracao_1"]);
           expect(yield* stamped(undefined)).toEqual(["rubric-declaracao_1"]);
@@ -466,6 +468,26 @@ describe("Managed Node runtime", () => {
               size: { width: 208, height: 74 },
             },
           } satisfies PdfSignaturePlacementSpec;
+          const direct = yield* signer.signPdf({
+            pdf,
+            field: { ...field.fallback, name: "Last" },
+            stamp: "classic",
+          });
+          expect(
+            (yield* core.signatureFields(direct.pdf)).fields.find((entry) => entry.name === "Last")
+              ?.widgets[0]?.page,
+          ).toBe(1);
+          const created = yield* signer.signPdf({
+            pdf,
+            field: { ...field, prefer: "never" },
+            stamp: "classic",
+          });
+          expect(created.receipt.fieldName).toBe("approval-2");
+          expect(
+            yield* Effect.flip(
+              signer.signPdf({ pdf, field, stamp: "classic", rubric: "required" }),
+            ),
+          ).toMatchObject({ code: "fieldNotFound" });
           const first = yield* signer.signPdf({ pdf, field, stamp: "classic" });
           expect(first.receipt.fieldName).toBe("approval-1");
           const second = yield* signer.signPdf({ pdf: first.pdf, field, stamp: "classic" });
@@ -610,5 +632,16 @@ describe("Managed Node runtime", () => {
       types: "./dist/events.d.ts",
       import: "./dist/events.js",
     });
+  });
+});
+
+it("passes reason and location to shorthand stamp fields", () => {
+  const options = signingOptions(
+    { signatoryId: "ana", stamp: "classic", reason: "Approved", location: "Recife" },
+    { sessionId: crypto.randomUUID(), generation: 1 },
+  );
+  expect(options?.appearance).toMatchObject({
+    kind: "stampConfig",
+    fields: { reason: "Approved", location: "Recife" },
   });
 });

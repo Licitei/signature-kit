@@ -34,10 +34,6 @@
       "types": "./dist/worker.d.ts",
       "import": "./dist/worker.js"
     },
-    "./worker-server": {
-      "types": "./dist/worker-server.d.ts",
-      "import": "./dist/worker-server.js"
-    },
     "./signing-worker": {
       "types": "./dist/signing-worker.d.ts",
       "import": "./dist/signing-worker.js"

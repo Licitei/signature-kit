@@ -119,7 +119,12 @@ class OpenPdf extends Command.Service<OpenPdf>()("docs/organize/Open", {
                   return Effect.succeed<Page>({ index, rotation: 0, removed: false, thumb: null });
                 const width = Math.abs(page.cropBox[2] - page.cropBox[0]) || 612;
                 return client
-                  .renderPage({ handle: revision.handle, pageIndex: index, scale: 220 / width })
+                  .renderPage({
+                    handle: revision.handle,
+                    pageIndex: index,
+                    scale: 220 / width,
+                    priority: "thumbnail",
+                  })
                   .pipe(
                     Effect.flatMap((bitmap) => bitmapBlob(bitmap, "image/jpeg", 0.8)),
                     Effect.flatMap(urls.make),
