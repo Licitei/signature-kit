@@ -54,12 +54,11 @@ it("keeps local lifecycle events at zero sample rate and shares the kit runtime 
   await kit.dispose();
   expect(second.childElementCount).toBe(0);
   expect(telemetry).toEqual([]);
-  for (const name of ["tools", "signer"])
-    expect(lifecycle.filter((item) => item.startsWith(name))).toEqual([
-      name + " worker.starting",
-      name + " worker.ready",
-      name + " worker.disposed",
-    ]);
+  expect(lifecycle).toEqual([
+    "tools worker.starting",
+    "tools worker.ready",
+    "tools worker.disposed",
+  ]);
 }, 15000);
 
 it("cancels a cold attachment and reports document errors to synchronous subscribers", async () => {
@@ -228,7 +227,7 @@ it("posts via fetch without same-origin credentials or a referrer", async ({ onT
     document.cookie = "kitCookie=; Path=/; Max-Age=0";
   });
   expect(document.cookie).toContain("kitCookie=private");
-  const sink = createAnonymousPostHogSink({ apiKey: "public", host });
+  const sink = createAnonymousPostHogSink({ apiKey: "public", host, allowInsecureLocalhost: true });
   const event: SignatureKitEvent = {
     type: "pdf.rendered",
     schemaVersion: 1,

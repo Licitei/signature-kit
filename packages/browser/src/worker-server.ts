@@ -209,21 +209,24 @@ const viewerHandlers = Effect.gen(function* () {
   );
   yield* Effect.gen(function* () {
     const ticket = yield* TxPriorityQueue.take(queue);
+    if (yield* Deferred.isDone(ticket.done)) return;
     yield* Deferred.succeed(ticket.ready, undefined);
     yield* Deferred.await(ticket.done);
   }).pipe(Effect.forever, Effect.forkScoped);
   const raster = <A, E>(priority: "visible" | "search" | "thumbnail", work: Effect.Effect<A, E>) =>
     Effect.gen(function* () {
-      const ready = yield* Deferred.make<void>();
-      const done = yield* Deferred.make<void>();
+      const ticket: Ticket = {
+        priority: priority === "visible" ? 0 : priority === "search" ? 1 : 2,
+        ready: yield* Deferred.make<void>(),
+        done: yield* Deferred.make<void>(),
+      };
       return yield* Effect.acquireUseRelease(
-        TxPriorityQueue.offer(queue, {
-          priority: priority === "visible" ? 0 : priority === "search" ? 1 : 2,
-          ready,
-          done,
-        }),
-        () => Deferred.await(ready).pipe(Effect.andThen(work)),
-        () => Deferred.succeed(done, undefined),
+        TxPriorityQueue.offer(queue, ticket),
+        () => Deferred.await(ticket.ready).pipe(Effect.andThen(work)),
+        () =>
+          Deferred.succeed(ticket.done, undefined).pipe(
+            Effect.andThen(TxPriorityQueue.removeIf(queue, (queued) => queued === ticket)),
+          ),
       );
     });
   return {

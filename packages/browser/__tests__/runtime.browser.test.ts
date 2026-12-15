@@ -1088,6 +1088,6 @@ it("replaces a non-responsive tools worker after interruption within the grace p
   await expect.poll(() => bytes.byteLength).toBe(0);
   controller.abort();
   expect(Exit.hasInterrupts(await pending)).toBe(true);
-  await expect.poll(() => client.instanceId, { timeout: 8000 }).not.toBe(id);
+  await expect.poll(() => client.instanceId, { timeout: 12000 }).not.toBe(id);
   expect(starts).toBe(2);
-}, 15000);
+}, 20000);

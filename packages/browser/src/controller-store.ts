@@ -1,40 +1,48 @@
-import { Deferred, Effect, Exit, Layer, ManagedRuntime, Stream, SubscriptionRef } from "effect";
+import { Effect, Option, Queue, Stream } from "effect";
+import type { Cause } from "effect";
 
 export const createControllerStore = <State>(initial: State) => {
-  const runtime = ManagedRuntime.make(Layer.empty);
-  const state = runtime.runSync(SubscriptionRef.make(initial));
-  const closed = Deferred.makeUnsafe<void>();
+  let state = initial;
+  let closed = false;
   const listeners = new Set<(value: State) => void>();
-  const getState = () => SubscriptionRef.getUnsafe(state);
-  const set = (value: State) =>
-    runtime.runSync(
-      SubscriptionRef.set(state, value).pipe(
-        Effect.andThen(
-          Effect.forEach(
-            Array.from(listeners),
-            (listener) => Effect.sync(() => listener(value)).pipe(Effect.ignoreCause),
-            { discard: true },
-          ),
-        ),
-      ),
-    );
+  const notify = Option.liftThrowable((listener: (value: State) => void, value: State) =>
+    listener(value),
+  );
+  const streams = new Set<Queue.Queue<State, Cause.Done>>();
+  const getState = () => state;
+  const set = (value: State) => {
+    state = value;
+    for (const queue of streams) Queue.offerUnsafe(queue, value);
+    for (const listener of Array.from(listeners)) notify(listener, value);
+  };
   const subscribe = (listener: (value: State) => void) => {
-    if (Deferred.isDoneUnsafe(closed)) return () => {};
+    if (closed) return () => {};
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
     };
   };
+  const changes = Stream.callback<State>((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        Queue.offerUnsafe(queue, state);
+        if (closed) Queue.endUnsafe(queue);
+        else streams.add(queue);
+      }),
+      () => Effect.sync(() => streams.delete(queue)),
+    ),
+  );
   return {
-    runtime,
     getState,
     subscribe,
     set,
-    changes: SubscriptionRef.changes(state).pipe(Stream.interruptWhen(Deferred.await(closed))),
+    changes,
     close: () => {
-      Deferred.doneUnsafe(closed, Exit.void);
+      closed = true;
       listeners.clear();
-      return runtime.dispose();
+      for (const queue of streams) Queue.endUnsafe(queue);
+      streams.clear();
+      return Promise.resolve();
     },
   };
 };

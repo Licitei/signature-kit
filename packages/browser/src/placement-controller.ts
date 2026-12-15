@@ -1,5 +1,6 @@
 import { Brand, Schema } from "effect";
-import type { PdfNewSignatureFields, PdfViewport } from "@signature-kit/engine/rpc";
+import { toVisible, type PlacementPage } from "@signature-kit/engine/placement";
+import type { A1SignDocument, PdfNewSignatureFields, PdfViewport } from "@signature-kit/engine/rpc";
 import { createControllerStore } from "./controller-store.js";
 
 type Rectangle = readonly [number, number, number, number];
@@ -59,6 +60,25 @@ export const toSignatureField = ({
   rect,
 }: Placement): PdfNewSignatureFields[number] => ({ name, page: pageIndex, rect });
 
+export type VisibleRectField = Extract<
+  NonNullable<A1SignDocument["field"]>,
+  { readonly kind: "visibleRect" }
+>;
+const viewportVisible = (viewport: PdfViewport, rect: PdfRect): Rectangle => {
+  const [a, b, c, d] = viewport.transform;
+  const scale = Math.sqrt(Math.abs(a * d - b * c));
+  const [x0, y0, x1, y1] = createPageTransform(viewport).pdfToCanvas(rect);
+  return [x0 / scale, y0 / scale, x1 / scale, y1 / scale];
+};
+export const toVisibleRect = (
+  { name, pageIndex, rect }: Placement,
+  geometry: PdfViewport | PlacementPage,
+): VisibleRectField => {
+  const [x0, y0, x1, y1] =
+    "cropBox" in geometry ? toVisible(geometry, rect) : viewportVisible(geometry, rect);
+  return { kind: "visibleRect", name, pageIndex, x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+};
+
 export const createPlacementController = ({
   viewport,
   initial,
@@ -71,7 +91,7 @@ export const createPlacementController = ({
   let detach = () => {};
   let closed = false;
   const attach = (container: HTMLElement) => {
-    Schema.asserts(Schema.Literal(false), closed);
+    if (closed) return () => {};
     detach();
     const overlay = container.ownerDocument.createElement("div");
     const resize = container.ownerDocument.createElement("div");
@@ -152,6 +172,7 @@ export const createPlacementController = ({
     attach,
     detach: () => detach(),
     getState: store.getState,
+    toVisibleRect: () => toVisibleRect(store.getState(), viewport),
     subscribe: store.subscribe,
     changes: store.changes,
     close,

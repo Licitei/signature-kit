@@ -1,15 +1,13 @@
 import { LocalError, pdfToViewer } from "@signature-kit/engine/rpc";
 import {
   Cause,
-  Duration,
   Redacted,
   Effect,
   Exit,
-  Fiber,
-  FiberHandle,
   Option,
   Scope,
   Schema,
+  Semaphore,
   Stream,
   type ManagedRuntime,
 } from "effect";
@@ -46,6 +44,7 @@ export {
   createPageTransform,
   createPlacementController,
   toSignatureField,
+  toVisibleRect,
   type Placement,
 } from "./placement-controller.js";
 export { createThumbnailCache } from "./thumbnails.js";
@@ -364,7 +363,7 @@ const PageRenderOptionsSchema = Schema.Struct({
 export type PageRenderOptions = typeof PageRenderOptionsSchema.Type;
 type ViewerRuntime = Pick<
   ManagedRuntime.ManagedRuntime<LocalClient, LocalError>,
-  "runPromise" | "contextEffect"
+  "runPromise" | "runPromiseExit"
 >;
 type PageSource = {
   readonly runtime: Pick<ViewerRuntime, "runPromise">;
@@ -547,42 +546,79 @@ export const createViewerController = (
     viewport: null,
     validation: { status: "idle" },
   });
-  const tasks = store.runtime;
-  const handle = () => tasks.runSync(FiberHandle.make().pipe(Scope.provide(tasks.scope)));
-  const paints = handle();
-  const searches = handle();
-  const validations = handle();
-  const withClient = <A, E>(work: Effect.Effect<A, E, LocalClient>) =>
-    Effect.flatMap(runtime.contextEffect, (context) => Effect.provideContext(work, context));
-  const latest = <A, E>(handle: FiberHandle.FiberHandle, work: Effect.Effect<A, E>) =>
-    tasks.runPromise(
-      FiberHandle.run(handle, work).pipe(
-        Effect.flatMap(Fiber.await),
-        Effect.flatMap((exit) =>
-          Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-            ? Effect.succeed(undefined)
-            : exit,
+  const scope = Scope.makeUnsafe();
+  type Slot = { controller?: AbortController | undefined; running?: Promise<unknown> };
+  const paints: Slot = {};
+  const searches: Slot = {};
+  const validations: Slot = {};
+  const latest = async <A, E>(slot: Slot, work: Effect.Effect<A, E, LocalClient>) => {
+    slot.controller?.abort();
+    const controller = new AbortController();
+    slot.controller = controller;
+    const running = runtime.runPromiseExit(work, { signal: controller.signal });
+    slot.running = running;
+    const exit = await running;
+    if (slot.controller === controller) slot.controller = undefined;
+    if (Exit.isSuccess(exit)) return exit.value;
+    if (Cause.hasInterruptsOnly(exit.cause)) return undefined;
+    return Promise.reject(Cause.squash(exit.cause));
+  };
+  const clear = (slot: Slot) => {
+    slot.controller?.abort();
+    slot.controller = undefined;
+    return slot.running ?? Promise.resolve();
+  };
+  let holding = false;
+  const owned = (client: LocalClient["Service"], work: Effect.Effect<RevisionRef, LocalError>) =>
+    Effect.acquireRelease(
+      work.pipe(Effect.tap(() => Effect.sync(() => (holding = true)))),
+      ({ handle }) => client.releaseDocument(handle).pipe(Effect.ignore),
+    ).pipe(Scope.provide(scope));
+  const opening = Semaphore.makeUnsafe(1);
+  let opened: RevisionRef | undefined;
+  let unlocked: RevisionRef | undefined;
+  let secret: Redacted.Redacted<string> | undefined;
+  const original = Effect.gen(function* () {
+    if ("revision" in settings) return settings.revision;
+    if (opened !== undefined) return opened;
+    const client = yield* LocalClient;
+    const revision = yield* owned(
+      client,
+      client.openDocument(settings.source, { transfer: false }),
+    );
+    opened = revision;
+    return revision;
+  }).pipe(opening.withPermits(1));
+  const current = Effect.gen(function* () {
+    if (unlocked !== undefined) return unlocked;
+    const base = yield* original;
+    if (secret === undefined) return base;
+    const client = yield* LocalClient;
+    const revision = yield* owned(client, client.decryptPdf(base, secret));
+    unlocked = revision;
+    return revision;
+  });
+  const forget = (stale: RevisionRef) =>
+    Effect.sync(() => {
+      if ("revision" in settings) return false;
+      if (unlocked?.handle === stale.handle) unlocked = undefined;
+      else if (opened?.handle !== stale.handle) return false;
+      opened = undefined;
+      unlocked = undefined;
+      return true;
+    });
+  const withCurrent = <A, E>(use: (revision: RevisionRef) => Effect.Effect<A, E, LocalClient>) =>
+    Effect.flatMap(current, (revision) =>
+      use(revision).pipe(
+        Effect.catchIf(
+          (error) => Schema.is(LocalError)(error) && error.code === "staleHandle",
+          (error) =>
+            Effect.flatMap(forget(revision), (reopen) =>
+              reopen ? Effect.flatMap(current, use) : Effect.fail(error),
+            ),
         ),
       ),
     );
-  const owned = (work: Effect.Effect<RevisionRef, LocalError>) =>
-    Effect.acquireRelease(work, ({ handle }) =>
-      LocalClient.use((client) => client.releaseDocument(handle)).pipe(Effect.orDie),
-    ).pipe(Scope.provide(tasks.scope));
-  const original = tasks.runSync(
-    Effect.cachedWithTTL(
-      "revision" in settings
-        ? Effect.succeed(settings.revision)
-        : LocalClient.use((client) =>
-            owned(client.openDocument(settings.source, { transfer: false })),
-          ),
-      (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-    ),
-  );
-  let unlocked: RevisionRef | undefined;
-  const current = Effect.suspend(() =>
-    unlocked === undefined ? original : Effect.succeed(unlocked),
-  );
   const { getState } = store;
   const update = (change: Partial<ViewerState>) => store.set({ ...getState(), ...change });
   let page: MountedPage | undefined;
@@ -618,44 +654,48 @@ export const createViewerController = (
       error: null,
       ...(page === undefined ? { mounted: false, diagnostics: null, viewport: null } : {}),
     });
+    const draw = (client: LocalClient["Service"], revision: RevisionRef) =>
+      Effect.gen(function* () {
+        const count =
+          getState().pageCount > 0
+            ? getState().pageCount
+            : (yield* client.inspectPdf(revision.handle)).pageCount;
+        if (target.pageIndex >= count) return yield* new LocalError({ code: "invalidPageIndex" });
+        const mounted =
+          host === undefined
+            ? undefined
+            : yield* mount(host, revision, {
+                ...target,
+                devicePixelRatio,
+                onPage: (pageIndex) => {
+                  if (pageIndex < count) void goToPage(pageIndex);
+                },
+              });
+        page = mounted;
+        painting = undefined;
+        highlight(target.pageIndex);
+        update({
+          ...target,
+          pageCount: count,
+          mounted: mounted !== undefined,
+          rendering: false,
+          status: "ready",
+          error: null,
+          diagnostics: mounted?.diagnostics ?? null,
+          viewport: mounted?.viewport ?? null,
+        });
+      });
     const paint = Effect.gen(function* () {
       const client = yield* LocalClient;
       if (password !== undefined && unlocked === undefined) {
-        unlocked = yield* owned(client.decryptPdf(yield* original, password));
+        unlocked = yield* owned(client, client.decryptPdf(yield* original, password));
+        secret = password;
       }
-      const revision = yield* current;
-      const count =
-        getState().pageCount > 0
-          ? getState().pageCount
-          : (yield* client.inspectPdf(revision.handle)).pageCount;
-      if (target.pageIndex >= count) return yield* new LocalError({ code: "invalidPageIndex" });
-      const mounted =
-        host === undefined
-          ? undefined
-          : yield* mount(host, revision, {
-              ...target,
-              devicePixelRatio,
-              onPage: (pageIndex) => {
-                if (pageIndex < count) void goToPage(pageIndex);
-              },
-            });
-      page = mounted;
-      painting = undefined;
-      highlight(target.pageIndex);
-      update({
-        ...target,
-        pageCount: count,
-        mounted: mounted !== undefined,
-        rendering: false,
-        status: "ready",
-        error: null,
-        diagnostics: mounted?.diagnostics ?? null,
-        viewport: mounted?.viewport ?? null,
-      });
+      return yield* withCurrent((revision) => draw(client, revision));
     });
     await latest(
       paints,
-      withClient(paint).pipe(
+      paint.pipe(
         Effect.catch((error) => {
           painting = undefined;
           const locked =
@@ -693,7 +733,7 @@ export const createViewerController = (
   };
   const clearSearch = () => {
     if (getState().closed) return;
-    void tasks.runPromise(FiberHandle.clear(searches));
+    void clear(searches);
     update({ query: "", matches: [], activeMatchIndex: -1 });
     highlight();
   };
@@ -707,7 +747,7 @@ export const createViewerController = (
     if (query.length === 0) return [];
     const matches: ViewerMatch[] = [];
     let pageCount = getState().pageCount;
-    const scan = Effect.flatMap(current, (revision) =>
+    const scan = withCurrent((revision) =>
       LocalClient.use((client) =>
         client
           .findText({
@@ -729,7 +769,7 @@ export const createViewerController = (
     );
     const found = await latest(
       searches,
-      withClient(scan).pipe(
+      scan.pipe(
         Effect.map(() => {
           searchOptions = options;
           update({ query, matches, pageCount });
@@ -748,10 +788,8 @@ export const createViewerController = (
     update({ validation: { status: "loading" } });
     const validation = await latest(
       validations,
-      withClient(
-        Effect.flatMap(current, (revision) =>
-          LocalClient.use((client) => client.validatePdf(revision, options)),
-        ),
+      withCurrent((revision) =>
+        LocalClient.use((client) => client.validatePdf(revision, options)),
       ).pipe(
         Effect.tap((report) =>
           Effect.sync(() => update({ validation: { status: "ready", report } })),
@@ -777,12 +815,7 @@ export const createViewerController = (
   };
   const releaseView = async (closed: boolean) => {
     painting = undefined;
-    const clearing = tasks.runPromise(
-      Effect.forEach([paints, searches, validations], FiberHandle.clear, {
-        concurrency: "unbounded",
-        discard: true,
-      }),
-    );
+    const clearing = Promise.all([paints, searches, validations].map(clear));
     const removing = page?.close();
     page = undefined;
     const { validation, status, pageCount } = getState();
@@ -806,12 +839,12 @@ export const createViewerController = (
   const release = (closed: boolean) => {
     if (getState().closed) return Promise.resolve();
     const released = releaseView(closed);
-    return closed
-      ? released.then(
-          () => store.close(),
-          (error: unknown) => store.close().then(() => Promise.reject(error)),
-        )
-      : released;
+    if (!closed) return released;
+    const finish = () =>
+      (holding ? runtime.runPromiseExit(Scope.close(scope, Exit.void)) : Promise.resolve()).then(
+        () => store.close(),
+      );
+    return released.then(finish, (error: unknown) => finish().then(() => Promise.reject(error)));
   };
   let closing: Promise<void> | undefined;
   const close = () => {
@@ -876,7 +909,7 @@ export const paintThumbnail = Effect.fn(function* (
   const client = yield* LocalClient;
   const { handle } = yield* Effect.acquireRelease(
     client.openDocument(source, { transfer: false }),
-    ({ handle }) => client.releaseDocument(handle).pipe(Effect.orDie),
+    ({ handle }) => client.releaseDocument(handle).pipe(Effect.ignore),
   );
   return yield* paintPage(canvas, { handle, pageIndex, scale, rotation, priority: "thumbnail" });
 }, Effect.scoped);

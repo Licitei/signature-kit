@@ -1,11 +1,11 @@
-import { Effect, ManagedRuntime } from "effect";
+import { Effect } from "effect";
+import { isSignatureKitError } from "@signature-kit/engine/errors";
 import { it } from "@effect/vitest";
 import { expect } from "vitest";
 import type { Plugin } from "vite";
 import {
   createAnonymousPostHogSink,
   createSignatureKit,
-  SignatureKit,
   type SignatureKitEvent,
 } from "@signature-kit/browser";
 import signatureKit from "@signature-kit/browser/vite";
@@ -20,16 +20,52 @@ it("configures Vite workers and WASM without excluding Effect", () => {
   });
 });
 
-it("constructs isolated lazy kits and closes the scoped service", async () => {
-  await using first = createSignatureKit();
-  await using runtime = ManagedRuntime.make(SignatureKit.layer());
-  const second = await runtime.runPromise(Effect.service(SignatureKit));
-  expect(first).not.toBe(second);
-  const viewer = second.viewer.create({ source: new Uint8Array() });
+it("constructs lazy kits and closes owned controllers with runtimeClosed errors", async () => {
+  const lifecycle: string[] = [];
+  await using kit = createSignatureKit({ onLifecycle: ({ type }) => lifecycle.push(type) });
+  const viewer = kit.viewer.create({ source: new Uint8Array() });
   expect(viewer.getState()).toMatchObject({ status: "idle", validation: { status: "idle" } });
-  await runtime.dispose();
+  await kit.dispose();
+  expect(lifecycle).toEqual([]);
   expect(viewer.getState().closed).toBe(true);
-  await expect(second.signer.prewarm()).rejects.toMatchObject({ code: "runtimeClosed" });
+  const rejection = (promise: Promise<unknown>) =>
+    promise.then(
+      () => expect.fail("Expected a runtimeClosed rejection"),
+      (error: unknown) => {
+        expect(isSignatureKitError(error)).toBe(true);
+        expect(error).toMatchObject({ _tag: "LocalError", code: "runtimeClosed" });
+      },
+    );
+  await rejection(kit.signer.prewarm());
+  await rejection(kit.runPromise(Effect.void));
+  await rejection(viewer.open());
+  const late = kit.viewer.create({ source: new Uint8Array() });
+  expect(late.getState().closed).toBe(true);
+  await rejection(late.open());
+  await rejection(kit.thumbnails.create({ source: new Uint8Array() }).acquire(0));
+});
+
+it("rejects telemetry hosts that are not HTTPS unless loopback is explicitly allowed", () => {
+  expect(() => createAnonymousPostHogSink({ apiKey: "key", host: "http://example.com" })).toThrow(
+    "Schema validation failed",
+  );
+  expect(() =>
+    createAnonymousPostHogSink({
+      apiKey: "key",
+      host: "http://example.com",
+      allowInsecureLocalhost: true,
+    }),
+  ).toThrow("Schema validation failed");
+  expect(() => createAnonymousPostHogSink({ apiKey: "key", host: "http://127.0.0.1:1" })).toThrow(
+    "Schema validation failed",
+  );
+  for (const host of ["http://127.0.0.1:1", "http://localhost:1", "http://[::1]:1"])
+    expect(
+      createAnonymousPostHogSink({ apiKey: "key", host, allowInsecureLocalhost: true }),
+    ).toBeTypeOf("function");
+  expect(createAnonymousPostHogSink({ apiKey: "key", host: "https://example.com" })).toBeTypeOf(
+    "function",
+  );
 });
 
 it.live("rejects unknown fields and worker events and sends only anonymous product metrics", () =>
@@ -40,6 +76,7 @@ it.live("rejects unknown fields and worker events and sends only anonymous produ
         apiKey: "public-key",
         host: server.baseUrl,
         appVersion: "2.1.0",
+        allowInsecureLocalhost: true,
       });
       const event: SignatureKitEvent = {
         type: "pdf.rendered",
