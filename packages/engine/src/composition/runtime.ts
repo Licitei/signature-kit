@@ -1,9 +1,9 @@
 import { Context, Duration, Effect, Exit, Layer, Schema, Semaphore } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64 } from "effect/encoding";
-import { ComposeError } from "./config.js";
+import { ComposeError, composeLimits } from "./config.js";
 import type { ComposeErrorCode } from "./config.js";
-import { inputDataView, inputLength, inputView } from "../wasm/input.js";
+import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { wasmInstanceRef, withWasmInstance } from "../wasm/instance.js";
 import { encodeComposition } from "./encode.js";
 import type { ComposeDocument, ComposeFont, ComposeOptions } from "./schemas.js";
@@ -96,9 +96,7 @@ const decodeExports = (instance: WebAssembly.Instance) =>
     ),
   );
 
-const assetLimit = 64 * 1024 * 1024;
-const requestLimit = 128 * 1024 * 1024;
-const registryCapacity = 512;
+const { assetBytes: assetLimit, requestBytes: requestLimit, registryCapacity } = composeLimits;
 const assetIdOffset = 16;
 const printSafeCodes = new Map<number, ComposeErrorCode>([
   [14, "printEdgeExceeded"],

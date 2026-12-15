@@ -1,4 +1,4 @@
-import { byteParts } from "../dist/wasm/input.js";
+import { byteParts } from "../dist/byte-input.js";
 import { bookParts } from "./book-projection.ts";
 import type { BookProjection } from "./book-projection.ts";
 

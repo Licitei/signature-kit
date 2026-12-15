@@ -16,6 +16,7 @@ const source = fileURLToPath(new URL("../src/", import.meta.url));
 
 const pure = new Set([
   "asn1.ts",
+  "byte-input.ts",
   "certificates/config.ts",
   "cms/config.ts",
   "cnpj.ts",

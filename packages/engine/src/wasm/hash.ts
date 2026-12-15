@@ -1,4 +1,4 @@
-import { byteParts, inputDataView, inputLength, inputView } from "./input.js";
+import { byteParts, inputDataView, inputLength, inputView } from "../byte-input.js";
 import { Effect } from "effect";
 import type { A1Hash } from "../a1-certificate.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";

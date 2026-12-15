@@ -1,6 +1,9 @@
 import { Schema } from "effect";
+import { inputLength } from "../byte-input.js";
 import {
   BlendMode,
+  DedicatedBytes,
+  composeLimits,
   detectPhotoFormat,
   DitherMethod,
   Hex,
@@ -419,7 +422,7 @@ export const ListMarker = Schema.Literals([
 ]);
 export type ListMarker = typeof ListMarker.Type;
 export const PhotoSource = Schema.Struct({
-  bytes: Schema.Uint8Array,
+  bytes: DedicatedBytes,
   format: PhotoFormat,
 }).check(
   Schema.makeFilter((source: { readonly bytes: Uint8Array; readonly format: PhotoFormat }) =>
@@ -482,7 +485,7 @@ const Anchor = Schema.Finite.check(Schema.isBetween({ minimum: -4, maximum: 5 })
 export const DitherSource = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("image"),
-    bytes: Schema.Uint8Array,
+    bytes: DedicatedBytes,
     fit: Schema.optional(Schema.Literals(["contain", "cover"])),
   }),
   Schema.Struct({ kind: Schema.Literal("linear"), angle: Schema.optional(Degrees) }),
@@ -563,7 +566,7 @@ const Leaf = Schema.Union([
   Schema.Struct({
     ...StyleField,
     kind: Schema.Literal("image"),
-    bytes: Schema.Uint8Array,
+    bytes: DedicatedBytes,
     fit: Schema.Literals(["contain", "cover"]),
   }),
   Schema.Struct({
@@ -784,7 +787,7 @@ export const AttachmentRelationship = Schema.Literals([
 export type AttachmentRelationship = typeof AttachmentRelationship.Type;
 export const ComposeAttachment = Schema.Struct({
   name: Printable.check(Schema.isPattern(/^[^/\\]{1,160}$/)),
-  bytes: Schema.Uint8Array,
+  bytes: DedicatedBytes,
   mediaType: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/)),
   description: Schema.optional(Printable),
   modifiedAt: Schema.optional(PdfDate),
@@ -795,14 +798,23 @@ export const ComposeFont = Schema.Struct({
   family: Schema.NonEmptyString,
   weight: Weight,
   style: FontStyle,
-  bytes: Schema.Uint8Array,
+  bytes: DedicatedBytes,
 });
 export type ComposeFont = typeof ComposeFont.Type;
 
 export const Conformance = Schema.Literal("pdfa-3b");
 export type Conformance = typeof Conformance.Type;
 export const ComposeOptionsSchema = Schema.Struct({
-  attachments: Schema.optional(Schema.Array(ComposeAttachment).check(Schema.isMaxLength(64))),
+  attachments: Schema.optional(
+    Schema.Array(ComposeAttachment).check(
+      Schema.isMaxLength(64),
+      Schema.makeFilter(
+        (attachments) =>
+          attachments.reduce((size, attachment) => size + inputLength(attachment.bytes), 0) <=
+            composeLimits.requestBytes || "Compose attachments must not exceed 128 MiB in total",
+      ),
+    ),
+  ),
   conformance: Schema.optional(Conformance),
   fonts: Schema.optional(Schema.Array(ComposeFont).check(Schema.isMaxLength(60))),
   metadata: Schema.optional(ComposeMetadata),
@@ -820,22 +832,3 @@ export const ComposeOptionsSchema = Schema.Struct({
   }),
 );
 export type ComposeOptions = typeof ComposeOptionsSchema.Type;
-
-const decodedDocuments = new WeakSet<ComposeDocument>();
-const decodedOptions = new WeakSet<ComposeOptions>();
-
-export const markDecodedDocument = (document: ComposeDocument): ComposeDocument => {
-  decodedDocuments.add(document);
-  return document;
-};
-
-export const takeDecodedDocument = (document: ComposeDocument): boolean =>
-  decodedDocuments.delete(document);
-
-export const markDecodedOptions = (options: ComposeOptions): ComposeOptions => {
-  decodedOptions.add(options);
-  return options;
-};
-
-export const takeDecodedOptions = (options: ComposeOptions): boolean =>
-  decodedOptions.delete(options);

@@ -1,16 +1,12 @@
-import { Schema, SchemaGetter, Struct } from "effect";
+import { Schema, Struct } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Transferable from "effect/workers/Transferable";
 import { BrazilianFieldsSchema, CertificateErrorCodeSchema } from "../certificates/config.js";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import { CmsErrorCodeSchema } from "../cms/config.js";
-import {
-  ComposeOptionsSchema,
-  DocumentSchema,
-  markDecodedDocument,
-  markDecodedOptions,
-} from "../composition/schemas.js";
+import { DedicatedBytes } from "../composition/config.js";
+import { ComposeOptionsSchema, DocumentSchema } from "../composition/schemas.js";
 import * as P from "../parser-schemas.js";
 import { Signatories } from "../signatories.js";
 import { StampFactsSchema } from "../stamp-facts.js";
@@ -56,6 +52,7 @@ import {
   PageIndex,
   PdfPrepareOptionsSchema,
   WorkerPrepareOptionsSchema,
+  workerPayload,
   RevisionRef,
   StampSelection,
   SigningRpcs,
@@ -329,16 +326,7 @@ export type ComparisonReport = (typeof ComparisonReport)["Type"];
 const PdfComposeInputSchema = Schema.Struct({
   document: DocumentSchema,
   options: Schema.optional(ComposeOptionsSchema),
-}).pipe(
-  Schema.decode({
-    decode: SchemaGetter.transform((input) => {
-      markDecodedDocument(input.document);
-      if (input.options !== undefined) markDecodedOptions(input.options);
-      return input;
-    }),
-    encode: SchemaGetter.passthrough(),
-  }),
-);
+});
 
 export const ZipExtractInputSchema = Schema.Struct({
   bytes: Transferable.Uint8Array,
@@ -346,7 +334,7 @@ export const ZipExtractInputSchema = Schema.Struct({
 });
 export type ZipExtractInput = (typeof ZipExtractInputSchema)["Type"];
 
-export const PdfComposeDocumentInputSchema = Schema.Union([
+const PdfComposeDocumentPayload = Schema.Union([
   DocumentSchema,
   PdfComposeInputSchema,
   Schema.Struct({
@@ -357,8 +345,8 @@ export const PdfComposeDocumentInputSchema = Schema.Union([
         Schema.Struct({
           design: LetterheadDesign,
           brand: Brand,
-          artwork: Schema.optional(Schema.Uint8Array),
-          highlights: Schema.optional(Schema.Uint8Array),
+          artwork: Schema.optional(DedicatedBytes),
+          highlights: Schema.optional(DedicatedBytes),
         }),
       ]),
     ),
@@ -373,6 +361,7 @@ export const PdfComposeDocumentInputSchema = Schema.Union([
     options: Schema.optional(ComposeOptionsSchema),
   }),
 ]);
+export const PdfComposeDocumentInputSchema = workerPayload(PdfComposeDocumentPayload);
 export type PdfComposeDocumentInput = typeof PdfComposeDocumentInputSchema.Type;
 
 export const PdfRubricFields = Schema.NonEmptyArray(
@@ -383,8 +372,6 @@ export const PdfRubricFields = Schema.NonEmptyArray(
   }),
 ).check(Schema.isMaxLength(10000));
 export type PdfRubricFields = typeof PdfRubricFields.Type;
-
-const parserErrors = Schema.Union([LocalError, ParsersError]);
 
 export const ViewerRpcs = RpcGroup.make(
   Rpc.make("PdfRenderPage", {
@@ -419,10 +406,10 @@ export const ComposeRpcs = RpcGroup.make(
   Rpc.make("PdfResolveStamp", {
     payload: {
       revision: RevisionRef,
-      options: WorkerPrepareOptionsSchema,
+      options: workerPayload(WorkerPrepareOptionsSchema),
       facts: StampFactsSchema,
     },
-    success: PdfPrepareOptionsSchema,
+    success: workerPayload(PdfPrepareOptionsSchema),
     error: LocalError,
   }),
 );
@@ -431,7 +418,7 @@ export const ParsersRpcs = RpcGroup.make(
   Rpc.make("ParserParseCsv", {
     payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.CsvOptions) },
     success: P.CsvDocument,
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserWriteCsv", {
     payload: {
@@ -439,37 +426,37 @@ export const ParsersRpcs = RpcGroup.make(
       options: Schema.optional(P.CsvWriteOptions),
     },
     success: Transferable.Uint8Array,
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserParseXlsx", {
     payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.OfficeLimits) },
     success: P.XlsxWorkbook,
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserWriteXlsx", {
     payload: { workbook: P.XlsxWriteWorkbook },
     success: Transferable.Uint8Array,
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserParseDocx", {
     payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.OfficeLimits) },
     success: P.DocxDocument,
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserParseRtf", {
     payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.RtfLimits) },
     success: P.RtfDocument,
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserScanXml", {
     payload: { bytes: Transferable.Uint8Array, options: Schema.optional(P.XmlLimits) },
     success: P.ScannedXml,
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserZipList", {
     payload: { bytes: Transferable.Uint8Array, options: Schema.optional(ZipLimitsSchema) },
     success: Schema.Array(P.ZipEntryMetadata),
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserZipReadEntry", {
     payload: {
@@ -478,7 +465,7 @@ export const ParsersRpcs = RpcGroup.make(
       options: Schema.optional(ZipLimitsSchema),
     },
     success: Transferable.Uint8Array,
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserZipCreate", {
     payload: Schema.Struct({
@@ -494,7 +481,7 @@ export const ParsersRpcs = RpcGroup.make(
       options: Schema.optional(ZipCreateOptionsSchema),
     }),
     success: Transferable.Uint8Array,
-    error: parserErrors,
+    error: ParsersError,
   }),
   Rpc.make("ParserExtractText", {
     payload: {
@@ -502,7 +489,7 @@ export const ParsersRpcs = RpcGroup.make(
       options: Schema.optional(P.ExtractTextOptionsSchema),
     },
     success: P.ExtractedTextSchema,
-    error: parserErrors,
+    error: Schema.Union([LocalError, ParsersError]),
   }),
 );
 

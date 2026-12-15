@@ -1,4 +1,4 @@
-import { inputDataView, inputLength, inputView } from "./input.js";
+import { inputDataView, inputLength, inputView } from "../byte-input.js";
 import { readU64, writeU64 } from "./integers.js";
 import { PdfCoreRevisionChangeKindSchema } from "./config.js";
 import type {

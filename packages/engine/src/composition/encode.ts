@@ -2,6 +2,7 @@ import { Effect, Match } from "effect";
 import {
   BlendMode,
   ComposeError,
+  composeLimits,
   detectPhotoFormat,
   DitherMethod,
   resolveSpaceScale,
@@ -29,6 +30,7 @@ import { textOn } from "./colors.js";
 import { readImageDimensions } from "./images.js";
 import { drawing, segments } from "./vector.js";
 import { color, noColor, Wire } from "./wire.js";
+import { inputLength } from "../byte-input.js";
 
 type Scales = {
   readonly space: ReturnType<typeof resolveSpaceScale>;
@@ -848,6 +850,12 @@ class Encoder {
         for (const label of node.labels) yield* this.label(payload, label, appearance);
         break;
     }
+    if (payload.overflowed) {
+      return yield* new ComposeError({
+        code: "invalidDocument",
+        reason: `The ${node.kind} graphic exceeds the 128 MiB compose request budget`,
+      });
+    }
     return payload.finish();
   }
 
@@ -980,6 +988,12 @@ const themed = (theme: ComposeOptions["theme"]): ReadonlyMap<string, number> => 
   return next;
 };
 
+const requestSize = (encoder: Encoder, body: number): number =>
+  [...encoder.fonts, ...encoder.images, ...encoder.photos].reduce(
+    (size, asset) => size + 4 + inputLength(asset),
+    16 + body,
+  );
+
 const extension = Effect.fnUntraced(function* (
   encoder: Encoder,
   metadata: NonNullable<ComposeOptions["metadata"]>,
@@ -1006,17 +1020,38 @@ const extension = Effect.fnUntraced(function* (
   for (const [index, note] of encoder.notes.entries()) {
     yield* encoder.node(note, encoder.noteStyles[index] ?? {}, 1);
   }
-  wire.word(attachments.length);
-  for (const attachment of attachments) {
-    wire.blob(attachment.bytes);
-    wire.text(attachment.name);
-    wire.text(attachment.mediaType);
-    wire.text(attachment.description ?? "");
-    wire.text(
+  const entries = attachments.map((attachment) => ({
+    bytes: attachment.bytes,
+    texts: [
+      attachment.name,
+      attachment.mediaType,
+      attachment.description ?? "",
       attachment.modifiedAt ??
         (conformance === undefined ? "" : (metadata.createdAt ?? "D:19700101000000Z")),
-    );
-    wire.byte(AttachmentRelationship.literals.indexOf(attachment.relationship ?? "Supplement"));
+    ].map((text) => utf8.encode(text)),
+    relationship: AttachmentRelationship.literals.indexOf(attachment.relationship ?? "Supplement"),
+  }));
+  const tail = entries.reduce(
+    (size, entry) =>
+      size +
+      4 +
+      inputLength(entry.bytes) +
+      entry.texts.reduce((total, text) => total + 4 + text.length, 0) +
+      1,
+    4 + (conformance === "pdfa-3b" ? 1 : 0),
+  );
+  if (requestSize(encoder, wire.length + tail) > composeLimits.requestBytes) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: "Compose request and its assets exceed 128 MiB",
+    });
+  }
+  wire.reserve(tail);
+  wire.word(entries.length);
+  for (const entry of entries) {
+    wire.blob(entry.bytes);
+    for (const text of entry.texts) wire.blob(text);
+    wire.byte(entry.relationship);
   }
   if (conformance === "pdfa-3b") wire.byte(1);
 });
@@ -1026,6 +1061,16 @@ export const encodeComposition = Effect.fn(function* (
   defaults: readonly ComposeFont[],
   options: ComposeOptions,
 ) {
+  const attachmentBytes = (options.attachments ?? []).reduce(
+    (size, attachment) => size + inputLength(attachment.bytes),
+    0,
+  );
+  if (attachmentBytes > composeLimits.requestBytes) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: "Compose attachments exceed 128 MiB",
+    });
+  }
   const family = options.theme?.fontFamily ?? "Plex Sans";
   const encoder = new Encoder(
     [...defaults, ...(options.fonts ?? [])],
@@ -1114,16 +1159,24 @@ export const encodeComposition = Effect.fn(function* (
   if (encoder.photos.length > 64) {
     return yield* new ComposeError({ code: "invalidDocument", reason: "Too many photo assets" });
   }
-  const result = new Wire();
-  result.bytes(utf8.encode("SKC2"));
   const assets = [...encoder.fonts, ...encoder.images, ...encoder.photos];
-  result.word(encoder.fonts.length);
-  result.word(encoder.images.length);
-  result.word(encoder.photos.length);
-  for (let index = 0; index < assets.length; index++) result.word(0);
-  result.bytes(wire.finish());
+  const headerLength = 16 + assets.length * 4;
+  const requestLength = headerLength + wire.length;
+  if (wire.overflowed || requestSize(encoder, wire.length) > composeLimits.requestBytes) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: "Compose request and its assets exceed 128 MiB",
+    });
+  }
+  const request = new Uint8Array(requestLength);
+  request.set(utf8.encode("SKC2"));
+  const header = new DataView(request.buffer);
+  header.setUint32(4, encoder.fonts.length, true);
+  header.setUint32(8, encoder.images.length, true);
+  header.setUint32(12, encoder.photos.length, true);
+  request.set(wire.finish(), headerLength);
   return {
-    request: result.finish(),
+    request,
     assets,
     art: encoder.art || encoder.photos.length > 0,
   };

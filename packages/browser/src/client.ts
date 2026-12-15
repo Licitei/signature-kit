@@ -16,6 +16,7 @@ import {
   Ref,
   Schedule,
   Schema,
+  SchemaIssue,
   ScopedCache,
   Semaphore,
   Stream,
@@ -38,6 +39,7 @@ import {
   LocalRpcs,
   makeWithA1,
   makeFitPdf,
+  PdfComposeDocumentInputSchema,
   PROTOCOL_VERSION,
 } from "@signature-kit/engine/rpc";
 import type {
@@ -819,7 +821,20 @@ export const localClientLayer = (
           }),
         composeDocument: (input) =>
           observe(
-            tool("PdfComposeDocument", (rpc) => rpc.PdfComposeDocument(input)).pipe(
+            Schema.decodeUnknownEffect(PdfComposeDocumentInputSchema, {
+              onExcessProperty: "error",
+            })(input).pipe(
+              Effect.mapError(
+                ({ issue }) =>
+                  new LocalError({
+                    code: "pdfComposeFailed",
+                    composeCode: "invalidDocument",
+                    detail: SchemaIssue.makeFormatterDefault()(issue),
+                  }),
+              ),
+              Effect.flatMap((payload) =>
+                tool("PdfComposeDocument", (rpc) => rpc.PdfComposeDocument(payload)),
+              ),
               Effect.tap(retained),
             ),
             (revision) => ({

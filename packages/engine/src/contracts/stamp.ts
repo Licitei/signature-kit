@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { DedicatedBytes } from "../composition/config.js";
 import { meetsWcagAA } from "../composition/colors.js";
 import { StampFactsSchema, StampTimeZone } from "../stamp-facts.js";
 import { FontFamilyName, ScriptFamily } from "./fonts.js";
@@ -37,7 +38,7 @@ export const StampHandwriting = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("image"),
-    bytes: Schema.Uint8Array.check(Schema.isMinLength(8), Schema.isMaxLength(512 * 1024)),
+    bytes: DedicatedBytes.check(Schema.isMinLength(8), Schema.isMaxLength(512 * 1024)),
   }),
   Schema.Struct({
     kind: Schema.Literal("typed"),
@@ -106,7 +107,7 @@ const StampArtFields = {
 const StampPhoto = Schema.isMaxLength(1024 * 1024);
 export const StampArt = Schema.Struct({
   ...StampArtFields,
-  photo: Schema.optional(Schema.Uint8Array.check(Schema.isMinLength(8), StampPhoto)),
+  photo: Schema.optional(DedicatedBytes.check(Schema.isMinLength(8), StampPhoto)),
 });
 export type StampArt = typeof StampArt.Type;
 

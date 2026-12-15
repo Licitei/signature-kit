@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Schema, SchemaGetter } from "effect";
 
 export const Hex = Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/));
 
@@ -115,6 +115,26 @@ export const ThemeSchema = Schema.Struct({
   space: Schema.optional(ThemeSpaceScaleSchema),
 });
 export type Theme = typeof ThemeSchema.Type;
+
+export const composeLimits = {
+  assetBytes: 64 * 1024 * 1024,
+  requestBytes: 128 * 1024 * 1024,
+  registryCapacity: 512,
+} as const;
+
+export const isDedicatedBuffer = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
+  bytes.byteOffset === 0 &&
+  bytes.byteLength === bytes.buffer.byteLength &&
+  Object.prototype.toString.call(bytes.buffer) === "[object ArrayBuffer]";
+
+export const DedicatedBytes = Schema.Uint8Array.pipe(
+  Schema.decode({
+    decode: SchemaGetter.passthrough(),
+    encode: SchemaGetter.transform((bytes: Uint8Array) =>
+      isDedicatedBuffer(bytes) ? bytes : new Uint8Array(bytes),
+    ),
+  }),
+);
 
 export const ComposeErrorCode = Schema.Literals([
   "invalidDocument",

@@ -1,8 +1,12 @@
 import { Component, Renderer, View } from "effect/ui";
-import { Effect, Predicate, Schema, SchemaIssue } from "effect";
-import { composeDecoded, DocumentSchema } from "./compose.js";
+import { Duration, Effect, Option, Predicate, Schema, SchemaIssue } from "effect";
+import { DocumentSchema } from "./compose.js";
+import { ComposeRuntime, renderComposition } from "./composition/runtime.js";
+import { ComposeOptionsSchema } from "./composition/schemas.js";
+import { observeCompose } from "./events.js";
 import type {
   BookMaster,
+  ComposeDocument,
   ComposeNode,
   ComposeOptions,
   DitherArt,
@@ -912,6 +916,38 @@ export const lowerTree = Effect.fn("lowerTree")(function* (nodes: ReadonlyArray<
   }).pipe(Effect.mapError(({ issue }) => invalid(formatIssue(issue))));
 });
 
+const printBudget = Duration.seconds(2);
+const LayerStatuses = Schema.Record(Schema.String, Schema.String);
+const DeferredPaths = Schema.Array(Schema.String);
+const isLayerStatuses = Schema.is(LayerStatuses);
+const isDeferredPaths = Schema.is(DeferredPaths);
+
+const QueryEntry = Schema.Union([
+  Schema.Tuple([Schema.String, Schema.Literal(0), Schema.Unknown, Schema.Finite]),
+  Schema.Tuple([Schema.String, Schema.Literal(1), Schema.Array(Schema.Unknown), Schema.Finite]),
+]);
+const QueryState = Schema.Record(Schema.String, Schema.Array(QueryEntry));
+const decodeQueryState = Schema.decodeUnknownOption(QueryState);
+
+const unsettledPath = (state: Renderer.State): string | undefined => {
+  const deferred = state["~deferred"];
+  if (isDeferredPaths(deferred) && deferred[0] !== undefined) return deferred[0];
+  const statuses = state["~status"];
+  return isLayerStatuses(statuses) ? Object.keys(statuses)[0] : undefined;
+};
+
+const failedQuery = (state: Renderer.State): string | undefined => {
+  const queries = state["~query"];
+  if (queries === undefined) return undefined;
+  const decoded = decodeQueryState(queries);
+  if (Option.isNone(decoded)) return "~query";
+  for (const [query, entries] of Object.entries(decoded.value)) {
+    const failed = entries.find((entry) => entry[1] === 1);
+    if (failed !== undefined) return `${query}(${failed[0]})`;
+  }
+  return undefined;
+};
+
 export const renderDocument = Effect.fn("renderDocument")(function* <
   Name extends string,
   Props,
@@ -923,7 +959,21 @@ export const renderDocument = Effect.fn("renderDocument")(function* <
   view: Component.Members<Name, Props, Model, Msg, Events, R, Elements, unknown>,
   props: Component.PropsInput<Props>,
 ) {
-  const rendered = yield* Renderer.prerender(view, props, { elements: [name], budget: "0 millis" });
+  const rendered = yield* Renderer.prerender(view, props, {
+    elements: [name],
+    budget: Duration.infinity,
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: printBudget,
+      orElse: () =>
+        Effect.fail(
+          new ComposeError({
+            code: "invalidDocument",
+            reason: `The document view did not finish loading within ${Duration.format(printBudget)}`,
+          }),
+        ),
+    }),
+  );
   const [failure] = rendered.failures;
   if (failure !== undefined) {
     return yield* new ComposeError({
@@ -931,8 +981,33 @@ export const renderDocument = Effect.fn("renderDocument")(function* <
       reason: `The document view failed at ${failure.path} in ${failure.in}`,
     });
   }
+  const query = failedQuery(rendered.state);
+  if (query !== undefined) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: `The document view query failed at ${query}`,
+    });
+  }
+  const unsettled = unsettledPath(rendered.state);
+  if (unsettled !== undefined) {
+    return yield* new ComposeError({
+      code: "invalidDocument",
+      reason: `The document view could not be printed completely at ${unsettled}`,
+    });
+  }
   return yield* lowerTree(rendered.nodes);
 });
+
+const composeRendered = Effect.fn(
+  function* (document: ComposeDocument, options: ComposeOptions) {
+    const runtime = yield* ComposeRuntime;
+    const settings = yield* Schema.decodeUnknownEffect(ComposeOptionsSchema, {
+      onExcessProperty: "error",
+    })(options).pipe(Effect.mapError(({ issue }) => invalid(formatIssue(issue))));
+    return yield* renderComposition(runtime, document, settings, runtime.fonts);
+  },
+  (effect, _document, options) => observeCompose(effect, "view", options.conformance),
+);
 
 export const composeView = Effect.fn("composeView")(function* <
   Name extends string,
@@ -947,7 +1022,7 @@ export const composeView = Effect.fn("composeView")(function* <
   options: ComposeOptions = {},
 ) {
   const document = yield* renderDocument(view, props);
-  return yield* composeDecoded(document, yield* withFonts(document, options));
+  return yield* composeRendered(document, yield* withFonts(document, options));
 });
 
 const StaticModel = Schema.Struct({});
