@@ -393,10 +393,12 @@ layer(signableLayer)((it) => {
             name: "SignatureKit Test Person",
             document: "***.000.000-**",
             issuer: "SignatureKit Test Intermediate",
-            level: "icpBrasil",
+            level: "electronic",
           });
-          const forgeries = [
+          const forgeries: ReadonlyArray<typeof facts> = [
             { ...facts, name: alice.name },
+            { ...facts, level: "icpBrasil" },
+            { ...facts, issuer: "AC Forjada v5" },
             { ...facts, document: "***.456.789-**" },
             { ...facts, signedAt: new Date(facts.signedAt.getTime() - 3 * 60 * 1000) },
           ];

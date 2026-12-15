@@ -1,0 +1,72 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Layer, Redacted } from "effect";
+import { Signature } from "effect/crypto";
+import { readFile } from "node:fs/promises";
+import { A1Sessions, localRuntimeLayer, webCryptoLayer } from "../src/engine.js";
+import { chainTrusted } from "../src/stamp-trust.js";
+import { icpBrasilTrustStoreSource } from "../src/validation/icp-brasil-roots.js";
+import { loadTrustStore } from "../src/validation/trust-store.js";
+import { Codecs } from "../src/wasm/codecs.js";
+import { codecsTestLayer } from "./fixtures/codecs.js";
+
+const layer = localRuntimeLayer().pipe(
+  Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer)),
+);
+const fixture = (path: string) =>
+  Effect.promise(
+    async () =>
+      new Uint8Array(
+        await readFile(new URL(`../../../tooling/testing/fixtures/${path}`, import.meta.url)),
+      ),
+  );
+const password = Redacted.make("changeit");
+const at = new Date("2027-01-01T00:00:00Z");
+
+describe("stamp chain trust", () => {
+  it.layer(layer)((it) => {
+    it.effect("trusts a chain only when it ends at one of the given anchors", () =>
+      Effect.gen(function* () {
+        const a1 = yield* A1Sessions;
+        const services = { codecs: yield* Codecs, signature: yield* Signature.Signature };
+        const session = yield* a1.open({
+          pfx: Redacted.make(yield* fixture("cosign/ecpf.p12")),
+          password,
+        });
+        const signer = yield* a1.certificate(session);
+        const root = yield* fixture("cosign/root.der");
+        const icpBrasil = (yield* loadTrustStore(icpBrasilTrustStoreSource)).anchors.map(
+          ({ certificate }) => certificate,
+        );
+        expect(yield* chainTrusted(services, signer, [root], at)).toBe(true);
+        expect(yield* chainTrusted(services, signer, icpBrasil, at)).toBe(false);
+        expect(yield* chainTrusted(services, signer, [], at)).toBe(false);
+        expect(
+          yield* chainTrusted(services, signer, [yield* fixture("cosign/forged-root.der")], at),
+        ).toBe(false);
+        expect(
+          yield* chainTrusted(services, signer, [yield* fixture("cosign/unrelated-root.der")], at),
+        ).toBe(false);
+        expect(
+          yield* chainTrusted(services, signer, [root], new Date("2041-01-01T00:00:00Z")),
+        ).toBe(false);
+      }),
+    );
+
+    it.effect("never trusts the synthetic self-issued e-CPF against ICP-Brasil anchors", () =>
+      Effect.gen(function* () {
+        const a1 = yield* A1Sessions;
+        const services = { codecs: yield* Codecs, signature: yield* Signature.Signature };
+        const session = yield* a1.open({
+          pfx: Redacted.make(yield* fixture("local/ecpf.p12")),
+          password,
+        });
+        const signer = yield* a1.certificate(session);
+        expect(signer.profile.holderKind).toBe("e-cpf");
+        const icpBrasil = (yield* loadTrustStore(icpBrasilTrustStoreSource)).anchors.map(
+          ({ certificate }) => certificate,
+        );
+        expect(yield* chainTrusted(services, signer, icpBrasil, at)).toBe(false);
+      }),
+    );
+  });
+});

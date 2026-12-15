@@ -194,7 +194,8 @@ describe("stamp configuration", () => {
       brazilian: { cpf: "12345678909", cnpj: null },
     } satisfies Parameters<typeof signerFacts>[0];
     const at = new Date("2026-12-08T13:15:42.900Z");
-    const facts = signerFacts(person, at);
+    const facts = signerFacts(person, at, true);
+    expect(signerFacts(person, at, false).level).toBe("electronic");
     expect(facts).toEqual({
       name: "MARIA APARECIDA DE SOUZA",
       document: "***.456.789-**",
@@ -205,6 +206,7 @@ describe("stamp configuration", () => {
     const plain = signerFacts(
       { ...person, holderKind: "other", brazilian: { cpf: null, cnpj: null } },
       at,
+      true,
     );
     expect(plain.level).toBe("electronic");
     expect(plain.document).toBeUndefined();
@@ -226,6 +228,16 @@ describe("stamp configuration", () => {
     expect(stampTextIssue(`${shown} ICP-Brasil`, facts, undefined, true)).toBeUndefined();
     expect(stampTextIssue(`${shown} ICP-Brasil`, plain, undefined, false)).toBe("document");
     expect(stampTextIssue("ST ICP-Brasil", plain, undefined, false)).toBe("level");
+    expect(stampTextIssue("Assinatura qualificada", plain, undefined, false)).toBe("level");
+    expect(
+      stampTextIssue(`${shown} Certificado emitido por AC Exemplo v5`, facts, undefined, true),
+    ).toBeUndefined();
+    expect(
+      stampTextIssue(`${shown} Certificado emitido por AC Exem…`, facts, undefined, true),
+    ).toBeUndefined();
+    expect(
+      stampTextIssue(`${shown} Certificado emitido por AC Forjada`, facts, undefined, true),
+    ).toBe("issuer");
     expect(Schema.decodeUnknownResult(StampTimeZone)("America/Sao_Paulo")._tag).toBe("Success");
     expect(Schema.decodeUnknownResult(StampTimeZone)("Mars/Olympus")._tag).toBe("Failure");
     expect(

@@ -50,6 +50,7 @@ import { ComposeRuntime } from "./composition/runtime.js";
 import { makeSignatureBadge } from "./signature-badge.js";
 export { makeSignatureBadge } from "./signature-badge.js";
 import { signatoryMatches, signerFacts, stampTextIssue, stampTime } from "./stamp-facts.js";
+import { makeIcpBrasilTrust } from "./stamp-trust.js";
 import type { StampFacts } from "./stamp-facts.js";
 import {
   padesPolicy,
@@ -266,6 +267,7 @@ export const pdfSignaturesLayer = Layer.effect(
       digester.digestHex(Digest.sha256, new TextEncoder().encode(value));
     const composeRuntime = yield* ComposeRuntime;
     const renderBadge = yield* makeSignatureBadge(composeRuntime);
+    const icpBrasilChain = yield* makeIcpBrasilTrust({ codecs, signature });
     const compute = makeLocalCompute(a1, renderBadge);
     const entries = yield* Ref.make<HashMap.HashMap<PreparationId, Entry> | undefined>(
       HashMap.empty(),
@@ -383,9 +385,10 @@ export const pdfSignaturesLayer = Layer.effect(
           }),
         ),
       stampFacts: Effect.fn("local.pdf.stampFacts")(function* (session) {
-        const { profile } =
+        const certificate =
           "certificateDer" in session ? yield* bind(session) : yield* a1.certificate(session);
-        return signerFacts(profile, new Date(yield* Clock.currentTimeMillis));
+        const now = new Date(yield* Clock.currentTimeMillis);
+        return signerFacts(certificate.profile, now, yield* icpBrasilChain(certificate, now));
       }),
       prepare: Effect.fn("local.pdf.prepare")(function* (revision, options, allocation) {
         const { field: requestedField, policy } = options;
@@ -408,7 +411,7 @@ export const pdfSignaturesLayer = Layer.effect(
         if (clock - now.getTime() > STAMP_FACTS_WINDOW || now.getTime() > clock) {
           return yield* new LocalError({ code: "stampTimeOutOfRange" });
         }
-        const facts = signerFacts(profile, now);
+        const facts = signerFacts(profile, now, yield* icpBrasilChain(certificate, now));
         if (stamp !== undefined || options.rubric !== undefined) {
           const marks = [
             ...(stamp === undefined ? [] : [{ pdf: stamp.pdf, requireName: true }]),
@@ -494,7 +497,9 @@ export const pdfSignaturesLayer = Layer.effect(
                       stampTime(now),
                     ],
                     date: "D:" + now.toISOString().slice(0, 19).replace(/[-:T]/g, "") + "Z",
-                    ...(options.appearance.kind === "badge" ? { profile, signedAt: now } : {}),
+                    ...(options.appearance.kind === "badge"
+                      ? { profile, signedAt: now, level: facts.level }
+                      : {}),
                     ...(options.rubric === undefined ? {} : { rubricCaption: facts.name }),
                     contentsCapacity,
                     hash: (yield* source.prefersCheckpoint(certificate.hash))

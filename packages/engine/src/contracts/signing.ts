@@ -39,12 +39,7 @@ export type {
 } from "../wasm/config.js";
 import { Asn1ErrorCodeSchema } from "../asn1.js";
 import { PlacementContext, PlacementCorner } from "./placement.js";
-import {
-  DeclaredSignatorySchema,
-  DocumentId,
-  StampFactsSchema,
-  StampTimeZone,
-} from "../stamp-facts.js";
+import { DeclaredSignatorySchema, StampFactsSchema, StampTimeZone } from "../stamp-facts.js";
 export type { PlacementContext } from "./placement.js";
 export type { StampFacts } from "../stamp-facts.js";
 import type { Effect } from "effect";
@@ -202,20 +197,7 @@ export type PreparationId = (typeof PreparationId)["Type"];
 
 const BadgeText = Schema.NonEmptyString.check(Schema.isMaxLength(256));
 
-export const BadgeSigningTimeSchema = Schema.Date.check(
-  Schema.isBetweenDate({
-    minimum: new Date(Date.UTC(1950, 0, 1)),
-    maximum: new Date(Date.UTC(9999, 11, 31, 23, 59, 59, 999)),
-  }),
-);
-
 export const PdfSignatureBadgeContentSchema = Schema.Struct({
-  signerName: Schema.optional(BadgeText),
-  documentId: Schema.optional(DocumentId),
-  organization: Schema.optional(BadgeText),
-  issuerName: Schema.optional(BadgeText),
-  signingTime: Schema.optional(BadgeSigningTimeSchema),
-  legalBasis: Schema.optional(BadgeText),
   verificationLabel: Schema.optional(BadgeText),
   verificationUrl: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\/[^\s]+$/))),
 });

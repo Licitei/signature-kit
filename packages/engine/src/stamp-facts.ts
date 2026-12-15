@@ -89,7 +89,11 @@ export const stampTime = (
 const holderName = (subjectName: string) =>
   stampText(subjectName.replace(/:(?:\d{11}|[\dA-Z]{12}\d{2})$/, "")) || "Signatário";
 
-export const signerFacts = (identity: SignerIdentity, signedAt: Date): StampFacts => {
+export const signerFacts = (
+  identity: SignerIdentity,
+  signedAt: Date,
+  icpBrasilChain: boolean,
+): StampFacts => {
   const { cpf, cnpj } = identity.brazilian;
   const document = maskDocument((identity.holderKind === "e-cnpj" ? cnpj : cpf) ?? cnpj ?? "");
   const organization = stampText(identity.organization ?? "");
@@ -98,7 +102,7 @@ export const signerFacts = (identity: SignerIdentity, signedAt: Date): StampFact
     ...(document === undefined ? {} : { document }),
     ...(organization === "" ? {} : { organization }),
     issuer: stampText(identity.issuerName),
-    level: identity.holderKind === "other" ? "electronic" : "icpBrasil",
+    level: icpBrasilChain && identity.holderKind !== "other" ? "icpBrasil" : "electronic",
     signedAt: new Date(Math.floor(signedAt.getTime() / 1000) * 1000),
   };
 };
@@ -137,12 +141,13 @@ export const signatoryMatches = (declared: DeclaredSignatory, identity: SignerId
   return fold(declared.name) === fold(holderName(identity.subjectName));
 };
 
-export const StampTextIssue = Schema.Literals(["name", "document", "time", "level"]);
+export const StampTextIssue = Schema.Literals(["name", "document", "time", "issuer", "level"]);
 export type StampTextIssue = typeof StampTextIssue.Type;
 
 const DOCUMENTS =
   /\*{3}\.\d{3}\.\d{3}-\*{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|[\dA-Z]{2}\.[\dA-Z]{3}\.[\dA-Z]{3}\/[\dA-Z]{4}-\d{2}|(?<!\d)(?:\d{11}|\d{14})(?!\d)/g;
 const TIMES = /\d{2}\/\d{2}\/\d{4},?\d{2}:\d{2}/g;
+const ISSUERS = /emitidopor([^…]*)/giu;
 
 export const stampTextIssue = (
   text: string,
@@ -157,6 +162,15 @@ export const stampTextIssue = (
   if ((compact.match(TIMES) ?? []).some((found) => !time.startsWith(found.replace(",", "")))) {
     return "time";
   }
-  if (facts.level !== "icpBrasil" && /ICPBRASIL|MP220022001/.test(fold(compact))) return "level";
+  const folded = fold(compact);
+  const issuer = fold(facts.issuer);
+  const forged = [...compact.matchAll(ISSUERS)].some(([, shown = ""]) => {
+    const found = fold(shown);
+    return !found.startsWith(issuer) && !issuer.startsWith(found);
+  });
+  if (forged) return "issuer";
+  if (facts.level !== "icpBrasil" && /ICPBRASIL|MP220022001|QUALIFICADA/.test(folded)) {
+    return "level";
+  }
   return undefined;
 };

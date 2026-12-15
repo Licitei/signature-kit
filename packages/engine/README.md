@@ -369,7 +369,7 @@ A signable document declares its signatories (`Signatories` from `@signature-kit
 
 Stamps and rubrics are Effect UI components: a `StampView` is `(h, { data, size }) => view`. `StampConfig` (`@signature-kit/engine/stamp`) is the Schema-validated, JSON-serializable data form, `Stamp(config)` and `RubricMark(config)` build the components, `stampViews` holds the `classic`, `manuscript`, `seal` and `compact` presets, and `letterheadStamp(design, brand, overrides)` derives one from the letterhead. `stampSize(config)` is the declared stamp size in points. `signatoryAppearance({ report, id, facts, fields, signatory, stamp, rubric, fit })` composes both into the `field`, `appearance`, `rubric` and `signatory` options of `PdfSignatures.prepare`; the rubric is stamped in the same incremental revision as the signature, as a form fill, with one composed mark per widget size. `composeStamp(view, props, "strict" | "shrink")` fails with a typed `ComposeError` when a stamp does not fit one page of its declared size, or lays it out larger and scales it down. Stamps are composed where the document is composed, so they can use every `pdf-ui` element, including `h.code` and `h.dither`. `composeStamp` needs the `PdfCore` service to read the composed page count.
 
-The identity on a stamp comes from the signing certificate. `PdfSignatures.stampFacts(session)` returns the holder name, the masked CPF or the CNPJ, the organization, the issuer, the legal level (`icpBrasil` for a certificate with the ICP-Brasil holder profile, otherwise `electronic`) and the signing time. Stamp components read those facts from `data`; only `role`, `reason` and `location` are free fields. `prepare` extracts the text of the composed stamp and fails with `stampIdentityMismatch` when it does not show the certificate name, or shows another CPF or CNPJ, another time, or "ICP-Brasil" for a certificate without that profile. `prepare` also fails with `signatoryMismatch` when the declared `signatory` is not the certificate holder (the document decides; the name is compared only when no document is declared). One signing time is used for the stamp, `/M` and the CMS `signingTime`: stamp facts are accepted for 10 minutes and a preparation for 15. That time is the signer's clock, not a timestamp.
+The identity on a stamp comes from the signing certificate. `PdfSignatures.stampFacts(session)` returns the holder name, the masked CPF or the CNPJ, the organization, the issuer, the legal level (`icpBrasil` for a certificate with the ICP-Brasil holder profile whose chain reaches a bundled ICP-Brasil root offline at the signing time, otherwise `electronic`) and the signing time. Stamp components read those facts from `data`; only `role`, `reason` and `location` are free fields. `prepare` extracts the text of the composed stamp and fails with `stampIdentityMismatch` when it does not show the certificate name, or shows another CPF or CNPJ, another time, another issuer after "emitido por", or "ICP-Brasil" or "qualificada" when the level is not `icpBrasil`. `prepare` also fails with `signatoryMismatch` when the declared `signatory` is not the certificate holder (the document decides; the name is compared only when no document is declared). One signing time is used for the stamp, `/M` and the CMS `signingTime`: stamp facts are accepted for 10 minutes and a preparation for 15. That time is the signer's clock, not a timestamp.
 
 Only a read-only push button named `rubric-<id>` with no action is treated as a rubric. A rubric counts as done when its value was written in the revision of the signatory's own signature (`signatoryProgress` returns `rubricated` and `rubricForeign`); a value written elsewhere makes `prepare` fail with `rubricForeignValue`. `PdfVerification.compare` accepts that rubric and the stamp's plain URI link in the signature revision, and reports any other form fill as `unexpectedChange`.
 
@@ -518,7 +518,7 @@ const preparation =
     appearance: {
       kind: "badge",
       variant: "auto",
-      content: { organization: "Empresa Exemplo" },
+      content: { verificationLabel: "Verifique em validar.iti.gov.br" },
       theme: { accent: "#164A66" },
     },
   });
@@ -527,9 +527,14 @@ const preparation =
 Auto selects full at 170 × 56 pt or larger and compact below that size. The
 minimum widget size is 18 × 10 pt. The default date is the preparation time in
 pt-BR in `America/Sao_Paulo`, with the UTC offset and minute precision. The badge exposes only the middle six
-CPF digits (`***.123.456-**`) and formats CNPJ in full. `content` overrides
-the signer name, ID, organization, issuer, displayed time, legal copy, and
-verification label and URL. An optional `logo` accepts up to 256 KiB of PNG or
+CPF digits (`***.123.456-**`) and formats CNPJ in full. The signer name, ID,
+organization and issuer come from the signing certificate and the time from the
+preparation clock; they cannot be overridden. `content` accepts only the
+verification label and URL, and any other `content` key fails `prepare` with
+`stampIdentityMismatch`. The qualified ICP-Brasil legal copy appears only when
+the certificate chain reaches a bundled ICP-Brasil root offline
+(`icpBrasilTrustStoreSource`); otherwise the badge reads "Assinatura
+eletrônica". An optional `logo` accepts up to 256 KiB of PNG or
 JPEG bytes. The verification link needs a widget of at least 100 × 30 pt and a
 document whose certification permissions allow adding annotations.
 

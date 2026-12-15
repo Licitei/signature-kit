@@ -5,7 +5,7 @@ import { describe, expect, it, layer } from "@effect/vitest";
 import { inject } from "vitest";
 import { composeFileLayer } from "@signature-kit/engine/wasm/compose";
 import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
-import { Cause, Clock, Effect, Exit, Layer, Redacted, Result, Schema } from "effect";
+import { Cause, Clock, Effect, Exit, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { readFile, writeFile } from "node:fs/promises";
 import { rewriteWithQpdf, verifyIndependently } from "../../../tooling/testing/verify-pdf.ts";
@@ -29,7 +29,6 @@ import {
 } from "../src/signature-badge.js";
 import type { A1Hash } from "../src/a1-certificate.js";
 import type { A1SessionInfo, PdfPrepareOptions } from "../src/rpc.js";
-import { PdfSignatureBadgeContentSchema } from "../src/rpc-signing.js";
 import type { PdfCoreNewSignatureFields } from "../src/wasm/config.js";
 import type { PdfCoreEditOperation } from "../src/wasm/tool-schemas.js";
 import { codecsTestLayer } from "./fixtures/codecs.js";
@@ -175,7 +174,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
 
   it.layer(runtimeLayer(), { buildPerTest: true })((it) => {
     it.effect(
-      "embeds a vector ICP-Brasil badge with masked identity, text, and verification link",
+      "embeds a vector badge with certificate identity, neutral level for an untrusted chain, and verification link",
       () =>
         Effect.gen(function* () {
           yield* TestClock.setTime(now.getTime());
@@ -226,9 +225,10 @@ layer(baseLayer)("local PDF signatures", (it) => {
           expect(inspection.text[0]?.text).toContain(formatBadgeDocumentId(cpf ?? ""));
           expect(inspection.text[0]?.text).not.toContain(cpf ?? "");
           expect(inspection.text[0]?.text).toContain("31/12/2026, 21:00 (UTC-03:00)");
-          expect(inspection.text[0]?.text).toContain(
-            "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)",
-          );
+          expect(inspection.text[0]?.text).toContain("Assinatura eletrônica");
+          expect(inspection.text[0]?.text).not.toContain("ICP-Brasil");
+          expect(inspection.text[0]?.text).not.toContain("qualificada");
+          expect((yield* pdf.stampFacts(session)).level).toBe("electronic");
           const link = inspection.links.find(({ uri }) => uri === "https://validar.iti.gov.br");
           expect(link?.rect[0]).toBeGreaterThanOrEqual(32);
           expect(link?.rect[1]).toBeGreaterThanOrEqual(28);
@@ -241,14 +241,23 @@ layer(baseLayer)("local PDF signatures", (it) => {
           ]);
           const prior = yield* documents.export(withField.handle);
           yield* TestClock.adjust("1 minute");
+          const overrides = {
+            verificationUrl: "https://validar.iti.gov.br",
+            signerName: "Márcia Gonçalves",
+            legalBasis: "Assinatura digital qualificada ICP-Brasil",
+          };
+          const forged = yield* Effect.flip(
+            pdf.prepare(withField, {
+              ...options(session),
+              field: { kind: "existing", name: "BadgeAgain" },
+              appearance: { kind: "badge", content: overrides, theme: { accent: "#224177" } },
+            }),
+          );
+          expect(forged.code).toBe("stampIdentityMismatch");
           const second = yield* pdf.prepare(withField, {
             ...options(session),
             field: { kind: "existing", name: "BadgeAgain" },
-            appearance: {
-              kind: "badge",
-              content: { signerName: "Márcia Gonçalves" },
-              theme: { accent: "#224177" },
-            },
+            appearance: { kind: "badge", theme: { accent: "#224177" } },
           });
           const secondReceipt = yield* pdf.confirm(second.preparationId);
           const cosigned = yield* documents.export(secondReceipt.signedRevision.handle);
@@ -290,7 +299,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
             appearance: {
               kind: "badge",
               content: {
-                signerName:
+                verificationLabel:
                   "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
               },
             },
@@ -301,7 +310,7 @@ layer(baseLayer)("local PDF signatures", (it) => {
           yield* verifyIndependently(signed, 1);
           const inspection = yield* core.inspect(signed, { text: true, links: true });
           expect(inspection.text[0]?.text).toContain("…");
-          expect(inspection.text[0]?.text).toContain("Assinatura digital qualificada ICP-Brasil");
+          expect(inspection.text[0]?.text).toContain("Assinatura eletrônica");
           expect(inspection.links.map((link) => link.uri)).toContain("https://validar.iti.gov.br");
           const [display] = yield* core.renderPages(signed, { pageIndexes: [0], scale: 1 });
           expect(display?.ops.byteLength).toBeGreaterThan(0);
@@ -1205,17 +1214,6 @@ describe("signature badge copy", () => {
     for (const date of dates) {
       expect(formatBadgeSigningTime(date)).toBe(reference.format(date));
     }
-  });
-
-  it("accepts badge signing times only inside the 1950-9999 UTC range", () => {
-    const accepts = (signingTime: Date) =>
-      Result.isSuccess(Schema.decodeUnknownResult(PdfSignatureBadgeContentSchema)({ signingTime }));
-    expect(accepts(new Date(Date.UTC(1950, 0, 1)))).toBe(true);
-    expect(accepts(new Date(Date.UTC(9999, 11, 31, 23, 59, 59, 999)))).toBe(true);
-    expect(accepts(new Date(Date.UTC(1949, 11, 31, 23, 59, 59, 999)))).toBe(false);
-    expect(accepts(new Date(Date.UTC(10000, 0, 1)))).toBe(false);
-    expect(accepts(new Date(Date.UTC(999, 0, 1)))).toBe(false);
-    expect(accepts(new Date(Date.UTC(-1, 0, 1)))).toBe(false);
   });
 
   it("selects compact badges for small rectangles", () => {
