@@ -1,5 +1,10 @@
 import { Brand, Schema } from "effect";
-import { toVisible, type PlacementPage } from "@signature-kit/engine/placement";
+import {
+  fromVisible,
+  pageSize,
+  toVisible,
+  type PlacementPage,
+} from "@signature-kit/engine/placement";
 import type { A1SignDocument, PdfNewSignatureFields, PdfViewport } from "@signature-kit/engine/rpc";
 import { createControllerStore } from "./controller-store.js";
 
@@ -87,34 +92,42 @@ const arrowSteps = {
 } as const satisfies Record<string, readonly [number, number]>;
 const isArrowKey = (key: string): key is keyof typeof arrowSteps => Object.hasOwn(arrowSteps, key);
 
+const tapSlop = 8;
+
 export const createPlacementController = ({
   viewport,
+  page,
   initial,
   resizable = true,
   clickToPlace = false,
   label = "Signature placement",
 }: {
   readonly viewport: PdfViewport;
+  readonly page: PlacementPage;
   readonly initial: Placement;
   readonly resizable?: boolean;
   readonly clickToPlace?: boolean;
   readonly label?: string;
 }) => {
+  Schema.asserts(Schema.Literal(initial.pageIndex), page.pageIndex);
   const store = createControllerStore(initial);
   const transform = createPageTransform(viewport);
   const [a, b, c, d] = viewport.transform;
   const pointScale = Math.sqrt(Math.abs(a * d - b * c));
   const { width, height } = viewport;
-  const moveTo = ([x, y, right, bottom]: CanvasRect, left: number, top: number) => {
-    const clampedLeft = Math.max(0, Math.min(width - right + x, left));
-    const clampedTop = Math.max(0, Math.min(height - bottom + y, top));
-    const next = transform.canvasToPdf(
-      CanvasRect([clampedLeft, clampedTop, clampedLeft + right - x, clampedTop + bottom - y]),
-    );
+  const bounds = pageSize(page);
+  const commit = (next: Rectangle) => {
+    const rect = PdfRect(fromVisible(page, next));
     const current = store.getState();
-    if (next.every((value, index) => value === current.rect[index])) return;
-    store.set({ ...current, rect: next });
+    if (rect.every((value, index) => value === current.rect[index])) return;
+    store.set({ ...current, rect });
   };
+  const moveTo = ([x, y, right, bottom]: Rectangle, left: number, top: number) => {
+    const clampedLeft = Math.max(0, Math.min(bounds.width - right + x, left));
+    const clampedTop = Math.max(0, Math.min(bounds.height - bottom + y, top));
+    commit([clampedLeft, clampedTop, clampedLeft + right - x, clampedTop + bottom - y]);
+  };
+  const visibleRect = () => toVisible(page, store.getState().rect);
   let detach = () => {};
   let closed = false;
   const attach = (container: HTMLElement) => {
@@ -148,8 +161,14 @@ export const createPlacementController = ({
     };
     draw(store.getState());
     const unsubscribe = store.subscribe(draw);
+    const pointsPerPixel = () => {
+      const box = container.getBoundingClientRect();
+      return box.width === 0 || box.height === 0
+        ? undefined
+        : { box, x: width / (box.width * pointScale), y: height / (box.height * pointScale) };
+    };
     let drag:
-      | { pointer: number; x: number; y: number; rect: CanvasRect; resize: boolean }
+      | { pointer: number; x: number; y: number; rect: Rectangle; resize: boolean }
       | undefined;
     overlay.onpointerdown = (event) => {
       if (drag !== undefined || event.button !== 0) return;
@@ -158,7 +177,7 @@ export const createPlacementController = ({
         pointer: event.pointerId,
         x: event.clientX,
         y: event.clientY,
-        rect: transform.pdfToCanvas(store.getState().rect),
+        rect: visibleRect(),
         resize: resize !== undefined && event.target === resize,
       };
       event.preventDefault();
@@ -166,19 +185,19 @@ export const createPlacementController = ({
     };
     overlay.onpointermove = (event) => {
       if (drag?.pointer !== event.pointerId) return;
-      const bounds = container.getBoundingClientRect();
-      if (bounds.width === 0 || bounds.height === 0) return;
-      const dx = ((event.clientX - drag.x) * width) / bounds.width;
-      const dy = ((event.clientY - drag.y) * height) / bounds.height;
+      const scale = pointsPerPixel();
+      if (scale === undefined) return;
+      const dx = (event.clientX - drag.x) * scale.x;
+      const dy = (event.clientY - drag.y) * scale.y;
       const [x, y, right, bottom] = drag.rect;
       if (!drag.resize) return moveTo(drag.rect, x + dx, y + dy);
-      const next = CanvasRect([
+      const minimum = 1 / pointScale;
+      commit([
         x,
         y,
-        Math.min(width, Math.max(x + 1, right + dx)),
-        Math.min(height, Math.max(y + 1, bottom + dy)),
+        Math.min(bounds.width, Math.max(x + minimum, right + dx)),
+        Math.min(bounds.height, Math.max(y + minimum, bottom + dy)),
       ]);
-      store.set({ ...store.getState(), rect: transform.canvasToPdf(next) });
     };
     overlay.onlostpointercapture = () => {
       drag = undefined;
@@ -187,30 +206,47 @@ export const createPlacementController = ({
       if (event.altKey || event.ctrlKey || event.metaKey || !isArrowKey(event.key)) return;
       event.preventDefault();
       const [stepX, stepY] = arrowSteps[event.key];
-      const step = (event.shiftKey ? 10 : 1) * pointScale;
-      const rect = transform.pdfToCanvas(store.getState().rect);
+      const step = event.shiftKey ? 10 : 1;
+      const rect = visibleRect();
       moveTo(rect, rect[0] + stepX * step, rect[1] + stepY * step);
     };
-    const place = (event: PointerEvent) => {
-      if (drag !== undefined || event.button !== 0) return;
-      if (event.composedPath().includes(overlay)) return;
-      const bounds = container.getBoundingClientRect();
-      if (bounds.width === 0 || bounds.height === 0) return;
-      const rect = transform.pdfToCanvas(store.getState().rect);
+    let tap: { pointer: number; x: number; y: number } | undefined;
+    const tapStart = (event: PointerEvent) => {
+      tap =
+        event.isPrimary && event.button === 0 && !event.composedPath().includes(overlay)
+          ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
+          : undefined;
+    };
+    const tapCancel = (event: PointerEvent) => {
+      if (tap?.pointer === event.pointerId) tap = undefined;
+    };
+    const tapEnd = (event: PointerEvent) => {
+      const start = tap;
+      tap = undefined;
+      if (start?.pointer !== event.pointerId || drag !== undefined) return;
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > tapSlop) return;
+      const scale = pointsPerPixel();
+      if (scale === undefined) return;
+      const rect = visibleRect();
       const [x, y, right, bottom] = rect;
-      const pointerX = ((event.clientX - bounds.left) * width) / bounds.width;
-      const pointerY = ((event.clientY - bounds.top) * height) / bounds.height;
+      const pointerX = (event.clientX - scale.box.left) * scale.x;
+      const pointerY = (event.clientY - scale.box.top) * scale.y;
       moveTo(rect, pointerX - (right - x) / 2, pointerY - (bottom - y) / 2);
-      event.preventDefault();
       overlay.focus({ preventScroll: true });
     };
-    if (clickToPlace) container.addEventListener("pointerdown", place);
+    if (clickToPlace) {
+      container.addEventListener("pointerdown", tapStart);
+      container.addEventListener("pointerup", tapEnd);
+      container.addEventListener("pointercancel", tapCancel);
+    }
     const remove = () => {
       if (detach !== remove) return;
       unsubscribe();
       overlay.onpointerdown = overlay.onpointermove = overlay.onlostpointercapture = null;
       overlay.onkeydown = null;
-      container.removeEventListener("pointerdown", place);
+      container.removeEventListener("pointerdown", tapStart);
+      container.removeEventListener("pointerup", tapEnd);
+      container.removeEventListener("pointercancel", tapCancel);
       overlay.remove();
       container.style.position = originalPosition;
       detach = () => {};

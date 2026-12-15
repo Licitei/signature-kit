@@ -66,8 +66,11 @@ const snapped = snapPlacement(context, moved);
 ```ts
 import { createPlacementController, PdfRect } from "@signature-kit/browser";
 
+const read = yield* client.readPage({ handle: revision.handle, pageIndex: 0 });
+const page = { pageIndex: read.pageIndex, ...read.page };
 const placement = createPlacementController({
   viewport,
+  page,
   initial: { name: "Contratante", pageIndex: 0, rect: PdfRect([20, 30, 140, 75]) },
   resizable: false,
   clickToPlace: true,
@@ -79,8 +82,9 @@ const field = placement.toVisibleRect();
 ```
 
 - `resizable: false` não mostra a alça de redimensionar: o carimbo mantém o tamanho, como no selo ICP-Brasil. O padrão é `true`.
-- `clickToPlace: true` centraliza o carimbo no ponto em que a pessoa clica ou toca na página, sem sair dela.
-- O carimbo recebe foco pelo teclado (`role="button"`). As setas movem 1 pt do PDF; com `Shift`, 10 pt. O movimento fica dentro da página e avisa `subscribe` e `changes`, como o arrastar.
+- `page` é a geometria da página (CropBox e `/Rotate`). Todo movimento fica dentro da CropBox exata, então o retângulo sempre passa pela checagem de página do engine, mesmo quando o bitmap renderizado foi arredondado para cima.
+- `clickToPlace: true` centraliza o carimbo no ponto em que a pessoa clica ou toca na página, sem sair dela. O carimbo só muda quando a pessoa solta o dedo ou o botão perto de onde começou: rolar a página, arrastar sobre ela ou mexer no próprio carimbo não o reposiciona.
+- O carimbo recebe foco pelo teclado (`role="button"`). As setas movem 1 pt do PDF; com `Shift`, 10 pt. O movimento avisa `subscribe` e `changes`, como o arrastar.
 - `label` vira o `aria-label` do carimbo. O padrão é `"Signature placement"`.
 
 ## Avisos [#warnings]

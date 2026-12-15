@@ -3,6 +3,9 @@ import { userEvent } from "vitest/browser";
 import { Effect, ManagedRuntime, Redacted, Stream } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { stampConfig } from "@signature-kit/engine/stamp";
+import { pageSize, toVisible, type PlacementPage } from "@signature-kit/engine/placement";
+import { displayListViewport } from "@signature-kit/engine/rpc";
+import { signatureFieldsFor } from "@signature-kit/engine/signature-placement";
 import {
   createAnonymousPostHogSink,
   createSignatureKit,
@@ -171,6 +174,7 @@ it("round trips branded boxes through rotation and drags and resizes in CSS pixe
   host.style.cssText = "width:200px;height:100px";
   await using controller = createPlacementController({
     viewport,
+    page: { pageIndex: 2, mediaBox: [0, 0, 300, 300], cropBox: [20, 10, 120, 210], rotate: 90 },
     initial: { name: "Client", pageIndex: 2, rect },
   });
   const detach = controller.attach(host);
@@ -201,11 +205,20 @@ const placementViewport = {
   height: 100,
   transform: [1, 0, 0, -1, 0, 100],
 } satisfies Parameters<typeof createPageTransform>[0];
+const placementPage = {
+  pageIndex: 0,
+  mediaBox: [0, 0, 200, 100],
+  cropBox: [0, 0, 200, 100],
+  rotate: 0,
+} satisfies PlacementPage;
 
-const placementHost = (onTestFinished: (cleanup: () => void) => void) => {
+const placementHost = (
+  onTestFinished: (cleanup: () => void) => void,
+  { width, height } = { width: 400, height: 200 },
+) => {
   const host = document.body.appendChild(document.createElement("div"));
   onTestFinished(() => host.remove());
-  host.style.cssText = "width:400px;height:200px";
+  host.style.cssText = `width:${width}px;height:${height}px`;
   return host;
 };
 
@@ -214,12 +227,27 @@ const expectRect = (actual: readonly number[], expected: readonly number[]) => {
   for (const [index, value] of expected.entries()) expect(actual[index]).toBeCloseTo(value, 6);
 };
 
+const pointer = (target: Element, type: string, clientX: number, clientY: number) =>
+  target.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      composed: true,
+      pointerId: 7,
+      pointerType: "touch",
+      isPrimary: true,
+      button: type === "pointermove" ? -1 : 0,
+      clientX,
+      clientY,
+    }),
+  );
+
 it("nudges a focused placement with arrow keys in PDF points and clamps at the page edge", async ({
   onTestFinished,
 }) => {
   const host = placementHost(onTestFinished);
   await using controller = createPlacementController({
     viewport: placementViewport,
+    page: placementPage,
     initial: { name: "Owner", pageIndex: 0, rect: PdfRect([10, 10, 50, 30]) },
     label: "Owner stamp",
   });
@@ -250,6 +278,57 @@ it("nudges a focused placement with arrow keys in PDF points and clamps at the p
   expect(overlay.style.top).toBe("0%");
 });
 
+it.for([0, 90])(
+  "keeps clicks, arrows and drags inside the exact page at fractional scale (rotate %i)",
+  async (rotate, { onTestFinished }) => {
+    const page = {
+      pageIndex: 0,
+      mediaBox: [0, 0, 595, 842],
+      cropBox: [0, 0, 595, 842],
+      rotate,
+    } satisfies PlacementPage;
+    const viewport = displayListViewport({ view: page.cropBox, rotate, scale: 1.25 }, 1.25);
+    const host = placementHost(onTestFinished, viewport);
+    await using controller = createPlacementController({
+      viewport,
+      page,
+      initial: { name: "Edge", pageIndex: 0, rect: PdfRect([100, 100, 320, 170]) },
+      clickToPlace: true,
+      resizable: false,
+    });
+    controller.attach(host);
+    const overlay = host.firstElementChild ?? expect.fail("Missing placement");
+    const valid = () =>
+      Effect.runPromise(
+        signatureFieldsFor(
+          [page],
+          [{ name: "Edge", placement: { page: 0, rect: controller.getState().rect } }],
+        ),
+      );
+    const visible = () => toVisible(page, controller.getState().rect);
+    const { width, height } = pageSize(page);
+    await userEvent.click(host, { position: { x: viewport.width - 1, y: viewport.height - 1 } });
+    expect(visible()[2]).toBeCloseTo(width, 6);
+    expect(visible()[3]).toBeCloseTo(height, 6);
+    await expect(valid()).resolves.toHaveLength(1);
+    await userEvent.click(host, { position: { x: 1, y: 1 } });
+    expectRect(visible().slice(0, 2), [0, 0]);
+    await expect(valid()).resolves.toHaveLength(1);
+    for (const _ of Array.from({ length: 90 }))
+      await userEvent.keyboard("{Shift>}{ArrowRight}{ArrowDown}{/Shift}");
+    expect(visible()[2]).toBeCloseTo(width, 6);
+    expect(visible()[3]).toBeCloseTo(height, 6);
+    await expect(valid()).resolves.toHaveLength(1);
+    await userEvent.dragAndDrop(overlay, host, {
+      sourcePosition: { x: 2, y: 2 },
+      targetPosition: { x: 1, y: 1 },
+    });
+    expect(visible()[0]).toBeGreaterThanOrEqual(0);
+    expect(visible()[1]).toBeGreaterThanOrEqual(0);
+    await expect(valid()).resolves.toHaveLength(1);
+  },
+);
+
 it("renders a fixed-size placement without a resize handle when resizable is false", async ({
   onTestFinished,
 }) => {
@@ -257,6 +336,7 @@ it("renders a fixed-size placement without a resize handle when resizable is fal
   const rect = PdfRect([20, 20, 60, 40]);
   await using controller = createPlacementController({
     viewport: placementViewport,
+    page: placementPage,
     initial: { name: "ICP", pageIndex: 0, rect },
     resizable: false,
   });
@@ -272,13 +352,14 @@ it("renders a fixed-size placement without a resize handle when resizable is fal
   expect(top - bottom).toBeCloseTo(y1 - y0, 6);
 });
 
-it("moves the placement to a clicked point only when clickToPlace is enabled", async ({
+it("moves the placement to a tapped point only when clickToPlace is enabled", async ({
   onTestFinished,
 }) => {
   const host = placementHost(onTestFinished);
   const rect = PdfRect([10, 10, 50, 30]);
   await using fixed = createPlacementController({
     viewport: placementViewport,
+    page: placementPage,
     initial: { name: "Fixed", pageIndex: 0, rect },
   });
   const detach = fixed.attach(host);
@@ -287,6 +368,7 @@ it("moves the placement to a clicked point only when clickToPlace is enabled", a
   detach();
   await using controller = createPlacementController({
     viewport: placementViewport,
+    page: placementPage,
     initial: { name: "Client", pageIndex: 0, rect },
     clickToPlace: true,
   });
@@ -305,6 +387,51 @@ it("moves the placement to a clicked point only when clickToPlace is enabled", a
   const count = updates.length;
   await userEvent.click(overlay);
   expect(updates).toHaveLength(count);
+});
+
+it("ignores cancelled taps, page drags and placement gestures for clickToPlace", async ({
+  onTestFinished,
+}) => {
+  const host = placementHost(onTestFinished);
+  const rect = PdfRect([10, 10, 50, 30]);
+  await using controller = createPlacementController({
+    viewport: placementViewport,
+    page: placementPage,
+    initial: { name: "Client", pageIndex: 0, rect },
+    clickToPlace: true,
+  });
+  controller.attach(host);
+  const overlay = host.firstElementChild ?? expect.fail("Missing placement");
+  const resize = overlay.firstElementChild ?? expect.fail("Missing resize handle");
+  const updates: (readonly number[])[] = [];
+  onTestFinished(controller.subscribe((value) => updates.push(value.rect)));
+  const box = host.getBoundingClientRect();
+  pointer(host, "pointerdown", box.left + 300, box.top + 40);
+  pointer(host, "pointercancel", box.left + 300, box.top + 40);
+  pointer(host, "pointerup", box.left + 300, box.top + 40);
+  expect(controller.getState().rect).toEqual(rect);
+  await userEvent.dragAndDrop(host, host, {
+    sourcePosition: { x: 300, y: 40 },
+    targetPosition: { x: 200, y: 150 },
+  });
+  expect(controller.getState().rect).toEqual(rect);
+  expect(updates).toHaveLength(0);
+  await userEvent.dragAndDrop(overlay, host, {
+    sourcePosition: { x: 4, y: 4 },
+    targetPosition: { x: 204, y: 104 },
+  });
+  const [left, bottom, right, top] = controller.getState().rect;
+  expect(right - left).toBeCloseTo(40, 6);
+  expect(top - bottom).toBeCloseTo(20, 6);
+  expect(Math.abs(left - 100)).toBeLessThan(2);
+  expect(Math.abs(top - 50)).toBeLessThan(2);
+  const moved = controller.getState().rect;
+  await userEvent.dragAndDrop(resize, host, { targetPosition: { x: 380, y: 190 } });
+  const resized = controller.getState().rect;
+  expect(resized[0]).toBeCloseTo(moved[0], 6);
+  expect(resized[3]).toBeCloseTo(moved[3], 6);
+  expect(resized[2]).toBeGreaterThan(moved[2]);
+  expect(resized[1]).toBeLessThan(moved[1]);
 });
 
 it("transfers a custom font once and reuses the worker face for repeated compositions", async () => {
