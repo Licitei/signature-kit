@@ -60,7 +60,11 @@ export const parseA1Pkcs12 = (
         ? new LocalError({ code: "operationUnavailable", pdfCode: error.code })
         : new LocalError({
             code:
-              error.code === CryptoErrorCodeValue.wrongPassword ? "wrongPassword" : "invalidPkcs12",
+              error.code === CryptoErrorCodeValue.wrongPassword
+                ? "wrongPassword"
+                : error.code === CryptoErrorCodeValue.unavailableContext
+                  ? "operationUnavailable"
+                  : "invalidPkcs12",
           }),
     ),
     Effect.tap(({ chain }) => Effect.annotateCurrentSpan("certificateCount", chain.length + 1)),

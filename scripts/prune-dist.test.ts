@@ -64,3 +64,32 @@ it("accepts a package without dist", async () => {
   const root = await project(["src/kept.ts"]);
   expect(pruneDist(root)).toEqual({ orphans: [], stale: true });
 });
+
+it("removes retired WebAssembly files that the build-wasm target no longer produces", async () => {
+  const root = await project([
+    "src/kept.ts",
+    "dist/kept.js",
+    "dist/wasm/core.wasm",
+    "dist/wasm/retired.wasm",
+    "dist/wasm/font.ttf",
+  ]);
+  await writeFile(
+    join(root, "package.json"),
+    JSON.stringify({
+      nx: {
+        targets: {
+          "build-wasm": {
+            outputs: ["{projectRoot}/dist/wasm/core.wasm", "{projectRoot}/dist/wasm/font.ttf"],
+          },
+        },
+      },
+    }),
+  );
+  expect(pruneDist(root)).toEqual({
+    orphans: [join(root, "dist/wasm/retired.wasm")],
+    stale: false,
+  });
+  expect(existsSync(join(root, "dist/wasm/core.wasm"))).toBe(true);
+  expect(existsSync(join(root, "dist/wasm/font.ttf"))).toBe(true);
+  expect(existsSync(join(root, "dist/wasm/retired.wasm"))).toBe(false);
+});

@@ -673,9 +673,26 @@ export const localClientLayer = (
       });
       const confirm = (preparationId: PreparationId) =>
         call(signer, "sign", (rpc) => rpc.PdfConfirm({ preparationId }));
+      const batchRevisions = yield* Ref.make(new Map<string, ReadonlySet<Handle>>());
+      const trackBatch = (batchId: string, items: ReadonlyArray<BatchSnapshot["items"][number]>) =>
+        Ref.update(batchRevisions, (tracked) => {
+          const handles = new Set(tracked.get(batchId));
+          for (const item of items) {
+            if (item.preparation !== undefined)
+              handles.add(item.preparation.previewRevision.handle);
+            if (item.receipt !== undefined) handles.add(item.receipt.signedRevision.handle);
+          }
+          return new Map(tracked).set(batchId, handles);
+        });
+      const trackEvent = (batchId: string, event: BatchEvent) =>
+        event._tag === "snapshot"
+          ? trackBatch(batchId, event.snapshot.items)
+          : event._tag === "itemStateChanged"
+            ? trackBatch(batchId, [event.item])
+            : Effect.void;
       const progress = (effect: Effect.Effect<BatchSnapshot, LocalError>) =>
         observe(
-          effect,
+          effect.pipe(Effect.tap((snapshot) => trackBatch(snapshot.batchId, snapshot.items))),
           (snapshot) => ({
             type: "batch.progress",
             status: snapshot.state,
@@ -696,7 +713,14 @@ export const localClientLayer = (
         registerFonts: (fonts) =>
           tool("PdfComposeDocument", (rpc) =>
             rpc.RegisterFonts({
-              fonts: fonts.map((font) => ({ ...font, bytes: transferBytes(font.bytes) })),
+              fonts: fonts.map((font) => ({
+                ...font,
+                bytes: fonts.some(
+                  (other) => other !== font && other.bytes.buffer === font.bytes.buffer,
+                )
+                  ? new Uint8Array(font.bytes)
+                  : transferBytes(font.bytes),
+              })),
             }),
           ),
         composeDocument: (input) =>
@@ -1042,20 +1066,23 @@ export const localClientLayer = (
           progress(call(signer, "sign", (rpc) => rpc.BatchRetry({ batchId, itemIds }))),
         batchSnapshot: (batchId) =>
           progress(call(signer, "control", (rpc) => rpc.BatchSnapshot({ batchId }))),
-        batchEvents: (batchId) => stream(signer.stream((rpc) => rpc.BatchEvents({ batchId }))),
+        batchEvents: (batchId) =>
+          stream(signer.stream((rpc) => rpc.BatchEvents({ batchId }))).pipe(
+            Stream.tap((event) => trackEvent(batchId, event)),
+          ),
         releaseBatch: (batchId) =>
           progress(call(signer, "control", (rpc) => rpc.BatchRelease({ batchId }))).pipe(
-            Effect.tap(({ items }) =>
-              Effect.forEach(
-                items,
-                (item) => {
-                  const revision =
-                    item.receipt?.signedRevision ?? item.preparation?.previewRevision;
-                  return revision === undefined
-                    ? Effect.void
-                    : ScopedCache.invalidate(copies, revision.handle);
-                },
-                { discard: true },
+            Effect.tap(() =>
+              Ref.modify(batchRevisions, (tracked) => {
+                const next = new Map(tracked);
+                next.delete(batchId);
+                return [tracked.get(batchId) ?? new Set<Handle>(), next];
+              }).pipe(
+                Effect.flatMap((handles) =>
+                  Effect.forEach(handles, (handle) => ScopedCache.invalidate(copies, handle), {
+                    discard: true,
+                  }),
+                ),
               ),
             ),
           ),

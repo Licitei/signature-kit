@@ -17,6 +17,7 @@ import {
   webCryptoLayer,
   pdfEngineLayer,
 } from "../src/engine.js";
+import { openA1RawSigner } from "../src/a1-raw.js";
 import { embedPreparedSignature } from "../src/pdf-contents.js";
 import { PdfSignatures, pdfSignaturesLayer } from "../src/pdf-signatures.js";
 import { PdfVerification, pdfVerificationLayer } from "../src/pdf-verification.js";
@@ -451,25 +452,37 @@ layer(baseLayer)("local PDF signatures", (it) => {
       30_000,
     );
 
-    it.effect("fails self-verification when a shared session signs with a foreign key", () =>
+    it.effect("fails self-verification when the session signs with a foreign key", () =>
       Effect.gen(function* () {
         yield* TestClock.setTime(now.getTime());
         const documents = yield* Documents;
-        const pdf = yield* PdfSignatures;
         const verification = yield* PdfVerification;
         const a1 = yield* A1Sessions;
-        const company = yield* a1.open({ pfx: yield* fixture("ecnpj"), password });
-        const { key: foreignKey } = yield* a1.share(company);
-        const person = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
-        const genuine = yield* a1.share(person);
-        yield* a1.adopt({ ...genuine, key: foreignKey });
-        const source = yield* documents.open(yield* readPdfFixture());
-        const preparation = yield* pdf.prepare(source, { ...options(person), policy: "cades" });
-        expect(yield* Effect.flip(pdf.confirm(preparation.preparationId))).toMatchObject({
-          code: "selfVerificationFailed",
-          check: "cmsSignature",
+        const foreign = yield* openA1RawSigner({
+          pfx: Redacted.value(yield* fixture("ecnpj")),
+          password,
+          hashes: ["sha256"],
         });
-        yield* a1.adopt(genuine);
+        const person = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
+        const source = yield* documents.open(yield* readPdfFixture());
+        const forged = A1Sessions.of({
+          ...a1,
+          sign: (_sessionId, _generation, data) =>
+            foreign.sign(data, "sha256").pipe(Effect.map((signed) => new Uint8Array(signed))),
+        });
+        yield* Effect.gen(function* () {
+          const pdf = yield* PdfSignatures;
+          const preparation = yield* pdf.prepare(source, { ...options(person), policy: "cades" });
+          expect(yield* Effect.flip(pdf.confirm(preparation.preparationId))).toMatchObject({
+            code: "selfVerificationFailed",
+            check: "cmsSignature",
+          });
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(pdfSignaturesLayer).pipe(Layer.provide(Layer.succeed(A1Sessions, forged))),
+          ),
+        );
+        const pdf = yield* PdfSignatures;
         const retried = yield* pdf.prepare(source, {
           ...options(person, "Retry"),
           policy: "cades",
@@ -478,6 +491,48 @@ layer(baseLayer)("local PDF signatures", (it) => {
         expect((yield* verification.verify(receipt.signedRevision)).signatures[0]?.integrity).toBe(
           "valid",
         );
+      }),
+    );
+
+    it.effect("never resurrects a closed session", () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(now.getTime());
+        const a1 = yield* A1Sessions;
+        const pdf = yield* PdfSignatures;
+        const documents = yield* Documents;
+        const source = yield* documents.open(yield* readPdfFixture());
+        const person = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
+        const prepared = yield* pdf.prepare(source, options(person));
+        yield* a1.close(person.generation);
+        expect(Object.keys(a1).sort()).toEqual([
+          "certificate",
+          "close",
+          "details",
+          "open",
+          "sessionLock",
+          "sign",
+          "validate",
+        ]);
+        for (const attempt of [
+          a1.validate(person),
+          a1.details(person),
+          a1.certificate(person),
+          a1.sign(person.sessionId, person.generation, new Uint8Array([1, 2, 3])),
+          pdf.confirm(prepared.preparationId),
+          pdf.prepare(source, options(person, "Closed")),
+        ]) {
+          expect(yield* Effect.flip(attempt)).toMatchObject({ code: "staleGeneration" });
+        }
+        yield* a1.close(person.generation);
+        const reopened = yield* a1.open({ pfx: yield* fixture("ecpf"), password });
+        expect(reopened.sessionId).not.toBe(person.sessionId);
+        expect(yield* Effect.flip(a1.validate(person))).toMatchObject({
+          code: "staleGeneration",
+        });
+        expect(
+          yield* Effect.flip(a1.validate({ ...person, generation: reopened.generation })),
+        ).toMatchObject({ code: "sessionClosed" });
+        yield* a1.validate(reopened);
       }),
     );
 

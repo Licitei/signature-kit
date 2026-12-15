@@ -39,6 +39,12 @@ import {
   PdfCoreErrorCodeValue,
   pdfCoreErrorMessages,
 } from "../dist/wasm/config.js";
+import {
+  EvidenceFetchCode,
+  EvidenceFetchError,
+  evidenceFetchErrorMessages,
+} from "../dist/validation/config.js";
+import { VisionError, VisionErrorCodeSchema, visionErrorMessages } from "../dist/vision.js";
 
 const families = [
   CertificateErrorFamily,
@@ -74,6 +80,14 @@ describe("SignatureKit error families", () => {
         ...ValidationErrorCode.literals.map((code) => ({
           error: new ValidationError({ code }),
           message: validationErrorMessages[locale][code],
+        })),
+        ...VisionErrorCodeSchema.literals.map((code) => ({
+          error: new VisionError({ code }),
+          message: visionErrorMessages[locale][code],
+        })),
+        ...EvidenceFetchCode.literals.map((code) => ({
+          error: new EvidenceFetchError({ code, operation: "ocsp" }),
+          message: evidenceFetchErrorMessages[locale][code],
         })),
       ];
       for (const { error, message } of legacy) {

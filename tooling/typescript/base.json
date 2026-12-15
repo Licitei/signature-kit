@@ -49,6 +49,8 @@
       "@signature-kit/engine/extract-text": ["../../packages/engine/src/extract-text.ts"],
       "@signature-kit/engine/rpc-signing": ["../../packages/engine/src/rpc-signing.ts"],
       "@signature-kit/engine/rpc": ["../../packages/engine/src/rpc.ts"],
+      "@signature-kit/engine/contracts/rpc": ["../../packages/engine/src/contracts/rpc.ts"],
+      "@signature-kit/engine/contracts/signing": ["../../packages/engine/src/contracts/signing.ts"],
       "@signature-kit/engine/engine": ["../../packages/engine/src/engine.ts"],
       "@signature-kit/engine/pdf-signatures": ["../../packages/engine/src/pdf-signatures.ts"],
       "@signature-kit/engine/pdf-verification": ["../../packages/engine/src/pdf-verification.ts"],

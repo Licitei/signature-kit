@@ -11,6 +11,7 @@ import type { CmsOperation } from "../cms/config.js";
 import {
   CryptoError,
   CryptoErrorCodeSchema,
+  CryptoErrorCodeValue,
   CryptoOperationSchema,
   digestAlgorithm,
   HashAlgorithmSchema,
@@ -18,6 +19,7 @@ import {
 import type { HashAlgorithm, Pkcs12Result } from "../crypto/config.js";
 import { RevocationError, RevocationReason } from "../validation/config.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
+import { isBrowserMainThread } from "../main-thread.js";
 import { wasmInstanceRef, withWasmInstance } from "./instance.js";
 
 const HEADER_LEN = 8;
@@ -721,16 +723,23 @@ export const makeCodecs = Effect.fnUntraced(function* (
     module,
     load: withWasmInstance(instance, () => Effect.void),
     pkcs12: (pfx: Uint8Array, password: Redacted.Redacted<string>) =>
-      Effect.acquireUseRelease(
-        Effect.flatMap(module, instantiate),
-        (exports) =>
-          Effect.acquireUseRelease(
-            Effect.sync(() => encoder.encode(Redacted.value(password))),
-            (phrase) => pkcs12Open(exports, pfx, phrase),
-            (phrase) => Effect.sync(() => phrase.fill(0)),
+      isBrowserMainThread()
+        ? Effect.fail(
+            new CryptoError({
+              code: CryptoErrorCodeValue.unavailableContext,
+              operation: "pkcs12.decode",
+            }),
+          )
+        : Effect.acquireUseRelease(
+            Effect.flatMap(module, instantiate),
+            (exports) =>
+              Effect.acquireUseRelease(
+                Effect.sync(() => encoder.encode(Redacted.value(password))),
+                (phrase) => pkcs12Open(exports, pfx, phrase),
+                (phrase) => Effect.sync(() => phrase.fill(0)),
+              ),
+            wipeMemory,
           ),
-        wipeMemory,
-      ),
     certificate: (der: Uint8Array) =>
       shared("codecs_x509", [bytes(der)], readCertificate, certificateFailure),
     detached: (request: DetachedTemplateRequest, operation: CmsOperation) =>

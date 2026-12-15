@@ -3,14 +3,14 @@ import type { Scope } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { joinBytes } from "./bytes.js";
 import { TimeoutMillisSchema } from "./cms/config.js";
-import { currentNetworkPolicy, permitsHost } from "./network-policy.js";
+import { checkUrl, currentNetworkPolicy } from "./network-policy.js";
 import { EvidenceFetchError } from "./validation/config.js";
 import type { EvidenceOperation } from "./validation/config.js";
 import { EvidenceFetcher } from "./validation/evidence-fetcher.js";
 import { Codecs } from "./wasm/codecs.js";
 
 export { EvidenceFetcher, EvidenceFetchError };
-export { NetworkPolicy, networkPolicyLayer } from "./network-policy.js";
+export { NetworkPolicy, NetworkPolicyError, networkPolicyLayer } from "./network-policy.js";
 export type { NetworkPolicyOptions } from "./network-policy.js";
 export { requestTimestampForImprint } from "./cms/timestamp.js";
 
@@ -41,8 +41,15 @@ export const evidenceFetcherHttpLayer = Layer.effect(
       ) {
         return yield* new EvidenceFetchError({ code: "invalidUrl", operation });
       }
-      if (!permitsHost(policy, url))
-        return yield* new EvidenceFetchError({ code: "blockedHost", operation });
+      yield* checkUrl(policy, url).pipe(
+        Effect.mapError(
+          ({ code }) =>
+            new EvidenceFetchError({
+              code: code === "blockedHost" ? "blockedHost" : "transport",
+              operation,
+            }),
+        ),
+      );
       const httpRequest =
         operation === "crl" || operation === "certificate"
           ? HttpClientRequest.get(url, {

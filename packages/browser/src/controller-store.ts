@@ -1,4 +1,4 @@
-import { Deferred, Exit, Layer, ManagedRuntime, Stream, SubscriptionRef } from "effect";
+import { Deferred, Effect, Exit, Layer, ManagedRuntime, Stream, SubscriptionRef } from "effect";
 
 export const createControllerStore = <State>(initial: State) => {
   const runtime = ManagedRuntime.make(Layer.empty);
@@ -6,10 +6,18 @@ export const createControllerStore = <State>(initial: State) => {
   const closed = Deferred.makeUnsafe<void>();
   const listeners = new Set<(value: State) => void>();
   const getState = () => SubscriptionRef.getUnsafe(state);
-  const set = (value: State) => {
-    runtime.runSync(SubscriptionRef.set(state, value));
-    for (const listener of listeners) listener(value);
-  };
+  const set = (value: State) =>
+    runtime.runSync(
+      SubscriptionRef.set(state, value).pipe(
+        Effect.andThen(
+          Effect.forEach(
+            Array.from(listeners),
+            (listener) => Effect.sync(() => listener(value)).pipe(Effect.ignoreCause),
+            { discard: true },
+          ),
+        ),
+      ),
+    );
   const subscribe = (listener: (value: State) => void) => {
     if (Deferred.isDoneUnsafe(closed)) return () => {};
     listeners.add(listener);

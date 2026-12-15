@@ -46,7 +46,7 @@ export class RevocationError extends Schema.TaggedError<
 
 const EvidenceOperation = Schema.Literals(["ocsp", "crl", "timestamp", "certificate"]);
 export type EvidenceOperation = (typeof EvidenceOperation)["Type"];
-const EvidenceFetchCode = Schema.Literals([
+export const EvidenceFetchCode = Schema.Literals([
   "invalidUrl",
   "blockedHost",
   "invalidRequest",
@@ -55,6 +55,30 @@ const EvidenceFetchCode = Schema.Literals([
   "response",
   "timeout",
 ]);
+export type EvidenceFetchCode = (typeof EvidenceFetchCode)["Type"];
+
+export const evidenceFetchErrorMessages = {
+  "en-US": {
+    invalidUrl: "The revocation or timestamp evidence URL is invalid.",
+    blockedHost: "The evidence host is private, loopback or not allowed by the network policy.",
+    invalidRequest: "The evidence request is invalid.",
+    transport: "The evidence server could not be reached.",
+    status: "The evidence server answered with an error status.",
+    response: "The evidence server response is empty, too large or unreadable.",
+    timeout: "The evidence request timed out.",
+  },
+  "pt-BR": {
+    invalidUrl: "O endereço da evidência de revogação ou carimbo do tempo é inválido.",
+    blockedHost:
+      "O servidor de evidências é privado, local ou não é permitido pela política de rede.",
+    invalidRequest: "A requisição de evidência é inválida.",
+    transport: "Não foi possível conectar ao servidor de evidências.",
+    status: "O servidor de evidências respondeu com um status de erro.",
+    response: "A resposta do servidor de evidências está vazia, grande demais ou ilegível.",
+    timeout: "A requisição de evidência excedeu o tempo limite.",
+  },
+} satisfies Record<"en-US" | "pt-BR", Record<EvidenceFetchCode, string>>;
+
 export class EvidenceFetchError extends Schema.TaggedError<
   EvidenceFetchError,
   { readonly brand: unique symbol }

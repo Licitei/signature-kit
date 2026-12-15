@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import type { FileHandle } from "node:fs/promises";
 import { readFile } from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -11,11 +12,17 @@ import { ResourceLoader } from "../composition/sources.js";
 import {
   documentValidationLayer,
   icpBrasilTrustStoreLayer,
+  offlineDocumentValidationLayer,
   trustStoreLayer,
 } from "../document-validation.js";
 import { localRuntimeLayer, pdfEngineLayer, webCryptoLayer } from "../engine.js";
 import { evidenceFetcherHttpLayer } from "../evidence-fetcher.js";
-import { NetworkPolicyOptionsSchema, networkPolicyLayer } from "../network-policy.js";
+import {
+  NetworkPolicy,
+  NetworkPolicyError,
+  NetworkPolicyOptionsSchema,
+} from "../network-policy.js";
+import type { NetworkPolicyOptions } from "../network-policy.js";
 import { TrustStoreSource } from "../validation/trust-store.js";
 import { pdfSignaturesLayer } from "../pdf-signatures.js";
 import { composeFileLayer } from "./compose.js";
@@ -139,15 +146,26 @@ export const NodeValidationOptionsSchema = Schema.Struct({
 });
 export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Type;
 
+const resolveHost = (hostname: string) =>
+  Effect.tryPromise({
+    try: () => lookup(hostname, { all: true }),
+    catch: () => new NetworkPolicyError({ code: "resolveFailed" }),
+  }).pipe(Effect.map((entries) => entries.map(({ address }) => address)));
+
+export const nodeNetworkPolicyLayer = ({ allowPrivateHosts = false }: NetworkPolicyOptions = {}) =>
+  Layer.succeed(NetworkPolicy, { allowPrivateHosts, resolveHost });
+
 export const nodeValidationLayer = ({ trustStore, network = {} }: NodeValidationOptions = {}) =>
-  documentValidationLayer.pipe(
-    Layer.provide(
-      network === false
-        ? Layer.empty
-        : evidenceFetcherHttpLayer.pipe(
-            Layer.provide([FetchHttpClient.layer, networkPolicyLayer(network)]),
+  (network === false
+    ? offlineDocumentValidationLayer
+    : documentValidationLayer.pipe(
+        Layer.provide(
+          evidenceFetcherHttpLayer.pipe(
+            Layer.provide([FetchHttpClient.layer, nodeNetworkPolicyLayer(network)]),
           ),
-    ),
+        ),
+      )
+  ).pipe(
     Layer.provideMerge(
       trustStore === undefined ? icpBrasilTrustStoreLayer : trustStoreLayer(trustStore),
     ),

@@ -36,6 +36,7 @@ import { PdfVerification, pdfVerificationLayer } from "@signature-kit/engine/pdf
 import {
   DocumentValidation,
   documentValidationLayer,
+  offlineDocumentValidationLayer,
   icpBrasilTrustStoreLayer,
 } from "@signature-kit/engine/document-validation";
 import { evidenceFetcherHttpLayer } from "@signature-kit/engine/evidence-fetcher";
@@ -359,14 +360,12 @@ const viewerHandlersLayer = (options: LocalWorkerOptions) =>
       Layer.provide(pdfVerificationLayer),
       Layer.provide(fontLibraryBrowserLayer),
       Layer.provide(
-        documentValidationLayer.pipe(
-          Layer.provide(icpBrasilTrustStoreLayer),
-          Layer.provide(
-            options.validationNetwork === true
-              ? evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))
-              : Layer.empty,
-          ),
-        ),
+        (options.validationNetwork === true
+          ? documentValidationLayer.pipe(
+              Layer.provide(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
+            )
+          : offlineDocumentValidationLayer
+        ).pipe(Layer.provide(icpBrasilTrustStoreLayer)),
       ),
     );
 

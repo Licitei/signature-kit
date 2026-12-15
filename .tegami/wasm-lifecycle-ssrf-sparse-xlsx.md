@@ -1,6 +1,7 @@
 ---
 packages:
-  "@signature-kit/engine": minor
+  "@signature-kit/engine":
+    type: minor
 ---
 
 ## Disposable PKCS#12 instances, reclaimed WebAssembly memory, opt-in asset loading and sparse spreadsheets

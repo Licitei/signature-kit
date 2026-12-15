@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Option, Result, Schema, SchemaIssue, Stream } f
 import type { Scope } from "effect";
 import { Base64 } from "effect/encoding";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { currentNetworkPolicy, permitsHost } from "../network-policy.js";
+import { checkUrl, currentNetworkPolicy } from "../network-policy.js";
 import { ComposeError } from "./config.js";
 
 export type ByteSource = Uint8Array | Blob | string | URL | (() => Promise<Uint8Array>);
@@ -45,8 +45,15 @@ export const httpResourceLoaderLayer = (options: HttpResourceLoaderOptions) =>
           return yield* failed(`Asset URLs must use http or https, not ${url.protocol}`);
         if (url.username !== "" || url.password !== "")
           return yield* failed("Asset URLs must not carry credentials");
-        if (!permitsHost(policy, url))
-          return yield* failed("Asset URLs must not target private or loopback hosts");
+        yield* checkUrl(policy, url).pipe(
+          Effect.mapError(({ code }) =>
+            failed(
+              code === "blockedHost"
+                ? "Asset URLs must not target private or loopback hosts"
+                : "Asset host could not be resolved",
+            ),
+          ),
+        );
         const response = yield* client.get(url).pipe(
           Effect.updateContext((context: Context.Context<Scope.Scope>) =>
             Context.add(context, FetchHttpClient.RequestInit, {

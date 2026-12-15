@@ -292,14 +292,20 @@ ${name === "engine" ? signingProbe : browserProbe}`,
 
   const wasm = join(consumer, "node_modules/@signature-kit/engine/dist/wasm");
   const packed = new Set(yield* Effect.promise(() => readdir(wasm)));
-  for (const file of [
+  const engines = [
     "signature-kit.wasm",
     "signature-kit-signing.wasm",
     "compose.wasm",
     "compose-art.wasm",
     "codecs.wasm",
     "parsers.wasm",
-  ]) {
+  ];
+  assert.deepEqual(
+    [...packed].filter((file) => file.endsWith(".wasm")).sort(),
+    [...engines].sort(),
+    "the engine package must ship exactly the active WebAssembly engines",
+  );
+  for (const file of engines) {
     const bytes = yield* Effect.promise(() => readFile(join(wasm, file)));
     yield* Effect.promise(() => WebAssembly.compile(bytes));
     console.log("compiled", file, bytes.byteLength);

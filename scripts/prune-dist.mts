@@ -1,5 +1,6 @@
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
+import { Option, Schema } from "effect";
 
 const emitted = /\.(?:js|d\.ts)(?:\.map)?$/;
 const source = /\.tsx?$/;
@@ -31,8 +32,39 @@ export const missingOutputs = (packageDirectory: string): readonly string[] => {
   });
 };
 
+const Manifest = Schema.fromJsonString(
+  Schema.Struct({
+    nx: Schema.optional(
+      Schema.Struct({
+        targets: Schema.optional(
+          Schema.Record(
+            Schema.String,
+            Schema.Struct({ outputs: Schema.optional(Schema.Array(Schema.String)) }),
+          ),
+        ),
+      }),
+    ),
+  }),
+);
+
+export const staleWasm = (packageDirectory: string): readonly string[] => {
+  const manifest = join(packageDirectory, "package.json");
+  if (!existsSync(manifest)) return [];
+  const decoded = Schema.decodeUnknownOption(Manifest)(readFileSync(manifest, "utf8"));
+  const outputs = Option.getOrUndefined(decoded)?.nx?.targets?.["build-wasm"]?.outputs;
+  if (outputs === undefined) return [];
+  const active = new Set(
+    outputs.flatMap((output) =>
+      output.endsWith(".wasm") ? [output.replace("{projectRoot}/", "")] : [],
+    ),
+  );
+  return files(join(packageDirectory, "dist")).filter(
+    (path) => path.endsWith(".wasm") && !active.has(relative(packageDirectory, path)),
+  );
+};
+
 export const pruneDist = (packageDirectory: string) => {
-  const orphans = orphanOutputs(packageDirectory);
+  const orphans = [...orphanOutputs(packageDirectory), ...staleWasm(packageDirectory)];
   for (const path of orphans) rmSync(path);
   const stale = missingOutputs(packageDirectory).length > 0;
   if (stale) rmSync(join(packageDirectory, buildInfo), { force: true });
