@@ -78,6 +78,36 @@ it("signs documents and batches with vector badges offline on the signing-only w
       yield* Effect.flip(client.splitPdf(source, { kind: "maxBytes", maxBytes: 1024 })),
     ).toMatchObject({ code: "operationUnavailable" });
     expect((yield* client.inspectPdf(source.handle)).pageCount).toBe(2);
+    const overrides = {
+      verificationUrl: "https://validar.iti.gov.br",
+      signerName: "Márcia Gonçalves",
+      legalBasis: "Assinatura digital qualificada ICP-Brasil",
+    };
+    const freeLines = { kind: "visible" as const, lines: ["Márcia Gonçalves"] };
+    for (const appearance of [{ kind: "badge" as const, content: overrides }, freeLines])
+      expect(
+        yield* Effect.flip(
+          client.preparePdf(source, {
+            session,
+            field: { kind: "create", name: "Forged", page: 0, rect: [32, 28, 192, 76] },
+            appearance,
+            policy: "cades",
+          }),
+        ),
+      ).toMatchObject({ code: "stampIdentityMismatch" });
+    expect(
+      yield* Effect.flip(
+        client.prepareBatch({
+          session,
+          documents: [{ itemId: "forged", revision: source }],
+          template: {
+            field: { kind: "create", name: "Forged", page: 0, rect: [32, 28, 192, 76] },
+            appearance: { kind: "badge", content: overrides },
+            policy: "cades",
+          },
+        }),
+      ),
+    ).toMatchObject({ code: "stampIdentityMismatch" });
     const preparation = yield* client.preparePdf(source, {
       session,
       field: {

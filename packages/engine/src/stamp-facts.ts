@@ -89,7 +89,11 @@ export const stampTime = (
 const holderName = (subjectName: string) =>
   stampText(subjectName.replace(/:(?:\d{11}|[\dA-Z]{12}\d{2})$/, "")) || "Signatário";
 
-export const signerFacts = (identity: SignerIdentity, signedAt: Date): StampFacts => {
+export const signerFacts = (
+  identity: SignerIdentity,
+  signedAt: Date,
+  icpBrasilChain: boolean,
+): StampFacts => {
   const { cpf, cnpj } = identity.brazilian;
   const document = maskDocument((identity.holderKind === "e-cnpj" ? cnpj : cpf) ?? cnpj ?? "");
   const organization = stampText(identity.organization ?? "");
@@ -98,7 +102,7 @@ export const signerFacts = (identity: SignerIdentity, signedAt: Date): StampFact
     ...(document === undefined ? {} : { document }),
     ...(organization === "" ? {} : { organization }),
     issuer: stampText(identity.issuerName),
-    level: identity.holderKind === "other" ? "electronic" : "icpBrasil",
+    level: icpBrasilChain && identity.holderKind !== "other" ? "icpBrasil" : "electronic",
     signedAt: new Date(Math.floor(signedAt.getTime() / 1000) * 1000),
   };
 };
@@ -137,12 +141,53 @@ export const signatoryMatches = (declared: DeclaredSignatory, identity: SignerId
   return fold(declared.name) === fold(holderName(identity.subjectName));
 };
 
-export const StampTextIssue = Schema.Literals(["name", "document", "time", "level"]);
+export const StampTextIssue = Schema.Literals(["name", "document", "time", "issuer", "level"]);
 export type StampTextIssue = typeof StampTextIssue.Type;
 
 const DOCUMENTS =
   /\*{3}\.\d{3}\.\d{3}-\*{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|[\dA-Z]{2}\.[\dA-Z]{3}\.[\dA-Z]{3}\/[\dA-Z]{4}-\d{2}|(?<!\d)(?:\d{11}|\d{14})(?!\d)/g;
 const TIMES = /\d{2}\/\d{2}\/\d{4},?\d{2}:\d{2}/g;
+const QUALIFIED = /ICPBRASIL|MP220022001|QUALIFICADA/;
+
+const ISSUER_LABEL = /emitido\s+por\s+/giu;
+
+const issuerShown = (rest: string, issuer: ReadonlyArray<string>) => {
+  const shown = rest.split(/\r?\n/u).flatMap((line) =>
+    line
+      .split(/\s+/u)
+      .filter((token) => token !== "")
+      .map((token, index, tokens) => ({ token, lineEnd: index === tokens.length - 1 })),
+  );
+  for (const [index, expected] of issuer.entries()) {
+    const token = shown[index]?.token ?? "";
+    if (fold(token) === expected) continue;
+    return token.endsWith("…") && expected.startsWith(fold(token));
+  }
+  return issuer.length === 0 || shown[issuer.length - 1]?.lineEnd === true;
+};
+
+export const freeTextClaims = (text: string, level: StampLevel): boolean => {
+  const compact = text.normalize("NFC").replaceAll(/\s+/g, "");
+  return (
+    compact.match(DOCUMENTS) !== null ||
+    compact.match(TIMES) !== null ||
+    /EMITIDOPOR/.test(fold(compact)) ||
+    (level !== "icpBrasil" && QUALIFIED.test(fold(compact)))
+  );
+};
+
+export const stampTextItems = ({
+  text,
+  offsets,
+}: {
+  readonly text: string;
+  readonly offsets: Uint32Array;
+}): string =>
+  offsets.length === 0
+    ? text
+    : Array.from(offsets, (start, index) =>
+        text.slice(start, offsets[index + 1] ?? text.length),
+      ).join("\n");
 
 export const stampTextIssue = (
   text: string,
@@ -157,6 +202,17 @@ export const stampTextIssue = (
   if ((compact.match(TIMES) ?? []).some((found) => !time.startsWith(found.replace(",", "")))) {
     return "time";
   }
-  if (facts.level !== "icpBrasil" && /ICPBRASIL|MP220022001/.test(fold(compact))) return "level";
+  const normalized = text.normalize("NFC");
+  const issuer = stampText(facts.issuer)
+    .split(" ")
+    .map(fold)
+    .filter((token) => token !== "");
+  const forged = [...normalized.matchAll(ISSUER_LABEL)].some(
+    (found) => !issuerShown(normalized.slice(found.index + found[0].length), issuer),
+  );
+  if (forged) return "issuer";
+  if (facts.level !== "icpBrasil" && QUALIFIED.test(fold(compact))) {
+    return "level";
+  }
   return undefined;
 };

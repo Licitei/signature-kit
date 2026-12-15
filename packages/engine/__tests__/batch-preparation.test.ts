@@ -18,7 +18,7 @@ import type {
 import type { Signatory } from "@signature-kit/engine/signatories";
 import { brands } from "./compose/letterhead-fixtures.js";
 import { Signable } from "./compose/signable-fixtures.js";
-import { openSession, signableLayer } from "./fixtures/signable.js";
+import { exported, openSession, signableLayer, words } from "./fixtures/signable.js";
 
 const person = {
   id: "contratante",
@@ -249,5 +249,76 @@ it.effect(
         "preparationUnknown",
       );
     }).pipe(Effect.provide(signableLayer)),
+  120_000,
+);
+
+it.effect(
+  "signs batch badges with certificate facts only and rejects claiming verification addresses",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(trustAt.getTime());
+      const documents = yield* Documents;
+      const batches = yield* Batches;
+      const revision = yield* documents.open(yield* contract);
+      const field = { kind: "existing", name: "signature-" + person.id } as const;
+      const verificationUrl = "https://verify.example";
+      const overrides = [
+        { kind: "visible", lines: ["Assinatura qualificada ICP-Brasil"] },
+        { kind: "badge", content: { verificationUrl, signerName: "Outra Pessoa" } },
+        { kind: "badge", content: { verificationUrl, verificationLabel: "Validado ICP-Brasil" } },
+      ] as const;
+      for (const appearance of overrides) {
+        const rejected = yield* batches
+          .prepare({
+            session: yield* openSession("ecpf"),
+            documents: [{ itemId: "contract", revision }],
+            template: { field, policy: "cades", appearance },
+          })
+          .pipe(Effect.flip);
+        expect(rejected).toMatchObject({ code: "stampIdentityMismatch" });
+      }
+      const forged = yield* batches.prepare({
+        session: yield* openSession("ecpf"),
+        documents: [{ itemId: "contract", revision }],
+        template: {
+          field,
+          policy: "cades",
+          appearance: {
+            kind: "badge",
+            content: { verificationUrl: "https://assinatura-qualificada.example" },
+          },
+        },
+      });
+      expect(forged.items[0]).toMatchObject({ reason: "stampIdentityMismatch" });
+      yield* batches.cancel(forged.batchId);
+      yield* batches.release(forged.batchId);
+
+      const honest = yield* batches.prepare({
+        session: yield* openSession("ecpf"),
+        documents: [{ itemId: "contract", revision }],
+        template: { field, policy: "cades", appearance: { kind: "badge" } },
+      });
+      const preparation = honest.items[0]?.preparation;
+      if (preparation === undefined) return yield* Effect.die("Expected a badge preparation.");
+      yield* batches.confirm(honest.batchId, [
+        { itemId: "contract", preparationId: preparation.preparationId },
+      ]);
+      yield* batches.events(honest.batchId).pipe(Stream.runDrain);
+      const receipt = (yield* batches.snapshot(honest.batchId)).items[0]?.receipt;
+      if (receipt === undefined) return yield* Effect.die("Expected a signed badge.");
+      const text = (yield* words(yield* exported(receipt.signedRevision)))
+        .map((word) => word.text)
+        .join(" ");
+      yield* batches.release(honest.batchId);
+      expect(text).toContain("SignatureKit Test Person");
+      expect(text).toContain("Assinatura eletrônica");
+    }).pipe(
+      Effect.provide(
+        batchRuntimeLayer(config).pipe(
+          Layer.provideMerge(stampResolverLayer),
+          Layer.provideMerge(signableLayer),
+        ),
+      ),
+    ),
   120_000,
 );

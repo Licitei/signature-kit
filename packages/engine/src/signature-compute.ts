@@ -5,6 +5,7 @@ import * as Transferable from "effect/workers/Transferable";
 import { bytesEqual } from "./bytes.js";
 import { A1Hash, A1SigningProfile } from "./a1-certificate.js";
 import { IcpBrasilPadesPolicy } from "./cms/icp-brasil.js";
+import { StampLevel } from "./stamp-facts.js";
 import type { CmsError } from "./cms/config.js";
 import type { Documents } from "./engine.js";
 import type { A1Keys, PdfRevision, PdfRevisions } from "./engine-internals.js";
@@ -15,6 +16,7 @@ import {
 } from "./pdf-contents.js";
 import {
   A1SessionBinding,
+  checkAppearanceClaims,
   LocalError,
   PdfPreparationPolicy,
   PdfPrepareOptionsSchema,
@@ -49,6 +51,7 @@ export const PrepareComputeInputSchema = Schema.Struct({
   date: Schema.String,
   profile: Schema.optional(A1SigningProfile),
   signedAt: Schema.optional(Schema.Date),
+  level: Schema.optional(StampLevel),
   badgePdf: Schema.optional(ClonedBytes),
   rubricCaption: Schema.optional(Schema.String),
   contentsCapacity: PdfCorePrepareSignatureRequestSchema.fields.contentsCapacity,
@@ -107,6 +110,7 @@ export type BadgeRenderer = (
   badge: PdfSignatureBadge,
   profile: A1SigningProfile,
   preparedAt: Date,
+  level: StampLevel,
 ) => Effect.Effect<Uint8Array, LocalError>;
 
 export const resolveWidget = Effect.fnUntraced(function* (
@@ -364,8 +368,8 @@ export const makeLocalCompute = (
     const report = yield* revision.fields;
     const widget = yield* resolveWidget(report, options);
     const size = displayedSize(report, widget);
-    const lines = options.appearance.kind === "visible" ? options.appearance.lines : undefined;
-    let appearance = appearanceFor(size, lines ?? defaultLines);
+    yield* checkAppearanceClaims(options.appearance);
+    let appearance = appearanceFor(size, defaultLines);
     if (options.appearance.kind === "badge" && size !== undefined) {
       if (input.badgePdf !== undefined) {
         appearance = { kind: "vector", pdf: input.badgePdf };
@@ -373,7 +377,11 @@ export const makeLocalCompute = (
         if (renderBadge === undefined) {
           return yield* new LocalError({ code: "operationUnavailable" });
         }
-        if (input.profile === undefined || input.signedAt === undefined) {
+        if (
+          input.profile === undefined ||
+          input.signedAt === undefined ||
+          input.level === undefined
+        ) {
           return yield* new LocalError({ code: "pdfPrepareFailed" });
         }
         const vector = yield* renderBadge(
@@ -382,6 +390,7 @@ export const makeLocalCompute = (
           options.appearance,
           input.profile,
           input.signedAt,
+          input.level,
         );
         appearance = { kind: "vector", pdf: vector };
       }

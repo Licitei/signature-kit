@@ -40,6 +40,7 @@ import {
   previewFacts,
   signatoryMatches,
   signerFacts,
+  freeTextClaims,
   stampTextIssue,
   stampTime,
   StampTimeZone,
@@ -194,7 +195,8 @@ describe("stamp configuration", () => {
       brazilian: { cpf: "12345678909", cnpj: null },
     } satisfies Parameters<typeof signerFacts>[0];
     const at = new Date("2026-12-08T13:15:42.900Z");
-    const facts = signerFacts(person, at);
+    const facts = signerFacts(person, at, true);
+    expect(signerFacts(person, at, false).level).toBe("electronic");
     expect(facts).toEqual({
       name: "MARIA APARECIDA DE SOUZA",
       document: "***.456.789-**",
@@ -205,6 +207,7 @@ describe("stamp configuration", () => {
     const plain = signerFacts(
       { ...person, holderKind: "other", brazilian: { cpf: null, cnpj: null } },
       at,
+      true,
     );
     expect(plain.level).toBe("electronic");
     expect(plain.document).toBeUndefined();
@@ -226,6 +229,62 @@ describe("stamp configuration", () => {
     expect(stampTextIssue(`${shown} ICP-Brasil`, facts, undefined, true)).toBeUndefined();
     expect(stampTextIssue(`${shown} ICP-Brasil`, plain, undefined, false)).toBe("document");
     expect(stampTextIssue("ST ICP-Brasil", plain, undefined, false)).toBe("level");
+    expect(stampTextIssue("Assinatura qualificada", plain, undefined, false)).toBe("level");
+    expect(
+      stampTextIssue(`${shown} Certificado emitido por AC Exemplo v5`, facts, undefined, true),
+    ).toBeUndefined();
+    expect(
+      stampTextIssue(`${shown}\nCertificado emitido por AC Exem…`, facts, undefined, true),
+    ).toBeUndefined();
+    expect(
+      stampTextIssue(`${shown}\nCertificado emitido por AC\nExemplo v5`, facts, undefined, true),
+    ).toBeUndefined();
+    expect(
+      stampTextIssue(`${shown}\nCertificado emitido por AC Forjada`, facts, undefined, true),
+    ).toBe("issuer");
+    expect(
+      stampTextIssue(`${shown}\nCertificado emitido por AC Exemplo v50`, facts, undefined, true),
+    ).toBe("issuer");
+    expect(
+      stampTextIssue(`${shown}\nCertificado emitido por AC Exemplo`, facts, undefined, true),
+    ).toBe("issuer");
+    expect(
+      stampTextIssue(
+        `${shown}\nCertificado emitido por AC Exemplo v5\nEmitido por AC Outra`,
+        facts,
+        undefined,
+        true,
+      ),
+    ).toBe("issuer");
+    const intermediate = { ...facts, issuer: "SignatureKit Test Intermediate" };
+    expect(
+      stampTextIssue(
+        `${shown}\nCertificado emitido por SignatureKit Test Intermediate v5`,
+        intermediate,
+        undefined,
+        true,
+      ),
+    ).toBe("issuer");
+    expect(
+      stampTextIssue(
+        `${shown}\nCertificado emitido por SignatureKit Test Intermediate\nAssinatura eletrônica`,
+        intermediate,
+        undefined,
+        true,
+      ),
+    ).toBeUndefined();
+    expect(
+      stampTextIssue(
+        `${shown}\nCertificado emitido por SignatureKit\nTest Intermediate`,
+        intermediate,
+        undefined,
+        true,
+      ),
+    ).toBeUndefined();
+    expect(freeTextClaims("Verifique em validar.iti.gov.br", "electronic")).toBe(false);
+    expect(freeTextClaims("Verifique em icp-brasil.example", "electronic")).toBe(true);
+    expect(freeTextClaims("Verifique em icp-brasil.example", "icpBrasil")).toBe(false);
+    expect(freeTextClaims("Verifique em x.example/12345678909", "icpBrasil")).toBe(true);
     expect(Schema.decodeUnknownResult(StampTimeZone)("America/Sao_Paulo")._tag).toBe("Success");
     expect(Schema.decodeUnknownResult(StampTimeZone)("Mars/Olympus")._tag).toBe("Failure");
     expect(

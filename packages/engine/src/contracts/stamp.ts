@@ -151,6 +151,12 @@ export const StampFieldsSchema = Schema.Struct({
 });
 export type StampFields = typeof StampFieldsSchema.Type;
 
+export const freeStampFields = (fields: StampFields | undefined): StampFields => ({
+  ...(fields?.role === undefined ? {} : { role: fields.role }),
+  ...(fields?.reason === undefined ? {} : { reason: fields.reason }),
+  ...(fields?.location === undefined ? {} : { location: fields.location }),
+});
+
 export const StampDataSchema = Schema.Struct({
   ...StampFactsSchema.fields,
   ...StampFieldsSchema.fields,

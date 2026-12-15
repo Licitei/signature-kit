@@ -223,7 +223,7 @@ takes a name, zero-based page index, and rectangle in PDF points.
 Call `preparePdf(source, options)` with an A1 session id and generation. Choose an existing
 unsigned signature field by name, or supply a new name, zero-based page index, and
 `[left, bottom, right, top]` rectangle in PDF points. A visible appearance uses the certificate
-holder name, holder kind, and preparation date unless you supply `appearance.lines`. Choose
+holder name, holder kind, and preparation date; these lines cannot be replaced. Choose
 `cades` or `icpBrasilAdRbV11` for the signing policy.
 
 Pass `previewRevision.handle` to `renderPage` or `paintPage`, then use `pdfToCanvasRect`

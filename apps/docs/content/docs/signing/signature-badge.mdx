@@ -13,7 +13,7 @@ const preparation = yield* client.preparePdf(revision, {
   appearance: {
     kind: "badge",
     variant: "auto",
-    content: { organization: "Empresa Exemplo" },
+    content: { verificationUrl: "https://validar.iti.gov.br" },
     theme: { accent: "#164A66" },
   },
 });
@@ -25,9 +25,11 @@ const preparation = yield* client.preparePdf(revision, {
 
 ## Conteúdo [#content]
 
-- A data padrão é o horário da preparação, em pt-BR, no fuso UTC+00:00 e com precisão de minutos.
+- A data padrão é o horário da preparação, em pt-BR, no fuso `America/Sao_Paulo`, com o deslocamento UTC e precisão de minutos.
 - O CPF aparece mascarado, com apenas os seis dígitos do meio visíveis (`***.123.456-**`). O CNPJ aparece completo.
-- `content` substitui o nome do signatário, o documento, a organização, o emissor, o horário exibido, o texto legal e o rótulo e a URL de verificação.
+- O nome do signatário, o documento, a organização e o emissor vêm do certificado de assinatura. O horário é o da preparação, o mesmo do `/M` e do `signingTime` do CMS. Nenhum desses dados pode ser trocado.
+- `content` aceita só `verificationUrl` (`https://`). O selo escreve "Verifique em" seguido do endereço. Qualquer outro campo em `content`, ou um endereço que mostre CPF, CNPJ, horário, emissor ou "ICP-Brasil"/"qualificada" sem nível `icpBrasil`, faz `prepare` falhar com `stampIdentityMismatch`. O cliente do navegador recusa esses campos antes de enviar a chamada ao worker, inclusive em lotes.
+- O texto "Assinatura digital qualificada ICP-Brasil (MP 2.200-2/2001; Lei 14.063/2020)" só aparece quando a cadeia do certificado chega, sem rede, a uma raiz ICP-Brasil embutida no motor (`icpBrasilTrustStoreSource`). Nos outros casos o selo mostra "Assinatura eletrônica".
 - `logo` aceita até 256 KiB de PNG ou JPEG.
 - O link de verificação precisa de um campo de pelo menos 100 × 30 pt e de um documento cujas permissões de certificação permitam acrescentar anotações.
 - `theme` remapeia as cores do selo com os mesmos tokens da [composição de PDF](/docs/pdf/compose).

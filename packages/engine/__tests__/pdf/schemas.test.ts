@@ -9,6 +9,7 @@ import {
   SigningRpcs,
 } from "../../src/rpc-signing.js";
 import { formatBadgeDocumentId, formatBadgeSigningTime } from "../../src/signature-badge.js";
+import { DocumentId } from "../../src/stamp-facts.js";
 
 const accepts = <S extends Schema.Decoder<unknown>>(schema: S, input: unknown) =>
   Schema.decodeUnknownEffect(schema)(input).pipe(Effect.result, Effect.map(Result.isSuccess));
@@ -127,20 +128,18 @@ describe("boundary Schemas accept exactly their specification", () => {
         const inputs = documentBoundary();
         expect(inputs.length).toBeGreaterThan(1500);
         for (const documentId of inputs) {
-          const accepted = yield* accepts(PdfSignatureBadgeContentSchema, { documentId });
+          const accepted = yield* accepts(DocumentId, documentId);
           expect(accepted, JSON.stringify(documentId)).toBe(documentSpec(documentId));
           if (!accepted) continue;
-          const { encoded, again } = yield* roundTrips(PdfSignatureBadgeContentSchema, {
-            documentId,
-          });
-          expect(encoded).toEqual({ documentId });
-          expect(again).toEqual({ documentId });
+          const { encoded, again } = yield* roundTrips(DocumentId, documentId);
+          expect(encoded).toEqual(documentId);
+          expect(again).toEqual(documentId);
           expect(formatBadgeDocumentId(documentId)).toBe(maskedSpec(documentId));
         }
         const random = yield* Arbitrary.checkEffect(
           RandomText,
           (documentId) =>
-            accepts(PdfSignatureBadgeContentSchema, { documentId }).pipe(
+            accepts(DocumentId, documentId).pipe(
               Effect.map((accepted) => accepted === documentSpec(documentId)),
             ),
           { runs: 3000, seed: 1208 },
@@ -150,7 +149,7 @@ describe("boundary Schemas accept exactly their specification", () => {
   );
 
   it.effect(
-    "badge signingTime accepts exactly the valid instants from 1950-01-01 to 9999-12-31T23:59:59.999Z",
+    "badge signing time formats every valid instant from 1950-01-01 to 9999-12-31T23:59:59.999Z",
     () =>
       Effect.gen(function* () {
         const minimum = new Date("1950-01-01T00:00:00.000Z").getTime();
@@ -188,11 +187,7 @@ describe("boundary Schemas accept exactly their specification", () => {
           { count: 500, seed: 9999 },
         );
         for (const signingTime of [...boundary, ...randoms, ...near.flat()]) {
-          const accepted = yield* accepts(PdfSignatureBadgeContentSchema, { signingTime });
-          expect(accepted, String(signingTime.getTime())).toBe(spec(signingTime));
-          if (!accepted) continue;
-          const { again } = yield* roundTrips(PdfSignatureBadgeContentSchema, { signingTime });
-          expect(again.signingTime?.getTime()).toBe(signingTime.getTime());
+          if (!spec(signingTime)) continue;
           const text = formatBadgeSigningTime(signingTime);
           const parts = /^(\d{2})\/(\d{2})\/(\d{4}), (\d{2}):(\d{2})$/u.exec(text);
           expect(parts, text).not.toBeNull();
@@ -250,19 +245,33 @@ describe("boundary Schemas accept exactly their specification", () => {
             }),
             `logo ${length}`,
           ).toBe(length >= 1 && length <= 256 * 1024);
-        for (const signerName of [
+        for (const verificationUrl of [
+          "https://validar.iti.gov.br",
+          "https://example.com/verificar?id=1",
+          "http://validar.iti.gov.br",
+          "javascript:alert(1)",
+          "https://validar iti",
           "",
-          " ",
-          "a",
-          "a".repeat(256),
-          "a".repeat(257),
-          "😀".repeat(128),
-          "😀".repeat(129),
         ])
           expect(
-            yield* accepts(PdfSignatureBadgeContentSchema, { signerName }),
-            `signerName length ${signerName.length}`,
-          ).toBe(signerName.length >= 1 && signerName.length <= 256);
+            yield* accepts(PdfSignatureBadgeContentSchema, { verificationUrl }),
+            verificationUrl,
+          ).toBe(/^https:\/\/\S+$/.test(verificationUrl));
+        for (const field of [
+          "verificationLabel",
+          "signerName",
+          "documentId",
+          "organization",
+          "issuerName",
+          "signingTime",
+          "legalBasis",
+        ])
+          expect(
+            yield* Schema.decodeUnknownEffect(PdfSignatureBadgeContentSchema, {
+              onExcessProperty: "error",
+            })({ [field]: "x" }).pipe(Effect.result, Effect.map(Result.isSuccess)),
+            field,
+          ).toBe(false);
       }),
   );
 

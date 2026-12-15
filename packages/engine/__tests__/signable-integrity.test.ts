@@ -393,10 +393,12 @@ layer(signableLayer)((it) => {
             name: "SignatureKit Test Person",
             document: "***.000.000-**",
             issuer: "SignatureKit Test Intermediate",
-            level: "icpBrasil",
+            level: "electronic",
           });
-          const forgeries = [
+          const forgeries: ReadonlyArray<typeof facts> = [
             { ...facts, name: alice.name },
+            { ...facts, level: "icpBrasil" },
+            { ...facts, issuer: "AC Forjada v5" },
             { ...facts, document: "***.456.789-**" },
             { ...facts, signedAt: new Date(facts.signedAt.getTime() - 3 * 60 * 1000) },
           ];
@@ -433,6 +435,40 @@ layer(signableLayer)((it) => {
             }),
           );
           expect(["stampNeedsVisibleField", "pdfPrepareFailed"]).toContain(invisible.code);
+        }),
+      60_000,
+    );
+
+    it.effect(
+      "takes only role, reason and location from free stamp fields",
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(trustAt.getTime());
+          const documents = yield* Documents;
+          const pdf = yield* PdfSignatures;
+          const source = yield* documents.open(yield* contract([person], 1));
+          const session = yield* openSession("ecpf");
+          const fields = {
+            role: "Diretora",
+            organization: "ACME FORJADA LTDA",
+            name: "Outra Pessoa",
+            issuer: "AC Forjada v5",
+            level: "icpBrasil",
+          };
+          const appearance = yield* signatoryAppearance({
+            report: yield* pdf.fields(source),
+            id: person.id,
+            facts: yield* pdf.stampFacts(session),
+            fields,
+          });
+          const prepared = yield* pdf.prepare(source, { session, policy: "cades", ...appearance });
+          const signed = yield* exported(
+            (yield* pdf.confirm(prepared.preparationId)).signedRevision,
+          );
+          const text = (yield* words(signed)).map((word) => word.text).join(" ");
+          expect(text).toContain("Diretora");
+          for (const forged of ["ACME", "FORJADA", "Outra Pessoa", "AC Forjada"])
+            expect(text).not.toContain(forged);
         }),
       60_000,
     );
