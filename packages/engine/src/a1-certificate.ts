@@ -35,7 +35,7 @@ export const A1Hash = HashAlgorithmSchema.pick(["sha256", "sha384", "sha512"]);
 export type A1Hash = (typeof A1Hash)["Type"];
 
 export const A1KeyKind = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("rsa") }),
+  Schema.Struct({ kind: Schema.Literal("rsa"), bits: Schema.Int.check(Schema.isGreaterThan(0)) }),
   Schema.Struct({
     kind: Schema.Literal("ecdsa"),
     namedCurve: Schema.Literals(["P-256", "P-384"]),
@@ -69,7 +69,8 @@ export const parseA1Pkcs12 = (
 
 const a1KeyKind = (certificate: CodecCertificate): Effect.Effect<A1KeyKind, LocalError> => {
   const publicKey = certificate.profile?.publicKey;
-  if (publicKey?.kind === "rsa") return Effect.succeed({ kind: "rsa" });
+  if (publicKey?.kind === "rsa" && publicKey.bits > 0)
+    return Effect.succeed({ kind: "rsa", bits: publicKey.bits });
   if (publicKey?.kind === "ec" && publicKey.bits === 256) {
     return Effect.succeed({ kind: "ecdsa", namedCurve: "P-256" });
   }
@@ -147,12 +148,12 @@ export const a1SessionCertificate = Effect.fn(function* (
 export const signingKey = (
   key: CryptoKey,
   hash: A1Hash,
-  keyKind: A1KeyKind = { kind: "rsa" },
+  keyKind: A1KeyKind,
 ): Effect.Effect<A1SigningKey, LocalError> =>
   Match.value(keyKind).pipe(
-    Match.when({ kind: "rsa" }, () =>
+    Match.when({ kind: "rsa" }, ({ bits }) =>
       Signature.privateKeyFromCryptoKey(
-        Signature.rsaPkcs1v15({ hash: digestAlgorithm(hash), modulusLength: 2048 }),
+        Signature.rsaPkcs1v15({ hash: digestAlgorithm(hash), modulusLength: bits }),
         key,
       ),
     ),
@@ -166,11 +167,7 @@ export const signingKey = (
     Effect.mapError(() => new LocalError({ code: "keyImportFailed" })),
   );
 
-export const importA1SigningKey = (
-  pkcs8: Uint8Array,
-  hash: A1Hash,
-  keyKind: A1KeyKind = { kind: "rsa" },
-) =>
+export const importA1SigningKey = (pkcs8: Uint8Array, hash: A1Hash, keyKind: A1KeyKind) =>
   Effect.gen(function* () {
     const crypto = yield* WebCrypto.WebCrypto;
     const owned = new Uint8Array(pkcs8);

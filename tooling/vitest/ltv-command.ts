@@ -12,6 +12,14 @@ declare module "vitest/browser" {
   }
 }
 
+export const evidenceHost = "evidence.signature-kit.test";
+
+const publicEvidenceUrl = (address: string) => {
+  const url = new URL(address);
+  url.hostname = evidenceHost;
+  return url.href;
+};
+
 const fixture = (path: string) =>
   readFile(new URL(`../testing/fixtures/${path}`, import.meta.url), "base64");
 
@@ -25,7 +33,11 @@ export const runLtvMilestone = defineBrowserCommand(({ page }) =>
         const entry = `${origin}/packages/browser/__tests__/ltv-page.ts`;
         const blank = `${origin}/ltv-milestone.html`;
         const servers = yield* localEvidenceServers;
-        const evidenceOrigin = new URL(servers.ocspUrl).origin;
+        const urls = {
+          ocsp: publicEvidenceUrl(servers.ocspUrl),
+          tsa: publicEvidenceUrl(servers.tsaUrl),
+        };
+        const evidenceOrigin = new URL(urls.ocsp).origin;
         const withPage = <A>(allowed: readonly string[], use: (page: Page) => Promise<A>) =>
           Effect.scoped(
             Effect.gen(function* () {
@@ -73,7 +85,7 @@ export const runLtvMilestone = defineBrowserCommand(({ page }) =>
               const harness: typeof Harness = await import(entry);
               return harness.archiveWithFetchedEvidence(fixtures, urls);
             },
-            { entry, fixtures, urls: { ocsp: servers.ocspUrl, tsa: servers.tsaUrl } },
+            { entry, fixtures, urls },
           ),
         );
         assert.ok(online.external.every((url) => new URL(url).origin === evidenceOrigin));

@@ -8,7 +8,7 @@ import { Digest } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { localHttpServer } from "../../../../tooling/testing/local-http.js";
-import { evidenceFetcherHttpLayer } from "../../src/evidence-fetcher.js";
+import { evidenceFetcherHttpLayer, networkPolicyLayer } from "../../src/evidence-fetcher.js";
 import { requestTimestampForImprint } from "../../src/cms/timestamp";
 import { digestAlgorithm } from "../../src/crypto/config";
 import { webCryptoLayer } from "../../src/engine";
@@ -145,7 +145,9 @@ const createTsaSigner = async ({
   };
 };
 
-const httpEvidence = evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer));
+const httpEvidence = evidenceFetcherHttpLayer.pipe(
+  Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+);
 const timestampInput = (tsaUrl: string, signer: TimestampSigner): TimestampRequest => ({
   data: new Uint8Array([1, 2, 3]),
   tsaUrl,

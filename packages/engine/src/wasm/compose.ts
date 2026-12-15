@@ -1,12 +1,8 @@
 import { Effect, FileSystem, Layer, Path } from "effect";
 import { ComposeError } from "../composition/config.js";
-import {
-  fetchComposeFont,
-  instantiateCompose,
-  instantiateComposeBytes,
-  makeComposeRuntime,
-} from "../composition/runtime.js";
+import { fetchComposeFont, makeComposeRuntime } from "../composition/runtime.js";
 import type { BundledFontSpec } from "../composition/runtime.js";
+import { compileWasmResponse, fileWasmModule } from "./instance.js";
 import { regularComposeFont } from "./signing-browser.js";
 
 export { ComposeRuntime } from "../composition/runtime.js";
@@ -26,13 +22,13 @@ const fetchEngine = (url: URL, name: string) =>
   Effect.tryPromise({
     try: async (signal) => {
       const response = await fetch(url, { signal });
-      return response.ok ? response.arrayBuffer() : Promise.reject(response.status);
+      return response.ok ? compileWasmResponse(response) : Promise.reject(response.status);
     },
     catch: () => new ComposeError({ code: "assetLoadFailed", reason: `Could not load ${name}` }),
-  }).pipe(Effect.flatMap(instantiateComposeBytes));
+  });
 
 export const composeModuleLayer = (module: WebAssembly.Module) => {
-  const load = instantiateCompose(() => WebAssembly.instantiate(module));
+  const load = Effect.succeed(module);
   return makeComposeRuntime(load, load, load);
 };
 
@@ -51,13 +47,11 @@ export const composeFileLayer = Layer.unwrap(
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const readEngine = (url: URL, name: string) =>
-      path.fromFileUrl(url).pipe(
-        Effect.flatMap((location) => fs.readFile(location)),
-        Effect.map((bytes) => new Uint8Array(bytes)),
-        Effect.mapError(
-          () => new ComposeError({ code: "assetLoadFailed", reason: `Could not read ${name}` }),
-        ),
-        Effect.flatMap(instantiateComposeBytes),
+      fileWasmModule(
+        fs,
+        path,
+        url,
+        () => new ComposeError({ code: "assetLoadFailed", reason: `Could not read ${name}` }),
       );
     return makeComposeRuntime(
       readEngine(wasm, "compose.wasm"),

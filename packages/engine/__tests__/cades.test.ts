@@ -2,7 +2,10 @@ import { expect, it } from "@effect/vitest";
 import { openA1RawSigner } from "@signature-kit/engine/a1-raw";
 import { signDetachedCms, verifyDetachedCms } from "@signature-kit/engine/cades";
 import { webCryptoLayer } from "@signature-kit/engine/engine";
-import { evidenceFetcherHttpLayer } from "@signature-kit/engine/evidence-fetcher";
+import {
+  evidenceFetcherHttpLayer,
+  networkPolicyLayer,
+} from "@signature-kit/engine/evidence-fetcher";
 import { Effect, Layer, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { execFile } from "node:child_process";
@@ -22,7 +25,9 @@ const run = promisify(execFile);
 const layer = Layer.mergeAll(
   webCryptoLayer,
   codecsTestLayer,
-  evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer)),
+  evidenceFetcherHttpLayer.pipe(
+    Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+  ),
 );
 const content = Uint8Array.of(0, 255, 1, 2, 3, 10, 13, 0);
 const open = (pfx: Uint8Array) => openA1RawSigner({ pfx, password: Redacted.make("changeit") });

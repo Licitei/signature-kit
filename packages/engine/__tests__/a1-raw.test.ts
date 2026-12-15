@@ -23,7 +23,7 @@ layer(Layer.merge(webCryptoLayer, codecsTestLayer))("raw A1 signatures", (it) =>
       const original = pfx.slice();
       const signer = yield* openA1RawSigner({ pfx, password });
       expect(pfx).toEqual(original);
-      expect(signer.keyKind).toEqual({ kind: "rsa" });
+      expect(signer.keyKind).toEqual({ kind: "rsa", bits: 2048 });
       expect(signer.profile.fingerprintSha256).toHaveLength(64);
       expect(Schema.is(A1Hash)("sha1")).toBe(false);
       const cert = new X509Certificate(signer.certificateDer);

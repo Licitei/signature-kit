@@ -466,7 +466,7 @@ fn currency_escaped_literals_and_invalid_serials_remain_numbers() {
             .all(|cell| matches!(cell.value, XlsxCellValue::Number(_)))
     );
     assert_eq!(cells[1].display_value(), "1250.00");
-    assert_eq!(cells[12].value, XlsxCellValue::Text("60".to_owned()));
+    assert_eq!(cells[12].value, XlsxCellValue::Text("60".into()));
     assert_eq!(cells[13].value, XlsxCellValue::Bool(true));
 }
 

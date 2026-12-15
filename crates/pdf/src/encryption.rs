@@ -1,12 +1,11 @@
 use alloc::rc::Rc;
-use core::hint::black_box;
 
 use crate::failure::{Failure, FailureCode, Outcome};
 use crate::object::{Dict, ObjRef, Object, Stream};
 use signature_kit_crypto::aes::{Direction, aes_cbc};
 use signature_kit_crypto::md5::md5;
 use signature_kit_crypto::rc4::rc4;
-use signature_kit_crypto::secret::constant_time_eq;
+use signature_kit_crypto::secret::{constant_time_eq, wipe};
 use signature_kit_crypto::sha2::{Sha512Variant, sha256, sha512};
 
 const MAX_AES256_PASSWORD_BYTES: usize = 127;
@@ -49,7 +48,7 @@ pub(crate) struct Encryption {
 
 impl Drop for Encryption {
     fn drop(&mut self) {
-        wipe_bytes(&mut self.key);
+        wipe(&mut self.key);
     }
 }
 
@@ -104,7 +103,7 @@ impl Encryption {
                 let mut raw =
                     aes256_key::<WITH_PASSWORD>(dict, revision, permissions, metadata, password)?;
                 let out = raw.to_vec();
-                wipe_bytes(&mut raw);
+                wipe(&mut raw);
                 out
             }
             _ => return None,
@@ -136,7 +135,7 @@ impl Encryption {
                         Some(())
                     }
                 });
-                wipe_bytes(&mut key);
+                wipe(&mut key);
                 result
             }
             Cipher::Aes256 => decrypt_aes(data, &self.key),
@@ -247,7 +246,7 @@ impl Encryption {
             push_bytes(&mut input, &mut pos, b"sAlT");
         }
         let digest = input.get(..pos).map_or([0_u8; 16], md5);
-        wipe_bytes(&mut input);
+        wipe(&mut input);
         (digest, key_len.saturating_add(5).min(16))
     }
 }
@@ -294,7 +293,7 @@ fn aes256_decrypt_file_key<const WITH_PASSWORD: bool>(
         .as_ref()
         .is_some_and(|key| aes_cbc(&mut file_key, key, [0; 16], Direction::Decrypt).is_some());
     if let Some(key) = &mut kdf_key {
-        wipe_bytes(key);
+        wipe(key);
     }
     let valid = if decrypted_ok && let Ok(mut perms) = <[u8; 16]>::try_from(context.perms_raw) {
         let perms_ok = aes_cbc(&mut perms, &file_key, [0; 16], Direction::Decrypt).is_some();
@@ -321,7 +320,7 @@ fn aes256_decrypt_file_key<const WITH_PASSWORD: bool>(
             && perms
                 .first_chunk::<12>()
                 .is_some_and(|head| ct_eq(head, &expected_perms));
-        wipe_bytes(&mut perms);
+        wipe(&mut perms);
         ok
     } else {
         false
@@ -329,7 +328,7 @@ fn aes256_decrypt_file_key<const WITH_PASSWORD: bool>(
     if valid {
         Some(file_key)
     } else {
-        wipe_bytes(&mut file_key);
+        wipe(&mut file_key);
         None
     }
 }
@@ -349,7 +348,7 @@ fn aes256_hash<const WITH_PASSWORD: bool>(
         push_bytes(&mut initial, &mut pos, &salt);
         push_bytes(&mut initial, &mut pos, user_key);
         let digest = sha256(initial.get(..pos)?);
-        wipe_bytes(&mut initial);
+        wipe(&mut initial);
         digest
     };
     if revision == 5 {
@@ -416,7 +415,7 @@ fn aes256_try_role<const WITH_PASSWORD: bool>(
     let mut candidate =
         aes256_hash::<WITH_PASSWORD>(password, *validation_salt, user_key, context.revision)?;
     let matched = ct_eq(&candidate, expected);
-    wipe_bytes(&mut candidate);
+    wipe(&mut candidate);
     if !matched {
         return None;
     }
@@ -508,7 +507,7 @@ fn legacy_key<const WITH_PASSWORD: bool>(
             pad_password(password)
         };
         let found = legacy_key_for_padded_user(&padded, context);
-        wipe_bytes(&mut padded);
+        wipe(&mut padded);
         if found.is_some() {
             return found;
         }
@@ -544,7 +543,7 @@ fn legacy_key_for_padded_user(
             let mut expected = PASSWORD_PADDING;
             rc4(&mut expected, key);
             let ok = ct_eq(&expected, context.user);
-            wipe_bytes(&mut expected);
+            wipe(&mut expected);
             ok
         } else {
             input.clear();
@@ -556,17 +555,17 @@ fn legacy_key_for_padded_user(
                 .user
                 .first_chunk::<16>()
                 .is_some_and(|head| ct_eq(head, &expected));
-            wipe_bytes(&mut expected);
+            wipe(&mut expected);
             ok
         }
     });
-    wipe_bytes(&mut input);
+    wipe(&mut input);
     let out = if matched {
         digest.get(..context.len).map(<[u8]>::to_vec)
     } else {
         None
     };
-    wipe_bytes(&mut digest);
+    wipe(&mut digest);
     out
 }
 
@@ -612,7 +611,7 @@ fn legacy_owner_recover_user(
 ) -> Option<[u8; 32]> {
     let mut padded_owner = pad_password(password);
     let mut digest = md5(&padded_owner);
-    wipe_bytes(&mut padded_owner);
+    wipe(&mut padded_owner);
     if revision >= 3 {
         for _ in 0_u8..50 {
             digest = md5(&digest);
@@ -627,7 +626,7 @@ fn legacy_owner_recover_user(
         }
         recovered
     });
-    wipe_bytes(&mut digest);
+    wipe(&mut digest);
     out
 }
 
@@ -659,7 +658,7 @@ fn rc4_twenty_rounds<const REVERSE: bool>(buf: &mut [u8], key: &[u8]) {
             rc4(buf, dst);
         }
     }
-    wipe_bytes(&mut round_key);
+    wipe(&mut round_key);
 }
 
 fn remove_crypt_filter(dict: &mut Dict) -> Option<Vec<u8>> {
@@ -748,7 +747,7 @@ fn revision_six_hash<const WITH_PASSWORD: bool>(
             Some(_) => sha512(&cipher, Sha512Variant::Sha512),
             None => break,
         };
-        wipe_bytes(&mut hash);
+        wipe(&mut hash);
         hash = next;
         if round >= 64
             && cipher
@@ -759,20 +758,14 @@ fn revision_six_hash<const WITH_PASSWORD: bool>(
             break;
         }
     }
-    wipe_bytes(&mut cipher);
-    wipe_bytes(&mut hash);
+    wipe(&mut cipher);
+    wipe(&mut hash);
     result
 }
 
 #[inline(never)]
 fn ct_eq(left: &[u8], right: &[u8]) -> bool {
     constant_time_eq(left, right)
-}
-
-#[inline(never)]
-fn wipe_bytes(bytes: &mut [u8]) {
-    bytes.fill(0);
-    let _: &[u8] = black_box(&*bytes);
 }
 
 #[cfg(test)]

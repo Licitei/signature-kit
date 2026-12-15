@@ -1,5 +1,8 @@
-import { Effect, Schema, SchemaIssue } from "effect";
-import { HttpClient } from "effect/http";
+import { Context, Effect, Layer, Option, Result, Schema, SchemaIssue, Stream } from "effect";
+import type { Scope } from "effect";
+import { Base64 } from "effect/encoding";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { currentNetworkPolicy, permitsHost } from "../network-policy.js";
 import { ComposeError } from "./config.js";
 
 export type ByteSource = Uint8Array | Blob | string | URL | (() => Promise<Uint8Array>);
@@ -7,7 +10,6 @@ export type ByteSource = Uint8Array | Blob | string | URL | (() => Promise<Uint8
 const isBytes = Schema.is(Schema.Uint8Array);
 const isBlob = Schema.is(Schema.instanceOf(Blob));
 const isUrl = Schema.is(Schema.instanceOf(URL));
-const protocols = new Set(["http:", "https:", "data:", "blob:"]);
 
 const failed = (reason: string, status?: number) =>
   new ComposeError({
@@ -16,30 +18,122 @@ const failed = (reason: string, status?: number) =>
     ...(status === undefined ? {} : { status }),
   });
 
-const fetchBytes = Effect.fn("fetchBytes")(function* (address: string | URL) {
-  const href = String(address);
-  if (!URL.canParse(href)) return yield* failed("Asset sources must be bytes, a Blob or a URL");
-  const url = new URL(href);
-  if (!protocols.has(url.protocol))
-    return yield* failed(`Asset URLs must use http, https, data or blob, not ${url.protocol}`);
-  const client = HttpClient.withScope(yield* HttpClient.HttpClient);
-  return yield* Effect.scoped(
+export type ResourceLoaderService = {
+  readonly load: (url: URL) => Effect.Effect<Uint8Array, ComposeError>;
+};
+
+export class ResourceLoader extends Context.Service<ResourceLoader, ResourceLoaderService>()(
+  "@signature-kit/engine/ResourceLoader",
+) {}
+
+export const HttpResourceLoaderOptionsSchema = Schema.Struct({
+  maxBytes: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+export type HttpResourceLoaderOptions = typeof HttpResourceLoaderOptionsSchema.Type;
+
+export const httpResourceLoaderLayer = (options: HttpResourceLoaderOptions) =>
+  Layer.effect(
+    ResourceLoader,
     Effect.gen(function* () {
-      const response = yield* client
-        .get(url)
-        .pipe(
+      const { maxBytes } = yield* Schema.decodeUnknownEffect(HttpResourceLoaderOptionsSchema)(
+        options,
+      ).pipe(Effect.orDie);
+      const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+      const policy = yield* currentNetworkPolicy;
+      const load = Effect.fn("ResourceLoader.http")(function* (url: URL) {
+        if (url.protocol !== "http:" && url.protocol !== "https:")
+          return yield* failed(`Asset URLs must use http or https, not ${url.protocol}`);
+        if (url.username !== "" || url.password !== "")
+          return yield* failed("Asset URLs must not carry credentials");
+        if (!permitsHost(policy, url))
+          return yield* failed("Asset URLs must not target private or loopback hosts");
+        const response = yield* client.get(url).pipe(
+          Effect.updateContext((context: Context.Context<Scope.Scope>) =>
+            Context.add(context, FetchHttpClient.RequestInit, {
+              ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
+              redirect: "manual",
+            }),
+          ),
           Effect.mapError(({ reason }) =>
             failed(`Asset request to ${url.protocol} failed with ${reason._tag}`),
           ),
         );
-      if (response.status < 200 || response.status >= 300)
-        return yield* failed(`Asset request returned HTTP ${response.status}`, response.status);
-      const body = yield* response.arrayBuffer.pipe(
-        Effect.mapError(() => failed("Asset response body could not be read", response.status)),
-      );
-      return new Uint8Array(body);
+        if (response.status < 200 || response.status >= 300)
+          return yield* failed(`Asset request returned HTTP ${response.status}`, response.status);
+        const parts: Uint8Array[] = [];
+        const length = yield* response.stream.pipe(
+          Stream.mapError(() => failed("Asset response body could not be read", response.status)),
+          Stream.runFoldEffect(
+            () => 0,
+            (total, part) => {
+              const next = total + part.length;
+              if (next > maxBytes)
+                return Effect.fail(failed(`Asset response exceeds ${maxBytes} bytes`));
+              parts.push(part);
+              return Effect.succeed(next);
+            },
+          ),
+        );
+        const body = new Uint8Array(length);
+        parts.reduce((offset, part) => {
+          body.set(part, offset);
+          return offset + part.length;
+        }, 0);
+        return body;
+      }, Effect.scoped);
+      return { load };
     }),
   );
+
+const hexValue = (code: number | undefined) => {
+  if (code === undefined) return -1;
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+};
+
+const percentDecode = (text: string): Uint8Array => {
+  const encoded = new TextEncoder().encode(text);
+  const decoded = new Uint8Array(encoded.length);
+  let length = 0;
+  for (let index = 0; index < encoded.length; index += 1) {
+    const high = encoded[index] === 37 ? hexValue(encoded[index + 1]) : -1;
+    const low = high < 0 ? -1 : hexValue(encoded[index + 2]);
+    if (low >= 0) {
+      decoded[length] = high * 16 + low;
+      index += 2;
+    } else decoded[length] = encoded[index] ?? 0;
+    length += 1;
+  }
+  return decoded.slice(0, length);
+};
+
+const dataUrlBytes = (url: URL) => {
+  const href = url.href;
+  const comma = href.indexOf(",");
+  if (comma < 0) return Effect.fail(failed("Data URLs must contain a comma"));
+  const body = percentDecode(href.slice(comma + 1));
+  if (!/;base64$/i.test(href.slice(0, comma))) return Effect.succeed(body);
+  const decoded = Base64.decode(new TextDecoder("latin1").decode(body).replace(/\s+/g, ""));
+  return Result.isSuccess(decoded)
+    ? Effect.succeed(decoded.success)
+    : Effect.fail(failed("Data URL base64 payload is malformed"));
+};
+
+const urlBytes = Effect.fn("urlBytes")(function* (address: string | URL) {
+  const href = String(address);
+  if (!URL.canParse(href)) return yield* failed("Asset sources must be bytes, a Blob or a URL");
+  const url = new URL(href);
+  if (url.protocol === "data:") return yield* dataUrlBytes(url);
+  const loader = yield* Effect.serviceOption(ResourceLoader);
+  return yield* Option.match(loader, {
+    onNone: () =>
+      Effect.fail(
+        failed(`Asset URLs using ${url.protocol} need a ResourceLoader layer to be loaded`),
+      ),
+    onSome: ({ load }) => load(url),
+  });
 });
 
 export const loadBytes = Effect.fn("loadBytes")(function* (source: ByteSource) {
@@ -51,7 +145,7 @@ export const loadBytes = Effect.fn("loadBytes")(function* (source: ByteSource) {
         catch: () => failed("Blob bytes could not be read"),
       }),
     );
-  if (typeof source === "string" || isUrl(source)) return yield* fetchBytes(source);
+  if (typeof source === "string" || isUrl(source)) return yield* urlBytes(source);
   const bytes = yield* Effect.tryPromise({
     try: () => source(),
     catch: () => failed("Asset loader rejected"),

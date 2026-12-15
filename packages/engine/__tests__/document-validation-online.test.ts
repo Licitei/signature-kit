@@ -19,6 +19,7 @@ import {
 import {
   EvidenceFetcher,
   evidenceFetcherHttpLayer,
+  networkPolicyLayer,
   requestOcsp,
   requestTimestampForImprint,
 } from "../src/evidence-fetcher.js";
@@ -43,7 +44,11 @@ import { codecsTestLayer } from "./fixtures/codecs.js";
 const run = promisify(execFile);
 
 const runtime = pdfSignaturesLayer.pipe(
-  Layer.provideMerge(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
+  Layer.provideMerge(
+    evidenceFetcherHttpLayer.pipe(
+      Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+    ),
+  ),
   Layer.provideMerge(pdfEngineLayer),
   Layer.provideMerge(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),

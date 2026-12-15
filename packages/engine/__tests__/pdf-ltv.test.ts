@@ -23,6 +23,7 @@ import type { RevisionRef } from "../src/rpc.js";
 import {
   EvidenceFetcher,
   evidenceFetcherHttpLayer,
+  networkPolicyLayer,
   requestOcsp,
   requestTimestampForImprint,
 } from "../src/evidence-fetcher.js";
@@ -42,7 +43,11 @@ const layer = Layer.merge(pdfSignaturesLayer, pdfVerificationLayer).pipe(
     localRuntimeLayer().pipe(Layer.provideMerge(Layer.mergeAll(webCryptoLayer, codecsTestLayer))),
   ),
   Layer.provideMerge(pdfCoreFileLayer.pipe(Layer.provide(NodeServices.layer))),
-  Layer.provideMerge(evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))),
+  Layer.provideMerge(
+    evidenceFetcherHttpLayer.pipe(
+      Layer.provide([FetchHttpClient.layer, networkPolicyLayer({ allowPrivateHosts: true })]),
+    ),
+  ),
 );
 
 const cosignFixture = (name: string) =>

@@ -7,6 +7,9 @@ import { readImageDimensions } from "./composition/images.js";
 import type { ImageDimensions } from "./composition/images.js";
 import { loadBytes } from "./composition/sources.js";
 import type { ByteSource } from "./composition/sources.js";
+export { httpResourceLoaderLayer, ResourceLoader } from "./composition/sources.js";
+export type { HttpResourceLoaderOptions, ResourceLoaderService } from "./composition/sources.js";
+export { NetworkPolicy, networkPolicyLayer } from "./network-policy.js";
 
 const A4_SHORT = 595.2756;
 const A4_LONG = 841.8898;

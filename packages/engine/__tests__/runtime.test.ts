@@ -7,6 +7,7 @@ import { formatSignatureKitError, isSignatureKitError } from "../dist/errors.js"
 import type { SignatureKitEvent } from "../dist/events.js";
 import { DocumentHeader } from "../dist/pdf-blocks.js";
 import type { H } from "../dist/pdf-ui.js";
+import { stampConfig } from "../dist/stamp.js";
 import type { StampConfig } from "../dist/stamp.js";
 import { Schema, Effect, ManagedRuntime, Layer, Redacted, Deferred, Fiber } from "effect";
 import { nodePdfSigningLayer, nodeParsersLayer } from "../dist/wasm/node.js";
@@ -196,16 +197,19 @@ describe("Managed Node runtime", () => {
     );
     const events: SignatureKitEvent[] = [];
     await using signing = ManagedRuntime.make(observed(events));
-    const signed = await signing.runPromise(
+    const [signed] = await signing.runPromise(
       withA1(credentials(pfx), (signer) =>
-        signer.signPdf({
-          pdf: unsigned,
-          field: { kind: "create", name: "sig-node", page: 0, rect: [48, 48, 288, 128] },
-          stamp: "classic",
-          policy: "cades",
-        }),
+        Effect.forEach([stampConfig("classic"), stampConfig("seal", { qr: false })], (stamp) =>
+          signer.signPdf({
+            pdf: unsigned,
+            field: { kind: "create", name: "sig-node", page: 0, rect: [48, 48, 288, 128] },
+            stamp,
+            policy: "cades",
+          }),
+        ),
       ),
     );
+    if (signed === undefined) throw new Error("missing signed PDF");
     expect(header(signed.pdf)).toBe("%PDF-");
     expect(signed.receipt.fieldName).toBe("sig-node");
     expect(signed.receipt.certificateFingerprint).toBe(certificate.profile.fingerprintSha256);
@@ -221,6 +225,9 @@ describe("Managed Node runtime", () => {
       appearanceKind: "stamp",
       stampPreset: "classic",
     });
+    expect(
+      events.flatMap((event) => (event.type === "pdf.signed" ? [event.stampPreset] : [])),
+    ).toEqual(["classic", "seal"]);
     const content = new TextEncoder().encode("contrato");
     const signer = await runtime.runPromise(
       openA1RawSigner({ pfx, password: Redacted.make("changeit") }),

@@ -131,7 +131,7 @@ export const makeWithA1 =
                         appearance?.kind === "stampConfig"
                           ? "stamp"
                           : (appearance?.kind ?? (stamp === undefined ? "none" : "stamp")),
-                      stampPreset: typeof stamp === "string" ? stamp : undefined,
+                      stampPreset: typeof stamp === "string" ? stamp : stamp?.preset,
                     };
                   },
                   signFailed("pades"),

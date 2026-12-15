@@ -1,19 +1,15 @@
 import { Context, Duration, Effect, Exit, Layer } from "effect";
 
 import { ComposeError } from "../composition/config.js";
-import {
-  fetchComposeFont,
-  instantiateCompose,
-  makeComposeRuntime,
-} from "../composition/runtime.js";
+import { fetchComposeFont, makeComposeRuntime } from "../composition/runtime.js";
 import type { BundledFontSpec } from "../composition/runtime.js";
 import { Codecs, makeCodecs } from "./codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
+import { compileWasmResponse } from "./instance.js";
 import { makeSigningPdfCore, SigningModuleLoader, SigningPdfCore } from "./pdf-signing-core.js";
 
 export { ComposeRuntime } from "../composition/runtime.js";
 
-const WASM_CONTENT_TYPE = "application/wasm";
 const signingWasm = new URL("./signature-kit-signing.wasm", import.meta.url);
 const codecsWasm = new URL("./codecs.wasm", import.meta.url);
 
@@ -43,10 +39,7 @@ export const compileBrowserModule = (url: URL): Effect.Effect<WebAssembly.Module
       });
     }
     return yield* Effect.tryPromise({
-      try: async () =>
-        response.headers.get("content-type") === WASM_CONTENT_TYPE
-          ? WebAssembly.compileStreaming(response)
-          : WebAssembly.compile(await response.arrayBuffer()),
+      try: () => compileWasmResponse(response),
       catch: () =>
         new PdfCoreError({
           code: PdfCoreErrorCodeValue.wasmLoadFailed,
@@ -102,7 +95,6 @@ export const composeFromModuleLayer = (load: Effect.Effect<WebAssembly.Module, P
             ...(status === undefined ? {} : { status }),
           }),
       ),
-      Effect.flatMap((module) => instantiateCompose(() => WebAssembly.instantiate(module))),
     ),
     Effect.failSync(
       () =>

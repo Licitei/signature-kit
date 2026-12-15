@@ -4,7 +4,7 @@ import { Effect, FileSystem, Layer, Path } from "effect";
 import { Digest } from "effect/crypto";
 import { Document, Page, Text, compose } from "../dist/compose.js";
 import { ComposeError } from "../dist/composition/config.js";
-import { instantiateComposeBytes, makeComposeRuntime } from "../dist/composition/runtime.js";
+import { compileCompose, makeComposeRuntime } from "../dist/composition/runtime.js";
 import { makeCodecs } from "../dist/wasm/codecs.js";
 import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "../dist/wasm/config.js";
 import { makeLazyPdfCore } from "../dist/wasm/pdf-core.js";
@@ -60,7 +60,7 @@ it.effect("recovers the compose engine after a transient failure", () =>
     const { publish, read } = yield* staged;
     const engine = read("compose.wasm").pipe(
       Effect.mapError(() => new ComposeError({ code: "assetLoadFailed", reason: "missing" })),
-      Effect.flatMap(instantiateComposeBytes),
+      Effect.flatMap(compileCompose),
     );
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;

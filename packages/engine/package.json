@@ -121,7 +121,7 @@
     },
     "./cades": {
       "types": "./dist/cades.d.ts",
-      "import": "./dist/cades.js"
+      "node": "./dist/cades.js"
     },
     "./icp-brasil": {
       "types": "./dist/icp-brasil.d.ts",
