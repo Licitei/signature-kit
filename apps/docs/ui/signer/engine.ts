@@ -41,6 +41,7 @@ export class SignerEngine extends Context.Service<
     SignerEngine,
     Effect.gen(function* () {
       const client = yield* LocalClient;
+      yield* client.instanceId;
       const certificate = yield* Ref.make(Option.none<File>());
       const logo = yield* Ref.make(Option.none<Uint8Array>());
       const urls = yield* Ref.make<ReadonlyMap<string, ReadonlyArray<ObjectUrl>>>(new Map());

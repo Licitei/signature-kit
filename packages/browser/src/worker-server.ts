@@ -11,6 +11,7 @@ import {
 } from "effect";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
+import * as RpcWorker from "effect/rpc/RpcWorker";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { PdfCore, PdfTools } from "@signature-kit/engine/wasm/pdf-signing-core";
 import { Parsers } from "@signature-kit/engine/parsers";
@@ -31,7 +32,7 @@ import { renderView } from "@signature-kit/engine/pdf-ui";
 import { stampConfig } from "@signature-kit/engine/stamp";
 import { markdownNodes } from "@signature-kit/engine/markdown";
 import type { Handle, PdfComposeDocumentInput } from "@signature-kit/engine/rpc";
-import { RegisterFonts, type RegisteredFont } from "./font-rpc.js";
+import { RegisterFonts, RegisteredFontsSchema, type RegisteredFont } from "./font-rpc.js";
 import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
 import { composeDocument } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
@@ -112,18 +113,30 @@ const composeInput = Effect.fn(function* (
 
 class RegisteredFonts extends Context.Service<
   RegisteredFonts,
-  Ref.Ref<ReadonlyMap<string, RegisteredFont>>
+  Effect.Effect<Ref.Ref<ReadonlyMap<string, RegisteredFont>>>
 >()("@signature-kit/browser/RegisteredFonts") {}
 
 const registeredFontsLayer = Layer.effect(
   RegisteredFonts,
-  Ref.make<ReadonlyMap<string, RegisteredFont>>(new Map()),
+  Effect.flatMap(RpcServer.Protocol, (protocol) =>
+    Effect.cached(
+      RpcWorker.initialMessage(RegisteredFontsSchema).pipe(
+        Effect.provideService(RpcServer.Protocol, protocol),
+        Effect.orDie,
+        Effect.flatMap((fonts) =>
+          Ref.make<ReadonlyMap<string, RegisteredFont>>(
+            new Map(fonts.map((font) => [fontKey(font), font])),
+          ),
+        ),
+      ),
+    ),
+  ),
 );
 
 const stampResolverLayer = stampResolverLayerWith(
   Effect.all([FontLibrary, RegisteredFonts]).pipe(
     Effect.map(([fonts, registered]) =>
-      Ref.get(registered).pipe(
+      Effect.flatMap(registered, Ref.get).pipe(
         Effect.map((faces) => extendFontLibrary(fonts, Array.from(faces.values()))),
       ),
     ),
@@ -173,7 +186,7 @@ const viewerHandlers = Effect.gen(function* () {
       Effect.flatMap(parsers, (service) => run(service, input));
   const registered = yield* RegisteredFonts;
   const openComposed = (input: PdfComposeDocumentInput) =>
-    Ref.get(registered).pipe(
+    Effect.flatMap(registered, Ref.get).pipe(
       Effect.flatMap((faces) => composeInput(input, faces)),
       Effect.mapError(
         ({ code, reason }) =>
@@ -229,11 +242,12 @@ const viewerHandlers = Effect.gen(function* () {
     PdfDecrypt: pdf.decrypt,
     PdfOptimizeToTarget: pdf.optimizeToTarget,
     RegisterFonts: Effect.fn(function* ({ fonts }) {
-      const next = new Map(yield* Ref.get(registered));
+      const faces = yield* registered;
+      const next = new Map(yield* Ref.get(faces));
       for (const font of fonts) next.set(fontKey(font), font);
       if (next.size > 60)
         return yield* new LocalError({ code: "pdfComposeFailed", composeCode: "invalidFont" });
-      yield* Ref.set(registered, next);
+      yield* Ref.set(faces, next);
     }),
     PdfComposeDocument: openComposed,
     PdfValidationReport: ({ report, options }) =>

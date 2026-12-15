@@ -215,7 +215,10 @@ const signOnce = (
   });
 
 const buildClient = <E>(layer: Layer.Layer<LocalClient, E>) =>
-  Layer.build(layer).pipe(Effect.map((context) => Context.get(context, LocalClient)));
+  Layer.build(layer).pipe(
+    Effect.map((context) => Context.get(context, LocalClient)),
+    Effect.tap((client) => client.instanceId),
+  );
 
 const coldPlain = (fixture: Fixture, createWorker: () => Worker, prewarm = false) =>
   Effect.scoped(

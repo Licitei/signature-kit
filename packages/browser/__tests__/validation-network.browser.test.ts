@@ -28,7 +28,7 @@ it("wires online validation only into the worker built with validationNetwork", 
     ),
   );
   const networked = await connected.runPromise(Effect.service(LocalClient));
-  expect(networked.onlineValidation).toBe(true);
+  expect(await connected.runPromise(networked.onlineValidation)).toBe(true);
   const withNetwork = await connected.runPromise(validateBoth(networked, pdf.slice()));
   expect(withNetwork.signed._tag).toBe("Success");
   expect(
@@ -42,7 +42,7 @@ it("wires online validation only into the worker built with validationNetwork", 
     ),
   );
   const offline = await isolated.runPromise(Effect.service(LocalClient));
-  expect(offline.onlineValidation).toBe(false);
+  expect(await isolated.runPromise(offline.onlineValidation)).toBe(false);
   const withoutNetwork = await isolated.runPromise(validateBoth(offline, pdf.slice()));
   expect(withoutNetwork.signed._tag === "Failure" && withoutNetwork.signed.failure).toMatchObject({
     _tag: "ValidationError",

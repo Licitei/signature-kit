@@ -141,7 +141,13 @@ export const localWorkerRuntime = <E, R, Services, Caches>(
   workerServices: Layer.Layer<
     StampResolver | Caches,
     never,
-    Documents | Digest.Digest | Services | PdfSignatures | ComposeRuntime | PdfTools
+    | Documents
+    | Digest.Digest
+    | Services
+    | PdfSignatures
+    | ComposeRuntime
+    | PdfTools
+    | RpcServer.Protocol
   >,
   capabilities: ReadonlyArray<ToolMethod> = [],
   composeLayer: Layer.Layer<

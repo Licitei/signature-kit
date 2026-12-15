@@ -21,12 +21,12 @@ const createWorker = () =>
   new Worker(new URL("../src/worker.ts", import.meta.url), { type: "module" });
 
 it("uses the real worker with requests blocked after bootstrap and bounds silent termination", async () => {
-  const worker = createWorker();
+  let worker: Worker | undefined;
   let starts = 0;
   await Effect.runPromise(
     Effect.gen(function* () {
       const client = yield* LocalClient;
-      expect(client.instanceId).toMatch(/^[\da-f-]{36}$/);
+      expect(yield* client.instanceId).toMatch(/^[\da-f-]{36}$/);
       const pfx = yield* Effect.promise(async () => {
         const response = await fetch(ecpfUrl);
         return new Uint8Array(await response.arrayBuffer());
@@ -83,7 +83,7 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
           });
         }),
       );
-      worker.terminate();
+      worker?.terminate();
       expect(yield* Effect.flip(client.openDocument(Uint8Array.of(1)))).toMatchObject({
         _tag: "LocalError",
         code: "workerTimeout",
@@ -95,7 +95,7 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
       expect(starts).toBe(2);
     }).pipe(
       Effect.provide(
-        localClientLayer(() => (starts++ === 0 ? worker : createWorker()), {
+        localClientLayer(() => (starts++ === 0 ? (worker = createWorker()) : createWorker()), {
           timeouts: { heavy: Duration.seconds(1) },
         }),
       ),
@@ -105,7 +105,7 @@ it("uses the real worker with requests blocked after bootstrap and bounds silent
 
 it("reports a worker entry load failure separately from a request deadline", async () => {
   const failure = await Effect.runPromise(
-    Effect.service(LocalClient).pipe(
+    LocalClient.use((client) => client.instanceId).pipe(
       Effect.provide(
         localClientLayer(
           () =>
@@ -202,6 +202,7 @@ it("prepares, confirms, exports, and verifies in the real worker with network bl
       const load = (url: URL | string) =>
         Effect.promise(async () => new Uint8Array(await (await fetch(url)).arrayBuffer()));
       const [pdf, pfx] = yield* Effect.all([load(sourceUrl), load(ecpfUrl)]);
+      yield* client.instanceId;
       yield* Effect.acquireRelease(
         Effect.promise(() => commands.blockLocalRuntimeNetwork(true)),
         () => Effect.promise(() => commands.blockLocalRuntimeNetwork(false)),
@@ -264,7 +265,7 @@ it("selects and searches worker text, filters links and reports degraded preview
   await Effect.runPromise(
     Effect.gen(function* () {
       const client = yield* LocalClient;
-      expect(client.capabilities).toContain("PdfReadPage");
+      expect(yield* client.capabilities).toContain("PdfReadPage");
       const content =
         "BT /F 16 Tf 10 60 Td (Hello hello) Tj ET BT /F 10 Tf 10 35 Td (Valor) Tj ET BT /F 10 Tf 75 35 Td (total) Tj ET BT /F 10 Tf 10 12 Td (devido hoje) Tj ET q 10 0 0 10 0 0 cm BI /W 100000 /H 100000 /CS /G /BPC 8 /F /AHx ID 80> EI Q";
       const source = yield* client.openDocument(

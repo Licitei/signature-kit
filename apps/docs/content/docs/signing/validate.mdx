@@ -102,7 +102,7 @@ const report = yield* validateDocument(pdfBytes, {
 
 Cada busca respeita o `timeout`. CRLs e certificados de emissor ficam em cache dentro do serviço. Uma busca que falha vira a constatação `revocationFetchFailed`, e a assinatura fica `indeterminate`.
 
-No navegador, o worker de `@signature-kit/browser` valida só no modo `offline`: `client.onlineValidation` é `false` e `mode: "online"` falha com `networkUnavailable`. Os servidores OCSP e CRL da ICP-Brasil em geral não enviam cabeçalhos CORS, então a validação online roda no seu servidor.
+No navegador, o worker de `@signature-kit/browser` valida só no modo `offline`: `yield* client.onlineValidation` retorna `false` e `mode: "online"` falha com `networkUnavailable`. Os servidores OCSP e CRL da ICP-Brasil em geral não enviam cabeçalhos CORS, então a validação online roda no seu servidor.
 
 No Node, `nodeValidationLayer({ trustStore, network })` de `@signature-kit/engine/node` monta a validação completa. Por padrão ela busca evidências com `nodeNetworkPolicyLayer`, que resolve o nome do servidor no DNS e falha com `blockedHost` quando qualquer endereço resolvido é de loopback, privado, link-local ou não especificado. Com `network: { allowPrivateHosts: true }` ela aceita esses endereços, por exemplo para um servidor local de testes. Com `network: false` a validação fica só offline: `mode: "online"` falha com `networkUnavailable`, mesmo que exista um `EvidenceFetcher` no ambiente.
 

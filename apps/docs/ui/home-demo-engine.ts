@@ -90,6 +90,7 @@ const generateLayer = GenerateDemoExamples.toLayer(
   Effect.gen(function* () {
     const client = yield* LocalClient;
     const urls = yield* ObjectUrls;
+    yield* client.instanceId;
     return ({ marked }) =>
       Effect.forEach(demoVariants, (variant, index) =>
         Effect.uninterruptibleMask((restore) =>
