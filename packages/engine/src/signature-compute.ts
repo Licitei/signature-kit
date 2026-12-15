@@ -187,7 +187,9 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
   sourceRevisionEnd: number,
   verifyCms: (cms: Uint8Array) => Effect.Effect<boolean, CmsError>,
   signed: Uint8Array,
-  signing: PdfCoreSigningVerificationSession,
+  check: (
+    use: (session: PdfCoreSigningVerificationSession) => Effect.Effect<void, LocalError>,
+  ) => Effect.Effect<void, LocalError>,
 ) {
   const { contentsStart, contentsEnd, byteRange } = prepared;
   const [, firstLength, secondStart] = byteRange;
@@ -204,16 +206,6 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
   if (signed[holeStart - 1] !== 0x3c || signed[holeEnd] !== 0x3e) {
     return yield* new LocalError({ code: "selfVerificationFailed", check: "contentsDelimiters" });
   }
-  const reportEffect = signing.signatures("verification").pipe(
-    Effect.mapError(
-      ({ code }) =>
-        new LocalError({
-          code: "selfVerificationFailed",
-          check: "signatureDictionary",
-          pdfCode: code,
-        }),
-    ),
-  );
   const verify = decodeSignatureContents(signed.subarray(holeStart, holeEnd)).pipe(
     Effect.withSpan("local.pdf.decodeContents"),
     Effect.mapError(
@@ -232,49 +224,68 @@ const selfVerify = Effect.fn("local.pdf.selfVerify")(function* (
         ),
       ),
     ),
-  );
-  const revisionChanges = signing.changes(sourceRevisionEnd).pipe(
-    Effect.mapError(
-      ({ code }) =>
-        new LocalError({
-          code: "selfVerificationFailed",
-          check: "revisionChanges",
-          pdfCode: code,
-        }),
+    Effect.flatMap((valid) =>
+      valid
+        ? Effect.void
+        : Effect.fail(new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" })),
     ),
   );
-  const [report, result, changes] = yield* Effect.all([reportEffect, verify, revisionChanges], {
-    concurrency: 3,
-  });
-  const signature = report.dictionaries.find(
-    (dictionary) =>
-      dictionary.kind === "signature" &&
-      dictionary.contents?.valueStart === firstLength &&
-      dictionary.contents.valueEnd === secondStart &&
-      dictionary.byteRangeValues?.every((value, index) => value === byteRange[index]),
+  const wasmChecks = check((signing) =>
+    Effect.gen(function* () {
+      const report = yield* signing.signatures("verification").pipe(
+        Effect.mapError(
+          ({ code }) =>
+            new LocalError({
+              code: "selfVerificationFailed",
+              check: "signatureDictionary",
+              pdfCode: code,
+            }),
+        ),
+      );
+      const signature = report.dictionaries.find(
+        (dictionary) =>
+          dictionary.kind === "signature" &&
+          dictionary.contents?.valueStart === firstLength &&
+          dictionary.contents.valueEnd === secondStart &&
+          dictionary.byteRangeValues?.every((value, index) => value === byteRange[index]),
+      );
+      if (report.failure !== undefined || signature === undefined) {
+        return yield* new LocalError({
+          code: "selfVerificationFailed",
+          check: "signatureDictionary",
+        });
+      }
+      const changes = yield* signing.changes(sourceRevisionEnd).pipe(
+        Effect.mapError(
+          ({ code }) =>
+            new LocalError({
+              code: "selfVerificationFailed",
+              check: "revisionChanges",
+              pdfCode: code,
+            }),
+        ),
+      );
+      if (
+        changes.pageContentChanged ||
+        changes.changes.some(
+          ({ kind, change }) =>
+            change === "removed" ||
+            (!isSigningChangeKind(kind) &&
+              !(kind === "link" && prepared.hasBadge === true) &&
+              !(kind === "formValue" && prepared.hasRubric === true)),
+        ) ||
+        !changes.changes.some(
+          ({ kind, change, revisionEnd }) =>
+            kind === "signature" && change === "added" && revisionEnd === byteLength,
+        )
+      )
+        return yield* new LocalError({
+          code: "selfVerificationFailed",
+          check: "unexpectedChanges",
+        });
+    }),
   );
-  if (report.failure !== undefined || signature === undefined) {
-    return yield* new LocalError({ code: "selfVerificationFailed", check: "signatureDictionary" });
-  }
-  if (!result) {
-    return yield* new LocalError({ code: "selfVerificationFailed", check: "cmsSignature" });
-  }
-
-  if (
-    changes.pageContentChanged ||
-    changes.changes.some(
-      ({ kind, change }) =>
-        change === "removed" ||
-        (!isSigningChangeKind(kind) &&
-          !(kind === "link" && prepared.hasBadge === true) &&
-          !(kind === "formValue" && prepared.hasRubric === true)),
-    ) ||
-    !changes.changes.some(
-      ({ kind, change, revisionEnd }) =>
-        kind === "signature" && change === "added" && revisionEnd === byteLength,
-    )
-  )
-    return yield* new LocalError({ code: "selfVerificationFailed", check: "unexpectedChanges" });
+  yield* Effect.all([wasmChecks, verify], { concurrency: 2, discard: true });
 });
 
 export const padesPolicy = (policy: PdfPreparation["binding"]["policy"]) =>
@@ -337,8 +348,8 @@ export const signPrepared = Effect.fnUntraced(function* (
   const sourceRevisionEnd = (yield* revision.fields).revisions.at(-1);
   if (sourceRevisionEnd === undefined || sourceRevisionEnd > sourceLength)
     return yield* new LocalError({ code: "selfVerificationFailed", check: "revisionChanges" });
-  yield* revision.check(signed, (document) =>
-    selfVerify(prepared, sourceLength, sourceRevisionEnd, verify, signed, document),
+  yield* selfVerify(prepared, sourceLength, sourceRevisionEnd, verify, signed, (use) =>
+    revision.check(signed, use),
   );
   return signed;
 });

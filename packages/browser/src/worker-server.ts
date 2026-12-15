@@ -28,6 +28,7 @@ import { renderView } from "@signature-kit/engine/pdf-ui";
 import { stampConfig } from "@signature-kit/engine/stamp";
 import { markdownNodes } from "@signature-kit/engine/markdown";
 import type { Handle, PdfComposeDocumentInput } from "@signature-kit/engine/rpc";
+import { RegisterFonts, type RegisteredFont } from "./font-rpc.js";
 import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
 import { composeDocument, ComposeRuntime } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
@@ -57,10 +58,22 @@ import { PdfSignatures } from "@signature-kit/engine/pdf-signatures";
 import { localWorkerRuntime } from "./local-worker-runtime.js";
 import type { LocalWorkerOptions } from "./local-worker-runtime.js";
 
-const composeInput = Effect.fn(function* (input: PdfComposeDocumentInput) {
-  if ("pages" in input) return yield* composeDocument(input);
-  if ("document" in input) return yield* composeDocument(input.document, input.options);
-  const { markdown, letterhead, signatories = [], stampPreview, options } = input;
+const fontKey = ({ family, weight, style }: RegisteredFont) =>
+  JSON.stringify([family, weight, style]);
+const composeInput = Effect.fn(function* (
+  input: PdfComposeDocumentInput,
+  registered: ReadonlyMap<string, RegisteredFont>,
+) {
+  const inline = "pages" in input ? undefined : input.options;
+  let options = inline;
+  if (registered.size > 0) {
+    const faces = new Map(registered);
+    for (const font of inline?.fonts ?? []) faces.set(fontKey(font), font);
+    options = { ...inline, fonts: Array.from(faces.values()) };
+  }
+  if ("pages" in input) return yield* composeDocument(input, options);
+  if ("document" in input) return yield* composeDocument(input.document, options);
+  const { markdown, letterhead, signatories = [], stampPreview } = input;
   const nodes = yield* markdownNodes(markdown);
   const preview =
     stampPreview === undefined
@@ -149,7 +162,8 @@ const documentImageCachesLayer = Layer.effectContext(
   }),
 );
 
-type ViewerHandlers = RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof ToolsRpcs>>;
+const browserTools = ToolsRpcs.add(RegisterFonts);
+type ViewerHandlers = RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof browserTools>>;
 
 const viewerHandlers = Effect.gen(function* () {
   const documents = yield* Documents;
@@ -165,8 +179,9 @@ const viewerHandlers = Effect.gen(function* () {
       Effect.map((context) => Context.get(context, Parsers)),
     ),
   );
+  let registered = new Map<string, RegisteredFont>();
   const openComposed = (input: PdfComposeDocumentInput) =>
-    composeInput(input).pipe(
+    composeInput(input, registered).pipe(
       Effect.mapError(
         ({ code, reason }) =>
           new LocalError({ code: "pdfComposeFailed", composeCode: code, detail: reason }),
@@ -217,6 +232,13 @@ const viewerHandlers = Effect.gen(function* () {
     PdfSanitize: pdf.sanitize,
     PdfDecrypt: pdf.decrypt,
     PdfOptimizeToTarget: pdf.optimizeToTarget,
+    RegisterFonts: Effect.fn(function* ({ fonts }) {
+      const next = new Map(registered);
+      for (const font of fonts) next.set(fontKey(font), font);
+      if (next.size > 60)
+        return yield* new LocalError({ code: "pdfComposeFailed", composeCode: "invalidFont" });
+      registered = next;
+    }),
     PdfComposeDocument: openComposed,
     PdfValidationReport: ({ report, options }) =>
       validationReportPdf(report, options).pipe(
@@ -331,24 +353,26 @@ const viewerHandlers = Effect.gen(function* () {
 });
 
 const viewerHandlersLayer = (options: LocalWorkerOptions) =>
-  ToolsRpcs.toLayer(viewerHandlers).pipe(
-    Layer.provide(pdfVerificationLayer),
-    Layer.provide(fontLibraryBrowserLayer),
-    Layer.provide(
-      documentValidationLayer.pipe(
-        Layer.provide(icpBrasilTrustStoreLayer),
-        Layer.provide(
-          options.validationNetwork === true
-            ? evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))
-            : Layer.empty,
+  browserTools
+    .toLayer(viewerHandlers)
+    .pipe(
+      Layer.provide(pdfVerificationLayer),
+      Layer.provide(fontLibraryBrowserLayer),
+      Layer.provide(
+        documentValidationLayer.pipe(
+          Layer.provide(icpBrasilTrustStoreLayer),
+          Layer.provide(
+            options.validationNetwork === true
+              ? evidenceFetcherHttpLayer.pipe(Layer.provide(FetchHttpClient.layer))
+              : Layer.empty,
+          ),
         ),
       ),
-    ),
-  );
+    );
 
 export const localWorker = (options: LocalWorkerOptions = {}) =>
   localWorkerRuntime(
-    RpcServer.layer(LocalRpcs, { disableTracing: true }).pipe(
+    RpcServer.layer(LocalRpcs.add(RegisterFonts), { disableTracing: true }).pipe(
       Layer.provide(viewerHandlersLayer(options)),
     ),
     options,

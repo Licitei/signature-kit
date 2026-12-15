@@ -6,6 +6,22 @@ import { runCosignMilestone } from "./cosign-command.ts";
 import { evidenceHost, runLtvMilestone } from "./ltv-command.ts";
 
 export default defineConfig({
+  plugins: [
+    {
+      name: "anonymous-capture-test",
+      configureServer(server) {
+        server.middlewares.use("/capture/", (request, response) => {
+          response.statusCode =
+            request.method === "POST" &&
+            request.headers.cookie === undefined &&
+            request.headers.referer === undefined
+              ? 204
+              : 403;
+          response.end();
+        });
+      },
+    },
+  ],
   assetsInclude: ["**/*.p12"],
   optimizeDeps: {
     entries: [

@@ -1,3 +1,4 @@
+import { RegisterFonts, type RegisteredFont } from "./font-rpc.js";
 import { BROWSER_VERSION } from "./version.js";
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import {
@@ -117,6 +118,7 @@ export class LocalClient extends Context.Service<
         options?: ExtractTextOptions,
       ) => Effect.Effect<ExtractedText, LocalError | ParsersError>;
       readonly a1Details: (session: A1SessionBinding) => Effect.Effect<A1Details, LocalError>;
+      readonly registerFonts: (fonts: readonly RegisteredFont[]) => Effect.Effect<void, LocalError>;
       readonly composeDocument: (
         input: PdfComposeDocumentInput,
       ) => Effect.Effect<RevisionRef, LocalError>;
@@ -268,7 +270,23 @@ const deadlines = {
   stream: Duration.seconds(120),
 };
 type OperationClass = keyof typeof deadlines;
+const LifecycleEventSchema = Schema.Struct({
+  worker: Schema.Literals(["tools", "signer"]),
+  type: Schema.Literals([
+    "worker.starting",
+    "worker.ready",
+    "worker.crashed",
+    "worker.respawned",
+    "worker.disposed",
+  ]),
+});
+export type LifecycleEvent = typeof LifecycleEventSchema.Type;
 const LocalClientOptionsSchema = Schema.Struct({
+  onLifecycle: Schema.optional(
+    Schema.declare(
+      (value): value is (event: LifecycleEvent) => void => typeof value === "function",
+    ),
+  ),
   requestTimeout: Schema.optional(Schema.Duration),
   timeouts: Schema.optional(
     Schema.Struct({
@@ -300,7 +318,7 @@ const transferA1 = (input: A1OpenInput): A1OpenInput => ({
   ...input,
   pfx: Redacted.make(transferBytes(Redacted.value(input.pfx))),
 });
-const rpcClient = RpcClient.make(LocalRpcs, { disableTracing: true });
+const rpcClient = RpcClient.make(LocalRpcs.add(RegisterFonts), { disableTracing: true });
 type Rpc = Effect.Success<typeof rpcClient>;
 const timeout = (kind: OperationClass) =>
   new LocalError({ code: "workerTimeout", workerReason: "requestDeadline", detail: kind });
@@ -314,6 +332,9 @@ const supervise = Effect.fn(function* (
   const duration = (kind: OperationClass) =>
     options.timeouts?.[kind] ?? options.requestTimeout ?? deadlines[kind];
   const current = yield* Ref.make<InstanceId | undefined>(undefined);
+  const notify = (type: LifecycleEvent["type"]) =>
+    options.onLifecycle?.({ type, worker: tools ? "tools" : "signer" });
+  const recovering = yield* Ref.make(false);
   const crashes = yield* Queue.unbounded<Worker>();
   const acquire = Effect.gen(function* () {
     const dead = yield* Deferred.make<never, LocalError>();
@@ -325,6 +346,7 @@ const supervise = Effect.fn(function* (
         ),
       );
     const open = () => {
+      notify("worker.starting");
       const worker = createWorker();
       worker.addEventListener("error", crash);
       worker.addEventListener("messageerror", crash);
@@ -334,6 +356,7 @@ const supervise = Effect.fn(function* (
       worker.removeEventListener("error", crash);
       worker.removeEventListener("messageerror", crash);
       worker.terminate();
+      notify("worker.disposed");
     };
     const endpoint = yield* Effect.acquireRelease(
       Effect.try({
@@ -361,22 +384,20 @@ const supervise = Effect.fn(function* (
       ),
     );
     const rpc = yield* rpcClient.pipe(Effect.provideContext(protocol));
-    const hello = yield* observe(
-      rpc.Hello({ version: PROTOCOL_VERSION }).pipe(
-        Effect.mapError(rpcUnavailable),
-        Effect.raceFirst(Deferred.await(dead)),
-        Effect.timeoutOrElse({
-          duration: duration("control"),
-          orElse: () => Effect.fail(timeout("control")),
-        }),
-      ),
-      () => ({ type: "worker.ready" }),
-      undefined,
-      BROWSER_VERSION,
+    const hello = yield* rpc.Hello({ version: PROTOCOL_VERSION }).pipe(
+      Effect.mapError(rpcUnavailable),
+      Effect.raceFirst(Deferred.await(dead)),
+      Effect.timeoutOrElse({
+        duration: duration("control"),
+        orElse: () => Effect.fail(timeout("control")),
+      }),
+      Effect.tapError(() => Effect.sync(() => notify("worker.crashed"))),
     );
     if (hello.version !== PROTOCOL_VERSION)
       return yield* new LocalError({ code: "protocolMismatch" });
     yield* Ref.set(current, hello.instanceId);
+    if (yield* Ref.getAndSet(recovering, false)) notify("worker.respawned");
+    notify("worker.ready");
     const replacing = yield* Deferred.make<void>();
     yield* Deferred.await(dead).pipe(
       Effect.catch(() => Queue.offer(crashes, worker)),
@@ -399,6 +420,8 @@ const supervise = Effect.fn(function* (
   const replace = (connection: Connection) =>
     Effect.gen(function* () {
       if (!(yield* Deferred.succeed(connection.replacing, undefined))) return;
+      yield* Ref.set(recovering, true);
+      notify("worker.crashed");
       yield* Deferred.fail(
         connection.dead,
         new LocalError({ code: "workerUnavailable", workerReason: "WorkerReceiveError" }),
@@ -670,6 +693,12 @@ export const localClientLayer = (
         capabilities,
         offscreenCanvas,
         onlineValidation,
+        registerFonts: (fonts) =>
+          tool("PdfComposeDocument", (rpc) =>
+            rpc.RegisterFonts({
+              fonts: fonts.map((font) => ({ ...font, bytes: transferBytes(font.bytes) })),
+            }),
+          ),
         composeDocument: (input) =>
           observe(
             tool("PdfComposeDocument", (rpc) => rpc.PdfComposeDocument(input)),
