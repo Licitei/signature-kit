@@ -1,4 +1,4 @@
-import { Cache, Effect, FileSystem, Layer, Path } from "effect";
+import { Cache, Duration, Effect, Exit, FileSystem, Layer, Path } from "effect";
 import { ComposeError } from "../composition/config.js";
 import { FontLibrary } from "../fonts.js";
 import type { FontFace } from "../fonts.js";
@@ -121,9 +121,8 @@ const make = (read: (url: URL) => Effect.Effect<Uint8Array, ComposeError>) =>
     FontLibrary,
     Effect.gen(function* () {
       const urls = new Map(bundled.map((face) => [keyOf(face), face]));
-      const cache = yield* Cache.make({
-        capacity: bundled.length,
-        lookup: (key: string) => {
+      const cache = yield* Cache.makeWith(
+        (key: string) => {
           const face = urls.get(key);
           return face === undefined
             ? Effect.fail(
@@ -138,7 +137,11 @@ const make = (read: (url: URL) => Effect.Effect<Uint8Array, ComposeError>) =>
                 })),
               );
         },
-      });
+        {
+          capacity: bundled.length,
+          timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+        },
+      );
       return FontLibrary.of({
         faces: bundled.map(({ family, weight, style }) => ({ family, weight, style })),
         load: (face) => Cache.get(cache, keyOf(face)),
@@ -150,9 +153,9 @@ export const fontLibraryBrowserLayer = make((url) =>
   Effect.tryPromise({
     try: async (signal) => {
       const response = await fetch(url, { signal });
-      return response.ok
-        ? new Uint8Array(await response.arrayBuffer())
-        : Promise.reject(response.status);
+      if (response.ok) return new Uint8Array(await response.arrayBuffer());
+      await response.body?.cancel();
+      return Promise.reject(response.status);
     },
     catch: () =>
       new ComposeError({ code: "assetLoadFailed", reason: "Could not load a bundled font" }),

@@ -2,7 +2,7 @@ import { Effect, FileSystem, Layer, Path } from "effect";
 import { ComposeError } from "../composition/config.js";
 import { fetchComposeFont, makeComposeRuntime } from "../composition/runtime.js";
 import type { BundledFontSpec } from "../composition/runtime.js";
-import { compileWasmResponse, fileWasmModule } from "./instance.js";
+import { fetchWasmModule, fileWasmModule } from "./instance.js";
 import { regularComposeFont } from "./signing-browser.js";
 
 export { ComposeRuntime } from "../composition/runtime.js";
@@ -18,13 +18,10 @@ const otherFonts: ReadonlyArray<BundledFontSpec> = [
 ];
 
 const fetchEngine = (url: URL, name: string) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch(url, { signal });
-      return response.ok ? compileWasmResponse(response) : Promise.reject(response.status);
-    },
-    catch: () => new ComposeError({ code: "assetLoadFailed", reason: `Could not load ${name}` }),
-  });
+  fetchWasmModule(
+    url,
+    () => new ComposeError({ code: "assetLoadFailed", reason: `Could not load ${name}` }),
+  );
 
 export const composeModuleLayer = (module: WebAssembly.Module) => {
   const load = Effect.succeed(module);
