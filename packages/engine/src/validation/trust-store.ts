@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Schema } from "effect";
 import { Digest } from "effect/crypto";
 import { Hex } from "effect/encoding";
+import * as Traced from "../tracing.js";
 
 export const TrustAnchorKind = Schema.Literals(["icpBrasil", "custom"]);
 export type TrustAnchorKind = (typeof TrustAnchorKind)["Type"];
@@ -47,7 +48,7 @@ export class TrustStore extends Context.Service<TrustStore, TrustStoreData>()(
   "@signature-kit/engine/TrustStore",
 ) {}
 
-export const loadTrustStore = Effect.fn("validation.trustStore")(function* (source: unknown) {
+export const loadTrustStore = Effect.fn(function* (source: unknown) {
   const decoded = yield* Schema.decodeUnknownEffect(TrustStoreSource)(source).pipe(Effect.orDie);
   const digest = yield* Digest.Digest;
   const anchors = yield* Effect.forEach(decoded.anchors, (anchor) =>
@@ -69,7 +70,7 @@ export const loadTrustStore = Effect.fn("validation.trustStore")(function* (sour
     }),
   );
   return TrustStore.of({ id: decoded.id, version: decoded.version, anchors });
-});
+}, Traced.withSpan("validation.trustStore"));
 
 export const trustStoreLayer = (source: TrustStoreSource) =>
   Layer.effect(TrustStore, loadTrustStore(source));

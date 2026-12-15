@@ -36,6 +36,7 @@ import type {
   PdfVerificationReport,
   PdfVerifyOptions,
 } from "./rpc.js";
+import * as Traced from "./tracing.js";
 
 const countObjects = (changes: PdfCoreRevisionChanges["changes"]) =>
   new Set(changes.map(({ ref }) => ref.number)).size;
@@ -317,7 +318,7 @@ const pdfRangeDigest =
             sliceParts(parts, secondStart, secondStart + secondLength),
           );
     }).pipe(
-      Effect.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }),
+      Traced.withSpan("local.crypto.digest", undefined, { captureStackTrace: false }),
       Effect.mapError(
         () =>
           new CmsError({
@@ -348,7 +349,7 @@ export type SignatureEvidence = {
   readonly subFilter: string | undefined;
 };
 
-export const readVerification = Effect.fn("local.pdf.verify")(function* (
+export const readVerification = Effect.fn(function* (
   signing: PdfCoreSigningSession,
   services: VerificationServices,
   pdf: Uint8Array | ReadonlyArray<Uint8Array>,
@@ -765,9 +766,9 @@ export const readVerification = Effect.fn("local.pdf.verify")(function* (
     fields,
     verifiedTimestamps,
   };
-});
+}, Traced.withSpan("local.pdf.verify"));
 
-export const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* (
+export const comparePdfRevisionsCore = Effect.fn(function* (
   signing: PdfCoreSigningSession,
   services: VerificationServices,
   prefix: boolean,
@@ -886,4 +887,4 @@ export const comparePdfRevisionsCore = Effect.fn("local.pdf.compare")(function* 
                 : "signedAsExpected",
     reasons,
   };
-});
+}, Traced.withSpan("local.pdf.compare"));

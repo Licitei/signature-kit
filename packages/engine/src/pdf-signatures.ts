@@ -48,6 +48,7 @@ import type {
 } from "./rpc-signing.js";
 import { ComposeRuntime } from "./composition/runtime.js";
 import { makeSignatureBadge } from "./signature-badge.js";
+import * as Traced from "./tracing.js";
 export { makeSignatureBadge } from "./signature-badge.js";
 import {
   signatoryMatches,
@@ -192,7 +193,7 @@ type Entry = {
   readonly state: Ref.Ref<Preparation | PdfReceipt | undefined>;
 };
 
-const writeVri = Effect.fn("local.pdf.writeVri")(function* (
+const writeVri = Effect.fn(function* (
   core: PdfCoreService,
   source: PdfRevision,
   evidence: PdfValidationData,
@@ -245,7 +246,7 @@ const writeVri = Effect.fn("local.pdf.writeVri")(function* (
       ),
     );
   return yield* source.append(edited.subarray(bytes.length));
-});
+}, Traced.withSpan("local.pdf.writeVri"));
 
 const rubricFieldsErrorCode: Partial<Record<PdfCoreError["code"], LocalError["code"]>> = {
   [PdfCoreErrorCodeValue.documentLocked]: "documentLocked",
@@ -390,13 +391,13 @@ export const pdfSignaturesLayer = Layer.effect(
             return yield* source.append(appendix);
           }),
         ),
-      stampFacts: Effect.fn("local.pdf.stampFacts")(function* (session) {
+      stampFacts: Effect.fn(function* (session) {
         const certificate =
           "certificateDer" in session ? yield* bind(session) : yield* a1.certificate(session);
         const now = new Date(yield* Clock.currentTimeMillis);
         return signerFacts(certificate.profile, now, yield* icpBrasilChain(certificate, now));
-      }),
-      prepare: Effect.fn("local.pdf.prepare")(function* (revision, options, allocation) {
+      }, Traced.withSpan("local.pdf.stampFacts")),
+      prepare: Effect.fn(function* (revision, options, allocation) {
         const { field: requestedField, policy } = options;
         if (!Schema.is(PdfSigningOptionsSchema)(options))
           return yield* new LocalError({ code: "signFailed", cmsCode: "cms.POLICY_ERROR" });
@@ -633,8 +634,8 @@ export const pdfSignaturesLayer = Layer.effect(
             );
           }),
         );
-      }),
-      confirm: Effect.fn("local.pdf.confirm")(function* (preparationId, owner) {
+      }, Traced.withSpan("local.pdf.prepare")),
+      confirm: Effect.fn(function* (preparationId, owner) {
         const current = yield* Ref.get(entries);
         if (current === undefined) return yield* new LocalError({ code: "runtimeClosed" });
         const entry = HashMap.get(current, preparationId);
@@ -733,7 +734,7 @@ export const pdfSignaturesLayer = Layer.effect(
             };
           }).pipe(Effect.uninterruptible),
         );
-      }),
+      }, Traced.withSpan("local.pdf.confirm")),
       release: Effect.fn(function* (preparationId, owner) {
         const current = yield* Ref.get(entries);
         if (current === undefined) return;
@@ -758,7 +759,7 @@ export const pdfSignaturesLayer = Layer.effect(
           Effect.mapError(() => new LocalError({ code: "pdfPrepareFailed" })),
         );
         yield* prewarmSigning(documents, engine, compute);
-      }).pipe(Effect.withSpan("local.pdf.prewarm")),
+      }).pipe(Traced.withSpan("local.pdf.prewarm")),
     });
   }),
 );

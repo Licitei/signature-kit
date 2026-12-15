@@ -1,6 +1,8 @@
 import {
   eventsLayer,
+  SignatureKitEvents,
   type SignatureKitEvent,
+  type SignatureKitEventsService,
   type TelemetryConfig,
 } from "@signature-kit/engine/events";
 import type {
@@ -10,20 +12,25 @@ import type {
   PdfComposeDocumentInput,
   PdfReceipt,
 } from "@signature-kit/engine/rpc";
-import { Context, Effect, Layer, type Scope } from "effect";
+import { Context, Effect, Layer, Stream } from "effect";
 import {
   LocalClient,
   localClientLayer,
-  type LifecycleEvent,
   type LocalClientOptions,
   type WorkerFactories,
 } from "./client.js";
+import {
+  Lifecycle,
+  lifecycleLayer,
+  type LifecycleEvent,
+  type LifecycleService,
+} from "./lifecycle.js";
 import type { RegisteredFont } from "./font-rpc.js";
 import { releaseQuietly } from "./page-paint.js";
 import { PageMounts } from "./viewer.js";
 
-export { createAnonymousPostHogSink } from "./telemetry.js";
-export { LocalClient, type LifecycleEvent };
+export { LocalClient, Lifecycle, lifecycleLayer, type LifecycleEvent };
+export { ObservabilityConfigSchema, type ObservabilityConfig } from "@signature-kit/engine/rpc";
 export type { RegisteredFont, SignatureKitEvent };
 export type { Viewer } from "./viewer.js";
 export type { PlacementController } from "./placement-controller.js";
@@ -46,44 +53,13 @@ export {
 
 export type { VisibleRectField } from "./placement-controller.js";
 export type { ThumbnailOptions, ThumbnailSettings } from "./thumbnails.js";
-export type Lifecycle = {
-  readonly subscribe: (
-    listener: (event: LifecycleEvent) => void,
-  ) => Effect.Effect<void, never, Scope.Scope>;
-};
-export type Telemetry = {
-  readonly subscribe: (
-    listener: (event: SignatureKitEvent) => void,
-  ) => Effect.Effect<void, never, Scope.Scope>;
-};
 export type SignatureKitSettings = LocalClientOptions & {
   readonly workers?: WorkerFactories | (() => Worker);
-  readonly telemetry?: Omit<TelemetryConfig, "onEvent"> & Partial<Pick<TelemetryConfig, "onEvent">>;
+  readonly telemetry?: TelemetryConfig;
 };
 
-const scopedChannel = <A>() =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      const listeners = new Set<(event: A) => void>();
-      return {
-        subscribe: (listener: (event: A) => void) =>
-          Effect.acquireRelease(
-            Effect.sync(() => {
-              listeners.add(listener);
-            }),
-            () =>
-              Effect.sync(() => {
-                listeners.delete(listener);
-              }),
-          ),
-        emit: (event: A) => {
-          for (const listener of listeners) listener(event);
-        },
-        clear: () => listeners.clear(),
-      };
-    }),
-    ({ clear }) => Effect.sync(clear),
-  );
+const product = (stream: Stream.Stream<SignatureKitEvent>) =>
+  Stream.filter(stream, (event) => !event.type.startsWith("worker."));
 
 type Client = LocalClient["Service"];
 export type Parsers = Pick<
@@ -130,8 +106,8 @@ export class SignatureKit extends Context.Service<
     readonly signer: Signer;
     readonly documents: Documents;
     readonly parsers: Parsers;
-    readonly lifecycle: Lifecycle;
-    readonly telemetry: Telemetry;
+    readonly lifecycle: Pick<LifecycleService, "changes" | "subscribe">;
+    readonly telemetry: Pick<SignatureKitEventsService, "events" | "subscribe">;
   }
 >()("@signature-kit/browser/SignatureKit") {
   static layer(settings: SignatureKitSettings = {}) {
@@ -142,72 +118,63 @@ export class SignatureKit extends Context.Service<
         createSignerWorker: () =>
           new Worker(new URL("./signing-worker.js", import.meta.url), { type: "module" }),
       },
-      onLifecycle,
       telemetry: config,
       ...options
     } = settings;
-    return Layer.unwrap(
-      Effect.gen(function* () {
-        const lifecycle = yield* scopedChannel<LifecycleEvent>();
-        const telemetry = yield* scopedChannel<SignatureKitEvent>();
-        if (onLifecycle !== undefined) yield* lifecycle.subscribe(onLifecycle);
-        const clientLayer = Layer.mergeAll(
-          localClientLayer(workers, { ...options, onLifecycle: lifecycle.emit }),
-          PageMounts.layer,
-          eventsLayer({
-            ...config,
-            onEvent: (event) => {
-              if (event.type.startsWith("worker.")) return;
-              telemetry.emit(event);
-              return config?.onEvent?.(event);
-            },
-          }),
-        );
-        const make = Effect.map(Effect.service(LocalClient), (client) =>
-          SignatureKit.of({
-            signer: {
-              prewarm: client.prewarm,
-              readA1: client.readA1,
-              signPdf: (input, document) =>
-                client.withA1(input, (signer) => signer.signPdf(document)),
-            },
-            documents: {
-              registerFonts: client.registerFonts,
-              compose: (input) =>
-                Effect.scoped(
-                  Effect.gen(function* () {
-                    const revision = yield* Effect.acquireRelease(
-                      client.composeDocument(input),
-                      (composed) => releaseQuietly(client, composed),
-                    );
-                    return yield* client.exportDocument(revision.handle);
-                  }),
-                ),
-              open: client.openDocument,
-              inspect: client.inspectPdf,
-              fit: client.fitPdf,
-              release: client.releaseDocument,
-            },
-            parsers: {
-              parseCsv: client.parseCsv,
-              writeCsv: client.writeCsv,
-              parseXlsx: client.parseXlsx,
-              writeXlsx: client.writeXlsx,
-              parseDocx: client.parseDocx,
-              parseRtf: client.parseRtf,
-              scanXml: client.scanXml,
-              zipList: client.zipList,
-              zipReadEntry: client.zipReadEntry,
-              zipCreate: client.zipCreate,
-              zipExtract: client.zipExtract,
-              extractText: client.extractText,
-            },
-            lifecycle: { subscribe: lifecycle.subscribe },
-            telemetry: { subscribe: telemetry.subscribe },
-          }),
-        );
-        return Layer.effect(SignatureKit, make).pipe(Layer.provideMerge(clientLayer));
-      }),
+    const clientLayer = Layer.mergeAll(
+      localClientLayer(workers, options).pipe(
+        Layer.provideMerge(Layer.merge(lifecycleLayer, eventsLayer(config))),
+      ),
+      PageMounts.layer,
     );
+    const make = Effect.gen(function* () {
+      const client = yield* LocalClient;
+      const lifecycle = yield* Lifecycle;
+      const events = yield* SignatureKitEvents;
+      return SignatureKit.of({
+        signer: {
+          prewarm: client.prewarm,
+          readA1: client.readA1,
+          signPdf: (input, document) => client.withA1(input, (signer) => signer.signPdf(document)),
+        },
+        documents: {
+          registerFonts: client.registerFonts,
+          compose: (input) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const revision = yield* Effect.acquireRelease(
+                  client.composeDocument(input),
+                  (composed) => releaseQuietly(client, composed),
+                );
+                return yield* client.exportDocument(revision.handle);
+              }),
+            ),
+          open: client.openDocument,
+          inspect: client.inspectPdf,
+          fit: client.fitPdf,
+          release: client.releaseDocument,
+        },
+        parsers: {
+          parseCsv: client.parseCsv,
+          writeCsv: client.writeCsv,
+          parseXlsx: client.parseXlsx,
+          writeXlsx: client.writeXlsx,
+          parseDocx: client.parseDocx,
+          parseRtf: client.parseRtf,
+          scanXml: client.scanXml,
+          zipList: client.zipList,
+          zipReadEntry: client.zipReadEntry,
+          zipCreate: client.zipCreate,
+          zipExtract: client.zipExtract,
+          extractText: client.extractText,
+        },
+        lifecycle: { changes: lifecycle.changes, subscribe: lifecycle.subscribe },
+        telemetry: {
+          events: product(events.events),
+          subscribe: Effect.map(events.subscribe, product),
+        },
+      });
+    });
+    return Layer.effect(SignatureKit, make).pipe(Layer.provideMerge(clientLayer));
   }
 }

@@ -41,6 +41,7 @@ import type {
   PdfPreparation,
   RevisionRef,
 } from "./rpc-signing.js";
+import * as Traced from "./tracing.js";
 
 export class Batches extends Context.Service<
   Batches,
@@ -343,7 +344,7 @@ export const batchRuntimeLayer = (
             sources.set(itemId, { revision: source, preparation, retained: owned, working });
             if (working > maxWorking) maxWorking = working;
             return preparation;
-          }).pipe(Effect.withSpan("local.batch.item.prepare"), Effect.uninterruptible);
+          }).pipe(Traced.withSpan("local.batch.item.prepare"), Effect.uninterruptible);
           const result = yield* Effect.result(
             prepare.pipe(
               Effect.onError(() =>
@@ -428,7 +429,7 @@ export const batchRuntimeLayer = (
                 }),
               );
             }).pipe(
-              Effect.withSpan("local.batch.item.confirm"),
+              Traced.withSpan("local.batch.item.confirm"),
               Effect.ensuring(lock.withPermit(Effect.suspend(() => releaseWork(working)))),
             );
           });

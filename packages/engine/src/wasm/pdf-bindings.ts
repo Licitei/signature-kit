@@ -71,6 +71,7 @@ import {
   encodePrepareSignature,
   encodeNewSignatureFields,
 } from "./signing-payload.js";
+import * as Traced from "../tracing.js";
 
 export type PdfCoreSigningVerificationSession = {
   readonly signatures: (
@@ -345,7 +346,7 @@ export const makeSigningBindings = <
           operation: PdfCoreOperationValue.load,
           reason: "The PDF core WebAssembly module failed to instantiate.",
         }),
-    }).pipe(Effect.withSpan("pdfCore.wasm.instantiate"));
+    }).pipe(Traced.withSpan("pdfCore.wasm.instantiate"));
 
     const core = yield* Schema.decodeUnknownEffect(exportsSchema)(instance.exports).pipe(
       Effect.mapError(
@@ -505,7 +506,7 @@ export const makeSigningBindings = <
       decode: (block: ResultBlock) => Effect.Effect<A, E>,
     ): Effect.Effect<A, E> =>
       decode(block).pipe(
-        Effect.withSpan(
+        Traced.withSpan(
           "pdfCore.wasm.decode",
           { attributes: { "signature_kit.wasm.result_bytes": block.length } },
           { captureStackTrace: false },
@@ -526,7 +527,7 @@ export const makeSigningBindings = <
             return true;
           }),
         ),
-        Effect.withSpan(
+        Traced.withSpan(
           "pdfCore.wasm.copyIn",
           {
             attributes: {
@@ -575,7 +576,7 @@ export const makeSigningBindings = <
                 )
               : Effect.succeed({ pointer, length });
           }),
-          Effect.withSpan(
+          Traced.withSpan(
             "pdfCore.wasm.run",
             { attributes: { "signature_kit.pdf_core.operation": operation } },
             { captureStackTrace: false },
@@ -592,7 +593,7 @@ export const makeSigningBindings = <
 
     const copyOut = (operation: PdfCoreOperation, start: number, length: number) =>
       Effect.sync(() => new Uint8Array(core.memory.buffer, start, length).slice()).pipe(
-        Effect.withSpan(
+        Traced.withSpan(
           "pdfCore.wasm.copyOut",
           {
             attributes: {
@@ -1542,7 +1543,7 @@ export const makeSigningBindings = <
               write(new Uint8Array(core.memory.buffer, allocated.pointer, length)),
             ),
           ),
-          Effect.withSpan(
+          Traced.withSpan(
             "pdfCore.wasm.copyIn",
             {
               attributes: {
@@ -1788,4 +1789,4 @@ export const makeSigningBindings = <
       malformedResult,
       unsupportedFormat,
     };
-  }).pipe(Effect.withSpan(PdfCoreOperationValue.load));
+  }).pipe(Traced.withSpan(PdfCoreOperationValue.load));

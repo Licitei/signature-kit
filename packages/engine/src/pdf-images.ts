@@ -7,6 +7,7 @@ import { readImageDimensions } from "./composition/images.js";
 import type { ImageDimensions } from "./composition/images.js";
 import { loadBytes } from "./composition/sources.js";
 import type { ByteSource } from "./composition/sources.js";
+import * as Traced from "./tracing.js";
 export { httpResourceLoaderLayer, ResourceLoader } from "./composition/sources.js";
 export type { HttpResourceLoaderOptions, ResourceLoaderService } from "./composition/sources.js";
 export { defaultNetworkPolicyLayer, NetworkPolicy, networkPolicyLayer } from "./network-policy.js";
@@ -64,9 +65,9 @@ export const readImage = (bytes: Uint8Array): Effect.Effect<ImageInfo, ComposeEr
     : Effect.succeed({ bytes, ...dimensions });
 };
 
-export const loadImage = Effect.fn("loadImage")(function* (source: ImageSource) {
+export const loadImage = Effect.fn(function* (source: ImageSource) {
   return yield* readImage(yield* loadBytes(source));
-});
+}, Traced.withSpan("loadImage"));
 
 const orientFixed = (
   shortSide: number,
@@ -119,7 +120,7 @@ const resolvePageSize = (
     Match.exhaustive,
   );
 
-export const imagesToPdf = Effect.fn("imagesToPdf")(function* (
+export const imagesToPdf = Effect.fn(function* (
   images: ImagesToPdfInput,
   options: ImagesToPdfOptions = {},
 ) {
@@ -186,4 +187,4 @@ export const imagesToPdf = Effect.fn("imagesToPdf")(function* (
     Document(...pages),
     settings.metadata === undefined ? {} : { metadata: settings.metadata },
   );
-});
+}, Traced.withSpan("imagesToPdf"));

@@ -1,10 +1,8 @@
 import { Effect } from "effect";
 import type { CodecsService } from "../wasm/codecs.js";
+import * as Traced from "../tracing.js";
 
-export const parseX509 = Effect.fn("certificates.parseX509")(function* (
-  der: Uint8Array,
-  codecs: CodecsService,
-) {
+export const parseX509 = Effect.fn(function* (der: Uint8Array, codecs: CodecsService) {
   yield* Effect.annotateCurrentSpan("signature_kit.certificate.bytes", der.byteLength);
   const certificate = yield* codecs.certificate(der);
   return {
@@ -20,4 +18,4 @@ export const parseX509 = Effect.fn("certificates.parseX509")(function* (
     subjectAltName: certificate.subjectAltName,
     publicKeyDer: certificate.publicKeyDer,
   };
-});
+}, Traced.withSpan("certificates.parseX509"));

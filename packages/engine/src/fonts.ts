@@ -10,6 +10,7 @@ import type { ComposeError } from "./composition/config.js";
 import { nearestFace } from "./composition/encode.js";
 import { loadBytes } from "./composition/sources.js";
 import type { ByteSource } from "./composition/sources.js";
+import * as Traced from "./tracing.js";
 export { httpResourceLoaderLayer, ResourceLoader } from "./composition/sources.js";
 export type { HttpResourceLoaderOptions, ResourceLoaderService } from "./composition/sources.js";
 export { defaultNetworkPolicyLayer, NetworkPolicy, networkPolicyLayer } from "./network-policy.js";
@@ -158,7 +159,7 @@ const facesOf = (
   }
 };
 
-export const fontsFor = Effect.fn("fontsFor")(function* (
+export const fontsFor = Effect.fn(function* (
   document: ComposeDocument,
   options: Pick<ComposeOptions, "theme"> = {},
 ) {
@@ -187,15 +188,15 @@ export const fontsFor = Effect.fn("fontsFor")(function* (
     if (match !== undefined) wanted.set(`${match.family}/${match.style}/${match.weight}`, match);
   }
   return yield* Effect.forEach(wanted.values(), library.load, { concurrency: "unbounded" });
-});
+}, Traced.withSpan("fontsFor"));
 
-export const withFonts = Effect.fn("withFonts")(function* (
+export const withFonts = Effect.fn(function* (
   document: ComposeDocument,
   options: ComposeOptions = {},
 ) {
   const fonts = yield* fontsFor(document, options);
   return { ...options, fonts: [...fonts, ...(options.fonts ?? [])] } satisfies ComposeOptions;
-});
+}, Traced.withSpan("withFonts"));
 
 export type FontFamilyFace = {
   readonly weight: number;
@@ -208,10 +209,7 @@ export type FontFamilyDefinition = {
   readonly faces: ReadonlyArray<FontFamilyFace>;
 };
 
-export const loadFontFamily = Effect.fn("loadFontFamily")(function* ({
-  family,
-  faces,
-}: FontFamilyDefinition) {
+export const loadFontFamily = Effect.fn(function* ({ family, faces }: FontFamilyDefinition) {
   const fonts: ReadonlyArray<ComposeFont> = yield* Effect.forEach(
     faces,
     ({ weight, style = "normal", src }) =>
@@ -219,14 +217,12 @@ export const loadFontFamily = Effect.fn("loadFontFamily")(function* ({
     { concurrency: "unbounded" },
   );
   return fonts;
-});
+}, Traced.withSpan("loadFontFamily"));
 
-export const createFontFamily = Effect.fn("createFontFamily")(function* (
-  definition: FontFamilyDefinition,
-) {
+export const createFontFamily = Effect.fn(function* (definition: FontFamilyDefinition) {
   const cache = yield* Cache.makeWith(() => loadFontFamily(definition), {
     capacity: 1,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
   });
   return { family: definition.family, load: Cache.get(cache, definition.family) };
-});
+}, Traced.withSpan("createFontFamily"));

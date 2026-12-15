@@ -190,9 +190,14 @@ describe("local A1 sessions", () => {
       const opens = spans.filter(({ name }) => name === "local.a1.open");
       expect(opens).toHaveLength(3);
       for (const open of opens) {
+        const operations = spans.filter(
+          (span) => span.name === "signatureKit.a1.open" && span.parentSpanId === open.spanId,
+        );
+        expect(operations).toHaveLength(1);
         expect(
           spans.filter(
-            (span) => span.name === "local.a1.parsePkcs12" && span.parentSpanId === open.spanId,
+            (span) =>
+              span.name === "local.a1.parsePkcs12" && span.parentSpanId === operations[0]?.spanId,
           ),
         ).toHaveLength(1);
       }
@@ -201,6 +206,10 @@ describe("local A1 sessions", () => {
         if (key === "code.stacktrace") continue;
         if (key === "holderKind") {
           expect(["e-cpf", "e-cnpj", "other"]).toContain(value);
+        } else if (key === "signatureKit.operation") {
+          expect(value).toBe("a1.open");
+        } else if (key === "signatureKit.status") {
+          expect(value).toBe("success");
         } else {
           expect(["byteLength", "certificateCount", "signature_kit.certificate.bytes"]).toContain(
             key,

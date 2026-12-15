@@ -141,8 +141,30 @@ Delivery order is fixed:
   `Queue.bounded` for admission with a separate byte budget, and a `Stream` of
   `{ snapshot, seq }` events per observer.
 - Product events: `@signature-kit/engine/events` is a closed, zero-PII event
-  schema (size buckets and code catalogs) delivered to the application's
-  `onEvent` listener. The packages do not ship span telemetry or an exporter.
+  schema (size buckets and code catalogs). `SignatureKitEvents` is an optional
+  `Context.Service`. It is read with `Effect.serviceOption`, falling back to a
+  disabled service (`currentEvents`), so events stay an opt-in edge concern and
+  never appear in API requirements. `eventsLayer` owns a sliding `PubSub`, and
+  its sampling, dedupe and rate state lives in a `Ref` on `Clock`. A1 sessions
+  and the browser client capture the events service when their layer is built.
+  The parsers and plain engine functions read it from the caller's context on
+  each call, so `extractText` can hide nested parser events by omitting the
+  service. Applications consume the `events` Stream. Worker lifecycle uses the
+  same shape: an optional `Lifecycle` service with a `changes` Stream.
+- Observability is instrumentation only. The same observer that emits events
+  wraps each public operation in a `signatureKit.<operation>` span, records the
+  `signatureKit.operations` counter and the `signatureKit.operation.duration`
+  timer, and logs at Debug. Metric attributes are limited to operation, status
+  and error code. Failed spans end with a sanitized cause (error tag and code):
+  library spans are created only through `tracing.ts` (`Traced.fn`,
+  `Traced.withSpan`), which swap in a sanitizing tracer, and a static check
+  rejects raw `Effect.fn("…")` and `Effect.withSpan` in package sources.
+  Applications choose exporters and loggers at their edge; the library installs
+  none in their runtime. The browser RPC propagates the caller span into the
+  worker. Each worker receives `WorkerInit` on the `Hello` handshake. It carries
+  the registered fonts and a serializable `ObservabilityConfig`, from which the
+  worker builds OTLP exporters and console loggers in its own runtime. The
+  packages contain no vendor sinks.
 
 ## Evidence discipline
 

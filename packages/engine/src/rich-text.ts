@@ -17,6 +17,7 @@ import { ComposeError } from "./composition/config.js";
 import { rasterImage } from "./composition/encode.js";
 import { resolveImageBatch } from "./composition/sources.js";
 import type { ImageBatchResolver } from "./composition/sources.js";
+import * as Traced from "./tracing.js";
 
 const Attributes = Schema.Record(Schema.String, Schema.Unknown);
 
@@ -515,7 +516,7 @@ const formatIssue = SchemaIssue.makeFormatterDefault();
 const invalid = ({ issue }: Schema.SchemaError) =>
   new ComposeError({ code: "invalidDocument", reason: formatIssue(issue) });
 
-export const richText = Effect.fn("richText")(function* (
+export const richText = Effect.fn(function* (
   input: unknown,
   options: unknown = {},
   resolveImages?: ImageBatchResolver,
@@ -533,4 +534,4 @@ export const richText = Effect.fn("richText")(function* (
     resolveImages,
   );
   return richTextNodes(content, { ...settings, images });
-});
+}, Traced.withSpan("richText"));

@@ -42,9 +42,10 @@ export { pdfToViewer } from "./placement.js";
 export type { PlacementViewport, ViewerRect } from "./placement.js";
 export { makeFitPdf, makeWithA1, PdfFitOptionsSchema } from "./scoped-pdf.js";
 export type { PdfFitOptions } from "./scoped-pdf.js";
+export * as Traced from "./tracing.js";
 export {
-  observe,
-  observeParser,
+  makeObserver,
+  currentEvents,
   signFailed,
   a1Failed,
   classifyUnsupportedFeature,

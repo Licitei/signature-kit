@@ -11,6 +11,7 @@ import {
   toVisibleRect,
 } from "@signature-kit/browser";
 import { localClientLayer } from "@signature-kit/browser/client";
+import { observed, recordStream } from "./record.js";
 import { createViewerController, paintPage } from "@signature-kit/browser/viewer";
 import { lease, runIn, scoped } from "./scoped.js";
 import { createPages } from "../../../tooling/testing/fixtures/local/pdf.js";
@@ -44,12 +45,13 @@ it("keeps a busy tools worker and its open handles when its calls are interrupte
   const lifecycle: string[] = [];
   let starts = 0;
   await using runtime = ManagedRuntime.make(
-    localClientLayer(
-      () =>
+    observed(
+      localClientLayer(() =>
         starts++ === 0
           ? new Worker(new URL("./block-worker.ts", import.meta.url), { type: "module", name })
           : tools(),
-      { onLifecycle: ({ type }) => lifecycle.push(type) },
+      ),
+      { lifecycle: ({ type }) => lifecycle.push(type) },
     ),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
@@ -247,9 +249,8 @@ it("releases handles from replaced workers as no-ops and reopens viewer sources"
 it("keeps an idle tools worker alive while documents are open and evicts it once released", async () => {
   const lifecycle: string[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(tools, {
-      idleTimeoutMs: 100,
-      onLifecycle: ({ type }) => lifecycle.push(type),
+    observed(localClientLayer(tools, { idleTimeoutMs: 100 }), {
+      lifecycle: ({ type }) => lifecycle.push(type),
     }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
@@ -266,9 +267,8 @@ it("keeps an idle tools worker alive while documents are open and evicts it once
 it("keeps open documents across executor pauses longer than the idle timeout", async () => {
   const lifecycle: string[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(tools, {
-      idleTimeoutMs: 100,
-      onLifecycle: ({ type }) => lifecycle.push(type),
+    observed(localClientLayer(tools, { idleTimeoutMs: 100 }), {
+      lifecycle: ({ type }) => lifecycle.push(type),
     }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
@@ -354,9 +354,8 @@ it("fails calls queued behind a crash instead of sending them to the replacement
 it("keeps revisions returned by tools open after their source is released", async () => {
   const lifecycle: string[] = [];
   await using runtime = ManagedRuntime.make(
-    localClientLayer(tools, {
-      idleTimeoutMs: 100,
-      onLifecycle: ({ type }) => lifecycle.push(type),
+    observed(localClientLayer(tools, { idleTimeoutMs: 100 }), {
+      lifecycle: ({ type }) => lifecycle.push(type),
     }),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
@@ -412,12 +411,15 @@ it("reports a worker factory that throws after idle eviction as workerUnavailabl
   const lifecycle: string[] = [];
   let starts = 0;
   await using runtime = ManagedRuntime.make(
-    localClientLayer(
-      () => {
-        if (starts++ === 1) throw new Error("factory failed");
-        return tools();
-      },
-      { idleTimeoutMs: 100, onLifecycle: ({ type }) => lifecycle.push(type) },
+    observed(
+      localClientLayer(
+        () => {
+          if (starts++ === 1) throw new Error("factory failed");
+          return tools();
+        },
+        { idleTimeoutMs: 100 },
+      ),
+      { lifecycle: ({ type }) => lifecycle.push(type) },
     ),
   );
   const client = await runtime.runPromise(Effect.service(LocalClient));
@@ -487,11 +489,12 @@ it("retries thumbnails after a failed open and serves keyed sources with interru
 
 it("starts the signer worker only for signing and shares one runtime with Effect callers", async () => {
   const lifecycle: string[] = [];
-  await using runtime = ManagedRuntime.make(
-    SignatureKit.layer({
-      workers: twoWorkers,
-      onLifecycle: ({ worker, type }) => lifecycle.push(worker + " " + type),
-    }),
+  await using runtime = ManagedRuntime.make(SignatureKit.layer({ workers: twoWorkers }));
+  await runtime.runPromise(
+    recordStream(
+      SignatureKit.use(({ lifecycle }) => lifecycle.subscribe),
+      ({ worker, type }) => lifecycle.push(worker + " " + type),
+    ),
   );
   const pdf = await runtime.runPromise(
     SignatureKit.use(({ documents }) =>
@@ -507,9 +510,9 @@ it("starts the signer worker only for signing and shares one runtime with Effect
   const input = await credentials();
   const details = await runtime.runPromise(SignatureKit.use(({ signer }) => signer.readA1(input)));
   expect(details.cpf).toBeTruthy();
-  expect(lifecycle).toContain("signer worker.ready");
+  await expect.poll(() => lifecycle).toContain("signer worker.ready");
   await runtime.dispose();
-  expect(lifecycle).toContain("signer worker.disposed");
+  await expect.poll(() => lifecycle).toContain("signer worker.disposed");
 }, 20000);
 
 it("provides the Effect-native service from SignatureKit.layer", async () => {

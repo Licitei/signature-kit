@@ -15,6 +15,7 @@ import { makeRevocationCaches, resolveRevocation } from "./validation/resolve-re
 import { evaluateRevocation } from "./validation/revocation.js";
 import { readVerification } from "./verification-evidence.js";
 import { Codecs } from "./wasm/codecs.js";
+import * as Traced from "./tracing.js";
 
 const ValidationSourcesSchema = Schema.Struct({
   trustedRoots: Schema.NonEmptyArray(Schema.Uint8Array),
@@ -38,7 +39,7 @@ export type IcpBrasilPdfOptions = PdfSigningInput & typeof IcpBrasilPdfOptionsSc
 
 const failed = () => new LocalError({ code: "validationDataFailed" });
 
-export const collectValidationData = Effect.fn("icpBrasil.collectValidationData")(function* (
+export const collectValidationData = Effect.fn(function* (
   revision: RevisionRef,
   fieldName: string,
   validation: ValidationSources,
@@ -118,7 +119,7 @@ export const collectValidationData = Effect.fn("icpBrasil.collectValidationData"
   const contents = yield* decodeSignatureContents(sliceParts(parts, start + 1, end - 1));
   const key = yield* services.digest.digestHex(Digest.sha1, contents).pipe(Effect.mapError(failed));
   return { ...entries, vriKey: key.toUpperCase() };
-});
+}, Traced.withSpan("icpBrasil.collectValidationData"));
 
 type ShortTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RB" | "AD-RT" }>;
 type LongTermOptions = Extract<IcpBrasilPdfOptions, { readonly policy: "AD-RV" | "AD-RA" }>;
@@ -163,7 +164,7 @@ const signWith = <E, R>(
             ),
           ),
     );
-  }).pipe(Effect.withSpan("icpBrasil.signPdf"));
+  }).pipe(Traced.withSpan("icpBrasil.signPdf"));
 
 const signShortTerm = (revision: RevisionRef, options: ShortTermOptions) =>
   signWith(revision, options, (signed) => Effect.succeed(signed));

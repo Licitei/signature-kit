@@ -11,6 +11,11 @@ const hasInlineObservabilityLiteral = (context: CheckContext): boolean =>
     context.rawLine,
   );
 
+const hasRawLibrarySpan = (context: CheckContext): boolean =>
+  /^packages\/(?:engine|browser)\/src\//.test(context.path) &&
+  !context.path.endsWith("/tracing.ts") &&
+  /\bEffect\.(?:fn\(\s*["'`]|withSpan\s*\()/.test(context.rawLine);
+
 const hasDomainMagicString = (context: CheckContext): boolean =>
   !isCatalogFile(context.path) &&
   /\b(?:code|operation|phase)\s*:\s*["'](?:signature-kit\.|[a-z]+(?:\.[a-z_]+)+|[A-Z][A-Za-z0-9]+)[^"']*["']/.test(
@@ -26,6 +31,12 @@ export const observabilityCatalogChecks: readonly Check[] = [
   {
     message: "Observable signature-kit. strings must come from a catalog, not inline in the flow.",
     test: hasInlineObservabilityLiteral,
+    ignoreImportLine: true,
+  },
+  {
+    message:
+      "Library spans must use Traced.fn / Traced.withSpan so failed spans export only the error tag and code.",
+    test: hasRawLibrarySpan,
     ignoreImportLine: true,
   },
   {

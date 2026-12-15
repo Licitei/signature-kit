@@ -11,7 +11,6 @@ import {
 } from "effect";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcServer from "effect/rpc/RpcServer";
-import * as RpcWorker from "effect/rpc/RpcWorker";
 import { fontLibraryBrowserLayer } from "@signature-kit/engine/wasm/fonts";
 import { PdfCore, PdfTools } from "@signature-kit/engine/wasm/pdf-signing-core";
 import { Parsers } from "@signature-kit/engine/parsers";
@@ -32,7 +31,7 @@ import { renderView } from "@signature-kit/engine/pdf-ui";
 import { stampConfig } from "@signature-kit/engine/stamp";
 import { markdownNodes } from "@signature-kit/engine/markdown";
 import type { Handle, PdfComposeDocumentInput } from "@signature-kit/engine/rpc";
-import { RegisterFonts, RegisteredFontsSchema, type RegisteredFont } from "./font-rpc.js";
+import { fontKey, RegisterFonts, type RegisteredFont } from "./font-rpc.js";
 import { fitsBitmap, workerBitmapLimits } from "./bitmap-limits.js";
 import { composeDocument } from "@signature-kit/engine/compose";
 import { Documents, PdfEngine } from "@signature-kit/engine/engine";
@@ -62,11 +61,9 @@ import { workerModuleLoaderLayer } from "@signature-kit/engine/wasm/browser";
 import { composeBrowserLayer } from "@signature-kit/engine/wasm/compose";
 import { extendFontLibrary, FontLibrary } from "@signature-kit/engine/fonts";
 import { PdfSignatures, StampResolver } from "@signature-kit/engine/pdf-signatures";
-import { localWorkerRuntime } from "./local-worker-runtime.js";
+import { localWorkerRuntime, RegisteredFonts } from "./local-worker-runtime.js";
 import type { LocalWorkerOptions } from "./local-worker-runtime.js";
 
-const fontKey = ({ family, weight, style }: RegisteredFont) =>
-  JSON.stringify([family, weight, style]);
 const composeInput = Effect.fn(function* (
   input: PdfComposeDocumentInput,
   registered: ReadonlyMap<string, RegisteredFont>,
@@ -111,32 +108,10 @@ const composeInput = Effect.fn(function* (
   return yield* composeDocument(document, settings);
 });
 
-class RegisteredFonts extends Context.Service<
-  RegisteredFonts,
-  Effect.Effect<Ref.Ref<ReadonlyMap<string, RegisteredFont>>>
->()("@signature-kit/browser/RegisteredFonts") {}
-
-const registeredFontsLayer = Layer.effect(
-  RegisteredFonts,
-  Effect.flatMap(RpcServer.Protocol, (protocol) =>
-    Effect.cached(
-      RpcWorker.initialMessage(RegisteredFontsSchema).pipe(
-        Effect.provideService(RpcServer.Protocol, protocol),
-        Effect.orDie,
-        Effect.flatMap((fonts) =>
-          Ref.make<ReadonlyMap<string, RegisteredFont>>(
-            new Map(fonts.map((font) => [fontKey(font), font])),
-          ),
-        ),
-      ),
-    ),
-  ),
-);
-
 const stampResolverLayer = stampResolverLayerWith(
   Effect.all([FontLibrary, RegisteredFonts]).pipe(
     Effect.map(([fonts, registered]) =>
-      Effect.flatMap(registered, Ref.get).pipe(
+      Ref.get(registered).pipe(
         Effect.map((faces) => extendFontLibrary(fonts, Array.from(faces.values()))),
       ),
     ),
@@ -186,7 +161,7 @@ const viewerHandlers = Effect.gen(function* () {
       Effect.flatMap(parsers, (service) => run(service, input));
   const registered = yield* RegisteredFonts;
   const openComposed = (input: PdfComposeDocumentInput) =>
-    Effect.flatMap(registered, Ref.get).pipe(
+    Ref.get(registered).pipe(
       Effect.flatMap((faces) => composeInput(input, faces)),
       Effect.mapError(
         ({ code, reason }) =>
@@ -242,12 +217,11 @@ const viewerHandlers = Effect.gen(function* () {
     PdfDecrypt: pdf.decrypt,
     PdfOptimizeToTarget: pdf.optimizeToTarget,
     RegisterFonts: Effect.fn(function* ({ fonts }) {
-      const faces = yield* registered;
-      const next = new Map(yield* Ref.get(faces));
+      const next = new Map(yield* Ref.get(registered));
       for (const font of fonts) next.set(fontKey(font), font);
       if (next.size > 60)
         return yield* new LocalError({ code: "pdfComposeFailed", composeCode: "invalidFont" });
-      yield* Ref.set(faces, next);
+      yield* Ref.set(registered, next);
     }),
     PdfComposeDocument: openComposed,
     PdfValidationReport: ({ report, options }) =>
@@ -351,15 +325,12 @@ const viewerHandlersLayer = (options: LocalWorkerOptions) =>
 
 export const localWorker = (options: LocalWorkerOptions = {}) =>
   localWorkerRuntime(
-    RpcServer.layer(LocalRpcs.add(RegisterFonts), { disableTracing: true }).pipe(
+    RpcServer.layer(LocalRpcs.add(RegisterFonts), { spanPrefix: "signatureKit.worker" }).pipe(
       Layer.provide(viewerHandlersLayer(options)),
     ),
     options,
     workerModuleLoaderLayer,
-    Layer.merge(
-      documentImageCachesLayer,
-      Layer.provideMerge(stampResolverLayer, registeredFontsLayer),
-    ),
+    Layer.merge(documentImageCachesLayer, stampResolverLayer),
     ToolMethod.literals,
     composeBrowserLayer,
   );

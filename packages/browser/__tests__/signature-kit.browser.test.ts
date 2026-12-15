@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { Effect, ManagedRuntime } from "effect";
+import { Effect, ManagedRuntime, Stream } from "effect";
 import { Document, Page, Text } from "@signature-kit/engine/compose";
 import { SignatureKit } from "@signature-kit/browser";
 import { scoped } from "./scoped.js";
@@ -78,23 +78,32 @@ it("streams lifecycle and anonymous telemetry to service subscribers until the r
   await runtime.runPromise(
     Effect.gen(function* () {
       const kit = yield* SignatureKit;
-      yield* kit.telemetry.subscribe(({ type }) => retained.push(type));
+      const stream = yield* kit.telemetry.subscribe;
+      yield* Stream.runForEach(stream, ({ type }) => Effect.sync(() => retained.push(type))).pipe(
+        Effect.forkScoped,
+      );
     }).pipe(Effect.scoped),
   );
   const subscriptions = scoped(runtime);
   await subscriptions.run(
     Effect.gen(function* () {
       const kit = yield* SignatureKit;
-      yield* kit.lifecycle.subscribe(({ worker, type }) => lifecycle.push(worker + " " + type));
-      yield* kit.telemetry.subscribe(({ type }) => telemetry.push(type));
+      const changes = yield* kit.lifecycle.subscribe;
+      yield* Stream.runForEach(changes, ({ worker, type }) =>
+        Effect.sync(() => lifecycle.push(worker + " " + type)),
+      ).pipe(Effect.forkScoped);
+      const events = yield* kit.telemetry.subscribe;
+      yield* Stream.runForEach(events, ({ type }) => Effect.sync(() => telemetry.push(type))).pipe(
+        Effect.forkScoped,
+      );
       yield* kit.documents.compose({ document: Document(Page([Text("Events")])) });
     }),
   );
   expect(retained).toEqual([]);
   await runtime.dispose();
   await subscriptions.close().catch(() => undefined);
-  expect(lifecycle).toContain("tools worker.disposed");
-  expect(telemetry.length).toBeGreaterThan(0);
+  await expect.poll(() => lifecycle).toContain("tools worker.disposed");
+  await expect.poll(() => telemetry.length).toBeGreaterThan(0);
   expect(telemetry.filter((type) => type.startsWith("worker."))).toEqual([]);
   await expect(runtime.runPromise(Effect.service(SignatureKit))).rejects.toBeDefined();
 }, 20000);

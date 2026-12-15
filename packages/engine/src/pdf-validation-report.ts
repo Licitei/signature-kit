@@ -18,6 +18,7 @@ import { verificationLinkUrl } from "./verification-link.js";
 
 import { ValidationReportPdfOptionsSchema } from "./validation/report-options.js";
 import type { ValidationReportPdfOptions } from "./validation/report-options.js";
+import * as Traced from "./tracing.js";
 export { ValidationReportPdfOptionsSchema };
 export type { ValidationReportPdfOptions };
 
@@ -435,7 +436,7 @@ const ValidationReportView = component({
   },
 });
 
-export const validationReportPdf = Effect.fn("validation.reportPdf")(function* (
+export const validationReportPdf = Effect.fn(function* (
   report: ValidationReport,
   input: ValidationReportPdfOptions,
 ) {
@@ -457,4 +458,4 @@ export const validationReportPdf = Effect.fn("validation.reportPdf")(function* (
         new ValidationError({ code: "reportFailed", issueMessage: composeCode }),
     ),
   );
-});
+}, Traced.withSpan("validation.reportPdf"));

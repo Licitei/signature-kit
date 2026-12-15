@@ -7,7 +7,7 @@ import { localWorkerRuntime } from "./local-worker-runtime.js";
 
 BrowserRuntime.runMain(
   localWorkerRuntime(
-    RpcServer.layer(SigningRpcs, { disableTracing: true }),
+    RpcServer.layer(SigningRpcs, { spanPrefix: "signatureKit.worker" }),
     {},
     signingWorkerModuleLoaderLayer,
     stampResolverUnavailableLayer,

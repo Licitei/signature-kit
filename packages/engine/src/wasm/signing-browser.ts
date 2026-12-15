@@ -22,6 +22,7 @@ import {
   SigningModuleLoader,
   SigningPdfCore,
 } from "./pdf-signing-core.js";
+import * as Traced from "../tracing.js";
 
 export { ComposeRuntime } from "../composition/runtime.js";
 
@@ -73,7 +74,7 @@ export const compileBrowserModule = (url: URL): Effect.Effect<WebAssembly.Module
             }),
           ),
     ),
-    Effect.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }),
+    Traced.withSpan("pdfCore.wasm.compile", undefined, { captureStackTrace: false }),
   );
 
 export const backgroundLoader = <A>(load: Effect.Effect<A, PdfCoreError>) =>

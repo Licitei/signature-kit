@@ -1,5 +1,12 @@
 import { Cause, Effect, Schema, Semaphore } from "effect";
-import { observe, signFailed, toByteBucket } from "./events.js";
+import {
+  makeObserver,
+  currentEvents,
+  signFailed,
+  toByteBucket,
+  toEventErrorCode,
+} from "./events.js";
+import type { Observer } from "./events.js";
 import { LocalError, signingOptions } from "./rpc-signing.js";
 import type {
   A1Details,
@@ -42,7 +49,9 @@ export const finalizeRelease = <E extends LocalError>(release: Effect.Effect<voi
         Cause.isFailReason(reason) &&
         settledCodes.has(reason.error.code)
         ? Effect.void
-        : Effect.logError("SignatureKit could not release a scoped resource", cause);
+        : Effect.logDebug("SignatureKit could not release a scoped resource").pipe(
+            Effect.annotateLogs("signatureKit.code", toEventErrorCode(Cause.squash(cause))),
+          );
     }),
   );
 
@@ -116,7 +125,7 @@ export const makeWithA1 =
       readonly confirm: (id: PreparationId) => Effect.Effect<PdfReceipt, LocalError>;
       readonly release: (id: PreparationId) => Effect.Effect<void, LocalError>;
     },
-    browserVersion?: string,
+    observer?: Observer,
   ) =>
   <A, E, R>(input: A1OpenInput, use: (signer: A1Signer<Services>) => Effect.Effect<A, E, R>) =>
     generation.withPermit(
@@ -126,6 +135,7 @@ export const makeWithA1 =
             finalizeRelease(sessions.close(generation)),
           );
           const lock = yield* Semaphore.make(1);
+          const { observe } = observer ?? makeObserver(yield* currentEvents);
           const release = ({ handle }: RevisionRef) => finalizeRelease(documents.release(handle));
           const signPdf = Effect.fn(
             function* (request: A1SignDocument) {
@@ -150,6 +160,7 @@ export const makeWithA1 =
             (effect, request) =>
               lock.withPermit(
                 observe(
+                  "pdf.sign",
                   effect,
                   ({ pdf }) => {
                     const appearance = request.appearance;
@@ -168,7 +179,6 @@ export const makeWithA1 =
                     };
                   },
                   signFailed("pades"),
-                  browserVersion,
                 ),
               ),
           );
