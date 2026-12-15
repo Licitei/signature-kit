@@ -1,12 +1,28 @@
 name: Checks
 
 on:
-  push:
-    branches: [main, v2]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      performance:
+        description: Run performance benchmarks
+        type: boolean
+        default: false
+      kani:
+        description: Run Kani formal proofs
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      performance:
+        description: Run performance benchmarks
+        type: boolean
+        default: false
+      kani:
+        description: Run Kani formal proofs
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,7 +30,7 @@ permissions:
 
 concurrency:
   group: checks-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   KANI_VERSION: "0.68.0"
@@ -45,11 +61,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref }}
           REPO: ${{ github.repository }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          SHA: ${{ github.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          INPUT_PERFORMANCE: ${{ inputs.performance }}
+          INPUT_KANI: ${{ inputs.kani }}
         run: |
           set -euo pipefail
 
@@ -57,12 +73,19 @@ jobs:
           static=true
           unit=true
           rust=true
-          kani=true
+          kani=false
           kani_crates=""
           packages=true
           docs=true
           formal=true
-          performance=true
+          performance=false
+
+          if [[ "$INPUT_PERFORMANCE" == "true" ]]; then
+            performance=true
+          fi
+          if [[ "$INPUT_KANI" == "true" ]]; then
+            kani=true
+          fi
 
           files=""
           use_filter=false
@@ -74,17 +97,17 @@ jobs:
                 use_filter=true
               fi
             fi
-          elif [[ "$EVENT" == "push" && "$REF" != "refs/heads/main" && -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]]; then
-            if files="$(gh api "repos/$REPO/compare/$BEFORE...$SHA" --jq '.files[].filename')" && [[ -n "$files" ]]; then
-              file_count="$(printf '%s\n' "$files" | wc -l)"
-              if [[ "$file_count" -lt 300 ]]; then
-                use_filter=true
-              fi
-            fi
           fi
 
           if [[ "$use_filter" == "true" ]]; then
-            if ! grep -qE '^(\.github/workflows/checks\.yml$|\.github/actions/|package\.json$|bun\.lock$|bunfig\.toml$|nx\.json$|patches/)' <<<"$files"; then
+            if grep -qE '^(\.github/workflows/checks\.yml$|\.github/actions/|package\.json$|bun\.lock$|bunfig\.toml$|nx\.json$|patches/)' <<<"$files"; then
+              if ! grep -qE '^(\.github/workflows/checks\.yml$|\.github/actions/|package\.json$|crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|tooling/formal/kani(\.sh$|/))' <<<"$files"; then
+                rust=false
+              fi
+              if grep -qE '^\.github/workflows/checks\.yml$' <<<"$files"; then
+                performance=true
+              fi
+            else
               rust=false
               packages=false
               docs=false
@@ -102,7 +125,7 @@ jobs:
                 packages=true
               fi
 
-              if grep -qE '^(apps/docs/|crates/|packages/|tooling/(vitest|testing|typescript)/|vitest\.config\.ts$|tsconfig(\.test)?\.json$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files"; then
+              if grep -qE '^(apps/docs/|packages/[^/]+/(src/|scripts/|package\.json$|tsconfig)|crates/[^/]+/(src/|data/|scripts/|Cargo\.toml$|build\.rs$)|tooling/(vitest|testing|typescript)/|vitest\.config\.ts$|tsconfig\.json$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files"; then
                 docs=true
               fi
 
@@ -110,11 +133,7 @@ jobs:
                 formal=true
               fi
 
-              if grep -qE '^(crates/|packages/|tooling/(vitest|testing)/|vitest\.config\.ts$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files"; then
-                performance=true
-              fi
-
-              if [[ "$packages" == "true" || "$docs" == "true" ]] || grep -qE '^(tooling/(formal|static-checks|oxc|typescript|vitest|testing)/|scripts/|\.github/workflows/release\.yml$|konsistent\.json$)' <<<"$files"; then
+              if [[ "$packages" == "true" || "$docs" == "true" || "$formal" == "true" ]] || grep -qE '^(tooling/(formal|static-checks|oxc|typescript|vitest|testing)/|scripts/|\.github/workflows/release\.yml$|konsistent\.json$)' <<<"$files"; then
                 unit=true
               fi
 
@@ -122,17 +141,21 @@ jobs:
                 static=true
               fi
 
-              if [[ "$static" == "true" || "$unit" == "true" || "$packages" == "true" || "$docs" == "true" || "$formal" == "true" || "$performance" == "true" ]]; then
+              if [[ "$static" == "true" || "$unit" == "true" || "$packages" == "true" || "$docs" == "true" || "$formal" == "true" ]]; then
                 build=true
               fi
             fi
-          fi
 
-          if [[ "$use_filter" == "true" ]] &&
-            ! grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|tooling/formal/kani\.sh|\.github/workflows/checks\.yml)$' <<<"$files"; then
-            if ! grep -qE '^(crates/|tooling/formal/kani/)' <<<"$files"; then
-              kani=false
-            elif [[ "$EVENT" == "pull_request" ]]; then
+            if [[ ",$PR_LABELS," == *",perf,"* ]] || grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|tooling/vitest/(browser-performance\.config\.ts|benchmark-))|\.performance\.(browser\.)?test\.' <<<"$files"; then
+              performance=true
+              build=true
+            fi
+
+            if grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|tooling/formal/kani\.sh|\.github/workflows/checks\.yml)$' <<<"$files"; then
+              kani=true
+              kani_crates=""
+            elif grep -qE '^(crates/(csv|der|flate|pdf|rtf|vision|wasm|x509|xlsx|xml|zip)/|tooling/formal/kani/)' <<<"$files"; then
+              kani=true
               kani_crates="$(sed -nE 's|^crates/([a-zA-Z0-9_-]+)/.*$|\1|p; s|^tooling/formal/kani/([a-zA-Z0-9_-]+)\.txt$|\1|p' <<<"$files" | sort -u | paste -sd ' ')"
             fi
           fi
@@ -215,21 +238,15 @@ jobs:
         run: bun run pack:npm
 
   test:
-    name: Tests (${{ matrix.shard }}/2)
+    name: Tests
     needs: [changes, build]
     if: needs.changes.outputs.unit == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up workspace
         uses: ./.github/actions/setup
@@ -243,7 +260,7 @@ jobs:
       - name: Install independent PDF and CMS validators
         run: |
           for attempt in 1 2 3; do
-            if sudo apt-get update --fix-missing && sudo apt-get install -y qpdf poppler-utils openssl; then
+            if sudo apt-get update --fix-missing && sudo apt-get install -y --no-install-recommends qpdf poppler-utils openssl; then
               exit 0
             fi
             sleep $((attempt * 5))
@@ -251,18 +268,18 @@ jobs:
           exit 1
 
       - name: Run non-browser tests
-        run: bun run test:unit --shard=${{ matrix.shard }}/2
+        run: bun run test:unit
+
+      - name: Run formal suite (TypeScript/Effect)
+        if: needs.changes.outputs.formal == 'true'
+        run: bun run test:formal:ts
 
   performance:
-    name: Performance (${{ matrix.shard }}/2)
+    name: Performance
     needs: [changes, build]
     if: needs.changes.outputs.performance == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
 
     steps:
       - name: Checkout
@@ -281,11 +298,10 @@ jobs:
           path: packages
 
       - name: Run Node performance tests
-        if: matrix.shard == 2
         run: bun run test:performance:node
 
       - name: Run browser performance tests
-        run: bun run test:performance:browser --shard=${{ matrix.shard }}/2
+        run: bun run test:performance:browser
 
   browser-packages:
     name: Browser integration (packages)
@@ -304,7 +320,7 @@ jobs:
       - name: Install independent PDF and CMS validators
         run: |
           for attempt in 1 2 3; do
-            if sudo apt-get update --fix-missing && sudo apt-get install -y qpdf poppler-utils openssl; then
+            if sudo apt-get update --fix-missing && sudo apt-get install -y --no-install-recommends qpdf poppler-utils openssl; then
               exit 0
             fi
             sleep $((attempt * 5))
@@ -375,17 +391,16 @@ jobs:
       - name: Set up workspace
         uses: ./.github/actions/setup
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v2' }}
+
+      - name: Check Kani proof inventory
+        run: sh tooling/formal/kani.sh --inventory-only
 
       - name: Run Rust format, workspace clippy and docs
         run: bun run check:rust:workspace
@@ -447,45 +462,10 @@ jobs:
           fi
           sh tooling/formal/kani.sh "${crates[@]}"
 
-  formal:
-    name: Formal proofs (TypeScript/Effect)
-    needs: [changes, build]
-    if: needs.changes.outputs.formal == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up workspace
-        uses: ./.github/actions/setup
-
-      - name: Download package builds
-        uses: actions/download-artifact@v4
-        with:
-          name: package-dist
-          path: packages
-
-      - name: Run formal suite
-        run: bun run test:formal:ts
-
   ci:
     name: CI
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs:
-      [
-        changes,
-        build,
-        static,
-        test,
-        performance,
-        browser-packages,
-        browser-docs,
-        rust,
-        kani,
-        formal,
-      ]
+    needs: [changes, build, static, test, performance, browser-packages, browser-docs, rust, kani]
     runs-on: ubuntu-latest
     timeout-minutes: 5
 

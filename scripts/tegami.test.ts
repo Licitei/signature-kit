@@ -192,6 +192,8 @@ describe("Tegami release guards", () => {
     );
     const gates = [
       "bun run build",
+      "bun run check:ts",
+      "bun run pack:npm",
       "bun run release check-publish",
       "bun run release publish --dry-run",
       "bun run release publish",
