@@ -104,14 +104,14 @@ Cada busca respeita o `timeout`. CRLs e certificados de emissor ficam em cache d
 
 No navegador, o worker de `@signature-kit/browser` valida só no modo `offline`: `yield* client.onlineValidation` retorna `false` e `mode: "online"` falha com `networkUnavailable`. Os servidores OCSP e CRL da ICP-Brasil em geral não enviam cabeçalhos CORS, então a validação online roda no seu servidor.
 
-No Node, `nodeValidationLayer({ trustStore, network })` de `@signature-kit/engine/node` monta a validação completa. Por padrão ela busca evidências com `nodeNetworkPolicyLayer`, que resolve o nome do servidor no DNS e falha com `blockedHost` quando qualquer endereço resolvido é de loopback, privado, link-local ou não especificado. Com `network: { allowPrivateHosts: true }` ela aceita esses endereços, por exemplo para um servidor local de testes. Com `network: false` a validação fica só offline: `mode: "online"` falha com `networkUnavailable`, mesmo que exista um `EvidenceFetcher` no ambiente.
+No Node, `nodeValidationLayer({ trustStore, network })` de `@signature-kit/engine/node` monta a validação completa. Por padrão ela é só offline, como o worker do navegador: `mode: "online"` falha com `networkUnavailable`, mesmo que exista um `EvidenceFetcher` no ambiente. As opções passam por `NodeValidationOptionsSchema`: `network: false` ou uma opção desconhecida fazem a montagem da camada falhar com um defeito. Para buscar evidências, passe `network`: a camada usa `nodeNetworkPolicyLayer`, que resolve o nome do servidor no DNS e falha com `blockedHost` quando qualquer endereço resolvido é de loopback, privado, link-local ou não especificado. Com `network: { allowPrivateHosts: true }` ela aceita esses endereços, por exemplo para um servidor local de testes. Para assinar e validar no mesmo runtime, junte `nodePdfSigningLayer` e `nodeValidationLayer` com `Layer.merge`: as duas camadas usam o mesmo `Documents`, como mostra [compor camadas no Node](/docs/concepts/effect-runtime#node-layers).
 
 ```ts
 import { ManagedRuntime } from "effect";
 import { validateDocument } from "@signature-kit/engine/document-validation";
 import { nodeValidationLayer } from "@signature-kit/engine/node";
 
-const runtime = ManagedRuntime.make(nodeValidationLayer());
+await using runtime = ManagedRuntime.make(nodeValidationLayer({ network: {} }));
 const report = await runtime.runPromise(
   validateDocument(pdfBytes, { mode: "online", network: { hosts: ["*.iti.gov.br"] } }),
 );

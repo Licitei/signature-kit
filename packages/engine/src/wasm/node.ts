@@ -1,18 +1,17 @@
 import { lookup } from "node:dns";
 import type { LookupAddress } from "node:dns";
-import type { FileHandle } from "node:fs/promises";
-import { readFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import type { IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
-import * as NodePath from "node:path";
 import { Readable } from "node:stream";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { Effect, FileSystem, Layer, Path, PlatformError, Schema } from "effect";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
+import { Effect, FileSystem, Layer, Path, Schema } from "effect";
 import { Digest } from "effect/crypto";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
+import { batchRuntimeLayer } from "../batches.js";
 import { ComposeError } from "../composition/config.js";
 import { ResourceLoader } from "../composition/sources.js";
 import {
@@ -37,71 +36,23 @@ import { pdfSignaturesLayer } from "../pdf-signatures.js";
 import { stampResolverLayer } from "../pdf-stamps.js";
 import { withRegisteredFonts } from "../fonts.js";
 import type { ComposeFont } from "../composition/schemas.js";
+import { pdfVerificationLayer } from "../pdf-verification.js";
 import { pdfCoreBackendLayer } from "./pdf-signing-core.js";
 import { composeFileLayer } from "./compose.js";
-import { PdfCoreError, PdfCoreErrorCodeValue, PdfCoreOperationValue } from "./config.js";
 import { codecsFileLayer, pdfCoreFileLayer } from "./file.js";
 import { fontLibraryFileLayer } from "./fonts.js";
 import { parsersFileLayer } from "./parsers.js";
-import type { PdfCoreRangeSource } from "./pdf-core.js";
 
-const NodeErrorSchema = Schema.Struct({ code: Schema.String });
-
-const systemErrorTag = (cause: unknown): PlatformError.SystemErrorTag => {
-  if (!Schema.is(NodeErrorSchema)(cause)) return "Unknown";
-  switch (cause.code) {
-    case "ENOENT":
-      return "NotFound";
-    case "EACCES":
-    case "EPERM":
-      return "PermissionDenied";
-    case "EISDIR":
-      return "BadResource";
-    default:
-      return "Unknown";
-  }
-};
-
-const nodeFileSystem = FileSystem.makeNoop({
-  readFile: (path) =>
-    Effect.tryPromise({
-      try: () => readFile(path),
-      catch: (cause) =>
-        PlatformError.systemError({
-          _tag: systemErrorTag(cause),
-          module: "FileSystem",
-          method: "readFile",
-          pathOrDescriptor: path,
-          cause,
-        }),
-    }),
-});
-
-const badUrl = (method: string, cause: unknown) =>
-  new PlatformError.BadArgument({ module: "Path", method, cause });
-
-const nodePath = Path.make({
-  sep: NodePath.sep,
-  basename: NodePath.basename,
-  dirname: NodePath.dirname,
-  extname: NodePath.extname,
-  format: NodePath.format,
-  isAbsolute: NodePath.isAbsolute,
-  join: NodePath.join,
-  normalize: NodePath.normalize,
-  parse: NodePath.parse,
-  relative: NodePath.relative,
-  resolve: NodePath.resolve,
-  toNamespacedPath: NodePath.toNamespacedPath,
-  fromFileUrl: (url) =>
-    Effect.try({ try: () => fileURLToPath(url), catch: (cause) => badUrl("fromFileUrl", cause) }),
-  toFileUrl: (path) =>
-    Effect.try({ try: () => pathToFileURL(path), catch: (cause) => badUrl("toFileUrl", cause) }),
-});
+export { isSignatureKitError } from "../errors.js";
+export type { SignatureKitError } from "../errors.js";
+export { PdfCoreError, PdfCoreErrorCodeValue } from "./config.js";
+export { pdfCoreFileSource } from "./file.js";
+export { PdfCore } from "./pdf-core.js";
+export type { PdfCoreRangeSource, PdfCoreService } from "./pdf-core.js";
 
 export const nodeFileSystemLayer: Layer.Layer<FileSystem.FileSystem | Path.Path> = Layer.mergeAll(
-  Layer.succeed(FileSystem.FileSystem, nodeFileSystem),
-  Layer.succeed(Path.Path, nodePath),
+  NodeFileSystem.layer,
+  NodePath.layer,
 );
 
 export const nodeResourceLoaderLayer = Layer.effect(
@@ -124,13 +75,14 @@ export const nodeResourceLoaderLayer = Layer.effect(
 ).pipe(Layer.provide(nodeFileSystemLayer));
 
 export const nodeParsersLayer = parsersFileLayer.pipe(Layer.provide(nodeFileSystemLayer));
-export const nodeComposeLayer = composeFileLayer.pipe(
-  Layer.provide([nodeFileSystemLayer, Digest.layerWebCrypto]),
-);
 export { extendFontLibrary, withRegisteredFonts } from "../fonts.js";
 export const nodeFontLibraryLayer = fontLibraryFileLayer.pipe(Layer.provide(nodeFileSystemLayer));
+export const nodeComposeLayer = Layer.merge(
+  composeFileLayer.pipe(Layer.provide([nodeFileSystemLayer, Digest.layerWebCrypto])),
+  nodeFontLibraryLayer,
+);
 export const nodeCodecsLayer = codecsFileLayer.pipe(Layer.provide(nodeFileSystemLayer));
-export const nodePdfCoreLayer = pdfCoreFileLayer.pipe(Layer.provide(nodeFileSystemLayer));
+export const nodePdfCoreLayer = pdfCoreFileLayer.pipe(Layer.provideMerge(nodeFileSystemLayer));
 export const nodeEngineLayer = Layer.mergeAll(
   nodeParsersLayer,
   nodeComposeLayer,
@@ -140,42 +92,41 @@ export const nodeEngineLayer = Layer.mergeAll(
   webCryptoLayer,
 );
 
+const nodePdfBaseLayer = Layer.provideMerge(
+  localRuntimeLayer(),
+  Layer.provideMerge(
+    pdfCoreBackendLayer,
+    Layer.mergeAll(nodeCodecsLayer, nodePdfCoreLayer, webCryptoLayer),
+  ),
+);
+
+export const nodePdfEngineLayer = Layer.provideMerge(
+  pdfVerificationLayer,
+  Layer.provideMerge(pdfEngineLayer, nodePdfBaseLayer),
+);
+
 export const nodePdfSigningLayer = ({
   fonts = [],
 }: { readonly fonts?: ReadonlyArray<ComposeFont> } = {}) =>
   Layer.provideMerge(
-    stampResolverLayer,
+    batchRuntimeLayer(),
     Layer.provideMerge(
-      pdfSignaturesLayer,
+      Layer.fresh(stampResolverLayer),
       Layer.provideMerge(
-        pdfEngineLayer,
-        Layer.provideMerge(
-          localRuntimeLayer(),
-          Layer.provideMerge(
-            pdfCoreBackendLayer,
-            fonts.length === 0
-              ? nodeEngineLayer
-              : Layer.provideMerge(withRegisteredFonts(fonts), nodeEngineLayer),
-          ),
+        pdfSignaturesLayer,
+        Layer.merge(
+          nodePdfEngineLayer,
+          fonts.length === 0
+            ? nodeEngineLayer
+            : Layer.provideMerge(withRegisteredFonts(fonts), nodeEngineLayer),
         ),
       ),
     ),
   );
 
-export const nodePdfEngineLayer = Layer.provideMerge(
-  pdfEngineLayer,
-  Layer.provideMerge(
-    localRuntimeLayer(),
-    Layer.provideMerge(
-      pdfCoreBackendLayer,
-      Layer.mergeAll(nodeCodecsLayer, nodePdfCoreLayer, webCryptoLayer),
-    ),
-  ),
-);
-
 export const NodeValidationOptionsSchema = Schema.Struct({
   trustStore: Schema.optional(Schema.toEncoded(TrustStoreSource)),
-  network: Schema.optional(Schema.Union([NetworkPolicyOptionsSchema, Schema.Literal(false)])),
+  network: Schema.optional(NetworkPolicyOptionsSchema),
 });
 export type NodeValidationOptions = typeof NodeValidationOptionsSchema.Type;
 
@@ -289,46 +240,34 @@ export const nodePinnedHttpClientLayer = Layer.effect(
   ),
 );
 
-export const nodeValidationLayer = ({ trustStore, network = {} }: NodeValidationOptions = {}) =>
-  (network === false
-    ? offlineDocumentValidationLayer
-    : documentValidationLayer.pipe(
-        Layer.provide(
-          evidenceFetcherHttpLayer.pipe(
-            Layer.provide(
-              nodePinnedHttpClientLayer.pipe(Layer.provideMerge(nodeNetworkPolicyLayer(network))),
-            ),
-          ),
-        ),
-      )
-  ).pipe(
-    Layer.provideMerge(
-      trustStore === undefined ? icpBrasilTrustStoreLayer : trustStoreLayer(trustStore),
-    ),
-    Layer.provideMerge(nodePdfEngineLayer),
-  );
-
-export const pdfCoreNodeSource = (file: FileHandle, size: number): PdfCoreRangeSource => ({
-  size,
-  read: (offset, length) =>
-    Effect.tryPromise({
-      try: async () => {
-        const bytes = new Uint8Array(length);
-        let total = 0;
-        while (total < length) {
-          const { bytesRead } = await file.read(bytes, total, length - total, offset + total);
-          if (bytesRead === 0) {
-            break;
-          }
-          total += bytesRead;
-        }
-        return bytes.subarray(0, total);
-      },
-      catch: () =>
-        new PdfCoreError({
-          code: PdfCoreErrorCodeValue.rangeReadFailed,
-          operation: PdfCoreOperationValue.readRange,
-          reason: "The PDF file range could not be read.",
-        }),
-    }),
+const decodeNodeValidationOptions = Schema.decodeUnknownEffect(NodeValidationOptionsSchema, {
+  onExcessProperty: "error",
 });
+
+export const nodeValidationLayer = (options: NodeValidationOptions = {}) =>
+  Layer.unwrap(
+    decodeNodeValidationOptions(options).pipe(
+      Effect.orDie,
+      Effect.map(({ trustStore, network }) =>
+        (network === undefined
+          ? offlineDocumentValidationLayer
+          : documentValidationLayer.pipe(
+              Layer.provide(
+                evidenceFetcherHttpLayer.pipe(
+                  Layer.provide(
+                    nodePinnedHttpClientLayer.pipe(
+                      Layer.provideMerge(nodeNetworkPolicyLayer(network)),
+                    ),
+                  ),
+                ),
+              ),
+            )
+        ).pipe(
+          Layer.provideMerge(
+            trustStore === undefined ? icpBrasilTrustStoreLayer : trustStoreLayer(trustStore),
+          ),
+          Layer.provideMerge(nodePdfEngineLayer),
+        ),
+      ),
+    ),
+  );

@@ -87,8 +87,12 @@
         "pkijs": "3.4.3",
       },
       "peerDependencies": {
+        "@effect/platform-node": ">=4.2.1 <5.0.0",
         "effect": ">=4.2.1 <5.0.0",
       },
+      "optionalPeers": [
+        "@effect/platform-node",
+      ],
     },
     "tooling/oxc": {
       "name": "@tooling/oxc",

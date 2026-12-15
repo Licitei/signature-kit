@@ -1,3 +1,4 @@
+import { LocalError } from "./contracts/signing.js";
 import { observeParser, SignatureKitEvents } from "./events.js";
 import { Context, Effect, Option, Schema } from "effect";
 import { Parsers, ParsersError } from "./wasm/parsers.js";
@@ -117,7 +118,11 @@ const extractWith = Effect.fnUntraced(function* (
   switch (format) {
     case "pdf": {
       if (Option.isNone(core)) return yield* new ParsersError({ code: "pdfCoreRequired" });
-      const pages = yield* core.value.text(bytes);
+      const pages = yield* core.value
+        .text(bytes)
+        .pipe(
+          Effect.mapError(({ code }) => new LocalError({ code: "pdfReadFailed", pdfCode: code })),
+        );
       pages.forEach((text, pageIndex) => sections.push({ kind: "page", pageIndex, text }));
       break;
     }

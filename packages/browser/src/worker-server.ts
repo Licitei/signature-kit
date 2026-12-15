@@ -277,9 +277,6 @@ const viewerHandlers = Effect.gen(function* () {
       return yield* extractTextWithPdf(bytes, options).pipe(
         Effect.provideService(Parsers, service),
         Effect.provideService(PdfCore, core),
-        Effect.catchTag("PdfCoreError", ({ code }) =>
-          Effect.fail(new LocalError({ code: "pdfReadFailed", pdfCode: code })),
-        ),
       );
     }),
     PdfRenderPage: (input) =>

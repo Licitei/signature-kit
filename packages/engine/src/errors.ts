@@ -17,12 +17,13 @@ import {
 import {
   ParsersErrorCode,
   parsersErrorMessages,
+  PdfCoreError,
   PdfCoreErrorCodeSchema,
   PdfCoreErrorCodeValue,
   pdfCoreErrorMessages,
 } from "./wasm/config.js";
 
-export { CertificateError, ComposeError };
+export { CertificateError, ComposeError, PdfCoreError, PdfCoreErrorCodeValue };
 
 export const SignatureKitErrorLocale = ValidationLocale;
 export type SignatureKitErrorLocale = typeof SignatureKitErrorLocale.Type;

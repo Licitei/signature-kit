@@ -40,7 +40,7 @@ Use [ManagedRuntime](#managed-runtime) to run operations from an async function.
 - `@signature-kit/engine/wasm/pdf-core` — the `PdfCore` service, `makePdfCore(module)`, and `pdfCoreLayer(module)`.
 - `@signature-kit/engine/wasm/browser` — `pdfCoreBrowserLayer` compiles and instantiates the tools engine `signature-kit.wasm` when the layer is built. `workerModuleLoaderLayer` compiles the tools engine in the background. `@signature-kit/engine/wasm/signing-browser` is the signing engine `signature-kit-signing.wasm`: `signingWorkerModuleLoaderLayer` compiles it in the background. None of these block the handshake, and instantiation stays on the first PDF operation. Every loader falls back to `WebAssembly.compile` when the response is not served as `application/wasm`.
 - `@signature-kit/engine/wasm/file` — `pdfCoreFileLayer`: reads `signature-kit.wasm` through the Effect `FileSystem` and `Path` services. The caller provides the Node or Bun platform layer.
-- `@signature-kit/engine/node` provides Node and Bun layers including `nodeEngineLayer`, `nodePdfSigningLayer` and `nodePdfCoreLayer`. `nodeParsersLayer` loads only `parsers.wasm`. `nodePdfEngineLayer` loads the PDF core and codecs and runs `fitPdf`. `nodeValidationLayer({ trustStore, network })` runs offline and online `validateDocument`; pass `network: false` to turn off evidence fetching.
+- `@signature-kit/engine/node` provides Node and Bun layers including `nodeEngineLayer`, `nodePdfSigningLayer` and `nodePdfCoreLayer`. `nodeParsersLayer` loads only `parsers.wasm`. `nodePdfEngineLayer` loads the PDF core and codecs and runs `fitPdf`. `nodeValidationLayer({ trustStore, network })` runs `validateDocument`. It is offline unless you pass `network`: then it fetches evidence through `nodeNetworkPolicyLayer(network)` and the pinned Node HTTP client. Without `network`, `mode: "online"` fails with `networkUnavailable`, as in a browser worker without `validationNetwork`. The options are decoded with `NodeValidationOptionsSchema`; `network: false` or an unknown option fails the layer build with a defect. `nodePdfEngineLayer`, every `nodePdfSigningLayer({ fonts })` and `nodeValidationLayer` share one runtime layer, so a merged layer has one `Documents` store, one `A1Sessions` registry and one `LocalRuntime`. `nodeFileSystemLayer` is the `FileSystem` and `Path` layer from `@effect/platform-node`, an optional peer dependency that `./node` requires. `nodePdfCoreLayer` also provides that layer, so `pdfCoreFileSource(path)` runs on it. The subpath re-exports `PdfCore`, `PdfCoreError`, `PdfCoreErrorCodeValue`, `pdfCoreFileSource` and `isSignatureKitError`, so Node applications do not import `@signature-kit/engine/wasm/*`.
 - `@signature-kit/engine/events` provides the optional `eventsLayer({ onEvent })`. Merge it with the runtime layer to receive schema-validated events with bucketed sizes.
 - `@signature-kit/engine/errors` — `SignatureKitErrorSchema` classifies `CertificateError`, `CmsError`, `ComposeError`, `LocalError`, `PdfCoreError`, `ParsersError`, `ValidationError`, `VisionError` and `EvidenceFetchError` into six families. Use `isSignatureKitError` to narrow an unknown value and `formatSignatureKitError(error, locale)` for pt-BR (default) or en-US text from `signatureKitErrorMessages`.
 - `@signature-kit/engine` — the root entrypoint. It exports the errors, the RPC contracts, `compose`, the `effect/ui` PDF host, letterheads, stamps, document validation and events.
@@ -379,8 +379,7 @@ Art stamps put dither, halftone, glyph art, vector drawings or a duotone photo b
 
 ```ts
 import { Effect, ManagedRuntime } from "effect";
-import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
-import { nodePdfCoreLayer } from "@signature-kit/engine/node";
+import { nodePdfCoreLayer, PdfCore } from "@signature-kit/engine/node";
 
 await using runtime = ManagedRuntime.make(nodePdfCoreLayer);
 const core = await runtime.runPromise(Effect.service(PdfCore));
@@ -499,6 +498,55 @@ const signed = await runtime.runPromise(
 ```
 
 The callback can sign several PDFs in the same session. Retain `signed.pdf` for later use. Temporary handles in the receipt expire when signing finishes.
+
+The application owns the runtime. Merge the Node layers it needs into one layer and build one `ManagedRuntime` from it. The layers share one runtime, so a handle opened in `Documents` works for signing and for validation. The Node layers already include the `Digest`, `Signature` and `SecureRandom` services from `webCryptoLayer`; Effect does not provide them by default. `ManagedRuntime` builds its layer once: if the build fails, for example because a WebAssembly file is missing, every later call returns the same failure until you dispose the runtime and create a new one.
+
+```ts
+import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { DocumentValidation } from "@signature-kit/engine/document-validation";
+import { Documents } from "@signature-kit/engine/engine";
+import { nodePdfSigningLayer, nodeValidationLayer } from "@signature-kit/engine/node";
+import { withA1 } from "@signature-kit/engine/pdf-signatures";
+
+await using runtime = ManagedRuntime.make(
+  Layer.merge(nodePdfSigningLayer(), nodeValidationLayer()),
+);
+const report = await runtime.runPromise(
+  Effect.scoped(
+    Effect.gen(function* () {
+      const documents = yield* Documents;
+      const signed = yield* withA1(
+        { pfx: Redacted.make(pfx), password: Redacted.make(password) },
+        (signer) => signer.signPdf({ pdf, signatoryId: "owner", stamp: "classic" }),
+      );
+      const revision = yield* Effect.acquireRelease(documents.open(signed.pdf), ({ handle }) =>
+        documents.release(handle).pipe(Effect.orDie),
+      );
+      return yield* (yield* DocumentValidation).validate(revision, { mode: "offline" });
+    }),
+  ),
+);
+```
+
+### Browser and Node runtimes
+
+The browser workers in `@signature-kit/browser` and the Node layers in `@signature-kit/engine/node` assemble the same engine services. `tooling/testing/runtime-contract.ts` runs one contract against both: compose, open, sign with A1, verify, validate offline, extract text and release. Both runtimes return `Uint8Array<ArrayBuffer>` bytes.
+
+| Capability                                               | Browser (`localClientLayer`)                                     | Node (`@signature-kit/engine/node`)                                                                               |
+| -------------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Documents, revisions, ZIP export                         | `openDocument`, `exportDocument`, `releaseDocument`, `exportZip` | `Documents` in `nodePdfEngineLayer`                                                                               |
+| PDF tools: inspect, fit, optimize, transform, split      | worker RPC                                                       | `PdfEngine` in `nodePdfEngineLayer`; `PdfCore` in `nodePdfCoreLayer`                                              |
+| Verify and compare signatures                            | `verifyPdf`, `comparePdf`                                        | `PdfVerification` in `nodePdfEngineLayer`                                                                         |
+| Compose                                                  | `composeDocument`                                                | `composeDocument` with `nodeComposeLayer` (`ComposeRuntime` and `FontLibrary`)                                    |
+| Parsers and text extraction                              | parser RPC, `extractText`                                        | `nodeParsersLayer`, `extractTextWithPdf` over `nodePdfCoreLayer`                                                  |
+| Registered fonts                                         | `registerFonts`                                                  | `nodePdfSigningLayer({ fonts })`                                                                                  |
+| A1 sessions and PAdES signing                            | `openA1`, `withA1`, `preparePdf`/`confirmPdf`                    | `A1Sessions`, `withA1`, `PdfSignatures` in `nodePdfSigningLayer`                                                  |
+| Batch signing                                            | `prepareBatch` and the other batch RPCs                          | `Batches` in `nodePdfSigningLayer()`; for another `BatchConfig`, merge `batchRuntimeLayer(config)` over it        |
+| Validation                                               | offline; online only with `validationNetwork: true`              | `nodeValidationLayer()` offline; online only with `network` options                                               |
+| Reading an A1 certificate                                | `readA1` returns `A1Details`                                     | `readA1Certificate` returns `{ profile, certificateDer, chainDer }`; `a1Details(profile)` gives the browser shape |
+| External signers, CAdES detached, AD-RT, AD-RV and AD-RA | not exposed                                                      | `@signature-kit/engine/cades`, `signIcpBrasilPdf`, `PdfSignatures.prepare` with `signer` or a timestamped policy  |
+
+Both runtimes report a PDF that text extraction cannot read as `LocalError` with code `pdfReadFailed` and the core code in `pdfCode`. External signers and the timestamped policies need a signing callback and network evidence, so they run on a server; the worker RPC contract does not carry them.
 
 ### Vector signature badges
 
@@ -693,23 +741,18 @@ const firstPageMarkdown = (pdf: Blob) =>
   );
 ```
 
-The service also exports `pdfCoreBytesSource(bytes)`. For disk files, `pdfCoreFileSource(path)` from `@signature-kit/engine/wasm/file` opens a scoped Effect `FileSystem` handle and uses positional reads. Provide the platform's file system as you do for `pdfCoreFileLayer`.
+The service also exports `pdfCoreBytesSource(bytes)`. For disk files, `pdfCoreFileSource(path)` opens a scoped Effect `FileSystem` handle and uses positional reads. The file closes when the scope closes. `nodePdfCoreLayer` provides the Node file system; with `pdfCoreFileLayer`, provide the platform's file system yourself.
 
 ```ts
-import { open } from "node:fs/promises";
-import { pdfCoreNodeSource } from "@signature-kit/engine/node";
 import { Effect, ManagedRuntime } from "effect";
-import { PdfCore } from "@signature-kit/engine/wasm/pdf-core";
-import { nodePdfCoreLayer } from "@signature-kit/engine/node";
+import { nodePdfCoreLayer, PdfCore, pdfCoreFileSource } from "@signature-kit/engine/node";
 
 await using runtime = ManagedRuntime.make(nodePdfCoreLayer);
-const core = await runtime.runPromise(Effect.service(PdfCore));
-await using file = await open("notice.pdf");
-const source = pdfCoreNodeSource(file, (await file.stat()).size);
 const result = await runtime.runPromise(
   Effect.scoped(
     Effect.gen(function* () {
-      const doc = yield* core.openLazy(source);
+      const core = yield* PdfCore;
+      const doc = yield* core.openLazy(yield* pdfCoreFileSource("notice.pdf"));
       const pages = yield* doc.text({ pageIndexes: [0], format: "markdown" });
       return { pages, stats: yield* doc.stats };
     }),

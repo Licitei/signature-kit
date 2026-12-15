@@ -1,9 +1,9 @@
-import { open, readFile, readdir } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 
 import type { PdfCoreLazyOptions } from "../dist/wasm/tool-schemas.js";
-import { pdfCoreNodeSource } from "../dist/wasm/node.js";
-import { Effect } from "effect";
+import { nodeFileSystemLayer, pdfCoreFileSource } from "../dist/wasm/node.js";
+import { Effect, Exit, Scope } from "effect";
 import { makePdfCore } from "../dist/wasm/pdf-core.js";
 import type { PdfCoreService, PdfCoreRangeSource } from "../dist/wasm/pdf-core.js";
 
@@ -64,25 +64,30 @@ const measure = async (
 type Measurement = Awaited<ReturnType<typeof measure>>;
 
 const local = async (path: string, core: PdfCoreService, lazy: boolean, rtt = 0) => {
-  await using file = await open(path);
-  const size = (await file.stat()).size;
-  const source = pdfCoreNodeSource(file, size);
-  return await measure(
-    core,
-    rtt === 0
-      ? source
-      : {
-          size,
-          read: (offset, length) => Effect.delay(source.read(offset, length), rtt),
-        },
-    async () => {
-      if (rtt > 0) {
-        await Bun.sleep(rtt);
-      }
-      return file.readFile();
-    },
-    lazy,
-  );
+  const scope = Scope.makeUnsafe();
+  try {
+    const source = await Effect.runPromise(
+      pdfCoreFileSource(path).pipe(Scope.provide(scope), Effect.provide(nodeFileSystemLayer)),
+    );
+    return await measure(
+      core,
+      rtt === 0
+        ? source
+        : {
+            size: source.size,
+            read: (offset, length) => Effect.delay(source.read(offset, length), rtt),
+          },
+      async () => {
+        if (rtt > 0) {
+          await Bun.sleep(rtt);
+        }
+        return new Uint8Array(await readFile(path));
+      },
+      lazy,
+    );
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
 };
 
 const worker = async (path: string, lazy: boolean, wasm: Uint8Array): Promise<Measurement> => {

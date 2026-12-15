@@ -178,14 +178,11 @@ describe("WebAssembly instance lifecycle", () => {
       const viaServices = yield* modules.file(fileSystem, path, url);
       yield* fileSystem.remove(target);
       yield* fileSystem.copyFile(builtWasm("compose.wasm"), target);
-      const viaNode = yield* Effect.gen(function* () {
-        const nodeFileSystem = yield* FileSystem.FileSystem;
-        const nodePath = yield* Path.Path;
-        return yield* modules.file(nodeFileSystem, nodePath, url);
-      }).pipe(Effect.provide(nodeFileSystemLayer));
-      expect(viaNode).not.toBe(viaServices);
+      const otherFileSystem = FileSystem.FileSystem.of({ ...fileSystem });
+      const viaOther = yield* modules.file(otherFileSystem, path, url);
+      expect(viaOther).not.toBe(viaServices);
       expect(exportNames(viaServices)).toContain("codecs_pkcs12_open");
-      expect(exportNames(viaNode)).not.toContain("codecs_pkcs12_open");
+      expect(exportNames(viaOther)).not.toContain("codecs_pkcs12_open");
       expect(yield* modules.file(fileSystem, path, url)).toBe(viaServices);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
